@@ -39,6 +39,17 @@ pub struct HierState {
     built: u64,
     seen_built: u64,
     epoch: Epoch,
+    /// The patches since each open mark, oldest first: going back to a mark undoes them on the
+    /// index, so the index survives it.
+    frames: Vec<(u64, Frame)>,
+}
+
+/// The patches since one mark.
+#[derive(Debug, Default)]
+struct Frame {
+    deltas: Vec<HierDelta>,
+    /// A commit since the mark needs a new build, so it cannot be undone on the index.
+    lost: bool,
 }
 
 impl std::fmt::Debug for HierState {
@@ -64,6 +75,7 @@ impl HierState {
             built: 0,
             seen_built: 0,
             epoch,
+            frames: Vec::new(),
         }
     }
 
@@ -128,6 +140,12 @@ impl HierState {
     /// the index: the next use builds a new one.
     pub fn keep(&mut self, hier: Hier<'_>, epoch: Epoch) {
         let mut idx = hier.into_index();
+        if let Some((_, _, delta)) = &self.commit
+            && let Some((_, f)) = self.frames.last_mut()
+        {
+            f.lost |= delta.needs_rebuild();
+            f.deltas.push(delta.clone());
+        }
         self.slot = match self.commit.take() {
             // A commit patches the index only when it started from the epoch the index
             // describes; any other commit drops the index.
@@ -175,7 +193,51 @@ impl HierState {
     }
 }
 
-impl Rollback for HierState {}
+/// Going back to a mark undoes the patches made since it on the index, newest first, so the
+/// index describes the design at the mark and the next use does not build it again. A commit
+/// that needed a new build since the mark drops the index.
+impl Rollback for HierState {
+    fn on_mark(&mut self, id: u64) {
+        self.frames.push((id, Frame::default()));
+    }
+
+    fn on_back_to(&mut self, id: u64, db: &Db) {
+        let mut lost = false;
+        let mut undo: Vec<HierDelta> = Vec::new();
+        while let Some((fid, f)) = self.frames.pop() {
+            lost |= f.lost;
+            undo.extend(f.deltas.iter().rev().map(HierDelta::inverse));
+            if fid == id {
+                break;
+            }
+        }
+        self.commit = None;
+        if lost {
+            self.reset();
+            return;
+        }
+        if let Some((at, idx)) = self.slot.as_mut() {
+            if undo.iter().all(|d| idx.apply(d)) {
+                *at = db.snapshot().epoch;
+            } else {
+                self.reset();
+            }
+        }
+    }
+
+    fn on_release(&mut self, id: u64) {
+        let Some(at) = self.frames.iter().position(|(fid, _)| *fid == id) else {
+            return;
+        };
+        let (_, f) = self.frames.remove(at);
+        // The patches since the released mark belong to the mark below it.
+        if at > 0 {
+            let below = &mut self.frames[at - 1].1;
+            below.lost |= f.lost;
+            below.deltas.extend(f.deltas);
+        }
+    }
+}
 
 impl Analysis for HierState {
     const NAME: &'static str = "hier_state";

@@ -45,6 +45,8 @@ pub const PASS_NAMES: &[&str] = &[
     "uniquify",
     "scan",
     "insert_ties",
+    // The netlist, placed.
+    "optimize",
 ];
 
 /// British spellings that no pass name, knob or identifier may contain.

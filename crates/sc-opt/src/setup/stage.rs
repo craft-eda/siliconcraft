@@ -12,8 +12,6 @@ pub enum Class {
     Data,
     /// The net or the driver belongs to the clock network (also an ideal or constant net).
     Clock,
-    /// The driver is a sequential cell.
-    Sequential,
     /// The driver is a fixed cell.
     Fixed,
     /// The driver is a port.

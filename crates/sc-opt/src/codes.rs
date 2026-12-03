@@ -104,9 +104,9 @@ pub const CHANGED_MOVES: Code = Code::note("OPT0044");
 pub const LARGE_EXPOSURE: Code = Code::warning("OPT0045");
 // `OPT0046`, `OPT0047`, `OPT0049` and `OPT0050` (the round limit, a round undone for setup, no
 // move and patience of the first loop of `opt.repair_timing`, one whole round at a time) are
-// retired and never reused: the passes of the one-endpoint loop have `OPT0110` to `OPT0115`.
+// retired and never reused.
 // `OPT0048` (a round undone because the hold figures got worse) is retired and never reused:
-// hold is judged per endpoint now, `OPT0058`.
+// hold is judged per endpoint now.
 // `OPT0051` (the placement of the changed cells at the end of the setup repair made a setup
 // figure worse than at the start), `OPT0054` (its cost against the end of the rounds), `OPT0059`
 // (it harmed hold endpoints) and `OPT0060` (a prefix of the kept rounds stayed) are retired and
@@ -124,31 +124,21 @@ pub const WINDOW_RESULT_ILLEGAL: Code = Code::note("OPT0056");
 pub const TAKE_BACK_ILLEGAL: Code = Code::error("OPT0057");
 /// The placement after the passes of `opt.repair_timing` that placed their cells is not legal.
 pub const PASS_PLACEMENT_ILLEGAL: Code = Code::error("OPT0117");
-/// A pass of `opt.repair_timing` was undone: its placement moved a resized cell too far.
-pub const PASS_MOVE_TOO_FAR: Code = Code::note("OPT0118");
 /// The design is not legal at the start of `opt.repair_timing`: the passes place their cells
 /// with no other cell moving.
 pub const PASS_START_ILLEGAL: Code = Code::note("OPT0119");
-/// A round of `opt.repair_timing` was undone: hold endpoints got worse than at the start.
-pub const ROUND_HOLD_ENDPOINTS: Code = Code::note("OPT0058");
 /// A round of the hold repair was undone: setup endpoints got worse than at the start.
 pub const HOLD_ROUND_SETUP: Code = Code::note("OPT0061");
 /// A round of the hold repair was undone: the hold figures did not improve strictly.
 pub const HOLD_ROUND_NO_GAIN: Code = Code::note("OPT0062");
-/// `opt.repair_timing` stopped at `passes` with setup violations left.
-pub const PASS_LIMIT: Code = Code::warning("OPT0110");
-/// A batch of moves of the total phase of `opt.repair_timing` was undone.
-pub const BATCH_UNDONE: Code = Code::note("OPT0111");
-/// The total phase of `opt.repair_timing` found no move.
-pub const TOTAL_NO_MOVE: Code = Code::note("OPT0112");
-/// The worst-slack phase of `opt.repair_timing` ended.
-pub const WNS_PHASE_END: Code = Code::note("OPT0113");
-/// The total phase of `opt.repair_timing` stopped after `total_patience` kept batches without a gain.
-pub const TOTAL_PATIENCE: Code = Code::note("OPT0114");
-/// An endpoint of the worst-slack phase of `opt.repair_timing` was given up.
-pub const ENDPOINT_GIVEN_UP: Code = Code::note("OPT0115");
-/// A cycle of `opt.repair_timing` gained and another one starts.
-pub const CYCLE_RESTART: Code = Code::note("OPT0120");
+/// An endpoint was left after more than 50 passes that did not improve.
+pub const ENDPOINT_STUCK: Code = Code::note("OPT0125");
+/// No driver of the worst path of an endpoint has a move.
+pub const ENDPOINT_NO_MOVE: Code = Code::note("OPT0126");
+/// A phase stopped on the fix rate.
+pub const FIX_RATE_STOP: Code = Code::note("OPT0127");
+/// Going back to the best state of the engine failed.
+pub const BACK_FAILED: Code = Code::error("OPT0123");
 /// The hold repair found no move.
 pub const HOLD_NO_MOVE: Code = Code::note("OPT0063");
 /// The hold repair stopped at its round limit with hold violations left.
@@ -237,6 +227,26 @@ pub const REBUFFER_NO_SITES: Code = Code::note("OPT0107");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: ENDPOINT_STUCK,
+        summary: "endpoint left after passes that did not improve",
+        explanation: "The setup repair left an endpoint because 51 passes in a row did not raise the worst slack (nor the slack of the endpoint at an equal worst slack). The design went back to the last pass that did. The message gives the count of such endpoints and the first. Severity: note.",
+    },
+    CodeInfo {
+        code: ENDPOINT_NO_MOVE,
+        summary: "endpoint with no move",
+        explanation: "No driver on the worst path of an endpoint has a move: the stage is clock, fixed, not described, or no move of the sequence applies or is legal. The endpoint is left. The message gives the count of such endpoints and the first. Severity: note.",
+    },
+    CodeInfo {
+        code: FIX_RATE_STOP,
+        summary: "setup repair stopped on the fix rate",
+        explanation: "After 1000 passes the total negative slack improved by less than the threshold share of its start over 100 passes, at two checks in a row. The threshold starts at 0.0001 and doubles every 1000 passes. The phase ends. The message gives the pass and the rate. Severity: note.",
+    },
+    CodeInfo {
+        code: BACK_FAILED,
+        summary: "engine could not go back to its best state",
+        explanation: "The step of the optimisation engine had to take the journal back to its best mark and the database refused. The message gives the database error. Severity: error.",
+    },
     CodeInfo {
         code: NO_BUFFER,
         summary: "no usable buffer",
@@ -571,46 +581,6 @@ pub const CODES: &[CodeInfo] = &[
                       units. Severity: note.",
     },
     CodeInfo {
-        code: PASS_LIMIT,
-        summary: "timing repair stopped at the pass limit",
-        explanation: "`opt.repair_timing` made `opt.repair_timing.passes` passes and setup violations are left. The message gives the limit, the worst slack, the total negative slack and the violating endpoints left. Raise the knob to let it continue. Severity: warning.",
-    },
-    CodeInfo {
-        code: BATCH_UNDONE,
-        summary: "timing repair batch undone",
-        explanation: "A batch of moves of the total phase of `opt.repair_timing` was taken back: the total negative slack was not strictly better or the worst slack was lower. The batch is tried again in halves, as often as `2 * ceil(log2(n)) + 1` judgements allow for a batch of n moves. The message gives the figures before and after and the number of moves. Severity: note.",
-    },
-    CodeInfo {
-        code: TOTAL_NO_MOVE,
-        summary: "timing repair found no move in the total phase",
-        explanation: "No stage of the worst paths of the violating endpoints has a move that gains by the stage estimate within the limits; the total phase and the cycle end (the command ends unless the cycle gained, `OPT0120`). The message gives the stages looked at and the stages left out as clock, sequential, fixed or port stages. Severity: note.",
-    },
-    CodeInfo {
-        code: WNS_PHASE_END,
-        summary: "timing repair worst-slack phase ended",
-        explanation: "The worst-slack phase of `opt.repair_timing` ended: every endpoint below the margin is fixed or given up (`OPT0115`), or the pass budget of the phase (`opt.repair_timing.stage_budget` passes per stage of the first path) is spent. The message gives the passes made and the endpoints given up for no gain or for no move. The total phase follows. Severity: note.",
-    },
-    CodeInfo {
-        code: TOTAL_PATIENCE,
-        summary: "timing repair total phase stopped: no gain",
-        explanation: "The total phase of `opt.repair_timing` kept `opt.repair_timing.total_patience` batches in a row without a gain in the total negative slack and stopped. The cycle ends (the command ends unless the cycle gained, `OPT0120`). Severity: note.",
-    },
-    CodeInfo {
-        code: ENDPOINT_GIVEN_UP,
-        summary: "timing repair gave up an endpoint",
-        explanation: "The worst-slack phase of `opt.repair_timing` gave up an endpoint: `opt.repair_timing.endpoint_patience` passes in a row did not improve it, or no stage of its worst path has a move left. The best state of the endpoint is put back. The message gives the reason, the passes and the slack. Severity: note.",
-    },
-    CodeInfo {
-        code: CYCLE_RESTART,
-        summary: "timing repair starts another cycle",
-        explanation: "A cycle of `opt.repair_timing` (the worst-slack phase and the total phase) ended and its figures are strictly better than at its start (the total negative slack, then the worst slack): the endpoints given up, the pass budget of the worst-slack phase and the state of the total phase start again, and the passes go on from the design as it is. The command ends when a cycle gains nothing, at `opt.repair_timing.passes` or when no endpoint is below the margin. The message gives the cycle, the passes so far and the figures at its start and end. Severity: note.",
-    },
-    CodeInfo {
-        code: ROUND_HOLD_ENDPOINTS,
-        summary: "timing repair round undone: hold endpoints got worse",
-        explanation: "A round of `opt.repair_timing` improved setup but was taken back, with no other round, because at least one hold endpoint had a slack below zero and below its slack at the start of the command (a new violation, or a violation made worse; a violation that is not worse and a positive slack that stays at or above zero never count, and there is no tolerance). The message gives the count of those endpoints and the worst slack among them, and the row of the round has both. The phase ends. Severity: note.",
-    },
-    CodeInfo {
         code: HOLD_ROUND_SETUP,
         summary: "hold repair round undone: setup endpoints got worse",
         explanation: "A round of `opt.repair_timing` with `mode = \"hold\"` improved hold but was taken back, with no other round, because at least one setup endpoint had a slack below zero and below its slack at the start of the command (a new violation or a worse one; a setup violation that is not worse never counts, and there is no tolerance). The message gives the count of those endpoints and the worst slack among them, and the row of the round has both. The command goes on to the removal of surplus hold buffers. Severity: note.",
@@ -678,7 +648,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: MAX_ROUNDS_MODE,
         summary: "max_rounds is for the hold mode",
-        explanation: "The parameter `max_rounds` of `opt.repair_timing` is given with `mode = \"setup\"`, which reads `opt.repair_timing.passes` only. Leave it out, or set `mode = \"hold\"`. Severity: error.",
+        explanation: "The parameter `max_rounds` of `opt.repair_timing` is given with `mode = \"setup\"`, which has no round limit. Leave it out, or set `mode = \"hold\"`. Severity: error.",
     },
     CodeInfo {
         code: NEGATIVE_RIPPLE,
@@ -724,11 +694,6 @@ pub const CODES: &[CodeInfo] = &[
         code: TAKE_BACK_ILLEGAL,
         summary: "placement after the resizes were taken back is not legal",
         explanation: "After `opt.repair_timing` took back resizes of cells that moved too far (`OPT0053`) and placed the rest again, the whole placement was not legal. The message gives the summary of the check. The command takes back all its commits. Severity: error.",
-    },
-    CodeInfo {
-        code: PASS_MOVE_TOO_FAR,
-        summary: "a pass undone: its placement moved a resized cell too far",
-        explanation: "With `legalize_changed` and `opt.repair_timing.max_move_um` above 0, a pass of the setup mode of `opt.repair_timing` placed the cells it resized, and at least one of them moved farther than that bound (rectilinear). The pass is undone, its resizes and its placement, and the next pass goes on from the state before it. The message gives the round, the count of such cells and the bound; the output counts them in `reverted`. Severity: note.",
     },
     CodeInfo {
         code: PASS_START_ILLEGAL,
@@ -815,6 +780,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 104);
+        assert_eq!(CODES.len(), 99);
     }
 }

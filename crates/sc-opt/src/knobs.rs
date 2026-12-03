@@ -88,40 +88,16 @@ sc_api::knobs! {
         setup_margin: f64 = 11.9, range(0.0, 1.0e12), measured("ibex.minimal, cvfpu.fp32_fma and serial_link.default at five periods each: endpoints within 2 percent of the period, our slack less the judge slack less the median of its run, 95th percentile 11.9 ps; see the design page"), experimental, semantic;
         /// The most rounds of the hold mode (its `max_rounds` default).
         hold_rounds: i64 = 40, range(1, 100_000), proposed, experimental, semantic;
-        /// Whether a pass may move the loads with slack of a driver behind a new buffer (a split);
-        /// not in a step with `legalize_changed`.
-        split_load: bool = true, any, measured("leave-one-out on ibex.minimal and cvfpu.fp32_fma at their reference periods, see the design page"), experimental, semantic;
-        /// Whether a pass may trade the nets of two input pins of the same function of a driver
-        /// so that the signal of the path takes the faster pin (also in a step with
-        /// `legalize_changed`: a swap moves no cell).
-        swap_pins: bool = true, any, measured("on against off on ibex.minimal and cvfpu.fp32_fma at their reference periods, the full arm: a shorter period on both; in the step after detailed placement on ibex.minimal 8000 ps, see the design page"), experimental, semantic;
-        /// Whether the driver of a stage may be a sequential cell (the output of a flop on the
-        /// path); its clock pin is not part of the stage. Off: on against off it gave a longer period
-        /// on ibex.minimal and the same on cvfpu.fp32_fma (see the design page).
-        size_sequential: bool = false, any, measured("leave-one-out on ibex.minimal and cvfpu.fp32_fma at their reference periods, see the design page"), experimental, semantic;
-        /// The most passes of the setup mode, over both phases (a pass is one commit and its
-        /// judgement).
-        passes: i64 = 2000, range(1, 1_000_000), measured("ibex.minimal and cvfpu.fp32_fma at their reference periods: 2000 and 4000 give the same result, the loop stops by itself before it; see the design page"), experimental, semantic;
-        /// The most passes of the worst-slack phase per stage of the worst path of its first
-        /// pass: the total budget of the phase follows the path, not the design.
-        stage_budget: i64 = 20, range(1, 100_000), measured("ibex.minimal and cvfpu.fp32_fma at their reference periods: 20 gives a shorter period than 10 on both and no more area; 40 gives the same as 20 on cvfpu.fp32_fma; see the design page"), experimental, semantic;
-        /// An endpoint of the worst-slack phase is given up after this many passes in a row
-        /// that do not improve it; the best state of the endpoint is put back. The limit
-        /// `decreasing_slack_max_passes_` of the setup policy of the reference resizer.
-        endpoint_patience: i64 = 50, range(1, 100_000), literature("openroad-rsz-setup-code"), experimental, semantic;
-        /// The total phase stops after this many kept batches in a row without a gain in the
-        /// total. Our own phase (the reference has none); the value is the endpoint limit.
-        total_patience: i64 = 50, range(1, 100_000), measured("ibex.minimal and cvfpu.fp32_fma at their reference periods: 5, 50 and 200 give the same result; see the design page"), experimental, semantic;
-        /// How far in ps an endpoint may end below its floor in the do-no-harm guards of both
-        /// modes: the floor of a setup or hold endpoint is the lower of its slack at the start of
+        /// How far in ps an endpoint may end below its floor in the do-no-harm guards of the hold
+        /// mode: the floor of a setup or hold endpoint is the lower of its slack at the start of
         /// the command and zero. A new buffer or a resize shifts the load on the other sinks of a
         /// net, and the endpoints behind them, by 0.00002 to 5 ps (measured on `ibex.minimal`
         /// and `ibex.full`); with 0 every such shift undoes the round. The default is a decision
         /// of the owner, not a published value. A negative value is `OPT0070`.
         ripple_ps: f64 = 0.5, range(-1.0e12, 1.0e12), proposed, experimental, semantic;
         /// With `legalize_changed`, a resized cell that the placement moves farther than this
-        /// many um (rectilinear) does not stay: in the setup mode its pass is undone, in the hold
-        /// mode it gets its original cell back at its original place. 0 is off: no resize is
+        /// many um (rectilinear) does not stay: in the hold mode it gets its original cell back at
+        /// its original place. 0 is off: no resize is
         /// taken back.
         max_move_um: f64 = 0.0, range(0.0, 1.0e9), measured("ibex.minimal sky130: taking a resize back loses more timing than the move, see the design page"), experimental, semantic;
     }

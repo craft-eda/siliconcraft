@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use crate::buffers::{Buf, cells_of};
 use crate::plan::{BufferPlan, NetRef as PlanNet, NewBuffer, PinMove};
 use crate::setup::{
-    Candidate, CellData, Cells, Class, Dirs, Env, FanIn, Limits, NetRef, Next, PinData, Side, Sink,
+    Candidate, CellData, Cells, Class, Env, FanIn, Limits, NetRef, Next, PinData, Side, Sink,
     Stage, candidates,
 };
 use crate::swap::{SwapPlan, best_swap};
@@ -38,9 +38,6 @@ pub struct Reader<'a> {
     pub at: &'a dyn PlacementView,
     /// The fanout limit of a driver that has none from the constraints or the library.
     pub fallback: Option<f64>,
-    /// Whether the driver of a stage may be a sequential cell: the clock pin is then left out of
-    /// the stage (the clock is ideal before the clock tree), as is the stage in front of it.
-    pub sequential: bool,
 }
 
 /// What a read of stages starts from: the limit index and the driver inputs of the timer, and
@@ -54,12 +51,10 @@ pub struct Basis<'a> {
     libs: &'a LibSet,
     at: &'a dyn PlacementView,
     fallback: Option<f64>,
-    sequential: bool,
 }
 
 impl<'a> Basis<'a> {
-    /// The basis of the reads of `tr`: `fallback` is the fanout limit of a driver that has none,
-    /// `sequential` whether the driver of a stage may be a sequential cell.
+    /// The basis of the reads of `tr`: `fallback` is the fanout limit of a driver that has none.
     ///
     /// # Errors
     /// What the timer reports for the limits.
@@ -69,7 +64,6 @@ impl<'a> Basis<'a> {
         libs: &'a LibSet,
         at: &'a dyn PlacementView,
         fallback: Option<f64>,
-        sequential: bool,
     ) -> Result<Basis<'a>, Diagnostic> {
         let drc = tr.drc()?;
         Ok(Basis {
@@ -81,7 +75,6 @@ impl<'a> Basis<'a> {
             libs,
             at,
             fallback,
-            sequential,
         })
     }
 
@@ -96,7 +89,6 @@ impl<'a> Basis<'a> {
             libs: self.libs,
             at: self.at,
             fallback: self.fallback,
-            sequential: self.sequential,
         }
     }
 
@@ -138,7 +130,148 @@ pub struct Req {
     pub sink: usize,
 }
 
+/// An output pin of an instance with what an input slew change is judged by.
+#[derive(Clone, Copy, Debug)]
+pub struct OutPin {
+    /// The library cell of the instance.
+    pub cell: LibCellId,
+    /// The index of the pin among the pins of the cell.
+    pub lib_pin: u16,
+    /// The load on its net in fF.
+    pub load_ff: f64,
+    /// The worst setup slack at the pin in ps (infinity for none).
+    pub slack_ps: f64,
+}
+
+/// The room on the net in front of an input pin of an instance.
+#[derive(Clone, Copy, Debug)]
+pub struct InRoom {
+    /// The index of the pin among the pins of the cell.
+    pub lib_pin: u16,
+    /// The graph net in front of the pin.
+    pub flat: u32,
+    /// The load on the net in fF, as the timer has it.
+    pub load_ff: f64,
+    /// The capacitance limit of the driver of the net in fF.
+    pub limit_ff: f64,
+}
+
 impl Reader<'_> {
+    /// The worst late slack in ps through the output pins of `inst`; infinity when it has none
+    /// that is timed.
+    #[must_use]
+    pub fn inst_slack(&self, inst: InstId) -> f64 {
+        let mut worst = f64::INFINITY;
+        for q in self.design.pins_of(inst) {
+            let Some(lp) = self.tr.leaf_pin(sc_timing::Scenario(0), q, self.at) else {
+                continue;
+            };
+            if self.direction(lp.cell, lp.lib_pin) != Some(PinDirection::Output) {
+                continue;
+            }
+            if let Some(s) = self.tr.slack(VertexId(lp.vertex), El::Late) {
+                worst = worst.min(s[0].min(s[1]));
+            }
+        }
+        worst
+    }
+
+    /// The load and the limit of the net in front of each data input pin of `inst`, read as a
+    /// stage in front of that pin is (`replacementPreservesMaxCap` reads the same figures). A
+    /// pin on a clock or ideal net, or on a net the timer cannot describe, has none.
+    ///
+    /// # Errors
+    /// What the stage model reports.
+    pub fn in_rooms(&self, inst: InstId, calc: &StageCalc<'_>) -> Result<Vec<InRoom>, Diagnostic> {
+        let mut out = Vec::new();
+        for q in self.design.pins_of(inst) {
+            let Some(lp) = self.tr.leaf_pin(sc_timing::Scenario(0), q, self.at) else {
+                continue;
+            };
+            if self.direction(lp.cell, lp.lib_pin) != Some(PinDirection::Input) {
+                continue;
+            }
+            let Some(f) = (*self.design.pins.net.get(q.raw())).and_then(|n| self.tr.flat_net(n))
+            else {
+                continue;
+            };
+            if !matches!(self.tr.net_kind(f), NetKind::Data) {
+                continue;
+            }
+            let (Some(ns), Some(nl)) = (
+                self.drc.net_stage(f, self.at),
+                self.drc.net_limits(self.ix, f),
+            ) else {
+                continue;
+            };
+            let (Some(at), Some((port, cell, out_pin, lim))) = (ns.at, self.driver_of(f, &ns, &nl))
+            else {
+                continue;
+            };
+            let detail = match port {
+                Some(p) => self.tr.port_stage_detail(
+                    sc_timing::Scenario(0),
+                    p,
+                    at,
+                    &ns.sinks,
+                    !self.tr.has_wire_model(),
+                )?,
+                None => {
+                    Some(calc.driver_stage_detail(cell, out_pin, nl.driver.0, at, &ns.sinks)?)
+                }
+            };
+            if let Some(d) = detail {
+                out.push(InRoom {
+                    lib_pin: lp.lib_pin,
+                    flat: f,
+                    load_ff: d.est().load_ff,
+                    limit_ff: lim.max_cap_ff,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The output pins of `inst` with their cell, load and slack: what an estimate of a changed
+    /// input slew of the instance reads. A pin on a net the timer cannot describe is left out.
+    ///
+    /// # Errors
+    /// What the stage model reports.
+    pub fn out_pins(&self, inst: InstId, calc: &StageCalc<'_>) -> Result<Vec<OutPin>, Diagnostic> {
+        let mut out = Vec::new();
+        for q in self.design.pins_of(inst) {
+            let Some(lp) = self.tr.leaf_pin(sc_timing::Scenario(0), q, self.at) else {
+                continue;
+            };
+            if self.direction(lp.cell, lp.lib_pin) != Some(PinDirection::Output) {
+                continue;
+            }
+            let slack = self
+                .tr
+                .slack(VertexId(lp.vertex), El::Late)
+                .map_or(f64::INFINITY, |s| s[0].min(s[1]));
+            let load_ff = (*self.design.pins.net.get(q.raw()))
+                .and_then(|n| self.tr.flat_net(n))
+                .and_then(|f| {
+                    let ns = self.drc.net_stage(f, self.at)?;
+                    let nl = self.drc.net_limits(self.ix, f)?;
+                    let at = ns.at?;
+                    let (port, cell, pin, _) = self.driver_of(f, &ns, &nl)?;
+                    port.is_none().then_some(())?;
+                    calc.driver_stage_detail(cell, pin, nl.driver.0, at, &ns.sinks)
+                        .ok()
+                        .map(|d| d.est().load_ff)
+                });
+            out.push(OutPin {
+                cell: lp.cell,
+                lib_pin: lp.lib_pin,
+                load_ff: load_ff.unwrap_or(0.0),
+                slack_ps: slack,
+            });
+        }
+        Ok(out)
+    }
+
     /// The direction of the library pin `pin` of `cell`.
     fn direction(&self, cell: LibCellId, pin: u16) -> Option<PinDirection> {
         self.libs
@@ -235,6 +368,8 @@ pub struct Extra {
     pub side_generic: Vec<GenericLimits>,
     /// The pin of each load of the net, parallel to `Stage::sinks` (what a split moves).
     pub sink_pins: Vec<Option<sc_core::id::PinId>>,
+    /// The graph vertex of each load, parallel to `Stage::sinks`.
+    pub sink_vertex: Vec<u32>,
     /// The input pins of the driver (what a swap trades).
     pub in_pins: Vec<InPin>,
     /// The data pin of a flop with the slews its setup time is read at.
@@ -287,9 +422,6 @@ impl Reader<'_> {
             return Read::Shape;
         };
         let seq = self.libs.master(out.cell).seq.is_some();
-        if seq && !self.sequential {
-            return Read::Left(Class::Sequential);
-        }
         if *d.insts.status.get(inst.raw()) == PlaceStatus::Fixed {
             return Read::Left(Class::Fixed);
         }
@@ -404,6 +536,7 @@ impl Reader<'_> {
             .iter()
             .map(|&v| self.tr.vertex_pin(VertexId(v)))
             .collect();
+        let sink_vertex = ns.sink_vertex.clone();
         let setup = seq
             .then(|| data_pin(self.libs.master(out.cell)))
             .flatten()
@@ -454,6 +587,7 @@ impl Reader<'_> {
                 fan_generic,
                 side_generic,
                 sink_pins,
+                sink_vertex,
                 in_pins,
                 setup,
             },
@@ -754,18 +888,16 @@ impl Cells for StageCells<'_> {
 }
 
 /// What [`stage_moves`] reads a stage with. `bufs` (with their `widths`) are the buffers a split
-/// may use, none for no split; `swapped` is the instances a swap was proposed for (a swap is made
-/// once), `None` for no swap.
+/// may use, none for no split; `swap` whether the best swap of the path pin is read.
 pub struct StageIn<'a> {
     pub rd: &'a Reader<'a>,
     pub model: &'a dyn StageModel,
     pub sizes: &'a Sizes,
     pub bufs: &'a [Buf],
     pub widths: &'a [u32],
-    pub dirs: &'a Dirs,
     pub limit_share: f64,
     pub site_um2: f64,
-    pub swapped: Option<&'a BTreeSet<InstId>>,
+    pub swap: bool,
 }
 
 /// A stage of a path with its moves: every resize and split with a positive estimated gain, best
@@ -806,10 +938,11 @@ pub fn stage_moves(
         split_margin_ps: 0.0,
         site_um2: i.site_um2,
     };
-    let candidates = candidates(&stage, &env, i.dirs)?;
-    let swap = match i.swapped {
-        Some(done) if !done.contains(&stage.inst) => best_swap(&env, rd.libs, &stage, &extra)?,
-        _ => None,
+    let candidates = candidates(&stage, &env)?;
+    let swap = if i.swap {
+        best_swap(&env, rd.libs, &stage, &extra)?
+    } else {
+        None
     };
     Ok(Read::Stage(Box::new(StageMoves {
         stage,

@@ -7,9 +7,8 @@ use sc_core::geom::Point;
 use sc_core::id::{InstId, LibCellId, NetId, PortId};
 use sc_db::LibSet;
 use sc_opt::setup::{
-    AREA_UNIT, Candidate, CellData, Cells, Class, Dir, Dirs, Env, FanIn, FanLoad, Kind, Limits,
-    Move, NetRef, Next, PinData, Shares, Side, Sink, Stage, best, candidates, rank, score,
-    swap_loads,
+    AREA_UNIT, Candidate, CellData, Cells, Class, Dir, Env, FanIn, FanLoad, Kind, Limits, Move,
+    NetRef, Next, PinData, Shares, Side, Sink, Stage, candidates, rank, score, swap_loads,
 };
 
 use crate::common::{cell, libset};
@@ -340,7 +339,7 @@ fn upsize_gain_includes_the_fanin_and_the_score_is_gain_per_area() {
     let f = fix(Limits::NONE, &[]);
     let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
     s.fanin = Some(fanin(&f.libs, 1.0));
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     assert_eq!(c.len(), 1);
     let c = &c[0];
     assert_eq!(resize(c), (cell(&f.libs, "INV2"), Dir::Up));
@@ -352,9 +351,6 @@ fn upsize_gain_includes_the_fanin_and_the_score_is_gain_per_area() {
     assert_eq!(c.score, 4000 * 1024 / 3072);
     assert_eq!(c.score, score(c.gain_fs, c.area_fp));
     assert_eq!(c.stage, 7);
-    assert_eq!(c.claims.inst, InstId::new(5));
-    assert_eq!(c.claims.write_nets, [NetId::new(3)]);
-    assert_eq!(c.claims.read_nets, [NetId::new(1), NetId::new(2)]);
 }
 
 #[test]
@@ -372,7 +368,7 @@ fn the_gain_is_read_on_the_edge_of_the_path() {
         let mut fi = fanin(&f.libs, 1.0);
         fi.edge = fan_edge;
         s.fanin = Some(fi);
-        candidates(&s, &f.env(), &Dirs::new()).unwrap()[0].gain_fs
+        candidates(&s, &f.env()).unwrap()[0].gain_fs
     };
     // Rising: the 4 ps of the test above. Falling at the stage, rising in front: 3 * 10 ps of
     // the stage less the 6 ps of the fan-in. Both falling: 3 times the rising gain. No edge: the
@@ -398,32 +394,12 @@ fn downsize_wins_through_the_fanin_and_the_no_flip_rule_stops_it() {
     // 3 fF less on the path pin: load 5 -> 3, 20 -> 14 ps (gain 6 ps).
     let mut s = stage(&f.libs, "INV2", vec![sink(1.0, -10.0)]);
     s.fanin = Some(fanin(&f.libs, 3.0));
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     assert_eq!(c.len(), 1);
     assert_eq!(resize(&c[0]), (cell(&f.libs, "INV1"), Dir::Down));
     assert_eq!(c[0].gain_fs, 7000);
     assert_eq!(c[0].area_fp, -2 * AREA_UNIT);
     assert_eq!(c[0].score, 7000);
-    let mut d = Dirs::new();
-    d.record(s.inst, Dir::Up);
-    assert_eq!(candidates(&s, &f.env(), &d).unwrap(), []);
-    // The same direction stays allowed, another instance is free.
-    let mut d = Dirs::new();
-    d.record(s.inst, Dir::Down);
-    assert_eq!(candidates(&s, &f.env(), &d).unwrap().len(), 1);
-    let mut d = Dirs::new();
-    d.record(InstId::new(99), Dir::Up);
-    assert_eq!(candidates(&s, &f.env(), &d).unwrap().len(), 1);
-}
-
-#[test]
-fn the_no_flip_rule_blocks_the_upsize_after_a_downsize() {
-    let f = fix(Limits::NONE, &[]);
-    let s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap().len(), 1);
-    let mut d = Dirs::new();
-    d.record(s.inst, Dir::Down);
-    assert_eq!(candidates(&s, &f.env(), &d).unwrap(), []);
 }
 
 #[test]
@@ -435,14 +411,14 @@ fn a_candidate_stays_within_the_share_of_the_limits() {
     };
     let f = fix(lim, &[]);
     let s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    assert_eq!(candidates(&s, &f.env()).unwrap(), []);
     // 13.5 fF * 0.9 = 12.15 fF holds it.
     let lim = Limits {
         max_cap_ff: 13.5,
         ..Limits::NONE
     };
     let f = fix(lim, &[]);
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap().len(), 1);
+    assert_eq!(candidates(&s, &f.env()).unwrap().len(), 1);
 }
 
 #[test]
@@ -450,24 +426,19 @@ fn a_restricted_driver_only_becomes_a_listed_cell() {
     let f = fix(Limits::NONE, &[]);
     let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
     s.restrict = Some(vec![cell(&f.libs, "INV1")]);
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    assert_eq!(candidates(&s, &f.env()).unwrap(), []);
     s.restrict = Some(vec![cell(&f.libs, "INV1"), cell(&f.libs, "INV2")]);
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap().len(), 1);
+    assert_eq!(candidates(&s, &f.env()).unwrap().len(), 1);
 }
 
 #[test]
 fn only_a_data_stage_has_candidates() {
     let f = fix(Limits::NONE, &["BUF1"]);
     let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0), sink(10.0, 100.0)]);
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap().len(), 2);
-    for class in [Class::Clock, Class::Sequential, Class::Fixed, Class::Port] {
+    assert_eq!(candidates(&s, &f.env()).unwrap().len(), 2);
+    for class in [Class::Clock, Class::Fixed, Class::Port] {
         s.class = class;
-        assert_eq!(
-            candidates(&s, &f.env(), &Dirs::new()).unwrap(),
-            [],
-            "{class:?}"
-        );
-        assert!(best(&s, &f.env(), &Dirs::new()).unwrap().is_none());
+        assert_eq!(candidates(&s, &f.env()).unwrap(), [], "{class:?}");
     }
 }
 
@@ -486,7 +457,7 @@ fn split_moves_the_slack_rich_sinks_behind_a_buffer_and_ranks_below_the_resize()
             sink(10.0, -8.0),
         ],
     );
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     assert_eq!(c.len(), 2);
     // Resize: load 34: INV1 78 ps, INV2 46 ps: gain 32 ps, 2 sites: 32000 * 1024 / 3072.
     assert_eq!(resize(&c[0]), (cell(&f.libs, "INV2"), Dir::Up));
@@ -503,7 +474,7 @@ fn split_moves_the_slack_rich_sinks_behind_a_buffer_and_ranks_below_the_resize()
     assert_eq!(c[1].gain_fs, 38000);
     assert_eq!(c[1].area_fp, 8 * AREA_UNIT);
     assert_eq!(c[1].score, 38000 * 1024 / (9 * 1024));
-    assert_eq!(best(&s, &f.env(), &Dirs::new()).unwrap().unwrap(), c[0]);
+    assert_eq!(candidates(&s, &f.env()).unwrap()[0], c[0]);
 }
 
 #[test]
@@ -516,12 +487,12 @@ fn split_respects_the_limits_of_the_buffer() {
         "INV1",
         vec![sink(4.0, -10.0), sink(10.0, 100.0), sink(10.0, 100.0)],
     );
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     assert_eq!(c.len(), 1);
     assert_eq!(c[0].mv.kind(), Kind::Resize);
     // With room the split is there.
     f.buffers[0] = bufcell(&f.libs, "BUF1", 30.0);
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     assert_eq!(c.len(), 2);
     assert_eq!(c[1].mv.kind(), Kind::Split);
 }
@@ -530,9 +501,9 @@ fn split_respects_the_limits_of_the_buffer() {
 fn a_cell_without_a_delay_is_not_proposed() {
     let mut f = fix(Limits::NONE, &[]);
     let s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap().len(), 1);
+    assert_eq!(candidates(&s, &f.env()).unwrap().len(), 1);
     f.model.no_arc = Some(cell(&f.libs, "INV2"));
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    assert_eq!(candidates(&s, &f.env()).unwrap(), []);
 }
 
 #[test]
@@ -544,12 +515,12 @@ fn a_slew_above_the_share_of_the_limit_is_refused() {
     };
     let f = fix(lim, &[]);
     let s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    assert_eq!(candidates(&s, &f.env()).unwrap(), []);
     // The transition limit of the sinks counts as well.
     let f = fix(Limits::NONE, &[]);
     let mut s = s;
     s.sink_trans_ps = 13.0;
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    assert_eq!(candidates(&s, &f.env()).unwrap(), []);
 }
 
 #[test]
@@ -557,10 +528,10 @@ fn a_larger_input_pin_must_not_break_the_fanin_net() {
     let f = fix(Limits::NONE, &[]);
     let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
     s.fanin = Some(fanin(&f.libs, 1.0));
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap().len(), 1);
+    assert_eq!(candidates(&s, &f.env()).unwrap().len(), 1);
     // The fan-in net would carry 5 fF, a slew of 5 ps; its sinks allow 5 ps * 0.9 only.
     s.fanin.as_mut().unwrap().sink_trans_ps = 5.0;
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    assert_eq!(candidates(&s, &f.env()).unwrap(), []);
 }
 
 #[test]
@@ -568,7 +539,7 @@ fn a_moved_sink_must_survive_the_delay_of_the_buffer() {
     let f = fix(Limits::NONE, &["BUF1"]);
     // Above the path slack plus the margin (-10 + 5), but the buffer adds 5 + 3 * 10 = 35 ps.
     let s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0), sink(10.0, 0.0)]);
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     assert!(c.iter().all(|c| c.mv.kind() == Kind::Resize));
     assert_eq!(c.len(), 1);
 }
@@ -583,7 +554,7 @@ fn the_buffer_of_a_split_sits_at_the_centroid_of_its_sinks() {
     );
     s.sinks[1].at = Point { x: 10, y: 20 };
     s.sinks[2].at = Point { x: 30, y: 40 };
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     let Move::Split { at, .. } = c.iter().find(|c| c.mv.kind() == Kind::Split).unwrap().mv else {
         panic!("a split");
     };
@@ -596,7 +567,7 @@ fn rank_breaks_the_last_tie_by_instance() {
     let mk = |i: u32| {
         let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
         s.inst = InstId::new(i);
-        best(&s, &f.env(), &Dirs::new()).unwrap().unwrap()
+        candidates(&s, &f.env()).unwrap().remove(0)
     };
     let (a, b) = (mk(2), mk(9));
     assert_eq!(a.score, b.score);
@@ -611,7 +582,7 @@ fn equal_scores_break_by_kind_then_cell_then_instance() {
     f.buffers[0].area_um2 = 2.0;
     // Make both buffers drive the same: the stage figures do not depend on the buffer output.
     let s = stage(&f.libs, "INV2", vec![sink(4.0, -10.0), sink(10.0, 100.0)]);
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     let cells: Vec<_> = c
         .iter()
         .filter_map(|c| match c.mv {
@@ -647,7 +618,7 @@ fn candidates_do_not_depend_on_the_visiting_order() {
         // The visiting order of `threads` workers that each take every `threads`-th stage.
         for t in 0..threads {
             for i in (t..stages.len()).step_by(threads) {
-                out[i] = Some(candidates(&stages[i], &env, &Dirs::new()).unwrap());
+                out[i] = Some(candidates(&stages[i], &env).unwrap());
             }
         }
         out.into_iter().map(Option::unwrap).collect()
@@ -672,7 +643,7 @@ fn a_resize_reports_the_shares_of_the_fanin_limits_it_uses() {
         ..Limits::NONE
     };
     s.fanin = Some(fi);
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     assert_eq!(c.len(), 1);
     let FanLoad {
         driver,
@@ -692,7 +663,7 @@ fn a_resize_reports_the_shares_of_the_fanin_limits_it_uses() {
     );
     // A stage without a fan-in has none.
     s.fanin = None;
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     assert_eq!(c[0].fanin, []);
 }
 
@@ -733,13 +704,13 @@ fn a_larger_input_pin_must_not_break_the_net_of_a_side_input() {
     // The side net carries 1 + 2 = 3 fF now and 3 + 2 = 5 fF with the INV2 pin (3 fF); at the
     // share 0.9 a limit of 10 fF allows 9 fF, a limit of 5 fF allows 4.5 fF.
     s.sides = vec![side(&f.libs, 1.0, 10.0)];
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     assert_eq!(c.len(), 1);
     let l = c[0].fanin[0];
     assert_eq!(l.driver, 4);
     assert!((l.before.cap - 3.0 / 9.0).abs() < 1e-12 && (l.after.cap - 5.0 / 9.0).abs() < 1e-12);
     s.sides = vec![side(&f.libs, 1.0, 5.0)];
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    assert_eq!(candidates(&s, &f.env()).unwrap(), []);
 }
 
 #[test]
@@ -753,7 +724,7 @@ fn a_side_net_over_its_limits_does_not_block_a_resize_that_does_not_load_it_more
     // The fan-in (path pin 3 fF) gains 6 ps from the smaller pin, so the downsize wins.
     s.fanin = Some(fanin(&f.libs, 3.0));
     s.sides = vec![side(&f.libs, 3.0, 3.0)];
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     assert_eq!(c.len(), 1, "{c:?}");
     assert_eq!(resize(&c[0]), (cell(&f.libs, "INV1"), Dir::Down));
     let l = c[0].fanin[1];
@@ -771,11 +742,11 @@ fn the_pins_tied_to_the_path_net_count() {
     };
     s.fanin = Some(fi.clone());
     // The net carries 3 fF; the INV2 pin makes it 5 fF, within 5.4 fF.
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap().len(), 1);
+    assert_eq!(candidates(&s, &f.env()).unwrap().len(), 1);
     // A second pin of the driver on the net (the 2 fF sink) takes 3 fF as well: 6 fF, over 5.4.
     fi.ties = vec![(1, 1)];
     s.fanin = Some(fi);
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    assert_eq!(candidates(&s, &f.env()).unwrap(), []);
 }
 
 #[test]
@@ -785,9 +756,9 @@ fn a_larger_pin_must_meet_the_transition_limit_of_the_new_cell_on_a_side_net() {
     let mut f = fix(Limits::NONE, &[]);
     let mut s = stage(&libs, "INV1", vec![sink(4.0, -10.0); 3]);
     s.sides = vec![side(&libs, 1.0, f64::INFINITY)];
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap().len(), 1);
+    assert_eq!(candidates(&s, &f.env()).unwrap().len(), 1);
     f.lib.data[1].1.in_max_trans_ps = 5.0;
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    assert_eq!(candidates(&s, &f.env()).unwrap(), []);
 }
 
 #[test]
@@ -803,10 +774,10 @@ fn an_input_port_that_drives_the_path_net_or_a_side_net_is_held_to_its_limits() 
         ..Limits::NONE
     };
     s.fanin = Some(fi.clone());
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    assert_eq!(candidates(&s, &f.env()).unwrap(), []);
     fi.limits.max_cap_ff = 10.0;
     s.fanin = Some(fi);
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     // A port gives no delay, so the gain is the stage's own: 10 ps.
     assert_eq!((c.len(), c[0].gain_fs), (1, 10_000));
     // The same on a side net.
@@ -814,7 +785,7 @@ fn an_input_port_that_drives_the_path_net_or_a_side_net_is_held_to_its_limits() 
     let mut sd = side(&f.libs, 1.0, 5.0);
     sd.port = Some(PortId::new(1));
     s.sides = vec![sd];
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    assert_eq!(candidates(&s, &f.env()).unwrap(), []);
 }
 
 #[test]
@@ -884,7 +855,7 @@ fn the_data_pin_of_a_flop_counts_in_the_gain_of_a_larger_cell() {
         let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
         s.sides = vec![side(&f.libs, 1.0, 100.0)];
         s.setup_pin = pin;
-        candidates(&s, &f.env(), &Dirs::new()).unwrap()[0].gain_fs
+        candidates(&s, &f.env()).unwrap()[0].gain_fs
     };
     // Load 12 fF: INV1 34 ps, INV2 24 ps, 10 ps. The side BUF1 net carries 1 + 2 = 3 fF now and
     // 3 + 2 = 5 fF with the INV2 pin: 14 ps to 20 ps, a loss of 6 ps. The setup time falls from
@@ -924,7 +895,7 @@ fn the_gain_counts_the_slew_the_stage_behind_the_path_sink_gets() {
         if next {
             s.next = Some(next_stage(&f.libs));
         }
-        candidates(&s, &f.env(), &Dirs::new()).unwrap()[0].gain_fs
+        candidates(&s, &f.env()).unwrap()[0].gain_fs
     };
     // Load 12 fF: INV1 34 ps and a slew of 24 ps, INV2 24 ps and 12 ps: 10 ps. The stage behind
     // reads 12 ps less at its path pin, half of it in delay: 6 ps more.
@@ -941,10 +912,7 @@ fn a_port_in_front_of_the_path_pin_counts_its_own_delay() {
     fi.port = Some(PortId::new(0));
     s.fanin = Some(fi);
     // The port drives 1 + 2 = 3 fF now and 3 + 2 = 5 fF with the INV2 pin: 1 ps more.
-    assert_eq!(
-        candidates(&s, &f.env(), &Dirs::new()).unwrap()[0].gain_fs,
-        9_000
-    );
+    assert_eq!(candidates(&s, &f.env()).unwrap()[0].gain_fs, 9_000);
 }
 
 #[test]
@@ -966,7 +934,7 @@ fn the_buffer_of_a_split_is_timed_at_the_slew_of_its_own_pin() {
     // buffer pin 13 ps. The buffer has 6 + 2 + 13 = 21 ps (35 at the worst slew). The driver goes
     // from 36 ps (13 fF) to 34 ps, so the moved sinks are 19 ps later, within the 25 ps they
     // have; at the worst slew the buffer alone is 30 ps.
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     let split = c.iter().find(|c| c.mv.kind() == Kind::Split).unwrap();
     assert_eq!(split.gain_fs, 2_000);
 }
@@ -978,7 +946,7 @@ fn a_moved_sink_pays_for_the_change_of_the_driver_stage_too() {
     // 35 ps: the moved sink ends 17 ps later and has 20 ps, where the buffer delay alone (35 ps)
     // would refuse it.
     let s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0), sink(10.0, 10.0)]);
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     assert!(c.iter().any(|c| c.mv.kind() == Kind::Split));
 }
 
@@ -993,7 +961,7 @@ fn the_setup_time_of_a_flop_is_read_at_the_slew_the_net_gives() {
     s.setup_pin = Some(1);
     // The side net has 3 fF (slew 3 ps) now and 5 fF (5 ps) with the INV2 pin: 10 ps stage gain,
     // 6 ps lost in front, the setup time 3 ps less and 1 ps more for the 2 ps of slew.
-    let g = candidates(&s, &f.env(), &Dirs::new()).unwrap()[0].gain_fs;
+    let g = candidates(&s, &f.env()).unwrap()[0].gain_fs;
     assert_eq!(g, 10_000 - 6_000 + 3_000 - 1_000);
 }
 
@@ -1012,7 +980,7 @@ fn fan_slack(other: f64) -> (Fix, Stage) {
 #[test]
 fn a_side_sink_of_the_fanin_with_room_leaves_the_gain_as_it_is() {
     let (f, s) = fan_slack(100.0);
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     assert_eq!(c.len(), 1);
     assert_eq!(c[0].gain_fs, 4000);
 }
@@ -1022,16 +990,17 @@ fn a_side_sink_of_the_fanin_that_ends_below_the_path_lowers_the_gain() {
     // The other sink has -2 ps and ends at -8 ps; the path ends at -6 ps. The worst slack goes
     // from -10 to -8 ps: 2 ps.
     let (f, s) = fan_slack(-2.0);
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     assert_eq!(c.len(), 1);
     assert_eq!(c[0].gain_fs, 2000);
 }
 
 #[test]
-fn a_resize_that_helps_its_path_but_breaks_a_side_sink_is_rejected() {
-    // The other sink has -9 ps and ends at -15 ps: the worst slack falls from -10 to -15 ps.
+fn a_resize_whose_side_loss_exceeds_its_path_gain_gets_no_proposal() {
+    // The other sink has -9 ps and ends at -15 ps: the estimate of the worst slack falls from -10
+    // to -15 ps, so the move has no positive gain and is not proposed.
     let (f, s) = fan_slack(-9.0);
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    assert_eq!(candidates(&s, &f.env()).unwrap(), []);
 }
 
 /// `INV2` drives a 1 fF path sink and a 4 fF other sink (load 5 fF), each with a wire delay of 2
@@ -1049,17 +1018,17 @@ fn down_slack(other: f64) -> (Fix, Stage) {
 #[test]
 fn a_downsize_that_slows_an_other_sink_with_room_keeps_its_gain() {
     let (f, s) = down_slack(100.0);
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     assert_eq!(c.len(), 1);
     assert_eq!(resize(&c[0]), (cell(&f.libs, "INV1"), Dir::Down));
     assert_eq!(c[0].gain_fs, 1000);
 }
 
 #[test]
-fn a_downsize_that_helps_its_path_but_breaks_an_other_sink_of_the_driver_is_rejected() {
+fn a_downsize_whose_loss_on_an_other_sink_exceeds_its_path_gain_gets_no_proposal() {
     // The other sink has the slack of the path and ends 5 ps later, though the path gains 1 ps.
     let (f, s) = down_slack(-10.0);
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    assert_eq!(candidates(&s, &f.env()).unwrap(), []);
 }
 
 #[test]
@@ -1070,7 +1039,7 @@ fn the_gain_of_the_stage_in_front_is_shared_by_the_other_sinks_of_the_driver() {
     f.model.wire_k = 2.0;
     let mut s = stage(&f.libs, "INV2", vec![sink(1.0, -10.0), sink(1.0, -10.0)]);
     s.fanin = Some(fanin(&f.libs, 3.0));
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     assert_eq!(c.len(), 1);
     assert!(c[0].gain_fs > 0, "{c:?}");
 }
@@ -1081,7 +1050,7 @@ fn an_upsize_does_not_lose_to_an_other_sink_of_the_driver_it_speeds_up() {
     // path leaves the gain as it is.
     let f = fix(Limits::NONE, &[]);
     let s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0), sink(4.0, -10.0)]);
-    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    let c = candidates(&s, &f.env()).unwrap();
     assert_eq!(c.len(), 1);
     assert_eq!(resize(&c[0]).1, Dir::Up);
     // 10 + 2 * 8 = 26 ps as `INV1`, 12 + 8 = 20 ps as `INV2`.
@@ -1096,12 +1065,9 @@ fn a_sink_of_a_side_input_net_counts_like_one_of_the_path_net() {
     sd.slack_ps = vec![-10.0, -9.0];
     s.sides = vec![sd];
     // The stage gains 10 ps, the other sink of the side net loses 6 ps (-9 to -15 ps).
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    assert_eq!(candidates(&s, &f.env()).unwrap(), []);
     s.sides[0].slack_ps = vec![-10.0, 50.0];
-    assert_eq!(
-        candidates(&s, &f.env(), &Dirs::new()).unwrap()[0].gain_fs,
-        10_000
-    );
+    assert_eq!(candidates(&s, &f.env()).unwrap()[0].gain_fs, 10_000);
 }
 
 #[test]

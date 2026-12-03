@@ -359,3 +359,42 @@ fn the_work_of_a_patch_follows_the_edits_not_the_design() {
     assert_eq!(seen[0].touched, 7);
     assert!(seen[0].rows <= 2 * seen[0].touched, "rows {}", seen[0].rows);
 }
+
+/// Going back to a mark undoes the patches since it on the index: the index is the one of the
+/// design at the mark, and no new one is built. Mutation: leave `on_back_to` as it was (drop the
+/// index) and `built` is 2.
+#[test]
+fn going_back_to_a_mark_undoes_the_patches_without_a_new_build() {
+    use sc_kernel::Rollback;
+    for seed in [3_u64, 11] {
+        let mut ds = design(60, 40, 4);
+        let libs = ds.w.libs.clone();
+        let sh = ds.shape();
+        let mut rng = Rng(seed);
+        let mut st = sc_opt::HierState::new(false, ds.w.db.snapshot().epoch);
+        let snap = ds.w.db.snapshot();
+        let h = st.get(snap.epoch, &snap.design, &libs).unwrap();
+        st.keep(h, snap.epoch);
+        st.on_mark(1);
+        let mark = ds.w.db.mark();
+        for round in 0..20 {
+            let before = ds.w.db.snapshot();
+            let h = st.get(before.epoch, &before.design, &libs).unwrap();
+            let delta = random_commit(&mut ds.w.db, &libs, &sh, &mut rng, round);
+            let after = ds.w.db.snapshot();
+            st.commit = Some((before.epoch, after.epoch, delta));
+            st.keep(h, before.epoch);
+        }
+        assert_eq!(st.built(), 1);
+        ds.w.db.back_to(mark).unwrap();
+        st.on_back_to(1, &ds.w.db);
+        let now = ds.w.db.snapshot();
+        let h = st.get(now.epoch, &now.design, &libs).unwrap();
+        assert_eq!(st.built(), 1, "seed {seed}: the index was built again");
+        let fresh = NetSegments::build(&now.design).unwrap();
+        assert!(
+            h.index().same_as(&fresh, now.design.nets.len()),
+            "seed {seed}"
+        );
+    }
+}

@@ -1,0 +1,422 @@
+//! The buffer move of the legacy sequence (`move/BufferGenerator.cc`, `Rebuffer::rebufferPin`
+//! \[@openroad-rsz-setup-code\]): the sizes of the buffer list as the search reads them
+//! ([`Sizes`], `Rebuffer::init` and `characterizeBuffers`), the inputs of the search from the timer
+//! ([`generate`]) and the edit of its result ([`plan`]). The search is [`super::buftree`].
+//!
+//! The numbers are the Liberty queries of `sc_timing::StageCalc` and the timer's slacks. The
+//! slack of a load is its slack at the driver output pin: the slack the timer has at the load
+//! plus the wire delay the timer has to it. The driver is timed through the arc of the path pin at
+//! the lumped load of an option, corrected by the delay the timer has at the net now.
+
+#![allow(
+    clippy::many_single_char_names,
+    clippy::items_after_statements,
+    reason = "the names and the nesting of the published source"
+)]
+
+use std::rc::Rc;
+
+use sc_api::diag::Diagnostic;
+use sc_buffer::{BufferCell, StageSink};
+use sc_core::geom::Point;
+use sc_core::id::LibCellId;
+use sc_steiner::{Lut, SteinerKnobs};
+use sc_timing::stage::StageCalc;
+use sc_timing::types::{El, VertexId};
+
+use super::buftree::{Asym, Drv, Env, LoadIn, Net, Size, check_tree, fd, from_tree};
+use super::family::Edit;
+use super::moves::{MoveEnv, Target};
+use super::read::Extra;
+use crate::buffers::Buf;
+use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove};
+use crate::setup::Stage;
+
+/// The fanout below which a net is buffered (`kRebufferMaxFanout`).
+pub const MAX_FANOUT: usize = 20;
+
+/// The weight of the path length of the tree (`SteinerTreeBuilder::alpha_`).
+pub const TREE_ALPHA: f64 = 0.3;
+
+/// The shape factor of a wire slew (`computeSlewShapeFactor`) for the library thresholds 20 % and
+/// 80 % and derate 1, with the 10 % pessimism.
+#[must_use]
+pub fn shape_factor() -> f64 {
+    4.0_f64.ln() * 1.1
+}
+
+/// The sizes of the search and the wire they were read for.
+pub struct Sizes {
+    /// The sizes by input capacitance.
+    pub sizes: Vec<Size>,
+    /// The cell of each size.
+    pub cells: Vec<LibCellId>,
+    /// The output pin of each size.
+    pub out_pins: Vec<u16>,
+    /// The wire in kOhm and fF per dbu.
+    pub wire: (f64, f64),
+}
+
+fn margined(x: f64) -> f64 {
+    x * (1.0 - super::buftree::MARGIN_PCT / 100.0)
+}
+
+/// The load a buffer can drive before its output slew passes the limit (`findBufferLoadLimit
+/// ImpliedByDriverSlew`): a bisection to 1 %.
+fn slew_load_limit(calc: &StageCalc<'_>, b: &BufferCell, out_pin: u16, drive_res: f64) -> f64 {
+    let max_slew = margined(b.out_max_trans);
+    let in_slew = margined(b.in_max_trans);
+    if !max_slew.is_finite() || drive_res == 0.0 {
+        return f64::INFINITY;
+    }
+    let obj = |load: f64| {
+        calc.gate_slew_ps(b.cell, out_pin, in_slew, load)
+            .map_or(f64::NEG_INFINITY, |s| s - max_slew)
+    };
+    let (mut c1, mut c2) = (0.0_f64, max_slew / drive_res * 2.0);
+    let mut d1 = obj(c2);
+    let mut guard = 0;
+    while (c1 - c2).abs() > c1.max(c2) * 0.01 && guard < 200 {
+        guard += 1;
+        if d1 < 0.0 {
+            c1 = c2;
+            c2 *= 2.0;
+            d1 = obj(c2);
+        } else {
+            let c3 = f64::midpoint(c1, c2);
+            let d2 = obj(c3);
+            if d2 < 0.0 {
+                c1 = c3;
+            } else {
+                c2 = c3;
+                d1 = d2;
+            }
+        }
+    }
+    c1
+}
+
+/// The asymptotics of a buffer on a long wire (`findLongWireAsymptotics`): three rounds of the
+/// length at which the delay of the wire equals the intrinsic delay of the buffer.
+fn asymptotics(
+    calc: &StageCalc<'_>,
+    cell: LibCellId,
+    out_pin: u16,
+    in_cap: f64,
+    tgt: [f64; 2],
+    wire: (f64, f64),
+) -> Asym {
+    let (r, c) = wire;
+    if r <= 0.0 || c <= 0.0 {
+        return Asym::default();
+    }
+    let delay = |load: f64| {
+        let d = |rf| calc.gate_delay_ps(cell, out_pin, Some(rf), tgt, load);
+        d(sc_timing::types::Rf::Rise)
+            .unwrap_or(0.0)
+            .max(d(sc_timing::types::Rf::Fall).unwrap_or(0.0))
+    };
+    let (mut length, mut buffer_delay) = (0.0_f64, 0.0_f64);
+    for _ in 0..3 {
+        let load = c * length + in_cap;
+        let eps = 0.01;
+        buffer_delay = delay(load);
+        let slope = (delay(load * (1.0 + eps)) - buffer_delay) / (load * eps) * c;
+        let intrinsic = (buffer_delay - slope * length).max(0.0);
+        length = (2.0 * intrinsic / (r * c)).sqrt();
+    }
+    let wire_delay = r * c / 2.0 * length * length;
+    let per_dbu = if length > 0.0 {
+        (buffer_delay + wire_delay) / length
+    } else {
+        0.0
+    };
+    Asym {
+        spacing: length,
+        delay_per_dbu: per_dbu,
+        delay_per_ff: per_dbu / c,
+        input_cap: in_cap,
+    }
+}
+
+impl Sizes {
+    /// The sizes of the fast buffers of `cells` (the list of `bufs`) on `calc`; none without a
+    /// wire model.
+    ///
+    /// # Errors
+    /// What the stage model reports.
+    pub fn new(
+        calc: &StageCalc<'_>,
+        bufs: &[Buf],
+        cells: &[BufferCell],
+        tgt: [f64; 2],
+    ) -> Result<Option<Sizes>, Diagnostic> {
+        let Some(wire) = calc.wire_rc_per_dbu() else {
+            return Ok(None);
+        };
+        // The drive resistance of the buffer of the lowest drive (the last of the pruned list).
+        let lowest = bufs.last().map_or(0.0, |b| {
+            calc.drive_resistance_pin(b.cell, b.timing.out_pin, None)
+        });
+        let fast = sc_buffer::choose::fast_buffers_with(calc, cells, 1.0, lowest)?;
+        let mut order: Vec<usize> = fast;
+        order.sort_by(|&a, &b| {
+            cells[a]
+                .in_cap_ff
+                .total_cmp(&cells[b].in_cap_ff)
+                .then(cells[a].cell.raw().cmp(&cells[b].cell.raw()))
+        });
+        let mut out = Sizes {
+            sizes: Vec::new(),
+            cells: Vec::new(),
+            out_pins: Vec::new(),
+            wire,
+        };
+        for i in order {
+            let (b, buf) = (&cells[i], &bufs[i]);
+            let op = buf.timing.out_pin;
+            let drive = calc.drive_resistance_pin(b.cell, op, None);
+            let max_cap = margined(b.out_max_cap).min(slew_load_limit(calc, b, op, drive));
+            out.sizes.push(Size {
+                id: out.sizes.len(),
+                cap: b.in_cap_ff,
+                fanout: b.in_fanout,
+                max_slew: b.in_max_trans,
+                area: b.area_um2,
+                intrinsic: fd(calc.intrinsic_pin_ps(b.cell, op, None)),
+                max_cap,
+                drive_res: drive,
+                asym: asymptotics(calc, b.cell, op, b.in_cap_ff, tgt, wire),
+            });
+            out.cells.push(b.cell);
+            out.out_pins.push(op);
+        }
+        Ok((!out.sizes.is_empty()).then_some(out))
+    }
+}
+
+/// The inputs of the search for the stage `t`.
+fn loads_of(env: &MoveEnv<'_>, t: &Target<'_>, detail: &sc_buffer::StageDetail) -> Vec<LoadIn> {
+    let s = t.stage;
+    let tr = &env.rd.tr;
+    let lims = &t.extra.nl.sinks;
+    s.sinks
+        .iter()
+        .enumerate()
+        .map(|(i, sk)| {
+            let v = VertexId(t.extra.sink_vertex[i]);
+            let slack = tr.slack(v, El::Late).and_then(|x| {
+                let q = |rf: usize| {
+                    let w = detail.sink[rf].get(i).map_or(0.0, |w| w.delay_ps);
+                    x[rf] + if w.is_finite() { w } else { 0.0 }
+                };
+                let (a, b) = (q(0), q(1));
+                if !a.is_finite() && !b.is_finite() {
+                    None
+                } else if a <= b {
+                    Some((a, 0))
+                } else {
+                    Some((b, 1))
+                }
+            });
+            let max_slew = if lims.len() == s.sinks.len() {
+                lims[i].min_transition().unwrap_or(f64::INFINITY)
+            } else {
+                f64::INFINITY
+            };
+            LoadIn {
+                at: sk.at,
+                cap: sk.cap_ff,
+                fanout: sk.fanout,
+                max_slew,
+                slack,
+            }
+        })
+        .collect()
+}
+
+/// The tree of a net: Prim-Dijkstra with the weight [`TREE_ALPHA`], a FLUTE tree of accuracy 3
+/// when it fails the check (`SteinerTreeBuilder::makeSteinerTree`).
+fn tree_of(driver: Point, loads: &[LoadIn]) -> Result<sc_steiner::Tree, Diagnostic> {
+    let lut = Lut::load()?;
+    let mut pins: Vec<(Point, u32)> = vec![(driver, 0)];
+    for (i, l) in loads.iter().enumerate() {
+        pins.push((l.at, u32::try_from(i + 1).unwrap_or(u32::MAX)));
+    }
+    let pd = SteinerKnobs::new(1, TREE_ALPHA);
+    let t = sc_steiner::steiner(&pins, &pd, lut);
+    if check_tree(&t) {
+        return Ok(t);
+    }
+    let mut fl = SteinerKnobs::new(usize::MAX, TREE_ALPHA);
+    fl.accuracy = 3;
+    Ok(sc_steiner::steiner(&pins, &fl, lut))
+}
+
+/// The edit of the buffer move at the stage: the buffers of the search over the net of the driver
+/// (`BufferCandidate::apply`), none when the net is out of range, the search finds no option or
+/// no buffer, or a load is not a pin of the module of the net.
+///
+/// # Errors
+/// What the stage model reports.
+pub fn generate(
+    env: &MoveEnv<'_>,
+    t: &Target<'_>,
+    sizes: &Sizes,
+) -> Result<Option<Edit>, Diagnostic> {
+    let s = t.stage;
+    if s.sinks.is_empty()
+        || s.sinks.len() >= MAX_FANOUT
+        || t.extra.sink_pins.iter().any(Option::is_none)
+        || t.extra.sink_vertex.len() != s.sinks.len()
+    {
+        return Ok(None);
+    }
+    let calc = env.calc;
+    let real_sinks: Vec<StageSink> = s
+        .sinks
+        .iter()
+        .map(|k| StageSink {
+            at: k.at,
+            cap_ff: k.cap_ff,
+            pin: k.pin,
+        })
+        .collect();
+    let nan = [f64::NAN; 2];
+    let real = calc.driver_arc_detail(
+        s.cell,
+        s.out_pin,
+        s.driver,
+        s.at,
+        &real_sinks,
+        s.in_pin,
+        nan,
+    )?;
+    let loads = loads_of(env, t, &real);
+    let tree = tree_of(s.at, &loads)?;
+    let Some(root) = from_tree(&tree, &loads, sizes.wire, shape_factor()) else {
+        return Ok(None);
+    };
+    let nl = &t.extra.nl;
+    let drvr = |rf: usize, cap: f64| -> Drv {
+        let lumped = [StageSink {
+            at: s.at,
+            cap_ff: cap,
+            pin: None,
+        }];
+        let d = calc
+            .driver_arc_detail(s.cell, s.out_pin, s.driver, s.at, &lumped, s.in_pin, nan)
+            .ok();
+        let fin = |x: f64| if x.is_finite() { x } else { 0.0 };
+        let delay = d.as_ref().map_or(0.0, |d| fin(d.delay_ps[rf]));
+        let slew = d.as_ref().map_or(0.0, |d| fin(d.out_slew_ps[rf]));
+        Drv {
+            delay,
+            correction: fin(real.delay_ps[rf]) - delay,
+            slew,
+        }
+    };
+    let buf_delay = |size: usize, rf: usize, load: f64| -> f64 {
+        calc.gate_delay_ps(
+            sizes.cells[size],
+            sizes.out_pins[size],
+            Some(sc_timing::types::Rf::ALL[rf]),
+            env.tgt,
+            load,
+        )
+        .unwrap_or(0.0)
+    };
+    let slew_limit = nl
+        .driver_transition
+        .iter()
+        .flatten()
+        .map(|l| l.0)
+        .fold(f64::INFINITY, f64::min);
+    let e = Env {
+        sizes: sizes.sizes.clone(),
+        wire: sizes.wire,
+        shape: shape_factor(),
+        fanout_limit: nl.fanout.map_or(f64::INFINITY, |l| l.0),
+        drvr_slew_limit: margined(slew_limit),
+        drvr_res: calc.drive_resistance_pin(s.cell, s.out_pin, None),
+        rewrite: true,
+        buf_delay: &buf_delay,
+        drvr: &drvr,
+    };
+    let search = Net::new(&e);
+    let Some(best) = search.rebuffer(&root) else {
+        return Ok(None);
+    };
+    let mut bufs = Vec::new();
+    let mut top = Vec::new();
+    best.collect(&mut bufs, &mut top);
+    Ok(plan(env, s, t.extra, &bufs, &sizes.cells).map(Edit::Insert))
+}
+
+/// The plan of the buffers of a result: a new net behind each buffer, the loads it drives moved
+/// to it. `None` for no buffer, or a load that is no pin of the module of the net.
+#[must_use]
+pub fn plan(
+    env: &MoveEnv<'_>,
+    stage: &Stage,
+    extra: &Extra,
+    bufs: &[super::buftree::BufferOut],
+    cells: &[LibCellId],
+) -> Option<BufferPlan> {
+    use super::buftree::Item;
+    if bufs.is_empty() {
+        return None;
+    }
+    let design = env.design;
+    let module = *design.nets.parent.get(stage.net.raw());
+    let mut parent: Vec<Option<usize>> = vec![None; bufs.len()];
+    for (j, b) in bufs.iter().enumerate() {
+        for it in &b.items {
+            if let Item::Buffer(c) = *it {
+                parent[c] = Some(j);
+            }
+        }
+    }
+    let mut moves = Vec::new();
+    for (j, b) in bufs.iter().enumerate() {
+        for it in &b.items {
+            if let Item::Load(k) = *it {
+                let pin = (*extra.sink_pins.get(k)?)?;
+                let inst = *design.pins.inst.get(pin.raw());
+                if *design.pins.net.get(pin.raw()) != Some(stage.net)
+                    || *design.insts.parent.get(inst.raw()) != module
+                {
+                    return None;
+                }
+                moves.push(PinMove {
+                    pin,
+                    to: NetRef::New(u32::try_from(j).ok()?),
+                });
+            }
+        }
+    }
+    let buffers = bufs
+        .iter()
+        .enumerate()
+        .map(|(j, b)| NewBuffer {
+            module,
+            cell: cells[b.size],
+            at: b.at,
+            input: parent[j].map_or(NetRef::Existing(stage.net), |p| {
+                NetRef::New(u32::try_from(p).unwrap_or(0))
+            }),
+            output: NetRef::New(u32::try_from(j).unwrap_or(0)),
+        })
+        .collect();
+    Some(BufferPlan {
+        net: Some(stage.net),
+        nets: vec![module; bufs.len()],
+        buffers,
+        moves,
+        punches: Vec::new(),
+    })
+}
+
+/// The result tree is kept alive only for the export; this keeps the type in the doc.
+#[allow(dead_code, reason = "names the node type")]
+type _Root = Rc<super::buftree::Bn>;

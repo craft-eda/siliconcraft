@@ -78,6 +78,19 @@ pub struct PassPlacer {
     /// The places of the pins of the ports in the nets of the model.
     ports: sc_place::PortPins,
     epoch: Epoch,
+    /// The cells a pass deleted that the model still has (see `take_out`).
+    ghosts: std::collections::BTreeMap<InstId, (bool, bool)>,
+    /// The cells the model changed since each open mark of the journal, newest last.
+    frames: Vec<(u64, Frame)>,
+}
+
+/// What the model took in since a mark: the buffers it added and the cells it read again.
+#[derive(Default)]
+struct Frame {
+    inserted: Vec<InstId>,
+    touched: Vec<InstId>,
+    /// The cells a pass deleted (a buffer taken out), put back by an undo.
+    removed: Vec<InstId>,
 }
 
 /// The objects one task of the scan for the neighbours of a pass takes.
@@ -153,6 +166,8 @@ impl PassPlacer {
             prefix,
             ports,
             epoch: snap.epoch,
+            ghosts: std::collections::BTreeMap::new(),
+            frames: Vec::new(),
         })
     }
 
@@ -163,6 +178,30 @@ impl PassPlacer {
     /// # Errors
     /// The errors of the model and of the database.
     pub fn add(&mut self, db: &Db, insts: &[InstId]) -> Result<(), Diagnostic> {
+        self.insert(db, insts, true)
+    }
+
+    /// Notes that a commit deleted the cells `insts` (a buffer taken out). The model cannot
+    /// take an object of its build out, so the cell stays in it as a ghost that occupies its
+    /// place and that the self-check of [`PassPlacer::finish`] leaves out; an undo of the commit
+    /// makes it a cell again ([`Rollback`]).
+    pub fn take_out(&mut self, insts: &[InstId]) {
+        for &i in insts {
+            let held = self.model.obj_of(i).map(|o| {
+                // No size: the ghost takes no site, and no legalisation moves it.
+                self.model.objs.w[o] = 0;
+                self.model.objs.h[o] = 0;
+                let movable = std::mem::replace(&mut self.model.objs.movable[o], false);
+                (std::mem::replace(&mut self.held[o], true), movable)
+            });
+            self.ghosts.insert(i, held.unwrap_or((false, false)));
+        }
+        if let Some((_, f)) = self.frames.last_mut() {
+            f.removed.extend_from_slice(insts);
+        }
+    }
+
+    fn insert(&mut self, db: &Db, insts: &[InstId], record: bool) -> Result<(), Diagnostic> {
         if insts.is_empty() {
             return Ok(());
         }
@@ -189,6 +228,9 @@ impl PassPlacer {
         // The objects are in ascending order, so each goes to its final index.
         for o in objs {
             self.held.insert(o, false);
+        }
+        if record && let Some((_, f)) = self.frames.last_mut() {
+            f.inserted.extend_from_slice(insts);
         }
         Ok(())
     }
@@ -244,6 +286,9 @@ impl PassPlacer {
             });
         }
         self.refresh(db, cells)?;
+        if let Some((_, f)) = self.frames.last_mut() {
+            f.touched.extend_from_slice(cells);
+        }
         let m = &self.model;
         let mut flags = vec![false; m.objs.len()];
         for &c in cells {
@@ -330,6 +375,15 @@ impl PassPlacer {
                 }
             }
             let _ = t.commit(label);
+            if let Some((_, f)) = self.frames.last_mut() {
+                f.touched.extend(
+                    placed
+                        .iter()
+                        .chain(&neighbours)
+                        .filter(moved)
+                        .map(|c| c.inst),
+                );
+            }
             for c in placed.iter().chain(&neighbours).filter(moved) {
                 if let Some(o) = self.model.obj_of(c.inst) {
                     self.model.objs.at[o] = c.to;
@@ -357,15 +411,29 @@ impl PassPlacer {
         let snap = db.snapshot();
         let (fresh, _) = PlaceModel::build(&snap, &env.job)?;
         let (k, f) = (&self.model.objs, &fresh.objs);
-        let apart = (0..k.len().min(f.len())).find(|&i| {
-            k.src[i] != f.src[i]
-                || k.w[i] != f.w[i]
-                || k.h[i] != f.h[i]
-                || k.at[i] != f.at[i]
-                || k.orient[i] != f.orient[i]
+        // The objects of the kept model without the ghosts of deleted cells.
+        let ghost: std::collections::BTreeSet<usize> = self
+            .ghosts
+            .keys()
+            .filter_map(|&i| self.model.obj_of(i))
+            .collect();
+        let live: Vec<usize> = (0..k.len()).filter(|i| !ghost.contains(i)).collect();
+        let apart = (0..live.len().min(f.len())).find(|&j| {
+            let i = live[j];
+            k.src[i] != f.src[j]
+                || k.w[i] != f.w[j]
+                || k.h[i] != f.h[j]
+                || k.at[i] != f.at[j]
+                || k.orient[i] != f.orient[j]
         });
-        if let Some(i) = apart.or_else(|| (k.len() != f.len()).then_some(k.len().min(f.len()))) {
-            let name = f.name.get(i).or_else(|| k.name.get(i)).map_or("", |n| &**n);
+        if let Some(j) =
+            apart.or_else(|| (live.len() != f.len()).then_some(live.len().min(f.len())))
+        {
+            let name = f
+                .name
+                .get(j)
+                .or_else(|| live.get(j).and_then(|&i| k.name.get(i)))
+                .map_or("", |n| &**n);
             return Err(Diagnostic::new(
                 PASS_PLACEMENT_ILLEGAL,
                 format!(
@@ -387,7 +455,56 @@ impl PassPlacer {
     }
 }
 
-impl Rollback for PassPlacer {}
+/// The frames follow the marks of the journal: a mark opens one, going back to a mark takes the
+/// buffers added since it out of the model and reads the cells it changed again from the design
+/// (the model then equals the design at the mark, which `finish` checks), and releasing a mark
+/// hands its frame to the mark below.
+impl Rollback for PassPlacer {
+    fn on_mark(&mut self, id: u64) {
+        self.frames.push((id, Frame::default()));
+    }
+
+    fn on_back_to(&mut self, id: u64, db: &Db) {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        let alive = |i: &InstId| i.raw() < d.insts.len() && d.insts.is_alive(*i);
+        while let Some((fid, f)) = self.frames.pop() {
+            let gone: Vec<InstId> = f.inserted.iter().copied().filter(|i| !alive(i)).collect();
+            // An id that is free again may be given to a new cell: no ghost keeps it.
+            for i in gone.iter().chain(f.removed.iter().filter(|i| !alive(i))) {
+                self.ghosts.remove(i);
+            }
+            self.remove(&gone);
+            // A deleted cell that the undo restored is a cell of the model again.
+            let put_back: Vec<InstId> = f.removed.iter().copied().filter(alive).collect();
+            for i in &put_back {
+                if let (Some(was), Some(o)) = (self.ghosts.remove(i), self.model.obj_of(*i)) {
+                    self.held[o] = was.0;
+                    self.model.objs.movable[o] = was.1;
+                }
+            }
+            let mut back: Vec<InstId> = f.touched.iter().copied().filter(alive).collect();
+            back.extend(put_back);
+            // A cell the model cannot read again shows as a difference in `finish`.
+            let _ = self.model.refresh(&snap, &back);
+            if fid == id {
+                break;
+            }
+        }
+    }
+
+    fn on_release(&mut self, id: u64) {
+        let Some(at) = self.frames.iter().position(|(fid, _)| *fid == id) else {
+            return;
+        };
+        let (_, f) = self.frames.remove(at);
+        if let Some((_, below)) = at.checked_sub(1).and_then(|k| self.frames.get_mut(k)) {
+            below.inserted.extend(f.inserted);
+            below.touched.extend(f.touched);
+            below.removed.extend(f.removed);
+        }
+    }
+}
 
 impl Analysis for PassPlacer {
     const NAME: &'static str = "pass_placer";

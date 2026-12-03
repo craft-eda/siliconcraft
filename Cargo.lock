@@ -5220,6 +5220,7 @@ dependencies = [
  "sc-libbuild",
  "sc-lit",
  "sc-opt",
+ "sc-pass",
  "sc-place",
  "sc-sat",
  "sc-size",

@@ -188,8 +188,9 @@ const FAULT_ENUMS: &[FaultEnum] = &[
 ];
 
 /// The enums named `*Fault` or `*Mutation` that are no fault hook of a pass: `Mutation` of the
-/// host names the hooks above by string.
-const NOT_HOOKS: &[&str] = &["Mutation"];
+/// host names the hooks above by string, and `Fault` of `sc-opt` holds the faults of the setup
+/// repair, a command that is no pass; its tests arm them (`opt_repair_timing`).
+const NOT_HOOKS: &[&str] = &["Mutation", "Fault"];
 
 /// The crates whose source is read for fault enums.
 const PASS_CRATES: &[&str] = &["sc-synth", "sc-word", "sc-opt", "sc-cmd-synth"];

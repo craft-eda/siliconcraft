@@ -392,6 +392,37 @@ impl HierDelta {
         }
     }
 
+    /// The delta that undoes this one: the index patched by both is the index before them. A
+    /// delta that needs a new build has no inverse and stays one.
+    #[must_use]
+    pub fn inverse(&self) -> HierDelta {
+        HierDelta {
+            rebuild: self.rebuild,
+            pins: self
+                .pins
+                .iter()
+                .map(|c| PinChange {
+                    pin: c.pin,
+                    old_net: c.new_net,
+                    new_net: c.old_net,
+                    key: c.key.map(|(k, was, is)| (k, is, was)),
+                })
+                .collect(),
+            ports: self
+                .ports
+                .iter()
+                .map(|c| PortChange {
+                    port: c.port,
+                    old_net: c.new_net,
+                    new_net: c.old_net,
+                    key: c.key,
+                    was_in: c.is_in,
+                    is_in: c.was_in,
+                })
+                .collect(),
+        }
+    }
+
     fn rebuild() -> HierDelta {
         HierDelta {
             rebuild: true,

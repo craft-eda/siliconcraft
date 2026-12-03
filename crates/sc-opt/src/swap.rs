@@ -12,7 +12,7 @@ use sc_db::LibSet;
 use sc_db::library::{FnVar, Function};
 
 use crate::engine::read::Extra;
-use crate::setup::{Candidate, Claims, Env, Move, Stage, score, swap_loads};
+use crate::setup::{Candidate, Env, Move, Stage, score, swap_loads};
 
 /// Whether swapping the variables of pins `pin_a` and `pin_b` leaves a truth table as it is. Both pins
 /// are variables of it, or neither; a function that is not a truth table is not judged.
@@ -184,11 +184,6 @@ pub fn best_swap(
             gain_fs,
             area_fp: 0,
             score: score(gain_fs, 0),
-            claims: Claims {
-                inst: s.inst,
-                write_nets: vec![s.net],
-                read_nets: s.in_nets.clone(),
-            },
             fanin: loads,
         },
         SwapPlan {

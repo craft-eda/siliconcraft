@@ -1,0 +1,1620 @@
+//! The legacy setup repair: the endpoint search of the published resizer
+//! \[@openroad-rsz-setup-code\] (`SetupLegacyPolicy.cc`, `SetupLastGaspPolicy.cc`,
+//! `SetupLegacyBase.cc`) on the journal of the kernel.
+//!
+//! The endpoints below the margin are walked worst first. At each one a journal is opened (a
+//! mark of `Analyses`) and passes are made: the worst path of the endpoint, its drivers ranked
+//! by their load delay, the moves of the sequence tried in order at each driver until one edit
+//! is made, the placement of the changed cells, one timer sync, and the one rule that judges the
+//! pass: the worst slack rose, or it stayed and the slack of the endpoint rose. A pass that
+//! is better is a checkpoint (the journal is released and a new one opened); one that is not
+//! stays while at most 50 in a row are not better, then the journal is taken back to the last
+//! checkpoint and the endpoint is left. The first endpoint follows the worst endpoint of the
+//! design. Every 100 passes the total negative slack is read, and the phase stops at the fix
+//! rate (twice in a row ends it). The last gasp then runs the same walk with the sequence
+//! Vt swap, size-up-match, size up and pin swap, at most 10 passes per endpoint, and takes a pass only when neither the
+//! worst slack nor the total negative slack falls.
+//!
+//! Serial, as the published search is: each pass reads the state the previous one left, so the
+//! chain of passes is inherently ordered. The parallel parts are inside the timer sync and the
+//! path walk. Work per pass is the path length, a few library scans and the edit; the memory
+//! beyond the timer is one path and the stages of one pass.
+//!
+//! Deviations from the published search, by their reason: each pass places its changed cells
+//! (`PassPlacer`) before the sync, because the flow judges on a legal placement; slacks compare
+//! exactly in fixed point, not within a relative tolerance; the load of a driver is the
+//! timer's (pins and wire) in the gate delay; the drivers of a latch segment are not ranked;
+//! clock buffers are found by name; a buffer on a net with a port is not taken out.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sc_api::diag::Diagnostic;
+use sc_api::knob::Knobs;
+use sc_api::live::Live;
+use sc_buffer::Sizes;
+use sc_core::id::{InstId, LibCellId};
+use sc_db::dont_touch::DontTouch;
+use sc_db::library::MasterClass;
+use sc_db::{Db, DesignPlacement, InstOrigin, MasterRef};
+use sc_kernel::{Analyses, Env, Lease, Mark, Rollback};
+use sc_pass::rewrite::Fail;
+use sc_timing::path::{PointKind, TNS_SCALE};
+use sc_timing::types::{El, Rf, VertexId};
+use sc_timing::{HfnKnobs, Rules, Scenario, SlackFigures, Timing, TimingKey, TimingReady};
+
+use super::apply::{ApplyCx, apply, free, modules_of};
+use super::crit;
+use super::family::Edit;
+use super::moves::{
+    LAST_GASP, LEGACY, MoveEnv, MoveKind, TARGET_LOAD_FACTOR, Target, generate, room_ok,
+};
+use super::read::{Basis, Read, edges, pins};
+use super::report::{Fig, LeftOut, MoveCount, PassRow, Phase, StepReport, Stop, Verdict};
+use super::vt::{VtMap, better_drive, vt_equiv};
+use crate::buffers::buffer_set;
+use crate::codes::{BACK_FAILED, ENDPOINT_NO_MOVE, ENDPOINT_STUCK, FIX_RATE_STOP};
+use crate::hier_state::HierState;
+use crate::hooks::{Fault, armed};
+use crate::names::Names;
+use crate::pass_placer::{Moved, PassPlacer};
+use crate::plan::ResizePlan;
+use crate::segment::HierDelta;
+use crate::setup::{AREA_UNIT, Class};
+
+/// The passes at an endpoint that may not improve before it is left (`decreasing_slack_max_passes_`).
+pub const DECREASING_MAX: u32 = 50;
+/// The passes at one endpoint in the main phase (`max_passes`).
+pub const MAX_PASSES: u32 = 10_000;
+/// The passes at one endpoint in the last gasp.
+pub const LAST_GASP_PASSES: u32 = 10;
+/// The passes between two reads of the total negative slack (`opto_small_interval_`).
+pub const SMALL_INTERVAL: u64 = 100;
+/// The passes between two doublings of the threshold (`opto_large_interval_`).
+pub const LARGE_INTERVAL: u64 = 1000;
+/// The first pass at which the fix rate may stop the phase.
+pub const FIX_RATE_AFTER: u64 = 1000;
+/// The start of the fix-rate threshold (`inc_fix_rate_threshold_`).
+pub const FIX_RATE_START: f64 = 0.0001;
+
+fn exact_max(w: Option<i64>) -> i64 {
+    w.unwrap_or(i64::MAX)
+}
+
+/// Whether a pass of the main phase is better than the checkpoint: the worst slack is strictly
+/// greater, or equal with a strictly greater slack of the endpoint.
+#[must_use]
+pub fn better(end: i64, worst: Option<i64>, prev_end: i64, prev_worst: Option<i64>) -> bool {
+    let (w, pw) = (exact_max(worst), exact_max(prev_worst));
+    if armed(Fault::WnsOnly) {
+        return w > pw;
+    }
+    w > pw || (w == pw && end > prev_end)
+}
+
+/// Whether a last-gasp pass is accepted: neither the worst slack nor the total negative slack
+/// is lower than before.
+#[must_use]
+pub fn last_gasp_better(
+    worst: Option<i64>,
+    tns: i64,
+    prev_worst: Option<i64>,
+    prev_tns: i64,
+) -> bool {
+    exact_max(worst) >= exact_max(prev_worst) && (armed(Fault::GaspWnsOnly) || tns >= prev_tns)
+}
+
+/// The threshold of the fix rate after pass `iteration`: it doubles every [`LARGE_INTERVAL`].
+#[must_use]
+pub fn threshold_at(iteration: u64, threshold: f64) -> f64 {
+    if iteration.is_multiple_of(LARGE_INTERVAL) {
+        threshold * 2.0
+    } else {
+        threshold
+    }
+}
+
+/// The fix rate of the last [`SMALL_INTERVAL`] passes: the share of the total negative slack at
+/// the start of the phase that they removed.
+#[must_use]
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "a total in fixed point, compared as a share"
+)]
+pub fn fix_rate(prev_tns: i64, curr_tns: i64, initial_tns: i64) -> f64 {
+    (prev_tns - curr_tns) as f64 / initial_tns as f64
+}
+
+/// Whether the phase stops at pass `iteration`: after [`FIX_RATE_AFTER`] passes, when the fix
+/// rate is below the threshold.
+#[must_use]
+pub fn fix_rate_stops(iteration: u64, rate: f64, threshold: f64) -> bool {
+    iteration > FIX_RATE_AFTER && rate < threshold
+}
+
+/// What a step reads besides the database and the timer.
+pub struct SearchCfg<'a> {
+    /// The slack the step works to, in fs: the margin.
+    pub margin_fs: i64,
+    /// The sizes of the cells.
+    pub sizes: &'a Sizes,
+    /// The area of one core site in um^2.
+    pub site_um2: f64,
+    /// What steers the design-rule reads of the timer.
+    pub rules: Rules,
+    /// The buffers a split may insert.
+    pub buffers: &'a [LibCellId],
+    /// Whether the changed cells are placed in each pass.
+    pub legalize: bool,
+    /// Whether the independent check of each edit runs (`run.self_check`).
+    pub check: bool,
+    /// The label of the commits and the prefix of the metrics of the step.
+    pub label: &'static str,
+    /// The clock nets and the objects the constraints name, which no buffer removal touches.
+    pub remove_guard: &'a crate::remove::Guard,
+}
+
+impl SearchCfg<'_> {
+    /// The margin in ps.
+    #[allow(clippy::cast_precision_loss, reason = "a margin in fs, far below 2^52")]
+    fn margin_ps(&self) -> f64 {
+        self.margin_fs as f64 / 1000.0
+    }
+}
+
+/// The buffers of `ids` the moves use (`findBuffers`): the usable library list, or the list the
+/// user gave, pruned by [`super::bufsel::find_buffers`].
+fn pruned_buffers(
+    tm: &sc_timing::Timer,
+    libs: &sc_db::LibSet,
+    calc: &sc_timing::stage::StageCalc<'_>,
+    ids: &[LibCellId],
+) -> Vec<LibCellId> {
+    let vt = VtMap::new(libs, ids);
+    let (bufs, _) = buffer_set(tm, libs, ids);
+    let cands: Vec<super::bufsel::BufCand> = bufs
+        .iter()
+        .map(|b| {
+            let m = libs.master(b.cell);
+            super::bufsel::BufCand {
+                cell: b.cell,
+                footprint: m.liberty_footprint.clone().unwrap_or_default(),
+                vt: vt.class(b.cell),
+                site: m.site.map(|s| u32::try_from(s.index()).unwrap_or(u32::MAX)),
+                drive_res: calc.drive_resistance_pin(b.cell, b.timing.out_pin, None),
+                in_cap: b.timing.in_cap_ff,
+                leak: super::moves::cell_leakage(m),
+                clock: m.name.to_ascii_lowercase().contains("clkbuf"),
+            }
+        })
+        .collect();
+    super::bufsel::find_buffers(&cands).map_or_else(Vec::new, |p| p.cells)
+}
+
+/// What the step changed in the design, read at its end.
+#[derive(Clone, Debug, Default)]
+pub struct Changes {
+    /// The cells whose cell changed and the buffers the step inserted, alive at the end.
+    pub changed: Vec<InstId>,
+    /// The cells whose place the step changed, from their place before to now.
+    pub moved: Vec<Moved>,
+    /// The cells resized to a larger cell.
+    pub upsized: u64,
+    /// The cells resized to a smaller cell.
+    pub downsized: u64,
+    /// The cell area change in um^2.
+    pub area_delta_um2: f64,
+    /// The whole placement of the changed cells, in database units per micron, when it was
+    /// placed.
+    pub dbu_per_um: Option<u32>,
+    /// The half-perimeter wirelength after the last check, when the cells were placed.
+    pub wire: Option<f64>,
+}
+
+fn held<'x>(
+    t: &'x mut Lease<Timing>,
+    h: &'x mut Lease<HierState>,
+    p: &'x mut Option<Lease<PassPlacer>>,
+) -> Vec<&'x mut dyn Rollback> {
+    let mut v: Vec<&'x mut dyn Rollback> = vec![&mut **t, &mut **h];
+    if let Some(p) = p.as_deref_mut() {
+        v.push(p);
+    }
+    v
+}
+
+/// The state of one endpoint search.
+struct Endpoint {
+    key: u32,
+    hint: usize,
+    index: u32,
+    pass: u32,
+    decreasing: u32,
+    end_slack: i64,
+    worst: Option<i64>,
+    prev_end: i64,
+    prev_worst: Option<i64>,
+}
+
+/// The counters of one phase.
+struct Phased {
+    iteration: u64,
+    initial_tns: i64,
+    prev_tns: i64,
+    threshold: f64,
+    prev_termination: bool,
+    two_terminations: bool,
+    end_index: u32,
+    stuck: u64,
+    no_move: u64,
+    first_stuck: Option<u32>,
+    first_no_move: Option<u32>,
+    stop: Stop,
+}
+
+/// The step of one command: the leases, the journal and the counts.
+pub struct Search<'a> {
+    db: &'a mut Db,
+    an: &'a mut Analyses,
+    env: &'a mut Env,
+    timing: Lease<Timing>,
+    hier: Lease<HierState>,
+    placer: Option<Lease<PassPlacer>>,
+    cfg: SearchCfg<'a>,
+    journal: Option<Mark>,
+    tgt: [f64; 2],
+    /// The buffers the moves use: the library list pruned as the published resizer does.
+    pruned: Vec<LibCellId>,
+    vt: VtMap,
+    /// The sizes of the buffer move, made at the first pass that needs them.
+    rebuf: Option<super::rebuf::Sizes>,
+    /// Whether the sizes were made.
+    rebuf_made: bool,
+    /// The instances swapped at a checkpoint, and those since it.
+    swapped: BTreeSet<InstId>,
+    swapped_pending: Vec<InstId>,
+    margin: i64,
+    rows: Vec<PassRow>,
+    moves: Vec<MoveCount>,
+    pending: Vec<usize>,
+    left: LeftOut,
+    syncs: u64,
+    restores: u64,
+    checkpoints: u64,
+    start_fig: SlackFigures,
+    start_bins: [f64; 5],
+    area: i64,
+    ckpt_area: i64,
+    moved: BTreeMap<InstId, Moved>,
+    ckpt_moved: BTreeMap<InstId, Moved>,
+    masters0: BTreeMap<InstId, LibCellId>,
+    inserted: BTreeSet<InstId>,
+    /// The cells of the design a pass took out (buffers), with their area in um2; one an undo
+    /// put back is alive again and counts for nothing.
+    removed: BTreeMap<InstId, f64>,
+    stop: Stop,
+}
+
+/// What one pass made.
+struct Made {
+    kind: MoveKind,
+    up: bool,
+    down: bool,
+}
+
+impl<'a> Search<'a> {
+    /// A step on `db`: leases the timer, the hierarchy index and, with `legalize`, the placement
+    /// model, and reads the start state.
+    ///
+    /// # Errors
+    /// The errors of the knobs, of the leases and of the first read of the timer.
+    pub fn new(
+        db: &'a mut Db,
+        an: &'a mut Analyses,
+        env: &'a mut Env,
+        cfg: SearchCfg<'a>,
+    ) -> Result<Self, Diagnostic> {
+        let mut key = TimingKey::of(env)?;
+        key.bound = u32::try_from(HfnKnobs::from_values(&env.knobs)?.threshold).unwrap_or(u32::MAX);
+        let mut timing = an.lease::<Timing>(db, env, (), key)?;
+        let hier = an.lease::<HierState>(db, env, (), false)?;
+        let placer = if cfg.legalize {
+            Some(an.lease::<PassPlacer>(db, env, cfg.label, ())?)
+        } else {
+            None
+        };
+        let margin = TNS_SCALE.to_fixed(cfg.margin_ps()).unwrap_or(0);
+        let (start_fig, start_bins, tgt, pruned) = with_ready(&mut timing, db, env, &cfg, |tr| {
+            let (fig, _) = tr.slack_figures(cfg.margin_ps())?;
+            let zero = if cfg.margin_fs == 0 {
+                fig
+            } else {
+                tr.slack_figures(0.0)?.0
+            };
+            let snap = db.snapshot();
+            let (tgt, pruned) = match snap.design.libs.as_deref() {
+                Some(libs) => {
+                    let calc = tr.stage()?;
+                    let pruned = pruned_buffers(tr.timer(), libs, &calc, cfg.buffers);
+                    let t = calc.target_slews(&pruned, TARGET_LOAD_FACTOR);
+                    (t, pruned)
+                }
+                None => ([0.0; 2], Vec::new()),
+            };
+            Ok((zero, tr.slack_bins(El::Late), tgt, pruned))
+        })?;
+        let vt = {
+            let snap = db.snapshot();
+            snap.design
+                .libs
+                .as_deref()
+                .map_or_else(VtMap::default, |l| VtMap::new(l, cfg.buffers))
+        };
+        Ok(Search {
+            db,
+            an,
+            env,
+            timing,
+            hier,
+            placer,
+            cfg,
+            journal: None,
+            tgt,
+            pruned,
+            vt,
+            rebuf: None,
+            rebuf_made: false,
+            swapped: BTreeSet::new(),
+            swapped_pending: Vec::new(),
+            margin,
+            rows: Vec::new(),
+            moves: Vec::new(),
+            pending: Vec::new(),
+            left: LeftOut::default(),
+            syncs: 0,
+            restores: 0,
+            checkpoints: 0,
+            start_fig,
+            start_bins,
+            area: 0,
+            ckpt_area: 0,
+            moved: BTreeMap::new(),
+            ckpt_moved: BTreeMap::new(),
+            masters0: BTreeMap::new(),
+            inserted: BTreeSet::new(),
+            removed: BTreeMap::new(),
+            stop: Stop::Clean,
+        })
+    }
+
+    /// Runs the main phase and then the last gasp, and finishes on the state they leave.
+    ///
+    /// # Errors
+    /// The diagnostics of the passes and of the end of the step.
+    pub fn run(mut self, live: &Live) -> Result<(StepReport, Changes), Diagnostic> {
+        {
+            let _p = live.phase("repair");
+            let mut c = self.begin_phase()?;
+            let initial = c.initial_tns;
+            self.stop = self
+                .phase(Phase::Legacy, &mut c, live)
+                .map_err(|mut d| d.remove(0))?;
+            let passes = c.iteration;
+            let mut c = self.begin_phase()?;
+            c.initial_tns = initial;
+            // The count of passes goes on, as the published last gasp starts at the count the
+            // main phase ended at.
+            c.iteration = passes;
+            self.phase(Phase::LastGasp, &mut c, live)
+                .map_err(|mut d| d.remove(0))?;
+            self.crit_vt_swap(live).map_err(|mut d| d.remove(0))?;
+        }
+        self.finish()
+    }
+
+    fn begin_phase(&mut self) -> Result<Phased, Diagnostic> {
+        let (_, tns) = self.figures_now()?;
+        Ok(Phased {
+            iteration: 0,
+            initial_tns: tns.1,
+            prev_tns: tns.1,
+            threshold: FIX_RATE_START,
+            prev_termination: false,
+            two_terminations: false,
+            end_index: 0,
+            stuck: 0,
+            no_move: 0,
+            first_stuck: None,
+            first_no_move: None,
+            stop: Stop::Done,
+        })
+    }
+
+    fn figures_now(&mut self) -> Result<(Fig, (Option<i64>, i64)), Diagnostic> {
+        let f = with_ready(&mut self.timing, self.db, self.env, &self.cfg, |tr| {
+            let (w, t) = tr.wns_tns_fixed(El::Late)?;
+            Ok(Fig {
+                wns: w,
+                tns: t,
+                violating: tr.violating_count(El::Late) as u64,
+            })
+        })?;
+        Ok((f, (f.wns, f.tns)))
+    }
+
+    /// The endpoints below the margin, worst first, ties by the key of the pin: their key and
+    /// index.
+    fn violating(&mut self) -> Result<Vec<(u32, usize)>, Diagnostic> {
+        let margin_ps = self.cfg.margin_ps();
+        with_ready(&mut self.timing, self.db, self.env, &self.cfg, |tr| {
+            let t = tr.timer();
+            let key = |ei: usize| {
+                t.endpoints()
+                    .get(ei)
+                    .and_then(|e| t.vertex_key(e.vertex))
+                    .unwrap_or(u32::MAX)
+            };
+            let mut v = tr.endpoints_below(El::Late, margin_ps);
+            v.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| key(a.0).cmp(&key(b.0))));
+            Ok(v.into_iter().map(|(ei, _)| (key(ei), ei)).collect())
+        })
+    }
+
+    /// Reads the slack of the endpoint and the worst slack into `st`.
+    fn refresh(&mut self, st: &mut Endpoint) -> Result<(), Diagnostic> {
+        let (key, hint) = (st.key, st.hint);
+        let (ei, slack, worst) =
+            with_ready(&mut self.timing, self.db, self.env, &self.cfg, |tr| {
+                let ei = resolve(tr, key, hint);
+                let s = ei
+                    .and_then(|e| tr.endpoint_slack(e, El::Late))
+                    .and_then(|s| TNS_SCALE.to_fixed(s))
+                    .unwrap_or(i64::MAX);
+                Ok((ei, s, tr.wns_tns_fixed(El::Late)?.0))
+            })?;
+        if let Some(e) = ei {
+            st.hint = e;
+        }
+        st.end_slack = slack;
+        st.worst = worst;
+        Ok(())
+    }
+
+    /// The endpoint with the worst slack: its key and index.
+    fn worst_endpoint(&mut self) -> Result<Option<(u32, usize)>, Diagnostic> {
+        with_ready(&mut self.timing, self.db, self.env, &self.cfg, |tr| {
+            let Some(w) = tr.wns_tns_fixed(El::Late)?.0 else {
+                return Ok(None);
+            };
+            // Every endpoint whose fixed-point slack is `w` has an f64 slack below the next
+            // fixed value; the choice then compares in fixed point only.
+            let limit = TNS_SCALE.to_f64(w.saturating_add(1));
+            let t = tr.timer();
+            let key = |ei: usize| {
+                t.endpoints()
+                    .get(ei)
+                    .and_then(|e| t.vertex_key(e.vertex))
+                    .unwrap_or(u32::MAX)
+            };
+            Ok(pick_worst(&tr.endpoints_below(El::Late, limit), w, key))
+        })
+    }
+
+    fn begin_endpoint(
+        &mut self,
+        key: u32,
+        hint: usize,
+        c: &mut Phased,
+    ) -> Result<Endpoint, Diagnostic> {
+        c.end_index += 1;
+        let mut st = Endpoint {
+            key,
+            hint,
+            index: c.end_index,
+            pass: 1,
+            decreasing: 0,
+            end_slack: 0,
+            worst: None,
+            prev_end: 0,
+            prev_worst: None,
+        };
+        self.refresh(&mut st)?;
+        st.prev_end = st.end_slack;
+        st.prev_worst = st.worst;
+        self.open();
+        Ok(st)
+    }
+
+    // The journal: a mark of the kernel. Opening takes a mark, accepting releases it, restoring
+    // goes back to it.
+
+    fn open(&mut self) {
+        let (t, h, pl) = (&mut self.timing, &mut self.hier, &mut self.placer);
+        self.journal = Some(self.an.mark(self.db, &mut held(t, h, pl)));
+    }
+
+    fn accept(&mut self) -> Result<(), Diagnostic> {
+        let Some(m) = self.journal.take() else {
+            return Ok(());
+        };
+        let (t, h, pl) = (&mut self.timing, &mut self.hier, &mut self.placer);
+        self.an.release(self.db, m, &mut held(t, h, pl))?;
+        self.checkpoints += 1;
+        self.swapped.extend(self.swapped_pending.drain(..));
+        for i in self.pending.drain(..) {
+            self.moves[i].kept += 1;
+        }
+        self.ckpt_area = self.area;
+        self.ckpt_moved = self.moved.clone();
+        Ok(())
+    }
+
+    fn restore(&mut self, live: &Live) -> Result<(), Diagnostic> {
+        let Some(m) = self.journal.take() else {
+            return Ok(());
+        };
+        if armed(Fault::SkipRestore) {
+            self.pending.clear();
+            self.swapped_pending.clear();
+            let (t, h, pl) = (&mut self.timing, &mut self.hier, &mut self.placer);
+            self.an.release(self.db, m, &mut held(t, h, pl))?;
+            return Ok(());
+        }
+        let _u = live.phase("undo");
+        let (t, h, pl) = (&mut self.timing, &mut self.hier, &mut self.placer);
+        self.an
+            .back_to(self.db, m, &mut held(t, h, pl))
+            .map_err(|e| {
+                Diagnostic::new(
+                    BACK_FAILED,
+                    format!("going back to the last checkpoint failed: {}", e.message),
+                )
+            })?;
+        self.restores += 1;
+        self.swapped_pending.clear();
+        for i in self.pending.drain(..) {
+            self.moves[i].undone += 1;
+        }
+        self.area = self.ckpt_area;
+        self.moved = self.ckpt_moved.clone();
+        Ok(())
+    }
+
+    fn checkpoint(&mut self) -> Result<(), Diagnostic> {
+        self.accept()?;
+        self.open();
+        Ok(())
+    }
+
+    /// The fix-rate check of pass `c.iteration` (`terminateProgress`).
+    fn terminate(&mut self, c: &mut Phased) -> Result<bool, Diagnostic> {
+        c.threshold = threshold_at(c.iteration, c.threshold);
+        if !c.iteration.is_multiple_of(SMALL_INTERVAL) {
+            return Ok(false);
+        }
+        let (_, (_, curr)) = self.figures_now()?;
+        if self.cfg.margin_fs > 0 && (c.initial_tns >= 0 || curr >= 0) {
+            c.prev_tns = curr;
+            return Ok(false);
+        }
+        let rate = fix_rate(c.prev_tns, curr, c.initial_tns);
+        c.prev_tns = curr;
+        if fix_rate_stops(c.iteration, rate, c.threshold) {
+            self.env.emit(Diagnostic::new(
+                FIX_RATE_STOP,
+                format!(
+                    "stopped at pass {} on a fix rate of {:.4}% below {:.4}%",
+                    c.iteration,
+                    rate * 100.0,
+                    c.threshold * 100.0
+                ),
+            ));
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn record_termination(c: &mut Phased) {
+        if c.prev_termination {
+            c.two_terminations = true;
+        } else {
+            c.prev_termination = true;
+        }
+    }
+
+    fn phase(&mut self, ph: Phase, c: &mut Phased, live: &Live) -> Result<Stop, Fail> {
+        let one = |d: Diagnostic| vec![d];
+        let ends = self.violating().map_err(one)?;
+        if ends.is_empty() {
+            return Ok(Stop::Clean);
+        }
+        if ph == Phase::LastGasp {
+            let (_, (_, tns)) = self.figures_now().map_err(one)?;
+            if tns >= 0 {
+                return Ok(Stop::Clean);
+            }
+            c.prev_tns = tns;
+        }
+        let first_worst = self.figures_now().map_err(one)?.1.0;
+        let mut gasp_prev_worst = first_worst;
+        let mut stop = Stop::Done;
+        for (key, hint) in ends {
+            if ph == Phase::LastGasp && c.two_terminations {
+                break;
+            }
+            let mut st = self.begin_endpoint(key, hint, c).map_err(one)?;
+            match ph {
+                Phase::Legacy => self.repair_endpoint(&mut st, c, live)?,
+                Phase::LastGasp => {
+                    self.gasp_endpoint(&mut st, c, &mut gasp_prev_worst, live)?;
+                }
+                Phase::CritVtSwap => {}
+            }
+            if c.two_terminations {
+                stop = Stop::FixRate;
+                break;
+            }
+        }
+        if c.stuck > 0 {
+            self.env.emit(Diagnostic::new(
+                ENDPOINT_STUCK,
+                format!(
+                    "{} endpoints were left after {} passes that did not improve, the first is \
+                     endpoint {}",
+                    c.stuck,
+                    DECREASING_MAX + 1,
+                    c.first_stuck.unwrap_or(0)
+                ),
+            ));
+        }
+        if c.no_move > 0 {
+            self.env.emit(Diagnostic::new(
+                ENDPOINT_NO_MOVE,
+                format!(
+                    "{} endpoints have no move at any driver of their worst path, the first is \
+                     endpoint {}",
+                    c.no_move,
+                    c.first_no_move.unwrap_or(0)
+                ),
+            ));
+        }
+        if stop != Stop::FixRate && self.violating().map_err(one)?.is_empty() {
+            stop = Stop::Clean;
+        }
+        c.stop = stop;
+        Ok(stop)
+    }
+
+    /// The endpoint finished at the end of a pass: accepted at pass 1, else restored.
+    fn finish_endpoint(&mut self, st: &Endpoint, live: &Live) -> Result<(), Diagnostic> {
+        if st.pass == 1 {
+            self.accept()
+        } else {
+            self.restore(live)
+        }
+    }
+
+    fn repair_endpoint(
+        &mut self,
+        st: &mut Endpoint,
+        c: &mut Phased,
+        live: &Live,
+    ) -> Result<(), Fail> {
+        let one = |d: Diagnostic| vec![d];
+        while st.pass <= MAX_PASSES {
+            c.iteration += 1;
+            if self.terminate(c).map_err(one)? {
+                Self::record_termination(c);
+                self.restore(live).map_err(one)?;
+                break;
+            }
+            if c.iteration.is_multiple_of(SMALL_INTERVAL) {
+                c.prev_termination = false;
+            }
+            if st.end_slack >= self.margin {
+                self.finish_endpoint(st, live).map_err(one)?;
+                break;
+            }
+            let before = self.figures_now().map_err(one)?.0;
+            let made = self.pass(st, LEGACY, live)?;
+            let Some(made) = made else {
+                c.no_move += 1;
+                c.first_no_move.get_or_insert(st.index);
+                self.row(Phase::Legacy, st, Verdict::NoMove, (before, before), None);
+                self.finish_endpoint(st, live).map_err(one)?;
+                break;
+            };
+            self.refresh(st).map_err(one)?;
+            let ok = better(st.end_slack, st.worst, st.prev_end, st.prev_worst);
+            let after = self.figures_now().map_err(one)?.0;
+            self.row(
+                Phase::Legacy,
+                st,
+                if ok { Verdict::Better } else { Verdict::Worse },
+                (before, after),
+                Some(&made),
+            );
+            if ok {
+                st.prev_end = st.end_slack;
+                st.prev_worst = st.worst;
+                st.decreasing = 0;
+                self.checkpoint().map_err(one)?;
+            } else {
+                st.decreasing += 1;
+                if st.decreasing > DECREASING_MAX {
+                    c.stuck += 1;
+                    c.first_stuck.get_or_insert(st.index);
+                    self.restore(live).map_err(one)?;
+                    break;
+                }
+            }
+            self.follow_worst(st, c.end_index == 1).map_err(one)?;
+            st.pass += 1;
+        }
+        if self.journal.is_some() {
+            if st.decreasing > 0 {
+                self.restore(live).map_err(one)?;
+            } else {
+                self.accept().map_err(one)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The first endpoint takes the worst endpoint of the design when that is another.
+    fn follow_worst(&mut self, st: &mut Endpoint, first: bool) -> Result<(), Diagnostic> {
+        if !first {
+            return Ok(());
+        }
+        if let Some((k, ei)) = self.worst_endpoint()?
+            && k != st.key
+        {
+            st.key = k;
+            st.hint = ei;
+            st.end_slack = st.worst.unwrap_or(i64::MAX);
+        }
+        Ok(())
+    }
+
+    fn gasp_endpoint(
+        &mut self,
+        st: &mut Endpoint,
+        c: &mut Phased,
+        prev_worst: &mut Option<i64>,
+        live: &Live,
+    ) -> Result<(), Fail> {
+        let one = |d: Diagnostic| vec![d];
+        while st.pass <= LAST_GASP_PASSES {
+            c.iteration += 1;
+            if self.terminate(c).map_err(one)? {
+                Self::record_termination(c);
+                self.accept().map_err(one)?;
+                break;
+            }
+            if c.iteration.is_multiple_of(SMALL_INTERVAL) {
+                c.prev_termination = false;
+            }
+            if st.end_slack >= self.margin {
+                self.accept().map_err(one)?;
+                break;
+            }
+            let before = self.figures_now().map_err(one)?.0;
+            let Some(made) = self.pass(st, LAST_GASP, live)? else {
+                self.row(Phase::LastGasp, st, Verdict::NoMove, (before, before), None);
+                self.finish_endpoint(st, live).map_err(one)?;
+                break;
+            };
+            self.refresh(st).map_err(one)?;
+            let after = self.figures_now().map_err(one)?.0;
+            let ok = last_gasp_better(after.wns, after.tns, *prev_worst, c.prev_tns);
+            self.row(
+                Phase::LastGasp,
+                st,
+                if ok {
+                    Verdict::Better
+                } else {
+                    Verdict::Restored
+                },
+                (before, after),
+                Some(&made),
+            );
+            if !ok {
+                self.restore(live).map_err(one)?;
+                break;
+            }
+            *prev_worst = after.wns;
+            c.prev_tns = after.tns;
+            if st.end_slack >= self.margin {
+                self.accept().map_err(one)?;
+                break;
+            }
+            self.checkpoint().map_err(one)?;
+            if c.end_index == 1
+                && let Some((k, ei)) = self.worst_endpoint().map_err(one)?
+            {
+                st.key = k;
+                st.hint = ei;
+            }
+            st.pass += 1;
+        }
+        self.accept().map_err(one)?;
+        Ok(())
+    }
+
+    /// The critical Vt swap, once after the last gasp (`SetupCritVtSwapPolicy`): the cells in the
+    /// fan-in cones of the worst endpoints that have a faster Vt class are swapped in one batch,
+    /// each kept when its larger input pins fit the capacitance limits of the nets in front
+    /// (counting the swaps before it). There is no check that the batch helps: it stays.
+    fn crit_vt_swap(&mut self, live: &Live) -> Result<(), Fail> {
+        let one = |d: Diagnostic| vec![d];
+        if self.vt.classes() < 2 {
+            return Ok(());
+        }
+        let mut ends = self.violating().map_err(one)?;
+        ends.truncate(crit::ENDPOINTS);
+        if ends.is_empty() {
+            return Ok(());
+        }
+        let before = self.figures_now().map_err(one)?.0;
+        let Some((edits, marks)) = self.crit_edits(&ends, live)? else {
+            return Ok(());
+        };
+        if edits.is_empty() {
+            return Ok(());
+        }
+        let n = edits.len() as u64;
+        self.open();
+        let Some(made) = self.make(&edits, MoveKind::VtSwap, &marks, live)? else {
+            self.restore(live).map_err(one)?;
+            return Ok(());
+        };
+        if let Some(i) = self.pending.last().copied() {
+            self.moves[i].tried += n - 1;
+        }
+        let after = self.figures_now().map_err(one)?.0;
+        self.accept().map_err(one)?;
+        self.rows.push(PassRow {
+            phase: Phase::CritVtSwap,
+            endpoint: 0,
+            pass: 1,
+            mv: Some(MoveKind::VtSwap.name()),
+            verdict: Verdict::Better,
+            before,
+            after,
+            area_fp: self.area,
+            up_down: (u32::from(made.up), u32::from(made.down)),
+        });
+        Ok(())
+    }
+
+    /// The swaps of the critical Vt swap: the cones of the endpoints `ends` walked on the timer,
+    /// and the cells that fit, in the order found, with the marked objects of the command.
+    fn crit_edits(
+        &mut self,
+        ends: &[(u32, usize)],
+        live: &Live,
+    ) -> Result<Option<(Vec<Edit>, DontTouch)>, Fail> {
+        let one = |d: Diagnostic| vec![d];
+        let snap = self.db.snapshot();
+        let design = &snap.design;
+        let Some(libs) = design.libs.as_deref() else {
+            return Ok(None);
+        };
+        let marks;
+        let blocked;
+        let edits: Vec<Edit>;
+        {
+            let _p = live.phase("paths");
+            let at = DesignPlacement::of(self.db.id(), &snap);
+            let (view, notes) = self
+                .timing
+                .placed(self.db, &at, self.cfg.rules, &self.env.job)
+                .map_err(one)?;
+            for n in notes {
+                self.env.emit(n);
+            }
+            let guard = view.timer().timing_ready(Scenario(0)).map_err(one)?;
+            let tr = guard.ready();
+            marks = self.hier.marks(|| tr.timer().dont_touch());
+            let mut probe = crate::guard::Guard::new(design, &marks);
+            let basis =
+                Basis::new(tr, design, libs, &at, self.cfg.rules.fanout_fallback).map_err(one)?;
+            let rd = basis.reader();
+            let calc = basis.model().map_err(one)?;
+            let margin_ps = self.cfg.margin_ps();
+            let mut cone = TimerCone {
+                tr,
+                rd: &rd,
+                design,
+                libs,
+                calc: &calc,
+                vt: &self.vt,
+                sizes: self.cfg.sizes,
+                probe: &mut probe,
+                best: BTreeMap::new(),
+            };
+            let mut found = crit::Found::default();
+            for &(key, hint) in ends {
+                let Some(ei) = resolve(&tr, key, hint) else {
+                    continue;
+                };
+                let Some(e) = tr.timer().endpoints().get(ei) else {
+                    continue;
+                };
+                crit::walk(&mut found, &mut cone, e.vertex.0, margin_ps);
+            }
+            let best = std::mem::take(&mut cone.best);
+            edits = fit_swaps(&found.insts, &best, &rd, &calc, &tr).map_err(one)?;
+            blocked = probe.finish();
+        }
+        self.hier.blocked.merge(blocked);
+        Ok(Some((edits, marks)))
+    }
+
+    fn row(
+        &mut self,
+        phase: Phase,
+        st: &Endpoint,
+        verdict: Verdict,
+        (before, after): (Fig, Fig),
+        made: Option<&Made>,
+    ) {
+        self.rows.push(PassRow {
+            phase,
+            endpoint: st.index,
+            pass: st.pass,
+            mv: made.map(|m| m.kind.name()),
+            verdict,
+            before,
+            after,
+            area_fp: self.area,
+            up_down: made.map_or((0, 0), |m| (u32::from(m.up), u32::from(m.down))),
+        });
+    }
+
+    fn move_index(&mut self, name: &'static str) -> usize {
+        if let Some(i) = self.moves.iter().position(|m| m.name == name) {
+            return i;
+        }
+        self.moves.push(MoveCount {
+            name,
+            tried: 0,
+            kept: 0,
+            undone: 0,
+        });
+        self.moves.len() - 1
+    }
+
+    /// One pass at the endpoint: the worst path, its drivers ranked by load delay, the moves in
+    /// sequence order at each until one edit is made; then the edit, the placement and the sync.
+    /// `None` when no driver has a move.
+    #[allow(clippy::too_many_lines, reason = "the steps of one pass in order")]
+    fn pass(&mut self, st: &Endpoint, seq: &[MoveKind], live: &Live) -> Result<Option<Made>, Fail> {
+        let one = |d: Diagnostic| vec![d];
+        let snap = self.db.snapshot();
+        let design = &snap.design;
+        let Some(libs) = design.libs.as_deref() else {
+            return Err(one(Diagnostic::new(
+                sc_timing::codes::NO_LIBRARY,
+                "the design has no library set",
+            )));
+        };
+        let chosen: Option<(Edit, MoveKind)>;
+        let marks;
+        let blocked;
+        let mut left = LeftOut::default();
+        {
+            let _p = live.phase("paths");
+            let at = DesignPlacement::of(self.db.id(), &snap);
+            let (view, notes) = self
+                .timing
+                .placed(self.db, &at, self.cfg.rules, &self.env.job)
+                .map_err(one)?;
+            for n in notes {
+                self.env.emit(n);
+            }
+            let guard = view.timer().timing_ready(Scenario(0)).map_err(one)?;
+            let tr = guard.ready();
+            marks = self.hier.marks(|| tr.timer().dont_touch());
+            let mut probe = crate::guard::Guard::new(design, &marks);
+            let mut pick: Option<(Edit, MoveKind)> = None;
+            let hier = self.hier.get(snap.epoch, design, libs).map_err(one)?;
+            let ei = resolve(&tr, st.key, st.hint);
+            let path = match ei {
+                Some(e) => tr.worst_path(e, El::Late).map_err(one)?,
+                None => None,
+            };
+            if let Some(path) = path {
+                let pv = pins(&path);
+                let pe = edges(&path);
+                if pv.len() > 1 {
+                    let basis = Basis::new(tr, design, libs, &at, self.cfg.rules.fanout_fallback)
+                        .map_err(one)?;
+                    let rd = basis.reader();
+                    let calc = basis.model().map_err(one)?;
+                    let (bufs, _) = buffer_set(tr.timer(), libs, &self.pruned);
+                    let pts: Vec<&sc_timing::path::PathPoint> = path
+                        .points
+                        .iter()
+                        .filter(|p| p.kind == PointKind::Pin)
+                        .collect();
+                    let rf = |i: usize| Rf::ALL[pe[i].min(1)];
+                    // The load delay of each driver: the delay of its arc less the intrinsic
+                    // delay of the arc.
+                    let mut ranked: Vec<(f64, super::read::Req)> = rd
+                        .requests(&pv)
+                        .into_iter()
+                        .map(|rq| {
+                            let cp = |i: usize| tr.vertex_cell_pin(pv[i]);
+                            let intrinsic = match (cp(rq.input), cp(rq.output)) {
+                                (Some((_, from)), Some((cell, to))) => calc
+                                    .intrinsic_arc_ps(cell, from, to, rf(rq.input), rf(rq.output))
+                                    .unwrap_or(0.0),
+                                _ => 0.0,
+                            };
+                            (pts[rq.output].incr - intrinsic, rq)
+                        })
+                        .collect();
+                    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.output.cmp(&a.1.output)));
+                    if !self.rebuf_made {
+                        let (b2, w2) = buffer_set(tr.timer(), libs, &self.pruned);
+                        let g = sc_timing::drc::GenericLimits {
+                            cap: None,
+                            fanout: None,
+                            transition: None,
+                        };
+                        let cells = crate::buffers::cells_of(&basis.drc, &g, &b2, &w2, None);
+                        self.rebuf =
+                            super::rebuf::Sizes::new(&calc, &b2, &cells, self.tgt).map_err(one)?;
+                        self.rebuf_made = true;
+                    }
+                    let menv = MoveEnv {
+                        rd: &rd,
+                        calc: &calc,
+                        sizes: self.cfg.sizes,
+                        bufs: &bufs,
+                        tgt: self.tgt,
+                        swapped: &self.swapped,
+                        swapped_pending: &self.swapped_pending,
+                        design,
+                        libs,
+                        vt: &self.vt,
+                        rebuf: self.rebuf.as_ref(),
+                        hier: Some(&hier),
+                        margin_ps: self.cfg.margin_ps(),
+                        guard: self.cfg.remove_guard,
+                    };
+                    'drivers: for (k, (_, rq)) in ranked.iter().enumerate() {
+                        let id = u32::try_from(k).unwrap_or(u32::MAX);
+                        let (stage, extra) = match rd.stage(id, &path, &pv, &pe, *rq) {
+                            Read::Left(Class::Clock) => {
+                                left.clock += 1;
+                                continue;
+                            }
+                            Read::Left(Class::Fixed) => {
+                                left.fixed += 1;
+                                continue;
+                            }
+                            Read::Left(Class::Data | Class::Port) | Read::Shape => {
+                                left.shape += 1;
+                                continue;
+                            }
+                            Read::Stage(b) => *b,
+                        };
+                        let t = Target {
+                            stage: &stage,
+                            extra: &extra,
+                            in_rf: rf(rq.input),
+                            out_rf: rf(rq.output),
+                        };
+                        let rev: Vec<MoveKind> = seq.iter().rev().copied().collect();
+                        let order: &[MoveKind] = if armed(Fault::ReverseMoves) {
+                            &rev
+                        } else {
+                            seq
+                        };
+                        for &kind in order {
+                            let Some(edit) = generate(kind, &menv, &t).map_err(one)? else {
+                                continue;
+                            };
+                            if free(&mut probe, &edit) {
+                                pick = Some((edit, kind));
+                                break 'drivers;
+                            }
+                        }
+                    }
+                }
+            }
+            self.hier.keep(hier, snap.epoch);
+            blocked = probe.finish();
+            chosen = pick;
+        }
+        self.left.clock += left.clock;
+        self.left.fixed += left.fixed;
+        self.left.shape += left.shape;
+        self.hier.blocked.merge(blocked);
+        let Some((edit, kind)) = chosen else {
+            return Ok(None);
+        };
+        self.make(&[edit], kind, &marks, live)
+    }
+
+    /// Makes `edits` in one transaction, places the changed cells and syncs the timer; `None`
+    /// when the guard leaves one out.
+    fn make(
+        &mut self,
+        edits: &[Edit],
+        kind: MoveKind,
+        marks: &DontTouch,
+        live: &Live,
+    ) -> Result<Option<Made>, Fail> {
+        let one = |d: Diagnostic| vec![d];
+        let snap = self.db.snapshot();
+        let design = &snap.design;
+        let Some(libs) = design.libs.as_deref() else {
+            return Ok(None);
+        };
+        let edit_phase = live.phase("edit");
+        let hier = self.hier.get(snap.epoch, design, libs).map_err(one)?;
+        let work = hier.index().work();
+        self.hier.record(
+            self.env,
+            self.cfg.label,
+            u32::try_from(self.rows.len()).unwrap_or(u32::MAX),
+            work,
+        );
+        let modules = modules_of(edits);
+        let names = if modules.is_empty() {
+            Names::none()
+        } else {
+            Names::scan(design, &modules)
+        };
+        let mut cx = ApplyCx {
+            libs,
+            names,
+            guard: crate::guard::Guard::new(design, marks),
+            marks,
+            hier: &hier,
+            origin: InstOrigin::Repair,
+            place: true,
+            check: self.cfg.check,
+            remove_guard: self.cfg.remove_guard,
+        };
+        let mut txn = self.db.begin();
+        let applied = match apply(&mut txn, &mut cx, edits) {
+            Ok(a) => a,
+            Err(e) => {
+                drop(txn);
+                return Err(one(e));
+            }
+        };
+        let crate::engine::apply::ApplyCx { guard, .. } = cx;
+        let delta = HierDelta::of(design, txn.design(), txn.ops());
+        let change = txn.commit(self.cfg.label);
+        self.hier.commit = Some((snap.epoch, change.epoch, delta));
+        let blocked = guard.finish();
+        self.hier.keep(hier, snap.epoch);
+        self.hier.blocked.merge(blocked);
+        drop(edit_phase);
+        if !applied.left_out.is_empty() {
+            return Ok(None);
+        }
+        let buffers: Vec<InstId> = applied.buffers.iter().map(|b| b.0).collect();
+        let resized: Vec<InstId> = applied.resizes.iter().map(|r| r.inst).collect();
+        for r in &applied.resizes {
+            self.masters0.entry(r.inst).or_insert(r.from);
+        }
+        self.inserted.extend(buffers.iter().copied());
+        let um2 = |c: LibCellId| libs.master(c).area_um2.unwrap_or(0.0);
+        let fp = |a: f64| {
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_precision_loss,
+                reason = "a site count in fixed point"
+            )]
+            let v = (a / self.cfg.site_um2 * AREA_UNIT as f64).round() as i64;
+            v
+        };
+        let (mut up, mut down) = (false, false);
+        for r in &applied.resizes {
+            self.area += fp(um2(r.to) - um2(r.from));
+            if um2(r.to) > um2(r.from) {
+                up = true;
+            } else {
+                down = true;
+            }
+        }
+        let now_design = self.db.snapshot().design;
+        for &b in &buffers {
+            if let MasterRef::LibCell(c) = *now_design.insts.master.get(b.raw()) {
+                self.area += fp(um2(c));
+            }
+        }
+        self.note_removed(design, libs, &applied.removed);
+        for s in &applied.swaps {
+            self.swapped_pending.push(s.inst);
+        }
+        let mi = self.move_index(kind.name());
+        self.moves[mi].tried += 1;
+        self.pending.push(mi);
+        self.place_and_sync(&resized, &buffers, &applied.removed, live)
+            .map_err(one)?;
+        Ok(Some(Made { kind, up, down }))
+    }
+
+    /// Takes the area of the buffers a commit deleted off the area of the step, and notes the
+    /// ones that were in the design (the others were inserted by the step and count by
+    /// being gone).
+    fn note_removed(&mut self, design: &sc_db::Design, libs: &sc_db::LibSet, removed: &[InstId]) {
+        for &r in removed {
+            let MasterRef::LibCell(c) = *design.insts.master.get(r.raw()) else {
+                continue;
+            };
+            let um2 = libs.master(c).area_um2.unwrap_or(0.0);
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_precision_loss,
+                reason = "a site count in fixed point"
+            )]
+            let fixed = (um2 / self.cfg.site_um2 * AREA_UNIT as f64).round() as i64;
+            self.area -= fixed;
+            if !self.inserted.contains(&r) {
+                self.removed.insert(r, um2);
+            }
+        }
+    }
+
+    /// Places the changed cells, before the judgement, and syncs the timer.
+    fn place_and_sync(
+        &mut self,
+        resized: &[InstId],
+        buffers: &[InstId],
+        removed: &[InstId],
+        live: &Live,
+    ) -> Result<(), Diagnostic> {
+        // The placement of the changed cells, before the judgement.
+        if let Some(pl) = self.placer.as_deref_mut() {
+            let _lg = live.phase("legalize");
+            pl.take_out(removed);
+            pl.add(self.db, buffers)?;
+            let cells: Vec<InstId> = resized.iter().chain(buffers).copied().collect();
+            let epoch0 = self.db.snapshot().epoch;
+            let r = pl.place(
+                self.db,
+                self.env,
+                &cells,
+                "opt.repair_timing place the cells of a pass",
+            )?;
+            if r.did {
+                // A placement moves no pin: the hierarchy index goes on to its epoch.
+                self.hier.advance(epoch0, self.db.snapshot().epoch);
+            }
+            for m in r.touched_moves() {
+                self.moved.entry(m.inst).or_insert(m);
+            }
+        }
+        let _sync = live.phase("sync");
+        self.syncs += 1;
+        with_ready(&mut self.timing, self.db, self.env, &self.cfg, |_| Ok(()))?;
+        self.timing.record(
+            self.env,
+            &format!("{}.sync", self.cfg.label),
+            u32::try_from(self.rows.len()).unwrap_or(u32::MAX),
+        );
+        Ok(())
+    }
+
+    /// Ends the step on the state it has and reports it.
+    ///
+    /// # Errors
+    /// The errors of the last read of the timer.
+    fn finish(mut self) -> Result<(StepReport, Changes), Diagnostic> {
+        self.accept()?;
+        let fig = with_ready(&mut self.timing, self.db, self.env, &self.cfg, |tr| {
+            let (f, _) = tr.slack_figures(self.cfg.margin_ps())?;
+            if self.cfg.margin_fs == 0 {
+                Ok(f)
+            } else {
+                Ok(tr.slack_figures(0.0)?.0)
+            }
+        })?;
+        let changes = self.changes()?;
+        let report = StepReport {
+            rows: std::mem::take(&mut self.rows),
+            moves: std::mem::take(&mut self.moves),
+            stop: self.stop,
+            syncs: self.syncs,
+            restores: self.restores,
+            checkpoints: self.checkpoints,
+            start_fig: self.start_fig,
+            end_fig: fig,
+            area_fp: self.area,
+            left: self.left,
+            start_bins: self.start_bins,
+        };
+        let Search {
+            an,
+            db,
+            timing,
+            hier,
+            placer,
+            ..
+        } = self;
+        an.give_back(db, timing);
+        an.give_back(db, hier);
+        if let Some(pl) = placer {
+            an.discard(pl);
+        }
+        Ok((report, changes))
+    }
+
+    /// What the step changed, read from the design as it is.
+    fn changes(&mut self) -> Result<Changes, Diagnostic> {
+        let snap = self.db.snapshot();
+        let d = &snap.design;
+        let Some(libs) = d.libs.as_deref() else {
+            return Ok(Changes::default());
+        };
+        let um2 = |c: LibCellId| libs.master(c).area_um2.unwrap_or(0.0);
+        let mut out = Changes::default();
+        for (&i, &from) in &self.masters0 {
+            if i.raw() >= d.insts.len() || !d.insts.is_alive(i) {
+                continue;
+            }
+            let MasterRef::LibCell(now) = *d.insts.master.get(i.raw()) else {
+                continue;
+            };
+            if now == from {
+                continue;
+            }
+            out.changed.push(i);
+            let delta = um2(now) - um2(from);
+            if delta >= 0.0 {
+                out.upsized += 1;
+            } else {
+                out.downsized += 1;
+            }
+            out.area_delta_um2 += delta;
+        }
+        for &b in &self.inserted {
+            if b.raw() < d.insts.len() && d.insts.is_alive(b) {
+                out.changed.push(b);
+                if let MasterRef::LibCell(c) = *d.insts.master.get(b.raw()) {
+                    out.area_delta_um2 += um2(c);
+                }
+            }
+        }
+        for (&i, &a) in &self.removed {
+            if !(i.raw() < d.insts.len() && d.insts.is_alive(i)) {
+                out.area_delta_um2 -= a;
+            }
+        }
+        out.changed.sort();
+        out.changed.dedup();
+        if let Some(pl) = self.placer.as_ref() {
+            out.dbu_per_um = Some(pl.dbu_per_um());
+            out.wire = Some(pl.finish(self.db, self.env)?);
+            let at = |i: InstId| sc_core::geom::Point {
+                x: *d.insts.x.get(i.raw()),
+                y: *d.insts.y.get(i.raw()),
+            };
+            for (&i, m) in &self.moved {
+                if i.raw() >= d.insts.len() || !d.insts.is_alive(i) {
+                    continue;
+                }
+                let mut m = m.clone();
+                m.to = at(i);
+                m.to_orient = *d.insts.orient.get(i.raw());
+                if m.to != m.from || m.to_orient != m.from_orient {
+                    out.moved.push(m);
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The index of the endpoint with the pin key `key`: `hint` when it still has it, else a scan.
+/// The endpoint whose slack rounds to the fixed-point worst slack `w`, ties by key: its key and
+/// index. Slacks compare in fixed point, as the worst slack itself does.
+/// The swaps of `insts` in the order given: a swap that no longer fits the capacitance limits of
+/// the nets in front after the ones before it is left out.
+fn fit_swaps(
+    insts: &[InstId],
+    best: &BTreeMap<InstId, Option<(LibCellId, LibCellId)>>,
+    rd: &super::read::Reader<'_>,
+    calc: &sc_timing::stage::StageCalc<'_>,
+    tr: &TimingReady<'_>,
+) -> Result<Vec<Edit>, Diagnostic> {
+    let mut edits = Vec::new();
+    let mut extra: BTreeMap<u32, f64> = BTreeMap::new();
+    for &inst in insts {
+        let Some(Some((from, to))) = best.get(&inst).copied() else {
+            continue;
+        };
+        let sc = Scenario(0);
+        let deltas: Vec<(u32, f64, f64, f64)> = rd
+            .in_rooms(inst, calc)?
+            .iter()
+            .filter_map(|r| {
+                let old = tr.pin_cap_ff(sc, from, r.lib_pin)?;
+                let now = tr.pin_cap_ff(sc, to, r.lib_pin)?;
+                Some((r.flat, now - old, r.load_ff, r.limit_ff))
+            })
+            .collect();
+        let fits = deltas.iter().all(|&(f, d, load, limit)| {
+            room_ok(d, load + extra.get(&f).copied().unwrap_or(0.0), limit)
+        });
+        if !fits {
+            continue;
+        }
+        for &(f, d, _, _) in &deltas {
+            if d > 0.0 {
+                *extra.entry(f).or_insert(0.0) += d;
+            }
+        }
+        edits.push(Edit::Resize(ResizePlan { inst, from, to }));
+    }
+    Ok(edits)
+}
+
+/// The timer graph as the cone of the critical Vt swap walks it.
+struct TimerCone<'a, 'g> {
+    tr: TimingReady<'a>,
+    rd: &'a super::read::Reader<'a>,
+    design: &'a sc_db::Design,
+    libs: &'a sc_db::LibSet,
+    calc: &'a sc_timing::stage::StageCalc<'a>,
+    vt: &'a VtMap,
+    sizes: &'a Sizes,
+    probe: &'a mut crate::guard::Guard<'g>,
+    /// Per cell instance reached: the cell and the Vt swap it gets, if any and not marked.
+    best: BTreeMap<InstId, Option<(LibCellId, LibCellId)>>,
+}
+
+impl crit::Cone for TimerCone<'_, '_> {
+    fn fanin(&self, v: u32) -> Vec<u32> {
+        use sc_timing::graph::ArcKind;
+        let g = self.tr.timer().graph();
+        g.fanin
+            .row(v as usize)
+            .iter()
+            .filter(|a| {
+                let i = a.0 as usize;
+                !g.arcs.disabled[i]
+                    && !g.arcs.cut[i]
+                    && !matches!(g.arcs.kind[i], ArcKind::Check(_))
+            })
+            .map(|a| g.arcs.from[a.0 as usize])
+            .collect()
+    }
+
+    fn slack(&self, v: u32) -> f64 {
+        self.tr
+            .slack(VertexId(v), El::Late)
+            .map_or(f64::INFINITY, |s| s[0].min(s[1]))
+    }
+
+    fn swappable(&mut self, v: u32) -> Option<(InstId, f64)> {
+        let pin = self.tr.vertex_pin(VertexId(v))?;
+        let inst = *self.design.pins.inst.get(pin.raw());
+        if !self.best.contains_key(&inst) {
+            let swap = match *self.design.insts.master.get(inst.raw()) {
+                MasterRef::LibCell(c) if self.libs.master(c).class == MasterClass::Core => {
+                    let list = vt_equiv(
+                        self.libs,
+                        self.sizes.group(c),
+                        self.vt,
+                        super::moves::cell_leakage,
+                        c,
+                    );
+                    better_drive(&list, c, |x| super::moves::drives(self.calc, self.libs, x))
+                        .filter(|&to| {
+                            free(self.probe, &Edit::Resize(ResizePlan { inst, from: c, to }))
+                        })
+                        .map(|to| (c, to))
+                }
+                _ => None,
+            };
+            self.best.insert(inst, swap);
+        }
+        self.best[&inst].map(|_| (inst, self.rd.inst_slack(inst)))
+    }
+}
+
+fn pick_worst(cands: &[(usize, f64)], w: i64, key: impl Fn(usize) -> u32) -> Option<(u32, usize)> {
+    cands
+        .iter()
+        .filter(|(_, s)| TNS_SCALE.to_fixed(*s) == Some(w))
+        .map(|&(ei, _)| (key(ei), ei))
+        .min()
+}
+
+fn resolve(tr: &TimingReady<'_>, key: u32, hint: usize) -> Option<usize> {
+    let t = tr.timer();
+    let has = |ei: usize| {
+        t.endpoints()
+            .get(ei)
+            .and_then(|e| t.vertex_key(e.vertex))
+            .is_some_and(|k| k == key)
+    };
+    if has(hint) {
+        return Some(hint);
+    }
+    (0..t.endpoints().len()).find(|&i| has(i))
+}
+
+/// Runs `f` on the read view of the timer at the latest state of `db`.
+fn with_ready<T>(
+    timing: &mut Lease<Timing>,
+    db: &Db,
+    env: &mut Env,
+    cfg: &SearchCfg<'_>,
+    f: impl FnOnce(&TimingReady<'_>) -> Result<T, Diagnostic>,
+) -> Result<T, Diagnostic> {
+    let snap = db.snapshot();
+    let at = DesignPlacement::of(db.id(), &snap);
+    let (view, notes) = timing.placed(db, &at, cfg.rules, &env.job)?;
+    for n in notes {
+        env.emit(n);
+    }
+    let guard = view.timer().timing_ready(Scenario(0))?;
+    f(&guard.ready())
+}
+
+/// The slack figures as the command reads them.
+#[must_use]
+pub fn fig_of(f: &Fig) -> SlackFigures {
+    SlackFigures {
+        wns: f.wns,
+        tns: f.tns,
+        violating: f.violating,
+        hold_wns: None,
+        hold_tns: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pass_is_better_by_the_worst_slack_then_by_the_endpoint() {
+        assert!(better(0, Some(11), 0, Some(10)));
+        assert!(better(6, Some(10), 5, Some(10)));
+        assert!(!better(5, Some(10), 5, Some(10)));
+        // The worst slack falls while the endpoint rises: not better.
+        assert!(!better(9, Some(9), 5, Some(10)));
+    }
+
+    #[test]
+    fn the_worst_endpoint_is_found_when_its_slack_lies_above_the_rounded_value() {
+        let w = 3_i64;
+        let above = TNS_SCALE.to_f64(w) + 0.4 / 1_048_576.0;
+        assert_eq!(TNS_SCALE.to_fixed(above), Some(w));
+        assert!(above > TNS_SCALE.to_f64(w) && above < TNS_SCALE.to_f64(w + 1));
+        let cands = [(0, TNS_SCALE.to_f64(w + 5)), (1, above), (2, above)];
+        // Endpoint 2 has the smaller key.
+        let key = |ei: usize| [9, 8, 7][ei];
+        assert_eq!(pick_worst(&cands, w, key), Some((7, 2)));
+        assert_eq!(pick_worst(&cands[..1], w, key), None);
+    }
+
+    #[test]
+    fn the_last_gasp_needs_both_figures_not_lower() {
+        assert!(last_gasp_better(Some(5), -10, Some(5), -10));
+        assert!(!last_gasp_better(Some(6), -11, Some(5), -10));
+        assert!(!last_gasp_better(Some(4), -9, Some(5), -10));
+    }
+
+    #[test]
+    fn the_fix_rate_stops_after_1000_passes_below_the_threshold_that_doubles() {
+        assert!(!fix_rate_stops(1000, 0.0, FIX_RATE_START));
+        assert!(fix_rate_stops(1100, 0.00005, FIX_RATE_START));
+        assert!(!fix_rate_stops(1100, 0.0002, FIX_RATE_START));
+        let t = threshold_at(2000, threshold_at(1000, FIX_RATE_START));
+        assert!((t - 0.0004).abs() < 1e-12);
+        assert!(fix_rate_stops(2100, 0.0003, t));
+        assert!((threshold_at(1999, FIX_RATE_START) - FIX_RATE_START).abs() < 1e-15);
+        assert!((fix_rate(-100, -90, -100) - 0.1).abs() < 1e-12);
+    }
+}

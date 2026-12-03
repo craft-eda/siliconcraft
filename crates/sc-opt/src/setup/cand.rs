@@ -1,13 +1,12 @@
-//! The candidates of a stage, their gain, score and claims.
+//! The candidates of a stage, their gain and score.
 
 use std::cmp::{Ordering, Reverse};
 
 use sc_api::diag::Diagnostic;
 use sc_buffer::{BufferCell, StageDetail, StageEst, StageModel, StageSink};
 use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, NetId, PortId};
+use sc_core::id::{InstId, LibCellId, PortId};
 
-use super::dirs::{Dir, Dirs};
 use super::stage::{CellData, Class, Env, Limits, NetRef, Next, Stage};
 
 /// Fixed point units of time: femtoseconds per picosecond.
@@ -15,6 +14,15 @@ pub const FS_PER_PS: i64 = 1000;
 
 /// Fixed point units of area: units per site.
 pub const AREA_UNIT: i64 = 1024;
+
+/// The direction of a size change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Dir {
+    /// To a larger cell.
+    Up,
+    /// To a smaller cell.
+    Down,
+}
 
 /// The kind of a move, in the order that breaks ties between equal scores (the order of the
 /// reference sequence; kinds that come first in it and are not built yet are left out).
@@ -92,17 +100,6 @@ impl Move {
             Move::Resize { inst, .. } | Move::Split { inst, .. } | Move::Swap { inst, .. } => *inst,
         }
     }
-}
-
-/// What a candidate holds exclusively and what it only reads, as the claims of a commit round.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Claims {
-    /// The instance it changes or whose net it edits.
-    pub inst: InstId,
-    /// The nets it changes (the net of the driver).
-    pub write_nets: Vec<NetId>,
-    /// The nets it reads (the input nets of the driver).
-    pub read_nets: Vec<NetId>,
 }
 
 /// The shares of its limits that a net uses, each as a fraction of `limit_share` times the limit:
@@ -184,8 +181,6 @@ pub struct Candidate {
     pub area_fp: i64,
     /// The score, [`score`] of the two.
     pub score: i64,
-    /// The claims.
-    pub claims: Claims,
     /// What a resize puts on the nets in front of its input pins (the path pin first, then the
     /// side pins, one per net); empty for a split or a stage without a stage in front.
     pub fanin: Vec<FanLoad>,
@@ -408,14 +403,6 @@ fn net_gain(path_ps: f64, gain: f64, o: Others) -> f64 {
     (path_ps + gain).min(o.after) - path_ps.min(o.now)
 }
 
-fn claims(s: &Stage) -> Claims {
-    Claims {
-        inst: s.inst,
-        write_nets: vec![s.net],
-        read_nets: s.in_nets.clone(),
-    }
-}
-
 fn all_sinks(s: &Stage) -> Vec<StageSink> {
     s.sinks
         .iter()
@@ -440,7 +427,7 @@ fn all_sinks(s: &Stage) -> Vec<StageSink> {
 ///
 /// # Errors
 /// What the stage model reports.
-pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate>, Diagnostic> {
+pub fn candidates(s: &Stage, env: &Env<'_>) -> Result<Vec<Candidate>, Diagnostic> {
     if s.class != Class::Data || s.crit >= s.sinks.len() {
         return Ok(Vec::new());
     }
@@ -480,7 +467,7 @@ pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate
     let ups = env.sizes.larger(s.cell).map(|c| (c, Dir::Up));
     let downs = env.sizes.smaller(s.cell).map(|c| (c, Dir::Down));
     for (cand, dir) in ups.chain(downs) {
-        if !dirs.allows(s.inst, dir) || s.restrict.as_ref().is_some_and(|r| !r.contains(&cand)) {
+        if s.restrict.as_ref().is_some_and(|r| !r.contains(&cand)) {
             continue;
         }
         let Some(cd) = env.cells.data(s, cand) else {
@@ -538,7 +525,6 @@ pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate
             gain_fs,
             area_fp: area,
             score: score(gain_fs, area),
-            claims: claims(s),
             fanin: load,
         });
     }
@@ -1050,15 +1036,6 @@ fn split(
         gain_fs,
         area_fp: area,
         score: score(gain_fs, area),
-        claims: claims(s),
         fanin: Vec::new(),
     }))
-}
-
-/// The best candidate of a stage: the first of [`candidates`].
-///
-/// # Errors
-/// As [`candidates`].
-pub fn best(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Option<Candidate>, Diagnostic> {
-    Ok(candidates(s, env, dirs)?.into_iter().next())
 }
