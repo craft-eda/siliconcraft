@@ -462,7 +462,7 @@ impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
 
     #[inline]
     fn abc_id(&self, id: u32) -> u32 {
-        id + self.body.slots_before(id)
+        id + self.body.slots_before(id) + self.aux.ghosts_before(id)
     }
 
     #[inline]

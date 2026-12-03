@@ -14,8 +14,8 @@
 //! manager of the source is gone, and the recursion that makes the cuts of the fanin cone on
 //! demand is an explicit stack.
 
-use crate::inc::IncAig;
 use crate::prelude::*;
+use crate::storage::{Obj, Storage};
 
 /// Slots in the cut set of a node (`nCutsMax`).
 pub(crate) const SLOTS: usize = 8;
@@ -34,7 +34,7 @@ pub(crate) struct Cut {
 type Set = [Cut; SLOTS];
 
 /// The bit of a leaf in a cut signature: the number of the node among the objects of ABC's AIG.
-fn sign_of(aig: &IncAig, id: u32) -> u32 {
+fn sign_of<S: Storage>(aig: &S, id: u32) -> u32 {
     1 << (aig.abc_id(id) & 31)
 }
 
@@ -47,7 +47,7 @@ pub(crate) struct Cuts {
 }
 
 /// `Dar_CutFindValue`.
-fn cut_value(aig: &IncAig, c: &Cut) -> u16 {
+fn cut_value<S: Storage>(aig: &S, c: &Cut) -> u16 {
     let (mut value, mut ones) = (0i64, 0i64);
     for &l in &c.leaves[..usize::from(c.n)] {
         if !aig.is_live(l) {
@@ -267,7 +267,7 @@ fn merged_truth(cut: &Cut, c0: &Cut, c1: &Cut, compl0: bool, compl1: bool) -> u1
 }
 
 /// `Dar_CutSuppMinimize`: drops the leaves the function does not depend on; `true` if any.
-fn minimize(aig: &IncAig, c: &mut Cut) -> bool {
+fn minimize<S: Storage>(aig: &S, c: &mut Cut) -> bool {
     const MASKS: [[u32; 2]; 4] = [
         [0x5555, 0xAAAA],
         [0x3333, 0xCCCC],
@@ -302,6 +302,26 @@ fn minimize(aig: &IncAig, c: &mut Cut) -> bool {
     true
 }
 
+/// The set that holds the unit cut of `id` only.
+fn unit_set<S: Storage>(aig: &S, id: u32) -> Set {
+    let mut set: Set = [Cut::default(); SLOTS];
+    let c = &mut set[0];
+    c.used = true;
+    if id == 0 {
+        c.n = 0;
+        c.sign = 0;
+        // the constant object is the constant 0
+        c.truth = 0x0000;
+    } else {
+        c.n = 1;
+        c.leaves[0] = id;
+        c.sign = sign_of(aig, id);
+        c.truth = 0xAAAA;
+    }
+    c.value = cut_value(aig, c);
+    set
+}
+
 impl Cuts {
     /// The cut set of `id`, if any.
     pub(crate) fn get(&self, id: u32) -> Option<&Set> {
@@ -324,28 +344,13 @@ impl Cuts {
     }
 
     /// `Dar_ObjPrepareCuts`: the set with the unit cut.
-    fn prepare(&mut self, aig: &IncAig, id: u32) {
-        let mut set: Box<Set> = Box::new([Cut::default(); SLOTS]);
-        let c = &mut set[0];
-        c.used = true;
-        if id == 0 {
-            c.n = 0;
-            c.sign = 0;
-            // the constant object is the constant 0
-            c.truth = 0x0000;
-        } else {
-            c.n = 1;
-            c.leaves[0] = id;
-            c.sign = sign_of(aig, id);
-            c.truth = 0xAAAA;
-        }
-        c.value = cut_value(aig, c);
-        self.put(id, set);
+    fn prepare<S: Storage>(&mut self, aig: &S, id: u32) {
+        self.put(id, Box::new(unit_set(aig, id)));
         self.nodes.push(id);
     }
 
     /// `Dar_ManCutsRestart`: forgets all cuts.
-    pub(crate) fn restart(&mut self, aig: &IncAig) {
+    pub(crate) fn restart<S: Storage>(&mut self, aig: &S) {
         self.clear(0);
         for n in std::mem::take(&mut self.nodes) {
             if aig.is_live(n) {
@@ -356,8 +361,11 @@ impl Cuts {
     }
 
     /// `Dar_ObjComputeCuts`: the cuts of the node from the sets of its fanins, which exist.
-    fn compute(&mut self, aig: &IncAig, id: u32) {
-        let Some(f) = aig.fanins(id) else {
+    ///
+    /// A cut never crosses a region: a fanin of another tag gives only its unit cut, so the
+    /// cuts of the node end at it.
+    fn compute<S: Storage>(&mut self, aig: &S, id: u32) {
+        let Some(f) = aig.and_fanins(id) else {
             return;
         };
         let (l0, l1) = (aig.real_rec(f[0]), aig.real_rec(f[1]));
@@ -365,14 +373,16 @@ impl Cuts {
             l0.node() != 0 && l1.node() != 0,
             "a gate has no constant fanin"
         );
-        let s0: Set = self
-            .get(l0.node())
-            .copied()
-            .unwrap_or([Cut::default(); SLOTS]);
-        let s1: Set = self
-            .get(l1.node())
-            .copied()
-            .unwrap_or([Cut::default(); SLOTS]);
+        let tag = aig.cut_tag(id);
+        let across = aig.aux().faults.dar_cuts_across_tags;
+        let fanin_set = |n: u32| -> Set {
+            if !across && aig.cut_tag(n) != tag {
+                return unit_set(aig, n);
+            }
+            self.get(n).copied().unwrap_or([Cut::default(); SLOTS])
+        };
+        let s0: Set = fanin_set(l0.node());
+        let s1: Set = fanin_set(l1.node());
         self.prepare(aig, id);
         let mut set: Box<Set> = self.sets[id as usize].take().unwrap_or_default();
         'pairs: for c0 in s0.iter().filter(|c| c.used) {
@@ -407,14 +417,14 @@ impl Cuts {
     }
 
     /// `Dar_ObjComputeCuts_rec`: the cuts of `id`, and of the nodes below it that have none.
-    pub(crate) fn compute_rec(&mut self, aig: &IncAig, id: u32) {
+    pub(crate) fn compute_rec<S: Storage>(&mut self, aig: &S, id: u32) {
         let mut stack = vec![(id, false)];
         while let Some((n, done)) = stack.pop() {
             if self.get(n).is_some() {
                 continue;
             }
             match aig.obj(n) {
-                crate::storage::Obj::And(f) => {
+                Obj::And(f) => {
                     if done {
                         self.compute(aig, n);
                     } else {
@@ -423,7 +433,7 @@ impl Cuts {
                         stack.push((f[0].node(), false));
                     }
                 }
-                crate::storage::Obj::Buf(l) => stack.push((l.node(), false)),
+                Obj::Buf(l) => stack.push((l.node(), false)),
                 _ => self.prepare(aig, n),
             }
         }

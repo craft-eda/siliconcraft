@@ -7,21 +7,33 @@
 //! `berkeley-abc/abc` at `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`. This is not the pass of
 //! [`mod@crate::balance`] (`abcBalance.c`): the order of pairing, the sharing test and the memory of
 //! the nodes are those of the `dar` package. Not ported: the build by LUT size
-//! (`USE_LUTSIZE_BALANCE`, off), the XOR supergates (the network has no XOR) and the timing
-//! manager.
+//! (`USE_LUTSIZE_BALANCE`, off), the XOR supergates (a supergate is made of AND nodes; an XOR row
+//! of a session is a leaf) and the timing manager.
+//!
+//! The new network is made in the one body ([`Edit::begin_rebuild`]): the old nodes are read
+//! below the first new id, the gates are made above it in the tag and with the origin of the root
+//! they stand for, and each output reads its driver right after its cone. A supergate does not
+//! go through a node of another region tag or a node a role holds (they are its leaves); a role
+//! moves to the image of its node, and an XOR row is copied over the images of its operands.
+//! The walk is serial, the order of the source, on an explicit stack of frames (a supergate waits
+//! for the images of its leaves, an XOR row for those of its operands), so the depth of the network
+//! does not use the stack of the thread; the arrays are the size of the network that is read.
 
-use crate::inc::IncAig;
-use crate::network::LocalLit;
+use crate::algo::{AigOps, Edit, is_pinned};
+use crate::net::Kind;
+use crate::network::{LocalLit, OutSlot};
 use crate::prelude::*;
+use crate::storage::{Prov, Storage};
 
 /// The supergate is cut when it holds more entries than this (`Vec_PtrSize(vSuper) > 10000`).
 const SUPER_MAX: usize = 10_000;
 
-struct Bal<'a> {
-    old: &'a IncAig,
-    new: IncAig,
+struct Bal<'a, S: Storage> {
+    s: &'a mut S,
+    /// The references of each old node as ABC counts them, outputs included (taken before the
+    /// outputs leave the reader lists).
+    refs: Vec<u32>,
     memo: Vec<Option<LocalLit>>,
-    store: Vec<Vec<LocalLit>>,
     update_level: bool,
 }
 
@@ -48,27 +60,42 @@ fn uniqify(sup: &mut Vec<LocalLit>) {
     *sup = out;
 }
 
-impl Bal<'_> {
-    /// `Dar_BalanceCone_rec`.
-    fn cone_rec(&self, root: u32, l: LocalLit, sup: &mut Vec<LocalLit>) {
-        let n = l.node();
-        let stop = l != LocalLit::new(root, false)
-            && (l.is_compl()
-                || !self.old.is_and(n)
-                || self.old.refs(n) > 1
-                || sup.len() > SUPER_MAX);
-        if stop {
-            sup.push(l);
-            return;
+impl<S: Storage> Bal<'_, S> {
+    /// `Dar_BalanceCone_rec` without the recursion: the leaves of the supergate of `root` in the
+    /// depth-first order of the source. A node of another region tag or a node a role holds is a
+    /// leaf.
+    fn cone(&self, root: u32) -> Vec<LocalLit> {
+        let mut sup: Vec<LocalLit> = Vec::new();
+        let mut work = vec![LocalLit::new(root, false)];
+        while let Some(l) = work.pop() {
+            let n = l.node();
+            let stop = l != LocalLit::new(root, false)
+                && (l.is_compl()
+                    || !self.s.is_and(n)
+                    || self.refs[n as usize] > 1
+                    || sup.len() > SUPER_MAX
+                    || self.boundary(root, n));
+            if stop {
+                sup.push(l);
+                continue;
+            }
+            if let Some(f) = self.s.and_fanins(n) {
+                // the first fanin is visited first
+                work.push(self.s.real_rec(f[1]));
+                work.push(self.s.real_rec(f[0]));
+            }
         }
-        if let Some(f) = self.old.fanins(n) {
-            self.cone_rec(root, self.old.real_rec(f[0]), sup);
-            self.cone_rec(root, self.old.real_rec(f[1]), sup);
-        }
+        sup
+    }
+
+    /// Whether the supergate of `root` ends at `n`: another region, or a node a role holds.
+    fn boundary(&self, root: u32, n: u32) -> bool {
+        self.s.tag(n) != self.s.tag(root)
+            || (is_pinned(&*self.s, n) && !self.s.aux().faults.balance_pins_not_boundary)
     }
 
     fn level_of(&self, l: LocalLit) -> u32 {
-        self.new.level(l.node())
+        self.s.level(l.node())
     }
 
     /// `Dar_BalanceFindLeft`.
@@ -85,7 +112,7 @@ impl Bal<'_> {
     }
 
     /// `Dar_BalancePermute`: moves to the end the node that can share a gate with the last.
-    fn permute(&self, sup: &mut [LocalLit], left: usize) {
+    fn permute(&self, sup: &mut [LocalLit], left: usize, tag: u32) {
         let right = sup.len() - 2;
         if left == right {
             return;
@@ -101,7 +128,7 @@ impl Bal<'_> {
                 sup[right] = o3;
                 return;
             }
-            if o1.node() == o3.node() || self.new.and_lookup(o1, o3).is_some() {
+            if o1.node() == o3.node() || self.s.and_lookup_in(o1, o3, tag).is_some() {
                 if o3 != o2 {
                     sup[i] = o2;
                     sup[right] = o3;
@@ -125,12 +152,13 @@ impl Bal<'_> {
         }
     }
 
-    /// `Dar_BalanceBuildSuper`: `sup` has two literals or more, so one is left at the end.
+    /// `Dar_BalanceBuildSuper`: `sup` has two literals or more, so one is left at the end. The
+    /// gates are made with `prov`, the tag and origin of the root.
     #[allow(
         clippy::expect_used,
         reason = "the loop leaves one literal of two or more"
     )]
-    fn build_super(&mut self, mut sup: Vec<LocalLit>) -> LocalLit {
+    fn build_super(&mut self, mut sup: Vec<LocalLit>, prov: Prov) -> LocalLit {
         sup.sort_by(|a, b| {
             let ka = (self.level_of(*a), a.node());
             let kb = (self.level_of(*b), b.node());
@@ -142,11 +170,11 @@ impl Bal<'_> {
             } else {
                 0
             };
-            self.permute(&mut sup, left);
+            self.permute(&mut sup, left, prov.tag);
             let (Some(o1), Some(o2)) = (sup.pop(), sup.pop()) else {
                 break;
             };
-            let node = self.new.and(o1, o2);
+            let node = self.s.and_prov(o1, o2, prov);
             self.push_ordered(&mut sup, node);
         }
         // the loop above runs while two literals remain, so one is left: `sup` was not empty
@@ -155,59 +183,174 @@ impl Bal<'_> {
             .expect("a supergate of at least two literals")
     }
 
-    /// `Dar_Balance_rec`: the new literal of the old node `id`.
-    fn rec(&mut self, id: u32, level: usize) -> LocalLit {
-        if let Some(l) = self.memo[id as usize] {
-            return l;
+    /// The tag and origin the gates made for `id` take.
+    fn prov(&self, id: u32) -> Prov {
+        if self.s.aux().faults.rebuild_tag_lost {
+            return Prov::default();
         }
-        if self.store.len() <= level {
-            self.store.resize(level + 1, Vec::new());
+        self.s.prov(id)
+    }
+
+    /// The frame of the old node `id` that is not done: `Err` with its literal when it needs no
+    /// frame (a supergate that is the constant 0).
+    ///
+    /// # Panics
+    /// When `id` is neither an AND node, an input nor an XOR row: a floating or dead node in a
+    /// cone.
+    fn open(&mut self, id: u32) -> Result<Frame, LocalLit> {
+        if !self.s.is_and(id) {
+            let Some(g) = self.s.gate_of(id).filter(|g| g.kind == Kind::Xor) else {
+                panic!("node {id} of a cone is no gate");
+            };
+            return Ok(Frame::Xor {
+                id,
+                ops: g.fanins,
+                next: 0,
+            });
         }
-        let mut sup = std::mem::take(&mut self.store[level]);
-        sup.clear();
-        self.cone_rec(id, LocalLit::new(id, false), &mut sup);
+        let mut sup = self.cone(id);
         uniqify(&mut sup);
         if sup.is_empty() {
             let c = LocalLit::FALSE;
             self.memo[id as usize] = Some(c);
-            return c;
+            return Err(c);
         }
-        for entry in &mut sup {
-            let sub = *entry;
-            let r = self.rec(sub.node(), level + 1);
-            *entry = r.not_if(sub.is_compl());
+        Ok(Frame::And { id, sup, next: 0 })
+    }
+
+    /// `Dar_Balance_rec` without the recursion: the new literal of the old node `root`. The
+    /// leaves of a supergate are done in order, each before the next, so the gates are made in
+    /// the order of the source.
+    fn rec(&mut self, root: u32) -> LocalLit {
+        if let Some(l) = self.memo[root as usize] {
+            return l;
         }
-        if sup.len() == 1 {
-            return sup[0];
+        let mut stack: Vec<Frame> = Vec::new();
+        match self.open(root) {
+            Ok(f) => stack.push(f),
+            Err(l) => return l,
         }
-        let r = self.build_super(sup);
-        self.memo[id as usize] = Some(r);
-        r
+        while let Some(top) = stack.last_mut() {
+            // the next operand that has no image yet, or the image made when all have one
+            let want = match top {
+                Frame::And { sup, next, .. } => {
+                    let mut want = None;
+                    while *next < sup.len() {
+                        let sub = sup[*next];
+                        let Some(m) = self.memo[sub.node() as usize] else {
+                            want = Some(sub.node());
+                            break;
+                        };
+                        sup[*next] = m.not_if(sub.is_compl());
+                        *next += 1;
+                    }
+                    want
+                }
+                Frame::Xor { ops, next, .. } => {
+                    let mut want = None;
+                    while *next < 2 {
+                        let n = ops[*next].node();
+                        if self.memo[n as usize].is_some() {
+                            *next += 1;
+                        } else {
+                            want = Some(n);
+                            break;
+                        }
+                    }
+                    want
+                }
+            };
+            if let Some(n) = want {
+                // a supergate that is the constant is in the memo: the frame goes on
+                if let Ok(f) = self.open(n) {
+                    stack.push(f);
+                }
+                continue;
+            }
+            let Some(done) = stack.pop() else { break };
+            let (id, r) = match done {
+                Frame::And { id, sup, .. } => {
+                    let r = if sup.len() == 1 {
+                        sup[0]
+                    } else {
+                        let prov = self.prov(id);
+                        self.build_super(sup, prov)
+                    };
+                    (id, r)
+                }
+                Frame::Xor { id, ops, .. } => {
+                    let image = |l: LocalLit, me: &Self| {
+                        let m = me.memo[l.node() as usize];
+                        m.unwrap_or(LocalLit::FALSE).not_if(l.is_compl())
+                    };
+                    let (a, b) = (image(ops[0], self), image(ops[1], self));
+                    let prov = self.prov(id);
+                    (id, self.s.xor_prov(a, b, prov))
+                }
+            };
+            self.memo[id as usize] = Some(r);
+        }
+        self.memo[root as usize].unwrap_or(LocalLit::FALSE)
     }
 }
 
-/// `Dar_ManBalance`: the balanced copy of `old`.
-#[must_use]
-pub(crate) fn balance(old: &IncAig, update_level: bool) -> IncAig {
-    let mut new = IncAig::new(old.num_inputs());
-    let mut memo: Vec<Option<LocalLit>> = vec![None; old.num_ids() as usize];
+/// A node of the old network that waits for the images of what it reads.
+enum Frame {
+    /// An AND node: the leaves of its supergate (each replaced by its image as it is done).
+    And {
+        id: u32,
+        sup: Vec<LocalLit>,
+        next: usize,
+    },
+    /// An XOR row of a session: its operands.
+    Xor {
+        id: u32,
+        ops: [LocalLit; 2],
+        next: usize,
+    },
+}
+
+/// `Dar_ManBalance` in place: the network is rebuilt in the one body and every old node is gone
+/// when it returns. The caller has deleted what nothing reads ([`Edit::cleanup`]).
+pub(crate) fn balance_in<S: Storage>(s: &mut S, update_level: bool) {
+    let pins: Vec<u32> = s
+        .pinned_nodes()
+        .into_iter()
+        .filter(|&p| s.is_live(p))
+        .collect();
+    let refs: Vec<u32> = (0..s.num_ids())
+        .map(|n| u32::try_from(s.num_fanouts(n)).unwrap_or(u32::MAX))
+        .collect();
+    let first = s.begin_rebuild();
+    let mut memo: Vec<Option<LocalLit>> = vec![None; first as usize];
     memo[0] = Some(LocalLit::FALSE);
-    for i in 0..old.num_inputs() {
-        memo[old.input_node(i) as usize] = Some(new.input(i));
-        new.set_level(new.input_node(i), old.level(old.input_node(i)));
+    for i in 0..s.num_inputs() {
+        memo[s.input_node(i) as usize] = Some(s.input(i));
     }
-    let mut b = Bal {
-        old,
-        new,
-        memo,
-        store: Vec::new(),
-        update_level,
+    let outs: Vec<LocalLit> = (0..s.num_outputs()).map(|k| s.output(k)).collect();
+    let mut marks = Vec::with_capacity(outs.len());
+    let pin_roots = !s.aux().faults.rebuild_pins_not_roots;
+    let image = {
+        let mut b = Bal {
+            s: &mut *s,
+            refs,
+            memo,
+            update_level,
+        };
+        for (k, o) in outs.iter().enumerate() {
+            let d = b.s.real_rec(*o);
+            let r = b.rec(d.node()).not_if(d.is_compl());
+            // `Aig_ObjCreateCo` right after the cone
+            b.s.set_output(OutSlot(u32::try_from(k).unwrap_or(u32::MAX)), r);
+            marks.push(b.s.num_ids());
+        }
+        // a node a role holds is a root too: it gets an image and the role moves to it
+        if pin_roots {
+            for &p in &pins {
+                b.rec(p);
+            }
+        }
+        b.memo
     };
-    for k in 0..old.num_outputs() {
-        let d = old.real_rec(old.output(k));
-        let r = b.rec(d.node(), 0).not_if(d.is_compl());
-        b.new.push_output(r);
-    }
-    b.new.aig_cleanup();
-    b.new
+    s.finish_rebuild_outputs(first, &image, &pins, &marks, false);
 }

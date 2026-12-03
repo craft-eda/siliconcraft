@@ -180,6 +180,7 @@ impl Storage for IncAig {
     #[inline]
     fn abc_id(&self, id: u32) -> u32 {
         id + u32::try_from(self.out_at.partition_point(|&p| p <= id)).unwrap_or(u32::MAX)
+            + self.aux.ghosts_before(id)
     }
 
     #[inline]

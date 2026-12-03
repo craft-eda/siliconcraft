@@ -19,6 +19,8 @@ mod body_strash;
 mod body_strash_xor;
 mod cut;
 mod dar;
+mod dar_rules;
+mod dar_session;
 mod factor;
 mod fraig_session;
 mod isop;

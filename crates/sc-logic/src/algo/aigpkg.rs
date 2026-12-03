@@ -26,7 +26,7 @@
 use super::{AigOps, Edit, is_pinned, push_at};
 use crate::net::Kind;
 use crate::network::{LocalLit, OutSlot, Reader};
-use crate::storage::{Obj, Prov, Special, Storage};
+use crate::storage::{Obj, Prov, Special, Storage, row_fanins};
 use crate::strash::StrashKey;
 
 /// The operations of the Aig package of ABC over a [`Storage`].
@@ -79,7 +79,12 @@ pub trait AigPackage: Edit {
         self.aux_mut().delta[nr as usize] += 1;
         delete_rec(self, old, false);
         self.aux_mut().delta[nr as usize] -= 1;
-        let make_buf = new.is_compl() || self.refs(nr) > 0 || !self.is_and(nr);
+        // a node of another region is not merged into `old` (its role and its region would move
+        // into the region of `old`): `old` becomes a buffer of it
+        let other_region = !self.aux().faults.merge_across_tags
+            && self.is_and(nr)
+            && self.tag(nr) != self.tag(old);
+        let make_buf = new.is_compl() || self.refs(nr) > 0 || !self.is_and(nr) || other_region;
         if make_buf {
             // `old` becomes a buffer that goes away: its references move to the replacement
             self.note_replace(old, new);
@@ -130,7 +135,7 @@ pub trait AigPackage: Edit {
                 let readers: Vec<Reader> = self.fanouts(t).to_vec();
                 for r in readers {
                     let Reader::Gate(fo) = r else { continue };
-                    if self.is_and(fo) && !self.aux().mark_a[fo as usize] {
+                    if row_fanins(self, fo).is_some() && !self.aux().mark_a[fo as usize] {
                         push_at(&mut by_level, self.level(fo), fo);
                         self.aux_mut().mark_a[fo as usize] = true;
                     }
@@ -166,12 +171,12 @@ pub trait AigPackage: Edit {
                 } else {
                     u32::try_from(lev).unwrap_or(u32::MAX) + 1
                 };
-                let Some(f) = self.fanins(t) else {
+                let Some(f) = row_fanins(self, t) else {
                     continue;
                 };
                 for fin in f {
                     let n = fin.node();
-                    if self.is_and(n) && !self.aux().mark_a[n as usize] {
+                    if row_fanins(self, n).is_some() && !self.aux().mark_a[n as usize] {
                         let lf = self.aux().rlevel[n as usize];
                         if lf <= req {
                             push_at(&mut by_level, lf, n);
@@ -185,8 +190,8 @@ pub trait AigPackage: Edit {
     }
 
     /// `Aig_ManDupDfs` in place: the nodes are rebuilt in the order of a walk from the outputs,
-    /// the first fanin first, each output following the nodes of its cone ([`Edit::begin_rebuild`]
-    /// to [`Edit::commit_rebuild`]); nodes without a path to an output are gone. The outputs sit
+    /// the first fanin first, each output following the nodes of its cone and reading its driver
+    /// right after them ([`Edit::begin_rebuild`] to [`Edit::commit_rebuild`]); nodes without a path to an output are gone. The outputs sit
     /// between the nodes, where they were made ([`Storage::set_slot_at`]), as the signature of the
     /// cuts of `dar` reads it.
     fn aig_dup_dfs(&mut self)
@@ -200,10 +205,16 @@ pub trait AigPackage: Edit {
             image[self.input_node(i) as usize] = Some(self.input(i));
         }
         let mut marks = Vec::new();
+        let at_end = self.aux().faults.dup_outputs_at_end;
         for k in 0..self.num_outputs() {
             let d = self.output(k);
             dup_cone(self, &mut image, d.node());
             marks.push(self.num_ids());
+            if !at_end && let Some(img) = image[d.node() as usize] {
+                // `Aig_ObjCreateCo` right after the cone: the output reads its driver after the
+                // gates of the cones before it, and before those of the cones after it
+                self.set_output(OutSlot(k), img.not_if(d.is_compl()));
+            }
         }
         // a node a role holds is a root too: it gets an image and the role moves to it
         let pins: Vec<u32> = self
@@ -214,7 +225,7 @@ pub trait AigPackage: Edit {
         for &p in &pins {
             dup_cone(self, &mut image, p);
         }
-        self.finish_rebuild_marked(first, &image, &pins, &marks);
+        self.finish_rebuild_outputs(first, &image, &pins, &marks, at_end);
     }
 
     /// `Aig_ManDupDfs` as a new network.
@@ -256,8 +267,9 @@ pub trait AigPackage: Edit {
         for &l in leaves {
             self.aux_mut().delta[l as usize] += 1;
         }
-        let c1 = deref_rec(self, root, 0);
-        let c2 = ref_rec(self, root, 0, true);
+        let tag = self.tag(root);
+        let c1 = deref_rec(self, root, 0, tag);
+        let c2 = ref_rec(self, root, 0, true, tag);
         for &l in leaves {
             self.aux_mut().delta[l as usize] -= 1;
         }
@@ -276,9 +288,10 @@ pub trait AigPackage: Edit {
             return (0, supp);
         }
         self.next_trav();
-        let c1 = deref_rec(self, root, level_min);
-        supp_rec(self, root, level_min, &mut supp, true);
-        let c2 = ref_rec(self, root, level_min, false);
+        let tag = self.tag(root);
+        let c1 = deref_rec(self, root, level_min, tag);
+        supp_rec(self, root, level_min, tag, &mut supp, true);
+        let c2 = ref_rec(self, root, level_min, false, tag);
         debug_assert_eq!(c1, c2);
         (c1, supp)
     }
@@ -289,8 +302,10 @@ impl<S: Storage> AigPackage for S {}
 /// The level of a node from its fanins (`Aig_ObjLevelNew`): the node is above the higher
 /// fanin, a buffer is at the level of its driver.
 fn level_new<S: Storage + ?Sized>(s: &S, id: u32) -> u32 {
+    if let Some(f) = row_fanins(s, id) {
+        return 1 + s.level(f[0].node()).max(s.level(f[1].node()));
+    }
     match s.obj(id) {
-        Obj::And(f) => 1 + s.level(f[0].node()).max(s.level(f[1].node())),
         Obj::Buf(l) => s.level(l.node()),
         _ => s.level(id),
     }
@@ -393,6 +408,36 @@ fn patch_output<S: Storage + ?Sized>(s: &mut S, slot: OutSlot, driver: LocalLit)
     }
 }
 
+/// An XOR row that reads a buffer (a session on the Bit IR; there is no such row in ABC's AIG)
+/// becomes a buffer of the XOR over the drivers: the row `x ^ buffer` is made again as
+/// `x ^ driver` (folded and hashed like any gate, in the tag and with the origin of the row), the
+/// row is disconnected and waits as a buffer of that literal, so the pass over the buffers
+/// replaces it in its readers as it does for an AND node. A role the row holds moves to the
+/// literal.
+fn fix_xor_fanins<S: AigPackage + ?Sized>(s: &mut S, fo: u32) {
+    let Some(g) = s.gate_of(fo).filter(|g| g.kind == Kind::Xor) else {
+        return;
+    };
+    let [a, b] = g.fanins.map(|f| s.real_rec(f));
+    let prov = if s.aux().faults.buffer_gate_in_tag0 {
+        Prov::default()
+    } else {
+        s.prov(fo)
+    };
+    let made = s.xor_prov(a, b, prov);
+    // the row leaves its operands and the table, and waits as a buffer of `made`
+    for f in g.fanins {
+        s.fanout_remove(f.node(), Reader::Gate(fo));
+    }
+    let key = StrashKey::xor(g.fanins[0], g.fanins[1], g.tag).0;
+    if s.hash_lookup(&key).is_some_and(|l| l.node() == fo) {
+        s.hash_remove(&key);
+    }
+    s.note_replace(fo, made);
+    connect(s, fo, made, None);
+    s.aux_mut().bufs.push(fo);
+}
+
 /// `Aig_ManPropagateBuffers`: replaces each node that has a buffer as fanin by a node on the
 /// drivers of the buffers, until no buffer is left.
 fn propagate_buffers<S: AigPackage + ?Sized>(s: &mut S, update_level: bool) {
@@ -427,9 +472,17 @@ fn fix_buffer_fanins<S: AigPackage + ?Sized>(s: &mut S, at: Reader, update_level
             patch_output(s, slot, real);
         }
         Reader::Gate(id) => {
-            if let Obj::And([f0, f1]) = s.obj(id) {
+            if s.gate_of(id).is_some_and(|g| g.kind == Kind::Xor) && !s.is_and(id) {
+                fix_xor_fanins(s, id);
+            } else if let Obj::And([f0, f1]) = s.obj(id) {
                 let (r0, r1) = (s.real_rec(f0), s.real_rec(f1));
-                let result = s.and_prov(r0, r1, Prov::default());
+                // the gate that replaces the reader is in the region of the reader
+                let prov = if s.aux().faults.buffer_gate_in_tag0 {
+                    Prov::default()
+                } else {
+                    s.prov(id)
+                };
+                let result = s.and_prov(r0, r1, prov);
                 s.aig_replace(id, result, update_level);
             }
         }
@@ -478,9 +531,18 @@ fn dup_cone<S: Storage>(s: &mut S, image: &mut [Option<LocalLit>], root: u32) {
     }
 }
 
+/// Whether the walks of the maximum fanout-free cone of a root in region `tag` stop at `n`
+/// whatever its references: a node of another region is not in the cone, and a node a role
+/// holds is not freed with it. ([`Edit::mffc_label`] stops only at a pinned node: its cuts
+/// never leave the region.)
+fn mffc_stops<S: Storage + ?Sized>(s: &S, n: u32, tag: u32) -> bool {
+    let f = s.aux().faults;
+    (!f.mffc_through_pins && is_pinned(s, n)) || (!f.mffc_across_tags && s.tag(n) != tag)
+}
+
 /// `Aig_NodeDeref_rec`: removes the references of the cone of `id` down to the nodes that keep
 /// one (nodes at or below `level_min` are kept when it is not 0); the nodes it passes.
-fn deref_rec<S: Storage + ?Sized>(s: &mut S, id: u32, level_min: u32) -> u32 {
+fn deref_rec<S: Storage + ?Sized>(s: &mut S, id: u32, level_min: u32, tag: u32) -> u32 {
     let fanins: Vec<LocalLit> = match s.obj(id) {
         Obj::And(f) => f.to_vec(),
         Obj::Buf(l) => vec![l],
@@ -490,8 +552,8 @@ fn deref_rec<S: Storage + ?Sized>(s: &mut S, id: u32, level_min: u32) -> u32 {
     for fin in &fanins {
         let n = fin.node();
         s.aux_mut().delta[n as usize] -= 1;
-        if s.refs(n) == 0 && (level_min == 0 || s.level(n) > level_min) {
-            count += deref_rec(s, n, level_min);
+        if s.refs(n) == 0 && (level_min == 0 || s.level(n) > level_min) && !mffc_stops(s, n, tag) {
+            count += deref_rec(s, n, level_min, tag);
         }
     }
     if fanins.len() == 1 { count } else { count + 1 }
@@ -499,7 +561,7 @@ fn deref_rec<S: Storage + ?Sized>(s: &mut S, id: u32, level_min: u32) -> u32 {
 
 /// `Aig_NodeRef_rec` (and `Aig_NodeRefLabel_rec` when `label`): puts the references back; the
 /// nodes of the cone get the current traversal id.
-fn ref_rec<S: Storage + ?Sized>(s: &mut S, id: u32, level_min: u32, label: bool) -> u32 {
+fn ref_rec<S: Storage + ?Sized>(s: &mut S, id: u32, level_min: u32, label: bool, tag: u32) -> u32 {
     let fanins: Vec<LocalLit> = match s.obj(id) {
         Obj::And(f) => f.to_vec(),
         Obj::Buf(l) => vec![l],
@@ -514,8 +576,8 @@ fn ref_rec<S: Storage + ?Sized>(s: &mut S, id: u32, level_min: u32, label: bool)
         let n = fin.node();
         let was_free = s.refs(n) == 0;
         s.aux_mut().delta[n as usize] += 1;
-        if was_free && (level_min == 0 || s.level(n) > level_min) {
-            count += ref_rec(s, n, level_min, label);
+        if was_free && (level_min == 0 || s.level(n) > level_min) && !mffc_stops(s, n, tag) {
+            count += ref_rec(s, n, level_min, label, tag);
         }
     }
     if fanins.len() == 1 { count } else { count + 1 }
@@ -525,6 +587,7 @@ fn supp_rec<S: Storage + ?Sized>(
     s: &mut S,
     id: u32,
     level_min: u32,
+    tag: u32,
     supp: &mut Vec<u32>,
     topmost: bool,
 ) {
@@ -533,13 +596,15 @@ fn supp_rec<S: Storage + ?Sized>(
     }
     let t = s.aux().trav_id;
     s.aux_mut().trav[id as usize] = t;
-    let f = s.fanins(id);
-    if !topmost && (f.is_none() || s.refs(id) > 0 || s.level(id) <= level_min) {
+    let f = s.and_fanins(id);
+    if !topmost
+        && (f.is_none() || s.refs(id) > 0 || s.level(id) <= level_min || mffc_stops(s, id, tag))
+    {
         supp.push(id);
         return;
     }
     if let Some(f) = f {
-        supp_rec(s, f[0].node(), level_min, supp, false);
-        supp_rec(s, f[1].node(), level_min, supp, false);
+        supp_rec(s, f[0].node(), level_min, tag, supp, false);
+        supp_rec(s, f[1].node(), level_min, tag, supp, false);
     }
 }

@@ -149,6 +149,28 @@ pub struct Faults {
     /// (`a -> o`): the encoding says more than the gate, so a proof can hold for a pair that
     /// differs. (A clause left out would say less and only cost proofs.)
     pub sweep_encoder_shortens_clause: bool,
+    /// [`crate::AigPackage::aig_dup_dfs`] sets the outputs after the last cone, so a driver's
+    /// output reader comes after the gate readers of the cones that follow it (ABC makes each
+    /// output right after its cone).
+    pub dup_outputs_at_end: bool,
+    /// A rebuild in place forgets the objects it deleted (`Aux::ghosts`), so the numbering of
+    /// the objects of ABC's AIG ([`Storage::abc_id`]) closes the gaps.
+    pub ghosts_not_kept: bool,
+    /// The buffers of the Aig package are replaced by gates in tag 0 and without origin
+    /// (`Aig_NodeFixBufferFanins`), whatever the region of the reader.
+    pub buffer_gate_in_tag0: bool,
+    /// The cut sets of the `dar` rewriting cross a region: a fanin of another tag gets its cuts
+    /// merged like any other.
+    pub dar_cuts_across_tags: bool,
+    /// [`crate::AigPackage::aig_replace`] merges a node of another region tag into the node it
+    /// replaces, so the content, and the role it holds, move into the region of the old node.
+    pub merge_across_tags: bool,
+    /// The cone walks of `Aig_NodeMffcLabel` and `Aig_NodeMffcSupp` go through a node of another
+    /// region tag, as if no region held it.
+    pub mffc_across_tags: bool,
+    /// The cone walks of `Aig_NodeMffcLabel` and `Aig_NodeMffcSupp` go through a pinned node, as if
+    /// no role held it.
+    pub mffc_through_pins: bool,
 }
 
 /// The state the algorithms keep for each node and between calls: levels, reverse levels, the
@@ -183,6 +205,10 @@ pub struct Aux {
     /// How many times the reverse levels were made by the reverse DFS of ABC because `topo`
     /// was off.
     pub(crate) reverse_fallbacks: u64,
+    /// The objects of ABC's AIG that were made by a rebuild and deleted before its end: each entry
+    /// is the number of ids at the place the object sat, so [`Storage::abc_id`] counts it like an
+    /// output slot. Empty after [`Aux::permute`] (`Abc_NtkReassignIds` closes the gaps).
+    pub(crate) ghosts: Vec<u32>,
     /// The faults of the tests (see [`Faults`]); kept by [`Aux::permute`].
     pub faults: Faults,
 }
@@ -209,6 +235,7 @@ impl Default for Aux {
             // a network without nodes is in order
             topo: true,
             reverse_fallbacks: 0,
+            ghosts: Vec::new(),
             faults: Faults::default(),
         }
     }
@@ -231,7 +258,8 @@ impl Aux {
             + Bytes::of_vec(&self.stack_old)
             + Bytes::of_vec(&self.stack_new)
             + Bytes::of_vec(&self.bufs)
-            + Bytes::of_vec(&self.unhashed);
+            + Bytes::of_vec(&self.unhashed)
+            + Bytes::of_vec(&self.ghosts);
         for v in self.levels_a.iter().chain(&self.levels_b) {
             b += Bytes::of_vec(v);
         }
@@ -242,6 +270,12 @@ impl Aux {
     #[must_use]
     pub fn new() -> Aux {
         Aux::default()
+    }
+
+    /// How many deleted objects of a rebuild sit at or before id `id` (see the field `ghosts`).
+    #[must_use]
+    pub fn ghosts_before(&self, id: u32) -> u32 {
+        u32::try_from(self.ghosts.partition_point(|&p| p <= id)).unwrap_or(u32::MAX)
     }
 
     /// Whether the ids are topological (operands before the nodes that read them).

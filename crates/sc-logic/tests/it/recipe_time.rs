@@ -245,6 +245,8 @@ fn child_incaig(file: &str) {
         let (t, k) = (Instant::now(), thread_cpu());
         if ["fraig", "par_fraig", "functional_reduction"].contains(&c.as_str()) {
             sc_logic::parity::run_sweep_in(&mut cur, c).expect("sweep");
+        } else if DAR_COMMANDS.contains(&c.as_str()) {
+            sc_logic::parity::run_in_session(&mut cur, c).expect("dar command");
         } else {
             cur = command_owned(cur, c).expect("command");
         }
@@ -257,6 +259,15 @@ fn child_incaig(file: &str) {
     }
 }
 
+/// The commands of the `dar` package (`&dc2` and the steps of its script): on the network in
+/// memory they are `run_in_session` of an `IncAig`, the one copy of each algorithm.
+const DAR_COMMANDS: [&str; 4] = [
+    "&dc2",
+    "Dar_ManRewrite",
+    "Dar_ManRefactor",
+    "Dar_ManBalance",
+];
+
 /// One command of the session rows; the stats of `rewrite` (the others measure no cut sets).
 fn session_command<S: sc_logic::Storage>(
     net: &mut S,
@@ -267,8 +278,18 @@ fn session_command<S: sc_logic::Storage>(
     use sc_logic::resub::{ResubParams, resub_in};
     use sc_logic::rwr::{RewriteParams, rewrite_in};
     match label {
-        "balance" | "fraig" | "par_fraig" | "functional_reduction" => {
+        "balance"
+        | "fraig"
+        | "par_fraig"
+        | "functional_reduction"
+        | "Dar_ManRewrite"
+        | "Dar_ManRefactor"
+        | "Dar_ManBalance" => {
             sc_logic::parity::run_in_session(net, label).expect("command");
+            None
+        }
+        "dc2" => {
+            sc_logic::parity::run_in_session(net, "&dc2").expect("command");
             None
         }
         "refactor" | "refactor_z" => {
@@ -295,7 +316,7 @@ fn session_command<S: sc_logic::Storage>(
 }
 
 /// The commands of the session rows, by label, with the zeros flag of the rewriting ones.
-const SESSION_ROWS: [(&str, bool); 9] = [
+const SESSION_ROWS: [(&str, bool); 13] = [
     ("rewrite", false),
     ("rewrite_z", true),
     ("refactor", false),
@@ -305,6 +326,10 @@ const SESSION_ROWS: [(&str, bool); 9] = [
     ("fraig", false),
     ("par_fraig", false),
     ("functional_reduction", false),
+    ("Dar_ManRewrite", false),
+    ("Dar_ManRefactor", false),
+    ("Dar_ManBalance", false),
+    ("dc2", false),
 ];
 
 #[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
@@ -357,6 +382,7 @@ fn child_bitbody(file: &str) {
             list.iter()
                 .map(|c| {
                     let name = c
+                        .replace("&dc2", "dc2")
                         .replace(" -z", "_z")
                         .replace("resub -K 6 -N 2", "resub_k6n2");
                     *all.iter()

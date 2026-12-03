@@ -23,11 +23,11 @@
 use crate::dar::INFINITY;
 use crate::dec::{self, DecShape};
 use crate::factor::{DecGraph, factor};
-use crate::inc::IncAig;
 use crate::isop::isop;
 use crate::network::LocalLit;
 use crate::prelude::*;
 use crate::refactor::cone_truth;
+use crate::storage::Storage;
 
 /// The smallest MFFC that is refactored (`nMffcMin`).
 const MFFC_MIN: u32 = 2;
@@ -61,8 +61,8 @@ struct Pricing {
 }
 
 /// The factored form of a cover of `t` in one polarity, priced; keeps it in `best` when it wins.
-fn try_polarity(
-    aig: &IncAig,
+fn try_polarity<S: Storage>(
+    aig: &S,
     root: u32,
     leaves: &[LocalLit],
     t: &crate::tt::Tt,
@@ -90,8 +90,8 @@ fn try_polarity(
 }
 
 /// `Dar_ManRefactorTryCuts` for the one cut: the best graph and its gain.
-fn try_cut(
-    aig: &mut IncAig,
+fn try_cut<S: Storage>(
+    aig: &mut S,
     root: u32,
     cut: &[u32],
     saved: u32,
@@ -128,7 +128,7 @@ fn try_cut(
 }
 
 /// `Dar_ManRefactor`: one pass over the nodes.
-pub(crate) fn refactor(aig: &mut IncAig, p: RefactorParams) {
+pub(crate) fn refactor<S: Storage>(aig: &mut S, p: RefactorParams) {
     aig.aig_cleanup();
     if p.update_level {
         aig.start_reverse_levels();
@@ -138,7 +138,7 @@ pub(crate) fn refactor(aig: &mut IncAig, p: RefactorParams) {
     while id < aig.num_ids() {
         let cur = id;
         id += 1;
-        if !aig.is_and(cur) {
+        if !aig.is_and(cur) || dec::skips_root(&*aig, cur) {
             continue;
         }
         if cur > n_old {
@@ -152,7 +152,7 @@ pub(crate) fn refactor(aig: &mut IncAig, p: RefactorParams) {
     aig.aig_cleanup();
 }
 
-fn refactor_node(aig: &mut IncAig, cur: u32, p: RefactorParams) {
+fn refactor_node<S: Storage>(aig: &mut S, cur: u32, p: RefactorParams) {
     let level_min = aig.level(cur).saturating_sub(LEVELS_BELOW);
     let (mut saved, mut cut) = aig.aig_mffc_supp(cur, level_min);
     if saved < MFFC_MIN {

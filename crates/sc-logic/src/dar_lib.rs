@@ -1,5 +1,5 @@
 //! The library of 4-input AIG subgraphs of the `dar` rewriting (ABC `&dc2`, `drw`) and its
-//! evaluation against an [`IncAig`].
+//! evaluation against a [`Storage`].
 //!
 //! Source: ABC `src/opt/dar/darLib.c` (`Dar_LibRead`, `Dar_LibSetup`, `Dar_LibPrepare`,
 //! `Dar_LibCutMatch`, `Dar_LibCutMarkMffc`, `Dar_LibEvalAssignNums`, `Dar_LibEval_rec`,
@@ -19,10 +19,11 @@
 use std::sync::OnceLock;
 
 use crate::dar_data::{NODES, OUTS, PRIOS};
-use crate::inc::IncAig;
+use crate::dec::may_take_over;
 use crate::network::LocalLit;
 use crate::prelude::*;
 use crate::rwr::{permutations4, permute, polarize};
+use crate::storage::{Prov, Storage};
 
 const CLASSES: usize = 222;
 /// `Dar_ManDefaultRwrParams`: the subgraphs of a class kept by `Dar_LibPrepare`.
@@ -310,7 +311,7 @@ impl Eval {
 
     /// `Dar_LibCutMatch`: the leaves in the order and phase of the class representative.
     /// `false` when a leaf is gone.
-    fn cut_match(&mut self, aig: &IncAig, leaves: [u32; 4], truth: u16) -> bool {
+    fn cut_match<S: Storage>(&mut self, aig: &S, leaves: [u32; 4], truth: u16) -> bool {
         let phase = self.lib.npn.phase[usize::from(truth)];
         let perm = self.lib.npn.perms[usize::from(self.lib.npn.perm[usize::from(truth)])];
         for i in 0..4 {
@@ -328,7 +329,12 @@ impl Eval {
     }
 
     /// `Dar_LibEvalAssignNums`.
-    fn assign_nums(&mut self, aig: &IncAig, class: usize, root: u32) {
+    fn assign_nums<S: Storage>(&mut self, aig: &S, class: usize, root: u32) {
+        let tag = if aig.aux().faults.build_in_tag0 {
+            0
+        } else {
+            aig.tag(root)
+        };
         let lib = self.lib;
         for (i, &id) in lib.nodes0[class].iter().enumerate() {
             let o = lib.objs[id as usize];
@@ -351,7 +357,7 @@ impl Eval {
             if a.node() == root || b.node() == root {
                 continue;
             }
-            let found = aig.and_lookup(a, b);
+            let found = aig.and_lookup_in(a, b, tag);
             let d = self.dat(n);
             d.func = found;
             if let Some(l) = found {
@@ -394,7 +400,7 @@ impl Eval {
 
     /// `Dar_LibEval`: prices every kept subgraph of the class of the cut and keeps the best in
     /// `best`. `leaves` are the four leaf ids (the fourth is 0 for a 3-leaf cut).
-    pub fn eval(&mut self, aig: &mut IncAig, q: &Query, best: &mut Best) {
+    pub fn eval<S: Storage>(&mut self, aig: &mut S, q: &Query, best: &mut Best) {
         let Query {
             root,
             leaves,
@@ -423,6 +429,13 @@ impl Eval {
             if gained < 0 || (gained == 0 && !use_zeros) {
                 continue;
             }
+            // a root that holds a role is not replaced by a node of another region
+            if self.datas[n]
+                .func
+                .is_some_and(|l| !may_take_over(&*aig, root, l.node()))
+            {
+                continue;
+            }
             let level = self.datas[n].level;
             if gained < best.gain || (gained == best.gain && level >= best.level) {
                 continue;
@@ -448,28 +461,34 @@ impl Eval {
         self.build_clear_rec(o.fan1, counter);
     }
 
-    fn build_rec(&mut self, aig: &mut IncAig, id: u32) -> LocalLit {
+    fn build_rec<S: Storage>(&mut self, aig: &mut S, id: u32, prov: Prov) -> LocalLit {
         let o = self.lib.objs[id as usize];
         let n = self.num[id as usize] as usize;
         if let Some(l) = self.dat(n).func {
             return l;
         }
-        let f0 = self.build_rec(aig, o.fan0).not_if(o.c0);
-        let f1 = self.build_rec(aig, o.fan1).not_if(o.c1);
-        let l = aig.and(f0, f1);
+        let f0 = self.build_rec(aig, o.fan0, prov).not_if(o.c0);
+        let f1 = self.build_rec(aig, o.fan1, prov).not_if(o.c1);
+        let l = aig.and_prov(f0, f1, prov);
         self.dat(n).func = Some(l);
         l
     }
 
     /// `Dar_LibBuildBest`: builds the best subgraph over its leaves; the root may be
-    /// complemented.
-    pub fn build_best(&mut self, aig: &mut IncAig, best: &Best) -> LocalLit {
+    /// complemented. The gates it makes take `prov`, the tag and origin of the root they
+    /// replace.
+    pub fn build_best<S: Storage>(&mut self, aig: &mut S, best: &Best, prov: Prov) -> LocalLit {
+        let prov = if aig.aux().faults.build_in_tag0 {
+            Prov { tag: 0, ..prov }
+        } else {
+            prov
+        };
         for (i, &l) in best.leaves.iter().enumerate() {
             self.dat(i).func = Some(l);
         }
         let mut counter = 4;
         self.build_clear_rec(best.out, &mut counter);
-        self.build_rec(aig, best.out)
+        self.build_rec(aig, best.out, prov)
     }
 }
 

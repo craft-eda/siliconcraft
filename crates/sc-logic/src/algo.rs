@@ -546,12 +546,30 @@ pub trait Edit: AigOps {
         pins: &[u32],
         marks: &[u32],
     ) {
-        for k in 0..self.num_outputs() {
-            let d = self.output(k);
-            let Some(img) = image[d.node() as usize] else {
-                panic!("the driver of output {k}, node {}, has no image", d.node());
-            };
-            self.set_output(OutSlot(k), img.not_if(d.is_compl()));
+        self.finish_rebuild_outputs(first, image, pins, marks, true);
+    }
+
+    /// [`Edit::finish_rebuild_marked`] where the builder may have set the outputs already, each
+    /// right after its cone (`set_outputs` false: `Aig_ObjCreateCo` of the source).
+    ///
+    /// # Panics
+    /// When `set_outputs` and the driver of an output has no image.
+    fn finish_rebuild_outputs(
+        &mut self,
+        first: u32,
+        image: &[Option<LocalLit>],
+        pins: &[u32],
+        marks: &[u32],
+        set_outputs: bool,
+    ) {
+        if set_outputs {
+            for k in 0..self.num_outputs() {
+                let d = self.output(k);
+                let Some(img) = image[d.node() as usize] else {
+                    panic!("the driver of output {k}, node {}, has no image", d.node());
+                };
+                self.set_output(OutSlot(k), img.not_if(d.is_compl()));
+            }
         }
         if !self.aux().faults.rebuild_roles_not_moved {
             for &p in pins {
@@ -618,7 +636,19 @@ pub trait Edit: AigOps {
                 1 + self.num_inputs() + kept_before[end.min(kept_before.len() - 1)]
             })
             .collect();
+        // a node made and deleted before the end stays an object of ABC's AIG, between the ones
+        // that were made around it: it is a gap in the numbering of `abc_id`, as the ids of
+        // `Aig_Man_t` keep their place when `Aig_ManCleanup` deletes an object
+        let ghosts: Vec<u32> = if self.aux().faults.ghosts_not_kept {
+            Vec::new()
+        } else {
+            (first..self.num_ids())
+                .filter(|&id| new_of[id as usize] == u32::MAX)
+                .map(|id| 1 + self.num_inputs() + kept_before[(id - first) as usize])
+                .collect()
+        };
         self.permute(&new_of, next);
+        self.aux_mut().ghosts = ghosts;
         for (k, at) in slot_at.into_iter().enumerate() {
             self.set_slot_at(OutSlot(u32::try_from(k).unwrap_or(u32::MAX)), at);
         }
