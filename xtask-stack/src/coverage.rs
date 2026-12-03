@@ -194,6 +194,18 @@ pub const FORMATS: &[Format] = &[
         edition: "IEEE 1800-2023",
     },
     Format {
+        name: "VHDL",
+        table: sc_frontend::VHDL_CONSTRUCTS,
+        inventory: sc_frontend::VHDL_INVENTORY,
+        page: "vhdl.md",
+        title: "VHDL coverage",
+        source: "sc_frontend::VHDL_CONSTRUCTS",
+        versions: sc_frontend::VHDL_VERSIONS,
+        writes: &[],
+        reference: "IEEE Std 1076-2008 (VHDL Language Reference Manual) and IEEE Std 1076.6-2004 (VHDL Register Transfer Level Synthesis).",
+        edition: "IEEE 1076-2008 / 1076.6-2004",
+    },
+    Format {
         name: "Tcl flow scripts",
         table: sc_tcl::CONSTRUCTS,
         inventory: sc_tcl::INVENTORY,

@@ -96,6 +96,16 @@ title = "IEEE Standard for Verilog Hardware Description Language"
 venue = "IEEE Std 1364-2005"
 year = 2005
 
+[ieee1076-2008]
+title = "IEEE Standard VHDL Language Reference Manual"
+venue = "IEEE Std 1076-2008"
+year = 2009
+
+[ieee1076-6-2004]
+title = "IEEE Standard for VHDL Register Transfer Level (RTL) Synthesis"
+venue = "IEEE Std 1076.6-2004"
+year = 2004
+
 [fst-reader]
 title = "fst-reader: FST wavedump format reader implemented in safe Rust"
 url = "https://crates.io/crates/fst-reader/0.17.1"
@@ -1366,6 +1376,13 @@ authors = ["Michael Popoloski"]
 title = "slang: SystemVerilog compiler and language services, command line reference"
 url = "https://sv-lang.com/command-line-ref.html"
 note = "Repository MikePopoloski/slang at v12.1, commit 42710c788ce76cd08ce2080773e0b8286c428a05: docs/command-line-ref.dox (sections Compatibility and Elaboration), source/driver/CompatSettings.cpp, source/driver/Driver.cpp, source/ast/Compilation.cpp, include/slang/ast/Compilation.h and scripts/diagnostics.txt."
+
+[ghdl-docs]
+authors = ["Tristan Gingold"]
+title = "GHDL: VHDL analyzer, simulator and synthesizer"
+edition = "6.0.0"
+url = "https://ghdl.github.io/ghdl/"
+note = "Repository ghdl/ghdl at v6.0.0: libghdl elaborator (Elab.Vhdl_Insts) and VHDL-2008 front end."
 
 [sv-elab]
 authors = ["Martin Povišer"]

@@ -3,16 +3,16 @@ title: sc-frontend
 description: The RTL frontend.
 ---
 
-Layer 2. It may use `sc-kernel`, `sc-slang` and `sc-worker`, its same-layer exceptions.
+Layer 2. It may use `sc-ghdl`, `sc-kernel`, `sc-slang` and `sc-worker`, its same-layer exceptions.
 
 `sc-frontend` owns the RTL frontend:
 
-- the `rtl` checkpoint extension, which holds the RTL source texts,
-- the slang exchange that the worker writes, and the run of the worker on the request of [sc-slang](/crates/sc-slang/),
-- the construct table,
+- the `rtl` checkpoint extension, which holds the SystemVerilog/Verilog or VHDL source texts,
+- the canonical exchange that the workers write, and the runs of the workers on the requests of [sc-slang](/crates/sc-slang/) and [sc-ghdl](/crates/sc-ghdl/),
+- the SystemVerilog and VHDL construct tables,
 - the lowering to the Word IR.
 
-It depends on `sc-api`, `sc-core`, `sc-db`, `sc-slang`, `sc-word` and `sc-worker`. Codes use the prefix `RTL`.
+It depends on `sc-api`, `sc-core`, `sc-db`, `sc-ghdl`, `sc-slang`, `sc-word` and `sc-worker`. Codes use the prefix `RTL`.
 
 The commands that use it, `read` and `elaborate`, are in [sc-app](/crates/sc-app/).
 
