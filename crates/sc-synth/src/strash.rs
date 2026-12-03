@@ -86,11 +86,17 @@ pub enum StrashFault {
     KeepDangling,
     /// A gate of a region is neither folded nor hashed.
     SkipArrayRegions,
+    /// Pass 1 gives an inner AND of an XOR shape the operands of the substitution rule.
+    SubstituteShapeInners,
+    /// Pass 2 does not decide again the gates that pass 1 held as inner ANDs of shapes.
+    HeldNotDecidedAgain,
+    /// Pass 2 does not decide again the readers of a gate that took other operands.
+    ReadersOfSubstitutedNotDecided,
 }
 
 impl StrashFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [StrashFault; 13] = [
+    pub const ALL: [StrashFault; 16] = [
         StrashFault::MaxIdWins,
         StrashFault::WrongConstant,
         StrashFault::TwoLevelOff,
@@ -104,6 +110,9 @@ impl StrashFault {
         StrashFault::SingleRecoveryRound,
         StrashFault::KeepDangling,
         StrashFault::SkipArrayRegions,
+        StrashFault::SubstituteShapeInners,
+        StrashFault::HeldNotDecidedAgain,
+        StrashFault::ReadersOfSubstitutedNotDecided,
     ];
 
     /// The name of the fault as the `MUTATE:` line of a case writes it after `strash.`.
@@ -123,6 +132,9 @@ impl StrashFault {
             StrashFault::SingleRecoveryRound => "single_recovery_round",
             StrashFault::KeepDangling => "keep_dangling",
             StrashFault::SkipArrayRegions => "skip_array_regions",
+            StrashFault::SubstituteShapeInners => "substitute_shape_inners",
+            StrashFault::HeldNotDecidedAgain => "held_not_decided_again",
+            StrashFault::ReadersOfSubstitutedNotDecided => "readers_of_substituted_not_decided",
         }
     }
 
@@ -149,6 +161,11 @@ impl StrashFault {
             StrashFault::SingleRecoveryRound => f.single_recovery_round = true,
             StrashFault::KeepDangling => f.apply.no_sweep = true,
             StrashFault::SkipArrayRegions => f.skip_regions = true,
+            StrashFault::SubstituteShapeInners => f.substitute_shape_inners = true,
+            StrashFault::HeldNotDecidedAgain => f.held_not_decided_again = true,
+            StrashFault::ReadersOfSubstitutedNotDecided => {
+                f.readers_of_substituted_not_decided = true;
+            }
         }
         f
     }

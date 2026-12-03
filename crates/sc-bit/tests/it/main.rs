@@ -6,5 +6,6 @@
 
 mod digest;
 mod flat;
+mod hash_mem;
 mod merge;
 mod order;

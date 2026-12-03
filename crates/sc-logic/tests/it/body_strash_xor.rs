@@ -719,3 +719,235 @@ fn the_rounds_split_into_tasks_and_the_result_is_the_same_at_1_8_and_16_threads(
         assert_eq!(got.1, want.1, "{n} threads: the layered report");
     }
 }
+
+// ---- every three-AND shape whose operands are shared with other gates ----
+
+/// An operand of a shape: an input literal, or an AND of two input literals (up to five gates
+/// with the shape).
+#[derive(Clone, Copy, Debug)]
+enum Opd {
+    In {
+        i: u32,
+        neg: bool,
+    },
+    And {
+        i: u32,
+        j: u32,
+        pi: bool,
+        pj: bool,
+        neg: bool,
+    },
+}
+
+impl Opd {
+    /// The node of the operand, one number for each gate and input.
+    fn node(self, n: u32) -> u32 {
+        match self {
+            Opd::In { i, .. } => i,
+            Opd::And { i, j, pi, pj, .. } => {
+                n + (i * n + j) * 4 + u32::from(pi) * 2 + u32::from(pj)
+            }
+        }
+    }
+
+    /// The inputs the operand reads, with the polarity of each.
+    fn reads(self) -> Vec<(u32, bool)> {
+        match self {
+            Opd::In { i, neg } => vec![(i, !neg)],
+            Opd::And { i, j, pi, pj, .. } => vec![(i, pi), (j, pj)],
+        }
+    }
+
+    fn build(self, ir: &mut BitIr, m: BModuleId, ins: &[Lit]) -> Lit {
+        let lit = |i: u32, neg: bool| {
+            let l = ins[i as usize];
+            if neg { l.not() } else { l }
+        };
+        match self {
+            Opd::In { i, neg } => lit(i, neg),
+            Opd::And { i, j, pi, pj, neg } => {
+                let g = ir.and(m, lit(i, !pi), lit(j, !pj), None).unwrap();
+                if neg { g.not() } else { g }
+            }
+        }
+    }
+}
+
+fn operands(n: u32) -> Vec<Opd> {
+    let mut v = Vec::new();
+    for i in 0..n {
+        for neg in [false, true] {
+            v.push(Opd::In { i, neg });
+        }
+    }
+    for i in 0..n {
+        for j in i + 1..n {
+            for pi in [false, true] {
+                for pj in [false, true] {
+                    for neg in [false, true] {
+                        v.push(Opd::And { i, j, pi, pj, neg });
+                    }
+                }
+            }
+        }
+    }
+    v
+}
+
+/// Whether the two operands of the shape keep it: two different nodes, neither inside the
+/// other, and no input read in both polarities (that inner AND would be 0).
+fn shape_stays(x: Opd, y: Opd, n: u32) -> bool {
+    if x.node(n) == y.node(n) {
+        return false;
+    }
+    let (rx, ry) = (x.reads(), y.reads());
+    let inside =
+        |a: Opd, b: Opd| matches!(b, Opd::In { i, .. } if a.reads().iter().any(|r| r.0 == i));
+    if (matches!(x, Opd::And { .. }) && inside(x, y))
+        || (matches!(y, Opd::And { .. }) && inside(y, x))
+    {
+        return false;
+    }
+    !rx.iter()
+        .any(|a| ry.iter().any(|b| a.0 == b.0 && a.1 != b.1))
+}
+
+/// A gate beside the shape: `read & input`, where `read` is an operand, an inner AND, either
+/// polarity, of the shape.
+#[derive(Clone, Copy, Debug)]
+struct Extra {
+    read: u32,
+    neg: bool,
+    i: u32,
+    ineg: bool,
+}
+
+fn shape_module(n: u32, x: Opd, y: Opd, e: Option<Extra>) -> (BitIr, BModuleId) {
+    module(n, |ir, m, ins| {
+        let (x, y) = (x.build(ir, m, ins), y.build(ir, m, ins));
+        let [p, q, t] = shape(ir, m, x, y);
+        let mut outs = vec![t];
+        if let Some(e) = e {
+            let r = [x, y, p, q][e.read as usize];
+            let r = if e.neg { r.not() } else { r };
+            let i = ins[e.i as usize];
+            let i = if e.ineg { i.not() } else { i };
+            outs.push(ir.and(m, r, i, None).unwrap());
+        }
+        outs
+    })
+}
+
+/// The function of every output over all the input rows (up to four inputs, one word).
+fn truth_rows(ir: &BitIr, m: BModuleId, n: u32) -> Vec<Vec<u64>> {
+    let x = xag_of(&mut ir.clone(), m);
+    let patterns: Vec<Vec<u64>> = (0..n)
+        .map(|i| {
+            vec![
+                (0..1u64 << n)
+                    .filter(|k| k >> i & 1 == 1)
+                    .fold(0, |w, k| w | 1 << k),
+            ]
+        })
+        .collect();
+    x.simulate(&patterns)
+        .into_iter()
+        .map(|r| {
+            r.into_iter()
+                .map(|w| w & ((1u128 << (1u32 << n)) - 1) as u64)
+                .collect()
+        })
+        .collect()
+}
+
+/// A second run changes nothing (the check of `is_fixed_point`, as a value).
+fn is_quiet(ir: &BitIr, m: BModuleId) -> bool {
+    let (again, r) = run(ir, m);
+    let (p1, p2) = (r.pass1, r.pass2);
+    (p1.folded, p1.merged, p1.substituted, p1.flipped) == (0, 0, 0, 0)
+        && (p2.recovered, p2.merged, p2.folded, p2.made, p2.swept) == (0, 0, 0, 0, 0)
+        && again.content_eq(ir)
+}
+
+/// What a shape case does under `faults`: the function is kept, a second run changes nothing, and
+/// an XOR is made when the shape stays.
+fn shape_case(
+    n: u32,
+    x: Opd,
+    y: Opd,
+    e: Option<Extra>,
+    faults: StrashFaults,
+) -> Result<(), String> {
+    let (ir, m) = shape_module(n, x, y, e);
+    let (after, _, _) = run_with(&ir, m, opts(), faults);
+    if truth_rows(&ir, m, n) != truth_rows(&after, m, n) {
+        return Err("the function changed".into());
+    }
+    if !is_quiet(&after, m) {
+        return Err("not a fixed point".into());
+    }
+    if shape_stays(x, y, n) && counts(&after, m).1 == 0 {
+        return Err("no XOR".into());
+    }
+    Ok(())
+}
+
+/// Every case of `n` inputs: the failures under `faults`, as text.
+fn shape_cases(n: u32, faults: StrashFaults) -> (usize, Vec<String>) {
+    let ops = operands(n);
+    let mut extras: Vec<Option<Extra>> = vec![None];
+    for read in 0..4 {
+        for neg in [false, true] {
+            for i in 0..n {
+                for ineg in [false, true] {
+                    extras.push(Some(Extra { read, neg, i, ineg }));
+                }
+            }
+        }
+    }
+    let jobs: Vec<(Opd, Opd, Option<Extra>)> = ops
+        .iter()
+        .flat_map(|&x| ops.iter().map(move |&y| (x, y)))
+        .filter(|(x, y)| x.node(n) < y.node(n))
+        .flat_map(|(x, y)| extras.iter().map(move |&e| (x, y, e)))
+        .collect();
+    let fails = sc_kernel::map_range(jobs.len(), |k| {
+        let (x, y, e) = jobs[k];
+        shape_case(n, x, y, e, faults)
+            .err()
+            .map(|why| format!("{why}: {x:?} {y:?} {e:?}"))
+    });
+    (jobs.len(), fails.into_iter().flatten().collect())
+}
+
+#[test]
+fn every_three_and_shape_over_shared_operands_is_recovered_and_a_fixed_point() {
+    for n in [3, 4] {
+        let (cases, fails) = shape_cases(n, StrashFaults::default());
+        assert!(cases > 10_000, "{cases} cases");
+        assert!(
+            fails.is_empty(),
+            "{} of {cases}: {:?}",
+            fails.len(),
+            &fails[..fails.len().min(5)]
+        );
+    }
+}
+
+#[test]
+fn the_shape_cases_fail_without_the_hold_and_the_second_decision() {
+    // 3 inputs are enough to show both: a shared operand of the inner ANDs (`s & w`, `s & z`)
+    for (name, faults) in [
+        (
+            "held_not_decided_again",
+            with(|f| f.held_not_decided_again = true),
+        ),
+        (
+            "substitute_shape_inners",
+            with(|f| f.substitute_shape_inners = true),
+        ),
+    ] {
+        let (_, fails) = shape_cases(3, faults);
+        assert!(!fails.is_empty(), "{name}: no case fails");
+    }
+}

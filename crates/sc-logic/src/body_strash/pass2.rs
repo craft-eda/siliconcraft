@@ -31,11 +31,12 @@
 //!    - a gate that nothing reads any more is removed in frontiers, claimed by the call of
 //!      `fetch_sub` that takes the count to 0; its key leaves the table and it gives -1 to each
 //!      operand (mockturtle `take_out_node`, ABC `Abc_AigDeleteNode`);
-//!    - the readers are decided again with the trivial folds (`fold_and`, `fold_xor`) on their
-//!      new operands and offered to the table in the same way: a gate that folds or loses its key
-//!      is replaced by the literal or the holder, and an XOR whose operands now carry an odd
-//!      number of complements makes a fresh XOR (the row of a made gate is never complemented, so
-//!      no gate is flipped by this pass).
+//!    - the readers are decided again with the folds of pass 1 on their new operands (in the
+//!      step after the last round, also the gates that pass 1 kept from the two-level
+//!      identities as inner ANDs of shapes) and offered to the table in the same way: a gate
+//!      that folds or loses its key is replaced by the literal or the holder, and an XOR whose
+//!      operands now carry an odd number of complements makes a fresh XOR (the row of a made
+//!      gate is never complemented, so no gate is flipped by this pass).
 //!
 //!    The replacements that the offer finds are the input of the next step, so a merge that a
 //!    recovery causes cascades through its readers one level a step. The candidates of the next
@@ -51,12 +52,16 @@
 //!
 //! # Serial parts and bounds
 //!
-//! Serial: the fork and join of each phase (O(1)); the sorting and deduplication of the claim
-//! sets and of the candidate list, the concatenation of the per-task lists and the extension of
-//! the arrays by the nodes made, the `added` readers map and the role map (all edit-sized: the
-//! readers of the replaced nodes, the nodes made, the roles of the module). The levels of the
-//! cascade (a merge whose readers merge) are inherently ordered. Everything else is per task of
-//! `UNIT` items or per block of ids. Output is identical at any thread count: every claim set is
+//! Serial: the fork and join of each phase (O(1)); the concatenation of the per-task lists (a
+//! copy of 4 bytes an item, also of the first candidate list, which is design-sized) and the
+//! extension of the arrays by the nodes made, the moves of the role map and the side map of the
+//! substitutions (all edit-sized: the nodes made, the roles of the module, the substituted
+//! gates). The sorts and the deduplication are parallel (`sc_kernel::sort_by_key`, units of
+//! `UNIT` items); the readers that replacements and
+//! made gates add go to a map in shards by node that tasks fill in parallel (the order inside a
+//! node depends on the timing, and every reader of the map sorts). The levels of the cascade (a
+//! merge whose readers merge) are inherently ordered. Everything else is per task of `UNIT`
+//! items or per block of ids. Output is identical at any thread count: every claim set is
 //! sorted, every winner is the lowest id, and the made ids follow the order of the makers.
 //!
 //! Memory for `n` local ids, in bytes a node: the reader lists 12 (offsets 4, items 8 for two
@@ -77,21 +82,50 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::hash::{Key, Striped};
 use sc_bit::{Applied, Batch, BitBody, BitIr, Counts, NewGate, PassView, View};
-use sc_kernel::{Csr, map_range};
+use sc_kernel::{Csr, map_range, sort_by_key};
 
 use super::{
-    BLOCK, KernelPar, PENDING, Pass1Report, StrashFaults, StrashOpts, reader_csr, strash_pass1_with,
+    BLOCK, KernelPar, PENDING, Pass1Report, StrashFaults, StrashOpts, reader_csr, recovery_pays,
+    strash_pass1_held,
 };
 use crate::network::LocalLit;
 use crate::strash::{Fold, StrashKey, XorShape, fold_and, fold_and_two_level, fold_xor, xor_shape};
 
 /// Items of one task of a round (the sets of a round are sized by the edits).
 const UNIT: usize = 256;
+
+/// Shards of the map of the added readers, by node: tasks add readers in parallel, each under the
+/// lock of its shard.
+const ADDED_SHARDS: usize = 256;
+
+/// Sorts and deduplicates `v`, both in parallel: the sort is `sc_kernel::sort_by_key`, and the
+/// deduplication keeps in every unit of `UNIT` items the items that differ from the one before
+/// them (the unit reads one item of the unit before), then joins the units in order. A list of
+/// at most two units is done on the calling thread.
+fn sort_dedup(v: &mut Vec<u32>) {
+    sort_by_key(v, |&x| x);
+    if v.len() <= 2 * UNIT {
+        v.dedup();
+        return;
+    }
+    let src = &v[..];
+    let parts = chunks(src.len(), |r| {
+        r.filter(|&i| i == 0 || src[i] != src[i - 1])
+            .map(|i| src[i])
+            .collect::<Vec<u32>>()
+    });
+    let mut out = Vec::with_capacity(parts.iter().map(Vec::len).sum());
+    for p in parts {
+        out.extend(p);
+    }
+    *v = out;
+}
 
 /// What pass 2 did.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -173,11 +207,14 @@ struct P2<'a> {
     mdead: Vec<AtomicU32>,
     mrefs: Vec<AtomicU32>,
     made: Vec<MadeRow>,
-    /// Readers that a replacement added: node, readers (edit-sized).
-    added: BTreeMap<u32, Vec<u32>>,
+    /// Readers that a replacement added: node, readers (edit-sized), in shards by node. The
+    /// order of the readers of a node depends on the timing; every reader of the map sorts.
+    added: Vec<Mutex<BTreeMap<u32, Vec<u32>>>>,
     /// The AND gates whose operands a fold changed (the substitution rule of `Aig_And`): the
     /// operands, in literal order (edit-sized).
     side: BTreeMap<u32, [u32; 2]>,
+    /// The gates that took other operands since the list was last taken (edit-sized).
+    substituted: Vec<u32>,
     /// The role references: node, count.
     pins: BTreeMap<u32, u32>,
     opts: StrashOpts,
@@ -308,12 +345,29 @@ impl P2<'_> {
         })
     }
 
+    /// The shard of the added readers of node `n`.
+    fn added_of(&self, n: u32) -> std::sync::MutexGuard<'_, BTreeMap<u32, Vec<u32>>> {
+        self.added[n as usize % ADDED_SHARDS]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Adds `readers` to the readers of node `n`.
+    fn add_readers(&self, n: u32, readers: &[u32]) {
+        if !readers.is_empty() {
+            self.added_of(n)
+                .entry(n)
+                .or_default()
+                .extend_from_slice(readers);
+        }
+    }
+
     /// The readers of `n`: the rows of the session and the readers that replacements added.
     fn readers_of(&self, n: u32, out: &mut Vec<u32>) {
         if n < self.n0 {
             out.extend_from_slice(self.csr.row(n as usize));
         }
-        if let Some(v) = self.added.get(&n) {
+        if let Some(v) = self.added_of(n).get(&n) {
             out.extend_from_slice(v);
         }
     }
@@ -420,9 +474,7 @@ impl P2<'_> {
                 } else {
                     inner.iter().filter(|&&i| private(i)).count()
                 };
-                #[allow(clippy::cast_precision_loss, reason = "a count of at most two")]
-                let gain = self.opts.prices.and2 * (1.0 + n_private as f64) - self.opts.prices.xor2;
-                if gain <= 0.0 {
+                if !recovery_pays(self.opts.prices, n_private) {
                     continue;
                 }
                 let f = self.xor_fold(s.x, s.y, tag);
@@ -522,28 +574,40 @@ impl P2<'_> {
         let n0 = self.n0;
         let base = self.bound();
         self.grow(makers.len());
+        // one row for each maker, in the order of the makers (every maker holds a gate key)
+        let parts = {
+            let me = &*self;
+            chunks(makers.len(), |r| {
+                let mut v = Vec::with_capacity(r.len());
+                for k in r {
+                    let (g, Fold::Gate { key, flip }) = items[makers[k]] else {
+                        continue;
+                    };
+                    let id = base + k as u32;
+                    let [x, y] = key.fanins();
+                    let src = if g < n0 {
+                        g
+                    } else {
+                        me.made[(g - n0) as usize].src
+                    };
+                    for o in [x, y] {
+                        me.refs_of(o.node()).fetch_add(1, Ordering::Relaxed);
+                        me.add_readers(o.node(), &[id]);
+                    }
+                    let row = MadeRow {
+                        ops: [x.raw().min(y.raw()), x.raw().max(y.raw())],
+                        tag: key.tag(),
+                        src,
+                    };
+                    v.push((row, (g, id << 1 | u32::from(flip))));
+                }
+                v
+            })
+        };
         let mut out = Vec::with_capacity(makers.len());
-        for (k, &i) in makers.iter().enumerate() {
-            let (g, Fold::Gate { key, flip }) = items[i] else {
-                continue;
-            };
-            let id = base + k as u32;
-            let [x, y] = key.fanins();
-            let src = if g < n0 {
-                g
-            } else {
-                self.made[(g - n0) as usize].src
-            };
-            self.made.push(MadeRow {
-                ops: [x.raw().min(y.raw()), x.raw().max(y.raw())],
-                tag: key.tag(),
-                src,
-            });
-            for o in [x, y] {
-                self.refs_of(o.node()).fetch_add(1, Ordering::Relaxed);
-                self.added.entry(o.node()).or_default().push(id);
-            }
-            out.push((g, id << 1 | u32::from(flip)));
+        for (row, e) in parts.into_iter().flatten() {
+            self.made.push(row);
+            out.push(e);
         }
         let _ = chunks(makers.len(), |r| {
             for k in r {
@@ -590,15 +654,24 @@ impl P2<'_> {
         self.rep.made += cls.makers.len() as u32;
         self.rep.substituted += cls.substs.len() as u32;
         out.extend(lost);
-        out.sort_unstable_by_key(|e| e.0);
+        sort_by_key(&mut out, |e| e.0);
         // a fold can name an operand that is replaced in the same batch: follow it, so that no
         // replacement names a node of the batch
-        let first = out.clone();
-        for e in &mut out {
-            while let Ok(i) = first.binary_search_by_key(&(e.1 >> 1), |x| x.0) {
-                e.1 = first[i].1 ^ (e.1 & 1);
-            }
-        }
+        let first = &out;
+        let out: Vec<(u32, u32)> = chunks(first.len(), |r| {
+            first[r]
+                .iter()
+                .map(|&(n, mut l)| {
+                    while let Ok(i) = first.binary_search_by_key(&(l >> 1), |x| x.0) {
+                        l = first[i].1 ^ (l & 1);
+                    }
+                    (n, l)
+                })
+                .collect::<Vec<_>>()
+        })
+        .into_iter()
+        .flatten()
+        .collect();
         (out, cls.substs)
     }
 
@@ -615,17 +688,24 @@ impl P2<'_> {
                 v
             });
             let mut all: Vec<u32> = parts.into_iter().flatten().collect();
-            all.sort_unstable();
-            all.dedup();
-            all.retain(|g| nodes.binary_search(g).is_err() && self.live(*g));
-            all
+            sort_dedup(&mut all);
+            let all = &all;
+            chunks(all.len(), |r| {
+                all[r]
+                    .iter()
+                    .copied()
+                    .filter(|g| nodes.binary_search(g).is_err() && self.live(*g))
+                    .collect::<Vec<u32>>()
+            })
+            .into_iter()
+            .flatten()
+            .collect::<Vec<u32>>()
         };
         let mut first = ring(nodes);
         if self.opts.two_level && !self.faults.two_level_off {
             let mut second = ring(&first);
             first.append(&mut second);
-            first.sort_unstable();
-            first.dedup();
+            sort_dedup(&mut first);
         }
         first
     }
@@ -694,7 +774,7 @@ impl P2<'_> {
         for &(g, _, new) in substs {
             self.side.insert(g, new);
             for o in new {
-                self.added.entry(o >> 1).or_default().push(g);
+                self.add_readers(o >> 1, &[g]);
             }
         }
         let lists = chunks(substs.len(), |r| {
@@ -715,15 +795,25 @@ impl P2<'_> {
     }
 
     /// One step: carries out the replacements `pend` (ascending by node; the replacement of
-    /// each is a live node that is not in the list) and rehashes the readers. Returns the
-    /// replacements that the rehash found. `cand` gets the candidates of the next round.
-    fn step(&mut self, pend: &[(u32, u32)], cand: &mut Vec<u32>) -> Vec<(u32, u32)> {
+    /// each is a live node that is not in the list) and rehashes the readers and the gates of
+    /// `also` (ascending). Returns the replacements that the rehash found. `cand` gets the
+    /// candidates of the next round.
+    fn step(&mut self, pend: &[(u32, u32)], also: &[u32], cand: &mut Vec<u32>) -> Vec<(u32, u32)> {
         self.rep.steps += 1;
         let nodes: Vec<u32> = pend.iter().map(|p| p.0).collect();
         let claim = if self.faults.no_rehash {
             Vec::new()
         } else {
-            self.claim(&nodes)
+            let mut c = self.claim(&nodes);
+            if !also.is_empty() {
+                c.extend(
+                    also.iter()
+                        .copied()
+                        .filter(|g| nodes.binary_search(g).is_err() && self.live(*g)),
+                );
+                sort_dedup(&mut c);
+            }
+            c
         };
         let (zero, mut two, empty) = {
             let me = &*self;
@@ -782,18 +872,7 @@ impl P2<'_> {
                 .collect();
             (zero, two, empty)
         };
-        for &(n, l) in pend {
-            if !self.faults.pins_not_moved
-                && let Some(c) = self.pins.remove(&n)
-            {
-                *self.pins.entry(l >> 1).or_insert(0) += c;
-            }
-            let mut rd = Vec::new();
-            self.readers_of(n, &mut rd);
-            if !rd.is_empty() {
-                self.added.entry(l >> 1).or_default().extend(rd);
-            }
-        }
+        self.move_readers_and_roles(pend);
         self.sweep(zero, &[], &mut two);
         // the rehash of the readers
         let survivors: Vec<u32> = claim.into_iter().filter(|&g| self.live(g)).collect();
@@ -813,35 +892,120 @@ impl P2<'_> {
         pending.sort_unstable();
         pending.dedup();
         self.substitute(&substs, &pending, &mut two);
+        self.substituted.extend(substs.iter().map(|s| s.0));
         self.sweep(empty, &pending, &mut two);
-        // candidates: the gates decided again, their readers, the readers of ANDs left with one
-        for &g in &survivors {
-            cand.push(g);
-            self.readers_of(g, cand);
-        }
-        for &o in &two {
-            self.readers_of(o, cand);
-        }
+        self.candidates(&survivors, &two, cand);
         next
     }
 
+    /// The readers and the roles of the replaced nodes of `pend` go to their replacements. A
+    /// replacement is never a node of `pend`, so the tasks read and write disjoint nodes of the
+    /// map of the added readers.
+    fn move_readers_and_roles(&mut self, pend: &[(u32, u32)]) {
+        let held: Vec<(u32, u32)> = {
+            let me = &*self;
+            chunks(pend.len(), |r| {
+                let mut held = Vec::new();
+                let mut rd = Vec::new();
+                for &(n, l) in &pend[r] {
+                    if me.pins.contains_key(&n) {
+                        held.push((n, l));
+                    }
+                    rd.clear();
+                    me.readers_of(n, &mut rd);
+                    me.add_readers(l >> 1, &rd);
+                }
+                held
+            })
+            .into_iter()
+            .flatten()
+            .collect()
+        };
+        if !self.faults.pins_not_moved {
+            for (n, l) in held {
+                if let Some(c) = self.pins.remove(&n) {
+                    *self.pins.entry(l >> 1).or_insert(0) += c;
+                }
+            }
+        }
+    }
+
+    /// The candidates of the next round: the gates decided again (`survivors`), their readers,
+    /// and the readers of the ANDs left with one reference (`two`). Parallel over both lists.
+    fn candidates(&self, survivors: &[u32], two: &[u32], cand: &mut Vec<u32>) {
+        let more = chunks(survivors.len() + two.len(), |r| {
+            let mut v = Vec::new();
+            for i in r {
+                if i < survivors.len() {
+                    v.push(survivors[i]);
+                    self.readers_of(survivors[i], &mut v);
+                } else {
+                    self.readers_of(two[i - survivors.len()], &mut v);
+                }
+            }
+            v
+        });
+        for v in more {
+            cand.extend(v);
+        }
+    }
+
+    /// Decides again the readers of the gates that took other operands since the last call (a
+    /// fold reads the operands of an operand), and the readers of those that change in turn,
+    /// until no gate changes. It ends because a substitution gives a gate operands of a lower
+    /// level, so the chain is at most as long as the depth of the body.
+    fn settle_substituted(&mut self, cand: &mut Vec<u32>) {
+        loop {
+            let mut subs = std::mem::take(&mut self.substituted);
+            sort_dedup(&mut subs);
+            let also = self.claim(&subs);
+            if also.is_empty() || self.faults.readers_of_substituted_not_decided {
+                return;
+            }
+            let mut pend = self.step(&[], &also, cand);
+            while !pend.is_empty() {
+                pend = self.step(&pend, &[], cand);
+            }
+        }
+    }
+
     /// The rounds.
-    fn run(&mut self) {
+    fn run(&mut self, mut held: Vec<u32>) {
         let mut cand = self.scan();
         loop {
-            cand.sort_unstable();
-            cand.dedup();
+            sort_dedup(&mut cand);
             let (items, tops) = self.recoveries(&cand);
             cand.clear();
             if items.is_empty() {
-                break;
+                // no shape is left to recover: the gates that pass 1 kept from the two-level
+                // identities as inner ANDs of shapes are decided again, once; the rounds go on
+                // when that changed something
+                if held.is_empty() {
+                    break;
+                }
+                let also = std::mem::take(&mut held);
+                let r = self.rep;
+                let before = (r.merged, r.folded, r.made, r.substituted, r.swept);
+                let mut pend = self.step(&[], &also, &mut cand);
+                while !pend.is_empty() {
+                    pend = self.step(&pend, &[], &mut cand);
+                }
+                self.settle_substituted(&mut cand);
+                let r = self.rep;
+                if (r.merged, r.folded, r.made, r.substituted, r.swept) == before
+                    || self.faults.single_recovery_round
+                {
+                    break;
+                }
+                continue;
             }
             self.rep.rounds += 1;
             self.rep.recovered += tops;
             let (mut pend, _) = self.offer(&items, false);
             while !pend.is_empty() {
-                pend = self.step(&pend, &mut cand);
+                pend = self.step(&pend, &[], &mut cand);
             }
+            self.settle_substituted(&mut cand);
             if self.faults.single_recovery_round {
                 break;
             }
@@ -997,31 +1161,24 @@ fn counts_agree<B: std::borrow::BorrowMut<BitIr> + Sync>(
 }
 
 /// Pass 2 of the structural hashing of the session `body` (see the module doc), on the session
-/// that [`super::strash_pass1`] left. The table of the session holds the key of every gate that
-/// stays.
+/// that pass 1 left, with the gates that pass 1 held ([`strash_pass1_held`]): they are decided
+/// again with the two-level folds once no shape is left to recover. The table of the session
+/// holds the key of every gate that stays. It runs only after pass 1, through
+/// [`strash_module_with`]; the faults are those of the tests.
 ///
 /// # Errors
 ///
 /// `BIT0101` for a batch that `apply` refuses (nothing is written then).
-pub fn strash_pass2<B: std::borrow::BorrowMut<BitIr> + Sync>(
-    body: &mut BitBody<B, Counts>,
-    par: &KernelPar,
-    opts: StrashOpts,
-) -> Result<Pass2Report, Diagnostic> {
-    strash_pass2_with(body, par, opts, StrashFaults::default())
-}
-
-/// [`strash_pass2`] with the faults of the tests.
-///
-/// # Errors
-///
-/// As [`strash_pass2`].
-#[doc(hidden)]
-pub fn strash_pass2_with<B: std::borrow::BorrowMut<BitIr> + Sync>(
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the one `Par`, as in every pass of the crate"
+)]
+pub(crate) fn strash_pass2_with<B: std::borrow::BorrowMut<BitIr> + Sync>(
     body: &mut BitBody<B, Counts>,
     par: &KernelPar,
     opts: StrashOpts,
     faults: StrashFaults,
+    held: &[u32],
 ) -> Result<Pass2Report, Diagnostic> {
     let n = body.id_bound() as usize;
     let pins: BTreeMap<u32, u32> = body.role_holders().into_iter().collect();
@@ -1044,14 +1201,21 @@ pub fn strash_pass2_with<B: std::borrow::BorrowMut<BitIr> + Sync>(
             dead: map_range(n.div_ceil(64), |_| AtomicU64::new(0)),
             refs,
             made: Vec::new(),
-            added: BTreeMap::new(),
+            added: (0..ADDED_SHARDS)
+                .map(|_| Mutex::new(BTreeMap::new()))
+                .collect(),
             side: BTreeMap::new(),
+            substituted: Vec::new(),
             pins,
             opts,
             faults,
             rep: Pass2Report::default(),
         };
-        p.run();
+        p.run(if faults.held_not_decided_again {
+            Vec::new()
+        } else {
+            held.to_vec()
+        });
         let (batch, srcs) = p.finish();
         let kept = if cfg!(debug_assertions) {
             p.kept()
@@ -1084,7 +1248,8 @@ pub fn strash_pass2_with<B: std::borrow::BorrowMut<BitIr> + Sync>(
 ///
 /// # Errors
 ///
-/// As [`super::strash_pass1`] and [`strash_pass2`].
+/// `BIT0007` for a session whose table is not empty, `BIT0103` for a loop, `BIT0101` for a batch
+/// that `apply` refuses (nothing is written then).
 pub fn strash_module<B: std::borrow::BorrowMut<BitIr> + Sync>(
     body: &mut BitBody<B, Counts>,
     par: &KernelPar,
@@ -1105,7 +1270,41 @@ pub fn strash_module_with<B: std::borrow::BorrowMut<BitIr> + Sync>(
     opts: StrashOpts,
     faults: StrashFaults,
 ) -> Result<StrashRun, Diagnostic> {
-    let pass1 = strash_pass1_with(body, par, opts, faults)?;
-    let pass2 = strash_pass2_with(body, par, opts, faults)?;
+    let (pass1, held) = strash_pass1_held(body, par, opts, faults)?;
+    let pass2 = strash_pass2_with(body, par, opts, faults, &held)?;
     Ok(StrashRun { pass1, pass2 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sort_dedup_is_the_sorted_set_at_any_size_and_thread_count() {
+        // runs of equal items across the unit borders, and every size around them
+        for len in [
+            0,
+            1,
+            2,
+            UNIT,
+            2 * UNIT,
+            2 * UNIT + 1,
+            3 * UNIT - 1,
+            10 * UNIT + 7,
+        ] {
+            let v: Vec<u32> = (0..len as u32).map(|i| (i * 7919 + 13) % 300 / 3).collect();
+            let mut want = v.clone();
+            want.sort_unstable();
+            want.dedup();
+            for threads in [1, 8] {
+                let mut got = v.clone();
+                sc_kernel::run_at(threads, || sort_dedup(&mut got)).unwrap();
+                assert_eq!(got, want, "len {len}, {threads} threads");
+            }
+        }
+        // a list that is one long run of one value
+        let mut v = vec![5_u32; 5 * UNIT];
+        sort_dedup(&mut v);
+        assert_eq!(v, [5]);
+    }
 }

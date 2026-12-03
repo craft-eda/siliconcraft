@@ -9,14 +9,18 @@
 //!    each gate, `exclusive_scan`, fill with atomic cursors), `sc_kernel::levels` (Kahn) gives the
 //!    level of each node (a node without a level is on a loop: `BIT0103`), `sc_kernel::Waves` lists the nodes by
 //!    wave, and the lists are dropped.
-//! 2. Per wave, in order, in two phases over units cut by cost (`row_offsets`, `cost_ranges_by`:
-//!    a gate costs 1 plus 1 for each operand that is a gate; a wave under `INLINE_WAVE` is one
-//!    unit on the calling thread):
+//! 2. Per wave, in order, in two phases over units cut by cost (`row_offsets`, `cost_ranges_by`
+//!    with [`PHASE_TASK_COST`]: a gate costs 1 plus 1 for each operand that is a gate; a wave
+//!    under `INLINE_WAVE` is one unit on the calling thread):
 //!    - A: every gate is decided on the current operands (a literal is read through `rep`, the
 //!      literal that an earlier wave replaced its node by; an AND operand that an earlier wave
 //!      gave other operands is read from the side map) and folded: constants, equal operands,
 //!      complements and the two-level identities of `fold_and_two_level` (ABC `Aig_And`,
-//!      Brummayer and Biere), `fold_xor` (mockturtle `create_xor`). A fold to a literal sets
+//!      Brummayer and Biere), `fold_xor` (mockturtle `create_xor`). An inner AND of an XOR shape
+//!      that pass 2 recovers (`shape_inners`, found on the rows before the sweep) keeps its
+//!      operands: of the two-level rules it takes only the folds to a literal, because the
+//!      substitution rule would undo the shape; pass 2 decides these gates again once no shape
+//!      is left to recover (a shape whose other inner AND folds to a literal is gone by then). A fold to a literal sets
 //!      `rep`. A gate with a key offers it to the striped table of the session
 //!      (`find_or_insert_min`) as a pending entry (bit 31 set, above every entry of an earlier
 //!      wave), so the lowest gate of the wave keeps it and an entry of an earlier wave stays.
@@ -48,9 +52,9 @@
 //! inside `levels`: 20 (the counters and `plain` are gone by then; while the lists are filled
 //! the counters 4, `plain` 4 and the offsets 4 are alive, then the items 8). While the waves are
 //! made: the levels 4, the order 4 and the sort scratch 4. Steady: the waves 8, `rep` 4, `moved`
-//! 1/8, the side map (edit-sized), the table of the session (19 to 39 a gate) and the lists of
-//! the write-back (edit-sized, 8 to 12 bytes an edit). Per running thread: one unit of at most
-//! `TASK_COST` plus one gate of cost.
+//! 1/8, `inners` 1/8, the side map (edit-sized), the table of the session (19 to 39 a gate) and
+//! the lists of the write-back and of the held gates (edit-sized, 4 to 12 bytes an edit). Per
+//! running thread: one unit of at most `PHASE_TASK_COST` plus one gate of cost.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -71,17 +75,25 @@ use sc_kernel::levels::INLINE_WAVE;
 use sc_kernel::{Csr, Waves, cost_ranges_by, exclusive_scan, levels, map_range, row_offsets};
 
 mod pass2;
-pub use pass2::{
-    Pass2Report, StrashRun, strash_module, strash_module_with, strash_pass2, strash_pass2_with,
-};
+pub use pass2::{Pass2Report, StrashRun, strash_module, strash_module_with};
 
 use crate::net::Prices;
 use crate::network::LocalLit;
-use crate::strash::{Fold, StrashKey, fold_and, fold_and_two_level, fold_xor};
+use crate::strash::{Fold, StrashKey, fold_and, fold_and_two_level, fold_xor, xor_shape};
 
 /// Entries of the table made in the current wave carry this bit (ids are below `MAX_NODES`, which
 /// is below 2^31), so every entry of an earlier wave is below them.
 const PENDING: u32 = 1 << 31;
+
+/// The cost of one unit of a phase of pass 1, in the units of the cost of a gate (one, plus one
+/// for each operand that is a gate). A unit of that cost is a fold, a table probe under a lock
+/// and the reads of the operands of the operands: about 60 ns on `layered:1048576` at one thread,
+/// some twenty times the unit that `sc_kernel::TASK_COST` assumes (tens of microseconds for
+/// 16 384). `TASK_COST` itself made tasks of about 4096 gates, so a wave of 16 384 gates had
+/// three or four tasks and most threads waited at the end of each phase. A sixteenth of it makes
+/// tasks of about 256 gates (some 60 us), dozens for each wide wave. A function of the costs
+/// only, never of the thread count.
+pub const PHASE_TASK_COST: u64 = sc_kernel::TASK_COST / 16;
 
 /// Ids of a block of the write-back scan.
 const BLOCK: usize = 16_384;
@@ -122,7 +134,7 @@ pub struct StrashOpts {
     /// Fold with the two-level identities of `Aig_And` (`fold_and_two_level`), else only the
     /// trivial cases (`fold_and`: the `strash` command of ABC).
     pub two_level: bool,
-    /// The cost of one unit of a wave (`sc_kernel::TASK_COST` by default).
+    /// The cost of one unit of a wave ([`PHASE_TASK_COST`] by default).
     pub task_cost: u64,
     /// A wave of fewer nodes runs on the calling thread (`INLINE_WAVE` by default).
     pub inline_wave: usize,
@@ -136,7 +148,7 @@ impl Default for StrashOpts {
     fn default() -> Self {
         StrashOpts {
             two_level: true,
-            task_cost: sc_kernel::TASK_COST,
+            task_cost: PHASE_TASK_COST,
             inline_wave: INLINE_WAVE,
             prices: Prices::unit(),
         }
@@ -185,6 +197,14 @@ pub struct StrashFaults {
     /// Pass 2 makes a gate made again whenever it is decided again, even when its operands only
     /// changed to lower ids.
     pub made_always_remade: bool,
+    /// Pass 1 gives an inner AND of an XOR shape that pass 2 recovers the operands of the
+    /// substitution rule, which undoes the shape.
+    pub substitute_shape_inners: bool,
+    /// Pass 2 does not decide again the gates that pass 1 held.
+    pub held_not_decided_again: bool,
+    /// Pass 2 does not decide again the readers of a gate that took other operands when it
+    /// decided a held gate again.
+    pub readers_of_substituted_not_decided: bool,
     /// The faults of `apply` (the sweep, the roles).
     pub apply: ApplyFaults,
 }
@@ -218,6 +238,10 @@ struct Run<'a> {
     rep: Vec<AtomicU32>,
     /// The AND gates whose operands the fold changed, as bits.
     moved: Vec<AtomicU64>,
+    /// The inner ANDs of the XOR shapes of the rows that pass 2 recovers, as bits
+    /// ([`shape_inners`]): the two-level folds give them no other operands. Empty when the
+    /// two-level folds are off.
+    inners: Vec<AtomicU64>,
     /// The operands of those gates (the key operands), in shards by id.
     side: Vec<Mutex<BTreeMap<u32, [u32; 2]>>>,
     opts: StrashOpts,
@@ -240,6 +264,14 @@ impl Run<'_> {
     #[inline]
     fn t(&self, l: u32) -> u32 {
         self.rep[(l >> 1) as usize].load(Ordering::Relaxed) ^ (l & 1)
+    }
+
+    fn is_inner(&self, n: u32) -> bool {
+        !self.faults.substitute_shape_inners
+            && self
+                .inners
+                .get((n / 64) as usize)
+                .is_some_and(|w| w.load(Ordering::Relaxed) >> (n % 64) & 1 == 1)
     }
 
     fn is_moved(&self, n: u32) -> bool {
@@ -277,6 +309,24 @@ impl Run<'_> {
     /// What the gate `g` is on its current operands: a literal, or the key and polarity of the
     /// gate. `None` for a node that is no gate.
     fn decide(&self, g: u32) -> Option<Fold> {
+        self.decide_with(g, true)
+    }
+
+    /// Whether the guard kept the operands of the gate `g` that stays: a marked inner AND whose
+    /// two-level folds give it other operands. Its operands are those of earlier waves, so the
+    /// answer after the sweep is the one of its wave.
+    fn held(&self, g: u32) -> bool {
+        if !self.is_inner(g) || self.rep[g as usize].load(Ordering::Relaxed) != g << 1 {
+            return false;
+        }
+        match (self.decide_with(g, false), self.decide_with(g, true)) {
+            (Some(Fold::Gate { key: a, .. }), Some(Fold::Gate { key: b, .. })) => a != b,
+            _ => false,
+        }
+    }
+
+    /// [`Run::decide`], with the guard on the inner ANDs of shapes or without it.
+    fn decide_with(&self, g: u32, guard: bool) -> Option<Fold> {
         let tag = self.view.tag(g);
         if self.faults.skip_regions && tag != 0 {
             return None;
@@ -293,7 +343,11 @@ impl Run<'_> {
                     (is_and && same).then(|| self.and_ops(n))
                 };
                 let f = if self.opts.two_level && !self.faults.two_level_off {
-                    fold_and_two_level(x, y, tag, &fan)
+                    match fold_and_two_level(x, y, tag, &fan) {
+                        // an inner AND of a shape keeps its operands; the folds to a literal stay
+                        Fold::Gate { .. } if guard && self.is_inner(g) => fold_and(x, y, tag),
+                        f => f,
+                    }
                 } else {
                     fold_and(x, y, tag)
                 };
@@ -498,12 +552,65 @@ fn waves_of(view: PassView<'_>) -> Result<Waves, Diagnostic> {
     Ok(Waves::new(&lv))
 }
 
+/// Whether pass 2 recovers an XOR shape with `private` inner ANDs that nothing else reads: the
+/// three ANDs (or the top and the private ones) are worth more than the XOR under `prices`.
+pub(crate) fn recovery_pays(prices: Prices, private: usize) -> bool {
+    #[allow(clippy::cast_precision_loss, reason = "a count of at most two")]
+    let gain = prices.and2 * (1.0 + private as f64) - prices.xor2;
+    gain > 0.0
+}
+
+/// The inner ANDs of the XOR shapes (`xor_shape`) of the rows of the session that pass 2
+/// recovers by its own rule (no inner AND holds a role, `recovery_pays` on the inner ANDs that
+/// only the top reads), as bits by id. Pass 1 gives these no other operands: the substitution
+/// rule keeps the gate count of the AND it rewrites, but on an inner AND it undoes the shape, so
+/// pass 2 cannot recover it and the XOR stays three ANDs. Parallel over blocks of ids; a bit is
+/// set with `fetch_or`, so the result does not depend on the order.
+fn shape_inners<B: std::borrow::BorrowMut<BitIr> + Sync>(
+    body: &BitBody<B, Counts>,
+    opts: StrashOpts,
+) -> Vec<AtomicU64> {
+    let n = body.id_bound() as usize;
+    let bits: Vec<AtomicU64> = map_range(n.div_ceil(64), |_| AtomicU64::new(0));
+    let roles: Vec<u32> = body.role_holders().into_iter().map(|(l, _)| l).collect();
+    let _ = map_range(n.div_ceil(BLOCK), |b| {
+        for t in (b * BLOCK).max(1) as u32..((b + 1) * BLOCK).min(n) as u32 {
+            let View::And([a, c]) = body.view(t) else {
+                continue;
+            };
+            let tag = body.tag(t);
+            let fan = |m: u32| -> Option<[LocalLit; 2]> {
+                match body.view(m) {
+                    View::And([x, y]) if m != 0 && body.tag(m) == tag => {
+                        Some([LocalLit::from_raw(x.min(y)), LocalLit::from_raw(x.max(y))])
+                    }
+                    _ => None,
+                }
+            };
+            let Some(s) = xor_shape([LocalLit::from_raw(a), LocalLit::from_raw(c)], &fan) else {
+                continue;
+            };
+            if s.inner.iter().any(|i| roles.binary_search(i).is_ok()) {
+                continue;
+            }
+            let private = s.inner.iter().filter(|&&i| body.refs(i) == 1).count();
+            if recovery_pays(opts.prices, private) {
+                for i in s.inner {
+                    bits[(i / 64) as usize].fetch_or(1 << (i % 64), Ordering::Relaxed);
+                }
+            }
+        }
+    });
+    bits
+}
+
 /// The edits of the write-back scan of one block of ids.
 #[derive(Default)]
 struct BlockEdits {
     replace: Vec<(u32, u32)>,
     set_ops: Vec<(u32, [u32; 2])>,
     flips: Vec<u32>,
+    held: Vec<u32>,
 }
 
 impl Run<'_> {
@@ -518,6 +625,9 @@ impl Run<'_> {
             if r >> 1 != g {
                 out.replace.push((g, r));
                 continue;
+            }
+            if self.held(g) {
+                out.held.push(g);
             }
             match self.view.view(g) {
                 View::Xor([a, b]) if r & 1 == 1 => {
@@ -536,34 +646,43 @@ impl Run<'_> {
     }
 }
 
-/// Pass 1 of the structural hashing of the session `body` (see the module doc): merges, folds,
-/// and one `apply`. The table of the session holds the key of every gate that stays.
+/// Pass 1 with the faults of the tests (the two passes are only run together, by
+/// [`strash_module`]: pass 2 reads the gates that pass 1 held).
 ///
 /// # Errors
 ///
-/// `BIT0103` for a loop in the gates of the module. `BIT0007` for a session whose table is not
-/// empty (the pass needs a fresh `open_counts` session). `BIT0101` for a batch that `apply`
-/// refuses (nothing is written then).
-pub fn strash_pass1<B: std::borrow::BorrowMut<BitIr> + Sync>(
-    body: &mut BitBody<B, Counts>,
-    par: &KernelPar,
-    opts: StrashOpts,
-) -> Result<Pass1Report, Diagnostic> {
-    strash_pass1_with(body, par, opts, StrashFaults::default())
-}
-
-/// [`strash_pass1`] with the faults of the tests.
-///
-/// # Errors
-///
-/// As [`strash_pass1`].
-#[doc(hidden)]
-pub fn strash_pass1_with<B: std::borrow::BorrowMut<BitIr> + Sync>(
+/// `BIT0007` for a session whose table is not empty, `BIT0103` for a loop, `BIT0101` for a batch
+/// that `apply` refuses (nothing is written then).
+#[cfg_attr(not(feature = "testing"), allow(dead_code, reason = "a test hook"))]
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the one `Par`, as in every pass of the crate"
+)]
+pub(crate) fn strash_pass1_with<B: std::borrow::BorrowMut<BitIr> + Sync>(
     body: &mut BitBody<B, Counts>,
     par: &KernelPar,
     opts: StrashOpts,
     faults: StrashFaults,
 ) -> Result<Pass1Report, Diagnostic> {
+    strash_pass1_held(body, par, opts, faults).map(|(r, _)| r)
+}
+
+/// [`strash_pass1_with`], and the gates whose operands the guard on the inner ANDs of shapes
+/// kept, ascending: [`pass2::strash_pass2_with`] decides them again once no shape is left to recover.
+///
+/// # Errors
+///
+/// As [`strash_pass1_with`].
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the one `Par`, as in every pass of the crate"
+)]
+pub(crate) fn strash_pass1_held<B: std::borrow::BorrowMut<BitIr> + Sync>(
+    body: &mut BitBody<B, Counts>,
+    par: &KernelPar,
+    opts: StrashOpts,
+    faults: StrashFaults,
+) -> Result<(Pass1Report, Vec<u32>), Diagnostic> {
     let mut report = Pass1Report::default();
     if body.table_len() != 0 {
         return Err(Diagnostic::new(
@@ -571,7 +690,13 @@ pub fn strash_pass1_with<B: std::borrow::BorrowMut<BitIr> + Sync>(
             "strash pass 1 needs the empty table of a fresh `open_counts` session".to_owned(),
         ));
     }
-    let batch = {
+    // without the two-level folds nothing changes the operands of an inner AND: no scan
+    let inners = if opts.two_level && !faults.two_level_off {
+        shape_inners(body, opts)
+    } else {
+        Vec::new()
+    };
+    let (batch, held) = {
         let (view, table) = body.pass_view();
         let n = view.id_bound() as usize;
         let waves = waves_of(view)?;
@@ -581,6 +706,7 @@ pub fn strash_pass1_with<B: std::borrow::BorrowMut<BitIr> + Sync>(
             table,
             rep: map_range(n, |l| AtomicU32::new((l as u32) << 1)),
             moved: map_range(n.div_ceil(64), |_| AtomicU64::new(0)),
+            inners,
             side: (0..SIDE_SHARDS)
                 .map(|_| Mutex::new(BTreeMap::new()))
                 .collect(),
@@ -620,13 +746,69 @@ pub fn strash_pass1_with<B: std::borrow::BorrowMut<BitIr> + Sync>(
             run.block_edits((b * BLOCK) as u32, ((b + 1) * BLOCK).min(n) as u32)
         });
         let mut batch = Batch::default();
+        let mut held = Vec::new();
         for b in blocks {
             batch.replace.extend(b.replace);
             batch.set_ops.extend(b.set_ops);
             batch.self_flips.extend(b.flips);
+            held.extend(b.held);
         }
-        batch
+        (batch, held)
     };
     report.applied = body.apply_with(par, &batch, faults.apply)?;
-    Ok(report)
+    Ok((report, held))
+}
+
+/// The passes alone, for the tests: `strash_pass1_held` then `strash_pass2_with` with the list it
+/// gave is [`strash_module_with`]; any other composition (no held gates) is not the pass.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub mod hooks {
+    use sc_api::diag::Diagnostic;
+    use sc_bit::{BitBody, BitIr, Counts};
+
+    use super::{KernelPar, Pass1Report, Pass2Report, StrashFaults, StrashOpts};
+
+    /// Pass 1 alone.
+    ///
+    /// # Errors
+    ///
+    /// As the pass.
+    pub fn strash_pass1_with<B: std::borrow::BorrowMut<BitIr> + Sync>(
+        body: &mut BitBody<B, Counts>,
+        par: &KernelPar,
+        opts: StrashOpts,
+        faults: StrashFaults,
+    ) -> Result<Pass1Report, Diagnostic> {
+        super::strash_pass1_with(body, par, opts, faults)
+    }
+
+    /// Pass 1 alone, and the gates it held.
+    ///
+    /// # Errors
+    ///
+    /// As the pass.
+    pub fn strash_pass1_held<B: std::borrow::BorrowMut<BitIr> + Sync>(
+        body: &mut BitBody<B, Counts>,
+        par: &KernelPar,
+        opts: StrashOpts,
+        faults: StrashFaults,
+    ) -> Result<(Pass1Report, Vec<u32>), Diagnostic> {
+        super::strash_pass1_held(body, par, opts, faults)
+    }
+
+    /// Pass 2 alone, over the gates that pass 1 held.
+    ///
+    /// # Errors
+    ///
+    /// As the pass.
+    pub fn strash_pass2_with<B: std::borrow::BorrowMut<BitIr> + Sync>(
+        body: &mut BitBody<B, Counts>,
+        par: &KernelPar,
+        opts: StrashOpts,
+        faults: StrashFaults,
+        held: &[u32],
+    ) -> Result<Pass2Report, Diagnostic> {
+        super::pass2::strash_pass2_with(body, par, opts, faults, held)
+    }
 }

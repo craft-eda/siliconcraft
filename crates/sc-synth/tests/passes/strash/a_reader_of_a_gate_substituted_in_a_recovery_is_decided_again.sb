@@ -1,0 +1,25 @@
+# RUN: bit(strash)
+# MUTATE: strash.readers_of_substituted_not_decided
+sc.bit 1
+module "top" {
+  %1 = input "x" 0
+  %2 = input "y" 0
+  %3 = input "b" 0
+  %4 = and %1, %2
+  %5 = and ~%1, ~%2
+  %6 = and ~%4, ~%5
+  %7 = and %1, ~%2
+  %8 = and ~%1, %2
+  %9 = and ~%7, ~%8
+  %10 = and %3, %6
+  %11 = and ~%9, ~%10
+  %12 = and %3, %11
+  output "w" 0 %12
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "x" 0
+# CHECK-NEXT:   %2 = input "y" 0
+# CHECK-NEXT:   %3 = input "b" 0
+# CHECK-NEXT:   output "w" 0 %0
+# CHECK-NEXT: }

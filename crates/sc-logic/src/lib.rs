@@ -66,9 +66,11 @@ pub use algo::aigpkg::AigPackage;
 pub use algo::{AigOps, Edit};
 pub use balance::{BalanceParams, balance, depth, levels};
 pub use bitnet::{BitNet, OpenReport};
+#[cfg(feature = "testing")]
+pub use body_strash::hooks::{strash_pass1_held, strash_pass1_with, strash_pass2_with};
 pub use body_strash::{
     KernelPar, Pass1Report, Pass2Report, StrashFaults, StrashOpts, StrashRun, strash_module,
-    strash_module_with, strash_pass1, strash_pass1_with, strash_pass2, strash_pass2_with,
+    strash_module_with,
 };
 pub use fraig::{FraigParams, fraig};
 pub use functional_reduction::{FrParams, FrStats, functional_reduction};

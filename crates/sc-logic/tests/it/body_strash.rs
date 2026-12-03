@@ -18,7 +18,7 @@ use sc_db::Role;
 use sc_kernel::{Job, run_at};
 use sc_logic::{
     KernelPar, Kind, LocalLit, Pass1Report, StrashFaults, StrashKey, StrashOpts, Xag, from_aig,
-    isomorphic, parity, strash_pass1_with,
+    isomorphic, parity, strash_module, strash_pass1_held, strash_pass1_with,
 };
 use sc_sat::{BatSolver, Budget, SatResult, SatSolver, gates};
 
@@ -705,6 +705,39 @@ fn is_fixed_point(ir: &BitIr, m: BModuleId) -> bool {
     quiet && again.content_eq(ir)
 }
 
+/// The gates that pass 1 holds for pass 2 (an inner AND of a shape that pass 2 recovers): a
+/// second run of pass 1 alone may decide them again, so only a module without held gates is a
+/// fixed point of pass 1.
+fn held_count(ir: &BitIr, m: BModuleId) -> usize {
+    let mut c = ir.clone();
+    let (mut body, _) = BitBody::open_counts(&mut c, m, &KernelPar).unwrap();
+    strash_pass1_held(&mut body, &KernelPar, opts(), StrashFaults::default())
+        .unwrap()
+        .1
+        .len()
+}
+
+/// Both passes on a copy, then commit.
+fn strash_all(ir: &BitIr, m: BModuleId) -> BitIr {
+    let mut c = ir.clone();
+    {
+        let (mut body, _) = BitBody::open_counts(&mut c, m, &KernelPar).unwrap();
+        strash_module(&mut body, &KernelPar, opts()).unwrap();
+        body.commit_with(&KernelPar).unwrap();
+    }
+    c
+}
+
+/// A module with a held gate is a fixed point of both passes together (pass 1 alone is not one:
+/// it leaves the held gate for pass 2); any other is a fixed point of pass 1.
+fn is_fixed_point_of_the_pass(ir: &BitIr, after: &BitIr, m: BModuleId) -> bool {
+    if held_count(ir, m) == 0 {
+        return is_fixed_point(after, m);
+    }
+    let once = strash_all(ir, m);
+    strash_all(&once, m).content_eq(&once)
+}
+
 #[test]
 fn random_networks_keep_their_function_by_a_miter_and_a_second_run_changes_nothing() {
     let mut folds = 0;
@@ -715,7 +748,10 @@ fn random_networks_keep_their_function_by_a_miter_and_a_second_run_changes_nothi
         let (xa, xb) = (xag_of(&mut ir.clone(), m), xag_of(&mut after.clone(), m));
         assert!(equal_by_miter(&xa, &xb), "seed {seed}");
         assert!(same_function(&ir, &after, m), "seed {seed}");
-        assert!(is_fixed_point(&after, m), "seed {seed}: not a fixed point");
+        assert!(
+            is_fixed_point_of_the_pass(&ir, &after, m),
+            "seed {seed}: not a fixed point"
+        );
     }
     assert!(
         folds > 400,
@@ -932,7 +968,7 @@ pub(super) fn extend(gates: usize, spec: &mut Spec, f: &mut impl FnMut(&Spec)) {
 #[test]
 fn every_xag_of_up_to_four_gates_on_three_inputs_keeps_its_function_and_is_a_fixed_point() {
     use std::sync::atomic::{AtomicU64, Ordering};
-    let (cases, changed) = (AtomicU64::new(0), AtomicU64::new(0));
+    let (cases, changed, held_cases) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     for gates in 1..=4_usize {
         // the first two gates make the tasks, the rest is walked in the task
         let mut prefixes: Vec<Spec> = Vec::new();
@@ -951,7 +987,12 @@ fn every_xag_of_up_to_four_gates_on_three_inputs_keeps_its_function_and_is_a_fix
                     Ordering::Relaxed,
                 );
                 assert!(same_function(&ir, &after, m), "{spec:?}");
-                assert!(is_fixed_point(&after, m), "{spec:?}: not a fixed point");
+                let held = held_count(&ir, m);
+                held_cases.fetch_add(u64::from(held > 0), Ordering::Relaxed);
+                assert!(
+                    is_fixed_point_of_the_pass(&ir, &after, m),
+                    "{spec:?}: not a fixed point"
+                );
             });
         });
     }
@@ -960,6 +1001,8 @@ fn every_xag_of_up_to_four_gates_on_three_inputs_keeps_its_function_and_is_a_fix
         cases > 200_000 && changed > 1000,
         "{cases} cases, {changed} changed"
     );
+    // pass 1 alone leaves held gates in some of them, and only there is it not a fixed point
+    assert!(held_cases.into_inner() > 0, "no case holds a gate");
 }
 
 /// Every first `depth` gates (no read check: the walk after them checks it).
@@ -982,4 +1025,45 @@ pub(super) fn extend_prefix(depth: usize, spec: &mut Spec, f: &mut impl FnMut(&S
             }
         }
     }
+}
+
+// ---- the guard on the inner ANDs of XOR shapes ----
+
+#[test]
+fn an_inner_and_of_a_shape_keeps_its_operands_unless_one_is_inside_the_other() {
+    // `x = s & w`, `y = s & z`, `p = x & y`, `q = !x & !y`, `t = !p & !q` (`x ^ y`): idempotence
+    // would read `p` as `x & z` and undo the shape, so `p` keeps its operands
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let s = ir.add_input(m, "s", 0).unwrap();
+    let w = ir.add_input(m, "w", 0).unwrap();
+    let z = ir.add_input(m, "z", 0).unwrap();
+    let x = ir.and(m, s, w, None).unwrap();
+    let y = ir.and(m, s, z, None).unwrap();
+    let p = ir.and(m, x, y, None).unwrap();
+    let q = ir.and(m, x.not(), y.not(), None).unwrap();
+    let t = ir.and(m, p.not(), q.not(), None).unwrap();
+    ir.add_output(m, "o", 0, t).unwrap();
+    let (after, r) = run(&ir, m);
+    assert_eq!(r.substituted, 0);
+    assert!(after.content_eq(&ir));
+    let (open, r) = run_with(&ir, m, opts(), faulty(|f| f.substitute_shape_inners = true));
+    assert_eq!(r.substituted, 1);
+    assert!(same_function(&ir, &open, m));
+    // `x = a & y`, `g = !x & y`, `q = x & !y` (which is 0), `t = !g & !q`: `y` is inside `x`,
+    // the other inner AND folds to 0 and the shape is gone. Pass 1 holds `g` (its operands are
+    // those of an inner AND); pass 2 decides it again and `g` takes the identity `!a & y`
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let y = ir.add_input(m, "y", 0).unwrap();
+    let x = ir.and(m, a, y, None).unwrap();
+    let g = ir.and(m, x.not(), y, None).unwrap();
+    let q = ir.and(m, x, y.not(), None).unwrap();
+    let t = ir.and(m, g.not(), q.not(), None).unwrap();
+    ir.add_output(m, "o", 0, t).unwrap();
+    assert_eq!(held_count(&ir, m), 1);
+    let (kept, _) = run(&ir, m);
+    assert_eq!(counts(&kept, m), (2, 0));
+    assert!(same_function(&ir, &kept, m));
 }

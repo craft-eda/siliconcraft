@@ -85,29 +85,9 @@ use sc_logic::inc::IncAig;
 use sc_logic::rwr::{from_inc, to_inc};
 use sc_logic::{BitNet, LocalLit, Obj, Reader, from_aig};
 
+use super::proc_stat::{reset_peak, status_kb, thread_cpu};
+
 const REPEATS: usize = 5;
-
-fn thread_cpu() -> f64 {
-    std::fs::read_to_string("/proc/thread-self/schedstat")
-        .ok()
-        .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
-        .map_or(0.0, |ns| ns / 1e9)
-}
-
-/// A field of `/proc/self/status` in kB.
-fn status_kb(field: &str) -> u64 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with(field))?
-                .split_whitespace()
-                .nth(1)?
-                .parse()
-                .ok()
-        })
-        .unwrap_or(0)
-}
 
 /// The copies of a network that the bench made (see `op`).
 static COPIES: AtomicU64 = AtomicU64::new(0);
@@ -115,11 +95,6 @@ static COPIES: AtomicU64 = AtomicU64::new(0);
 fn counted<T>(v: T) -> T {
     COPIES.fetch_add(1, Ordering::Relaxed);
     v
-}
-
-/// Resets the peak resident memory mark (`VmHWM`) to the current resident memory.
-fn reset_peak() {
-    let _ = std::fs::write("/proc/self/clear_refs", "5");
 }
 
 /// A `MEM` line for each part: bytes in use, bytes allocated.

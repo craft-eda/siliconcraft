@@ -1,0 +1,27 @@
+# RUN: bit(strash)
+# MUTATE: strash.held_not_decided_again
+sc.bit 1
+module "top" {
+  %1 = input "s" 0
+  %2 = input "w" 0
+  %3 = input "z" 0
+  %4 = and %1, %2
+  %5 = and %1, %3
+  %6 = and %4, %5
+  %7 = and ~%4, ~%5
+  %8 = and ~%6, ~%7
+  output "o" 0 %8
+  output "p" 0 %6
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "s" 0
+# CHECK-NEXT:   %2 = input "w" 0
+# CHECK-NEXT:   %3 = input "z" 0
+# CHECK-NEXT:   %4 = and %1, %2
+# CHECK-NEXT:   %5 = and %1, %3
+# CHECK-NEXT:   %6 = and %3, %4
+# CHECK-NEXT:   %7 = xor %4, %5
+# CHECK-NEXT:   output "o" 0 %7
+# CHECK-NEXT:   output "p" 0 %6
+# CHECK-NEXT: }

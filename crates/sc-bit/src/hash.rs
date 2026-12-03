@@ -136,10 +136,16 @@ impl Key {
 /// Items per task of [`HashTable::build`].
 const BUILD_CHUNK: usize = 16_384;
 /// The most shards are `1 << MAX_SHARD_BITS`.
-const MAX_SHARD_BITS: u32 = 8;
+const MAX_SHARD_BITS: u32 = 10;
+/// Keys for each shard of a table (at most `MAX_SHARD_BITS` bits of shards). The striped view
+/// takes one lock for each shard, so the shard count bounds how often tasks that probe at random
+/// meet on a held lock. Measured on `layered:1048576` (strash, 5.7 million locks taken): with
+/// 65 536 keys a shard (16 locks) 10% of the locks waited at 8 threads; with 4096 (256 locks)
+/// 0.3% at 8 threads and 0.6% at 16. A function of `items` only.
+const SHARD_KEYS: usize = 4096;
 /// The number of shard bits of a table that holds `items` keys: a function of `items` only.
 fn shard_bits(items: usize) -> u32 {
-    (items / 65_536)
+    (items / SHARD_KEYS)
         .next_power_of_two()
         .trailing_zeros()
         .min(MAX_SHARD_BITS)
@@ -308,8 +314,12 @@ impl HashTable {
     /// earlier item has it) is not put in; the pair (this node, the node that holds the key) is
     /// returned, in item order. So the lowest item wins and the result is the same at any thread
     /// count: the shards are filled in parallel, each one in the order of the items, and their
-    /// number follows `items` only. The memory held at once is the entries of one chunk per
-    /// running thread and the table.
+    /// number follows `items` only. The memory held at once is the table and the entries of every
+    /// chunk until the shards are built (16 bytes an item, and 24 bytes for each chunk and shard
+    /// for the empty lists). Peak above the start for 20 million keys (`hash_build_peak` of
+    /// `tests/it/hash_mem.rs`): 981 MB with 65 536 keys a shard (at most 2^8 shards) and 1012 MB
+    /// with 4096 (at most 2^10), the table 559 MB and 615 MB (more shards round the capacity of
+    /// each one up), so the scratch is 422 MB and 397 MB.
     pub fn build<P: Par>(
         par: &P,
         items: usize,
@@ -535,7 +545,10 @@ mod tests {
                     .all(|s| s.capacity() >= items / a.shards.len())
             );
         }
-        assert_eq!(HashTable::reserved(&Serial, 20_000_000).shards.len(), 256);
+        assert_eq!(
+            HashTable::reserved(&Serial, 20_000_000).shards.len(),
+            1 << MAX_SHARD_BITS
+        );
     }
 
     #[test]

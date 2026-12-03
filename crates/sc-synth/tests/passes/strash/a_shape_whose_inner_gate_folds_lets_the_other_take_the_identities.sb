@@ -1,0 +1,19 @@
+# RUN: bit(strash)
+# MUTATE: strash.held_not_decided_again
+sc.bit 1
+module "top" {
+  %1 = input "a" 0
+  %2 = input "y" 0
+  %3 = and %1, %2
+  %4 = and %2, ~%3
+  %5 = and ~%2, %3
+  %6 = and ~%4, ~%5
+  output "o" 0 %6
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "y" 0
+# CHECK-NEXT:   %3 = and ~%1, %2
+# CHECK-NEXT:   output "o" 0 ~%3
+# CHECK-NEXT: }
