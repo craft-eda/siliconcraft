@@ -155,6 +155,7 @@ fn rtl_read_contract() {
             "extensions",
             "headers",
             "include_dirs",
+            "library",
             "roots",
             "sources"
         ]
@@ -165,7 +166,7 @@ fn rtl_read_contract() {
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
-    assert_eq!(required, ["sources", "compilation_unit"]);
+    assert_eq!(required, ["sources"]);
 }
 
 #[test]
@@ -227,6 +228,12 @@ fn frontend_knobs_are_registered() {
     assert_eq!(define.default, KnobValue::Bool(true));
     // A value outside the choices is refused.
     assert!(compat.check(&KnobValue::Str("all".into())).is_err());
+    // VHDL knobs default to IEEE Std 1076-2008 strict mode.
+    let vhdl_std = reg.knob("frontend.vhdl_std").unwrap();
+    assert_eq!(vhdl_std.default, KnobValue::Str("vhdl-2008".into()));
+    assert!(vhdl_std.check(&KnobValue::Str("vhdl-1987".into())).is_err());
+    let vhdl_relaxed = reg.knob("frontend.vhdl_relaxed").unwrap();
+    assert_eq!(vhdl_relaxed.default, KnobValue::Bool(false));
 }
 
 // ----- read -----
@@ -538,12 +545,17 @@ fn files_params(dir: &Path, names: &[&str]) -> Value {
 /// Every extension of an RTL file is read, with no `format` given.
 #[test]
 fn read_takes_the_format_from_each_rtl_extension() {
-    for ext in ["sv", "v", "svh", "vh"] {
+    for ext in ["sv", "v", "svh", "vh", "vhd", "vhdl"] {
         let reg = registry();
         let mut c = ctx(&reg, None);
         let dir = tempfile::tempdir().unwrap();
         let name = format!("m.{ext}");
-        std::fs::write(dir.path().join(&name), "module m; endmodule\n").unwrap();
+        let body = if matches!(ext, "vhd" | "vhdl") {
+            "entity m is end;\n"
+        } else {
+            "module m; endmodule\n"
+        };
+        std::fs::write(dir.path().join(&name), body).unwrap();
         let out = call(&reg, &mut c, "read", files_params(dir.path(), &[&name])).unwrap();
         assert_eq!(out["sources"], 1, "{ext}");
         assert_eq!(
@@ -574,7 +586,7 @@ fn read_with_an_unknown_extension_is_rtl0014_and_extensions_add_it() {
         assert_eq!(
             e.message,
             format!(
-                "`R/{n}` has no known RTL extension (known: .sv, .v, .svh, .vh); \
+                "`R/{n}` has no known RTL extension (known: .sv, .v, .svh, .vh, .vhd, .vhdl); \
                  rename it or add its extension to `extensions`"
             )
         );
@@ -1641,4 +1653,134 @@ fn bundle_content_does_not_depend_on_the_checkout_path() {
     // paths as written in the flow: the same flow text gives the same hash.)
     assert!(seen[0].0.content_eq(&seen[1].0));
     assert_eq!(seen[0].1, seen[1].1);
+}
+
+#[test]
+fn read_vhdl_library_mixed_and_missing_compilation_unit() {
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let vhd = dir.path().join("counter.vhd");
+    let sv_file = dir.path().join("a.sv");
+    std::fs::write(&vhd, "entity counter is end;\n").unwrap();
+    std::fs::write(&sv_file, "module a; endmodule\n").unwrap();
+    let root = format!("R={}", dir.path().display());
+
+    // VHDL needs no compilation_unit and defaults library to "work".
+    let mut c = ctx(&reg, None);
+    let out = call(
+        &reg,
+        &mut c,
+        "read",
+        json!({"sources": [&vhd], "roots": [&root]}),
+    )
+    .unwrap();
+    assert_eq!(out["sources"], 1);
+    let rtl = rtl_of(&c).unwrap();
+    assert!(rtl.is_vhdl());
+    assert_eq!(rtl.vhdl_sources()[0].0, "work");
+
+    // Explicit library name is normalized to lower case; invalid names fail with RTL0015.
+    let mut c = ctx(&reg, None);
+    call(
+        &reg,
+        &mut c,
+        "read",
+        json!({"sources": [&vhd], "roots": [&root], "library": "NEORV32"}),
+    )
+    .unwrap();
+    assert_eq!(rtl_of(&c).unwrap().vhdl_sources()[0].0, "neorv32");
+
+    let mut c = ctx(&reg, None);
+    let e = call(
+        &reg,
+        &mut c,
+        "read",
+        json!({"sources": [&vhd], "roots": [&root], "library": "1bad"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "RTL0015");
+
+    // Mixing SystemVerilog and VHDL sources in one read is RTL0016.
+    let mut c = ctx(&reg, None);
+    let e = call(
+        &reg,
+        &mut c,
+        "read",
+        json!({"sources": [&sv_file, &vhd], "roots": [&root], "compilation_unit": "single"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "RTL0016");
+
+    // Omitting compilation_unit for SystemVerilog/Verilog is RTL0017.
+    let mut c = ctx(&reg, None);
+    let e = call(
+        &reg,
+        &mut c,
+        "read",
+        json!({"sources": [&sv_file], "roots": [&root]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "RTL0017");
+}
+
+#[test]
+fn elaborate_vhdl_through_standin_worker() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = format!("{}/vhdl_exchange/counter.json", frontend_tests());
+    let vhd = format!("{}/vhdl/counter.vhd", frontend_tests());
+    let script = dir.path().join("sc-ghdl-worker");
+    let path = std::env::var("PATH").unwrap_or_default();
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nexport PATH='{path}'\n\
+             [ \"$1 $2 $3 $4\" = \"--request bundle.json --out exchange.json\" ] || exit 2\n\
+             grep -q '\"sc-ghdl-request\"' bundle.json || exit 2\n\
+             cp '{fixture}' exchange.json\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let digest = blake3::hash(&std::fs::read(&script).unwrap())
+        .to_hex()
+        .to_string();
+    let manifest = dir.path().join("workers.json");
+    std::fs::write(
+        &manifest,
+        json!({
+            "format": 1,
+            "workers": {"ghdl": {"path": script.to_str().unwrap(), "version": "fake", "blake3": digest}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let w = sc_worker::Workers::from_manifest(&manifest).unwrap();
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let mut c = ctx(&reg, Some((&w, &scratch)));
+
+    let root = format!("SRC={}", Path::new(&vhd).parent().unwrap().display());
+    call(
+        &reg,
+        &mut c,
+        "read",
+        json!({"sources": [&vhd], "roots": [&root]}),
+    )
+    .unwrap();
+    let out = call(
+        &reg,
+        &mut c,
+        "elaborate",
+        json!({"top": ["counter"], "parameters": []}),
+    )
+    .unwrap();
+    assert_eq!(out["modules"], 1);
+    assert_eq!(out["tops"], json!(["counter"]));
+    let d = design(&c);
+    let printed = sc_word::print(word_of(&d), &d);
+    assert!(printed.contains("en %5 rst async %8, %3"), "{printed}");
 }
