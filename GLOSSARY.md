@@ -17,7 +17,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Block | A definition marked with `design.block`, by its RTL name. Synthesis does not cross its ports and flatten does not expand its instances. | `db::blocks` |
 | Blockage | A rectangle that keeps instances out (placement, soft placement, or partial placement up to a density limit) or keeps routing off one layer (routing). | `db::BlockageTable` |
 | Buffer tree | The buffers inserted between the driver of a net and its sinks, in the module segments of the net: each buffer drives one cluster of sinks or the inputs of buffers below it. | `sc_opt::BufferPlan` |
-| Buffered net | A net the buffered-net model times as if an optimal buffering had buffered it (`timing.buffered`), without building the buffers. |
+| Buffered net | A net the buffered-net model times as if an optimal buffering had buffered it (`timing.buffered`), without building the buffers. | `sc_buffer::buffered` |
 | Build census | Checked row extents and conservative element and name-byte bounds for timing source, packed-library and graph construction. It counts inputs without reserving heap bytes. | `sc_timing::build::BuildCensus` |
 | Build id | The tool version: the crate version plus the git commit and a dirty flag, or `+unknown` when the commit is not known. `cargo xtask` passes the commit and flag to the cargo builds it runs. | `app::BuildId` |
 | Building block | A kernel function whose result does not depend on the thread count. Engines use only these for parallel work. | `kernel::try_map`, `kernel::tree_reduce` |
@@ -187,81 +187,81 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 
 ## Domain terms
 
-| Term | Definition |
-|---|---|
-| Abacus | A row-based legalisation algorithm that takes cells in x order, tries each one in nearby rows and places each row optimally by merging clusters, minimising quadratic displacement (Spindler et al., 2008). |
-| AIG | And-inverter graph: a logic network of two-input ANDs and inverted edges. |
-| Always-on | A cell, pin or supply that stays powered while the power domain around it is switched off, so it can hold or pass a signal in the off state. |
-| Arrival time, required time | The latest (or earliest) time a signal reaches a pin, and the time by which it must arrive. |
-| BI1S | Batched Iterated 1-Steiner: a heuristic that adds Hanan grid points to a net while they shorten its minimum spanning tree (Kahng and Robins, 1992). It is the length oracle for FLUTE. |
-| Capture | The step of a scan test where the flops take their functional next state for one clock, so the logic between them is tested. It follows a shift. |
+| Term | Definition | Code |
+|---|---|---|
+| Abacus | A row-based legalisation algorithm that takes cells in x order, tries each one in nearby rows and places each row optimally by merging clusters, minimising quadratic displacement (Spindler et al., 2008). | `sc_place::lg` |
+| AIG | And-inverter graph: a logic network of two-input ANDs and inverted edges. | |
+| Always-on | A cell, pin or supply that stays powered while the power domain around it is switched off, so it can hold or pass a signal in the off state. | |
+| Arrival time, required time | The latest (or earliest) time a signal reaches a pin, and the time by which it must arrive. | |
+| BI1S | Batched Iterated 1-Steiner: a heuristic that adds Hanan grid points to a net while they shorten its minimum spanning tree (Kahng and Robins, 1992). It is the length oracle for FLUTE. | `sc_steiner::bi1s` |
+| Capture | The step of a scan test where the flops take their functional next state for one clock, so the logic between them is tested. It follows a shift. | |
 | Ceff | Effective capacitance: the single capacitance that makes a gate model produce the same output waveform as its RC load. We solve it with the Thevenin gate model of Dartu, Menezes and Pileggi (1996) on the pi model of the net. | `sc_timing::wire::ceff` |
-| Clock group | A list of clocks in a `set_clock_groups`. No path between clocks of two different groups of one command is timed, for the asynchronous and both exclusive kinds. |
-| Clock tree record | The extension `ctree` of a design: the clock trees with the role, parent, place and routing rule of each node, and the user data of clock tree synthesis. |
-| Complemented edge | An edge that inverts the signal it carries, written as the low bit of a literal. |
-| CSR | Compressed sparse row: an offsets array plus an index array, used for adjacency such as net→pins. |
-| CTS | Clock tree synthesis. |
-| Cut | A set of nodes that separates a logic node from the primary inputs. Mapping covers the network with cuts. |
-| DEF | Design Exchange Format: placed and routed design data. |
-| Design rule | A limit on a pin: the slew at it (max transition), the load a driver sees (max capacitance) or the fanout load of a driver (max fanout). The limit is the tighter of the SDC limit and the Liberty limit. Checked by `timing.drc`. |
+| Clock group | A list of clocks in a `set_clock_groups`. No path between clocks of two different groups of one command is timed, for the asynchronous and both exclusive kinds. | |
+| Clock tree record | The extension `ctree` of a design: the clock trees with the role, parent, place and routing rule of each node, and the user data of clock tree synthesis. | `sc_ctree::record` |
+| Complemented edge | An edge that inverts the signal it carries, written as the low bit of a literal. | `sc_bit::Lit` |
+| CSR | Compressed sparse row: an offsets array plus an index array, used for adjacency such as net→pins. | `db::csr::Csr` |
+| CTS | Clock tree synthesis. | |
+| Cut | A set of nodes that separates a logic node from the primary inputs. Mapping covers the network with cuts. | `sc_logic::cut` |
+| DEF | Design Exchange Format: placed and routed design data. | |
+| Design rule | A limit on a pin: the slew at it (max transition), the load a driver sees (max capacitance) or the fanout load of a driver (max fanout). The limit is the tighter of the SDC limit and the Liberty limit. Checked by `timing.drc`. | `sc_timing::drc` |
 | DME | Deferred-merge embedding: a zero- or bounded-skew clock-tree construction method. Bottom up, each merge keeps the merging region of all points that balance its two subtrees; top down, each region is reduced to its point nearest the parent. | `sc_cts::dme` |
-| Drive class | The repeater cell whose output resistance is nearest that of a net's driver: the row of the buffered-net model its first segment is read from. |
+| Drive class | The repeater cell whose output resistance is nearest that of a net's driver: the row of the buffered-net model its first segment is read from. | `sc_buffer::buffered` |
 | Driving-point waveform | The voltage at the output pin of a gate that drives an RC load: in the Ceff model, the ramp of the Thevenin gate model behind its resistance into the pi model. The driver slew scales the table slew at `Ceff` by its slew over that of the same ramp on `Ceff`. | `sc_timing::wire::ceff` |
 | Elmore delay | The first moment of the impulse response of a node of an RC tree, `sum_k R_ki C_k`; the time constant of its one-pole approximation. | `sc_timing::wire::elmore` |
-| Endpoint | A timing path end: a register data pin or a primary output. |
-| FFT density | Placement density modelled as an electrostatic field and solved with fast Fourier transforms (ePlace family). |
-| FLUTE | A lookup-table rectilinear Steiner tree algorithm (Chu and Wong, 2008): optimal up to degree 9, with net breaking above. |
-| GBA / PBA | Graph-based analysis (worst arrival and slew merged per pin) versus path-based analysis (each path re-timed with its own slews). |
-| GCell | A cell of the global-routing grid, with per-layer track capacity. |
-| Generated clock | A clock derived from a master clock (`create_generated_clock`): its edges are edges of the master as its source pin sees it, divided, multiplied or picked by number, optionally inverted; its latency adds the source latency of the master. |
-| Hanan grid | The grid of the horizontal and vertical lines through the pins of a net. An optimal rectilinear Steiner tree needs branch points on it only. |
-| HPWL | Half-perimeter wirelength: the half-perimeter of a net's bounding box. A net with fewer than two pins has length 0. The ISPD 2005 contest script computes it in floating Bookshelf units; `place::hpwl` keeps every coordinate doubled in 64-bit integers, so a pin on a half unit is exact. |
-| Isolation | A cell that clamps a signal that leaves a switched-off power domain to a fixed value (0, 1 or the latched value), so the domains it feeds see a defined level. |
-| LEF | Library Exchange Format: technology layers and abstract cell geometry. |
-| Legalisation | Snapping a global placement to rows and sites without overlap. |
+| Endpoint | A timing path end: a register data pin or a primary output. | |
+| FFT density | Placement density modelled as an electrostatic field and solved with fast Fourier transforms (ePlace family). | `sc_place::gp::density` |
+| FLUTE | A lookup-table rectilinear Steiner tree algorithm (Chu and Wong, 2008): optimal up to degree 9, with net breaking above. | `sc_steiner::flute` |
+| GBA / PBA | Graph-based analysis (worst arrival and slew merged per pin) versus path-based analysis (each path re-timed with its own slews). | |
+| GCell | A cell of the global-routing grid, with per-layer track capacity. | |
+| Generated clock | A clock derived from a master clock (`create_generated_clock`): its edges are edges of the master as its source pin sees it, divided, multiplied or picked by number, optionally inverted; its latency adds the source latency of the master. | |
+| Hanan grid | The grid of the horizontal and vertical lines through the pins of a net. An optimal rectilinear Steiner tree needs branch points on it only. | `sc_steiner::bi1s` |
+| HPWL | Half-perimeter wirelength: the half-perimeter of a net's bounding box. A net with fewer than two pins has length 0. The ISPD 2005 contest script computes it in floating Bookshelf units; `place::hpwl` keeps every coordinate doubled in 64-bit integers, so a pin on a half unit is exact. | `sc_place::hpwl` |
+| Isolation | A cell that clamps a signal that leaves a switched-off power domain to a fixed value (0, 1 or the latched value), so the domains it feeds see a defined level. | |
+| LEF | Library Exchange Format: technology layers and abstract cell geometry. | |
+| Legalisation | Snapping a global placement to rows and sites without overlap. | `sc_place::lg` |
 | Level clustering | A clock tree built level by level: sinks clustered under electrical limits, each cluster driven by one buffer, the buffers clustered again up to the root (Han, Kahng, Li, 2020); in `cts.build` each cluster is a DME subtree. | `sc_cts::LevelCluster` |
-| Level shifter | A cell that converts a signal from the voltage of one supply to the voltage of another. |
-| Liberty | The text format for cell timing, power and function characterisation (`.lib`). |
-| Lockup latch | A latch between two scan flops on different clocks or clock edges. It holds the shifted value for half a clock, so a skew between the two clocks cannot lose or repeat a bit. |
-| Logical effort | A delay model `d = p + g·h` (parasitic delay plus logical effort times electrical effort, Sutherland and Sproull). Our fitted delay model uses its linear form per timing arc. |
-| Macro | A placeable object taller than a row. A placed macro sits on whole rows and sites, and row legalisation keeps it as an obstacle. |
+| Level shifter | A cell that converts a signal from the voltage of one supply to the voltage of another. | |
+| Liberty | The text format for cell timing, power and function characterisation (`.lib`). | |
+| Lockup latch | A latch between two scan flops on different clocks or clock edges. It holds the shifted value for half a clock, so a skew between the two clocks cannot lose or repeat a bit. | |
+| Logical effort | A delay model `d = p + g·h` (parasitic delay plus logical effort times electrical effort, Sutherland and Sproull). Our fitted delay model uses its linear form per timing arc. | |
+| Macro | A placeable object taller than a row. A placed macro sits on whole rows and sites, and row legalisation keeps it as an obstacle. | |
 | Merging region | The points of a subtree's root that keep the subtree balanced: a Manhattan arc, a rectangle in the rotated coordinates `x + y`, `x - y`. | `sc_cts::Trr` |
-| MIG | Majority-inverter graph. |
+| MIG | Majority-inverter graph. | |
 | Mixed-size placement | Global placement of standard cells and movable macros together (mGP), macro legalisation by simulated annealing (mLG), then global placement of the standard cells with the macros fixed (cGP), after ePlace-MS (Lu et al., 2015). | `sc_place::mixed` |
-| Nesterov's method | An accelerated gradient method used by modern analytic placers. |
-| Net breaking | FLUTE's way to solve a net with more than 9 pins: it splits the net at a pin or at a corner point into two smaller nets, solves them and joins the trees. |
+| Nesterov's method | An accelerated gradient method used by modern analytic placers. | `sc_place::gp::nesterov` |
+| Net breaking | FLUTE's way to solve a net with more than 9 pins: it splits the net at a pin or at a corner point into two smaller nets, solves them and joins the trees. | `sc_steiner::flute` |
 | Net criticality | The ratio of the slack at the driver of a net to the worst slack of the design, zero for a net with a non-negative slack and when the worst slack is not negative (DREAMPlace 4.0). The timing-driven weights of global placement grow with it. | `sc_place::weights::criticality` |
 | Net weight | The factor of a net in the wirelength term of global placement. Timing-driven placement raises it for critical nets; it is never below 1. | `sc_place::NetWeigher` |
-| NLDM | Non-linear delay model: Liberty lookup tables of delay and slew against input slew and load. |
+| NLDM | Non-linear delay model: Liberty lookup tables of delay and slew against input slew and load. | `sc_timing::delay::nldm` |
 | Path class | The kind of endpoints a summary row counts: register to register, input to register, register to output, input to output. An endpoint is counted in every class it has a path in, with its worst slack there. | `sc_timing::path::PathClass` |
 | Path group | A set of paths reported together with one worst slack. Today the group is the capture clock. | `sc_timing::path::PathGroup` |
-| PDK | Process design kit. |
+| PDK | Process design kit. | |
 | Pi model | A reduced load of a net: a capacitor `C2` at the driver, a resistor `R` and a capacitor `C1` behind it, matching the first three terms of the driving-point admittance (O'Brien and Savarino, 1989). | `sc_timing::wire::pi` |
-| Power domain | A set of instances treated as one group for power management; they usually share a primary supply set. UPF `create_power_domain` makes one. |
-| Power state | A named state of a supply set, power domain or group, defined by an expression over supply states or logic. |
-| Power switch | A cell or a set of cells that connects an input supply to an output supply under a control port, so a supply net can be switched off. |
-| POWV, POST | A potentially optimal wirelength vector of a FLUTE group of nets with the same relative pin positions, and the potentially optimal Steiner tree that gives it. |
-| Prim-Dijkstra | A spanning tree that adds the pin and tree node that minimise `alpha * path length + distance`: Prim's tree at `alpha = 0`, Dijkstra's shortest-path tree at `alpha = 1`. |
-| Propagated clock | A clock whose latency at a clock pin is the delay of its network (buffers, inverters, gates and wires) from its source, with the slew the network gives, instead of the latency of the constraints; `set_propagated_clock` or `timing.clocks = propagated`. An ideal clock has the latency of the constraints and slew 0. |
-| Retention | The keeping of the value of a register while its power domain is off, in a cell with a backup supply, and its restore when the domain is on again. |
-| Scan cell | A flop with a multiplexer in front of its data input: it takes the functional data, or the scan in value when scan enable is active. |
-| Scan chain | Scan cells connected in a row, the scan out of each one to the scan in of the next, so a test can shift values into and out of the flops. |
-| Scan DEF | The `SCANCHAINS` section of a DEF file: the order of the scan cells of each chain and the pins where it starts and ends. |
-| Scan enable | The signal that selects the scan in value of a scan cell instead of its functional data. It is active while a chain shifts. |
-| SDC | Constraint format for clocks, I/O delays and exceptions. It uses Tcl syntax, but we parse it as data. |
-| Shift | The step of a scan test where a chain moves its values one cell on each clock, with scan enable active. |
-| Slack, WNS, TNS | Required minus arrival time for setup (arrival minus required for hold); the worst negative slack; the total of negative slacks over endpoints. |
-| Steiner tree | A minimum interconnect tree that may add branch points; used to estimate wirelength. |
-| STIL | Standard Test Interface Language (IEEE 1450): a text format for the signals, scan structures and procedures of a test. |
-| Supply net | A net that carries a supply voltage; it connects supply ports and the supply pins of cells. |
-| Supply set | A bundle of supply nets with named functions (power, ground, bias), made by `create_supply_set` and used as the supply of a power domain or a strategy. |
+| Power domain | A set of instances treated as one group for power management; they usually share a primary supply set. UPF `create_power_domain` makes one. | |
+| Power state | A named state of a supply set, power domain or group, defined by an expression over supply states or logic. | |
+| Power switch | A cell or a set of cells that connects an input supply to an output supply under a control port, so a supply net can be switched off. | |
+| POWV, POST | A potentially optimal wirelength vector of a FLUTE group of nets with the same relative pin positions, and the potentially optimal Steiner tree that gives it. | `sc_steiner::lut` |
+| Prim-Dijkstra | A spanning tree that adds the pin and tree node that minimise `alpha * path length + distance`: Prim's tree at `alpha = 0`, Dijkstra's shortest-path tree at `alpha = 1`. | `sc_steiner` |
+| Propagated clock | A clock whose latency at a clock pin is the delay of its network (buffers, inverters, gates and wires) from its source, with the slew the network gives, instead of the latency of the constraints; `set_propagated_clock` or `timing.clocks = propagated`. An ideal clock has the latency of the constraints and slew 0. | `sc_timing::prop::clock` |
+| Retention | The keeping of the value of a register while its power domain is off, in a cell with a backup supply, and its restore when the domain is on again. | |
+| Scan cell | A flop with a multiplexer in front of its data input: it takes the functional data, or the scan in value when scan enable is active. | |
+| Scan chain | Scan cells connected in a row, the scan out of each one to the scan in of the next, so a test can shift values into and out of the flops. | |
+| Scan DEF | The `SCANCHAINS` section of a DEF file: the order of the scan cells of each chain and the pins where it starts and ends. | |
+| Scan enable | The signal that selects the scan in value of a scan cell instead of its functional data. It is active while a chain shifts. | |
+| SDC | Constraint format for clocks, I/O delays and exceptions. It uses Tcl syntax, but we parse it as data. | |
+| Shift | The step of a scan test where a chain moves its values one cell on each clock, with scan enable active. | |
+| Slack, WNS, TNS | Required minus arrival time for setup (arrival minus required for hold); the worst negative slack; the total of negative slacks over endpoints. | |
+| Steiner tree | A minimum interconnect tree that may add branch points; used to estimate wirelength. | `sc_steiner` |
+| STIL | Standard Test Interface Language (IEEE 1450): a text format for the signals, scan structures and procedures of a test. | `sc_dft::stil` |
+| Supply net | A net that carries a supply voltage; it connects supply ports and the supply pins of cells. | |
+| Supply set | A bundle of supply nets with named functions (power, ground, bias), made by `create_supply_set` and used as the supply of a power domain or a strategy. | |
 | Tapping point | The point on the wire between two merged subtrees that gives both the same Elmore delay (Tsay, 1993); outside the wire, a detour lengthens the wire to the faster side. | `sc_cts::merge::split` |
-| Test mode | A state of the design, held by a port, in which test logic is active and some functional paths are blocked. |
+| Test mode | A state of the design, held by a port, in which test logic is active and some functional paths are blocked. | |
 | Unit RC | The mean resistance and capacitance per micron of the horizontal and of the vertical routing layers in use (the layer range), which the wire model applies to every tree edge. | `sc_timing::wire::unit_rc` |
-| Useful skew | Deliberately skewing clock arrivals to borrow time between pipeline stages. |
-| Utilisation | The sum of the cell instance areas over the core area; `floorplan.init` sizes the core from it. |
-| Weighted-average wirelength | A smooth approximation of HPWL used for gradient-based placement (Hsu et al., 2011). |
-| XAG | XOR-and graph. |
+| Useful skew | Deliberately skewing clock arrivals to borrow time between pipeline stages. | |
+| Utilisation | The sum of the cell instance areas over the core area; `floorplan.init` sizes the core from it. | `sc_floorplan::init` |
+| Weighted-average wirelength | A smooth approximation of HPWL used for gradient-based placement (Hsu et al., 2011). | `sc_place::gp::wa` |
+| XAG | XOR-and graph. | `sc_logic::net::Xag` |
 
 ## Standards and formats
 
