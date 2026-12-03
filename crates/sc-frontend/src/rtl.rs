@@ -13,7 +13,9 @@ use sc_core::id::DpRegionId;
 use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
 use sc_db::{Column, ExtReader, Extension, ExtensionDef};
 
-use crate::codes::{DEFINE_NAME, PATH_EMPTY_SEGMENT, PATH_OUTSIDE_ROOTS, PATH_TWICE};
+use crate::codes::{
+    DEFINE_NAME, PATH_EMPTY_SEGMENT, PATH_OUTSIDE_ROOTS, PATH_TWICE, VHDL_LIBRARY_NAME,
+};
 use crate::exchange::bundle::CompilationUnit;
 
 /// The sections of the extension. Sorted by name.
@@ -31,7 +33,12 @@ const SECTIONS: &[SectionDoc] = &[
     SectionDoc {
         name: "rtl.files.kind",
         kind: ElemKind::U8,
-        doc: "Per file: 0 for a source, 1 for a header.",
+        doc: "Per file: 0 for a SystemVerilog/Verilog source, 1 for a header, 2 for a VHDL source.",
+    },
+    SectionDoc {
+        name: "rtl.files.library",
+        kind: ElemKind::U32,
+        doc: "Per file: the string of its VHDL library name, or empty for SystemVerilog/Verilog.",
     },
     SectionDoc {
         name: "rtl.files.path",
@@ -79,20 +86,23 @@ const NO_VALUE: u32 = u32::MAX;
 const DEFINES_NAME: usize = 0;
 const DEFINES_VALUE: usize = 1;
 const FILES_KIND: usize = 2;
-const FILES_PATH: usize = 3;
-const FILES_TEXT: usize = 4;
-const INCLUDE_DIRS_PATH: usize = 5;
-const STRINGS_BYTES: usize = 6;
-const STRINGS_OFFSETS: usize = 7;
-const UNIT_KIND: usize = 8;
+const FILES_LIBRARY: usize = 3;
+const FILES_PATH: usize = 4;
+const FILES_TEXT: usize = 5;
+const INCLUDE_DIRS_PATH: usize = 6;
+const STRINGS_BYTES: usize = 7;
+const STRINGS_OFFSETS: usize = 8;
+const UNIT_KIND: usize = 9;
 
 /// What a file is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileKind {
-    /// A source file, compiled in the order given.
+    /// A `SystemVerilog`/Verilog source file, compiled in the order given.
     Source,
-    /// A header, reachable through `` `include ``.
+    /// A `SystemVerilog`/Verilog header, reachable through `` `include ``.
     Header,
+    /// A VHDL source file, compiled into its target library in the order given.
+    Vhdl,
 }
 
 impl FileKind {
@@ -100,6 +110,7 @@ impl FileKind {
         match self {
             FileKind::Source => 0,
             FileKind::Header => 1,
+            FileKind::Vhdl => 2,
         }
     }
 
@@ -107,6 +118,7 @@ impl FileKind {
         match c {
             0 => Some(FileKind::Source),
             1 => Some(FileKind::Header),
+            2 => Some(FileKind::Vhdl),
             _ => None,
         }
     }
@@ -151,6 +163,13 @@ fn valid_define(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
 }
 
+/// Whether `name` is a basic VHDL identifier: `[A-Za-z][A-Za-z0-9_]*` (IEEE Std 1076-2008 15.4.2).
+fn valid_vhdl_library(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// What is wrong with a logical path.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PathFault {
@@ -177,6 +196,7 @@ pub struct Rtl {
     defines_name: Column<u32>,
     defines_value: Column<Option<u32>>,
     files_kind: Column<FileKind>,
+    files_library: Column<u32>,
     files_path: Column<u32>,
     files_text: Column<u32>,
     include_dirs_path: Column<u32>,
@@ -275,10 +295,12 @@ impl Rtl {
             return Err(diags);
         }
         let mut pool = Pool::new();
+        let empty_lib = pool.add("");
         let mut rtl = Rtl {
             defines_name: Column::new(),
             defines_value: Column::new(),
             files_kind: Column::new(),
+            files_library: Column::new(),
             files_path: Column::new(),
             files_text: Column::new(),
             include_dirs_path: Column::new(),
@@ -291,6 +313,7 @@ impl Rtl {
         ] {
             for (path, text) in files {
                 rtl.files_kind.push(kind);
+                rtl.files_library.push(empty_lib);
                 rtl.files_path.push(pool.add(path));
                 rtl.files_text.push(pool.add(text));
             }
@@ -308,8 +331,103 @@ impl Rtl {
         Ok(rtl)
     }
 
+    /// Builds VHDL sources as `(library, logical path, text)` in compilation order.
+    ///
+    /// # Errors
+    /// `RTL0005` / `RTL0006` for invalid logical paths, `RTL0002` for duplicate paths,
+    /// `RTL0015` for an invalid VHDL library name.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the input is a value the caller hands over"
+    )]
+    pub fn new_vhdl(sources: Vec<(String, String, String)>) -> Result<Rtl, Vec<Diagnostic>> {
+        let mut diags = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (lib, path, _) in &sources {
+            if !valid_vhdl_library(lib) {
+                diags.push(Diagnostic::new(
+                    VHDL_LIBRARY_NAME,
+                    format!("VHDL library name `{lib}` is not valid: use [A-Za-z][A-Za-z0-9_]*"),
+                ));
+            }
+            match path_fault(path) {
+                Some(PathFault::Escapes) => {
+                    let last = path.rsplit('/').next().unwrap_or_default();
+                    let name = if matches!(last, "" | "." | "..") {
+                        "the path".to_owned()
+                    } else {
+                        format!("`{last}`")
+                    };
+                    diags.push(Diagnostic::new(
+                        PATH_OUTSIDE_ROOTS,
+                        format!(
+                            "{name} is not a logical path: it is absolute or contains a \
+                             `..` or `.` segment"
+                        ),
+                    ));
+                }
+                Some(PathFault::EmptySegment) => diags.push(Diagnostic::new(
+                    PATH_EMPTY_SEGMENT,
+                    format!("logical path `{path}` is empty or has an empty segment"),
+                )),
+                None => {}
+            }
+            if !seen.insert(path.as_str()) {
+                diags.push(Diagnostic::new(
+                    PATH_TWICE,
+                    format!("logical path `{path}` is given twice"),
+                ));
+            }
+        }
+        if !diags.is_empty() {
+            return Err(diags);
+        }
+        let mut pool = Pool::new();
+        let mut rtl = Rtl {
+            defines_name: Column::new(),
+            defines_value: Column::new(),
+            files_kind: Column::new(),
+            files_library: Column::new(),
+            files_path: Column::new(),
+            files_text: Column::new(),
+            include_dirs_path: Column::new(),
+            strings: Column::new(),
+            unit: Column::new(),
+        };
+        for (lib, path, text) in &sources {
+            rtl.files_kind.push(FileKind::Vhdl);
+            rtl.files_library.push(pool.add(&lib.to_ascii_lowercase()));
+            rtl.files_path.push(pool.add(path));
+            rtl.files_text.push(pool.add(text));
+        }
+        rtl.unit.push(CompilationUnit::Single);
+        rtl.strings = pool.strings;
+        Ok(rtl)
+    }
+
     fn string(&self, id: u32) -> &str {
         self.strings.get(id)
+    }
+
+    /// Whether the stored RTL sources are VHDL.
+    #[must_use]
+    pub fn is_vhdl(&self) -> bool {
+        self.files_kind.iter().any(|k| *k == FileKind::Vhdl)
+    }
+
+    /// The VHDL sources as `(library, logical path, text)` in compilation order.
+    #[must_use]
+    pub fn vhdl_sources(&self) -> Vec<(&str, &str, &str)> {
+        (0..self.files_kind.len())
+            .filter(|&i| *self.files_kind.get(i) == FileKind::Vhdl)
+            .map(|i| {
+                (
+                    self.string(*self.files_library.get(i)),
+                    self.string(*self.files_path.get(i)),
+                    self.string(*self.files_text.get(i)),
+                )
+            })
+            .collect()
     }
 
     /// The files as (kind, logical path, text): the sources in order, then the headers.
@@ -362,10 +480,11 @@ impl Rtl {
         *self.unit.get(0)
     }
 
-    /// Whether `other` holds the same sources, options and unit mode.
+    /// Whether `other` holds the same sources, libraries, options and unit mode.
     #[must_use]
     pub fn content_eq(&self, other: &Rtl) -> bool {
         self.files() == other.files()
+            && self.vhdl_sources() == other.vhdl_sources()
             && self.include_dirs() == other.include_dirs()
             && self.defines() == other.defines()
             && self.unit() == other.unit()
@@ -378,6 +497,7 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     let defines_name = r.column(n(DEFINES_NAME), Some::<u32>)?;
     let defines_value = r.column(n(DEFINES_VALUE), |v| Some((v != NO_VALUE).then_some(v)))?;
     let files_kind = r.column(n(FILES_KIND), FileKind::from_code)?;
+    let files_library = r.column(n(FILES_LIBRARY), Some::<u32>)?;
     let files_path = r.column(n(FILES_PATH), Some::<u32>)?;
     let files_text = r.column(n(FILES_TEXT), Some::<u32>)?;
     let include_dirs_path = r.column(n(INCLUDE_DIRS_PATH), Some::<u32>)?;
@@ -390,6 +510,7 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     ])?;
     let n_files = r.same_len(&[
         (n(FILES_KIND), files_kind.len()),
+        (n(FILES_LIBRARY), files_library.len()),
         (n(FILES_PATH), files_path.len()),
         (n(FILES_TEXT), files_text.len()),
     ])?;
@@ -404,6 +525,11 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
             Ok(())
         }
     };
+    in_pool(
+        &files_library,
+        n(FILES_LIBRARY),
+        "a library name is not a string of the pool",
+    )?;
     in_pool(
         &files_path,
         n(FILES_PATH),
@@ -430,6 +556,12 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     if defines_name.iter().any(|d| !valid_define(strings.get(*d))) {
         return Err(r.malformed(n(DEFINES_NAME), "a name is not a valid define name"));
     }
+    for i in 0..n_files {
+        let lib = strings.get(*files_library.get(i));
+        if *files_kind.get(i) == FileKind::Vhdl && !valid_vhdl_library(lib) {
+            return Err(r.malformed(n(FILES_LIBRARY), "a VHDL library name is not valid"));
+        }
+    }
     for (section, c) in [
         (FILES_PATH, &files_path),
         (INCLUDE_DIRS_PATH, &include_dirs_path),
@@ -451,6 +583,7 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         defines_name,
         defines_value,
         files_kind,
+        files_library,
         files_path,
         files_text,
         include_dirs_path,
@@ -474,6 +607,7 @@ impl Extension for Rtl {
                 v.unwrap_or(NO_VALUE)
             }),
             RawSection::mapped(n(FILES_KIND), ElemKind::U8, &self.files_kind, |k| k.code()),
+            RawSection::pod(n(FILES_LIBRARY), ElemKind::U32, &self.files_library),
             RawSection::pod(n(FILES_PATH), ElemKind::U32, &self.files_path),
             RawSection::pod(n(FILES_TEXT), ElemKind::U32, &self.files_text),
             RawSection::pod(n(INCLUDE_DIRS_PATH), ElemKind::U32, &self.include_dirs_path),
@@ -824,14 +958,16 @@ mod tests {
         // The pool is not deduplicated: two strings hold the same path under two IDs.
         let mut rtl = Rtl::new(input()).unwrap();
         rtl.strings = Column::new();
-        for t in ["a.sv", "a.sv", "module m; endmodule\n"] {
+        for t in ["", "a.sv", "a.sv", "module m; endmodule\n"] {
             rtl.strings.push(Arc::from(t));
         }
         rtl.files_kind = Column::new();
+        rtl.files_library = Column::new();
         rtl.files_path = Column::new();
         rtl.files_text = Column::new();
-        for (path, text) in [(0, 2), (1, 2)] {
+        for (path, text) in [(1, 3), (2, 3)] {
             rtl.files_kind.push(FileKind::Source);
+            rtl.files_library.push(0);
             rtl.files_path.push(path);
             rtl.files_text.push(text);
         }
@@ -851,6 +987,53 @@ mod tests {
         let d = Diagnostic::from(d);
         assert_eq!(d.code().as_str(), "DB0106");
         assert!(d.message.contains("twice"), "{}", d.message);
+    }
+
+    #[test]
+    fn vhdl_rtl_round_trips_through_checkpoint_and_checks_library() {
+        let bad = Rtl::new_vhdl(vec![(
+            "1bad".to_owned(),
+            "top.vhd".to_owned(),
+            "entity top is end;".to_owned(),
+        )])
+        .unwrap_err();
+        assert_eq!(bad[0].code(), VHDL_LIBRARY_NAME);
+
+        let rtl = Rtl::new_vhdl(vec![
+            (
+                "NEORV32".to_owned(),
+                "rtl/pkg.vhd".to_owned(),
+                "package pkg is end;".to_owned(),
+            ),
+            (
+                "work".to_owned(),
+                "rtl/top.vhd".to_owned(),
+                "entity top is end;".to_owned(),
+            ),
+        ])
+        .unwrap();
+        assert!(rtl.is_vhdl());
+        assert_eq!(
+            rtl.vhdl_sources(),
+            vec![
+                ("neorv32", "rtl/pkg.vhd", "package pkg is end;"),
+                ("work", "rtl/top.vhd", "entity top is end;"),
+            ]
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let w = write(
+            &db_with(&rtl),
+            CheckpointHash::root(b"v"),
+            "v",
+            FactSet::new(),
+            &dir.path().join("v"),
+        )
+        .unwrap();
+        let (loaded, _) = read_owned(&w.file, &reg()).unwrap();
+        let snap = loaded.snapshot();
+        let back = snap.design.ext::<Rtl>(&RTL).unwrap();
+        assert!(rtl.content_eq(back));
+        assert!(back.is_vhdl());
     }
 
     #[test]

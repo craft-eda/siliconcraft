@@ -1,0 +1,36 @@
+sc.word 1
+module "alu_numeric_std" {
+  %0 = input "op" : i2 loc "alu_numeric_std.vhd" 109..109
+  %1 = input "a" : i8 loc "alu_numeric_std.vhd" 154..154
+  %2 = input "b" : i8 loc "alu_numeric_std.vhd" 199..199
+  %3 = icmp slt %1, %2 : i1 loc "alu_numeric_std.vhd" 609..609
+  %4 = const 0x1 : i1 loc "alu_numeric_std.vhd" 597..597
+  %5 = const 0x0 : i1 loc "alu_numeric_std.vhd" 619..619
+  %6 = mux %3, %4, %5 : i1 loc "alu_numeric_std.vhd" 591..591
+  %7 = const 0x0 : i2 loc "alu_numeric_std.vhd" 628..628
+  %8 = icmp eq %0, %7 : i1 loc "alu_numeric_std.vhd" 628..628
+  %9 = const 0x1 : i2 loc "alu_numeric_std.vhd" 628..628
+  %10 = icmp eq %0, %9 : i1 loc "alu_numeric_std.vhd" 628..628
+  %11 = const 0x2 : i2 loc "alu_numeric_std.vhd" 628..628
+  %12 = icmp eq %0, %11 : i1 loc "alu_numeric_std.vhd" 628..628
+  %13 = add %1, %2 : i8 loc "alu_numeric_std.vhd" 692..692
+  %14 = sub %1, %2 : i8 loc "alu_numeric_std.vhd" 752..752
+  %15 = const 0x1 : i32 loc "alu_numeric_std.vhd" 824..824
+  %16 = extract %15, 0 : i8 loc "alu_numeric_std.vhd" 809..809
+  %17 = extract %15, 8 : i24 loc "alu_numeric_std.vhd" 809..809
+  %18 = or_r %17 : i1 loc "alu_numeric_std.vhd" 809..809
+  %19 = shl %1, %16 : i8 loc "alu_numeric_std.vhd" 809..809
+  %20 = const 0x0 : i8 loc "alu_numeric_std.vhd" 809..809
+  %21 = mux %18, %20, %19 : i8 loc "alu_numeric_std.vhd" 809..809
+  %22 = extract %1, 0 : i4 loc "alu_numeric_std.vhd" 890..890
+  %23 = zext %22 : i8 loc "alu_numeric_std.vhd" 903..903
+  %24 = extract %2, 0 : i4 loc "alu_numeric_std.vhd" 907..907
+  %25 = zext %24 : i8 loc "alu_numeric_std.vhd" 903..903
+  %26 = mul %23, %25 : i8 loc "alu_numeric_std.vhd" 903..903
+  %27 = or %8, %10, %12 : i1 loc "alu_numeric_std.vhd" 628..628
+  %28 = not %27 : i1 loc "alu_numeric_std.vhd" 628..628
+  %29 = concat %28, %12, %10, %8 : i4 loc "alu_numeric_std.vhd" 628..628
+  %30 = onehot_mux %29, %13, %14, %21, %26 : i8 loc "alu_numeric_std.vhd" 628..628
+  output "y" %30 loc "alu_numeric_std.vhd" 244..244
+  output "lt" %6 loc "alu_numeric_std.vhd" 289..289
+}

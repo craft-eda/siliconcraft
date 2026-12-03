@@ -38,15 +38,19 @@ pub(crate) mod fold;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod fuzz;
+pub mod ghdl;
 pub mod knobs;
 pub mod lower;
 pub mod rtl;
 pub mod slang;
+pub mod vhdl_constructs;
 
 pub use codes::CODES;
 pub use constructs::{CONSTRUCTS, INVENTORY, VERSIONS, lookup};
 pub use knobs::FrontendKnobs;
+pub use sc_ghdl::GhdlKnobs;
 pub use sc_slang::SlangKnobs;
+pub use vhdl_constructs::{VHDL_CONSTRUCTS, VHDL_INVENTORY, VHDL_VERSIONS, lookup_vhdl};
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build
 /// was cloned for a new worktree (`cargo xtask ci` checks that tests do not use it).

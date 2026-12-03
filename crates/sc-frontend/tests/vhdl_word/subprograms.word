@@ -1,0 +1,32 @@
+sc.word 1
+module "subprograms" {
+  %0 = input "a" : i8 loc "subprograms.vhd" 79..79
+  %1 = extract %0, 7 : i1 loc "subprograms.vhd" 444..444
+  %2 = extract %0, 6 : i1 loc "subprograms.vhd" 444..444
+  %3 = extract %0, 5 : i1 loc "subprograms.vhd" 444..444
+  %4 = extract %0, 4 : i1 loc "subprograms.vhd" 444..444
+  %5 = extract %0, 3 : i1 loc "subprograms.vhd" 444..444
+  %6 = extract %0, 2 : i1 loc "subprograms.vhd" 444..444
+  %7 = extract %0, 1 : i1 loc "subprograms.vhd" 444..444
+  %8 = extract %0, 0 : i1 loc "subprograms.vhd" 444..444
+  %9 = concat %8, %7, %6, %5, %4, %3, %2, %1 : i8 loc "subprograms.vhd" 482..482
+  %10 = const 0x0 : i1 loc "subprograms.vhd" 634..634
+  %11 = extract %9, 0 : i1 loc "subprograms.vhd" 694..694
+  %12 = xor %10, %11 : i1 loc "subprograms.vhd" 689..689
+  %13 = extract %9, 1 : i1 loc "subprograms.vhd" 694..694
+  %14 = xor %12, %13 : i1 loc "subprograms.vhd" 689..689
+  %15 = extract %9, 2 : i1 loc "subprograms.vhd" 694..694
+  %16 = xor %14, %15 : i1 loc "subprograms.vhd" 689..689
+  %17 = extract %9, 3 : i1 loc "subprograms.vhd" 694..694
+  %18 = xor %16, %17 : i1 loc "subprograms.vhd" 689..689
+  %19 = extract %9, 4 : i1 loc "subprograms.vhd" 694..694
+  %20 = xor %18, %19 : i1 loc "subprograms.vhd" 689..689
+  %21 = extract %9, 5 : i1 loc "subprograms.vhd" 694..694
+  %22 = xor %20, %21 : i1 loc "subprograms.vhd" 689..689
+  %23 = extract %9, 6 : i1 loc "subprograms.vhd" 694..694
+  %24 = xor %22, %23 : i1 loc "subprograms.vhd" 689..689
+  %25 = extract %9, 7 : i1 loc "subprograms.vhd" 694..694
+  %26 = xor %24, %25 : i1 loc "subprograms.vhd" 689..689
+  output "y" %9 loc "subprograms.vhd" 122..122
+  output "p" %26 loc "subprograms.vhd" 165..165
+}

@@ -1,0 +1,35 @@
+sc.word 1
+module "fsm_enum" {
+  %0 = input "clk" : i1 loc "fsm_enum.vhd" 76..76
+  %1 = input "rst" : i1 loc "fsm_enum.vhd" 104..104
+  %2 = input "start" : i1 loc "fsm_enum.vhd" 132..132
+  %3 = input "done" : i1 loc "fsm_enum.vhd" 160..160
+  %4 = const 0x1 : i1 loc "fsm_enum.vhd" 427..427
+  %5 = icmp eq %1, %4 : i1 loc "fsm_enum.vhd" 425..425
+  %6 = const 0x0 : i2 loc "fsm_enum.vhd" 453..453
+  %7 = mux %5, %6, %30 : i2 loc "fsm_enum.vhd" 418..418
+  %8 = reg "state[1:0]" %0, %7 : i2 loc "fsm_enum.vhd" 361..361
+  %9 = const 0x0 : i1 loc "fsm_enum.vhd" 604..604
+  %10 = const 0x0 : i2 loc "fsm_enum.vhd" 613..613
+  %11 = icmp eq %8, %10 : i1 loc "fsm_enum.vhd" 613..613
+  %12 = const 0x1 : i2 loc "fsm_enum.vhd" 613..613
+  %13 = icmp eq %8, %12 : i1 loc "fsm_enum.vhd" 613..613
+  %14 = const 0x2 : i2 loc "fsm_enum.vhd" 613..613
+  %15 = icmp eq %8, %14 : i1 loc "fsm_enum.vhd" 613..613
+  %16 = const 0x1 : i1 loc "fsm_enum.vhd" 667..667
+  %17 = icmp eq %2, %16 : i1 loc "fsm_enum.vhd" 665..665
+  %18 = const 0x1 : i2 loc "fsm_enum.vhd" 700..700
+  %19 = mux %17, %18, %8 : i2 loc "fsm_enum.vhd" 656..656
+  %20 = const 0x1 : i1 loc "fsm_enum.vhd" 759..759
+  %21 = const 0x1 : i1 loc "fsm_enum.vhd" 782..782
+  %22 = icmp eq %3, %21 : i1 loc "fsm_enum.vhd" 780..780
+  %23 = const 0x2 : i2 loc "fsm_enum.vhd" 815..815
+  %24 = mux %22, %23, %8 : i2 loc "fsm_enum.vhd" 772..772
+  %25 = const 0x0 : i2 loc "fsm_enum.vhd" 886..886
+  %26 = or %11, %13, %15 : i1 loc "fsm_enum.vhd" 613..613
+  %27 = not %26 : i1 loc "fsm_enum.vhd" 613..613
+  %28 = concat %27, %15, %13, %11 : i4 loc "fsm_enum.vhd" 613..613
+  %29 = onehot_mux %28, %9, %20, %9, %9 : i1 loc "fsm_enum.vhd" 613..613
+  %30 = onehot_mux %28, %19, %24, %25, %8 : i2 loc "fsm_enum.vhd" 613..613
+  output "busy" %29 loc "fsm_enum.vhd" 188..188
+}

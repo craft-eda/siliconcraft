@@ -1,0 +1,10 @@
+sc.word 1
+module "for_generate" {
+  %0 = input "clk" : i1 loc "for_generate.vhd" 154..154
+  %1 = input "d" : i4 loc "for_generate.vhd" 180..180
+  %2 = not %1 : i4 loc "for_generate.vhd" 479..479
+  %3 = reg "pipe[1][3:0]" %0, %2 : i4 loc "for_generate.vhd" 596..596
+  %4 = reg "pipe[2][3:0]" %0, %3 : i4 loc "for_generate.vhd" 596..596
+  %5 = reg "pipe[3][3:0]" %0, %4 : i4 loc "for_generate.vhd" 596..596
+  output "q" %5 loc "for_generate.vhd" 225..225
+}

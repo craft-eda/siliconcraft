@@ -1,0 +1,137 @@
+# VHDL inventory: the constructs of IEEE Std 1076-2008 and IEEE Std 1076.6-2004 that the RTL frontend classifies, one per line, tab separated.
+# name: a construct name (lower case words), operator, attribute or IEEE package function.
+# context: lexical, library, type, declaration, expression, statement, concurrent, hierarchy, ieee_1164, numeric_std, attribute, verification. As in the construct table (sc_frontend::VHDL_CONSTRUCTS).
+# version: 1076-2008 or 1076.6-2004.
+# reference: standard edition and clause number.
+# note: empty; the notes are in the construct table.
+name	context	version	reference	note
+white space	lexical	1076-2008	1076-2008 15.3	
+line comment	lexical	1076-2008	1076-2008 15.9	
+block comment	lexical	1076-2008	1076-2008 15.9	
+basic identifier	lexical	1076-2008	1076-2008 15.4.2	
+extended identifier	lexical	1076-2008	1076-2008 15.4.3	
+character literal	lexical	1076-2008	1076-2008 15.6	
+string literal	lexical	1076-2008	1076-2008 15.7	
+bit string literal	lexical	1076-2008	1076-2008 15.8	
+abstract literal	lexical	1076-2008	1076-2008 15.5	
+library clause	library	1076-2008	1076-2008 13.2	
+use clause	library	1076-2008	1076-2008 12.4	
+context declaration	library	1076-2008	1076-2008 13.3	
+context reference	library	1076-2008	1076-2008 13.4	
+package declaration	library	1076-2008	1076-2008 4.7	
+package body	library	1076-2008	1076-2008 4.8	
+package instantiation	library	1076-2008	1076-2008 4.9	
+enumeration type	type	1076-2008	1076-2008 5.2.2	
+integer type	type	1076-2008	1076-2008 5.2.3	
+floating type	type	1076-2008	1076-2008 5.2.5	
+physical type	type	1076-2008	1076-2008 5.2.4	
+array type	type	1076-2008	1076-2008 5.3.2	
+record type	type	1076-2008	1076-2008 5.3.3	
+subtype declaration	type	1076-2008	1076-2008 6.3	
+access type	type	1076-2008	1076-2008 5.4	
+file type	type	1076-2008	1076-2008 5.5	
+protected type	type	1076-2008	1076-2008 5.6	
+resolution function	type	1076-2008	1076-2008 4.6	
+nature type	type	1076-2008	1076-2008 5.1	
+constant declaration	declaration	1076-2008	1076-2008 6.4.2.2	
+signal declaration	declaration	1076-2008	1076-2008 6.4.2.3	
+variable declaration	declaration	1076-2008	1076-2008 6.4.2.4	
+shared variable	declaration	1076-2008	1076-2008 6.4.2.4	
+file declaration	declaration	1076-2008	1076-2008 6.4.2.5	
+alias declaration	declaration	1076-2008	1076-2008 6.6	
+attribute declaration	declaration	1076-2008	1076-2008 6.7	
+attribute specification	declaration	1076-2008	1076-2008 7.2	
+attribute keep	declaration	1076-2008	1076-2008 7.2	
+disconnection specification	declaration	1076-2008	1076-2008 7.4	
+group declaration	declaration	1076-2008	1076-2008 6.10	
+subprogram declaration	declaration	1076-2008	1076-2008 4.2	
+subprogram body	declaration	1076-2008	1076-2008 4.3	
+subprogram instantiation	declaration	1076-2008	1076-2008 4.4	
+impure or foreign subprogram	declaration	1076-2008	1076-2008 4.2.1	
+quantity or terminal declaration	declaration	1076-2008	1076-2008 6.4	
+condition operator	expression	1076-2008	1076-2008 9.2.9	
+logical operator	expression	1076-2008	1076-2008 9.2.2	
+relational operator	expression	1076-2008	1076-2008 9.2.3	
+matching relational operator	expression	1076-2008	1076-2008 9.2.3	
+shift operator	expression	1076-2008	1076-2008 9.2.4	
+adding operator	expression	1076-2008	1076-2008 9.2.5	
+concatenation operator	expression	1076-2008	1076-2008 9.2.5	
+sign operator	expression	1076-2008	1076-2008 9.2.6	
+multiplying operator	expression	1076-2008	1076-2008 9.2.7	
+miscellaneous operator	expression	1076-2008	1076-2008 9.2.8	
+aggregate	expression	1076-2008	1076-2008 9.3.3	
+indexed name	expression	1076-2008	1076-2008 8.4	
+slice name	expression	1076-2008	1076-2008 8.5	
+selected name	expression	1076-2008	1076-2008 8.3	
+type conversion	expression	1076-2008	1076-2008 9.3.6	
+qualified expression	expression	1076-2008	1076-2008 9.3.5	
+function call	expression	1076-2008	1076-2008 9.3.4	
+allocator	expression	1076-2008	1076-2008 9.3.7	
+external name	expression	1076-2008	1076-2008 8.7	
+dereference	expression	1076-2008	1076-2008 8.3	
+signal assignment	statement	1076-2008	1076-2008 10.5	
+variable assignment	statement	1076-2008	1076-2008 10.6	
+conditional assignment	statement	1076-2008	1076-2008 10.5.3	
+selected assignment	statement	1076-2008	1076-2008 10.5.4	
+after delay	statement	1076-2008	1076-2008 10.5.2.1	
+force or release	statement	1076-2008	1076-2008 10.5.2.1	
+if statement	statement	1076-2008	1076-2008 10.8	
+case statement	statement	1076-2008	1076-2008 10.9	
+matching case statement	statement	1076-2008	1076-2008 10.9	
+for loop	statement	1076-2008	1076-2008 10.10	
+while loop	statement	1076-2008	1076-2008 10.10	
+infinite loop	statement	1076-2008	1076-2008 10.10	
+unbounded loop	statement	1076-2008	1076-2008 10.10	
+next statement	statement	1076-2008	1076-2008 10.11	
+exit statement	statement	1076-2008	1076-2008 10.12	
+return statement	statement	1076-2008	1076-2008 10.13	
+null statement	statement	1076-2008	1076-2008 10.14	
+procedure call	statement	1076-2008	1076-2008 10.7	
+wait until clock	statement	1076.6-2004	1076.6-2004 6.1.1	
+wait statement	statement	1076-2008	1076-2008 10.2	
+assertion statement	statement	1076-2008	1076-2008 10.3	
+report statement	statement	1076-2008	1076-2008 10.4	
+break statement	statement	1076-2008	1076-2008 10.1	
+process statement	concurrent	1076-2008	1076-2008 11.3	
+clocked process	concurrent	1076.6-2004	1076.6-2004 6.1	
+combinational process	concurrent	1076.6-2004	1076.6-2004 6.2	
+concurrent signal assignment	concurrent	1076-2008	1076-2008 11.6	
+concurrent conditional assignment	concurrent	1076-2008	1076-2008 11.6	
+concurrent selected assignment	concurrent	1076-2008	1076-2008 11.6	
+concurrent procedure call	concurrent	1076-2008	1076-2008 11.4	
+concurrent assertion	concurrent	1076-2008	1076-2008 11.5	
+block statement	concurrent	1076-2008	1076-2008 11.2	
+guarded block	concurrent	1076-2008	1076-2008 11.2	
+for generate	concurrent	1076-2008	1076-2008 11.8	
+if generate	concurrent	1076-2008	1076-2008 11.8	
+case generate	concurrent	1076-2008	1076-2008 11.8	
+simultaneous statement	concurrent	1076-2008	1076-2008 11.1	
+entity declaration	hierarchy	1076-2008	1076-2008 3.2	
+architecture body	hierarchy	1076-2008	1076-2008 3.3	
+generic clause	hierarchy	1076-2008	1076-2008 6.5.6.2	
+port clause	hierarchy	1076-2008	1076-2008 6.5.6.3	
+component declaration	hierarchy	1076-2008	1076-2008 6.8	
+component instantiation	hierarchy	1076-2008	1076-2008 11.7.2	
+direct entity instantiation	hierarchy	1076-2008	1076-2008 11.7.3	
+configuration declaration	hierarchy	1076-2008	1076-2008 3.4	
+configuration specification	hierarchy	1076-2008	1076-2008 7.3	
+std_logic	ieee_1164	1076-2008	1076-2008 16.7	
+std_logic_vector	ieee_1164	1076-2008	1076-2008 16.7	
+rising_edge and falling_edge	ieee_1164	1076.6-2004	1076.6-2004 6.1.1	
+to_bit and to_stdlogic	ieee_1164	1076-2008	1076-2008 16.7	
+to_x01 and to_ux01	ieee_1164	1076-2008	1076-2008 16.7	
+is_x	ieee_1164	1076-2008	1076-2008 16.7	
+unsigned and signed	numeric_std	1076-2008	1076-2008 16.8	
+numeric_std arithmetic	numeric_std	1076-2008	1076-2008 16.8	
+numeric_std compare	numeric_std	1076-2008	1076-2008 16.8	
+numeric_std shift and rotate	numeric_std	1076-2008	1076-2008 16.8	
+numeric_std resize and convert	numeric_std	1076-2008	1076-2008 16.8	
+std_match	numeric_std	1076-2008	1076-2008 16.8	
+array and range attribute	attribute	1076-2008	1076-2008 16.2.3	
+type attribute	attribute	1076-2008	1076-2008 16.2.2	
+event attribute	attribute	1076.6-2004	1076.6-2004 6.1.1	
+signal timing attribute	attribute	1076-2008	1076-2008 16.2.4	
+image and value attribute	attribute	1076-2008	1076-2008 16.2.2	
+name path attribute	attribute	1076-2008	1076-2008 16.2.5	
+psl directive	verification	1076-2008	1076-2008 16.10	
+translate_off directive	verification	1076.6-2004	1076.6-2004 9.1	

@@ -13,6 +13,10 @@ workspace = true
 name = "sc-fake-slang"
 path = "src/bin/sc_fake_slang.rs"
 
+[[bin]]
+name = "sc-fake-ghdl"
+path = "src/bin/sc_fake_ghdl.rs"
+
 [features]
 testing = []
 
@@ -20,6 +24,7 @@ testing = []
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
+sc-ghdl = { path = "../sc-ghdl" }
 sc-slang = { path = "../sc-slang" }
 sc-word = { path = "../sc-word" }
 sc-worker = { path = "../sc-worker" }

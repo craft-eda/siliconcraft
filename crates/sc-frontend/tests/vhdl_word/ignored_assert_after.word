@@ -1,0 +1,7 @@
+sc.word 1
+module "ignored_assert_after" {
+  %0 = input "a" : i1 loc "ignored_assert_after.vhd" 88..88
+  %1 = input "b" : i1 loc "ignored_assert_after.vhd" 112..112
+  %2 = and %0, %1 : i1 loc "ignored_assert_after.vhd" 434..434
+  output "y" %2 loc "ignored_assert_after.vhd" 136..136
+}
