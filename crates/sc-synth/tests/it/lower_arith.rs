@@ -1391,3 +1391,54 @@ fn a_second_read_that_overlaps_an_earlier_one_keeps_all_its_gates_tagged() {
     assert_eq!(tagged_with(&l, 0), 8 * (16 + 15));
     assert_eq!(tagged_with(&l, 1), 8 * (16 + 15));
 }
+
+#[test]
+fn an_add_lowers_to_the_graph_of_the_table_entry() {
+    // The adder of the lowering is the entry of the architecture table, built by the same
+    // builder as a rebuild: the gates of `build_adder` of `AdderArch::CANONICAL`. The
+    // comparison is not vacuous: some other entry of the catalogue has another gate count.
+    use sc_synth::adders::{BitSink, build_adder};
+    use sc_synth::prefix::AdderArch;
+    let gates = |bit: &BitIr, m: BModuleId| {
+        bit.nodes_of(m)
+            .into_iter()
+            .filter(|n| matches!(bit.node_kind(*n), NodeKind::And | NodeKind::Xor))
+            .count()
+    };
+    for width in [2u32, 5, 8, 16, 33] {
+        let l = lowered_plain(&single_op(width, OpKind::Add));
+        let got = gates(&l.bit, top(&l.bit));
+        let built = |arch: AdderArch| {
+            let mut ir = BitIr::new();
+            let m = ir.add_module("adder");
+            let mut a = Vec::new();
+            let mut b = Vec::new();
+            for i in 0..width {
+                a.push(ir.add_input(m, "a", i).unwrap());
+                b.push(ir.add_input(m, "b", i).unwrap());
+            }
+            let sums = {
+                let mut s = BitSink::new(&mut ir, m, None);
+                build_adder(&mut s, arch, &a, &b, Lit::FALSE, false)
+                    .unwrap()
+                    .0
+            };
+            for (k, o) in sums.iter().enumerate() {
+                ir.add_output(m, "s", k as u32, *o).unwrap();
+            }
+            gates(&ir, m)
+        };
+        assert_eq!(got, built(AdderArch::CANONICAL), "add of {width} bits");
+        if width >= 8 {
+            let others = AdderArch::catalogue(width as usize)
+                .into_iter()
+                .filter(|a| *a != AdderArch::CANONICAL)
+                .filter(|a| built(*a) != got)
+                .count();
+            assert!(
+                others > 0,
+                "add of {width} bits: every entry has the same count"
+            );
+        }
+    }
+}

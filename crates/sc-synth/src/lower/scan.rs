@@ -15,7 +15,7 @@ use sc_db::{ArithKind, Role};
 use sc_word::{OpId, OpKind, ValueId};
 
 use super::{Lowerer, ModState, R};
-use crate::prefix::{GateSink, Leaf, Prefix, PrefixGraph};
+use crate::prefix::{GateSink, Leaf, Prefix};
 
 /// A fault of the scan lowering that the tests inject to see them fail.
 #[doc(hidden)]
@@ -154,7 +154,7 @@ impl Lowerer<'_> {
                 }
             })
             .collect();
-        let graph = PrefixGraph::brent_kung(leaves.len());
+        let graph = Self::adder_graph(leaves.len());
         let mut pre = Prefix::new(leaves, graph);
         let mut carries = pre.scan_into(
             &mut Site {

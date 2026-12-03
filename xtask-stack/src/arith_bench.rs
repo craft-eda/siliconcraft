@@ -726,6 +726,19 @@ mod tests {
     }
 
     #[test]
+    fn the_catalogue_starts_with_the_adder_of_the_architecture_table() {
+        // The bench reads the table: the adder of the lowering is the first candidate of every
+        // width, so a row of it is the row of the netlists `lower` makes.
+        for w in super::WIDTHS {
+            assert_eq!(
+                AdderArch::catalogue(w)[0],
+                AdderArch::CANONICAL,
+                "width {w}"
+            );
+        }
+    }
+
+    #[test]
     fn every_catalogue_graph_meets_both_bounds_and_a_miscounted_one_does_not() {
         for n in [3usize, 8, 24, 32, 53, 64] {
             for a in AdderArch::catalogue(n) {

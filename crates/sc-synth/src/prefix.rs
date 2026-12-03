@@ -82,7 +82,8 @@ fn clog2(m: usize) -> u32 {
 }
 
 impl AdderArch {
-    /// The four corner networks, in a fixed order (the order of a tie in a choice).
+    /// The four corner networks, in a fixed order (the order of a tie in a choice); the first is
+    /// the canonical adder of [`crate::arch`].
     pub const ALL: [AdderArch; 4] = [
         AdderArch::BrentKung,
         AdderArch::Ripple,

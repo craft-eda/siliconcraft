@@ -110,18 +110,6 @@ impl Matrix {
     }
 }
 
-/// The greatest height in the Dadda series that is below `h` (for `h > 2`).
-fn target(h: usize) -> usize {
-    let mut d = 2;
-    loop {
-        let next = d * 3 / 2;
-        if next >= h {
-            return d;
-        }
-        d = next;
-    }
-}
-
 /// The digits of the canonical signed form of the unsigned number `bits` (least significant
 /// bit first): `(position, negative)` for each non-zero digit, no two adjacent, and the digits
 /// at or above `bits.len()` dropped.
@@ -176,7 +164,7 @@ pub(crate) fn sign_width(a: &[Lit]) -> Option<usize> {
 
 impl Lowerer<'_> {
     /// A full adder: the sum and the carry of `a + b + c`.
-    fn full_adder(
+    pub(super) fn full_adder(
         &mut self,
         m: BModuleId,
         a: Lit,
@@ -201,7 +189,7 @@ impl Lowerer<'_> {
     }
 
     /// A half adder: the sum and the carry of `a + b`.
-    fn half_adder(
+    pub(super) fn half_adder(
         &mut self,
         m: BModuleId,
         a: Lit,
@@ -211,49 +199,8 @@ impl Lowerer<'_> {
         Ok((self.xor(m, a, b, dp)?, self.and(m, a, b, dp)?))
     }
 
-    /// One stage of the Dadda tree: every column of `cols` reduced to at most `d` bits.
-    fn dadda_stage(
-        &mut self,
-        m: BModuleId,
-        cols: Vec<Vec<Lit>>,
-        d: usize,
-        dp: Option<DpRegionId>,
-    ) -> R<Vec<Vec<Lit>>> {
-        let w = cols.len();
-        let mut next: Vec<Vec<Lit>> = Vec::with_capacity(w);
-        let mut carries: Vec<Lit> = Vec::new();
-        for bits in cols {
-            let incoming = std::mem::take(&mut carries);
-            let mut n = bits.len() + incoming.len();
-            let mut at = 0;
-            let mut sums = Vec::new();
-            while n > d && bits.len() - at >= 2 {
-                if n == d + 1 || bits.len() - at < 3 {
-                    let (s, c) = self.half_adder(m, bits[at], bits[at + 1], dp)?;
-                    self.log_cell((bits[at], bits[at + 1], Lit::FALSE), (s, c));
-                    at += 2;
-                    n -= 1;
-                    sums.push(s);
-                    carries.push(c);
-                } else {
-                    let (s, c) = self.full_adder(m, bits[at], bits[at + 1], bits[at + 2], dp)?;
-                    self.log_cell((bits[at], bits[at + 1], bits[at + 2]), (s, c));
-                    at += 3;
-                    n -= 2;
-                    sums.push(s);
-                    carries.push(c);
-                }
-            }
-            let mut col = bits[at..].to_vec();
-            col.extend(incoming);
-            col.extend(sums);
-            next.push(col);
-        }
-        Ok(next)
-    }
-
-    /// The `width` low bits of the sum of the matrix: the constant is placed, the Dadda tree
-    /// reduces the columns to two rows, and the Brent-Kung adder adds them.
+    /// The `width` low bits of the sum of the matrix: the constant is placed, the tree of the
+    /// table reduces the columns to two rows, and the adder of the table adds them.
     pub(crate) fn sum_matrix(
         &mut self,
         m: BModuleId,
@@ -265,12 +212,7 @@ impl Lowerer<'_> {
                 mat.cols[c].push(Lit::TRUE);
             }
         }
-        let mut cols = mat.cols;
-        let mut h = cols.iter().map(Vec::len).max().unwrap_or(0);
-        while h > 2 {
-            cols = self.dadda_stage(m, cols, target(h), dp)?;
-            h = cols.iter().map(Vec::len).max().unwrap_or(0);
-        }
+        let cols = self.reduce_columns(m, mat.cols, dp)?;
         let row = |k: usize| -> Vec<Lit> {
             cols.iter()
                 .map(|c| c.get(k).copied().unwrap_or(Lit::FALSE))
@@ -423,7 +365,7 @@ impl Lowerer<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{csd, target};
+    use super::csd;
 
     fn value(digits: &[(usize, bool)]) -> i128 {
         digits
@@ -454,26 +396,5 @@ mod tests {
         // 7 is 8 - 1.
         let d = csd(&[true, true, true, false, false]);
         assert_eq!(d, [(0, true), (3, false)]);
-    }
-
-    #[test]
-    fn dadda_series() {
-        // The target is the largest height of the series 2, 3, 4, 6, 9, 13, 19, 28, 42, 63 below the
-        // tallest column.
-        let want = [
-            (3, 2),
-            (4, 3),
-            (5, 4),
-            (6, 4),
-            (7, 6),
-            (9, 6),
-            (10, 9),
-            (14, 13),
-        ];
-        for (h, d) in want {
-            assert_eq!(target(h), d, "height {h}");
-        }
-        assert_eq!(target(64), 63);
-        assert_eq!(target(63), 42);
     }
 }

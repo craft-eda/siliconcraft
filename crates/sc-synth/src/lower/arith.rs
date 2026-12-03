@@ -24,7 +24,7 @@ use sc_db::{ArithKind, ArithRecord, Role};
 use sc_word::{OpId, OpKind};
 
 use super::{Lowerer, ModState, R};
-use crate::prefix::{GateSink, Prefix, PrefixGraph};
+use crate::prefix::{AdderArch, GateSink, Prefix};
 
 /// The lowering as the gate sink of an adder: its gates, hashed and folded, in a module and
 /// region.
@@ -48,10 +48,10 @@ impl GateSink for Site<'_, '_> {
 }
 
 impl Lowerer<'_> {
-    /// The Brent-Kung adder of `a + b + cin` and the number of positions below bit 0.
+    /// The adder of the table (`AdderArch::CANONICAL`) of `a + b + cin` and the number of positions below bit 0.
     fn adder_leaves(a: &[Lit], b: &[Lit], cin: Lit) -> (Prefix, usize) {
         let (leaves, off) = Prefix::leaves(a, b, cin);
-        let graph = PrefixGraph::brent_kung(leaves.len());
+        let graph = Self::adder_graph(leaves.len());
         (Prefix::new(leaves, graph), off)
     }
 
@@ -90,7 +90,7 @@ impl Lowerer<'_> {
                 kind,
                 width: u32::try_from(width).unwrap_or(u32::MAX),
                 parent,
-                arch: 0,
+                arch: AdderArch::CANONICAL.code(),
             },
         ));
         self.arith_addends.push(Vec::new());

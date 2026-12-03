@@ -598,3 +598,30 @@ pub fn adder_row(
         um_per_sink: priced.as_ref().map_or(0.0, |p| p.um_per_sink),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::patterns;
+
+    #[test]
+    fn up_to_sixteen_inputs_the_check_is_exhaustive_and_above_it_is_seeded() {
+        // `adder_row` counts 64 patterns for each word of `patterns` as `patterns` in its row:
+        // 8 bits and no carry-in are 16 inputs, every pattern; one more input is 64 seeded words.
+        let count = |n: usize| patterns(n, 1, 64).len() as u64 * 64;
+        assert_eq!(count(16), 65536);
+        assert_eq!(count(17), 64 * 64);
+        // Every pattern once: the 16 columns of the words cover all 2^16 assignments.
+        let words = patterns(16, 1, 64);
+        let mut seen = std::collections::BTreeSet::new();
+        for w in &words {
+            for lane in 0..64 {
+                let mut v = 0u32;
+                for (i, x) in w.iter().enumerate() {
+                    v |= (((x >> lane) & 1) as u32) << i;
+                }
+                seen.insert(v);
+            }
+        }
+        assert_eq!(seen.len(), 65536);
+    }
+}

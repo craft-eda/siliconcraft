@@ -22,6 +22,7 @@
 
 mod arith;
 mod bits;
+mod builders;
 pub mod casts;
 pub mod check;
 mod cmp;

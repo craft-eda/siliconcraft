@@ -514,11 +514,14 @@ impl Datapath<'_> {
         drop(rank);
         // The choice of each region: the first of the candidates that none beats.
         let mut at = 0usize;
-        // The architecture each region has now: the stored one, Brent-Kung of the lowering
+        // The architecture each region has now: the stored one, the canonical adder of the lowering
         // for a region the step has not touched.
         let mut base: Vec<AdderArch> = Vec::with_capacity(sites.len());
         for s in &sites {
-            let code = design.dp_regions.record(s.region).map_or(0, |r| r.arch);
+            let code = design
+                .dp_regions
+                .record(s.region)
+                .map_or(AdderArch::CANONICAL.code(), |r| r.arch);
             let Some(a) = AdderArch::from_code(code) else {
                 return Err(Diagnostic::new(
                     SYN1407,

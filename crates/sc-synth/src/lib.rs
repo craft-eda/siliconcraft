@@ -22,6 +22,7 @@
 )]
 
 pub mod adders;
+pub mod arch;
 pub mod arith;
 pub mod check;
 pub mod clock_gating;
