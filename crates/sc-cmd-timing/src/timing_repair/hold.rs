@@ -40,6 +40,8 @@ use sc_opt::{BufferPlan, NetRef, NewBuffer, PinMove, buffer_pins, remove};
 use sc_timing::{Path, Rules, Timing, TimingKey};
 
 use super::*;
+use sc_kernel::try_map;
+use sc_opt::engine::read::pins;
 
 /// One buffer inserted by the command.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -1265,7 +1267,6 @@ pub(super) fn body(
         after_rounds: None,
         placement_loss_wns_ps: None,
         placement_loss_tns_ps: 0.0,
-        reverted: 0,
         placement_hold_endpoints: 0,
         placement_hold_worst_ps: None,
         placement_kept_rounds: None,
@@ -1434,15 +1435,12 @@ pub(super) fn body(
             stages: 0,
             candidates: with_move,
             moves: moves.len() as u64,
+            mv: None,
+            verdict: "back".to_owned(),
             kept: false,
-            hold_endpoints: 0,
-            hold_worst_ps: None,
-            setup_endpoints: 0,
-            setup_worst_ps: None,
-            dropped_by_placement: false,
-            restored: false,
             before: f0.out(),
             after: f0.out(),
+            hold: Some(HoldRoundOut::default()),
         };
         if moves.len() == 0 {
             ctx.env.emit(Diagnostic::new(
@@ -1615,6 +1613,7 @@ pub(super) fn body(
         let gain = hold_better(&f1, &f0);
         if gain && hold_harm_now.endpoints == 0 && setup_harm.endpoints == 0 {
             ro.kept = true;
+            "keep".clone_into(&mut ro.verdict);
             out.kept_rounds += 1;
             for s in &moves.sizes {
                 done_sizing.insert(s.plan.inst);
@@ -1659,8 +1658,9 @@ pub(super) fn body(
             drop(undo);
             out.undone_rounds += 1;
             let (code, why) = if setup_harm.endpoints > 0 {
-                ro.setup_endpoints = setup_harm.endpoints;
-                ro.setup_worst_ps = setup_harm.worst_ps;
+                let h = ro.hold.get_or_insert_default();
+                h.setup_endpoints = setup_harm.endpoints;
+                h.setup_worst_ps = setup_harm.worst_ps;
                 (
                     HOLD_ROUND_SETUP,
                     format!(
@@ -1670,8 +1670,9 @@ pub(super) fn body(
                     ),
                 )
             } else if hold_harm_now.endpoints > 0 {
-                ro.hold_endpoints = hold_harm_now.endpoints;
-                ro.hold_worst_ps = hold_harm_now.worst_ps;
+                let h = ro.hold.get_or_insert_default();
+                h.hold_endpoints = hold_harm_now.endpoints;
+                h.hold_worst_ps = hold_harm_now.worst_ps;
                 (
                     HOLD_ROUND_HOLD,
                     format!(
@@ -1769,7 +1770,6 @@ pub(super) fn body(
             }
         }
         if let Some(j) = good.filter(|_| ok_all) {
-            out.reverted = 0;
             out.placed_first = Some(j.fin.first.clone());
             out.legalized = Some(j.fin.last.clone());
             out.after_placement = Some(j.figures.out());
@@ -1779,7 +1779,10 @@ pub(super) fn body(
             if stays < k {
                 for kr in &kept[stays..] {
                     out.rounds[kr.row].kept = false;
-                    out.rounds[kr.row].dropped_by_placement = true;
+                    out.rounds[kr.row]
+                        .hold
+                        .get_or_insert_default()
+                        .dropped_by_placement = true;
                 }
                 out.kept_rounds = stays as u64;
                 out.undone_rounds += (k - stays) as u64;
@@ -1812,7 +1815,10 @@ pub(super) fn body(
             stays = 0;
             for kr in &kept {
                 out.rounds[kr.row].kept = false;
-                out.rounds[kr.row].dropped_by_placement = true;
+                out.rounds[kr.row]
+                    .hold
+                    .get_or_insert_default()
+                    .dropped_by_placement = true;
             }
             out.kept_rounds = 0;
             out.undone_rounds += k as u64;

@@ -557,13 +557,15 @@ fn place_route_cts_and_pdn_steps_record_their_phases() {
         "{detailed:?}"
     );
 
-    // The timer update is its own phase inside the repair round and inside the timer sync.
+    // The passes of the repair are phases inside the one phase of the step: the paths of each
+    // pass, and for each pass that makes an edit the edit and the sync.
     let timing = s.phases("timing_legal", "opt.repair_timing", serde_json::json!({}));
     let at = |p: &str| timing.iter().find(|(q, _)| q == p).map(|r| r.1);
-    let rounds = at("repair").unwrap();
-    assert_eq!(at("repair/timing/update"), Some(rounds), "{timing:?}");
+    assert_eq!(at("repair"), Some(1), "{timing:?}");
     let syncs = at("repair/sync").unwrap();
-    assert_eq!(at("repair/sync/update"), Some(syncs), "{timing:?}");
+    assert!(syncs >= 1, "{timing:?}");
+    assert_eq!(at("repair/edit"), Some(syncs), "{timing:?}");
+    assert!(at("repair/paths").unwrap() >= syncs, "{timing:?}");
 
     let report = s.phases("summary", "timing.summary", serde_json::json!({}));
     assert_eq!(

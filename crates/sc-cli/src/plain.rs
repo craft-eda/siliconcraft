@@ -1228,7 +1228,7 @@ mod tests {
 
     fn stopped() -> Vec<Event> {
         let mut rows = repair_rows();
-        rows.push(stop("repair", "repair", "stalled"));
+        rows.push(stop("repair", "repair", "fix_rate"));
         rows
     }
 
@@ -1262,7 +1262,7 @@ mod tests {
                 row("repair", "repair.long", i, v)
             })
             .collect();
-        ev.push(stop("repair", "repair.long", "stalled"));
+        ev.push(stop("repair", "repair.long", "fix_rate"));
         let text = print(false, &loop_step(StepStatus::Ok, ev));
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines[0].contains("612 iterations"), "{}", lines[0]);
@@ -1282,7 +1282,7 @@ mod tests {
     #[test]
     fn no_note_when_every_row_is_shown() {
         let mut ev = repair_rows_to(1);
-        ev.push(stop("repair", "repair", "stalled"));
+        ev.push(stop("repair", "repair", "fix_rate"));
         let text = print(false, &loop_step(StepStatus::Ok, ev));
         assert!(!text.contains("rows;"), "{text}");
     }

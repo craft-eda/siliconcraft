@@ -1,62 +1,18 @@
-//! `opt.repair_timing`: setup repair on the committed placement, one endpoint at a time, in
-//! passes with a journal.
+//! `opt.repair_timing`: setup repair on the committed placement by the rounds of the optimisation
+//! engine (`sc_opt::engine`, page "Optimisation engine"), and hold repair by delay buffers.
 //!
-//! A pass is one commit and its judgement. It reads the setup-violating endpoints (slack below
-//! `opt.repair_timing.setup_margin`), worst first, walks the worst path of the endpoint of the
-//! pass in parallel on the read view of the timer (`TimingReady`), reads the stages of the path
-//! in parallel (one unit per stage, `sc_opt::engine::read`), takes the candidates of `sc_opt::setup`
-//! (resizes; the worst-slack phase also the split of a load and, with `swap_pins`, the swap of
-//! two input pins) and keeps the best candidate of a
-//! stage and [`MOVES_PER_PATH`] of the path. A stage on several paths belongs to the worst of
-//! them. `sc_kernel::commit_round` keeps the lowest key (endpoint slack, endpoint, position on
-//! the path) of each conflict on the driver instance and the nets of its flat net; a resize also
-//! reads the nets of its input pins, which `drop_read_conflicts` holds against the nets an
-//! earlier winner owns. The winners are one transaction (`sc_opt::apply`, `verify`) and the timer
-//! syncs once.
+//! The setup mode builds the pass `optimize` with the phase of the placed worst slack (resize, pin
+//! swap, split), runs it on the netlist of the command and reports its rounds. A round reads the
+//! endpoints of the critical range (below `opt.repair_timing.setup_margin`, the target and the
+//! range), proposes a move at every stage of their worst paths in parallel, makes the moves that
+//! do not conflict in one transaction, places the changed cells with `legalize_changed`, syncs the
+//! timer once and judges the state by one cost against the best mark of the journal; the step
+//! ends on its best state. The serial parts and the memory bound are on the engine page.
 //!
-//! The worst-slack phase works on the worst endpoint that is not given up, pass after pass, the
-//! published way: a pass that improves the endpoint (its slack, with the worst slack not lower)
-//! records the state as the best of the endpoint, a pass that does not is kept as well (the next
-//! pass may recover) and counts; after `opt.repair_timing.endpoint_patience` passes in a row
-//! without gain the endpoint is given up (`OPT0115`) and its best state comes back, by undoing
-//! the kept passes after it (`put_back_to`). A pass with a harmed hold endpoint is undone at
-//! once (`OPT0058`). The phase has a budget of `opt.repair_timing.stage_budget` passes per stage
-//! of the first path. Then the total phase: all violating endpoints, one batch of moves per pass,
-//! kept only when the total is better and the worst slack is not lower; a batch that fails is
-//! judged again in halves, at most `2 * ceil(log2(n)) + 1` judgements for n moves
-//! ([`max_judged`]), so a batch with one bad move keeps all the others. The total phase ends
-//! after `opt.repair_timing.total_patience` kept batches without gain (`OPT0114`).
+//! The hold mode is the rounds of `hold.rs`: one delay buffer per violating endpoint, kept when
+//! the hold figures improve and no endpoint ends below zero and below its slack at the start.
 //!
-//! The two phases are one cycle. When the total phase ends (a batch and its parts undone, no
-//! move, patience) and the figures are strictly better than at the start of the cycle (the total,
-//! then the worst slack: [`cycle_continues`]), the next cycle starts with its state made new, as at
-//! the switch of the margin, and with no direction and no swap recorded (`OPT0120`): the budget
-//! of the worst-slack phase follows the first path, so one cycle can end with endpoints not
-//! tried, and the direction rule of a cycle keeps moves from the next one. The cycles end: every
-//! cycle that goes on is strictly better, and `opt.repair_timing.passes` bounds all of them. A
-//! cycle that gains nothing ends the command.
-//!
-//! The margin has two stages. Until no endpoint is below zero the loop works to margin 0, as
-//! above. Then it works to `opt.repair_timing.setup_margin` with its state made new (the phases,
-//! the endpoints given up, the best state), so a run that never reaches zero is the run with
-//! margin 0 and a run that does is not left with whatever slack its last move happened to give.
-//!
-//! Serial parts: the passes are a chain (each reads the design the one before made), like the
-//! passes of the published method; reading the endpoint list (follows the violators), the stage
-//! dedupe (follows the stages of the pass), `commit_round` and the edit (follow the moves of the
-//! pass), the timer sync (follows the edit). The work inside a pass (paths, stages, candidates)
-//! is parallel. The command builds one hierarchy index and one timer. The index of the SDC
-//! limits (`DrcIndex`) is made once per pass (twice with the driver inputs) and costs the pins
-//! that have an SDC limit, never the nets of the design (metric `opt.repair_timing.limit_pins`).
-//! Peak memory beyond those: the paths of the pass, the kept passes (their moves) and, per
-//! thread, the stage being read.
-//!
-//! With `legalize_changed` each pass places its cells before its judgement (`PassPlacer`): the
-//! resized cells and the buffers of its splits, which join the placement model as objects
-//! after the edit and leave it when the pass is undone or put back, so the timer judges a split
-//! on its placed buffer (judging each move on the placed result, as RUMBLE does).
-//!
-//! Output is identical at any thread count: paths, stages and candidates are made into slots in
+//! Output is identical at any thread count: paths, stages and proposals are made into slots in
 //! input order and everything after is serial and keyed.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,20 +24,20 @@ use sc_api::knob::Knobs as _;
 use sc_api::live::Live;
 use sc_api::progress::Kind;
 use sc_buffer::Sizes;
-use sc_core::id::{Epoch, InstId, LibCellId};
+use sc_core::id::{InstId, LibCellId};
 use sc_db::{DesignPlacement, InstOrigin, MasterRef, PlaceStatus, Snapshot};
-use sc_kernel::{CommitKey, Ctx, commit_round, try_map};
+use sc_kernel::Ctx;
 use sc_opt::area::design_area;
-use sc_opt::codes::{
-    BATCH_UNDONE, CYCLE_RESTART, ENDPOINT_GIVEN_UP, PASS_LIMIT, PASS_MOVE_TOO_FAR,
-    RESIZES_REVERTED, ROUND_HOLD_ENDPOINTS, TIMING_UNDO, TOTAL_NO_MOVE, TOTAL_PATIENCE,
-    WNS_PHASE_END,
+use sc_opt::codes::{RESIZES_REVERTED, TIMING_UNDO};
+use sc_opt::engine::{
+    ApplyCx, Edit, Optimize, Outcome, Stop as EngineStop, Verdict, apply, fig_of,
 };
-use sc_opt::setup::{Candidate, Class, Dir, Dirs, Move, rank};
 use sc_opt::{
     HierDelta, Names, OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, ResizePlan, usable_buffers,
 };
+use sc_pass::{NoCheck, run_pass};
 use sc_synth::DontUse;
+use sc_timing::SlackFigures;
 use sc_timing::path::TNS_SCALE;
 use sc_timing::stage::StageWire;
 use sc_timing::types::El;
@@ -96,15 +52,10 @@ pub(crate) use hold::HoldOut;
 use super::buffer::undo_commits;
 use super::place_changed::{ChangedPlaced, emit_moves, place_cells, require_legal, stats};
 use sc_kernel::fail;
-use sc_opt::BufferPlan;
 use sc_opt::HierState;
-use sc_opt::buffers::buffer_set;
-use sc_opt::engine::read::{
-    Basis, Read, Req, StageIn, StageMoves, edges, pins, site_area, split_plan, stage_moves,
-};
-use sc_opt::pass_placer::{Moved, PassPlacer, manhattan};
-use sc_opt::swap::SwapPlan;
-use sc_timing::{Rules, Timing, TimingKey};
+use sc_opt::engine::read::site_area;
+use sc_opt::pass_placer::{Moved, manhattan};
+use sc_timing::Rules;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(RepairTimingCmd));
@@ -120,9 +71,8 @@ pub(crate) struct RepairTimingParams {
     /// room, the repeaters and gates of a live clock tree are held; `OPT0119` once when the
     /// design is not legal at the start, and then no other cell moves), in a second commit of the
     /// pass, and the timer judges the pass on that placement, so a pass is kept or undone with
-    /// its placement. With `opt.repair_timing.max_move_um` above 0 (default 0, off), a pass whose
-    /// placement moves a resized cell farther than that is undone (`OPT0118`). After the last
-    /// pass the whole placement is checked once (`OPT0117`). The hold mode places its buffers and
+    /// its placement. After the last
+    /// round the whole placement is checked once (`OPT0117`). The hold mode places its buffers and
     /// sized cells at the end of its rounds instead (`OPT0053`, `OPT0057`, `OPT0065`, `OPT0066`).
     /// Not given or false: resized cells stay where they are, for a later `place.legalize`.
     #[serde(default)]
@@ -135,7 +85,7 @@ pub(crate) struct RepairTimingParams {
     #[serde(default)]
     pub mode: Mode,
     /// The most rounds of the hold mode; not given: `opt.repair_timing.hold_rounds`. 0 is
-    /// `OPT0067`. The setup mode reads `opt.repair_timing.passes` only.
+    /// `OPT0067`. The setup mode has no round limit.
     #[serde(default)]
     pub max_rounds: Option<u32>,
 }
@@ -156,9 +106,9 @@ pub(crate) enum Mode {
 pub(crate) struct Figures {
     /// The worst setup slack in ps, `null` without a timed endpoint.
     pub setup_wns_ps: Option<f64>,
-    /// The total setup slack below `opt.repair_timing.setup_margin` in ps.
+    /// The total negative setup slack in ps (below slack 0, as `timing.report`).
     pub setup_tns_ps: f64,
-    /// The setup endpoints below the margin.
+    /// The setup endpoints with a negative slack.
     pub violating: u64,
     /// The worst hold slack in ps.
     pub hold_wns_ps: Option<f64>,
@@ -187,46 +137,6 @@ impl Fp {
             hold_tns_ps: ps(self.hold_tns),
         }
     }
-}
-
-/// The two phases of the command.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
-    /// One endpoint at a time, worst first, passes of one move each; an endpoint is kept at its
-    /// best state.
-    Wns,
-    /// All violating endpoints; better is the total, then the worst slack.
-    Tns,
-}
-
-impl Phase {
-    fn name(self) -> &'static str {
-        match self {
-            Phase::Wns => "wns",
-            Phase::Tns => "tns",
-        }
-    }
-}
-
-/// Whether `new` is strictly better than `old` for the total phase: the total first, then the
-/// worst slack.
-fn total_better(new: &Fp, old: &Fp) -> bool {
-    let w = |f: &Fp| f.wns.unwrap_or(i64::MAX);
-    (new.tns, w(new)) > (old.tns, w(old))
-}
-
-/// Whether the total phase keeps a batch: the total is strictly better, the worst slack is not
-/// lower than before the batch, and no hold endpoint is harmed.
-fn total_keeps(new: &Fp, old: &Fp, hold_harmed: u64) -> bool {
-    let w = |f: &Fp| f.wns.unwrap_or(i64::MAX);
-    total_better(new, old) && w(new) >= w(old) && hold_harmed == 0
-}
-
-/// Whether another cycle follows a cycle that began at `begin` and ended at `now`: its figures
-/// are strictly better by the order of the total phase (the total, then the worst slack). A cycle
-/// that gains nothing is the fixed point of the command.
-fn cycle_continues(begin: &Fp, now: &Fp) -> bool {
-    total_better(now, begin)
 }
 
 /// The endpoints with a hold violation at the start of the command, by endpoint index, with
@@ -268,7 +178,7 @@ fn hold_harm(base: &[(usize, f64)], now: &[(usize, f64)], ripple: f64) -> HoldHa
 /// What one round did.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct RoundOut {
-    /// `wns` or `tns`.
+    /// The phase: `wns` for the worst-slack phase of the engine, `hold` for the hold mode.
     pub phase: String,
     /// The endpoints the round worked on.
     pub endpoints: u64,
@@ -278,29 +188,48 @@ pub(crate) struct RoundOut {
     pub candidates: u64,
     /// The moves committed.
     pub moves: u64,
-    /// Whether the round was kept.
+    /// The move made, in the setup mode: `size_up`, `swap_pins` or `split_load`.
+    #[serde(rename = "move", skip_serializing_if = "Option::is_none")]
+    pub mv: Option<String>,
+    /// What the pass did: `better` (a checkpoint), `worse` (the edit stays while at most 50
+    /// passes in a row are not better), `restored` (a last-gasp pass taken back) or `no_move`.
+    pub verdict: String,
+    /// Whether the verdict of the round was `keep`.
     pub kept: bool,
-    /// Whether the round was kept at first and taken back with the passes after the best state
-    /// of its endpoint, when the endpoint was given up.
-    pub restored: bool,
+    /// The figures at the start of the round.
+    pub before: Figures,
+    /// The figures after the moves (before an undo).
+    pub after: Figures,
+    /// What undid the round, in the hold mode; absent in the setup mode.
+    #[serde(flatten)]
+    pub hold: Option<HoldRoundOut>,
+}
+
+/// What undid a round of the hold mode.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub(crate) struct HoldRoundOut {
     /// The hold endpoints that made the round be undone (0 when it was kept or undone for
     /// setup): their slack is below zero and below their slack at the start of the command.
     pub hold_endpoints: u64,
     /// The lowest hold slack of those endpoints in ps.
     pub hold_worst_ps: Option<f64>,
-    /// The setup endpoints that made a hold round be undone (0 otherwise; always 0 in the setup
-    /// mode): their slack is below zero and below their slack at the start of the command.
+    /// The setup endpoints that made the round be undone (0 otherwise): their slack is below
+    /// zero and below their slack at the start of the command.
     pub setup_endpoints: u64,
     /// The lowest setup slack of those endpoints in ps.
     pub setup_worst_ps: Option<f64>,
-    /// The hold mode: whether the round was kept by its own figures but taken back because the
-    /// placement of the changed cells harmed the design with it (`OPT0066`); always false in the
-    /// setup mode, whose passes are judged after their placement.
+    /// Whether the round was kept by its own figures but taken back because the placement of
+    /// the changed cells harmed the design with it (`OPT0066`).
     pub dropped_by_placement: bool,
-    /// The figures at the start of the round.
-    pub before: Figures,
-    /// The figures after the moves (before an undo).
-    pub after: Figures,
+}
+
+/// The stop code of the progress rows for the stop of the engine.
+fn stop_code(stop: EngineStop) -> &'static str {
+    match stop {
+        EngineStop::Clean => "met",
+        EngineStop::FixRate => "fix_rate",
+        EngineStop::Done => "no_move",
+    }
 }
 
 /// Why the command stopped.
@@ -309,11 +238,13 @@ pub(crate) struct RoundOut {
 pub(crate) enum Stop {
     /// No endpoint is below the margin.
     Clean,
-    /// A batch and its parts were undone in the total phase, or no move was left there.
+    /// No family has a move at any stage of the critical range (setup), or the hold repair
+    /// found no move or no gain.
     NoGain,
-    /// The total phase kept `opt.repair_timing.total_patience` batches without gain.
-    Patience,
-    /// `opt.repair_timing.passes`.
+    /// The fix rate of the total negative slack stayed below its threshold at two checks in a
+    /// row.
+    FixRate,
+    /// The round limit of the hold mode.
     RoundLimit,
 }
 
@@ -322,8 +253,6 @@ pub(crate) enum Stop {
 pub(crate) struct LeftOut {
     /// Stages on the clock network or on ideal or constant nets.
     pub clock: u64,
-    /// Stages driven by a sequential cell.
-    pub sequential: u64,
     /// Stages driven by a fixed cell.
     pub fixed: u64,
     /// Stages the timer could not describe.
@@ -343,9 +272,9 @@ pub(crate) struct RepairTimingOut {
     pub after_placement: Option<Figures>,
     /// The rounds.
     pub rounds: Vec<RoundOut>,
-    /// The rounds kept.
+    /// The rounds with the verdict `keep`.
     pub kept_rounds: u64,
-    /// The rounds undone.
+    /// The rounds with the verdict `back`.
     pub undone_rounds: u64,
     /// The cells resized to a larger cell.
     pub upsized: u64,
@@ -378,11 +307,6 @@ pub(crate) struct RepairTimingOut {
     pub placement_loss_wns_ps: Option<f64>,
     /// The hold mode: the total setup slack lost the same way in ps; 0 in the setup mode.
     pub placement_loss_tns_ps: f64,
-    /// The setup mode: the resized cells that a placement moved farther than
-    /// `opt.repair_timing.max_move_um`, counted once per pass that was undone for it (`OPT0118`;
-    /// a part of a batch of the total phase judged again counts again); 0 in the hold mode.
-    /// `upsized`, `downsized` and `area_delta_um2` count the resizes that stay.
-    pub reverted: u64,
     /// The hold mode: the hold endpoints that made the placement take back all commits (0 when
     /// it did not): slack below zero and below the slack at the start.
     pub placement_hold_endpoints: u64,
@@ -425,10 +349,10 @@ impl Command<Ctx> for RepairTimingCmd {
             &[],
         )
         .with_description(
-            "Setup repair on the committed placement, first mode: resize rounds. It needs a placed, uniquified design and constraints. The timer reads the knobs `timing.*` and `wire.*` as they are set, so its worst slack is the one `timing.report` gives; `timing.wire = steiner` gives the stages their wire.\n\n\
-            A pass is one commit and its judgement. The worst-slack phase takes the endpoint with the worst setup slack below zero that is not given up; when no endpoint is below zero it goes on to the endpoints below `opt.repair_timing.setup_margin` (0 is no margin), as new phases. An endpoint is repaired pass after pass; the total phase takes all violating endpoints. For an endpoint the worst path is walked in parallel, and for each stage of it (a driver pin and its net) the candidates are the cells of the same family, larger and smaller, that the stage estimate shows to gain on the path (the delay of the edges of the path, counting the change of the stage in front of it from the new input capacitance), and that keep the stage within `opt.buffer.limit_share` of the design-rule limits. A stage on several paths belongs to the worst of them. The best candidate by gain per added area is the move of the pass, one per path. Moves on the same driver or net are decided by the worst endpoint slack (`sc_kernel::commit_round`), and the winners are one transaction after the independent check of the edit (`OPT0004`, with `run.self_check` on). The result is the same at any thread count.\n\n\
-            The timer is brought up to date once for the pass. In the worst-slack phase a pass is kept unless a hold endpoint is harmed (an endpoint is harmed when its hold slack is below zero and below its slack at the start of the command, so a new violation or a worse one counts and a violation that is not worse never does; the pass is undone, `OPT0058`); a pass that improves the slack of the endpoint, with the worst slack not lower, is its best state. After `opt.repair_timing.endpoint_patience` passes in a row without an improvement, or when no stage has a move, the endpoint is given up (`OPT0115`) and its best state is put back. The phase ends (`OPT0113`) when every endpoint is fixed or given up or its budget of `opt.repair_timing.stage_budget` passes per stage of the first path is spent. The total phase keeps a batch only when the total negative slack is strictly better and the worst slack is not lower, and no hold endpoint is harmed; otherwise the batch is undone (`OPT0111`) and tried again in halves, at most `2 * ceil(log2(n)) + 1` judgements for a batch of n moves. It ends after `opt.repair_timing.total_patience` kept batches without a gain (`OPT0114`), when no stage has a move (`OPT0112`) or when a batch and its parts make nothing better. The worst-slack phase and the total phase are one cycle: when the total phase ends and the figures are strictly better than at the start of the cycle (the total negative slack, then the worst slack), another cycle starts with the endpoints given up, the pass budget and the directions of the moves made new (`OPT0120`), and a cycle that gains nothing ends the command. The command ends at `opt.repair_timing.passes` (`OPT0110`). An instance changes its size in one direction only in a cycle (the directions start again with each cycle).\n\n\
-            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` each pass places the cells it resized before its judgement, on one placement model of the design that the passes keep up to date: the cells go to the nearest free sites in a window, the cells around them may move to make room, the repeaters and gates of a live clock tree are held, and the placement is a second commit of the pass, so the timer judges the pass on it and an undone pass takes both back; when the design is not legal at the start the note `OPT0119` says so once and the cells of each pass are placed with no other cell moving, and a pass whose window placement fails is placed that way too (`OPT0056`). Pin swaps run in such a step too (they move no cell), and so do splits: the new buffer of a split joins the placement model at the place of the split and is placed with the resized cells of its pass, and an undone pass takes it out of the model and the netlist. With `opt.repair_timing.max_move_um` above 0 (default 0, off), a pass whose placement moves a resized cell farther than that is undone (`OPT0118`). After the last pass the whole placement is checked once (`OPT0117`), and the note `OPT0044` and the output `legalized` give the moves of the kept passes (`neighbours_moved` for the cells around them). The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.\n\n\
+            "Setup repair on the committed placement with the rounds of the optimisation engine. It needs a placed, uniquified design and constraints. The timer reads the knobs `timing.*` and `wire.*` as they are set, so its worst slack is the one `timing.report` gives; `timing.wire = steiner` gives the stages their wire.\n\n\
+            The search follows the legacy setup repair of the published resizer (`design/frontend-and-synthesis/timing-driven/engine`). The endpoints with a setup slack below `opt.repair_timing.setup_margin` (0 is no margin) are taken worst first. At each endpoint passes are made: the worst path of the endpoint, its drivers ranked by their load delay (the delay of the arc less its intrinsic delay, the largest first), and at each driver the moves in the order size up, pin swap, split load, until one is made. Size up takes the weakest cell of the same footprint that has both drive resistances no larger and a lower delay, when the nets in front of the inputs keep their capacitance limits. A pin swap takes the equivalent input pin with the fastest arc. A split of a net with more than 8 loads moves the half with the most slack behind the lowest-drive buffer at the driver, resized to the target slew. The edit passes the independent check of the edit (`OPT0004`, with `run.self_check` on), the changed cells are placed, and the timer is brought up to date once. A pass is better when the worst slack rose, or stayed and the slack of the endpoint rose; that is a checkpoint. A pass that is not better stays while at most 50 in a row are not better; then the design goes back to the last checkpoint and the endpoint is left (`OPT0125`). An endpoint with no move at any driver is left (`OPT0126`). The first endpoint follows the worst endpoint of the design. Every 100 passes the total negative slack is read, and after 1000 passes the phase stops when it improved by less than a threshold that doubles every 1000 passes, at two checks in a row (`OPT0127`). A last gasp then runs size up and pin swap, at most 10 passes per endpoint, and keeps a pass only when neither the worst slack nor the total negative slack fell. The result is the same at any thread count.
+
+It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a marked cell (`set_dont_touch`), a fixed cell or a port. With `legalize_changed` each round places the cells it changed before its judgement, on one placement model of the design that the rounds keep up to date: the cells go to the nearest free sites in a window, the cells around them may move to make room, the repeaters and gates of a live clock tree are held, and the placement is a second commit of the round, so the timer judges the round on it and a step that goes back takes both back; when the design is not legal at the start the note `OPT0119` says so once and the cells of each round are placed with no other cell moving, and a window that fails is placed that way too (`OPT0056`). After the last round the whole placement is checked once (`OPT0117`), and the note `OPT0044` and the output `legalized` give the moves of the kept rounds (`neighbours_moved` for the cells around them). The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.\n\n\
             With `mode = \"hold\"` the command repairs hold violations by minimum padding instead. Each round takes every endpoint with a hold slack below zero, worst first (target slack 0, no margin), walks its worst early path in parallel and gives it one move: a delay buffer in front of its sink pin, put at the midpoint of the driver and the sink, of the smallest delay that covers the deficit by the stage estimate (the buffer and delay cells of the library, `synth.dont_use` and the Liberty flag respected); when the pin is already driven by a buffer this command inserted, that buffer is sized to a slower cell; when no buffer meets the slew and capacitance limits (the output of the buffer and its sink within `opt.buffer.limit_share` of them, and the driver above it) the launch register is sized down. New buffers carry the mark `Hold`, which `opt.repair_design` and `opt.remove_buffers` leave alone. A round is kept only when the hold figures are strictly better, no hold endpoint is below zero and below its slack at the start of the command, and no setup endpoint is below zero and below its slack at the start (`OPT0061`; otherwise the round is undone and the rounds end, `OPT0062` for no gain, `OPT0068` for hold endpoints); `legalize_changed` places the new buffers and the sized cells at the end of the rounds with the window scope, and when that harms a hold or setup endpoint takes the newest half of the kept rounds back and places again, halving what is left, until the largest prefix of the kept rounds whose placement does no harm stays (`OPT0066`), or takes all back when none does (`OPT0065`); with `opt.repair_timing.max_move_um` above 0 a cell that moves farther gets its original cell back at its original place (`OPT0053`, `OPT0057`). At the end the buffers marked `Hold` whose hold slack is above their delay are taken out in one transaction under the same rule. The output has `hold` with the counts, the area added and the list of inserted buffers (name, cell, driver pin, sink pin), and the rows of the rounds carry the hold and setup endpoints that undid them. `max_rounds` (default `opt.repair_timing.hold_rounds`) bounds the rounds (`OPT0064`, `OPT0067`).",
         )
         .with_examples(const { &[Example::flow(
@@ -473,15 +397,14 @@ params = {}
         .with_diagnostics(&[
             "OPT0090", "OPT0091",
             "APP1426",
-            "OPT0003", "OPT0004", "OPT0044", "OPT0058", "OPT0110", "OPT0111", "OPT0112", "OPT0113",
-            "OPT0114", "OPT0115", "OPT0120",
-            "OPT0052", "OPT0053", "OPT0061", "OPT0062", "OPT0117", "OPT0118", "OPT0119",
+            "OPT0003", "OPT0004", "OPT0044", "OPT0123", "OPT0125", "OPT0126", "OPT0127",
+            "OPT0052", "OPT0053", "OPT0061", "OPT0062", "OPT0117", "OPT0119",
             "OPT0063", "OPT0064", "OPT0065", "OPT0066", "OPT0067", "OPT0068", "OPT0069", "OPT0070", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002",
             "KRN0003",
         ])
         .with_phases(&["repair"])
         .with_optional_phases(&[
-            "timing", "update", "paths", "stages", "resolve", "edit", "sync", "undo", "legalize",
+            "build", "timing", "update", "paths", "stages", "rewrite", "resolve", "edit", "sync", "undo", "legalize",
         ])
         .with_progress(&[("repair", "rounds")])
         .with_cancellable(true)
@@ -495,19 +418,18 @@ params = {}
 
     fn run(&self, ctx: &mut Ctx, p: RepairTimingParams) -> Result<RepairTimingOut, Diagnostic> {
         sc_timing::ctx::note_first_scenario(ctx, "opt.repair_timing");
-        let mut commits = 0_u32;
         if p.mode == Mode::Setup && p.max_rounds.is_some() {
             return Err(Diagnostic::new(
                 sc_opt::codes::MAX_ROUNDS_MODE,
-                "`max_rounds` is given with `mode = \"setup\"`, which reads `opt.repair_timing.passes`",
+                "`max_rounds` is given with `mode = \"setup\"`, which reads no round limit",
             ));
         }
+        if p.mode == Mode::Setup {
+            return setup(ctx, &p);
+        }
+        let mut commits = 0_u32;
         let mut an = sc_kernel::take(&mut ctx.env);
-        let r = match p.mode {
-            Mode::Setup => body(ctx, &mut an, &p, &mut commits),
-            Mode::Hold => hold::body(ctx, &mut an, &p, &mut commits),
-        };
-        let r = match r {
+        let r = match hold::body(ctx, &mut an, &p, &mut commits) {
             Ok(o) => Ok(o),
             Err(e) => Err(undo_commits(ctx, commits, e)),
         };
@@ -515,57 +437,337 @@ params = {}
     }
 }
 
-/// The key of endpoint `ei` of the timer that `tr` reads: the number of its source pin, which
-/// survives a renumbering of the graph and a rebuild, where the index of the endpoint does not.
-fn ep_key(tr: TimingReady<'_>, ei: usize) -> usize {
-    let t = tr.timer();
-    t.endpoints()
-        .get(ei)
-        .and_then(|e| t.vertex_key(e.vertex))
-        .map_or(usize::MAX, |k| k as usize)
+/// The figures of the engine as the figures of the command.
+fn fp_of(f: SlackFigures) -> Fp {
+    Fp {
+        wns: f.wns,
+        tns: f.tns,
+        violating: f.violating,
+        hold_wns: f.hold_wns,
+        hold_tns: f.hold_tns,
+    }
 }
 
-/// `list` (endpoint index, slack) with the keys of the endpoints, in key order: the form that
-/// is kept from one pass to the next.
-fn keyed(tr: TimingReady<'_>, list: &[(usize, f64)]) -> Vec<(usize, f64)> {
-    let mut v: Vec<(usize, f64)> = list.iter().map(|&(i, s)| (ep_key(tr, i), s)).collect();
-    v.sort_by_key(|&(k, _)| k);
-    v
+#[allow(
+    clippy::too_many_lines,
+    reason = "the options, the pass, the report and the output in order"
+)]
+/// `opt.repair_timing` in setup mode: the placed WNS phase of the engine (`sc_opt::engine`), on
+/// the committed placement. The step is the pass `optimize` on the netlist of the command.
+fn setup(ctx: &mut Ctx, p: &RepairTimingParams) -> Result<RepairTimingOut, Diagnostic> {
+    let ok = OptKnobs::from_values(&ctx.env.knobs)?;
+    let bk = OptBufferKnobs::from_values(&ctx.env.knobs)?;
+    let rk = OptRepairTimingKnobs::from_values(&ctx.env.knobs)?;
+    let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
+        Ok(d) => d,
+        Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),
+    };
+    let snap0 = ctx.db.snapshot();
+    let Some(libs0) = snap0.design.libs.as_deref() else {
+        return Err(Diagnostic::new(
+            sc_timing::codes::NO_LIBRARY,
+            "the design has no library set",
+        ));
+    };
+    let site = site_area(libs0, ": the area of a move is counted in sites")?;
+    let split_ids = match usable_buffers(libs0, &ok.buffers, &dont_use) {
+        Ok(ids) => ids,
+        Err(diags) => return Err(fail(ctx, diags, "choosing the buffers")),
+    };
+    let fallback = (ok.max_fanout > 0).then(|| {
+        #[allow(clippy::cast_precision_loss, reason = "a limit")]
+        let v = ok.max_fanout as f64;
+        v
+    });
+    #[allow(clippy::cast_possible_truncation, reason = "a margin in fs")]
+    let margin_fs = (rk.setup_margin * 1000.0).round() as i64;
+    // The buffers a removal may take: the clock network and the objects the constraints name
+    // stay, as for `opt.remove_buffers` with every buffer.
+    let remove_guard = {
+        let all = crate::remove::candidates(
+            &snap0,
+            sc_opt::remove::Scope::All(&sc_opt::remove::Guard::default()),
+        )?;
+        crate::remove_guard::guard(ctx, &snap0, libs0, &all)?
+    };
+    let mut pass = Optimize {
+        remove_guard,
+        sizes: Sizes::new(libs0, |n| dont_use.matches(n)),
+        site_um2: site,
+        rules: Rules {
+            fanout_fallback: fallback,
+            margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
+        },
+        buffers: split_ids,
+        legalize: p.legalize_changed,
+        margin_fs,
+        label: "opt.repair_timing",
+        out: Outcome::default(),
+    };
+    let env = &mut ctx.env;
+    sc_synth::with_subject(&mut ctx.db, |s| run_pass(env, &mut pass, s, &NoCheck))?;
+    let Outcome { report, changes } = std::mem::take(&mut pass.out);
+    let (start, end) = (fp_of(report.start_fig), fp_of(report.end_fig));
+    let count = |v: Verdict| report.rows.iter().filter(|r| r.verdict == v).count() as u64;
+    let kept = |name: &str| {
+        report
+            .moves
+            .iter()
+            .find(|f| f.name == name)
+            .map_or(0, |f| f.kept)
+    };
+    let mut out = RepairTimingOut {
+        start: start.out(),
+        end: end.out(),
+        after_placement: None,
+        rounds: Vec::new(),
+        kept_rounds: count(Verdict::Better),
+        undone_rounds: report.restores,
+        upsized: changes.upsized,
+        downsized: changes.downsized,
+        split_loads: kept("split_load"),
+        swapped_pins: kept("swap_pins"),
+        area_delta_um2: changes.area_delta_um2,
+        stop: match report.stop {
+            EngineStop::Clean => Stop::Clean,
+            EngineStop::FixRate => Stop::FixRate,
+            EngineStop::Done => Stop::NoGain,
+        },
+        left_out: LeftOut {
+            clock: report.left.clock,
+            fixed: report.left.fixed,
+            shape: report.left.shape,
+        },
+        undone: false,
+        legalized: None,
+        placed_first: None,
+        after_rounds: None,
+        placement_loss_wns_ps: None,
+        placement_loss_tns_ps: 0.0,
+        placement_hold_endpoints: 0,
+        placement_hold_worst_ps: None,
+        placement_kept_rounds: None,
+        placements_tried: 0,
+        hold: None,
+    };
+    let mut rows = Rows::new(
+        sc_api::progress::timing_repair_iter(),
+        u32::try_from(report.rows.len()).unwrap_or(u32::MAX),
+    );
+    rows.area0 = design_area(&ctx.db.snapshot())? - changes.area_delta_um2;
+    let s0 = out.start;
+    rows.bins = report.start_bins;
+    rows.row(
+        &ctx.env.live,
+        0,
+        &Round {
+            accepted: 0,
+            rejected: 0,
+            wns_ps: s0.setup_wns_ps,
+            tns_ps: s0.setup_tns_ps,
+            violators: s0.violating,
+            area_added_um2: 0.0,
+            moves: &[0, 0],
+        },
+    );
+    for (i, r) in report.rows.iter().enumerate() {
+        let (b, a) = (
+            fp_of(fig_of(&r.before)).out(),
+            fp_of(fig_of(&r.after)).out(),
+        );
+        let n = u32::try_from(i).unwrap_or(u32::MAX).saturating_add(1);
+        out.rounds.push(RoundOut {
+            phase: match r.phase {
+                sc_opt::engine::Phase::Legacy => "legacy",
+                sc_opt::engine::Phase::LastGasp => "last_gasp",
+                sc_opt::engine::Phase::CritVtSwap => "crit_vt_swap",
+            }
+            .to_owned(),
+            endpoints: u64::from(r.endpoint),
+            stages: u64::from(r.pass),
+            candidates: u64::from(r.mv.is_some()),
+            moves: u64::from(r.mv.is_some()),
+            mv: r.mv.map(str::to_owned),
+            verdict: match r.verdict {
+                Verdict::Better => "better",
+                Verdict::Worse => "worse",
+                Verdict::Restored => "restored",
+                Verdict::NoMove => "no_move",
+            }
+            .to_owned(),
+            kept: r.verdict == Verdict::Better,
+            before: b,
+            after: a,
+            hold: None,
+        });
+        rows.row(
+            &ctx.env.live,
+            n,
+            &Round {
+                accepted: usize::from(r.verdict == Verdict::Better),
+                rejected: usize::from(matches!(r.verdict, Verdict::Worse | Verdict::Restored)),
+                wns_ps: a.setup_wns_ps,
+                tns_ps: a.setup_tns_ps,
+                violators: a.violating,
+                area_added_um2: fp_um2(r.area_fp, site),
+                moves: &[r.up_down.0 as usize, r.up_down.1 as usize],
+            },
+        );
+    }
+    if let Some(dbu) = changes.dbu_per_um {
+        out.after_placement = Some(out.end);
+        out.placement_kept_rounds = Some(out.kept_rounds);
+        out.placements_tried = report.rows.iter().filter(|r| r.mv.is_some()).count() as u64;
+        let moves: BTreeMap<InstId, &Moved> = changes.moved.iter().map(|m| (m.inst, m)).collect();
+        let touched: BTreeSet<InstId> = changes.changed.iter().copied().collect();
+        let neighbours = moves.keys().filter(|i| !touched.contains(i)).count() as u64;
+        let snap = ctx.db.snapshot();
+        let cells: Vec<Moved> = changes
+            .changed
+            .iter()
+            .map(|&i| {
+                moves.get(&i).map_or_else(
+                    || {
+                        let at = sc_core::geom::Point {
+                            x: *snap.design.insts.x.get(i.raw()),
+                            y: *snap.design.insts.y.get(i.raw()),
+                        };
+                        let o = *snap.design.insts.orient.get(i.raw());
+                        Moved {
+                            inst: i,
+                            name: snap
+                                .design
+                                .names
+                                .get(snap.design.insts.name.get(i.raw()).raw())
+                                .to_string(),
+                            from: at,
+                            from_orient: o,
+                            to: at,
+                            to_orient: o,
+                        }
+                    },
+                    |m| (*m).clone(),
+                )
+            })
+            .collect();
+        let dists: Vec<i64> = cells.iter().map(Moved::dist).collect();
+        emit_moves(ctx, &cells, dbu);
+        let wire = changes.wire.unwrap_or(0.0);
+        ctx.env.events.metric(None, "place.hpwl.dbu", wire);
+        out.legalized = Some(stats(&dists, neighbours, wire));
+    }
+    let g = out.end;
+    rows.finish(
+        &ctx.env.live,
+        stop_code(report.stop),
+        &Round {
+            accepted: 0,
+            rejected: 0,
+            wns_ps: g.setup_wns_ps,
+            tns_ps: g.setup_tns_ps,
+            violators: g.violating,
+            area_added_um2: out.area_delta_um2,
+            moves: &[0, 0],
+        },
+    );
+    #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
+    {
+        let ev = &mut ctx.env.events;
+        ev.metric(
+            None,
+            "opt.repair_timing.rounds_kept",
+            out.kept_rounds as f64,
+        );
+        ev.metric(
+            None,
+            "opt.repair_timing.rounds_undone",
+            out.undone_rounds as f64,
+        );
+        ev.metric(
+            None,
+            "opt.repair_timing.placements",
+            out.placements_tried as f64,
+        );
+        ev.metric(None, "opt.repair_timing.upsized", out.upsized as f64);
+        ev.metric(None, "opt.repair_timing.downsized", out.downsized as f64);
+        ev.metric(None, "opt.repair_timing.area_delta_um2", out.area_delta_um2);
+        if let Some(w) = out.start.setup_wns_ps {
+            ev.metric(None, "opt.repair_timing.start.wns_ps", w);
+        }
+        ev.metric(
+            None,
+            "opt.repair_timing.start.tns_ps",
+            out.start.setup_tns_ps,
+        );
+        if let Some(w) = out.end.setup_wns_ps {
+            ev.metric(None, "opt.repair_timing.end.wns_ps", w);
+        }
+        ev.metric(None, "opt.repair_timing.end.tns_ps", out.end.setup_tns_ps);
+    }
+    Ok(out)
+}
+
+/// The resizes `plans` in one transaction after the independent check: the take-back of a
+/// resize that a placement moved too far.
+fn revert_edit(
+    ctx: &mut Ctx,
+    hs: &mut HierState,
+    snap: &Snapshot,
+    plans: &[ResizePlan],
+    round: u32,
+) -> Result<(), Diagnostic> {
+    let design = &snap.design;
+    let Some(libs) = design.libs.as_deref() else {
+        return Err(Diagnostic::new(
+            sc_timing::codes::NO_LIBRARY,
+            "the design has no library set",
+        ));
+    };
+    let hier = hs.get(snap.epoch, design, libs)?;
+    let work = hier.index().work();
+    hs.record(&mut ctx.env, "opt.repair_timing", round, work);
+    let marks = hs.known_marks();
+    let mut cx = ApplyCx {
+        libs,
+        names: Names::none(),
+        guard: sc_opt::Guard::new(design, &marks),
+        marks: &marks,
+        hier: &hier,
+        origin: InstOrigin::Repair,
+        place: false,
+        check: sc_synth::self_check_on(&ctx.env.knobs)?,
+        remove_guard: &sc_opt::remove::Guard::default(),
+    };
+    let edits: Vec<Edit> = plans.iter().map(|r| Edit::Resize(*r)).collect();
+    let mut txn = ctx.db.begin();
+    if let Err(e) = apply(&mut txn, &mut cx, &edits) {
+        drop(txn);
+        return Err(e);
+    }
+    drop(cx);
+    let delta = HierDelta::of(design, txn.design(), txn.ops());
+    let change = txn.commit("opt.repair_timing");
+    hs.commit = Some((snap.epoch, change.epoch, delta));
+    hs.keep(hier, snap.epoch);
+    Ok(())
+}
+
+/// An area in fixed point (`AREA_UNIT` per site) in um^2, for a site of `site_um2`.
+#[allow(clippy::cast_precision_loss, reason = "an area sum, far below 2^52")]
+fn fp_um2(fp: i64, site_um2: f64) -> f64 {
+    fp as f64 / sc_opt::setup::AREA_UNIT as f64 * site_um2
 }
 
 /// The figures of the timer and the endpoints below the margin, worst first.
 fn read_figures(tr: TimingReady<'_>, margin: f64) -> Result<(Fp, Vec<(usize, f64)>), Diagnostic> {
-    let below = tr.endpoints_below(El::Late, margin);
-    let (wns, kept_tns) = tr.wns_tns_fixed(El::Late)?;
-    let tns = if margin == 0.0 {
-        kept_tns
-    } else {
-        // The total below the margin: the kept total counts only the negative slacks.
-        let mut sum = 0_i64;
-        for &(_, s) in &below {
-            let v = TNS_SCALE.to_fixed(s - margin).ok_or_else(|| {
-                Diagnostic::new(
-                    sc_timing::codes::INVARIANT,
-                    format!("a slack of {s} ps does not fit the fixed-point sum"),
-                )
-            })?;
-            sum = sum.checked_add(v).ok_or_else(|| {
-                Diagnostic::new(
-                    sc_timing::codes::INVARIANT,
-                    "the total slack does not fit the fixed-point sum",
-                )
-            })?;
-        }
-        sum
-    };
-    let (hw, ht) = tr.wns_tns_fixed(El::Early)?;
+    let (f, below) = tr.slack_figures(margin)?;
     Ok((
         Fp {
-            wns,
-            tns,
-            violating: below.len() as u64,
-            hold_wns: hw,
-            hold_tns: ht,
+            wns: f.wns,
+            tns: f.tns,
+            violating: f.violating,
+            hold_wns: f.hold_wns,
+            hold_tns: f.hold_tns,
         },
         below,
     ))
@@ -582,36 +784,10 @@ fn check_ripple(v: f64) -> Result<f64, Diagnostic> {
     Ok(v)
 }
 
-/// The bins of the slack histogram of a repair row, from the kept figures of the timer: `below`
-/// are the endpoints with a slack below 100 ps (the cost follows their number) and `timed` is the
-/// number of timed endpoints. The edges in ps are -200, -100, 0 and 100 (the labels of the kind in
-/// ns); a slack on an edge goes to the bin above it, so the last bin is every endpoint of 100 ps
-/// and more.
-fn slack_bins(below: &[(usize, f64)], timed: usize) -> [f64; 5] {
-    let mut bins = [0.0; 5];
-    for &(_, s) in below {
-        let i = if s < -200.0 {
-            0
-        } else if s < -100.0 {
-            1
-        } else if s < 0.0 {
-            2
-        } else {
-            3
-        };
-        bins[i] += 1.0;
-    }
-    #[allow(clippy::cast_precision_loss, reason = "a count")]
-    {
-        bins[4] = timed.saturating_sub(below.len()) as f64;
-    }
-    bins
-}
-
 /// The bins of the slack of the committed design for the check `el`, without a sweep of the
 /// endpoints.
 fn bins_of(tr: TimingReady<'_>, el: El) -> [f64; 5] {
-    slack_bins(&tr.endpoints_below(el, 100.0), tr.timed_endpoints(el))
+    tr.slack_bins(el)
 }
 
 /// The values of one row of a repair loop.
@@ -740,657 +916,6 @@ impl Rows {
     }
 }
 
-/// The most moves a pass takes from one path: the default of `-max_repairs_per_pass` of the
-/// reference repair command \[@openroad-rsz\]. A pass of the worst-slack phase works on one endpoint,
-/// so this is the moves of one pass; a knob would only trade one move per pass for fewer passes.
-const MOVES_PER_PATH: usize = 1;
-
-/// The knobs and tables a round reads, fixed over the rounds.
-struct RoundIn<'a> {
-    margin: f64,
-    sizes: &'a Sizes,
-    limit_share: f64,
-    site_um2: f64,
-    fallback: Option<f64>,
-    /// The buffers a split may use; empty for no split.
-    buffers: &'a [LibCellId],
-    /// Whether a pass may swap input pins.
-    swap: bool,
-    /// Whether a sequential driver may be resized.
-    sequential: bool,
-}
-
-/// What changes from round to round.
-#[derive(Clone, Copy)]
-struct RoundState<'a> {
-    phase: Phase,
-    /// The endpoints below the margin, worst first.
-    below: &'a [(usize, f64)],
-    /// The directions of the sizes changed so far.
-    dirs: &'a Dirs,
-    /// The objects `set_dont_touch` marks.
-    marks: &'a sc_db::dont_touch::DontTouch,
-    /// The worst-slack phase works on this endpoint alone.
-    only: Option<usize>,
-    /// The instances a swap was proposed for in this command: a swap is made once.
-    swapped: &'a BTreeSet<InstId>,
-}
-
-/// A move chosen for a stage, with its claims.
-struct Prop {
-    cand: Candidate,
-    /// Held exclusively: the nets of the driver's flat net, then the instance.
-    excl: Vec<u32>,
-    /// The design nets of the flat net.
-    own: Vec<u32>,
-    /// The nets the move reads (input nets), not held.
-    reads: Vec<u32>,
-    /// The edit of a split: the plan and the area of its buffer in um^2.
-    split: Option<(BufferPlan, f64)>,
-    /// The swap of two input pins.
-    swap: Option<SwapPlan>,
-}
-
-/// The result of the proposals of a round.
-struct Proposed {
-    /// The fixes the marked instances stopped.
-    blocked: sc_opt::Blocked,
-    moves: Vec<(ResizePlan, Dir, f64)>,
-    /// The splits of the load of a driver, in net order, with the area of the buffer.
-    splits: Vec<(BufferPlan, f64)>,
-    /// The swaps of input pins.
-    swaps: Vec<SwapPlan>,
-    endpoints: u64,
-    stages: u64,
-    with_candidate: u64,
-    left: LeftOut,
-    /// The pins with an SDC limit the index of the round visited.
-    limit_pins: u64,
-}
-
-/// Keeps the winners, in key order, that do not read a net that an earlier one holds as its own
-/// and do not hold one that an earlier one reads. Resizes that load the same input net may share
-/// it only while the load share and the slew share of its limits, each the share the net uses now
-/// plus the rises of the kept resizes, stay within 1 ([`sc_opt::setup::FanLoad`], the two kept
-/// apart: the largest of them is not additive). Each resize was judged alone against the net as
-/// it is now, so several larger input pins on one net could break its limits together. A rise
-/// of 0 is never refused.
-fn drop_read_conflicts(won: Vec<Prop>) -> Vec<Prop> {
-    let mut owned: BTreeSet<u32> = BTreeSet::new();
-    let mut read: BTreeSet<u32> = BTreeSet::new();
-    // The load and slew shares of the limits of each input net (by the handle of its driver)
-    // that the kept moves use.
-    let mut used: BTreeMap<u32, (f64, f64)> = BTreeMap::new();
-    let mut out = Vec::new();
-    for p in won {
-        if p.reads.iter().any(|n| owned.contains(n)) || p.own.iter().any(|n| read.contains(n)) {
-            continue;
-        }
-        let over = |f: &sc_opt::setup::FanLoad| {
-            used.get(&f.driver).is_some_and(|&(cap, slew)| {
-                (f.rise_cap() > 0.0 && cap + f.rise_cap() > 1.0)
-                    || (f.rise_slew() > 0.0 && slew + f.rise_slew() > 1.0)
-            })
-        };
-        if p.cand.fanin.iter().any(over) {
-            continue;
-        }
-        for f in &p.cand.fanin {
-            let (cap, slew) = used
-                .get(&f.driver)
-                .copied()
-                .unwrap_or((f.before.cap, f.before.slew));
-            used.insert(f.driver, (cap + f.rise_cap(), slew + f.rise_slew()));
-        }
-        owned.extend(p.own.iter().copied());
-        read.extend(p.reads.iter().copied());
-        out.push(p);
-    }
-    out
-}
-
-/// The proposals of a round.
-#[allow(clippy::too_many_lines, reason = "the steps of a proposal in order")]
-fn propose(
-    ctx: &mut Ctx,
-    tr: TimingReady<'_>,
-    snap: &Snapshot,
-    at: &dyn sc_db::PlacementView,
-    rd_in: &RoundState<'_>,
-    inp: &RoundIn<'_>,
-) -> Result<Proposed, Diagnostic> {
-    let RoundState {
-        phase,
-        below,
-        dirs,
-        only,
-        swapped: done_swaps,
-        marks,
-    } = *rd_in;
-    let design = &snap.design;
-    let Some(libs) = design.libs.as_deref() else {
-        return Err(Diagnostic::new(
-            sc_timing::codes::NO_LIBRARY,
-            "the design has no library set",
-        ));
-    };
-    let sel: Vec<usize> = match only {
-        Some(e) => vec![e],
-        None => below.iter().map(|&(e, _)| e).collect(),
-    };
-    let paths_phase = ctx.env.live.phase("paths");
-    let paths = tr.worst_paths(&sel, El::Late)?;
-    drop(paths_phase);
-    let basis = Basis::new(tr, design, libs, at, inp.fallback, inp.sequential)?;
-    let limit_pins = basis.ix.visited();
-    let rd = basis.reader();
-    // The stages, a stage once, on the worst path that has it.
-    let pvs: Vec<Vec<sc_timing::types::VertexId>> = paths
-        .iter()
-        .map(|p| p.as_ref().map(pins).unwrap_or_default())
-        .collect();
-    let pes: Vec<Vec<usize>> = paths
-        .iter()
-        .map(|p| p.as_ref().map(edges).unwrap_or_default())
-        .collect();
-    let mut seen: BTreeSet<u32> = BTreeSet::new();
-    let mut work: Vec<(usize, Req)> = Vec::new();
-    for (pi, pv) in pvs.iter().enumerate() {
-        for rq in rd.new_requests(pv, &mut seen) {
-            work.push((pi, rq));
-        }
-    }
-    let model = basis.model()?;
-    let stages_phase = ctx.env.live.phase("stages");
-    let n_nets = design.nets.len() as usize;
-    // The moves that rewire the net of a driver are made by the passes of the worst-slack phase
-    // only: a failed batch of the total phase is halved by its resizes.
-    let rewire = phase == Phase::Wns;
-    let (bufs, widths) = buffer_set(tr.timer(), libs, inp.buffers);
-    let sin = StageIn {
-        rd: &rd,
-        model: &model,
-        sizes: inp.sizes,
-        bufs: if rewire { &bufs } else { &[] },
-        widths: &widths,
-        dirs,
-        limit_share: inp.limit_share,
-        site_um2: inp.site_um2,
-        swapped: (rewire && inp.swap).then_some(done_swaps),
-    };
-    let items = try_map(&work, |i, &(pi, rq)| {
-        let Some(path) = paths[pi].as_ref() else {
-            return Ok((Some(Class::Data), None));
-        };
-        let id = u32::try_from(i).unwrap_or(u32::MAX);
-        match stage_moves(&sin, id, path, &pvs[pi], &pes[pi], rq)? {
-            Read::Left(c) => Ok((Some(c), None)),
-            Read::Shape => Ok((None, None)),
-            Read::Stage(m) => {
-                let StageMoves {
-                    stage,
-                    extra,
-                    candidates,
-                    swap: pin_trade,
-                } = *m;
-                // The best candidate that can be made: a split only moves pins that sit on the
-                // net of the driver in the module of that net.
-                let mut split = None;
-                let found = candidates.into_iter().find(|c| match &c.mv {
-                    Move::Resize { .. } | Move::Swap { .. } => true,
-                    Move::Split {
-                        buffer, sinks, at, ..
-                    } => {
-                        split = split_plan(design, &stage, &extra, sinks, *buffer, *at).map(|p| {
-                            let area = bufs
-                                .iter()
-                                .find(|b| b.cell == *buffer)
-                                .map_or(0.0, |b| b.area);
-                            (p, area)
-                        });
-                        split.is_some()
-                    }
-                });
-                let (cand, trade) = match (found, pin_trade) {
-                    (Some(best), Some((by_swap, plan))) if by_swap.gain_fs > best.gain_fs => {
-                        (by_swap, Some(plan))
-                    }
-                    (Some(best), _) => (best, None),
-                    (None, Some((by_swap, plan))) => (by_swap, Some(plan)),
-                    (None, None) => return Ok((Some(Class::Data), None)),
-                };
-                if trade.is_some() {
-                    split = None;
-                }
-                let inst = match cand.mv {
-                    Move::Resize { inst, .. }
-                    | Move::Split { inst, .. }
-                    | Move::Swap { inst, .. } => inst,
-                };
-                let mut own: Vec<u32> = rd
-                    .tr
-                    .design_nets(extra.flat)
-                    .iter()
-                    .map(|n| n.raw())
-                    .collect();
-                if let Some(sp) = &trade {
-                    // The sink lists of both input nets change.
-                    for ip in extra
-                        .in_pins
-                        .iter()
-                        .filter(|p| p.pin == sp.pin_a || p.pin == sp.pin_b)
-                    {
-                        own.extend(rd.tr.design_nets(ip.flat).iter().map(|n| n.raw()));
-                    }
-                }
-                own.sort_unstable();
-                own.dedup();
-                let mut reads: Vec<u32> = Vec::new();
-                for &f in &extra.in_flats {
-                    if f != extra.flat {
-                        reads.extend(rd.tr.design_nets(f).iter().map(|n| n.raw()));
-                    }
-                }
-                reads.sort_unstable();
-                reads.dedup();
-                reads.retain(|n| own.binary_search(n).is_err());
-                let mut excl = own.clone();
-                excl.push(
-                    u32::try_from(n_nets)
-                        .unwrap_or(u32::MAX)
-                        .saturating_add(inst.raw()),
-                );
-                Ok((
-                    Some(Class::Data),
-                    Some((
-                        pi,
-                        rq.output,
-                        Prop {
-                            cand,
-                            excl,
-                            own,
-                            reads,
-                            split,
-                            swap: trade,
-                        },
-                    )),
-                ))
-            }
-        }
-    })?;
-    drop(stages_phase);
-    let mut left = LeftOut::default();
-    let mut by_path: Vec<Vec<(usize, Prop)>> = (0..paths.len()).map(|_| Vec::new()).collect();
-    let mut with_candidate = 0_u64;
-    for (class, prop) in items {
-        match class {
-            Some(Class::Clock) => left.clock += 1,
-            Some(Class::Sequential) => left.sequential += 1,
-            Some(Class::Fixed) => left.fixed += 1,
-            Some(Class::Port) | None => left.shape += 1,
-            Some(Class::Data) => {}
-        }
-        if let Some((pi, pos, p)) = prop {
-            with_candidate += 1;
-            by_path[pi].push((pos, p));
-        }
-    }
-    let resolve = ctx.env.live.phase("resolve");
-    let mut keyed: Vec<(CommitKey, Prop)> = Vec::new();
-    for (pi, mut v) in by_path.into_iter().enumerate() {
-        v.sort_by(|a, b| rank(&a.1.cand, &b.1.cand).then(a.0.cmp(&b.0)));
-        v.truncate(MOVES_PER_PATH);
-        let Some(path) = paths[pi].as_ref() else {
-            continue;
-        };
-        #[allow(clippy::cast_possible_truncation, reason = "a ps slack in fs, finite")]
-        let priority = (path.slack * 1000.0).round() as i64;
-        for (pos, p) in v {
-            keyed.push((
-                CommitKey {
-                    priority,
-                    id: ((sel[pi] as u64) << 32) | pos as u64,
-                },
-                p,
-            ));
-        }
-    }
-    let resources = n_nets + design.insts.len() as usize;
-    let won = commit_round(keyed, resources, |p| p.excl.as_slice())?.won;
-    drop(resolve);
-    let won = drop_read_conflicts(won);
-    let mut moves = Vec::with_capacity(won.len());
-    let mut blocked = sc_opt::Blocked::default();
-    let mut splits: Vec<(BufferPlan, f64)> = Vec::new();
-    let mut swaps: Vec<SwapPlan> = Vec::new();
-    // A rewiring move that changes a marked net is left out: the nets of a swap, the nets of a
-    // split and the nets its sinks leave. A marked instance stays as it is when its pin moves.
-    let mut guard = sc_opt::Guard::new(design, marks);
-    for p in won {
-        if let Some(sw) = p.swap {
-            if guard.net_free(sw.net_a, sc_opt::Fix::Swap)
-                & guard.net_free(sw.net_b, sc_opt::Fix::Swap)
-            {
-                swaps.push(sw);
-            }
-        } else if let Some(sp) = p.split {
-            if guard
-                .plans(std::slice::from_ref(&sp.0), sc_opt::Fix::Buffer)
-                .len()
-                == 1
-            {
-                splits.push(sp);
-            }
-        } else if let Move::Resize {
-            inst,
-            from,
-            to,
-            dir,
-        } = p.cand.mv
-        {
-            if marks.inst(inst) {
-                blocked.add(sc_opt::Object::Inst(inst), sc_opt::Fix::Resize);
-                continue;
-            }
-            let area = |c| libs.master(c).area_um2.unwrap_or(0.0);
-            moves.push((ResizePlan { inst, from, to }, dir, area(to) - area(from)));
-        }
-    }
-    blocked.merge(guard.finish());
-    moves.sort_by_key(|m| m.0.inst);
-    splits.sort_by_key(|s| s.0.net);
-    swaps.sort_by_key(|s| s.pin_a);
-    Ok(Proposed {
-        moves,
-        splits,
-        swaps,
-        endpoints: sel.len() as u64,
-        stages: work.len() as u64,
-        with_candidate,
-        left,
-        limit_pins,
-        blocked,
-    })
-}
-
-/// The edit of a round: the resizes in one transaction after the independent check. Returns the
-/// epoch of the commit and the buffers the splits inserted, in creation order.
-fn edit(
-    ctx: &mut Ctx,
-    hs: &mut HierState,
-    snap: &Snapshot,
-    plans: &[ResizePlan],
-    splits: &[BufferPlan],
-    swaps: &[SwapPlan],
-    round: u32,
-) -> Result<(Epoch, Vec<InstId>), Diagnostic> {
-    let design = &snap.design;
-    let Some(libs) = design.libs.as_deref() else {
-        return Err(Diagnostic::new(
-            sc_timing::codes::NO_LIBRARY,
-            "the design has no library set",
-        ));
-    };
-    let hier = hs.get(snap.epoch, design, libs)?;
-    let work = hier.index().work();
-    hs.record(&mut ctx.env, "opt.repair_timing", round, work);
-    let mut names = if splits.is_empty() {
-        Names::none()
-    } else {
-        let modules: Vec<sc_core::id::ModuleId> =
-            splits.iter().flat_map(|p| p.nets.iter().copied()).collect();
-        Names::scan(design, &modules)
-    };
-    let mut txn = ctx.db.begin();
-    let buffers: Vec<InstId> = match super::repair::apply_placed(
-        &mut txn,
-        libs,
-        &mut names,
-        splits,
-        plans,
-        true,
-        false,
-        &hs.known_marks(),
-    ) {
-        Ok(applied) => applied.buffers.iter().map(|b| b.0).collect(),
-        Err(e) => {
-            drop(txn);
-            return Err(e);
-        }
-    };
-    // The pins of a swap trade their nets. The independent check of the edit reads the swap from
-    // the operation log (check g: the same instance, symmetric pins by the Liberty function), so
-    // every edit is verified when `run.self_check` is on.
-    for sw in swaps {
-        let r = txn
-            .connect(sw.pin_a, Some(sw.net_b))
-            .and_then(|()| txn.connect(sw.pin_b, Some(sw.net_a)));
-        if let Err(e) = r {
-            drop(txn);
-            return Err(e.into());
-        }
-    }
-    if let Err(e) = super::verify_edit(&ctx.env, &hier, &txn) {
-        drop(txn);
-        return Err(e);
-    }
-    let delta = HierDelta::of(design, txn.design(), txn.ops());
-    let change = txn.commit("opt.repair_timing");
-    hs.commit = Some((snap.epoch, change.epoch, delta));
-    hs.keep(hier, snap.epoch);
-    Ok((change.epoch, buffers))
-}
-
-/// Takes the last commit back. A commit that added buffers or moved pins (read from its own
-/// operations before the undo) leaves the index to be built again at the next use; the resizes
-/// change no pin of the hierarchy index, so after them the index goes on to the epoch of the
-/// undo. `at` is the epoch of the design the commit made.
-fn undo_round(ctx: &mut Ctx, hs: &mut HierState, at: Epoch) -> Result<(), Diagnostic> {
-    let pins_moved = ctx.db.history().last().is_some_and(|g| {
-        let d = sc_opt::HierDelta::of(&g.before, &g.after, Some(&g.ops));
-        d != sc_opt::HierDelta::default()
-    });
-    let change = ctx.db.undo().map_err(|e| {
-        Diagnostic::new(
-            TIMING_UNDO,
-            format!("a round of the timing repair could not be taken back: {e}"),
-        )
-    })?;
-    ctx.db.discard_redo();
-    if pins_moved {
-        hs.reset();
-        return Ok(());
-    }
-    let snap = ctx.db.snapshot();
-    if let Some(libs) = snap.design.libs.as_deref() {
-        let hier = hs.get(at, &snap.design, libs)?;
-        hs.commit = Some((at, change.epoch, HierDelta::default()));
-        hs.keep(hier, at);
-    }
-    Ok(())
-}
-
-/// Whether the state of the passes of a switch of the target endpoint is put back to the best
-/// state of the endpoint before: passes were kept after it and the worst slack is lower now.
-fn switch_puts_back(
-    now_wns: Option<i64>,
-    best_wns: Option<i64>,
-    kept: usize,
-    best_kept: usize,
-) -> bool {
-    kept > best_kept && now_wns.unwrap_or(i64::MAX) < best_wns.unwrap_or(i64::MAX)
-}
-
-/// The parts of a batch of the total phase that failed as a whole and are still to be judged.
-/// Every judgement counts against the bound, the failed and the kept ones.
-struct Halving<T> {
-    /// The most judgements the batch takes ([`max_judged`]).
-    cap: u32,
-    /// The judgements made so far, the whole batch included.
-    judged: u32,
-    /// The parts to judge, the next one last.
-    chunks: Vec<Vec<T>>,
-}
-
-impl<T> Default for Halving<T> {
-    fn default() -> Self {
-        Self {
-            cap: 0,
-            judged: 0,
-            chunks: Vec::new(),
-        }
-    }
-}
-
-impl<T: Clone> Halving<T> {
-    /// A new batch of `n` moves.
-    fn start(&mut self, n: usize) {
-        self.cap = max_judged(n);
-        self.judged = 0;
-        self.chunks.clear();
-    }
-
-    /// The next part of the batch, if one is left.
-    fn next(&mut self) -> Option<Vec<T>> {
-        self.chunks.pop()
-    }
-
-    /// One judgement of `moves` (the whole batch or a part): a part that failed and has more
-    /// than one move is split in halves to judge, while the bound allows; at the bound the
-    /// parts left are dropped.
-    fn record(&mut self, moves: &[T], kept: bool, split: bool) {
-        self.judged += 1;
-        if !kept && split && moves.len() > 1 && self.judged < self.cap {
-            let mut first = moves.to_vec();
-            let second = first.split_off(first.len() / 2);
-            self.chunks.push(second);
-            self.chunks.push(first);
-        }
-        if self.judged >= self.cap {
-            self.chunks.clear();
-        }
-    }
-}
-
-/// The most judgements one batch of `n` moves of the total phase takes: the whole batch and the
-/// parts it is halved into. Finding one move that makes a batch fail takes the two halves of a
-/// level, once per level of the halving: `2 * ceil(log2(n)) + 1` judgements. A batch with more
-/// bad moves than that keeps the good parts found so far and drops the rest of it.
-fn max_judged(n: usize) -> u32 {
-    2 * n.max(1).next_power_of_two().trailing_zeros() + 1
-}
-
-/// The best state of the endpoint of the worst-slack phase: its figures, its slack and the kept
-/// rounds that made it.
-struct Best {
-    fp: Fp,
-    ep: f64,
-    kept_len: usize,
-}
-
-/// The slack of endpoint `e` in `below` (worst first); endpoints not in it are at or above the
-/// margin.
-fn slack_of(below: &[(usize, f64)], e: usize) -> f64 {
-    below
-        .iter()
-        .find(|b| b.0 == e)
-        .map_or(f64::INFINITY, |b| b.1)
-}
-
-/// What the kept rounds changed: the state a command derives from them.
-struct Tally {
-    changed: BTreeSet<InstId>,
-    dirs: Dirs,
-}
-
-/// The changed instances of all kept rounds and the directions of those from `dirs_from` on (the
-/// rounds of the cycle that is running: a cycle starts with no direction recorded).
-fn tally_of(kept: &[Kept], dirs_from: usize) -> Tally {
-    let mut t = Tally {
-        changed: BTreeSet::new(),
-        dirs: Dirs::new(),
-    };
-    for (i, k) in kept.iter().enumerate() {
-        for (plan, dir, _) in &k.moves {
-            if i >= dirs_from {
-                t.dirs.record(plan.inst, *dir);
-            }
-            t.changed.insert(plan.inst);
-        }
-        t.changed.extend(k.buffers.iter().copied());
-    }
-    t
-}
-
-/// Puts the design back to its first `to` kept rounds (the commits after `base` are the kept
-/// rounds): the later rounds are taken back, newest first, and their rows say so. The counters
-/// of the output follow the rounds that stay.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the state of the passes it puts back"
-)]
-fn put_back_to(
-    ctx: &mut Ctx,
-    hs: &mut HierState,
-    commits: &mut u32,
-    base: u32,
-    kept: &mut Vec<Kept>,
-    out: &mut RepairTimingOut,
-    to: usize,
-    dirs_from: usize,
-    placer: Option<&mut PassPlacer>,
-) -> Result<Tally, Diagnostic> {
-    roll_to(
-        ctx,
-        hs,
-        commits,
-        base.saturating_add(commits_of(&kept[..to])),
-    )?;
-    if let Some(pl) = placer {
-        let gone: Vec<InstId> = kept[to..]
-            .iter()
-            .flat_map(|k| k.buffers.iter().copied())
-            .collect();
-        pl.remove(&gone);
-        let back: Vec<InstId> = kept[to..]
-            .iter()
-            .flat_map(|k| {
-                k.moves
-                    .iter()
-                    .map(|m| m.0.inst)
-                    .chain(k.placed.iter().map(|c| c.inst))
-            })
-            .collect();
-        pl.refresh(&ctx.db, &back)?;
-    }
-    for k in &kept[to..] {
-        out.rounds[k.row].kept = false;
-        out.rounds[k.row].restored = true;
-    }
-    out.undone_rounds += (kept.len() - to) as u64;
-    kept.truncate(to);
-    out.kept_rounds = to as u64;
-    let t = tally_of(kept, dirs_from);
-    out.upsized = 0;
-    out.downsized = 0;
-    out.area_delta_um2 = 0.0;
-    out.split_loads = 0;
-    out.swapped_pins = 0;
-    for k in kept.iter() {
-        out.area_delta_um2 += k.extra_area;
-        out.split_loads += k.splits;
-        out.swapped_pins += k.swaps;
-        for (_, dir, area) in &k.moves {
-            match dir {
-                Dir::Up => out.upsized += 1,
-                Dir::Down => out.downsized += 1,
-            }
-            out.area_delta_um2 += area;
-        }
-    }
-    Ok(t)
-}
-
 /// What the bounded placement of the changed cells did.
 struct Bounded {
     /// The first placement.
@@ -1503,7 +1028,7 @@ fn place_bounded(
             reverted_from.push(inst);
         }
         if !plans.is_empty() {
-            edit(ctx, hs, &snap, &plans, &[], &[], round)?;
+            revert_edit(ctx, hs, &snap, &plans, round)?;
             *commits += 1;
         }
         let mut t = ctx.db.begin();
@@ -1554,31 +1079,6 @@ fn place_bounded(
     }
 }
 
-#[allow(clippy::too_many_lines, reason = "the rounds of the command in order")]
-/// A round kept by its own figures: what is needed to take it back and to put it again.
-struct Kept {
-    /// The moves, in plan order.
-    moves: Vec<(ResizePlan, Dir, f64)>,
-    /// Its row in `RepairTimingOut::rounds`.
-    row: usize,
-    /// The area of the buffers of its splits in um^2.
-    extra_area: f64,
-    /// Its splits.
-    splits: u64,
-    /// Its swaps.
-    swaps: u64,
-    /// The instances whose pins it swapped: an instance is swapped once while the pass is kept.
-    swap_insts: Vec<InstId>,
-    /// Its commits: the edit, and the placement of its cells when the pass placed them and one
-    /// moved.
-    commits: u32,
-    /// The cells its placement moved (the resized cells and their neighbours), from where to
-    /// where; empty when the pass placed nothing.
-    placed: Vec<Moved>,
-    /// The buffers its splits inserted: objects of the placement model while the pass is kept.
-    buffers: Vec<InstId>,
-}
-
 /// The result of [`bisect_prefix`].
 #[derive(Debug, PartialEq, Eq)]
 struct Prefix {
@@ -1626,1021 +1126,6 @@ fn bisect_prefix<E>(k: usize, mut ok: impl FnMut(usize) -> Result<bool, E>) -> R
     })
 }
 
-/// The commits of the kept rounds `kept`.
-fn commits_of(kept: &[Kept]) -> u32 {
-    kept.iter().map(|k| k.commits).sum()
-}
-
-/// Takes the last commits back until `commits` is `target`.
-fn roll_to(
-    ctx: &mut Ctx,
-    hs: &mut HierState,
-    commits: &mut u32,
-    target: u32,
-) -> Result<(), Diagnostic> {
-    while *commits > target {
-        let at = ctx.db.snapshot().epoch;
-        undo_round(ctx, hs, at)?;
-        *commits -= 1;
-    }
-    Ok(())
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "the rounds and the placement of the changed cells in order"
-)]
-fn body(
-    ctx: &mut Ctx,
-    an: &mut sc_kernel::Analyses,
-    p: &RepairTimingParams,
-    commits: &mut u32,
-) -> Result<RepairTimingOut, Diagnostic> {
-    let ok = OptKnobs::from_values(&ctx.env.knobs)?;
-    let bk = OptBufferKnobs::from_values(&ctx.env.knobs)?;
-    let rk = OptRepairTimingKnobs::from_values(&ctx.env.knobs)?;
-    let ripple = check_ripple(rk.ripple_ps)?;
-    let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
-    let wk = WireKnobs::from_values(&ctx.env.knobs)?;
-    let hk = HfnKnobs::from_values(&ctx.env.knobs)?;
-    let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
-        Ok(d) => d,
-        Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),
-    };
-    let snap0 = ctx.db.snapshot();
-    let Some(libs0) = snap0.design.libs.as_deref() else {
-        return Err(Diagnostic::new(
-            sc_timing::codes::NO_LIBRARY,
-            "the design has no library set",
-        ));
-    };
-    let sizes = Sizes::new(libs0, |n| dont_use.matches(n));
-    let site = site_area(libs0, ": the area of a move is counted in sites")?;
-    let fallback = (ok.max_fanout > 0).then(|| {
-        #[allow(clippy::cast_precision_loss, reason = "a limit")]
-        let v = ok.max_fanout as f64;
-        v
-    });
-    let cfg = Rules {
-        fanout_fallback: fallback,
-        margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
-    };
-    // With `legalize_changed` the buffer of a split is an object of the placement model of the
-    // passes, placed with the resized cells of its pass.
-    let split_ids: Vec<LibCellId> = if rk.split_load {
-        match usable_buffers(libs0, &ok.buffers, &dont_use) {
-            Ok(ids) => ids,
-            Err(diags) => return Err(fail(ctx, diags, "choosing the buffers")),
-        }
-    } else {
-        Vec::new()
-    };
-    let inp = RoundIn {
-        margin: rk.setup_margin,
-        sizes: &sizes,
-        limit_share: bk.limit_share,
-        site_um2: site,
-        fallback,
-        buffers: &split_ids,
-        swap: rk.swap_pins,
-        sequential: rk.size_sequential,
-    };
-    let passes = u32::try_from(rk.passes).unwrap_or(u32::MAX);
-    let stage_budget = u32::try_from(rk.stage_budget).unwrap_or(u32::MAX);
-    let patience = u32::try_from(rk.endpoint_patience).unwrap_or(u32::MAX);
-    let total_patience = u32::try_from(rk.total_patience).unwrap_or(u32::MAX);
-    let mut timers = an.lease::<Timing>(
-        &ctx.db,
-        &mut ctx.env,
-        (),
-        TimingKey {
-            tk: tk.clone(),
-            wk: wk.clone(),
-            bound: u32::try_from(hk.threshold).unwrap_or(u32::MAX),
-            per_call: false,
-        },
-    )?;
-    let mut hs = an.lease::<HierState>(&ctx.db, &mut ctx.env, (), false)?;
-    let mut dirs = Dirs::new();
-    let mut changed: BTreeSet<InstId> = BTreeSet::new();
-    // The rounds kept by their own figures, in order.
-    let mut kept: Vec<Kept> = Vec::new();
-    let mut out = RepairTimingOut {
-        start: Figures {
-            setup_wns_ps: None,
-            setup_tns_ps: 0.0,
-            violating: 0,
-            hold_wns_ps: None,
-            hold_tns_ps: 0.0,
-        },
-        end: Figures {
-            setup_wns_ps: None,
-            setup_tns_ps: 0.0,
-            violating: 0,
-            hold_wns_ps: None,
-            hold_tns_ps: 0.0,
-        },
-        after_placement: None,
-        rounds: Vec::new(),
-        kept_rounds: 0,
-        undone_rounds: 0,
-        upsized: 0,
-        downsized: 0,
-        split_loads: 0,
-        swapped_pins: 0,
-        area_delta_um2: 0.0,
-        stop: Stop::Clean,
-        left_out: LeftOut::default(),
-        undone: false,
-        legalized: None,
-        placed_first: None,
-        after_rounds: None,
-        placement_loss_wns_ps: None,
-        placement_loss_tns_ps: 0.0,
-        reverted: 0,
-        placement_hold_endpoints: 0,
-        placement_hold_worst_ps: None,
-        placement_kept_rounds: None,
-        placements_tried: 0,
-        hold: None,
-    };
-    let mut phase = Phase::Wns;
-    let mut stale = 0_u32;
-    // A cycle is the worst-slack phase and the total phase. The figures at its start, how the
-    // total phase ended (read at the top of the loop, which decides on a next cycle) and the
-    // cycles made.
-    let mut cycle_start: Option<Fp> = None;
-    let mut cycle_end: Option<(Stop, &'static str)> = None;
-    let mut cycles = 1_u32;
-    // The first kept round of the running cycle.
-    let mut cycle_kept0 = 0_usize;
-    // The margin the loop works to: 0 until no endpoint is below zero, then `inp.margin`.
-    let mut margin = 0.0_f64;
-    let mut start: Option<Fp> = None;
-    // The hold slack of each endpoint at the start of the command.
-    let mut hold0: Vec<(usize, f64)> = Vec::new();
-    let mut rows = Rows::new(sc_api::progress::timing_repair_iter(), passes);
-    let stop_code: &'static str;
-    let mut round = 0_u32;
-    let mut first = true;
-    // The commits before the first pass: the kept rounds are the commits after them.
-    let base = *commits;
-    // With `legalize_changed` each pass places the cells it resized on one model of the design,
-    // so the pass is judged on the placement it keeps.
-    let mut placer = if p.legalize_changed {
-        Some(an.lease::<PassPlacer>(&ctx.db, &mut ctx.env, "opt.repair_timing", ())?)
-    } else {
-        None
-    };
-    let mut placements = 0_u64;
-    // The worst-slack phase: one endpoint at a time, worst first, in passes of a few moves each.
-    // The passes are a chain (each reads the design the one before made), so they are serial,
-    // like the passes of the published method; the work inside a pass (paths, stages, candidates)
-    // is parallel.
-    // The endpoint of the worst-slack phase and the endpoints given up, by the key of the
-    // endpoint (`ep_key`), which holds from one pass to the next.
-    let mut target: Option<usize> = None;
-    let mut closed: BTreeSet<usize> = BTreeSet::new();
-    let mut nonimp = 0_u32;
-    let mut best: Option<Best> = None;
-    // The passes left to the phase, set from the stages of its first path.
-    let mut wns_left: Option<u32> = None;
-    let mut given_up = [0_u64; 2];
-    // The total phase: the parts of a batch that did not hold up as a whole, and whether a part
-    // of the batch was kept.
-    let mut halving: Halving<(ResizePlan, Dir, f64)> = Halving::default();
-    let mut batch_kept = false;
-    let mut pass_limit = false;
-    loop {
-        round += 1;
-        let live = ctx.env.live.phase("repair");
-        ctx.env
-            .live
-            .progress(u64::from(round), u64::from(passes) + 1);
-        let snap = ctx.db.snapshot();
-        let committed = DesignPlacement::of(ctx.db.id(), &snap);
-        let timing = ctx.env.live.phase("timing");
-        let update = ctx.env.live.phase("update");
-        let (tm_view, notes) = timers.placed(&ctx.db, &committed, cfg, &ctx.env.job)?;
-        let tm = tm_view.timer();
-        let guard = tm.timing_ready(sc_timing::Scenario(0))?;
-        let tr = guard.ready();
-        drop(update);
-        let (f0, below) = read_figures(tr, margin)?;
-        let bk: Vec<usize> = below.iter().map(|b| ep_key(tr, b.0)).collect();
-        drop(timing);
-        if first {
-            for n in notes {
-                ctx.env.emit(n);
-            }
-            start = Some(f0);
-            hold0 = hold_base(&keyed(tr, &tr.violating_endpoints(El::Early)));
-            out.start = f0.out();
-            rows.bins = bins_of(tr, El::Late);
-        }
-        out.end = f0.out();
-        if below.is_empty() && margin < inp.margin {
-            // No endpoint is below zero: the second stage works to the margin. The state of the
-            // phases was made against the figures of margin 0 and starts again.
-            margin = inp.margin;
-            phase = Phase::Wns;
-            stale = 0;
-            target = None;
-            closed.clear();
-            nonimp = 0;
-            best = None;
-            wns_left = None;
-            halving = Halving::default();
-            batch_kept = false;
-            // The figures of a cycle are those of one margin.
-            cycle_start = None;
-            cycle_end = None;
-            // The read is not a pass: it has no row and no number.
-            round -= 1;
-            continue;
-        }
-        if below.is_empty() {
-            out.stop = Stop::Clean;
-            stop_code = "met";
-            break;
-        }
-        let begin = *cycle_start.get_or_insert(f0);
-        if let Some((stop, code)) = cycle_end.take() {
-            // The total phase ended: this read is not a pass. Another cycle starts when this one
-            // gained and the passes allow one; the state of the phases starts again, as at the
-            // switch of the margin, and the design stays as it is.
-            round -= 1;
-            if cycle_continues(&begin, &f0) && round < passes {
-                cycles += 1;
-                ctx.env.emit(Diagnostic::new(
-                    CYCLE_RESTART,
-                    format!(
-                        "cycle {} ended after {round} passes with the setup worst slack {:?} -> \
-                         {:?} ps and the total {} -> {} ps: cycle {} starts",
-                        cycles - 1,
-                        begin.out().setup_wns_ps,
-                        f0.out().setup_wns_ps,
-                        begin.out().setup_tns_ps,
-                        f0.out().setup_tns_ps,
-                        cycles
-                    ),
-                ));
-                cycle_start = Some(f0);
-                phase = Phase::Wns;
-                stale = 0;
-                target = None;
-                closed.clear();
-                nonimp = 0;
-                best = None;
-                wns_left = None;
-                halving = Halving::default();
-                batch_kept = false;
-                // The directions and the swapped pins are those of the cycle: it starts with
-                // none, and every cycle gains by the figures, so the cycles end.
-                dirs = Dirs::new();
-                cycle_kept0 = kept.len();
-                continue;
-            }
-            if cycle_continues(&begin, &f0) {
-                // The cycle gained and the passes are spent: the pass limit ended the command.
-                out.stop = Stop::RoundLimit;
-                stop_code = "limit";
-                pass_limit = true;
-                break;
-            }
-            if cycles > 1 && kept.len() > cycle_kept0 {
-                // The last cycle gained nothing: its passes go and the design is as it was
-                // at its start (the first cycle keeps what it made, as the command always did).
-                let t = put_back_to(
-                    ctx,
-                    &mut hs,
-                    commits,
-                    base,
-                    &mut kept,
-                    &mut out,
-                    cycle_kept0,
-                    cycle_kept0,
-                    placer.as_deref_mut(),
-                )?;
-                changed = t.changed;
-                out.end = begin.out();
-            }
-            out.stop = stop;
-            stop_code = code;
-            break;
-        }
-        if round > passes {
-            out.stop = Stop::RoundLimit;
-            stop_code = "limit";
-            // The note comes after the put back of the best state, with the figures of the end.
-            pass_limit = true;
-            break;
-        }
-        if first {
-            rows.area0 = design_area(&snap)?;
-            let g = f0.out();
-            rows.row(
-                &ctx.env.live,
-                0,
-                &Round {
-                    accepted: 0,
-                    rejected: 0,
-                    wns_ps: g.setup_wns_ps,
-                    tns_ps: g.setup_tns_ps,
-                    violators: g.violating,
-                    area_added_um2: 0.0,
-                    moves: &[0, 0],
-                },
-            );
-        }
-        let marks = hs.marks(|| tr.timer().dont_touch());
-        first = false;
-        // The endpoint of the pass: the one of the pass before while it is below the margin and
-        // not given up, else the worst one that is not given up. A new endpoint starts from the
-        // state as it is.
-        let mut only: Option<usize> = None;
-        if phase == Phase::Wns {
-            let sticky = target.filter(|t| !closed.contains(t) && bk.contains(t));
-            let want: Option<(usize, usize)> = if wns_left == Some(0) {
-                None
-            } else {
-                let at = |k: usize| bk.iter().position(|x| *x == k).map(|p| (k, below[p].0));
-                sticky.and_then(at).or_else(|| {
-                    below
-                        .iter()
-                        .zip(&bk)
-                        .find(|(_, k)| !closed.contains(k))
-                        .map(|(b, k)| (*k, b.0))
-                })
-            };
-            if let Some((wk, w)) = want {
-                if target != Some(wk) {
-                    let prev = best.as_ref().map(|b| (b.fp, b.kept_len));
-                    if let Some((pfp, plen)) = prev
-                        && switch_puts_back(f0.wns, pfp.wns, kept.len(), plen)
-                    {
-                        // The passes since the best state took the target out of the way but
-                        // lowered the worst slack: they go, and the endpoint is given up.
-                        if let Some(t) = target.take() {
-                            closed.insert(t);
-                            given_up[0] += 1;
-                            ctx.env.emit(Diagnostic::new(
-                                ENDPOINT_GIVEN_UP,
-                                format!(
-                                    "endpoint {t} was given up: the passes after its best state \
-                                     lowered the worst slack to {:?} ps from {:?} ps",
-                                    f0.out().setup_wns_ps,
-                                    pfp.out().setup_wns_ps
-                                ),
-                            ));
-                        }
-                        let t = put_back_to(
-                            ctx,
-                            &mut hs,
-                            commits,
-                            base,
-                            &mut kept,
-                            &mut out,
-                            plen,
-                            cycle_kept0,
-                            placer.as_deref_mut(),
-                        )?;
-                        (changed, dirs) = (t.changed, t.dirs);
-                        drop(live);
-                        // Not a pass: the iteration count stays that of the passes made.
-                        round -= 1;
-                        continue;
-                    }
-                    target = Some(wk);
-                    nonimp = 0;
-                    best = Some(Best {
-                        fp: f0,
-                        ep: slack_of(&below, w),
-                        kept_len: kept.len(),
-                    });
-                }
-                only = Some(w);
-            } else {
-                // The phase is over: every endpoint is fixed or given up, or the budget is spent.
-                let put_back = best
-                    .take()
-                    .filter(|b| kept.len() > b.kept_len)
-                    .map(|b| b.kept_len);
-                target = None;
-                phase = Phase::Tns;
-                stale = 0;
-                ctx.env.emit(Diagnostic::new(
-                    WNS_PHASE_END,
-                    format!(
-                        "the wns phase ended after {} passes: {} endpoints were given up after \
-                         {patience} passes in a row without a gain, {} had no move left",
-                        round - 1,
-                        given_up[0],
-                        given_up[1]
-                    ),
-                ));
-                if let Some(to) = put_back {
-                    let t = put_back_to(
-                        ctx,
-                        &mut hs,
-                        commits,
-                        base,
-                        &mut kept,
-                        &mut out,
-                        to,
-                        cycle_kept0,
-                        placer.as_deref_mut(),
-                    )?;
-                    (changed, dirs) = (t.changed, t.dirs);
-                    drop(live);
-                    // Not a pass: the iteration count stays that of the passes made.
-                    round -= 1;
-                    continue;
-                }
-            }
-        }
-        // The instances swapped by the passes that are kept; a pass that was undone or put back
-        // gives its instances back.
-        let swapped: BTreeSet<InstId> = kept[cycle_kept0.min(kept.len())..]
-            .iter()
-            .flat_map(|k| k.swap_insts.iter().copied())
-            .collect();
-        let round_state = RoundState {
-            phase,
-            below: &below,
-            dirs: &dirs,
-            marks: &marks,
-            only,
-            swapped: &swapped,
-        };
-        let prop = if let Some(moves) = halving.next() {
-            Proposed {
-                moves,
-                splits: Vec::new(),
-                swaps: Vec::new(),
-                endpoints: 0,
-                stages: 0,
-                with_candidate: 0,
-                left: LeftOut::default(),
-                limit_pins: 0,
-                blocked: sc_opt::Blocked::default(),
-            }
-        } else {
-            let p = propose(ctx, tr, &snap, &committed, &round_state, &inp)?;
-            batch_kept = false;
-            halving.start(p.moves.len());
-            p
-        };
-        drop(guard);
-        hs.blocked.merge(prop.blocked.clone());
-        if phase == Phase::Wns && wns_left.is_none() {
-            // The budget follows the stages of the path, not the design.
-            wns_left = Some(
-                u32::try_from(prop.stages)
-                    .unwrap_or(u32::MAX)
-                    .saturating_mul(stage_budget),
-            );
-        }
-        if prop.moves.is_empty()
-            && prop.splits.is_empty()
-            && prop.swaps.is_empty()
-            && phase == Phase::Wns
-        {
-            // No move is left for this endpoint: it is given up, with its best state back.
-            given_up[1] += 1;
-            if let Some(t) = target.take() {
-                closed.insert(t);
-                ctx.env.emit(Diagnostic::new(
-                    ENDPOINT_GIVEN_UP,
-                    format!(
-                        "endpoint {t} was given up: no stage of its worst path has a move \
-                             left; slack {:.1} ps",
-                        bk.iter()
-                            .position(|x| *x == t)
-                            .map_or(f64::INFINITY, |i| below[i].1)
-                    ),
-                ));
-            }
-            let to = best.as_ref().map_or(kept.len(), |b| b.kept_len);
-            if kept.len() > to {
-                let t = put_back_to(
-                    ctx,
-                    &mut hs,
-                    commits,
-                    base,
-                    &mut kept,
-                    &mut out,
-                    to,
-                    cycle_kept0,
-                    placer.as_deref_mut(),
-                )?;
-                (changed, dirs) = (t.changed, t.dirs);
-            }
-            drop(live);
-            round -= 1;
-            continue;
-        }
-        out.left_out.clock += prop.left.clock;
-        out.left_out.sequential += prop.left.sequential;
-        out.left_out.fixed += prop.left.fixed;
-        out.left_out.shape += prop.left.shape;
-        count(ctx, round, "endpoints", prop.endpoints);
-        count(ctx, round, "stages", prop.stages);
-        count(ctx, round, "candidates", prop.with_candidate);
-        count(ctx, round, "moves", prop.moves.len() as u64);
-        count(ctx, round, "limit_pins", prop.limit_pins);
-        timers.record(&mut ctx.env, "opt.repair_timing.timer", round);
-        let mut ro = RoundOut {
-            phase: phase.name().to_owned(),
-            endpoints: prop.endpoints,
-            stages: prop.stages,
-            candidates: prop.with_candidate,
-            moves: (prop.moves.len() + prop.splits.len() + prop.swaps.len()) as u64,
-            kept: false,
-            restored: false,
-            hold_endpoints: 0,
-            hold_worst_ps: None,
-            setup_endpoints: 0,
-            setup_worst_ps: None,
-            dropped_by_placement: false,
-            before: f0.out(),
-            after: f0.out(),
-        };
-        if prop.moves.is_empty() && prop.splits.is_empty() && prop.swaps.is_empty() {
-            ctx.env.emit(Diagnostic::new(
-                TOTAL_NO_MOVE,
-                format!(
-                    "the {} phase found no move: {} stages read, {} with a candidate; left \
-                     out: {} clock, {} sequential, {} fixed, {} not described",
-                    phase.name(),
-                    prop.stages,
-                    prop.with_candidate,
-                    prop.left.clock,
-                    prop.left.sequential,
-                    prop.left.fixed,
-                    prop.left.shape
-                ),
-            ));
-            out.rounds.push(ro);
-            let g = f0.out();
-            rows.row(
-                &ctx.env.live,
-                round,
-                &Round {
-                    accepted: 0,
-                    rejected: 0,
-                    wns_ps: g.setup_wns_ps,
-                    tns_ps: g.setup_tns_ps,
-                    violators: g.violating,
-                    area_added_um2: out.area_delta_um2,
-                    moves: &[0, 0],
-                },
-            );
-            cycle_end = Some((Stop::NoGain, "no_move"));
-            continue;
-        }
-        // The edit and the judgement.
-        let edit_phase = ctx.env.live.phase("edit");
-        let plans: Vec<ResizePlan> = prop.moves.iter().map(|m| m.0).collect();
-        let split_plans: Vec<BufferPlan> = prop.splits.iter().map(|s| s.0.clone()).collect();
-        let (at, buffers) = edit(
-            ctx,
-            &mut hs,
-            &snap,
-            &plans,
-            &split_plans,
-            &prop.swaps,
-            round,
-        )?;
-        *commits += 1;
-        drop(edit_phase);
-        // The placement of the cells of the pass, before its judgement.
-        let mut pass_commits = 1_u32;
-        let mut pass_moves: Vec<Moved> = Vec::new();
-        let mut far = 0_u64;
-        if let Some(pl) = placer.as_deref_mut() {
-            let _lg = ctx.env.live.phase("legalize");
-            pl.add(&ctx.db, &buffers)?;
-            let cells: Vec<InstId> = plans
-                .iter()
-                .map(|m| m.inst)
-                .chain(buffers.iter().copied())
-                .collect();
-            let before = ctx.db.snapshot().epoch;
-            let r = pl.place(
-                &mut ctx.db,
-                &mut ctx.env,
-                &cells,
-                "opt.repair_timing place the cells of a pass",
-            )?;
-            placements += u64::from(!cells.is_empty());
-            if r.did {
-                *commits += 1;
-                pass_commits += 1;
-                // A placement moves no pin: the hierarchy index goes on to its epoch.
-                hs.advance(before, ctx.db.snapshot().epoch);
-            }
-            if rk.max_move_um > 0.0 {
-                #[allow(clippy::cast_possible_truncation, reason = "a bound in database units")]
-                let b = (rk.max_move_um * f64::from(pl.dbu_per_um())).round() as i64;
-                far = r
-                    .cells
-                    .iter()
-                    .filter(|c| c.dist() > b && !buffers.contains(&c.inst))
-                    .count() as u64;
-            }
-            pass_moves = r.touched_moves();
-        }
-        let sync = ctx.env.live.phase("sync");
-        let snap1 = ctx.db.snapshot();
-        let committed1 = DesignPlacement::of(ctx.db.id(), &snap1);
-        let update = ctx.env.live.phase("update");
-        let (tm_view, _) = timers.placed(&ctx.db, &committed1, cfg, &ctx.env.job)?;
-        let tm = tm_view.timer();
-        let guard = tm.timing_ready(sc_timing::Scenario(0))?;
-        let tr1 = guard.ready();
-        drop(update);
-        let (f1, below1) = read_figures(tr1, margin)?;
-        let harm = hold_harm(
-            &hold0,
-            &keyed(tr1, &tr1.violating_endpoints(El::Early)),
-            ripple,
-        );
-        let bk1: Vec<usize> = below1.iter().map(|b| ep_key(tr1, b.0)).collect();
-        let bins1 = bins_of(tr1, El::Late);
-        drop(guard);
-        drop(sync);
-        timers.record(&mut ctx.env, "opt.repair_timing.sync", round);
-        ro.after = f1.out();
-        let w = |f: &Fp| f.wns.unwrap_or(i64::MAX);
-        // The worst-slack phase keeps every pass without hold harm until the endpoint is given
-        // up (the best state comes back then); the total phase keeps a batch only when the
-        // total is better and the worst slack is not lower.
-        let ep1 = target
-            .and_then(|k| bk1.iter().position(|x| *x == k))
-            .map_or(f64::INFINITY, |p| below1[p].1);
-        let (keep, improved) = match phase {
-            // A pass whose placement moves a resized cell farther than the bound is undone.
-            _ if far > 0 => (false, false),
-            Phase::Wns => {
-                let better_ep = best.as_ref().is_none_or(|b| {
-                    w(&f1) >= w(&b.fp)
-                        && (ep1 > b.ep || (ep1.total_cmp(&b.ep).is_eq() && f1.tns > b.fp.tns))
-                });
-                (harm.endpoints == 0, harm.endpoints == 0 && better_ep)
-            }
-            Phase::Tns => {
-                let ok = total_keeps(&f1, &f0, harm.endpoints);
-                (ok, ok)
-            }
-        };
-        let up = prop.moves.iter().filter(|m| matches!(m.1, Dir::Up)).count();
-        let by_kind = [up, prop.moves.len() - up];
-        halving.record(&prop.moves, keep, phase == Phase::Tns);
-        if keep {
-            ro.kept = true;
-            out.kept_rounds += 1;
-            // The buffers of its splits are cells the command inserted.
-            changed.extend(buffers.iter().copied());
-            kept.push(Kept {
-                moves: prop.moves.clone(),
-                row: out.rounds.len(),
-                extra_area: prop.splits.iter().map(|s| s.1).sum(),
-                splits: prop.splits.len() as u64,
-                swaps: prop.swaps.len() as u64,
-                swap_insts: prop.swaps.iter().map(|s| s.inst).collect(),
-                commits: pass_commits,
-                placed: pass_moves,
-                buffers,
-            });
-            out.split_loads += prop.splits.len() as u64;
-            out.swapped_pins += prop.swaps.len() as u64;
-            out.area_delta_um2 += prop.splits.iter().map(|s| s.1).sum::<f64>();
-            for (plan, dir, area) in &prop.moves {
-                dirs.record(plan.inst, *dir);
-                changed.insert(plan.inst);
-                match dir {
-                    Dir::Up => out.upsized += 1,
-                    Dir::Down => out.downsized += 1,
-                }
-                out.area_delta_um2 += area;
-            }
-            out.end = f1.out();
-            out.rounds.push(ro);
-            rows.bins = bins1;
-            let g = f1.out();
-            rows.row(
-                &ctx.env.live,
-                round,
-                &Round {
-                    accepted: prop.moves.len(),
-                    rejected: 0,
-                    wns_ps: g.setup_wns_ps,
-                    tns_ps: g.setup_tns_ps,
-                    violators: g.violating,
-                    area_added_um2: out.area_delta_um2,
-                    moves: &by_kind,
-                },
-            );
-        } else {
-            let undo = ctx.env.live.phase("undo");
-            if pass_commits == 1 {
-                undo_round(ctx, &mut hs, at)?;
-                *commits -= 1;
-            } else {
-                roll_to(ctx, &mut hs, commits, *commits - pass_commits)?;
-            }
-            if let Some(pl) = placer.as_deref_mut() {
-                pl.remove(&buffers);
-                let back: Vec<InstId> = plans
-                    .iter()
-                    .map(|m| m.inst)
-                    .chain(pass_moves.iter().map(|c| c.inst))
-                    .collect();
-                pl.refresh(&ctx.db, &back)?;
-            }
-            drop(undo);
-            out.undone_rounds += 1;
-            let (code, why) = if far > 0 {
-                out.reverted += far;
-                (
-                    PASS_MOVE_TOO_FAR,
-                    format!(
-                        "{far} resized cells moved farther than `opt.repair_timing.max_move_um` = {} um",
-                        rk.max_move_um
-                    ),
-                )
-            } else if harm.endpoints > 0 {
-                ro.hold_endpoints = harm.endpoints;
-                ro.hold_worst_ps = harm.worst_ps;
-                (
-                    ROUND_HOLD_ENDPOINTS,
-                    format!(
-                        "{} hold endpoints are below zero and below their slack at the start \
-                         of the command, the worst at {:?} ps",
-                        harm.endpoints, harm.worst_ps
-                    ),
-                )
-            } else {
-                (
-                    BATCH_UNDONE,
-                    format!(
-                        "setup worst slack {:?} -> {:?} ps, total {} -> {} ps",
-                        f0.out().setup_wns_ps,
-                        f1.out().setup_wns_ps,
-                        f0.out().setup_tns_ps,
-                        f1.out().setup_tns_ps
-                    ),
-                )
-            };
-            if halving.judged == 1 || phase == Phase::Wns {
-                ctx.env.emit(Diagnostic::new(
-                    code,
-                    format!(
-                        "round {round} of the {} phase with {} moves was undone: {why}",
-                        phase.name(),
-                        prop.moves.len()
-                    ),
-                ));
-            }
-            out.rounds.push(ro);
-            let g = f0.out();
-            rows.row(
-                &ctx.env.live,
-                round,
-                &Round {
-                    accepted: 0,
-                    rejected: prop.moves.len(),
-                    wns_ps: g.setup_wns_ps,
-                    tns_ps: g.setup_tns_ps,
-                    violators: g.violating,
-                    area_added_um2: out.area_delta_um2,
-                    moves: &[0, 0],
-                },
-            );
-        }
-        if phase == Phase::Wns {
-            if let Some(l) = wns_left.as_mut() {
-                *l = l.saturating_sub(1);
-            }
-            if improved {
-                best = Some(Best {
-                    fp: f1,
-                    ep: ep1,
-                    kept_len: kept.len(),
-                });
-                nonimp = 0;
-            } else {
-                nonimp += 1;
-                if nonimp >= patience {
-                    // The endpoint is given up: the best state of it comes back.
-                    given_up[0] += 1;
-                    if let Some(t) = target.take() {
-                        closed.insert(t);
-                        ctx.env.emit(Diagnostic::new(
-                            ENDPOINT_GIVEN_UP,
-                            format!(
-                                "endpoint {t} was given up: {patience} passes in a row did not \
-                                 improve it; slack {ep1:.1} ps"
-                            ),
-                        ));
-                    }
-                    let to = best.as_ref().map_or(kept.len(), |b| b.kept_len);
-                    if kept.len() > to {
-                        let t = put_back_to(
-                            ctx,
-                            &mut hs,
-                            commits,
-                            base,
-                            &mut kept,
-                            &mut out,
-                            to,
-                            cycle_kept0,
-                            placer.as_deref_mut(),
-                        )?;
-                        (changed, dirs) = (t.changed, t.dirs);
-                    }
-                }
-            }
-        } else {
-            batch_kept |= keep;
-            if keep {
-                if f1.tns > f0.tns {
-                    stale = 0;
-                } else {
-                    stale += 1;
-                    if stale >= total_patience {
-                        ctx.env.emit(Diagnostic::new(
-                            TOTAL_PATIENCE,
-                            format!(
-                                "the {} phase kept {total_patience} batches in a row without a \
-                                 gain in its figure",
-                                phase.name()
-                            ),
-                        ));
-                        cycle_end = Some((Stop::Patience, "stalled"));
-                        drop(live);
-                        continue;
-                    }
-                }
-            }
-            if halving.chunks.is_empty() && !batch_kept {
-                // The whole batch and its parts made nothing better: the same batch would come
-                // again.
-                cycle_end = Some((Stop::NoGain, "undone"));
-                drop(live);
-                continue;
-            }
-        }
-        drop(live);
-    }
-    // The worst-slack phase puts the best state of its endpoint back before it ends.
-    if phase == Phase::Wns
-        && let Some(b) = best.take()
-        && kept.len() > b.kept_len
-    {
-        let t = put_back_to(
-            ctx,
-            &mut hs,
-            commits,
-            base,
-            &mut kept,
-            &mut out,
-            b.kept_len,
-            cycle_kept0,
-            placer.as_deref_mut(),
-        )?;
-        changed = t.changed;
-        out.end = b.fp.out();
-    }
-    if pass_limit {
-        ctx.env.emit(Diagnostic::new(
-            PASS_LIMIT,
-            format!(
-                "the timing repair stopped at `opt.repair_timing.passes` = {passes}; left: \
-                 worst slack {} ps, total {} ps, {} endpoints below the margin",
-                out.end.setup_wns_ps.unwrap_or(f64::NAN),
-                out.end.setup_tns_ps,
-                out.end.violating
-            ),
-        ));
-    }
-    let end = ctx.db.snapshot();
-    hs.emit_blocked(&mut ctx.env, "opt.repair_timing", &end.design);
-    if start.is_none() {
-        // No baseline row was sent, so there is no loop to stop.
-        an.give_back(&ctx.db, timers);
-        an.give_back(&ctx.db, hs);
-        if let Some(pl) = placer {
-            an.discard(pl);
-        }
-        return Ok(out);
-    }
-    if let Some(pl) = placer.as_ref() {
-        let _p = ctx.env.live.phase("legalize");
-        let wire = pl.finish(&ctx.db, &ctx.env)?;
-        out.after_placement = Some(out.end);
-        out.placement_kept_rounds = Some(kept.len() as u64);
-        out.placements_tried = placements;
-        // The moves of the kept passes: each cell from its place before its first move to its
-        // place now.
-        let mut moves: BTreeMap<InstId, Moved> = BTreeMap::new();
-        for c in kept.iter().flat_map(|k| &k.placed) {
-            moves
-                .entry(c.inst)
-                .and_modify(|m| {
-                    m.to = c.to;
-                    m.to_orient = c.to_orient;
-                })
-                .or_insert_with(|| c.clone());
-        }
-        let neighbours = moves.keys().filter(|i| !changed.contains(i)).count() as u64;
-        let snap = ctx.db.snapshot();
-        let cells: Vec<Moved> = changed
-            .iter()
-            .map(|&i| {
-                moves.get(&i).cloned().unwrap_or_else(|| {
-                    let at = sc_core::geom::Point {
-                        x: *snap.design.insts.x.get(i.raw()),
-                        y: *snap.design.insts.y.get(i.raw()),
-                    };
-                    let o = *snap.design.insts.orient.get(i.raw());
-                    Moved {
-                        inst: i,
-                        name: snap
-                            .design
-                            .names
-                            .get(snap.design.insts.name.get(i.raw()).raw())
-                            .to_string(),
-                        from: at,
-                        from_orient: o,
-                        to: at,
-                        to_orient: o,
-                    }
-                })
-            })
-            .collect();
-        let dists: Vec<i64> = cells.iter().map(Moved::dist).collect();
-        emit_moves(ctx, &cells, pl.dbu_per_um());
-        ctx.env.events.metric(None, "place.hpwl.dbu", wire);
-        out.legalized = Some(stats(&dists, neighbours, wire));
-    }
-    let g = out.end;
-    rows.finish(
-        &ctx.env.live,
-        stop_code,
-        &Round {
-            accepted: 0,
-            rejected: 0,
-            wns_ps: g.setup_wns_ps,
-            tns_ps: g.setup_tns_ps,
-            violators: g.violating,
-            area_added_um2: out.area_delta_um2,
-            moves: &[],
-        },
-    );
-    #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
-    {
-        let ev = &mut ctx.env.events;
-        ev.metric(
-            None,
-            "opt.repair_timing.rounds_kept",
-            out.kept_rounds as f64,
-        );
-        ev.metric(
-            None,
-            "opt.repair_timing.rounds_undone",
-            out.undone_rounds as f64,
-        );
-        ev.metric(
-            None,
-            "opt.repair_timing.placements",
-            out.placements_tried as f64,
-        );
-        ev.metric(None, "opt.repair_timing.upsized", out.upsized as f64);
-        ev.metric(None, "opt.repair_timing.downsized", out.downsized as f64);
-        ev.metric(None, "opt.repair_timing.area_delta_um2", out.area_delta_um2);
-        if let Some(w) = out.start.setup_wns_ps {
-            ev.metric(None, "opt.repair_timing.start.wns_ps", w);
-        }
-        ev.metric(
-            None,
-            "opt.repair_timing.start.tns_ps",
-            out.start.setup_tns_ps,
-        );
-        if let Some(w) = out.end.setup_wns_ps {
-            ev.metric(None, "opt.repair_timing.end.wns_ps", w);
-        }
-        ev.metric(None, "opt.repair_timing.end.tns_ps", out.end.setup_tns_ps);
-    }
-    an.give_back(&ctx.db, timers);
-    an.give_back(&ctx.db, hs);
-    if let Some(pl) = placer {
-        an.discard(pl);
-    }
-    Ok(out)
-}
-
 fn count(ctx: &mut Ctx, round: u32, name: &str, v: u64) {
     #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
     ctx.env
@@ -2651,139 +1136,6 @@ fn count(ctx: &mut Ctx, round: u32, name: &str, v: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn fp(wns: i64, tns: i64, hw: i64, ht: i64) -> Fp {
-        Fp {
-            wns: Some(wns),
-            tns,
-            violating: 1,
-            hold_wns: Some(hw),
-            hold_tns: ht,
-        }
-    }
-
-    /// A cycle is followed by another only when it gained by the order of the total phase: the
-    /// total first, then the worst slack. The same figures, a lower total or a lower worst slack
-    /// with the same total end the command.
-    #[test]
-    fn a_cycle_continues_only_when_it_gained() {
-        let begin = fp(-5, -9, 3, 0);
-        assert!(cycle_continues(&begin, &fp(-5, -8, 3, 0)));
-        assert!(cycle_continues(&begin, &fp(-4, -9, 3, 0)));
-        // A better total at a lower worst slack is a gain too: the total comes first.
-        assert!(cycle_continues(&begin, &fp(-7, -8, 3, 0)));
-        assert!(!cycle_continues(&begin, &begin));
-        assert!(!cycle_continues(&begin, &fp(-5, -10, 3, 0)));
-        assert!(!cycle_continues(&begin, &fp(-6, -9, 3, 0)));
-    }
-
-    #[test]
-    fn slack_bins_put_an_edge_in_the_bin_above() {
-        let at = |v: &[f64], timed: usize| {
-            let s: Vec<(usize, f64)> = v.iter().map(|&x| (0, x)).collect();
-            slack_bins(&s, timed)
-        };
-        assert_eq!(at(&[-500.0, -200.1], 2), [2.0, 0.0, 0.0, 0.0, 0.0]);
-        assert_eq!(at(&[-200.0, -100.1], 2), [0.0, 2.0, 0.0, 0.0, 0.0]);
-        assert_eq!(at(&[-100.0, -0.1], 2), [0.0, 0.0, 2.0, 0.0, 0.0]);
-        assert_eq!(at(&[0.0, 99.9], 2), [0.0, 0.0, 0.0, 2.0, 0.0]);
-        // The endpoints of 100 ps and more are the timed ones that are not below.
-        assert_eq!(at(&[-1.0], 5), [0.0, 0.0, 1.0, 0.0, 4.0]);
-    }
-
-    #[test]
-    fn the_total_phase_orders_by_the_total_then_the_worst_slack() {
-        let old = fp(-5, -10, 3, 0);
-        assert!(!total_better(&old, &old));
-        // A better worst slack with a worse total is no gain.
-        assert!(!total_better(&fp(-4, -12, 3, 0), &old));
-        // The same worst slack with a better total, and a worse worst slack with a better total.
-        assert!(total_better(&fp(-5, -9, 3, 0), &old));
-        assert!(total_better(&fp(-6, -1, 3, 0), &old));
-        // The same total, a better worst slack.
-        assert!(total_better(&fp(-4, -10, 3, 0), &old));
-    }
-
-    /// A batch that gains total slack but lowers the worst slack is not kept: the mutation that
-    /// drops the worst-slack condition of `total_keeps` makes the second assertion fail.
-    #[test]
-    fn the_total_phase_never_lowers_the_worst_slack() {
-        let old = fp(-5, -10, 3, 0);
-        // A better total with the worst slack kept or better: kept.
-        assert!(total_keeps(&fp(-5, -9, 3, 0), &old, 0));
-        assert!(total_keeps(&fp(-4, -9, 3, 0), &old, 0));
-        // A better total with a lower worst slack: not kept.
-        assert!(!total_keeps(&fp(-6, -1, 3, 0), &old, 0));
-        // A worse total with a better worst slack, and a harmed hold endpoint: not kept.
-        assert!(!total_keeps(&fp(-4, -12, 3, 0), &old, 0));
-        assert!(!total_keeps(&fp(-5, -9, 3, 0), &old, 1));
-    }
-
-    #[test]
-    fn a_switch_of_the_target_puts_the_best_state_back_when_the_worst_slack_fell() {
-        // Three passes are kept after the best state (2 kept at its time) and the worst slack is
-        // lower than at the best state.
-        assert!(switch_puts_back(Some(-120), Some(-100), 3, 2));
-        // As good, or better: nothing goes back.
-        assert!(!switch_puts_back(Some(-100), Some(-100), 3, 2));
-        assert!(!switch_puts_back(Some(-90), Some(-100), 3, 2));
-        // No pass was kept after the best state: nothing to put back.
-        assert!(!switch_puts_back(Some(-120), Some(-100), 2, 2));
-    }
-
-    /// Runs the halving loop on `n` moves of which `bad` fail whenever they are in the part
-    /// judged; `count_kept` is false for the mutation that counts only the failed judgements.
-    fn judgements(n: usize, bad: &[usize], count_kept: bool) -> (u32, u32) {
-        let mut h: Halving<usize> = Halving::default();
-        h.start(n);
-        let mut part: Option<Vec<usize>> = Some((0..n).collect());
-        let mut made = 0;
-        while let Some(c) = part.take().or_else(|| h.next()) {
-            let kept = !c.iter().any(|m| bad.contains(m));
-            let before = h.judged;
-            h.record(&c, kept, true);
-            if kept && !count_kept {
-                h.judged = before;
-            }
-            made += 1;
-        }
-        (made, max_judged(n))
-    }
-
-    #[test]
-    fn the_loop_takes_at_most_the_bound_of_judgements_and_counts_every_one() {
-        for n in [1_usize, 2, 3, 4, 8, 13] {
-            for bad in [
-                vec![],
-                vec![0],
-                vec![1, 3],
-                vec![0, 1, 2, 3],
-                (0..n).collect(),
-            ] {
-                let (made, cap) = judgements(n, &bad, true);
-                assert!(
-                    made <= cap,
-                    "n {n} bad {bad:?}: {made} judgements, bound {cap}"
-                );
-            }
-        }
-        // One bad move among 4 is found within the bound, and the two bad moves of 1 and 3 stop
-        // at it; counting only the failed judgements goes past it.
-        assert_eq!(judgements(4, &[1, 3], true), (5, 5));
-        assert!(judgements(4, &[1, 3], false).0 > 5);
-    }
-
-    #[test]
-    fn the_judgements_of_a_batch_follow_the_halving_bound() {
-        // One bad move among n is found in two judgements per level of the halving, plus the
-        // whole batch.
-        assert_eq!(max_judged(1), 1);
-        assert_eq!(max_judged(2), 3);
-        assert_eq!(max_judged(3), 5);
-        assert_eq!(max_judged(4), 5);
-        assert_eq!(max_judged(1000), 21);
-        assert_eq!(max_judged(0), 1);
-    }
 
     #[test]
     fn hold_judges_endpoints_that_got_worse_below_zero() {
@@ -2863,130 +1215,18 @@ mod tests {
         assert_eq!(calls, Vec::<usize>::new());
         assert_eq!((r.kept, r.tried), (0, 0));
     }
+}
 
-    #[test]
-    fn a_stage_owns_its_claims_and_read_conflicts_drop_in_key_order() {
-        let p = |own: &[u32], reads: &[u32]| Prop {
-            cand: Candidate {
-                stage: 0,
-                mv: Move::Resize {
-                    inst: InstId::new(0),
-                    from: sc_core::id::LibCellId::new(0),
-                    to: sc_core::id::LibCellId::new(1),
-                    dir: Dir::Up,
-                },
-                gain_fs: 1,
-                area_fp: 0,
-                score: 1,
-                claims: sc_opt::setup::Claims {
-                    inst: InstId::new(0),
-                    write_nets: Vec::new(),
-                    read_nets: Vec::new(),
-                },
-                fanin: Vec::new(),
-            },
-            excl: own.to_vec(),
-            own: own.to_vec(),
-            reads: reads.to_vec(),
-            split: None,
-            swap: None,
-        };
-        // The second reads a net the first owns; the third owns a net the first reads.
-        let won = vec![p(&[1], &[7]), p(&[2], &[1]), p(&[7], &[]), p(&[3], &[7])];
-        let kept = drop_read_conflicts(won);
-        let owns: Vec<Vec<u32>> = kept.iter().map(|x| x.own.clone()).collect();
-        assert_eq!(owns, [vec![1], vec![3]]);
-    }
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
 
+    /// The fix-rate stop of the engine has its own code, which the rows of the kind declare.
     #[test]
-    fn resizes_that_share_an_input_net_stay_within_its_limits_together() {
-        use sc_opt::setup::{FanLoad, Shares};
-        // The counterexample of a summed maximum: a capacitance limit of 10 fF at the share 1, a
-        // load of 2 fF, a slew share of 0.75 + 0.0125 C, and resizes of +3.5 fF each. Alone
-        // each ends at 5.5 fF (cap 0.55, slew 0.81875); the maximum rises by 0.04375 each, so
-        // three seem to fit, but the load is 12.5 fF.
-        let shares = |c: f64| Shares {
-            cap: c / 10.0,
-            slew: 0.75 + 0.0125 * c,
-        };
-        let p = |own: u32, driver: u32| Prop {
-            cand: Candidate {
-                stage: 0,
-                mv: Move::Resize {
-                    inst: InstId::new(own),
-                    from: sc_core::id::LibCellId::new(0),
-                    to: sc_core::id::LibCellId::new(1),
-                    dir: Dir::Up,
-                },
-                gain_fs: 1,
-                area_fp: 0,
-                score: 1,
-                claims: sc_opt::setup::Claims {
-                    inst: InstId::new(own),
-                    write_nets: Vec::new(),
-                    read_nets: Vec::new(),
-                },
-                fanin: vec![FanLoad {
-                    driver,
-                    before: shares(2.0),
-                    after: shares(5.5),
-                }],
-            },
-            excl: vec![own],
-            own: vec![own],
-            // The moves of driver 9 read net 100, the move of driver 8 net 101.
-            reads: vec![if driver == 9 { 100 } else { 101 }],
-            split: None,
-            swap: None,
-        };
-        let won = vec![p(1, 9), p(2, 9), p(3, 9), p(4, 8)];
-        let kept = drop_read_conflicts(won);
-        let owns: Vec<Vec<u32>> = kept.iter().map(|x| x.own.clone()).collect();
-        // 2 + 3.5 + 3.5 = 9 fF fits, a third makes 12.5 fF; driver 8 is its own net.
-        assert_eq!(owns, [vec![1], vec![2], vec![4]]);
-    }
-
-    #[test]
-    fn the_slew_share_alone_can_refuse_a_resize() {
-        use sc_opt::setup::{FanLoad, Shares};
-        let p = |own: u32| Prop {
-            cand: Candidate {
-                stage: 0,
-                mv: Move::Resize {
-                    inst: InstId::new(own),
-                    from: sc_core::id::LibCellId::new(0),
-                    to: sc_core::id::LibCellId::new(1),
-                    dir: Dir::Up,
-                },
-                gain_fs: 1,
-                area_fp: 0,
-                score: 1,
-                claims: sc_opt::setup::Claims {
-                    inst: InstId::new(own),
-                    write_nets: Vec::new(),
-                    read_nets: Vec::new(),
-                },
-                fanin: vec![FanLoad {
-                    driver: 9,
-                    before: Shares {
-                        cap: 0.1,
-                        slew: 0.5,
-                    },
-                    after: Shares {
-                        cap: 0.2,
-                        slew: 0.75,
-                    },
-                }],
-            },
-            excl: vec![own],
-            own: vec![own],
-            reads: vec![100],
-            split: None,
-            swap: None,
-        };
-        let kept = drop_read_conflicts(vec![p(1), p(2), p(3)]);
-        let owns: Vec<Vec<u32>> = kept.iter().map(|x| x.own.clone()).collect();
-        // The slew share 0.5 + 0.25 + 0.25 = 1.0 fits, a third makes 1.25.
-        assert_eq!(owns, [vec![1], vec![2]]);
+    fn the_fix_rate_stop_has_its_own_code() {
+        assert_eq!(stop_code(EngineStop::FixRate), "fix_rate");
+        assert_eq!(stop_code(EngineStop::Clean), "met");
+        assert_eq!(stop_code(EngineStop::Done), "no_move");
+        assert_eq!(serde_json::to_value(Stop::FixRate).unwrap(), "fix_rate");
     }
 }

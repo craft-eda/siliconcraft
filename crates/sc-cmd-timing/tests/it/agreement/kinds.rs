@@ -81,10 +81,7 @@ fn walk(
 
 /// The resizes of `dir` (and with `flops` only those of a sequential driver).
 pub fn resizes(wire: &str, dir: Dir, flops: bool) -> Vec<Sample> {
-    let o = Opts {
-        sequential: flops,
-        ..Opts::default()
-    };
+    let o = Opts::default();
     let mut out = Vec::new();
     walk(wire, &o, |seed, db, t, e, p, seen| {
         if p.stage.setup_pin.is_some() != flops {

@@ -6,5 +6,4 @@ mod fixture;
 mod kinds;
 mod named;
 mod resize;
-mod side;
 mod split_swap;

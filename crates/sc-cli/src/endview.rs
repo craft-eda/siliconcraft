@@ -597,7 +597,7 @@ pub(crate) mod fixtures {
     ];
     pub static STOPS: [Stop; 3] = [
         Stop {
-            code: "stalled",
+            code: "fix_rate",
             text: "no accepted move in 3 iterations",
             class: StopClass::GaveUp,
         },

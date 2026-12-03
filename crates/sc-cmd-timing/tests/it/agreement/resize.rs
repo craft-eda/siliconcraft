@@ -1,4 +1,4 @@
-//! Resize up and down, and the flop sizing of `size_sequential`.
+//! Resize up and down, and the sizing of a flop driver.
 #![allow(
     clippy::unwrap_used,
     clippy::cast_possible_truncation,

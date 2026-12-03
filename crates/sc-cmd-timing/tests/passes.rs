@@ -18,7 +18,8 @@
 //! 5. runs each `MUTATE:` line: the command with that test-only fault must fail, by an error,
 //!    by a `CHECK` line or by the function check.
 //!
-//! Faults: `repair_design.skip_last_move` (`sc_opt::hooks`) and `remap.corrupt_splices`
+//! Faults: `repair_design.skip_last_move`, `engine.wns_only`, `engine.skip_restore`,
+//! `engine.reverse_moves` and `engine.gasp_wns_only` (`sc_opt::hooks`) and `remap.corrupt_splices`
 //! (`sc_synth::rewrite::Hooks`). `SC_BLESS=1` writes the `CHECK` lines of the current output.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
@@ -70,6 +71,7 @@ fn collect() -> Collect {
     c.knobs.extend(sc_synth::MapKnobs::defs());
     c.knobs.extend(sc_check::CheckKnobs::defs());
     c.knobs.extend(sc_sat::SatKnobs::defs());
+    c.knobs.push(sc_kernel::backend_knob("sta"));
     c
 }
 
@@ -176,8 +178,20 @@ fn execute(
     let fault = fault.map(str::to_owned);
     // The faults belong to the thread that arms them, so the command runs inside the closure.
     let result = sc_kernel::run_at(1, || {
-        let _opt = (fault.as_deref() == Some("repair_design.skip_last_move"))
-            .then(sc_opt::hooks::arm_skip_last_move);
+        let _opt = match fault.as_deref() {
+            Some("repair_design.skip_last_move") => Some(sc_opt::hooks::arm_skip_last_move()),
+            Some("engine.wns_only") => Some(sc_opt::hooks::arm(sc_opt::hooks::Fault::WnsOnly)),
+            Some("engine.skip_restore") => {
+                Some(sc_opt::hooks::arm(sc_opt::hooks::Fault::SkipRestore))
+            }
+            Some("engine.reverse_moves") => {
+                Some(sc_opt::hooks::arm(sc_opt::hooks::Fault::ReverseMoves))
+            }
+            Some("engine.gasp_wns_only") => {
+                Some(sc_opt::hooks::arm(sc_opt::hooks::Fault::GaspWnsOnly))
+            }
+            _ => None,
+        };
         let _synth = (fault.as_deref() == Some("remap.corrupt_splices"))
             .then(sc_synth::rewrite::Hooks::corrupt_splices);
         let r = cmd.run_json(&mut ctx, params);
@@ -202,10 +216,18 @@ fn execute(
 
 fn netlist_run(path: &Utf8Path, case: &Case, fault: Option<&str>) -> Result<Outcome, Failure> {
     if let Some(f) = fault
-        && !matches!(f, "repair_design.skip_last_move" | "remap.corrupt_splices")
+        && !matches!(
+            f,
+            "repair_design.skip_last_move"
+                | "remap.corrupt_splices"
+                | "engine.wns_only"
+                | "engine.skip_restore"
+                | "engine.reverse_moves"
+                | "engine.gasp_wns_only"
+        )
     {
         return Err(bad_request(format!(
-            "no fault `{f}`; the faults are repair_design.skip_last_move and remap.corrupt_splices"
+            "no fault `{f}`; the faults are repair_design.skip_last_move, remap.corrupt_splices, engine.wns_only, engine.skip_restore, engine.reverse_moves and engine.gasp_wns_only"
         )));
     }
     let base = path.parent().map_or_else(

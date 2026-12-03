@@ -21,6 +21,7 @@ sc-floorplan = { path = "../sc-floorplan" }
 sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
 sc-opt = { path = "../sc-opt" }
+sc-pass = { path = "../sc-pass" }
 sc-place = { path = "../sc-place" }
 sc-sat = { path = "../sc-sat" }
 sc-size = { path = "../sc-size" }

@@ -11,7 +11,7 @@
 //!   driver chain holds, on both sides, so a sink behind a buffer that one flow inserted or
 //!   deleted still meets its logic driver. The occurrence numbers the pins of one instance that
 //!   read one logic driver, in pin-name order. A matched pair whose pin names differ is a swapped
-//!   pin (`opt.repair_timing.swap_pins`), counted as a class.
+//!   pin, counted as a class.
 //! - What either side has alone is counted with its first names, never dropped silently.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

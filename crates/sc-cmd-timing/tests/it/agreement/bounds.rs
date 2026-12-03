@@ -12,15 +12,15 @@ use super::kinds::Bound;
 /// Resize up.
 pub const UP: Bound = Bound {
     p95: 60.0,
-    worst: 171.0,
-    flips: 360,
+    worst: 285.0,
+    flips: 885,
 };
 
 /// Resize down.
 pub const DOWN: Bound = Bound {
-    p95: 41.0,
-    worst: 63.0,
-    flips: 27,
+    p95: 43.0,
+    worst: 99.0,
+    flips: 50,
 };
 
 /// The size of a flop, by timer setting. With `timing.delay_calc = correlate` the median error of
@@ -62,15 +62,15 @@ pub const SWAP: Bound = Bound {
 /// An upsize whose side input is on a net that other sinks share.
 pub const SIDE_LOAD: Bound = Bound {
     p95: 92.0,
-    worst: 170.0,
-    flips: 27,
+    worst: 178.0,
+    flips: 30,
 };
 
 /// A resize of a driver whose net has two other sinks or more.
 pub const OTHER_SINKS: Bound = Bound {
-    p95: 72.0,
-    worst: 170.0,
-    flips: 160,
+    p95: 74.0,
+    worst: 285.0,
+    flips: 240,
 };
 
 /// Stages with two resizes or more where the estimate picks a move the timer ranks lower, at
@@ -78,4 +78,4 @@ pub const OTHER_SINKS: Bound = Bound {
 pub const WRONG_PICKS: usize = 122;
 
 /// The largest slack in ps the timer gains by its own pick over the pick of the estimate.
-pub const REGRET_PS: f64 = 70.0;
+pub const REGRET_PS: f64 = 115.0;

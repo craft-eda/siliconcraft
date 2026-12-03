@@ -547,10 +547,9 @@ fn a_negative_ripple_is_an_error() {
         "opt.repair_timing.ripple_ps",
         KnobValue::Float(-0.1),
     );
-    for mode in ["hold", "setup"] {
-        let e = call(&reg, &mut c, "opt.repair_timing", json!({"mode": mode})).unwrap_err();
-        assert_eq!(e.code().as_str(), "OPT0070", "{mode}");
-    }
+    // Only the hold mode reads the ripple.
+    let e = call(&reg, &mut c, "opt.repair_timing", json!({"mode": "hold"})).unwrap_err();
+    assert_eq!(e.code().as_str(), "OPT0070");
 }
 
 /// A mark that goes with a removed net is told: `opt.remove_buffers` takes out a buffer whose

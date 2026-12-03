@@ -8,7 +8,7 @@ use sc_api::diag::Diagnostic;
 use sc_buffer::Sizes;
 use sc_core::id::{LibCellId, NetId, PinId};
 use sc_db::Db;
-use sc_opt::setup::{Candidate, Dirs, Stage};
+use sc_opt::setup::{Candidate, Stage};
 use sc_timing::types::El;
 use sc_timing::{Scenario, Timer};
 
@@ -18,8 +18,6 @@ use sc_opt::engine::read::{Basis, Read, StageIn, StageMoves, edges, pins, site_a
 /// What a read of the stages asks for.
 #[derive(Clone, Debug)]
 pub struct Opts {
-    /// Whether a sequential driver is read (`opt.repair_timing` with `size_sequential`).
-    pub sequential: bool,
     /// The buffers a split may use.
     pub buffers: Vec<LibCellId>,
     /// The share of the design-rule limits a candidate may use.
@@ -29,7 +27,6 @@ pub struct Opts {
 impl Default for Opts {
     fn default() -> Opts {
         Opts {
-            sequential: false,
             buffers: Vec::new(),
             limit_share: 1.0,
         }
@@ -84,25 +81,22 @@ pub fn proposals(
     let Some(path) = paths[0].as_ref() else {
         return Ok(Vec::new());
     };
-    let basis = Basis::new(tr, design, libs, &at, None, o.sequential)?;
+    let basis = Basis::new(tr, design, libs, &at, None)?;
     let rd = basis.reader();
     let (pv, pe) = (pins(path), edges(path));
     let model = basis.model()?;
     let sizes = Sizes::new(libs, |_| false);
     let site = site_area(libs, "")?;
     let (bufs, widths) = buffer_set(tr.timer(), libs, &o.buffers);
-    let dirs = Dirs::new();
-    let swapped = BTreeSet::new();
     let sin = StageIn {
         rd: &rd,
         model: &model,
         sizes: &sizes,
         bufs: &bufs,
         widths: &widths,
-        dirs: &dirs,
         limit_share: o.limit_share,
         site_um2: site,
-        swapped: Some(&swapped),
+        swap: true,
     };
     let mut out = Vec::new();
     for (i, rq) in rd

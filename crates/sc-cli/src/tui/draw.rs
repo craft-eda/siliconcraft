@@ -1090,7 +1090,7 @@ mod tests {
         v.record(
             &at(EventBody::Stop {
                 kind: "repair".into(),
-                code: "stalled".into(),
+                code: "fix_rate".into(),
                 depth: 0,
             }),
             0,
