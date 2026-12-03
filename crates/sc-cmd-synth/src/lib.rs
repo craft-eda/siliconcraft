@@ -60,6 +60,7 @@ pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add_knobs(sc_word::WordKnobs::defs());
     reg.add_knobs(sc_frontend::FrontendKnobs::defs());
     reg.add_knobs(sc_frontend::SlangKnobs::defs());
+    reg.add_knobs(sc_frontend::GhdlKnobs::defs());
     reg.add_knobs(sc_synth::DatapathKnobs::defs());
     reg.add_knobs(sc_synth::LogicOptKnobs::defs());
     reg.add_knobs(sc_synth::ClockGateKnobs::defs());
