@@ -41,6 +41,7 @@ default-members = [
   "crates/sc-extract",
   "crates/sc-floorplan",
   "crates/sc-frontend",
+  "crates/sc-ghdl",
   "crates/sc-io",
   "crates/sc-irtext",
   "crates/sc-kernel",
