@@ -321,9 +321,10 @@ fn a_memory_dropped_from_the_evidence_is_syn1705() {
 
 #[test]
 fn a_read_of_another_memory_listed_under_a_memory_is_syn1705() {
-    let text = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/passes/memory_map/the_read_of_one_memory_is_the_address_of_another.sw"
+    let root =
+        std::env::var("CARGO_MANIFEST_DIR").expect("run the tests with cargo test or nextest");
+    let text = std::fs::read_to_string(format!(
+        "{root}/tests/passes/memory_map/the_read_of_one_memory_is_the_address_of_another.sw"
     ))
     .unwrap();
     let kept: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();

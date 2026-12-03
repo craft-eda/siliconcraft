@@ -66,7 +66,10 @@ mod tests {
     fn no_lowering_file_builds_a_prefix_graph_itself() {
         // The graph of an adder comes from the table (`builders.rs`); a lowering file that
         // names `PrefixGraph` builds its own. Code lines only.
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lower");
+        let dir = std::path::Path::new(
+            &std::env::var("CARGO_MANIFEST_DIR").expect("run the tests with cargo test or nextest"),
+        )
+        .join("src/lower");
         let mut seen = 0;
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
