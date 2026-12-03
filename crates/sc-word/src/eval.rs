@@ -490,6 +490,15 @@ fn step<W: Word>(n: &Node, a: &[&V<W>]) -> V<W> {
             _ => V::unknown(),
         },
         OpKind::ArrayInject => array_inject(a, wa, w),
+        // The bits at and above the start of the operand; a bit past its top has no care, and a
+        // start that is not fully cared about or too large for a shift gives no care at all.
+        OpKind::Shiftx => match a[1].b.small().filter(|_| a[1].full(wa[1])) {
+            Some(s) => V {
+                b: a[0].b.shr(s).and(&m),
+                c: a[0].c.shr(s).and(&m),
+            },
+            None => V::unknown(),
+        },
         OpKind::Add | OpKind::Sub | OpKind::Neg | OpKind::Mul => {
             // Bit i of the result depends on bits 0 to i of every operand.
             let c = a.iter().fold(m.clone(), |c, x| c.and(&low(&x.c, w)));

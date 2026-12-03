@@ -73,6 +73,7 @@ op          = "input " , string , [ " vector" ]
             | unary , " " , value
             | "icmp " , pred , " " , value , ", " , value
             | "extract " , value , ", " , dec
+            | "shiftx " , value , ", " , value
             | "replicate " , value , ", " , dec
             | "mux " , value , ", " , value , ", " , value
             | "onehot_mux " , [ "array " ] , values
@@ -110,9 +111,9 @@ escape      = backslash , ( quote | backslash | "n" ) | backslash , "x" , hexdig
 - **Order of lines.** The `dp_region` lines come before the first module. A module name is unique in the text, and a module does not instantiate itself, directly or through others. The text names no top module: the caller names it, or it is the module that no `inst` names.
 - **Wires.** An `inout` line adds an `inout` port to the module, after the ops; it is not an op and has no value. An `attach` line is one wire of the module: its name and members, all of one width. A member is the bits `lo..hi` (`lo` included, `hi` excluded) of an `inout` port of the module (`port "name"`), of an `inout` pin of an instance (`pin "instance" "port"`, the `inout` port of the callee) or of an output pin of an instance, which drives the wire (`drive "instance" "output"`), or of an input pin of an instance of a cell, a load such as an analog input on a pad wire (`load "instance" "input"`; its operand is an `undef`, the bits come from the wire, `WRD0129`). An instance is named by its instance name, so a module whose instances are members of a wire has no two instances with that name (`WRD0128`). A bit is in the graph or on a wire, never both: no op reads an output pin that drives a wire, and an `inout` bit has no value (`WRD0123`). A wire has at most one driver pin (`WRD0124`), its members have one width (`WRD0125`), every bit of an `inout` port of a module with a body is on a wire (`WRD0126`) and a bit is on one wire (`WRD0127`). A wire with a port of the module as its only member is named like that port. The `inout` pins of a library module are the pins of the cell: it has no attach line. Flattening merges the wires through the `inout` ports of the modules between.
 - **Ports.** The `input` lines of a module give its inputs in port order, the `output` lines its outputs in port order. A port name is unique among the inputs, outputs and `inout` ports of its module. The word `vector` after the name marks a port of one bit that the RTL declares with a range (`logic [0:0] q`): the netlist names its bit `q[0]`, where a port of one bit without the mark is the scalar `q`. A wider port is a vector already and takes no mark (`WRD0109`); the mark is not part of the port index. An `inout` port of one bit takes the mark in the same way (`inout "pad" vector : i1`), and the netlist writes its bit as `pad[0]`. `inst` binds its arguments to the inputs of the callee in port order and returns the callee outputs in port order.
-- **Operand counts.** `add`, `and`, `or`, `xor` and `concat` take 2 or more operands. `sub`, `mul`, `divu`, `divs`, `modu`, `mods`, `shl`, `shru`, `shrs` take 2. `neg`, `not`, `and_r`, `or_r`, `xor_r`, `zext`, `sext`, `extract`, `replicate`, `freeze`, `bitcast` take 1. `array_create` takes 1 or more (one per element). `array_get` takes 2, `array_inject` 3. `memory` takes none, `read_port` 2, `write_port` 6 and the priority `P`. `icmp` takes 2, `mux` 3, `tristate` 2, `onehot_mux` 3 or more (the select and at least two data values), `latch` 2, `clock_gate` 3. `reg` takes the clock and the data, then the enable if `en` is written, then the reset and its value if `rst` is written.
+- **Operand counts.** `add`, `and`, `or`, `xor` and `concat` take 2 or more operands. `sub`, `mul`, `divu`, `divs`, `modu`, `mods`, `shl`, `shru`, `shrs` take 2. `neg`, `not`, `and_r`, `or_r`, `xor_r`, `zext`, `sext`, `extract`, `replicate`, `freeze`, `bitcast` take 1. `array_create` takes 1 or more (one per element). `array_get` and `shiftx` take 2, `array_inject` 3. `memory` takes none, `read_port` 2, `write_port` 6 and the priority `P`. `icmp` takes 2, `mux` 3, `tristate` 2, `onehot_mux` 3 or more (the select and at least two data values), `latch` 2, `clock_gate` 3. `reg` takes the clock and the data, then the enable if `en` is written, then the reset and its value if `rst` is written.
 - **Region and location.** `dp_region` lines and the `#k` tag of a line belong to datapath optimisation, and `loc` is a byte range of a source file. None of them has a meaning for the value of a module; a reader parses them and may drop them. A region number is declared once: a second `dp_region` line with the same number is `WRD0203`, whatever its name. A tag names a declared region, and a declared region has an op that uses it (`WRD0202`, `WRD0207`). In `loc "f" a..b` the reference reader does not compare `a` and `b`: `a > b` is read and kept, and has no meaning. A writer writes `a <= b`.
-- **Anchor.** `anchor b` marks an op that is a source of undefined bits (`undef`, `array_get` or `read_port`; an anchor on any other op is `WRD0156`) and names it for the records of the passes: the base `b` is a number below 4294967295 that is unique among the anchored ops of its module (the base with its leaf is the key; a key used twice is `WRD0157`), and the optional word names a padding op of the mechanical form of that source: `high` the padding of a high index bit, `op` an anchored `undef` op, `pad d` the free value number `d` of the form (a padding op when the base names an `array_get` or `read_port`; the copy of the source `undef` for one row of a split array register when the base names an `undef`: a reader tells the two apart by the kind of the base op) (`d` below 2147483648). The anchor has no meaning for the value of a module; a reader parses it and a pass that rebuilds an op carries it, as it carries the region tag. A base above the limit, or a `pad` number above it, is `WRD0201`.
+- **Anchor.** `anchor b` marks an op that is a source of undefined bits (`undef`, `array_get`, `read_port` or `shiftx`; an anchor on any other op is `WRD0156`) and names it for the records of the passes: the base `b` is a number below 4294967295 that is unique among the anchored ops of its module (the base with its leaf is the key; a key used twice is `WRD0157`), and the optional word names a padding op of the mechanical form of that source: `high` the padding of a high index bit, `op` an anchored `undef` op, `pad d` the free value number `d` of the form (a padding op when the base names an `array_get`, `read_port` or `shiftx`; the copy of the source `undef` for one row of a split array register when the base names an `undef`: a reader tells the two apart by the kind of the base op) (`d` below 2147483648). The anchor has no meaning for the value of a module; a reader parses it and a pass that rebuilds an op carries it, as it carries the region tag. A base above the limit, or a `pad` number above it, is `WRD0201`.
 - **Empty ports.** A module may have no inputs, no outputs, or neither. No rule of the verifier counts ports. A module without outputs has no behaviour to observe, and an `inst` of a callee without outputs has no result. The canonical writer numbers the regions `#0`, `#1`, ... in the order of their lines.
 
 The reference reader works in two phases. While it reads, it finds the syntax, name, budget, width and constant errors listed after the table (`WRD0201` to `WRD0207` and `WRD0115`). When the IR is built, `sc_word::parse` runs the verifier of the Word IR and returns every error of the table, so the reference reader enforces all of them. The rules of the table are not part of the grammar. In particular `WRD0104` (a combinational cycle) and `WRD0121` (the grammar and the bit count of a register name) are checked on the built IR, never while reading: the reader takes a register name as an opaque string. A reader that does not check one of these rules must not rely on it being false.
@@ -128,7 +129,7 @@ The reference reader works in two phases. While it reads, it finds the syntax, n
 | `WRD0153` | A `memory` has a name that is not empty and that no other memory of its module has. |
 | `WRD0154` | The result of a `memory` is an array type. |
 | `WRD0155` | The priorities of the write ports of one memory rise strictly in the order of the ports. |
-| `WRD0156` | Only `undef`, `array_get` and `read_port` carry an anchor. |
+| `WRD0156` | Only `undef`, `array_get`, `read_port` and `shiftx` carry an anchor. |
 | `WRD0157` | The key of an anchor (base and leaf) is used by one live op of a module. |
 | `WRD0158` | The name of a `memory` names exactly its `N * W` bits and shares no bit with the name of another memory, `reg`, `latch` or `clock_gate` of the module. |
 | `WRD0102` | The operand count obeys the rule above. |
@@ -164,7 +165,7 @@ A value of type `!array<N x iW>` is an array of `N` elements of `W` bits, elemen
 
 A module may have bits that no rule fixes. The text form has no 4-state value; such a bit is a free value: it may be any value, and each free value is independent of every other one and of the same free value in an earlier or later step. The meaning of a module is the set of its behaviours over all choices of its free values. Something that holds "for a module" holds for every choice.
 
-Free values come from seven places, each stated at its op: `undef`, an `array_get` or `read_port` whose index is not below the number of elements, a division or remainder by zero, a `onehot_mux` whose select is not one-hot, a `tristate` that is off, and the initial state (every `reg`, every `latch`, every row of every `memory` and the enable latch of every `clock_gate`). The output of an `inst` of a library module is free as well (see `inst`).
+Free values come from eight places, each stated at its op: `undef`, an `array_get` or `read_port` whose index is not below the number of elements, a `shiftx` bit at or above the width of its operand, a division or remainder by zero, a `onehot_mux` whose select is not one-hot, a `tristate` that is off, and the initial state (every `reg`, every `latch`, every row of every `memory` and the enable latch of every `clock_gate`). The output of an `inst` of a library module is free as well (see `inst`).
 
 An input is not a free value of the module: the caller gives every input in every step.
 
@@ -230,6 +231,7 @@ The shift amount is unsigned and has the width of the value. The ten predicates 
 | Id | Form | Widths | Value | Defined bits |
 |---|---|---|---|---|
 | `op.extract` | `%v = extract %a, L : iR` | $0 < R$, $L + R \le W$. | Bits `L` to $L + R - 1$ of `a`; bit `i` of the result is bit `L + i` of `a`. | The same bits. |
+| `op.shiftx` | `%v = shiftx %a, %s : iR` | $0 < R$, `s` an integer of any width, `R` may be larger than `W`. | Bit `i` of the result is bit `u(s) + i` of `a` when $u(s) + i < W$; every other bit is a free value. | Bit `i` if `s` is fully defined and $u(s) + i < W$; else none. |
 | `op.concat` | `concat %a, %b, ...` | `R` is the sum of the widths. | The first operand is the most significant: `concat %a, %b` is $a \cdot 2^{W_b} + b$. | The same bits. |
 | `op.replicate` | `%v = replicate %a, N : iR` | $N \ge 1$, $R = W \cdot N$. | `N` copies of `a`, bit `i` of the result is bit `i mod W` of `a`. | The same bits. |
 | `op.zext` | `%v = zext %a : iR` | `R > W`. | `a` with zero bits above. | The added bits are defined. |
@@ -373,6 +375,7 @@ A module has a combinational cycle (`WRD0104`) in exactly these cases, and a rea
 | `shru` | `shift` | see below |
 | `shrs` | `shift` | see below |
 | `extract` | `extract` | bit `L + j` of the operand |
+| `shiftx` | `all` | every bit of both operands |
 | `concat` | `concat` | the bit of the operand that it comes from: with operand `i` of width `Wi`, result bit `j` is bit `j - (sum of the widths after i)` of the operand `i` that holds it |
 | `replicate` | `replicate` | bit `j mod W` of the operand |
 | `zext` | `zext` | bit `j` of the operand if `j < W`, else nothing |
@@ -1124,6 +1127,25 @@ step 1: a=3 b=7 i=2 e=9 -> g=x bits=73 k=3
 step 2: a=3 b=7 i=0 e=9 -> g=3 bits=79 k=1
 ```
 
+`shiftx` reads bits of its operand from a computed start. It is the cell `$shiftx` of Yosys, `A >> B` with free fill and a result width of its own [@yosys-shiftx]; ours differs in three points: the free bits are `undef` (the evaluator prints them as `x`), the start is always unsigned, and the result may be wider than the operand. A start at or past the width of the operand gives a free bit (`x`):
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "a" : i8
+  %1 = input "s" : i4
+  %2 = shiftx %0, %1 : i1 anchor 1
+  output "o" %2
+}
+```
+
+```expect
+step 0: a=a5 s=0 -> o=1
+step 1: a=a5 s=1 -> o=0
+step 2: a=a5 s=7 -> o=1
+step 3: a=a5 s=9 -> o=x
+```
+
 A memory of three rows with two write ports and a read port. The second write port is the later one and wins where both write a bit; a mask keeps the other bits of a row; a write at an address that is not below 3 writes nothing; a read at such an address is free (`x`):
 
 ```sc.word
@@ -1237,6 +1259,7 @@ One row per construct. The id is stable. A reader keeps an inventory with one ro
 | `op.shru` | `shru` | Ops |
 | `op.shrs` | `shrs` | Ops |
 | `op.extract` | `extract` | Ops |
+| `op.shiftx` | `shiftx` | Ops |
 | `op.concat` | `concat` | Ops |
 | `op.replicate` | `replicate` | Ops |
 | `op.zext` | `zext` | Ops |

@@ -796,7 +796,10 @@ fn check_anchors(ctx: &Ctx<'_>, sink: &mut Sink) {
             continue;
         };
         let kind = *ir.ops_kind.get(o);
-        if !matches!(kind, OpKind::Undef | OpKind::ArrayGet | OpKind::ReadPort) {
+        if !matches!(
+            kind,
+            OpKind::Undef | OpKind::ArrayGet | OpKind::ReadPort | OpKind::Shiftx
+        ) {
             ctx.fault(
                 sink,
                 o,
@@ -849,6 +852,7 @@ fn arity(kind: OpKind) -> Option<(usize, usize)> {
         | OpKind::Icmp
         | OpKind::Tristate
         | OpKind::ArrayGet
+        | OpKind::Shiftx
         | OpKind::ReadPort
         | OpKind::Latch => (2, 2),
         OpKind::Mux | OpKind::ClockGate | OpKind::ArrayInject => (3, 3),
@@ -1105,6 +1109,9 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
                     format!("{name}: predicate {} is unknown", attr[0]),
                 );
             }
+        }
+        OpKind::Shiftx if has_result && r == 0 => {
+            ctx.fault(sink, o, WRD0101, format!("{name}: the result has no bits"));
         }
         OpKind::Extract if has_result && u64::from(attr[0]) + u64::from(r) > u64::from(w[0]) => {
             ctx.fault(

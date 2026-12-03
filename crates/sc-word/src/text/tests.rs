@@ -181,6 +181,17 @@ module "arrays" {
 }
 "#;
 
+const EXTRACTS: &str = r#"sc.word 1
+module "extracts" {
+  %0 = input "a" : i8
+  %1 = input "s" : i3
+  %2 = shiftx %0, %1 : i4 anchor 0
+  %3 = shiftx %0, %2 : i12
+  output "o" %2
+  output "p" %3
+}
+"#;
+
 const MEMORIES: &str = r#"sc.word 1
 module "memories" {
   %0 = input "clk" : i1
@@ -203,6 +214,7 @@ const EXAMPLES: &[&str] = &[
     LIBRARY,
     VECTOR_PORTS,
     ARRAYS,
+    EXTRACTS,
     MEMORIES,
 ];
 

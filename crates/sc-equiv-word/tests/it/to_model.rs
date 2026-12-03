@@ -1408,6 +1408,61 @@ fn array_text(n: u32, ew: u32, iw: u32) -> String {
     )
 }
 
+/// The mapped `shiftx` gives bit `s + j` of the operand where it is below the width and a
+/// free bit (0 and 1 for the two free values the test passes) elsewhere, for every start.
+#[test]
+fn shiftx_maps_to_the_meaning_of_the_page() {
+    // (operand width, start width, result width): a start of fewer, as many and more bits than
+    // the operand needs, and a result wider than the operand.
+    let configs: [(u32, u32, u32); 9] = [
+        (1, 1, 1),
+        (1, 3, 2),
+        (5, 2, 3),
+        (5, 3, 3),
+        (8, 3, 2),
+        (8, 4, 5),
+        (8, 6, 3),
+        (3, 2, 6),
+        (7, 40, 4),
+    ];
+    for (wa, ws, n) in configs {
+        let text = format!(
+            "sc.word 1\nmodule \"top\" {{\n  %0 = input \"a\" : i{wa}\n  %1 = input \"s\" : i{ws}\n  \
+             %2 = shiftx %0, %1 : i{n} anchor 0\n  output \"o\" %2\n}}\n"
+        );
+        let m = map(&text, "top");
+        let starts: Vec<u64> = if ws <= 6 {
+            (0..1u64 << ws).collect()
+        } else {
+            vec![0, 1, 6, 7, 8, 100, 1 << 33, (1 << 40) - 1]
+        };
+        for a in 0..1u64 << wa {
+            for &sv in &starts {
+                let inputs = [("a", u128::from(a)), ("s", u128::from(sv))];
+                let (lo, hi) = (eval_all(&m, &inputs, 0), eval_all(&m, &inputs, u128::MAX));
+                for j in 0..n {
+                    let at = sv + u64::from(j);
+                    let bit = |v: u128| (v >> j) & 1;
+                    if at < u64::from(wa) {
+                        let want = u128::from((a >> at) & 1);
+                        assert_eq!(
+                            (bit(lo["o"]), bit(hi["o"])),
+                            (want, want),
+                            "wa={wa} ws={ws} n={n} a={a:#x} s={sv} bit {j}"
+                        );
+                    } else {
+                        assert_eq!(
+                            (bit(lo["o"]), bit(hi["o"])),
+                            (0, 1),
+                            "free: wa={wa} ws={ws} n={n} a={a:#x} s={sv} bit {j}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The mapped model gives the element and the injected array that the page states, for every
 /// index, and a free value (the one the test passes) for an element past the end.
 #[test]

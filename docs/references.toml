@@ -3528,3 +3528,16 @@ note = "MIT OR Apache-2.0; nextest-rs organization; the last release is 2025-09-
 authors = ["Jason Cong", "Guojie Luo", "Kalliopi Tsota", "Bingjun Xiao"]
 title = "Optimizing Routability in Large-Scale Mixed-Size Placement"
 year = 2013
+
+[yosys-shiftx]
+title = "The cell $shiftx of the internal cell library (techlibs/common/simlib.v)"
+venue = "YosysHQ/yosys"
+url = "https://github.com/YosysHQ/yosys"
+note = "Y is A shifted right by B with x in the bits shifted in; the width of Y is a parameter, B is unsigned or signed by a parameter."
+
+[weste-harris-cmos-vlsi]
+authors = ["Neil H. E. Weste", "David Money Harris"]
+title = "CMOS VLSI Design: A Circuits and Systems Perspective"
+edition = "4th ed."
+publisher = "Addison-Wesley"
+year = 2011

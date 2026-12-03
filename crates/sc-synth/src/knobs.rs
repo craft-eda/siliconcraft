@@ -336,6 +336,15 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
+    /// Knobs of the pass `expand_shiftx`.
+    pub struct ExpandShiftxKnobs in "synth.word.expand_shiftx" {
+        /// The tree of selects over the bits below an affine start where it has fewer selects
+        /// than the shift (the rule of `sc_word::select_form`). Off, every extract is the shift.
+        tree: bool = true, any, proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
     /// Knobs of the clock gate insertion.
     pub struct ClockGateKnobs in "synth.clock_gating" {
         /// Insert clock gates in front of registers that share a clock and an enable. On, the
@@ -379,6 +388,7 @@ pub fn dev_knob_defs() -> Vec<sc_api::knob::KnobDef> {
     use sc_api::knob::{KnobValue, Knobs as _};
     let mut v = SynthKnobs::defs();
     v.extend(ExpandArrayGetKnobs::defs());
+    v.extend(ExpandShiftxKnobs::defs());
     v.extend(RunSelfCheck::defs().into_iter().map(|mut d| {
         d.default = KnobValue::Bool(true);
         d
@@ -402,6 +412,7 @@ mod tests {
         v.extend(ClockGateKnobs::defs());
         v.extend(WordPassKnobs::defs());
         v.extend(ExpandArrayGetKnobs::defs());
+        v.extend(ExpandShiftxKnobs::defs());
         v
     }
 

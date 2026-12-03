@@ -1,7 +1,7 @@
 //! The Word IR as a target of the generic rewrite driver (`sc_pass::rewrite`), for the expand
 //! passes.
 //!
-//! [`ExpandTarget`] expands the ops of one kind (`array_get`) into terms over the values they
+//! [`ExpandTarget`] expands the ops of one kind (`array_get` or `shiftx`) into terms over the values they
 //! read. A site is a chunk of ops of one module, cut by cost (entries times width, [`crate::expand_array_get::CHUNK`]), so
 //! the chunks are of equal weight and the cut does not depend on the thread count; a window is
 //! the chunk read into [`Item`]s; a replacement is the terms built for each of its ops. The layout is
@@ -25,6 +25,7 @@ use sc_kernel::try_map_costed;
 use sc_pass::rewrite::{Fail, Gain, Generator, Layout, Phases, Priority, Seeding, Target};
 use sc_word::{
     Leaf, ModuleTable, OpId, OpKind, Ty, UndefRecord, UndefValue, ValueId, WModuleId, WordIr,
+    is_numbered,
 };
 
 use crate::codes::{SYN1707, SYN1708, SYN1709};
@@ -48,6 +49,29 @@ fn show(v: &UndefValue) -> String {
         UndefValue::Alias(a) => format!("alias {a:?}"),
     }
 }
+
+/// The cost of one op, in the unit of the chunks: the terms its expansion builds.
+#[derive(Clone)]
+pub struct ExpandCost(Arc<CostFn>);
+
+/// The function of an [`ExpandCost`].
+type CostFn = dyn Fn(&WordIr, OpId) -> u64 + Send + Sync;
+
+impl ExpandCost {
+    /// A cost function.
+    pub fn new(f: impl Fn(&WordIr, OpId) -> u64 + Send + Sync + 'static) -> ExpandCost {
+        ExpandCost(Arc::new(f))
+    }
+}
+
+impl std::fmt::Debug for ExpandCost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ExpandCost")
+    }
+}
+
+/// The most ops below an expanded op that the splice offers to `kill_unread_among`.
+const KILL_CONE: usize = 64;
 
 /// A chunk of the ops of one module.
 #[derive(Clone, Debug)]
@@ -81,6 +105,8 @@ pub struct ExpandOut {
 #[derive(Debug)]
 pub struct ExpandTarget {
     ir: WordIr,
+    kind: OpKind,
+    cost: ExpandCost,
     chunk: u64,
     chunks: Vec<Chunk>,
     snap: Arc<WordIr>,
@@ -92,10 +118,13 @@ pub struct ExpandTarget {
 }
 
 impl ExpandTarget {
-    /// A target over `ir`, with chunks of `chunk` entry bits.
+    /// A target over `ir` that expands the ops of `kind`, with chunks of `chunk` cost units, an
+    /// op costing `cost` (the entry bits of an `array_get`, the terms of a `shiftx`).
     #[must_use]
-    pub fn new(ir: WordIr, chunk: u64) -> ExpandTarget {
+    pub fn new(ir: WordIr, chunk: u64, kind: OpKind, cost: ExpandCost) -> ExpandTarget {
         ExpandTarget {
+            kind,
+            cost,
             chunk,
             ir,
             chunks: Vec::new(),
@@ -115,6 +144,8 @@ impl ExpandTarget {
     /// A cancelled job.
     fn seed(&mut self) -> Result<Vec<u32>, Diagnostic> {
         let ir = &self.ir;
+        let kind = self.kind;
+        let cost = &self.cost;
         let modules: Vec<WModuleId> = ir
             .modules()
             .into_iter()
@@ -126,10 +157,8 @@ impl ExpandTarget {
             |_, m| {
                 let mut gets: Vec<(OpId, u64)> = Vec::new();
                 for op in ir.ops_of(*m) {
-                    if ir.op_kind(op) == OpKind::ArrayGet {
-                        // The bits of the array: entries times width.
-                        let cost = u64::from(ir.value_width(ir.op_args(op)[0]));
-                        gets.push((op, cost.max(1)));
+                    if ir.op_kind(op) == kind {
+                        gets.push((op, (cost.0)(ir, op).max(1)));
                     }
                 }
                 Ok(gets)
@@ -283,7 +312,6 @@ impl Target for ExpandTarget {
             if !self.tables.contains_key(&raw) {
                 self.tables.insert(raw, ModuleTable::of(&self.ir, w.module));
             }
-            let source = self.ir.value_op(self.ir.op_args(d.op)[0]);
             let leaves: Vec<ValueId> = d.built.leaves().iter().map(|(v, _)| *v).collect();
             let table = self.tables.get_mut(&raw);
             let roots = d
@@ -297,15 +325,27 @@ impl Target for ExpandTarget {
                 .insert(d.result, roots[0]);
             let kill = self.kill.entry(raw).or_default();
             kill.push(d.op);
-            kill.push(source);
-            // A constant index that nothing else reads goes too (a port never does).
-            let index = self.ir.value_op(d.idx.0);
-            if self.ir.op_kind(index) == OpKind::Const {
-                kill.push(index);
+            // The ops below it (the array, the index or start and the chain that makes it) go
+            // when nothing else reads them: only numbered, `const` and `undef` ops are offered,
+            // so no port or state op is.
+            let mut stack: Vec<ValueId> = self.ir.op_args(d.op);
+            let mut seen = 0;
+            while let Some(v) = stack.pop() {
+                let op = self.ir.value_op(v);
+                let kind = self.ir.op_kind(op);
+                if seen >= KILL_CONE || !(is_numbered(kind) || kind == OpKind::Undef) {
+                    continue;
+                }
+                seen += 1;
+                kill.push(op);
+                stack.extend(self.ir.op_args(op));
             }
             self.out.counts.expanded += 1;
             if d.decoded {
                 self.out.counts.decoded += 1;
+            }
+            if d.tree {
+                self.out.counts.trees += 1;
             }
             for (leaf, value) in &d.records {
                 let anchor = d.anchor.with_leaf(*leaf);
@@ -342,6 +382,7 @@ impl Target for ExpandTarget {
                     mech,
                     out,
                     records: d.records.clone(),
+                    what: d.what,
                 });
             }
         }
@@ -397,14 +438,45 @@ pub fn resolve_chains(map: &BTreeMap<ValueId, ValueId>) -> BTreeMap<ValueId, Val
         .collect()
 }
 
-/// The generator of the expand passes: it builds the terms of each op of a window.
+/// What one expand pass does with an op of its kind: the phase name and the expansion of one op
+/// read from the Word IR as it was when the round began.
+pub trait ExpandRule: Send + Sync {
+    /// The phase of the pass.
+    fn phase(&self) -> &'static str;
+
+    /// The terms of one op.
+    ///
+    /// # Errors
+    /// The refusals of the pass (an op without an anchor, a source it cannot read).
+    fn expand(&self, ir: &WordIr, module: WModuleId, op: OpId) -> Result<Done, Diagnostic>;
+}
+
+/// The generator of the expand passes: it builds the terms of each op of a window by a rule.
+#[derive(Debug, Clone, Copy)]
+pub struct RuleGen<R> {
+    /// What the pass does.
+    pub rule: R,
+}
+
+/// The rule of `expand_array_get`.
 #[derive(Debug, Clone, Copy)]
 pub struct ExpandGen {
     /// What the pass does.
     pub cfg: ExpandCfg,
 }
 
-impl Generator<ExpandTarget> for ExpandGen {
+impl ExpandRule for ExpandGen {
+    fn phase(&self) -> &'static str {
+        "expand_array_get"
+    }
+
+    fn expand(&self, ir: &WordIr, module: WModuleId, op: OpId) -> Result<Done, Diagnostic> {
+        let it = read_item(ir, module, op)?;
+        expand_item(&self.cfg, &it)
+    }
+}
+
+impl<R: ExpandRule> Generator<ExpandTarget> for RuleGen<R> {
     fn layout(&self) -> Layout {
         Layout::Disjoint
     }
@@ -415,8 +487,8 @@ impl Generator<ExpandTarget> for ExpandGen {
 
     fn phases(&self) -> Phases {
         Phases {
-            rewrite: "expand_array_get",
-            check: "expand_array_get",
+            rewrite: self.rule.phase(),
+            check: self.rule.phase(),
         }
     }
 
@@ -436,8 +508,7 @@ impl Generator<ExpandTarget> for ExpandGen {
     fn rewrite(&self, w: &ExpandWindow) -> Result<Option<(Vec<Done>, Gain)>, Diagnostic> {
         let mut done = Vec::with_capacity(w.ops.len());
         for op in &w.ops {
-            let it = read_item(&w.snap, w.module, *op)?;
-            done.push(expand_item(&self.cfg, &it)?);
+            done.push(self.rule.expand(&w.snap, w.module, *op)?);
         }
         Ok(Some((done, Gain(0))))
     }

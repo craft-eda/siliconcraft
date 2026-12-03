@@ -78,6 +78,8 @@ mod eval_tests;
 #[cfg(test)]
 mod memory_tests;
 #[cfg(test)]
+mod shiftx_tests;
+#[cfg(test)]
 mod tests;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build

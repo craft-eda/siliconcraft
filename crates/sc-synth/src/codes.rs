@@ -1847,7 +1847,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1707,
         summary: "an op that an expand pass expands has no anchor",
-        explanation: "The expand passes name each free value that they make by the anchor of the op they expand (`undef.rs`, the column `ops_anchor`), so that a record can say which free value became what. The `array_get` has no anchor, so its padding could not be named and the pass leaves the design as it was. The frontend gives an anchor to every source op before the frozen copy; an op made by a pass of its own must carry one too. The message names the module and the op. Severity: error.",
+        explanation: "The expand passes name each free value that they make by the anchor of the op they expand (`undef.rs`, the column `ops_anchor`), so that a record can say which free value became what. The op (an `array_get` for `expand_array_get`, a `shiftx` for `expand_shiftx`) has no anchor, so its padding could not be named and the pass leaves the design as it was. The frontend gives an anchor to every source op before the frozen copy; an op made by a pass of its own must carry one too. The message names the module and the op. Severity: error.",
     },
     CodeInfo {
         code: SYN1708,

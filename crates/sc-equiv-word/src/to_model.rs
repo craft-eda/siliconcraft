@@ -300,6 +300,7 @@ fn arity(kind: OpKind) -> Option<Arity> {
         | OpKind::Icmp
         | OpKind::Tristate
         | OpKind::ArrayGet
+        | OpKind::Shiftx
         | OpKind::ReadPort
         | OpKind::Latch => Arity::Exact(2),
         OpKind::Mux | OpKind::ClockGate | OpKind::ArrayInject => Arity::Exact(3),
@@ -505,6 +506,52 @@ impl Cx<'_> {
             }
             None => self.emit(Op::Concat, vec![cur[0]], out),
         }
+    }
+
+    /// `shiftx`: the bits of the operand from the start on; a bit at or above the width of
+    /// the operand is a free value, and so is every bit when the start is at or past the operand.
+    fn shiftx(&mut self, args: &[SigId], out: SigId) {
+        let (n, wa, ws) = (self.width(out), self.width(args[0]), self.width(args[1]));
+        let pw = wa + n;
+        let pad = self.free(n);
+        let padded = self.tmp(Op::Concat, vec![pad, args[0]], pw);
+        let wc = ws.max(32 - wa.leading_zeros());
+        let start = if wc > ws {
+            self.tmp(
+                Op::Ext {
+                    signed: false,
+                    width: wc,
+                },
+                vec![args[1]],
+                wc,
+            )
+        } else {
+            args[1]
+        };
+        let limit = self.tmp(
+            Op::Const(Bits4::from_u64(wc, u64::from(wa))),
+            Vec::new(),
+            wc,
+        );
+        let past = self.tmp(Op::Ge { signed: false }, vec![start, limit], 1);
+        let amt = match wc.cmp(&pw) {
+            std::cmp::Ordering::Less => self.tmp(
+                Op::Ext {
+                    signed: false,
+                    width: pw,
+                },
+                vec![start],
+                pw,
+            ),
+            std::cmp::Ordering::Greater => {
+                self.tmp(Op::Slice { lo: 0, width: pw }, vec![start], pw)
+            }
+            std::cmp::Ordering::Equal => start,
+        };
+        let shifted = self.tmp(Op::Shr, vec![padded, amt], pw);
+        let low = self.tmp(Op::Slice { lo: 0, width: n }, vec![shifted], n);
+        let free = self.free(n);
+        self.emit(COND, vec![past, free, low], out);
     }
 
     /// `array_inject`: the array with element `i` replaced; an index of at least the number of
@@ -1093,6 +1140,7 @@ impl Cx<'_> {
                 self.emit(Op::Concat, elems, out);
             }
             OpKind::ArrayGet | OpKind::ReadPort => self.array_get(&args, out),
+            OpKind::Shiftx => self.shiftx(&args, out),
             OpKind::Memory => self.map_memory(op, out),
             OpKind::ArrayInject => self.array_inject(&args, out),
             OpKind::OnehotMux => self.onehot(&args, out),

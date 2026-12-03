@@ -165,6 +165,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "expand_array_get",
     },
     FaultEnum {
+        name: "ShiftxFault",
+        file: "crates/sc-synth/src/expand_shiftx.rs",
+        group: "expand_shiftx",
+        prefix: "",
+        pass: "expand_shiftx",
+    },
+    FaultEnum {
         name: "ShareFault",
         file: "crates/sc-synth/src/resource_share/mod.rs",
         group: "resource_share",

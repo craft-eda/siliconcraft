@@ -156,6 +156,7 @@ pub(super) const fn rule_of(kind: OpKind, library: bool) -> Rule {
         | OpKind::Icmp
         | OpKind::ArrayCreate
         | OpKind::ArrayGet
+        | OpKind::Shiftx
         | OpKind::ArrayInject
         | OpKind::ReadPort => Rule::All,
         OpKind::And | OpKind::Or | OpKind::Xor | OpKind::Not | OpKind::Freeze | OpKind::Bitcast => {

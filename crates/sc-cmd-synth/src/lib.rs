@@ -65,6 +65,7 @@ pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add_knobs(sc_synth::ClockGateKnobs::defs());
     reg.add_knobs(sc_synth::WordPassKnobs::defs());
     reg.add_knobs(sc_synth::ExpandArrayGetKnobs::defs());
+    reg.add_knobs(sc_synth::ExpandShiftxKnobs::defs());
     rtl::add(reg);
     elaborate::add(reg);
     check::add(reg);

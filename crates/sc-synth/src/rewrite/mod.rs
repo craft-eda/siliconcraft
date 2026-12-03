@@ -49,4 +49,7 @@ pub use hooks::Hooks;
 pub use report::{NoopWhy, Planned, ScopeReport};
 pub use sc_pass::rewrite::{Layout, Seeding};
 pub use state::{EngineState, fixed_names};
-pub use word::{ExpandGen, ExpandOut, ExpandTarget, ExpandWindow, read_item, resolve_chains};
+pub use word::{
+    ExpandCost, ExpandGen, ExpandOut, ExpandRule, ExpandTarget, ExpandWindow, RuleGen, read_item,
+    resolve_chains,
+};

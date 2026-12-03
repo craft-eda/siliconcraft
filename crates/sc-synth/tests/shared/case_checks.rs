@@ -54,14 +54,14 @@ pub fn free_bits(before: &WordIr, after: &WordIr) -> u32 {
     real + bdc.iter().map(|(_, w)| *w).sum::<u32>() + adc.iter().map(|(_, w)| *w).sum::<u32>()
 }
 
-/// Whether `before` reads an array with a computed index: its proof by SAT cannot pair the
+/// Whether `before` reads an array with a computed index or extracts at a computed start: its proof by SAT cannot pair the
 /// free value of a read past the end, so the case is sampled (`word_oracle::try_sampled`).
 fn before_has_array_read(before: &WordIr) -> bool {
     before.modules().into_iter().any(|m| {
         before
             .ops_of(m)
             .into_iter()
-            .any(|o| before.op_kind(o) == OpKind::ArrayGet)
+            .any(|o| matches!(before.op_kind(o), OpKind::ArrayGet | OpKind::Shiftx))
     })
 }
 

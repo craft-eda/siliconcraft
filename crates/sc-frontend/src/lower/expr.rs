@@ -21,6 +21,7 @@ use std::fmt::Write;
 
 use sc_api::diag::Diagnostic;
 use sc_word::fold::{Decided, Operand, decide_operands, fold_constants};
+use sc_word::select_form::tree_is_smaller;
 use sc_word::{Bits, OpId, OpKind, OpSpec, Pred, SrcSpan, ValueId};
 
 use super::array::{self, Geom, Index};
@@ -1531,15 +1532,13 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
     mux(cx, inwin, picked, out_of_window, span)
 }
 
-/// The most bits of the value below the affine form of a start that [`start_tree`] selects on.
-const TREE_BITS: u32 = 16;
-
 /// A select of single bits with a computed start `st` as a balanced `mux` tree on the bits of
 /// the value `x` below the affine form `c * x + d` of the start ([`sc_word::affine::affine`]): one leaf
 /// per value of `x`, the bits of the padded base at that start when the start is in the window
 /// `[lo_w, hi_w]` of valid starts, else the out-of-range value. `None` when `x` is wider than
-/// [`TREE_BITS`] or the tree (leaves times bits) costs no less than the shift (bits of the
-/// padded value times the bits of the amount); the select is then a shift.
+/// `sc_word::select_form::TREE_BITS` or the tree (leaves times bits) costs no less than the shift (bits of the
+/// padded value times the bits of the amount, `sc_word::select_form::tree_is_smaller`); the
+/// select is then a shift.
 ///
 /// `v[8*i +: 8]` of a 256-bit `v` with a 5-bit `i` is 31 muxes of 8 bits, not a shift of 263
 /// bits by 9.
@@ -1557,15 +1556,11 @@ fn start_tree(
     let span = s.span;
     let f = sc_word::affine::affine(cx.ir, st, signed);
     let xw = width(cx, f.x);
-    if f.c == 0 || xw > TREE_BITS {
-        return Ok(None);
-    }
     let pw = width(cx, padded);
-    let aw = bit_len(u64::from(pw)).max(1);
-    let leaves = 1u64 << xw;
-    if leaves * u64::from(n_w) >= u64::from(pw) * u64::from(aw) {
+    if f.c == 0 || !tree_is_smaller(xw, n_w, pw) {
         return Ok(None);
     }
+    let leaves = 1u64 << xw;
     let n1 = i128::from(s.n) - 1;
     let right = i128::from(s.right);
     // The out-of-range value, made once and only when a leaf needs it.

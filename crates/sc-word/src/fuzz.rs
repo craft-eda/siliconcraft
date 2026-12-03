@@ -346,6 +346,7 @@ pub fn constructs() -> Vec<(String, Check)> {
         "shru",
         "shrs",
         "extract",
+        "shiftx",
         "concat",
         "replicate",
         "zext",

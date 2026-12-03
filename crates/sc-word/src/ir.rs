@@ -1205,6 +1205,12 @@ impl WordIr {
                 }
                 Ok(Shape::plain(OpKind::Extract, vec![a], [low, 0], w))
             }
+            OpSpec::Shiftx { a, start, width } => {
+                self.live_in(m, a)?;
+                self.live_in(m, start)?;
+                let w = result_width("word.shiftx", u64::from(width))?;
+                Ok(Shape::plain(OpKind::Shiftx, vec![a, start], [0, 0], w))
+            }
             OpSpec::Replicate { a, count } => {
                 let wa = self.live_in(m, a)?;
                 if count == 0 {

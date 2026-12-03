@@ -30,6 +30,7 @@ pub mod datapath;
 pub mod equiv_record;
 pub mod exact;
 pub mod expand_array_get;
+pub mod expand_shiftx;
 pub mod ff_extract;
 pub mod host;
 pub mod inline;
@@ -87,6 +88,7 @@ pub use expand_array_get::{
     ExpandArrayGet, ExpandCfg, ExpandCounts, ExpandEvidence, ExpandFault, ExpandRefinement,
     MechOpts, MechShape, mech,
 };
+pub use expand_shiftx::{ExpandShiftx, ShiftxCfg, ShiftxFault};
 pub use ff_extract::{
     Carriers, ControlCounts, ControlFault, ENUMERATE_SELECTS, FfExtract, FlopKind, Limit,
     ProofBudget, Taken, Unproven, ff_extract, holds::verify_holds, take_controls_faulted,
@@ -95,9 +97,9 @@ pub use ff_extract::{
 pub use gvn::{Gvn, NumberingCounts, gvn};
 pub use insert_ties::{InsertTies, TieFault, TieKnobs, TiesReport};
 pub use knobs::{
-    ClockGateKnobs, DatapathKnobs, DftKnobs, EquivPortKnobs, ExpandArrayGetKnobs, HierKnobs,
-    LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs, WireTrialKnobs, WordPassKnobs,
-    dev_knob_defs, self_check_on,
+    ClockGateKnobs, DatapathKnobs, DftKnobs, EquivPortKnobs, ExpandArrayGetKnobs,
+    ExpandShiftxKnobs, HierKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs,
+    WireTrialKnobs, WordPassKnobs, dev_knob_defs, self_check_on,
 };
 pub use logic_opt::{
     AbcExchange, Engine, JobStatus, LogicOpt, LogicOptOpts, OptReport, PlanStats, RefusalStats,

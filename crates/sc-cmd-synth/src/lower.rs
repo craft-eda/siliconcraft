@@ -21,10 +21,10 @@ use sc_synth::shared::{
     port_meet_bits, roots_of, shared_boundaries, shared_note,
 };
 use sc_synth::{
-    ClockGateKnobs, DatapathKnobs, DontUse, ExpandArrayGet, ExpandRefinement, HierKnobs, Lower,
-    LowerOpts, LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement, Sroa, SroaRefinement,
-    TOPS, Tops, WordPassKnobs, WordSubject, blocks_in, check_propagation, propagate_port_constants,
-    tops_in, word_ids_of,
+    ClockGateKnobs, DatapathKnobs, DontUse, ExpandArrayGet, ExpandRefinement, ExpandShiftx,
+    HierKnobs, Lower, LowerOpts, LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement, Sroa,
+    SroaRefinement, TOPS, Tops, WordPassKnobs, WordSubject, blocks_in, check_propagation,
+    propagate_port_constants, tops_in, word_ids_of,
 };
 use sc_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use schemars::JsonSchema;
@@ -383,7 +383,7 @@ impl Command<Ctx> for LowerCmd {
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["lower", "commit"])
-        .with_optional_phases(&["memory_map", "sroa", "expand_array_get", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "inline_plan", "inline_build", "inline_verify", "scans"])
+        .with_optional_phases(&["memory_map", "sroa", "expand_array_get", "expand_shiftx", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "inline_plan", "inline_build", "inline_verify", "scans"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -443,6 +443,7 @@ impl Command<Ctx> for LowerCmd {
             MemoryMap::META.name,
             Sroa::META.name,
             ExpandArrayGet::META.name,
+            ExpandShiftx::META.name,
             Lower::META.name,
         ]);
         let mut records: Vec<UndefRecord> = Vec::new();
@@ -508,6 +509,24 @@ impl Command<Ctx> for LowerCmd {
             }
             if !ran?.skipped {
                 records = std::mem::take(&mut expand.records);
+                expanded = Some(subject.ir);
+            }
+        }
+        if plan.has(ExpandShiftx::META.name) {
+            let knobs = ctx.env.pass_knobs(ExpandShiftx::META.name);
+            let mut expand = ExpandShiftx::from_knobs(&knobs)?;
+            let check = ExpandRefinement::default();
+            let mut subject = WordSubject {
+                ir: expanded.as_ref().unwrap_or(word).clone(),
+                regions: design.dp_regions.clone(),
+                onehot_conflicts: 0,
+            };
+            let ran = run_pass(&mut ctx.env, &mut expand, &mut subject, &check);
+            for d in check.take_rest() {
+                ctx.env.emit(d);
+            }
+            if !ran?.skipped {
+                records.append(&mut expand.records);
                 expanded = Some(subject.ir);
             }
         }

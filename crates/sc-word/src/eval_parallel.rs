@@ -348,6 +348,17 @@ fn step(n: &Node, a: &[Lanes<'_>], out: &mut Out) {
                 }
             }
         }
+        OpKind::Shiftx => {
+            let full = all_of(a[1].care);
+            let (low, high_zero) = index_split(a[1].bits, wa[0]);
+            for s in 0..wa[0] {
+                let hot = full & high_zero & index_is(low, s);
+                for k in 0..w.min(wa[0] - s) {
+                    out.b[k] |= hot & a[0].bits[s + k];
+                    out.c[k] |= hot & a[0].care[s + k];
+                }
+            }
+        }
         OpKind::ArrayInject => {
             let ew = wa[2];
             let full = all_of(a[1].care);

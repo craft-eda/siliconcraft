@@ -158,6 +158,7 @@ pub fn is_numbered(k: OpKind) -> bool {
         | OpKind::ShrU
         | OpKind::ShrS
         | OpKind::Extract
+        | OpKind::Shiftx
         | OpKind::Concat
         | OpKind::Replicate
         | OpKind::Zext

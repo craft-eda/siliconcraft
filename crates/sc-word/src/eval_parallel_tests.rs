@@ -367,7 +367,19 @@ impl Gen {
     /// One random array op: arrays of 1 to 6 elements of up to 40 bits, index widths from 1 to
     /// 5 bits so that indexes in and out of range both occur.
     fn array_step(&mut self) {
-        match self.rng.below(8) {
+        match self.rng.below(9) {
+            8 => {
+                // An extract at a computed start: starts in and past the end of the operand.
+                let a = self.pick();
+                let w = self.width(a);
+                if self.ir.value_ty(a).is_array() {
+                    return;
+                }
+                let width = 1 + self.rng.below(w.min(9) + 3);
+                if let Some(start) = self.index() {
+                    self.add(OpSpec::Shiftx { a, start, width });
+                }
+            }
             0 => {
                 let v = self.pick();
                 let w = self.width(v);

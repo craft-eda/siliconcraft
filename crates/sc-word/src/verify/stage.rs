@@ -23,6 +23,8 @@ pub enum Stage {
     Sroa,
     /// After the expand passes: no array type, no array op, no `bitcast` to or from an array.
     Expand,
+    /// After `expand_shiftx`, and what the expand stage refuses: no `shiftx`.
+    ExpandShiftx,
     /// After `refine_undef`: no `undef` and no `freeze`, and what the expand stage refuses.
     RefineUndef,
 }
@@ -33,6 +35,7 @@ impl Stage {
             Stage::MemoryMap => "memory_map",
             Stage::Sroa => "sroa",
             Stage::Expand => "expand",
+            Stage::ExpandShiftx => "expand_shiftx",
             Stage::RefineUndef => "refine_undef",
         }
     }
@@ -126,8 +129,14 @@ pub fn check_stage(ir: &WordIr, stage: Stage) -> Vec<Diagnostic> {
                 Stage::Expand => {
                     memory_why(kind).or_else(|| expand_why(kind, array_result, array_operand))
                 }
+                Stage::ExpandShiftx => memory_why(kind).or_else(|| {
+                    expand_why(kind, array_result, array_operand).or_else(|| {
+                        (kind == OpKind::Shiftx).then(|| "a `shiftx` is not legal".to_owned())
+                    })
+                }),
                 Stage::RefineUndef => memory_why(kind).or_else(|| {
                     expand_why(kind, array_result, array_operand).or_else(|| match kind {
+                        OpKind::Shiftx => Some("a `shiftx` is not legal".to_owned()),
                         OpKind::Undef | OpKind::Freeze => {
                             Some("`undef` and `freeze` are not legal".to_owned())
                         }

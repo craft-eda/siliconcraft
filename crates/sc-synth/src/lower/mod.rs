@@ -427,7 +427,7 @@ pub fn lower_live(
     progress: &dyn Fn(u64, u64),
     live: &Live,
 ) -> Result<Lowered, Vec<Diagnostic>> {
-    let illegal = sc_word::check_stage(word, sc_word::Stage::Expand);
+    let illegal = sc_word::check_stage(word, sc_word::Stage::ExpandShiftx);
     if !illegal.is_empty() {
         return Err(illegal);
     }

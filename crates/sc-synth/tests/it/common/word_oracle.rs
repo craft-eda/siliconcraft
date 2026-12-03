@@ -403,11 +403,8 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
                 | OpKind::ArrayInject
                 | OpKind::Bitcast
                 | OpKind::Freeze => Some(copy_typed_op(&mut b, ir, op, &args)),
-                OpKind::Undef => {
-                    let v = b.input(&format!("dc{}", dcs.len()), w);
-                    dcs.push((v, w));
-                    Some(v)
-                }
+                OpKind::Shiftx => Some(copy_shiftx(&mut b, ir, op, &args, free, &mut dcs)),
+                OpKind::Undef => Some(free_input(&mut b, w, &mut dcs)),
                 OpKind::Memory | OpKind::ReadPort | OpKind::WritePort => {
                     copy_memory_op(&mut b, ir, op, &args)
                 }
@@ -510,6 +507,70 @@ fn ready_args(
             .filter_map(|a| map.get(&a.raw()).copied())
             .collect(),
     )
+}
+
+/// A new input `dc<k>` of `w` bits for a free value, listed in `dcs`.
+fn free_input(b: &mut B, w: u32, dcs: &mut Vec<(ValueId, u32)>) -> ValueId {
+    let v = b.input(&format!("dc{}", dcs.len()), w);
+    dcs.push((v, w));
+    v
+}
+
+/// A `shiftx` of the copy. The evaluator leaves the free bits of the op open, as it does for a
+/// read past the end of an array; the other copies choose them as inputs.
+fn copy_shiftx(
+    b: &mut B,
+    ir: &WordIr,
+    op: OpId,
+    args: &[ValueId],
+    free: Free,
+    dcs: &mut Vec<(ValueId, u32)>,
+) -> ValueId {
+    if free == Free::Undef {
+        let width = ir.value_width(value(ir, op));
+        b.op(OpSpec::Shiftx {
+            a: args[0],
+            start: args[1],
+            width,
+        })
+    } else {
+        reference_shiftx(b, ir, op, args, dcs)
+    }
+}
+
+/// The extract at a computed start as a chain of selects over `eq(start, k)` for each position
+/// `k` of the operand, with one fresh input for the free bits (a start past the operand and the bits
+/// of a window that cross its top): an oracle form of `shiftx` that is independent of the pass
+/// `expand_shiftx`, for the proofs that lower both sides.
+fn reference_shiftx(
+    b: &mut B,
+    ir: &WordIr,
+    op: OpId,
+    args: &[ValueId],
+    dcs: &mut Vec<(ValueId, u32)>,
+) -> ValueId {
+    let (a, s) = (args[0], args[1]);
+    let wa = ir.value_width(ir.op_args(op)[0]);
+    let sw = ir.value_width(ir.op_args(op)[1]);
+    let n = ir.value_width(value(ir, op));
+    let d = b.input(&format!("dc{}", dcs.len()), n);
+    dcs.push((d, n));
+    let mut res = d;
+    let reach = if sw >= 32 { wa } else { wa.min(1u32 << sw) };
+    for k in 0..reach {
+        let m = n.min(wa - k);
+        let got = b.extract(a, k, m);
+        let leaf = if m < n {
+            let hi = b.extract(d, m, n - m);
+            b.nary(OpKind::Concat, &[hi, got])
+        } else {
+            got
+        };
+        let kk = b.k(sw, u64::from(k));
+        let hit = b.cmp(Pred::Eq, s, kk);
+        res = b.mux(hit, leaf, res);
+    }
+    res
 }
 
 /// The read of an array as the AND-OR of its elements over `eq(index, k)`, with a free value

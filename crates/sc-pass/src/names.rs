@@ -21,6 +21,7 @@ pub const PASS_NAMES: &[&str] = &[
     "memory_map",
     "sroa",
     "expand_array_get",
+    "expand_shiftx",
     // The Word IR to the Bit IR.
     "lower",
     // The Bit IR, sequential.

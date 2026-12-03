@@ -446,6 +446,17 @@ fn all_ops(ir: &mut WordIr, plan: &Plan) {
         false,
     );
     add(ir, OpSpec::Freeze { a }, None, false);
+    let x = add(
+        ir,
+        OpSpec::Shiftx {
+            a,
+            start: s,
+            width: w + 1,
+        },
+        None,
+        true,
+    );
+    anchor(ir, x, Anchor::source(3).with_leaf(Leaf::Pad(1)));
     let pair = add_array(ir, OpSpec::ArrayCreate { args: &[a, b] }, None);
     let g = add(ir, OpSpec::ArrayGet { a: pair, i: s }, None, false);
     anchor(ir, g, Anchor::source(2).with_leaf(Leaf::Pad(7)));

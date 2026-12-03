@@ -67,7 +67,7 @@ use sc_word::{
 use crate::codes::{SYN1704, SYN1706};
 use crate::lower::{LowerOpts, lower};
 use crate::matchlib::MatchLib;
-use crate::rewrite::{ExpandGen, ExpandTarget, resolve_chains};
+use crate::rewrite::{ExpandGen, ExpandTarget, RuleGen, resolve_chains};
 use crate::word::{WordRefinement, WordSubject};
 
 /// The cost of one chunk of ops, in entry bits (entries times width): the unit of the balance.
@@ -222,6 +222,8 @@ pub struct CheckItem {
     pub out: Built,
     /// The refinements that turn the mechanical form into the output.
     pub records: Refinements,
+    /// What the ops are, for the message of the check.
+    pub what: &'static str,
 }
 
 /// What the expansion of one op made.
@@ -247,6 +249,10 @@ pub struct Done {
     pub decoded: bool,
     /// The material of the check, when it runs.
     pub check: Option<(Built, Built)>,
+    /// The op took the tree form (a `shiftx`; an `array_get` counts in `decoded`).
+    pub tree: bool,
+    /// What the ops are, for the message of the check (`array reads`, `extracts`).
+    pub what: &'static str,
 }
 
 /// The options of the constructor: the rules of `canonicalize` with `undef_arm` off.
@@ -398,7 +404,9 @@ pub fn expand_item(cfg: &ExpandCfg, item: &Item) -> Result<Done, Diagnostic> {
             anchor: item.anchor,
             idx: (item.idx, item.iw),
             decoded,
+            tree: false,
             check,
+            what: "array reads",
         };
     let shape = MechShape {
         iw: item.iw,
@@ -532,8 +540,10 @@ fn pad_count(n: u32) -> u32 {
 pub struct ExpandCounts {
     /// The `array_get` ops expanded.
     pub expanded: u32,
-    /// Of them, the ops that took the decoded form.
+    /// Of them, the ops that took the decoded form (`expand_array_get`).
     pub decoded: u32,
+    /// The ops that took the tree form (`expand_shiftx`).
+    pub trees: u32,
     /// The records written.
     pub records: u32,
     /// The chunks of ops the round cut (each is one window of the driver).
@@ -627,8 +637,13 @@ impl Pass<WordSubject> for ExpandArrayGet {
         if let Some(d) = check_stage(&subject.ir, Stage::Sroa).into_iter().next() {
             return Err(d);
         }
-        let mut target = ExpandTarget::new(subject.ir.clone(), self.cfg.chunk);
-        let generator = ExpandGen { cfg: self.cfg };
+        let cost =
+            crate::rewrite::ExpandCost::new(|ir, op| u64::from(ir.value_width(ir.op_args(op)[0])));
+        let mut target =
+            ExpandTarget::new(subject.ir.clone(), self.cfg.chunk, OpKind::ArrayGet, cost);
+        let generator = RuleGen {
+            rule: ExpandGen { cfg: self.cfg },
+        };
         run_round(
             &mut target,
             &generator,
@@ -650,9 +665,9 @@ impl Pass<WordSubject> for ExpandArrayGet {
 
 /// The self-check of [`ExpandArrayGet`]: the refinement check of the Word IR, and R4.
 ///
-/// R4 cannot observe the `(High, OtherArm)` record, because the fill already takes the other arm.
-/// That record is proved by the `CHECK` lines and the exact-record sweep, and is kept for the
-/// golden side (#1691).
+/// A free value that no record refines is an input shared by anchor on both sides, never filled
+/// by the lowering, so R4 sees a dropped record of any kind: a constant (a padding that a form
+/// reads as 0) and the other arm (`High`).
 #[derive(Debug, Default)]
 pub struct ExpandRefinement {
     rest: Mutex<Vec<Diagnostic>>,
@@ -681,10 +696,6 @@ impl Check<WordSubject> for ExpandRefinement {
         env: &Env,
         patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic> {
-        let wrong = WordRefinement.check(before, after, &(), env, patterns)?;
-        if !wrong.is_empty() {
-            return Ok(wrong);
-        }
         let sat = SatKnobs::from_values(&env.knobs)?;
         let check = CheckKnobs::from_values(&env.knobs)?;
         let opts = crate::check_opts(env, &check, &sat);
@@ -703,17 +714,20 @@ impl Check<WordSubject> for ExpandRefinement {
         }
         if open > 0 {
             let at = first.unwrap_or_default();
+            let what = evidence.items.first().map_or("ops", |i| i.what);
             self.rest
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(Diagnostic::new(
                     SYN1706,
                     format!(
-                        "{open} array reads were not proved equal to their mechanical form (the solver did not decide within `sat.inproc_conflicts`), the first {at}"
+                        "{open} {what} were not proved equal to their mechanical form (the solver did not decide within `sat.inproc_conflicts`), the first {at}"
                     ),
                 ));
         }
-        Ok(Vec::new())
+        // R4 first: it is the proof, and it names the anchor; the simulation of the refinement
+        // is the second look.
+        WordRefinement.check(before, after, &(), env, patterns)
     }
 }
 
@@ -777,9 +791,26 @@ fn r4_side(
     name: &str,
     built: &Built,
     inputs: &BTreeMap<u32, (u32, u32)>,
+    free: &BTreeMap<[u32; 2], u32>,
     records: Option<&Refinements>,
 ) -> Result<(), Diagnostic> {
     let m = ir.add_module(name)?;
+    // A free value that no record refines is one input, named by its anchor, on both sides: the
+    // fill of the lowering is not applied to it, so a refinement that the output makes and no
+    // record says is a difference.
+    let mut free_in: BTreeMap<[u32; 2], ValueId> = BTreeMap::new();
+    for (key, width) in free {
+        let op = ir.add_op(
+            m,
+            OpSpec::Input {
+                name: &format!("u{}_{}", key[0], key[1]),
+                width: *width,
+            },
+            None,
+            None,
+        )?;
+        free_in.insert(*key, ValueId::new(ir.op_results(op).start));
+    }
     let mut by_leaf: BTreeMap<u32, ValueId> = BTreeMap::new();
     for (raw, (pos, width)) in inputs {
         let op = ir.add_op(
@@ -800,10 +831,24 @@ fn r4_side(
         .collect();
     let roots = built.splice(ir, m, None, &leaves, None)?;
     let mut value = roots[0];
-    let map = match records {
-        Some(r) => resolve_chains(&apply_records(ir, m, r)?),
+    let mut map = match records {
+        Some(r) => apply_records(ir, m, r)?,
         None => BTreeMap::new(),
     };
+    for op in ir.ops_of(m) {
+        if ir.op_kind(op) != OpKind::Undef {
+            continue;
+        }
+        let u = ValueId::new(ir.op_results(op).start);
+        if let Some(a) = ir.op_anchor(op)
+            && !map.contains_key(&u)
+            && let Some(input) = free_in.get(&a.words())
+            && ir.value_width(*input) == ir.value_width(u)
+        {
+            map.insert(u, *input);
+        }
+    }
+    let map = resolve_chains(&map);
     value = map.get(&value).copied().unwrap_or(value);
     ir.add_op(m, OpSpec::Output { name: "o", value }, None, None)?;
     ir.replace_uses_map(&map)?;
@@ -825,9 +870,17 @@ fn r4(it: &CheckItem, opts: &CheckOpts, job: &Job) -> Result<bool, Diagnostic> {
         let n = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
         inputs.entry(v.raw()).or_insert((n, *width));
     }
+    let mut free: BTreeMap<[u32; 2], u32> = BTreeMap::new();
+    for op in it.mech.ops().iter().chain(it.out.ops()) {
+        if op.kind == OpKind::Undef
+            && let Some(a) = op.anchor
+        {
+            free.insert(a.words(), op.width);
+        }
+    }
     let mut ir = WordIr::new();
-    r4_side(&mut ir, "mech", &it.mech, &inputs, Some(&it.records))?;
-    r4_side(&mut ir, "out", &it.out, &inputs, None)?;
+    r4_side(&mut ir, "mech", &it.mech, &inputs, &free, Some(&it.records))?;
+    r4_side(&mut ir, "out", &it.out, &inputs, &free, None)?;
     let libs = LibSet {
         corner: String::new(),
         libs: Vec::new(),

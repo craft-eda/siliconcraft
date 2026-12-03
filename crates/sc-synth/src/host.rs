@@ -74,8 +74,9 @@ use crate::strash::{Strash, StrashFault};
 use crate::techmap::{Techmap, TechmapRefinement};
 use crate::word::{WordRefinement, WordSubject};
 use crate::{
-    Canonicalize, ExpandArrayGet, ExpandFault, ExpandRefinement, Gvn, MemoryMap, MemoryMapFault,
-    MemoryMapRefinement, ResourceShare, ShareFault, Sroa, SroaFault, SroaRefinement, WidthReduce,
+    Canonicalize, ExpandArrayGet, ExpandFault, ExpandRefinement, ExpandShiftx, Gvn, MemoryMap,
+    MemoryMapFault, MemoryMapRefinement, ResourceShare, ShareFault, ShiftxFault, Sroa, SroaFault,
+    SroaRefinement, WidthReduce,
 };
 
 /// A test-only fault of a pass, by name.
@@ -103,6 +104,8 @@ pub enum Mutation {
     ResourceShare(ShareFault),
     /// A fault of `expand_array_get`.
     ExpandArrayGet(ExpandFault),
+    /// A fault of `expand_shiftx`.
+    ExpandShiftx(ShiftxFault),
     /// A fault of `sroa`.
     Sroa(SroaFault),
     /// A fault of `memory_map`.
@@ -183,6 +186,7 @@ impl Mutation {
             "strash" => StrashFault::parse(rest).map(Mutation::Strash),
             "resource_share" => ShareFault::parse(rest).map(Mutation::ResourceShare),
             "expand_array_get" => ExpandFault::parse(rest).map(Mutation::ExpandArrayGet),
+            "expand_shiftx" => ShiftxFault::parse(rest).map(Mutation::ExpandShiftx),
             "sroa" => SroaFault::parse(rest).map(Mutation::Sroa),
             "memory_map" => MemoryMapFault::parse(rest).map(Mutation::MemoryMap),
             "insert_ties" => match rest {
@@ -234,6 +238,7 @@ impl Mutation {
             Mutation::Strash(f) => format!("strash.{}", f.name()),
             Mutation::ResourceShare(f) => format!("resource_share.{}", f.name()),
             Mutation::ExpandArrayGet(f) => format!("expand_array_get.{}", f.name()),
+            Mutation::ExpandShiftx(f) => format!("expand_shiftx.{}", f.name()),
             Mutation::Sroa(f) => format!("sroa.{}", f.name()),
             Mutation::MemoryMap(f) => format!("memory_map.{}", f.name()),
         }
@@ -256,6 +261,7 @@ impl Mutation {
                 .iter()
                 .map(|f| Mutation::ExpandArrayGet(*f)),
         );
+        v.extend(ShiftxFault::ALL.iter().map(|f| Mutation::ExpandShiftx(*f)));
         v.extend(SroaFault::ALL.iter().map(|f| Mutation::Sroa(*f)));
         v.extend(MemoryMapFault::ALL.iter().map(|f| Mutation::MemoryMap(*f)));
         v.push(Mutation::Dce(DceFault::ReadRegister));
@@ -485,6 +491,7 @@ enum WordPass {
     MemoryMap(MemoryMap),
     Sroa(Sroa),
     ExpandArrayGet(ExpandArrayGet),
+    ExpandShiftx(ExpandShiftx),
     /// The pass that hands the Bit IR over; it ends its segment. The flag is the option
     /// `controls`.
     Lower(bool, CastFault),
@@ -500,6 +507,7 @@ pub const WORD_PASSES: &[PassMeta] = &[
     MemoryMap::META,
     Sroa::META,
     ExpandArrayGet::META,
+    ExpandShiftx::META,
     Lower::META,
 ];
 
@@ -549,6 +557,27 @@ fn expand_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, 
         p.cfg.fault = Some(f);
     }
     Ok(WordPass::ExpandArrayGet(p))
+}
+
+/// The pass `expand_shiftx` of a pipeline text.
+fn extract_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
+    let mut p = ExpandShiftx::from_knobs(&host_env("expand").knobs)?;
+    for (k, v) in &spec.options {
+        if k != "tree" {
+            return Err(err(
+                SYN1504,
+                format!(
+                    "column {}: `expand_shiftx` has no option `{k}`; the option is tree",
+                    spec.column
+                ),
+            ));
+        }
+        p.cfg.tree = bool_option(spec, k, v)?;
+    }
+    if let Some(Mutation::ExpandShiftx(f)) = mutation {
+        p.cfg.fault = Some(f);
+    }
+    Ok(WordPass::ExpandShiftx(p))
 }
 
 /// The pass `memory_map` of a pipeline text.
@@ -634,6 +663,7 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
         n if n == MemoryMap::META.name => memory_map_pass(spec, mutation),
         n if n == Sroa::META.name => sroa_pass(spec, mutation),
         n if n == ExpandArrayGet::META.name => expand_pass(spec, mutation),
+        n if n == ExpandShiftx::META.name => extract_pass(spec, mutation),
         n if n == Lower::META.name => {
             let mut controls = false;
             for (k, v) in &spec.options {
@@ -774,6 +804,15 @@ fn word_segment(
                 }
                 ran?
             }
+            WordPass::ExpandShiftx(p) => {
+                p.cfg.evidence = true;
+                let check = ExpandRefinement::default();
+                let ran = run_pass(env, p, subject, &check);
+                for d in check.take_rest() {
+                    env.emit(d);
+                }
+                ran?
+            }
             WordPass::Lower(controls, fault) => {
                 if i + 1 != n {
                     return Err(err(
@@ -829,6 +868,7 @@ pub fn run_word(
         let records = match p {
             WordPass::Gvn(g) => &g.records,
             WordPass::ExpandArrayGet(e) => &e.records,
+            WordPass::ExpandShiftx(e) => &e.records,
             _ => continue,
         };
         if !records.is_empty() {

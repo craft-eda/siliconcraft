@@ -66,6 +66,8 @@ pub enum OpKind {
     Zext = 53,
     /// Sign extension.
     Sext = 54,
+    /// A range of bits at a computed start.
+    Shiftx = 55,
     /// Two-way select.
     Mux = 60,
     /// Select by a one-hot select value.
@@ -98,7 +100,7 @@ pub enum OpKind {
 
 impl OpKind {
     /// Every kind, in code order.
-    pub const ALL: [OpKind; 43] = [
+    pub const ALL: [OpKind; 44] = [
         OpKind::Input,
         OpKind::Output,
         OpKind::Const,
@@ -128,6 +130,7 @@ impl OpKind {
         OpKind::Replicate,
         OpKind::Zext,
         OpKind::Sext,
+        OpKind::Shiftx,
         OpKind::Mux,
         OpKind::OnehotMux,
         OpKind::Tristate,
@@ -189,6 +192,7 @@ impl OpKind {
             OpKind::Replicate => "word.replicate",
             OpKind::Zext => "word.zext",
             OpKind::Sext => "word.sext",
+            OpKind::Shiftx => "word.shiftx",
             OpKind::Mux => "word.mux",
             OpKind::OnehotMux => "word.onehot_mux",
             OpKind::Tristate => "word.tristate",
@@ -358,6 +362,16 @@ pub enum OpSpec<'a> {
         a: ValueId,
         /// The lowest bit taken.
         low: u32,
+        /// The number of bits.
+        width: u32,
+    },
+    /// A range of `width` bits starting at the computed unsigned start `start`; bits at or
+    /// above the width of the operand are free (`undef`).
+    Shiftx {
+        /// The operand.
+        a: ValueId,
+        /// The start, an unsigned integer of any width.
+        start: ValueId,
         /// The number of bits.
         width: u32,
     },
@@ -557,6 +571,7 @@ mod tests {
             (52, Replicate, "word.replicate"),
             (53, Zext, "word.zext"),
             (54, Sext, "word.sext"),
+            (55, Shiftx, "word.shiftx"),
             (60, Mux, "word.mux"),
             (61, OnehotMux, "word.onehot_mux"),
             (70, Tristate, "word.tristate"),
@@ -579,7 +594,7 @@ mod tests {
             assert_eq!(kind.name(), *name);
             assert_eq!(OpKind::ALL[i], *kind);
         }
-        for code in [0, 6, 18, 27, 104, 109, 113, 255] {
+        for code in [0, 6, 18, 27, 56, 104, 109, 113, 255] {
             assert_eq!(OpKind::from_code(code), None, "{code}");
         }
         for code in 0..=u8::MAX {
