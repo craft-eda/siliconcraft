@@ -2204,3 +2204,100 @@ fn the_conversion_keeps_the_function_of_every_output() {
     let p = vec![vec![0b1100u64], vec![0b1010u64]];
     assert_eq!(z.simulate(&p), again.simulate(&p));
 }
+
+// ---- a sum region and its final adder ---------------------------------------------------------
+
+/// A tree (region 0, a `Sum` region) feeds its final adder (region 1, an `Add` region inside it),
+/// and untagged logic reads the adder: `p = a & b`, `q = p ^ c` in the tree, `s = q & a`,
+/// `t = s ^ b` and `u = t ^ c` in the adder, `z = t & c` outside. Both regions have roles.
+fn sum_over_add() -> (BitIr, BModuleId, [DpRegionId; 2], Lit) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let (r0, r1) = (DpRegionId::new(0), DpRegionId::new(1));
+    let p = ir.and(m, a, b, Some(r0)).unwrap();
+    let q = ir.xor(m, p, c, Some(r0)).unwrap();
+    let s = ir.and(m, q, a, Some(r1)).unwrap();
+    let t = ir.xor(m, s, b, Some(r1)).unwrap();
+    let u = ir.xor(m, t, c, Some(r1)).unwrap();
+    let z = ir.and(m, t, c, None).unwrap();
+    ir.add_output(m, "z", 0, z).unwrap();
+    ir.add_output(m, "u", 0, u).unwrap();
+    ir.set_arith_ports(
+        m,
+        r0,
+        vec![(sc_db::Role::FuseA(0, 0), a), (sc_db::Role::Sum(0), t)],
+    );
+    ir.set_arith_ports(
+        m,
+        r1,
+        vec![
+            (sc_db::Role::A(0), q),
+            (sc_db::Role::B(0), a),
+            (sc_db::Role::Sum(0), t),
+        ],
+    );
+    (ir, m, [r0, r1], t)
+}
+
+/// The jobs of a sum region and of the final adder inside it are two jobs, both marked (so
+/// neither gets the SAT sweeping script), and the role signals of both are outputs of their job.
+/// Mutation: `is_marked` or the role collection that skips a region whose roles are all `FuseA`
+/// or `Sum` (a sum region) fails the first loop; the cut that merges the two regions fails the
+/// count.
+#[test]
+fn a_sum_region_and_its_final_adder_are_two_marked_jobs() {
+    let (ir, m, [r0, r1], t) = sum_over_add();
+    let parts = sc_synth::logic_opt::job_parts(&ir, m, true, 1_000);
+    for r in [r0, r1] {
+        let own: Vec<_> = parts.iter().filter(|p| p.spec.region == Some(r)).collect();
+        assert_eq!(own.len(), 1, "{r}: {parts:#?}");
+        assert!(
+            sc_synth::logic_opt::jobs::is_marked(&ir, &own[0].spec),
+            "{r}"
+        );
+        assert!(sc_synth::logic_opt::jobs::dropped_role(&ir, own[0]).is_none());
+    }
+    // The sum bit is an output of the adder's job, and the region of the tree has the roles
+    // of operands only on signals outside it.
+    let add = parts.iter().find(|p| p.spec.region == Some(r1)).unwrap();
+    assert!(add.spec.outputs.iter().any(|l| l.node() == t.node()));
+    // The consumer of a region is spliced before it: the tree after its adder.
+    let order: Vec<Option<DpRegionId>> = parts.iter().map(|p| p.spec.region).collect();
+    let pos = |r| order.iter().position(|x| *x == Some(r)).unwrap();
+    assert!(pos(r1) < pos(r0), "{order:?}");
+    // A cut that lost the sum bit as an output leaves a role inside the job: refused.
+    let mut cut = parts.clone();
+    let k = cut.iter().position(|p| p.spec.region == Some(r1)).unwrap();
+    cut[k].spec.outputs.retain(|l| l.node() != t.node());
+    let d = sc_synth::logic_opt::jobs::dropped_role(&ir, &cut[k]);
+    assert_eq!(
+        d.map(|d| d.code().as_str().to_owned()),
+        Some("SYN0917".to_owned())
+    );
+}
+
+/// The answers of the jobs of both regions equal the circuit, and the roles of both regions
+/// stay on live nodes.
+#[test]
+fn the_answers_of_a_sum_region_and_its_adder_equal_the_circuit() {
+    let (ir0, m, [r0, r1], _) = sum_over_add();
+    let mut ir = ir0.clone();
+    let r = run("strash", &mut ir, &opts()).unwrap();
+    assert!(
+        r.diags.iter().all(|d| d.severity() == Severity::Note),
+        "{:?}",
+        r.diags
+    );
+    assert!(equal(&ir0, &ir, m));
+    assert_eq!(sc_synth::arith::lost_regions(&ir).len(), 0);
+    for reg in [r0, r1] {
+        assert!(
+            ir.arith_ports(m, reg)
+                .iter()
+                .all(|(_, l)| ir.is_alive(l.node()))
+        );
+    }
+}

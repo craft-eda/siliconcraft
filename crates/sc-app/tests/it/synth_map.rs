@@ -1650,7 +1650,8 @@ fn role_net(m: &sc_synth::ModuleNets, t: sc_bit::Lit) -> Option<(sc_core::id::Ne
 }
 
 /// `chain_in_region` with the region of the kind `kind`: an adder has the roles `A(0)` and
-/// `Sum(0)`, the read of a memory the roles `Row(0, 0)` and `RData(0)`.
+/// `Sum(0)`, a sum region the role `Sum(0)`, the read of a memory the roles `Row(0, 0)` and
+/// `RData(0)`.
 #[allow(
     clippy::many_single_char_names,
     reason = "a, b, c are inputs, t and o gates, m the module"
@@ -1669,6 +1670,8 @@ fn chain_in_region_as(marked: bool, kind: sc_db::ArithKind) -> (Ctx, sc_bit::Lit
     if marked {
         let roles = if kind == sc_db::ArithKind::ArrayRead {
             vec![(sc_db::Role::Row(0, 0), a), (sc_db::Role::RData(0), t)]
+        } else if kind == sc_db::ArithKind::Sum {
+            vec![(sc_db::Role::Sum(0), t)]
         } else {
             vec![(sc_db::Role::A(0), a), (sc_db::Role::Sum(0), t)]
         };
@@ -1777,6 +1780,148 @@ fn a_role_net_is_never_absorbed_into_a_cell_and_the_ports_name_it() {
     assert!(
         role_net(&table2.modules[0], t2).is_none() || cells(&snap2.design) < cells(&snap.design),
         "the role costs a cell or the plain map kept the net anyway"
+    );
+}
+
+/// A tree and its final adder: `t = a & b` in the `Sum` region 0, `o = t & c` in the `Add` region 1
+/// that has region 0 as its parent. The roles: `Sum(0)` on `o` for both, `A(0)` on `t` for the
+/// adder and `FuseA(0, 0)` on `a` for the sum region (one addend). Returns the session and `t`.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a, b, c are inputs, t and o gates, m the module"
+)]
+fn sum_over_add_ctx() -> (Ctx, sc_bit::Lit) {
+    let reg = registry();
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let (r0, r1) = (
+        sc_core::id::DpRegionId::new(0),
+        sc_core::id::DpRegionId::new(1),
+    );
+    let t = ir.and(m, a, b, Some(r0)).unwrap();
+    let o = ir.and(m, t, c, Some(r1)).unwrap();
+    ir.add_output(m, "o", 0, o).unwrap();
+    ir.set_arith_ports(
+        m,
+        r0,
+        vec![(sc_db::Role::FuseA(0, 0), a), (sc_db::Role::Sum(0), o)],
+    );
+    ir.set_arith_ports(
+        m,
+        r1,
+        vec![(sc_db::Role::A(0), t), (sc_db::Role::Sum(0), o)],
+    );
+    let mut c = Ctx::new(Db::new());
+    let mut knobs = KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
+    c.env.knobs = knobs;
+    let mut tx = c.db.begin();
+    tx.set_libs(sky130().clone()).unwrap();
+    let rec = |kind, parent| sc_db::ArithRecord {
+        kind,
+        width: 1,
+        parent,
+        arch: 0,
+    };
+    let s = tx.add_dp_region_with("top.sum0", rec(sc_db::ArithKind::Sum, None));
+    tx.add_dp_region_with("top.add0", rec(sc_db::ArithKind::Add, Some(s)));
+    tx.set_dp_addends(
+        s,
+        vec![sc_db::Addend {
+            neg: false,
+            product: false,
+            ext: sc_db::Ext::None,
+            width_a: 1,
+            width_b: 0,
+            signed_a: false,
+            signed_b: false,
+            shift: 0,
+            constant: false,
+        }],
+    )
+    .unwrap();
+    tx.set_extension(Arc::new(ir)).unwrap();
+    let _ = tx.commit("setup");
+    (c, t)
+}
+
+/// The map keeps the tag and the parent link of a sum region and its final adder: the cells carry
+/// the tags, the records keep the kind, the parent and the addends, and the role nets of both
+/// regions are named in their ports (the netlist equals the circuit, by the check of the map).
+/// Mutation: `role_nodes` that skips the roles of a region of the kind `Sum` (or of one with
+/// fused roles) lets the cover absorb `t`, which the second assertion of the ports sees.
+#[test]
+fn the_map_keeps_the_tags_and_the_parent_link_of_a_sum_region_and_its_adder() {
+    let reg = registry();
+    let (mut c, _) = sum_over_add_ctx();
+    call(&reg, &mut c).unwrap();
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let (r0, r1) = (
+        sc_core::id::DpRegionId::new(0),
+        sc_core::id::DpRegionId::new(1),
+    );
+    assert_eq!(d.dp_regions.record(r0).unwrap().kind, sc_db::ArithKind::Sum);
+    let add = d.dp_regions.record(r1).unwrap();
+    assert_eq!((add.kind, add.parent), (sc_db::ArithKind::Add, Some(r0)));
+    assert_eq!(d.dp_regions.addends(r0).len(), 1);
+    assert_eq!(d.dp_regions.addends(r1).len(), 0);
+    let roles = |r| -> Vec<sc_db::Role> { d.dp_regions.ports(r).iter().map(|p| p.0).collect() };
+    assert_eq!(
+        roles(r0),
+        vec![sc_db::Role::Sum(0), sc_db::Role::FuseA(0, 0)]
+    );
+    assert_eq!(roles(r1), vec![sc_db::Role::A(0), sc_db::Role::Sum(0)]);
+    // Both regions name the same net for the sum bit and the adder names the net of `t`.
+    let sum = |r| {
+        d.dp_regions
+            .ports(r)
+            .iter()
+            .find(|p| p.0 == sc_db::Role::Sum(0))
+            .copied()
+    };
+    assert!(sum(r0).unwrap().1.is_some());
+    assert_eq!(sum(r0), sum(r1));
+    let a_net = d.dp_regions.ports(r1)[0];
+    assert!(a_net.1.is_some_and(|n| d.nets.is_alive(n)));
+    for r in [r0, r1] {
+        let n = (0..d.insts.len())
+            .filter(|&i| d.insts.dp_region_of(sc_core::id::InstId::new(i)) == Some(r))
+            .count();
+        assert!(n >= 1, "region {r}: {n} cells");
+    }
+}
+
+/// A `Sum` region alone (the partial products and counters of a multiplier whose adder is
+/// elsewhere) keeps its net like an adder does: the role net has a net and the ports name it.
+#[test]
+fn a_sum_role_net_is_never_absorbed_into_a_cell() {
+    let reg = registry();
+    let (mut c, t) = chain_in_region_as(true, sc_db::ArithKind::Sum);
+    call(&reg, &mut c).unwrap();
+    let snap = c.db.snapshot();
+    let table = snap
+        .design
+        .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
+        .unwrap()
+        .lit_nets();
+    let (net_t, inverted) = role_net(&table.modules[0], t).expect("the role signal has a net");
+    let r0 = sc_core::id::DpRegionId::new(0);
+    let ports = snap.design.dp_regions.ports(r0);
+    assert_eq!(ports.len(), 1);
+    assert_eq!(
+        (ports[0].0, ports[0].1, ports[0].2),
+        (sc_db::Role::Sum(0), Some(net_t), inverted)
+    );
+    assert_eq!(
+        snap.design.dp_regions.record(r0).map(|r| r.kind),
+        Some(sc_db::ArithKind::Sum)
     );
 }
 

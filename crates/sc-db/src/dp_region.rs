@@ -17,6 +17,11 @@ pub enum ArithKind {
     /// The read of a memory: a one-hot AND-OR tree per data bit over the row selects (roles
     /// `Row` and `RData`). The width is the number of data bits.
     ArrayRead,
+    /// A multiplier or a multi-operand add tree: the partial products and the counters that
+    /// reduce them to two rows. Its final adder is an `Add` region whose parent is this one.
+    /// The addends of the tree and the roles `FuseA` and `FuseB` are on this region, and its
+    /// outputs (`Sum(i)`) are the sum bits of the final adder.
+    Sum,
 }
 
 impl ArithKind {
@@ -27,6 +32,7 @@ impl ArithKind {
             ArithKind::Add => 1,
             ArithKind::CarryOut => 2,
             ArithKind::ArrayRead => 3,
+            ArithKind::Sum => 4,
         }
     }
 
@@ -37,6 +43,7 @@ impl ArithKind {
             1 => Some(ArithKind::Add),
             2 => Some(ArithKind::CarryOut),
             3 => Some(ArithKind::ArrayRead),
+            4 => Some(ArithKind::Sum),
             _ => None,
         }
     }
@@ -123,7 +130,8 @@ pub struct ArithRecord {
     pub kind: ArithKind,
     /// The operand width.
     pub width: u32,
-    /// The region of the operator that holds this one (a multiplier holds its final adder).
+    /// The region that holds this one: the operator region of the design, or, for the final
+    /// adder of a multiplier or add tree, its `Sum` region.
     pub parent: Option<DpRegionId>,
     /// The architecture the region is built as: the code of a prefix adder (`sc_synth::prefix`
     /// names the codes; 0 is the Brent-Kung adder of the lowering). The stage `datapath` sets the
@@ -231,8 +239,8 @@ impl Addend {
     }
 }
 
-/// The addends of a counter tree that one final adder closes (the region that holds them): the
-/// output is the `Sum` of the region, the sum of the addends modulo `2^width`.
+/// The addends of a counter tree (the `Sum` region that holds them): the outputs are the `Sum`
+/// roles of the region, the sum of the addends modulo `2^width`.
 pub type Addends = Arc<[Addend]>;
 
 /// True when `role` is no fused role, or names a bit of a listed addend (a `FuseB` only on a
@@ -320,7 +328,9 @@ mod tests {
         assert_eq!(Role::RData(9).code(), (8, 0, 9));
         // `RData` has no second index.
         assert_eq!(Role::from_code(8, 1, 9), None);
-        assert_eq!(ArithKind::from_code(4), None);
+        assert_eq!(ArithKind::from_code(4), Some(ArithKind::Sum));
+        assert_eq!(ArithKind::Sum.code(), 4);
+        assert_eq!(ArithKind::from_code(5), None);
     }
 
     #[test]

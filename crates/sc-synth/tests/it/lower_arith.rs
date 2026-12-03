@@ -1007,7 +1007,9 @@ fn every_adder_call_opens_a_region_with_its_roles() {
                 assert_eq!(of(|r| matches!(r, sc_db::Role::Sum(_))), 0, "{name}");
                 assert_eq!(of(|r| matches!(r, sc_db::Role::Cout)), 1, "{name}");
             }
-            sc_db::ArithKind::ArrayRead => panic!("{name}: no array read in an adder module"),
+            sc_db::ArithKind::ArrayRead | sc_db::ArithKind::Sum => {
+                panic!("{name}: no array read or sum region in an adder module")
+            }
         }
         // Sorted by role, and every literal names a live node of the module.
         assert!(roles.windows(2).all(|w| w[0].0 < w[1].0), "{name}");
@@ -1077,7 +1079,7 @@ fn an_adder_of_constants_opens_no_region() {
 }
 
 #[test]
-fn the_final_adder_of_a_product_has_the_region_of_the_op_as_parent() {
+fn the_sum_region_of_a_product_has_the_region_of_the_op_as_parent_and_holds_its_final_adder() {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let a = input(&mut ir, m, "a", 4);
@@ -1096,11 +1098,16 @@ fn the_final_adder_of_a_product_has_the_region_of_the_op_as_parent() {
     let p = value(&ir, op);
     output(&mut ir, m, "p", p);
     let (l, _) = lowered_marked(&ir, 4);
-    assert_ne!(l.regions.len(), 0);
-    assert!(
-        l.regions
-            .iter()
-            .all(|(_, r)| r.parent == Some(DpRegionId::new(0)))
+    // The product is a sum region in the region of the op, and its final adder is an adder
+    // region in the sum region (base 4: the sum region is region 4).
+    assert_eq!(l.regions.len(), 2, "{:?}", l.regions);
+    let kinds: Vec<_> = l.regions.iter().map(|(_, r)| (r.kind, r.parent)).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (sc_db::ArithKind::Sum, Some(DpRegionId::new(0))),
+            (sc_db::ArithKind::Add, Some(DpRegionId::new(4))),
+        ]
     );
 }
 

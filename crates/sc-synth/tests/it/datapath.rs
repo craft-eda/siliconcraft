@@ -359,3 +359,31 @@ fn a_region_past_the_largest_tag_is_not_opened() {
     let l = lower(&ir, libs(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
     assert_eq!(l.regions.len(), 1);
 }
+
+/// A role of an adder region on a gate that a region which is no adder owns (the partial product
+/// of a sum region is the low sum bit of a product) does not dangle: the sum region is never
+/// rebuilt, so the site stays. A role on a gate that another adder region owns is refused.
+/// Mutation: an owner test that ignores `is_add` skips the site in both cases.
+#[test]
+fn a_role_on_a_gate_of_a_region_that_is_no_adder_does_not_skip_the_site() {
+    let mut bit = marked(6, &[OpKind::Add]);
+    let m = top(&bit);
+    let r0 = DpRegionId::new(0);
+    let ports = bit.arith_ports(m, r0).to_vec();
+    let a0 = ports.iter().find(|p| p.0 == Role::A(0)).unwrap().1;
+    let b0 = ports.iter().find(|p| p.0 == Role::B(0)).unwrap().1;
+    let owner = DpRegionId::new(1);
+    let outside = bit.and(m, a0, b0, Some(owner)).unwrap();
+    let mut roles = ports;
+    roles.push((Role::Cout, outside));
+    bit.set_arith_ports(m, r0, roles);
+    // The owner is a sum region: not an adder, the site stays.
+    let only_r0 = |r: DpRegionId| r == r0;
+    let (sites, skipped) = adder_sites(&bit, &only_r0);
+    assert_eq!(skipped, vec![], "{skipped:?}");
+    assert_eq!(sites.len(), 1);
+    // The owner is an adder too: it could be rebuilt, so the role would dangle.
+    let (sites, skipped) = adder_sites(&bit, &is_add);
+    assert_eq!(sites.len(), 0);
+    assert_eq!(skipped, vec![(r0, Skip::Outputs)]);
+}

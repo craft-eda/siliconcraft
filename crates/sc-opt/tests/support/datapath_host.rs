@@ -122,6 +122,40 @@ fn report_lines(env: &mut sc_kernel::Env, out: &DatapathOut) -> Vec<String> {
     lines
 }
 
+/// One line for each live region with a record: its name, kind and parent, so a case can check
+/// the parent link of a final adder to its sum region, and the number of gates that carry its tag
+/// in the Bit IR after the pass.
+fn record_lines(db: &Db) -> Vec<String> {
+    use sc_core::names::NameLookup as _;
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let bit = d.ext::<BitIr>(&sc_bit::BIT);
+    let mut lines = Vec::new();
+    for r in 0..d.dp_regions.len() {
+        let id = sc_core::id::DpRegionId::new(r);
+        let Some(rec) = d.dp_regions.record(id) else {
+            continue;
+        };
+        let name = |x: sc_core::id::DpRegionId| d.name(*d.dp_regions.name.get(x.raw())).to_owned();
+        let tagged = bit.map_or(0, |b| {
+            b.modules()
+                .into_iter()
+                .flat_map(|m| b.nodes_of(m))
+                .filter(|&n| b.node_dp_region(n) == Some(id))
+                .count()
+        });
+        lines.push(format!(
+            "record {} {:?} parent {} addends {} gates {}",
+            name(id),
+            rec.kind,
+            rec.parent.map_or_else(|| "-".to_owned(), name),
+            d.dp_regions.addends(id).len(),
+            tagged
+        ));
+    }
+    lines
+}
+
 /// Runs `word(lower),bit(datapath)` (the pass takes the options of the knobs `datapath.*`) on
 /// the Word IR `word`: the lowering marks the adders, the constraints `sdc` (the text and its
 /// name; none if `None`) and the library set `libs` are in the database the pass reads, and the
@@ -176,8 +210,11 @@ pub(crate) fn run_datapath(
         let mut t = db.begin();
         t.set_libs((**libs).clone())
             .map_err(|e| Diagnostic::new(SYN1510, format!("the library set does not set: {e}")))?;
-        for (name, record) in &lower.rest.regions {
-            t.add_dp_region_with(name, *record);
+        for (k, (name, record)) in lower.rest.regions.iter().enumerate() {
+            let id = t.add_dp_region_with(name, *record);
+            if let Some(a) = lower.rest.region_addends.get(k).filter(|a| !a.is_empty()) {
+                t.set_dp_addends(id, a.clone()).map_err(Diagnostic::from)?;
+            }
         }
         t.set_extension(Arc::new(before.clone()))
             .map_err(Diagnostic::from)?;
@@ -204,7 +241,8 @@ pub(crate) fn run_datapath(
         .ext::<BitIr>(&sc_bit::BIT)
         .cloned()
         .unwrap_or_else(|| before.clone());
-    let lines = report_lines(&mut env, &out);
+    let mut lines = report_lines(&mut env, &out);
+    lines.extend(record_lines(&db));
     Ok(Datapathed {
         before,
         after,

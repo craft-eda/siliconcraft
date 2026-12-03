@@ -43,18 +43,21 @@ impl Lowerer<'_> {
     /// its op, so two adders over the same operands share their gates as they do with no marks
     /// (the first adder keeps the shared gates in its region). An array read stands for itself.
     fn strash_dp(&self, dp: Option<DpRegionId>) -> Option<DpRegionId> {
-        match (dp, self.arith_base) {
-            (Some(r), Some(base)) if r.raw() >= base => {
-                match self.arith_new.get((r.raw() - base) as usize) {
-                    // The gates of an array read hash within their region: each one is made
-                    // in it and carries its tag, and none is shared with logic outside it.
-                    Some((_, rec)) if rec.kind == sc_db::ArithKind::ArrayRead => dp,
-                    Some((_, rec)) => rec.parent,
-                    None => None,
-                }
+        let (Some(base), mut at) = (self.arith_base, dp) else {
+            return dp;
+        };
+        // The final adder of a multiplier or add tree sits in its sum region, which sits in the
+        // region of the op: follow the parents out of the regions of the lowering.
+        while let Some(r) = at.filter(|r| r.raw() >= base) {
+            match self.arith_new.get((r.raw() - base) as usize) {
+                // The gates of an array read hash within their region: each one is made in it
+                // and carries its tag, and none is shared with logic outside it.
+                Some((_, rec)) if rec.kind == sc_db::ArithKind::ArrayRead => return at,
+                Some((_, rec)) => at = rec.parent,
+                None => return None,
             }
-            _ => dp,
         }
+        at
     }
 
     /// `a & b`.

@@ -1902,7 +1902,7 @@ mod tests {
                 .find(|&n| d.nets.is_alive(n) && *d.nets.parent.get(n.raw()) == leaf)
                 .unwrap();
             let rec = ArithRecord {
-                kind: ArithKind::Add,
+                kind: ArithKind::Sum,
                 width: 1,
                 parent: None,
                 arch: 0,
@@ -1965,6 +1965,67 @@ mod tests {
                 "one region for each scope (unique {unique})"
             );
         }
+    }
+
+    /// The final adder of a multiplier keeps its sum region through the flatten: each scope has
+    /// a sum region of its own (with the addends) and the adder region of the scope has it as its
+    /// parent. Mutation: a parent that `copy_region` does not map fails the per-scope checks.
+    #[test]
+    fn flatten_keeps_the_sum_region_of_a_final_adder_in_each_scope() {
+        use crate::dp_region::{ArithKind, ArithRecord};
+        let mut db = build();
+        let d = db.snapshot().design;
+        let g = (0..d.insts.len())
+            .find(|&i| d.name(*d.insts.name.get(i)) == "g")
+            .map(InstId::new)
+            .unwrap();
+        let mut t = db.begin();
+        let sum = ArithRecord {
+            kind: ArithKind::Sum,
+            width: 1,
+            parent: None,
+            arch: 0,
+        };
+        let s = t.add_dp_region_with("top.sum0", sum);
+        t.set_dp_addends(s, crate::dp_region::sample_fused().to_vec())
+            .unwrap();
+        let add = ArithRecord {
+            kind: ArithKind::Add,
+            width: 1,
+            parent: Some(s),
+            arch: 0,
+        };
+        let r = t.add_dp_region_with("top.add0", add);
+        t.set_inst_dp_region(g, Some(r)).unwrap();
+        let _ = t.commit("tag");
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let mut sums = Vec::new();
+        for i in (0..d.insts.len()).map(InstId::new) {
+            if !d.insts.is_alive(i)
+                || d.name(*d.insts.name.get(i.raw())).rsplit('/').next() != Some("g")
+            {
+                continue;
+            }
+            let ri = d.insts.dp_region_of(i).unwrap();
+            let p = d
+                .dp_regions
+                .record(ri)
+                .unwrap()
+                .parent
+                .expect("the parent link");
+            let prec = d.dp_regions.record(p).unwrap();
+            assert_eq!(prec.kind, ArithKind::Sum);
+            assert_eq!(
+                d.dp_regions.addends(p),
+                &crate::dp_region::sample_fused()[..]
+            );
+            assert_eq!(d.dp_regions.addends(ri).len(), 0);
+            sums.push(p);
+        }
+        sums.sort_unstable();
+        sums.dedup();
+        assert_eq!(sums.len(), 2, "one sum region for each scope");
     }
 
     /// A flatten is a bulk transaction: one counted operation for its netlist calls, the

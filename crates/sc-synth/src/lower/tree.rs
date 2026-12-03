@@ -27,7 +27,8 @@
 //! A tree is lowered this way when it has three addends or more, or a product; with fewer
 //! plain addends it is the adder that it always was. The record of the tree (one `Addend` for
 //! each operand or product, with its sign, extension and shift, and the boundary signals by
-//! the roles `FuseA` and `FuseB`) goes on the region of the final adder.
+//! the roles `FuseA` and `FuseB`) goes on the `Sum` region of the tree, which holds the partial
+//! products and the counters; the final adder is an `Add` region inside it.
 
 #![allow(
     clippy::many_single_char_names,
@@ -41,6 +42,7 @@ use sc_core::id::DpRegionId;
 use sc_db::{Addend, Ext, Role};
 use sc_word::{OpId, OpKind, ValueId, WModuleId};
 
+use super::arith::SumBuilt;
 use super::mul::{Matrix, const_bits, csd, sign_width};
 use super::{Lowerer, ModState, R, Trees};
 
@@ -80,6 +82,17 @@ impl Tree {
         v
     }
 }
+
+/// The operand literals of one addend.
+enum Operands {
+    /// The literals of a plain operand.
+    Plain(Vec<Lit>),
+    /// The literals of the two factors of a product.
+    Product(Vec<Lit>, Vec<Lit>),
+}
+
+/// The matrix of a tree, the operand roles and the addends of its record.
+type BuiltTree = (Matrix, Vec<(Role, Lit)>, Vec<Addend>);
 
 /// The readers of each value of a module.
 struct Readers {
@@ -329,11 +342,36 @@ impl Lowerer<'_> {
         Ok((w, w, false))
     }
 
-    /// The root of a tree: all the rows in one matrix and one adder after the counter tree.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the addends of one tree in the order of the sum"
-    )]
+    /// The operand literals of each addend of a tree, in the order of the sum: lowered before the
+    /// region of the tree opens, so that the region holds only the gates of the tree.
+    fn tree_operands(
+        &mut self,
+        md: &mut ModState,
+        tree: &Tree,
+        leaves: &mut BTreeMap<ValueId, Vec<Lit>>,
+    ) -> R<Vec<Operands>> {
+        let mut out = Vec::with_capacity(tree.terms.len());
+        for t in &tree.terms {
+            match t.leaf {
+                Leaf::Plain(x, _) => {
+                    let lits = self.operand(md, x)?;
+                    if self.log_trees {
+                        leaves.insert(x, lits.clone());
+                    }
+                    out.push(Operands::Plain(lits));
+                }
+                Leaf::Product(_, a, b) => {
+                    let la = self.operand(md, a)?;
+                    let lb = self.operand(md, b)?;
+                    out.push(Operands::Product(la, lb));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The root of a tree: all the rows in one matrix, the counter tree in the `Sum` region of the
+    /// tree and one adder after it, an `Add` region inside the `Sum` region.
     pub(crate) fn lower_tree(&mut self, md: &mut ModState, op: OpId) -> R<Vec<Lit>> {
         let dp = self.word.op_dp_region(op);
         let Some(tree) = self.trees.get(&op).cloned() else {
@@ -348,21 +386,50 @@ impl Lowerer<'_> {
             .next()
             .map_or(0, |v| self.word.value_width(ValueId::new(v))) as usize;
         let m = md.b;
+        // The operand literals of a logged tree, by value, for the spec of its proof.
+        let mut leaves: BTreeMap<ValueId, Vec<Lit>> = BTreeMap::new();
+        let operands = self.tree_operands(md, &tree, &mut leaves)?;
+        let product = tree
+            .terms
+            .iter()
+            .any(|t| matches!(t.leaf, Leaf::Product(..)));
+        if self.log_trees {
+            // The golden side makes no region: the same rows, one adder.
+            let (mat, ..) = self.build_tree(m, w, &tree, &operands, dp)?;
+            return self.sum_logged_tree(m, mat, dp, op, w, (leaves, product));
+        }
+        self.in_sum_region(m, w, dp, |lw, tag| {
+            let (mat, roles, addends) = lw.build_tree(m, w, &tree, &operands, tag)?;
+            let sum = lw.sum_matrix(m, mat, tag)?;
+            Ok(SumBuilt {
+                sum,
+                roles,
+                addends,
+            })
+        })
+    }
+
+    /// The rows of the matrix of a tree, the operand roles and the addends of its record.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the addends of one tree in the order of the sum"
+    )]
+    fn build_tree(
+        &mut self,
+        m: BModuleId,
+        w: usize,
+        tree: &Tree,
+        operands: &[Operands],
+        dp: Option<DpRegionId>,
+    ) -> R<BuiltTree> {
         let mut mat = Matrix::new(w);
         let mut addends: Vec<Addend> = Vec::with_capacity(tree.terms.len());
         let mut roles: Vec<(Role, Lit)> = Vec::new();
-        // The operand literals of a logged tree, by value, for the spec of its proof.
-        let mut leaves: BTreeMap<ValueId, Vec<Lit>> = BTreeMap::new();
-        let mut product = false;
-        for (k, t) in tree.terms.iter().enumerate() {
+        for (k, (t, ops)) in tree.terms.iter().zip(operands).enumerate() {
             let kk = u32::try_from(k).unwrap_or(u32::MAX);
             let sh = t.shift as usize;
-            match t.leaf {
-                Leaf::Plain(x, ext) => {
-                    let lits = self.operand(md, x)?;
-                    if self.log_trees {
-                        leaves.insert(x, lits.clone());
-                    }
+            match (t.leaf, ops) {
+                (Leaf::Plain(_, ext), Operands::Plain(lits)) => {
                     let n = lits.len();
                     for (i, l) in lits.iter().enumerate() {
                         // The sign bit of a sign extension weighs `-2^(n-1)`.
@@ -382,13 +449,10 @@ impl Lowerer<'_> {
                         constant: false,
                     });
                 }
-                Leaf::Product(_, a, b) => {
-                    product = true;
-                    let la = self.operand(md, a)?;
-                    let lb = self.operand(md, b)?;
-                    let split = match (const_bits(&la), const_bits(&lb)) {
-                        (_, Some(c)) => Some((&la, &lb, c)),
-                        (Some(c), None) => Some((&lb, &la, c)),
+                (Leaf::Product(..), Operands::Product(la, lb)) => {
+                    let split = match (const_bits(la), const_bits(lb)) {
+                        (_, Some(c)) => Some((la, lb, c)),
+                        (Some(c), None) => Some((lb, la, c)),
                         _ => None,
                     };
                     if let Some((x, cl, c)) = split {
@@ -419,8 +483,7 @@ impl Lowerer<'_> {
                         });
                         continue;
                     }
-                    let (wa, wb, signed) =
-                        self.push_product(m, &mut mat, &la, &lb, t.neg, sh, dp)?;
+                    let (wa, wb, signed) = self.push_product(m, &mut mat, la, lb, t.neg, sh, dp)?;
                     for (i, x) in la.iter().take(wa).enumerate() {
                         roles.push((Role::FuseA(kk, u32::try_from(i).unwrap_or(u32::MAX)), *x));
                     }
@@ -439,17 +502,11 @@ impl Lowerer<'_> {
                         constant: false,
                     });
                 }
+                // The operands are made from the leaves, one for one.
+                _ => {}
             }
         }
-        self.pending_tree = Some((addends, roles));
-        let sum = if self.log_trees {
-            self.sum_logged_tree(m, mat, dp, op, w, (leaves, product))
-        } else {
-            self.sum_matrix(m, mat, dp)
-        };
-        // The final adder takes the record; with none made (a sum of constants) it is dropped.
-        self.pending_tree = None;
-        sum
+        Ok((mat, roles, addends))
     }
 
     /// [`Lowerer::sum_matrix`] of a tree that is logged for the proof of the golden side: a tree

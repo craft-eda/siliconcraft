@@ -92,7 +92,7 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let rec = ArithRecord {
-            kind: ArithKind::Add,
+            kind: ArithKind::Sum,
             width: 1,
             parent: None,
             arch: 0,
@@ -123,6 +123,83 @@ mod tests {
         // Nothing reads `h`, so it goes.
         ir.kill_node(h.node()).unwrap();
         (db, ir)
+    }
+
+    /// A sum region and the adder inside it share the sum bit `h`; when `h` goes, both lose their
+    /// only output, both get `SYN0918` and both are dissolved, each with its own `DB0016`.
+    /// Mutation: `is_output` that does not count `Sum` of a region with fused roles, or a
+    /// dissolve that stops at the sum region, fails the counts.
+    #[test]
+    fn a_sum_region_and_its_final_adder_end_together_when_the_sum_bit_goes() {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("m");
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let b = ir.add_input(m, "b", 0).unwrap();
+        let (r0, r1) = (DpRegionId::new(0), DpRegionId::new(1));
+        let g = ir.and(m, a, b, Some(r0)).unwrap();
+        let h = ir.xor(m, g, a, Some(r1)).unwrap();
+        ir.add_output(m, "o", 0, g).unwrap();
+        ir.set_arith_ports(m, r0, vec![(Role::FuseA(0, 0), a), (Role::Sum(0), h)]);
+        ir.set_arith_ports(m, r1, vec![(Role::A(0), g), (Role::Sum(0), h)]);
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let sum = ArithRecord {
+            kind: ArithKind::Sum,
+            width: 1,
+            parent: None,
+            arch: 0,
+        };
+        let s = t.add_dp_region_with("top.sum0", sum);
+        t.add_dp_region_with(
+            "top.add0",
+            ArithRecord {
+                kind: ArithKind::Add,
+                parent: Some(s),
+                ..sum
+            },
+        );
+        t.set_dp_addends(
+            s,
+            vec![sc_db::Addend {
+                neg: false,
+                product: false,
+                ext: sc_db::Ext::None,
+                width_a: 1,
+                width_b: 0,
+                signed_a: false,
+                signed_b: false,
+                shift: 0,
+                constant: false,
+            }],
+        )
+        .unwrap();
+        t.set_extension(Arc::new(ir.clone())).unwrap();
+        let _ = t.commit("setup");
+        // Nothing reads `h`.
+        ir.kill_node(h.node()).unwrap();
+        let pruned = super::prune_notes(&mut ir);
+        let codes: Vec<&str> = pruned.iter().map(|d| d.code().as_str()).collect();
+        assert_eq!(codes, ["SYN0918", "SYN0918"]);
+        let bit = Arc::new(ir);
+        let mut t = db.begin();
+        t.set_extension(bit.clone() as Arc<dyn sc_db::Extension>)
+            .unwrap();
+        let notes = dissolve_lost(&mut t, &bit).unwrap();
+        let _ = t.commit("step");
+        assert_eq!(notes.len(), 2);
+        assert!(
+            notes[0].message.contains("top.sum0"),
+            "{}",
+            notes[0].message
+        );
+        assert!(
+            notes[1].message.contains("top.add0"),
+            "{}",
+            notes[1].message
+        );
+        let d = db.snapshot().design;
+        assert!(!d.dp_regions.is_alive(r0) && !d.dp_regions.is_alive(r1));
+        assert_eq!(d.dp_regions.addends(r0).len(), 0);
     }
 
     #[test]

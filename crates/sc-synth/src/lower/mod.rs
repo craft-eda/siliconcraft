@@ -303,9 +303,6 @@ pub(crate) struct ModState {
     pub(crate) wires: wires::WireRefs,
 }
 
-/// The record and the extra roles of a tree: its addends and their boundary literals.
-pub(crate) type PendingTree = (Vec<sc_db::Addend>, Vec<(sc_db::Role, Lit)>);
-
 /// The state of one lowering.
 #[allow(
     clippy::struct_excessive_bools,
@@ -354,8 +351,6 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) decoder_fault: Option<DecoderFault>,
     /// Whether the decoders are built through shared predecoders (`datapath.decoder_sharing`).
     pub(crate) decoder_sharing: bool,
-    /// The record and the extra roles of the tree being summed, taken by its final adder.
-    pub(crate) pending_tree: Option<PendingTree>,
     /// The arithmetic regions opened so far.
     pub(crate) arith_new: Vec<(String, sc_db::ArithRecord)>,
     /// The addends of each of them, in the same order (empty for an adder of no tree).
@@ -528,7 +523,6 @@ impl<'a> Lowerer<'a> {
             decoders: BTreeMap::new(),
             decoder_fault: None,
             decoder_sharing: true,
-            pending_tree: None,
             arith_new: Vec::new(),
             arith_addends: Vec::new(),
             arith_count: BTreeMap::new(),

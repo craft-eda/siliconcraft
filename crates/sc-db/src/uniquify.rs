@@ -306,8 +306,10 @@ pub(crate) fn copy_region(
     let name = txn.name(*d.dp_regions.name.get(r.raw())).to_owned();
     let id = match d.dp_regions.record(r) {
         Some(rec) => {
+            // A parent that ended (a dissolved or merged region) reads as no parent.
             let parent = rec
                 .parent
+                .filter(|p| p.raw() < d.dp_regions.len() && d.dp_regions.is_alive(*p))
                 .map(|p| copy_region(txn, d, map_net, made, p))
                 .transpose()?;
             txn.add_dp_region_with(&name, crate::dp_region::ArithRecord { parent, ..*rec })
@@ -460,7 +462,7 @@ mod tests {
             .unwrap();
         let mut t = db.begin();
         let rec = ArithRecord {
-            kind: ArithKind::Add,
+            kind: ArithKind::Sum,
             width: 1,
             parent: None,
             arch: 0,
@@ -515,6 +517,84 @@ mod tests {
                 &crate::dp_region::sample_fused()[..]
             );
             assert!(ports[1].2, "the polarity of a fused role is copied");
+        }
+    }
+
+    /// The final adder of a multiplier sits in its sum region: each copy of the adder region has
+    /// the copy of the sum region as its parent, with the addends and the record of the original,
+    /// and a sum region that ended (dissolved) reads as no parent.
+    /// Mutation: a parent copied as the original's id (not mapped) fails the distinct-parent check;
+    /// removing the `is_alive` filter of `copy_region` fails the ended case.
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "d design, g cell, t transaction, s sum region, r adder region, p parent, i instance"
+    )]
+    #[test]
+    fn uniquify_copies_the_sum_region_of_a_final_adder() {
+        use crate::dp_region::{ArithKind, ArithRecord};
+        for ended in [false, true] {
+            let mut db = Db::new();
+            build(&mut db);
+            let d = db.snapshot().design;
+            let g = (0..d.insts.len())
+                .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "g")
+                .map(InstId::new)
+                .unwrap();
+            let mut t = db.begin();
+            let sum = ArithRecord {
+                kind: ArithKind::Sum,
+                width: 1,
+                parent: None,
+                arch: 0,
+            };
+            let s = t.add_dp_region_with("top.sum0", sum);
+            t.set_dp_addends(s, crate::dp_region::sample_fused().to_vec())
+                .unwrap();
+            let add = ArithRecord {
+                kind: ArithKind::Add,
+                width: 1,
+                parent: Some(s),
+                arch: 0,
+            };
+            let r = t.add_dp_region_with("top.add0", add);
+            t.set_inst_dp_region(g, Some(r)).unwrap();
+            if ended {
+                t.dissolve_dp_region(s).unwrap();
+            }
+            let _ = t.commit("tag");
+            let mut t = db.begin();
+            assert!(uniquify(&mut t).unwrap() > 0);
+            let _ = t.commit("uniquify");
+            let d = db.snapshot().design;
+            let mut parents = std::collections::BTreeSet::new();
+            let mut adders = 0;
+            for i in (0..d.insts.len()).map(InstId::new) {
+                if !d.insts.is_alive(i) || d.name(*d.insts.name.get(i.raw())) != "g" {
+                    continue;
+                }
+                let ri = d.insts.dp_region_of(i).unwrap();
+                let rec = d.dp_regions.record(ri).unwrap();
+                assert_eq!(rec.kind, ArithKind::Add);
+                adders += 1;
+                if ended {
+                    // The original keeps its record as it was; a copy reads no parent.
+                    if ri != r {
+                        assert_eq!(rec.parent, None, "an ended parent reads as no parent");
+                    }
+                    continue;
+                }
+                let p = rec.parent.expect("the copy keeps its sum region");
+                let prec = d.dp_regions.record(p).unwrap();
+                assert_eq!(prec.kind, ArithKind::Sum);
+                assert_eq!(d.name(*d.dp_regions.name.get(p.raw())), "top.sum0");
+                assert_eq!(
+                    d.dp_regions.addends(p),
+                    &crate::dp_region::sample_fused()[..]
+                );
+                assert_eq!(d.dp_regions.addends(ri).len(), 0);
+                assert!(parents.insert(p), "one sum region for each copy");
+            }
+            assert!(adders > 1, "the leaf is copied");
         }
     }
 

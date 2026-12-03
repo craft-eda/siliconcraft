@@ -1522,8 +1522,8 @@ fn critical_remap_keeps_role_nets_as_region_outputs() {
 }
 
 /// An operand of a counter tree is a `FuseA` net whose driver and readers are untagged gates (the
-/// partial products and the counters carry no region): it is a boundary signal of the region of
-/// the final adder all the same and stays an output of a scratch region, or the splice would
+/// partial products and the counters carry no region): it is a boundary signal of the `Sum` region
+/// of the tree all the same and stays an output of a scratch region, or the splice would
 /// reuse or leave floating a net that the record names.
 #[test]
 fn a_fuse_role_net_with_an_untagged_driver_and_untagged_readers_is_a_region_output() {
@@ -1550,7 +1550,7 @@ fn a_fuse_role_net_with_an_untagged_driver_and_untagged_readers_is_a_region_outp
     let region = t.add_dp_region_with(
         "add",
         ArithRecord {
-            kind: ArithKind::Add,
+            kind: ArithKind::Sum,
             width: 1,
             parent: None,
             arch: 0,
@@ -1581,6 +1581,51 @@ fn a_fuse_role_net_with_an_untagged_driver_and_untagged_readers_is_a_region_outp
     let reg = &grow(d, &gates, &[seed], 8)[0];
     let view = NetView::new(d);
     let r = import_region(d, &view, top(d), reg).unwrap();
+    assert_eq!(r.outputs.len(), plain_outputs + 1);
+    assert!(r.output_nets.contains(&internal_net));
+}
+
+/// A net between a gate of a `Sum` region and a gate of no region is a boundary of the arithmetic
+/// mark even when no role names it: the scratch region has it as an output, so a splice keeps the
+/// net and the mark. Mutation: `marked_boundary` that tests only the adder kinds fails it.
+#[test]
+fn a_net_from_a_sum_region_gate_to_other_logic_is_a_region_output() {
+    use sc_db::{ArithKind, ArithRecord};
+    let mut db = flat();
+    let (seed, internal_inst, internal_net, plain_outputs) = {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        let gates = region_gates(d, top(d), &none()).unwrap();
+        let seed = driver_of_port(d, "o1");
+        let reg = &grow(d, &gates, &[seed], 8)[0];
+        let view = NetView::new(d);
+        let r = import_region(d, &view, top(d), reg).unwrap();
+        let (lit, inst) = r
+            .nets
+            .gates
+            .iter()
+            .copied()
+            .find(|(l, _)| !r.outputs.contains(l))
+            .expect("an internal gate");
+        (seed, inst, r.nets.net(lit).unwrap(), r.outputs.len())
+    };
+    let mut t = db.begin();
+    let region = t.add_dp_region_with(
+        "top.sum0",
+        ArithRecord {
+            kind: ArithKind::Sum,
+            width: 1,
+            parent: None,
+            arch: 0,
+        },
+    );
+    t.set_inst_dp_region(internal_inst, Some(region)).unwrap();
+    let _ = t.commit("mark");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let gates = region_gates(d, top(d), &none()).unwrap();
+    let reg = &grow(d, &gates, &[seed], 8)[0];
+    let r = import_region(d, &NetView::new(d), top(d), reg).unwrap();
     assert_eq!(r.outputs.len(), plain_outputs + 1);
     assert!(r.output_nets.contains(&internal_net));
 }

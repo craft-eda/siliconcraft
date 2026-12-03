@@ -1688,15 +1688,8 @@ fn marked_ctx(reg: &Registry, (word, top): (WordIr, WModuleId)) -> Ctx {
     c.env.knobs = knobs;
     let mut t = c.db.begin();
     t.set_libs(crate::synth_lower::sky130().clone()).unwrap();
-    t.add_dp_region_with(
-        "mul",
-        sc_db::ArithRecord {
-            kind: sc_db::ArithKind::Add,
-            width: 3,
-            parent: None,
-            arch: 0,
-        },
-    );
+    // The region of the op: no record, as the frontend makes it.
+    t.add_dp_region("mul");
     t.set_extension(Arc::new(word.golden())).unwrap();
     t.set_extension(Arc::new(word)).unwrap();
     t.set_extension(Arc::new(Tops::new(&[top.raw()]))).unwrap();
@@ -1721,10 +1714,16 @@ fn the_copy_makes_one_region_for_each_occurrence_and_tag() {
     let mut c = marked_ctx(&reg, mul_pair(false, false));
     let out = lower(&reg, &mut c).unwrap();
     assert_eq!(out["inline"]["regions"], 4, "{out}");
-    // The region 0 is the tag, the region 1 the adder of the lowering; the copies follow.
+    // The region 0 is the tag of the op, the region 1 the sum region of the tree and the region 2
+    // its final adder; the copies follow. No gate carries the tag of the op, so it has no copy.
     assert_eq!(
-        region_names(&c, 2),
-        ["u0/mul", "u0/leaf.add0", "u1/mul", "u1/leaf.add0"]
+        region_names(&c, 3),
+        [
+            "u0/leaf.sum0",
+            "u0/leaf.add0",
+            "u1/leaf.sum0",
+            "u1/leaf.add0"
+        ]
     );
 }
 
@@ -1739,19 +1738,28 @@ fn the_copies_of_a_region_have_their_parent_in_their_occurrence_and_the_addends(
     let snap = c.db.snapshot();
     let d = &snap.design;
     let id = DpRegionId::new;
-    let original = d.dp_regions.record(id(1)).unwrap();
-    assert_eq!(original.parent, Some(id(0)));
+    let sum = d.dp_regions.record(id(1)).unwrap();
+    let original = d.dp_regions.record(id(2)).unwrap();
+    assert_eq!(sum.kind, sc_db::ArithKind::Sum);
+    assert_eq!(sum.parent, Some(id(0)));
+    assert_eq!(original.parent, Some(id(1)));
     assert_eq!(d.dp_regions.addends(id(1)).len(), 3);
-    // u0: the tag is the region 2, its adder the region 3; u1: 4 and 5.
-    for (tag, adder) in [(2, 3), (4, 5)] {
+    assert_eq!(d.dp_regions.addends(id(2)).len(), 0);
+    // u0: the sum region is the region 3, its adder the region 4; u1: 5 and 6. The adder of a
+    // copy has the sum region of the same copy as its parent, and the sum region has no parent
+    // (the region of the op has no gate in the flat module, so it has no copy).
+    for (tree, adder) in [(3, 4), (5, 6)] {
         let rec = d.dp_regions.record(id(adder)).unwrap();
-        assert_eq!(rec.parent, Some(id(tag)), "adder {adder}");
+        assert_eq!(rec.parent, Some(id(tree)), "adder {adder}");
         assert_eq!((rec.kind, rec.width), (original.kind, original.width));
+        let srec = d.dp_regions.record(id(tree)).unwrap();
+        assert_eq!((srec.kind, srec.parent), (sc_db::ArithKind::Sum, None));
         assert_eq!(
-            d.dp_regions.addends(id(adder)),
+            d.dp_regions.addends(id(tree)),
             d.dp_regions.addends(id(1)),
-            "adder {adder}"
+            "sum region {tree}"
         );
+        assert_eq!(d.dp_regions.addends(id(adder)).len(), 0, "adder {adder}");
     }
 }
 
@@ -1767,32 +1775,139 @@ fn the_flat_module_has_the_arith_ports_of_each_copy() {
     let ir = bit(&c);
     let m = ir.modules()[0];
     let found: Vec<_> = ir.arith_regions().collect();
-    assert_eq!(found.len(), 2);
-    for ((rm, r, ports), want) in found.into_iter().zip([3, 5]) {
+    assert_eq!(found.len(), 4);
+    for ((rm, r, ports), want) in found.into_iter().zip([3, 4, 5, 6]) {
         assert_eq!((rm, r), (m, DpRegionId::new(want)));
         assert_ne!(ports.len(), 0);
         let sum = ports.iter().find(|p| p.0 == Role::Sum(0)).unwrap().1;
-        assert_eq!(ir.node_dp_region(sum.node()), Some(r));
+        // The sum bit is a gate of the final adder, whose region is the second of each copy.
+        if want % 2 == 0 {
+            assert_eq!(ir.node_dp_region(sum.node()), Some(r));
+        }
         assert!(ports.iter().all(|(_, l)| ir.is_alive(l.node())));
     }
 }
 
-/// A copy of a region that has no ports in the flat module (the tag `mul` holds no boundary
-/// signal of its own) is dissolved with its note, never kept half.
+/// The tag of the op carries no gate of the tree (the sum region and the adder do), so the
+/// flat module has no copy of it and nothing is dissolved.
 #[test]
-fn a_copy_without_ports_is_dissolved_with_its_note() {
+fn the_region_of_the_op_has_no_copy_and_nothing_is_dissolved() {
     let reg = registry();
     let mut c = marked_ctx(&reg, mul_pair(false, false));
     lower(&reg, &mut c).unwrap();
     let snap = c.db.snapshot();
     let d = &snap.design;
-    for r in [2, 4] {
-        let id = sc_core::id::DpRegionId::new(r);
+    assert_eq!(d.dp_regions.len(), 7);
+    for r in 3..7 {
+        assert!(
+            d.dp_regions.is_alive(sc_core::id::DpRegionId::new(r)),
+            "{r}"
+        );
+    }
+    assert_eq!(notes(&mut c, "DB0016").len(), 0);
+}
+
+/// A leaf with one `and` whose op carries the region 0, instantiated twice: its gates carry the tag
+/// 0 and the region 0 has a record (a sum region, set up by `record_ctx`) but no boundary signal.
+fn and_pair() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("leaf").unwrap();
+    let a = input(&mut ir, leaf, "a", 3);
+    let b = input(&mut ir, leaf, "b", 3);
+    let op = ir
+        .add_op(
+            leaf,
+            OpSpec::Nary {
+                kind: OpKind::And,
+                args: &[a, b],
+            },
+            Some(sc_core::id::DpRegionId::new(0)),
+            None,
+        )
+        .unwrap();
+    let y = ValueId::new(ir.op_results(op).start);
+    ir.add_op(
+        leaf,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 3);
+    let b = input(&mut ir, top, "b", 3);
+    for k in 0..2 {
+        let name = format!("u{k}");
+        let u = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee: leaf,
+                    name: &name,
+                    args: &[a, b],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let v = ValueId::new(ir.op_results(u).start);
+        ir.add_op(
+            top,
+            OpSpec::Output {
+                name: &format!("o{k}"),
+                value: v,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    (ir, top)
+}
+
+/// A copy of a region that has a record and no boundary signal in the flat module (here a sum
+/// region that tags plain logic) is dissolved with its note, never kept half: the two copies of
+/// the region 0 end, the original stays, and each note names its copy.
+/// Mutation: the dissolve loop at the end of `inline_in` removed leaves both copies alive.
+#[test]
+fn a_sum_region_copy_that_lost_its_ports_is_dissolved_with_its_note() {
+    use sc_core::id::DpRegionId;
+    let reg = registry();
+    let (word, top) = and_pair();
+    let mut c = Ctx::new(Db::new());
+    let mut knobs = KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
+    c.env.knobs = knobs;
+    let mut t = c.db.begin();
+    t.set_libs(crate::synth_lower::sky130().clone()).unwrap();
+    t.add_dp_region_with(
+        "mul",
+        sc_db::ArithRecord {
+            kind: sc_db::ArithKind::Sum,
+            width: 3,
+            parent: None,
+            arch: 0,
+        },
+    );
+    t.set_extension(Arc::new(word.golden())).unwrap();
+    t.set_extension(Arc::new(word)).unwrap();
+    t.set_extension(Arc::new(Tops::new(&[top.raw()]))).unwrap();
+    let _ = t.commit("setup");
+    lower(&reg, &mut c).unwrap();
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    assert_eq!(region_names(&c, 1), ["u0/mul", "u1/mul"]);
+    assert!(d.dp_regions.is_alive(DpRegionId::new(0)));
+    for r in [1, 2] {
+        let id = DpRegionId::new(r);
         assert!(!d.dp_regions.is_alive(id), "region {r}");
         assert!(d.dp_regions.record(id).is_none(), "region {r}");
-    }
-    for r in [3, 5] {
-        assert!(d.dp_regions.is_alive(sc_core::id::DpRegionId::new(r)));
     }
     let note = notes(&mut c, "DB0016");
     assert_eq!(note.len(), 2, "{note:?}");

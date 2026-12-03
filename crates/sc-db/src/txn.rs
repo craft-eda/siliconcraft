@@ -1420,12 +1420,12 @@ impl<'a> Txn<'a> {
         Ok(())
     }
 
-    /// Sets the addends of the counter tree that an adder region closes. An empty list clears
-    /// them. Changes no instance.
+    /// Sets the addends of the counter tree of a `Sum` region. An empty list clears them.
+    /// Changes no instance.
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when the region is not live, and
-    /// [`DbError::HierInvariant`] when the region is no adder, or a fused role of its ports
+    /// [`DbError::HierInvariant`] when the region is no `Sum` region, or a fused role of its ports
     /// names an addend or a bit that the new list does not have.
     pub fn set_dp_addends(
         &mut self,
@@ -1435,10 +1435,10 @@ impl<'a> Txn<'a> {
         self.check_dp_region(id)?;
         if !addends.is_empty()
             && self.design.dp_regions.record(id).map(|r| r.kind)
-                != Some(crate::dp_region::ArithKind::Add)
+                != Some(crate::dp_region::ArithKind::Sum)
         {
             return Err(DbError::HierInvariant(
-                "addends are set on a region that is no adder".to_owned(),
+                "addends are set on a region that is no sum region".to_owned(),
             ));
         }
         if !self
@@ -4188,7 +4188,7 @@ mod tests {
             let top = t.add_module("top");
             let n = t.add_net("n", top).unwrap();
             let plain = ArithRecord {
-                kind: ArithKind::Add,
+                kind: ArithKind::Sum,
                 width: 4,
                 parent: None,
                 arch: 0,
@@ -4219,16 +4219,13 @@ mod tests {
             // The list cannot shrink under a role that names it.
             let err = t.set_dp_addends(a, Vec::new()).unwrap_err();
             assert!(msg(err).contains("list does not have"));
-            // Only an adder has addends.
-            let c = t.add_dp_region_with(
-                "c",
-                ArithRecord {
-                    kind: ArithKind::CarryOut,
-                    ..plain
-                },
-            );
-            let err = t.set_dp_addends(c, sample_fused().to_vec()).unwrap_err();
-            assert!(msg(err).contains("no adder"));
+            // Only a sum region has addends: not an adder (the final adder of the tree), a
+            // carry chain or an array read.
+            for kind in [ArithKind::Add, ArithKind::CarryOut, ArithKind::ArrayRead] {
+                let c = t.add_dp_region_with("c", ArithRecord { kind, ..plain });
+                let err = t.set_dp_addends(c, sample_fused().to_vec()).unwrap_err();
+                assert!(msg(err).contains("no sum region"), "{kind:?}");
+            }
         }
 
         #[test]
@@ -4259,6 +4256,57 @@ mod tests {
             let ch = t.commit("dissolve");
             assert_eq!(ch.dirty.insts, vec![u0, u1]);
             assert_eq!(ch.dirty.dp_regions, vec![r]);
+        }
+
+        /// A sum region ends like any region: the note `DB0016` names it, its addends go with
+        /// it, and the final adder in it stays with a parent that is dead. A merge of two sum
+        /// regions gives `DB0017` with both names.
+        #[test]
+        fn a_sum_region_dissolves_and_merges_with_a_note() {
+            use crate::dp_region::{ArithKind, ArithRecord, sample_fused};
+            let mut db = Db::new();
+            let [u0, u1, u2] = three(&mut db);
+            let mut t = db.begin();
+            let sum = ArithRecord {
+                kind: ArithKind::Sum,
+                width: 4,
+                parent: None,
+                arch: 0,
+            };
+            let s0 = t.add_dp_region_with("top.sum0", sum);
+            let s1 = t.add_dp_region_with("top.sum1", sum);
+            t.set_dp_addends(s0, sample_fused().to_vec()).unwrap();
+            let add = ArithRecord {
+                kind: ArithKind::Add,
+                parent: Some(s0),
+                ..sum
+            };
+            let a = t.add_dp_region_with("top.add0", add);
+            t.set_inst_dp_region(u0, Some(s0)).unwrap();
+            t.set_inst_dp_region(u1, Some(s1)).unwrap();
+            t.set_inst_dp_region(u2, Some(a)).unwrap();
+            let _ = t.commit("tag");
+            let mut t = db.begin();
+            let note = t.merge_dp_regions(s0, s1).unwrap();
+            assert_eq!(note.code(), Code::note("DB0017"));
+            assert!(
+                note.message.contains("top.sum1") && note.message.contains("top.sum0"),
+                "{}",
+                note.message
+            );
+            assert_eq!(t.design().insts.dp_region_of(u1), Some(s0));
+            assert_eq!(
+                t.design().dp_regions.addends(s0).len(),
+                sample_fused().len()
+            );
+            let note = t.dissolve_dp_region(s0).unwrap();
+            assert_eq!(note.code(), Code::note("DB0016"));
+            assert!(note.message.contains("top.sum0"), "{}", note.message);
+            assert!(t.design().dp_regions.record(s0).is_none());
+            assert_eq!(t.design().dp_regions.addends(s0).len(), 0);
+            // The final adder keeps its record; its parent is a dead region.
+            assert_eq!(t.design().dp_regions.record(a).unwrap().parent, Some(s0));
+            assert!(!t.design().dp_regions.is_alive(s0));
         }
 
         #[test]

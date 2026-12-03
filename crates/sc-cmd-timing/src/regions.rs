@@ -44,7 +44,7 @@ impl Spread {
 pub struct RegionRow {
     /// The name of the region record.
     pub region: String,
-    /// What it computes (`add` for an adder).
+    /// What it computes (`add` for an adder, `sum` for a multiplier or add tree).
     pub kind: String,
     /// The operand width.
     pub width: u32,
@@ -60,6 +60,16 @@ pub struct RegionRow {
     pub result_slack: Option<Spread>,
     /// Role nets of the region that the timer has no driver for.
     pub unread: u64,
+}
+
+/// The name of a region kind in a row.
+fn kind_name(kind: ArithKind) -> &'static str {
+    match kind {
+        ArithKind::Add => "add",
+        ArithKind::CarryOut => "carryout",
+        ArithKind::ArrayRead => "arrayread",
+        ArithKind::Sum => "sum",
+    }
 }
 
 fn late_arrival(t: &mut Timer, v: VertexId) -> Result<Option<f64>, Diagnostic> {
@@ -141,7 +151,8 @@ pub fn read_snapshot(ctx: &mut Ctx, snap: &Snapshot) -> Result<Vec<RegionRow>, D
                 continue;
             };
             match role {
-                Role::A(_) | Role::B(_) => {
+                // The operands of an adder, and of a sum region (the bits of its addends).
+                Role::A(_) | Role::B(_) | Role::FuseA(..) | Role::FuseB(..) => {
                     if let Some(a) = late_arrival(&mut t, v)? {
                         arrive.push(a);
                     }
@@ -159,10 +170,7 @@ pub fn read_snapshot(ctx: &mut Ctx, snap: &Snapshot) -> Result<Vec<RegionRow>, D
         let (n, area) = cells.get(&r).copied().unwrap_or((0, 0.0));
         out.push(RegionRow {
             region: d.name(*d.dp_regions.name.get(r)).to_owned(),
-            kind: match rec.kind {
-                ArithKind::Add => "add".to_owned(),
-                other => format!("{other:?}").to_lowercase(),
-            },
+            kind: kind_name(rec.kind).to_owned(),
             width: rec.width,
             arch: rec.arch,
             cells: n,

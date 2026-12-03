@@ -824,7 +824,7 @@ mod tests {
         let dead = t.add_net("dead", top).unwrap();
         let live = t.add_net("live", top).unwrap();
         let rec = ArithRecord {
-            kind: ArithKind::Add,
+            kind: ArithKind::Sum,
             width: 1,
             parent: None,
             arch: 0,
@@ -868,6 +868,61 @@ mod tests {
         );
         assert_eq!(d.dp_regions.ports(s).len(), 0);
         assert_eq!(d.dp_regions.record(s), Some(&rec));
+    }
+
+    /// A compaction keeps the parent link of a final adder to its sum region, the addends on the
+    /// sum region, and the roles of both on the nets that live.
+    #[test]
+    fn compaction_keeps_the_parent_link_of_a_sum_region() {
+        use crate::dp_region::{ArithKind, ArithRecord, Role};
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let dead = t.add_net("dead", top).unwrap();
+        let live = t.add_net("live", top).unwrap();
+        let s = t.add_dp_region_with(
+            "top.sum0",
+            ArithRecord {
+                kind: ArithKind::Sum,
+                width: 4,
+                parent: None,
+                arch: 0,
+            },
+        );
+        t.set_dp_addends(s, crate::dp_region::sample_fused().to_vec())
+            .unwrap();
+        let a = t.add_dp_region_with(
+            "top.add0",
+            ArithRecord {
+                kind: ArithKind::Add,
+                width: 4,
+                parent: Some(s),
+                arch: 2,
+            },
+        );
+        t.set_dp_ports(s, vec![(Role::Sum(0), Some(live), false)])
+            .unwrap();
+        t.set_dp_ports(a, vec![(Role::Sum(0), Some(live), false)])
+            .unwrap();
+        t.delete_nets(&[dead]).unwrap();
+        let _ = t.commit("regions");
+        let remap = db.compact().unwrap();
+        let d = db.snapshot().design;
+        let live2 = remap.nets[live.index()].unwrap();
+        assert_eq!(d.dp_regions.record(a).unwrap().parent, Some(s));
+        assert_eq!(d.dp_regions.record(s).unwrap().kind, ArithKind::Sum);
+        assert_eq!(d.dp_regions.record(a).unwrap().arch, 2);
+        for r in [s, a] {
+            assert_eq!(
+                d.dp_regions.ports(r),
+                &[(Role::Sum(0), Some(live2), false)][..]
+            );
+        }
+        assert_eq!(
+            d.dp_regions.addends(s),
+            &crate::dp_region::sample_fused()[..]
+        );
+        assert_eq!(d.dp_regions.addends(a).len(), 0);
     }
 
     #[test]

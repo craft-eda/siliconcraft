@@ -33,8 +33,10 @@
 
 use sc_bit::{BModuleId, Lit};
 use sc_core::id::DpRegionId;
+use sc_db::{Addend, Ext, Role};
 use sc_word::OpId;
 
+use super::arith::SumBuilt;
 use super::{Lowerer, ModState, R};
 
 /// The bits of a sum, by weight.
@@ -162,6 +164,52 @@ pub(crate) fn sign_width(a: &[Lit]) -> Option<usize> {
     (run >= 2).then(|| a.len() - run + 1)
 }
 
+/// The index of a bit in a role: bit numbers are `u32`.
+fn bit(i: usize) -> u32 {
+    u32::try_from(i).unwrap_or(u32::MAX)
+}
+
+/// The sum of a product `a * b` as the one addend of its `Sum` region, the way a tree records
+/// a product: `FuseA(0, i)` for the first `wa` bits of `a`, `FuseB(0, i)` for the first `wb` bits
+/// of `b`, signed when both are sign extensions (the Baugh-Wooley rows), constant when `b` is
+/// the constant of a product by canonical signed digits.
+fn product_built(
+    sum: Vec<Lit>,
+    (a, wa): (&[Lit], usize),
+    (b, wb): (&[Lit], usize),
+    signed: bool,
+    constant: bool,
+) -> SumBuilt {
+    let mut roles: Vec<(Role, Lit)> = Vec::with_capacity(wa + wb);
+    roles.extend(
+        a.iter()
+            .take(wa)
+            .enumerate()
+            .map(|(i, l)| (Role::FuseA(0, bit(i)), *l)),
+    );
+    roles.extend(
+        b.iter()
+            .take(wb)
+            .enumerate()
+            .map(|(i, l)| (Role::FuseB(0, bit(i)), *l)),
+    );
+    SumBuilt {
+        sum,
+        roles,
+        addends: vec![Addend {
+            neg: false,
+            product: true,
+            ext: Ext::None,
+            width_a: u32::try_from(wa).unwrap_or(u32::MAX),
+            width_b: u32::try_from(wb).unwrap_or(u32::MAX),
+            signed_a: signed,
+            signed_b: signed,
+            shift: 0,
+            constant,
+        }],
+    }
+}
+
 impl Lowerer<'_> {
     /// A full adder: the sum and the carry of `a + b + c`.
     pub(super) fn full_adder(
@@ -244,13 +292,37 @@ impl Lowerer<'_> {
             }
             return Ok(acc);
         }
-        let mut mat = Matrix::new(ops[0].len());
-        for o in &ops {
-            for (c, l) in o.iter().enumerate() {
-                mat.push(c, *l);
+        let w = ops[0].len();
+        self.in_sum_region(md.b, w, dp, |lw, tag| {
+            let mut mat = Matrix::new(w);
+            for o in &ops {
+                for (c, l) in o.iter().enumerate() {
+                    mat.push(c, *l);
+                }
             }
-        }
-        self.sum_matrix(md.b, mat, dp)
+            let sum = lw.sum_matrix(md.b, mat, tag)?;
+            // Every operand is one plain addend.
+            let mut built = SumBuilt::plain(sum);
+            for (k, o) in ops.iter().enumerate() {
+                built.roles.extend(
+                    o.iter()
+                        .enumerate()
+                        .map(|(i, l)| (Role::FuseA(bit(k), bit(i)), *l)),
+                );
+                built.addends.push(Addend {
+                    neg: false,
+                    product: false,
+                    ext: Ext::None,
+                    width_a: u32::try_from(o.len()).unwrap_or(u32::MAX),
+                    width_b: 0,
+                    signed_a: false,
+                    signed_b: false,
+                    shift: 0,
+                    constant: false,
+                });
+            }
+            Ok(built)
+        })
     }
 
     /// `mul`.
@@ -270,14 +342,17 @@ impl Lowerer<'_> {
         if let (Some(n), Some(k)) = (sign_width(&a), sign_width(&b)) {
             return self.mul_signed(m, &a, &b, (n, k), dp);
         }
-        let mut mat = Matrix::new(w);
-        for (i, x) in a.iter().enumerate() {
-            for (j, y) in b.iter().enumerate().take(w - i) {
-                let pp = self.and(m, *x, *y, dp)?;
-                mat.push(i + j, pp);
+        self.in_sum_region(m, w, dp, |lw, tag| {
+            let mut mat = Matrix::new(w);
+            for (i, x) in a.iter().enumerate() {
+                for (j, y) in b.iter().enumerate().take(w - i) {
+                    let pp = lw.and(m, *x, *y, tag)?;
+                    mat.push(i + j, pp);
+                }
             }
-        }
-        self.sum_matrix(m, mat, dp)
+            let sum = lw.sum_matrix(m, mat, tag)?;
+            Ok(product_built(sum, (&a, w), (&b, w), false, false))
+        })
     }
 
     /// The product of two sign extensions: `a` is the sign extension of its `n` low bits, `b`
@@ -294,23 +369,26 @@ impl Lowerer<'_> {
     ) -> R<Vec<Lit>> {
         let w = a.len();
         let cols = w.min(n + k);
-        let mut mat = Matrix::new(cols);
-        for (i, x) in a.iter().enumerate().take(n) {
-            for (j, y) in b.iter().enumerate().take(k) {
-                if i + j >= cols {
-                    continue;
+        let mut out = self.in_sum_region(m, cols, dp, |lw, tag| {
+            let mut mat = Matrix::new(cols);
+            for (i, x) in a.iter().enumerate().take(n) {
+                for (j, y) in b.iter().enumerate().take(k) {
+                    if i + j >= cols {
+                        continue;
+                    }
+                    let pp = lw.and(m, *x, *y, tag)?;
+                    let negative = (i == n - 1) != (j == k - 1);
+                    mat.push(i + j, if negative { pp.not() } else { pp });
                 }
-                let pp = self.and(m, *x, *y, dp)?;
-                let negative = (i == n - 1) != (j == k - 1);
-                mat.push(i + j, if negative { pp.not() } else { pp });
             }
-        }
-        for c in [k - 1, n - 1, n + k - 1] {
-            if c < cols {
-                mat.add_const(c);
+            for c in [k - 1, n - 1, n + k - 1] {
+                if c < cols {
+                    mat.add_const(c);
+                }
             }
-        }
-        let mut out = self.sum_matrix(m, mat, dp)?;
+            let sum = lw.sum_matrix(m, mat, tag)?;
+            Ok(product_built(sum, (a, n), (b, k), true, false))
+        })?;
         let sign = out[cols - 1];
         out.resize(w, sign);
         Ok(out)
@@ -346,7 +424,7 @@ impl Lowerer<'_> {
             [(k1, false), (k2, true)] | [(k2, true), (k1, false)] => {
                 self.adder(m, &shifted(*k1), &complement(shifted(*k2)), Lit::TRUE, dp)
             }
-            _ => {
+            _ => self.in_sum_region(m, w, dp, |lw, tag| {
                 let mut mat = Matrix::new(w);
                 for (k, negative) in &digits {
                     let row = shifted(*k);
@@ -357,8 +435,14 @@ impl Lowerer<'_> {
                         mat.add_const(0);
                     }
                 }
-                self.sum_matrix(m, mat, dp)
-            }
+                let sum = lw.sum_matrix(m, mat, tag)?;
+                // The constant is the boundary signals of the factor `b`.
+                let bits: Vec<Lit> = c
+                    .iter()
+                    .map(|v| if *v { Lit::TRUE } else { Lit::FALSE })
+                    .collect();
+                Ok(product_built(sum, (x, w), (&bits, w), false, true))
+            }),
         }
     }
 }

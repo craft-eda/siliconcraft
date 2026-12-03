@@ -252,7 +252,7 @@ pub const SECTIONS: &[SectionDoc] = &[
     sd(
         "dp_regions.addend_count",
         ElemKind::U32,
-        "The number of addends of the counter tree that each region closes, in the dp_addends sections; 0 for none. The counts add up to the length of the pool.",
+        "The number of addends of the counter tree of each sum region, in the dp_addends sections; 0 for none and for every region that is no sum region. The counts add up to the length of the pool.",
     ),
     sd(
         "dp_regions.alive",
@@ -267,7 +267,7 @@ pub const SECTIONS: &[SectionDoc] = &[
     sd(
         "dp_regions.kind",
         ElemKind::U32,
-        "The arithmetic kind of each region: 0 for none, 1 for an adder (sum bits and carry-out), 2 for a carry-out only.",
+        "The arithmetic kind of each region: 0 for none, 1 for an adder (sum bits and carry-out), 2 for a carry-out only, 3 for the read of a memory, 4 for a sum region (the partial products and counters of a multiplier or add tree, whose final adder is an adder region inside it).",
     ),
     sd(
         "dp_regions.name",
@@ -277,7 +277,7 @@ pub const SECTIONS: &[SectionDoc] = &[
     sd(
         "dp_regions.parent",
         ElemKind::U32,
-        "The region of the operator that holds each arithmetic region, or 4294967295 for none; 4294967295 for a region with no arithmetic kind.",
+        "The region that holds each arithmetic region, or 4294967295 for none: the operator region, or the sum region for its final adder. A region with a record is the parent of an adder region only if it is a sum region. 4294967295 for a region with no arithmetic kind.",
     ),
     sd(
         "dp_regions.port_count",
@@ -1728,10 +1728,10 @@ fn load_dp_arith(r: &Reader, t: &mut DpRegionTable) -> Result<(), CheckpointErro
             })
         };
         let ac = *acount.get(i);
-        if ac != 0 && !matches!(rec, Some(r) if r.kind == ArithKind::Add) {
+        if ac != 0 && !matches!(rec, Some(r) if r.kind == ArithKind::Sum) {
             return Err(bad(
                 "dp_regions.addend_count",
-                "is not 0 on a region that is no adder",
+                "is not 0 on a region that is no sum region",
             ));
         }
         let aend = aat
@@ -2761,10 +2761,18 @@ fn check_dp_refs(d: &Design) -> Result<(), CheckpointError> {
             if rec.parent == Some(DpRegionId::new(i)) {
                 return Err(bad("dp_regions.parent", "is the region itself"));
             }
+            // A region with a record sits in a region with none (the operator), except the
+            // final adder of a multiplier or add tree, which sits in its `Sum` region. A `Sum`
+            // region is never inside a region with a record, so the chain is two deep at most.
             if let Some(p) = rec.parent
-                && dp.record.get(p.raw()).is_some()
+                && let Some(up) = dp.record.get(p.raw())
+                && (rec.kind != crate::dp_region::ArithKind::Add
+                    || up.kind != crate::dp_region::ArithKind::Sum)
             {
-                return Err(bad("dp_regions.parent", "is a region with a record"));
+                return Err(bad(
+                    "dp_regions.parent",
+                    "is a region with a record that is no sum region of an adder",
+                ));
             }
         }
     }

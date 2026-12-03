@@ -1912,6 +1912,8 @@ mod tests {
         });
     }
 
+    /// Region 0 is the operator, 1 its `Sum` region (addends, fused roles and the sum bit),
+    /// 2 the final adder in it (operands, sum, carry-out and the architecture), 3 a carry chain.
     fn arith_db() -> Db {
         use crate::dp_region::{ArithKind, ArithRecord, Role};
         let mut db = Db::new();
@@ -1920,33 +1922,54 @@ mod tests {
         let n0 = t.add_net("n0", top).unwrap();
         let n1 = t.add_net("n1", top).unwrap();
         let outer = t.add_dp_region("mul");
-        let rec = ArithRecord {
-            kind: ArithKind::Add,
+        let sum = ArithRecord {
+            kind: ArithKind::Sum,
             width: 8,
             parent: Some(outer),
+            arch: 0,
+        };
+        let s = t.add_dp_region_with("sum", sum);
+        t.set_dp_addends(s, crate::dp_region::sample_fused().to_vec())
+            .unwrap();
+        t.set_dp_ports(
+            s,
+            vec![
+                (Role::Sum(0), Some(n1), false),
+                (Role::FuseB(0, 1), Some(n0), true),
+                (Role::FuseA(1, 2), None, true),
+            ],
+        )
+        .unwrap();
+        let add = ArithRecord {
+            kind: ArithKind::Add,
+            width: 8,
+            parent: Some(s),
             arch: 0x1_0102,
         };
-        let r = t.add_dp_region_with("add", rec);
-        t.set_dp_addends(r, crate::dp_region::sample_fused().to_vec())
-            .unwrap();
+        let r = t.add_dp_region_with("add", add);
         t.set_dp_ports(
             r,
             vec![
                 (Role::Sum(0), Some(n1), false),
                 (Role::A(0), Some(n0), false),
                 (Role::Cout, Some(n1), false),
-                (Role::FuseB(0, 1), Some(n0), true),
-                (Role::FuseA(1, 2), None, true),
             ],
         )
         .unwrap();
+        let carry = ArithRecord {
+            kind: ArithKind::CarryOut,
+            width: 4,
+            parent: Some(outer),
+            arch: 0,
+        };
+        t.add_dp_region_with("carry", carry);
         let _ = t.commit("arith");
         db
     }
 
     #[test]
     fn arith_record_and_ports_round_trip() {
-        use crate::dp_region::Role;
+        use crate::dp_region::{ArithKind, Role};
         let db = arith_db();
         let snap = db.snapshot();
         let tmp = dir();
@@ -1954,36 +1977,33 @@ mod tests {
         let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
         let d = &loaded.snapshot().design;
         assert!(snap.design.content_eq(d));
-        let r = sc_core::id::DpRegionId::new(1);
-        let rec = d.dp_regions.record(r).unwrap();
+        let id = sc_core::id::DpRegionId::new;
+        // The sum region: its record, its parent, its addends and the fused roles.
+        let rec = d.dp_regions.record(id(1)).unwrap();
         assert_eq!(
-            (rec.width, rec.parent),
-            (8, Some(sc_core::id::DpRegionId::new(0)))
+            (rec.kind, rec.width, rec.parent),
+            (ArithKind::Sum, 8, Some(id(0)))
         );
-        let roles: Vec<Role> = d.dp_regions.ports(r).iter().map(|p| p.0).collect();
+        let roles: Vec<Role> = d.dp_regions.ports(id(1)).iter().map(|p| p.0).collect();
         assert_eq!(
             roles,
-            vec![
-                Role::A(0),
-                Role::Sum(0),
-                Role::Cout,
-                Role::FuseA(1, 2),
-                Role::FuseB(0, 1)
-            ]
+            vec![Role::Sum(0), Role::FuseA(1, 2), Role::FuseB(0, 1)]
         );
         assert_eq!(
-            d.dp_regions.addends(r),
+            d.dp_regions.addends(id(1)),
             &crate::dp_region::sample_fused()[..]
         );
+        // The final adder: its parent is the sum region, and it has no addends.
+        let rec = d.dp_regions.record(id(2)).unwrap();
         assert_eq!(
-            d.dp_regions.addends(sc_core::id::DpRegionId::new(0)).len(),
-            0
+            (rec.kind, rec.parent, rec.arch),
+            (ArithKind::Add, Some(id(1)), 0x1_0102)
         );
-        assert!(
-            d.dp_regions
-                .record(sc_core::id::DpRegionId::new(0))
-                .is_none()
-        );
+        let roles: Vec<Role> = d.dp_regions.ports(id(2)).iter().map(|p| p.0).collect();
+        assert_eq!(roles, vec![Role::A(0), Role::Sum(0), Role::Cout]);
+        assert_eq!(d.dp_regions.addends(id(2)).len(), 0);
+        assert_eq!(d.dp_regions.addends(id(0)).len(), 0);
+        assert!(d.dp_regions.record(id(0)).is_none());
     }
 
     #[test]
@@ -2090,18 +2110,52 @@ mod tests {
             ),
             (
                 "dp_regions.addend_count",
-                "is not 0 on a region that is no adder",
+                "is not 0 on a region that is no sum region",
                 mutated(base(), "dp_regions.addend_count", word_at(0, 1)),
+            ),
+            // The final adder takes the addends no more: they are on its sum region.
+            (
+                "dp_regions.addend_count",
+                "is not 0 on a region that is no sum region",
+                mutated(base(), "dp_regions.addend_count", word_at(8, 1)),
             ),
             (
                 "dp_regions.arch",
                 "is not 0 on a region that is no adder",
-                mutated(base(), "dp_regions.kind", word_at(4, 2)),
+                mutated(base(), "dp_regions.kind", word_at(8, 2)),
             ),
             (
                 "dp_ports.role_addend",
                 "names an addend or a bit the region does not have",
-                mutated(base(), "dp_ports.role_addend", word_at(12, 5)),
+                mutated(base(), "dp_ports.role_addend", word_at(8, 5)),
+            ),
+        ];
+        expect_physical_error(cases, |_| db.high_water());
+    }
+
+    /// A region with a record sits in a sum region only as its final adder: a carry chain in a
+    /// sum region, a sum region in an adder and an adder in a carry chain are refused.
+    #[test]
+    fn crafted_parent_links_of_sum_regions_rejected() {
+        let db = arith_db();
+        let snap = db.snapshot();
+        let base = || design_sections(&snap.design, db.names_column()).unwrap();
+        let msg = "is a region with a record that is no sum region of an adder";
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
+            (
+                "dp_regions.parent",
+                msg,
+                mutated(base(), "dp_regions.parent", word_at(12, 1)),
+            ),
+            (
+                "dp_regions.parent",
+                msg,
+                mutated(base(), "dp_regions.parent", word_at(4, 2)),
+            ),
+            (
+                "dp_regions.parent",
+                msg,
+                mutated(base(), "dp_regions.parent", word_at(8, 3)),
             ),
         ];
         expect_physical_error(cases, |_| db.high_water());

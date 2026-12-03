@@ -26,6 +26,25 @@ use sc_word::{OpId, OpKind};
 use super::{Lowerer, ModState, R};
 use crate::prefix::{AdderArch, GateSink, Prefix};
 
+/// What the build of a `Sum` region returns: the sum bits, the operand roles and the addends.
+pub(crate) struct SumBuilt {
+    pub(crate) sum: Vec<Lit>,
+    pub(crate) roles: Vec<(Role, Lit)>,
+    pub(crate) addends: Vec<sc_db::Addend>,
+}
+
+impl SumBuilt {
+    /// A sum with no record of addends and no operand roles (a product or a sum that no tree
+    /// planned).
+    pub(crate) fn plain(sum: Vec<Lit>) -> SumBuilt {
+        SumBuilt {
+            sum,
+            roles: Vec::new(),
+            addends: Vec::new(),
+        }
+    }
+}
+
 /// The lowering as the gate sink of an adder: its gates, hashed and folded, in a module and
 /// region.
 struct Site<'l, 'a> {
@@ -80,6 +99,7 @@ impl Lowerer<'_> {
             ArithKind::Add => "add",
             ArithKind::CarryOut => "carry",
             ArithKind::ArrayRead => "array",
+            ArithKind::Sum => "sum",
         };
         let count = self.arith_count.entry((m.raw(), kind)).or_insert(0);
         let name = format!("{}.{label}{count}", self.bit.module_name(m));
@@ -118,6 +138,39 @@ impl Lowerer<'_> {
         self.bit.set_arith_ports(m, id, roles);
     }
 
+    /// Builds a multiplier or an add tree as a `Sum` region: `build` makes the partial products,
+    /// the counters and the final adder with the tag it is given (the region, or the tag of the
+    /// op when no region opens), and returns the sum bits, the operand roles (`FuseA`, `FuseB`)
+    /// and the addends of the record. The region gets those roles and the `Sum(i)` roles of the
+    /// sum bits; the final adder is an `Add` region inside it. A tree that made no gate opens
+    /// none. Operands are lowered before the call, so the region holds only its own gates.
+    pub(crate) fn in_sum_region(
+        &mut self,
+        m: BModuleId,
+        width: usize,
+        dp: Option<DpRegionId>,
+        build: impl FnOnce(&mut Self, Option<DpRegionId>) -> R<SumBuilt>,
+    ) -> R<Vec<Lit>> {
+        let open = self.open_arith(ArithKind::Sum, m, width, dp);
+        let tag = open.map_or(dp, |(id, _)| Some(id));
+        let made = build(self, tag)?;
+        if let Some((id, _)) = open {
+            let mut roles = made.roles;
+            for (i, l) in made.sum.iter().enumerate() {
+                roles.push((Role::Sum(u32::try_from(i).unwrap_or(u32::MAX)), *l));
+            }
+            let slot = self.arith_base.map(|b| (id.raw() - b) as usize);
+            self.close_arith(open, m, roles);
+            // A region taken back (no gate) has no slot left.
+            if let Some(slot) = slot
+                && slot < self.arith_new.len()
+            {
+                self.arith_addends[slot] = made.addends;
+            }
+        }
+        Ok(made.sum)
+    }
+
     /// The sum bits of `a + b + cin`, least significant first. With region marking on, the gates
     /// form a region of their own (the region of the op is its parent).
     pub(crate) fn adder(
@@ -140,18 +193,7 @@ impl Lowerer<'_> {
                 roles.push((Role::Sum(bit), *s));
             }
             roles.push((Role::Cin, cin));
-            // The final adder of an addend tree takes the record and the boundary of the tree.
-            let tree = self.pending_tree.take();
-            if let Some((_, extra)) = &tree {
-                roles.extend(extra.iter().copied());
-            }
-            let before = self.arith_new.len();
             self.close_arith(open, m, roles);
-            if let (Some((addends, _)), Some(slot)) = (tree, self.arith_addends.last_mut())
-                && self.arith_new.len() == before
-            {
-                *slot = addends;
-            }
         }
         Ok(sum)
     }

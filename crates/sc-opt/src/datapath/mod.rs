@@ -394,12 +394,7 @@ impl Datapath<'_> {
             Ok(l) => l,
             Err(diags) => return Err(fail_in(env, diags, "reading the usable library")),
         };
-        let is_add = |r: DpRegionId| {
-            design
-                .dp_regions
-                .record(r)
-                .is_some_and(|rec| rec.kind == ArithKind::Add)
-        };
+        let is_add = |r: DpRegionId| is_adder(&design.dp_regions, r);
         let (sites, skipped) = adder_sites(bit, &is_add);
         out.regions = (sites.len() + skipped.len()) as u64;
         out.sites = sites.len() as u64;
@@ -760,4 +755,46 @@ pub fn choose_architectures(env: &mut Env, db: &mut Db) -> Result<DatapathOut, D
         let _ = t.commit("synth.datapath");
     }
     Ok(out)
+}
+
+/// Whether region `r` is an adder the pass may rebuild: the record has the kind `Add`. The
+/// `Sum` region of a multiplier or add tree is no adder (its final adder, an `Add` region inside
+/// it, is the one rebuilt, on the profile of the rows); carry chains and array reads are not
+/// either.
+#[must_use]
+pub fn is_adder(regions: &sc_db::DpRegionTable, r: DpRegionId) -> bool {
+    regions
+        .record(r)
+        .is_some_and(|rec| rec.kind == ArithKind::Add)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_adder;
+    use sc_db::{ArithKind, ArithRecord, Db};
+
+    /// Only an `Add` region is rebuilt as an adder; the sum region around it is not.
+    /// Mutation: `ArithKind::Sum` taken as an adder fails the first loop.
+    #[test]
+    fn only_an_add_region_is_an_adder() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let rec = |kind, parent| ArithRecord {
+            kind,
+            width: 4,
+            parent,
+            arch: 0,
+        };
+        let sum = t.add_dp_region_with("top.sum0", rec(ArithKind::Sum, None));
+        let add = t.add_dp_region_with("top.add0", rec(ArithKind::Add, Some(sum)));
+        let carry = t.add_dp_region_with("top.carry0", rec(ArithKind::CarryOut, None));
+        let array = t.add_dp_region_with("top.array0", rec(ArithKind::ArrayRead, None));
+        let plain = t.add_dp_region("op");
+        let _ = t.commit("regions");
+        let d = db.snapshot().design;
+        assert!(is_adder(&d.dp_regions, add));
+        for r in [sum, carry, array, plain] {
+            assert!(!is_adder(&d.dp_regions, r), "{r}");
+        }
+    }
 }

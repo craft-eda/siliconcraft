@@ -226,9 +226,15 @@ pub fn adder_sites(
             .zip(roles.outs.iter().copied())
             .filter(|(_, l)| inside.contains(&l.node().raw()))
             .unzip();
-        // A role on a gate that another region owns would dangle when that region is rebuilt.
+        // A role on a gate that another adder region owns would dangle when that region is
+        // rebuilt. A gate of a region that is no adder (the partial products and counters of a
+        // sum region: the low sum bit of a product is one of them) is never rebuilt, so it
+        // stays.
         if roles.outs.iter().any(|l| {
-            !inside.contains(&l.node().raw()) && ir.node_dp_region(l.node()).is_some_and(|t| t != r)
+            !inside.contains(&l.node().raw())
+                && ir
+                    .node_dp_region(l.node())
+                    .is_some_and(|t| t != r && is_add(t))
         }) {
             skipped.push((r, Skip::Outputs));
             continue;

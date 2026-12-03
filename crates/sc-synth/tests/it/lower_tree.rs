@@ -1227,3 +1227,222 @@ mod prove {
         );
     }
 }
+
+// ---- the sum region -------------------------------------------------------------------------
+
+/// The regions of `kind` of a lowering, by index.
+fn of_kind(l: &Lowered, kind: sc_db::ArithKind) -> Vec<usize> {
+    (0..l.regions.len())
+        .filter(|&k| l.regions[k].1.kind == kind)
+        .collect()
+}
+
+/// The number of live gates tagged with region `r`.
+fn tagged(l: &Lowered, r: DpRegionId) -> usize {
+    l.bit
+        .nodes_of(top(&l.bit))
+        .into_iter()
+        .filter(|&n| l.bit.node_dp_region(n) == Some(r))
+        .count()
+}
+
+/// The region base of `lower_with`.
+const BASE: u32 = 4;
+
+/// A multiplier with an addend is a `Sum` region (the partial products and the counters, the
+/// addends of the record, the operand roles) with its final adder, an `Add` region, inside it:
+/// the parent link, the tags of the gates and the roles are each checked.
+/// Mutations: a final adder with the parent of the op (not the sum region) fails the parent
+/// check; the addends or the fused roles left on the `Add` region fail the next checks; the tree
+/// gates tagged with the op region fail the tag counts.
+#[test]
+fn a_tree_is_a_sum_region_with_its_final_adder_inside_it() {
+    let w = 6;
+    let (ir, ins, _) = build_ir(&[w, w, w], &|ir, m, i| {
+        let p = nary(ir, m, OpKind::Mul, &[i[0], i[1]]);
+        nary(ir, m, OpKind::Add, &[p, i[2]])
+    });
+    let l = lower_with(&ir, true);
+    let (sums, adds) = (
+        of_kind(&l, sc_db::ArithKind::Sum),
+        of_kind(&l, sc_db::ArithKind::Add),
+    );
+    assert_eq!((sums.len(), adds.len()), (1, 1), "{:?}", l.regions);
+    let (s, a) = (sums[0], adds[0]);
+    let sid = DpRegionId::new(BASE + s as u32);
+    let aid = DpRegionId::new(BASE + a as u32);
+    assert_eq!(l.regions[s].1.parent, None);
+    assert_eq!(l.regions[s].1.width, w);
+    assert_eq!(l.regions[s].1.arch, 0);
+    assert_eq!(l.regions[a].1.parent, Some(sid), "the parent link");
+    assert_eq!(l.regions[s].0, "top.sum0");
+    // The addends are on the sum region only.
+    assert_eq!(l.region_addends[s].len(), 2);
+    assert_eq!(l.region_addends[a].len(), 0);
+    let t = top(&l.bit);
+    let sum_roles = l.bit.arith_ports(t, sid).to_vec();
+    let add_roles = l.bit.arith_ports(t, aid).to_vec();
+    assert!(add_roles.iter().all(|r| !r.0.is_fuse()), "{add_roles:?}");
+    assert!(sum_roles.iter().any(|r| matches!(r.0, Role::FuseB(0, _))));
+    let count =
+        |roles: &[(Role, Lit)], f: fn(&Role) -> bool| roles.iter().filter(|r| f(&r.0)).count();
+    assert_eq!(count(&add_roles, |r| matches!(r, Role::A(_))), w as usize);
+    assert_eq!(
+        count(&sum_roles, |r| matches!(r, Role::A(_) | Role::B(_))),
+        0
+    );
+    // The result bits are the same signals in both.
+    for k in 0..w {
+        let get = |roles: &[(Role, Lit)]| roles.iter().find(|r| r.0 == Role::Sum(k)).unwrap().1;
+        assert_eq!(get(&sum_roles), get(&add_roles));
+    }
+    let bits = |v: ValueId| l.map.get(v).unwrap().to_vec();
+    let find = |role: Role| sum_roles.iter().find(|r| r.0 == role).map(|r| r.1);
+    assert_eq!(find(Role::FuseA(1, 0)), Some(bits(ins[2])[0]));
+    // The partial products and the counters carry the sum tag, the adder its own.
+    let (ns, na) = (tagged(&l, sid), tagged(&l, aid));
+    assert!(ns >= (w * w) as usize, "{ns}");
+    assert!(na > 0 && na < ns, "{na} {ns}");
+}
+
+/// A multiplier of two operands, a product of two sign extensions and a product by a constant of
+/// three signed digits are each a `Sum` region with the `Add` region of the final adder inside
+/// it. The record holds the product as its one addend, the way a tree does (widths, signs, the
+/// constant flag), with the operand bits as `FuseA` and `FuseB` and the result bits as `Sum`
+/// roles. A sum of two operands is no sum region.
+#[test]
+fn a_standalone_product_is_a_sum_region_with_its_addend() {
+    let w = 6;
+    let cases: [(&str, Build<'_>); 3] = [
+        ("unsigned", &|ir, m, i| {
+            nary(ir, m, OpKind::Mul, &[i[0], i[1]])
+        }),
+        ("signed", &|ir, m, i| {
+            let a = ext(ir, m, OpKind::Sext, i[0], 6);
+            let b = ext(ir, m, OpKind::Sext, i[1], 6);
+            nary(ir, m, OpKind::Mul, &[a, b])
+        }),
+        ("constant", &|ir, m, i| {
+            let c = konst(ir, m, 6, 21);
+            nary(ir, m, OpKind::Mul, &[i[0], c])
+        }),
+    ];
+    for (name, f) in cases {
+        let widths: &[u32] = if name == "signed" { &[3, 3] } else { &[w, w] };
+        let (ir, ins, _) = build_ir(widths, f);
+        let l = lower_with(&ir, true);
+        let sums = of_kind(&l, sc_db::ArithKind::Sum);
+        assert_eq!(sums.len(), 1, "{name}: {:?}", l.regions);
+        let s = sums[0];
+        let sid = DpRegionId::new(BASE + s as u32);
+        let adds = of_kind(&l, sc_db::ArithKind::Add);
+        assert_eq!(adds.len(), 1, "{name}");
+        assert_eq!(l.regions[adds[0]].1.parent, Some(sid), "{name}");
+        assert_eq!(l.regions[s].1.parent, None, "{name}");
+        assert_eq!(l.region_addends[adds[0]].len(), 0, "{name}");
+        // The one addend: a product, signed for the sign extensions, constant for the constant.
+        let [a] = l.region_addends[s][..] else {
+            panic!("{name}: {:?}", l.region_addends[s]);
+        };
+        let n = if name == "signed" { 3 } else { w };
+        assert!(
+            a.product && !a.neg && a.shift == 0 && a.ext == Ext::None,
+            "{name}: {a:?}"
+        );
+        assert_eq!((a.width_a, a.width_b), (n, n), "{name}");
+        assert_eq!(
+            (a.signed_a, a.signed_b, a.constant),
+            (name == "signed", name == "signed", name == "constant"),
+            "{name}"
+        );
+        // The roles name the operand bits (the constant bits for `b` of the constant product),
+        // and the result bits.
+        let roles = l.bit.arith_ports(top(&l.bit), sid).to_vec();
+        let find = |r: Role| roles.iter().find(|x| x.0 == r).map(|x| x.1);
+        let first = l.map.get(ins[0]).unwrap().to_vec();
+        for (i, bit) in first.iter().enumerate().take(n as usize) {
+            assert_eq!(find(Role::FuseA(0, i as u32)), Some(*bit), "{name} a{i}");
+        }
+        if name == "constant" {
+            for i in 0..w {
+                let want = if 21u32 >> i & 1 == 1 {
+                    Lit::TRUE
+                } else {
+                    Lit::FALSE
+                };
+                assert_eq!(find(Role::FuseB(0, i)), Some(want), "{name} b{i}");
+            }
+        } else {
+            let second = l.map.get(ins[1]).unwrap().to_vec();
+            for (i, bit) in second.iter().enumerate().take(n as usize) {
+                assert_eq!(find(Role::FuseB(0, i as u32)), Some(*bit), "{name} b{i}");
+            }
+        }
+        assert!(
+            roles.iter().any(|r| matches!(r.0, Role::Sum(_))),
+            "{name}: {roles:?}"
+        );
+        assert!(tagged(&l, sid) > 0, "{name}");
+    }
+    let l = check(
+        &[8, 8],
+        &|ir, m, i| nary(ir, m, OpKind::Add, &[i[0], i[1]]),
+        &|v| (v[0] + v[1]) & 255,
+    );
+    assert_eq!(of_kind(&l, sc_db::ArithKind::Sum).len(), 0);
+}
+
+/// A sum of three operands that no tree plans (`Trees::WithProducts` lowers plain sums as the
+/// `add` op has them) is a `Sum` region with three plain addends and their `FuseA` roles.
+#[test]
+fn a_sum_that_no_tree_plans_is_a_sum_region_with_a_plain_addend_for_each_operand() {
+    let (ir, ins, _) = build_ir(&[5, 5, 5], &|ir, m, i| {
+        nary(ir, m, OpKind::Add, &[i[0], i[1], i[2]])
+    });
+    let opts = LowerOpts {
+        arith_regions: Some(BASE),
+        trees: sc_synth::Trees::WithProducts,
+        ..LowerOpts::default()
+    };
+    let l = lower(&ir, sky130(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
+    let sums = of_kind(&l, sc_db::ArithKind::Sum);
+    assert_eq!(sums.len(), 1, "{:?}", l.regions);
+    let s = sums[0];
+    let sid = DpRegionId::new(BASE + s as u32);
+    assert_eq!(l.region_addends[s].len(), 3);
+    assert!(l.region_addends[s].iter().all(|a| !a.product
+        && !a.neg
+        && a.ext == Ext::None
+        && a.width_a == 5
+        && a.width_b == 0));
+    let roles = l.bit.arith_ports(top(&l.bit), sid).to_vec();
+    for (k, v) in ins.iter().enumerate() {
+        let bits = l.map.get(*v).unwrap().to_vec();
+        for (i, bit) in bits.iter().enumerate().take(5) {
+            let got = roles
+                .iter()
+                .find(|r| r.0 == Role::FuseA(k as u32, i as u32));
+            assert_eq!(got.map(|r| r.1), Some(*bit), "operand {k} bit {i}");
+        }
+    }
+    let adds = of_kind(&l, sc_db::ArithKind::Add);
+    assert_eq!(adds.len(), 1);
+    assert_eq!(l.regions[adds[0]].1.parent, Some(sid));
+}
+
+/// Two products of the same operands share their partial products as they did before the sum
+/// region: the hash key is the region of the op, not of the sum region. The gate count with and
+/// without marks is the same (`the_marks_change_no_gate_count_at_lowering` in `lower_arith.rs`
+/// fails when `strash_dp` keys a final adder by its own region).
+#[test]
+fn the_marks_of_sum_regions_change_no_gate_count() {
+    let (ir, ..) = build_ir(&[6, 6, 6], &|ir, m, i| {
+        let p = nary(ir, m, OpKind::Mul, &[i[0], i[1]]);
+        let q = nary(ir, m, OpKind::Mul, &[i[0], i[1]]);
+        let s = nary(ir, m, OpKind::Add, &[p, i[2]]);
+        nary(ir, m, OpKind::Add, &[s, q])
+    });
+    let (plain, marked) = (lower_with(&ir, false), lower_with(&ir, true));
+    let n = |l: &Lowered| l.bit.nodes_of(top(&l.bit)).len();
+    assert_eq!(n(&plain), n(&marked));
+}
