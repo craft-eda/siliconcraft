@@ -460,7 +460,7 @@ fn all_ops(ir: &mut WordIr, plan: &Plan) {
     );
     // A memory of one row (the handle has the type of an array, so it is never an output), a
     // read port, and two write ports: the order of the ports is their priority.
-    let mem_name = format!("mem{n}");
+    let mem_name = format!("mem{n}[0:0][{}:0]", w - 1);
     let mem = add_array(
         ir,
         OpSpec::Memory {

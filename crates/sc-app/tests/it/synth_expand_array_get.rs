@@ -161,3 +161,36 @@ fn the_stage_lower_splits_an_array_register_before_it_expands_the_read() {
                 .is_array()
     }));
 }
+
+#[test]
+fn the_stage_lower_maps_a_memory_to_registers_before_it_splits_them() {
+    let text = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"we\" : i1
+  %2 = input \"a\" : i2
+  %3 = input \"d\" : i2
+  %4 = memory \"m[0:3][1:0]\" : !array<4 x i2>
+  %5 = const 0x3 : i2
+  write_port %4, %0, %2, %1, %3, %5 prio 0
+  %6 = input \"ra\" : i2
+  %7 = read_port %4, %6 : i2 anchor 0
+  output \"o\" %7
+}
+";
+    let ir = sc_synth::host::WordText::read(text, "case").unwrap().ir;
+    let reg = registry();
+    let mut c = ctx(&reg, ir);
+    let out = crate::synth_check::stage(&reg, &mut c, "lower", json!({})).unwrap();
+    // Four registers of two bits, no record.
+    assert_eq!(out["flops"], 8);
+    let d = c.db.snapshot().design;
+    assert!(d.ext::<UndefRecords>(&UNDEF_RECORDS).is_none());
+    // The Word IR of the design keeps the memory: the passes work on a copy.
+    let word = d.ext::<WordIr>(&sc_word::WORD).unwrap();
+    assert!(
+        word.ops_of(word.modules()[0])
+            .iter()
+            .any(|o| word.op_kind(*o) == OpKind::Memory)
+    );
+}

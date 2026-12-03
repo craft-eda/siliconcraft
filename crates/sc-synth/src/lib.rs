@@ -41,6 +41,7 @@ pub mod lower;
 pub mod lower_pass;
 pub mod map;
 pub mod matchlib;
+pub mod memory_map;
 pub mod netlist;
 mod passes;
 pub mod seq_constprop;
@@ -126,10 +127,11 @@ pub use matchlib::{
     MatchedOutput, MultiCell, MultiLeftOut, MultiMatch, MultiOutput, MultiReason, Reason,
     RegionBuffer, ScanMux, best_tie, tie_cell, tie_output, usable,
 };
+pub use memory_map::{MemoryMap, MemoryMapCfg, MemoryMapCounts, MemoryMapEvidence, MemoryMapFault};
 pub use netlist::{NetlistRefinement, NetlistSubject, netlist_codes, with_subject};
 pub use progress::{CheckProgress, LiveProgress};
 pub use resource_share::{ExclusiveCounts, ResourceShare, ShareFault, ShareOpts, resource_share};
-pub use row_check::{RowHooks, SroaRefinement};
+pub use row_check::{MemoryMapRefinement, RowHooks, SroaRefinement};
 pub use scan_pass::{Scan, ScanPorts, ScanSelect};
 pub use scorr::base::GoldBase;
 pub use scorr::check::{Copies, Occurrences, Placement, add_copies, occurrences_of};

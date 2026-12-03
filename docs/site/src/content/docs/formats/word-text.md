@@ -130,6 +130,7 @@ The reference reader works in two phases. While it reads, it finds the syntax, n
 | `WRD0155` | The priorities of the write ports of one memory rise strictly in the order of the ports. |
 | `WRD0156` | Only `undef`, `array_get` and `read_port` carry an anchor. |
 | `WRD0157` | The key of an anchor (base and leaf) is used by one live op of a module. |
+| `WRD0158` | The name of a `memory` names exactly its `N * W` bits and shares no bit with the name of another memory, `reg`, `latch` or `clock_gate` of the module. |
 | `WRD0102` | The operand count obeys the rule above. |
 | `WRD0104` | There is no combinational cycle by the rule of [Combinational cycles](#combinational-cycles): a word graph without instances has no cycle, and a cycle through instances needs a cycle of bits. A loop must pass a `reg`, a `latch`, the enable inputs of a `clock_gate` or a registered output of a library cell. |
 | `WRD0105` | Port names are unique in a module. |
@@ -311,7 +312,7 @@ The next state with reset and enable is `r ? rv : (en ? d : state)`, in the sync
 
 ## Memories
 
-A `memory` is state: `N` rows of `W` bits, each row a register of its own that starts as a free value. Its value is not a number: it is a handle of the type `!array<N x iW>` that names the memory and stands for its present contents, row 0 in the lowest bits. Only a `read_port` and a `write_port` read it, as their first operand (`WRD0150`, `WRD0151`); the evaluator takes the contents as a free value like the result of a `reg`. The name is a string that no other memory of the module has (`WRD0153`); two designs pair their memories by it. The word `keep` ends the op as for a `reg`: synthesis removes no marked memory. A memory has at most 2^24 bits in all, as an array has.
+A `memory` is state: `N` rows of `W` bits, each row a register of its own that starts as a free value. Its value is not a number: it is a handle of the type `!array<N x iW>` that names the memory and stands for its present contents, row 0 in the lowest bits. Only a `read_port` and a `write_port` read it, as their first operand (`WRD0150`, `WRD0151`); the evaluator takes the contents as a free value like the result of a `reg`. The name names all `N * W` bits of the memory in the form of a register name (`m[0:15][7:0]` for 16 rows of 8 bits, see [Names of registers](#names-of-registers)), shares no bit with the name of another memory, register, latch or clock gate of the module (`WRD0158`), and no other memory of the module has it (`WRD0153`); two designs pair their memories by it, and the register that replaces a memory has its name. The word `keep` ends the op as for a `reg`: synthesis removes no marked memory. A memory has at most 2^24 bits in all, as an array has.
 
 **Read.** A `read_port` is combinational: in a step it gives row `u(a)` of the contents that the memory holds in that step, so a write of the same step is seen from the next step on. An address that is not below `N` gives a free value, one for each `read_port` (the rule of `array_get`). A memory has any number of read ports, and a read port makes no state.
 
@@ -1135,7 +1136,7 @@ module "top" {
   %4 = input "wm" : i4
   %5 = input "w2" : i1
   %6 = input "ra" : i3
-  %7 = memory "m" keep : !array<3 x i4>
+  %7 = memory "m[0:2][3:0]" keep : !array<3 x i4>
   %8 = const 0xa : i4
   %9 = const 0x3 : i4
   write_port %7, %0, %1, %2, %3, %4 prio 0

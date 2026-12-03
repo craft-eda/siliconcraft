@@ -622,7 +622,7 @@ fn memory_module() -> B {
     let d = b.input("d", 3);
     let k = b.input("k", 3);
     let mem = b.op(OpSpec::Memory {
-        name: "m",
+        name: "m[0:3][2:0]",
         rows: 4,
         width: 3,
     });
@@ -663,7 +663,7 @@ fn write_ports_and_memories_do_not_merge_and_equal_read_ports_do() {
     // Two memories of one shape do not merge, and a read port of each stays.
     let mut b = memory_module();
     let n = b.op(OpSpec::Memory {
-        name: "n",
+        name: "n[0:3][2:0]",
         rows: 4,
         width: 3,
     });

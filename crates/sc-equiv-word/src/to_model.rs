@@ -580,10 +580,17 @@ impl Cx<'_> {
             }
         }
         for (k, (d, q)) in cur.iter().zip(&q).enumerate() {
-            let text = if w == 1 {
-                format!("{}[{k}]", escape_name(&name))
-            } else {
-                format!("{}[{k}][{}:0]", escape_name(&name), w - 1)
+            // Row `k` is the run of the bits of the name from `(rows - 1 - k) * w`, the element
+            // names that the registers of the rows get after the split of the array register.
+            let lo = u64::from(rows - 1 - u32::try_from(k).unwrap_or(0)) * u64::from(w);
+            let part = RegName::parse(&name)
+                .map(|n| n.part(lo, lo + u64::from(w)))
+                .ok()
+                .filter(|p| !p.0.is_empty());
+            let text = match part {
+                Some(p) => p.to_string(),
+                None if w == 1 => format!("{}[{k}]", escape_name(&name)),
+                None => format!("{}[{k}][{}:0]", escape_name(&name), w - 1),
             };
             let name = self.seq_name("memory row", &text, w);
             self.regs.push(Reg {

@@ -5,7 +5,7 @@ module "top" {
   %1 = input "a" : i2
   %2 = input "d" : i2
   %3 = input "s" : i1
-  %4 = memory "m" : !array<4 x i2>
+  %4 = memory "m[0:3][1:0]" : !array<4 x i2>
   %5 = const 0x3 : i2
   %6 = mux %3, %2, %2 : i2
   write_port %4, %0, %1, %3, %6, %5 prio 0
@@ -21,7 +21,7 @@ module "top" {
 # CHECK-NEXT:   %1 = input "a" : i2
 # CHECK-NEXT:   %2 = input "d" : i2
 # CHECK-NEXT:   %3 = input "s" : i1
-# CHECK-NEXT:   %4 = memory "m" : !array<4 x i2>
+# CHECK-NEXT:   %4 = memory "m[0:3][1:0]" : !array<4 x i2>
 # CHECK-NEXT:   %5 = const 0x3 : i2
 # CHECK-NEXT:   write_port %4, %0, %1, %3, %2, %5 prio 0
 # CHECK-NEXT:   write_port %4, %0, %1, %3, %2, %5 prio 1

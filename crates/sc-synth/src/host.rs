@@ -74,8 +74,8 @@ use crate::strash::{Strash, StrashFault};
 use crate::techmap::{Techmap, TechmapRefinement};
 use crate::word::{WordRefinement, WordSubject};
 use crate::{
-    Canonicalize, ExpandArrayGet, ExpandFault, ExpandRefinement, Gvn, ResourceShare, ShareFault,
-    Sroa, SroaFault, SroaRefinement, WidthReduce,
+    Canonicalize, ExpandArrayGet, ExpandFault, ExpandRefinement, Gvn, MemoryMap, MemoryMapFault,
+    MemoryMapRefinement, ResourceShare, ShareFault, Sroa, SroaFault, SroaRefinement, WidthReduce,
 };
 
 /// A test-only fault of a pass, by name.
@@ -105,6 +105,8 @@ pub enum Mutation {
     ExpandArrayGet(ExpandFault),
     /// A fault of `sroa`.
     Sroa(SroaFault),
+    /// A fault of `memory_map`.
+    MemoryMap(MemoryMapFault),
 }
 
 /// The names of the faults of `canonicalize`, as the `MUTATE:` line of a case writes them after
@@ -182,6 +184,7 @@ impl Mutation {
             "resource_share" => ShareFault::parse(rest).map(Mutation::ResourceShare),
             "expand_array_get" => ExpandFault::parse(rest).map(Mutation::ExpandArrayGet),
             "sroa" => SroaFault::parse(rest).map(Mutation::Sroa),
+            "memory_map" => MemoryMapFault::parse(rest).map(Mutation::MemoryMap),
             "insert_ties" => match rest {
                 "wrong_value" => Some(Mutation::Ties(TieFault::WrongValue)),
                 "skip_load" => Some(Mutation::Ties(TieFault::SkipLoad)),
@@ -193,7 +196,7 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `sroa.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits` or `lower.freeze_keeps_open_bits`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits` or `lower.freeze_keeps_open_bits`"
                 ),
             )
         })
@@ -232,6 +235,7 @@ impl Mutation {
             Mutation::ResourceShare(f) => format!("resource_share.{}", f.name()),
             Mutation::ExpandArrayGet(f) => format!("expand_array_get.{}", f.name()),
             Mutation::Sroa(f) => format!("sroa.{}", f.name()),
+            Mutation::MemoryMap(f) => format!("memory_map.{}", f.name()),
         }
     }
 
@@ -253,6 +257,7 @@ impl Mutation {
                 .map(|f| Mutation::ExpandArrayGet(*f)),
         );
         v.extend(SroaFault::ALL.iter().map(|f| Mutation::Sroa(*f)));
+        v.extend(MemoryMapFault::ALL.iter().map(|f| Mutation::MemoryMap(*f)));
         v.push(Mutation::Dce(DceFault::ReadRegister));
         v.push(Mutation::Dce(DceFault::IgnoreKeep));
         v.push(Mutation::Ties(TieFault::WrongValue));
@@ -477,6 +482,7 @@ enum WordPass {
     WidthReduce(WidthReduce),
     Gvn(Gvn),
     ResourceShare(ResourceShare),
+    MemoryMap(MemoryMap),
     Sroa(Sroa),
     ExpandArrayGet(ExpandArrayGet),
     /// The pass that hands the Bit IR over; it ends its segment. The flag is the option
@@ -491,6 +497,7 @@ pub const WORD_PASSES: &[PassMeta] = &[
     WidthReduce::META,
     Gvn::META,
     ResourceShare::META,
+    MemoryMap::META,
     Sroa::META,
     ExpandArrayGet::META,
     Lower::META,
@@ -542,6 +549,16 @@ fn expand_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, 
         p.cfg.fault = Some(f);
     }
     Ok(WordPass::ExpandArrayGet(p))
+}
+
+/// The pass `memory_map` of a pipeline text.
+fn memory_map_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
+    let mut p = MemoryMap::from_knobs(&host_env("memory_map").knobs)?;
+    no_options(spec)?;
+    if let Some(Mutation::MemoryMap(f)) = mutation {
+        p.cfg.fault = Some(f);
+    }
+    Ok(WordPass::MemoryMap(p))
 }
 
 /// The pass `sroa` of a pipeline text.
@@ -614,6 +631,7 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
             }
             Ok(WordPass::ResourceShare(p))
         }
+        n if n == MemoryMap::META.name => memory_map_pass(spec, mutation),
         n if n == Sroa::META.name => sroa_pass(spec, mutation),
         n if n == ExpandArrayGet::META.name => expand_pass(spec, mutation),
         n if n == Lower::META.name => {
@@ -729,6 +747,15 @@ fn word_segment(
             WordPass::WidthReduce(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::Gvn(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::ResourceShare(p) => run_pass(env, p, subject, &WordRefinement)?,
+            WordPass::MemoryMap(p) => {
+                p.cfg.evidence = true;
+                let check = MemoryMapRefinement::default();
+                let ran = run_pass(env, p, subject, &check);
+                for d in check.take_rest() {
+                    env.emit(d);
+                }
+                ran?
+            }
             WordPass::Sroa(p) => {
                 p.cfg.evidence = true;
                 let check = SroaRefinement::default();

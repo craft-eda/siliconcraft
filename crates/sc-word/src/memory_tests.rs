@@ -97,7 +97,7 @@ fn fixture() -> Fixture {
         &mut ir,
         m,
         OpSpec::Memory {
-            name: "m",
+            name: "m[0:2][3:0]",
             rows: 3,
             width: 4,
         },
@@ -288,7 +288,7 @@ fn only_a_port_op_reads_the_value_of_a_memory() {
         &mut f.ir,
         m,
         OpSpec::Memory {
-            name: "other",
+            name: "other[0:2][3:0]",
             rows: 3,
             width: 4,
         },
@@ -351,7 +351,7 @@ fn memory_names_are_not_empty_and_not_shared() {
         &mut f.ir,
         m,
         OpSpec::Memory {
-            name: "m",
+            name: "m[0:1][1:0]",
             rows: 2,
             width: 2,
         },
@@ -366,17 +366,26 @@ fn memory_names_are_not_empty_and_not_shared() {
         },
     );
     let v = verified(&f.ir);
+    // A name that shares bits with the name of another memory is `WRD0158`; the empty name is
+    // `WRD0153` only. One diagnostic for each fault.
     assert_eq!(v.len(), 2, "{v:?}");
-    assert!(v.iter().all(|(c, _)| c == "WRD0153"));
-    assert!(v.iter().any(|(_, m)| m.contains("is the name of")), "{v:?}");
-    assert!(v.iter().any(|(_, m)| m.contains("has no name")), "{v:?}");
+    assert!(
+        v.iter()
+            .any(|(c, m)| c == "WRD0158" && m.contains("names a bit that the name of")),
+        "{v:?}"
+    );
+    assert!(
+        v.iter()
+            .any(|(c, m)| c == "WRD0153" && m.contains("has no name")),
+        "{v:?}"
+    );
     // Two memories of two modules may share a name.
     let m2 = f.ir.add_module("other").unwrap();
     make(
         &mut f.ir,
         m2,
         OpSpec::Memory {
-            name: "m",
+            name: "m[0:0][0:0]",
             rows: 1,
             width: 1,
         },
@@ -386,7 +395,7 @@ fn memory_names_are_not_empty_and_not_shared() {
 
 #[test]
 fn a_memory_whose_result_is_an_integer_is_wrd0154() {
-    let text = "sc.word 1\nmodule \"top\" {\n  %0 = memory \"m\" : i8\n}\n";
+    let text = "sc.word 1\nmodule \"top\" {\n  %0 = memory \"m[7:0]\" : i8\n}\n";
     let d = parse_text(text).unwrap_err();
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].code(), WRD0154);
@@ -425,7 +434,7 @@ fn the_write_ports_of_one_memory_have_one_clock() {
         &mut f.ir,
         m,
         OpSpec::Memory {
-            name: "other",
+            name: "other[0:2][3:0]",
             rows: 3,
             width: 4,
         },
@@ -656,7 +665,7 @@ fn a_free_enable_mask_bit_or_address_keeps_the_bits_on_which_both_agree() {
             &mut f.ir,
             m,
             OpSpec::Memory {
-                name: &format!("x{i}"),
+                name: &format!("x{i}[0:2][3:0]"),
                 rows: 3,
                 width: 4,
             },
@@ -802,7 +811,7 @@ fn a_wide_memory_costs_its_rows_and_its_ports() {
         &mut ir,
         m,
         OpSpec::Memory {
-            name: "big",
+            name: "big[0:99][69:0]",
             rows: 100,
             width: 70,
         },
@@ -860,8 +869,8 @@ module "top" {
   %1 = input "a" : i2
   %2 = input "d" : i8
   %3 = const 0xff : i8
-  %4 = memory "mem" keep : !array<4 x i8>
-  %5 = memory "rom" : !array<1 x i8>
+  %4 = memory "mem[0:3][7:0]" keep : !array<4 x i8>
+  %5 = memory "rom[0:0][7:0]" : !array<1 x i8>
   write_port %4, %0, %1, %0, %2, %3 prio 0
   write_port %4, %0, %1, %0, %3, %2 prio 1
   %6 = read_port %4, %1 : i8
@@ -908,7 +917,7 @@ fn the_text_form_round_trips_and_keeps_the_order_of_the_ports() {
 
 #[test]
 fn the_reader_refuses_a_bad_memory_text() {
-    let head = "sc.word 1\nmodule \"top\" {\n  %0 = input \"a\" : i2\n  %1 = input \"c\" : i1\n  %2 = input \"d\" : i4\n  %3 = memory \"m\" : !array<4 x i4>\n";
+    let head = "sc.word 1\nmodule \"top\" {\n  %0 = input \"a\" : i2\n  %1 = input \"c\" : i1\n  %2 = input \"d\" : i4\n  %3 = memory \"m[0:3][3:0]\" : !array<4 x i4>\n";
     // A write port has no result.
     let t = format!("{head}  %4 = write_port %3, %1, %0, %1, %2, %2\n}}\n");
     let d = parse_text(&t).unwrap_err();
@@ -939,7 +948,7 @@ fn the_reader_refuses_a_bad_memory_text() {
         assert_eq!(d[0].code(), WRD0208, "{ty}");
     }
     // The widest memory the format allows is read: one handle, no per-row work.
-    let t = "sc.word 1\nmodule \"top\" {\n  %0 = memory \"m\" : !array<16777216 x i1>\n}\n";
+    let t = "sc.word 1\nmodule \"top\" {\n  %0 = memory \"m[0:16777215][0:0]\" : !array<16777216 x i1>\n}\n";
     let ir = parse_text(t).unwrap();
     assert_eq!(ir.value_ty(ValueId::new(0)), Ty::array(1 << 24, 1).unwrap());
     // Wrong widths and a port on a value that is no memory are the verifier's.
@@ -1088,7 +1097,7 @@ fn a_rebuilt_write_port_keeps_its_priority() {
 
 #[test]
 fn the_text_form_needs_the_priority() {
-    let head = "sc.word 1\nmodule \"top\" {\n  %0 = input \"a\" : i2\n  %1 = input \"c\" : i1\n  %2 = input \"d\" : i4\n  %3 = memory \"m\" : !array<4 x i4>\n";
+    let head = "sc.word 1\nmodule \"top\" {\n  %0 = input \"a\" : i2\n  %1 = input \"c\" : i1\n  %2 = input \"d\" : i4\n  %3 = memory \"m[0:3][3:0]\" : !array<4 x i4>\n";
     let d = parse_text(&format!("{head}  write_port %3, %1, %0, %1, %2, %2\n}}\n")).unwrap_err();
     assert!(d.iter().any(|d| d.code() == WRD0201), "{d:?}");
     let d = parse_text(&format!(
@@ -1128,8 +1137,26 @@ fn a_memory_used_as_an_address_is_one_wrd0150_from_the_builder_and_the_verifier(
         },
     );
     assert_eq!(e.code(), WRD0150, "{e:?}");
-    let t = "sc.word 1\nmodule \"top\" {\n  %0 = memory \"m\" : !array<4 x i4>\n  %1 = read_port %0, %0 : i4\n}\n";
+    let t = "sc.word 1\nmodule \"top\" {\n  %0 = memory \"m[0:3][3:0]\" : !array<4 x i4>\n  %1 = read_port %0, %0 : i4\n}\n";
     let d = parse_text(t).unwrap_err();
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].code(), WRD0150);
+}
+
+#[test]
+fn a_memory_name_that_shares_a_bit_with_a_register_is_wrd0158() {
+    let text = "sc.word 1\nmodule \"top\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"d\" : i2\n  %2 = memory \"m[0:1][1:0]\" : !array<2 x i2>\n  %3 = reg \"m[0][1:0]\" %0, %1 : i2\n  output \"o\" %3\n}\n";
+    let d = parse_text(text).unwrap_err();
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].code().as_str(), "WRD0158");
+    assert!(d[0].message.contains("names a bit"), "{}", d[0].message);
+    // A memory that does not name all its bits is refused as a register is.
+    let text = "sc.word 1\nmodule \"top\" {\n  %0 = memory \"m\" : !array<2 x i2>\n}\n";
+    let d = parse_text(text).unwrap_err();
+    assert_eq!(d[0].code().as_str(), "WRD0158");
+    assert!(
+        d[0].message.contains("does not name its 4 bits"),
+        "{}",
+        d[0].message
+    );
 }

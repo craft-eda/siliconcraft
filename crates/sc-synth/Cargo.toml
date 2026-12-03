@@ -69,6 +69,11 @@ path = "tests/it/main.rs"
 name = "map_memory"
 path = "tests/map_memory.rs"
 
+# Own process: counting global allocator.
+[[test]]
+name = "memory_map_memory"
+path = "tests/memory_map_memory.rs"
+
 # Own process: `datatest-stable` makes one test of each case file under `tests/passes/`, named by
 # its path, which needs a harness of its own (`harness = false`). Page "Writing pass tests".
 [[test]]

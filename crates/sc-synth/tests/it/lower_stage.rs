@@ -25,15 +25,15 @@ const CASES: &[(&str, &str)] = &[
         "word.array_inject of wop#4 after expand: an array op is not legal",
     ),
     (
-        "  %3 = memory \"mem\" keep : !array<2 x i4>\n",
+        "  %3 = memory \"mem[0:1][3:0]\" keep : !array<2 x i4>\n",
         "word.memory of wop#3 after expand: a memory op is not legal",
     ),
     (
-        "  %3 = memory \"mem\" keep : !array<2 x i4>\n  %4 = read_port %3, %1 : i4\n",
+        "  %3 = memory \"mem[0:1][3:0]\" keep : !array<2 x i4>\n  %4 = read_port %3, %1 : i4\n",
         "word.read_port of wop#4 after expand: a memory op is not legal",
     ),
     (
-        "  %3 = memory \"mem\" keep : !array<2 x i4>\n  write_port %3, %2, %1, %2, %0, %0 prio 0\n",
+        "  %3 = memory \"mem[0:1][3:0]\" keep : !array<2 x i4>\n  write_port %3, %2, %1, %2, %0, %0 prio 0\n",
         "word.write_port of wop#4 after expand: a memory op is not legal",
     ),
     (

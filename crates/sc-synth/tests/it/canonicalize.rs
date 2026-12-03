@@ -1577,7 +1577,7 @@ fn memory_ops_are_not_folded_merged_or_dropped() {
     let clk = b.input("clk", 1);
     let a = b.input("a", 2);
     let mem = b.op(OpSpec::Memory {
-        name: "m",
+        name: "m[0:3][2:0]",
         rows: 4,
         width: 3,
     });
@@ -1623,7 +1623,7 @@ fn memory_ops_are_not_folded_merged_or_dropped() {
     let clk = swapped.input("clk", 1);
     let a = swapped.input("a", 2);
     let mem = swapped.op(OpSpec::Memory {
-        name: "m",
+        name: "m[0:3][2:0]",
         rows: 4,
         width: 3,
     });

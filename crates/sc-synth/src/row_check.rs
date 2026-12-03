@@ -69,6 +69,9 @@ use crate::codes::{SYN1701, SYN1702, SYN1703, SYN1705, SYN1712, SYN1713};
 use crate::sroa::{Remap, SroaEvidence, WebEvidence};
 use crate::word::WordSubject;
 
+mod memory;
+pub use memory::MemoryMapRefinement;
+
 /// A hook of the tests of the check.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RowHooks {
@@ -176,6 +179,20 @@ struct Rows {
     gets_new: BTreeMap<u32, u32>,
     /// The copy of an `undef` for one row (raw value after) to the `undef` (raw value before).
     copies: BTreeMap<u32, u32>,
+    /// The output of the array register that `memory_map` made for a memory (raw value after) to
+    /// the raw id of the memory, its rows and their width: the rows of the memory before.
+    arr_after: BTreeMap<u32, (u32, u32, u32)>,
+    /// The check of `memory_map`: the reads that the pass made to merge a write with its row
+    /// (raw value after). Each is one free input `g<value>` and the array it reads is never
+    /// made; every other read is copied like any other op.
+    merge_gets: BTreeSet<u32>,
+    /// The check of `memory_map`: the operands of the write ports (the address, enable, data
+    /// and mask that are no constants) by their value before the pass. Each is one free input
+    /// `x<value>` on the side before, whatever its cone.
+    cut_before: BTreeSet<u32>,
+    /// The same on the side after: the value that reads the operand (its id after the pass, or
+    /// the one `freeze` of a free operand) to the value before the pass of the operand.
+    cut_after: BTreeMap<u32, u32>,
 }
 
 impl Rows {
@@ -226,6 +243,20 @@ struct Side<'a> {
     remap: &'a Remap,
     /// The number of values of the module before the pass.
     limit: u32,
+    /// The reads that merge a write with its row (after side only), as scratch values.
+    merges: Vec<Merge>,
+    /// The row of an array value of the after side, as a scratch value, by (array, row).
+    row_memo: BTreeMap<(u32, u32), ValueId>,
+}
+
+/// A read that merges a write with its row, as the after side copies it: one free input stands
+/// for the value, `array` is the array operand of the read in the IR itself (no scratch copy of
+/// an array is made) and `index` the scratch value of its index.
+#[derive(Clone, Copy)]
+struct Merge {
+    free: ValueId,
+    array: ValueId,
+    index: ValueId,
 }
 
 impl<'a> Side<'a> {
@@ -252,6 +283,8 @@ impl<'a> Side<'a> {
             module,
             remap,
             limit,
+            merges: Vec::new(),
+            row_memo: BTreeMap::new(),
         })
     }
 
@@ -310,6 +343,13 @@ impl<'a> Side<'a> {
         if self.after {
             if let Some((reg, k, w)) = self.rows.new.get(&raw).copied() {
                 return self.row_input(reg, k, w);
+            }
+            if let Some((reg, n, w)) = self.rows.arr_after.get(&raw).copied() {
+                let mut elems = Vec::with_capacity(n as usize);
+                for k in 0..n {
+                    elems.push(self.row_input(reg, k, w)?);
+                }
+                return self.add(OpSpec::ArrayCreate { args: &elems });
             }
         } else if let Some((reg, n, w)) = self.rows.old.get(&raw).copied() {
             let mut elems = Vec::with_capacity(n as usize);
@@ -390,7 +430,10 @@ impl<'a> Side<'a> {
                 data: &a[1..],
             }),
             OpKind::ArrayCreate => self.add(OpSpec::ArrayCreate { args: a }),
-            OpKind::ArrayGet => {
+            OpKind::ArrayGet | OpKind::ReadPort => {
+                if let Some(free) = self.merged_read(res, a)? {
+                    return Ok(free);
+                }
                 let Ty::Array { len, .. } = src.value_ty(src.op_args(op)[0]) else {
                     return Err(self.refuse(&format!("{op} reads no array")));
                 };
@@ -463,9 +506,42 @@ impl<'a> Side<'a> {
                 | OpKind::OnehotMux
                 | OpKind::ArrayCreate
                 | OpKind::ArrayGet
+                | OpKind::ReadPort
                 | OpKind::ArrayInject
                 | OpKind::Bitcast
         )
+    }
+
+    /// The first operand of the op that makes `v` that is copied: 1 for a read that merges a
+    /// write with its row (the array of the read is never copied), else 0.
+    fn copied_from(&self, v: ValueId) -> usize {
+        usize::from(self.after && self.rows.merge_gets.contains(&v.raw()))
+    }
+
+    /// The free input that stands for a read that merges a write with its row (`g<value>`,
+    /// noted in `merges`); `None` for every other op. Reads of the side before are never merged.
+    fn merged_read(&mut self, res: ValueId, a: &[ValueId]) -> Result<Option<ValueId>, Diagnostic> {
+        if !self.after || !self.rows.merge_gets.contains(&res.raw()) {
+            return Ok(None);
+        }
+        let w = self.src.value_width(res);
+        let free = self.input(&format!("g{}", res.raw()), w)?;
+        self.merges.push(Merge {
+            free,
+            array: a[0],
+            index: a[1],
+        });
+        Ok(Some(free))
+    }
+
+    /// The name of the free input that stands for the operand of a write port that `v` is
+    /// (`memory_map` check), the value of the operand before the pass.
+    fn cut_of(&self, v: ValueId) -> Option<u32> {
+        if self.after {
+            self.rows.cut_after.get(&v.raw()).copied()
+        } else {
+            self.rows.cut_before.contains(&v.raw()).then(|| v.raw())
+        }
     }
 
     /// The scratch value of `root`, the cone copied down to the sources.
@@ -473,6 +549,13 @@ impl<'a> Side<'a> {
         let mut stack = vec![root];
         while let Some(v) = stack.last().copied() {
             if self.memo.contains_key(&v.raw()) {
+                stack.pop();
+                continue;
+            }
+            if let Some(named) = self.cut_of(v) {
+                let w = self.src.value_width(v);
+                let free = self.input(&format!("x{named}"), w)?;
+                self.memo.insert(v.raw(), free);
                 stack.pop();
                 continue;
             }
@@ -484,7 +567,10 @@ impl<'a> Side<'a> {
                 continue;
             }
             let args = self.src.op_args(op);
-            let missing: Vec<ValueId> = args
+            // The operands that are copied: all, but the array of a read that merges a write with
+            // its row (the check of `memory_map`: the array of the memory is never copied).
+            let from = self.copied_from(v);
+            let missing: Vec<ValueId> = args[from..]
                 .iter()
                 .copied()
                 .filter(|a| !self.memo.contains_key(&a.raw()))
@@ -493,7 +579,11 @@ impl<'a> Side<'a> {
                 stack.extend(missing);
                 continue;
             }
-            let mapped: Vec<ValueId> = args.iter().map(|a| self.memo[&a.raw()]).collect();
+            let mapped: Vec<ValueId> = args
+                .iter()
+                .enumerate()
+                .map(|(i, a)| if i < from { *a } else { self.memo[&a.raw()] })
+                .collect();
             let made = self.make(op, &mapped)?;
             self.memo.insert(v.raw(), made);
             stack.pop();
@@ -1212,6 +1302,17 @@ fn build_web<'a>(
             }
         }
     }
+    miter_units(b, a, units, cost).map(Some)
+}
+
+/// Gives both scratch modules their outputs and one set of inputs, maps them and builds the miter
+/// of the units.
+fn miter_units<'a>(
+    mut b: Side<'a>,
+    mut a: Side<'a>,
+    units: Vec<Unit>,
+    cost: Vec<u64>,
+) -> Result<Built<'a>, Diagnostic> {
     for (i, u) in units.iter().enumerate() {
         b.output(&format!("o{i}"), u.before)?;
         a.output(&format!("o{i}"), u.after)?;
@@ -1260,7 +1361,7 @@ fn build_web<'a>(
                 .unwrap_or_default()
         })
         .collect();
-    Ok(Some(Built {
+    Ok(Built {
         b,
         a,
         units,
@@ -1268,13 +1369,13 @@ fn build_web<'a>(
         names,
         bads,
         cost,
-    }))
+    })
 }
 
 /// Decides unit `i` of a built web: one SAT call on a fresh solver over the cone of its bads.
 fn check_unit(
     built: &Built<'_>,
-    web: &WebEvidence,
+    web_name: &str,
     i: usize,
     ctx: (Budget, &Job, RowHooks),
 ) -> Result<Verdict, Diagnostic> {
@@ -1283,16 +1384,28 @@ fn check_unit(
     if bads.is_empty() {
         return Ok(Verdict::default());
     }
+    let answer = solve_bad(&built.aig, &built.names, bads, budget, job)?;
+    unit_verdict(built, web_name, i, answer, hooks)
+}
+
+/// The verdict of unit `i` of a built web on the answer of its SAT call.
+fn unit_verdict(
+    built: &Built<'_>,
+    web_name: &str,
+    i: usize,
+    answer: Answer,
+    hooks: RowHooks,
+) -> Result<Verdict, Diagnostic> {
     let u = &built.units[i];
     let mut verdict = Verdict {
         units: 1,
         ..Verdict::default()
     };
-    match solve_bad(&built.aig, &built.names, bads, budget, job)? {
+    match answer {
         Answer::Proved => {}
         Answer::Open => {
             verdict.undecided = 1;
-            verdict.first = Some(format!("{} {}", web.name, u.what));
+            verdict.first = Some(format!("{} {}", web_name, u.what));
         }
         Answer::Differs(assign) => {
             let port = format!("o{i}");
@@ -1313,7 +1426,7 @@ fn check_unit(
                 code,
                 format!(
                     "module {}: {} {text} for the inputs {}",
-                    web.name,
+                    web_name,
                     u.what,
                     show(&assign)
                 ),
@@ -1469,7 +1582,7 @@ impl Check<WordSubject> for SroaRefinement {
                     let (Some(b), w) = (&built[*j], &webs[wave.start + *j]) else {
                         return Ok(Verdict::default());
                     };
-                    check_unit(b, w, *i, (budget, &env.job, hooks))
+                    check_unit(b, &w.name, *i, (budget, &env.job, hooks))
                 },
             )?;
             verdicts.extend(wave_verdicts);

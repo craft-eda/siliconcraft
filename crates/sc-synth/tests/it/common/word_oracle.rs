@@ -143,6 +143,10 @@ pub fn sorted(k: &[OpKind]) -> Vec<OpKind> {
 pub enum Free {
     /// Each `undef`.
     Undef,
+    /// Each `undef` and each read of an array or memory past its last element
+    /// (`mux(i < n, get, dc)`): the free value is an input that is chosen, not an unknown that
+    /// the evaluator spreads over the bits it reaches.
+    Reads,
     /// Each `undef`, each division by zero (`mux(b == 0, dc, div)`) and each `onehot_mux`
     /// whose select is not one-hot (`mux(one_hot(sel), onehot_mux, dc)`): every free value of
     /// the format page, one input each, shared by all readers.
@@ -152,6 +156,12 @@ pub enum Free {
 /// A copy of the module with each `undef` an input `dc<k>`, and the list of those inputs.
 pub fn freed(ir: &WordIr) -> (WordIr, Vec<(ValueId, u32)>) {
     let c = copy(ir, Free::Undef, None);
+    (c.ir, c.dcs)
+}
+
+/// [`freed`] with each read past the end of an array or memory an input too (`Free::Reads`).
+fn freed_reads(ir: &WordIr) -> (WordIr, Vec<(ValueId, u32)>) {
+    let c = copy(ir, Free::Reads, None);
     (c.ir, c.dcs)
 }
 
@@ -241,6 +251,16 @@ fn row_names(ir: &WordIr, r: OpId, len: u32, elem: u32) -> Vec<String> {
                 .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
                 .collect()
         })
+        .collect()
+}
+
+/// The rows of the memory `op` as the registers of `memory_map` and `sroa` name them (with the
+/// names `reg_<row>` and `next_<row>`): its name names all its bits, a rule of the verifier.
+fn memory_rows(ir: &WordIr, op: OpId, len: u32, elem: u32) -> Vec<(String, u32, u32)> {
+    row_names(ir, op, len, elem)
+        .into_iter()
+        .enumerate()
+        .map(|(k, n)| (n, k as u32 * elem, elem))
         .collect()
 }
 
@@ -369,6 +389,14 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
                 OpKind::ArrayGet if free == Free::All => {
                     Some(reference_get(&mut b, ir, op, &map, &mut dcs))
                 }
+                OpKind::ArrayGet if free == Free::Reads => {
+                    let get = copy_typed_op(&mut b, ir, op, &args);
+                    Some(past_end(&mut b, ir, op, (get, args[1]), &mut dcs))
+                }
+                OpKind::ReadPort if free == Free::Reads => {
+                    let get = copy_memory_op(&mut b, ir, op, &args).unwrap();
+                    Some(past_end(&mut b, ir, op, (get, args[1]), &mut dcs))
+                }
                 OpKind::Const
                 | OpKind::ArrayCreate
                 | OpKind::ArrayGet
@@ -421,6 +449,30 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
         b.out("xs_out", x);
     }
     Copy { ir: b.ir, dcs, map }
+}
+
+/// The read `get` of `op` at the index `ix`, with an index past the last element a new input.
+fn past_end(
+    b: &mut B,
+    ir: &WordIr,
+    op: OpId,
+    (get, ix): (ValueId, ValueId),
+    dcs: &mut Vec<(ValueId, u32)>,
+) -> ValueId {
+    let args = ir.op_args(op);
+    let sc_word::Ty::Array { len, .. } = ir.value_ty(args[0]) else {
+        panic!("the array operand of a read is an array");
+    };
+    let iw = ir.value_width(args[1]);
+    if iw < 32 && u64::from(len) >= 1u64 << iw {
+        return get;
+    }
+    let w = ir.value_width(value(ir, op));
+    let dc = b.input(&format!("dc{}", dcs.len()), w);
+    dcs.push((dc, w));
+    let lim = b.k(iw, u64::from(len));
+    let ok = b.cmp(Pred::Ult, ix, lim);
+    b.mux(ok, get, dc)
 }
 
 /// With every free value an input, an array read is the AND-OR of its elements
@@ -693,42 +745,147 @@ pub fn memories(ir: &WordIr) -> Vec<(String, OpId, ValueId, u32, Vec<OpId>)> {
     v
 }
 
-/// The inputs of a module, then the contents of its memories as inputs `mem:<name>`.
-fn inputs_with_memories(ir: &WordIr) -> Vec<(String, ValueId, u32)> {
-    let mut v = inputs_of(ir);
-    v.extend(
-        memories(ir)
-            .into_iter()
-            .map(|(n, _, val, bits, _)| (format!("mem:{n}"), val, bits)),
-    );
+/// One input slot: `w` bits at `lo` of the value `v` of `total` bits. A plain input is one slot; a
+/// memory is one slot for each row, named `reg_<row name>` as the register of that row is by
+/// `memory_map` (so a memory is paired with the array register that replaces it).
+#[derive(Clone)]
+pub struct Slot {
+    pub name: String,
+    pub v: ValueId,
+    pub w: u32,
+    pub lo: u32,
+    pub total: u32,
+}
+
+/// The inputs of a module, then the rows of its memories, sorted by name.
+fn inputs_with_memories(ir: &WordIr) -> Vec<Slot> {
+    let mut v: Vec<Slot> = inputs_of(ir)
+        .into_iter()
+        .map(|(name, v, w)| Slot {
+            name,
+            v,
+            w,
+            lo: 0,
+            total: w,
+        })
+        .collect();
+    for (_, op, val, bits, _) in memories(ir) {
+        let (n, w) = ir.memory_shape(op).unwrap();
+        for (name, lo, width) in memory_rows(ir, op, n, w) {
+            v.push(Slot {
+                name: format!("reg_{name}"),
+                v: val,
+                w: width,
+                lo,
+                total: bits,
+            });
+        }
+    }
+    v.sort_by(|a, b| a.name.cmp(&b.name));
     v
 }
 
-/// The values to compare after one evaluation: the outputs, then the next contents of each
-/// memory.
-fn observed(ir: &WordIr, outs: &[ValueId], vals: &[(ValueId, sc_word::Val)]) -> Vec<sc_word::Val> {
-    let get = |v: ValueId| vals.iter().find(|(id, _)| *id == v).unwrap().1.clone();
-    let mut seen: Vec<sc_word::Val> = outs.iter().map(|o| get(*o)).collect();
-    for (_, op, _, _, ports) in memories(ir) {
-        seen.push(sc_word::memory_next(ir, op, &ports, vals).unwrap());
+/// The values of the slots given the bits of each slot, one value for each input or memory.
+fn assemble(list: &[Slot], mut bits_of: impl FnMut(&Slot) -> Bits) -> Vec<(ValueId, Bits)> {
+    let mut out: Vec<(ValueId, Vec<u32>)> = Vec::new();
+    for s in list {
+        let b = bits_of(s);
+        let i = if let Some(i) = out.iter().position(|(v, _)| *v == s.v) {
+            i
+        } else {
+            out.push((s.v, vec![0u32; (s.total as usize).div_ceil(32)]));
+            out.len() - 1
+        };
+        for j in 0..s.w {
+            if b.bit(j) {
+                let at = s.lo + j;
+                out[i].1[(at / 32) as usize] |= 1 << (at % 32);
+            }
+        }
     }
-    seen
+    let total = |v: ValueId| list.iter().find(|s| s.v == v).unwrap().total;
+    out.into_iter()
+        .map(|(v, words)| (v, Bits::from_words(total(v), &words).unwrap()))
+        .collect()
+}
+
+/// The values to compare after one evaluation, sorted by name: the outputs (the registers of the
+/// copy are outputs `next_<name>`) and the next contents of each row of each memory as
+/// `next_<row name>`, as the array register that replaces the memory has them. The names, not
+/// the order of the ops, pair the two sides.
+fn observed(ir: &WordIr, _outs: &[ValueId], vals: &[(ValueId, sc_word::Val)]) -> Vec<sc_word::Val> {
+    let get = |v: ValueId| vals.iter().find(|(id, _)| *id == v).unwrap().1.clone();
+    let mut named: Vec<(String, sc_word::Val)> = ir
+        .ops_of(ir.modules()[0])
+        .into_iter()
+        .filter(|o| ir.op_kind(*o) == OpKind::Output)
+        .map(|o| {
+            (
+                ir.str(StrId::new(ir.op_attr(o)[0])).to_owned(),
+                get(ir.op_args(o)[0]),
+            )
+        })
+        .collect();
+    for (_, op, _, _, ports) in memories(ir) {
+        let next = sc_word::memory_next(ir, op, &ports, vals).unwrap();
+        let (n, w) = ir.memory_shape(op).unwrap();
+        for (name, lo, width) in memory_rows(ir, op, n, w) {
+            let cut = |b: &Bits| {
+                let mut words = vec![0u32; (width as usize).div_ceil(32)];
+                for j in 0..width {
+                    if b.bit(lo + j) {
+                        words[(j / 32) as usize] |= 1 << (j % 32);
+                    }
+                }
+                Bits::from_words(width, &words).unwrap()
+            };
+            named.push((
+                format!("next_{name}"),
+                sc_word::Val {
+                    bits: cut(&next.bits),
+                    care: cut(&next.care),
+                },
+            ));
+        }
+    }
+    named.sort_by(|a, b| a.0.cmp(&b.0));
+    named.into_iter().map(|r| r.1).collect()
 }
 
 /// [`exhaustive`] as a result, so a test can show that a mutated rule fails it.
+///
+/// The evaluator spreads a read past the end over every bit it reaches (an `array_inject` at
+/// such an index loses the whole array), so it can be less defined after a pass than before
+/// where the two are equal for every choice of the free value. A difference is therefore judged
+/// again with each read past the end an input that is chosen (`Free::Reads`), the exact
+/// meaning; the refinement must hold there.
 pub fn try_exhaustive(before: &WordIr, after: &WordIr) -> Result<(), String> {
-    let (bf, bdc) = freed(before);
-    let (af, adc) = freed(after);
+    exhaustive_with(before, after, freed).or_else(|first| {
+        exhaustive_with(before, after, freed_reads)
+            .map_err(|e| format!("{first}; with each read past the end chosen: {e}"))
+    })
+}
+
+/// A module with its free values as inputs, and those inputs.
+type Freed = (WordIr, Vec<(ValueId, u32)>);
+
+fn exhaustive_with(
+    before: &WordIr,
+    after: &WordIr,
+    free: fn(&WordIr) -> Freed,
+) -> Result<(), String> {
+    let (bf, bdc) = free(before);
+    let (af, adc) = free(after);
     let (eb, ea) = (
         Evaluator::new(&bf, bf.modules()[0]).unwrap(),
         Evaluator::new(&af, af.modules()[0]).unwrap(),
     );
     let (ob, oa) = (outputs(&bf), outputs(&af));
     let (ib, ia) = (inputs_with_memories(&bf), inputs_with_memories(&af));
-    let names = |l: &[(String, ValueId, u32)]| {
+    let names = |l: &[Slot]| {
         l.iter()
-            .filter(|x| !x.0.starts_with("dc"))
-            .map(|x| x.0.clone())
+            .filter(|x| !x.name.starts_with("dc"))
+            .map(|x| (x.name.clone(), x.w))
             .collect::<Vec<_>>()
     };
     if names(&ib) != names(&ia) {
@@ -738,33 +895,30 @@ pub fn try_exhaustive(before: &WordIr, after: &WordIr) -> Result<(), String> {
             names(&ia)
         ));
     }
-    let real: Vec<&(String, ValueId, u32)> =
-        ib.iter().filter(|(n, _, _)| !n.starts_with("dc")).collect();
-    let bits: u32 = real.iter().map(|(_, _, w)| *w).sum();
+    let real: Vec<&Slot> = ib.iter().filter(|s| !s.name.starts_with("dc")).collect();
+    let bits: u32 = real.iter().map(|s| s.w).sum();
     let (nb, na): (u32, u32) = (
         bdc.iter().map(|(_, w)| *w).sum(),
         adc.iter().map(|(_, w)| *w).sum(),
     );
     assert!(bits + nb + na <= 20, "{bits} {nb} {na}");
-    let assign = |list: &[(String, ValueId, u32)], real_p: u64, dc_p: u64| {
+    let assign = |list: &[Slot], real_p: u64, dc_p: u64| {
         let mut at = 0;
         let mut dat = 0;
-        let mut free = Vec::new();
-        for (n, v, w) in list {
-            let (src, pos) = if n.starts_with("dc") {
+        assemble(list, |s| {
+            let (src, pos) = if s.name.starts_with("dc") {
                 (dc_p, &mut dat)
             } else {
                 (real_p, &mut at)
             };
-            let x = (src >> *pos) & ((1u64 << w) - 1);
-            *pos += w;
-            free.push((*v, Bits::from_u64(*w, x).unwrap()));
-        }
-        free
+            let x = (src >> *pos) & ((1u64 << s.w) - 1);
+            *pos += s.w;
+            Bits::from_u64(s.w, x).unwrap()
+        })
     };
     for p in 0..1u64 << bits {
         // The input names of the two sides are the same, in the same order.
-        let ra: Vec<(String, ValueId, u32)> = ia.clone();
+        let ra: Vec<Slot> = ia.clone();
         for ca in 0..1u64 << na {
             let va = ea.eval(&assign(&ra, p, ca)).unwrap();
             let target = observed(&af, &oa, &va);
@@ -839,28 +993,19 @@ pub fn try_sampled(before: &WordIr, after: &WordIr, samples: u64) -> Result<(), 
     );
     let (ob, oa) = (outputs(&bf), outputs(&af));
     let (ib, ia) = (inputs_with_memories(&bf), inputs_with_memories(&af));
-    let real: Vec<&(String, ValueId, u32)> = ib.iter().collect();
     let mut state = 0x5EED_0000_0000_0001u64;
     for p in 0..samples {
-        let vals: Vec<Bits> = real
-            .iter()
-            .map(|(_, _, w)| random_bits(&mut state, *w))
-            .collect();
-        let fb: Vec<(ValueId, Bits)> = real
-            .iter()
-            .zip(&vals)
-            .map(|((_, v, _), b)| (*v, b.clone()))
-            .collect();
-        let mut at = 0;
-        let mut fa = Vec::new();
-        for (n, v, w) in &ia {
-            if n.starts_with("dc") {
-                fa.push((*v, random_bits(&mut state, *w)));
+        let vals: Vec<Bits> = ib.iter().map(|s| random_bits(&mut state, s.w)).collect();
+        let mut bv = vals.iter();
+        let fb = assemble(&ib, |_| bv.next().unwrap().clone());
+        let mut av = vals.iter();
+        let fa = assemble(&ia, |s| {
+            if s.name.starts_with("dc") {
+                random_bits(&mut state, s.w)
             } else {
-                fa.push((*v, vals[at].clone()));
-                at += 1;
+                av.next().unwrap().clone()
             }
-        }
+        });
         let vb = eb.eval(&fb).unwrap();
         let va = ea.eval(&fa).unwrap();
         let (want, got) = (observed(&bf, &ob, &vb), observed(&af, &oa, &va));

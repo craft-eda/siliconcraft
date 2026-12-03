@@ -22,8 +22,9 @@ use sc_synth::shared::{
 };
 use sc_synth::{
     ClockGateKnobs, DatapathKnobs, DontUse, ExpandArrayGet, ExpandRefinement, HierKnobs, Lower,
-    LowerOpts, LowerRefinement, MatchLib, Sroa, SroaRefinement, TOPS, Tops, WordPassKnobs,
-    WordSubject, blocks_in, check_propagation, propagate_port_constants, tops_in, word_ids_of,
+    LowerOpts, LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement, Sroa, SroaRefinement,
+    TOPS, Tops, WordPassKnobs, WordSubject, blocks_in, check_propagation, propagate_port_constants,
+    tops_in, word_ids_of,
 };
 use sc_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use schemars::JsonSchema;
@@ -382,7 +383,7 @@ impl Command<Ctx> for LowerCmd {
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["lower", "commit"])
-        .with_optional_phases(&["sroa", "expand_array_get", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "inline_plan", "inline_build", "inline_verify", "scans"])
+        .with_optional_phases(&["memory_map", "sroa", "expand_array_get", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "inline_plan", "inline_build", "inline_verify", "scans"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -433,21 +434,48 @@ impl Command<Ctx> for LowerCmd {
         // The pass `lower` runs through the runner: it verifies the Word IR, lowers, verifies
         // the Bit IR, charges the job and compares each module with the Word IR.
         let opts = LowerOpts::in_flow(datapath.clone(), gating, &lib, arith_base, scans);
-        // The split of the registers of array type and the expansion of the array reads, before
-        // the lowering: each pass runs through the runner (`sroa` is skipped when the Word IR
+        // The memories as registers of array type, the split of those registers and the expansion of
+        // the array reads, before the lowering: each pass runs through the runner (`memory_map` is
+        // skipped when the Word IR holds no `memory`, `sroa` is skipped when the Word IR
         // holds no value of array type, `expand_array_get` when it holds no `array_get`), and the
         // records of the expansion go to the extension with the Bit IR.
-        let plan =
-            ctx.env
-                .pipeline_plan(&[Sroa::META.name, ExpandArrayGet::META.name, Lower::META.name]);
+        let plan = ctx.env.pipeline_plan(&[
+            MemoryMap::META.name,
+            Sroa::META.name,
+            ExpandArrayGet::META.name,
+            Lower::META.name,
+        ]);
         let mut records: Vec<UndefRecord> = Vec::new();
         let mut expanded: Option<WordIr> = None;
+        if plan.has(MemoryMap::META.name) {
+            let knobs = ctx.env.pass_knobs(MemoryMap::META.name);
+            let mut map = MemoryMap::from_knobs(&knobs)?;
+            let check = MemoryMapRefinement::default();
+            let mut subject = WordSubject {
+                ir: word.clone(),
+                regions: design.dp_regions.clone(),
+                onehot_conflicts: 0,
+            };
+            let ran = run_pass(&mut ctx.env, &mut map, &mut subject, &check);
+            for d in check.take_rest() {
+                ctx.env.emit(d);
+            }
+            let ran = ran?;
+            if !ran.skipped {
+                ctx.env.events.metric(
+                    None,
+                    "synth.memory_map.row_check.undecided",
+                    f64::from(check.take_undecided()),
+                );
+                expanded = Some(subject.ir);
+            }
+        }
         if plan.has(Sroa::META.name) {
             let knobs = ctx.env.pass_knobs(Sroa::META.name);
             let mut split = Sroa::from_knobs(&knobs)?;
             let check = SroaRefinement::default();
             let mut subject = WordSubject {
-                ir: word.clone(),
+                ir: expanded.as_ref().unwrap_or(word).clone(),
                 regions: design.dp_regions.clone(),
                 onehot_conflicts: 0,
             };

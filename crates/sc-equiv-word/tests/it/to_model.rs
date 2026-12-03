@@ -1534,7 +1534,7 @@ fn array_nodes_grow_with_the_array_and_not_with_the_index() {
 const MEMORY_TEXT: &str = "sc.word 1\nmodule \"top\" {\n  %0 = input \"clk\" : i1\n  \
     %1 = input \"wa\" : i3\n  %2 = input \"we\" : i1\n  %3 = input \"wd\" : i4\n  \
     %4 = input \"wm\" : i4\n  %5 = input \"w2\" : i1\n  %6 = input \"ra\" : i3\n  \
-    %7 = input \"d2\" : i4\n  %8 = input \"m2\" : i4\n  %9 = memory \"mem\" : !array<3 x i4>\n  \
+    %7 = input \"d2\" : i4\n  %8 = input \"m2\" : i4\n  %9 = memory \"mem[0:2][3:0]\" : !array<3 x i4>\n  \
     write_port %9, %0, %1, %2, %3, %4 prio 0\n  write_port %9, %0, %1, %5, %7, %8 prio 1\n  \
     %10 = read_port %9, %6 : i4\n  output \"r\" %10\n}\n";
 
@@ -1636,10 +1636,12 @@ fn the_registers_of_a_memory_are_named_by_row_and_a_memory_with_no_port_keeps_it
     let m = map(MEMORY_TEXT, "top");
     let t = top_module(&m);
     let names: Vec<String> = t.regs.iter().map(|r| r.name.to_string()).collect();
+    // The name of the memory names all its bits, and row `k` is the run of it that holds the row
+    // (the name that `sroa` gives the register of that row).
     assert_eq!(names, ["mem[0][3:0]", "mem[1][3:0]", "mem[2][3:0]"]);
     // One clock for all rows.
     assert!(t.regs.iter().all(|r| r.clk == t.regs[0].clk));
-    let rom = "sc.word 1\nmodule \"top\" {\n  %0 = input \"a\" : i2\n  %1 = memory \"rom\" : !array<2 x i1>\n  \
+    let rom = "sc.word 1\nmodule \"top\" {\n  %0 = input \"a\" : i2\n  %1 = memory \"rom[0:1][0:0]\" : !array<2 x i1>\n  \
         %2 = read_port %1, %0 : i1\n  output \"r\" %2\n}\n";
     let m = map(rom, "top");
     let t = top_module(&m);
@@ -1648,21 +1650,21 @@ fn the_registers_of_a_memory_are_named_by_row_and_a_memory_with_no_port_keeps_it
         assert_eq!(r.d, r.q, "a row without a port keeps its value");
     }
     // A name with punctuation is quoted into the register name.
-    let odd = rom.replace("\"rom\"", "\"a[1].b\"");
+    let odd = rom.replace("\"rom[0:1][0:0]\"", "\"a[1].b[0:1]\"");
+    assert_ne!(odd, rom);
     let t = map(&odd, "top");
     assert_eq!(top_module(&t).regs.len(), 2);
 }
 
-/// The rows of a memory are registers named `name[k][W-1:0]`. A register of the module that
-/// names a bit of such a row is the ordinary clash of two names of one bit: `WRD0121`, the same
-/// code as for two registers.
+/// A register of the module that names a bit of the memory is a clash of two names of one bit:
+/// `WRD0158`, raised by the verifier of the Word IR.
 #[test]
-fn a_register_named_like_a_row_of_a_memory_is_wrd0121() {
+fn a_register_named_like_a_row_of_a_memory_is_wrd0158() {
     let text = "sc.word 1\nmodule \"top\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"d\" : i4\n  \
-        %2 = memory \"mem\" : !array<2 x i4>\n  %3 = reg \"mem[1][3:0]\" %0, %1 : i4\n  \
+        %2 = memory \"mem[0:1][3:0]\" : !array<2 x i4>\n  %3 = reg \"mem[1][3:0]\" %0, %1 : i4\n  \
         %4 = read_port %2, %0 : i4\n  output \"q\" %3\n  output \"r\" %4\n}\n";
-    let d = to_model(&parse(text), "top").unwrap_err();
-    assert_eq!(codes(&d), ["WRD0121"], "{d:#?}");
+    let d = read_text(text, "t.wir").unwrap_err();
+    assert_eq!(codes(&d), ["WRD0158"], "{d:#?}");
     assert!(d[0].message.contains("mem[1][3:0]"), "{}", d[0].message);
 }
 

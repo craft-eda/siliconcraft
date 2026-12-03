@@ -1816,18 +1816,18 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN1701,
-        summary: "the row check proved a next state of sroa different",
-        explanation: "`sroa` splits each register of array type into one register per element. Its self-check builds, for each web of array values, the cone of the next state of every row (and of every read that the pass replaced) before and after the pass, over the same free inputs: the current rows, paired by index, and every other value by its id. Both cones are mapped by the Word IR side of the equivalence checker and compared on every input by a SAT call under `sat.inproc_conflicts`; the model of the solver was replayed on the reference evaluator and the result after the pass does not refine the result before it. The message names the module, the compared value and the inputs. The result of the pass is dropped. Severity: error.",
+        summary: "the row check proved a next state of sroa or memory_map different",
+        explanation: "`sroa` splits each register of array type into one register per element, and `memory_map` makes each memory a register of array type. The self-check of each builds, for each web of array values (for `memory_map`, for each memory, with the next contents of a row as the format page gives them), the cone of the next state of every row (and of every read that the pass replaced) before and after the pass, over the same free inputs: the current rows, paired by index, and every other value by its id. Both cones are mapped by the Word IR side of the equivalence checker and compared on every input by a SAT call under `sat.inproc_conflicts`; the model of the solver was replayed on the reference evaluator and the result after the pass does not refine the result before it. The message names the module, the compared value and the inputs. The result of the pass is dropped. Severity: error.",
     },
     CodeInfo {
         code: SYN1702,
         summary: "a unit of the row check was not decided",
-        explanation: "The row check of `sroa` proves each next state and each replaced read with one SAT call under the conflict budget `sat.inproc_conflicts` (conflicts, never time). The call for the first unit named in the message did not decide within the budget, so that unit is not proved. The result stays and the count is the metric `synth.sroa.row_check.undecided`; the budget is not raised to avoid it. Severity: warning.",
+        explanation: "The row check of `sroa` and `memory_map` proves each next state and each replaced read with one SAT call under the conflict budget `sat.inproc_conflicts` (conflicts, never time). The call for the first unit named in the message did not decide within the budget, so that unit is not proved. The result stays and the count is the metric `synth.sroa.row_check.undecided` (`synth.memory_map.row_check.undecided`); the budget is not raised to avoid it. Severity: warning.",
     },
     CodeInfo {
         code: SYN1703,
         summary: "a counterexample of the row check is not confirmed",
-        explanation: "The SAT call of the row check of `sroa` found an input for which the two cones differ, but the reference evaluator, run on that input, gives values that agree on every care bit. The encoding of the equivalence checker and the evaluator disagree, which is an internal fault of one of them; the result of the pass is dropped. The message names the module, the value and the input. Severity: error.",
+        explanation: "The SAT call of the row check of `sroa` or `memory_map` found an input for which the two cones differ, but the reference evaluator, run on that input, gives values that agree on every care bit. The encoding of the equivalence checker and the evaluator disagree, which is an internal fault of one of them; the result of the pass is dropped. The message names the module, the value and the input. Severity: error.",
     },
     CodeInfo {
         code: SYN1704,
@@ -1836,8 +1836,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN1705,
-        summary: "the row check found a part that sroa did not carry",
-        explanation: "For each register of array type that `sroa` split, each element register has the clock, the enable, the reset kind and signal, the keep flag, the region tag and a name that the old register gives it: `element_name` of its name from the top, `(N - 1 - k) * W`. Each read that `sroa` rebuilt carries the anchor and the region tag of the read it replaces. The check compares them by structure, not by SAT, and one differs. The message names the module, the register or read and the part. The result of the pass is dropped. Severity: error.",
+        summary: "the row check found a part that sroa or memory_map did not carry",
+        explanation: "For each register of array type that `sroa` split, each element register has the clock, the enable, the reset kind and signal, the keep flag, the region tag and a name that the old register gives it: `element_name` of its name from the top, `(N - 1 - k) * W`. Each read that `sroa` rebuilt carries the anchor and the region tag of the read it replaces. For `memory_map`, the register of a memory has the name, the keep flag and the region tag of the memory, the clock of its write ports (a constant 0 with none), no enable and no reset; each read port is an `array_get` of the register at its address with its anchor and tag, and each op made for a port carries its region tag. The check compares them by structure, not by SAT, and one differs. The message names the module, the register or read and the part. The result of the pass is dropped. Severity: error.",
     },
     CodeInfo {
         code: SYN1706,

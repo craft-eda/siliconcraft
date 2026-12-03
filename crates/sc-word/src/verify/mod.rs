@@ -13,7 +13,7 @@ use sc_db::tables::DpRegionTable;
 use crate::codes::{
     WRD0101, WRD0102, WRD0103, WRD0105, WRD0106, WRD0107, WRD0108, WRD0109, WRD0112, WRD0113,
     WRD0116, WRD0117, WRD0118, WRD0119, WRD0120, WRD0121, WRD0131, WRD0142, WRD0143, WRD0150,
-    WRD0151, WRD0152, WRD0153, WRD0154, WRD0155, WRD0156, WRD0157,
+    WRD0151, WRD0152, WRD0153, WRD0154, WRD0155, WRD0156, WRD0157, WRD0158,
 };
 use crate::ids::{MAX_WIDTH, OpId, StrId};
 use crate::ir::{PORT_VECTOR, REG_KEEP, Role, WordIr, check_reg_flags};
@@ -267,6 +267,7 @@ pub fn verify(ir: &WordIr, dp_regions: &DpRegionTable, opts: &VerifyOptions<'_>)
     check_ports(&ctx, &mut sink);
     check_seq_names(&ctx, &mut sink);
     check_memories(&ctx, &mut sink);
+    check_memory_names(&ctx, &mut sink);
     check_library(&ctx, &mut sink);
     check_regions(&ctx, dp_regions, &mut sink);
     check_anchors(&ctx, &mut sink);
@@ -557,6 +558,69 @@ fn check_seq_names(ctx: &Ctx<'_>, sink: &mut Sink) {
 /// What the check of the write ports of one memory has seen: the first port, its clock, and the
 /// last port with its priority.
 type PortSeen = (u32, u32, Option<(u32, u32)>);
+
+/// The name of a memory names exactly its `N * W` bits and shares no bit with the name of another
+/// memory (other than the same name, which `WRD0153` reports), register, latch or clock gate of
+/// its module. One diagnostic for each fault: an empty name is `WRD0153` only, and two registers
+/// that share a bit are `WRD0121` only.
+fn check_memory_names(ctx: &Ctx<'_>, sink: &mut Sink) {
+    let ir = ctx.ir;
+    for m in 0..ctx.mods {
+        let mut seen = crate::seqname::Overlaps::new();
+        let mut memories: BTreeMap<&str, u32> = BTreeMap::new();
+        for &o in &ctx.ops_by_module[m as usize] {
+            let kind = *ir.ops_kind.get(o);
+            if !matches!(
+                kind,
+                OpKind::Reg | OpKind::Latch | OpKind::ClockGate | OpKind::Memory
+            ) {
+                continue;
+            }
+            let s = ir.ops_attr.get(o)[1];
+            if s >= ir.strings.len() {
+                continue;
+            }
+            let name = ir.str(StrId::new(s));
+            let [first, _] = *ir.ops_results.get(o);
+            let width = if first < ir.values_width.len() {
+                *ir.values_width.get(first)
+            } else {
+                0
+            };
+            let is_memory = kind == OpKind::Memory;
+            if name.is_empty() || width == 0 {
+                continue;
+            }
+            if crate::seqname::bit_count(name) != Some(u64::from(width)) {
+                if is_memory {
+                    ctx.fault(
+                        sink,
+                        o,
+                        WRD0158,
+                        format!("the name {name:?} of wop#{o} does not name its {width} bits"),
+                    );
+                }
+                continue;
+            }
+            // The same name on two memories is `WRD0153`.
+            if is_memory && memories.insert(name, o).is_some() {
+                continue;
+            }
+            if let Some(other) = seen.add(name, o)
+                && (is_memory || *ir.ops_kind.get(other) == OpKind::Memory)
+            {
+                ctx.fault(
+                    sink,
+                    o,
+                    WRD0158,
+                    format!(
+                        "the name {name:?} of wop#{o} names a bit that the name of wop#{other} names too"
+                    ),
+                );
+            }
+        }
+    }
+}
 
 /// The memories of one module have names that are not empty and not shared, and the write ports
 /// of one memory have one clock.

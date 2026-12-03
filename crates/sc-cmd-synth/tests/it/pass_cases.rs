@@ -144,6 +144,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "gvn",
     },
     FaultEnum {
+        name: "MemoryMapFault",
+        file: "crates/sc-synth/src/memory_map.rs",
+        group: "memory_map",
+        prefix: "",
+        pass: "memory_map",
+    },
+    FaultEnum {
         name: "SroaFault",
         file: "crates/sc-synth/src/sroa.rs",
         group: "sroa",

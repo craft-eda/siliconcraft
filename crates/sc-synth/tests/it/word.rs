@@ -455,7 +455,7 @@ fn memory_design() -> Design {
         &mut ir,
         m,
         OpSpec::Memory {
-            name: "mem",
+            name: "mem[0:2][3:0]",
             rows: 3,
             width: 4,
         },
@@ -523,7 +523,7 @@ fn a_memory_pass_that_changes_nothing_passes_and_a_changed_write_breaks_refineme
         err.payload["what"]
             .as_str()
             .unwrap()
-            .contains("next contents of word.memory \"mem\""),
+            .contains("next contents of word.memory \"mem[0:2][3:0]\""),
         "{}",
         err.payload
     );
@@ -602,7 +602,7 @@ fn a_memory_that_is_removed_or_added_cannot_be_paired() {
         ir.add_op(
             m,
             OpSpec::Memory {
-                name: "other",
+                name: "other[0:0][0:0]",
                 rows: 1,
                 width: 1,
             },

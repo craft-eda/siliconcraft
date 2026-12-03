@@ -1270,7 +1270,7 @@ fn signed_compares_of_different_marks_stay() {
 /// A memory of two rows of one bit.
 fn memory(b: &mut B) -> ValueId {
     b.op(OpSpec::Memory {
-        name: "m",
+        name: "m[0:1][0:0]",
         rows: 2,
         width: 1,
     })

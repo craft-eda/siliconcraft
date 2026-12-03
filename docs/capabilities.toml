@@ -561,6 +561,15 @@ own = true
 note = "The decoded read of an array of 16 rows or more is one marked `onehot_mux` (`frontend.array_marks`, `frontend.array_min_rows`) and a region with the row selects and data bits as boundary signals (`datapath.array_marks`); logic optimisation does not run its job. On by default."
 
 [[capability]]
+guide = "synthesis/elaboration#decoders-and-array-reads"
+name = "Memory to register array mapping"
+need = "Make each memory with its write and read ports a register array of one register per row, with the write priority, the byte and bit masks, and the keep flag, the region tags and the anchors kept"
+reference = "Yosys memory_map"
+status = "in-progress"
+issues = [1689]
+note = "The pass `memory_map` (stage `lower`) makes each memory op of the Word IR a register of array type, `sroa` splits it into one register per row, and each memory is checked row by row; the frontend does not emit memory ops."
+
+[[capability]]
 guide = "synthesis/mapping#registers"
 name = "Sequential mapping onto library flops"
 need = "Match register cones to flop variants; match register cells by canonical Boolean form and absorb enable, set and reset logic into them"

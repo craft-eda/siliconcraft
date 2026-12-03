@@ -12,7 +12,7 @@ module "top" {
   %7 = input "en" : i1
   %8 = const 0x0 : i2
   %9 = const 0x3 : i2
-  %10 = memory "m" : !array<2 x i2>
+  %10 = memory "m[0:1][1:0]" : !array<2 x i2>
   %11 = add %0, %1 : i2
   %12 = add %2, %3 : i2
   %13 = mux %4, %11, %8 : i2
@@ -35,7 +35,7 @@ module "top" {
 # CHECK-NEXT:   %7 = input "en" : i1
 # CHECK-NEXT:   %8 = const 0x0 : i2
 # CHECK-NEXT:   %9 = const 0x3 : i2
-# CHECK-NEXT:   %10 = memory "m" : !array<2 x i2>
+# CHECK-NEXT:   %10 = memory "m[0:1][1:0]" : !array<2 x i2>
 # CHECK-NEXT:   %11 = add %0, %1 : i2
 # CHECK-NEXT:   %12 = add %2, %3 : i2
 # CHECK-NEXT:   %13 = mux %4, %11, %8 : i2

@@ -100,6 +100,8 @@ pub const WRD0155: Code = Code::error("WRD0155");
 pub const WRD0156: Code = Code::error("WRD0156");
 /// Two live ops of one module have one anchor.
 pub const WRD0157: Code = Code::error("WRD0157");
+/// The name of a memory does not name its bits, or shares a bit with another name.
+pub const WRD0158: Code = Code::error("WRD0158");
 /// A syntax error in the text form.
 pub const WRD0201: Code = Code::error("WRD0201");
 /// A name in the text form is not defined.
@@ -355,6 +357,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The key of an anchor, its base and its leaf, is unique among the live ops of a module, so a record names one op. Two live ops with one key mean that a pass copied an anchor instead of moving it; `gvn` keeps the smaller anchor on the survivor of a merge and the dead op is gone. The message names the module and the two ops. Severity: error.",
     },
     CodeInfo {
+        code: WRD0158,
+        summary: "memory name not valid",
+        explanation: "A `word.memory` of `N` rows of `W` bits has a name that does not name exactly its `N * W` bits (`bit_names`: `m[0:15][7:0]` names 128 bits), or that names a bit that the name of another memory, register, latch or clock gate of the module names too. The register that replaces a memory has its name and the registers of its rows are named from it, so the bits must be named and unique. An empty name, and the same name on two memories, are `WRD0153`. The message names the op, and for a shared bit the other op. Severity: error.",
+    },
+    CodeInfo {
         code: WRD0122,
         summary: "reset under the enable without an enable",
         explanation: "A `word.reg` has a synchronous reset that acts only while the enable is 1 (`rst sync_en`), and no enable, or an asynchronous reset. Such a reset needs an enable to act under; a register without one has a plain synchronous reset (`rst sync`). The message names the flags. Severity: error.",
@@ -486,6 +493,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 58);
+        assert_eq!(seen.len(), 59);
     }
 }
