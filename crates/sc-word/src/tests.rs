@@ -2397,3 +2397,154 @@ fn reorder_module_carries_the_anchor_of_each_op() {
 fn a_op(ir: &WordIr, v: ValueId) -> OpId {
     ir.value_op(v)
 }
+
+/// The rule of `kill_unread_among` before the worklist: rescan the module until the set stops
+/// shrinking. The reference of the tests, which compare the killed sets.
+fn kill_unread_rescan(ir: &mut WordIr, m: WModuleId, cands: &[OpId]) {
+    let mut set: std::collections::BTreeSet<OpId> = cands.iter().copied().collect();
+    loop {
+        let mut read: std::collections::BTreeSet<ValueId> = std::collections::BTreeSet::new();
+        for op in ir.ops_of(m) {
+            if !set.contains(&op) {
+                read.extend(ir.op_args(op));
+            }
+        }
+        let before = set.len();
+        set.retain(|op| !ir.op_results(*op).any(|v| read.contains(&ValueId::new(v))));
+        if set.len() == before {
+            break;
+        }
+    }
+    let ops: Vec<OpId> = set.into_iter().collect();
+    if !ops.is_empty() {
+        ir.kill_ops(&ops).unwrap();
+    }
+}
+
+/// A module with `m` live ops that no candidate reads, a chain of `l` candidates whose last op
+/// a live op reads (kept, one round of the rescan for each link) and a chain of `l` candidates
+/// that nothing reads (killed). Returns the candidates, the kept chain and the dead chain.
+fn kill_chains(ir: &mut WordIr, m: u32, l: u32) -> (WModuleId, Vec<OpId>, Vec<OpId>, Vec<OpId>) {
+    let md = ir.add_module("m").unwrap();
+    let a = input(ir, md, "a", 8);
+    let mut v = a;
+    for _ in 0..m {
+        let o = nary(ir, md, OpKind::Not, &[v]).unwrap();
+        v = val(ir, o);
+    }
+    let mut kept = Vec::new();
+    let mut v = a;
+    for _ in 0..l {
+        let o = nary(ir, md, OpKind::Not, &[v]).unwrap();
+        v = val(ir, o);
+        kept.push(o);
+    }
+    nary(ir, md, OpKind::Not, &[v]).unwrap();
+    let mut dead = Vec::new();
+    let mut v = a;
+    for _ in 0..l {
+        let o = nary(ir, md, OpKind::Not, &[v]).unwrap();
+        v = val(ir, o);
+        dead.push(o);
+    }
+    let mut cands: Vec<OpId> = kept.iter().chain(&dead).copied().collect();
+    cands.reverse();
+    (md, cands, kept, dead)
+}
+
+/// The op rows that one `kill_unread_among` visits for a module of `m` live ops and chains of `l`.
+fn kill_unread_rows(m: u32, l: u32) -> u64 {
+    let mut ir = WordIr::new();
+    let (md, cands, kept, dead) = kill_chains(&mut ir, m, l);
+    ir.set_probes(crate::Probes::counting());
+    let probe = ir.probes().rows.clone();
+    ir.kill_unread_among(md, cands).unwrap();
+    assert!(kept.iter().all(|o| ir.is_alive(*o)));
+    assert!(dead.iter().all(|o| !ir.is_alive(*o)));
+    probe.get()
+}
+
+#[test]
+fn kill_unread_among_costs_the_module_once_plus_the_candidates() {
+    // The rescan reads the module once for each link of the kept chain: 3000 * 1000 rows here.
+    let small = kill_unread_rows(1000, 500);
+    let big = kill_unread_rows(2000, 1000);
+    for (rows, size) in [(small, 2000), (big, 4000)] {
+        assert!(rows <= 6 * size, "{rows} rows for {size} ops");
+        assert!(rows >= size / 2, "{rows} rows for {size} ops");
+    }
+    // Doubling the module and the chains at most doubles the work (a margin for the constants).
+    assert!(big <= small * 21 / 10, "{small} then {big}");
+}
+
+#[test]
+fn kill_unread_among_agrees_with_the_rescan() {
+    let mut ir = WordIr::new();
+    let (md, cands, kept, dead) = kill_chains(&mut ir, 5, 7);
+    let mut rescan = ir.clone();
+    kill_unread_rescan(&mut rescan, md, &cands);
+    ir.kill_unread_among(md, cands).unwrap();
+    assert_eq!(ir.ops_of(md), rescan.ops_of(md));
+    assert!(kept.iter().all(|o| ir.is_alive(*o)));
+    assert!(dead.iter().all(|o| !ir.is_alive(*o)));
+    // Repeated candidates and an empty list change nothing more.
+    let before = ir.ops_of(md);
+    ir.kill_unread_among(md, Vec::new()).unwrap();
+    ir.kill_unread_among(md, kept.iter().chain(&kept).copied().collect())
+        .unwrap();
+    assert_eq!(ir.ops_of(md), before);
+}
+
+#[test]
+fn kill_unread_among_keeps_what_state_or_a_non_candidate_reads() {
+    let mut ir = WordIr::new();
+    let md = ir.add_module("m").unwrap();
+    let a = input(&mut ir, md, "a", 1);
+    let n1 = nary(&mut ir, md, OpKind::Not, &[a]).unwrap();
+    let v1 = val(&ir, n1);
+    let n2 = nary(&mut ir, md, OpKind::Not, &[v1]).unwrap();
+    let n3 = nary(&mut ir, md, OpKind::Not, &[a]).unwrap();
+    // `n1` is read by the candidate `n2`, which a non-candidate reads; `n3` is unread.
+    let v2 = val(&ir, n2);
+    nary(&mut ir, md, OpKind::Not, &[v2]).unwrap();
+    ir.kill_unread_among(md, vec![n3, n2, n1]).unwrap();
+    assert!(ir.is_alive(n1) && ir.is_alive(n2));
+    assert!(!ir.is_alive(n3));
+    // A register reads its data: the register is no candidate, so the candidate stays.
+    let clk = input(&mut ir, md, "clk", 1);
+    let d = nary(&mut ir, md, OpKind::Not, &[a]).unwrap();
+    let dv = val(&ir, d);
+    let r = ir
+        .add_op(
+            md,
+            OpSpec::Reg {
+                name: "q",
+                clk,
+                d: dv,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ir.kill_unread_among(md, vec![d]).unwrap();
+    assert!(ir.is_alive(d) && ir.is_alive(r));
+}
+
+#[test]
+fn kill_unread_among_kills_a_cycle_that_only_candidates_read() {
+    let mut ir = WordIr::new();
+    let md = ir.add_module("m").unwrap();
+    let a = input(&mut ir, md, "a", 1);
+    let n1 = nary(&mut ir, md, OpKind::Not, &[a]).unwrap();
+    let v1 = val(&ir, n1);
+    let n2 = nary(&mut ir, md, OpKind::Not, &[v1]).unwrap();
+    ir.set_arg(n1, 0, val(&ir, n2)).unwrap();
+    let live = nary(&mut ir, md, OpKind::Not, &[a]).unwrap();
+    let mut rescan = ir.clone();
+    kill_unread_rescan(&mut rescan, md, &[n1, n2]);
+    ir.kill_unread_among(md, vec![n2, n1]).unwrap();
+    assert!(!ir.is_alive(n1) && !ir.is_alive(n2) && ir.is_alive(live));
+    assert_eq!(ir.ops_of(md), rescan.ops_of(md));
+}

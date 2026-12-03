@@ -1842,35 +1842,72 @@ impl WordIr {
     }
 
     /// Kills the ops of `cands` (of module `m`) that no live op outside the set reads, and the
-    /// ops of `cands` that only those ops read: the set shrinks until every op left is read
-    /// from outside it. The ops left in the set are kept.
+    /// ops of `cands` that only those ops read: an op of the set is kept when a live op that is
+    /// not in the set reads it, or a kept op does. The other ops of the set are killed, so a
+    /// cycle of candidates that nothing else reads goes too.
+    ///
+    /// One scan of the module marks the candidates that a live non-candidate reads; a worklist
+    /// then follows the operands of each kept candidate. The cost is the module once plus the
+    /// operands of the kept candidates; the arrays are sized by the candidates.
     ///
     /// # Errors
     /// The errors of [`WordIr::kill_ops`].
-    pub fn kill_unread_among(&mut self, m: WModuleId, cands: Vec<OpId>) -> Result<(), Diagnostic> {
-        let mut set: BTreeSet<OpId> = cands.into_iter().collect();
-        loop {
-            let mut read: BTreeSet<ValueId> = BTreeSet::new();
-            for op in self.ops_of(m) {
-                if !set.contains(&op) {
-                    read.extend(self.op_args(op));
-                }
-            }
-            let before = set.len();
-            set.retain(|op| {
-                !self
-                    .op_results(*op)
-                    .any(|v| read.contains(&ValueId::new(v)))
-            });
-            if set.len() == before {
-                break;
+    pub fn kill_unread_among(
+        &mut self,
+        m: WModuleId,
+        mut cands: Vec<OpId>,
+    ) -> Result<(), Diagnostic> {
+        cands.sort_unstable();
+        cands.dedup();
+        if cands.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<u32> = cands.iter().map(|c| c.raw()).collect();
+        let rank = crate::rank::ValueRank::counted(ids, &self.probes.sparse);
+        let mut kept = vec![false; cands.len()];
+        let mut work: Vec<u32> = Vec::new();
+        for op in self.ops_of(m) {
+            if rank.rank(op.raw()).is_none() {
+                self.mark_read_candidates(op, &rank, &mut kept, &mut work);
             }
         }
-        let ops: Vec<OpId> = set.into_iter().collect();
+        while let Some(r) = work.pop() {
+            let op = cands[r as usize];
+            if self.is_alive(op) {
+                self.mark_read_candidates(op, &rank, &mut kept, &mut work);
+            }
+        }
+        let ops: Vec<OpId> = cands
+            .iter()
+            .zip(&kept)
+            .filter(|(_, k)| !**k)
+            .map(|(c, _)| *c)
+            .collect();
         if ops.is_empty() {
             return Ok(());
         }
         self.kill_ops(&ops)
+    }
+
+    /// Marks the candidates whose results `op` reads and queues each one not yet kept.
+    fn mark_read_candidates(
+        &self,
+        op: OpId,
+        rank: &crate::rank::ValueRank,
+        kept: &mut [bool],
+        work: &mut Vec<u32>,
+    ) {
+        let [start, count] = *self.ops_args.get(op.raw());
+        for j in 0..count {
+            let v = *self.args_value.get(start + j);
+            let owner = *self.values_op.get(v);
+            if let Some(r) = rank.rank(owner)
+                && !kept[r as usize]
+            {
+                kept[r as usize] = true;
+                work.push(r);
+            }
+        }
     }
 
     /// Kills several ops with one pass over the operand pool. An op may be listed twice, and
