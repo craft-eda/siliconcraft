@@ -93,7 +93,7 @@ impl Command<Ctx> for ElaborateCmd {
             &[],
         )
         .with_description(
-            "Elaborates the RTL of the design with the slang worker (SystemVerilog/Verilog) or the GHDL worker (VHDL), checks the exchange and lowers it to the Word IR: modules with their drivers, registers, latches and instances. Unpacked arrays become registers and multiplexers.\n\n\
+            "Elaborates the RTL of the design with the slang worker (SystemVerilog/Verilog), the GHDL worker (VHDL), or both for mixed-language designs, checks and joins the exchange and lowers it to the Word IR: modules with their drivers, registers, latches and instances. Unpacked arrays become registers and multiplexers.\n\n\
             Name at least one top module. `parameters` overrides parameters (or VHDL top-level generics) of the top modules, each as `NAME=VALUE`. Instances of modules that the RTL does not define call library cells of the loaded library set.\n\n\
             `black_boxes` makes modules that the RTL defines stand for library cells, such as the empty module of a memory macro. An entry names a module definition, the parameter values a module must have (`NAME=VALUE`, the value as slang prints it), the parameters that do not change the cell (`ignore`, such as simulation settings) and the cell; every other parameter of the module must be listed, and the entry may list no parameter the module lacks. A module that an entry matches is not lowered and each of its instances is an instance of the cell: a port `p` of one bit is the pin `p` (or `p[0]` when the cell has no pin `p`), and a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (`RTL0267` when a port does not fit, `RTL0271` when its type does not bind bit by bit). A module of a named definition that no entry matches is `RTL0266`, with all its parameter values in the message; an entry that matches nothing is the warning `RTL0268`; a black box that is a top is `RTL0269`; a module that entries of two cells match is `RTL0270`; a malformed entry is `RTL0011` and an entry that names a parameter twice `RTL0012`.\n\n\
             Four knobs give slang the options that synthesis flows rely on. Two are off by default: `frontend.compat` (`vcs` is the compatibility mode of slang, `RTL0411`) and `frontend.allow_use_before_declare` (`RTL0412`). Two are on by default, as in a synthesis read: `frontend.translate_off` skips the text between `translate_off` and `translate_on` comments (`RTL0414` counts the regions) and `frontend.synthesis_define` defines the macro `SYNTHESIS` (`RTL0415` lists the defines). Each one that is on is reported in a note, because it changes what is read. The loop limit of a procedure is `frontend.unroll_limit`. There is no knob for time: slang always gets a default time scale for the design elements that have none, which IEEE 1800-2023 asks for once one element has one, and time has no meaning for synthesis (a `$time` or a time literal is an unsupported construct). For VHDL, `frontend.vhdl_std` selects the IEEE 1076 edition (`vhdl-1993`, `vhdl-2008`, `vhdl-2019`; default `vhdl-2008`) and `frontend.vhdl_relaxed` enables relaxed GHDL rules (`false` by default).\n\n\
@@ -122,7 +122,7 @@ params = { top = ["mac4"] }
             ).with_worker(),
         ]})
         .with_see_also(&["read", "lib.load"])
-        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0136", "RTL0266", "RTL0267", "RTL0268", "RTL0269", "RTL0270", "RTL0271", "RTL0272", "RTL0273", "RTL0274", "RTL0011", "RTL0012", "RTL0401", "RTL0302", "RTL0411", "RTL0412", "RTL0414", "RTL0415", "RTL0416", "RTL0417", "RTL0418", "RTL0419", "RTL0420", "RTL0421", "RTL0422", "RTL0423", "RTL0424", "RTL0425", "RTL0426", "RTL0427", "RTL0428", "RTL0429", "RTL0430", "WRK0101", "SYN0001", "SYN0002", "SYN0003", "SYN0004", "SYN0005", "SYN0006", "SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119", "SYN0137"])
+        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0136", "RTL0266", "RTL0267", "RTL0268", "RTL0269", "RTL0270", "RTL0271", "RTL0272", "RTL0273", "RTL0274", "RTL0011", "RTL0012", "RTL0401", "RTL0302", "RTL0411", "RTL0412", "RTL0414", "RTL0415", "RTL0416", "RTL0417", "RTL0418", "RTL0419", "RTL0420", "RTL0421", "RTL0422", "RTL0423", "RTL0424", "RTL0425", "RTL0426", "RTL0427", "RTL0428", "RTL0429", "RTL0430", "RTL0431", "RTL0432", "RTL0433", "RTL0434", "RTL0435", "WRK0101", "SYN0001", "SYN0002", "SYN0003", "SYN0004", "SYN0005", "SYN0006", "SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119", "SYN0137"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_frame(
@@ -166,7 +166,22 @@ params = { top = ["mac4"] }
             ));
         };
         let wenv = WorkerEnv::of(&ctx.env)?;
-        let (bundle, done) = if rtl.is_vhdl() {
+        let (bundle, done) = if rtl.is_mixed() {
+            let slang_opts =
+                sc_frontend::exchange::bundle::SlangOptions::from_knobs(&ctx.env.knobs)?;
+            let ghdl_opts = sc_frontend::ghdl::GhdlOptions::from_knobs(&ctx.env.knobs)?;
+            match sc_frontend::mixed::elaborate(
+                &wenv,
+                rtl,
+                &p.top,
+                &params,
+                &slang_opts,
+                &ghdl_opts,
+            ) {
+                Ok((b, d)) => (b, Ok(d)),
+                Err(d) => (Vec::new(), Err(d)),
+            }
+        } else if rtl.is_vhdl() {
             let options = sc_frontend::ghdl::GhdlOptions::from_knobs(&ctx.env.knobs)?;
             let bundle = sc_frontend::ghdl::request(rtl, &p.top, &params, &options);
             let done = sc_frontend::ghdl::elaborate_bundle(&wenv, bundle.clone());

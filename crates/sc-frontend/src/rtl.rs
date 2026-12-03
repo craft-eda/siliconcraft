@@ -229,6 +229,78 @@ impl Pool {
     }
 }
 
+/// Validates all logical paths, duplicate paths, define names and VHDL library names.
+fn validate_mixed_input(
+    input: &RtlInput,
+    vhdl: &[(String, String, String)],
+) -> Result<(), Vec<Diagnostic>> {
+    let mut diags = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (lib, _, _) in vhdl {
+        if !valid_vhdl_library(lib) {
+            diags.push(Diagnostic::new(
+                VHDL_LIBRARY_NAME,
+                format!("VHDL library name `{lib}` is not valid: use [A-Za-z][A-Za-z0-9_]*"),
+            ));
+        }
+    }
+    let paths = input
+        .sources
+        .iter()
+        .chain(&input.headers)
+        .map(|(p, _)| p)
+        .chain(vhdl.iter().map(|(_, p, _)| p))
+        .chain(&input.include_dirs);
+    for path in paths {
+        match path_fault(path) {
+            Some(PathFault::Escapes) => {
+                // The path may be a host path: name only its last segment.
+                let last = path.rsplit('/').next().unwrap_or_default();
+                let name = if matches!(last, "" | "." | "..") {
+                    "the path".to_owned()
+                } else {
+                    format!("`{last}`")
+                };
+                diags.push(Diagnostic::new(
+                    PATH_OUTSIDE_ROOTS,
+                    format!(
+                        "{name} is not a logical path: it is absolute or contains a \
+                         `..` or `.` segment"
+                    ),
+                ));
+            }
+            Some(PathFault::EmptySegment) => diags.push(Diagnostic::new(
+                PATH_EMPTY_SEGMENT,
+                format!("logical path `{path}` is empty or has an empty segment"),
+            )),
+            None => {}
+        }
+    }
+    for path in input
+        .sources
+        .iter()
+        .chain(&input.headers)
+        .map(|(p, _)| p.as_str())
+        .chain(vhdl.iter().map(|(_, p, _)| p.as_str()))
+    {
+        if !seen.insert(path) {
+            diags.push(Diagnostic::new(
+                PATH_TWICE,
+                format!("logical path `{path}` is given twice"),
+            ));
+        }
+    }
+    for (name, _) in &input.defines {
+        if !valid_define(name) {
+            diags.push(Diagnostic::new(
+                DEFINE_NAME,
+                format!("define name `{name}` is not valid: use [A-Za-z_][A-Za-z0-9_$]*"),
+            ));
+        }
+    }
+    if diags.is_empty() { Ok(()) } else { Err(diags) }
+}
+
 impl Rtl {
     /// Builds the sources, checking the paths and define names.
     ///
@@ -242,60 +314,48 @@ impl Rtl {
         reason = "the input is a value the caller hands over"
     )]
     pub fn new(input: RtlInput) -> Result<Rtl, Vec<Diagnostic>> {
-        let mut diags = Vec::new();
-        let mut seen = BTreeSet::new();
-        let paths = input
-            .sources
-            .iter()
-            .chain(&input.headers)
-            .map(|(p, _)| p)
-            .chain(&input.include_dirs);
-        for path in paths {
-            match path_fault(path) {
-                Some(PathFault::Escapes) => {
-                    // The path may be a host path: name only its last segment.
-                    let last = path.rsplit('/').next().unwrap_or_default();
-                    let name = if matches!(last, "" | "." | "..") {
-                        "the path".to_owned()
-                    } else {
-                        format!("`{last}`")
-                    };
-                    diags.push(Diagnostic::new(
-                        PATH_OUTSIDE_ROOTS,
-                        format!(
-                            "{name} is not a logical path: it is absolute or contains a \
-                             `..` or `.` segment"
-                        ),
-                    ));
-                }
-                Some(PathFault::EmptySegment) => diags.push(Diagnostic::new(
-                    PATH_EMPTY_SEGMENT,
-                    format!("logical path `{path}` is empty or has an empty segment"),
-                )),
-                None => {}
-            }
-        }
-        for (path, _) in input.sources.iter().chain(&input.headers) {
-            if !seen.insert(path.as_str()) {
-                diags.push(Diagnostic::new(
-                    PATH_TWICE,
-                    format!("logical path `{path}` is given twice"),
-                ));
-            }
-        }
-        for (name, _) in &input.defines {
-            if !valid_define(name) {
-                diags.push(Diagnostic::new(
-                    DEFINE_NAME,
-                    format!("define name `{name}` is not valid: use [A-Za-z_][A-Za-z0-9_$]*"),
-                ));
-            }
-        }
-        if !diags.is_empty() {
-            return Err(diags);
-        }
+        Self::new_mixed(input, Vec::new())
+    }
+
+    /// Builds VHDL sources as `(library, logical path, text)` in compilation order.
+    ///
+    /// # Errors
+    /// `RTL0005` / `RTL0006` for invalid logical paths, `RTL0002` for duplicate paths,
+    /// `RTL0015` for an invalid VHDL library name.
+    pub fn new_vhdl(sources: Vec<(String, String, String)>) -> Result<Rtl, Vec<Diagnostic>> {
+        Self::new_mixed(
+            RtlInput {
+                sources: Vec::new(),
+                headers: Vec::new(),
+                include_dirs: Vec::new(),
+                defines: Vec::new(),
+                unit: CompilationUnit::Single,
+            },
+            sources,
+        )
+    }
+
+    /// Builds RTL sources that may contain `SystemVerilog`/Verilog files, VHDL files, or both.
+    ///
+    /// # Errors
+    /// `RTL0005` / `RTL0006` for invalid logical paths, `RTL0002` for duplicate paths across
+    /// all sources and headers, `RTL0004` for invalid define names and `RTL0015` for invalid
+    /// VHDL library names.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the input is a value the caller hands over"
+    )]
+    pub fn new_mixed(
+        input: RtlInput,
+        vhdl: Vec<(String, String, String)>,
+    ) -> Result<Rtl, Vec<Diagnostic>> {
+        validate_mixed_input(&input, &vhdl)?;
         let mut pool = Pool::new();
-        let empty_lib = pool.add("");
+        let empty_lib = if input.sources.is_empty() && input.headers.is_empty() {
+            0
+        } else {
+            pool.add("")
+        };
         let mut rtl = Rtl {
             defines_name: Column::new(),
             defines_value: Column::new(),
@@ -318,6 +378,12 @@ impl Rtl {
                 rtl.files_text.push(pool.add(text));
             }
         }
+        for (lib, path, text) in &vhdl {
+            rtl.files_kind.push(FileKind::Vhdl);
+            rtl.files_library.push(pool.add(&lib.to_ascii_lowercase()));
+            rtl.files_path.push(pool.add(path));
+            rtl.files_text.push(pool.add(text));
+        }
         for dir in &input.include_dirs {
             rtl.include_dirs_path.push(pool.add(dir));
         }
@@ -331,88 +397,32 @@ impl Rtl {
         Ok(rtl)
     }
 
-    /// Builds VHDL sources as `(library, logical path, text)` in compilation order.
-    ///
-    /// # Errors
-    /// `RTL0005` / `RTL0006` for invalid logical paths, `RTL0002` for duplicate paths,
-    /// `RTL0015` for an invalid VHDL library name.
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "the input is a value the caller hands over"
-    )]
-    pub fn new_vhdl(sources: Vec<(String, String, String)>) -> Result<Rtl, Vec<Diagnostic>> {
-        let mut diags = Vec::new();
-        let mut seen = BTreeSet::new();
-        for (lib, path, _) in &sources {
-            if !valid_vhdl_library(lib) {
-                diags.push(Diagnostic::new(
-                    VHDL_LIBRARY_NAME,
-                    format!("VHDL library name `{lib}` is not valid: use [A-Za-z][A-Za-z0-9_]*"),
-                ));
-            }
-            match path_fault(path) {
-                Some(PathFault::Escapes) => {
-                    let last = path.rsplit('/').next().unwrap_or_default();
-                    let name = if matches!(last, "" | "." | "..") {
-                        "the path".to_owned()
-                    } else {
-                        format!("`{last}`")
-                    };
-                    diags.push(Diagnostic::new(
-                        PATH_OUTSIDE_ROOTS,
-                        format!(
-                            "{name} is not a logical path: it is absolute or contains a \
-                             `..` or `.` segment"
-                        ),
-                    ));
-                }
-                Some(PathFault::EmptySegment) => diags.push(Diagnostic::new(
-                    PATH_EMPTY_SEGMENT,
-                    format!("logical path `{path}` is empty or has an empty segment"),
-                )),
-                None => {}
-            }
-            if !seen.insert(path.as_str()) {
-                diags.push(Diagnostic::new(
-                    PATH_TWICE,
-                    format!("logical path `{path}` is given twice"),
-                ));
-            }
-        }
-        if !diags.is_empty() {
-            return Err(diags);
-        }
-        let mut pool = Pool::new();
-        let mut rtl = Rtl {
-            defines_name: Column::new(),
-            defines_value: Column::new(),
-            files_kind: Column::new(),
-            files_library: Column::new(),
-            files_path: Column::new(),
-            files_text: Column::new(),
-            include_dirs_path: Column::new(),
-            strings: Column::new(),
-            unit: Column::new(),
-        };
-        for (lib, path, text) in &sources {
-            rtl.files_kind.push(FileKind::Vhdl);
-            rtl.files_library.push(pool.add(&lib.to_ascii_lowercase()));
-            rtl.files_path.push(pool.add(path));
-            rtl.files_text.push(pool.add(text));
-        }
-        rtl.unit.push(CompilationUnit::Single);
-        rtl.strings = pool.strings;
-        Ok(rtl)
-    }
-
     fn string(&self, id: u32) -> &str {
         self.strings.get(id)
     }
 
-    /// Whether the stored RTL sources are VHDL.
+    /// Whether the stored RTL includes any `SystemVerilog`/Verilog source file.
+    #[must_use]
+    pub fn has_sv(&self) -> bool {
+        self.files_kind.iter().any(|k| *k == FileKind::Source)
+    }
+
+    /// Whether the stored RTL includes any VHDL source file.
+    #[must_use]
+    pub fn has_vhdl(&self) -> bool {
+        self.files_kind.iter().any(|k| *k == FileKind::Vhdl)
+    }
+
+    /// Whether the stored RTL sources are pure VHDL (no `SystemVerilog`/Verilog sources).
     #[must_use]
     pub fn is_vhdl(&self) -> bool {
-        self.files_kind.iter().any(|k| *k == FileKind::Vhdl)
+        self.has_vhdl() && !self.has_sv()
+    }
+
+    /// Whether the stored RTL mixes `SystemVerilog`/Verilog and VHDL sources.
+    #[must_use]
+    pub fn is_mixed(&self) -> bool {
+        self.has_sv() && self.has_vhdl()
     }
 
     /// The VHDL sources as `(library, logical path, text)` in compilation order.

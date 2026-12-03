@@ -1700,18 +1700,22 @@ fn read_vhdl_library_mixed_and_missing_compilation_unit() {
     .unwrap_err();
     assert_eq!(e.code().as_str(), "RTL0015");
 
-    // Mixing SystemVerilog and VHDL sources in one read is RTL0016.
+    // Mixing SystemVerilog and VHDL sources in one read succeeds when compilation_unit is set.
     let mut c = ctx(&reg, None);
-    let e = call(
+    let out = call(
         &reg,
         &mut c,
         "read",
         json!({"sources": [&sv_file, &vhd], "roots": [&root], "compilation_unit": "single"}),
     )
-    .unwrap_err();
-    assert_eq!(e.code().as_str(), "RTL0016");
+    .unwrap();
+    assert_eq!(out["sources"], 2);
+    let mixed = rtl_of(&c).unwrap();
+    assert!(mixed.is_mixed());
+    assert!(!mixed.is_vhdl());
+    assert_eq!(mixed.vhdl_sources().len(), 1);
 
-    // Omitting compilation_unit for SystemVerilog/Verilog is RTL0017.
+    // Omitting compilation_unit for SystemVerilog/Verilog (or mixed) is RTL0016.
     let mut c = ctx(&reg, None);
     let e = call(
         &reg,
@@ -1720,7 +1724,17 @@ fn read_vhdl_library_mixed_and_missing_compilation_unit() {
         json!({"sources": [&sv_file], "roots": [&root]}),
     )
     .unwrap_err();
-    assert_eq!(e.code().as_str(), "RTL0017");
+    assert_eq!(e.code().as_str(), "RTL0016");
+
+    let mut c = ctx(&reg, None);
+    let e = call(
+        &reg,
+        &mut c,
+        "read",
+        json!({"sources": [&sv_file, &vhd], "roots": [&root]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "RTL0016");
 }
 
 #[test]
@@ -1783,4 +1797,151 @@ fn elaborate_vhdl_through_standin_worker() {
     let d = design(&c);
     let printed = sc_word::print(word_of(&d), &d);
     assert!(printed.contains("en %5 rst async %8, %3"), "{printed}");
+}
+
+#[test]
+fn elaborate_mixed_sv_and_vhdl_through_standin_workers() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let ft = frontend_tests();
+    let path = std::env::var("PATH").unwrap_or_default();
+
+    // Stand-in slang worker dispatching by requested top module in bundle.json.
+    let slang_script = dir.path().join("sc-slang-worker");
+    std::fs::write(
+        &slang_script,
+        format!(
+            "#!/bin/sh\nexport PATH='{path}'\n\
+             [ \"$1 $2 $3 $4\" = \"--request bundle.json --out exchange.json\" ] || exit 2\n\
+             if grep -q '\"top\":\\[\"library_cell\"\\]' bundle.json; then\n\
+               cp '{ft}/exchange/library_cell.json' exchange.json\n\
+             elif grep -q '\"top\":\\[\"ff_async_reset\"\\]' bundle.json; then\n\
+               cp '{ft}/exchange/ff_async_reset.json' exchange.json\n\
+             else\n\
+               exit 2\n\
+             fi\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&slang_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Stand-in GHDL worker dispatching by requested top entity in bundle.json.
+    let ghdl_script = dir.path().join("sc-ghdl-worker");
+    std::fs::write(
+        &ghdl_script,
+        format!(
+            "#!/bin/sh\nexport PATH='{path}'\n\
+             [ \"$1 $2 $3 $4\" = \"--request bundle.json --out exchange.json\" ] || exit 2\n\
+             if grep -q '\"top\":\\[\"nand2_x1\"\\]' bundle.json; then\n\
+               cp '{ft}/mixed/nand2_x1.json' exchange.json\n\
+             elif grep -q '\"top\":\\[\"buf_x1\"\\]' bundle.json; then\n\
+               cp '{ft}/mixed/buf_x1.json' exchange.json\n\
+             elif grep -q '\"top\":\\[\"vhdl_top_sv_sub\"\\]' bundle.json; then\n\
+               cp '{ft}/mixed/vhdl_top_sv_sub.json' exchange.json\n\
+             else\n\
+               exit 2\n\
+             fi\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ghdl_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let slang_digest = blake3::hash(&std::fs::read(&slang_script).unwrap())
+        .to_hex()
+        .to_string();
+    let ghdl_digest = blake3::hash(&std::fs::read(&ghdl_script).unwrap())
+        .to_hex()
+        .to_string();
+    let manifest = dir.path().join("workers.json");
+    std::fs::write(
+        &manifest,
+        json!({
+            "format": 1,
+            "workers": {
+                "slang": {"path": slang_script.to_str().unwrap(), "version": "fake", "blake3": slang_digest},
+                "ghdl": {"path": ghdl_script.to_str().unwrap(), "version": "fake", "blake3": ghdl_digest}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let w = sc_worker::Workers::from_manifest(&manifest).unwrap();
+
+    // Direction 1: SystemVerilog top instantiating two VHDL submodules.
+    let scratch1 = dir.path().join("scratch1");
+    std::fs::create_dir(&scratch1).unwrap();
+    let mut c = ctx(&reg, Some((&w, &scratch1)));
+    let sv_root = format!("SV={ft}/rtl");
+    let vhdl_root = format!("VHDL={ft}/mixed");
+    call(
+        &reg,
+        &mut c,
+        "read",
+        json!({
+            "sources": [
+                format!("{ft}/rtl/library_cell.sv"),
+                format!("{ft}/mixed/nand2_x1.vhd"),
+                format!("{ft}/mixed/buf_x1.vhd"),
+            ],
+            "roots": [&sv_root, &vhdl_root],
+            "compilation_unit": "single"
+        }),
+    )
+    .unwrap();
+    let out = call(
+        &reg,
+        &mut c,
+        "elaborate",
+        json!({"top": ["library_cell"], "parameters": []}),
+    )
+    .unwrap();
+    assert_eq!(out["modules"], 3);
+    assert_eq!(out["instances"], 2);
+    assert_eq!(out["tops"], json!(["library_cell"]));
+    let d = design(&c);
+    let printed = sc_word::print(word_of(&d), &d);
+    assert!(
+        printed.contains("inst \"nand2_x1\" \"u_nand\""),
+        "{printed}"
+    );
+    assert!(printed.contains("inst \"buf_x1\" \"u_buf\""), "{printed}");
+
+    // Direction 2: VHDL top instantiating a SystemVerilog clocked submodule.
+    let scratch2 = dir.path().join("scratch2");
+    std::fs::create_dir(&scratch2).unwrap();
+    let mut c2 = ctx(&reg, Some((&w, &scratch2)));
+    call(
+        &reg,
+        &mut c2,
+        "read",
+        json!({
+            "sources": [
+                format!("{ft}/mixed/vhdl_top_sv_sub.vhd"),
+                format!("{ft}/rtl/ff_async_reset.sv"),
+            ],
+            "roots": [&sv_root, &vhdl_root],
+            "compilation_unit": "single"
+        }),
+    )
+    .unwrap();
+    let out2 = call(
+        &reg,
+        &mut c2,
+        "elaborate",
+        json!({"top": ["vhdl_top_sv_sub"], "parameters": []}),
+    )
+    .unwrap();
+    assert_eq!(out2["modules"], 2);
+    assert_eq!(out2["instances"], 1);
+    assert_eq!(out2["tops"], json!(["vhdl_top_sv_sub"]));
+    let d2 = design(&c2);
+    let printed2 = sc_word::print(word_of(&d2), &d2);
+    assert!(printed2.contains("module \"ff_async_reset\""), "{printed2}");
+    assert!(
+        printed2.contains("inst \"ff_async_reset\" \"u_ff\""),
+        "{printed2}"
+    );
+    assert!(printed2.contains("rst async"), "{printed2}");
 }

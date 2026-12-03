@@ -41,6 +41,7 @@ pub mod fuzz;
 pub mod ghdl;
 pub mod knobs;
 pub mod lower;
+pub mod mixed;
 pub mod rtl;
 pub mod slang;
 pub mod vhdl_constructs;
