@@ -383,8 +383,9 @@ guide = "synthesis/elaboration#other-source-languages"
 name = "VHDL frontend"
 need = "VHDL input"
 reference = "Yosys ghdl plugin (external)"
-status = "planned"
-issues = [232]
+status = "done"
+issues = []
+note = "Pinned GHDL worker (Landlock-sandboxed) elaborating IEEE 1076-2008 to canonical exchange v1 and lowering to Word IR."
 
 [[capability]]
 guide = "synthesis/elaboration#the-frontend-worker"
