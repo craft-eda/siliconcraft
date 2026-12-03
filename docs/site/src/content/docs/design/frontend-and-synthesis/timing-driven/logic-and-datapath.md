@@ -9,26 +9,7 @@ Built: the adder choice of [Datapath by slack](#datapath-by-slack) (`datapath` s
 
 ### One move loop
 
-Every timing change after the first netlist is a move of `sc-opt`, judged by the timer's what-if (`Timer::evaluate`) on its cone and then committed or rolled back. The move kinds:
-
-| Move | What it changes |
-|---|---|
-| `Resize` | One cell to another size of its family |
-| `BufferTree` | The sinks of one net behind a tree of buffers |
-| `ReplaceCone` | A set of netlist gates: take their Bit IR cone, optimise it, map it locally with `map.scope` on the cone, splice the result |
-| `SwapRegion` | A datapath region: lower another candidate, map it with `map.scope` on the region, splice it |
-
-A policy proposes moves; the loop evaluates, accepts or rolls back, and commits accepted moves on disjoint cones per round in instance-ID order. The policy of this page (a recipe per job by slack class) is the first one behind the interface. Policies that mix sizing, buffering, logic and datapath moves in one loop use the same interface. This is the timer-driven optimisation of [@singh88] with the greedy accept rule of [@fishburn85]. The timer's what-if takes a cone-replacement source and a datapath source for the last two kinds.
-
-```mermaid
-flowchart TD
-  pol["Policy: slack classes, recipe per job"] -->|"proposes"| mv["Move: Resize, BufferTree, ReplaceCone, SwapRegion"]
-  mv --> ev["Timer::evaluate on the cone"]
-  ev -->|"gain"| acc["Accept: commit on disjoint cones"]
-  ev -->|"no gain"| rb["Roll back"]
-  acc --> pol
-  rb --> pol
-```
+The placed setup repair is the first phase of the optimisation engine ([Optimisation engine](/design/frontend-and-synthesis/timing-driven/engine/)): rounds of resize, pin swap and split moves, each round judged by the timer on one cost against a best state of the journal, with the greedy accept rule of [@fishburn85] applied to the round and not to a move. The moves that replace a cone of netlist gates (`ReplaceCone`) and a datapath region (`SwapRegion`) are not rounds of that engine today: the cone moves are the `opt.remap_timing` step and the region moves are the `datapath` stage, each with its own check.
 
 ### Logic optimisation by slack class
 

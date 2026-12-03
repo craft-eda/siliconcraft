@@ -90,9 +90,10 @@ synth.check
 1. [Slack and wire models](/design/frontend-and-synthesis/timing-driven/slack-and-wire-models/): the timer view and its gain regime, the wire model interface, the trial placement and the correlation gate.
 2. [Mapping with timing](/design/frontend-and-synthesis/timing-driven/mapping-with-timing/): the delay model, the passes, scope and splice, K covers and the objectives.
 3. [Sizing and buffering](/design/frontend-and-synthesis/timing-driven/sizing-and-buffering/): design-rule repair, fanout trees, gain-based sizing, greedy upsizing and area recovery.
-4. [Logic and datapath by slack](/design/frontend-and-synthesis/timing-driven/logic-and-datapath/): the move loop, cone replacement, recipes by slack class, datapath regions and swaps.
-5. [Verification](/design/frontend-and-synthesis/timing-driven/verification/): external verdicts, technologies, benchmarks and the gate of each stage.
-6. [Extension points](/design/frontend-and-synthesis/timing-driven/extension-points/): the interfaces that keep other methods possible and the experiments that compare them.
+4. [Optimisation engine](/design/frontend-and-synthesis/timing-driven/engine/): the endpoint search of the published resizer, its moves, its journal and the placed worst-slack phase.
+5. [Logic and datapath by slack](/design/frontend-and-synthesis/timing-driven/logic-and-datapath/): the move loop, cone replacement, recipes by slack class, datapath regions and swaps.
+6. [Verification](/design/frontend-and-synthesis/timing-driven/verification/): external verdicts, technologies, benchmarks and the gate of each stage.
+7. [Extension points](/design/frontend-and-synthesis/timing-driven/extension-points/): the interfaces that keep other methods possible and the experiments that compare them.
 
 ## Decisions
 

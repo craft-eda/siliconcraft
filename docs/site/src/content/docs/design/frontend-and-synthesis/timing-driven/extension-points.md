@@ -21,8 +21,7 @@ flowchart TD
   pv -->|"noncritical scope"| map
   map --> fb["E6 FanoutBuilder"]
   fb --> sz["E7 Sizer"]
-  pol["E8 RecipePolicy"] --> mv["E12 Moves and the what-if"]
-  lm["E9 LogicMove"] --> mv
+  mv["E12 Moves and the pass"]
   dp["E10 Datapath catalogue"] --> mv
   sz --> mv
 ```
@@ -36,11 +35,9 @@ flowchart TD
 | E5 | Cut sources | One structure (default); structural choices | Removal of structural bias | Delay and area with and without choices |
 | E6 | `FanoutBuilder` | Effort-based tree (default) [@rezvani03]; critical-sink heuristic [@singh90]; inverter pairs; placement-aware clustering; buffering on Steiner trees | Buffering after placement | Buffers, area and worst slack per builder on the FIFO designs |
 | E7 | `Sizer` | Gain-based plus greedy (default) [@fishburn85]; Lagrangian relaxation | Sizing after placement | Worst and total negative slack and area per sizer |
-| E8 | `RecipePolicy`: recipe per job | By slack class (default); area; delay; other engines | Other recipes and engines | Slack and area per policy |
-| E9 | `LogicMove`: own timing moves producing `ReplaceCone` | Arrival-ordered decomposition and multiplexer trees [@singh88] | Arrival-ordered restructuring | Gain per move kind |
 | E10 | Datapath catalogue and `RegionCost` | Prefix generator [@harris03], arrival-ordered compressor trees, final adders; slack-regime cost [@zimmermann09] | More candidate dimensions, timing-driven prefix synthesis | Delay and area per candidate set |
 | E11 | `WireModel`, an argument of the mapper's load; the net shape carries optional sink positions or a bounding box, `ModuleTimes` optional cut-point positions | `none`; `wlm` (fallback) [@liberty-rm]; `table` from the trial placement [@puri02]; `trial`, coarse placement and Steiner RC [@alpert08]; `route`, the routing estimate with per-layer RC [@rudy07]; Rent's-rule lengths | Estimation before placement in any later form | Rank correlation with OpenROAD placed and routed slack by OpenSTA, per kit [@gopalakrishnan02] |
-| E12 | Moves through the timer's what-if, with rollback | `Resize`, `BufferTree`, `ReplaceCone`, `SwapRegion` | One move loop for sizing, buffering, logic and datapath | Cone accuracy of each move kind |
+| E12 | The moves of a pass of the engine: a stage read in, an edit or none out, the first legal one kept, the pass judged by the timer against the last checkpoint | `Resize`, `Swap`, `Insert`, `Unbuffer`, `Clone` | Families for logic and datapath moves, other phases | Predicted against real gain per family |
 | E13 | Library view: the usable-cell set (threshold-voltage classes, `dont_use`), an input of the pin-delay table and of matching, recorded per run | Every usable cell (default); a restricted threshold-voltage set | Mapping on a subset of flavours, with sizing or threshold-voltage assignment choosing the rest | Delay, area and leakage per view after sizing |
 | E14 | Critical-set selector, shared by the mapper's scope and the slack classes of `CoverObjective` | `slack:<fs>` (default); `wns_range:<r>`; `percent_cells:<p>` | Other selections of the critical region | Area at loose constraints and best delay per mode and threshold |
 | E15 | Map record: a netlist side table "placed by map as cell X" per instance | Written by the splice (default) | Steps that tell mapped, sized and buffered gates apart; (class, size) candidates | None; a structural record |

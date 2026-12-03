@@ -1371,9 +1371,9 @@ guide = "placement/buffering-and-repair#sizing-and-threshold-voltage"
 name = "Gate sizing and threshold-voltage assignment"
 need = "Move-based sizing with cost and rollback"
 reference = "rsz repair_timing (sizeup, vt swap; global sizing phase by Lagrangian relaxation with batched evaluation)"
-status = "planned"
-issues = [77, 93]
-note = "OpenROAD `repair_timing` has a global sizing phase by Lagrangian relaxation with batched evaluation"
+status = "in-progress"
+issues = [77, 93, 1578]
+note = "`opt.repair_timing` sizes a driver on the worst path up to the weakest stronger and faster cell of its footprint within 4 times its area and leakage, gives a driver the cell of a stronger buffer or inverter in front of it, swaps a driver to the fastest cell of another threshold-voltage class (classes from the implant layers of the cell) that weakens no output, and swaps the cells of the cones of the worst endpoints to that class in one batch at the end. The global sizing phase by Lagrangian relaxation is not built."
 
 [[capability]]
 guide = "placement/buffering-and-repair#buffering"
@@ -1469,7 +1469,7 @@ need = "Further timing moves"
 reference = "rsz (pin swap, clone, split, remove_buffers)"
 status = "in-progress"
 issues = [210]
-note = "`opt.repair_timing` swaps two input pins of the same function of a driver on the worst path (`swap_pins`, on by default) so that the late signal takes the faster pin (the arcs of the cell at the load and the slews of the stage, the slack at both pins, symmetric pins by the Liberty function; one swap per driver and command; an independent check reads the swap from the operation log), and splits the load of a driver behind one new buffer (`split_load`, on by default; the loads with more slack than the path and the delay of the buffer left; a new buffer is placed with the flow, so it is not made in a step with `legalize_changed`). Both are moves of the worst-slack phase. `opt.remove_buffers` takes out inserted buffers. Cloning of a gate is not built."
+note = "`opt.repair_timing` swaps two input pins of the same function of a driver on a worst path to the equivalent pin with the fastest arc (symmetric pins by the Liberty function; an independent check reads the swap from the operation log), and splits the load of a driver with more than 8 loads: the half of the loads with the most slack moves behind the lowest-drive buffer, put at the driver and resized to the target slew. Both are moves of the legacy setup search, in the order unbuffer (a buffer the driver in front can absorb), size up, pin swap, buffer (the search of `rebufferPin` over the net of a driver with fewer than 20 loads), split. `opt.remove_buffers` takes out inserted buffers, and `opt.repair_timing` takes out a buffer on the worst path when the driver in front absorbs its loads. `opt.repair_timing` also clones a combinational gate with more than 8 loads: the half of the loads with the most slack moves to a copy of the half-limit cell."
 
 [[capability]]
 guide = "preparing/kits-and-libraries#cells-the-tool-must-not-touch"
@@ -3180,7 +3180,7 @@ need = "Run one greedy sizer in modes (WNS, TNS, design rules, leakage, area, po
 reference = "rsz (partial: separate setup, hold, power and last-gasp phases)"
 status = "in-progress"
 issues = [348]
-note = "`opt.repair_timing` has the setup mode: passes of one commit and one timer sync each, on one endpoint at a time, worst first (the worst-slack phase), then on all violating endpoints in batches (the total phase). A pass takes the best stage candidate of the worst path of its endpoint (resize by gain per added area on the delay of the edges of the path), holding the net in front of every input pin of a resized cell to its limits. The worst-slack phase keeps every pass without a harmed hold endpoint and puts the best state of an endpoint back when `endpoint_patience` passes in a row do not improve it; the total phase keeps a batch only when the total negative slack is better and the worst slack not lower, and tries a failed batch again in halves. An instance is resized in one direction only and never a clock-network or fixed cell; the output of a flop on the path is a stage like any other (`size_sequential`, off by default: the flop is resized by its output stage, and the clock pin is no part of it). With `legalize_changed` the resized cells are placed in a window of the legal placement (the cells around them may move, a live clock tree stays), every cell that moved is written, and the largest prefix of the kept passes whose placement does no harm stays, found by bisection. The corpus place-and-route flow runs it in three steps (after the first repair without a placement of its own, after the repair of the legal placement, after the clock tree). The other modes (design rules, leakage, area, power) are not built. Published source: Fishburn and Dunlop (greedy sizing by gain per area); OpenROAD rsz (one endpoint at a time, best state restored); Livramento et al. DATE 2013 (variant of; attribution weak)."
+note = "`opt.repair_timing` has the setup mode: the endpoint search of the published resizer on the committed placement. Endpoints below the margin are repaired worst first; each pass makes one edit at the best-ranked driver of the worst path of the endpoint from the sequence unbuffer, Vt swap, size up, pin swap, buffer, clone and split, and is kept when the worst slack, then the endpoint slack, rises. After 51 passes that do not improve the endpoint goes back to its last checkpoint; the search stops at the fix rate of the total negative slack. The last gasp and a swap of the cones of the worst endpoints to the fastest Vt class follow. The other modes (total slack, design rules, leakage, area, power) are not built."
 
 [[capability]]
 guide = "placement/buffering-and-repair#greedy-sizer"

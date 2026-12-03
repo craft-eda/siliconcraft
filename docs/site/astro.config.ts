@@ -202,6 +202,7 @@ export default defineConfig({
                     "design/frontend-and-synthesis/timing-driven/slack-and-wire-models",
                     "design/frontend-and-synthesis/timing-driven/mapping-with-timing",
                     "design/frontend-and-synthesis/timing-driven/sizing-and-buffering",
+                    "design/frontend-and-synthesis/timing-driven/engine",
                     "design/frontend-and-synthesis/timing-driven/logic-and-datapath",
                     "design/frontend-and-synthesis/timing-driven/verification",
                     "design/frontend-and-synthesis/timing-driven/extension-points",
