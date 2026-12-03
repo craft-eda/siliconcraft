@@ -1468,7 +1468,18 @@ mod tests {
         assert_eq!(mvt.cell_lefs.len(), 3);
         // Everything else is the RVT kit's, so its numbers move only by the library.
         assert_eq!(mvt.dont_use, rvt.dont_use);
-        assert_eq!(mvt.buffers, rvt.buffers);
+        // The buffers are those of the RVT kit in each of the three classes, so that a Vt move
+        // finds two classes among them.
+        for class in ["R", "L", "SL"] {
+            let of_class: Vec<String> = mvt
+                .buffers
+                .iter()
+                .filter(|b| b.ends_with(&format!("_75t_{class}")))
+                .map(|b| b.replace(&format!("_75t_{class}"), "_75t_R"))
+                .collect();
+            assert_eq!(of_class, rvt.buffers, "{class}");
+        }
+        assert_eq!(mvt.buffers.len(), 3 * rvt.buffers.len());
         assert_eq!(mvt.tracks, rvt.tracks);
         assert_eq!(mvt.layer_rc.len(), rvt.layer_rc.len());
         assert_eq!(mvt.cts_cells, rvt.cts_cells);

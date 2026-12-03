@@ -518,12 +518,52 @@ via_arrays = [
 # library repository and commit as `kit.asap7` (`nix/asap7.nix`, relative to SC_ASAP7). Those cell
 # LEF files have no implant layers and the Liberty files no `threshold_voltage_group`, so the class
 # of a cell is declared by `vt_classes`: one label for each Liberty file, in file order. Every other
-# value is that of `kit.asap7` (`extends`): the same RVT files, the buffers and the clock buffers
-# stay R cells, and the `dont_use` patterns do not name a class (`*x1p*_ASAP7*`, `*xp*_ASAP7*`,
-# `SDF*`), so they take out the cells of all three.
+# value is that of `kit.asap7` (`extends`): the same RVT files and the clock buffers (R cells), and
+# the `dont_use` patterns, which name no class (`*x1p*_ASAP7*`, `*xp*_ASAP7*`, `SDF*`), so they
+# take out the cells of all three. Only the `buffers` list differs (below).
 [kit.asap7_mvt]
 extends = "asap7"
 vt_classes = ["R", "R", "R", "R", "R", "L", "L", "L", "L", "L", "SL", "SL", "SL", "SL", "SL"]
+# The buffers of the three classes: a Vt move needs two classes among the buffers the repair may
+# use, so the list of `kit.asap7` (R cells only) would leave every Vt swap off.
+buffers = [
+  "BUFx2_ASAP7_75t_R",
+  "BUFx3_ASAP7_75t_R",
+  "BUFx4_ASAP7_75t_R",
+  "BUFx4f_ASAP7_75t_R",
+  "BUFx5_ASAP7_75t_R",
+  "BUFx6f_ASAP7_75t_R",
+  "BUFx8_ASAP7_75t_R",
+  "BUFx10_ASAP7_75t_R",
+  "BUFx12_ASAP7_75t_R",
+  "BUFx12f_ASAP7_75t_R",
+  "BUFx16f_ASAP7_75t_R",
+  "BUFx24_ASAP7_75t_R",
+  "BUFx2_ASAP7_75t_L",
+  "BUFx3_ASAP7_75t_L",
+  "BUFx4_ASAP7_75t_L",
+  "BUFx4f_ASAP7_75t_L",
+  "BUFx5_ASAP7_75t_L",
+  "BUFx6f_ASAP7_75t_L",
+  "BUFx8_ASAP7_75t_L",
+  "BUFx10_ASAP7_75t_L",
+  "BUFx12_ASAP7_75t_L",
+  "BUFx12f_ASAP7_75t_L",
+  "BUFx16f_ASAP7_75t_L",
+  "BUFx24_ASAP7_75t_L",
+  "BUFx2_ASAP7_75t_SL",
+  "BUFx3_ASAP7_75t_SL",
+  "BUFx4_ASAP7_75t_SL",
+  "BUFx4f_ASAP7_75t_SL",
+  "BUFx5_ASAP7_75t_SL",
+  "BUFx6f_ASAP7_75t_SL",
+  "BUFx8_ASAP7_75t_SL",
+  "BUFx10_ASAP7_75t_SL",
+  "BUFx12_ASAP7_75t_SL",
+  "BUFx12f_ASAP7_75t_SL",
+  "BUFx16f_ASAP7_75t_SL",
+  "BUFx24_ASAP7_75t_SL",
+]
 liberty = [
   "asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib",
   "asap7sc7p5t_SIMPLE_RVT_TT_nldm_211120.lib",
