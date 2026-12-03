@@ -536,9 +536,16 @@ pub const SYN1605: Code = Code::error("SYN1605");
 pub const SYN1606: Code = Code::error("SYN1606");
 /// The commit of a netlist pass could not be taken back or its journal mark released.
 pub const SYN1607: Code = Code::error("SYN1607");
-
+/// The row check proved a next state of `sroa` different from the one before it.
+pub const SYN1701: Code = Code::error("SYN1701");
+/// A unit of the row check was not decided within its conflict budget.
+pub const SYN1702: Code = Code::warning("SYN1702");
+/// A counterexample of the row check is not confirmed by the evaluator.
+pub const SYN1703: Code = Code::error("SYN1703");
 /// The records of an expand pass do not turn its mechanical form into its output.
 pub const SYN1704: Code = Code::error("SYN1704");
+/// The row check found a clock, enable, reset, keep flag, region tag, anchor or name that `sroa` did not carry.
+pub const SYN1705: Code = Code::error("SYN1705");
 /// A comparison of an expand pass with its mechanical form was not decided.
 pub const SYN1706: Code = Code::warning("SYN1706");
 /// An op that an expand pass expands has no anchor.
@@ -547,6 +554,14 @@ pub const SYN1707: Code = Code::error("SYN1707");
 pub const SYN1708: Code = Code::error("SYN1708");
 /// Two refinements of one free value differ.
 pub const SYN1709: Code = Code::error("SYN1709");
+/// The name of an array register does not name its elements.
+pub const SYN1710: Code = Code::error("SYN1710");
+/// The array values of a web cannot be read element by element.
+pub const SYN1711: Code = Code::error("SYN1711");
+/// The row check could not map or compare the cone of a web.
+pub const SYN1712: Code = Code::error("SYN1712");
+/// The row check found a copy of a free value that is not read by its row only.
+pub const SYN1713: Code = Code::error("SYN1713");
 
 /// The library has no tie cell for a constant that the design uses.
 pub const TIE_NO_CELL: Code = Code::error("APP0901");
@@ -1800,9 +1815,29 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A pass on the netlist ran on a mark of the journal of the database. After a failed pass the mark could not take the commit back, or after a good pass the mark could not be released: the journal no longer holds the groups of the mark. This is an internal fault. For a failed pass, its message says that the rollback failed, so the database may hold the commit of that pass; for a good pass, the pass fails with this code and its commit stays. Severity: error.",
     },
     CodeInfo {
+        code: SYN1701,
+        summary: "the row check proved a next state of sroa different",
+        explanation: "`sroa` splits each register of array type into one register per element. Its self-check builds, for each web of array values, the cone of the next state of every row (and of every read that the pass replaced) before and after the pass, over the same free inputs: the current rows, paired by index, and every other value by its id. Both cones are mapped by the Word IR side of the equivalence checker and compared on every input by a SAT call under `sat.inproc_conflicts`; the model of the solver was replayed on the reference evaluator and the result after the pass does not refine the result before it. The message names the module, the compared value and the inputs. The result of the pass is dropped. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1702,
+        summary: "a unit of the row check was not decided",
+        explanation: "The row check of `sroa` proves each next state and each replaced read with one SAT call under the conflict budget `sat.inproc_conflicts` (conflicts, never time). The call for the first unit named in the message did not decide within the budget, so that unit is not proved. The result stays and the count is the metric `synth.sroa.row_check.undecided`; the budget is not raised to avoid it. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN1703,
+        summary: "a counterexample of the row check is not confirmed",
+        explanation: "The SAT call of the row check of `sroa` found an input for which the two cones differ, but the reference evaluator, run on that input, gives values that agree on every care bit. The encoding of the equivalence checker and the evaluator disagree, which is an internal fault of one of them; the result of the pass is dropped. The message names the module, the value and the input. Severity: error.",
+    },
+    CodeInfo {
         code: SYN1704,
         summary: "the records of an expand pass do not turn its mechanical form into its output",
         explanation: "An expand pass such as `expand_array_get` builds, for each op it expands, the mechanical form of the op (a tree of selects on the low bits of the index, with a free value as padding) and its own output, and records each free value that the output refines (to a constant or to the other arm of its select). The self-check lowers both with the fill of the lowering (a free value that a select reads takes the other arm, any other free value is 0), the mechanical form with its records applied, and compares them on every value of the index and on patterns of the entries. They differ, so the output is not the mechanical form refined by its records, and a check that reads the records would accept a wrong result. The message names the module, the anchor, the index value and the entry pattern. The result of the pass is dropped. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1705,
+        summary: "the row check found a part that sroa did not carry",
+        explanation: "For each register of array type that `sroa` split, each element register has the clock, the enable, the reset kind and signal, the keep flag, the region tag and a name that the old register gives it: `element_name` of its name from the top, `(N - 1 - k) * W`. Each read that `sroa` rebuilt carries the anchor and the region tag of the read it replaces. The check compares them by structure, not by SAT, and one differs. The message names the module, the register or read and the part. The result of the pass is dropped. Severity: error.",
     },
     CodeInfo {
         code: SYN1706,
@@ -1823,6 +1858,26 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1709,
         summary: "two refinements of one free value differ",
         explanation: "An expand pass writes one record for each free value it refines, named by the anchor of the op it expands and the leaf of the free value. Two ops of one module have the same anchor, and the pass refines the same free value of both, to values that differ, so no single record can say what the free value became. Equal refinements of one key are written once. The result is dropped. The message names the module, the key and both values. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1710,
+        summary: "the name of an array register does not name its elements",
+        explanation: "`sroa` names the register of element `k` of an array register of `N` elements of `W` bits by `element_name` of the name of the array register, from bit `(N - 1 - k) * W`. The name of the register must therefore name all `N * W` bits in the form of `bit_names`, as `mem[0:15][7:0]` does; this name does not, so no element name exists and the design is left as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1711,
+        summary: "the array values of a web cannot be read element by element",
+        explanation: "`sroa` reads the elements of every array value of a web in the order of their producers, from the register outputs. The array values of this web have a combinational loop, or an op of a kind that makes an array and that the pass does not read. The verifier of the Word IR refuses a loop first, so this is an internal fault. The design is left as it was. The message names the module and the op. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1712,
+        summary: "the row check could not map or compare the cone of a web",
+        explanation: "The row check of `sroa` copies the cones of a web into two small Word IR modules and hands them to the Word IR side of the equivalence checker. The mapping, the verifier of its model or the miter refused the pair, which is an internal fault: the cones are legal Word IR and have one set of inputs. The message names the module and gives the refusal. The result of the pass is dropped. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1713,
+        summary: "a copy of a free value that `sroa` made for a row is not read by its row only",
+        explanation: "`sroa` may give each row of an inject its own copy of a free value (`undef`), because the inject writes one row and the rows read the write data under disjoint conditions: the copies are one choice. That holds only if the source and every op that read it are gone, and each copy is reached only through the then-arm of the multiplexer of its row, whose select is `eq(i, k)` of one index `i` that is no copy and the same for all copies of the source. The row check reads this from the result before it treats the copies as the free value of their source. A source that is still live, a copy read anywhere else (as the index of the compare, by a register or by an output), a select that is not such a compare, two copies for one row or copies at different indices are each this error: the pass would give one op two choices in one step. The message names the module, the source and the reason. The result of the pass is dropped. Severity: error.",
     },
     CodeInfo {
         code: TIE_NO_CELL,

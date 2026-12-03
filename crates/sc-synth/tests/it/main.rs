@@ -67,6 +67,7 @@ mod seq;
 mod seq_constprop;
 mod seq_relations;
 mod specialise;
+mod sroa;
 mod stored;
 mod strash;
 mod width_reduce;

@@ -75,7 +75,7 @@ use crate::techmap::{Techmap, TechmapRefinement};
 use crate::word::{WordRefinement, WordSubject};
 use crate::{
     Canonicalize, ExpandArrayGet, ExpandFault, ExpandRefinement, Gvn, ResourceShare, ShareFault,
-    WidthReduce,
+    Sroa, SroaFault, SroaRefinement, WidthReduce,
 };
 
 /// A test-only fault of a pass, by name.
@@ -103,6 +103,8 @@ pub enum Mutation {
     ResourceShare(ShareFault),
     /// A fault of `expand_array_get`.
     ExpandArrayGet(ExpandFault),
+    /// A fault of `sroa`.
+    Sroa(SroaFault),
 }
 
 /// The names of the faults of `canonicalize`, as the `MUTATE:` line of a case writes them after
@@ -179,6 +181,7 @@ impl Mutation {
             "strash" => StrashFault::parse(rest).map(Mutation::Strash),
             "resource_share" => ShareFault::parse(rest).map(Mutation::ResourceShare),
             "expand_array_get" => ExpandFault::parse(rest).map(Mutation::ExpandArrayGet),
+            "sroa" => SroaFault::parse(rest).map(Mutation::Sroa),
             "insert_ties" => match rest {
                 "wrong_value" => Some(Mutation::Ties(TieFault::WrongValue)),
                 "skip_load" => Some(Mutation::Ties(TieFault::SkipLoad)),
@@ -190,7 +193,7 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits` or `lower.freeze_keeps_open_bits`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `sroa.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits` or `lower.freeze_keeps_open_bits`"
                 ),
             )
         })
@@ -228,6 +231,7 @@ impl Mutation {
             Mutation::Strash(f) => format!("strash.{}", f.name()),
             Mutation::ResourceShare(f) => format!("resource_share.{}", f.name()),
             Mutation::ExpandArrayGet(f) => format!("expand_array_get.{}", f.name()),
+            Mutation::Sroa(f) => format!("sroa.{}", f.name()),
         }
     }
 
@@ -248,6 +252,7 @@ impl Mutation {
                 .iter()
                 .map(|f| Mutation::ExpandArrayGet(*f)),
         );
+        v.extend(SroaFault::ALL.iter().map(|f| Mutation::Sroa(*f)));
         v.push(Mutation::Dce(DceFault::ReadRegister));
         v.push(Mutation::Dce(DceFault::IgnoreKeep));
         v.push(Mutation::Ties(TieFault::WrongValue));
@@ -472,6 +477,7 @@ enum WordPass {
     WidthReduce(WidthReduce),
     Gvn(Gvn),
     ResourceShare(ResourceShare),
+    Sroa(Sroa),
     ExpandArrayGet(ExpandArrayGet),
     /// The pass that hands the Bit IR over; it ends its segment. The flag is the option
     /// `controls`.
@@ -485,6 +491,7 @@ pub const WORD_PASSES: &[PassMeta] = &[
     WidthReduce::META,
     Gvn::META,
     ResourceShare::META,
+    Sroa::META,
     ExpandArrayGet::META,
     Lower::META,
 ];
@@ -514,6 +521,37 @@ fn canonicalize_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<Word
         opts = opts.mutated(m);
     }
     Ok(WordPass::Canonicalize(Canonicalize::with(opts)))
+}
+
+/// The pass `expand_array_get` of a pipeline text.
+fn expand_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
+    let mut p = ExpandArrayGet::from_knobs(&host_env("expand").knobs)?;
+    for (k, v) in &spec.options {
+        if k != "decoded" {
+            return Err(err(
+                SYN1504,
+                format!(
+                    "column {}: `expand_array_get` has no option `{k}`; the option is decoded",
+                    spec.column
+                ),
+            ));
+        }
+        p.cfg.decoded = bool_option(spec, k, v)?;
+    }
+    if let Some(Mutation::ExpandArrayGet(f)) = mutation {
+        p.cfg.fault = Some(f);
+    }
+    Ok(WordPass::ExpandArrayGet(p))
+}
+
+/// The pass `sroa` of a pipeline text.
+fn sroa_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
+    let mut p = Sroa::from_knobs(&host_env("sroa").knobs)?;
+    no_options(spec)?;
+    if let Some(Mutation::Sroa(f)) = mutation {
+        p.cfg.fault = Some(f);
+    }
+    Ok(WordPass::Sroa(p))
 }
 
 fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
@@ -576,25 +614,8 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
             }
             Ok(WordPass::ResourceShare(p))
         }
-        n if n == ExpandArrayGet::META.name => {
-            let mut p = ExpandArrayGet::from_knobs(&host_env("expand").knobs)?;
-            for (k, v) in &spec.options {
-                if k != "decoded" {
-                    return Err(err(
-                        SYN1504,
-                        format!(
-                            "column {}: `expand_array_get` has no option `{k}`; the option is decoded",
-                            spec.column
-                        ),
-                    ));
-                }
-                p.cfg.decoded = bool_option(spec, k, v)?;
-            }
-            if let Some(Mutation::ExpandArrayGet(f)) = mutation {
-                p.cfg.fault = Some(f);
-            }
-            Ok(WordPass::ExpandArrayGet(p))
-        }
+        n if n == Sroa::META.name => sroa_pass(spec, mutation),
+        n if n == ExpandArrayGet::META.name => expand_pass(spec, mutation),
         n if n == Lower::META.name => {
             let mut controls = false;
             for (k, v) in &spec.options {
@@ -708,6 +729,15 @@ fn word_segment(
             WordPass::WidthReduce(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::Gvn(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::ResourceShare(p) => run_pass(env, p, subject, &WordRefinement)?,
+            WordPass::Sroa(p) => {
+                p.cfg.evidence = true;
+                let check = SroaRefinement::default();
+                let ran = run_pass(env, p, subject, &check);
+                for d in check.take_rest() {
+                    env.emit(d);
+                }
+                ran?
+            }
             WordPass::ExpandArrayGet(p) => {
                 p.cfg.evidence = true;
                 let check = ExpandRefinement::default();

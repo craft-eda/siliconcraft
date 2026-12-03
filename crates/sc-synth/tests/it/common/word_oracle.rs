@@ -169,7 +169,13 @@ pub struct Copy {
 /// (which acts only while the enable is 1 for a reset under the enable). An asynchronous reset
 /// is not part of the next state: its signal and value are the outputs `arst_<name>` and
 /// `arstv_<name>`. So a case with state is compared as its next-state function and its
-/// asynchronous reset. Gives the registers of `all`.
+/// asynchronous reset. A register of array type is one input for each element, named as the
+/// register of that element is by `sroa` (`element_name` from the top), and its output is their
+/// `array_create`; its next state, reset value and reset signal are outputs for each element, so
+/// the array register and its element registers are compared by name. The inputs are made in
+/// the order of their names and the outputs of the registers are emitted in the order of
+/// theirs, so two modules with the same registers agree whatever the order of their ops.
+/// Gives the registers of `all`.
 ///
 /// # Panics
 /// On a register whose flags the verifier would refuse: the oracle models every kind that is
@@ -185,17 +191,57 @@ fn reg_inputs(
         .copied()
         .filter(|o| ir.op_kind(*o) == OpKind::Reg)
         .collect();
-    for r in &regs {
+    // (the name of the input, its width, the register, the row)
+    let mut inputs: Vec<(String, u32, usize, u32)> = Vec::new();
+    for (i, r) in regs.iter().enumerate() {
         assert!(
             ir.reg_shape(*r).is_some(),
             "the oracle does not model the flags of register {}: they are not a legal combination",
             reg_name(ir, *r)
         );
-        let w = ir.value_width(value(ir, *r));
-        let q = b.input(&format!("reg_{}", reg_name(ir, *r)), w);
-        map.insert(value(ir, *r).raw(), q);
+        match ir.value_ty(value(ir, *r)) {
+            sc_word::Ty::Array { len, elem } => {
+                for (k, n) in row_names(ir, *r, len, elem).into_iter().enumerate() {
+                    inputs.push((format!("reg_{n}"), elem, i, k as u32));
+                }
+            }
+            sc_word::Ty::Int(w) => inputs.push((format!("reg_{}", reg_name(ir, *r)), w, i, 0)),
+        }
+    }
+    inputs.sort();
+    let mut rows: std::collections::BTreeMap<usize, Vec<(u32, ValueId)>> =
+        std::collections::BTreeMap::default();
+    for (name, w, i, k) in inputs {
+        let q = b.input(&name, w);
+        rows.entry(i).or_default().push((k, q));
+    }
+    for (i, r) in regs.iter().enumerate() {
+        let mut v = rows.remove(&i).unwrap();
+        if ir.value_ty(value(ir, *r)).is_array() {
+            v.sort_by_key(|(k, _)| *k);
+            let elems: Vec<ValueId> = v.into_iter().map(|(_, q)| q).collect();
+            let arr = b.op(OpSpec::ArrayCreate { args: &elems });
+            map.insert(value(ir, *r).raw(), arr);
+        } else {
+            map.insert(value(ir, *r).raw(), v[0].1);
+        }
     }
     regs
+}
+
+/// The sanitised name of each element of the array register `r`, element 0 first: the name that
+/// `sroa` gives its register.
+fn row_names(ir: &WordIr, r: OpId, len: u32, elem: u32) -> Vec<String> {
+    let name = ir.str(StrId::new(ir.op_attr(r)[1])).to_owned();
+    (0..len)
+        .map(|k| {
+            sc_word::element_name(&name, (len - 1 - k) * elem, elem)
+                .unwrap_or_else(|| panic!("register {name:?} has no name for element {k}"))
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect()
+        })
+        .collect()
 }
 
 /// The outputs of the registers `regs` (see [`reg_inputs`]), once their operands are copied.
@@ -205,6 +251,7 @@ fn reg_outputs(
     map: &std::collections::BTreeMap<u32, ValueId>,
     regs: &[OpId],
 ) {
+    let mut outs: Vec<(String, ValueId)> = Vec::new();
     for r in regs {
         let shape = ir.reg_shape(*r).unwrap();
         let args = ir.op_args(*r);
@@ -228,11 +275,43 @@ fn reg_outputs(
                 hold(b, loaded)
             }
         };
-        b.out(&format!("next_{name}"), next);
+        let rows: Vec<String> = match ir.value_ty(value(ir, *r)) {
+            sc_word::Ty::Array { len, elem } => row_names(ir, *r, len, elem),
+            sc_word::Ty::Int(_) => Vec::new(),
+        };
+        // One output for the register, or for each element of an array register.
+        let row = |b: &mut B, v: ValueId, k: usize| {
+            let n = rows.len() as u32;
+            let iw = (32 - n.saturating_sub(1).leading_zeros()).max(1);
+            let i = b.k(iw, k as u64);
+            b.op(OpSpec::ArrayGet { a: v, i })
+        };
+        let one = |b: &mut B, outs: &mut Vec<(String, ValueId)>, prefix: &str, v: ValueId| {
+            if rows.is_empty() {
+                outs.push((format!("{prefix}_{name}"), v));
+            } else {
+                for (k, n) in rows.iter().enumerate() {
+                    let e = row(b, v, k);
+                    outs.push((format!("{prefix}_{n}"), e));
+                }
+            }
+        };
+        one(b, &mut outs, "next", next);
         if let Some((ResetKind::Async, r, v)) = reset {
-            b.out(&format!("arst_{name}"), r);
-            b.out(&format!("arstv_{name}"), v);
+            // The signal is one bit: one output for the register, or for each element.
+            if rows.is_empty() {
+                outs.push((format!("arst_{name}"), r));
+            } else {
+                for n in &rows {
+                    outs.push((format!("arst_{n}"), r));
+                }
+            }
+            one(b, &mut outs, "arstv", v);
         }
+    }
+    outs.sort_by(|a, b| a.0.cmp(&b.0));
+    for (n, v) in outs {
+        b.out(&n, v);
     }
 }
 

@@ -118,7 +118,11 @@ impl WordIr {
     /// # Errors
     /// `WRD0003` on a golden value, `WRD0103` when the module does not exist, or when `order`
     /// is not a permutation of the live ops of the module.
-    pub fn reorder_module(&mut self, m: WModuleId, order: &[OpId]) -> Result<(), Diagnostic> {
+    pub fn reorder_module(
+        &mut self,
+        m: WModuleId,
+        order: &[OpId],
+    ) -> Result<ReorderMap, Diagnostic> {
         self.check_editable()?;
         self.check_module(m)?;
         let mut live = self.ops_of(m);
@@ -206,6 +210,58 @@ impl WordIr {
                 }
             }
         }
-        Ok(())
+        let mut values: Vec<(u32, u32)> = value_map.iter().map(|(a, b)| (*a, *b)).collect();
+        values.sort_unstable_by_key(|p| p.1);
+        let mut ops: Vec<(u32, u32)> = op_map.iter().map(|(a, b)| (*a, *b)).collect();
+        ops.sort_unstable();
+        let mut by_before = values.clone();
+        by_before.sort_unstable();
+        Ok(ReorderMap {
+            values,
+            by_before,
+            ops,
+        })
+    }
+}
+
+/// Where the ops and values of a module went in [`WordIr::reorder_module`]: every op that is no
+/// port got a new op and new values at the end of the tables, in the order given. A port, and
+/// the value of a port, keep their IDs.
+#[derive(Clone, Debug, Default)]
+pub struct ReorderMap {
+    /// `(before, after)` of each moved value, ascending by after.
+    values: Vec<(u32, u32)>,
+    /// `(before, after)` of each moved value, ascending by before.
+    by_before: Vec<(u32, u32)>,
+    /// `(before, after)` of each moved op, ascending by before.
+    ops: Vec<(u32, u32)>,
+}
+
+impl ReorderMap {
+    /// The value after the call of the value `v` before it (a port value stays).
+    #[must_use]
+    pub fn after(&self, v: ValueId) -> ValueId {
+        match self.by_before.binary_search_by_key(&v.raw(), |p| p.0) {
+            Ok(i) => ValueId::new(self.by_before[i].1),
+            Err(_) => v,
+        }
+    }
+
+    /// The value before the call of the value `v` after it (a port value stays).
+    #[must_use]
+    pub fn before(&self, v: ValueId) -> ValueId {
+        match self.values.binary_search_by_key(&v.raw(), |p| p.1) {
+            Ok(i) => ValueId::new(self.values[i].0),
+            Err(_) => v,
+        }
+    }
+
+    /// The op after the call of the op `o` before it.
+    #[must_use]
+    pub fn after_op(&self, o: OpId) -> OpId {
+        match self.ops.binary_search_by_key(&o.raw(), |p| p.0) {
+            Ok(i) => OpId::new(self.ops[i].1),
+            Err(_) => o,
+        }
     }
 }

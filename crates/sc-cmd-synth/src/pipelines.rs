@@ -18,7 +18,7 @@ use crate::uniquify::UniquifyCmd;
 use sc_opt::datapath::Datapath;
 use sc_synth::{
     Canonicalize, ClockGating, Dce, ExpandArrayGet, FfExtract, Gvn, InsertTies, LogicOpt, Lower,
-    ResourceShare, Scan, Scorr, SeqConstprop, Techmap, Uniquify, WidthReduce, netlist_codes,
+    ResourceShare, Scan, Scorr, SeqConstprop, Sroa, Techmap, Uniquify, WidthReduce, netlist_codes,
     runner_codes, techmap_codes,
 };
 
@@ -41,7 +41,7 @@ pub static PIPELINES: &[HostedPipeline] = &[
         command: "synthesize",
         stage: "lower",
         meta: Some(|| LowerCmd.meta()),
-        passes: &[ExpandArrayGet::META, Lower::META],
+        passes: &[Sroa::META, ExpandArrayGet::META, Lower::META],
         subject: runner_codes,
     },
     HostedPipeline {

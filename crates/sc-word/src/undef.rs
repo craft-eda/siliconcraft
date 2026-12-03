@@ -31,7 +31,10 @@ pub const MAX_PAD: u32 = (1 << 31) - 1;
 /// Which undefined value of the mechanical form of an anchored op a record is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Leaf {
-    /// The padding op number `d` of the form, in its creation order.
+    /// The free value number `d` of the form, in its creation order: a padding op, or the copy
+    /// of the source `undef` for one row of a split array register (`sroa`). A reader tells the
+    /// two apart by the kind of the base op: a padding op belongs to an anchored `array_get`
+    /// (or `read_port`), a copy to an anchored `undef`.
     Pad(u32),
     /// The padding of a high index bit that the form does not decode.
     High,

@@ -124,3 +124,40 @@ fn a_lowering_again_replaces_the_records_instead_of_adding_to_them() {
     let r = d.ext::<UndefRecords>(&UNDEF_RECORDS).unwrap();
     assert_eq!(r.len(), 2);
 }
+
+/// A memory of four rows of two bits: one write port, one read port, as `memory_map` makes it.
+fn array_register() -> WordIr {
+    let text = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"we\" : i1
+  %2 = input \"a\" : i2
+  %3 = input \"d\" : i2
+  %4 = reg \"m[0:3][1:0]\" %0, %6 en %1 : !array<4 x i2>
+  %5 = input \"ra\" : i2
+  %6 = array_inject %4, %2, %3 : !array<4 x i2>
+  %7 = array_get %4, %5 : i2 anchor 0
+  output \"o\" %7
+}
+";
+    sc_synth::host::WordText::read(text, "case").unwrap().ir
+}
+
+#[test]
+fn the_stage_lower_splits_an_array_register_before_it_expands_the_read() {
+    let reg = registry();
+    let mut c = ctx(&reg, array_register());
+    let out = crate::synth_check::stage(&reg, &mut c, "lower", json!({})).unwrap();
+    // Four registers of two bits, no record: the split and the expansion refine nothing here.
+    assert_eq!(out["flops"], 8);
+    let d = c.db.snapshot().design;
+    assert!(d.ext::<UndefRecords>(&UNDEF_RECORDS).is_none());
+    // The Word IR of the design keeps the register of array type: the passes work on a copy.
+    let word = d.ext::<WordIr>(&sc_word::WORD).unwrap();
+    assert!(word.ops_of(word.modules()[0]).iter().any(|o| {
+        word.op_kind(*o) == OpKind::Reg
+            && word
+                .value_ty(ValueId::new(word.op_results(*o).start))
+                .is_array()
+    }));
+}

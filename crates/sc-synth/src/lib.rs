@@ -55,10 +55,12 @@ pub mod prefix_scan;
 pub mod progress;
 pub mod resource_share;
 pub mod rewrite;
+pub mod row_check;
 pub mod scan_pass;
 pub mod scorr;
 pub mod shared;
 pub mod specialise;
+pub mod sroa;
 pub mod stored;
 pub mod strash;
 pub mod techmap;
@@ -127,6 +129,7 @@ pub use matchlib::{
 pub use netlist::{NetlistRefinement, NetlistSubject, netlist_codes, with_subject};
 pub use progress::{CheckProgress, LiveProgress};
 pub use resource_share::{ExclusiveCounts, ResourceShare, ShareFault, ShareOpts, resource_share};
+pub use row_check::{RowHooks, SroaRefinement};
 pub use scan_pass::{Scan, ScanPorts, ScanSelect};
 pub use scorr::base::GoldBase;
 pub use scorr::check::{Copies, Occurrences, Placement, add_copies, occurrences_of};
@@ -136,6 +139,7 @@ pub use specialise::{
     EqPremise, Equated, Forced, ModuleConstants, Premise, Propagated, check_propagation,
     propagate_port_constants, propagate_port_constants_in, tops_in,
 };
+pub use sroa::{Sroa, SroaCfg, SroaCounts, SroaEvidence, SroaFault};
 pub use stored::{
     LIT_NETS, MAP_RECORD, MapRecord, RelationKind, RelationRow, SEQ_RELATIONS, SeqRelations,
     StoredLitNets,

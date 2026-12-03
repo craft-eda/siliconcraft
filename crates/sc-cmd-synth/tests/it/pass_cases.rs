@@ -144,6 +144,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "gvn",
     },
     FaultEnum {
+        name: "SroaFault",
+        file: "crates/sc-synth/src/sroa.rs",
+        group: "sroa",
+        prefix: "",
+        pass: "sroa",
+    },
+    FaultEnum {
         name: "ExpandFault",
         file: "crates/sc-synth/src/expand_array_get.rs",
         group: "expand_array_get",

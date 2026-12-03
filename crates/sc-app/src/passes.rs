@@ -200,13 +200,14 @@ pub(crate) fn check_pipeline(
     check_facts(id, meta, passes)
 }
 
-/// Whether `kind` names an op of the IR `ir`: the text name of a Word IR op. The other IRs have
-/// no op kind to name.
+/// Whether `kind` names an op of the IR `ir`: the text name of a Word IR op, or the type `!array`
+/// (an op with an array value). The other IRs have no op kind to name.
 fn is_input_kind(ir: IrKind, kind: &str) -> bool {
     ir == IrKind::Word
-        && sc_word::OpKind::ALL
-            .iter()
-            .any(|k| k.name().strip_prefix("word.").unwrap_or(k.name()) == kind)
+        && (kind == "!array"
+            || sc_word::OpKind::ALL
+                .iter()
+                .any(|k| k.name().strip_prefix("word.").unwrap_or(k.name()) == kind))
 }
 
 /// The id of the pass at `i`: its form, that no earlier pass has it, and that each pass it

@@ -17,7 +17,8 @@ pub const PASS_NAMES: &[&str] = &[
     "mux_restructure",
     "csa_merge",
     "prefix_recognize",
-    // The expansion of the array ops.
+    // The array ops: registers of array type into element registers, then the reads.
+    "sroa",
     "expand_array_get",
     // The Word IR to the Bit IR.
     "lower",

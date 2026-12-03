@@ -35,6 +35,11 @@ use crate::codes::{SYN0003, SYN0004};
 use sc_api::knob::KnobValues;
 use sc_pass::{Check, Mismatch, SelfCheck, Subject, SubjectCodes};
 
+/// The pseudo kind of `PassMeta::input_kinds` that names a type: an op that makes a value of
+/// array type. A pass for which no op kind is a sound test (a register of array type that
+/// only a `bitcast` or a `mux` reads holds no `array_*` op) declares it.
+pub const ARRAY_TYPE: &str = "!array";
+
 /// A Word IR with what its verifier needs.
 #[derive(Clone, Debug)]
 pub struct WordSubject {
@@ -120,10 +125,11 @@ impl Subject for WordSubject {
         };
         if kinds
             .iter()
-            .any(|k| !OpKind::ALL.iter().any(|o| text(*o) == *k))
+            .any(|k| *k != ARRAY_TYPE && !OpKind::ALL.iter().any(|o| text(*o) == *k))
         {
             return true;
         }
+        let arrays = kinds.contains(&ARRAY_TYPE);
         let want: Vec<OpKind> = OpKind::ALL
             .iter()
             .copied()
@@ -139,11 +145,14 @@ impl Subject for WordSubject {
             &modules,
             |m| self.ir.ops_of(*m).len() as u64,
             |_, m| {
-                Ok(self
-                    .ir
-                    .ops_of(*m)
-                    .into_iter()
-                    .any(|op| want.contains(&self.ir.op_kind(op))))
+                Ok(self.ir.ops_of(*m).into_iter().any(|op| {
+                    want.contains(&self.ir.op_kind(op))
+                        || arrays
+                            && self
+                                .ir
+                                .op_results(op)
+                                .any(|v| self.ir.value_ty(ValueId::new(v)).is_array())
+                }))
             },
         );
         // A scan that fails (a cancelled job) says yes: the runner then runs the pass and

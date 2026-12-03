@@ -10,7 +10,8 @@ use sc_db::{Design, DpRegionTable};
 use crate::tests::{db_with, registry, write_db};
 use crate::text::{Detached, parse_with, structurally_equal};
 use crate::{
-    Member, MemberOf, OpId, OpSpec, ValueId, VerifyOptions, WModuleId, WORD, WordIr, print, verify,
+    Member, MemberOf, OpId, OpKind, OpSpec, ValueId, VerifyOptions, WModuleId, WORD, WordIr, print,
+    verify,
 };
 
 const PAD: &str = "PAD";
@@ -969,6 +970,32 @@ fn a_deep_hierarchy_is_flattened_to_the_bottom() {
         flat[0].iter().any(|l| l.ends_with("x.u.pad[0]")),
         "{flat:?}"
     );
+}
+
+#[test]
+fn the_reorder_map_names_the_rows_the_call_made() {
+    let m = model();
+    let mut t = m.ir.clone();
+    let mut order = m.ir.ops_of(m.top);
+    order.reverse();
+    let (ops, values) = (m.ir.op_count(), m.ir.value_count());
+    let map = t.reorder_module(m.top, &order).unwrap();
+    let mut seen_op = 0;
+    for op in &order {
+        if matches!(m.ir.op_kind(*op), OpKind::Input | OpKind::Output) {
+            assert_eq!(map.after_op(*op), *op, "a port stays");
+            continue;
+        }
+        let new = map.after_op(*op);
+        assert_eq!(new.raw(), ops + seen_op, "new ops follow the order given");
+        seen_op += 1;
+        assert_eq!(t.op_kind(new), m.ir.op_kind(*op));
+        for (old, now) in m.ir.op_results(*op).zip(t.op_results(new)) {
+            assert!(now >= values, "a moved value is new");
+            assert_eq!(map.after(ValueId::new(old)).raw(), now);
+            assert_eq!(map.before(ValueId::new(now)).raw(), old);
+        }
+    }
 }
 
 #[test]
