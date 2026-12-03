@@ -3909,7 +3909,7 @@ library (tiny) {
         let c = &lib.cells[0];
         let a = &c.buses[0].attrs.internal_power;
         assert_eq!(a.len(), 1);
-        assert_eq!(a[0].when.as_ref().map(|w| w.as_str()), Some("(we)"));
+        assert_eq!(a[0].when.as_deref(), Some("(we)"));
         assert!(a[0].rise.is_some());
         let g = &c.buses[1].attrs.internal_power;
         assert_eq!(g.len(), 1);
