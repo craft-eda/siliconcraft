@@ -6,7 +6,8 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
-use sc_core::id::{LibCellId, PinId};
+use sc_core::id::{LibCellId, ModuleId, NetId, PinId};
+use sc_db::Design;
 
 use super::family::{CloneEdit, Edit};
 use super::moves::{MoveEnv, Target, ranked_sinks, swappable};
@@ -51,6 +52,16 @@ pub fn centroid(driver: Point, loads: &[Point]) -> Point {
     }
 }
 
+/// Whether every pin of `pins` is a pin on `net` of an instance of `module`: the copy and its
+/// net are made in that module, so a load behind a module port or inside a child stays.
+#[must_use]
+pub fn loads_in_module(design: &Design, net: NetId, module: ModuleId, pins: &[PinId]) -> bool {
+    pins.iter().all(|&p| {
+        let inst = *design.pins.inst.get(p.raw());
+        *design.pins.net.get(p.raw()) == Some(net) && *design.insts.parent.get(inst.raw()) == module
+    })
+}
+
 /// The edit of the clone of the driver of the stage, or none.
 ///
 /// # Errors
@@ -92,13 +103,9 @@ pub fn generate(env: &MoveEnv<'_>, t: &Target<'_>) -> Result<Option<Edit>, Diagn
     // are made there (as for the split).
     let design = env.design;
     let module = *design.insts.parent.get(s.inst.raw());
-    for &(_, p) in &moved {
-        let inst = *design.pins.inst.get(p.raw());
-        if *design.pins.net.get(p.raw()) != Some(s.net)
-            || *design.insts.parent.get(inst.raw()) != module
-        {
-            return Ok(None);
-        }
+    let pins: Vec<PinId> = moved.iter().map(|&(_, p)| p).collect();
+    if !loads_in_module(design, s.net, module, &pins) {
+        return Ok(None);
     }
     let pts: Vec<Point> = ranked[..half].iter().map(|&(i, _)| s.sinks[i].at).collect();
     Ok(Some(Edit::Clone(CloneEdit {

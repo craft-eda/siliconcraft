@@ -7,6 +7,7 @@
 mod buffers;
 #[path = "../../../sc-synth/tests/shared/case_checks.rs"]
 mod case_checks;
+mod clone_filter;
 mod common;
 #[path = "../support/datapath_host.rs"]
 #[allow(
