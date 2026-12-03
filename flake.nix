@@ -87,6 +87,8 @@
         sc-slang-worker = pkgs.callPackage ./workers/slang {
           slang = self.packages.${pkgs.stdenv.hostPlatform.system}.slang;
         };
+        # GHDL 6.0.0 worker (GPL-2.0+, separate process, never linked into Rust).
+        sc-ghdl-worker = pkgs.callPackage ./workers/ghdl { };
         # The equivalence check tools, run as processes: certifaiger with CaDiCaL and lrat-trim
         # (checked certificates) and the manifest `SC_EQUIV_TOOLS` of them and the slang driver.
         lrat-trim = pkgs.callPackage ./nix/lrat-trim.nix { };
@@ -99,9 +101,10 @@
           lrat-trim = self.packages.${pkgs.stdenv.hostPlatform.system}.lrat-trim;
           ric3 = self.packages.${pkgs.stdenv.hostPlatform.system}.ric3;
         };
-        # The manifest of the pinned workers: the slang worker and `yosys-abc` of the Yosys pin.
+        # The manifest of the pinned workers: the slang worker, the GHDL worker and `yosys-abc`.
         sc-workers = pkgs.callPackage ./nix/sc-workers.nix {
           sc-slang-worker = self.packages.${pkgs.stdenv.hostPlatform.system}.sc-slang-worker;
+          sc-ghdl-worker = self.packages.${pkgs.stdenv.hostPlatform.system}.sc-ghdl-worker;
           yosys = self.packages.${pkgs.stdenv.hostPlatform.system}.yosys;
         };
       });

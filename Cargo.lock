@@ -5516,6 +5516,7 @@ dependencies = [
  "sc-core",
  "sc-db",
  "sc-frontend",
+ "sc-ghdl",
  "sc-kernel",
  "sc-slang",
  "sc-word",
@@ -5534,6 +5535,17 @@ dependencies = [
  "sc-api",
  "sc-format",
  "sc-testdata",
+]
+
+[[package]]
+name = "sc-ghdl"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-worker",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

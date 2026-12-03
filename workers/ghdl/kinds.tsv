@@ -1,0 +1,337 @@
+enum	kind	context	name	schema
+Iir_Kind	iir_kind_above_attribute	attribute	signal timing attribute	no
+Iir_Kind	iir_kind_absolute_operator	expression	miscellaneous operator	yes
+Iir_Kind	iir_kind_absolute_pathname	expression	external name	no
+Iir_Kind	iir_kind_access_subtype_definition	type	access type	no
+Iir_Kind	iir_kind_access_type_definition	type	access type	no
+Iir_Kind	iir_kind_across_attribute	type	nature type	no
+Iir_Kind	iir_kind_across_quantity_declaration	declaration	quantity or terminal declaration	no
+Iir_Kind	iir_kind_active_attribute	attribute	signal timing attribute	no
+Iir_Kind	iir_kind_addition_operator	expression	adding operator	yes
+Iir_Kind	iir_kind_aggregate	expression	aggregate	yes
+Iir_Kind	iir_kind_aggregate_info	expression	aggregate	yes
+Iir_Kind	iir_kind_allocator_by_expression	expression	allocator	no
+Iir_Kind	iir_kind_allocator_by_subtype	expression	allocator	no
+Iir_Kind	iir_kind_and_operator	expression	logical operator	yes
+Iir_Kind	iir_kind_anonymous_type_declaration	type	subtype declaration	yes
+Iir_Kind	iir_kind_architecture_body	hierarchy	architecture body	yes
+Iir_Kind	iir_kind_array_element_resolution	type	resolution function	yes
+Iir_Kind	iir_kind_array_mode_view_element	hierarchy	port clause	yes
+Iir_Kind	iir_kind_array_mode_view_indication	hierarchy	port clause	yes
+Iir_Kind	iir_kind_array_nature_definition	type	nature type	no
+Iir_Kind	iir_kind_array_subnature_definition	type	nature type	no
+Iir_Kind	iir_kind_array_subtype_definition	type	array type	yes
+Iir_Kind	iir_kind_array_type_definition	type	array type	yes
+Iir_Kind	iir_kind_ascending_array_attribute	attribute	array and range attribute	yes
+Iir_Kind	iir_kind_ascending_type_attribute	attribute	type attribute	yes
+Iir_Kind	iir_kind_assertion_statement	statement	assertion statement	no
+Iir_Kind	iir_kind_association_element_by_expression	hierarchy	port clause	yes
+Iir_Kind	iir_kind_association_element_by_individual	hierarchy	port clause	yes
+Iir_Kind	iir_kind_association_element_by_name	hierarchy	port clause	yes
+Iir_Kind	iir_kind_association_element_open	hierarchy	port clause	yes
+Iir_Kind	iir_kind_association_element_package	library	package instantiation	yes
+Iir_Kind	iir_kind_association_element_subprogram	declaration	subprogram instantiation	yes
+Iir_Kind	iir_kind_association_element_terminal	declaration	quantity or terminal declaration	no
+Iir_Kind	iir_kind_association_element_type	hierarchy	generic clause	yes
+Iir_Kind	iir_kind_attribute_declaration	declaration	attribute declaration	no
+Iir_Kind	iir_kind_attribute_implicit_declaration	declaration	attribute declaration	no
+Iir_Kind	iir_kind_attribute_name	declaration	attribute specification	no
+Iir_Kind	iir_kind_attribute_specification	declaration	attribute specification	no
+Iir_Kind	iir_kind_attribute_value	declaration	attribute specification	no
+Iir_Kind	iir_kind_base_attribute	attribute	type attribute	yes
+Iir_Kind	iir_kind_behavior_attribute	attribute	name path attribute	no
+Iir_Kind	iir_kind_binding_indication	hierarchy	component instantiation	yes
+Iir_Kind	iir_kind_block_configuration	hierarchy	configuration declaration	no
+Iir_Kind	iir_kind_block_header	concurrent	block statement	yes
+Iir_Kind	iir_kind_block_statement	concurrent	block statement	yes
+Iir_Kind	iir_kind_box_name	hierarchy	generic clause	yes
+Iir_Kind	iir_kind_break_element	statement	break statement	no
+Iir_Kind	iir_kind_break_statement	statement	break statement	no
+Iir_Kind	iir_kind_case_generate_statement	concurrent	case generate	yes
+Iir_Kind	iir_kind_case_statement	statement	case statement	yes
+Iir_Kind	iir_kind_character_literal	lexical	character literal	yes
+Iir_Kind	iir_kind_choice_by_expression	statement	case statement	yes
+Iir_Kind	iir_kind_choice_by_name	expression	aggregate	yes
+Iir_Kind	iir_kind_choice_by_none	expression	aggregate	yes
+Iir_Kind	iir_kind_choice_by_others	expression	aggregate	yes
+Iir_Kind	iir_kind_choice_by_range	statement	case statement	yes
+Iir_Kind	iir_kind_component_configuration	hierarchy	configuration declaration	no
+Iir_Kind	iir_kind_component_declaration	hierarchy	component declaration	yes
+Iir_Kind	iir_kind_component_instantiation_statement	hierarchy	component instantiation	yes
+Iir_Kind	iir_kind_concatenation_operator	expression	concatenation operator	yes
+Iir_Kind	iir_kind_concurrent_assertion_statement	concurrent	concurrent assertion	no
+Iir_Kind	iir_kind_concurrent_break_statement	statement	break statement	no
+Iir_Kind	iir_kind_concurrent_conditional_signal_assignment	concurrent	concurrent conditional assignment	yes
+Iir_Kind	iir_kind_concurrent_procedure_call_statement	concurrent	concurrent procedure call	yes
+Iir_Kind	iir_kind_concurrent_selected_signal_assignment	concurrent	concurrent selected assignment	yes
+Iir_Kind	iir_kind_concurrent_simple_signal_assignment	concurrent	concurrent signal assignment	yes
+Iir_Kind	iir_kind_condition_operator	expression	condition operator	yes
+Iir_Kind	iir_kind_conditional_expression	statement	conditional assignment	yes
+Iir_Kind	iir_kind_conditional_signal_assignment_statement	statement	conditional assignment	yes
+Iir_Kind	iir_kind_conditional_variable_assignment_statement	statement	conditional assignment	yes
+Iir_Kind	iir_kind_conditional_waveform	concurrent	concurrent conditional assignment	yes
+Iir_Kind	iir_kind_configuration_declaration	hierarchy	configuration declaration	no
+Iir_Kind	iir_kind_configuration_specification	hierarchy	configuration specification	no
+Iir_Kind	iir_kind_constant_declaration	declaration	constant declaration	yes
+Iir_Kind	iir_kind_context_declaration	library	context declaration	yes
+Iir_Kind	iir_kind_context_reference	library	context reference	yes
+Iir_Kind	iir_kind_converse_attribute	hierarchy	port clause	yes
+Iir_Kind	iir_kind_delayed_attribute	attribute	signal timing attribute	no
+Iir_Kind	iir_kind_dereference	expression	dereference	no
+Iir_Kind	iir_kind_design_file	library	library clause	yes
+Iir_Kind	iir_kind_design_unit	library	library clause	yes
+Iir_Kind	iir_kind_disconnection_specification	declaration	disconnection specification	no
+Iir_Kind	iir_kind_division_operator	expression	multiplying operator	yes
+Iir_Kind	iir_kind_dot_attribute	type	nature type	no
+Iir_Kind	iir_kind_driving_attribute	attribute	signal timing attribute	no
+Iir_Kind	iir_kind_driving_value_attribute	attribute	signal timing attribute	no
+Iir_Kind	iir_kind_element_attribute	attribute	type attribute	yes
+Iir_Kind	iir_kind_element_declaration	type	record type	yes
+Iir_Kind	iir_kind_elsif	statement	if statement	yes
+Iir_Kind	iir_kind_entity_aspect_configuration	hierarchy	configuration declaration	no
+Iir_Kind	iir_kind_entity_aspect_entity	hierarchy	direct entity instantiation	yes
+Iir_Kind	iir_kind_entity_aspect_open	hierarchy	component instantiation	yes
+Iir_Kind	iir_kind_entity_class	declaration	attribute specification	no
+Iir_Kind	iir_kind_entity_declaration	hierarchy	entity declaration	yes
+Iir_Kind	iir_kind_enumeration_literal	type	enumeration type	yes
+Iir_Kind	iir_kind_enumeration_subtype_definition	type	enumeration type	yes
+Iir_Kind	iir_kind_enumeration_type_definition	type	enumeration type	yes
+Iir_Kind	iir_kind_equality_operator	expression	relational operator	yes
+Iir_Kind	iir_kind_error	lexical	basic identifier	yes
+Iir_Kind	iir_kind_event_attribute	attribute	event attribute	yes
+Iir_Kind	iir_kind_exit_statement	statement	exit statement	yes
+Iir_Kind	iir_kind_exponentiation_operator	expression	miscellaneous operator	yes
+Iir_Kind	iir_kind_external_constant_name	expression	external name	no
+Iir_Kind	iir_kind_external_signal_name	expression	external name	no
+Iir_Kind	iir_kind_external_variable_name	expression	external name	no
+Iir_Kind	iir_kind_file_declaration	declaration	file declaration	no
+Iir_Kind	iir_kind_file_subtype_definition	type	file type	no
+Iir_Kind	iir_kind_file_type_definition	type	file type	no
+Iir_Kind	iir_kind_floating_point_literal	type	floating type	no
+Iir_Kind	iir_kind_floating_subtype_definition	type	floating type	no
+Iir_Kind	iir_kind_floating_type_definition	type	floating type	no
+Iir_Kind	iir_kind_for_generate_statement	concurrent	for generate	yes
+Iir_Kind	iir_kind_for_loop_statement	statement	for loop	yes
+Iir_Kind	iir_kind_foreign_module	declaration	impure or foreign subprogram	no
+Iir_Kind	iir_kind_foreign_vector_type_definition	type	array type	yes
+Iir_Kind	iir_kind_free_quantity_declaration	declaration	quantity or terminal declaration	no
+Iir_Kind	iir_kind_function_body	declaration	subprogram body	yes
+Iir_Kind	iir_kind_function_call	expression	function call	yes
+Iir_Kind	iir_kind_function_declaration	declaration	subprogram declaration	yes
+Iir_Kind	iir_kind_function_instantiation_declaration	declaration	subprogram instantiation	yes
+Iir_Kind	iir_kind_generate_statement_body	concurrent	for generate	yes
+Iir_Kind	iir_kind_greater_than_operator	expression	relational operator	yes
+Iir_Kind	iir_kind_greater_than_or_equal_operator	expression	relational operator	yes
+Iir_Kind	iir_kind_group_declaration	declaration	group declaration	no
+Iir_Kind	iir_kind_group_template_declaration	declaration	group declaration	no
+Iir_Kind	iir_kind_guard_signal_declaration	concurrent	guarded block	no
+Iir_Kind	iir_kind_high_array_attribute	attribute	array and range attribute	yes
+Iir_Kind	iir_kind_high_type_attribute	attribute	type attribute	yes
+Iir_Kind	iir_kind_identity_operator	expression	sign operator	yes
+Iir_Kind	iir_kind_if_generate_else_clause	concurrent	if generate	yes
+Iir_Kind	iir_kind_if_generate_statement	concurrent	if generate	yes
+Iir_Kind	iir_kind_if_statement	statement	if statement	yes
+Iir_Kind	iir_kind_image_attribute	attribute	image and value attribute	no
+Iir_Kind	iir_kind_implicit_condition_operator	expression	condition operator	yes
+Iir_Kind	iir_kind_implicit_dereference	expression	dereference	no
+Iir_Kind	iir_kind_incomplete_type_definition	type	access type	no
+Iir_Kind	iir_kind_indexed_name	expression	indexed name	yes
+Iir_Kind	iir_kind_inequality_operator	expression	relational operator	yes
+Iir_Kind	iir_kind_instance_name_attribute	attribute	name path attribute	no
+Iir_Kind	iir_kind_integ_attribute	type	nature type	no
+Iir_Kind	iir_kind_integer_literal	lexical	abstract literal	yes
+Iir_Kind	iir_kind_integer_subtype_definition	type	integer type	yes
+Iir_Kind	iir_kind_integer_type_definition	type	integer type	yes
+Iir_Kind	iir_kind_interface_constant_declaration	hierarchy	generic clause	yes
+Iir_Kind	iir_kind_interface_file_declaration	declaration	file declaration	no
+Iir_Kind	iir_kind_interface_function_declaration	declaration	subprogram declaration	yes
+Iir_Kind	iir_kind_interface_package_declaration	library	package instantiation	yes
+Iir_Kind	iir_kind_interface_procedure_declaration	declaration	subprogram declaration	yes
+Iir_Kind	iir_kind_interface_quantity_declaration	declaration	quantity or terminal declaration	no
+Iir_Kind	iir_kind_interface_signal_declaration	hierarchy	port clause	yes
+Iir_Kind	iir_kind_interface_terminal_declaration	declaration	quantity or terminal declaration	no
+Iir_Kind	iir_kind_interface_type_declaration	hierarchy	generic clause	yes
+Iir_Kind	iir_kind_interface_type_definition	hierarchy	generic clause	yes
+Iir_Kind	iir_kind_interface_variable_declaration	declaration	variable declaration	yes
+Iir_Kind	iir_kind_interface_view_declaration	hierarchy	port clause	yes
+Iir_Kind	iir_kind_iterator_declaration	statement	for loop	yes
+Iir_Kind	iir_kind_last_active_attribute	attribute	signal timing attribute	no
+Iir_Kind	iir_kind_last_event_attribute	attribute	signal timing attribute	no
+Iir_Kind	iir_kind_last_value_attribute	attribute	signal timing attribute	no
+Iir_Kind	iir_kind_left_array_attribute	attribute	array and range attribute	yes
+Iir_Kind	iir_kind_left_type_attribute	attribute	type attribute	yes
+Iir_Kind	iir_kind_leftof_attribute	attribute	type attribute	yes
+Iir_Kind	iir_kind_length_array_attribute	attribute	array and range attribute	yes
+Iir_Kind	iir_kind_less_than_operator	expression	relational operator	yes
+Iir_Kind	iir_kind_less_than_or_equal_operator	expression	relational operator	yes
+Iir_Kind	iir_kind_library_clause	library	library clause	yes
+Iir_Kind	iir_kind_library_declaration	library	library clause	yes
+Iir_Kind	iir_kind_low_array_attribute	attribute	array and range attribute	yes
+Iir_Kind	iir_kind_low_type_attribute	attribute	type attribute	yes
+Iir_Kind	iir_kind_ltf_attribute	type	nature type	no
+Iir_Kind	iir_kind_match_equality_operator	expression	matching relational operator	yes
+Iir_Kind	iir_kind_match_greater_than_operator	expression	matching relational operator	yes
+Iir_Kind	iir_kind_match_greater_than_or_equal_operator	expression	matching relational operator	yes
+Iir_Kind	iir_kind_match_inequality_operator	expression	matching relational operator	yes
+Iir_Kind	iir_kind_match_less_than_operator	expression	matching relational operator	yes
+Iir_Kind	iir_kind_match_less_than_or_equal_operator	expression	matching relational operator	yes
+Iir_Kind	iir_kind_mode_view_declaration	hierarchy	port clause	yes
+Iir_Kind	iir_kind_modulus_operator	expression	multiplying operator	yes
+Iir_Kind	iir_kind_multiplication_operator	expression	multiplying operator	yes
+Iir_Kind	iir_kind_nand_operator	expression	logical operator	yes
+Iir_Kind	iir_kind_nature_declaration	type	nature type	no
+Iir_Kind	iir_kind_nature_element_declaration	type	nature type	no
+Iir_Kind	iir_kind_nature_reference_attribute	type	nature type	no
+Iir_Kind	iir_kind_negation_operator	expression	sign operator	yes
+Iir_Kind	iir_kind_next_statement	statement	next statement	yes
+Iir_Kind	iir_kind_noise_quantity_declaration	declaration	quantity or terminal declaration	no
+Iir_Kind	iir_kind_non_object_alias_declaration	declaration	alias declaration	yes
+Iir_Kind	iir_kind_nor_operator	expression	logical operator	yes
+Iir_Kind	iir_kind_not_operator	expression	logical operator	yes
+Iir_Kind	iir_kind_null_literal	type	access type	no
+Iir_Kind	iir_kind_null_statement	statement	null statement	yes
+Iir_Kind	iir_kind_object_alias_declaration	declaration	alias declaration	yes
+Iir_Kind	iir_kind_operator_symbol	lexical	string literal	yes
+Iir_Kind	iir_kind_or_operator	expression	logical operator	yes
+Iir_Kind	iir_kind_overflow_literal	lexical	abstract literal	yes
+Iir_Kind	iir_kind_overload_list	lexical	basic identifier	yes
+Iir_Kind	iir_kind_package_body	library	package body	yes
+Iir_Kind	iir_kind_package_declaration	library	package declaration	yes
+Iir_Kind	iir_kind_package_header	library	package declaration	yes
+Iir_Kind	iir_kind_package_instantiation_body	library	package instantiation	yes
+Iir_Kind	iir_kind_package_instantiation_declaration	library	package instantiation	yes
+Iir_Kind	iir_kind_package_pathname	expression	external name	no
+Iir_Kind	iir_kind_parenthesis_expression	expression	qualified expression	yes
+Iir_Kind	iir_kind_parenthesis_name	expression	indexed name	yes
+Iir_Kind	iir_kind_path_name_attribute	attribute	name path attribute	no
+Iir_Kind	iir_kind_pathname_element	expression	external name	no
+Iir_Kind	iir_kind_physical_fp_literal	type	physical type	no
+Iir_Kind	iir_kind_physical_int_literal	type	physical type	no
+Iir_Kind	iir_kind_physical_subtype_definition	type	physical type	no
+Iir_Kind	iir_kind_physical_type_definition	type	physical type	no
+Iir_Kind	iir_kind_pos_attribute	attribute	type attribute	yes
+Iir_Kind	iir_kind_pred_attribute	attribute	type attribute	yes
+Iir_Kind	iir_kind_procedure_body	declaration	subprogram body	yes
+Iir_Kind	iir_kind_procedure_call	statement	procedure call	yes
+Iir_Kind	iir_kind_procedure_call_statement	statement	procedure call	yes
+Iir_Kind	iir_kind_procedure_declaration	declaration	subprogram declaration	yes
+Iir_Kind	iir_kind_procedure_instantiation_declaration	declaration	subprogram instantiation	yes
+Iir_Kind	iir_kind_process_statement	concurrent	process statement	yes
+Iir_Kind	iir_kind_protected_type_body	type	protected type	no
+Iir_Kind	iir_kind_protected_type_declaration	type	protected type	no
+Iir_Kind	iir_kind_psl_assert_directive	verification	psl directive	no
+Iir_Kind	iir_kind_psl_assume_directive	verification	psl directive	no
+Iir_Kind	iir_kind_psl_boolean_parameter	verification	psl directive	no
+Iir_Kind	iir_kind_psl_cover_directive	verification	psl directive	no
+Iir_Kind	iir_kind_psl_declaration	verification	psl directive	no
+Iir_Kind	iir_kind_psl_default_clock	verification	psl directive	no
+Iir_Kind	iir_kind_psl_endpoint_declaration	verification	psl directive	no
+Iir_Kind	iir_kind_psl_expression	verification	psl directive	no
+Iir_Kind	iir_kind_psl_fell	verification	psl directive	no
+Iir_Kind	iir_kind_psl_hierarchical_name	verification	psl directive	no
+Iir_Kind	iir_kind_psl_inherit_spec	verification	psl directive	no
+Iir_Kind	iir_kind_psl_onehot	verification	psl directive	no
+Iir_Kind	iir_kind_psl_onehot0	verification	psl directive	no
+Iir_Kind	iir_kind_psl_prev	verification	psl directive	no
+Iir_Kind	iir_kind_psl_restrict_directive	verification	psl directive	no
+Iir_Kind	iir_kind_psl_rose	verification	psl directive	no
+Iir_Kind	iir_kind_psl_stable	verification	psl directive	no
+Iir_Kind	iir_kind_qualified_expression	expression	qualified expression	yes
+Iir_Kind	iir_kind_quantity_delayed_attribute	type	nature type	no
+Iir_Kind	iir_kind_quantity_slew_attribute	type	nature type	no
+Iir_Kind	iir_kind_quiet_attribute	attribute	signal timing attribute	no
+Iir_Kind	iir_kind_ramp_attribute	type	nature type	no
+Iir_Kind	iir_kind_range_array_attribute	attribute	array and range attribute	yes
+Iir_Kind	iir_kind_range_expression	type	integer type	yes
+Iir_Kind	iir_kind_record_element_constraint	type	record type	yes
+Iir_Kind	iir_kind_record_element_resolution	type	resolution function	yes
+Iir_Kind	iir_kind_record_mode_view_element	hierarchy	port clause	yes
+Iir_Kind	iir_kind_record_mode_view_indication	hierarchy	port clause	yes
+Iir_Kind	iir_kind_record_nature_definition	type	nature type	no
+Iir_Kind	iir_kind_record_resolution	type	resolution function	yes
+Iir_Kind	iir_kind_record_subtype_definition	type	record type	yes
+Iir_Kind	iir_kind_record_type_definition	type	record type	yes
+Iir_Kind	iir_kind_reduction_and_operator	expression	logical operator	yes
+Iir_Kind	iir_kind_reduction_nand_operator	expression	logical operator	yes
+Iir_Kind	iir_kind_reduction_nor_operator	expression	logical operator	yes
+Iir_Kind	iir_kind_reduction_or_operator	expression	logical operator	yes
+Iir_Kind	iir_kind_reduction_xnor_operator	expression	logical operator	yes
+Iir_Kind	iir_kind_reduction_xor_operator	expression	logical operator	yes
+Iir_Kind	iir_kind_reference_name	lexical	basic identifier	yes
+Iir_Kind	iir_kind_relative_pathname	expression	external name	no
+Iir_Kind	iir_kind_remainder_operator	expression	multiplying operator	yes
+Iir_Kind	iir_kind_report_statement	statement	report statement	no
+Iir_Kind	iir_kind_return_statement	statement	return statement	yes
+Iir_Kind	iir_kind_reverse_range_array_attribute	attribute	array and range attribute	yes
+Iir_Kind	iir_kind_right_array_attribute	attribute	array and range attribute	yes
+Iir_Kind	iir_kind_right_type_attribute	attribute	type attribute	yes
+Iir_Kind	iir_kind_rightof_attribute	attribute	type attribute	yes
+Iir_Kind	iir_kind_rol_operator	expression	shift operator	yes
+Iir_Kind	iir_kind_ror_operator	expression	shift operator	yes
+Iir_Kind	iir_kind_scalar_nature_definition	type	nature type	no
+Iir_Kind	iir_kind_selected_by_all_name	library	use clause	yes
+Iir_Kind	iir_kind_selected_element	expression	selected name	yes
+Iir_Kind	iir_kind_selected_name	expression	selected name	yes
+Iir_Kind	iir_kind_selected_variable_assignment_statement	statement	selected assignment	yes
+Iir_Kind	iir_kind_selected_waveform_assignment_statement	statement	selected assignment	yes
+Iir_Kind	iir_kind_sensitized_process_statement	concurrent	process statement	yes
+Iir_Kind	iir_kind_signal_declaration	declaration	signal declaration	yes
+Iir_Kind	iir_kind_signal_force_assignment_statement	statement	force or release	no
+Iir_Kind	iir_kind_signal_release_assignment_statement	statement	force or release	no
+Iir_Kind	iir_kind_signal_slew_attribute	type	nature type	no
+Iir_Kind	iir_kind_signature	declaration	subprogram declaration	yes
+Iir_Kind	iir_kind_simple_aggregate	expression	aggregate	yes
+Iir_Kind	iir_kind_simple_mode_view_element	hierarchy	port clause	yes
+Iir_Kind	iir_kind_simple_name	lexical	basic identifier	yes
+Iir_Kind	iir_kind_simple_name_attribute	attribute	name path attribute	no
+Iir_Kind	iir_kind_simple_signal_assignment_statement	statement	signal assignment	yes
+Iir_Kind	iir_kind_simple_simultaneous_statement	concurrent	simultaneous statement	no
+Iir_Kind	iir_kind_simultaneous_case_statement	concurrent	simultaneous statement	no
+Iir_Kind	iir_kind_simultaneous_elsif	concurrent	simultaneous statement	no
+Iir_Kind	iir_kind_simultaneous_if_statement	concurrent	simultaneous statement	no
+Iir_Kind	iir_kind_simultaneous_null_statement	concurrent	simultaneous statement	no
+Iir_Kind	iir_kind_simultaneous_procedural_statement	concurrent	simultaneous statement	no
+Iir_Kind	iir_kind_sla_operator	expression	shift operator	yes
+Iir_Kind	iir_kind_slice_name	expression	slice name	yes
+Iir_Kind	iir_kind_sll_operator	expression	shift operator	yes
+Iir_Kind	iir_kind_spectrum_quantity_declaration	declaration	quantity or terminal declaration	no
+Iir_Kind	iir_kind_sra_operator	expression	shift operator	yes
+Iir_Kind	iir_kind_srl_operator	expression	shift operator	yes
+Iir_Kind	iir_kind_stable_attribute	attribute	signal timing attribute	no
+Iir_Kind	iir_kind_step_limit_specification	concurrent	simultaneous statement	no
+Iir_Kind	iir_kind_string_literal8	lexical	string literal	yes
+Iir_Kind	iir_kind_structure_attribute	attribute	name path attribute	no
+Iir_Kind	iir_kind_subnature_declaration	type	nature type	no
+Iir_Kind	iir_kind_subprogram_instantiation_body	declaration	subprogram instantiation	yes
+Iir_Kind	iir_kind_substraction_operator	expression	adding operator	yes
+Iir_Kind	iir_kind_subtype_attribute	attribute	type attribute	yes
+Iir_Kind	iir_kind_subtype_declaration	type	subtype declaration	yes
+Iir_Kind	iir_kind_subtype_definition	type	subtype declaration	yes
+Iir_Kind	iir_kind_succ_attribute	attribute	type attribute	yes
+Iir_Kind	iir_kind_suspend_state_declaration	statement	wait statement	no
+Iir_Kind	iir_kind_suspend_state_statement	statement	wait statement	no
+Iir_Kind	iir_kind_terminal_declaration	declaration	quantity or terminal declaration	no
+Iir_Kind	iir_kind_through_attribute	type	nature type	no
+Iir_Kind	iir_kind_through_quantity_declaration	declaration	quantity or terminal declaration	no
+Iir_Kind	iir_kind_transaction_attribute	attribute	signal timing attribute	no
+Iir_Kind	iir_kind_type_conversion	expression	type conversion	yes
+Iir_Kind	iir_kind_type_declaration	type	subtype declaration	yes
+Iir_Kind	iir_kind_unaffected_waveform	statement	signal assignment	yes
+Iir_Kind	iir_kind_unit_declaration	type	physical type	no
+Iir_Kind	iir_kind_unused	lexical	white space	yes
+Iir_Kind	iir_kind_use_clause	library	use clause	yes
+Iir_Kind	iir_kind_val_attribute	attribute	type attribute	yes
+Iir_Kind	iir_kind_value_attribute	attribute	image and value attribute	no
+Iir_Kind	iir_kind_variable_assignment_statement	statement	variable assignment	yes
+Iir_Kind	iir_kind_variable_declaration	declaration	variable declaration	yes
+Iir_Kind	iir_kind_vmode_declaration	verification	psl directive	no
+Iir_Kind	iir_kind_vprop_declaration	verification	psl directive	no
+Iir_Kind	iir_kind_vunit_declaration	verification	psl directive	no
+Iir_Kind	iir_kind_wait_statement	statement	wait statement	no
+Iir_Kind	iir_kind_waveform_element	statement	signal assignment	yes
+Iir_Kind	iir_kind_while_loop_statement	statement	while loop	yes
+Iir_Kind	iir_kind_wildcard_type_definition	type	subtype declaration	yes
+Iir_Kind	iir_kind_xnor_operator	expression	logical operator	yes
+Iir_Kind	iir_kind_xor_operator	expression	logical operator	yes
+Iir_Kind	iir_kind_zoh_attribute	type	nature type	no
+Iir_Kind	iir_kind_ztf_attribute	type	nature type	no
