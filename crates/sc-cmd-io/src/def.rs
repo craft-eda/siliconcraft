@@ -27,6 +27,22 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 pub(crate) struct ReadDefParams {
     /// The DEF file.
     pub def: String,
+    /// What to do when a net of the file has other connections than the netlist net of its
+    /// name (annotate mode). `error` (default) fails with `DEF0104`; `file` takes the
+    /// connections of the file and warns with `DEF0144`.
+    #[serde(default)]
+    pub net_conflict: NetConflict,
+}
+
+/// Which file decides when the nets of a DEF file and of the netlist disagree.
+#[derive(Debug, Default, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NetConflict {
+    /// The read fails (`DEF0104`).
+    #[default]
+    Error,
+    /// The connections of the DEF file win (`DEF0144`).
+    File,
 }
 
 /// The output of `io.read_def` and `io.read_placed_def`.
@@ -139,7 +155,7 @@ params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
                 ),
             ]})
             .with_see_also(&["io.read_placed_def", "io.write_def", "floorplan.init"])
-            .with_diagnostics(&["DEF0001", "DEF0101", "DEF0102", "DEF0103", "DEF0104", "DEF0106", "DEF0107", "DEF0113", "DEF0121"])
+            .with_diagnostics(&["DEF0001", "DEF0101", "DEF0102", "DEF0103", "DEF0104", "DEF0144", "DEF0106", "DEF0107", "DEF0113", "DEF0121"])
             .with_undoable(true)
             .with_facts(
                 &[Fact::Library],
@@ -159,6 +175,7 @@ params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
         };
         let opts = LoadOptions {
             require_placed: self.placed,
+            file_nets_win: matches!(p.net_conflict, NetConflict::File),
         };
         let mut t = ctx.db.begin();
         match def_io::load(&model, opts, &mut t) {

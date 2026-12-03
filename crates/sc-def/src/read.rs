@@ -128,6 +128,10 @@ fn name_bit(raw: &[u8], bits: (char, char)) -> Result<NameBit, ()> {
         while j > 0 && chars[j - 1].is_ascii_digit() && !esc[j - 1] {
             j -= 1;
         }
+        // An optional minus sign: a Verilog range such as `[0:-1]` has the bit -1.
+        if j < n - 1 && j >= 1 && chars[j - 1] == b'-' && !esc[j - 1] {
+            j -= 1;
+        }
         if j < n - 1 && j >= 2 && chars[j - 1] == open && !esc[j - 1] {
             let digits = std::str::from_utf8(&chars[j..n - 1]).map_err(|_| ())?;
             let bit: i32 = digits.parse().map_err(|_| ())?;
@@ -2450,6 +2454,32 @@ END GROUPS
         assert!(d.nets.is_none());
         let (d, _) = ok(&def("NETS 0 ;\nEND NETS\n"));
         assert_eq!(d.nets.map(|n| n.len()), Some(0));
+    }
+
+    /// A Verilog range such as `[0:-1]` has the bit -1, and a DEF net of it is `n[-1]`: the
+    /// bit takes an optional minus sign.
+    #[test]
+    fn a_negative_bus_bit_is_a_bit() {
+        let (d, _) = ok(&def(
+            "NETS 3 ;\n - a[-1] ( PIN a[-1] ) ;\n - b[-] ;\n - c[--1] ;\nEND NETS\n",
+        ));
+        let n = d.nets.unwrap();
+        assert_eq!(
+            (n[0].name.value.name.as_str(), n[0].name.value.bit),
+            ("a", Some(-1))
+        );
+        assert!(
+            matches!(&n[0].conns[0], NetConn::Pin(p) if p.value.name == "a" && p.value.bit == Some(-1))
+        );
+        // A sign without digits, or two signs, is part of the name.
+        assert_eq!(
+            (n[1].name.value.name.as_str(), n[1].name.value.bit),
+            ("b[-]", None)
+        );
+        assert_eq!(
+            (n[2].name.value.name.as_str(), n[2].name.value.bit),
+            ("c[--1]", None)
+        );
     }
 
     #[test]

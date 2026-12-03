@@ -81,6 +81,9 @@ pub const DEF0142: Code = Code::error("DEF0142");
 /// A net of the file that the netlist knows under another name (note, folded).
 pub const DEF0143: Code = Code::note("DEF0143");
 
+/// A net of the file whose connections differ from the netlist takes the file's (warning, folded).
+pub const DEF0144: Code = Code::warning("DEF0144");
+
 /// A DEF `VIAS` entry that the database cannot hold.
 pub const DEF0139: Code = Code::error("DEF0139");
 
@@ -708,6 +711,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "In annotate mode a net of the file has no net of its name in the netlist, and exactly one netlist net has the same connections: the netlist names that net differently, for example a net that a Verilog `assign` joins to a port. The file net is matched to that net, and its wiring is loaded on it. One note, with a count. Severity: note.",
     },
     CodeInfo {
+        code: DEF0144,
+        summary: "DEF net takes its connections from the file",
+        explanation: "In annotate mode with `net_conflict = \"file\"` (the file wins), a net of the file has other connections than the netlist net of its name. Each connection the file has and the netlist net lacks moves to the net, so the file is the connectivity of the design, as when a flow reads the DEF into a database without linking the netlist. A connection that only the netlist has stays where the file's other nets leave it. A connection the netlist has no counterpart for (an unknown component or pin) is still `DEF0104`. One warning, with a count; list the nets with the default `net_conflict = \"error\"`. Severity: warning.",
+    },
+    CodeInfo {
         code: DEF0139,
         summary: "DEF via definition that cannot be stored",
         explanation: "A `VIAS` entry has shapes on other than three layers, layers that are not a cut layer between two routing or masterslice layers, a name that is given twice or that a via of the library set has, or a value the database rejects. The message names the via. Severity: error.",
@@ -1249,6 +1257,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 143);
+        assert_eq!(CODES.len(), 144);
     }
 }

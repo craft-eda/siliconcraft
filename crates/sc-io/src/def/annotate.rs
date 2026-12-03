@@ -17,7 +17,7 @@ use sc_db::{Design, MasterRef, PlaceStatus, PortDir};
 use crate::Span;
 use crate::codes::{
     DEF0102, DEF0103, DEF0104, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123, DEF0128,
-    DEF0129, DEF0130, DEF0131, DEF0143,
+    DEF0129, DEF0130, DEF0131, DEF0143, DEF0144,
 };
 use crate::def::load::{Bail, DefSummary, Loader, Mode, NetKey, Plan, Step, count, key};
 use crate::def::model::{DefDir, NameBit, NetConn, NetUse, Placement};
@@ -43,7 +43,7 @@ pub(super) struct Annotation {
 
 /// One connection of a file net, resolved against the netlist.
 #[derive(Clone, PartialEq, Eq, Hash)]
-enum Conn {
+pub(super) enum Conn {
     Pin(PinId),
     Port(PortId),
     /// A connection the netlist has no counterpart for, as the file writes it.
@@ -532,8 +532,22 @@ impl Loader<'_> {
                 v
             };
             let have_set: HashSet<Conn> = have.into_iter().collect();
-            let only_def = text(&want.difference(&have_set).cloned().collect());
+            let moved: Vec<Conn> = want.difference(&have_set).cloned().collect();
+            let only_def = text(&moved.iter().cloned().collect());
             let only_nl = text(&have_set.difference(&want).cloned().collect());
+            if self.file_nets_win && moved.iter().all(|c| !matches!(c, Conn::Other(_))) {
+                // The file is the connectivity: each connection only the file has moves to
+                // this net; one only the netlist has leaves with the net that takes it.
+                self.moves.extend(moved.into_iter().map(|c| (c, id)));
+                self.note(
+                    DEF0144,
+                    "NETS",
+                    "differs",
+                    n.name.span,
+                    "a net whose connections differ from the netlist takes the connections of the file",
+                );
+                continue;
+            }
             self.net_diff(&n.name.value, n.name.span, "differs", &only_def, &only_nl);
             bad = true;
         }
@@ -648,6 +662,14 @@ impl Loader<'_> {
         let libs = self.libs.clone();
         let ann = plan.ann.as_ref().ok_or(Bail)?;
         self.floorplan(txn)?;
+        for (c, net) in std::mem::take(&mut self.moves) {
+            let r = match c {
+                Conn::Pin(p) => txn.connect(p, Some(net)),
+                Conn::Port(p) => txn.connect_port(p, Some(net)),
+                Conn::Other(_) => continue,
+            };
+            self.db(r, def.design.span)?;
+        }
         let mut insts = Vec::with_capacity(def.components.len());
         for (i, c) in def.components.iter().enumerate() {
             let existing = ann.comp_inst[i];
@@ -701,7 +723,7 @@ mod tests {
 
     use crate::codes::{
         DEF0102, DEF0103, DEF0104, DEF0112, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123,
-        DEF0126, DEF0128, DEF0129, DEF0130, DEF0143,
+        DEF0126, DEF0128, DEF0129, DEF0130, DEF0143, DEF0144,
     };
     use crate::def::load::tests::{NETLIST, body, codes, db_with_libs, has, opts, parse};
     use crate::def::load::{DefSummary, LoadOptions, Mode, load};
@@ -852,6 +874,49 @@ mod tests {
         assert!(e[0].message.contains("`u1`") && e[0].message.contains("BUF"));
         assert_eq!(has(&e, &DEF0102), 1);
         assert_eq!(has(&e, &DEF0103), 1);
+    }
+
+    /// The port `y` is on `n3` in the file and on `n2` in the netlist.
+    const Y_ON_N3: &str = "COMPONENTS 2 ;\n - u1 BUF ;\n - u2 INV ;\nEND COMPONENTS\nPINS 2 ;\n - a + NET n1 + DIRECTION INPUT ;\n - y + NET n3 + DIRECTION OUTPUT ;\nEND PINS\nNETS 3 ;\n - n1 ( PIN a ) ( u1 A ) ;\n - n2 ( u1 Y ) ( u2 A ) ;\n - n3 ( u2 Y ) ( PIN y ) ;\nEND NETS\n";
+
+    #[test]
+    fn a_net_conflict_is_an_error_unless_the_file_wins() {
+        let e = annotate_err(&body(Y_ON_N3));
+        assert_eq!(codes(&e), ["DEF0104", "DEF0104"]);
+        assert!(e.iter().any(|d| d.payload["net"] == "n2"
+            && d.payload["only_in_netlist"] == serde_json::json!(["PIN y"])));
+        assert!(e.iter().any(|d| d.payload["net"] == "n3"
+            && d.payload["only_in_def"] == serde_json::json!(["PIN y"])));
+
+        let mut db = netlist_db();
+        let win = LoadOptions {
+            file_nets_win: true,
+            ..opts()
+        };
+        let (_, d) = annotate_with(&mut db, &body(Y_ON_N3), win).unwrap();
+        let n = notes(&d, &DEF0144);
+        assert_eq!(n.len(), 1, "{d:#?}");
+        assert_eq!(n[0].payload["count"], 2);
+        assert_eq!(n[0].severity(), sc_api::diag::Severity::Warning);
+        // The port is on n3 now; the pins of n2 are as the file has them.
+        let des = db.snapshot().design;
+        let y = PortId::new(1);
+        let net = des.ports.net_of(y).unwrap();
+        assert_eq!(super::name(&des, *des.nets.name.get(net.raw())), "n3");
+        assert_eq!(has(&d, &DEF0104), 0);
+    }
+
+    #[test]
+    fn a_file_connection_with_no_netlist_counterpart_stays_an_error() {
+        // `u1` has no pin `Z`: that connection has no counterpart, so the net stays an error.
+        let rest = Y_ON_N3.replace("( u2 Y ) ( PIN y )", "( u2 Y ) ( PIN y ) ( u1 Z )");
+        let mut db = netlist_db();
+        let win = LoadOptions {
+            file_nets_win: true,
+            ..opts()
+        };
+        let e = annotate_with(&mut db, &body(&rest), win).err().unwrap();
+        assert_eq!(has(&e, &DEF0104), 1, "{e:#?}");
     }
 
     #[test]
@@ -1282,6 +1347,7 @@ mod tests {
     fn annotate_require_placed_checks_every_instance() {
         let placed = LoadOptions {
             require_placed: true,
+            file_nets_win: false,
         };
         let mut db = netlist_db();
         // u2 is missing from COMPONENTS: the annotate half of DEF0111.

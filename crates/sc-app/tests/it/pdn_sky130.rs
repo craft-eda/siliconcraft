@@ -220,6 +220,7 @@ fn reload(d: &Design, text: &str) -> Db {
         &parsed,
         LoadOptions {
             require_placed: true,
+            file_nets_win: false,
         },
         &mut txn,
     )

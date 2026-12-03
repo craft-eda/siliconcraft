@@ -42,6 +42,11 @@ pub(super) const MAX_GROUP_WORK: u64 = 1 << 32;
 pub struct LoadOptions {
     /// Every instance of the top module must be placed after the load (`DEF0111`).
     pub require_placed: bool,
+    /// Annotate mode: a net whose connections differ from the netlist takes the connections of
+    /// the file (`DEF0144`, a warning) instead of failing with `DEF0104`. The file is then the
+    /// connectivity of the design, as when a flow reads the DEF into a database and does not
+    /// link the netlist. A connection the netlist has no counterpart for is still `DEF0104`.
+    pub file_nets_win: bool,
 }
 
 /// What a load did.
@@ -132,6 +137,10 @@ pub(super) struct Loader<'a> {
     /// Annotate mode: the nets of the file that match a netlist net of another name (`DEF0143`),
     /// the file's key (in the netlist's divider) to the netlist's key.
     pub(super) net_alias: HashMap<NetKey, NetKey>,
+    /// `LoadOptions::file_nets_win`.
+    pub(super) file_nets_win: bool,
+    /// Annotate mode with `file_nets_win`: the connections to move, each to its net of the file.
+    pub(super) moves: Vec<(super::annotate::Conn, NetId)>,
 }
 
 impl Loader<'_> {
@@ -801,6 +810,8 @@ fn load_with(
         folds: Folds::default(),
         group_steps,
         net_alias: HashMap::new(),
+        file_nets_win: opts.file_nets_win,
+        moves: Vec::new(),
     };
     let annotating = txn.design().top.is_some();
     let netlist = annotating.then(|| txn.design());
@@ -1357,6 +1368,7 @@ pub(in crate::def) mod tests {
     pub(in crate::def) fn opts() -> LoadOptions {
         LoadOptions {
             require_placed: false,
+            file_nets_win: false,
         }
     }
 
@@ -1828,6 +1840,8 @@ pub(in crate::def) mod tests {
             folds: Folds::default(),
             group_steps: MAX_GROUP_WORK,
             net_alias: HashMap::new(),
+            file_nets_win: false,
+            moves: Vec::new(),
         };
         let span = Span { start: 3, end: 9 };
         let bad = Rect {
@@ -1898,6 +1912,8 @@ pub(in crate::def) mod tests {
             folds: Folds::default(),
             group_steps: MAX_GROUP_WORK,
             net_alias: HashMap::new(),
+            file_nets_win: false,
+            moves: Vec::new(),
         };
         let pin_ix: HashMap<NetKey, usize> = [(("a".to_owned(), None), 0)].into_iter().collect();
         let ports = [(a, ("a".to_owned(), None)), (z, ("z".to_owned(), None))];
@@ -1916,6 +1932,7 @@ pub(in crate::def) mod tests {
         let mut txn = db.begin();
         let o = LoadOptions {
             require_placed: true,
+            file_nets_win: false,
         };
         let e = load(&parse(&body(rest)), o, &mut txn).err().unwrap();
         assert_eq!(codes(&e), ["DEF0111"]);
