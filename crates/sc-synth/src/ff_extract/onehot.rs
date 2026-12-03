@@ -15,7 +15,11 @@
 //! it clear the select of the rest is the select of the original, and both are `undef` together
 //! where it has no bit or the value of the one set bit. With one entry left the value is that
 //! entry, which is exact only where the select is also total (some bit always set). The
-//! controls then take `mux(sel[k], q, rest)` as a hold. The rewrite is checked by the runner of
+//! controls then take `mux(sel[k], q, rest)` as a hold. When several entries are `q`, all of them
+//! go at once and `sel[k]` is the flat `or` of their select bits (the select is exclusive, so
+//! the register holds when any is set). One split for each entry would join each removed bit
+//! into the residual select, and the bit of the next entry would be that nested chain: the
+//! enable would read a chain as deep as the number of entries. The rewrite is checked by the runner of
 //! the pass against the input, like the rest of the pass.
 //!
 //! Totality under the path. The data of the register only matters where the register takes it:
@@ -48,7 +52,7 @@
 //! the select bits) of each register are one task each (`sc_kernel::try_map`, read-only). The
 //! edits are applied in register order in rounds: a register whose walk a shared op made stale
 //! is walked again in the next round, and a round applies at least the first edit, so the rounds
-//! are at most the holds of one register plus one. The reader counts of a module are one sorted
+//! are at most the `onehot_mux` ops on the data of one register plus one. The reader counts of a module are one sorted
 //! list of its operands, made only when a split needs them; every edit is a few ops. The check
 //! runs only on modules that were split: the patterns times twice the ops of the module, with
 //! one task for each module.
@@ -63,15 +67,16 @@ use super::{ControlFault, Step, step};
 /// The most multiplexers of the data of one register that the walk goes through.
 const MAX_DEPTH: usize = 256;
 
-/// A `onehot_mux` that holds `q` as entry `k`, reached from the data of a register through the
-/// multiplexers of `chain`.
+/// A `onehot_mux` that holds `q` as the entries `ks`, reached from the data of a register
+/// through the multiplexers of `chain`.
 struct Hold {
     /// The value the register reads as its data when the walk is made.
     top: ValueId,
     /// The multiplexers from the register down: each with the operand that leads on.
     chain: Vec<(OpId, u32)>,
     onehot: OpId,
-    k: usize,
+    /// Every entry of the `onehot_mux` that is `q`, ascending.
+    ks: Vec<usize>,
 }
 
 /// The first `onehot_mux` on the peeled data of register `op` that holds its output, if the
@@ -92,7 +97,15 @@ fn find(ir: &WordIr, op: OpId, q: ValueId, fault: ControlFault) -> Option<Hold> 
         match ir.op_kind(o) {
             OpKind::OnehotMux => {
                 let args = ir.op_args(o);
-                let k = args[1..].iter().position(|a| *a == q)?;
+                let mut ks: Vec<usize> = args[1..]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| **a == q)
+                    .map(|(i, _)| i)
+                    .collect();
+                if ks.is_empty() {
+                    return None;
+                }
                 let assumed: &[(ValueId, bool)] = if fault == ControlFault::OnehotNoAssumptions {
                     &[]
                 } else {
@@ -101,12 +114,18 @@ fn find(ir: &WordIr, op: OpId, q: ValueId, fault: ControlFault) -> Option<Hold> 
                 let decode = select_decode_under(ir, args[0], assumed);
                 let proved = decode.exclusive || fault == ControlFault::OnehotUnproved;
                 let total = decode.total || fault == ControlFault::OnehotTotal;
-                let ok = proved && (args.len() > 3 || total);
+                // Every entry is `q`: the last stays as the one residual entry, which is exact
+                // where the select is total.
+                if ks.len() == args.len() - 1 {
+                    ks.pop();
+                }
+                let rest = args.len() - 1 - ks.len();
+                let ok = !ks.is_empty() && proved && (rest > 1 || total);
                 return ok.then_some(Hold {
                     top,
                     chain,
                     onehot: o,
-                    k,
+                    ks,
                 });
             }
             OpKind::Mux => {
@@ -183,7 +202,7 @@ fn add(
     Ok(ValueId::new(ir.op_results(op).start))
 }
 
-/// Splits the `q` entry off the `onehot_mux` of `hold` and returns the value that takes the
+/// Splits the `q` entries off the `onehot_mux` of `hold` and returns the value that takes the
 /// place of the `onehot_mux`: `mux(bit, q, rest)`.
 fn split(
     ir: &mut WordIr,
@@ -191,24 +210,47 @@ fn split(
     m: WModuleId,
     hold: &Hold,
     q: ValueId,
+    fault: ControlFault,
 ) -> Result<ValueId, Diagnostic> {
     let args = ir.op_args(hold.onehot);
     let n = args.len() - 1;
     let region = ir.op_dp_region(hold.onehot);
     let parts = ir.op_args(ir.value_op(args[0]));
-    // The bit of entry `k` is operand `k` of the `concat` from the right.
-    let at = n - 1 - hold.k;
-    let bit = parts[at];
+    // The bit of entry `k` is operand `n - 1 - k` of the `concat`; the bits of the `q` entries
+    // are one flat `or` (see the module doc).
+    let ats: Vec<usize> = hold.ks.iter().rev().map(|k| n - 1 - k).collect();
+    let bit = if let [one] = ats[..] {
+        parts[one]
+    } else {
+        let mut bits: Vec<ValueId> = ats.iter().map(|at| parts[*at]).collect();
+        if fault == ControlFault::OnehotDropHoldBit {
+            bits.pop();
+        }
+        if let [one] = bits[..] {
+            one
+        } else {
+            add(
+                ir,
+                reads,
+                m,
+                OpSpec::Nary {
+                    kind: OpKind::Or,
+                    args: &bits,
+                },
+                region,
+            )?
+        }
+    };
     let mut rest_sel: Vec<ValueId> = parts
         .iter()
         .enumerate()
-        .filter(|(i, _)| *i != at)
+        .filter(|(i, _)| !ats.contains(i))
         .map(|(_, p)| *p)
         .collect();
     let rest_data: Vec<ValueId> = args[1..]
         .iter()
         .enumerate()
-        .filter(|(i, _)| *i != hold.k)
+        .filter(|(i, _)| !hold.ks.contains(i))
         .map(|(_, d)| *d)
         .collect();
     let rest = if let [one] = rest_data[..] {
@@ -304,12 +346,12 @@ fn apply(
     if ir.value_op(want) != hold.onehot {
         return Ok(false);
     }
-    let single = ir.op_args(hold.onehot).len() == 3;
+    let single = ir.op_args(hold.onehot).len() - 1 - hold.ks.len() == 1;
     let sel = ir.value_op(ir.op_args(hold.onehot)[0]);
     if single && reads.is_none() {
         *reads = Some(Reads::of(ir, m));
     }
-    let value = split(ir, reads, m, hold, q)?;
+    let value = split(ir, reads, m, hold, q, fault)?;
     dead.extend([hold.onehot, sel]);
     // The split of the last two entries holds under the conditions of the path only: a
     // multiplexer of the path that something else reads stays as it is.
@@ -356,8 +398,8 @@ pub(super) fn normalise_module(
     let mut done = 0;
     let mut dead = Vec::new();
     while !active.is_empty() {
-        // One register can hold `q` in several entries: each split exposes the next, in the
-        // next round.
+        // A split takes every `q` entry of its `onehot_mux`; a register whose walk a split
+        // made stale is walked again in the next round.
         let found = {
             let r: &WordIr = ir;
             sc_kernel::try_map(&active, |_, op| {
