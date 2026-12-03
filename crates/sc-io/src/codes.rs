@@ -777,7 +777,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0206,
         summary: "database content that DEF cannot express",
-        explanation: "The design holds something that DEF cannot say exactly: a region with no placement rule, a placed I/O pin without a layer shape, a row of several sites whose step is not along the row, a port without a net, a negative bus bit, a region without a rectangle or a pin shape that does not fit 32 bits. The writer stops instead of changing it. The message names the object. Severity: error.",
+        explanation: "The design holds something that DEF cannot say exactly: a region with no placement rule, a placed I/O pin without a layer shape, a row of several sites whose step is not along the row, a port without a net, a region without a rectangle or a pin shape that does not fit 32 bits. The writer stops instead of changing it. The message names the object. Severity: error.",
     },
     CodeInfo {
         code: DEF0207,

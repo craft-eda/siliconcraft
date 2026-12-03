@@ -328,12 +328,6 @@ fn master_pin(name: &str) -> R<String> {
 fn bit_name(name: &str, bit: Option<i32>, what: &str, pos: Pos) -> R<String> {
     let mut s = escape(name, what, pos)?;
     if let Some(b) = bit {
-        if b < 0 {
-            return fail(
-                DEF0206,
-                format!("{what} `{name}` has the negative bus bit {b}, which DEF cannot write"),
-            );
-        }
         let _ = write!(s, "[{b}]");
     }
     Ok(s)
@@ -1664,6 +1658,27 @@ END SCANCHAINS
             names.contains("s[0]") && names.contains("d[1]"),
             "{names:?}"
         );
+    }
+
+    #[test]
+    fn a_net_with_a_negative_bus_bit_round_trips() {
+        let src = RICH.replace("- d[1] ( u3 Y ) ;", "- i60/n0[-1] ( u3 Y ) ( u4 A ) ;");
+        let db = build(&src);
+        let (text, db2) = round(&db, Version::V5_8);
+        assert!(text.contains(" - i60/n0[-1] ( u3 Y ) ( u4 A )"), "{text}");
+        assert_same(&db, &db2, &text);
+        let d = design(&db2);
+        let found: Vec<(String, Option<i32>)> = (0..d.nets.len())
+            .filter(|&i| db2.name(*d.nets.name.get(i)) == "i60/n0")
+            .map(|i| {
+                (
+                    db2.name(*d.nets.name.get(i)).to_owned(),
+                    d.nets.bit_of(NetId::new(i)),
+                )
+            })
+            .collect();
+        assert_eq!(found, [("i60/n0".to_owned(), Some(-1))]);
+        assert_eq!(text, written(&db2, Version::V5_8));
     }
 
     #[test]
