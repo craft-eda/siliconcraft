@@ -237,7 +237,7 @@ fn loads_of(env: &MoveEnv<'_>, t: &Target<'_>, detail: &sc_buffer::StageDetail) 
 
 /// The tree of a net: Prim-Dijkstra with the weight [`TREE_ALPHA`], a FLUTE tree of accuracy 3
 /// when it fails the check (`SteinerTreeBuilder::makeSteinerTree`).
-fn tree_of(driver: Point, loads: &[LoadIn]) -> Result<sc_steiner::Tree, Diagnostic> {
+pub(super) fn tree_of(driver: Point, loads: &[LoadIn]) -> Result<sc_steiner::Tree, Diagnostic> {
     let lut = Lut::load()?;
     let mut pins: Vec<(Point, u32)> = vec![(driver, 0)];
     for (i, l) in loads.iter().enumerate() {

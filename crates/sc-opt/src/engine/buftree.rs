@@ -179,7 +179,7 @@ pub struct Bn {
 }
 
 /// What a node reads of the node below.
-fn dist(a: Point, b: Point) -> i64 {
+pub(super) fn dist(a: Point, b: Point) -> i64 {
     (i64::from(a.x) - i64::from(b.x)).abs() + (i64::from(a.y) - i64::from(b.y)).abs()
 }
 

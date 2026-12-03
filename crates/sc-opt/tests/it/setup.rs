@@ -273,6 +273,7 @@ fn fanin(libs: &LibSet, pin: f64) -> FanIn {
         sink_trans_ps: f64::INFINITY,
         edge: None,
         slack_ps: Vec::new(),
+        sink_vertex: Vec::new(),
     }
 }
 

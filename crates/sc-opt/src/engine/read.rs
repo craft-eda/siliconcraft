@@ -791,6 +791,7 @@ impl Reader<'_> {
                 sink_trans_ps: sink_trans(&fnl),
                 edge,
                 slack_ps,
+                sink_vertex: fns.sink_vertex.clone(),
             }),
             Some(fnl.generic),
         )

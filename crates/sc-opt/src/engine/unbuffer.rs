@@ -2,21 +2,25 @@
 //! estimatedSlackOK` \[@openroad-rsz-setup-code\]): a buffer on the path is taken out when the
 //! driver in front can absorb its loads and no load or side input loses slack by the estimate.
 //!
-//! The estimate reads the stage model of the timer: the driver in front at the lumped load
-//! with and without the buffer, the slew its loads get when it drives them directly (the stage
-//! model with the loads of the buffer added to the net of the driver, where the published code
-//! stitches two Steiner trees and calibrates their slews), and the change of the delay through
-//! each cell that is a load or a side input.
+//! The estimate follows `estimatedSlackOK`: the driver in front at the lumped load with and
+//! without the buffer, and the slew at each load of the two nets from the two Steiner trees
+//! stitched at the buffer ([`stitched_slews`]): the new slew of the driver plus the slew each
+//! wire adds, scaled by the factors that bring the trees to the slews the timer has now. The
+//! change of the delay through each cell that is a load of either net, or a side input, follows.
 
 use sc_api::diag::Diagnostic;
 use sc_buffer::StageSink;
+use sc_core::geom::Point;
 use sc_core::id::InstId;
 use sc_timing::Scenario;
 use sc_timing::types::{El, Rf, VertexId};
 
+use super::buftree::{Bn, Kind, LoadIn, dist, from_tree};
 use super::family::{Edit, Unbuffer};
 use super::moves::{MoveEnv, Target};
 use super::read::OutPin;
+use super::rebuf::{shape_factor, tree_of};
+use crate::setup::FanIn;
 
 /// The fanout below which a driver may take the loads of a buffer when it has no limit
 /// (`kBufferRemovalMaxFanout`).
@@ -101,31 +105,220 @@ fn slew_of(env: &MoveEnv<'_>, v: u32) -> [f64; 2] {
         })
 }
 
-/// Whether every load of the buffer keeps its slack when the driver in front drives it
-/// (`estimateInputSlewImpact` over the loads): `after` is the stage of that driver with the
-/// loads of the buffer from index `first`, `adjust` the delay the path gains less the delay it
-/// loses.
+/// A load of one of the two nets, by its index among the sinks of its net.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Load {
+    /// A sink of the net of the driver in front.
+    Front(usize),
+    /// A sink of the net of the buffer.
+    Behind(usize),
+}
+
+/// A node of a tree for the slew: the capacitance seen from above in fF and what is below.
+#[derive(Debug)]
+struct Tn {
+    cap: f64,
+    kind: Tk,
+}
+
+#[derive(Debug)]
+enum Tk {
+    Load(Load),
+    /// A wire of this length in dbu to the node below.
+    Wire(f64, Box<Tn>),
+    Junction(Box<Tn>, Box<Tn>),
+}
+
+/// The tree of a net as a [`Tn`]; `leaf` makes the node of load `k` with its capacitance.
+fn conv(b: &Bn, c: f64, leaf: &dyn Fn(usize, f64) -> Tn) -> Tn {
+    match &b.kind {
+        Kind::Load(k) => leaf(*k, b.cap),
+        Kind::Wire(ch) | Kind::Buffer(_, ch) => {
+            let below = conv(ch, c, leaf);
+            #[allow(clippy::cast_precision_loss, reason = "dbu")]
+            let len = dist(b.at, ch.at) as f64;
+            Tn {
+                cap: below.cap + len * c,
+                kind: Tk::Wire(len, Box::new(below)),
+            }
+        }
+        Kind::Junction(x, y) => {
+            let (x, y) = (conv(x, c, leaf), conv(y, c, leaf));
+            Tn {
+                cap: x.cap + y.cap,
+                kind: Tk::Junction(Box::new(x), Box::new(y)),
+            }
+        }
+    }
+}
+
+/// The slew at each load of `n` when its root has `slew`: each wire adds
+/// `len * r * (cap below + len * c / 2) * shape` (`estimateSlewsInTree`).
+fn walk(n: &Tn, slew: f64, wire: (f64, f64), shape: f64, out: &mut Vec<(Load, f64)>) {
+    match &n.kind {
+        Tk::Load(l) => out.push((*l, slew)),
+        Tk::Wire(len, ch) => {
+            let t = len * wire.0 * (ch.cap + len * wire.1 / 2.0) * shape;
+            walk(ch, slew + t, wire, shape, out);
+        }
+        Tk::Junction(a, b) => {
+            walk(a, slew, wire, shape, out);
+            walk(b, slew, wire, shape, out);
+        }
+    }
+}
+
+/// The slews the timer has with the buffer in place, the worse edge, in ps.
+pub struct Now<'a> {
+    /// At the output pin of the driver in front.
+    pub driver: f64,
+    /// At the input pin of the buffer.
+    pub buffer_in: f64,
+    /// At the output pin of the buffer.
+    pub buffer_out: f64,
+    /// At each load of the buffer.
+    pub behind: &'a [f64],
+}
+
+/// What the estimate of the slews after the removal reads: the two nets, the wire and what the
+/// timer has now.
+pub struct Nets<'a> {
+    /// The tree of the net of the driver in front, from its pin; the buffer is load `front_pin`.
+    pub front: &'a Bn,
+    /// The tree of the net of the buffer, from its output pin.
+    pub behind: &'a Bn,
+    /// The index of the buffer among the sinks of the driver in front.
+    pub front_pin: usize,
+    /// The place of the input pin of the buffer.
+    pub buffer_in: Point,
+    /// The wire in kOhm and fF per dbu.
+    pub wire: (f64, f64),
+    /// The shape factor of a wire slew.
+    pub shape: f64,
+    /// The slews now.
+    pub now: Now<'a>,
+}
+
+/// A factor that scales an estimate to the value the timer has, 1 for an estimate of 0
+/// (`fuzzyZero`).
+fn calib(actual: f64, estimated: f64) -> f64 {
+    if estimated.abs() < 1e-15 {
+        1.0
+    } else {
+        actual / estimated
+    }
+}
+
+/// The slew at each load of the driver in front but the buffer, and at each load of the buffer,
+/// when the buffer is taken out and the driver in front has the slew `after` at its output
+/// (`estimateSlewsAfterBufferRemoval`): the two trees are stitched at the buffer and the slew is
+/// read down the stitched tree. The loads of the buffer are scaled by the factor of the net in
+/// front (the estimate at the buffer against the slew the timer has there) and by that of their
+/// own path from the buffer; the loads of the driver in front are not scaled.
+#[must_use]
+pub fn stitched_slews(n: &Nets<'_>, after: f64) -> Vec<(Load, f64)> {
+    let c = n.wire.1;
+    let front_leaf = |k: usize, cap: f64| Tn {
+        cap,
+        kind: Tk::Load(Load::Front(k)),
+    };
+    let behind_leaf = |k: usize, cap: f64| Tn {
+        cap,
+        kind: Tk::Load(Load::Behind(k)),
+    };
+    let mut est = Vec::new();
+    // The net in front as it is: the slew at the buffer.
+    walk(
+        &conv(n.front, c, &front_leaf),
+        n.now.driver,
+        n.wire,
+        n.shape,
+        &mut est,
+    );
+    let in_calib = est
+        .iter()
+        .find(|e| e.0 == Load::Front(n.front_pin))
+        .map_or(1.0, |e| calib(n.now.buffer_in, e.1));
+    // The net of the buffer as it is: the slew at each of its loads.
+    est.clear();
+    walk(
+        &conv(n.behind, c, &behind_leaf),
+        n.now.buffer_out,
+        n.wire,
+        n.shape,
+        &mut est,
+    );
+    let mut factor = vec![in_calib; n.now.behind.len()];
+    for &(l, e) in &est {
+        if let Load::Behind(k) = l
+            && let (Some(f), Some(&a)) = (factor.get_mut(k), n.now.behind.get(k))
+        {
+            *f = in_calib * calib(a, e);
+        }
+    }
+    // The stitched net: the buffer is a wire from its input pin to its output pin and the net
+    // below.
+    let out_at = n.behind.at;
+    let join = |k: usize, cap: f64| -> Tn {
+        if k != n.front_pin {
+            return front_leaf(k, cap);
+        }
+        let inner = conv(n.behind, c, &behind_leaf);
+        if out_at == n.buffer_in {
+            return inner;
+        }
+        #[allow(clippy::cast_precision_loss, reason = "dbu")]
+        let len = dist(n.buffer_in, out_at) as f64;
+        Tn {
+            cap: inner.cap + len * c,
+            kind: Tk::Wire(len, Box::new(inner)),
+        }
+    };
+    let mut out = Vec::new();
+    walk(&conv(n.front, c, &join), after, n.wire, n.shape, &mut out);
+    for (l, v) in &mut out {
+        if let Load::Behind(k) = *l {
+            *v *= factor.get(k).copied().unwrap_or(1.0);
+        }
+    }
+    out
+}
+
+/// The late slew at a vertex in ps, the worse edge.
+fn slew_max(env: &MoveEnv<'_>, v: u32) -> f64 {
+    let s = slew_of(env, v);
+    s[0].max(s[1])
+}
+
+/// Whether every load of the two nets keeps its slack when the driver in front drives the loads
+/// of the buffer (`estimateInputSlewImpact` over the loads of the stitched tree): the slews come
+/// from [`stitched_slews`], and `adjust` is the delay the path gains less the delay it loses.
 fn loads_keep_slack(
     env: &MoveEnv<'_>,
-    t: &Target<'_>,
-    after: &sc_buffer::StageDetail,
-    first: usize,
+    target: &Target<'_>,
+    front: &FanIn,
+    slews: &[(Load, f64)],
     adjust: f64,
 ) -> Result<bool, Diagnostic> {
-    let (design, calc, s, m) = (env.design, env.calc, t.stage, env.margin_ps);
-    for (i, _) in s.sinks.iter().enumerate() {
-        let Some(pin) = t.extra.sink_pins.get(i).copied().flatten() else {
+    let (design, calc, margin) = (env.design, env.calc, env.margin_ps);
+    for &(load, slew) in slews {
+        let (vertex, pin) = match load {
+            Load::Behind(k) => (
+                target.extra.sink_vertex[k],
+                target.extra.sink_pins.get(k).copied().flatten(),
+            ),
+            Load::Front(k) => {
+                let vx = front.sink_vertex[k];
+                (vx, env.rd.tr.vertex_pin(VertexId(vx)))
+            }
+        };
+        let Some(pin) = pin else {
             continue;
         };
         let inst: InstId = *design.pins.inst.get(pin.raw());
-        let slew = Rf::ALL
-            .iter()
-            .filter_map(|r| after.sink[r.idx()].get(first + i).map(|w| w.slew_ps))
-            .filter(|x| x.is_finite())
-            .fold(0.0_f64, f64::max);
         let outs = env.rd.out_pins(inst, calc)?;
-        let ch = changes(env, &outs, slew_of(env, t.extra.sink_vertex[i]), [slew; 2]);
-        if !impact_ok(&ch, adjust, m, true) {
+        let ch = changes(env, &outs, slew_of(env, vertex), [slew; 2]);
+        if !impact_ok(&ch, adjust, margin, true) {
             return Ok(false);
         }
     }
@@ -185,6 +378,76 @@ fn removable(env: &MoveEnv<'_>, hier: &crate::segment::Hier<'_>, inst: InstId) -
     );
     let r: Vec<_> = (0..g.trees()).map(|k| g.tree(k)).collect();
     !g.finish(r).trees.is_empty()
+}
+
+/// The slews at the loads of both nets when the driver in front has the slew `after` and the
+/// buffer at `ip` is taken out; none when a net has no tree or the timer has no wire model.
+fn slews_after(
+    env: &MoveEnv<'_>,
+    t: &Target<'_>,
+    f: &FanIn,
+    ip: sc_core::id::PinId,
+    after: f64,
+) -> Result<Option<Vec<(Load, f64)>>, Diagnostic> {
+    let calc = env.calc;
+    let Some(wire) = calc.wire_rc_per_dbu() else {
+        return Ok(None);
+    };
+    let loads_of = |sinks: &[StageSink]| -> Vec<LoadIn> {
+        sinks
+            .iter()
+            .map(|k| LoadIn {
+                at: k.at,
+                cap: k.cap_ff,
+                fanout: 0.0,
+                max_slew: f64::INFINITY,
+                slack: None,
+            })
+            .collect()
+    };
+    let behind_sinks: Vec<StageSink> = t
+        .stage
+        .sinks
+        .iter()
+        .map(|k| StageSink {
+            at: k.at,
+            cap_ff: k.cap_ff,
+            pin: k.pin,
+        })
+        .collect();
+    let (lf, lb) = (loads_of(&f.sinks), loads_of(&behind_sinks));
+    let (tf, tb) = (tree_of(f.at, &lf)?, tree_of(t.stage.at, &lb)?);
+    let shape = shape_factor();
+    let (Some(bf), Some(bb)) = (
+        from_tree(&tf, &lf, wire, shape),
+        from_tree(&tb, &lb, wire, shape),
+    ) else {
+        return Ok(None);
+    };
+    let Some(lp) = env.rd.tr.leaf_pin(Scenario(0), ip, env.rd.at) else {
+        return Ok(None);
+    };
+    let behind_now: Vec<f64> = t
+        .extra
+        .sink_vertex
+        .iter()
+        .map(|&v| slew_max(env, v))
+        .collect();
+    let nets = Nets {
+        front: &bf,
+        behind: &bb,
+        front_pin: f.pin,
+        buffer_in: f.sinks[f.pin].at,
+        wire,
+        shape,
+        now: Now {
+            driver: slew_max(env, f.driver),
+            buffer_in: slew_max(env, lp.vertex),
+            buffer_out: slew_max(env, t.stage.driver),
+            behind: &behind_now,
+        },
+    };
+    Ok(Some(stitched_slews(&nets, after)))
 }
 
 /// The edit of the removal of the buffer of the stage, or none.
@@ -263,22 +526,10 @@ pub fn generate(env: &MoveEnv<'_>, t: &Target<'_>) -> Result<Option<Edit>, Diagn
     let imp = calc
         .gate_delay_ps(s.cell, s.out_pin, Some(t.out_rf), env.tgt, drvr_cap)
         .unwrap_or(0.0);
-    // The loads of the buffer join the net of the driver in front: the slew at each.
-    let mut merged: Vec<StageSink> = f
-        .sinks
-        .iter()
-        .enumerate()
-        .filter(|&(i, _)| i != f.pin)
-        .map(|(_, k)| *k)
-        .collect();
-    let first = merged.len();
-    merged.extend(s.sinks.iter().map(|k| StageSink {
-        at: k.at,
-        cap_ff: k.cap_ff,
-        pin: k.pin,
-    }));
-    let after = calc.driver_stage_detail(f.cell, f.out_pin, f.driver, f.at, &merged)?;
-    if !loads_keep_slack(env, t, &after, first, degrad - imp)?
+    let Some(slews) = slews_after(env, t, f, ip, new.out_slew_ps[prev_rf])? else {
+        return Ok(None);
+    };
+    if !loads_keep_slack(env, t, f, &slews, degrad - imp)?
         || !side_inputs_ok(env, s, in_net, &old, &new, degrad)?
     {
         return Ok(None);
@@ -293,6 +544,7 @@ pub fn generate(env: &MoveEnv<'_>, t: &Target<'_>) -> Result<Option<Edit>, Diagn
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::rc::Rc;
 
     #[test]
     fn the_fanout_limit_of_the_driver_or_ten_bounds_the_new_fanout() {
@@ -324,5 +576,76 @@ mod tests {
         // A side input only needs to stay at or above 0.
         assert!(impact_ok(&[(1.0, 10.0)], 2.0, 0.0, false));
         assert!(!impact_ok(&[(1.0, 10.0)], 10.0, 0.0, false));
+    }
+
+    fn nets_of() -> (Bn, Bn) {
+        let ld = |at: Point, cap: f64| LoadIn {
+            at,
+            cap,
+            fanout: 0.0,
+            max_slew: f64::INFINITY,
+            slack: None,
+        };
+        let p = |x, y| Point { x, y };
+        let wire = (0.001, 0.0002);
+        // The driver in front at the origin: the buffer input 1000 dbu right (5 fF), a sibling
+        // 1000 dbu up (3 fF).
+        let lf = [ld(p(1000, 0), 5.0), ld(p(0, 1000), 3.0)];
+        let tf = sc_steiner::Tree {
+            nodes: vec![p(0, 0), p(1000, 0), p(0, 1000)],
+            edges: vec![(0, 1), (0, 2)],
+        };
+        // The buffer output 10 dbu right of its input, one load 500 dbu up (2 fF).
+        let lb = [ld(p(1010, 500), 2.0)];
+        let tb = sc_steiner::Tree {
+            nodes: vec![p(1010, 0), p(1010, 500)],
+            edges: vec![(0, 1)],
+        };
+        (
+            Rc::try_unwrap(from_tree(&tf, &lf, wire, 1.0).unwrap()).unwrap(),
+            Rc::try_unwrap(from_tree(&tb, &lb, wire, 1.0).unwrap()).unwrap(),
+        )
+    }
+
+    fn slew_at(out: &[(Load, f64)], l: Load) -> f64 {
+        out.iter().find(|e| e.0 == l).unwrap().1
+    }
+
+    #[test]
+    fn the_stitched_trees_give_the_slew_of_each_wire_and_the_calibration_scales_the_buffer_loads() {
+        let (front, behind) = nets_of();
+        let mk = |buffer_in: f64, load: f64| Nets {
+            front: &front,
+            behind: &behind,
+            front_pin: 0,
+            buffer_in: Point { x: 1000, y: 0 },
+            wire: (0.001, 0.0002),
+            shape: 1.0,
+            now: Now {
+                driver: 20.0,
+                buffer_in,
+                buffer_out: 30.0,
+                behind: &[load][..].to_vec().leak()[..],
+            },
+        };
+        // The estimates in place: 20 + 1000 * 0.001 * (5 + 0.1) = 25.1 at the buffer and
+        // 30 + 500 * 0.001 * (2 + 0.05) = 31.025 at its load: factors of 1.
+        let out = stitched_slews(&mk(25.1, 31.025), 40.0);
+        // The sibling: the wire of 1000 dbu with its own 3 fF, no factor.
+        assert!((slew_at(&out, Load::Front(1)) - (40.0 + 3.1)).abs() < 1e-9);
+        // The load of the buffer: the wire of 1000 dbu now carries the 2.102 fF of the buffer
+        // loads, then the wire of 10 dbu below which are 2.1 fF, then 1.025.
+        let want = 40.0 + (2.102 + 0.1) + 0.01 * (2.1 + 0.001) + 1.025;
+        assert!(
+            (slew_at(&out, Load::Behind(0)) - want).abs() < 1e-9,
+            "{out:?}"
+        );
+        // The timer sees twice the estimate at the buffer and at its load: the factor is 4.
+        let out = stitched_slews(&mk(50.2, 62.05), 40.0);
+        assert!(
+            (slew_at(&out, Load::Behind(0)) - 4.0 * want).abs() < 1e-9,
+            "{out:?}"
+        );
+        assert!((slew_at(&out, Load::Front(1)) - 43.1).abs() < 1e-9);
     }
 }

@@ -87,6 +87,9 @@ pub struct FanIn {
     /// the caller does not know them. A larger input pin of the stage's driver slows the other
     /// sinks of this net, and the gain of a move counts what they lose.
     pub slack_ps: Vec<f64>,
+    /// The graph vertex of each of `sinks`, parallel to it; empty when the caller does not know
+    /// them.
+    pub sink_vertex: Vec<u32>,
 }
 
 /// The stage behind the path sink: the cell the path enters there and leaves through its output
