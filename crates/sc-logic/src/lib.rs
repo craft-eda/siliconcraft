@@ -50,6 +50,7 @@ pub mod network;
 pub mod npn;
 pub mod par_sweep;
 pub mod parity;
+pub mod plain;
 pub mod recipe;
 pub mod refactor;
 pub mod resub;

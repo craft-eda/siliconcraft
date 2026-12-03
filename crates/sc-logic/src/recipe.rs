@@ -10,15 +10,18 @@
 //! [`recipe_a_steps`] keeps the network after each command, so a comparison with ABC finds the
 //! first command where the two differ (`cargo xtask oracle logic-script`).
 
+use sc_aiger::Aig;
 use sc_kernel::Job;
 
 use crate::balance::{BalanceParams, balance_in};
 use crate::fraig::{FraigParams, fraig};
 use crate::inc::IncAig;
 use crate::net::{NetError, Xag, from_aig};
+use crate::prelude::*;
 use crate::refactor::{RefactorParams, refactor_net};
 use crate::resub::{ResubParams, resub_net};
 use crate::rwr::{RewriteParams, from_inc, rewrite_net, to_inc};
+use crate::storage::Storage;
 use crate::sweep::{SweepError, SweepStats};
 
 /// The commands of `RECIPE_A` after the `strash` of the reader, as ABC prints them.
@@ -145,4 +148,109 @@ pub fn sweep(x: &Xag, conflicts: u64, job: &Job) -> Result<(Xag, SweepStats), Sw
     };
     let s = fraig(x, &p, job)?;
     Ok((s.xag, s.stats))
+}
+
+/// Runs one command of the recipe on any [`Storage`], in place: `balance`, `rewrite [-z]`,
+/// `refactor [-z]` and `resub [-K k] [-N n] [-z]` (defaults `-K 8 -N 1`), each the one copy of
+/// its port. On an [`IncAig`] it is [`command_owned`] and on the session of a module the same
+/// pass on the rows. The ids at the end of each command are those of the command (`rewrite`,
+/// `refactor` and `resub` end with `Abc_NtkReassignIds`, `balance` makes the network in the
+/// order it made its nodes), so the next command reads what ABC hands on.
+///
+/// # Errors
+/// A command that is not one of these, options outside the ranges of the command, or a network
+/// a pass refuses.
+pub fn command_in<S: Storage>(net: &mut S, cmd: &str) -> Result<(), NetError> {
+    use crate::resub::resub_in;
+    match cmd {
+        "balance" => balance_in(net, BalanceParams::default()),
+        "rewrite" => {
+            crate::rwr::rewrite_in(net, RewriteParams::default());
+        }
+        "rewrite -z" => {
+            crate::rwr::rewrite_in(
+                net,
+                RewriteParams {
+                    use_zeros: true,
+                    ..RewriteParams::default()
+                },
+            );
+        }
+        "refactor" => {
+            crate::refactor::refactor_in(net, RefactorParams::default())?;
+        }
+        "refactor -z" => {
+            crate::refactor::refactor_in(net, RefactorParams::zeros())?;
+        }
+        _ if cmd == "resub" || cmd.starts_with("resub ") => {
+            let (mut k, mut n, mut z) = (8, 1, false);
+            let mut words = cmd.split_whitespace().skip(1);
+            while let Some(w) = words.next() {
+                let mut num = |what: &str| {
+                    words
+                        .next()
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .ok_or_else(|| NetError(format!("`{cmd}`: {what} needs a number")))
+                };
+                match w {
+                    "-K" => k = num("-K")?,
+                    "-N" => n = num("-N")?,
+                    "-z" => z = true,
+                    _ => return Err(NetError(format!("`{cmd}` has no generic port"))),
+                }
+            }
+            let p = ResubParams::new(k, n);
+            resub_in(net, if z { p.zeros() } else { p })?;
+        }
+        _ => return Err(NetError(format!("`{cmd}` has no generic port"))),
+    }
+    Ok(())
+}
+
+/// Why [`script_in`] stopped.
+#[derive(Clone, Debug)]
+pub enum ScriptError {
+    /// A command of the current script.
+    Commands(NetError),
+    /// The sweep (`&fraig -x`): a cancelled job or a network the simulation cannot hold.
+    Sweep(SweepError),
+}
+
+/// The script of the worker on the network of `s`, in one session, and the answers read back:
+/// [`RECIPE_A_COMMANDS`] ([`command_in`]), the answer of the current script, and with two
+/// `recipes` `&get -n` (`Aig_ManDupDfs`, the order of a walk from the outputs that
+/// `from_inc` gives the sweep), `&fraig -x -C <conflicts>` ([`crate::fraig::fraig_in`]) and `&dc2`
+/// ([`crate::dar::dc2_in`]). The answers are `(first, last)`: `first` is the answer of the
+/// current script when there is a sweep after it, `last` the answer of the whole script. The
+/// session is left as the script ends; the caller drops it, nothing is committed.
+///
+/// # Errors
+/// A command that fails, or the sweep (the job's `KRN0002` and `KRN0003` are
+/// `SweepError::Job`).
+pub fn script_in<S: Storage>(
+    s: &mut S,
+    recipes: u32,
+    conflicts: u64,
+    job: &Job,
+) -> Result<(Option<Aig>, Aig), ScriptError> {
+    use crate::dar::{Dc2Params, dc2_in};
+    use crate::fraig::fraig_in;
+    use crate::plain::aig_of;
+    for c in RECIPE_A_COMMANDS {
+        command_in(s, c).map_err(ScriptError::Commands)?;
+    }
+    let current = aig_of(&*s);
+    if recipes < 2 {
+        return Ok((None, current));
+    }
+    if !s.aux().faults.skip_get_n {
+        s.aig_dup_dfs();
+    }
+    let p = FraigParams {
+        conflicts: Some(conflicts.max(1)),
+        ..FraigParams::default()
+    };
+    fraig_in(s, &p, job).map_err(ScriptError::Sweep)?;
+    dc2_in(s, Dc2Params::default());
+    Ok((Some(current), aig_of(&*s)))
 }

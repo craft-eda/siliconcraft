@@ -12,6 +12,10 @@
 //! is run serially here (the jobs are the unit of parallel work), so the answer does not depend
 //! on the thread count. Memory: the networks of one job, as for the worker.
 //!
+//! [`run_session`] is the same script in one scratch session of a job-local Bit IR (`sc_logic::recipe::script_in`),
+//! with no conversion between the networks; it gives the same answers byte for byte
+//! (`tests/it/native_session.rs`) and is not the default yet.
+//!
 //! The sweeping script is `&fraig -x` and then `&dc2` ([`sc_logic::dar::dc2`]); the network goes
 //! through the AIG form of `&get -n` and `&put` as the worker does (`Xag::to_aig`).
 
@@ -19,8 +23,10 @@ use sc_api::diag::Diagnostic;
 use sc_bit::aiger::Aig;
 use sc_kernel::Job;
 use sc_logic::dar::{Dc2Params, dc2};
+use sc_logic::plain::{ReadFaults, abc_read_order_with};
+use sc_logic::recipe::{ScriptError, script_in};
 use sc_logic::recipe::{recipe_a, sweep as recipe_sweep};
-use sc_logic::{NetError, SweepError, Xag, from_aig};
+use sc_logic::{BitNet, Faults, NetError, OpenReport, SweepError, Xag, from_aig};
 
 use super::abc::{Answers, First};
 use crate::codes::SYN0223;
@@ -90,5 +96,71 @@ pub fn run(job: &Aig, recipes: u32, conflicts: u64, handle: &Job) -> Result<Answ
     Ok(Answers {
         last: Ok(job_of_xag(&swept)),
         first: Some(First::Answer(Ok(first))),
+    })
+}
+
+/// The answers of the native engine in a scratch session, not the default yet: the job goes
+/// through [`abc_read_order_with`] (the node order of ABC after `read_aiger; strash`), is built into a
+/// job-local Bit IR, opened as a session ([`BitNet::open`], serial; the open must report nothing:
+/// the job is strashed, so a duplicate, a tie or a kept gate is a bug, `SYN0223`), the whole
+/// script runs in that one session ([`script_in`]), the answers are read back and the session is
+/// dropped with no commit. The IR is the job's own: one module of the size of the job, so the
+/// cost of a job is the cost by the job and no array has the size of the design.
+///
+/// # Errors
+/// `SYN0223`, or the diagnostic of a cancelled job.
+pub fn run_session(
+    job: &Aig,
+    recipes: u32,
+    conflicts: u64,
+    handle: &Job,
+) -> Result<Answers, Diagnostic> {
+    run_session_with(
+        job,
+        recipes,
+        conflicts,
+        handle,
+        Faults::default(),
+        ReadFaults::default(),
+    )
+}
+
+/// [`run_session`] with the faults of the tests on from the start of the session.
+///
+/// # Errors
+/// As [`run_session`].
+pub fn run_session_with(
+    job: &Aig,
+    recipes: u32,
+    conflicts: u64,
+    handle: &Job,
+    faults: Faults,
+    read_faults: ReadFaults,
+) -> Result<Answers, Diagnostic> {
+    use sc_bit::BitIr;
+    use sc_bit::aiger::aig_to_module;
+    use sc_bit::flat::Serial;
+
+    handle.check()?;
+    let read = abc_read_order_with(job, read_faults).map_err(|e| failed("strash", e))?;
+    let mut ir = BitIr::new();
+    let (m, _) = aig_to_module(&read, &mut ir, "job").map_err(|d| failed("module", d.message))?;
+    let (mut net, report) =
+        BitNet::open_with(&mut ir, m, &Serial, faults).map_err(|d| failed("open", d.message))?;
+    if report != OpenReport::default() {
+        return Err(failed(
+            "open",
+            format!("the job is not strashed: {report:?}"),
+        ));
+    }
+    let (first, last) = match script_in(&mut net, recipes, conflicts, handle) {
+        Ok(a) => a,
+        Err(ScriptError::Sweep(SweepError::Job(d))) => return Err(d),
+        Err(ScriptError::Sweep(e)) => return Err(failed("&fraig -x", e)),
+        Err(ScriptError::Commands(e)) => return Err(failed("the current script", e)),
+    };
+    Ok(Answers {
+        last: Ok(last),
+        first: first.map(|a| First::Answer(Ok(a))),
     })
 }

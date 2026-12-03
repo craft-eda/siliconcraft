@@ -15,6 +15,12 @@
 //! `SC_RT_CHILD` set; `SC_RT_NO_CMD` leaves the session unedited), so `VmHWM` belongs to it alone, and runs `SC_NET_REPS` times (default 5);
 //! the table has the median and the spread (largest less smallest) of each row. The inputs are
 //! files or `gen:<ands>` (the seeded random AIG of `network_time`).
+//!
+//! `conv` and `session` run one whole job each, with two recipes and 3000 conflicts: `conv` is the
+//! conversion path (`from_aig`, `recipe_a`, `sweep`, `dc2`), `session` the scratch session
+//! (`abc_read_order`, a job-local Bit IR, `script_in`; the rows `setup` and `script`). Their rows
+//! are the CPU time of the thread and the peak resident set from the parsed job on; the row `job`
+//! of `conv` is to be compared with `setup` plus `script` of `session`.
 
 #![allow(
     clippy::expect_used,
@@ -436,6 +442,84 @@ fn child_bitbody(file: &str) {
     }
 }
 
+/// The whole job on the conversion path, as `native::run` does it with two recipes: `from_aig`,
+/// `recipe_a`, the sweep, `dc2`, and both answers written (`Xag::to_aig`).
+#[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
+fn child_conv(file: &str) {
+    use sc_logic::dar::{Dc2Params, dc2};
+    use sc_logic::recipe::{recipe_a, sweep};
+    let bytes = std::fs::read(file).expect("read file");
+    let aig = sc_aiger::read(&bytes, file).expect("parse");
+    println!("INFO {} ANDs in", aig.ands.len());
+    drop(bytes);
+    reset_peak();
+    let (t, k) = (Instant::now(), thread_cpu());
+    let x = recipe_a(&from_aig(&aig).expect("net")).expect("recipe");
+    let first = x.to_aig();
+    let (swept, _) = sweep(&x, 3000, &sc_kernel::Job::default()).expect("sweep");
+    let last = dc2(&swept, Dc2Params::default()).expect("dc2").to_aig();
+    std::hint::black_box(&first);
+    row(
+        "job",
+        t.elapsed().as_secs_f64(),
+        thread_cpu() - k,
+        u32::try_from(last.ands.len()).unwrap_or(u32::MAX),
+    );
+}
+
+/// The bytes of an empty Bit IR with one module: the struct and the resident growth of many.
+fn child_emptyir() {
+    use sc_bit::BitIr;
+    let before = status_kib(std::process::id(), "VmRSS:").unwrap_or(0);
+    let many: Vec<BitIr> = (0..2000)
+        .map(|_| {
+            let mut ir = BitIr::new();
+            ir.add_module("job");
+            ir
+        })
+        .collect();
+    let after = status_kib(std::process::id(), "VmRSS:").unwrap_or(0);
+    println!(
+        "INFO empty BitIr + one module: {} B of struct, about {} B resident each",
+        std::mem::size_of::<BitIr>(),
+        (after - before) * 1024 / many.len() as u64
+    );
+    drop(many);
+}
+
+/// The whole job in a scratch session: `abc_read_order`, the module, the open, `script_in`
+/// (both answers). The row `setup` is the part before the script.
+#[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
+fn child_session(file: &str) {
+    use sc_bit::BitIr;
+    use sc_bit::aiger::aig_to_module;
+    use sc_bit::flat::Serial;
+    use sc_logic::BitNet;
+    use sc_logic::plain::abc_read_order;
+    use sc_logic::recipe::script_in;
+    let bytes = std::fs::read(file).expect("read file");
+    let aig = sc_aiger::read(&bytes, file).expect("parse");
+    println!("INFO {} ANDs in", aig.ands.len());
+    drop(bytes);
+    reset_peak();
+    let (t, k) = (Instant::now(), thread_cpu());
+    let read = abc_read_order(&aig).expect("order");
+    let mut ir = BitIr::new();
+    let (m, _) = aig_to_module(&read, &mut ir, "job").expect("module");
+    drop(read);
+    let (mut net, _) = BitNet::open(&mut ir, m, &Serial).expect("opens");
+    row("setup", t.elapsed().as_secs_f64(), thread_cpu() - k, 0);
+    let (t, k) = (Instant::now(), thread_cpu());
+    let (first, last) = script_in(&mut net, 2, 3000, &sc_kernel::Job::default()).expect("script");
+    std::hint::black_box(&first);
+    row(
+        "script",
+        t.elapsed().as_secs_f64(),
+        thread_cpu() - k,
+        u32::try_from(last.ands.len()).unwrap_or(u32::MAX),
+    );
+}
+
 #[test]
 #[ignore = "started by recipe_time"]
 fn recipe_child() {
@@ -446,6 +530,9 @@ fn recipe_child() {
     match imp {
         "incaig" => child_incaig(file),
         "bitbody" => child_bitbody(file),
+        "conv" => child_conv(file),
+        "session" => child_session(file),
+        "emptyir" => child_emptyir(),
         other => panic!("unknown impl {other}"),
     }
 }
@@ -511,8 +598,8 @@ fn recipe_time() {
     let imps = std::env::var("SC_NET_IMPS").unwrap_or_else(|_| "incaig".to_owned());
     for i in imps.split(',').filter(|i| !i.is_empty()) {
         assert!(
-            ["incaig", "bitbody"].contains(&i),
-            "unknown implementation {i} in SC_NET_IMPS (incaig, bitbody)"
+            ["incaig", "bitbody", "conv", "session", "emptyir"].contains(&i),
+            "unknown implementation {i} in SC_NET_IMPS (incaig, bitbody, conv, session)"
         );
     }
     let load = || std::fs::read_to_string("/proc/loadavg").unwrap_or_default();

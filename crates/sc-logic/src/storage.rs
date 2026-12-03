@@ -171,6 +171,14 @@ pub struct Faults {
     /// The cone walks of `Aig_NodeMffcLabel` and `Aig_NodeMffcSupp` go through a pinned node, as if
     /// no role held it.
     pub mffc_through_pins: bool,
+    /// [`crate::recipe::script_in`] runs the sweep on the network as the script left it, with no
+    /// `&get -n` (`Aig_ManDupDfs`) before it: the sweep reads the nodes in the order of the
+    /// last command, not in the order of a walk from the outputs.
+    pub skip_get_n: bool,
+    /// [`crate::plain::aig_of`] writes the two operands of a gate in the other order.
+    pub aig_of_swaps_operands: bool,
+    /// [`crate::plain::aig_of`] makes every gate without looking for an equal one.
+    pub aig_of_no_rehash: bool,
 }
 
 /// The state the algorithms keep for each node and between calls: levels, reverse levels, the

@@ -53,6 +53,7 @@ mod memory_map;
 mod multi_cover;
 mod multi_delay;
 mod multi_pairs;
+mod native_session;
 mod net_region;
 mod netlist;
 mod pass_names;

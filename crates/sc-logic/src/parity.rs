@@ -392,14 +392,9 @@ pub fn via_session_ir(
 /// An unknown command or options outside the ranges of the command.
 #[cfg(any(test, feature = "testing"))]
 pub fn run_in_session<S: crate::storage::Storage>(net: &mut S, cmd: &str) -> Result<(), NetError> {
-    use crate::balance::{BalanceParams, balance_in};
     use crate::dar::{DarStep, Dc2Params, dar_step_in, dc2_in};
-    use crate::refactor::{RefactorParams, refactor_in};
-    use crate::resub::{ResubParams, resub_in};
-    use crate::rwr::{RewriteParams, rewrite_in};
 
     match cmd {
-        "balance" => balance_in(net, BalanceParams::default()),
         "fraig" | "par_fraig" | "functional_reduction" => run_sweep_in(net, cmd)?,
         "&dc2" => dc2_in(net, Dc2Params::default()),
         "&dc2 -l" => dc2_in(
@@ -413,45 +408,7 @@ pub fn run_in_session<S: crate::storage::Storage>(net: &mut S, cmd: &str) -> Res
         "Dar_ManRefactor" => dar_step_in(net, DarStep::Refactor, true, false),
         "Dar_ManRefactor -z" => dar_step_in(net, DarStep::Refactor, true, true),
         "Dar_ManBalance" => dar_step_in(net, DarStep::Balance, true, false),
-        "rewrite" => {
-            rewrite_in(net, RewriteParams::default());
-        }
-        "rewrite -z" => {
-            rewrite_in(
-                net,
-                RewriteParams {
-                    use_zeros: true,
-                    ..RewriteParams::default()
-                },
-            );
-        }
-        "refactor" => {
-            refactor_in(net, RefactorParams::default())?;
-        }
-        "refactor -z" => {
-            refactor_in(net, RefactorParams::zeros())?;
-        }
-        _ if cmd == "resub" || cmd.starts_with("resub ") => {
-            let (mut k, mut n, mut z) = (8, 1, false);
-            let mut words = cmd.split_whitespace().skip(1);
-            while let Some(w) = words.next() {
-                let mut num = |what: &str| {
-                    words
-                        .next()
-                        .and_then(|v| v.parse::<u32>().ok())
-                        .ok_or_else(|| NetError(format!("`{cmd}`: {what} needs a number")))
-                };
-                match w {
-                    "-K" => k = num("-K")?,
-                    "-N" => n = num("-N")?,
-                    "-z" => z = true,
-                    _ => return Err(NetError(format!("`{cmd}` has no generic port"))),
-                }
-            }
-            let p = ResubParams::new(k, n);
-            resub_in(net, if z { p.zeros() } else { p })?;
-        }
-        _ => return Err(NetError(format!("`{cmd}` has no generic port"))),
+        _ => crate::recipe::command_in(net, cmd)?,
     }
     Ok(())
 }
