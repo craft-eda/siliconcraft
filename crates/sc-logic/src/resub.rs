@@ -31,6 +31,7 @@ use crate::net::{NetError, Xag};
 use crate::network::LocalLit;
 use crate::prelude::*;
 use crate::rwr::{from_inc, to_inc};
+use crate::storage::Storage;
 use crate::window::{DivLimits, Divisors, Marks, collect_divisors, mffc_cone};
 
 /// `ABC_RS_DIV1_MAX`: the size of the simulation store, so the most divisors.
@@ -195,8 +196,8 @@ impl DecShape for Graph {
 }
 
 /// The state of one evaluation (`Abc_ManRes_t`).
-struct Eval<'a> {
-    aig: &'a IncAig,
+struct Eval<'a, S: Storage> {
+    aig: &'a S,
     divs: Divisors,
     nw: usize,
     /// The simulation of every divisor and the MFFC, normalised to a zero in bit 0.
@@ -218,7 +219,7 @@ fn mask(c: bool) -> u64 {
     if c { u64::MAX } else { 0 }
 }
 
-impl Eval<'_> {
+impl<S: Storage> Eval<'_, S> {
     fn word(&self, idx: usize, w: usize) -> u64 {
         self.sims[idx * self.nw + w]
     }
@@ -318,7 +319,7 @@ impl Eval<'_> {
                 }
                 continue;
             }
-            let f = self.aig.fanins(n).unwrap_or([LocalLit::FALSE; 2]);
+            let f = self.aig.and_fanins(n).unwrap_or([LocalLit::FALSE; 2]);
             let at = |l: LocalLit| {
                 find(l.node()).unwrap_or_else(|_| {
                     panic!("{n} {f:?} nodes {:?} leaves {n_leaves}", self.divs.nodes)
@@ -410,9 +411,9 @@ impl Eval<'_> {
                     continue;
                 }
                 let (d0, d1) = (o0.idx, o1.idx);
-                let wd = |s: &Eval<'_>, x: usize, w: usize| s.word(x, w);
+                let wd = |s: &Eval<'_, S>, x: usize, w: usize| s.word(x, w);
                 if self.up2.len() < DIV2_MAX {
-                    let nr = |s: &Eval<'_>, w: usize| !s.r(w);
+                    let nr = |s: &Eval<'_, S>, w: usize| !s.r(w);
                     if self.all(|w| wd(self, d0, w) & wd(self, d1, w) & nr(self, w) == 0) {
                         self.up2.push([o0, o1]);
                     }
@@ -645,9 +646,28 @@ pub fn resub(x: &Xag, params: ResubParams) -> Result<(Xag, ResubStats), NetError
 /// # Errors
 /// Options outside the ranges of the command.
 pub fn resub_net(mut aig: IncAig, params: ResubParams) -> Result<(IncAig, ResubStats), NetError> {
+    let stats = resub_in(&mut aig, params)?;
+    Ok((aig, stats))
+}
+
+/// [`resub_net`] on any [`Storage`], in place: the one copy of the port, run on an `IncAig` or on
+/// the session of a Bit IR module ([`crate::BitNet`]).
+///
+/// The walk over the ids is the loop of ABC. A node that nothing reads and a role holds is no root
+/// ([`dec::skips_root`]); a root that holds a role is not replaced by a divisor of another region
+/// tag ([`dec::may_take_over`]). Cuts and divisors stay inside the region tag of the root (a fanout
+/// of another tag is no divisor), the cone is read through the AND view (an XOR row of a session
+/// is a leaf), and gates are built in the tag and with the origin of the root. On an `IncAig` none
+/// of this changes its result.
+///
+/// # Errors
+/// Options outside the ranges of the command.
+pub fn resub_in<S: Storage>(aig: &mut S, params: ResubParams) -> Result<ResubStats, NetError> {
     if !(4..=16).contains(&params.cut_max) || params.steps_max > 3 {
         return Err(NetError("resub: K is 4 to 16 and N is 0 to 3".to_owned()));
     }
+    // `Abc_AigCleanup`, the first step of the command
+    aig.cleanup();
     if params.update_level {
         aig.start_reverse_levels();
     }
@@ -657,10 +677,10 @@ pub fn resub_net(mut aig: IncAig, params: ResubParams) -> Result<(IncAig, ResubS
     let mut marks = Marks::new();
     let n_ids = aig.num_ids();
     for id in 0..n_ids {
-        if !aig.is_and(id) || aig.num_fanouts(id) > NODE_FANOUT_MAX || dec::skips_root(&aig, id) {
+        if !aig.is_and(id) || aig.num_fanouts(id) > NODE_FANOUT_MAX || dec::skips_root(&*aig, id) {
             continue;
         }
-        let Some(leaves) = reconv_cut(&aig, id, k, 100_000) else {
+        let Some(leaves) = reconv_cut(&*aig, id, k, 100_000) else {
             continue;
         };
         stats.considered += 1;
@@ -669,9 +689,9 @@ pub fn resub_net(mut aig: IncAig, params: ResubParams) -> Result<(IncAig, ResubS
         } else {
             INFINITY
         };
-        let mffc = mffc_cone(&mut aig, id, &leaves);
+        let mffc = mffc_cone(&mut *aig, id, &leaves);
         let Some(divs) = collect_divisors(
-            &aig,
+            &*aig,
             id,
             &leaves,
             &mffc,
@@ -687,7 +707,7 @@ pub fn resub_net(mut aig: IncAig, params: ResubParams) -> Result<(IncAig, ResubS
         };
         let root = divs.nodes.len() - 1;
         let mut ev = Eval {
-            aig: &aig,
+            aig: &*aig,
             divs,
             nw,
             sims: Vec::new(),
@@ -718,16 +738,16 @@ pub fn resub_net(mut aig: IncAig, params: ResubParams) -> Result<(IncAig, ResubS
         let (r, _) = graph.root();
         if !graph.is_const()
             && r < graph.num_leaves()
-            && !dec::may_take_over(&aig, id, lits[r].node())
+            && !dec::may_take_over(&*aig, id, lits[r].node())
         {
             continue;
         }
         let prov = aig.prov(id);
-        let new = build(&mut aig, &graph, &lits, false, prov);
+        let new = build(&mut *aig, &graph, &lits, false, prov);
         aig.replace(id, new, params.update_level);
         stats.replaced += 1;
         stats.gained += u32::try_from(gain).unwrap_or(0);
     }
     aig.renumber();
-    Ok((aig, stats))
+    Ok(stats)
 }

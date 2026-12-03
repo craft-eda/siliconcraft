@@ -130,16 +130,17 @@ const NO_LEVELS: RewriteParams = RewriteParams {
 };
 
 /// A random module: `inputs` inputs, `gates` gates over a window of earlier signals, a fifth of
-/// them XOR rows, in blocks of 20 that belong to no region or to one of two regions. The gates
-/// nothing reads in the window are outputs (`outputs` more are picked at random). With
-/// `roles`, the last gate of each of the first blocks of the two regions holds a role.
-struct Net {
-    ir: BitIr,
-    m: BModuleId,
-    roles: usize,
+/// them XOR rows, in blocks of 20 that belong to no region or to one of two regions. `outputs`
+/// gates picked at random and the last four gates are outputs; the other gates that nothing reads
+/// stay unread, as dead logic. With `roles`, the last gate of each of the first blocks of the two
+/// regions holds a role.
+pub(super) struct Net {
+    pub(super) ir: BitIr,
+    pub(super) m: BModuleId,
+    pub(super) roles: usize,
 }
 
-fn net(seed: u64, inputs: u32, gates: usize, outputs: usize, roles: bool) -> Net {
+pub(super) fn net(seed: u64, inputs: u32, gates: usize, outputs: usize, roles: bool) -> Net {
     net_in(BitIr::new(), seed, inputs, gates, outputs, roles)
 }
 
@@ -195,7 +196,7 @@ fn net_in(mut ir: BitIr, seed: u64, inputs: u32, gates: usize, outputs: usize, r
 }
 
 /// The roles of the module in order: region, role, literal.
-fn roles_of(ir: &BitIr, m: BModuleId) -> Vec<(u32, Role, Lit)> {
+pub(super) fn roles_of(ir: &BitIr, m: BModuleId) -> Vec<(u32, Role, Lit)> {
     ir.arith_regions()
         .filter(|(mm, ..)| *mm == m)
         .flat_map(|(_, r, ports)| ports.iter().map(move |(role, l)| (r.raw(), *role, *l)))
@@ -204,7 +205,7 @@ fn roles_of(ir: &BitIr, m: BModuleId) -> Vec<(u32, Role, Lit)> {
 
 /// The network of the module with every role literal as one more output, through the AIGER
 /// conversion: the reference of the tests does not go through `BitNet`.
-fn xag_with_roles(ir: &BitIr, m: BModuleId) -> Xag {
+pub(super) fn xag_with_roles(ir: &BitIr, m: BModuleId) -> Xag {
     let mut copy = ir.clone();
     let n_out = copy
         .ports_of(m)
@@ -294,7 +295,7 @@ fn depth_of(ir: &BitIr, m: BModuleId) -> Result<u32, String> {
 }
 
 /// The committed IR passes `BitIr::verify` and its live rows have a post-order.
-fn committed_ir_is_valid(ir: &BitIr, m: BModuleId) -> Result<(), String> {
+pub(super) fn committed_ir_is_valid(ir: &BitIr, m: BModuleId) -> Result<(), String> {
     let report = sc_bit::verify(ir, &sc_db::DpRegionTable::default().extended_to(4));
     if !report.is_ok() {
         return Err(format!("verify: {:?}", report.diags));
@@ -324,7 +325,7 @@ fn committed_ir_is_valid(ir: &BitIr, m: BModuleId) -> Result<(), String> {
 }
 
 /// The function, the order and the roles of `after` against `before`.
-fn kept(before: &BitIr, after: &BitIr, m: BModuleId) -> Result<(), String> {
+pub(super) fn kept(before: &BitIr, after: &BitIr, m: BModuleId) -> Result<(), String> {
     depth_of(after, m)?;
     committed_ir_is_valid(after, m)?;
     let (a, b) = (xag_with_roles(before, m), xag_with_roles(after, m));
@@ -398,6 +399,139 @@ fn pinned_cone(read: bool) -> (BitIr, BModuleId, Lit) {
     (ir, m, top)
 }
 
+// ---- Abc_AigCleanup: unread logic is deleted first, with its cone ----
+
+/// A module of AND gates only (so ABC is the reference node for node) and the same module with
+/// dead logic: the first has `gates` gates over a window of earlier signals and a few outputs,
+/// in the order of its AIGER form; the second adds `dead` more gates after it that nothing reads
+/// and no role holds, so the live gates keep their order.
+pub(super) fn dead_and_net(
+    seed: u64,
+    gates: usize,
+    dead: usize,
+) -> (BitIr, BModuleId, sc_aiger::Aig) {
+    let mut base = BitIr::new();
+    let m = base.add_module("m");
+    let ins: Vec<Lit> = (0..6).map(|i| base.add_input(m, "i", i).unwrap()).collect();
+    let mut rng = Rng(seed | 1);
+    let mut sig = ins.clone();
+    for _ in 0..gates {
+        let lo = sig.len().saturating_sub(12);
+        let mut pick = || {
+            let l = sig[lo + rng.below(sig.len() - lo)];
+            Lit::from_raw(l.raw() ^ rng.below(2) as u32)
+        };
+        let (a, b) = (pick(), pick());
+        let g = base.and(m, a, b, None).unwrap();
+        sig.push(g);
+    }
+    for k in 0..4 {
+        let g = sig[ins.len() + rng.below(gates)];
+        base.add_output(m, "o", k, g).unwrap();
+    }
+    // the clean module in the order of its AIGER form
+    let clean = from_aig(&module_to_aig(&base, m).unwrap())
+        .unwrap()
+        .to_aig();
+    let mut ir = BitIr::new();
+    let (m, _) = sc_bit::aiger::aig_to_module(&clean, &mut ir, "m").unwrap();
+    let mut sig: Vec<Lit> = ir
+        .nodes_of(m)
+        .into_iter()
+        .filter(|n| ir.is_alive(*n) && matches!(ir.node_kind(*n), NodeKind::Input | NodeKind::And))
+        .map(|n| Lit::new(n, false))
+        .collect();
+    for _ in 0..dead {
+        let lo = sig.len().saturating_sub(12);
+        let mut pick = || {
+            let l = sig[lo + rng.below(sig.len() - lo)];
+            Lit::from_raw(l.raw() ^ rng.below(2) as u32)
+        };
+        let (a, b) = (pick(), pick());
+        let g = ir.and(m, a, b, None).unwrap();
+        sig.push(g);
+    }
+    (ir, m, clean)
+}
+
+/// The live gates that no gate, output or role reads.
+pub(super) fn unread_unpinned(ir: &BitIr, m: BModuleId) -> usize {
+    let mut read = std::collections::BTreeSet::new();
+    let gates: Vec<_> = ir
+        .nodes_of(m)
+        .into_iter()
+        .filter(|n| ir.is_alive(*n) && matches!(ir.node_kind(*n), NodeKind::And | NodeKind::Xor))
+        .collect();
+    for g in &gates {
+        read.extend(ir.fanins(*g).map(|l| l.node().raw()));
+    }
+    for p in ir.ports_of(m) {
+        if ir.port_info(p).dir == BitPortDir::Out {
+            read.insert(Lit::from_raw(ir.port_info(p).driver).node().raw());
+        }
+    }
+    read.extend(roles_of(ir, m).into_iter().map(|(_, _, l)| l.node().raw()));
+    gates.iter().filter(|g| !read.contains(&g.raw())).count()
+}
+
+/// The live gates of the module.
+pub(super) fn live_gates(ir: &BitIr, m: BModuleId) -> usize {
+    ir.nodes_of(m)
+        .iter()
+        .filter(|n| ir.is_alive(**n) && matches!(ir.node_kind(**n), NodeKind::And | NodeKind::Xor))
+        .count()
+}
+
+/// The command on a module with dead logic: no unread gate is left and the result is what ABC
+/// gives on the same graph with the dead logic dropped. Returns the unread gates before, and the
+/// live gates before and after.
+pub(super) fn dead_logic_case(
+    seed: u64,
+    gates: usize,
+    cmd: &'static str,
+) -> Result<(usize, usize, usize), String> {
+    let (mut ir, m, clean) = dead_and_net(seed, gates, gates / 2);
+    let dead = unread_unpinned(&ir, m);
+    ensure(dead > 0, "the case has no dead logic")?;
+    let want = run_commands(&from_aig(&clean).map_err(|e| e.0)?, &[cmd]).map_err(|e| e.0)?;
+    let total = live_gates(&ir, m);
+    {
+        let (mut net, _) = BitNet::open(&mut ir, m, &Serial).unwrap();
+        sc_logic::parity::run_in_session(&mut net, cmd).map_err(|e| e.0)?;
+        net.commit().unwrap();
+    }
+    ensure(
+        unread_unpinned(&ir, m) == 0,
+        &format!("{cmd}: an unread gate is left"),
+    )?;
+    committed_ir_is_valid(&ir, m)?;
+    let got = from_aig(&module_to_aig(&ir, m).map_err(|d| format!("{d:?}"))?).map_err(|e| e.0)?;
+    ensure(
+        isomorphic(&got, &want),
+        &format!(
+            "{cmd}: not the output of ABC {} vs {} ands, dead {dead}",
+            got.num_gates(),
+            want.num_gates()
+        ),
+    )?;
+    Ok((dead, total, live_gates(&ir, m)))
+}
+
+#[test]
+fn rewrite_deletes_unread_gates_first_and_matches_abc_on_the_live_graph() {
+    let mut removed = 0;
+    for (seed, cmd) in (1..=20_u64).flat_map(|s| ["rewrite", "rewrite -z"].map(|c| (s, c))) {
+        let (dead, total, after) =
+            dead_logic_case(seed, 150, cmd).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        assert!(
+            total - after >= dead,
+            "seed {seed} {cmd}: {total} to {after}, {dead} unread"
+        );
+        removed += total - after;
+    }
+    assert!(removed > 1000, "{removed} gates removed");
+}
+
 /// The role of a pinned root that is read follows the replacement.
 fn read_root(f: Faults) -> Result<(), String> {
     let (mut ir, m, top) = pinned_cone(true);
@@ -442,7 +576,7 @@ fn unread_root(f: Faults) -> Result<(), String> {
     kept(&before, &ir, m)
 }
 
-fn ensure(ok: bool, what: &str) -> Result<(), String> {
+pub(super) fn ensure(ok: bool, what: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(what.to_owned()) }
 }
 

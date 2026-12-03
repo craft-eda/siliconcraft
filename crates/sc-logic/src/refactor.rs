@@ -36,6 +36,7 @@ use crate::net::{NetError, Xag};
 use crate::network::LocalLit;
 use crate::prelude::*;
 use crate::rwr::{from_inc, to_inc};
+use crate::storage::Storage;
 use crate::tt::Tt;
 
 /// The most leaves of a cone the source accepts (`Abc_CommandRefactor`).
@@ -110,11 +111,11 @@ thread_local! {
 /// The function of the cone of `root` over `leaves` (variable `i` is `leaves[i]`). The tables
 /// of the cone nodes are the rows of one array of words, found by the stamps of
 /// [`ConeMarks`], so a call allocates the rows and no table per node.
-pub(crate) fn cone_truth(aig: &IncAig, root: u32, leaves: &[u32]) -> Tt {
+pub(crate) fn cone_truth<S: Storage>(aig: &S, root: u32, leaves: &[u32]) -> Tt {
     CONE_MARKS.with(|m| cone_truth_with(aig, root, leaves, &mut m.borrow_mut()))
 }
 
-fn cone_truth_with(aig: &IncAig, root: u32, leaves: &[u32], marks: &mut ConeMarks) -> Tt {
+fn cone_truth_with<S: Storage>(aig: &S, root: u32, leaves: &[u32], marks: &mut ConeMarks) -> Tt {
     let n = u8::try_from(leaves.len()).unwrap_or(u8::MAX);
     let nw = Tt::zero(n).words().len();
     let mask = if n >= 6 {
@@ -148,7 +149,7 @@ fn cone_truth_with(aig: &IncAig, root: u32, leaves: &[u32], marks: &mut ConeMark
         if marks.stamp[id as usize] == epoch {
             continue;
         }
-        let Some(f) = aig.fanins(id) else {
+        let Some(f) = aig.and_fanins(id) else {
             let zero = vec![0u64; nw];
             add(marks, id, &mut rows, &zero);
             continue;
@@ -190,8 +191,8 @@ fn cone_truth_with(aig: &IncAig, root: u32, leaves: &[u32], marks: &mut ConeMark
     }
 }
 
-struct Rf {
-    aig: IncAig,
+struct Rf<'a, S: Storage> {
+    aig: &'a mut S,
     params: RefactorParams,
     stats: RefactorStats,
 }
@@ -201,7 +202,7 @@ struct Found {
     leaves: Vec<LocalLit>,
 }
 
-impl Rf {
+impl<S: Storage> Rf<'_, S> {
     /// `Abc_NodeRefactor`: the graph to put in place of `node`, or `None`.
     fn best_for(&mut self, node: u32) -> Option<Found> {
         self.stats.considered += 1;
@@ -210,9 +211,14 @@ impl Rf {
         } else {
             i64::MAX
         };
-        let ids = reconv_cut(&self.aig, node, self.params.node_size_max, NODE_FANOUT_STOP)?;
+        let ids = reconv_cut(
+            &*self.aig,
+            node,
+            self.params.node_size_max,
+            NODE_FANOUT_STOP,
+        )?;
         let n = u8::try_from(ids.len()).ok()?;
-        let t = cone_truth(&self.aig, node, &ids);
+        let t = cone_truth(&*self.aig, node, &ids);
         let leaves: Vec<LocalLit> = ids.iter().map(|&i| LocalLit::new(i, false)).collect();
         if t.is_zero() || t.is_one() {
             // always accepted: the constant
@@ -231,7 +237,7 @@ impl Rf {
         let graph = truth_to_graph(&t)?;
         self.aig.next_trav();
         let saved = i64::from(self.aig.mffc_label(node, &ids));
-        let added = dec::count_new(&self.aig, node, &graph, &leaves, saved, required)?;
+        let added = dec::count_new(&*self.aig, node, &graph, &leaves, saved, required)?;
         let min_saved = if self.params.use_zeros {
             0
         } else {
@@ -250,7 +256,7 @@ impl Rf {
         for id in 0..n_ids {
             if !self.aig.is_and(id)
                 || self.aig.num_fanouts(id) > FANOUT_LIMIT
-                || dec::skips_root(&self.aig, id)
+                || dec::skips_root(&*self.aig, id)
             {
                 continue;
             }
@@ -258,7 +264,7 @@ impl Rf {
                 continue;
             };
             let prov = self.aig.prov(id);
-            let new = dec::build(&mut self.aig, &found.graph, &found.leaves, false, prov);
+            let new = dec::build(&mut *self.aig, &found.graph, &found.leaves, false, prov);
             self.aig.replace(id, new, self.params.update_level);
         }
     }
@@ -282,6 +288,25 @@ pub fn refactor_net(
     mut aig: IncAig,
     params: RefactorParams,
 ) -> Result<(IncAig, RefactorStats), NetError> {
+    let stats = refactor_in(&mut aig, params)?;
+    Ok((aig, stats))
+}
+
+/// [`refactor_net`] on any [`Storage`], in place: the one copy of the port, run on an `IncAig` or
+/// on the session of a Bit IR module ([`crate::BitNet`]).
+///
+/// The walk over the ids is the loop of ABC. A node that nothing reads and a role holds is no root
+/// ([`dec::skips_root`]); a root that holds a role is not replaced by a node of another region tag
+/// ([`dec::may_take_over`]). Cuts stay inside one region tag, the cone is read through the AND
+/// view (an XOR row of a session is a leaf), and gates are built in the tag and with the origin of
+/// the root. On an `IncAig` none of this changes its result.
+///
+/// # Errors
+/// `node_size_max` outside `2..=15`.
+pub fn refactor_in<S: Storage>(
+    aig: &mut S,
+    params: RefactorParams,
+) -> Result<RefactorStats, NetError> {
     if !(2..=MAX_CONE_LEAVES).contains(&params.node_size_max) {
         return Err(NetError(format!(
             "the cone size is {}: it must be 2 to {MAX_CONE_LEAVES}",
@@ -296,6 +321,8 @@ pub fn refactor_net(
     if params.min_saved == 0 {
         params.use_zeros = true;
     }
+    // `Abc_AigCleanup`, the first step of the command
+    aig.cleanup();
     if params.update_level {
         aig.start_reverse_levels();
     }
@@ -306,5 +333,5 @@ pub fn refactor_net(
     };
     rf.run();
     rf.aig.renumber();
-    Ok((rf.aig, rf.stats))
+    Ok(rf.stats)
 }

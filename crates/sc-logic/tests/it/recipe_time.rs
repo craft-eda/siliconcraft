@@ -10,7 +10,8 @@
 //!
 //! `SC_NET_IMPS` (default `incaig`) picks the implementations: `incaig` runs the commands on an
 //! `IncAig`; `bitbody` opens the same network as a Bit IR module, times the open and the commit
-//! at 1, 8 and 16 threads, and runs `rewrite` and `rewrite -z` on the session (`rewrite_in`) between the two. Each (impl, file) is one process (this test binary again, with
+//! at 1, 8 and 16 threads, and runs `rewrite`, `rewrite -z`, `refactor`, `refactor -z` and
+//! `resub -K 6 -N 2` on the session (`rewrite_in`, `refactor_in`, `resub_in`) between the two. Each (impl, file) is one process (this test binary again, with
 //! `SC_RT_CHILD` set; `SC_RT_NO_CMD` leaves the session unedited), so `VmHWM` belongs to it alone, and runs `SC_NET_REPS` times (default 5);
 //! the table has the median and the spread (largest less smallest) of each row. The inputs are
 //! files or `gen:<ands>` (the seeded random AIG of `network_time`).
@@ -28,6 +29,15 @@ use sc_logic::Xag;
 use sc_logic::from_aig;
 use sc_logic::recipe::{RECIPE_A_COMMANDS, command_owned};
 use sc_logic::rwr::to_inc;
+
+/// The commands of the rows: `SC_RT_CMDS`, a `,` separated list of recipe commands (`rewrite`,
+/// `rewrite -z`, `refactor`, `refactor -z`, `resub -K 6 -N 2`) for the session rows and the
+/// `incaig` rows alike; without it `RECIPE_A_COMMANDS` on an `IncAig` and the five commands on
+/// the session.
+fn listed_commands() -> Option<Vec<String>> {
+    let l = std::env::var("SC_RT_CMDS").ok()?;
+    Some(l.split(',').map(|c| c.trim().to_owned()).collect())
+}
 
 /// The CPU seconds the calling thread has run (`/proc/thread-self/schedstat`): a machine under
 /// load stretches the wall time, not this.
@@ -228,7 +238,9 @@ fn child_incaig(file: &str) {
         "INFO incaig network {used} B used {cap} B allocated, {} ids",
         cur.num_ids()
     );
-    for c in RECIPE_A_COMMANDS {
+    let list = listed_commands()
+        .unwrap_or_else(|| RECIPE_A_COMMANDS.iter().map(|c| (*c).to_owned()).collect());
+    for c in &list {
         reset_peak();
         let (t, k) = (Instant::now(), thread_cpu());
         cur = command_owned(cur, c).expect("command");
@@ -241,12 +253,44 @@ fn child_incaig(file: &str) {
     }
 }
 
+/// One command of the session rows; the stats of `rewrite` (the others measure no cut sets).
+fn session_command<S: sc_logic::Storage>(
+    net: &mut S,
+    label: &str,
+    use_zeros: bool,
+) -> Option<sc_logic::rwr::RewriteStats> {
+    use sc_logic::refactor::{RefactorParams, refactor_in};
+    use sc_logic::resub::{ResubParams, resub_in};
+    use sc_logic::rwr::{RewriteParams, rewrite_in};
+    match label {
+        "refactor" | "refactor_z" => {
+            let p = if use_zeros {
+                RefactorParams::zeros()
+            } else {
+                RefactorParams::default()
+            };
+            refactor_in(net, p).expect("refactor");
+            None
+        }
+        "resub_k6n2" => {
+            resub_in(net, ResubParams::new(6, 2)).expect("resub");
+            None
+        }
+        _ => Some(rewrite_in(
+            net,
+            RewriteParams {
+                use_zeros,
+                ..RewriteParams::default()
+            },
+        )),
+    }
+}
+
 #[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
 fn child_bitbody(file: &str) {
     use sc_bit::BitIr;
     use sc_bit::aiger::aig_to_module;
     use sc_bit::flat::Serial;
-    use sc_logic::rwr::{RewriteParams, rewrite_in};
     use sc_logic::{BitNet, KernelPar};
     let bytes = std::fs::read(file).expect("read file");
     let aig = sc_aiger::read(&bytes, file).expect("parse");
@@ -259,7 +303,12 @@ fn child_bitbody(file: &str) {
         "INFO {} KiB resident with the module alone",
         status_kib(std::process::id(), "VmRSS:").unwrap_or(0)
     );
-    for threads in [1usize, 8, 16] {
+    // `SC_RT_THREADS`: a `,` separated list of thread counts of the rows
+    let counts: Vec<usize> = std::env::var("SC_RT_THREADS").map_or_else(
+        |_| vec![1, 8, 16],
+        |l| l.split(',').filter_map(|t| t.parse().ok()).collect(),
+    );
+    for threads in counts {
         // the pool is made outside the timed part; CPU is the process's, exited threads included
         let pool = sc_kernel::pool(threads).expect("a pool");
         let mut copy = ir.clone();
@@ -280,29 +329,46 @@ fn child_bitbody(file: &str) {
         );
         // the commands are serial (the walk over the ids is the loop of ABC): on this thread
         // `SC_RT_NO_CMD` set: the open and the commit alone (the session is not edited)
-        let cmds: &[(&str, bool)] = if std::env::var_os("SC_RT_NO_CMD").is_some() {
-            &[]
+        let all: Vec<(&str, bool)> = vec![
+            ("rewrite", false),
+            ("rewrite_z", true),
+            ("refactor", false),
+            ("refactor_z", true),
+            ("resub_k6n2", false),
+        ];
+        let cmds: Vec<(&str, bool)> = if std::env::var_os("SC_RT_NO_CMD").is_some() {
+            Vec::new()
+        } else if let Some(list) = listed_commands() {
+            list.iter()
+                .map(|c| {
+                    let name = c
+                        .replace(" -z", "_z")
+                        .replace("resub -K 6 -N 2", "resub_k6n2");
+                    *all.iter()
+                        .find(|(l, _)| *l == name)
+                        .unwrap_or_else(|| panic!("`{c}` is not a command of the rows"))
+                })
+                .collect()
         } else {
-            &[("rewrite", false), ("rewrite_z", true)]
+            all
         };
-        for &(label, use_zeros) in cmds {
+        for (label, use_zeros) in cmds {
             reset_peak();
             let (t, k) = (Instant::now(), thread_cpu());
-            let stats = rewrite_in(
-                &mut net,
-                RewriteParams {
-                    use_zeros,
-                    ..RewriteParams::default()
-                },
-            );
+            let stats = session_command(&mut net, label, use_zeros);
             let (used, cap) = net
                 .footprint()
                 .iter()
                 .fold((0, 0), |a, (_, b)| (a.0 + b.used, a.1 + b.cap));
+            // the cut sets are measured by `rewrite` only
+            let cuts = stats.map_or_else(String::new, |s| {
+                format!(
+                    ", cut sets {} B used {} B allocated",
+                    s.cut_bytes.used, s.cut_bytes.cap
+                )
+            });
             println!(
-                "INFO {label}@{threads} session {used} B used {cap} B allocated, cut sets {} B used {} B allocated, {} ids",
-                stats.cut_bytes.used,
-                stats.cut_bytes.cap,
+                "INFO {label}@{threads} session {used} B used {cap} B allocated{cuts}, {} ids",
                 net.num_ids()
             );
             row(

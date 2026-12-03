@@ -118,7 +118,8 @@ pub struct DivLimits {
 /// when the cone and the MFFC leave no room beyond `max_leaves` entries, otherwise at most
 /// `capacity - max_leaves` nodes above the leaves are held. A fanout joins when it is not an
 /// output, its level is at most `required`, both its fanins are in the set and neither is the
-/// root; the fanouts of nodes with more than `fanout_stop` fanouts are not looked at.
+/// root; the fanouts of nodes with more than `fanout_stop` fanouts are not looked at. A fanout
+/// outside the region tag of the root is no divisor (an `IncAig` has the one tag).
 #[must_use]
 pub fn collect_divisors<S: Storage>(
     aig: &S,
@@ -134,6 +135,7 @@ pub fn collect_divisors<S: Storage>(
         max_leaves,
         fanout_stop,
     } = limits;
+    let root_tag = aig.tag(root);
     // the nodes of the cone, the marks are the visited nodes (`fMarkA` is the MFFC)
     marks.next();
     // The MFFC only (at most the store of the divisors): sorted ids, never an array of the
@@ -184,6 +186,10 @@ pub fn collect_divisors<S: Storage>(
                 continue;
             };
             if marks.is_set(fo) || i64::from(aig.level(fo)) > required {
+                continue;
+            }
+            // a divisor stays in the region of the root: its gate would be read across regions
+            if aig.tag(fo) != root_tag && !aig.aux().faults.divisor_across_tags {
                 continue;
             }
             if marks.is_set(f[0].node()) && marks.is_set(f[1].node()) {

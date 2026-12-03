@@ -323,7 +323,8 @@ pub fn check(
 /// command by command in that one session, committed and read back as an AIG. The result is
 /// comparable with the output of `run_commands` on the same input by [`isomorphic`].
 ///
-/// Commands with a generic port: `rewrite` and `rewrite -z`.
+/// Commands with a generic port: `rewrite`, `rewrite -z`, `refactor`, `refactor -z` and
+/// `resub [-K <k>] [-N <n>] [-z]` (defaults `-K 8 -N 1`).
 ///
 /// # Errors
 /// An input a pass refuses, a command that has no generic port, an open that is not clean (any
@@ -358,7 +359,6 @@ pub fn via_session_ir(
     faults: crate::storage::Faults,
 ) -> Result<(Xag, sc_bit::BitIr, sc_bit::BModuleId), NetError> {
     use crate::bitnet::{BitNet, OpenReport};
-    use crate::rwr::{RewriteParams, rewrite_in};
     use sc_bit::BitIr;
     use sc_bit::aiger::{aig_to_module, module_to_aig};
     use sc_bit::flat::Serial;
@@ -374,20 +374,66 @@ pub fn via_session_ir(
             return Err(NetError(format!("the open is not clean: {rep:?}")));
         }
         for c in cmds {
-            let params = match *c {
-                "rewrite" => RewriteParams::default(),
-                "rewrite -z" => RewriteParams {
-                    use_zeros: true,
-                    ..RewriteParams::default()
-                },
-                _ => return Err(NetError(format!("`{c}` has no generic port"))),
-            };
-            rewrite_in(&mut net, params);
+            run_in_session(&mut net, c)?;
         }
         net.commit().map_err(|d| err("commit", &d))?;
     }
     let out = module_to_aig(&ir, m).map_err(|d| err("read back", &d))?;
     Ok((from_aig(&out)?, ir, m))
+}
+
+/// One command of [`via_session`] on the session.
+///
+/// # Errors
+/// An unknown command or options outside the ranges of the command.
+#[cfg(any(test, feature = "testing"))]
+pub fn run_in_session<S: crate::storage::Storage>(net: &mut S, cmd: &str) -> Result<(), NetError> {
+    use crate::refactor::{RefactorParams, refactor_in};
+    use crate::resub::{ResubParams, resub_in};
+    use crate::rwr::{RewriteParams, rewrite_in};
+
+    match cmd {
+        "rewrite" => {
+            rewrite_in(net, RewriteParams::default());
+        }
+        "rewrite -z" => {
+            rewrite_in(
+                net,
+                RewriteParams {
+                    use_zeros: true,
+                    ..RewriteParams::default()
+                },
+            );
+        }
+        "refactor" => {
+            refactor_in(net, RefactorParams::default())?;
+        }
+        "refactor -z" => {
+            refactor_in(net, RefactorParams::zeros())?;
+        }
+        _ if cmd == "resub" || cmd.starts_with("resub ") => {
+            let (mut k, mut n, mut z) = (8, 1, false);
+            let mut words = cmd.split_whitespace().skip(1);
+            while let Some(w) = words.next() {
+                let mut num = |what: &str| {
+                    words
+                        .next()
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .ok_or_else(|| NetError(format!("`{cmd}`: {what} needs a number")))
+                };
+                match w {
+                    "-K" => k = num("-K")?,
+                    "-N" => n = num("-N")?,
+                    "-z" => z = true,
+                    _ => return Err(NetError(format!("`{cmd}` has no generic port"))),
+                }
+            }
+            let p = ResubParams::new(k, n);
+            resub_in(net, if z { p.zeros() } else { p })?;
+        }
+        _ => return Err(NetError(format!("`{cmd}` has no generic port"))),
+    }
+    Ok(())
 }
 
 /// The name of the tool of the rows of the mockturtle driver (`nix/mockturtle-driver`).

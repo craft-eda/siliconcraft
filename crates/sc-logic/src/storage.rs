@@ -126,6 +126,8 @@ pub struct Faults {
     /// [`crate::dec::count_new`] accepts a graph whose gate is the root itself (the lookup finds
     /// the root), so the replacement of a node by a graph that reads it makes a loop.
     pub root_not_refused: bool,
+    /// [`crate::window::collect_divisors`] takes a fanout of another region tag as a divisor.
+    pub divisor_across_tags: bool,
 }
 
 /// The state the algorithms keep for each node and between calls: levels, reverse levels, the

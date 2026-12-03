@@ -648,6 +648,8 @@ pub fn rewrite_net(mut aig: IncAig, params: RewriteParams) -> (IncAig, RewriteSt
 /// the origin of the root, and an XOR row of a session is a leaf of the cuts. On an `IncAig`
 /// there are no roles, tags or XOR rows, so none of this changes its result.
 pub fn rewrite_in<S: Storage>(aig: &mut S, params: RewriteParams) -> RewriteStats {
+    // `Abc_AigCleanup`, the first step of the command
+    aig.cleanup();
     if params.update_level {
         aig.start_reverse_levels();
     }

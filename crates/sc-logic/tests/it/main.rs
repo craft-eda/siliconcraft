@@ -32,6 +32,7 @@ mod ports_roles;
 mod recipe;
 mod recipe_time;
 mod refactor;
+mod refactor_session;
 mod resub;
 mod rewrite_session;
 mod rwr;

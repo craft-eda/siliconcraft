@@ -459,6 +459,30 @@ pub trait Edit: AigOps {
         }
     }
 
+    /// `Abc_AigCleanup`: deletes every gate that nothing reads, with its maximum fanout-free
+    /// cone, except what a role holds ([`Edit::delete_node`]). The three rewriting commands of ABC
+    /// start with it. On an `IncAig` it removes nothing; on the session of a module the unread
+    /// gates are not outputs, so without it they would be roots. Returns the number of gates
+    /// removed.
+    fn cleanup(&mut self) -> u32 {
+        let dangling: Vec<u32> = (0..self.num_ids())
+            .filter(|&id| self.num_fanouts(id) == 0 && self.gate_of(id).is_some())
+            .collect();
+        let live = |s: &Self| {
+            (0..s.num_ids())
+                .filter(|&id| s.gate_of(id).is_some())
+                .count()
+        };
+        let before = live(self);
+        for id in dangling {
+            // an earlier deletion may have taken it with its cone
+            if self.num_fanouts(id) == 0 && self.gate_of(id).is_some() {
+                self.delete_node(id);
+            }
+        }
+        u32::try_from(before - live(self)).unwrap_or(u32::MAX)
+    }
+
     /// `Abc_NodeMffcLabelAig` with the fanin boundary of the rewriting: labels the nodes of the
     /// maximum fanout-free cone of `root` above `boundary` with the current traversal id and
     /// returns their number. The references of the boundary nodes are raised by one while the
