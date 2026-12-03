@@ -12,7 +12,7 @@
 use sc_api::diag::Diagnostic;
 use sc_kernel::map_range;
 
-use crate::path::Path;
+use crate::path::{Path, TNS_SCALE};
 use crate::scenario::Held;
 use crate::stage::{StageCalc, StageWire};
 use crate::timer::Timer;
@@ -117,7 +117,7 @@ impl<'a> TimingReady<'a> {
     }
 
     /// The worst slack and the total negative slack for `el` in fixed point at
-    /// [`TNS_SCALE`](crate::path::TNS_SCALE): the exact figures that two states compare by.
+    /// [`TNS_SCALE`]: the exact figures that two states compare by.
     ///
     /// # Errors
     /// `TIM0001` when the worst slack does not fit the fixed point.
@@ -199,6 +199,73 @@ impl<'a> TimingReady<'a> {
             .into_iter()
             .collect()
     }
+
+    /// The setup figures with the total below `margin_ps` (the kept total of the negative
+    /// slacks when the margin is 0), the hold figures, and the late endpoints below the margin,
+    /// worst first.
+    ///
+    /// # Errors
+    /// `TIM0001` when a slack or a sum does not fit the fixed point.
+    pub fn slack_figures(
+        &self,
+        margin_ps: f64,
+    ) -> Result<(SlackFigures, Vec<(usize, f64)>), Diagnostic> {
+        let overflow = |what: &str| {
+            Diagnostic::new(
+                crate::codes::INVARIANT,
+                format!("{what} does not fit the fixed-point sum"),
+            )
+        };
+        let below = self.endpoints_below(El::Late, margin_ps);
+        let (wns, kept_tns) = self.wns_tns_fixed(El::Late)?;
+        let tns = if margin_ps == 0.0 {
+            kept_tns
+        } else {
+            let mut sum = 0_i64;
+            for &(_, s) in &below {
+                let v = TNS_SCALE
+                    .to_fixed(s - margin_ps)
+                    .ok_or_else(|| overflow(&format!("a slack of {s} ps")))?;
+                sum = sum
+                    .checked_add(v)
+                    .ok_or_else(|| overflow("the total slack"))?;
+            }
+            sum
+        };
+        let early = self.wns_tns_fixed(El::Early)?;
+        Ok((
+            SlackFigures {
+                wns,
+                tns,
+                violating: below.len() as u64,
+                hold_wns: early.0,
+                hold_tns: early.1,
+            },
+            below,
+        ))
+    }
+
+    /// The bins of the slack histogram of a repair row for `el`: the endpoints with a slack
+    /// below 100 ps and the timed ones, without a sweep of the endpoints (see [`slack_bins`]).
+    #[must_use]
+    pub fn slack_bins(&self, el: El) -> [f64; 5] {
+        slack_bins(&self.endpoints_below(el, 100.0), self.timed_endpoints(el))
+    }
+}
+
+/// The setup figures of a state at fixed point, and the hold figures beside them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlackFigures {
+    /// The worst late slack at [`TNS_SCALE`].
+    pub wns: Option<i64>,
+    /// The total late slack below the margin, at the same scale.
+    pub tns: i64,
+    /// The endpoints below the margin.
+    pub violating: u64,
+    /// The worst early (hold) slack.
+    pub hold_wns: Option<i64>,
+    /// The total negative hold slack.
+    pub hold_tns: i64,
 }
 
 /// The guard [`Timer::timing_ready`] returns: it owns the borrow of the timer and its scenario
@@ -219,5 +286,51 @@ impl TimingGuard<'_> {
     pub fn ready(&self) -> TimingReady<'_> {
         let (t, s) = self.0.get();
         TimingReady { t, s }
+    }
+}
+
+/// The bins of the slack histogram of a repair row, from the kept figures of the timer: `below`
+/// are the endpoints with a slack below 100 ps (the cost follows their number) and `timed` is the
+/// number of timed endpoints. The edges in ps are -200, -100, 0 and 100 (the labels of the kind in
+/// ns); a slack on an edge goes to the bin above it, so the last bin is every endpoint of 100 ps
+/// and more.
+#[must_use]
+pub fn slack_bins(below: &[(usize, f64)], timed: usize) -> [f64; 5] {
+    let mut bins = [0.0; 5];
+    for &(_, s) in below {
+        let i = if s < -200.0 {
+            0
+        } else if s < -100.0 {
+            1
+        } else if s < 0.0 {
+            2
+        } else {
+            3
+        };
+        bins[i] += 1.0;
+    }
+    #[allow(clippy::cast_precision_loss, reason = "a count")]
+    {
+        bins[4] = timed.saturating_sub(below.len()) as f64;
+    }
+    bins
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slack_bins;
+
+    #[test]
+    fn slack_bins_put_an_edge_in_the_bin_above() {
+        let at = |v: &[f64], timed: usize| {
+            let s: Vec<(usize, f64)> = v.iter().map(|&x| (0, x)).collect();
+            slack_bins(&s, timed)
+        };
+        assert_eq!(at(&[-500.0, -200.1], 2), [2.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(at(&[-200.0, -100.1], 2), [0.0, 2.0, 0.0, 0.0, 0.0]);
+        assert_eq!(at(&[-100.0, -0.1], 2), [0.0, 0.0, 2.0, 0.0, 0.0]);
+        assert_eq!(at(&[0.0, 99.9], 2), [0.0, 0.0, 0.0, 2.0, 0.0]);
+        // The endpoints of 100 ps and more are the timed ones that are not below.
+        assert_eq!(at(&[-1.0], 5), [0.0, 0.0, 1.0, 0.0, 4.0]);
     }
 }

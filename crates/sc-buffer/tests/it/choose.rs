@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use sc_api::diag::Diagnostic;
-use sc_buffer::choose::{Stage, by_area, fast_buffers, largest, pick};
+use sc_buffer::choose::{Stage, by_area, fast_buffers, fast_buffers_with, largest, pick};
 use sc_buffer::cluster::Cx;
 use sc_buffer::{BufferCell, BuildKnobs, StageDetail, StageModel, StageSink};
 use sc_core::geom::Point;
@@ -259,4 +259,20 @@ fn a_share_of_zero_with_no_capacitance_limit_tests_the_loads() {
     let none = fast_buffers(&m, &b, 0.0).unwrap();
     assert_eq!(none, fast_buffers(&m, &b, 1.0).unwrap());
     assert!(none.len() < b.len(), "{none:?}");
+}
+
+/// The drive resistance of the extra input capacitance is the one the caller gives: with 1.0 the
+/// larger input of `B1` costs 3 and `B0` stays; with 0 it costs nothing and `B1`, faster at every
+/// load, outmatches `B0`, which goes.
+#[test]
+fn fast_buffers_takes_the_drive_resistance_it_is_given() {
+    let b = cells();
+    let m = Lin5 {
+        d0: [5.0, 3.0, 6.0, 4.0, 3.0],
+        k: [1.0, 0.2, 0.1, 0.3, 0.2],
+        axis: vec![1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0],
+    };
+    assert_eq!(fast_buffers_with(&m, &b, 1.0, 1.0).unwrap(), [0, 1, 2]);
+    let got = fast_buffers_with(&m, &b, 1.0, 0.0).unwrap();
+    assert!(!got.contains(&0) && got.contains(&1), "{got:?}");
 }

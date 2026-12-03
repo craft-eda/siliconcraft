@@ -1245,6 +1245,59 @@ fn untimed_slews_ready_fills_the_pins_the_timer_has_no_slew_at() {
     }
 }
 
+/// The check of some nets reads the pins with no timer slew from their cone only: the slews it
+/// finds equal those of the sweeps of the design, and a transition violation behind an input
+/// with no input delay is on the nets of the subset. Mutation: let `LocalSlews::slew` return the
+/// timer's slew for a pin with none, and the pins are NaN and the violation is gone.
+#[test]
+fn the_check_of_some_nets_finds_the_slews_of_untimed_pins_from_their_cone() {
+    let snap = design_db_in(
+        libs_edit(|_| {}),
+        &[
+            ("u_b", "INV", &[("A", "nt"), ("Y", "nt2")]),
+            ("u_ff", "DFF", &[("D", "n0"), ("CK", "nt2"), ("Q", "nq")]),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n0"),
+            ("tck", PortDir::Input, "nt"),
+        ],
+    )
+    .snapshot();
+    let sdc =
+        "set_input_transition 20 [get_ports tck]\nset_max_transition 0.001 [current_design]\n";
+    let mut t = timer_raw(&snap, sdc);
+    let g = t.drc_ready(SC).unwrap();
+    let full = g.design_rules(DrcNets::All);
+    let tr: Vec<_> = full
+        .records
+        .iter()
+        .filter(|r| r.class == DrcClass::Transition && r.edge.is_some())
+        .collect();
+    assert!(!tr.is_empty(), "the fixture has transition violations");
+    let all = crate::prop::untimed::untimed_slews(&g.env(), &g.sv[0].vals, 1);
+    let env = g.env();
+    let local = crate::prop::untimed::LocalSlews::new(&env, &g.sv[0].vals);
+    for pin in ["u_b/A", "u_b/Y", "u_ff/Q"] {
+        let v = g.vertex(pin).unwrap().0 as usize;
+        let (a, b) = (
+            all.slew[v].map(f64::to_bits),
+            local.slew(v).map(f64::to_bits),
+        );
+        assert_eq!(a, b, "{pin}");
+    }
+    let nets: Vec<u32> = (0..u32::try_from(g.graph.nets.driver.len()).unwrap()).collect();
+    let part = g.design_rules_of(&nets);
+    let key = |r: &DrcRecord| (r.net, r.class, r.edge, r.value.to_bits(), r.limit.to_bits());
+    let want: Vec<_> = full.records.iter().map(key).collect();
+    let got: Vec<_> = part.records.iter().map(key).collect();
+    assert_eq!(got, want);
+    // One pin read costs its cone, not the design.
+    let one = crate::prop::untimed::LocalSlews::new(&env, &g.sv[0].vals);
+    let _ = one.slew(g.vertex("u_b/Y").unwrap().0 as usize);
+    assert!(one.evaluated() <= 3, "{}", one.evaluated());
+}
+
 /// A pin that no source and no enabled fan-in arc feeds (the input of a cell on a net with no
 /// driver) is no start of the sweeps and stays NaN. With no sweep allowed, `unsettled` counts
 /// the start pins, so a floating inverter adds its output pin (an enabled arc ends there) and
@@ -1492,4 +1545,36 @@ fn the_index_visits_the_limited_pins_not_the_nets() {
             .visited(),
         0
     );
+}
+
+/// The check of some nets only gives the violations of the full check that lie on those nets,
+/// with the same values, and nothing for a net without a violation.
+#[test]
+fn the_check_of_some_nets_is_the_full_check_filtered_to_them() {
+    let snap = fanout(libs_edit(|_| {}), 3);
+    let sdc = "set_max_capacitance 0.001 [current_design]\nset_max_fanout 1 [current_design]\n";
+    let mut t = timer_of(&snap, sdc);
+    let g = t.drc_ready(crate::types::Scenario(0)).unwrap();
+    let full = g.design_rules(DrcNets::All);
+    assert!(
+        full.records.len() >= 2,
+        "the fixture has violations on more than one net: {:?}",
+        full.records
+    );
+    let key = |r: &DrcRecord| (r.net, r.class, r.value.to_bits(), r.limit.to_bits());
+    let nets: Vec<u32> = (0..6).collect();
+    let mut seen = 0;
+    for subset in [vec![nets[0]], nets.clone(), nets[2..5].to_vec(), Vec::new()] {
+        let part = g.design_rules_of(&subset);
+        let want: Vec<_> = full
+            .records
+            .iter()
+            .filter(|r| subset.contains(&r.net))
+            .map(key)
+            .collect();
+        let got: Vec<_> = part.records.iter().map(key).collect();
+        assert_eq!(got, want, "nets {subset:?}");
+        seen += want.len();
+    }
+    assert!(seen >= 2, "the subsets hold violations");
 }

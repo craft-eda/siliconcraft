@@ -33,7 +33,7 @@ use crate::codes::{
 use crate::cons::{DrcClass, DrcLimit, DrcScope};
 use crate::graph::NONE;
 use crate::prop::NetHop;
-use crate::prop::untimed::{Untimed, untimed_slews};
+use crate::prop::untimed::{LocalSlews, Untimed, untimed_slews};
 use crate::scenario::Held;
 use crate::timer::Timer;
 use crate::types::{ClockId, El, Rf, Scenario, VertexId};
@@ -303,6 +303,32 @@ impl Tightest {
         if self.0.is_none_or(|(v, _)| value < v) {
             self.0 = Some((value, source));
         }
+    }
+}
+
+/// The slews the transition check reads.
+trait CheckSlews {
+    /// The late slew of vertex `v` by edge.
+    fn slew(&self, v: usize) -> [f64; 2];
+    /// Whether it is not the timer's (`vals`) for edge `rf`.
+    fn differs(&self, vals: &crate::graph::Values, v: usize, rf: Rf) -> bool;
+}
+
+impl CheckSlews for Untimed {
+    fn slew(&self, v: usize) -> [f64; 2] {
+        self.slew[v]
+    }
+    fn differs(&self, vals: &crate::graph::Values, v: usize, rf: Rf) -> bool {
+        Untimed::differs(self, vals, v, rf)
+    }
+}
+
+impl CheckSlews for LocalSlews<'_> {
+    fn slew(&self, v: usize) -> [f64; 2] {
+        LocalSlews::slew(self, v)
+    }
+    fn differs(&self, _: &crate::graph::Values, v: usize, rf: Rf) -> bool {
+        LocalSlews::differs(self, v, rf)
     }
 }
 
@@ -946,7 +972,7 @@ impl Timer {
     /// if above its limit, and the counts.
     fn check_transition(
         &self,
-        slews: &Untimed,
+        slews: &dyn CheckSlews,
         lim: [Lim; 2],
         net: u32,
         p: u32,
@@ -959,7 +985,7 @@ impl Timer {
         let mut unslewed = 0;
         let ideal = self.clk.is_ideal(v);
         for rf in Rf::ALL {
-            let mut value = slews.slew[p as usize][rf.idx()];
+            let mut value = slews.slew(p as usize)[rf.idx()];
             // A pin of the ideal clock network has the ideal slew 0.
             if ideal && value.is_nan() {
                 value = 0.0;
@@ -1036,42 +1062,94 @@ impl Timer {
             ..DrcReport::default()
         };
         for n in 0..self.graph.nets.driver.len() {
-            let net = u32::try_from(n).unwrap_or(NONE);
-            match self.net_kind(net) {
-                NetKind::NoDriver => continue,
-                NetKind::Ideal => {
-                    rep.ideal_nets += 1;
-                    continue;
-                }
-                NetKind::Constant => {
-                    rep.constant_nets += 1;
-                    continue;
-                }
-                NetKind::Clock if nets == DrcNets::All => {
-                    rep.clock_nets += 1;
-                    continue;
-                }
-                NetKind::Data if nets == DrcNets::Clock => continue,
-                NetKind::Clock | NetKind::Data => {}
+            self.check_net(
+                &ix,
+                &slews,
+                u32::try_from(n).unwrap_or(NONE),
+                nets,
+                &mut rep,
+            );
+        }
+        rep
+    }
+
+    /// Checks the design rules of the flat nets `flat` only, as [`Timer::design_rules`] does for
+    /// every net: the cost is the pins of the nets and the cone of the pins with no timer slew
+    /// among them ([`LocalSlews`]), never an array or a sweep of the design. The data nets and
+    /// the clock nets are both checked.
+    pub(crate) fn design_rules_of(&self, flat: &[u32]) -> DrcReport {
+        let env = self.env();
+        let slews = LocalSlews::new(&env, &self.sv[self.cur].vals);
+        let ix = self.drc_index();
+        let mut rep = DrcReport::default();
+        for &net in flat {
+            self.check_net(&ix, &slews, net, DrcNets::All, &mut rep);
+        }
+        rep
+    }
+
+    /// The check of one net: the body of [`Timer::design_rules`].
+    fn check_net(
+        &self,
+        ix: &DrcIndex<'_>,
+        slews: &dyn CheckSlews,
+        net: u32,
+        nets: DrcNets,
+        rep: &mut DrcReport,
+    ) {
+        let n = net as usize;
+        match self.net_kind(net) {
+            NetKind::NoDriver => return,
+            NetKind::Ideal => {
+                rep.ideal_nets += 1;
+                return;
             }
-            let Some(nl) = self.net_limits(&ix, net) else {
-                continue;
-            };
-            let dv = nl.driver;
-            // Transition, at the driver and at every sink.
-            self.check_transition(&slews, nl.driver_transition, net, dv.0, &mut rep);
-            for s in &nl.sinks {
-                self.check_transition(&slews, s.transition, net, s.vertex.0, &mut rep);
+            NetKind::Constant => {
+                rep.constant_nets += 1;
+                return;
             }
-            // Capacitance and fanout, at the driver.
-            if let Some((limit, source)) = nl.cap {
-                rep.checked[class_ix(DrcClass::Capacitance)] += 1;
-                let value = self.real_load(n);
+            NetKind::Clock if nets == DrcNets::All => {
+                rep.clock_nets += 1;
+                return;
+            }
+            NetKind::Data if nets == DrcNets::Clock => return,
+            NetKind::Clock | NetKind::Data => {}
+        }
+        let Some(nl) = self.net_limits(ix, net) else {
+            return;
+        };
+        let dv = nl.driver;
+        // Transition, at the driver and at every sink.
+        self.check_transition(slews, nl.driver_transition, net, dv.0, rep);
+        for s in &nl.sinks {
+            self.check_transition(slews, s.transition, net, s.vertex.0, rep);
+        }
+        // Capacitance and fanout, at the driver.
+        if let Some((limit, source)) = nl.cap {
+            rep.checked[class_ix(DrcClass::Capacitance)] += 1;
+            let value = self.real_load(n);
+            if value > limit {
+                rep.records.push(DrcRecord {
+                    net,
+                    vertex: dv,
+                    class: DrcClass::Capacitance,
+                    edge: None,
+                    value,
+                    limit,
+                    source,
+                });
+            }
+        }
+        match nl.fanout {
+            Some((limit, source)) => {
+                rep.checked[class_ix(DrcClass::Fanout)] += 1;
+                let (value, assumed) = self.fanout_load(n);
+                rep.assumed_fanout_loads += assumed;
                 if value > limit {
                     rep.records.push(DrcRecord {
                         net,
                         vertex: dv,
-                        class: DrcClass::Capacitance,
+                        class: DrcClass::Fanout,
                         edge: None,
                         value,
                         limit,
@@ -1079,27 +1157,8 @@ impl Timer {
                     });
                 }
             }
-            match nl.fanout {
-                Some((limit, source)) => {
-                    rep.checked[class_ix(DrcClass::Fanout)] += 1;
-                    let (value, assumed) = self.fanout_load(n);
-                    rep.assumed_fanout_loads += assumed;
-                    if value > limit {
-                        rep.records.push(DrcRecord {
-                            net,
-                            vertex: dv,
-                            class: DrcClass::Fanout,
-                            edge: None,
-                            value,
-                            limit,
-                            source,
-                        });
-                    }
-                }
-                None => rep.no_fanout_limit += 1,
-            }
+            None => rep.no_fanout_limit += 1,
         }
-        rep
     }
 
     /// The fallbacks of the slews of the check that the timer did not find itself: one per
@@ -1336,6 +1395,13 @@ impl<'a> DrcReady<'a> {
     #[must_use]
     pub fn design_rules(&self, nets: DrcNets) -> DrcReport {
         self.t.design_rules(nets)
+    }
+
+    /// The design-rule violations of the flat nets `flat` only: the cost follows their pins and
+    /// the untimed cone behind them, no array or sweep of the design (see [`LocalSlews`]).
+    #[must_use]
+    pub fn design_rules_of(&self, flat: &[u32]) -> DrcReport {
+        self.t.design_rules_of(flat)
     }
 
     /// The index of the SDC limits, for `net_limits` and `design_rules`.

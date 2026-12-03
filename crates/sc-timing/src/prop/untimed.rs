@@ -40,7 +40,8 @@
 //! of the changed slews and extras and the append of the leads to the work lists (a sequential
 //! write per pin), in proportion to the pins the sweeps change; they hold no search of the graph.
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_db::library::ArcKind as LibArcKind;
 use sc_kernel::{compact, for_chunks_mut, map_range, sort_by_key};
@@ -94,15 +95,16 @@ struct VRes {
 }
 
 /// What one level of a sweep reads.
-struct Sweep<'a> {
+struct Sweep<'a, C: Fn(usize) -> [f64; 2]> {
     env: &'a Env<'a>,
     vals: &'a Values,
-    check: &'a [[f64; 2]],
+    /// The check slews of a vertex: all of them, or those found so far.
+    check: &'a C,
 }
 
-impl Sweep<'_> {
+impl<C: Fn(usize) -> [f64; 2]> Sweep<'_, C> {
     fn differs(&self, u: usize, rf: Rf) -> bool {
-        self.check[u][rf.idx()].to_bits() != timed(self.vals, u)[rf.idx()].to_bits()
+        (self.check)(u)[rf.idx()].to_bits() != timed(self.vals, u)[rf.idx()].to_bits()
     }
 
     /// The check slew of vertex `v` from its sources and fan-in, starting from its check slew;
@@ -121,7 +123,7 @@ impl Sweep<'_> {
             return None;
         }
         let t = timed(self.vals, v);
-        let mut s = self.check[v];
+        let mut s = (self.check)(v);
         let mut scratch = VOut::new();
         let mut fallbacks = Vec::new();
         let mut clamped = 0_u32;
@@ -148,7 +150,7 @@ impl Sweep<'_> {
                         continue;
                     };
                     for rf in Rf::ALL {
-                        let s_in = self.check[u][rf.idx()];
+                        let s_in = (self.check)(u)[rf.idx()];
                         if !s_in.is_finite() {
                             continue;
                         }
@@ -182,7 +184,7 @@ impl Sweep<'_> {
                     };
                     let ideal = ideal_arc(env, u, v);
                     for &in_rf in ins {
-                        let s_in = self.check[u][in_rf.idx()];
+                        let s_in = (self.check)(u)[in_rf.idx()];
                         if !s_in.is_finite() {
                             continue;
                         }
@@ -223,6 +225,72 @@ impl Sweep<'_> {
             fallbacks,
             clamped,
         })
+    }
+}
+
+/// The check slews of some pins only, found when asked: a pin the timer gives a slew at on both
+/// edges keeps it; a pin it does not is evaluated from its fan-in, which is asked in turn, so the
+/// cost follows the pins with no timer slew in the cone of the pins asked for, never the design.
+/// One evaluation per pin, in the order the cone is walked: an arc that closes a loop through a
+/// cut arc reads the timer's slew of the pin it comes back to, where [`untimed_slews`] settles
+/// by sweeps. A pin with a timer slew keeps it even when a source no launch reaches gives a
+/// larger one upstream, so the slews equal those of [`untimed_slews`] where every pin of the
+/// cone is timed or fed by sources only through untimed pins.
+pub struct LocalSlews<'a> {
+    env: &'a Env<'a>,
+    vals: &'a Values,
+    memo: RefCell<BTreeMap<u32, [f64; 2]>>,
+    open: RefCell<BTreeSet<u32>>,
+}
+
+impl<'a> LocalSlews<'a> {
+    /// The slews of the timer `vals` of `env`, none found yet.
+    #[must_use]
+    pub fn new(env: &'a Env<'a>, vals: &'a Values) -> Self {
+        LocalSlews {
+            env,
+            vals,
+            memo: RefCell::default(),
+            open: RefCell::default(),
+        }
+    }
+
+    /// The pins evaluated so far (the work of the reads).
+    #[must_use]
+    pub fn evaluated(&self) -> usize {
+        self.memo.borrow().len()
+    }
+
+    /// The late slew of vertex `v` by edge.
+    #[must_use]
+    pub fn slew(&self, v: usize) -> [f64; 2] {
+        let t = timed(self.vals, v);
+        if !t.iter().any(|x| x.is_nan()) {
+            return t;
+        }
+        let key = u32::try_from(v).unwrap_or(NONE);
+        if let Some(&s) = self.memo.borrow().get(&key) {
+            return s;
+        }
+        if !self.open.borrow_mut().insert(key) {
+            return t;
+        }
+        let at = |u: usize| self.slew(u);
+        let sw = Sweep {
+            env: self.env,
+            vals: self.vals,
+            check: &at,
+        };
+        let s = sw.vertex(v).map_or(t, |r| r.slew);
+        self.open.borrow_mut().remove(&key);
+        self.memo.borrow_mut().insert(key, s);
+        s
+    }
+
+    /// Whether the slew of `v` for edge `rf` is not the timer's.
+    #[must_use]
+    pub fn differs(&self, v: usize, rf: Rf) -> bool {
+        self.slew(v)[rf.idx()].to_bits() != timed(self.vals, v)[rf.idx()].to_bits()
     }
 }
 
@@ -306,10 +374,12 @@ pub(crate) fn untimed_slews_within(
             sort_by_key(&mut verts, |&v| v);
             verts.dedup();
             let res: Vec<Option<VRes>> = {
+                let check_ref = &check;
+                let at = move |u: usize| check_ref[u];
                 let sw = Sweep {
                     env,
                     vals,
-                    check: &check,
+                    check: &at,
                 };
                 let slot = &slot;
                 map_range(verts.len(), |k| {
@@ -319,7 +389,7 @@ pub(crate) fn untimed_slews_within(
                     sw.vertex(v as usize).filter(|r| {
                         r.clamped != 0
                             || !r.fallbacks.is_empty()
-                            || r.slew.map(f64::to_bits) != sw.check[v as usize].map(f64::to_bits)
+                            || r.slew.map(f64::to_bits) != (sw.check)(v as usize).map(f64::to_bits)
                             || slot[v as usize] != NONE
                     })
                 })
@@ -356,12 +426,17 @@ pub(crate) fn untimed_slews_within(
     }
     seeds.sort_unstable();
     seeds.dedup();
+    finish(check, seeds.len() as u64, store)
+}
+
+/// The result of the sweeps: the check slews, the pins still to recompute and the extras of the
+/// pins in vertex order (an entry left empty by a later computation adds nothing).
+fn finish(check: Vec<[f64; 2]>, unsettled: u64, mut store: Vec<(u32, Fallbacks, u32)>) -> Untimed {
     let mut out = Untimed {
         slew: check,
-        unsettled: seeds.len() as u64,
+        unsettled,
         ..Untimed::default()
     };
-    // The extras in vertex order (an entry left empty by a later computation adds nothing).
     sort_by_key(&mut store, |e| e.0);
     for (_, fbs, c) in store {
         out.fallbacks.extend(fbs);

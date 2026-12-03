@@ -14,6 +14,8 @@ use sc_core::id::{LibCellId, PinId, PortId};
 use sc_db::library::{ArcKind as LibArcKind, Sense};
 use sc_steiner::Lut;
 
+mod gate;
+
 pub use sc_buffer::{SinkWire, StageDetail, StageEst, StageSink};
 
 use crate::delay::{ArcOut, ArcRec, DelayMode, PackedLib, PinThr, calc, out_edges};

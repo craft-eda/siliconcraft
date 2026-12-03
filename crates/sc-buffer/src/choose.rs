@@ -234,6 +234,22 @@ pub fn fast_buffers(
     for b in buffers {
         r_max = r_max.max(drive_resistance(model, b, slew)?);
     }
+    fast_buffers_with(model, buffers, share, r_max)
+}
+
+/// [`fast_buffers`] with the drive resistance `r_max` given: the published resizer takes it from
+/// the buffer of the lowest drive of its pruned list (`findFastBuffers`), which need not be the
+/// largest over `buffers`.
+///
+/// # Errors
+/// What the stage model reports.
+pub fn fast_buffers_with(
+    model: &dyn StageModel,
+    buffers: &[BufferCell],
+    share: f64,
+    r_max: f64,
+) -> Result<Vec<usize>, Diagnostic> {
+    let slew = target_slew(model, buffers)?;
     let mut order: Vec<usize> = (0..buffers.len()).collect();
     order.sort_by(|&a, &b| {
         buffers[a]

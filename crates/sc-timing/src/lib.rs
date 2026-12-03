@@ -68,7 +68,7 @@ pub use knobs::{HfnKnobs, SdfKnobs, TimingKnobs, WireKnobs};
 pub use para::{BufWireKind, Estimator, ParaStats};
 pub use path::{Path, PathFilter};
 pub use prop::wire::Buffered;
-pub use ready::{TimingGuard, TimingReady};
+pub use ready::{SlackFigures, TimingGuard, TimingReady};
 pub use regime::{Regime, regime};
 pub use source::TimingSource;
 pub use timer::Timer;
