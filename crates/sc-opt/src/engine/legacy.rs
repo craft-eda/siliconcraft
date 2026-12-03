@@ -272,6 +272,8 @@ pub struct Search<'a> {
     /// The instances swapped at a checkpoint, and those since it.
     swapped: BTreeSet<InstId>,
     swapped_pending: Vec<InstId>,
+    /// The instances a swap, clone, split, buffer or size-up move touched, kept after a restore.
+    blocked: BTreeSet<InstId>,
     margin: i64,
     rows: Vec<PassRow>,
     moves: Vec<MoveCount>,
@@ -365,6 +367,7 @@ impl<'a> Search<'a> {
             rebuf_made: false,
             swapped: BTreeSet::new(),
             swapped_pending: Vec::new(),
+            blocked: BTreeSet::new(),
             margin,
             rows: Vec::new(),
             moves: Vec::new(),
@@ -863,7 +866,7 @@ impl<'a> Search<'a> {
         }
         let n = edits.len() as u64;
         self.open();
-        let Some(made) = self.make(&edits, MoveKind::VtSwap, &marks, live)? else {
+        let Some(made) = self.make(&edits, MoveKind::VtSwap, InstId::new(0), &marks, live)? else {
             self.restore(live).map_err(one)?;
             return Ok(());
         };
@@ -998,7 +1001,7 @@ impl<'a> Search<'a> {
                 "the design has no library set",
             )));
         };
-        let chosen: Option<(Edit, MoveKind)>;
+        let chosen: Option<(Edit, MoveKind, InstId)>;
         let marks;
         let blocked;
         let mut left = LeftOut::default();
@@ -1016,7 +1019,7 @@ impl<'a> Search<'a> {
             let tr = guard.ready();
             marks = self.hier.marks(|| tr.timer().dont_touch());
             let mut probe = crate::guard::Guard::new(design, &marks);
-            let mut pick: Option<(Edit, MoveKind)> = None;
+            let mut pick: Option<(Edit, MoveKind, InstId)> = None;
             let hier = self.hier.get(snap.epoch, design, libs).map_err(one)?;
             let ei = resolve(&tr, st.key, st.hint);
             let path = match ei {
@@ -1075,6 +1078,7 @@ impl<'a> Search<'a> {
                         tgt: self.tgt,
                         swapped: &self.swapped,
                         swapped_pending: &self.swapped_pending,
+                        blocked: &self.blocked,
                         design,
                         libs,
                         vt: &self.vt,
@@ -1117,7 +1121,7 @@ impl<'a> Search<'a> {
                                 continue;
                             };
                             if free(&mut probe, &edit) {
-                                pick = Some((edit, kind));
+                                pick = Some((edit, kind, t.stage.inst));
                                 break 'drivers;
                             }
                         }
@@ -1132,10 +1136,10 @@ impl<'a> Search<'a> {
         self.left.fixed += left.fixed;
         self.left.shape += left.shape;
         self.hier.blocked.merge(blocked);
-        let Some((edit, kind)) = chosen else {
+        let Some((edit, kind, driver)) = chosen else {
             return Ok(None);
         };
-        self.make(&[edit], kind, &marks, live)
+        self.make(&[edit], kind, driver, &marks, live)
     }
 
     /// Makes `edits` in one transaction, places the changed cells and syncs the timer; `None`
@@ -1144,6 +1148,7 @@ impl<'a> Search<'a> {
         &mut self,
         edits: &[Edit],
         kind: MoveKind,
+        driver: InstId,
         marks: &DontTouch,
         live: &Live,
     ) -> Result<Option<Made>, Fail> {
@@ -1233,6 +1238,8 @@ impl<'a> Search<'a> {
         for s in &applied.swaps {
             self.swapped_pending.push(s.inst);
         }
+        let new: Vec<InstId> = applied.buffers.iter().map(|b| b.0).collect();
+        block(&mut self.blocked, kind, driver, &new);
         let mi = self.move_index(kind.name());
         self.moves[mi].tried += 1;
         self.pending.push(mi);
@@ -1414,6 +1421,23 @@ impl<'a> Search<'a> {
 }
 
 /// The index of the endpoint with the pin key `key`: `hint` when it still has it, else a scan.
+/// Notes the instances a move touched that the removal of a buffer must not take out
+/// (`MoveCommitter::recordAcceptedResult`): the driver of a size-up, a swap, a buffer move and a
+/// clone, the copy of a clone and the buffers of a split. Vt swaps and the others touch none.
+pub fn block(blocked: &mut BTreeSet<InstId>, kind: MoveKind, driver: InstId, new: &[InstId]) {
+    match kind {
+        MoveKind::SizeUp | MoveKind::SwapPins | MoveKind::Buffer => {
+            blocked.insert(driver);
+        }
+        MoveKind::Clone => {
+            blocked.insert(driver);
+            blocked.extend(new.iter().copied());
+        }
+        MoveKind::SplitLoad => blocked.extend(new.iter().copied()),
+        _ => {}
+    }
+}
+
 /// The endpoint whose slack rounds to the fixed-point worst slack `w`, ties by key: its key and
 /// index. Slacks compare in fixed point, as the worst slack itself does.
 /// The swaps of `insts` in the order given: a swap that no longer fits the capacitance limits of
@@ -1576,6 +1600,23 @@ pub fn fig_of(f: &Fig) -> SlackFigures {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_buffer_that_a_move_touched_is_blocked_for_the_removal() {
+        let (d, n) = (InstId::new(1), InstId::new(2));
+        let blocked = |k| {
+            let mut b = BTreeSet::new();
+            block(&mut b, k, d, &[n]);
+            b
+        };
+        assert_eq!(blocked(MoveKind::SizeUp), [d].into());
+        assert_eq!(blocked(MoveKind::SwapPins), [d].into());
+        assert_eq!(blocked(MoveKind::Buffer), [d].into());
+        assert_eq!(blocked(MoveKind::Clone), [d, n].into());
+        assert_eq!(blocked(MoveKind::SplitLoad), [n].into());
+        assert!(blocked(MoveKind::VtSwap).is_empty());
+        assert!(blocked(MoveKind::Unbuffer).is_empty());
+    }
 
     #[test]
     fn a_pass_is_better_by_the_worst_slack_then_by_the_endpoint() {

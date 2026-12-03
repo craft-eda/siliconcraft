@@ -459,7 +459,7 @@ pub fn generate(env: &MoveEnv<'_>, t: &Target<'_>) -> Result<Option<Edit>, Diagn
     let (Some(f), Some(hier)) = (s.fanin.as_ref(), env.hier) else {
         return Ok(None);
     };
-    if f.port.is_some() {
+    if f.port.is_some() || env.blocked.contains(&s.inst) {
         return Ok(None);
     }
     let design = env.design;

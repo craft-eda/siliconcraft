@@ -108,6 +108,9 @@ pub struct MoveEnv<'a> {
     pub swapped: &'a BTreeSet<InstId>,
     /// The instances whose pins were swapped since the checkpoint (the open journal).
     pub swapped_pending: &'a [InstId],
+    /// The instances a swap, clone, split, buffer or size-up move touched in this step, restored
+    /// or not (`hasBlockingBufferRemovalMove`): the unbuffer move leaves them alone.
+    pub blocked: &'a BTreeSet<InstId>,
     /// The design the stage was read from.
     pub design: &'a Design,
     /// The libraries.
