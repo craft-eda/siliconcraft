@@ -97,7 +97,8 @@
 "sc-word" = ["sc-db", "sc-irtext"]
 "sc-bit" = ["sc-aiger", "sc-db", "sc-irtext"]
 "sc-blif" = ["sc-aiger"]
-"sc-logic" = ["sc-sat"]
+# `sc-equiv-cert` is a dev-dependency of `sc-logic` only (the certificates of the sweeps in its tests)
+"sc-logic" = ["sc-sat", "sc-equiv-cert"]
 "sc-check" = ["sc-sat"]
 "sc-dft" = ["sc-sat", "sc-replay"]
 "sc-floorplan" = ["sc-drc"]

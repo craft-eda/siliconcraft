@@ -29,7 +29,7 @@ pub mod aigpkg;
 use crate::net::Kind;
 use crate::network::{LocalLit, OutSlot, Reader};
 use crate::storage::{Obj, Prov, Special, Storage, is_input_node, row_fanins};
-use crate::strash::StrashKey;
+use crate::strash::{Fold, StrashKey, fold_xor};
 
 fn sorted(a: LocalLit, b: LocalLit) -> (LocalLit, LocalLit) {
     if a.node() > b.node() { (b, a) } else { (a, b) }
@@ -161,6 +161,31 @@ pub trait AigOps: Storage {
         let p = self.phase_real(p0) & self.phase_real(p1);
         self.aux_mut().phase[id as usize] = p;
         LocalLit::new(id, false)
+    }
+
+    /// `a ^ b` for a gate of `prov`, as [`AigOps::and_prov`] makes an AND: the folds of
+    /// [`fold_xor`] first (a constant, equal operands), then the row of the table, else a new XOR
+    /// row over the uncomplemented operands, with the parity of the complements on the literal.
+    /// Only a storage that has XOR rows ([`crate::BitNet`]) takes it.
+    fn xor_prov(&mut self, a: LocalLit, b: LocalLit, prov: Prov) -> LocalLit {
+        let (key, flip) = match fold_xor(a, b, prov.tag) {
+            Fold::Lit(l) => return l,
+            Fold::Gate { key, flip } => (key, flip),
+        };
+        if let Some(l) = self.hash_lookup(&key) {
+            return l.not_if(flip);
+        }
+        let ops = key.fanins();
+        let id = self.push_gate(Kind::Xor, ops, prov);
+        let [p0, p1] = ops;
+        let level = 1 + self.level(p0.node()).max(self.level(p1.node()));
+        self.aux_mut().level[id as usize] = level;
+        self.fanout_push(p0.node(), Reader::Gate(id));
+        self.fanout_push(p1.node(), Reader::Gate(id));
+        self.hash_insert(&key, id);
+        let ph = self.phase_real(p0) ^ self.phase_real(p1);
+        self.aux_mut().phase[id as usize] = ph;
+        LocalLit::new(id, flip)
     }
 
     /// The nodes of the cone in DFS order from the outputs: fanin 0 first, each node once
@@ -462,25 +487,173 @@ pub trait Edit: AigOps {
     /// `Abc_AigCleanup`: deletes every gate that nothing reads, with its maximum fanout-free
     /// cone, except what a role holds ([`Edit::delete_node`]). The three rewriting commands of ABC
     /// start with it. On an `IncAig` it removes nothing; on the session of a module the unread
-    /// gates are not outputs, so without it they would be roots. Returns the number of gates
-    /// removed.
-    fn cleanup(&mut self) -> u32 {
+    /// gates are not outputs, so without it they would be roots.
+    fn cleanup(&mut self) {
+        let skip_xor = self.aux().faults.cleanup_skips_xor;
         let dangling: Vec<u32> = (0..self.num_ids())
-            .filter(|&id| self.num_fanouts(id) == 0 && self.gate_of(id).is_some())
+            .filter(|&id| {
+                self.num_fanouts(id) == 0
+                    && self
+                        .gate_of(id)
+                        .is_some_and(|g| !(skip_xor && g.kind == Kind::Xor))
+            })
             .collect();
-        let live = |s: &Self| {
-            (0..s.num_ids())
-                .filter(|&id| s.gate_of(id).is_some())
-                .count()
-        };
-        let before = live(self);
         for id in dangling {
             // an earlier deletion may have taken it with its cone
             if self.num_fanouts(id) == 0 && self.gate_of(id).is_some() {
                 self.delete_node(id);
             }
         }
-        u32::try_from(before - live(self)).unwrap_or(u32::MAX)
+    }
+
+    /// Begins a rebuild in place: the output slots leave the readers of their drivers (they read
+    /// the rebuilt nodes at the end, after the gates, as the outputs of a new network do), the
+    /// table of the gates is emptied, and the id of the first node the rebuild makes is returned.
+    /// The builders read the nodes below that id and make hashed nodes above it
+    /// ([`AigOps::and_prov`], [`AigOps::xor_prov`]); [`Edit::finish_rebuild`] ends it.
+    ///
+    /// Source: `Abc_NtkStartFrom` and the build of the new network of a command of ABC that
+    /// makes one (`Abc_NtkBalance`), done in the one network.
+    fn begin_rebuild(&mut self) -> u32 {
+        for k in 0..self.num_outputs() {
+            let d = self.output(k);
+            self.fanout_remove(d.node(), Reader::Out(OutSlot(k)));
+        }
+        self.hash_clear();
+        self.num_ids()
+    }
+
+    /// Ends a rebuild that began at id `first` ([`Edit::begin_rebuild`]). `image` is the literal
+    /// of every old node in the rebuilt network (`None`: it has none); the output slots read the
+    /// images of their drivers and the role of every node in `pins` moves to its image. Then
+    /// [`Edit::commit_rebuild`].
+    ///
+    /// # Panics
+    /// When the driver of an output has no image.
+    fn finish_rebuild(&mut self, first: u32, image: &[Option<LocalLit>], pins: &[u32]) {
+        self.finish_rebuild_marked(first, image, pins, &[]);
+    }
+
+    /// [`Edit::finish_rebuild`] for a rebuild that made the outputs between the nodes, as the Aig
+    /// package does: `marks[k]` is the number of ids when output `k` was made.
+    ///
+    /// # Panics
+    /// When the driver of an output has no image.
+    fn finish_rebuild_marked(
+        &mut self,
+        first: u32,
+        image: &[Option<LocalLit>],
+        pins: &[u32],
+        marks: &[u32],
+    ) {
+        for k in 0..self.num_outputs() {
+            let d = self.output(k);
+            let Some(img) = image[d.node() as usize] else {
+                panic!("the driver of output {k}, node {}, has no image", d.node());
+            };
+            self.set_output(OutSlot(k), img.not_if(d.is_compl()));
+        }
+        if !self.aux().faults.rebuild_roles_not_moved {
+            for &p in pins {
+                if let Some(img) = image[p as usize]
+                    && img != LocalLit::new(p, false)
+                {
+                    self.note_replace(p, img);
+                }
+            }
+        }
+        self.commit_rebuild(first, marks);
+    }
+
+    /// The end of a rebuild in place: the nodes made that nothing reads are deleted with their
+    /// cones (what the roles hold stays), then the ids are permuted to the constant, the inputs
+    /// and the nodes made, in the order they were made ([`Storage::permute`]); every node below
+    /// `first` that is not an input is gone. The nodes keep the order of their making, which is
+    /// the order of the network a command of ABC hands to the next one.
+    fn commit_rebuild(&mut self, first: u32, marks: &[u32]) {
+        let made: Vec<u32> = (first..self.num_ids())
+            .filter(|&id| self.num_fanouts(id) == 0 && self.gate_of(id).is_some())
+            .collect();
+        for id in made {
+            // an earlier deletion may have taken it with its cone
+            if self.num_fanouts(id) == 0 && self.gate_of(id).is_some() {
+                self.delete_node(id);
+            }
+        }
+        let mut new_of = vec![u32::MAX; self.num_ids() as usize];
+        new_of[0] = 0;
+        for i in 0..self.num_inputs() {
+            new_of[self.input_node(i) as usize] = 1 + i;
+        }
+        let mut next = 1 + self.num_inputs();
+        for id in first..self.num_ids() {
+            if self.gate_of(id).is_some() {
+                new_of[id as usize] = next;
+                next += 1;
+            }
+        }
+        // no role is dropped with an old node: a pinned old gate has moved to its image
+        debug_assert!(
+            self.aux().faults.rebuild_roles_not_moved
+                || self.aux().faults.rebuild_pins_not_roots
+                || self
+                    .pinned_nodes()
+                    .iter()
+                    .all(|&p| new_of.get(p as usize).is_none_or(|&n| n != u32::MAX)),
+            "a rebuild drops a node that a role holds"
+        );
+        // an output made between the nodes follows the ones that were made before it: one prefix
+        // count of the new ids that survive, then one lookup for each output
+        let mut kept_before = Vec::with_capacity(new_of.len() - first as usize + 1);
+        let mut count = 0u32;
+        kept_before.push(0u32);
+        for &n in &new_of[first as usize..] {
+            count += u32::from(n != u32::MAX);
+            kept_before.push(count);
+        }
+        let slot_at: Vec<u32> = marks
+            .iter()
+            .map(|&m| {
+                let end = (m.max(first) - first) as usize;
+                1 + self.num_inputs() + kept_before[end.min(kept_before.len() - 1)]
+            })
+            .collect();
+        self.permute(&new_of, next);
+        for (k, at) in slot_at.into_iter().enumerate() {
+            self.set_slot_at(OutSlot(u32::try_from(k).unwrap_or(u32::MAX)), at);
+        }
+    }
+
+    /// Undoes a rebuild that began at id `first` and failed before [`Edit::finish_rebuild`]: the
+    /// gates made are removed from the reader lists and die, the output slots go back into the
+    /// reader lists of their drivers (at the end of each list), and the table is made again from
+    /// the old gates. Nothing else was changed by the rebuild, so the network is what it was
+    /// but for the order of the entries of the reader lists that the outputs touch.
+    fn abort_rebuild(&mut self, first: u32) {
+        for id in (first..self.num_ids()).rev() {
+            if let Some(g) = self.gate_of(id) {
+                for f in g.fanins {
+                    self.fanout_remove(f.node(), Reader::Gate(id));
+                }
+                self.set_state(id, Special::Dead);
+            }
+        }
+        for k in 0..self.num_outputs() {
+            let d = self.output(k);
+            self.fanout_push(d.node(), Reader::Out(OutSlot(k)));
+        }
+        self.hash_clear();
+        for id in 0..first {
+            if let Some(g) = self.gate_of(id) {
+                let key = match g.kind {
+                    Kind::And => StrashKey::and(g.fanins[0], g.fanins[1], g.tag),
+                    Kind::Xor => StrashKey::xor(g.fanins[0], g.fanins[1], g.tag).0,
+                };
+                if self.hash_lookup(&key).is_none() {
+                    self.hash_insert(&key, id);
+                }
+            }
+        }
     }
 
     /// `Abc_NodeMffcLabelAig` with the fanin boundary of the rewriting: labels the nodes of the

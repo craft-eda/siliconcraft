@@ -23,8 +23,9 @@
 //! worklists are local vectors by level, and the marks are epochs. The recursions follow the
 //! source; their depth is the depth of the cone they walk.
 
-use super::{Edit, is_pinned, push_at};
-use crate::network::{Build, LocalLit, OutSlot, Reader};
+use super::{AigOps, Edit, is_pinned, push_at};
+use crate::net::Kind;
+use crate::network::{LocalLit, OutSlot, Reader};
 use crate::storage::{Obj, Prov, Special, Storage};
 use crate::strash::StrashKey;
 
@@ -183,40 +184,48 @@ pub trait AigPackage: Edit {
         }
     }
 
-    /// `Aig_ManDupDfs` into `target` (from [`Storage::begin_rebuild`]): a copy in the order of a
-    /// walk from the outputs, the first fanin first; each output follows the nodes of its cone.
-    /// Nodes without a path to an output are gone.
-    fn aig_dup_dfs_into(&self, target: &mut Self::Scratch) {
-        let mut map: Vec<Option<LocalLit>> = vec![None; self.num_ids() as usize];
-        map[0] = Some(LocalLit::FALSE);
+    /// `Aig_ManDupDfs` in place: the nodes are rebuilt in the order of a walk from the outputs,
+    /// the first fanin first, each output following the nodes of its cone ([`Edit::begin_rebuild`]
+    /// to [`Edit::commit_rebuild`]); nodes without a path to an output are gone. The outputs sit
+    /// between the nodes, where they were made ([`Storage::set_slot_at`]), as the signature of the
+    /// cuts of `dar` reads it.
+    fn aig_dup_dfs(&mut self)
+    where
+        Self: Sized,
+    {
+        let first = self.begin_rebuild();
+        let mut image: Vec<Option<LocalLit>> = vec![None; first as usize];
+        image[0] = Some(LocalLit::FALSE);
         for i in 0..self.num_inputs() {
-            map[self.input_node(i) as usize] = Some(target.input(i));
+            image[self.input_node(i) as usize] = Some(self.input(i));
         }
+        let mut marks = Vec::new();
         for k in 0..self.num_outputs() {
             let d = self.output(k);
-            dup_cone(self, target, &mut map, d.node());
-            let c = map[d.node() as usize]
-                .unwrap_or(LocalLit::FALSE)
-                .not_if(d.is_compl());
-            target.push_output(c);
+            dup_cone(self, &mut image, d.node());
+            marks.push(self.num_ids());
         }
-        target.aig_cleanup();
-    }
-
-    /// `Aig_ManDupDfs` in place: the nodes are rebuilt in the order of a walk from the outputs
-    /// ([`Storage::begin_rebuild`], [`AigPackage::aig_dup_dfs_into`], [`Storage::commit_rebuild`]).
-    fn aig_dup_dfs(&mut self) {
-        let mut target = self.begin_rebuild();
-        self.aig_dup_dfs_into(&mut target);
-        self.commit_rebuild(target);
+        // a node a role holds is a root too: it gets an image and the role moves to it
+        let pins: Vec<u32> = self
+            .pinned_nodes()
+            .into_iter()
+            .filter(|&p| self.is_live(p))
+            .collect();
+        for &p in &pins {
+            dup_cone(self, &mut image, p);
+        }
+        self.finish_rebuild_marked(first, &image, &pins, &marks);
     }
 
     /// `Aig_ManDupDfs` as a new network.
     #[must_use]
-    fn aig_dup_dfs_copy(&self) -> Self::Scratch {
-        let mut target = self.begin_rebuild();
-        self.aig_dup_dfs_into(&mut target);
-        target
+    fn aig_dup_dfs_copy(&self) -> Self
+    where
+        Self: Clone,
+    {
+        let mut copy = self.clone();
+        copy.aig_dup_dfs();
+        copy
     }
 
     /// `Aig_DagSize`: the number of nodes in the cone of `id`.
@@ -427,21 +436,23 @@ fn fix_buffer_fanins<S: AigPackage + ?Sized>(s: &mut S, at: Reader, update_level
     }
 }
 
-fn dup_cone<S: Storage + ?Sized>(
-    old: &S,
-    new: &mut S::Scratch,
-    map: &mut [Option<LocalLit>],
-    root: u32,
-) {
+/// The copy of the cone of `root`: an AND (or a buffer) as ABC, an XOR row of a session (an
+/// `Obj::Input` that reads its operands) made again over the images of its operands, in the tag
+/// and with the origin of the old node.
+///
+/// # Panics
+/// When a node of the cone has no image and is no gate: a floating or dead node in a cone.
+fn dup_cone<S: Storage>(s: &mut S, image: &mut [Option<LocalLit>], root: u32) {
     let mut stack = vec![(root, false)];
     while let Some((n, done)) = stack.pop() {
-        if map[n as usize].is_some() {
+        if image[n as usize].is_some() {
             continue;
         }
-        let fanins: Vec<LocalLit> = match old.obj(n) {
-            Obj::And(f) => f.to_vec(),
-            Obj::Buf(l) => vec![l],
-            _ => continue,
+        let (kind, fanins): (Kind, Vec<LocalLit>) = match (s.obj(n), s.gate_of(n)) {
+            (Obj::And(f), _) => (Kind::And, f.to_vec()),
+            (Obj::Buf(l), _) => (Kind::And, vec![l]),
+            (_, Some(g)) if g.kind == Kind::Xor => (Kind::Xor, g.fanins.to_vec()),
+            _ => panic!("node {n} of a cone has no image and is no gate"),
         };
         if !done {
             stack.push((n, true));
@@ -451,16 +462,19 @@ fn dup_cone<S: Storage + ?Sized>(
             continue;
         }
         let at = |l: LocalLit| {
-            map[l.node() as usize]
-                .unwrap_or(LocalLit::FALSE)
-                .not_if(l.is_compl())
+            let Some(i) = image[l.node() as usize] else {
+                panic!("node {} has no image", l.node());
+            };
+            i.not_if(l.is_compl())
         };
-        let made = match fanins[..] {
-            [a, b] => Build::and(new, at(a), at(b)),
-            [a] => at(a),
-            _ => continue,
+        let prov = s.prov(n);
+        let made = match (kind, &fanins[..]) {
+            (Kind::And, &[a, b]) => s.and_prov(at(a), at(b), prov),
+            (Kind::Xor, &[a, b]) => s.xor_prov(at(a), at(b), prov),
+            (_, &[a]) => at(a),
+            _ => panic!("node {n} has no operands"),
         };
-        map[n as usize] = Some(made);
+        image[n as usize] = Some(made);
     }
 }
 

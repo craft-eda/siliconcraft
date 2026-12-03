@@ -36,9 +36,13 @@ use std::cmp::Ordering;
 use sc_kernel::Job;
 use sc_sat::Model;
 
+use crate::algo::{AigOps, Edit};
 use crate::net::{Kind, Xag};
 use crate::network::LocalLit;
-use crate::sweep::{Cnf, PairResult, Rng, Sim, Sweep, SweepError, SweepStats, xag_gate};
+use crate::storage::{Faults, Storage};
+use crate::sweep::{
+    Cnf, InPlace, PairResult, Rng, Sim, Snapshot, Sweep, SweepError, SweepStats, Target, xag_gate,
+};
 
 pub(crate) const NONE: u32 = u32::MAX;
 
@@ -674,15 +678,19 @@ impl Man<'_> {
     }
 }
 
-struct Sweeper<'a> {
+struct Sweeper<'a, T: Target> {
     m: Man<'a>,
-    nw: Xag,
+    nw: T,
     cnf: Cnf,
     calls_since: u32,
     fails: Vec<bool>,
+    /// The visit stamps of [`Sweeper::cone_pattern`], by node of the new network, and the stamp of
+    /// the current call: no array of the size of the network is made for a counter-example.
+    seen: Vec<u32>,
+    stamp: u32,
 }
 
-impl Sweeper<'_> {
+impl<T: Target> Sweeper<'_, T> {
     fn failed_new(&self, n: u32) -> bool {
         self.fails.get(n as usize).copied().unwrap_or(false)
     }
@@ -695,19 +703,23 @@ impl Sweeper<'_> {
     }
 
     /// The inputs of the cone of `a` and `b` in the new network with their model values.
-    fn cone_pattern(&self, a: u32, b: u32, model: &Model) -> Vec<(u32, bool)> {
-        let mut seen = vec![false; self.nw.num_nodes() as usize];
+    fn cone_pattern(&mut self, a: u32, b: u32, model: &Model) -> Vec<(u32, bool)> {
+        if self.seen.len() < self.nw.num_nodes() {
+            self.seen.resize(self.nw.num_nodes(), 0);
+        }
+        self.stamp += 1;
+        let stamp = self.stamp;
         let mut stack = vec![a, b];
         let mut out = Vec::new();
         while let Some(n) = stack.pop() {
-            if std::mem::replace(&mut seen[n as usize], true) {
+            if std::mem::replace(&mut self.seen[n as usize], stamp) == stamp {
                 continue;
             }
             match self.nw.gate(n) {
-                Some(g) => stack.extend(g.fanins.iter().map(|l| l.node())),
+                Some((_, f)) => stack.extend(f.iter().map(|l| l.node())),
                 None if n > 0 => {
                     let v = self.cnf.known(n).is_some_and(|v| model.value(v));
-                    out.push((n, v));
+                    out.push((self.nw.input_index(n), v));
                 }
                 None => {}
             }
@@ -744,7 +756,7 @@ impl Sweeper<'_> {
             self.m.stats.recycled += 1;
         }
         let nw = &self.nw;
-        let gate = |n: u32| xag_gate(nw, n);
+        let gate = |n: u32| nw.gate(n);
         self.m.stats.sat_calls += 1;
         match self.cnf.pair(&gate, n0, n1, fcompl, limit, job)? {
             PairResult::Cex(model) => Ok(self.counter_example(n0, n1, &model)),
@@ -784,6 +796,90 @@ impl Sweeper<'_> {
 /// # Errors
 /// `KRN0002` or `KRN0003` of the job, or a network the simulation cannot hold.
 pub fn fraig(x: &Xag, p: &FraigParams, job: &Job) -> Result<Sweep<SweepStats>, SweepError> {
+    let mut nw = Xag::new(x.num_inputs());
+    let (val, stats) = sweep_into(x, &mut nw, p, job, Faults::default())?;
+    for o in x.outputs() {
+        let l = val[o.node() as usize].not_if(o.is_compl());
+        nw.add_output(l);
+    }
+    Ok(Sweep {
+        xag: nw.cleanup_dangling(),
+        stats,
+    })
+}
+
+/// The sweep of [`fraig`] on any [`Storage`], in place: the one copy of the port, run on an
+/// `IncAig` or on the session of a Bit IR module ([`crate::BitNet`]). The first step is
+/// `Abc_AigCleanup`; the gates (an XOR row is a gate here, as in the `Xag`) are read through a
+/// copy in plain arrays (`sweep::Snapshot`) that the simulation and the SAT queries
+/// use, and the result is made in the body above the old gates ([`Edit::begin_rebuild`]), in
+/// the tag and with the origin of the node each gate stands for. A proof merges a node with its
+/// representative; nodes of another tag never merge. Every old node has an image, so an unread
+/// pinned node and every role move to their images. The ids at the end are the order of a walk
+/// from the outputs (`&put` makes the network of ABC in that order).
+///
+/// Serial: one solver and one generator, as in [`fraig`]; the memory is the copy, the
+/// simulation rows and the solver, in proportion to the module.
+///
+/// # Errors
+/// As [`fraig`]. On an error the rebuild is undone ([`Edit::abort_rebuild`]): the session is as
+/// it was but for `Abc_AigCleanup`, the order of the reader lists of the outputs' drivers and the
+/// ids of the dead gates the rebuild made.
+pub fn fraig_in<S: Storage>(
+    s: &mut S,
+    p: &FraigParams,
+    job: &Job,
+) -> Result<SweepStats, SweepError> {
+    rebuild_sweep(s, |snap, tgt, faults| sweep_into(snap, tgt, p, job, faults))
+}
+
+/// The shell of the sweeps in place: cleanup, the copy, the rebuild, the images, the roles and
+/// the final numbering. `sweep` makes the new gates and returns the target, the literal of every
+/// node of the copy, and the counts.
+pub(crate) fn rebuild_sweep<S: Storage, R>(
+    s: &mut S,
+    sweep: impl FnOnce(&Xag, &mut InPlace<'_, S>, Faults) -> Result<(Vec<LocalLit>, R), SweepError>,
+) -> Result<R, SweepError> {
+    s.cleanup();
+    if !s.aux().topo() {
+        s.renumber();
+    }
+    let snap = Snapshot::of(s);
+    let pins: Vec<u32> = s
+        .pinned_nodes()
+        .into_iter()
+        .filter(|&p| s.is_live(p))
+        .collect();
+    let faults = s.aux().faults;
+    let first = s.begin_rebuild();
+    let swept = sweep(&snap.xag, &mut InPlace { s, snap: &snap }, faults);
+    let (val, stats) = match swept {
+        Ok(done) => done,
+        Err(e) => {
+            // a job that stops, or a network the simulation cannot hold: the rebuild is undone
+            s.abort_rebuild(first);
+            return Err(e);
+        }
+    };
+    let mut image: Vec<Option<LocalLit>> = vec![None; first as usize];
+    for (k, &id) in snap.ids.iter().enumerate() {
+        image[id as usize] = Some(val[k]);
+    }
+    s.finish_rebuild(first, &image, &pins);
+    // `&put`: the network in the order of a walk from the outputs
+    s.renumber();
+    Ok(stats)
+}
+
+/// The sweep of `x` made in `nw`: the literal of every node of `x` in `nw`, with the counts.
+/// `faults` are those of the tests (the sweeps read `sweep_unproved` and `sweep_encoder_shortens_clause`).
+fn sweep_into<T: Target>(
+    x: &Xag,
+    nw: T,
+    p: &FraigParams,
+    job: &Job,
+    faults: Faults,
+) -> Result<(Vec<LocalLit>, SweepStats), SweepError> {
     let p = FraigParams {
         words: p.words.max(1),
         ..*p
@@ -792,10 +888,12 @@ pub fn fraig(x: &Xag, p: &FraigParams, job: &Job) -> Result<Sweep<SweepStats>, S
     let man = Man::new(x, p)?;
     let mut s = Sweeper {
         m: man,
-        nw: Xag::new(n_in),
-        cnf: Cnf::new(),
+        nw,
+        cnf: Cnf::with_fault(faults.sweep_encoder_shortens_clause),
         calls_since: 0,
         fails: Vec::new(),
+        seen: Vec::new(),
+        stamp: 0,
     };
     s.m.simulation_stage();
     let phase: Vec<bool> = (0..n).map(|i| s.m.phase(i)).collect();
@@ -814,13 +912,10 @@ pub fn fraig(x: &Xag, p: &FraigParams, job: &Job) -> Result<Sweep<SweepStats>, S
         let Some(g) = x.gate(i) else { continue };
         let a = val[g.fanins[0].node() as usize].not_if(g.fanins[0].is_compl());
         let b = val[g.fanins[1].node() as usize].not_if(g.fanins[1].is_compl());
-        let v = match g.kind {
-            Kind::And => s.nw.and_tagged(a, b, g.tag),
-            Kind::Xor => s.nw.xor_tagged(a, b, g.tag),
-        };
+        let v = s.nw.make(g.kind, a, b, g.tag, i);
         val[i as usize] = v;
-        if let Some(ng) = s.nw.gate(v.node()) {
-            let (f0, f1) = (ng.fanins[0].node(), ng.fanins[1].node());
+        if let Some((_, f)) = s.nw.gate(v.node()) {
+            let (f0, f1) = (f[0].node(), f[1].node());
             if s.failed_new(f0) || s.failed_new(f1) {
                 s.set_failed_new(v.node());
             }
@@ -841,7 +936,12 @@ pub fn fraig(x: &Xag, p: &FraigParams, job: &Job) -> Result<Sweep<SweepStats>, S
             continue;
         }
         let fcompl = v.is_compl() ^ rv.is_compl() ^ rel;
-        match s.solve_two(rv.node(), v.node(), fcompl, job)? {
+        let verdict = if faults.sweep_unproved {
+            Pair::Proved
+        } else {
+            s.solve_two(rv.node(), v.node(), fcompl, job)?
+        };
+        match verdict {
             Pair::Proved => {
                 s.m.proved[i as usize] = true;
                 s.m.stats.proved += 1;
@@ -855,12 +955,5 @@ pub fn fraig(x: &Xag, p: &FraigParams, job: &Job) -> Result<Sweep<SweepStats>, S
             }
         }
     }
-    for o in x.outputs() {
-        let l = val[o.node() as usize].not_if(o.is_compl());
-        s.nw.add_output(l);
-    }
-    Ok(Sweep {
-        xag: s.nw.cleanup_dangling(),
-        stats: s.m.stats,
-    })
+    Ok((val, s.m.stats))
 }

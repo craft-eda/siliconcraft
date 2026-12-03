@@ -25,8 +25,7 @@ use sc_bit::fan::pack_gate;
 use sc_bit::flat::Par;
 use sc_bit::{BIT0101, BModuleId, BitBody, BitIr, Committed, State, View};
 
-use crate::algo::{AigOps, Edit};
-use crate::inc::IncAig;
+use crate::algo::Edit;
 use crate::net::{Gate, Kind};
 use crate::network::{Fanouts, Hashed, LocalLit, Network, OutSlot, Reader, Readers};
 use crate::storage::{Aux, Faults, Obj, Prov, Special, Storage};
@@ -434,8 +433,6 @@ impl<B: BorrowMut<BitIr>> Hashed for BitNet<B> {
 }
 
 impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
-    type Scratch = IncAig;
-
     #[inline]
     fn aux(&self) -> &Aux {
         &self.aux
@@ -549,6 +546,11 @@ impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
     }
 
     #[inline]
+    fn set_slot_at(&mut self, slot: OutSlot, at: u32) {
+        self.body.set_slot_at(slot.0, at);
+    }
+
+    #[inline]
     fn note_replace(&mut self, old: u32, new: LocalLit) {
         let move_pins = !self.aux.faults.pins_not_moved;
         self.body.note_replace_pins(old, raw(new), move_pins);
@@ -627,69 +629,7 @@ impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
         self.aux.topo = self.topological_in(0, bound);
     }
 
-    fn begin_rebuild(&self) -> IncAig {
-        let n = self.num_inputs();
-        let mut fresh = IncAig::new(n);
-        for i in 0..n {
-            fresh.set_level(1 + i, self.level(self.input_node(i)));
-        }
-        fresh
-    }
-
-    /// Takes the nodes of an [`IncAig`] built over the inputs of this session in the place of the
-    /// gates: the old gates die at commit, the new ones are rows made now, and the local ids
-    /// start again as in the network that `begin_rebuild` made (the constant, the inputs, the
-    /// gates). Every output slot reads what the output of the same number read in `built`.
-    ///
-    /// # Panics
-    /// When the session has an XOR row (the rebuild is of AND networks) or `built` has a node
-    /// that is not an AND or has another number of outputs.
-    fn commit_rebuild(&mut self, built: IncAig) {
-        let n_in = self.num_inputs();
-        assert!(
-            (1..self.num_ids()).all(|i| !matches!(self.body.view(i), View::Xor(_))),
-            "a rebuild is of AND networks: the session has an XOR row"
-        );
-        assert_eq!(
-            built.num_outputs(),
-            self.num_outputs(),
-            "the rebuilt network has the outputs of the session"
-        );
-        let mut map: Vec<u32> = vec![0; built.num_ids() as usize];
-        for i in 0..n_in {
-            map[(1 + i) as usize] = self.input_node(i);
-        }
-        let conv = |map: &[u32], l: LocalLit| LocalLit::new(map[l.node() as usize], l.is_compl());
-        for b in (1 + n_in)..built.num_ids() {
-            let Obj::And(f) = built.obj(b) else {
-                panic!("the rebuilt network has a node that is not an AND");
-            };
-            let p = Prov::default();
-            let id = self.push_gate(Kind::And, [conv(&map, f[0]), conv(&map, f[1])], p);
-            map[b as usize] = id;
-        }
-        // the final numbering is that of `built`: constant, inputs, gates
-        let mut new_of = vec![u32::MAX; self.num_ids() as usize];
-        new_of[0] = 0;
-        for i in 0..n_in {
-            new_of[self.input_node(i) as usize] = 1 + i;
-        }
-        for b in (1 + n_in)..built.num_ids() {
-            new_of[map[b as usize] as usize] = b;
-        }
-        self.permute(&new_of, built.num_ids());
-        for k in 0..built.num_outputs() {
-            self.body.set_driver(k, raw(built.output(k)));
-        }
-        let rebuilt = self.body.rebuild_fanouts();
-        assert!(
-            rebuilt.is_ok(),
-            "the operands of the session are rows of its module"
-        );
-        let fallbacks = self.aux.reverse_fallbacks;
-        let faults = self.aux.faults;
-        self.aux = built.aux().clone();
-        self.aux.reverse_fallbacks += fallbacks;
-        self.aux.faults = faults;
+    fn hash_clear(&mut self) {
+        self.body.table_clear();
     }
 }

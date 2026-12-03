@@ -323,7 +323,7 @@ pub fn check(
 /// command by command in that one session, committed and read back as an AIG. The result is
 /// comparable with the output of `run_commands` on the same input by [`isomorphic`].
 ///
-/// Commands with a generic port: `rewrite`, `rewrite -z`, `refactor`, `refactor -z` and
+/// Commands with a generic port: `balance`, `fraig`, `par_fraig`, `functional_reduction`, `rewrite`, `rewrite -z`, `refactor`, `refactor -z` and
 /// `resub [-K <k>] [-N <n>] [-z]` (defaults `-K 8 -N 1`).
 ///
 /// # Errors
@@ -388,11 +388,14 @@ pub fn via_session_ir(
 /// An unknown command or options outside the ranges of the command.
 #[cfg(any(test, feature = "testing"))]
 pub fn run_in_session<S: crate::storage::Storage>(net: &mut S, cmd: &str) -> Result<(), NetError> {
+    use crate::balance::{BalanceParams, balance_in};
     use crate::refactor::{RefactorParams, refactor_in};
     use crate::resub::{ResubParams, resub_in};
     use crate::rwr::{RewriteParams, rewrite_in};
 
     match cmd {
+        "balance" => balance_in(net, BalanceParams::default()),
+        "fraig" | "par_fraig" | "functional_reduction" => run_sweep_in(net, cmd)?,
         "rewrite" => {
             rewrite_in(net, RewriteParams::default());
         }
@@ -593,3 +596,26 @@ pub fn regenerate_cases(
 pub use crate::fixtures::{
     balance_inputs, dc2_inputs, raw_inputs, refactor_inputs, rewrite_inputs, sweep_inputs,
 };
+
+#[cfg(any(test, feature = "testing"))]
+/// A sweep with the default parameters in place on any storage: `fraig`, `par_fraig` or
+/// `functional_reduction`.
+///
+/// # Errors
+/// A sweep that stops (a job error, a network the simulation cannot hold) or another command.
+pub fn run_sweep_in<S: crate::storage::Storage>(net: &mut S, cmd: &str) -> Result<(), NetError> {
+    use crate::fraig::{FraigParams, fraig_in};
+    use crate::functional_reduction::{FrParams, functional_reduction_in};
+    use crate::par_sweep::{ParParams, par_fraig_in};
+    let job = sc_kernel::Job::default();
+    let stop = |e: crate::sweep::SweepError| NetError(e.to_string());
+    match cmd {
+        "fraig" => fraig_in(net, &FraigParams::default(), &job).map(|_| ()),
+        "par_fraig" => par_fraig_in(net, &ParParams::default(), &job).map(|_| ()),
+        "functional_reduction" => {
+            functional_reduction_in(net, &FrParams::default(), &job).map(|_| ())
+        }
+        _ => return Err(NetError(format!("`{cmd}` is not a sweep"))),
+    }
+    .map_err(stop)
+}

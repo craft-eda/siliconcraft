@@ -243,7 +243,11 @@ fn child_incaig(file: &str) {
     for c in &list {
         reset_peak();
         let (t, k) = (Instant::now(), thread_cpu());
-        cur = command_owned(cur, c).expect("command");
+        if ["fraig", "par_fraig", "functional_reduction"].contains(&c.as_str()) {
+            sc_logic::parity::run_sweep_in(&mut cur, c).expect("sweep");
+        } else {
+            cur = command_owned(cur, c).expect("command");
+        }
         row(
             c,
             t.elapsed().as_secs_f64(),
@@ -263,6 +267,10 @@ fn session_command<S: sc_logic::Storage>(
     use sc_logic::resub::{ResubParams, resub_in};
     use sc_logic::rwr::{RewriteParams, rewrite_in};
     match label {
+        "balance" | "fraig" | "par_fraig" | "functional_reduction" => {
+            sc_logic::parity::run_in_session(net, label).expect("command");
+            None
+        }
         "refactor" | "refactor_z" => {
             let p = if use_zeros {
                 RefactorParams::zeros()
@@ -285,6 +293,19 @@ fn session_command<S: sc_logic::Storage>(
         )),
     }
 }
+
+/// The commands of the session rows, by label, with the zeros flag of the rewriting ones.
+const SESSION_ROWS: [(&str, bool); 9] = [
+    ("rewrite", false),
+    ("rewrite_z", true),
+    ("refactor", false),
+    ("refactor_z", true),
+    ("resub_k6n2", false),
+    ("balance", false),
+    ("fraig", false),
+    ("par_fraig", false),
+    ("functional_reduction", false),
+];
 
 #[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
 fn child_bitbody(file: &str) {
@@ -329,13 +350,7 @@ fn child_bitbody(file: &str) {
         );
         // the commands are serial (the walk over the ids is the loop of ABC): on this thread
         // `SC_RT_NO_CMD` set: the open and the commit alone (the session is not edited)
-        let all: Vec<(&str, bool)> = vec![
-            ("rewrite", false),
-            ("rewrite_z", true),
-            ("refactor", false),
-            ("refactor_z", true),
-            ("resub_k6n2", false),
-        ];
+        let all: Vec<(&str, bool)> = SESSION_ROWS.to_vec();
         let cmds: Vec<(&str, bool)> = if std::env::var_os("SC_RT_NO_CMD").is_some() {
             Vec::new()
         } else if let Some(list) = listed_commands() {

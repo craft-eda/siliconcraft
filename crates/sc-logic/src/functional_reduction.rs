@@ -14,11 +14,15 @@
 //! pattern; more than `max_patterns` patterns start again from random ones. The pass repeats
 //! until the size no longer shrinks (at most `max_iterations` more times).
 //!
-//! The network is [`IncAig`], the one mutable network of the crate: `substitute_node` is
-//! [`Edit::replace`] (the fanouts move to the replacement, nodes that become equal to a node
-//! that exists are merged in turn, the nodes only the replaced one used are deleted), and the
-//! fanout lists and counts are those of `IncAig`. The network is an AIG: a network with an XOR
-//! gate or a tag is refused ([`SweepError::Unsupported`]).
+//! The network is any [`Storage`] ([`functional_reduction_in`]): an [`crate::inc::IncAig`], or the session of
+//! a Bit IR module ([`crate::BitNet`]). `substitute_node` is [`Edit::replace`] (the fanouts move
+//! to the replacement, nodes that become equal to a node that exists are merged in turn, the
+//! nodes only the replaced one used are deleted), and the fanout lists and counts are those of
+//! the storage. The reads are the AND view: an XOR row of a session is a free input of the
+//! simulation, of the SAT queries and of the walks (a proof over free XOR rows holds for the
+//! rows' values too), and a node is replaced only by a node of its own region tag. The [`Xag`]
+//! entry point ([`functional_reduction`]) is an AIG: a network with an XOR gate or a tag is
+//! refused ([`SweepError::Unsupported`]).
 //!
 //! Restructured against the source:
 //! - the simulation is `sc-sim` over the network as it was read: every substitution keeps the
@@ -32,11 +36,11 @@
 use sc_kernel::Job;
 use sc_sat::{Lit as SatLit, Model, SatResult};
 
-use crate::inc::IncAig;
+use crate::algo::{AigOps, Edit};
 use crate::net::{Kind, Xag};
 use crate::network::{LocalLit, Reader};
-use crate::prelude::*;
 use crate::rwr::{from_inc, to_inc};
+use crate::storage::{Obj, Storage};
 use crate::sweep::{Cnf, Rng, Sim, Sweep, SweepError};
 
 /// The parameters (`functional_reduction_params`).
@@ -99,8 +103,13 @@ enum Check {
     Timeout,
 }
 
-struct Fr<'a> {
-    a: IncAig,
+struct Fr<'a, S: Storage> {
+    a: &'a mut S,
+    /// The ids that are inputs of the AND view when the pass starts: the inputs and the XOR rows
+    /// (they are the free variables of the simulation).
+    leaves: Vec<u32>,
+    /// The ids below it have a row of the simulation; a row that an edit makes later has none.
+    limit: u32,
     p: FrParams,
     stamp: Vec<u32>,
     trav: u32,
@@ -113,7 +122,7 @@ struct Fr<'a> {
     job: &'a Job,
 }
 
-impl Fr<'_> {
+impl<S: Storage> Fr<'_, S> {
     fn mask(&self, w: usize) -> u64 {
         let full = self.nbits / 64;
         if w < full {
@@ -152,8 +161,8 @@ impl Fr<'_> {
     }
 
     fn random_patterns(&mut self) {
-        for i in 0..self.a.num_inputs() {
-            let node = self.a.input_node(i);
+        for k in 0..self.leaves.len() {
+            let node = self.leaves[k];
             for w in 0..self.sim.words() {
                 let v = self.rng.word();
                 self.sim.row_mut(node)[w] = v;
@@ -167,7 +176,7 @@ impl Fr<'_> {
     /// Validates `x == y` (two literals of the network).
     fn validate(&mut self, x: LocalLit, y: LocalLit) -> Result<Check, SweepError> {
         let a = &self.a;
-        let gate = |n: u32| a.fanins(n).map(|f| (Kind::And, f));
+        let gate = |n: u32| a.and_fanins(n).map(|f| (Kind::And, f));
         let vx = self.cnf.var_of(x.node(), &gate);
         let vy = self.cnf.var_of(y.node(), &gate);
         let lx = SatLit::new(vx, !x.is_compl());
@@ -196,8 +205,8 @@ impl Fr<'_> {
     fn found_cex(&mut self, model: &Model) {
         self.stats.cex += 1;
         let bit = self.nbits;
-        for i in 0..self.a.num_inputs() {
-            let node = self.a.input_node(i);
+        for k in 0..self.leaves.len() {
+            let node = self.leaves[k];
             let v = self.cnf.known(node).is_some_and(|v| model.value(v));
             let row = self.sim.row_mut(node);
             if (row[bit / 64] >> (bit % 64) & 1 == 1) != v {
@@ -213,7 +222,7 @@ impl Fr<'_> {
     }
 
     fn substitute_constants(&mut self) -> Result<(), SweepError> {
-        for n in 0..self.a.num_ids() {
+        for n in 0..self.limit {
             if !self.a.is_and(n) {
                 continue;
             }
@@ -240,6 +249,10 @@ impl Fr<'_> {
 
     /// `try_node`: `false` when `root` was replaced (stop looking).
     fn try_node(&mut self, root: u32, n: u32) -> Result<bool, SweepError> {
+        // a node of another region is not a replacement, and a row made by an edit has no values
+        if n >= self.limit || (n != 0 && self.a.tag(n) != self.a.tag(root)) {
+            return Ok(true);
+        }
         self.fresh();
         let g = match self.relation(root, n) {
             1 => LocalLit::new(n, false),
@@ -285,7 +298,7 @@ impl Fr<'_> {
         }
         stack.push((start, 0));
         while let Some(&(n, k)) = stack.last() {
-            let next = self.a.fanins(n).and_then(|f| f.get(k).copied());
+            let next = self.a.and_fanins(n).and_then(|f| f.get(k).copied());
             let Some(l) = next else {
                 stack.pop();
                 continue;
@@ -294,7 +307,7 @@ impl Fr<'_> {
                 top.1 += 1;
             }
             let m = l.node();
-            if self.stamp[m as usize] == self.trav {
+            if m >= self.limit || self.stamp[m as usize] == self.trav {
                 continue;
             }
             self.stamp[m as usize] = self.trav;
@@ -312,8 +325,8 @@ impl Fr<'_> {
     }
 
     fn substitute_equivalent_nodes(&mut self) -> Result<(), SweepError> {
-        for root in 0..self.a.num_ids() {
-            let Some(fan) = self.a.fanins(root) else {
+        for root in 0..self.limit {
+            let Some(fan) = self.a.and_fanins(root) else {
                 continue;
             };
             self.trav += 1;
@@ -337,10 +350,12 @@ impl Fr<'_> {
                 }
                 for r in self.a.fanouts(n).to_vec() {
                     let Reader::Gate(p) = r else { continue };
-                    if self.stamp[p as usize] == self.trav {
+                    if p >= self.limit || self.stamp[p as usize] == self.trav {
                         continue;
                     }
-                    let Some(pf) = self.a.fanins(p) else { continue };
+                    let Some(pf) = self.a.and_fanins(p) else {
+                        continue;
+                    };
                     if pf
                         .iter()
                         .any(|l| self.stamp[l.node() as usize] != self.trav)
@@ -380,23 +395,57 @@ pub fn functional_reduction(
             "functional reduction takes an untagged network".to_owned(),
         ));
     }
-    let a = to_inc(x).map_err(|e| SweepError::Unsupported(e.to_string()))?;
+    let mut a = to_inc(x).map_err(|e| SweepError::Unsupported(e.to_string()))?;
+    let stats = run(&mut a, p, job)?;
+    Ok(Sweep {
+        xag: from_inc(&a),
+        stats,
+    })
+}
+
+/// [`functional_reduction`] on any [`Storage`], in place: the one copy of the pass, run on an
+/// `IncAig` or on the session of a Bit IR module ([`crate::BitNet`]). The first step is
+/// `Abc_AigCleanup`, as in the other node ports; at the end the ids are those of a walk from the
+/// outputs ([`AigOps::renumber`]), which drops what the replacements left unread. A role moves
+/// with the node it follows (`replace`), a replacement is a node of the same region tag, and an
+/// XOR row is a free input of the proofs. Serial: one solver and one simulation, as in the
+/// source.
+///
+/// # Errors
+/// As [`functional_reduction`], but for the network kinds, which the storage takes.
+pub fn functional_reduction_in<S: Storage>(
+    s: &mut S,
+    p: &FrParams,
+    job: &Job,
+) -> Result<FrStats, SweepError> {
+    s.cleanup();
+    let stats = run(s, p, job)?;
+    s.renumber();
+    Ok(stats)
+}
+
+fn run<S: Storage>(a: &mut S, p: &FrParams, job: &Job) -> Result<FrStats, SweepError> {
     let words = p.max_patterns.max(p.num_patterns).div_ceil(64).max(1);
     let p = FrParams {
         max_patterns: words * 64,
         num_patterns: p.num_patterns.min(words * 64),
         ..*p
     };
+    let a_faults = a.aux().faults;
+    let limit = a.num_ids();
+    let leaves: Vec<u32> = (0..limit).filter(|&n| a.obj(n) == Obj::Input).collect();
     let mut fr = Fr {
-        stamp: vec![0; a.num_ids() as usize],
-        sim: Sim::from_inc(&a, words)?,
+        stamp: vec![0; limit as usize],
+        sim: Sim::from_storage(a, words)?,
         a,
+        leaves,
+        limit,
         p,
         trav: 0,
         rng: Rng::new(p.seed),
         nbits: 0,
         dirty: false,
-        cnf: Cnf::new(),
+        cnf: Cnf::with_fault(a_faults.sweep_encoder_shortens_clause),
         stats: FrStats::default(),
         job,
     };
@@ -410,8 +459,5 @@ pub fn functional_reduction(
         size = fr.a.num_ands();
         fr.substitute_equivalent_nodes()?;
     }
-    Ok(Sweep {
-        xag: from_inc(&fr.a),
-        stats: fr.stats,
-    })
+    Ok(fr.stats)
 }

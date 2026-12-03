@@ -21,11 +21,10 @@ use sc_sat::{BatSolver, Budget, Lit as SatLit, Model, SatResult, SatSolver, Var,
 use sc_sim::{Edge, Graph, Id, Spec, Values, mix};
 
 use crate::Storage;
-use crate::inc::IncAig;
+use crate::algo::AigOps;
 use crate::net::{Gate, Kind, Xag};
 use crate::network::LocalLit;
-use crate::prelude::*;
-use crate::storage::Obj;
+use crate::storage::{Obj, Prov};
 
 /// Why a sweep stopped.
 #[derive(Clone, Debug)]
@@ -162,34 +161,29 @@ impl Sim {
         })
     }
 
-    /// A simulation of the AND nodes of `a` as they are now (every id in an order where fanins
-    /// come first, as a network made by the builders is). The constant of `IncAig` is 0: row 0
-    /// stays zero.
-    /// Outputs and dead objects are zero rows.
-    pub(crate) fn from_inc(a: &IncAig, words: usize) -> Result<Sim, SweepError> {
+    /// A simulation of the AND nodes of `s` as they are now, in any order of the ids (a levelled
+    /// graph). The constant is the row 0 (zero), an input and an XOR row of a session are free
+    /// rows, a node that is not a live gate is a zero row.
+    pub(crate) fn from_storage<S: Storage>(s: &S, words: usize) -> Result<Sim, SweepError> {
         let edge = |l: LocalLit| Edge::new(Id::of_slot(l.node() as usize), l.is_compl());
-        Sim::build(a.num_ids() as usize, words, |slot| {
+        let spec = |slot: usize| {
             let id = u32::try_from(slot).unwrap_or(u32::MAX);
-            match a.obj(id) {
+            match s.obj(id) {
                 Obj::Input => Spec::Input,
                 Obj::And(f) => Spec::And(edge(f[0]), edge(f[1])),
                 _ => Spec::Zero,
             }
-        })
-    }
-
-    fn build(
-        n: usize,
-        words: usize,
-        spec: impl Fn(usize) -> Spec + Sync,
-    ) -> Result<Sim, SweepError> {
-        let graph = Graph::ordered(n, spec).map_err(|e| SweepError::Sim(e.to_string()))?;
+        };
+        let n = s.num_ids() as usize;
+        let specs: Vec<Spec> = (0..n).map(spec).collect();
+        let (graph, slot) =
+            Graph::levelled(n, |i| specs[i]).map_err(|e| SweepError::Sim(e.to_string()))?;
         let vals = Values::try_new(&graph, words).map_err(|e| SweepError::Sim(e.to_string()))?;
         Ok(Sim {
             graph,
             vals,
             words,
-            slot: Vec::new(),
+            slot,
         })
     }
 
@@ -234,15 +228,26 @@ pub(crate) struct Cnf {
     var: Vec<u32>,
     used: Vec<u32>,
     clauses: usize,
+    /// The fault of the tests [`crate::storage::Faults::sweep_encoder_shortens_clause`].
+    shorten: bool,
 }
 
 impl Cnf {
+    /// An encoder with the fault of the tests on (`shorten`) or off.
+    pub(crate) fn with_fault(shorten: bool) -> Cnf {
+        Cnf {
+            shorten,
+            ..Cnf::new()
+        }
+    }
+
     pub(crate) fn new() -> Cnf {
         Cnf {
             solver: BatSolver::new(),
             var: Vec::new(),
             used: Vec::new(),
             clauses: 0,
+            shorten: false,
         }
     }
 
@@ -327,6 +332,11 @@ impl Cnf {
             let v = self.set(top);
             let o = SatLit::pos(v);
             match kind {
+                Kind::And if self.shorten => {
+                    self.solver.add_clause(&[!o, a]);
+                    self.solver.add_clause(&[!o, b]);
+                    self.solver.add_clause(&[!a, o]);
+                }
                 Kind::And => gates::add_and(&mut self.solver, o, a, b),
                 Kind::Xor => gates::add_xor(&mut self.solver, o, a, b),
             }
@@ -407,4 +417,146 @@ impl Cnf {
 /// The kind and operands of a gate of `x`, `None` for the constant and the inputs.
 pub(crate) fn xag_gate(x: &Xag, node: u32) -> Option<(Kind, [LocalLit; 2])> {
     x.gate(node).map(|g| (g.kind, g.fanins))
+}
+
+/// The network a sweep builds its result in: a new [`Xag`], or the one body of a [`Storage`]
+/// above the old nodes ([`InPlace`]).
+pub(crate) trait Target {
+    /// The literal of input `i`.
+    fn input(&self, i: u32) -> LocalLit;
+    /// The gate over `a` and `b` for the node `old` of the network that is swept (its tag, and
+    /// for a storage its origin), hashed: a literal when it folds, the gate that exists, else a
+    /// new one.
+    fn make(&mut self, kind: Kind, a: LocalLit, b: LocalLit, tag: u32, old: u32) -> LocalLit;
+    /// The kind and operands of a node made, `None` for the constant and the inputs.
+    fn gate(&self, n: u32) -> Option<(Kind, [LocalLit; 2])>;
+    /// The nodes (ids) so far.
+    fn num_nodes(&self) -> usize;
+    /// The number of the input node `n` among the nodes of the swept network (the inputs are
+    /// the nodes `1..=n_in` there).
+    fn input_index(&self, n: u32) -> u32;
+}
+
+impl<T: Target + ?Sized> Target for &mut T {
+    fn input(&self, i: u32) -> LocalLit {
+        (**self).input(i)
+    }
+    fn make(&mut self, kind: Kind, a: LocalLit, b: LocalLit, tag: u32, old: u32) -> LocalLit {
+        (**self).make(kind, a, b, tag, old)
+    }
+    fn gate(&self, n: u32) -> Option<(Kind, [LocalLit; 2])> {
+        (**self).gate(n)
+    }
+    fn num_nodes(&self) -> usize {
+        (**self).num_nodes()
+    }
+    fn input_index(&self, n: u32) -> u32 {
+        (**self).input_index(n)
+    }
+}
+
+impl Target for Xag {
+    fn input(&self, i: u32) -> LocalLit {
+        Xag::input(self, i)
+    }
+    fn make(&mut self, kind: Kind, a: LocalLit, b: LocalLit, tag: u32, _old: u32) -> LocalLit {
+        match kind {
+            Kind::And => self.and_tagged(a, b, tag),
+            Kind::Xor => self.xor_tagged(a, b, tag),
+        }
+    }
+    fn gate(&self, n: u32) -> Option<(Kind, [LocalLit; 2])> {
+        xag_gate(self, n)
+    }
+    fn num_nodes(&self) -> usize {
+        Xag::num_nodes(self) as usize
+    }
+    fn input_index(&self, n: u32) -> u32 {
+        n
+    }
+}
+
+/// A read-only copy of the gates of a [`Storage`] in the dense numbering the sweeps read: the
+/// constant, the inputs in the order of [`Storage::input_node`], then the AND and XOR gates in
+/// the order of their ids. Plain arrays (16 bytes a gate), no table: it is what the simulation
+/// and the SAT queries read while the new gates are made in the body itself.
+pub(crate) struct Snapshot {
+    pub(crate) xag: Xag,
+    /// The id in the storage of each node of the copy.
+    pub(crate) ids: Vec<u32>,
+    /// For each id of the storage that is an input, its node in the copy (`u32::MAX` for the rest).
+    input_of: Vec<u32>,
+}
+
+impl Snapshot {
+    /// The copy of `s`, whose ids must be topological ([`crate::storage::Aux::topo`]).
+    pub(crate) fn of<S: Storage>(s: &S) -> Snapshot {
+        let n_in = s.num_inputs();
+        let mut snap_of = vec![u32::MAX; s.num_ids() as usize];
+        let mut ids = vec![0u32];
+        snap_of[0] = 0;
+        for i in 0..n_in {
+            snap_of[s.input_node(i) as usize] = 1 + i;
+            ids.push(s.input_node(i));
+        }
+        let input_of = snap_of.clone();
+        let mut gates = Vec::new();
+        for id in 0..s.num_ids() {
+            let Some(g) = s.gate_of(id) else { continue };
+            let at = |l: LocalLit| LocalLit::new(snap_of[l.node() as usize], l.is_compl());
+            let fanins = g.fanins.map(at);
+            debug_assert!(
+                fanins.iter().all(|l| l.node() != u32::MAX),
+                "the ids are not topological"
+            );
+            snap_of[id as usize] = 1 + n_in + u32::try_from(gates.len()).unwrap_or(u32::MAX);
+            ids.push(id);
+            gates.push(Gate {
+                kind: g.kind,
+                fanins,
+                tag: g.tag,
+            });
+        }
+        Snapshot {
+            xag: Xag::from_gates(n_in, gates),
+            ids,
+            input_of,
+        }
+    }
+}
+
+/// The gates of a sweep made in the body of a [`Storage`], above the nodes of the copy, in the
+/// tag and with the origin of the node they stand for.
+pub(crate) struct InPlace<'a, S: Storage> {
+    pub(crate) s: &'a mut S,
+    pub(crate) snap: &'a Snapshot,
+}
+
+impl<S: Storage> Target for InPlace<'_, S> {
+    fn input(&self, i: u32) -> LocalLit {
+        self.s.input(i)
+    }
+    fn make(&mut self, kind: Kind, a: LocalLit, b: LocalLit, tag: u32, old: u32) -> LocalLit {
+        let prov = if self.s.aux().faults.rebuild_tag_lost {
+            Prov::default()
+        } else {
+            Prov {
+                tag,
+                origin: self.s.prov(self.snap.ids[old as usize]).origin,
+            }
+        };
+        match kind {
+            Kind::And => self.s.and_prov(a, b, prov),
+            Kind::Xor => self.s.xor_prov(a, b, prov),
+        }
+    }
+    fn gate(&self, n: u32) -> Option<(Kind, [LocalLit; 2])> {
+        self.s.gate_of(n).map(|g| (g.kind, g.fanins))
+    }
+    fn num_nodes(&self) -> usize {
+        self.s.num_ids() as usize
+    }
+    fn input_index(&self, n: u32) -> u32 {
+        self.snap.input_of[n as usize]
+    }
 }

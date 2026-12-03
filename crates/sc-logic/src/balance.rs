@@ -30,8 +30,14 @@
 //! - Arrival times are an input. ABC reads them from a timing manager and the library delay of
 //!   a NAND; here they are the levels of the inputs, unit delay when absent
 //!   (`Abc_NtkSetNodeLevelsArrival`).
-//! - A gate with a nonzero tag is not balanced: it is copied with its operands in order, and
-//!   no supergate crosses a tag border (a marked region is left as it is).
+//! - A gate with a nonzero tag is not balanced by the `Xag` entry point ([`balance`]): it is
+//!   copied with its operands in order, and no supergate crosses a tag border (a marked region
+//!   is left as it is). On a session ([`balance_in`]) the rule is the one of `rewrite` and
+//!   `refactor`: balance works inside a region and never across one. A supergate is made of the
+//!   gates of one tag, a gate of another tag (or a node a role holds, or an XOR row) is a leaf,
+//!   and the gates made keep the tag and the origin of their root, so the region mark is kept.
+//!   The recorded rows of the `Xag` path (`tests/it/balance.rs`, a marked region copied as it
+//!   is) would change under that rule, so the two entry points differ.
 //! - ABC's `-d` (duplicate) and `-s` (selective) are not ported; `update_level` is its `-l`.
 //! - The XOR supergate counts the occurrences of a leaf by parity. `xag_balancing.hpp` drops the
 //!   third occurrence of a leaf, which changes the function.
@@ -42,86 +48,226 @@
 //! The pass is serial and one walk over the network (a supergate costs its leaves); it keeps
 //! arrays of the size of the network because it is a whole-network pass of the reference mode.
 
+use crate::algo::{AigOps, Edit};
 use crate::inc::IncAig;
 use crate::net::{Gate, Kind, NetError, Xag};
 use crate::network::LocalLit;
-use crate::network::{Fanouts, Network};
-use crate::rwr::to_inc;
-use crate::storage::Obj;
-use crate::storage::Storage;
+use crate::network::Network;
+use crate::storage::{Prov, Storage};
+use crate::strash::{Fold, fold_xor};
 
-/// What the pass reads of the network it balances: the gates with the operands in the order
-/// stored, the readers of each node and the outputs.
-trait Source {
+/// What the pass reads of the network it balances and builds the new one in: the gates with the
+/// operands in the order stored, the readers of each node and the outputs, and the hashed
+/// creation of the gates of the result. The network of a result is another one ([`XagNet`]) or
+/// the same one ([`InPlace`]: the gates are made above the old ones and the old ones die at the
+/// commit).
+trait Rebuild {
     fn num_inputs(&self) -> u32;
-    /// The node of input `i`.
+    /// The node of input `i` in the network that is read.
     fn input_node(&self, i: u32) -> u32;
+    /// The literal of input `i` in the network that is made.
+    fn input_lit(&self, i: u32) -> LocalLit;
+    /// The nodes of the network that is read.
     fn num_nodes(&self) -> usize;
+    /// The AND or XOR gate `node` of the network that is read, with its tag.
     fn gate(&self, node: u32) -> Option<Gate>;
+    /// The tag and the origin of the gates made for the old node.
+    fn prov(&self, node: u32) -> Prov;
+    /// A node that a supergate does not go through: a role holds it.
+    fn is_boundary(&self, node: u32) -> bool;
+    /// A gate that is copied with its operands in order and not balanced.
+    fn frozen(&self, g: &Gate) -> bool;
     fn outputs(&self) -> Vec<LocalLit>;
     /// The readers of each node: gate operands and outputs, one per edge.
     fn reads(&self) -> Vec<u32>;
+    fn and(&mut self, a: LocalLit, b: LocalLit, prov: Prov) -> LocalLit;
+    fn xor(&mut self, a: LocalLit, b: LocalLit, prov: Prov) -> LocalLit;
+    fn has_and(&self, a: LocalLit, b: LocalLit, tag: u32) -> Option<LocalLit>;
+    fn has_xor(&self, a: LocalLit, b: LocalLit, tag: u32) -> Option<LocalLit>;
+    /// The level of a node of the network that is made (an input at its arrival).
+    fn level(&self, l: LocalLit) -> u32;
 }
 
-impl Source for Xag {
+/// The balance of an [`Xag`] into a new one: a gate of a marked region (a tag) is copied.
+struct XagNet<'a> {
+    src: &'a Xag,
+    out: Xag,
+    /// The level of each node of `out`.
+    lvl: Vec<u32>,
+}
+
+impl<'a> XagNet<'a> {
+    fn new(src: &'a Xag, arrivals: &[u32]) -> XagNet<'a> {
+        let mut lvl = vec![0u32];
+        lvl.extend_from_slice(arrivals);
+        XagNet {
+            src,
+            out: Xag::new(src.num_inputs()),
+            lvl,
+        }
+    }
+
+    /// Levels of the gates made since the last call.
+    fn sync(&mut self) {
+        while self.lvl.len() < self.out.num_nodes() as usize {
+            let n = u32::try_from(self.lvl.len()).unwrap_or(u32::MAX);
+            let l = self.out.gate(n).map_or(0, |g| {
+                1 + g
+                    .fanins
+                    .iter()
+                    .map(|f| self.lvl[f.node() as usize])
+                    .max()
+                    .unwrap_or(0)
+            });
+            self.lvl.push(l);
+        }
+    }
+}
+
+impl Rebuild for XagNet<'_> {
     fn num_inputs(&self) -> u32 {
-        Xag::num_inputs(self)
+        Xag::num_inputs(self.src)
     }
     fn input_node(&self, i: u32) -> u32 {
         1 + i
     }
+    fn input_lit(&self, i: u32) -> LocalLit {
+        self.out.input(i)
+    }
     fn num_nodes(&self) -> usize {
-        Xag::num_nodes(self) as usize
+        Xag::num_nodes(self.src) as usize
     }
     fn gate(&self, node: u32) -> Option<Gate> {
-        Xag::gate(self, node).copied()
+        Xag::gate(self.src, node).copied()
+    }
+    fn prov(&self, node: u32) -> Prov {
+        Prov {
+            tag: self.gate(node).map_or(0, |g| g.tag),
+            origin: 0,
+        }
+    }
+    fn is_boundary(&self, _node: u32) -> bool {
+        false
+    }
+    fn frozen(&self, g: &Gate) -> bool {
+        g.tag != 0
     }
     fn outputs(&self) -> Vec<LocalLit> {
-        Xag::outputs(self).to_vec()
+        Xag::outputs(self.src).to_vec()
     }
     fn reads(&self) -> Vec<u32> {
-        let mut reads = vec![0u32; Xag::num_nodes(self) as usize];
-        for (_, g) in self.gates() {
+        let mut reads = vec![0u32; Xag::num_nodes(self.src) as usize];
+        for (_, g) in self.src.gates() {
             for f in g.fanins {
                 reads[f.node() as usize] += 1;
             }
         }
-        for o in Xag::outputs(self) {
+        for o in Xag::outputs(self.src) {
             reads[o.node() as usize] += 1;
         }
         reads
     }
+    fn and(&mut self, a: LocalLit, b: LocalLit, prov: Prov) -> LocalLit {
+        let l = self.out.and_tagged(a, b, prov.tag);
+        self.sync();
+        l
+    }
+    fn xor(&mut self, a: LocalLit, b: LocalLit, prov: Prov) -> LocalLit {
+        let l = self.out.xor_tagged(a, b, prov.tag);
+        self.sync();
+        l
+    }
+    fn has_and(&self, a: LocalLit, b: LocalLit, tag: u32) -> Option<LocalLit> {
+        self.out.has_and(a, b, tag)
+    }
+    fn has_xor(&self, a: LocalLit, b: LocalLit, tag: u32) -> Option<LocalLit> {
+        self.out.has_xor(a, b, tag)
+    }
+    fn level(&self, l: LocalLit) -> u32 {
+        self.lvl[l.node() as usize]
+    }
 }
 
-/// The network of ABC in memory: the operands in the order stored (not sorted by literal), the
-/// readers are the entries of the fanout lists (`Abc_ObjFanoutNum`).
-impl Source for IncAig {
-    fn num_inputs(&self) -> u32 {
-        Network::num_inputs(self)
-    }
-    fn input_node(&self, i: u32) -> u32 {
-        Storage::input_node(self, i)
-    }
-    fn num_nodes(&self) -> usize {
-        self.num_ids() as usize
-    }
-    fn gate(&self, node: u32) -> Option<Gate> {
-        match self.obj(node) {
-            Obj::And(f) => Some(Gate {
-                kind: Kind::And,
-                fanins: f,
-                tag: 0,
-            }),
-            _ => None,
+/// The balance of a [`Storage`] in the one network ([`Edit::begin_rebuild`]): the operands are
+/// read in the order stored, the readers of a node are its fanouts, the gates are made above
+/// the old ones, in the tag and with the origin of the root they stand for, and an XOR row of a
+/// session is copied (its operands are balanced, the row is made again over their images).
+struct InPlace<'a, S: Storage> {
+    s: &'a mut S,
+    /// The readers of each old node, taken before the outputs leave the lists.
+    reads: Vec<u32>,
+    outs: Vec<LocalLit>,
+    /// The first node the rebuild makes.
+    first: u32,
+}
+
+impl<'a, S: Storage> InPlace<'a, S> {
+    fn start(s: &'a mut S) -> InPlace<'a, S> {
+        let reads = (0..s.num_ids())
+            .map(|n| u32::try_from(s.num_fanouts(n)).unwrap_or(u32::MAX))
+            .collect();
+        let outs = (0..s.num_outputs()).map(|k| s.output(k)).collect();
+        let first = s.begin_rebuild();
+        InPlace {
+            s,
+            reads,
+            outs,
+            first,
         }
     }
+}
+
+impl<S: Storage> Rebuild for InPlace<'_, S> {
+    fn num_inputs(&self) -> u32 {
+        Network::num_inputs(self.s)
+    }
+    fn input_node(&self, i: u32) -> u32 {
+        Storage::input_node(self.s, i)
+    }
+    fn input_lit(&self, i: u32) -> LocalLit {
+        self.s.input(i)
+    }
+    fn num_nodes(&self) -> usize {
+        self.first as usize
+    }
+    fn gate(&self, node: u32) -> Option<Gate> {
+        self.s.gate_of(node)
+    }
+    fn prov(&self, node: u32) -> Prov {
+        if self.s.aux().faults.rebuild_tag_lost {
+            return Prov::default();
+        }
+        self.s.prov(node)
+    }
+    fn is_boundary(&self, node: u32) -> bool {
+        !self.s.aux().faults.balance_pins_not_boundary && crate::algo::is_pinned(self.s, node)
+    }
+    fn frozen(&self, g: &Gate) -> bool {
+        g.kind == Kind::Xor
+    }
     fn outputs(&self) -> Vec<LocalLit> {
-        (0..self.num_outputs()).map(|k| self.output(k)).collect()
+        self.outs.clone()
     }
     fn reads(&self) -> Vec<u32> {
-        (0..self.num_ids())
-            .map(|n| u32::try_from(self.num_fanouts(n)).unwrap_or(u32::MAX))
-            .collect()
+        self.reads.clone()
+    }
+    fn and(&mut self, a: LocalLit, b: LocalLit, prov: Prov) -> LocalLit {
+        self.s.and_prov(a, b, prov)
+    }
+    fn xor(&mut self, a: LocalLit, b: LocalLit, prov: Prov) -> LocalLit {
+        self.s.xor_prov(a, b, prov)
+    }
+    fn has_and(&self, a: LocalLit, b: LocalLit, tag: u32) -> Option<LocalLit> {
+        self.s.and_lookup_in(a, b, tag)
+    }
+    fn has_xor(&self, a: LocalLit, b: LocalLit, tag: u32) -> Option<LocalLit> {
+        match fold_xor(a, b, tag) {
+            Fold::Lit(l) => Some(l),
+            Fold::Gate { key, flip } => self.s.hash_lookup(&key).map(|l| l.not_if(flip)),
+        }
+    }
+    fn level(&self, l: LocalLit) -> u32 {
+        self.s.level(l.node())
     }
 }
 
@@ -200,38 +346,82 @@ pub fn balance(
     Ok(balanced(&src, &arrivals, params).cleanup_dangling())
 }
 
-/// [`balance`] on the network of ABC in memory, as `Abc_NtkBalance` runs it: the operands are
-/// read in the order stored, the readers of a node are its fanouts, and the result keeps the
-/// order in which its nodes were made (the nodes no output reads are left out, the others keep
-/// their relative order, as after `Abc_AigCleanup`).
+/// [`balance_in`] on a copy of the network of ABC in memory, as `Abc_NtkBalance` runs it: the
+/// operands are read in the order stored, the readers of a node are its fanouts, and the result
+/// keeps the order in which its nodes were made (the nodes no output reads are left out, the
+/// others keep their relative order, as after `Abc_AigCleanup`).
+#[must_use]
+pub fn balance_net(src: &IncAig, params: BalanceParams) -> IncAig {
+    let mut a = src.clone();
+    balance_in(&mut a, params);
+    a
+}
+
+/// `Abc_NtkBalance` on any [`Storage`], in place: the one copy of the port, run on an `IncAig` or
+/// on the session of a Bit IR module ([`crate::BitNet`]). The first step is `Abc_AigCleanup` as
+/// in the other commands of the node ports; then the network is rebuilt in the one body
+/// ([`Edit::begin_rebuild`]): the duplication starts at the outputs, then the nodes a role
+/// holds in the order of the pins, so an unread pinned node gets an image too. A supergate does
+/// not go through a pinned node or a node of another region tag (they are its leaves), the gates
+/// made take the tag and the origin of their root, an XOR row is a leaf that is copied over the
+/// images of its operands, and the role of a pinned node moves to its image. The ids that
+/// result are the gates in the order they were made ([`Edit::commit_rebuild`]), as
+/// `Abc_NtkBalance` hands them on. On an `IncAig` there are no roles, tags or XOR rows, so none
+/// of this changes its result.
 ///
-/// # Errors
-/// A network the passes of ABC refuse (an XOR gate).
-pub fn balance_net(src: &IncAig, params: BalanceParams) -> Result<IncAig, NetError> {
-    let arrivals = vec![0; Source::num_inputs(src) as usize];
-    to_inc(&balanced(src, &arrivals, params))
+/// The walk is serial and one pass over the nodes (a supergate costs its leaves); the arrays are
+/// of the size of the network that is read.
+pub fn balance_in<S: Storage>(s: &mut S, params: BalanceParams) {
+    // `Abc_AigCleanup`, the first step of the command
+    s.cleanup();
+    let pins: Vec<u32> = s
+        .pinned_nodes()
+        .into_iter()
+        .filter(|&p| s.is_live(p))
+        .collect();
+    let pin_roots = !s.aux().faults.rebuild_pins_not_roots;
+    let mut net = InPlace::start(s);
+    let (first, outs) = (net.first, net.outputs());
+    let image = {
+        let mut run = Run::new(&mut net, params);
+        for &o in &outs {
+            run.balance_from(o.node());
+        }
+        if pin_roots {
+            for &p in &pins {
+                run.balance_from(p);
+            }
+        }
+        run.copy
+    };
+    s.finish_rebuild(first, &image, &pins);
 }
 
 /// The balanced network as made, with the gates nothing reads still in it.
-fn balanced<S: Source>(src: &S, arrivals: &[u32], params: BalanceParams) -> Xag {
-    let mut run = Run::new(src, arrivals, params);
-    let outs = src.outputs();
+fn balanced(src: &Xag, arrivals: &[u32], params: BalanceParams) -> Xag {
+    let mut net = XagNet::new(src, arrivals);
+    let outs = net.outputs();
+    let copy = {
+        let mut run = Run::new(&mut net, params);
+        for &o in &outs {
+            run.balance_from(o.node());
+        }
+        run.copy
+    };
     for &o in &outs {
-        run.balance_from(o.node());
+        let l = copy[o.node() as usize].unwrap_or(LocalLit::FALSE);
+        net.out.add_output(l.not_if(o.is_compl()));
     }
-    for &o in &outs {
-        let l = run.copy[o.node() as usize].unwrap_or(LocalLit::FALSE);
-        run.out.add_output(l.not_if(o.is_compl()));
-    }
-    run.out
+    net.out
 }
 
 /// A supergate waiting for the new literals of its leaves.
 struct Frame {
     node: u32,
     kind: Kind,
-    tag: u32,
-    /// Copied as it is: a gate of a marked region.
+    /// The tag and the origin of the gates made for it.
+    prov: Prov,
+    /// Copied as it is: a gate of a marked region, an XOR row of a session.
     frozen: bool,
     /// The leaves: old literals, each replaced by its new literal when it is done.
     leaves: Vec<LocalLit>,
@@ -240,15 +430,13 @@ struct Frame {
     polarity: bool,
 }
 
-struct Run<'a, S: Source> {
-    src: &'a S,
-    out: Xag,
-    /// The readers of each node of `src`: gate operands and outputs.
+struct Run<'a, N: Rebuild> {
+    net: &'a mut N,
+    /// The readers of each node of the network that is read: gate operands and outputs.
     reads: Vec<u32>,
-    /// The literal of each node of `src` in `out`, once it is done.
+    /// The literal of each node of the network that is read, in the one that is made, once it is
+    /// done.
     copy: Vec<Option<LocalLit>>,
-    /// The level of each node of `out`.
-    lvl: Vec<u32>,
     update_level: bool,
     /// Scratch of the leaf collection: the generation that visited a node, the polarity of the
     /// leaf and (XOR) the parity of its occurrences.
@@ -258,46 +446,24 @@ struct Run<'a, S: Source> {
     generation: u32,
 }
 
-impl<'a, S: Source> Run<'a, S> {
-    fn new(src: &'a S, arrivals: &[u32], params: BalanceParams) -> Run<'a, S> {
-        let n = src.num_nodes();
-        let out = Xag::new(src.num_inputs());
+impl<'a, N: Rebuild> Run<'a, N> {
+    fn new(net: &'a mut N, params: BalanceParams) -> Run<'a, N> {
+        let n = net.num_nodes();
         let mut copy = vec![None; n];
         copy[0] = Some(LocalLit::FALSE);
-        let mut lvl = vec![0u32];
-        for (i, &a) in arrivals.iter().enumerate() {
-            let i = u32::try_from(i).unwrap_or(u32::MAX);
-            copy[src.input_node(i) as usize] = Some(out.input(i));
-            lvl.push(a);
+        for i in 0..net.num_inputs() {
+            copy[net.input_node(i) as usize] = Some(net.input_lit(i));
         }
-        let reads = src.reads();
+        let reads = net.reads();
         Run {
-            src,
-            out,
+            net,
             reads,
             copy,
-            lvl,
             update_level: params.update_level,
             stamp: vec![0; n],
             seen_compl: vec![false; n],
             odd: vec![false; n],
             generation: 0,
-        }
-    }
-
-    /// Levels of the gates made since the last call.
-    fn sync(&mut self) {
-        while self.lvl.len() < self.out.num_nodes() as usize {
-            let n = u32::try_from(self.lvl.len()).unwrap_or(u32::MAX);
-            let l = self.out.gate(n).map_or(0, |g| {
-                1 + g
-                    .fanins
-                    .iter()
-                    .map(|f| self.lvl[f.node() as usize])
-                    .max()
-                    .unwrap_or(0)
-            });
-            self.lvl.push(l);
         }
     }
 
@@ -330,7 +496,7 @@ impl<'a, S: Source> Run<'a, S> {
                     }
                 }
             } else if let Some(f) = stack.pop() {
-                let l = self.finish(f.kind, f.tag, f.frozen, f.leaves, f.polarity);
+                let l = self.finish(f.kind, f.prov, f.frozen, f.leaves, f.polarity);
                 self.copy[f.node as usize] = Some(l);
             }
         }
@@ -338,14 +504,14 @@ impl<'a, S: Source> Run<'a, S> {
 
     /// The supergate of `n`, or the literal when it is a constant already.
     fn frame(&mut self, n: u32) -> Result<Frame, LocalLit> {
-        let Some(g) = self.src.gate(n) else {
+        let Some(g) = self.net.gate(n) else {
             return Err(LocalLit::new(n, false));
         };
         let mut frame = Frame {
             node: n,
             kind: g.kind,
-            tag: g.tag,
-            frozen: g.tag != 0,
+            prov: self.net.prov(n),
+            frozen: self.net.frozen(&g),
             leaves: g.fanins.to_vec(),
             next: 0,
             polarity: false,
@@ -371,7 +537,7 @@ impl<'a, S: Source> Run<'a, S> {
     }
 
     fn is_gate_of(&self, n: u32, kind: Kind, tag: u32) -> bool {
-        self.src
+        self.net
             .gate(n)
             .is_some_and(|g| g.kind == kind && g.tag == tag)
     }
@@ -395,6 +561,7 @@ impl<'a, S: Source> Run<'a, S> {
                 && (f.is_compl()
                     || !self.is_gate_of(f.node(), Kind::And, tag)
                     || self.reads[n] > 1
+                    || self.net.is_boundary(f.node())
                     || leaves.len() > MAX_AND_LEAVES);
             if is_leaf {
                 leaves.push(f);
@@ -402,7 +569,7 @@ impl<'a, S: Source> Run<'a, S> {
                 self.seen_compl[n] = f.is_compl();
                 continue;
             }
-            let Some(g) = self.src.gate(f.node()) else {
+            let Some(g) = self.net.gate(f.node()) else {
                 continue;
             };
             work.push((g.fanins[1], false));
@@ -436,7 +603,7 @@ impl<'a, S: Source> Run<'a, S> {
                 self.odd[n] = true;
                 continue;
             }
-            let Some(g) = self.src.gate(f.node()) else {
+            let Some(g) = self.net.gate(f.node()) else {
                 continue;
             };
             work.push((g.fanins[1], false));
@@ -449,30 +616,28 @@ impl<'a, S: Source> Run<'a, S> {
     fn finish(
         &mut self,
         kind: Kind,
-        tag: u32,
+        prov: Prov,
         frozen: bool,
         leaves: Vec<LocalLit>,
         polarity: bool,
     ) -> LocalLit {
-        let l = if frozen {
+        if frozen {
             let (a, b) = (leaves[0], leaves[1]);
             match kind {
-                Kind::And => self.out.and_tagged(a, b, tag),
-                Kind::Xor => self.out.xor_tagged(a, b, tag),
+                Kind::And => self.net.and(a, b, prov),
+                Kind::Xor => self.net.xor(a, b, prov),
             }
         } else {
             match kind {
-                Kind::And => self.build_and(leaves, tag),
-                Kind::Xor => self.build_xor(leaves, polarity, tag),
+                Kind::And => self.build_and(leaves, prov),
+                Kind::Xor => self.build_xor(leaves, polarity, prov),
             }
-        };
-        self.sync();
-        l
+        }
     }
 
-    /// The level of a literal of `out`.
+    /// The level of a literal of the network that is made.
     fn level(&self, l: LocalLit) -> u32 {
-        self.lvl[l.node() as usize]
+        self.net.level(l)
     }
 
     /// `Abc_NodeBalanceFindLeft`: the first index of the leaves at the level of the one before
@@ -491,7 +656,7 @@ impl<'a, S: Source> Run<'a, S> {
 
     /// `Abc_NodeBalancePermute`, `pick_nodes_*_fast`: move to the second place from the end the
     /// first leaf (from the right, not left of `left`) that the last leaf already forms a gate
-    /// with in `out`, so the gate is shared.
+    /// with in the network that is made, so the gate is shared.
     fn permute(&self, v: &mut [LocalLit], left: usize, tag: u32, xor: bool) {
         let right = v.len() - 2;
         if left >= right {
@@ -501,9 +666,9 @@ impl<'a, S: Source> Run<'a, S> {
         for i in (left..=right).rev() {
             let n3 = v[i];
             let found = if xor {
-                self.out.has_xor(n1, n3, tag)
+                self.net.has_xor(n1, n3, tag)
             } else {
-                self.out.has_and(n1, n3, tag)
+                self.net.has_and(n1, n3, tag)
             };
             if found.is_some() {
                 if n3 != n2 {
@@ -526,8 +691,7 @@ impl<'a, S: Source> Run<'a, S> {
         }
     }
 
-    fn build_and(&mut self, mut v: Vec<LocalLit>, tag: u32) -> LocalLit {
-        self.sync();
+    fn build_and(&mut self, mut v: Vec<LocalLit>, prov: Prov) -> LocalLit {
         // Decreasing level, then decreasing node number (`Abc_NodeCompareLevelsDecrease`).
         v.sort_by_key(|a| std::cmp::Reverse((self.level(*a), a.node())));
         while v.len() > 1 {
@@ -536,12 +700,11 @@ impl<'a, S: Source> Run<'a, S> {
             } else {
                 0
             };
-            self.permute(&mut v, left, tag, false);
+            self.permute(&mut v, left, prov.tag, false);
             let (Some(p1), Some(p2)) = (v.pop(), v.pop()) else {
                 break;
             };
-            let n = self.out.and_tagged(p1, p2, tag);
-            self.sync();
+            let n = self.net.and(p1, p2, prov);
             if !v.contains(&n) {
                 v.push(n);
                 self.bubble(&mut v);
@@ -550,8 +713,7 @@ impl<'a, S: Source> Run<'a, S> {
         v.first().copied().unwrap_or(LocalLit::TRUE)
     }
 
-    fn build_xor(&mut self, mut v: Vec<LocalLit>, mut polarity: bool, tag: u32) -> LocalLit {
-        self.sync();
+    fn build_xor(&mut self, mut v: Vec<LocalLit>, mut polarity: bool, prov: Prov) -> LocalLit {
         // Decreasing level; equal levels keep the order of the walk (`std::stable_sort`).
         v.sort_by_key(|a| std::cmp::Reverse(self.level(*a)));
         while v.len() > 1 {
@@ -560,12 +722,11 @@ impl<'a, S: Source> Run<'a, S> {
             } else {
                 0
             };
-            self.permute(&mut v, left, tag, true);
+            self.permute(&mut v, left, prov.tag, true);
             let (Some(p1), Some(p2)) = (v.pop(), v.pop()) else {
                 break;
             };
-            let n = self.out.xor_tagged(p1, p2, tag);
-            self.sync();
+            let n = self.net.xor(p1, p2, prov);
             // `insert_node_sorted_xor`: a leaf of the same node cancels with it.
             if let Some(at) = v.iter().position(|l| l.node() == n.node()) {
                 polarity ^= n.is_compl() ^ v[at].is_compl();

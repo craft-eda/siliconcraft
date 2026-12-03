@@ -5651,6 +5651,7 @@ dependencies = [
  "sc-bit",
  "sc-core",
  "sc-db",
+ "sc-equiv-cert",
  "sc-kernel",
  "sc-lit",
  "sc-logic",
