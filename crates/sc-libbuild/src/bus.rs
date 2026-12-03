@@ -5,8 +5,8 @@
 //! `bus` group (p136-138) and the `bundle` group (p129-130) give the defaults of every member,
 //! and a `pin` group inside them overrides them for one member
 //! or a range `name[hi:lo]`. `bus_naming_style` (p21) names the members, `%s[%d]` by default.
-//! Timing groups of the bus and of a pin group are all kept: the member has the timing of the
-//! bus, then that of its pin groups.
+//! Timing and internal power groups of the bus and of a pin group are all kept: the member has
+//! the groups of the bus, then those of its pin groups.
 //!
 //! The order of the members of a bus is kept (`BusOrder`, then `Master::buses`): `bit_from` is
 //! the most significant bit (p91), so a netlist connects a whole bus by it.
@@ -365,6 +365,8 @@ fn overlay(base: &mut Pin, over: &Pin) {
         slew_upper_fall
     );
     base.timing.extend(over.timing.iter().cloned());
+    base.internal_power
+        .extend(over.internal_power.iter().cloned());
 }
 
 /// The member numbers and names of a bus or bundle, or `None` after an error.
@@ -591,6 +593,22 @@ mod tests {
             pins[3].timing[1].timing_type.as_deref(),
             Some("hold_rising")
         );
+    }
+
+    #[test]
+    fn internal_power_of_a_bus_goes_to_every_member() {
+        let l = lib(&format!(
+            "{T4} cell (c) {{ bus (d) {{ bus_type : t4; \
+             internal_power () {{ when : \"(we)\"; rise_power (p) {{ values (\"0.5\"); }} }} \
+             pin (d[3]) {{ internal_power () {{ fall_power (p) {{ values (\"0.7\"); }} }} }} }} }}"
+        ));
+        let (pins, d) = run(&l);
+        assert!(d.is_empty(), "{d:?}");
+        // The first member is the most significant bit, d[3].
+        assert_eq!(pins[0].internal_power.len(), 2);
+        assert_eq!(pins[3].internal_power.len(), 1);
+        assert!(pins[0].internal_power[0].rise.is_some());
+        assert!(pins[0].internal_power[1].fall.is_some());
     }
 
     #[test]

@@ -37,8 +37,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("cell", "cell area resource lost: it is read only under the name that a define_cell_area gives it";
         "bond_pads");
     Supported("bus", ""; "pin", "bus_type", "capacitance", "direction", "function", "clock",
-        "timing");
-    Supported("bundle", ""; "members", "pin", "capacitance", "direction", "function", "timing");
+        "timing", "internal_power");
+    Supported("bundle", ""; "members", "pin", "capacitance", "direction", "function", "timing",
+        "internal_power");
     Supported("pg_pin", ""; "pg_type", "voltage_name", "is_pad");
     Supported("ff", ""; "clocked_on", "next_state", "clear", "preset", "clocked_on_also",
         "clear_preset_var1", "clear_preset_var2");
@@ -617,7 +618,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("output_voltage_fall", ""; "vector");
     Supported("propagated_noise_low", ""; "vector");
     Supported("propagated_noise_high", ""; "vector");
-    Ignored("bundle", "pin attribute lost"; "internal_node", "internal_power", "inverted_output",
+    Ignored("bundle", "pin attribute lost"; "internal_node", "inverted_output",
         "is_isolated", "nextstate_type", "signal_type");
     Ignored("bus", "pin attribute lost"; "fanout_load", "internal_node", "inverted_output",
         "is_isolated", "reference_input", "retention_condition", "signal_type", "state_function");

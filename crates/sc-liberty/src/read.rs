@@ -2366,7 +2366,7 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
                 span,
             })
         }
-        ("pin", "internal_power") => Frame::InternalPower(InternalPower {
+        ("pin" | "bus" | "bundle", "internal_power") => Frame::InternalPower(InternalPower {
             related_pin: Vec::new(),
             when: None,
             related_pg_pin: None,
@@ -2990,6 +2990,7 @@ impl Reader {
             (Frame::Cell(c), Frame::Bus(b)) => c.buses.push(b),
             (Frame::Bus(b), Frame::Pin(p)) => b.pins.push(p),
             (Frame::Bus(b), Frame::Timing(t)) => b.attrs.timing.push(t),
+            (Frame::Bus(b), Frame::InternalPower(g)) => b.attrs.internal_power.push(g),
             (Frame::Library(l), Frame::Cell(c)) => l.cells.push(c),
             (Frame::Library(l), Frame::WireLoad(w)) => l.wire_loads.push(w),
             (Frame::Library(l), Frame::WireLoadSelection(w)) => l.wire_load_selections.push(w),
@@ -3894,6 +3895,25 @@ library (tiny) {
         );
         let n = lib.cells[0].buses[0].attrs.rise_capacitance.as_ref();
         assert_eq!(n.map(|n| n.value), Some(1.0));
+    }
+
+    #[test]
+    fn bus_and_bundle_take_internal_power_groups() {
+        let src = r#"library (l) { delay_model : table_lookup; cell (c) {
+  bus (a) { bus_type : t; direction : input;
+    internal_power () { when : "(we)"; rise_power (p) { values ("0.5, 0.6"); } } }
+  bundle (g) { members (g0, g1);
+    internal_power () { fall_power (p) { values ("0.7"); } } } } }"#;
+        let (lib, diags) = read(src.as_bytes(), "t.lib").unwrap();
+        assert!(diags.is_empty(), "{diags:?}");
+        let c = &lib.cells[0];
+        let a = &c.buses[0].attrs.internal_power;
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].when.as_ref().map(|w| w.as_str()), Some("(we)"));
+        assert!(a[0].rise.is_some());
+        let g = &c.buses[1].attrs.internal_power;
+        assert_eq!(g.len(), 1);
+        assert!(g[0].fall.is_some());
     }
 
     #[test]

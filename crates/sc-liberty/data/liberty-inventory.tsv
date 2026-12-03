@@ -1432,6 +1432,7 @@ vector	propagated_noise_low	2020.09	UG1 p641, CCS Signal Integrity Modeling Over
 vector	propagated_noise_high	2020.09	UG1 p641, CCS Signal Integrity Modeling Overview	
 internal_node	bundle	2020.09	UG1 p182, Scan Cell Modeling Examples	
 internal_power	bundle	2020.09	UG1 p320, Power Relationships Between a Bundle and a Single Related Pin	
+internal_power	bus	extra	not printed for this group in the 2020.09 manuals; the bus group takes the groups of a pin group (RM p136) and libraries use it	
 inverted_output	bundle	2020.09	UG1 p182, Scan Cell Modeling Examples	
 is_isolated	bundle	2020.09	UG1 p515, Macro Cell Isolation Modeling	
 isolation_enable_condition	bundle	2020.09	UG1 p515, Macro Cell Isolation Modeling	
