@@ -61,9 +61,11 @@ pub(crate) fn pin_overrides(
     }
     let diff = |f: f64, b: f64| (f.to_bits() != b.to_bits()).then_some(f);
     for cell in &lib.cells {
-        let Some(m) = masters.iter_mut().find(|m| m.name == cell.name) else {
+        // The masters are in name order.
+        let Ok(i) = masters.binary_search_by(|m| m.name.as_str().cmp(&cell.name)) else {
             continue;
         };
+        let m = &mut masters[i];
         for p in &mut m.pins {
             let t = &mut p.thresholds;
             for (slot, f, b) in [

@@ -2643,6 +2643,26 @@ mod tests {
                 |l| l.masters[0].pins[0].thresholds.input_fall_pct = Some(120.0),
                 "input_threshold_pct_fall is 120, not between 0 and 100",
             ),
+            (
+                "pin output threshold out of range",
+                |l| l.masters[0].pins[0].thresholds.output_rise_pct = Some(0.0),
+                "output_threshold_pct_rise is 0, not between 0 and 100",
+            ),
+            (
+                "pin output fall threshold out of range",
+                |l| l.masters[0].pins[0].thresholds.output_fall_pct = Some(100.0),
+                "output_threshold_pct_fall is 100, not between 0 and 100",
+            ),
+            (
+                "pin derate above 1",
+                |l| l.masters[0].pins[0].thresholds.slew_derate = Some(1.5),
+                "slew_derate_from_library is 1.5, not in (0, 1]",
+            ),
+            (
+                "pin derate of 0",
+                |l| l.masters[0].pins[0].thresholds.slew_derate = Some(0.0),
+                "slew_derate_from_library is 0, not in (0, 1]",
+            ),
         ];
         for (name, mutate, what) in cases {
             let mut l = lib();

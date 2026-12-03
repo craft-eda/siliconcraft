@@ -20,7 +20,7 @@ use sc_cts::codes::{
     NO_SLEW_LIMIT, NO_WIRE, NOT_A_BUFFER, NOTHING_TO_BUILD, REBUILT, UNCLOCKED, UNKNOWN_CELL,
 };
 use sc_cts::{BuildLimits, CellModel, CtsClusterKnobs, CtsKnobs, StageTable, Tabled, WireRc};
-use sc_db::library::{FnVar, Function, Master, Repeater, SeqKind};
+use sc_db::library::{FnVar, Function, Master, Repeater, SeqKind, Thresholds};
 use sc_db::{Design, LibSet, MasterRef};
 use sc_kernel::{Backend, Ctx};
 use sc_timing::wire::unit_rc::{UnitRc, layer_range, routing_layers};
@@ -307,13 +307,45 @@ fn cells(
     // the slew limit: the slew along a path of like stages. A gate input takes half the slew
     // limit.
     let char_slew = max_slew / 2.0;
-    let thr = libs
-        .libs
-        .first()
-        .map(|l| l.library.thresholds)
-        .unwrap_or_default();
-    let lo = thr.slew_lower_rise_pct / 100.0;
-    let hi = thr.slew_upper_rise_pct / 100.0;
+    // The wire slew of the model is measured at the input pin of a buffer, between the slew
+    // thresholds of that pin: its own, else those of its library (a cell of a further Liberty
+    // file carries those of its file on its pins).
+    let rise_span = |id: LibCellId, input: u16| {
+        // The libraries of the set number their masters one after the other.
+        let mut first = 0_usize;
+        let mut lib = Thresholds::default();
+        for l in &libs.libs {
+            let end = first + l.library.masters.len();
+            if (first..end).contains(&(id.raw() as usize)) {
+                lib = l.library.thresholds;
+                break;
+            }
+            first = end;
+        }
+        let p = libs.master(id).pins[usize::from(input)].thresholds;
+        (
+            p.slew_lower_rise_pct.unwrap_or(lib.slew_lower_rise_pct),
+            p.slew_upper_rise_pct.unwrap_or(lib.slew_upper_rise_pct),
+        )
+    };
+    let spans: Vec<(f64, f64)> = found.iter().map(|f| rise_span(f.0, f.1)).collect();
+    let (lo_pct, hi_pct) = spans.first().copied().unwrap_or((20.0, 80.0));
+    if spans.iter().any(|s| *s != (lo_pct, hi_pct)) {
+        let names: Vec<String> = found
+            .iter()
+            .zip(&spans)
+            .map(|(f, s)| format!("{} {}/{}", libs.master(f.0).name, s.0, s.1))
+            .collect();
+        findings.push(Diagnostic::new(
+            sc_cts::codes::SLEW_THRESHOLDS_DIFFER,
+            format!(
+                "the cells of `cts.cells` have other slew thresholds ({}); the wire slew takes those of the first cell",
+                names.join(", ")
+            ),
+        ));
+    }
+    let lo = lo_pct / 100.0;
+    let hi = hi_pct / 100.0;
     let slew_k = if hi > lo && hi < 1.0 {
         ((1.0 - lo) / (1.0 - hi)).ln()
     } else {

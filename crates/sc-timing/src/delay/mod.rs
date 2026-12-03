@@ -1376,6 +1376,24 @@ mod tests {
         assert_eq!(p.pins_of(id(&set, "T"))[1].thresholds.input, [50.0, 50.0]);
     }
 
+    /// The output thresholds and the derate of a pin (those of its Liberty file when it differs
+    /// from the library) override the library values; a pin that sets none takes the library's.
+    #[test]
+    fn pin_output_thresholds_and_derate_override_the_library() {
+        let mut pins = a_y(1.0);
+        pins[0].thresholds.output_rise_pct = Some(40.0);
+        pins[0].thresholds.output_fall_pct = Some(60.0);
+        pins[0].thresholds.slew_derate = Some(0.5);
+        let set = one(vec![master("T", pins, vec![])]);
+        let (p, _) = PackedLib::build(&set).unwrap();
+        let t = p.pins_of(id(&set, "T"))[0].thresholds;
+        assert_eq!(t.output, [40.0, 60.0]);
+        assert_eq!(t.derate, 0.5);
+        let u = p.pins_of(id(&set, "T"))[1].thresholds;
+        assert_eq!(u.output, [50.0, 50.0]);
+        assert_eq!(u.derate, 1.0);
+    }
+
     #[test]
     fn arcs_keep_sclib_order_and_shared_tables_share_data() {
         let shared = std::sync::Arc::new(nldm(

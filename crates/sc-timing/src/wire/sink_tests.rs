@@ -107,7 +107,7 @@ fn first_crossing(w: &[(f64, f64)], p: f64) -> f64 {
 #[test]
 fn lumped_sink_slew_formula() {
     let (t, drv) = (10.0, 30.0);
-    let o = sink_lumped(t, drv, &thr(), Rf::Rise);
+    let o = sink_lumped(t, drv, &thr(), &thr(), Rf::Rise);
     // delay = T ln 2, slew = drv + T ln((1 - 0.2)/(1 - 0.8)) = drv + T ln 4.
     assert!(near(o.delay, 10.0 * 2.0_f64.ln()), "{}", o.delay);
     assert!(near(o.slew, 30.0 + 10.0 * 4.0_f64.ln()), "{}", o.slew);
@@ -125,7 +125,7 @@ fn lumped_falling_edge_uses_the_fraction_of_the_swing_made() {
         slew_upper: [90.0; 2],
         derate: 1.0,
     };
-    let o = sink_lumped(10.0, 0.0, &t, Rf::Fall);
+    let o = sink_lumped(10.0, 0.0, &t, &t, Rf::Fall);
     assert!(near(o.delay, 10.0 * (1.0 / 0.3_f64).ln()), "{}", o.delay);
     assert!(near(o.slew, 10.0 * (0.9_f64 / 0.1).ln()), "{}", o.slew);
 }
@@ -357,4 +357,118 @@ fn the_driver_cache_gives_the_bits_of_a_fresh_evaluation() {
         assert_eq!(got.slew.to_bits(), w.slew.to_bits(), "slew of case {i}");
         assert_eq!(got.fallback, w.fallback, "fallback of case {i}");
     }
+}
+
+/// A 10/90 driver pin and a 20/80 sink pin: a waveform with a 100 ps span between 10 and 90
+/// percent has a 75 ps span between 20 and 80 percent.
+fn wide() -> PinThr {
+    PinThr {
+        slew_lower: [10.0; 2],
+        slew_upper: [90.0; 2],
+        ..thr()
+    }
+}
+
+#[test]
+fn slew_scale_converts_between_threshold_sets() {
+    assert_eq!(
+        slew_scale(&thr(), &thr(), Rf::Rise).to_bits(),
+        1.0_f64.to_bits()
+    );
+    assert!(near(slew_scale(&wide(), &thr(), Rf::Rise), 0.75));
+    assert!(near(slew_scale(&thr(), &wide(), Rf::Fall), 80.0 / 60.0));
+    // A library slew is the span divided by the derate: a driver with derate 0.5 holds half
+    // the span of the waveform, so a sink with derate 1 holds 0.5 of it, and the reverse
+    // doubles it.
+    let half = PinThr {
+        derate: 0.5,
+        ..thr()
+    };
+    assert!(near(slew_scale(&half, &thr(), Rf::Rise), 0.5));
+    assert!(near(slew_scale(&thr(), &half, Rf::Rise), 2.0));
+}
+
+#[test]
+fn a_net_with_no_wire_converts_the_slew_and_shifts_the_thresholds() {
+    use crate::prop::fwd::sink_hop;
+    // No wire: the sink slew is the driver slew in the table convention of the sink.
+    let (d, s, f) = sink_hop(
+        true,
+        None,
+        0,
+        Some(&wide()),
+        Some(&thr()),
+        Rf::Rise,
+        100.0,
+        |_| unreachable!("no wire, no driver resistance"),
+    );
+    assert!(near(s, 75.0), "{s}");
+    assert_eq!(f, None);
+    // Both pins cross at 50 percent: no shift.
+    assert!(near(d, 0.0), "{d}");
+    // A sink input threshold of 60 percent against the 50 percent output of the driver: the
+    // ramp takes 0.1 of its 125 ps full swing (100 ps between 10 and 90 percent is 0.8).
+    let late = PinThr {
+        input: [60.0; 2],
+        ..thr()
+    };
+    let (d, _, _) = sink_hop(
+        true,
+        None,
+        0,
+        Some(&wide()),
+        Some(&late),
+        Rf::Rise,
+        100.0,
+        |_| unreachable!(),
+    );
+    assert!(near(d, 12.5), "{d}");
+    // Same pins: the slew passes on bit for bit and there is no shift.
+    let (d, s, _) = sink_hop(
+        true,
+        None,
+        0,
+        Some(&thr()),
+        Some(&thr()),
+        Rf::Rise,
+        100.0,
+        |_| unreachable!(),
+    );
+    assert_eq!(
+        (d.to_bits(), s.to_bits()),
+        (0.0_f64.to_bits(), 100.0_f64.to_bits())
+    );
+}
+
+#[test]
+fn the_derate_of_a_sink_converts_the_slew() {
+    use crate::prop::fwd::sink_hop;
+    let half = PinThr {
+        derate: 0.5,
+        ..thr()
+    };
+    let (_, s, _) = sink_hop(
+        false,
+        None,
+        0,
+        Some(&thr()),
+        Some(&half),
+        Rf::Rise,
+        80.0,
+        |_| unreachable!(),
+    );
+    // The physical span is 80; the table of the sink holds span / 0.5.
+    assert!(near(s, 160.0), "{s}");
+}
+
+#[test]
+fn lumped_and_ceff_sinks_start_from_the_converted_slew() {
+    let o = sink_lumped(10.0, 100.0, &wide(), &thr(), Rf::Rise);
+    assert!(near(o.slew, 75.0 + 10.0 * 4.0_f64.ln()), "{}", o.slew);
+    // The ceff bypass (an Elmore delay below 1e-3 of the slew) passes the converted slew on.
+    let o = sink_ceff(0.0, 100.0, ramp, &wide(), &thr(), Rf::Rise);
+    assert!(near(o.slew, 75.0), "{}", o.slew);
+    // With a wave, the slew stays at or above the converted base.
+    let o = sink_ceff(10.0, 100.0, ramp, &wide(), &thr(), Rf::Rise);
+    assert!(o.slew >= 75.0 && o.slew < 100.0, "{}", o.slew);
 }

@@ -135,10 +135,15 @@ fn name_bit(raw: &[u8], bits: (char, char)) -> Result<NameBit, ()> {
         if j < n - 1 && j >= 2 && chars[j - 1] == open && !esc[j - 1] {
             let digits = std::str::from_utf8(&chars[j..n - 1]).map_err(|_| ())?;
             let bit: i32 = digits.parse().map_err(|_| ())?;
-            return Ok(NameBit {
-                name: plain(j - 1),
-                bit: Some(bit),
-            });
+            // `a[-0]` is a name of its own, not a second spelling of `a[0]`: no writer gives
+            // the bit 0 a sign, and two nets would take one key. (The Verilog reader reads
+            // `-0` as 0 in an index, but a DEF name is compared as written.)
+            if !(bit == 0 && digits.starts_with('-')) {
+                return Ok(NameBit {
+                    name: plain(j - 1),
+                    bit: Some(bit),
+                });
+            }
         }
     }
     Ok(NameBit {
@@ -2461,7 +2466,7 @@ END GROUPS
     #[test]
     fn a_negative_bus_bit_is_a_bit() {
         let (d, _) = ok(&def(
-            "NETS 3 ;\n - a[-1] ( PIN a[-1] ) ;\n - b[-] ;\n - c[--1] ;\nEND NETS\n",
+            "NETS 4 ;\n - a[-1] ( PIN a[-1] ) ;\n - b[-] ;\n - c[--1] ;\n - d[-0] ;\nEND NETS\n",
         ));
         let n = d.nets.unwrap();
         assert_eq!(
@@ -2471,7 +2476,7 @@ END GROUPS
         assert!(
             matches!(&n[0].conns[0], NetConn::Pin(p) if p.value.name == "a" && p.value.bit == Some(-1))
         );
-        // A sign without digits, or two signs, is part of the name.
+        // A sign without digits, or two signs, is part of the name; so is `-0`.
         assert_eq!(
             (n[1].name.value.name.as_str(), n[1].name.value.bit),
             ("b[-]", None)
@@ -2479,6 +2484,10 @@ END GROUPS
         assert_eq!(
             (n[2].name.value.name.as_str(), n[2].name.value.bit),
             ("c[--1]", None)
+        );
+        assert_eq!(
+            (n[3].name.value.name.as_str(), n[3].name.value.bit),
+            ("d[-0]", None)
         );
     }
 

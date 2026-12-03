@@ -5,8 +5,9 @@
 //! `bus` group (p136-138) and the `bundle` group (p129-130) give the defaults of every member,
 //! and a `pin` group inside them overrides them for one member
 //! or a range `name[hi:lo]`. `bus_naming_style` (p21) names the members, `%s[%d]` by default.
-//! Timing and internal power groups of the bus and of a pin group are all kept: the member has
-//! the groups of the bus, then those of its pin groups.
+//! Timing groups of the bus and of a pin group are all kept: the member has the timing of the
+//! bus, then that of its pin groups. An internal power group of a pin group replaces the group
+//! of the bus with the same `related_pin` and `when`; the others of both are kept.
 //!
 //! The order of the members of a bus is kept (`BusOrder`, then `Master::buses`): `bit_from` is
 //! the most significant bit (p91), so a netlist connects a whole bus by it.
@@ -365,8 +366,13 @@ fn overlay(base: &mut Pin, over: &Pin) {
         slew_upper_fall
     );
     base.timing.extend(over.timing.iter().cloned());
-    base.internal_power
-        .extend(over.internal_power.iter().cloned());
+    // A group of a pin group with the same `related_pin` and `when` as one of the bus replaces
+    // it on that member (the more specific group wins), so the energy is not counted twice.
+    for g in &over.internal_power {
+        base.internal_power
+            .retain(|b| b.related_pin != g.related_pin || b.when != g.when);
+        base.internal_power.push(g.clone());
+    }
 }
 
 /// The member numbers and names of a bus or bundle, or `None` after an error.
@@ -609,6 +615,41 @@ mod tests {
         assert_eq!(pins[3].internal_power.len(), 1);
         assert!(pins[0].internal_power[0].rise.is_some());
         assert!(pins[0].internal_power[1].fall.is_some());
+    }
+
+    #[test]
+    fn a_pin_group_internal_power_replaces_the_bus_group_of_the_same_condition() {
+        let l = lib(&format!(
+            "{T4} cell (c) {{ bus (d) {{ bus_type : t4; \
+             internal_power () {{ related_pin : \"clk\"; when : \"(we)\"; rise_power (p) {{ values (\"0.5\"); }} }} \
+             internal_power () {{ related_pin : \"clk\"; when : \"(!we)\"; rise_power (p) {{ values (\"0.6\"); }} }} \
+             pin (d[3]) {{ internal_power () {{ related_pin : \"clk\"; when : \"(we)\"; rise_power (p) {{ values (\"0.9\"); }} }} }} }} }}"
+        ));
+        let (pins, d) = run(&l);
+        assert!(d.is_empty(), "{d:?}");
+        // d[3] is the first member: the (we) group is its own, the (!we) group the bus's.
+        let g: Vec<_> = pins[0]
+            .internal_power
+            .iter()
+            .map(|g| {
+                (
+                    g.related_pin.clone(),
+                    g.when.clone(),
+                    g.rise.as_ref().map(|t| t.values[0].value),
+                )
+            })
+            .collect();
+        assert_eq!(
+            g,
+            [
+                (vec!["clk".to_owned()], Some("(!we)".to_owned()), Some(0.6)),
+                (vec!["clk".to_owned()], Some("(we)".to_owned()), Some(0.9)),
+            ]
+        );
+        // The other members have both bus groups, with related_pin and when kept.
+        assert_eq!(pins[1].internal_power.len(), 2);
+        assert_eq!(pins[1].internal_power[0].when.as_deref(), Some("(we)"));
+        assert_eq!(pins[1].internal_power[0].related_pin, ["clk"]);
     }
 
     #[test]

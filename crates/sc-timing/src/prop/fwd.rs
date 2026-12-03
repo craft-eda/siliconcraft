@@ -50,7 +50,7 @@ use crate::wire::Fallback;
 use crate::wire::ceff::arc_resistance;
 use crate::wire::ceff::ceff;
 use crate::wire::pi::Pi;
-use crate::wire::sink::{Drive, SinkOut, sink_ceff, sink_lumped};
+use crate::wire::sink::{Drive, SinkOut, ramp_shift, sink_ceff, sink_lumped, slew_scale};
 
 /// The fallbacks of the wire model that one vertex found: the kind, the net and the residual
 /// of a solve.
@@ -389,7 +389,16 @@ pub(crate) fn sink_hop(
     rd: impl FnOnce(f64) -> Result<f64, Fallback>,
 ) -> (f64, f64, Option<Fallback>) {
     let Some(nw) = nw else {
-        return (0.0, drv_slew, None);
+        // No wire: the net has no delay of its own, but a sink measured by other thresholds
+        // reads the same waveform in its own convention.
+        return match (dthr, sthr) {
+            (Some(d), Some(s)) => (
+                ramp_shift(d, s, drv_slew, rf),
+                drv_slew * slew_scale(d, s, rf),
+                None,
+            ),
+            _ => (0.0, drv_slew, None),
+        };
     };
     let t = nw.elmore(rf)[sink];
     let (Some(a), Some(b)) = (sthr.or(dthr), dthr.or(sthr)) else {
@@ -404,7 +413,7 @@ pub(crate) fn sink_hop(
         };
         sink_ceff(t, drv_slew, drive, b, a, rf)
     } else {
-        sink_lumped(t, drv_slew, a, rf)
+        sink_lumped(t, drv_slew, b, a, rf)
     };
     (r.delay, r.slew, r.fallback)
 }

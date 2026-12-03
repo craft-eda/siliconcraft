@@ -1112,8 +1112,10 @@ fn setup_endpoints(text: &str) -> u64 {
 
 /// The columns from the output of [`sta_script`]: of the paths between the markers, the setup
 /// path with the least slack (`setup_worst`) and the recovery or removal path with the least
-/// slack (`async_worst`). `OpenSTA` prints times in the time unit of the Liberty files, `unit_ns`
-/// ns (the files of a kit have one unit, `LB0074`).
+/// slack (`async_worst`). `OpenSTA` prints every time in one unit, `unit_ns` ns, the time unit of
+/// the Liberty files of the kit the script reads. The kits of this bench have one unit in all
+/// their files; the library build converts files with other units, but this parser does not know
+/// the unit of the script's output, so a mixed-unit kit needs the caller to pass it.
 ///
 /// # Errors
 /// No slack line, no critical path block, or no setup path in it.

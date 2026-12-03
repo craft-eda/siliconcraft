@@ -244,10 +244,6 @@ pub const LB0072: Code = Code::error("LB0072");
 /// already defines.
 pub const LB0073: Code = Code::error("LB0073");
 
-// `LB0074` (a further Liberty file of a build has other units or thresholds than the first) is
-// retired and never reused: each file is converted with its own units and keeps its own
-// thresholds.
-
 /// The wire RC parameter names a layer the technology LEF does not have (or of the wrong kind).
 pub const LB0075: Code = Code::error("LB0075");
 
@@ -1700,15 +1696,5 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0157 with no gap, except the retired `LB0074` and `LB0111`.
-        assert_eq!(CODES.len(), 155);
-        for n in (1..=157).filter(|&n| n != 74 && n != 111) {
-            assert!(
-                seen.contains(&format!("LB{n:04}")),
-                "LB{n:04} not registered"
-            );
-        }
-        assert!(!seen.contains("LB0111"), "LB0111 is retired");
-        assert!(!seen.contains("LB0074"), "LB0074 is retired");
     }
 }

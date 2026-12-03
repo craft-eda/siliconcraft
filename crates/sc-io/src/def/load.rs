@@ -141,6 +141,9 @@ pub(super) struct Loader<'a> {
     pub(super) file_nets_win: bool,
     /// Annotate mode with `file_nets_win`: the connections to move, each to its net of the file.
     pub(super) moves: Vec<(super::annotate::Conn, NetId)>,
+    /// Annotate mode with `file_nets_win`: the connections no net of the file lists, which leave
+    /// their net.
+    pub(super) disconnects: Vec<super::annotate::Conn>,
 }
 
 impl Loader<'_> {
@@ -812,6 +815,7 @@ fn load_with(
         net_alias: HashMap::new(),
         file_nets_win: opts.file_nets_win,
         moves: Vec::new(),
+        disconnects: Vec::new(),
     };
     let annotating = txn.design().top.is_some();
     let netlist = annotating.then(|| txn.design());
@@ -1842,6 +1846,7 @@ pub(in crate::def) mod tests {
             net_alias: HashMap::new(),
             file_nets_win: false,
             moves: Vec::new(),
+            disconnects: Vec::new(),
         };
         let span = Span { start: 3, end: 9 };
         let bad = Rect {
@@ -1914,6 +1919,7 @@ pub(in crate::def) mod tests {
             net_alias: HashMap::new(),
             file_nets_win: false,
             moves: Vec::new(),
+            disconnects: Vec::new(),
         };
         let pin_ix: HashMap<NetKey, usize> = [(("a".to_owned(), None), 0)].into_iter().collect();
         let ports = [(a, ("a".to_owned(), None)), (z, ("z".to_owned(), None))];

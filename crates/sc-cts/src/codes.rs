@@ -62,6 +62,8 @@ pub const CLOCK_CELLS_HELD: Code = Code::note("CTS0028");
 pub const CLOCK_CELL_TOO_FAR: Code = Code::error("CTS0029");
 /// Clock gates that take a stronger cell to drive the tree below them with no root buffer.
 pub const GATES_DRIVE_TREE: Code = Code::note("CTS0030");
+/// The clock buffers of `cts.cells` measure slews between other thresholds.
+pub const SLEW_THRESHOLDS_DIFFER: Code = Code::warning("CTS0031");
 
 /// A fault of the builder.
 pub const INTERNAL: Code = Code::error("CTS0101");
@@ -192,6 +194,11 @@ pub const CODES: &[CodeInfo] = &[
         code: CLOCK_CELL_TOO_FAR,
         summary: "a clock cell whose point has no site landed too far from it",
         explanation: "A clock cell has no site at its planned point (a blockage, a macro, no row, another clock cell), and the nearest site clear of fixed objects and the other clock cells is farther than `cts.max_buffer_move_um`, so its stage has much more wire than the build planned. The message names the cell, its planned point and its place. Raise the bound, or keep blockages and macros away from the sinks. Nothing is changed. Severity: error.",
+    },
+    CodeInfo {
+        code: SLEW_THRESHOLDS_DIFFER,
+        summary: "the clock buffers measure slews between other thresholds",
+        explanation: "The wire slew of the clock model is one number for all cells of `cts.cells`: the growth of the slew of an RC wire between the slew thresholds of the sink pin. The input pins of these cells have other slew thresholds (their own, or those of their Liberty file), so the model takes those of the first cell. The message names the cells and the thresholds. Use cells of one threshold set. Severity: warning.",
     },
     CodeInfo {
         code: GATES_DRIVE_TREE,

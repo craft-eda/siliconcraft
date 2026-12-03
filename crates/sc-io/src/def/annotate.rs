@@ -17,7 +17,7 @@ use sc_db::{Design, MasterRef, PlaceStatus, PortDir};
 use crate::Span;
 use crate::codes::{
     DEF0102, DEF0103, DEF0104, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123, DEF0128,
-    DEF0129, DEF0130, DEF0131, DEF0143, DEF0144,
+    DEF0129, DEF0130, DEF0131, DEF0143, DEF0144, DEF0145,
 };
 use crate::def::load::{Bail, DefSummary, Loader, Mode, NetKey, Plan, Step, count, key};
 use crate::def::model::{DefDir, NameBit, NetConn, NetUse, Placement};
@@ -461,6 +461,43 @@ impl Loader<'_> {
             );
             v
         };
+        // File wins: the net of the file that lists each connection. A pin or port listed by
+        // two nets is a fault of the file.
+        let mut claimed: HashMap<Conn, usize> = HashMap::new();
+        if self.file_nets_win {
+            for (i, n) in nets.iter().enumerate() {
+                let resolved: Vec<Conn> = n
+                    .conns
+                    .iter()
+                    .filter_map(|c| self.resolve(nl, ann, comp_ix, c))
+                    .collect();
+                for c in resolved {
+                    if matches!(c, Conn::Other(_)) {
+                        continue;
+                    }
+                    match claimed.get(&c) {
+                        Some(&j) if j != i => {
+                            let text = Self::conn_text(nl, &c);
+                            self.err(
+                                DEF0145,
+                                n.name.span,
+                                format!(
+                                    "`{text}` is on net `{}` and on net `{}` of the file",
+                                    show(&nets[j].name.value),
+                                    show(&n.name.value)
+                                ),
+                            );
+                            bad = true;
+                        }
+                        Some(_) => {}
+                        None => {
+                            claimed.insert(c, i);
+                        }
+                    }
+                }
+            }
+        }
+        let mut changed: Vec<String> = Vec::new();
         let mut seen: HashSet<NetId> = HashSet::new();
         for n in nets {
             let conns: Vec<Option<Conn>> = n
@@ -532,24 +569,52 @@ impl Loader<'_> {
                 v
             };
             let have_set: HashSet<Conn> = have.into_iter().collect();
-            let moved: Vec<Conn> = want.difference(&have_set).cloned().collect();
+            let conn_key = |c: &Conn| match c {
+                Conn::Pin(p) => (0_u8, p.raw()),
+                Conn::Port(p) => (1, p.raw()),
+                Conn::Other(_) => (2, 0),
+            };
+            let mut moved: Vec<Conn> = want.difference(&have_set).cloned().collect();
+            moved.sort_by_key(conn_key);
             let only_def = text(&moved.iter().cloned().collect());
             let only_nl = text(&have_set.difference(&want).cloned().collect());
             if self.file_nets_win && moved.iter().all(|c| !matches!(c, Conn::Other(_))) {
                 // The file is the connectivity: each connection only the file has moves to
-                // this net; one only the netlist has leaves with the net that takes it.
+                // this net; one only the netlist has and no net of the file lists leaves it.
+                let mut gone: Vec<Conn> = have_set
+                    .difference(&want)
+                    .filter(|c| !claimed.contains_key(*c))
+                    .cloned()
+                    .collect();
+                gone.sort_by_key(conn_key);
                 self.moves.extend(moved.into_iter().map(|c| (c, id)));
-                self.note(
-                    DEF0144,
-                    "NETS",
-                    "differs",
-                    n.name.span,
-                    "a net whose connections differ from the netlist takes the connections of the file",
-                );
+                self.disconnects.extend(gone);
+                changed.push(show(&n.name.value));
                 continue;
             }
             self.net_diff(&n.name.value, n.name.span, "differs", &only_def, &only_nl);
             bad = true;
+        }
+        if !changed.is_empty() {
+            let shown: Vec<&str> = changed.iter().take(8).map(String::as_str).collect();
+            let more = changed.len().saturating_sub(shown.len());
+            self.diags.push(
+                Diagnostic::new(
+                    DEF0144,
+                    format!(
+                        "{} nets take the connections of the file: {}{}",
+                        changed.len(),
+                        shown.join(", "),
+                        if more > 0 {
+                            format!(" and {more} more")
+                        } else {
+                            String::new()
+                        }
+                    ),
+                )
+                .at(def.design.span.loc(self.file))
+                .with_payload(serde_json::json!({ "count": changed.len(), "nets": changed })),
+            );
         }
         let special: HashSet<NetKey> = def
             .special_nets
@@ -662,6 +727,14 @@ impl Loader<'_> {
         let libs = self.libs.clone();
         let ann = plan.ann.as_ref().ok_or(Bail)?;
         self.floorplan(txn)?;
+        for c in std::mem::take(&mut self.disconnects) {
+            let r = match c {
+                Conn::Pin(p) => txn.connect(p, None),
+                Conn::Port(p) => txn.connect_port(p, None),
+                Conn::Other(_) => continue,
+            };
+            self.db(r, def.design.span)?;
+        }
         for (c, net) in std::mem::take(&mut self.moves) {
             let r = match c {
                 Conn::Pin(p) => txn.connect(p, Some(net)),
@@ -897,6 +970,9 @@ mod tests {
         let n = notes(&d, &DEF0144);
         assert_eq!(n.len(), 1, "{d:#?}");
         assert_eq!(n[0].payload["count"], 2);
+        // The nets it changed, by name, in the order of the file.
+        assert_eq!(n[0].payload["nets"], serde_json::json!(["n2", "n3"]));
+        assert!(n[0].message.contains("n2, n3"), "{}", n[0].message);
         assert_eq!(n[0].severity(), sc_api::diag::Severity::Warning);
         // The port is on n3 now; the pins of n2 are as the file has them.
         let des = db.snapshot().design;
@@ -904,6 +980,69 @@ mod tests {
         let net = des.ports.net_of(y).unwrap();
         assert_eq!(super::name(&des, *des.nets.name.get(net.raw())), "n3");
         assert_eq!(has(&d, &DEF0104), 0);
+    }
+
+    /// The net of the pin `pin` of the instance `i` (creation order: u1, u2).
+    fn pin_net(des: &sc_db::Design, i: u32, pin: &str) -> Option<String> {
+        let inst = sc_core::id::InstId::new(i);
+        let p = des
+            .pins_of(inst)
+            .into_iter()
+            .find(|p| super::name(des, *des.pins.port.get(p.raw())) == pin)?;
+        let net = (*des.pins.net.get(p.raw()))?;
+        Some(super::name(des, *des.nets.name.get(net.raw())).to_owned())
+    }
+
+    fn win() -> LoadOptions {
+        LoadOptions {
+            file_nets_win: true,
+            ..opts()
+        }
+    }
+
+    #[test]
+    fn the_file_wins_over_a_connection_no_net_of_the_file_lists() {
+        // `u2 A` is on n2 in the netlist and on no net of the file: it leaves n2.
+        let rest = "COMPONENTS 2 ;\n - u1 BUF ;\n - u2 INV ;\nEND COMPONENTS\nPINS 2 ;\n - a + NET n1 + DIRECTION INPUT ;\n - y + NET n2 + DIRECTION OUTPUT ;\nEND PINS\nNETS 3 ;\n - n1 ( PIN a ) ( u1 A ) ;\n - n2 ( u1 Y ) ( PIN y ) ;\n - n3 ( u2 Y ) ;\nEND NETS\n";
+        let mut db = netlist_db();
+        let (_, d) = annotate_with(&mut db, &body(rest), win()).unwrap();
+        let des = db.snapshot().design;
+        assert_eq!(pin_net(&des, 1, "A"), None, "u2 A is disconnected");
+        assert_eq!(pin_net(&des, 0, "Y").as_deref(), Some("n2"));
+        let n = notes(&d, &DEF0144);
+        assert_eq!(n[0].payload["nets"], serde_json::json!(["n2"]));
+    }
+
+    #[test]
+    fn a_replaced_driver_leaves_one_driver_on_the_net() {
+        // The file drives n2 from u2 Y (the netlist from u1 Y); n3 is empty in the file.
+        let rest = "COMPONENTS 2 ;\n - u1 BUF ;\n - u2 INV ;\nEND COMPONENTS\nPINS 2 ;\n - a + NET n1 + DIRECTION INPUT ;\n - y + NET n2 + DIRECTION OUTPUT ;\nEND PINS\nNETS 3 ;\n - n1 ( PIN a ) ( u1 A ) ;\n - n2 ( u2 Y ) ( PIN y ) ;\n - n3 ;\nEND NETS\n";
+        let mut db = netlist_db();
+        let _ = annotate_with(&mut db, &body(rest), win()).unwrap();
+        let des = db.snapshot().design;
+        assert_eq!(pin_net(&des, 1, "Y").as_deref(), Some("n2"));
+        assert_eq!(pin_net(&des, 0, "Y"), None, "the old driver u1 Y is gone");
+        // Nothing but u2 Y drives n2: u1 Y and u2 A left it.
+        assert_eq!(pin_net(&des, 1, "A"), None);
+    }
+
+    #[test]
+    fn a_pin_on_two_nets_of_the_file_is_an_error_when_the_file_wins() {
+        let rest = Y_ON_N3.replace("( u1 Y ) ( u2 A ) ;", "( u1 Y ) ( u2 A ) ( PIN y ) ;");
+        let mut db = netlist_db();
+        let e = annotate_with(&mut db, &body(&rest), win()).err().unwrap();
+        let hits: Vec<_> = e
+            .iter()
+            .filter(|d| d.code().as_str() == "DEF0145")
+            .collect();
+        assert_eq!(hits.len(), 1, "{e:#?}");
+        assert!(
+            hits[0].message.contains("PIN y")
+                && hits[0].message.contains("`n2`")
+                && hits[0].message.contains("`n3`"),
+            "{}",
+            hits[0].message
+        );
     }
 
     #[test]

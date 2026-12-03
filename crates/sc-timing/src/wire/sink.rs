@@ -25,9 +25,10 @@
 //!   between the slew thresholds of the driver pin, found by bisection with regula falsi steps
 //!   (Illinois) on its duration. A driver slew below the span of the step response gives the
 //!   step (no ramp has that span).
-//! - The slew is the driver slew plus the growth of the span from the driving point to the
+//! - The slew is the driver slew, converted to the table convention of the sink pin when the two
+//!   pins have other slew thresholds or derate ([`slew_scale`]), plus the growth of the span from the driving point to the
 //!   sink, both measured between the slew thresholds of the sink pin and divided by its derate,
-//!   never below the driver slew; a pole of 0 gives the driver slew bit for bit. The delay is the
+//!   never below that base; a pole of 0 gives the driver slew bit for bit. The delay is the
 //!   crossing of the input threshold of the sink pin at the sink minus the crossing of the output
 //!   threshold of the driver pin at the driving point.
 //! - An Elmore delay below `1e-3` of the driver slew gives wire delay = Elmore delay and the
@@ -50,14 +51,60 @@ pub struct SinkOut {
     pub fallback: Option<Fallback>,
 }
 
-/// The sink of a `lumped` net with Elmore delay `elmore`, driver slew `drv_slew` and edge `rf`
-/// at the sink pin with thresholds `sink`.
+/// Whether two pins measure slews the same way: the same slew thresholds and derate. The
+/// input and output thresholds do not enter the slew; the fast path of a library with one
+/// threshold set.
 #[must_use]
-pub fn sink_lumped(elmore: f64, drv_slew: f64, sink: &PinThr, rf: Rf) -> SinkOut {
+pub fn same_slew_rule(a: &PinThr, b: &PinThr) -> bool {
+    let bits = |x: [f64; 2], y: [f64; 2]| {
+        x[0].to_bits() == y[0].to_bits() && x[1].to_bits() == y[1].to_bits()
+    };
+    bits(a.slew_lower, b.slew_lower)
+        && bits(a.slew_upper, b.slew_upper)
+        && a.derate.to_bits() == b.derate.to_bits()
+}
+
+/// The factor that turns a slew of a table of the driver pin `drv` into a slew of a table of the
+/// sink pin `sink`, for edge `rf`: the waveform is the same, only the thresholds it is measured
+/// between and the derate that the library applies differ. A library slew is the span between the
+/// slew thresholds divided by the derate, so the factor is
+/// `(sink span / sink derate) / (driver span / driver derate)`. It is exactly 1 when the two
+/// pins have the same slew rule ([`same_slew_rule`]), so a library with one threshold set is
+/// timed as before.
+#[must_use]
+pub fn slew_scale(drv: &PinThr, sink: &PinThr, rf: Rf) -> f64 {
+    if same_slew_rule(drv, sink) {
+        return 1.0;
+    }
+    let (d, s) = (progress(drv, rf), progress(sink, rf));
+    ((s.hi - s.lo) / sink.derate) / ((d.hi - d.lo) / drv.derate)
+}
+
+/// The delay between the output threshold of the driver pin and the input threshold of the sink
+/// pin for a ramp of slew `drv_slew` (a slew of the driver's table) that crosses with no wire in
+/// between: zero when the two pins have the same slew rule (a single threshold set), else the
+/// time the ramp takes between the two thresholds. Negative when the sink threshold comes first. (A library with
+/// one set keeps its delays: the shift belongs to a hop between two sets.)
+#[must_use]
+pub fn ramp_shift(drv: &PinThr, sink: &PinThr, drv_slew: f64, rf: Rf) -> f64 {
+    if same_slew_rule(drv, sink) {
+        return 0.0;
+    }
+    let (d, s) = (progress(drv, rf), progress(sink, rf));
+    let full = drv_slew * drv.derate / (d.hi - d.lo);
+    (s.inp - d.out) * full
+}
+
+/// The sink of a `lumped` net with Elmore delay `elmore`, driver slew `drv_slew` and edge `rf`,
+/// at the sink pin with thresholds `sink`, the driver pin having thresholds `drv`. The slew is
+/// the driver slew in the table convention of the sink, plus the growth of the one-pole
+/// response; the delay is that of the pole plus the ramp shift of the thresholds.
+#[must_use]
+pub fn sink_lumped(elmore: f64, drv_slew: f64, drv: &PinThr, sink: &PinThr, rf: Rf) -> SinkOut {
     let s = progress(sink, rf);
     SinkOut {
-        delay: elmore * (1.0 / (1.0 - s.inp)).ln(),
-        slew: drv_slew + elmore * ((1.0 - s.lo) / (1.0 - s.hi)).ln(),
+        delay: elmore * (1.0 / (1.0 - s.inp)).ln() + ramp_shift(drv, sink, drv_slew, rf),
+        slew: drv_slew * slew_scale(drv, sink, rf) + elmore * ((1.0 - s.lo) / (1.0 - s.hi)).ln(),
         fallback: None,
     }
 }
@@ -94,9 +141,11 @@ pub fn sink_ceff(
     sink: &PinThr,
     rf: Rf,
 ) -> SinkOut {
+    // The driver slew in the table convention of the sink.
+    let base = drv_slew * slew_scale(drv, sink, rf);
     let bypass = SinkOut {
-        delay: elmore,
-        slew: drv_slew,
+        delay: elmore + ramp_shift(drv, sink, drv_slew, rf),
+        slew: base,
         fallback: None,
     };
     if elmore <= 0.0 || elmore < 1e-3 * drv_slew {
@@ -128,7 +177,7 @@ pub fn sink_ceff(
     let grow = (span(&at_sink) - point_span) / sink.derate;
     // `span(&point)` is the driver slew when the pins have the same thresholds and a ramp was
     // found; it is measured all the same, so a step and other thresholds take the same path.
-    let slew = (drv_slew + grow).max(drv_slew);
+    let slew = (base + grow).max(base);
     let point_out = driver_cached(DriverKey::new(2, &drive, thr, want, dt), || {
         point.crossing(d.out, 0.0, dt)
     });
