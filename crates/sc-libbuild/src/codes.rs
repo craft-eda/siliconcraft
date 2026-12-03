@@ -493,6 +493,8 @@ pub const LB0153: Code = Code::error("LB0153");
 pub const LB0154: Code = Code::note("LB0154");
 /// A netlist text cannot print the placement of an instance outside the top module.
 pub const LB0155: Code = Code::error("LB0155");
+/// A macro has shapes on the layer `OVERLAP` and the technology defines no such layer (note).
+pub const LB0156: Code = Code::note("LB0156");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -1679,6 +1681,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "a netlist text cannot print the placement of an instance outside the top module",
         explanation: "The database holds a placed instance in a module other than the top module, and the text form has `place` lines for the top module only. Nothing is printed. Severity: error.",
     },
+    CodeInfo {
+        code: LB0156,
+        summary: "shapes on an undefined OVERLAP layer are not stored",
+        explanation: "A macro has pin or obstruction shapes on the layer `OVERLAP`, the name of the overlap layer of the LEF reference, and the technology LEF defines no layer of that name. The shapes give the overlap area of the macro, which the library does not store, so they are dropped. A technology that defines the layer (`TYPE OVERLAP`) keeps its shapes like those of any other layer. One note per build, with the count. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -1694,9 +1701,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0155 with no gap, except the retired `LB0111`.
-        assert_eq!(CODES.len(), 154);
-        for n in (1..=155).filter(|&n| n != 111) {
+        // LB0001 to LB0156 with no gap, except the retired `LB0111`.
+        assert_eq!(CODES.len(), 155);
+        for n in (1..=156).filter(|&n| n != 111) {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

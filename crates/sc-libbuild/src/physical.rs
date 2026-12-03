@@ -20,7 +20,7 @@ use sc_lef::{Lef, Macro, Pin, Stmts};
 
 use crate::codes::{
     LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016, LB0018, LB0019, LB0020, LB0037, LB0041,
-    LB0060, LB0072, LB0073, LB0088, LB0089, LB0100, LB0105, LB0106,
+    LB0060, LB0072, LB0073, LB0088, LB0089, LB0100, LB0105, LB0106, LB0156,
 };
 use crate::ctx::Ctx;
 use crate::techrc::TechRc;
@@ -442,6 +442,22 @@ struct Geo<'a> {
 }
 
 impl Geo<'_> {
+    /// Whether `layer` is the reserved overlap layer name and the technology defines no layer
+    /// of that name. The shape is then the overlap area of the macro and is not stored (note
+    /// `LB0156`); a technology that defines the layer keeps it like any other layer.
+    fn undefined_overlap(&self, layer: &str, span: Span, ctx: &mut Ctx) -> bool {
+        if layer != "OVERLAP" || self.layers.iter().any(|l| l.name == layer) {
+            return false;
+        }
+        ctx.fold(
+            LB0156,
+            "OVERLAP",
+            "shapes on the layer OVERLAP, which the technology does not define, are not stored",
+            Some(span.loc(self.file)),
+        );
+        true
+    }
+
     fn coord(&self, v: f64, origin: f64, span: Span, what: &str, ctx: &mut Ctx) -> Dbu {
         conv(self.dbu, v + origin, self.file, span, what, ctx)
     }
@@ -457,6 +473,9 @@ impl Geo<'_> {
         obstruction: bool,
         ctx: &mut Ctx,
     ) -> Vec<Shape> {
+        if self.undefined_overlap(&poly.layer, poly.span, ctx) {
+            return Vec::new();
+        }
         let Some(idx) = self.layers.iter().position(|l| l.name == poly.layer) else {
             ctx.emit(
                 LB0013,
@@ -570,6 +589,9 @@ impl Geo<'_> {
     }
 
     fn shape(&self, shape: &sc_lef::Shape, ctx: &mut Ctx) -> Option<Shape> {
+        if self.undefined_overlap(&shape.layer, shape.span, ctx) {
+            return None;
+        }
         let Some(idx) = self.layers.iter().position(|l| l.name == shape.layer) else {
             ctx.emit(
                 LB0013,
@@ -1145,6 +1167,19 @@ END met2
             sc_core::geom::Orient::N
         );
         assert_eq!(m[3].frame.foreign, None);
+    }
+
+    #[test]
+    fn overlap_shapes_without_an_overlap_layer_are_a_note_not_an_error() {
+        let (m, d) = build(&macro_lef(
+            " OBS\n LAYER met1 ;\n RECT 0 0 1 1 ;\n LAYER OVERLAP ;\n RECT 0 0 1 2 ;\n POLYGON 0 0 1 0 1 2 ;\n END\n",
+        ));
+        assert_eq!(codes(&d), ["LB0156"], "{d:?}");
+        assert!(d[0].message.contains("2 occurrences"), "{}", d[0].message);
+        assert_eq!(m[0].obstructions.len(), 1);
+        // Another unknown layer stays an error.
+        let (_, d) = build(&macro_lef(" OBS\n LAYER nope ;\n RECT 0 0 1 1 ;\n END\n"));
+        assert_eq!(codes(&d), ["LB0013"]);
     }
 
     #[test]
