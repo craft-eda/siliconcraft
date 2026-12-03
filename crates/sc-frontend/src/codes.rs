@@ -35,10 +35,8 @@ pub const SOURCE_REPEATED: Code = Code::warning("RTL0013");
 pub const SOURCE_EXTENSION: Code = Code::error("RTL0014");
 /// A VHDL library name is not a valid basic identifier.
 pub const VHDL_LIBRARY_NAME: Code = Code::error("RTL0015");
-/// One `read` mixes `SystemVerilog`/Verilog sources with VHDL sources.
-pub const MIXED_LANGUAGES: Code = Code::error("RTL0016");
 /// A `SystemVerilog`/Verilog `read` did not name a `compilation_unit` mode.
-pub const NO_COMPILATION_UNIT: Code = Code::error("RTL0017");
+pub const NO_COMPILATION_UNIT: Code = Code::error("RTL0016");
 /// The exchange is not valid JSON of the schema.
 pub const EXCHANGE_INVALID: Code = Code::error("RTL0101");
 /// The exchange format or version is not supported.
@@ -320,6 +318,16 @@ pub const VHDL_NO_TOP: Code = Code::error("RTL0428");
 pub const VHDL_HIER_TOO_DEEP: Code = Code::error("RTL0429");
 /// A user VHDL enumeration type uses binary encoding.
 pub const VHDL_ENUM_BINARY: Code = Code::note("RTL0430");
+/// A module or entity name is defined in both `SystemVerilog`/Verilog and VHDL sources.
+pub const MIXED_DUPLICATE_MODULE: Code = Code::error("RTL0431");
+/// A cross-language instance connects a pin name that the target module or entity lacks.
+pub const MIXED_PORT_UNKNOWN: Code = Code::error("RTL0432");
+/// A cross-language instance connection does not match the shape or width of its target port.
+pub const MIXED_PORT_SHAPE: Code = Code::error("RTL0433");
+/// A cross-language instantiation cycle exists between `SystemVerilog`/Verilog and VHDL modules.
+pub const MIXED_CYCLE: Code = Code::error("RTL0434");
+/// A requested top module or entity in a mixed-language design was found in neither language.
+pub const MIXED_NO_TOP: Code = Code::error("RTL0435");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -1188,11 +1196,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A VHDL library name given to `read` is not a valid basic VHDL identifier (`[A-Za-z][A-Za-z0-9_]*`, IEEE Std 1076-2008 15.4.2). The message names the invalid library. Severity: error.",
     },
     CodeInfo {
-        code: MIXED_LANGUAGES,
-        summary: "mixed SystemVerilog and VHDL sources in one read",
-        explanation: "One `read` call lists both SystemVerilog/Verilog files (`.sv`, `.v`) and VHDL files (`.vhd`, `.vhdl`). Mixed-language elaboration is not supported; pass files of one language per design. Severity: error.",
-    },
-    CodeInfo {
         code: NO_COMPILATION_UNIT,
         summary: "SystemVerilog read has no compilation_unit",
         explanation: "A `read` call with SystemVerilog or Verilog sources did not set `compilation_unit` (`single` or `per_file`). IEEE 1800-2023 3.12.1 leaves the compilation unit mode to the tool, so it has no default. Severity: error.",
@@ -1231,6 +1234,31 @@ pub const CODES: &[CodeInfo] = &[
         code: VHDL_ENUM_BINARY,
         summary: "VHDL enumeration uses binary encoding",
         explanation: "A user-defined VHDL enumeration type is encoded in binary using the minimum number of bits to hold its literals, in declaration order (IEEE Std 1076.6-2004). Severity: note.",
+    },
+    CodeInfo {
+        code: MIXED_DUPLICATE_MODULE,
+        summary: "module defined in both SystemVerilog and VHDL",
+        explanation: "The same module or entity name is defined in both the SystemVerilog/Verilog sources and the VHDL sources of one mixed-language design. Rename one of the definitions. Severity: error.",
+    },
+    CodeInfo {
+        code: MIXED_PORT_UNKNOWN,
+        summary: "cross-language instance connects an unknown port",
+        explanation: "An instance crossing between SystemVerilog/Verilog and VHDL connects a pin name that does not match any port of the target module or entity. Check the port list names. Severity: error.",
+    },
+    CodeInfo {
+        code: MIXED_PORT_SHAPE,
+        summary: "cross-language port connection has a mismatched shape",
+        explanation: "A connection on an instance crossing between SystemVerilog/Verilog and VHDL does not match the type kind or bit width of the target module or entity port. Align the port shapes. Severity: error.",
+    },
+    CodeInfo {
+        code: MIXED_CYCLE,
+        summary: "cross-language instantiation cycle",
+        explanation: "Modules across SystemVerilog/Verilog and VHDL instantiate each other in a cycle, so no topological elaboration order exists. Break the hierarchy cycle. Severity: error.",
+    },
+    CodeInfo {
+        code: MIXED_NO_TOP,
+        summary: "top module not found in mixed-language sources",
+        explanation: "A top module or entity named in `elaborate` was not found in either the SystemVerilog/Verilog sources or the VHDL sources of a mixed-language design. Check the top name. Severity: error.",
     },
 ];
 
@@ -1404,7 +1432,6 @@ mod tests {
             (SLICE_SELECT, "error"),
             (REORDER_BLOCK, "error"),
             (VHDL_LIBRARY_NAME, "error"),
-            (MIXED_LANGUAGES, "error"),
             (NO_COMPILATION_UNIT, "error"),
             (GHDL_FAILED, "error"),
             (GHDL_ERROR, "error"),
@@ -1413,6 +1440,11 @@ mod tests {
             (VHDL_NO_TOP, "error"),
             (VHDL_HIER_TOO_DEEP, "error"),
             (VHDL_ENUM_BINARY, "note"),
+            (MIXED_DUPLICATE_MODULE, "error"),
+            (MIXED_PORT_UNKNOWN, "error"),
+            (MIXED_PORT_SHAPE, "error"),
+            (MIXED_CYCLE, "error"),
+            (MIXED_NO_TOP, "error"),
         ];
         for (code, sev) in want {
             let info = CODES

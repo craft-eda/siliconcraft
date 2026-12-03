@@ -201,7 +201,15 @@ pub(crate) fn row(
     name: &str,
     loc: &Location,
 ) -> Result<&'static sc_api::coverage::Construct, Diagnostic> {
-    let found = if ex.slang.starts_with("ghdl-") {
+    let is_vhdl_loc = matches!(
+        loc,
+        Location::Span { file, .. }
+            if std::path::Path::new(file)
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("vhd") || e.eq_ignore_ascii_case("vhdl"))
+    );
+    let found = if is_vhdl_loc || ex.slang.starts_with("ghdl-") {
         crate::vhdl_constructs::lookup_vhdl(context, name)
     } else {
         lookup(context, name)

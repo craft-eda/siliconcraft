@@ -12,8 +12,8 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::SYNTH_CONTRACTS;
 use sc_format::{IO0001, IO0002};
 use sc_frontend::codes::{
-    MIXED_LANGUAGES, NO_COMPILATION_UNIT, ROOT_SPEC, RTL_ALREADY_READ, SOURCE_EXTENSION,
-    SOURCE_NOT_UTF8, SOURCE_REPEATED,
+    NO_COMPILATION_UNIT, ROOT_SPEC, RTL_ALREADY_READ, SOURCE_EXTENSION, SOURCE_NOT_UTF8,
+    SOURCE_REPEATED,
 };
 use sc_frontend::exchange::bundle::CompilationUnit;
 use sc_frontend::rtl::{RTL, Rtl, RtlInput};
@@ -121,8 +121,8 @@ impl Command<Ctx> for RtlReadCmd {
         .with_description(
             "Reads RTL source and header files into the design, with the include directories, the defines and the compilation-unit mode (for SystemVerilog/Verilog) or the target library (for VHDL). It does not parse them; `elaborate` does.\n\n\
             Paths are stored as logical paths. A path under a named root `NAME=DIR` is stored as `NAME/<path relative to DIR>`, and no host directory is stored, so the design does not depend on where the files were.\n\n\
-            The format of a source file comes from its extension: `.sv`, `.v`, `.svh`, `.vh` (SystemVerilog/Verilog) and `.vhd`, `.vhdl` (VHDL), in any case, are RTL, and any other extension, or none, is an error (`RTL0014`) that names the file and the known extensions. Mixing SystemVerilog/Verilog and VHDL in one read is `RTL0016`. `extensions` adds extensions to the list (for example `[\"vg\", \"vo\"]`), and the check stays on for every other file. Headers are not checked.\n\n\
-            The design takes RTL once; a second read is an error. A failed read leaves the design as it was. For SystemVerilog/Verilog, `compilation_unit` has no default (`RTL0017` when omitted). For VHDL, `library` defaults to `work` (IEEE Std 1076-2008 13.2).",
+            The format of a source file comes from its extension: `.sv`, `.v`, `.svh`, `.vh` (SystemVerilog/Verilog) and `.vhd`, `.vhdl` (VHDL), in any case, are RTL, and any other extension, or none, is an error (`RTL0014`) that names the file and the known extensions. A single read may include SystemVerilog/Verilog files, VHDL files, or both for mixed-language elaboration. `extensions` adds extensions to the list (for example `[\"vg\", \"vo\"]`), and the check stays on for every other file. Headers are not checked.\n\n\
+            The design takes RTL once; a second read is an error. A failed read leaves the design as it was. When any SystemVerilog/Verilog source is present, `compilation_unit` has no default (`RTL0016` when omitted). For VHDL sources, `library` defaults to `work` (IEEE Std 1076-2008 13.2).",
         )
         .with_examples(const { &[
             Example::flow(
@@ -135,7 +135,7 @@ params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "sing
             ),
         ]})
         .with_see_also(&["elaborate"])
-        .with_diagnostics(&["RTL0001", "RTL0002", "RTL0003", "RTL0004", "RTL0005", "RTL0007", "RTL0013", "RTL0014", "RTL0015", "RTL0016", "RTL0017"])
+        .with_diagnostics(&["RTL0001", "RTL0002", "RTL0003", "RTL0004", "RTL0005", "RTL0007", "RTL0013", "RTL0014", "RTL0015", "RTL0016"])
         .with_undoable(true)
         .with_facts(
             contract("read").requires,
@@ -167,8 +167,7 @@ params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "sing
                 None => (d.clone(), None),
             })
             .collect();
-        let (is_vhdl, vhdl_lib, unit) =
-            resolve_language(&sources, &headers, p.compilation_unit, p.library)?;
+        let (vhdl_lib, unit) = resolve_language(&sources, p.compilation_unit, p.library)?;
         // The paths, define names, library names and duplicates are checked before any file is
         // read, so a path that is not logical is never part of a message.
         let blank = |files: &[(String, String)]| -> Vec<(String, String)> {
@@ -178,7 +177,6 @@ params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "sing
                 .collect()
         };
         if let Err(diags) = build_rtl(
-            is_vhdl,
             &vhdl_lib,
             blank(&sources),
             blank(&headers),
@@ -214,16 +212,8 @@ params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "sing
             .map(|(_, t)| t.len() as u64)
             .sum();
         let counts = (count(sources.len()), count(headers.len()));
-        let rtl = build_rtl(
-            is_vhdl,
-            &vhdl_lib,
-            sources,
-            headers,
-            include_dirs,
-            defines,
-            unit,
-        )
-        .map_err(|d| fail(ctx, d, "reading RTL"))?;
+        let rtl = build_rtl(&vhdl_lib, sources, headers, include_dirs, defines, unit)
+            .map_err(|d| fail(ctx, d, "reading RTL"))?;
         let mut t = ctx.db.begin();
         if let Err(e) = t.set_extension(Arc::new(rtl)) {
             drop(t);
@@ -238,27 +228,16 @@ params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "sing
     }
 }
 
-/// Decides whether `sources` are VHDL or `SystemVerilog`/Verilog, rejects mixed reads
-/// (`RTL0016`) and checks that `SystemVerilog`/Verilog reads supply `compilation_unit`
-/// (`RTL0017`).
+/// Checks that `SystemVerilog`/Verilog sources supply `compilation_unit` (`RTL0016`) and
+/// defaults the VHDL library name to `"work"` (IEEE Std 1076-2008 13.2).
 fn resolve_language(
     sources: &[(String, String)],
-    headers: &[(String, String)],
     compilation_unit: Option<CompilationUnit>,
     library: Option<String>,
-) -> Result<(bool, String, CompilationUnit), Diagnostic> {
-    let n_vhdl = sources.iter().filter(|(_, l)| is_vhdl_path(l)).count();
-    let is_vhdl = n_vhdl > 0;
-    if is_vhdl && (n_vhdl != sources.len() || !headers.is_empty()) {
-        return Err(Diagnostic::new(
-            MIXED_LANGUAGES,
-            "cannot mix SystemVerilog/Verilog and VHDL sources in one `read`",
-        ));
-    }
+) -> Result<(String, CompilationUnit), Diagnostic> {
+    let has_sv = sources.iter().any(|(_, l)| !is_vhdl_path(l));
     let vhdl_lib = library.unwrap_or_else(|| "work".to_owned());
-    let unit = if is_vhdl || sources.is_empty() {
-        CompilationUnit::Single
-    } else {
+    let unit = if has_sv {
         let Some(u) = compilation_unit else {
             return Err(Diagnostic::new(
                 NO_COMPILATION_UNIT,
@@ -266,13 +245,14 @@ fn resolve_language(
             ));
         };
         u
+    } else {
+        CompilationUnit::Single
     };
-    Ok((is_vhdl, vhdl_lib, unit))
+    Ok((vhdl_lib, unit))
 }
 
-/// Constructs an [`Rtl`] extension for either VHDL or `SystemVerilog`/Verilog sources.
+/// Constructs an [`Rtl`] extension partitioning `sources` into `SystemVerilog`/Verilog and VHDL.
 fn build_rtl(
-    is_vhdl: bool,
     vhdl_lib: &str,
     sources: Vec<(String, String)>,
     headers: Vec<(String, String)>,
@@ -280,22 +260,25 @@ fn build_rtl(
     defines: Vec<(String, Option<String>)>,
     unit: CompilationUnit,
 ) -> Result<Rtl, Vec<Diagnostic>> {
-    if is_vhdl {
-        Rtl::new_vhdl(
-            sources
-                .into_iter()
-                .map(|(l, t)| (vhdl_lib.to_owned(), l, t))
-                .collect(),
-        )
-    } else {
-        Rtl::new(RtlInput {
-            sources,
+    let mut sv = Vec::new();
+    let mut vhdl = Vec::new();
+    for (logical, text) in sources {
+        if is_vhdl_path(&logical) {
+            vhdl.push((vhdl_lib.to_owned(), logical, text));
+        } else {
+            sv.push((logical, text));
+        }
+    }
+    Rtl::new_mixed(
+        RtlInput {
+            sources: sv,
             headers,
             include_dirs,
             defines,
             unit,
-        })
-    }
+        },
+        vhdl,
+    )
 }
 
 /// `RTL0014` for each source whose extension is not one of RTL or of `extra`. The case does not

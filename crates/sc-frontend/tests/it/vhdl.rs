@@ -393,3 +393,271 @@ fn fake_ghdl_maps_every_worker_diagnostic_code() {
         assert!(errs[0].message.contains(name), "{}", errs[0].message);
     }
 }
+
+fn load_exchange(rel: &str) -> Exchange {
+    let p = crate_dir().join(rel);
+    let bytes = fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    read(&bytes).unwrap_or_else(|d| panic!("{rel}: {}: {}", d.code().as_str(), d.message))
+}
+
+#[test]
+fn mixed_sv_top_instantiating_vhdl_submodules_lowers_and_verifies() {
+    use sc_frontend::mixed::{Fragment, Lang, join};
+
+    let sv_top = load_exchange("tests/exchange/library_cell.json");
+    let vhdl_nand = load_exchange("tests/mixed/nand2_x1.json");
+    let vhdl_buf = load_exchange("tests/mixed/buf_x1.json");
+
+    let joined = join(
+        &[
+            Fragment {
+                lang: Lang::Sv,
+                exchange: sv_top,
+            },
+            Fragment {
+                lang: Lang::Vhdl,
+                exchange: vhdl_nand,
+            },
+            Fragment {
+                lang: Lang::Vhdl,
+                exchange: vhdl_buf,
+            },
+        ],
+        &["library_cell".to_owned()],
+    )
+    .unwrap();
+
+    // Joined exchange round-trips canonically through `exchange::write` + `exchange::read`.
+    let round = read(&write(&joined)).unwrap();
+    assert_eq!(round.modules.len(), 3);
+    assert_eq!(round.top, vec![2]);
+    assert_eq!(round.modules[2].def, "library_cell");
+    assert!(round.modules[2].insts.iter().all(|i| i.module.is_some()));
+    assert!(
+        round.modules[2]
+            .insts
+            .iter()
+            .all(|i| i.library_cell.is_none())
+    );
+
+    let lowered = lower(&round, &LowerOptions::defaults(), None).unwrap();
+    let rep = verify(
+        &lowered.ir,
+        &Design::new().dp_regions,
+        &VerifyOptions::structural(0),
+    );
+    assert!(rep.is_ok(), "Word IR verify failed: {:?}", rep.diags);
+
+    let printed = print(&lowered.ir, &Design::new());
+    assert!(printed.contains("module \"nand2_x1\""), "{printed}");
+    assert!(printed.contains("module \"buf_x1\""), "{printed}");
+    assert!(printed.contains("module \"library_cell\""), "{printed}");
+    assert!(
+        printed.contains("inst \"nand2_x1\" \"u_nand\""),
+        "{printed}"
+    );
+    assert!(printed.contains("inst \"buf_x1\" \"u_buf\""), "{printed}");
+}
+
+#[test]
+fn mixed_vhdl_top_instantiating_sv_submodule_lowers_and_verifies() {
+    use sc_frontend::mixed::{Fragment, Lang, join};
+
+    let vhdl_top = load_exchange("tests/mixed/vhdl_top_sv_sub.json");
+    let sv_sub = load_exchange("tests/exchange/ff_async_reset.json");
+
+    let joined = join(
+        &[
+            Fragment {
+                lang: Lang::Vhdl,
+                exchange: vhdl_top,
+            },
+            Fragment {
+                lang: Lang::Sv,
+                exchange: sv_sub,
+            },
+        ],
+        &["vhdl_top_sv_sub".to_owned()],
+    )
+    .unwrap();
+
+    let round = read(&write(&joined)).unwrap();
+    assert_eq!(round.modules.len(), 2);
+    assert_eq!(round.modules[0].def, "ff_async_reset");
+    assert_eq!(round.modules[1].def, "vhdl_top_sv_sub");
+    assert_eq!(round.top, vec![1]);
+    assert_eq!(round.modules[1].insts[0].module, Some(0));
+    assert_eq!(round.modules[1].insts[0].library_cell, None);
+
+    let lowered = lower(&round, &LowerOptions::defaults(), None).unwrap();
+    let rep = verify(
+        &lowered.ir,
+        &Design::new().dp_regions,
+        &VerifyOptions::structural(0),
+    );
+    assert!(rep.is_ok(), "Word IR verify failed: {:?}", rep.diags);
+
+    let printed = print(&lowered.ir, &Design::new());
+    assert!(printed.contains("module \"ff_async_reset\""), "{printed}");
+    assert!(printed.contains("module \"vhdl_top_sv_sub\""), "{printed}");
+    assert!(
+        printed.contains("inst \"ff_async_reset\" \"u_ff\""),
+        "{printed}"
+    );
+}
+
+#[test]
+fn mixed_partial_resolution_keeps_unmatched_library_cells() {
+    use sc_frontend::mixed::{Fragment, Lang, join};
+
+    let sv_top = load_exchange("tests/exchange/library_cell.json");
+    let vhdl_nand = load_exchange("tests/mixed/nand2_x1.json");
+
+    let joined = join(
+        &[
+            Fragment {
+                lang: Lang::Sv,
+                exchange: sv_top,
+            },
+            Fragment {
+                lang: Lang::Vhdl,
+                exchange: vhdl_nand,
+            },
+        ],
+        &["library_cell".to_owned()],
+    )
+    .unwrap();
+
+    let round = read(&write(&joined)).unwrap();
+    assert_eq!(round.modules.len(), 2);
+    assert_eq!(round.modules[0].def, "nand2_x1");
+    assert_eq!(round.modules[1].def, "library_cell");
+    assert_eq!(round.modules[1].insts[0].module, Some(0));
+    assert_eq!(round.modules[1].insts[0].library_cell, None);
+    assert_eq!(round.modules[1].insts[1].module, None);
+    assert_eq!(
+        round.modules[1].insts[1].library_cell.as_deref(),
+        Some("BUF_X1")
+    );
+}
+
+#[test]
+fn mixed_join_rejects_duplicate_unknown_port_and_bad_shape() {
+    use sc_frontend::mixed::{Fragment, Lang, join};
+
+    // RTL0431: same module defined in both SV and VHDL.
+    let vhdl_a = load_exchange("tests/mixed/nand2_x1.json");
+    let sv_dup = load_exchange("tests/mixed/nand2_x1.json");
+    let errs = join(
+        &[
+            Fragment {
+                lang: Lang::Sv,
+                exchange: sv_dup,
+            },
+            Fragment {
+                lang: Lang::Vhdl,
+                exchange: vhdl_a,
+            },
+        ],
+        &["nand2_x1".to_owned()],
+    )
+    .unwrap_err();
+    assert_eq!(errs[0].code().as_str(), "RTL0431");
+    assert!(errs[0].message.contains("nand2_x1"), "{}", errs[0].message);
+
+    // RTL0432: unknown port on cross-language instance.
+    let mut sv_bad_pin = load_exchange("tests/exchange/library_cell.json");
+    sv_bad_pin.modules[0].insts[0].conn_names[0] = "BOGUS_PIN".to_owned();
+    let errs = join(
+        &[
+            Fragment {
+                lang: Lang::Sv,
+                exchange: sv_bad_pin,
+            },
+            Fragment {
+                lang: Lang::Vhdl,
+                exchange: load_exchange("tests/mixed/nand2_x1.json"),
+            },
+        ],
+        &["library_cell".to_owned()],
+    )
+    .unwrap_err();
+    assert_eq!(errs[0].code().as_str(), "RTL0432");
+    assert!(errs[0].message.contains("BOGUS_PIN"), "{}", errs[0].message);
+
+    // RTL0433: port width mismatch across language boundary (connect 1-bit `clk` expr to 8-bit `d`).
+    let mut vhdl_bad_width = load_exchange("tests/mixed/vhdl_top_sv_sub.json");
+    let clk_expr = vhdl_bad_width.modules[0].insts[0].conns[0];
+    vhdl_bad_width.modules[0].insts[0].conns[3] = clk_expr;
+    let errs = join(
+        &[
+            Fragment {
+                lang: Lang::Vhdl,
+                exchange: vhdl_bad_width,
+            },
+            Fragment {
+                lang: Lang::Sv,
+                exchange: load_exchange("tests/exchange/ff_async_reset.json"),
+            },
+        ],
+        &["vhdl_top_sv_sub".to_owned()],
+    )
+    .unwrap_err();
+    assert_eq!(errs[0].code().as_str(), "RTL0433");
+    assert!(
+        errs[0].message.contains("1-bit") && errs[0].message.contains("8-bit"),
+        "{}",
+        errs[0].message
+    );
+}
+
+#[test]
+fn mixed_join_rejects_cycle_and_missing_top() {
+    use sc_frontend::exchange::model::Inst;
+    use sc_frontend::mixed::{Fragment, Lang, join};
+
+    // RTL0434: cross-language cycle (SV `library_cell` -> VHDL `nand2_x1` -> SV `library_cell`).
+    let sv_cyc = load_exchange("tests/exchange/library_cell.json");
+    let mut vhdl_cyc = load_exchange("tests/mixed/nand2_x1.json");
+    let span = vhdl_cyc.modules[0].span;
+    vhdl_cyc.modules[0].insts.push(Inst {
+        name: "u_back".to_owned(),
+        module: None,
+        library_cell: Some("library_cell".to_owned()),
+        conn_names: vec![],
+        conns: vec![],
+        span,
+    });
+    let errs = join(
+        &[
+            Fragment {
+                lang: Lang::Sv,
+                exchange: sv_cyc,
+            },
+            Fragment {
+                lang: Lang::Vhdl,
+                exchange: vhdl_cyc,
+            },
+        ],
+        &["library_cell".to_owned()],
+    )
+    .unwrap_err();
+    assert_eq!(errs[0].code().as_str(), "RTL0434");
+    assert!(errs[0].message.contains("cycle"), "{}", errs[0].message);
+
+    // RTL0435: requested top not found in any fragment.
+    let errs = join(
+        &[Fragment {
+            lang: Lang::Vhdl,
+            exchange: load_exchange("tests/mixed/nand2_x1.json"),
+        }],
+        &["missing_top".to_owned()],
+    )
+    .unwrap_err();
+    assert_eq!(errs[0].code().as_str(), "RTL0435");
+    assert!(
+        errs[0].message.contains("missing_top"),
+        "{}",
+        errs[0].message
+    );
+}
