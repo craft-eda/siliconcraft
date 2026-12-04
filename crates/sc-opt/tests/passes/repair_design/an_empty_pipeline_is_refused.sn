@@ -1,0 +1,98 @@
+# RUN: netlist()
+# EXPECT-DIAG: SYN1501
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.001 0.1
+sdc create_clock -name clk -period 10
+sdc set_input_delay 0 -clock clk [get_ports {a}]
+sdc set_output_delay 0 -clock clk [get_ports {y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15}]
+die 0 0 700000 100000
+pin a 0 50000
+pin y0 100000 0
+pin y1 600000 0
+pin y2 100000 0
+pin y3 600000 0
+pin y4 103000 0
+pin y5 603000 0
+pin y6 103000 0
+pin y7 603000 0
+pin y8 106000 0
+pin y9 606000 0
+pin y10 106000 0
+pin y11 606000 0
+pin y12 109000 0
+pin y13 609000 0
+pin y14 109000 0
+pin y15 609000 0
+place d 1000 50000
+place s0 100000 10000
+place s1 600000 10000
+place s2 100000 90000
+place s3 600000 90000
+place s4 103000 13000
+place s5 603000 13000
+place s6 103000 93000
+place s7 603000 93000
+place s8 106000 16000
+place s9 606000 16000
+place s10 106000 96000
+place s11 606000 96000
+place s12 109000 19000
+place s13 609000 19000
+place s14 109000 99000
+place s15 609000 99000
+module top (a, y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y11, y12, y13, y14, y15);
+  input a;
+  output y0;
+  output y1;
+  output y2;
+  output y3;
+  output y4;
+  output y5;
+  output y6;
+  output y7;
+  output y8;
+  output y9;
+  output y10;
+  output y11;
+  output y12;
+  output y13;
+  output y14;
+  output y15;
+  wire w0;
+  sky130_fd_sc_hd__inv_4 d (.A(a), .Y(w0));
+  sky130_fd_sc_hd__inv_1 s0 (.A(w0), .Y(y0));
+  sky130_fd_sc_hd__inv_1 s1 (.A(w0), .Y(y1));
+  sky130_fd_sc_hd__inv_1 s2 (.A(w0), .Y(y2));
+  sky130_fd_sc_hd__inv_1 s3 (.A(w0), .Y(y3));
+  sky130_fd_sc_hd__inv_1 s4 (.A(w0), .Y(y4));
+  sky130_fd_sc_hd__inv_1 s5 (.A(w0), .Y(y5));
+  sky130_fd_sc_hd__inv_1 s6 (.A(w0), .Y(y6));
+  sky130_fd_sc_hd__inv_1 s7 (.A(w0), .Y(y7));
+  sky130_fd_sc_hd__inv_1 s8 (.A(w0), .Y(y8));
+  sky130_fd_sc_hd__inv_1 s9 (.A(w0), .Y(y9));
+  sky130_fd_sc_hd__inv_1 s10 (.A(w0), .Y(y10));
+  sky130_fd_sc_hd__inv_1 s11 (.A(w0), .Y(y11));
+  sky130_fd_sc_hd__inv_1 s12 (.A(w0), .Y(y12));
+  sky130_fd_sc_hd__inv_1 s13 (.A(w0), .Y(y13));
+  sky130_fd_sc_hd__inv_1 s14 (.A(w0), .Y(y14));
+  sky130_fd_sc_hd__inv_1 s15 (.A(w0), .Y(y15));
+endmodule

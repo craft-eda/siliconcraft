@@ -26,6 +26,7 @@ pub mod engine;
 pub mod guard;
 pub mod hier_state;
 pub mod hooks;
+pub mod host;
 mod isolate;
 pub mod knobs;
 pub mod names;

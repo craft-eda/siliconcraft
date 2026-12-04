@@ -186,7 +186,7 @@ impl RepairDesign {
             max_wire_length_um: rk.max_wire_length_um,
             legalize,
             serial: false,
-            label: "opt.repair_design",
+            label: "repair_design",
             out: DrvOutcome::default(),
         })
     }

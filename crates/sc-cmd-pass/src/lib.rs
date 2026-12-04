@@ -145,7 +145,7 @@ impl Command<Ctx> for PassCmd {
         )
         .with_description(
             "Reads the text of a Word IR (`formats/word-text`, header `sc.word 1`), of a Bit IR (`design/frontend-and-synthesis/bit-ir`, header `sc.bit 1`) or of a netlist (header `sc.netlist 1`, then the library lines `liberty`, `tech_lef` and `cell_lef` with paths relative to the text, then structural Verilog), runs the passes of `pipeline` on it one after the other and prints the canonical text of the result. The IR is the one that the header names. Each pass runs as in a flow: its input and result are verified and its self-check runs. The notes of reading a netlist and its library are emitted.\n\n\
-            The pipeline is written as in the `pipeline` key of a flow step: `word(canonicalize, width_reduce)`, `bit(dce)` or `netlist(insert_ties)`. Its first anchor must name the IR of the text; another anchor is refused. The Word passes are `canonicalize`, `width_reduce` and `gvn`; `canonicalize` takes a boolean option for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`, `add_eq_shared`, `add_ult`) and `width_reduce` takes `facts`. The Bit passes are `dce` (no option), `clock_gating` (the options `min_width`, `implication`, `implication_conflicts` and `max_candidates`, the knobs `synth.clock_gating.*`) and `logic_opt` (the knobs `logic_opt.*` as options, and `dont_use`); `clock_gating` and `logic_opt` read the library set of the session (`lib.load`), and without one they fail with `SYN1214` and `SYN0207`. The netlist pass is `insert_ties`; it takes the options `max_fanout` (an integer, `tie.max_fanout`) and `dont_use` (a list of name patterns, `synth.dont_use`), and reads `tie.cell` at its default. A nest is refused. A pipeline may change the IR: a pass that hands another IR over ends its segment and the next segment is anchored on that IR, as in `word(width_reduce,lower),bit(dce)`. The pass that does it here is `lower` (Word to Bit); it reads the library set of the session (`lib.load`), and the result is printed as the text of the IR the pipeline ends on. `techmap` makes a netlist from a Bit IR and a library set, which has no text form here, so it runs in `synthesize` only.\n\n\
+            The pipeline is written as in the `pipeline` key of a flow step: `word(canonicalize, width_reduce)`, `bit(dce)` or `netlist(insert_ties)`. Its first anchor must name the IR of the text; another anchor is refused. The Word passes are `canonicalize`, `width_reduce` and `gvn`; `canonicalize` takes a boolean option for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`, `add_eq_shared`, `add_ult`) and `width_reduce` takes `facts`. The Bit passes are `dce` (no option), `clock_gating` (the options `min_width`, `implication`, `implication_conflicts` and `max_candidates`, the knobs `synth.clock_gating.*`) and `logic_opt` (the knobs `logic_opt.*` as options, and `dont_use`); `clock_gating` and `logic_opt` read the library set of the session (`lib.load`), and without one they fail with `SYN1214` and `SYN0207`. The netlist pass is `insert_ties`; it takes the options `max_fanout` (an integer, `tie.max_fanout`) and `dont_use` (a list of name patterns, `synth.dont_use`), and reads `tie.cell` at its default. The netlist pass `repair_design` (`sc-opt`) repairs the slew, capacitance, fanout and length violations of a placed netlist with constraints (`sdc`, `wire_rc`, `die`, `pin` and `place` lines in the text); it takes the options `legalize` (a boolean), `max_wire_length_um`, `max_fanout`, `slew_margin` and `cap_margin`, the knobs `opt.repair_design.max_wire_length_um`, `opt.max_fanout` and `opt.buffer.*` at their defaults otherwise, and its commits are labelled `repair_design`. A netlist pipeline runs either the passes of `sc-synth` or `repair_design` alone. A nest is refused. A pipeline may change the IR: a pass that hands another IR over ends its segment and the next segment is anchored on that IR, as in `word(width_reduce,lower),bit(dce)`. The pass that does it here is `lower` (Word to Bit); it reads the library set of the session (`lib.load`), and the result is printed as the text of the IR the pipeline ends on. `techmap` makes a netlist from a Bit IR and a library set, which has no text form here, so it runs in `synthesize` only.\n\n\
             It does not use the design of the session. The pass tests do not use it: they run the same code from the crate of the pass; see the contributing page \"Writing pass tests\".",
         )
         .with_examples(const { &[
@@ -165,6 +165,7 @@ impl Command<Ctx> for PassCmd {
         .with_diagnostics(&[
             "PCM0001", "PCM0002", "PCM0003", "PCM0004", "SYN1501", "SYN1502", "SYN1503",
             "SYN1504", "SYN1505", "SYN1507", "SYN1508", "SYN1510", "SYN0207", "SYN1214", "SYN0001", "SYN0002", "SYN0005", "SYN0006", "SYN0101", "SYN0102", "SYN0103", "SYN0105", "SYN0110", "SYN0129", "SYN0130", "CHK0001", "WRD0201", "BIT0601", "LB0148", "LB0149", "LB0150", "SYN1601", "SYN1602", "SYN1603", "SYN1604", "SYN1606", "SYN1607", "APP0901", "APP0902", "APP0903", "APP0905", "APP0906", "SYN0303",
+            "OPT0004", "OPT0025", "OPT0026", "OPT0027", "OPT0117", "OPT0119", "OPT0128", "OPT0129", "OPT0130",
         ])
         .with_outputs(&["out"])
         .with_plain_strings(&["pipeline"])
@@ -205,7 +206,15 @@ impl Command<Ctx> for PassCmd {
                 for n in net.notes() {
                     ctx.env.emit(n.clone());
                 }
-                sc_synth::host::run_netlist(net.db_mut(), &p.pipeline, None)?;
+                if names_a_pass_of_opt(&p.pipeline) {
+                    let rc = net.wire_rc();
+                    let notes = sc_opt::host::run_netlist(net.db_mut(), &p.pipeline, rc)?;
+                    for d in notes {
+                        ctx.env.emit(d);
+                    }
+                } else {
+                    sc_synth::host::run_netlist(net.db_mut(), &p.pipeline, None)?;
+                }
                 finish(&p, net.print()?)
             }
             None => Err(Diagnostic::new(
@@ -217,6 +226,18 @@ impl Command<Ctx> for PassCmd {
             )),
         }
     }
+}
+
+/// Whether the pipeline names a netlist pass of `sc-opt` (`repair_design`), which `sc_opt::host`
+/// runs; any other netlist pipeline is run by `sc_synth::host`, which gives the errors of a
+/// pipeline that does not parse.
+fn names_a_pass_of_opt(pipeline: &str) -> bool {
+    PipelineText::parse(pipeline).is_ok_and(|p| {
+        p.items.iter().any(|i| {
+            matches!(i, sc_pass::Item::Pass(s)
+                if sc_opt::host::NETLIST_PASSES.iter().any(|m| m.name == s.name))
+        })
+    })
 }
 
 #[cfg(test)]
@@ -239,6 +260,56 @@ mod tests {
             .expect_err("no such file");
         assert_eq!(err.code().as_str(), "PCM0001");
         assert!(err.message.contains("/nonexistent/x.sw"), "{}", err.message);
+    }
+
+    /// `repair_design` runs from `pass.run` on a netlist text: the case of the pass in `sc-opt`,
+    /// with its library path made absolute.
+    #[test]
+    fn repair_design_runs_on_a_netlist_text() {
+        let case = std::fs::read_to_string(
+            "../sc-opt/tests/passes/repair_design/a_pipeline_runs_the_pass_as_pass_run_does.sn",
+        )
+        .expect("case");
+        let libs = std::fs::canonicalize("../sc-opt/tests/libs").expect("libs");
+        let text: String = case
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| l.replace("../../libs", libs.to_str().expect("utf8")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let dir = std::env::temp_dir().join(format!("sc-cmd-pass-rd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("a.sn");
+        std::fs::write(&path, &text).expect("write");
+        let mut ctx = Ctx::new(sc_db::Db::new());
+        let p = params(path.to_str().expect("utf8"), "netlist(repair_design)");
+        let out = PassCmd.run(&mut ctx, p).expect("runs");
+        let notes: Vec<String> = ctx
+            .env
+            .events
+            .take_sorted()
+            .0
+            .into_iter()
+            .map(|(_, _, d)| d.code().as_str().to_owned())
+            .collect();
+        assert!(notes.contains(&"OPT0130".to_owned()), "{notes:?}");
+        assert!(out.text.contains("module"), "{}", out.text);
+        // An empty pipeline is refused and the pass is the only one of its pipeline.
+        let e = PassCmd
+            .run(&mut ctx, params(path.to_str().expect("utf8"), "netlist()"))
+            .expect_err("empty");
+        assert_eq!(e.code().as_str(), "SYN1501");
+        let e = PassCmd
+            .run(
+                &mut ctx,
+                params(
+                    path.to_str().expect("utf8"),
+                    "netlist(repair_design, insert_ties)",
+                ),
+            )
+            .expect_err("mixed");
+        assert_eq!(e.code().as_str(), "SYN1503");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

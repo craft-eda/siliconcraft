@@ -5161,6 +5161,7 @@ dependencies = [
  "sc-db",
  "sc-kernel",
  "sc-libbuild",
+ "sc-opt",
  "sc-pass",
  "sc-synth",
  "schemars 1.2.3",

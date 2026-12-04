@@ -2,6 +2,8 @@
 //! text, runs the pass `repair_design` on it through the runner of `sc-pass`
 //! (`run_pass`, the way a pipeline runs a pass) and prints the result with the diagnostics.
 //!
+//! A `RUN:` line that starts with `netlist(` is a pipeline (`netlist(repair_design{legalize=true})`)
+//! run by `sc_opt::host::run_netlist`, the code `pass.run` calls.
 //! The `RUN:` line is `repair_design [<knob>=<value> ...] [serial] [legalize] [twice] [threads=<n>]`:
 //! `serial` runs one net per wave, `legalize` places the new cells, `twice` runs the pass again on its own result and prints the notes of the second run, `threads` is the pool size
 //! (default 1). `run.self_check` is on.
@@ -94,6 +96,17 @@ fn execute(
     text: &mut NetlistText,
     fault: Option<Fault>,
 ) -> Result<Vec<Diagnostic>, Failure> {
+    if run.trim_start().starts_with("netlist(") {
+        // A pipeline, as `pass.run` runs it: `sc_opt::host::run_netlist` with the options of the
+        // pass in braces.
+        let rc = text.wire_rc();
+        let r = sc_kernel::run_at(1, || {
+            let _armed = fault.map(arm);
+            sc_opt::host::run_netlist(text.db_mut(), run.trim(), rc)
+        })
+        .map_err(|d| failure(&d))?;
+        return r.map_err(|d| failure(&d));
+    }
     let mut words = run.split_whitespace();
     if words.next() != Some("repair_design") {
         return Err(bad_request(format!("no pass in `{run}`")));
