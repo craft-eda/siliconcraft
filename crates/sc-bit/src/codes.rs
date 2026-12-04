@@ -72,6 +72,12 @@ pub const BIT0122: Code = Code::error("BIT0122");
 pub const BIT0123: Code = Code::error("BIT0123");
 /// An arithmetic region with boundary literals is not a live region.
 pub const BIT0124: Code = Code::error("BIT0124");
+/// A mark was taken before a compaction of the value.
+pub const BIT0125: Code = Code::error("BIT0125");
+/// A role of an arithmetic region is on a row that a compaction would drop.
+pub const BIT0126: Code = Code::error("BIT0126");
+/// A wire is driven by a row that a compaction would drop.
+pub const BIT0127: Code = Code::error("BIT0127");
 
 /// The circuit cannot be converted.
 pub const BIT0302: Code = Code::error("BIT0302");
@@ -291,6 +297,21 @@ pub const CODES: &[CodeInfo] = &[
         code: BIT0124,
         summary: "boundary literals on a region that is not live",
         explanation: "A module has boundary literals (roles) for a datapath region that the region table does not have or that is dissolved or merged. The roles of a dissolved region go with it. The message names the region and the module. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0125,
+        summary: "mark from before a compaction",
+        explanation: "A mark holds the row counts of every table at one moment, and `resolve_placeholders_since` reads only the rows after it. A compaction of a module drops and renumbers rows, so a mark taken before one names rows that are no longer where it says. Take the mark again after the compaction. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0126,
+        summary: "role on a row that a compaction would drop",
+        explanation: "The compaction of a module drops its dead rows. A role of an arithmetic region on a dead row goes with the row only when it is an output of the region (a sum bit, the carry-out, a data bit or a row select of an array read); a role on an operand, a carry-in or a factor means the region lost an input, and the caller finds and dissolves such a region (`lost_regions`) before it compacts. The message names the role and the region, and nothing is written. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0127,
+        summary: "wire driven by a row that a compaction would drop",
+        explanation: "A wire names the output node of a cell or an instance that drives it, and a pass cannot kill such a node. A compaction that finds the node dead has found a value that is not valid, and writes nothing. The message names the row. Severity: error.",
     },
     CodeInfo {
         code: BIT0302,

@@ -47,7 +47,7 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 - Parallel work: output is identical at any thread count, errors and notes come in input order, and peak memory is bounded by threads times the largest unit of work. The code states the bound; the change measures peak RSS and CPU at 1 and N threads against main, back to back, with the load average.
 - Balanced parallel work: split work by its cost, not by its count or area (adaptive partitions such as a grid refined where shapes, pins or nets are dense, units sized from a measured or estimated cost, many small tasks for work stealing), so no thread is left with a long tail. A change to a parallel pass reports its parallel efficiency (CPU time over wall time times threads) and the share of wall time spent with one thread busy, on a design large enough to matter.
 - Instrumentation (profilers, tracing, probes) costs nothing when compiled out and stays bounded when on: no buffering that grows with run time.
-- Determinism: no `HashMap` iteration order in any output, IDs in creation order, floats written exactly, `-0.0` normalised, canonical encodings only.
+- Determinism: no `HashMap` iteration order in any output, IDs in creation order (one stated departure: the commit of a pass on the stored Bit IR may number the live rows of its module in session order, see the pass infrastructure design page), floats written exactly, `-0.0` normalised, canonical encodings only.
 - Readers and checkpoint loaders never panic on file content and never allocate by a count read from the file.
 
 ## Agent skills

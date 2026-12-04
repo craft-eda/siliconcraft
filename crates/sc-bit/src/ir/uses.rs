@@ -45,6 +45,7 @@ fn part_mark(end: BitMark, p: u32, parts: u32) -> BitMark {
         insts: cut(end.insts),
         ports: cut(end.ports),
         tris: cut(end.tris),
+        compactions: end.compactions,
     }
 }
 

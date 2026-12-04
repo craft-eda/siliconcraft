@@ -18,8 +18,8 @@ type RowEdits = Vec<(u32, [u32; 2])>;
 impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
     /// Writes the session back: kills the rows that died, writes the operands and slot drivers
     /// that changed, appends the rows of the gates made that are alive, moves the roles along
-    /// the replacements and returns the handle. Dead rows stay (no compaction); the slots that
-    /// the session made are dropped.
+    /// the replacements and returns the handle. Dead rows stay (the compaction is
+    /// [`BitBody::commit_compact_with`]); the slots that the session made are dropped.
     ///
     /// The gates made in the session get their rows here, in the order they were made, the ones
     /// that are dead (made, then replaced and deleted, or dropped by a renumbering) left out, so
@@ -43,6 +43,63 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
     /// # Errors
     /// As [`BitBody::commit`].
     pub fn commit_with<P: Par>(self, par: &P) -> Result<(B, Committed), Diagnostic> {
+        let (ir, done, _) = self.commit_inner(par, false)?;
+        Ok((ir, done))
+    }
+
+    /// [`BitBody::commit_with`] and then one compaction of the module: the dead rows are
+    /// dropped and the live rows are numbered in session order (see [`BitIr::compact_module`]
+    /// and the module `compact`). Returns the map from old to new ids for every holder of an
+    /// id outside the body. The session and the compaction are written to a clone of the value,
+    /// which replaces it when both have passed, so an error of either leaves the value as it was.
+    /// The flow does not call it.
+    ///
+    /// A caller runs these first, in this order, so that no role is left on a row that goes
+    /// that the compaction cannot take out: `sc_synth::arith::prune_unread_outputs` and
+    /// `prune_unread_operands` (they take out the roles of the rows that nothing reads), then
+    /// `lost_regions` and the dissolving of the regions it names (a region that lost an input).
+    /// A role that is left on a dead row is refused (`BIT0126`).
+    ///
+    /// # Errors
+    /// As [`BitBody::commit`]; `BIT0101` when the compaction finds a live holder of a row that
+    /// goes; `BIT0126` for a role that cannot go and `BIT0127` for a wire driven by a row that
+    /// goes.
+    pub fn commit_compact_with<P: Par>(
+        self,
+        par: &P,
+    ) -> Result<(B, Committed, NodeMap), Diagnostic> {
+        let (ir, done, map) = self.commit_inner(par, true)?;
+        Ok((ir, done, map.unwrap_or_default()))
+    }
+
+    /// The session order of the rows at commit: for each local id ascending, the row it names
+    /// (the row of a gate made is its row after the commit). Rows that die are filtered by the
+    /// compaction.
+    fn session_order<P: Par>(&self, par: &P, made_row: &[u32]) -> Vec<u32> {
+        let n = self.ops.len();
+        let parts: Vec<Vec<u32>> = par.map(n.div_ceil(BLOCK), |b| {
+            let mut v = Vec::new();
+            for l in (b * BLOCK).max(1)..((b + 1) * BLOCK).min(n) {
+                let g = self.ident.get(l as u32);
+                if g & MADE == 0 {
+                    v.push(g);
+                } else {
+                    let r = made_row[(g & !MADE) as usize];
+                    if r != u32::MAX {
+                        v.push(r);
+                    }
+                }
+            }
+            v
+        });
+        join(par, &parts)
+    }
+
+    fn commit_inner<P: Par>(
+        self,
+        par: &P,
+        compact: bool,
+    ) -> Result<(B, Committed, Option<NodeMap>), Diagnostic> {
         if self.scratch {
             return Err(Diagnostic::new(
                 BIT0008,
@@ -67,39 +124,44 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
         let slot_edits = self.edited_slots(par, &made_row)?;
         let (shifts, lost) = self.role_moves(par, &made_row);
         let killed = u32::try_from(kill.len()).unwrap_or(u32::MAX);
-        // write
+        let order = if compact {
+            self.session_order(par, &made_row)
+        } else {
+            Vec::new()
+        };
+        // write: a commit with compaction works on a clone of the value (the columns are shared
+        // until written) and puts it in place only when the compaction has passed, so an error
+        // of any check leaves the value as it was
         let BitBody {
             mut ir,
             module,
             base,
             ..
         } = self;
-        let irm: &mut BitIr = ir.borrow_mut();
-        set_par(par, &mut irm.nodes.fanin, &fanin_edits);
-        let kills: Vec<(u32, bool)> = kill.iter().map(|&g| (g, false)).collect();
-        set_par(par, &mut irm.nodes.alive, &kills);
-        write_slots(par, irm, &slot_edits);
-        if !new_rows.is_empty() {
-            irm.nodes
-                .alive
-                .extend(std::iter::repeat_n(true, new_rows.len()));
-            irm.nodes.fanin.extend(new_rows.iter().map(|r| r.0));
-            irm.nodes.kind.extend(new_rows.iter().map(|r| r.1));
-            irm.nodes
-                .module
-                .extend(std::iter::repeat_n(module.raw(), new_rows.len()));
-            irm.nodes.dp_region.extend(
-                new_rows
-                    .iter()
-                    .map(|r| r.2.checked_sub(1).map(DpRegionId::new)),
-            );
-            irm.nodes.origin.extend(new_rows.iter().map(|r| r.3));
-            if let Some(r) = irm.rows_mut(module.index()) {
-                r.nodes.extend(base..base + n_rows);
-            }
-        }
-        let moved = irm.follow_arith(&shifts);
-        let roles_dropped = irm.drop_arith(&lost);
+        let plan = Writes {
+            module,
+            base,
+            n_rows,
+            kill: &kill,
+            fanin_edits: &fanin_edits,
+            slot_edits: &slot_edits,
+            new_rows: &new_rows,
+            shifts: &shifts,
+            lost: &lost,
+        };
+        let (moved, roles_dropped, map) = if compact {
+            let mut work: BitIr = ir.borrow().clone();
+            let (moved, roles_dropped) = plan.write(par, &mut work);
+            let map = work.compact_rows(par, module, order)?;
+            *ir.borrow_mut() = work;
+            (moved, roles_dropped, Some(map))
+        } else {
+            let (moved, roles_dropped) = plan.write(par, ir.borrow_mut());
+            (moved, roles_dropped, None)
+        };
+        let roles_pruned = map.as_ref().map_or(0, |m| {
+            u32::try_from(m.roles_pruned().len()).unwrap_or(u32::MAX)
+        });
         Ok((
             ir,
             Committed {
@@ -108,7 +170,9 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
                 discarded,
                 moved,
                 roles_dropped,
+                roles_pruned,
             },
+            map,
         ))
     }
 
@@ -317,8 +381,52 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
     }
 }
 
+/// What a commit writes, all of it checked.
+struct Writes<'a> {
+    module: BModuleId,
+    base: u32,
+    n_rows: u32,
+    kill: &'a [u32],
+    fanin_edits: &'a [(u32, [u32; 2])],
+    slot_edits: &'a [(Slot, u32)],
+    new_rows: &'a [NewRow],
+    shifts: &'a [(Lit, Lit)],
+    lost: &'a [Lit],
+}
+
+impl Writes<'_> {
+    /// Writes the session into `irm` and returns the roles that moved and that were dropped.
+    fn write<P: Par>(&self, par: &P, irm: &mut BitIr) -> (u32, u32) {
+        set_par(par, &mut irm.nodes.fanin, self.fanin_edits);
+        let kills: Vec<(u32, bool)> = self.kill.iter().map(|&g| (g, false)).collect();
+        set_par(par, &mut irm.nodes.alive, &kills);
+        write_slots(par, irm, self.slot_edits);
+        let new_rows = self.new_rows;
+        if !new_rows.is_empty() {
+            irm.nodes
+                .alive
+                .extend(std::iter::repeat_n(true, new_rows.len()));
+            irm.nodes.fanin.extend(new_rows.iter().map(|r| r.0));
+            irm.nodes.kind.extend(new_rows.iter().map(|r| r.1));
+            irm.nodes
+                .module
+                .extend(std::iter::repeat_n(self.module.raw(), new_rows.len()));
+            irm.nodes.dp_region.extend(
+                new_rows
+                    .iter()
+                    .map(|r| r.2.checked_sub(1).map(DpRegionId::new)),
+            );
+            irm.nodes.origin.extend(new_rows.iter().map(|r| r.3));
+            if let Some(r) = irm.rows_mut(self.module.index()) {
+                r.nodes.extend(self.base..self.base + self.n_rows);
+            }
+        }
+        (irm.follow_arith(self.shifts), irm.drop_arith(self.lost))
+    }
+}
+
 /// Writes the slot values (sorted by slot) in the columns that hold them.
-fn write_slots<P: Par>(par: &P, ir: &mut BitIr, edits: &[(Slot, u32)]) {
+pub(super) fn write_slots<P: Par>(par: &P, ir: &mut BitIr, edits: &[(Slot, u32)]) {
     let mut ctrl: Vec<(u32, [u32; 2])> = Vec::new();
     let (mut data, mut asyn, mut sync) = (Vec::new(), Vec::new(), Vec::new());
     let (mut cell, mut inst, mut port) = (Vec::new(), Vec::new(), Vec::new());

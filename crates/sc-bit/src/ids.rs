@@ -1,7 +1,8 @@
 //! Identifiers of Bit IR objects.
 //!
-//! Every ID is a row index in a table of one [`BitIr`](crate::BitIr). Rows are never reused,
-//! so IDs follow creation order.
+//! Every ID is a row index in a table of one [`BitIr`](crate::BitIr). A row is not reused
+//! until the compaction of its module numbers the live rows in session order
+//! ([`BitIr::compact_module`](crate::BitIr::compact_module)); before it IDs follow creation order.
 
 use sc_core::define_id;
 

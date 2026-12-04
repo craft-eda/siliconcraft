@@ -824,7 +824,9 @@ impl<'a> Verifier<'a> {
         for s in 0..ir.seqs.node.len() {
             let node = *ir.seqs.node.get(s);
             let seq = SeqId::new(s);
-            if node >= self.node_count() {
+            if node == NONE {
+                // a dead element whose node a compaction dropped
+            } else if node >= self.node_count() {
                 self.err(BIT0105, Obj::Seq, s, || {
                     format!("{seq}: its node {node} does not exist")
                 });

@@ -64,8 +64,9 @@
 //! and deleted, or dropped by a renumbering, gets no row). The journal of the replacements is on
 //! identities: a chain is followed to its end, the role of an arithmetic region moves to the row
 //! it ends at and is dropped when it ends at a gate that got no row. A failed commit has written
-//! nothing. Rows are never removed or reused, so a session leaves dead rows behind (no
-//! compaction).
+//! nothing. A commit leaves the dead rows behind;
+//! [`BitBody::commit_compact_with`] drops the dead rows and numbers the live rows in session
+//! order (module `compact`).
 //!
 //! The open is parallel through a [`Par`] and the result is the same at any thread count: the
 //! copy of the row ids, the map from row ids to local ids (cut in blocks of rows, or a bucket
@@ -132,6 +133,7 @@ use crate::mem::Bytes;
 mod acyclic;
 mod apply;
 mod commit;
+mod compact;
 mod fanmode;
 mod par_commit;
 mod pass_view;
@@ -139,6 +141,7 @@ mod pass_view;
 #[cfg(test)]
 pub(crate) use apply::ApplyState;
 pub use apply::{Applied, ApplyFaults, Batch, NewGate};
+pub use compact::NodeMap;
 use fanmode::Event;
 pub use fanmode::{Counts, FanMode, Readers};
 use par_commit::{set_par, sort_dedup_par, sort_par};
@@ -555,6 +558,9 @@ pub struct Committed {
     /// Roles of arithmetic regions that a replacement carried to a gate that did not survive:
     /// the role is dropped.
     pub roles_dropped: u32,
+    /// Roles of outputs on rows that a compaction dropped, taken out with the rows
+    /// ([`NodeMap::roles_pruned`]); 0 for a commit with no compaction.
+    pub roles_pruned: u32,
 }
 
 /// A session on the rows of one module. `B` is the handle on the IR: `&mut BitIr` for a pass,

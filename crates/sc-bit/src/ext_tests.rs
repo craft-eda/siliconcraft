@@ -799,6 +799,15 @@ fn set_extension_refuses_tags_outside_the_region_table() {
     assert!(!t.design().extensions.contains_key("bit"));
 }
 
+/// The IR written to a checkpoint and loaded again.
+pub(crate) fn through_checkpoint(ir: &BitIr, regions: u32) -> Result<BitIr, Diagnostic> {
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_to(&db_with(ir, regions), &dir.path().join("a"));
+    read_owned(&w.file, &reg())
+        .map(|(db, _)| load_bit(&db))
+        .map_err(Diagnostic::from)
+}
+
 /// Writes `ir` as it is, without the verifier, and reads it back.
 fn load_ir(ir: &BitIr) -> Result<Db, Diagnostic> {
     let dir = tempfile::tempdir().unwrap();

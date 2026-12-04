@@ -16,7 +16,7 @@ use sc_db::error::{DB0001, DB0002};
 
 use crate::codes::{
     BIT0001, BIT0002, BIT0003, BIT0004, BIT0005, BIT0006, BIT0008, BIT0101, BIT0104, BIT0106,
-    BIT0107, BIT0111, BIT0112, BIT0114, BIT0115, BIT0116, BIT0122,
+    BIT0107, BIT0111, BIT0112, BIT0114, BIT0115, BIT0116, BIT0122, BIT0125,
 };
 use crate::ids::{
     BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId,
@@ -30,8 +30,8 @@ mod graft;
 mod units;
 mod uses;
 pub use body::{
-    Applied, ApplyFaults, Batch, BitBody, BodyBytes, Committed, Counts, FanMode, NewGate, Opened,
-    PassView, Readers, State, View,
+    Applied, ApplyFaults, Batch, BitBody, BodyBytes, Committed, Counts, FanMode, NewGate, NodeMap,
+    Opened, PassView, Readers, State, View,
 };
 #[cfg(test)]
 pub(crate) use body::{ApplyState, IdentKind, OpenFaults, OpenState};
@@ -189,8 +189,9 @@ pub(crate) type ArithMap = BTreeMap<(u32, u32), Vec<(Role, Lit)>>;
 
 /// The rows of one module in each table, live and dead, in ID order. Not stored: the loader
 /// derives them and the builders append to them, so a per-module query visits the rows of
-/// its module only. Rows are never removed or moved to another module (a kill only clears
-/// `alive`), so appends keep the lists right.
+/// its module only. A row never changes module and a kill only clears `alive`; the one edit that
+/// removes or moves rows is the compaction of a module ([`BitIr::compact_module`]), which
+/// rewrites the list of its module, so appends keep the lists right.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ModRows {
     pub(crate) nodes: Vec<u32>,
@@ -263,6 +264,7 @@ pub struct BitMark {
     insts: u32,
     ports: u32,
     tris: u32,
+    compactions: u32,
 }
 
 /// A row that defines output nodes and holds literals.
@@ -286,7 +288,9 @@ fn bit0101(what: String) -> Diagnostic {
 /// elements, multi-output cell nodes, instances and ports.
 ///
 /// Node 0 is the one constant-0 node and belongs to no module. A literal is
-/// `node << 1 | complement` ([`Lit`]). IDs follow creation order and rows are never reused.
+/// `node << 1 | complement` ([`Lit`]). IDs follow creation order, and a row is not reused until a compaction of its module
+/// ([`BitIr::compact_module`], at the commit of a session) numbers the live rows in session
+/// order and drops the dead ones.
 /// The value is strictly 2-state. It is stored in a design as the extension
 /// [`BIT`](crate::BIT).
 #[derive(Clone, Debug)]
@@ -316,6 +320,9 @@ pub struct BitIr {
     pub(crate) arith: Arc<ArithMap>,
     /// The work counters of the cost tests; off by default.
     probes: Probes,
+    /// The number of compactions that changed this value: a [`BitMark`] of another count names
+    /// rows that may have moved.
+    compactions: u32,
     /// Lowers the node limit, so a test can reach it.
     #[cfg(test)]
     max_nodes: u32,
@@ -457,6 +464,7 @@ impl BitIr {
             port_bits: Arc::new(port_bits),
             arith: Arc::new(BTreeMap::new()),
             probes: Probes::default(),
+            compactions: 0,
             #[cfg(test)]
             max_nodes: MAX_NODES,
         }
@@ -961,7 +969,7 @@ impl BitIr {
             return Err(Diagnostic::new(DB0002, format!("{seq} is out of range")));
         }
         let node = *self.seqs.node.get(seq.raw());
-        if !*self.nodes.alive.get(node) {
+        if !self.is_alive(NodeId::new(node)) {
             return Err(Diagnostic::new(DB0001, format!("{seq} is deleted")));
         }
         let m = BModuleId::new(*self.nodes.module.get(node));
@@ -988,7 +996,7 @@ impl BitIr {
                 return Err(Diagnostic::new(DB0002, format!("{seq} is out of range")));
             }
             let node = *self.seqs.node.get(seq.raw());
-            if !*self.nodes.alive.get(node) {
+            if !self.is_alive(NodeId::new(node)) {
                 return Err(Diagnostic::new(DB0001, format!("{seq} is deleted")));
             }
             let kind = *self.seqs.kind.get(seq.raw());
@@ -1030,7 +1038,7 @@ impl BitIr {
     #[must_use]
     pub fn seq_live(&self, seq: SeqId) -> Option<(BModuleId, NodeId)> {
         let node = *self.seqs.node.get(seq.raw());
-        if !*self.nodes.alive.get(node) {
+        if !self.is_alive(NodeId::new(node)) {
             return None;
         }
         Some((
@@ -1057,7 +1065,7 @@ impl BitIr {
                 return Err(Diagnostic::new(DB0002, format!("{seq} is out of range")));
             }
             let node = *self.seqs.node.get(seq.raw());
-            if !*self.nodes.alive.get(node) {
+            if !self.is_alive(NodeId::new(node)) {
                 return Err(Diagnostic::new(DB0001, format!("{seq} is deleted")));
             }
             let kind = *self.seqs.kind.get(seq.raw());
@@ -1632,13 +1640,11 @@ impl BitIr {
         *self.nodes.kind.get(n.raw())
     }
 
-    /// Whether a node is live.
-    ///
-    /// # Panics
-    /// Panics when `n` is not a node of this value.
+    /// Whether a node is live; false for an id that is not a node of this value (the node of a
+    /// dead register after a compaction is [`NONE`]).
     #[must_use]
     pub fn is_alive(&self, n: NodeId) -> bool {
-        *self.nodes.alive.get(n.raw())
+        n.raw() < self.nodes.alive.len() && *self.nodes.alive.get(n.raw())
     }
 
     /// The module of a node, or `None` for node 0.
@@ -1683,7 +1689,9 @@ impl BitIr {
             .then(|| SeqId::new(self.nodes.fanin.get(n.raw())[0]))
     }
 
-    /// A sequential element with typed fields.
+    /// A sequential element with typed fields. The node of a dead register that a compaction
+    /// dropped is [`NONE`], which is no node of this value: ask [`BitIr::seq_live`] first, or
+    /// [`BitIr::is_alive`] of the node (false for it).
     ///
     /// # Panics
     /// Panics when `s` is not an element of this value.
@@ -1903,7 +1911,7 @@ impl BitIr {
             })
             .flat_map(|i| [Slot::Fanin(i, 0), Slot::Fanin(i, 1)]);
         let seqs = (from.seqs..to.seqs)
-            .filter(|&s| *self.nodes.alive.get(*self.seqs.node.get(s)))
+            .filter(|&s| self.is_alive(NodeId::new(*self.seqs.node.get(s))))
             .flat_map(|s| {
                 [
                     Slot::SeqCtrl(s, 0),
@@ -2373,6 +2381,7 @@ impl BitIr {
             insts: self.insts.alive.len(),
             ports: self.ports.dir.len(),
             tris: self.tris.alive.len(),
+            compactions: self.compactions,
         }
     }
 
@@ -2390,6 +2399,15 @@ impl BitIr {
         since: BitMark,
         pairs: &[(NodeId, Lit)],
     ) -> Result<u32, Diagnostic> {
+        if since.compactions != self.compactions {
+            return Err(Diagnostic::new(
+                BIT0125,
+                format!(
+                    "the mark was taken before {} compaction(s) of the value: its row counts are stale",
+                    self.compactions - since.compactions.min(self.compactions)
+                ),
+            ));
+        }
         for (h, _) in pairs {
             if h.raw() < self.nodes.alive.len() && *self.nodes.module.get(h.raw()) < since.modules {
                 return Err(Diagnostic::new(
@@ -2836,9 +2854,10 @@ impl BitIr {
         }
         let owned = |s: Slot| match s {
             Slot::Fanin(i, _) => in_set[i as usize],
-            Slot::SeqCtrl(i, _) | Slot::SeqData(i) | Slot::SeqAsync(i) | Slot::SeqSync(i) => {
-                in_set[*self.seqs.node.get(i) as usize]
-            }
+            Slot::SeqCtrl(i, _) | Slot::SeqData(i) | Slot::SeqAsync(i) | Slot::SeqSync(i) => in_set
+                .get(*self.seqs.node.get(i) as usize)
+                .copied()
+                .unwrap_or(false),
             _ => false,
         };
         for s in self.slots() {

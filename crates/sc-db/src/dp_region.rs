@@ -77,6 +77,22 @@ pub enum Role {
 }
 
 impl Role {
+    /// True for the outputs of a region: a sum bit, the carry-out and a data bit of an array
+    /// read.
+    #[must_use]
+    pub const fn is_output(self) -> bool {
+        matches!(self, Role::Sum(_) | Role::Cout | Role::RData(_))
+    }
+
+    /// Whether a pass may take the role out when the row it is on goes because nothing reads
+    /// it: the outputs, and the row selects of an array read (`array`: the region has a
+    /// data role; a row whose data is constant has no gate that reads its select). Any other
+    /// role is an input of the region, and a region that lost one is no longer what it was.
+    #[must_use]
+    pub const fn is_prunable(self, array: bool) -> bool {
+        self.is_output() || (array && matches!(self, Role::Row(..)))
+    }
+
     /// True for the roles of a fused multiply-add record (`FuseA`, `FuseB`).
     #[must_use]
     pub const fn is_fuse(self) -> bool {

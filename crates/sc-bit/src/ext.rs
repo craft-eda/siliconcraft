@@ -556,7 +556,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     if !below(&seqs.name, n_str, false) {
         return bad("bit.seq.name", "a name is not a string");
     }
-    if !below(&seqs.node, n_nodes, false) {
+    if !below(&seqs.node, n_nodes, true) {
         return bad(
             "bit.seq.node",
             "an element names a node that does not exist",

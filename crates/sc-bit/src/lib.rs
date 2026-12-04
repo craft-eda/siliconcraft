@@ -35,6 +35,8 @@ mod apply_tests;
 #[cfg(test)]
 mod body_tests;
 #[cfg(test)]
+mod compact_tests;
+#[cfg(test)]
 mod ext_tests;
 #[cfg(test)]
 mod flat_arcs_tests;
@@ -75,8 +77,8 @@ pub use ids::{BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, Node
 pub use ir::{ARITH_UNIT, COLUMNS, column_name};
 pub use ir::{
     Applied, ApplyFaults, Batch, BitBody, BitIr, BitMark, BodyBytes, Committed, Counts, DffSpec,
-    FanMode, Hits, NewGate, Opened, PassView, Probes, Readers, SeqInfo, SetReset, State, UseIndex,
-    View,
+    FanMode, Hits, NewGate, NodeMap, Opened, PassView, Probes, Readers, SeqInfo, SetReset, State,
+    UseIndex, View,
 };
 pub use kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SEQ_KEEP, SYNC_SETS};
 pub use lit::Lit;

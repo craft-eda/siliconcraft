@@ -17,6 +17,7 @@ mod bitnet_read;
 mod bitnet_tags;
 mod body_strash;
 mod body_strash_xor;
+mod compact_time;
 mod cut;
 mod dar;
 mod dar_rules;
