@@ -839,11 +839,15 @@ pub enum Suite {
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
     },
-    /// The isolated bench of the arithmetic candidates: every adder architecture (ripple,
-    /// Brent-Kung, Sklansky, Kogge-Stone) built alone per width and arrival profile, checked
-    /// against the sum, covered for delay by the region cover of the mapper with the M1 cell line
-    /// of step 2, with delay, area, cells, levels, fanout and span per row. Needs `SC_SKY130_HD` and
-    /// the LEF files of `SC_ORFS` (`nix develop .#synth`); minutes. Not part of CI.
+    /// The isolated bench of the arithmetic catalogue. Adders: every candidate of
+    /// `AdderArch::catalogue` built alone per width and arrival profile, checked against the sum,
+    /// covered for delay by the region cover of the mapper with the M1 cell line of step 2, with
+    /// delay, area, cells, levels, fanout, span and the prefix size and depth against Snir's bound
+    /// and the published best known sizes. Multipliers: the AND array with Baugh-Wooley rows,
+    /// radix-4 and radix-8 Booth (a bench row only), each with the Dadda tree, per width, signed
+    /// and unsigned, checked against the integer product, with the counts of the tree and the row
+    /// count against their published values. Needs `SC_SKY130_HD` and the LEF files of `SC_ORFS`
+    /// (`nix develop .#synth`); minutes. Not part of CI.
     Arith {
         /// An operand width; repeatable. 8, 16, 24, 32, 53 and 64 when none.
         #[arg(long = "width", value_name = "BITS")]

@@ -8,6 +8,7 @@
 mod aig_stats;
 mod antenna_compare;
 mod arith_bench;
+mod arith_mul;
 mod bench;
 mod bench_metrics;
 mod bench_upload;

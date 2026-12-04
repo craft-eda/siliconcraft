@@ -1,17 +1,31 @@
-//! `bench arith`: the isolated bench of the arithmetic candidates. Each adder candidate of
-//! `sc_synth::prefix` (ripple, Brent-Kung, Sklansky, Kogge-Stone) is built alone in a Bit IR
-//! module for each width and arrival profile, checked against the sum of its operands, covered
-//! for delay by the region cover of the mapper with its inputs at the profile, and its delay,
-//! area, cells, levels, fanout and span are recorded (`sc_synth::adders::adder_row`). The model
-//! is the M1 cell line of step 2 at the default `timing.gain_target`, no wire, the sky130 kit
-//! library with the `dont_use` of `bench/reference/synth.toml`. Each candidate is also priced
-//! by the library tables: the module goes through the stage `map` (the area map of the flow) and the
-//! netlist timer (`timing.delay_calc = correlate`, the Liberty tables at the real loads, no wire)
-//! times it with the inputs at the profile (`set_input_delay` per bit, the reference inverter as
-//! driving cell, the fanout-of-4 load of the kit on every output); the row gets that delay and
-//! the Liberty area of the netlist. Rows run in parallel, results in
-//! row order. It prints one table per width and profile and writes the rows as JSON to
-//! `target/bench/arith/` (or `--out`). Not part of CI; the unit tests are.
+//! `bench arith`: the isolated bench of the arithmetic catalogue.
+//!
+//! Adders. Each candidate of `sc_synth::prefix::AdderArch::catalogue` (the ripple, Brent-Kung,
+//! Sklansky and Kogge-Stone graphs, the Harris taxonomy `(l, f, t)` between them and the sparse
+//! trees) is built alone in a Bit IR module for each width and arrival profile, checked against
+//! the sum of its operands, covered for delay by the region cover of the mapper with its inputs
+//! at the profile, and its delay, area, cells, levels, fanout and span are recorded
+//! (`sc_synth::adders::adder_row`). The model is the M1 cell line of step 2 at the default
+//! `timing.gain_target`, no wire, the sky130 kit library with the `dont_use` of
+//! `bench/reference/synth.toml`. Each candidate is also priced by the library tables: the module
+//! goes through the stage `map` (the area map of the flow) and the netlist timer
+//! (`timing.delay_calc = correlate`, the Liberty tables at the real loads, no wire) times it with
+//! the inputs at the profile (`set_input_delay` per bit, the reference inverter as driving cell,
+//! the fanout-of-4 load of the kit on every output); the row gets that delay and the Liberty area
+//! of the netlist. The size and depth of each prefix graph are set against Snir's bound and
+//! against the best known sizes of the published table (`bench/reference/arith-published.toml`).
+//!
+//! Multipliers. Each form of `sc_synth::multipliers::MulForm` (AND rows with Baugh-Wooley rows
+//! when signed, radix-4 Booth rows, radix-8 Booth rows as a bench row only; all with the Dadda
+//! tree and the adder of the architecture table) is built for each width, signed and unsigned,
+//! checked against the integer product (every pattern up to 16 input bits), covered for delay
+//! with the inputs at 0, and its rows, full and half adders, final adder (its depth against
+//! Snir's bound and the logarithmic depth) and cover are recorded; the counts of the Dadda tree
+//! and the Booth row count are set against their published values.
+//!
+//! Rows run in parallel, results in row order. It prints one table per width and profile and
+//! the multiplier table, and writes the rows as JSON to `target/bench/arith/` (or `--out`). Not
+//! part of CI; the unit tests are.
 
 #![allow(
     clippy::struct_excessive_bools,
@@ -75,20 +89,20 @@ fn profile_stages(p: &str, i: usize, w: usize) -> (f64, f64) {
 /// size-plus-depth bound, and a negative number is a miscounted graph. The size counts the
 /// operators a prefix reads, not operators nothing reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-struct Snir {
+pub(crate) struct Snir {
     /// The inputs.
-    n: usize,
+    pub(crate) n: usize,
     /// The operators that some prefix reads.
-    size: usize,
+    pub(crate) size: usize,
     /// The levels to the deepest prefix.
-    depth: u32,
+    pub(crate) depth: u32,
     /// `size + depth - (2n - 2)`.
-    deficiency: i64,
+    pub(crate) deficiency: i64,
     /// `depth - ceil(log2 n)`.
-    log_gap: i64,
+    pub(crate) log_gap: i64,
 }
 
-fn snir(g: &sc_synth::prefix::PrefixGraph) -> Snir {
+pub(crate) fn snir(g: &sc_synth::prefix::PrefixGraph) -> Snir {
     let n = g.positions();
     // The operators a prefix reads: walk down from the tops.
     let mut live = vec![false; n + g.combs.len()];
@@ -117,12 +131,36 @@ fn snir(g: &sc_synth::prefix::PrefixGraph) -> Snir {
     }
 }
 
+/// The prefix graphs of the flat profile that have a row in the published table of sizes, against
+/// the best known size and Snir's bound at their depth.
+fn print_prefix_comparison(rows: &[Row]) {
+    println!(
+        "prefix sizes against the published table (best known size, Snir's bound at the depth):"
+    );
+    for r in rows.iter().filter(|r| r.profile == "flat") {
+        if let (Some(best), Some(over)) = (r.best_known_size, r.size_over_best_known) {
+            println!(
+                "{:>5} {:>12} depth {:>3} size {:>5} best known {:>5} bound {:>5} over best known {:>4}",
+                r.width, r.arch, r.prefix_depth, r.prefix_size, best, r.snir_size_bound, over
+            );
+        }
+    }
+}
+
 /// One JSON row.
 #[derive(Serialize)]
 struct Row {
     /// The prefix graph against Snir's bound and the logarithmic depth ([`Snir`]).
     prefix_size: usize,
     prefix_depth: u32,
+    /// Snir's bound on the size at this depth, `2n - 2 - depth`.
+    snir_size_bound: i64,
+    /// The best known size of a prefix adder of this width and depth, and the size of the
+    /// method of the same source (`bench/reference/arith-published.toml`), when it has a row.
+    best_known_size: Option<usize>,
+    arithtreerl_size: Option<usize>,
+    /// `prefix_size - best_known_size`.
+    size_over_best_known: Option<i64>,
     snir_deficiency: i64,
     log_depth_gap: i64,
     width: usize,
@@ -162,7 +200,7 @@ struct Row {
 }
 
 #[allow(clippy::cast_precision_loss, reason = "fs to ps for the table")]
-fn ps(fs: Fs) -> f64 {
+pub(crate) fn ps(fs: Fs) -> f64 {
     fs as f64 / 1000.0
 }
 
@@ -372,6 +410,10 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
         rows.push(Row {
             prefix_size: sn.size,
             prefix_depth: sn.depth,
+            snir_size_bound: 2 * i64::try_from(sn.n).unwrap_or(0) - 2 - i64::from(sn.depth),
+            best_known_size: None,
+            arithtreerl_size: None,
+            size_over_best_known: None,
             snir_deficiency: sn.deficiency,
             log_depth_gap: sn.log_gap,
             width: w,
@@ -400,6 +442,17 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
             truth_delay_ps: 0.0,
             truth_area_um2: 0.0,
         });
+    }
+    let published = crate::arith_mul::load_prefix_refs(root)?;
+    for r in &mut rows {
+        if let Some(p) = crate::arith_mul::find_ref(&published, r.width, r.prefix_depth) {
+            r.best_known_size = Some(p.best_known);
+            r.arithtreerl_size = Some(p.arithtreerl);
+            r.size_over_best_known = Some(
+                i64::try_from(r.prefix_size).unwrap_or(0)
+                    - i64::try_from(p.best_known).unwrap_or(0),
+            );
+        }
     }
     // The rows of one (width, profile), consecutive.
     let bounds: Vec<(usize, usize)> = {
@@ -662,6 +715,9 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
          required time picks the model's best in {pick_ok} of {groups}; distinct bests: model \
          {model_best:?}, m1 {m1_best:?}"
     );
+    print_prefix_comparison(&rows);
+    let muls = crate::arith_mul::rows(&lib, &mopts, &run, &opts.widths, opts.threads)?;
+    crate::arith_mul::print(&muls);
     let dir = opts
         .out
         .clone()
@@ -678,6 +734,16 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
         "rows": rows,
     });
     std::fs::write(&file, serde_json::to_string_pretty(&doc)?)?;
+    let mul_doc = serde_json::json!({
+        "model": "m1_cell_line_inputs_at_0",
+        "stage_ps": ps(stage),
+        "loadavg": load.trim(),
+        "rows": muls,
+    });
+    std::fs::write(
+        dir.join("multipliers.json"),
+        serde_json::to_string_pretty(&mul_doc)?,
+    )?;
     println!("wrote {}", file.display());
     Ok(())
 }

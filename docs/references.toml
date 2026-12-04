@@ -3558,3 +3558,95 @@ title = "CMOS VLSI Design: A Circuits and Systems Perspective"
 edition = "4th ed."
 publisher = "Addison-Wesley"
 year = 2011
+
+[macsorley61]
+authors = ["O. L. MacSorley"]
+title = "High-Speed Arithmetic in Binary Computers"
+venue = "Proceedings of the IRE"
+volume = "49(1)"
+pages = "67-91"
+year = 1961
+doi = "10.1109/JRPROC.1961.287779"
+
+[bewick94]
+authors = ["Gary W. Bewick"]
+title = "Fast Multiplication: Algorithms and Implementation"
+venue = "PhD thesis, Stanford University"
+year = 1994
+
+[lai24]
+authors = ["Yao Lai", "Jinxin Liu", "David Z. Pan", "Ping Luo"]
+title = "Scalable and Effective Arithmetic Tree Generation for Adder and Multiplier Designs"
+venue = "arXiv:2405.06758"
+year = 2024
+url = "https://arxiv.org/abs/2405.06758"
+note = "Table 1, version 1 of 10 May 2024."
+
+[roy13]
+authors = ["Subhendu Roy", "Mihir Choudhury", "Ruchir Puri", "David Z. Pan"]
+title = "Towards optimal performance-area trade-off in adders by synthesis of parallel prefix structures"
+venue = "Proceedings of the Annual Design Automation Conference (DAC)"
+pages = "1-8"
+year = 2013
+
+[matsunaga07]
+authors = ["Taeko Matsunaga", "Yusuke Matsunaga"]
+title = "Area minimization algorithm for parallel prefix adders under bitwise delay constraints"
+venue = "Proceedings of the 17th ACM Great Lakes Symposium on VLSI"
+pages = "435-440"
+year = 2007
+
+[prefixrl21]
+authors = [
+  "Rajarshi Roy",
+  "Jonathan Raiman",
+  "Neel Kant",
+  "Ilyas Elkin",
+  "Robert Kirby",
+  "Michael Siu",
+  "Stuart Oberman",
+  "Saad Godil",
+  "Bryan Catanzaro",
+]
+title = "PrefixRL: Optimization of parallel prefix circuits using deep reinforcement learning"
+venue = "Proceedings of the Annual Design Automation Conference (DAC)"
+pages = "853-858"
+year = 2021
+
+[rlmul23]
+authors = ["Dongsheng Zuo", "Yikang Ouyang", "Yuzhe Ma"]
+title = "RL-MUL: Multiplier design optimization with deep reinforcement learning"
+venue = "Proceedings of the Annual Design Automation Conference (DAC)"
+pages = "1-8"
+year = 2023
+
+[gomil21]
+authors = ["Weihua Xiao", "Weikang Qian", "Weiqiang Liu"]
+title = "GOMIL: Global optimization of multiplier by integer linear programming"
+venue = "Design, Automation and Test in Europe Conference and Exhibition (DATE)"
+pages = "374-379"
+year = 2021
+
+[circuitvae24]
+authors = [
+  "Jialin Song",
+  "Aidan Swope",
+  "Robert Kirby",
+  "Rajarshi Roy",
+  "Saad Godil",
+  "Jonathan Raiman",
+  "Bryan Catanzaro",
+]
+title = "CircuitVAE: Efficient and Scalable Latent Circuit Optimization"
+venue = "arXiv:2406.09535"
+year = 2024
+url = "https://arxiv.org/abs/2406.09535"
+note = "Comments of the arXiv page: Design Automation Conference (DAC) 2024; the first two authors contributed equally."
+
+[ufomac24]
+authors = ["Dongsheng Zuo", "Jiadong Zhu", "Chenglin Li", "Yuzhe Ma"]
+title = "UFO-MAC: A Unified Framework for Optimization of High-Performance Multipliers and Multiply-Accumulators"
+venue = "arXiv:2408.06935"
+year = 2024
+url = "https://arxiv.org/abs/2408.06935"
+note = "Comments of the arXiv page: In proceeding of ICCAD 2024."

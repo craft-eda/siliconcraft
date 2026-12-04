@@ -171,6 +171,8 @@ pub const SYN0429: Code = Code::error("SYN0429");
 // nothing else.
 /// A region whose gates are all of constant function, which is left as it is.
 pub const SYN0432: Code = Code::warning("SYN0432");
+/// A candidate of a bench is not the function it stands for.
+pub const SYN0434: Code = Code::error("SYN0434");
 /// A region with a gate of several outputs of which only some are constant, left as it is.
 pub const SYN0433: Code = Code::warning("SYN0433");
 /// A region whose cover drives an output with a buffer, and no usable buffer exists.
@@ -973,6 +975,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0416,
         summary: "a region cover that does not fit its netlist",
         explanation: "A scoped map covers a region of a module apart and splices the cells into the netlist: each literal a new cell or a buffer reads must have a net (a leaf of the region or a new cell), and an output must be driven by a net other than itself. One of them is not. This is a fault of the mapper, not of the design; the netlist is not changed. The message names the module and the literal. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0434,
+        summary: "a bench candidate is not its function",
+        explanation: "An isolated bench (`bench arith`) builds each candidate of an arithmetic catalogue (an adder architecture, a multiplier form) alone and checks it against the function it stands for: the sum of its operands, or their integer product. The check simulates every pattern up to 16 input bits and seeded patterns above, and one output differs. This is a fault of the builder of the candidate, not of the design; no row is made. The message names the candidate, the output and the operands of the first pattern that differs. Severity: error.",
     },
     CodeInfo {
         code: SYN0431,

@@ -31,6 +31,7 @@ mod div;
 mod hier;
 mod logic;
 mod mul;
+pub(crate) use mul::Matrix;
 pub mod prove;
 pub mod scan;
 mod select;
@@ -487,7 +488,7 @@ pub fn lower_live(
 }
 
 impl<'a> Lowerer<'a> {
-    fn new(word: &'a WordIr, libs: &'a LibSet, lib: &'a MatchLib) -> Lowerer<'a> {
+    pub(crate) fn new(word: &'a WordIr, libs: &'a LibSet, lib: &'a MatchLib) -> Lowerer<'a> {
         let mut ops_by_module =
             vec![Vec::new(); word.modules().last().map_or(0, |m| m.index() + 1)];
         for i in 0..word.op_count() {

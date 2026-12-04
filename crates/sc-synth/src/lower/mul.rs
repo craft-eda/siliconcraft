@@ -55,6 +55,11 @@ impl Matrix {
         }
     }
 
+    /// The number of columns.
+    pub(crate) fn width(&self) -> usize {
+        self.cols.len()
+    }
+
     /// Adds `2^col` to the constant. A carry past the top column is dropped.
     fn add_const(&mut self, col: usize) {
         let mut c = col;
@@ -331,16 +336,28 @@ impl Lowerer<'_> {
         let args = self.word.op_args(op);
         let a = self.operand(md, args[0])?;
         let b = self.operand(md, args[1])?;
-        let m = md.b;
-        if let Some(c) = const_bits(&b) {
-            return self.mul_const(m, &a, &c, dp);
+        self.mul_lits(md.b, &a, &b, dp)
+    }
+
+    /// The low `a.len()` bits of the product of two operands of equal width, in the form of
+    /// the architecture table: the constant form, the Baugh-Wooley rows of two sign extensions
+    /// or the unsigned AND rows, then the counter tree and the adder of the table.
+    pub(crate) fn mul_lits(
+        &mut self,
+        m: BModuleId,
+        a: &[Lit],
+        b: &[Lit],
+        dp: Option<DpRegionId>,
+    ) -> R<Vec<Lit>> {
+        if let Some(c) = const_bits(b) {
+            return self.mul_const(m, a, &c, dp);
         }
-        if let Some(c) = const_bits(&a) {
-            return self.mul_const(m, &b, &c, dp);
+        if let Some(c) = const_bits(a) {
+            return self.mul_const(m, b, &c, dp);
         }
         let w = a.len();
-        if let (Some(n), Some(k)) = (sign_width(&a), sign_width(&b)) {
-            return self.mul_signed(m, &a, &b, (n, k), dp);
+        if let (Some(n), Some(k)) = (sign_width(a), sign_width(b)) {
+            return self.mul_signed(m, a, b, (n, k), dp);
         }
         self.in_sum_region(m, w, dp, |lw, tag| {
             let mut mat = Matrix::new(w);
@@ -351,7 +368,7 @@ impl Lowerer<'_> {
                 }
             }
             let sum = lw.sum_matrix(m, mat, tag)?;
-            Ok(product_built(sum, (&a, w), (&b, w), false, false))
+            Ok(product_built(sum, (a, w), (b, w), false, false))
         })
     }
 

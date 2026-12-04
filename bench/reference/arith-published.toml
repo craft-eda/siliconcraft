@@ -1,0 +1,130 @@
+# Published numbers that `cargo xtask bench arith` compares its rows with (design page
+# `frontend-and-synthesis/timing-driven/logic-and-datapath`). Every row copies the figures of its
+# source; a field the source leaves empty ("-") or does not give is left out. Sources are keys of
+# `docs/references.toml`. These rows are references: no engine of the flow reads them.
+
+# Table 1 of Lai, Liu, Pan and Luo (arXiv 2405.06758v1), "Comparisons of adders in size and area.
+# The smaller the size and level, the better." Columns: input bits, level, the theoretical size
+# bound of Snir [snir86], the Sklansky adder size, the size of the area heuristic of Matsunaga and
+# Matsunaga (2007), the best known size of Roy et al. (DAC 2013) and the size of the method of the
+# paper (ArithTreeRL in the later version of the paper).
+
+[[prefix_size]]
+source = "lai24"
+table = "1"
+input_bits = 64
+level = 6
+snir_bound = 120
+sklansky = 192
+area_heuristic = 169
+best_known = 167
+arithtreerl = 167
+
+[[prefix_size]]
+source = "lai24"
+table = "1"
+input_bits = 64
+level = 7
+snir_bound = 119
+area_heuristic = 138
+best_known = 126
+arithtreerl = 126
+
+[[prefix_size]]
+source = "lai24"
+table = "1"
+input_bits = 64
+level = 8
+snir_bound = 118
+area_heuristic = 120
+best_known = 118
+arithtreerl = 118
+
+[[prefix_size]]
+source = "lai24"
+table = "1"
+input_bits = 64
+level = 9
+snir_bound = 117
+area_heuristic = 117
+best_known = 117
+arithtreerl = 117
+
+[[prefix_size]]
+source = "lai24"
+table = "1"
+input_bits = 64
+level = 10
+snir_bound = 116
+area_heuristic = 116
+best_known = 116
+arithtreerl = 116
+
+[[prefix_size]]
+source = "lai24"
+table = "1"
+input_bits = 128
+level = 7
+snir_bound = 247
+sklansky = 448
+area_heuristic = 375
+best_known = 364
+arithtreerl = 364
+
+[[prefix_size]]
+source = "lai24"
+table = "1"
+input_bits = 128
+level = 8
+snir_bound = 246
+area_heuristic = 304
+best_known = 276
+arithtreerl = 273
+
+[[prefix_size]]
+source = "lai24"
+table = "1"
+input_bits = 128
+level = 9
+snir_bound = 245
+area_heuristic = 284
+best_known = 250
+arithtreerl = 248
+
+[[prefix_size]]
+source = "lai24"
+table = "1"
+input_bits = 128
+level = 10
+snir_bound = 244
+area_heuristic = 257
+best_known = 245
+arithtreerl = 244
+
+# Machine-learning and integer-programming methods: reference rows only, never engines. The
+# source of each is named on its row; the table above holds no count for them (their results are
+# delay and area figures in plots and in tables of other quantities), so no number is entered.
+
+[[method]]
+name = "PrefixRL"
+source = "prefixrl21"
+
+[[method]]
+name = "RL-MUL"
+source = "rlmul23"
+
+[[method]]
+name = "GOMIL"
+source = "gomil21"
+
+[[method]]
+name = "CircuitVAE"
+source = "circuitvae24"
+
+[[method]]
+name = "UFO-MAC"
+source = "ufomac24"
+
+[[method]]
+name = "ArithTreeRL"
+source = "lai24"

@@ -18,7 +18,7 @@ use sc_bit::hash::{HashTable, Key, tag_of};
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_core::id::{DpRegionId, ModuleId};
 
-use crate::codes::SYN0416;
+use crate::codes::SYN0434;
 use crate::matchlib::MatchLib;
 use crate::prefix::{AdderArch, GateSink, Prefix};
 use crate::timing::ModuleNets;
@@ -286,6 +286,65 @@ pub fn pick(ranks: &[(Fs, f64)]) -> Option<usize> {
     best
 }
 
+/// A module covered as one region: the gates, the inputs with their arrival times and the
+/// outputs, as `cover_region` reads them.
+pub(crate) struct WholeModule {
+    pub(crate) region: Region,
+    pub(crate) nets: ModuleNets,
+    /// The outputs, sorted and without repeats.
+    pub(crate) outs: Vec<Lit>,
+    pub(crate) times: ModuleTimes,
+}
+
+impl WholeModule {
+    /// The region of every gate of module `m`, with `arrivals` (fs, by input literal), the
+    /// input literals `inputs` as its leaves and `outs` as its outputs.
+    pub(crate) fn new(
+        ir: &BitIr,
+        m: BModuleId,
+        arrivals: &[(Lit, Fs)],
+        inputs: &[Lit],
+        outs: &[Lit],
+    ) -> WholeModule {
+        let mut times = ModuleTimes::default();
+        times.inputs.extend_from_slice(arrivals);
+        times.inputs.sort_by_key(|e| e.0.raw());
+        let mut sorted: Vec<Lit> = outs.to_vec();
+        sorted.sort_by_key(|l| l.raw());
+        sorted.dedup();
+        let nodes: Vec<NodeId> = ir
+            .nodes_of(m)
+            .into_iter()
+            .filter(|&n| matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor))
+            .collect();
+        let mut leaves = inputs.to_vec();
+        leaves.sort_by_key(|l| l.raw());
+        WholeModule {
+            region: Region {
+                gates: Vec::new(),
+                nodes,
+                leaves,
+            },
+            nets: ModuleNets {
+                bit: m,
+                module: ModuleId::new(0),
+                nets: Vec::new(),
+                gates: Vec::new(),
+            },
+            outs: sorted,
+            times,
+        }
+    }
+}
+
+/// The latest output arrival of a cover, in fs.
+pub(crate) fn latest_arrival(c: &RegionCover) -> Fs {
+    c.timing
+        .as_ref()
+        .and_then(|t| t.arrival.iter().map(|e| e.1).max())
+        .unwrap_or(0)
+}
+
 /// One row of the isolated bench.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AdderRow {
@@ -323,7 +382,7 @@ pub struct AdderRow {
 
 /// The longest AIG path of a module from inputs at 0, an XOR two levels, and the largest number
 /// of gate readers of a node. Nodes must be in creation order of a sink (operands first).
-fn levels_and_fanout(ir: &BitIr, m: BModuleId, outputs: &[Lit]) -> (u32, u32) {
+pub(crate) fn levels_and_fanout(ir: &BitIr, m: BModuleId, outputs: &[Lit]) -> (u32, u32) {
     let nodes = ir.nodes_of(m);
     let pos = |n: NodeId| nodes.binary_search(&n).ok();
     let mut lv = vec![0u32; nodes.len()];
@@ -353,7 +412,12 @@ fn levels_and_fanout(ir: &BitIr, m: BModuleId, outputs: &[Lit]) -> (u32, u32) {
 }
 
 /// The value of every node of module `m` on 64 patterns, the inputs given in input order.
-fn simulate(ir: &BitIr, m: BModuleId, inputs: &[Lit], words: &[u64]) -> HashMap<u32, u64> {
+pub(crate) fn simulate(
+    ir: &BitIr,
+    m: BModuleId,
+    inputs: &[Lit],
+    words: &[u64],
+) -> HashMap<u32, u64> {
     let mut val: HashMap<u32, u64> = HashMap::new();
     val.insert(0, 0);
     for (l, w) in inputs.iter().zip(words) {
@@ -386,7 +450,7 @@ fn splitmix(x: &mut u64) -> u64 {
 
 /// The words of seeded or exhaustive patterns for `n` inputs: every pattern when `n` is at most
 /// 16, else `random_words` words from `seed`.
-fn patterns(n: usize, seed: u64, random_words: usize) -> Vec<Vec<u64>> {
+pub(crate) fn patterns(n: usize, seed: u64, random_words: usize) -> Vec<Vec<u64>> {
     if n <= 16 {
         let total = 1usize << n;
         let words = total.div_ceil(64);
@@ -462,7 +526,7 @@ pub fn adder_module(
 /// also priced by [`priced_cover`].
 ///
 /// # Errors
-/// `SYN0416` for a candidate that is not the sum on some pattern (with the pattern), and the
+/// `SYN0434` for a candidate that is not the sum on some pattern (with the pattern), and the
 /// errors of the build and the cover.
 #[allow(
     clippy::too_many_arguments,
@@ -515,7 +579,7 @@ pub fn adder_row(
             for (k, &o) in outs.iter().enumerate() {
                 if u128::from((get(o) >> lane) & 1) != (z >> k) & 1 {
                     return Err(Diagnostic::new(
-                        SYN0416,
+                        SYN0434,
                         format!(
                             "the {} adder of {width} bits is not the sum at output {k} for a = {x:#x}, b = {y:#x}",
                             arch.name()
@@ -527,59 +591,31 @@ pub fn adder_row(
         checked += 64;
     }
     // The cover: the whole module as one region, the inputs at the profile.
-    let mut times = ModuleTimes::default();
-    for (i, (&x, &y)) in a.iter().zip(&b).enumerate() {
-        times
-            .inputs
-            .push((x, arrive_a.get(i).copied().unwrap_or(0)));
-        times
-            .inputs
-            .push((y, arrive_b.get(i).copied().unwrap_or(0)));
-    }
-    times.inputs.sort_by_key(|e| e.0.raw());
-    let mut sorted: Vec<Lit> = outs.clone();
-    sorted.sort_by_key(|l| l.raw());
-    sorted.dedup();
-    let gates: Vec<NodeId> = ir
-        .nodes_of(m)
-        .into_iter()
-        .filter(|&n| matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor))
+    let arrivals: Vec<(Lit, Fs)> = a
+        .iter()
+        .zip(&b)
+        .enumerate()
+        .flat_map(|(i, (&x, &y))| {
+            [
+                (x, arrive_a.get(i).copied().unwrap_or(0)),
+                (y, arrive_b.get(i).copied().unwrap_or(0)),
+            ]
+        })
         .collect();
-    let mut leaves = inputs.clone();
-    leaves.sort_by_key(|l| l.raw());
-    let region = Region {
-        gates: Vec::new(),
-        nodes: gates,
-        leaves,
-    };
-    let nets = ModuleNets {
-        bit: m,
-        module: ModuleId::new(0),
-        nets: Vec::new(),
-        gates: Vec::new(),
-    };
-    let cover = cover_region(&ir, m, &nets, &region, &sorted, &times, lib, opts, run)?;
-    let delay_fs = cover
-        .timing
-        .as_ref()
-        .and_then(|t| t.arrival.iter().map(|e| e.1).max())
-        .unwrap_or(0);
+    let whole = WholeModule::new(&ir, m, &arrivals, &inputs, &outs);
+    let (region, nets, sorted, times) = (&whole.region, &whole.nets, &whole.outs, &whole.times);
+    let cover = cover_region(&ir, m, nets, region, sorted, times, lib, opts, run)?;
+    let delay_fs = latest_arrival(&cover);
     let graph = arch.graph(width + usize::from(cin));
     let span = graph.span();
     let priced = match pricing {
         Some(pr) => Some(priced_cover(pr, width, span, region.nodes.len(), |r| {
-            cover_region(&ir, m, &nets, &region, &sorted, &times, lib, opts, r)
+            cover_region(&ir, m, nets, region, sorted, times, lib, opts, r)
         })?),
         None => None,
     };
-    let latest = |c: &RegionCover| {
-        c.timing
-            .as_ref()
-            .and_then(|t| t.arrival.iter().map(|e| e.1).max())
-            .unwrap_or(0)
-    };
-    let priced_delay_fs = priced.as_ref().map(|p| latest(&p.cover));
-    let plain_delay_fs = priced.as_ref().map(|p| latest(&p.plain));
+    let priced_delay_fs = priced.as_ref().map(|p| latest_arrival(&p.cover));
+    let plain_delay_fs = priced.as_ref().map(|p| latest_arrival(&p.plain));
     let (aig_levels, fanout_max) = levels_and_fanout(&ir, m, &outs);
     Ok(AdderRow {
         arch,

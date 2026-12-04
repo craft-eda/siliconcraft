@@ -44,6 +44,7 @@ pub mod lower_pass;
 pub mod map;
 pub mod matchlib;
 pub mod memory_map;
+pub mod multipliers;
 pub mod netlist;
 mod passes;
 pub mod seq_constprop;
