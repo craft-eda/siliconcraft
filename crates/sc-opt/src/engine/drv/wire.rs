@@ -12,6 +12,13 @@
 //! slew at the end of a wire is a quadratic polynomial of its length \[@rph83\]; the split of a
 //! wire solves it for the longest length that meets the limit. Serial, one net per call; the cost
 //! is the nodes of the net and the repeaters it gets.
+//!
+//! Differences in the model from the published code, which the design page states:
+//! - one resistance and capacitance per unit of length (`Env::wire`), as the buffer search has
+//!   it, where the published code reads the horizontal and the vertical layer of the wire;
+//! - double precision where the published code has single precision, so a split that falls
+//!   exactly on an integer can differ by one unit;
+//! - the bisection of the load at a slew (`elmore::load_at_slew`) stops after 200 steps.
 
 #![allow(
     clippy::many_single_char_names,
@@ -21,6 +28,7 @@
 use sc_core::geom::Point;
 
 use super::super::buftree::{Bn, Item, Kind, dist};
+use super::super::elmore::{margined, wire_slew};
 
 /// The share of a split wire left out of the repeater distance, for the offset from the cell
 /// origin to its pin and the movement of the legaliser.
@@ -39,11 +47,14 @@ pub struct Env {
     pub r_strongest: f64,
     /// The shape factor of a slew (`elmore::shape_factor`).
     pub shape: f64,
-    /// The wire in kOhm and fF per unit of length.
+    /// The wire in kOhm and fF per database unit of length.
     pub wire: (f64, f64),
-    /// The capacitance limit of the driver in fF, infinite when none.
+    /// The capacitance limit of the walk in fF. When the driver still violates its slew after
+    /// the resize, it is the load that slew allows (`size::slew_cap_limit`); when the driver
+    /// violates its capacitance, the library limit less the capacitance margin replaces it; it
+    /// is infinite when only a load slew or the length is violated.
     pub max_cap: f64,
-    /// The longest wire from a driver or repeater to a load, in units of length; 0 is off.
+    /// The longest wire from a driver or repeater to a load, in database units; 0 is off.
     pub max_length: i64,
     /// The margin of the slew limits in percent.
     pub slew_margin_pct: f64,
@@ -58,7 +69,7 @@ pub struct Up {
     pub fanout: f64,
     /// The smallest slew limit of the loads below, less the slew the wires add, in ps.
     pub max_slew: f64,
-    /// The wire length since the last repeater, in units of length.
+    /// The wire length since the last repeater, in database units.
     pub wire_len: i64,
 }
 
@@ -94,13 +105,21 @@ pub struct Rep {
     pub reason: Reason,
     /// Where.
     pub at: Point,
-    /// The load the repeater is sized for (`load_cap_hint`), in fF.
+    /// The load the cell is first chosen for (`findTargetCell` of the lowest-drive buffer): for a
+    /// wire, the load of the whole segment, wire and load below, as it stands when the repeater
+    /// is made; for a junction, the joined capacitance of both branches, whichever one gets
+    /// the repeater. In fF.
+    pub target_load: f64,
+    /// The load the cell is then sized for (`load_cap_hint` of `resizeToTargetSlew`): for a wire,
+    /// the wire between the repeater and the load plus the load; for a junction, the capacitance
+    /// of its branch. It applies only under global-route parasitics; under placement parasitics
+    /// the sizing reads the load of the new net. In fF.
     pub hint: f64,
     /// What it drives: loads and earlier repeaters (`Item::Buffer(j)` is `reps[j]`).
     pub items: Vec<Item>,
 }
 
-/// The cell side of a repeater: sizes it for its hint and reports its pin.
+/// The cell side of a repeater: sizes it and reports its pin.
 pub trait Maker {
     /// The report of the repeater, or none when it cannot be made.
     fn make(&mut self, rep: &Rep) -> Option<Rpt>;
@@ -111,9 +130,14 @@ pub trait Maker {
 pub struct Stall {
     /// The driver resistance times the capacitance of the repeater pin, in ps.
     pub drive_slew: f64,
-    /// The slew budget of the segment (limit over the shape factor), in ps.
+    /// The slew budget of the segment: the margined limit over the shape factor, in ps.
     pub budget: f64,
 }
+
+/// The tree has a buffer node. A net tree is made of loads, junctions and wires; the published
+/// code stops on any other node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BufferInTree;
 
 /// The result of a walk.
 #[derive(Clone, Debug, PartialEq)]
@@ -129,7 +153,11 @@ pub struct Walked {
 }
 
 /// Walks the tree `root` of a driver.
-pub fn repair(env: &Env, root: &Bn, maker: &mut dyn Maker) -> Walked {
+///
+/// # Errors
+///
+/// [`BufferInTree`] when the tree has a buffer node.
+pub fn repair(env: &Env, root: &Bn, maker: &mut dyn Maker) -> Result<Walked, BufferInTree> {
     let mut w = Walk {
         env,
         maker,
@@ -137,13 +165,13 @@ pub fn repair(env: &Env, root: &Bn, maker: &mut dyn Maker) -> Walked {
         stalls: Vec::new(),
     };
     let mut top = Vec::new();
-    let up = w.node(root, &mut top);
-    Walked {
+    let up = w.node(root, &mut top)?;
+    Ok(Walked {
         up,
         top,
         reps: w.reps,
         stalls: w.stalls,
-    }
+    })
 }
 
 struct Walk<'a> {
@@ -153,12 +181,12 @@ struct Walk<'a> {
     stalls: Vec<Stall>,
 }
 
+/// A length from a float, cut at the unit as `metersToDbu` does; saturating, 0 for no number.
 #[allow(
     clippy::cast_possible_truncation,
-    reason = "a length in dbu, rounded and saturating"
+    reason = "a length, cut as the source does"
 )]
 fn to_len(x: f64) -> i64 {
-    let x = x.round();
     x as i64
 }
 
@@ -186,7 +214,7 @@ fn slew_split(env: &Env, ref_cap: f64, limit: f64) -> i64 {
 
 impl Walk<'_> {
     fn margined(&self, x: f64) -> f64 {
-        x * (1.0 - self.env.slew_margin_pct / 100.0)
+        margined(x, self.env.slew_margin_pct)
     }
 
     /// Makes a repeater in front of `items`; they become its input. On success the report.
@@ -194,13 +222,14 @@ impl Walk<'_> {
         &mut self,
         reason: Reason,
         at: Point,
-        hint: f64,
+        loads: (f64, f64),
         items: &mut Vec<Item>,
     ) -> Option<Rpt> {
         let rep = Rep {
             reason,
             at,
-            hint,
+            target_load: loads.0,
+            hint: loads.1,
             items: items.clone(),
         };
         let r = self.maker.make(&rep)?;
@@ -210,32 +239,31 @@ impl Walk<'_> {
         Some(r)
     }
 
-    fn node(&mut self, n: &Bn, items: &mut Vec<Item>) -> Up {
+    fn node(&mut self, n: &Bn, items: &mut Vec<Item>) -> Result<Up, BufferInTree> {
         match &n.kind {
             Kind::Load(k) => {
                 items.push(Item::Load(*k));
-                Up {
+                Ok(Up {
                     cap: n.cap,
                     fanout: n.fanout,
                     max_slew: n.max_load_slew,
                     wire_len: 0,
-                }
+                })
             }
             Kind::Wire(below) => self.wire(n, below, items),
             Kind::Junction(a, b) => self.junction(n, a, b, items),
-            // A net tree has no buffer; one is walked as its input.
-            Kind::Buffer(_, below) => self.node(below, items),
+            Kind::Buffer(..) => Err(BufferInTree),
         }
     }
 
     /// `repairNetWire`: back up from the load to the driver, a repeater wherever the wire so
     /// far breaks the slew, capacitance or length limit.
-    fn wire(&mut self, n: &Bn, below: &Bn, items: &mut Vec<Item>) -> Up {
+    fn wire(&mut self, n: &Bn, below: &Bn, items: &mut Vec<Item>) -> Result<Up, BufferInTree> {
         let env = *self.env;
         let k = env.shape;
         let (rw, cw) = env.wire;
         let r_drvr = env.r_drvr.max(env.r_strongest);
-        let r = self.node(below, items);
+        let r = self.node(below, items)?;
         let (mut max_slew, mut ref_cap, mut fanout) = (r.max_slew, r.cap, r.fanout);
         let mut ref_len = r.wire_len;
         let mut length = dist(n.at, below.at);
@@ -243,12 +271,12 @@ impl Walk<'_> {
         let mut to = below.at;
         let from = n.at;
         let mut limit = self.margined(max_slew);
-        // The load seen at the driver end of the wire and its Elmore slew.
+        // The load seen at the driver end of the wire, its Elmore slew, and the wire itself.
         let figures = |length: i64, ref_cap: f64| {
             #[allow(clippy::cast_precision_loss, reason = "a length")]
             let l = length as f64;
             let (r_w, c_w) = (l * rw, l * cw);
-            let slew = (r_drvr * (c_w + ref_cap) + r_w * ref_cap + r_w * c_w / 2.0) * k;
+            let slew = r_drvr * (c_w + ref_cap) * k + wire_slew(r_w, c_w, ref_cap, k);
             (c_w + ref_cap, slew, r_w, c_w)
         };
         let (mut load_cap, mut load_slew, mut r_w, mut c_w) = figures(length, ref_cap);
@@ -290,11 +318,11 @@ impl Walk<'_> {
             };
             #[allow(clippy::cast_possible_truncation, reason = "a coordinate, truncated")]
             let at = Point {
-                x: (f64::from(to.x) + d * f64::from(from.x - to.x)) as i32,
-                y: (f64::from(to.y) + d * f64::from(from.y - to.y)) as i32,
+                x: (f64::from(to.x) + d * (f64::from(from.x) - f64::from(to.x))) as i32,
+                y: (f64::from(to.y) + d * (f64::from(from.y) - f64::from(to.y))) as i32,
             };
             let hint = buf_dist * cw + ref_cap;
-            let Some(rpt) = self.repeater(Reason::Wire, at, hint, items) else {
+            let Some(rpt) = self.repeater(Reason::Wire, at, (load_cap, hint), items) else {
                 break;
             };
             #[allow(
@@ -326,21 +354,28 @@ impl Walk<'_> {
                 stall = 0;
             }
         }
-        Up {
+        Ok(Up {
             cap: load_cap,
             fanout,
-            max_slew: max_slew - r_w * (c_w / 2.0 + ref_cap) * k,
+            max_slew: max_slew - wire_slew(r_w, c_w, ref_cap, k),
             wire_len,
-        }
+        })
     }
 
     /// `repairNetJunc`: the joined branches against the slew, capacitance and length limits; a
-    /// repeater goes in front of one branch.
-    fn junction(&mut self, n: &Bn, a: &Bn, b: &Bn, items: &mut Vec<Item>) -> Up {
+    /// repeater goes in front of one branch. A branch whose repeater cannot be made keeps its
+    /// loads but starts its wire length again, as in the published code.
+    fn junction(
+        &mut self,
+        n: &Bn,
+        a: &Bn,
+        b: &Bn,
+        items: &mut Vec<Item>,
+    ) -> Result<Up, BufferInTree> {
         let env = *self.env;
         let (mut items_l, mut items_r) = (Vec::new(), Vec::new());
-        let mut l = self.node(a, &mut items_l);
-        let mut r = self.node(b, &mut items_r);
+        let mut l = self.node(a, &mut items_l)?;
+        let mut r = self.node(b, &mut items_r)?;
         let load_cap = l.cap + r.cap;
         let max_slew = l.max_slew.min(r.max_slew);
         let limit = self.margined(max_slew);
@@ -376,30 +411,29 @@ impl Walk<'_> {
             }
             reason = Reason::MaxLength;
         }
-        if rep_l && let Some(x) = self.repeater(reason, n.at, l.cap, &mut items_l) {
-            l = Up {
-                cap: x.cap,
-                fanout: x.fanout,
-                max_slew: x.max_slew,
-                wire_len: 0,
-            };
-        }
-        if rep_r && let Some(x) = self.repeater(reason, n.at, r.cap, &mut items_r) {
-            r = Up {
-                cap: x.cap,
-                fanout: x.fanout,
-                max_slew: x.max_slew,
-                wire_len: 0,
+        for (flag, up, its) in [(rep_l, &mut l, &mut items_l), (rep_r, &mut r, &mut items_r)] {
+            if !flag {
+                continue;
+            }
+            let made = self.repeater(reason, n.at, (load_cap, up.cap), its);
+            *up = match made {
+                Some(x) => Up {
+                    cap: x.cap,
+                    fanout: x.fanout,
+                    max_slew: x.max_slew,
+                    wire_len: 0,
+                },
+                None => Up { wire_len: 0, ..*up },
             };
         }
         items.append(&mut items_l);
         items.append(&mut items_r);
-        Up {
+        Ok(Up {
             cap: l.cap + r.cap,
             fanout: l.fanout + r.fanout,
             max_slew: l.max_slew.min(r.max_slew),
             wire_len: l.wire_len.max(r.wire_len),
-        }
+        })
     }
 }
 
@@ -473,7 +507,7 @@ mod tests {
     }
 
     fn run(env: &Env, root: &Bn) -> Walked {
-        repair(env, root, &mut Fixed(PIN))
+        repair(env, root, &mut Fixed(PIN)).unwrap()
     }
 
     #[test]
@@ -488,22 +522,26 @@ mod tests {
     }
 
     #[test]
-    fn the_slew_split_of_a_uniform_wire_is_the_root_of_the_quadratic() {
-        // a = 0.01 * 0.1 / 2 = 5e-4, b = 2 * 0.1 + 0.01 * 10 = 0.3, c = 2 * 10 - 100 = -80:
-        // l = (-0.3 + sqrt(0.09 + 0.16)) / 1e-3 = 200. The repeater is at 95 % of it from the
-        // load: 190 of 300, so at x = 110, sized for 190 * 0.1 + 10 = 29 fF.
-        let t = wire(pt(0, 0), load(0, pt(300, 0), 10.0, 100.0));
+    fn the_slew_split_of_a_uniform_wire_is_the_root_of_the_quadratic_cut_at_the_unit() {
+        // Limit 100.8 ps. a = 0.01 * 0.1 / 2 = 5e-4, b = 2 * 0.1 + 0.01 * 10 = 0.3,
+        // c = 2 * 10 - 100.8 = -80.8: l = (-0.3 + sqrt(0.09 + 0.1616)) / 1e-3 = 201.6, cut to
+        // 201 (not rounded to 202). The repeater is at 95 % of it from the load: 190.95 of 300,
+        // so at x = 109.05 cut to 109, sized for 190.95 * 0.1 + 10 = 29.095 fF; the cell is first
+        // chosen for the load of the whole segment, 10 + 30 = 40 fF.
+        let t = wire(pt(0, 0), load(0, pt(300, 0), 10.0, 100.8));
         let w = run(&env(), &t);
         assert_eq!(w.reps.len(), 1);
-        assert_eq!(w.reps[0].at, pt(110, 0));
-        assert!((w.reps[0].hint - 29.0).abs() < 1e-9);
+        assert_eq!(w.reps[0].at, pt(109, 0));
+        assert!((w.reps[0].hint - 29.095).abs() < 1e-9);
+        assert!((w.reps[0].target_load - 40.0).abs() < 1e-9);
         assert_eq!(w.reps[0].reason, Reason::Wire);
         assert_eq!(w.reps[0].items, vec![Item::Load(0)]);
         assert_eq!(w.top, vec![Item::Buffer(0)]);
-        // 110 left, pin 1 fF: r_w 1.1, c_w 11. Reported cap 12; limit 100 - 1.1 * (5.5 + 1).
-        assert!((w.up.cap - 12.0).abs() < 1e-9);
-        assert!((w.up.max_slew - (100.0 - 1.1 * 6.5)).abs() < 1e-9);
-        assert_eq!(w.up.wire_len, 110);
+        // 109 left (300 - 190.95 cut), pin 1 fF: r_w 1.09, c_w 10.9. Reported cap 11.9; limit
+        // 100 - 1.09 * (5.45 + 1).
+        assert!((w.up.cap - 11.9).abs() < 1e-9);
+        assert!((w.up.max_slew - (100.0 - 1.09 * 6.45)).abs() < 1e-9);
+        assert_eq!(w.up.wire_len, 109);
     }
 
     #[test]
@@ -513,7 +551,7 @@ mod tests {
         e.shape = 2.0;
         let t = wire(pt(0, 0), load(0, pt(1000, 0), 10.0, 100.0));
         let w = run(&e, &t);
-        // l = (-0.4 + sqrt(0.48)) / 2e-3 = 146.4, rounded to 146; 95 % is 138.7 from the load.
+        // l = (-0.4 + sqrt(0.48)) / 2e-3 = 146.4, cut to 146; 95 % is 138.7 from the load.
         assert_eq!(w.reps[0].at, pt(861, 0));
     }
 
@@ -570,7 +608,7 @@ mod tests {
             fanout: 1.0,
             max_slew: 100.0,
         });
-        let w = repair(&env(), &t, &mut m);
+        let w = repair(&env(), &t, &mut m).unwrap();
         // One real split, then two at the same place.
         assert_eq!(w.reps.len(), 3);
         assert_eq!(w.stalls.len(), 1);
@@ -587,7 +625,7 @@ mod tests {
             }
         }
         let t = wire(pt(0, 0), load(0, pt(300, 0), 10.0, 100.0));
-        let w = repair(&env(), &t, &mut No);
+        let w = repair(&env(), &t, &mut No).unwrap();
         assert_eq!(w.reps.len(), 0);
         assert_eq!(w.top, vec![Item::Load(0)]);
     }
@@ -672,5 +710,133 @@ mod tests {
         assert_eq!(run(&e, &t).reps.len(), 0);
         e.r_strongest = 2.0;
         assert_eq!(run(&e, &t).reps.len(), 1);
+    }
+
+    /// A repeater that cannot be made.
+    struct Never;
+
+    impl Maker for Never {
+        fn make(&mut self, _: &Rep) -> Option<Rpt> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_cap_split_is_cut_at_the_unit() {
+        // (30.45 - 10) / 0.125 = 163.6, cut to 163 (not 164): 95 % is 154.85 from the load, at
+        // x = 200 - 154.85 = 45.15 cut to 45, sized for 154.85 * 0.125 + 10 fF.
+        let mut e = env();
+        e.max_cap = 30.45;
+        e.r_drvr = 0.0;
+        e.wire = (0.01, 0.125);
+        let t = wire(pt(0, 0), load(0, pt(200, 0), 10.0, 1e6));
+        let w = run(&e, &t);
+        assert_eq!(w.reps[0].at, pt(45, 0));
+        assert!((w.reps[0].hint - (154.85 * 0.125 + 10.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_cap_and_slew_splits_together_take_the_shorter() {
+        // Wire 300 at 0.125 fF per unit, load 10 fF: 47.5 fF. The slew allows 174 units
+        // (a = 6.25e-4, b = 0.35, c = -80), the cap 120 at 25 fF and 240 at 40 fF.
+        let mut e = env();
+        e.wire = (0.01, 0.125);
+        e.max_cap = 25.0;
+        let t = wire(pt(0, 0), load(0, pt(300, 0), 10.0, 100.0));
+        let w = run(&e, &t);
+        // 120 * 0.95 = 114 from the load.
+        assert_eq!(w.reps[0].at, pt(186, 0));
+        assert!((w.reps[0].hint - 24.25).abs() < 1e-9);
+        e.max_cap = 40.0;
+        let w = run(&e, &t);
+        // 174 * 0.95 = 165.3 from the load: x = 134.7 cut to 134.
+        assert_eq!(w.reps[0].at, pt(134, 0));
+    }
+
+    #[test]
+    fn no_wire_capacitance_skips_the_cap_split() {
+        // The limit is below the load, but a wire with no capacitance is never split for it.
+        let mut e = env();
+        e.wire = (0.01, 0.0);
+        e.max_cap = 5.0;
+        e.r_drvr = 0.5;
+        let t = wire(pt(0, 0), load(0, pt(300, 0), 10.0, 100.0));
+        assert_eq!(run(&e, &t).reps.len(), 0);
+    }
+
+    #[test]
+    fn a_junction_slews_with_the_driver_resistance_alone() {
+        // Driver of resistance 0: the junction sees no slew, whatever the strongest buffer is (only
+        // a wire clips the resistance up to it).
+        let mut e = quiet();
+        e.r_drvr = 0.0;
+        e.r_strongest = 100.0;
+        let t = junction(load(0, pt(0, 0), 10.0, 50.0), load(1, pt(0, 0), 12.0, 20.0));
+        assert_eq!(run(&e, &t).reps.len(), 0);
+        // With a driver of resistance 1 the same junction needs one.
+        e.r_drvr = 1.0;
+        assert_eq!(run(&e, &t).reps.len(), 1);
+    }
+
+    #[test]
+    fn the_slew_picks_one_branch_and_the_cap_the_other() {
+        // Caps 6 and 10, limits 12 and 100: the slew (16 ps > 12) isolates the left branch, the
+        // cap (16 fF > 15) the right one. The reason is the last rule's.
+        let mut e = quiet();
+        e.max_cap = 15.0;
+        let t = two(6.0, 12.0, 10.0, 100.0, 0, 0);
+        let w = run(&e, &t);
+        assert_eq!(w.reps.len(), 2);
+        assert_eq!(w.reps[0].items, vec![Item::Load(0)]);
+        assert_eq!(w.reps[1].items, vec![Item::Load(1)]);
+        assert!(w.reps.iter().all(|r| r.reason == Reason::MaxCap));
+        assert_eq!(w.top, vec![Item::Buffer(0), Item::Buffer(1)]);
+        // The cell is first chosen for the joined capacitance; the sizing is for the branch.
+        assert!((w.reps[0].target_load - 16.0).abs() < 1e-9);
+        assert!((w.reps[0].hint - 6.0).abs() < 1e-9);
+        assert!((w.reps[1].hint - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn equal_branches_give_the_right_one_the_repeater() {
+        // Equal slack: caps 10 and 10, limits 12 and 12 (slack 2 and 2, joined 20 > 12).
+        let t = two(10.0, 12.0, 10.0, 12.0, 0, 0);
+        let w = run(&quiet(), &t);
+        assert_eq!(w.reps.len(), 1);
+        assert_eq!(w.reps[0].items, vec![Item::Load(1)]);
+        // Equal caps against the cap limit.
+        let mut e = quiet();
+        e.max_cap = 15.0;
+        let t = two(10.0, 1e6, 10.0, 1e6, 0, 0);
+        assert_eq!(run(&e, &t).reps[0].items, vec![Item::Load(1)]);
+        // Equal lengths against the length limit.
+        let mut e = quiet();
+        e.max_length = 50;
+        let t = two(1.0, 1e6, 1.0, 1e6, 30, 30);
+        assert_eq!(run(&e, &t).reps[0].items, vec![Item::Load(1)]);
+    }
+
+    #[test]
+    fn a_junction_repeater_that_cannot_be_made_still_starts_the_length_again() {
+        let mut e = quiet();
+        e.max_length = 60;
+        let t = two(1.0, 1e6, 1.0, 1e6, 50, 30);
+        let w = repair(&e, &t, &mut Never).unwrap();
+        assert_eq!(w.reps.len(), 0);
+        assert_eq!(w.top, vec![Item::Load(0), Item::Load(1)]);
+        // The longer branch counts as 0 now; the other one stays 30. Caps are as they were.
+        assert_eq!(w.up.wire_len, 30);
+        assert!((w.up.cap - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_buffer_node_is_an_error() {
+        let below = load(0, pt(10, 0), 1.0, 100.0);
+        let t = node(Kind::Buffer(0, below), pt(0, 0), 0.0, 0.0);
+        assert_eq!(repair(&env(), &t, &mut Fixed(PIN)), Err(BufferInTree));
+        // Also below a wire.
+        let below = load(0, pt(10, 0), 1.0, 100.0);
+        let t = wire(pt(0, 0), node(Kind::Buffer(0, below), pt(10, 0), 0.0, 0.0));
+        assert_eq!(repair(&env(), &t, &mut Fixed(PIN)), Err(BufferInTree));
     }
 }

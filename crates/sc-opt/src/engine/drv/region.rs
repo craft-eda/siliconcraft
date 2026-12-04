@@ -7,6 +7,12 @@
 //! remainder of at least half the limit gets a repeater too, a smaller one is passed up to the
 //! enclosing part with the repeater inputs. What the driver is left with can still be above the
 //! limit; the repair of a repeater net runs again without the fanout check.
+//!
+//! The loads come in the order of the caller (`findLoads` of the published code); that order
+//! decides which loads share a group. A repeater is made through a callback that may fail. A
+//! group whose repeater fails is not cleared: it grows past the limit, is not tried again
+//! until the end of its part, and its loads stay on the driver net if the second try fails
+//! as well.
 
 use sc_core::geom::Point;
 
@@ -26,7 +32,8 @@ pub struct Repeater {
 pub struct Fanout {
     /// The repeaters in creation order (bottom up). `Item::Buffer(j)` is `repeaters[j]`.
     pub repeaters: Vec<Repeater>,
-    /// What the driver drives: loads passed up and repeaters.
+    /// What the driver drives: loads passed up, repeaters, and the loads of a group whose repeater
+    /// could not be made.
     pub top: Vec<Item>,
 }
 
@@ -44,6 +51,8 @@ struct Cx<'a> {
     drvr: Point,
     loads: &'a [Point],
     reps: Vec<Repeater>,
+    /// The loads of the last try of a group that failed: they stay on the driver net.
+    lost: Vec<Item>,
     limit: usize,
     unit: i64,
 }
@@ -98,7 +107,12 @@ impl Cx<'_> {
 
     /// `makeFanoutRepeater`: the repeater goes at the load nearest the driver (the first of
     /// equals); its input is a load of the enclosing part.
-    fn repeater(&mut self, loads: &mut Vec<Item>, inputs: &mut Vec<Item>) {
+    fn repeater(
+        &mut self,
+        loads: &mut Vec<Item>,
+        inputs: &mut Vec<Item>,
+        place: &mut impl FnMut(&Repeater) -> bool,
+    ) -> bool {
         let mut at = self.drvr;
         let mut best = i64::MAX;
         for &it in loads.iter() {
@@ -110,21 +124,26 @@ impl Cx<'_> {
                 at = p;
             }
         }
-        let j = self.reps.len();
-        self.reps.push(Repeater {
+        let rep = Repeater {
             at,
-            members: std::mem::take(loads),
-        });
-        inputs.push(Item::Buffer(j));
+            members: loads.clone(),
+        };
+        if !place(&rep) {
+            return false;
+        }
+        loads.clear();
+        inputs.push(Item::Buffer(self.reps.len()));
+        self.reps.push(rep);
+        true
     }
 
     /// `makeRegionRepeaters`.
-    fn make(&mut self, r: &mut Region) {
+    fn make(&mut self, r: &mut Region, place: &mut impl FnMut(&Repeater) -> bool) {
         if r.parts.is_empty() {
             return;
         }
         for s in &mut r.parts {
-            self.make(s);
+            self.make(s, place);
         }
         let mut inputs = Vec::new();
         let mut loads: Vec<Item> = Vec::new();
@@ -132,12 +151,14 @@ impl Cx<'_> {
             while let Some(it) = s.pins.pop() {
                 loads.push(it);
                 if loads.len() == self.limit {
-                    self.repeater(&mut loads, &mut inputs);
+                    self.repeater(&mut loads, &mut inputs, place);
                 }
             }
         }
         if !loads.is_empty() && loads.len() >= self.limit / 2 {
-            self.repeater(&mut loads, &mut inputs);
+            if !self.repeater(&mut loads, &mut inputs, place) {
+                self.lost.append(&mut loads);
+            }
         } else {
             r.pins = loads;
         }
@@ -147,9 +168,16 @@ impl Cx<'_> {
 
 /// Repairs the fanout of a driver at `drvr` with the loads at `loads` (the index is the load
 /// number of `Item::Load`) to at most `limit` per net. `unit` is the length of one micron in
-/// the units of the points: a box not wider and taller than it is not cut.
+/// the units of the points: a box that is not wider and taller than it is not cut. `place` makes
+/// the repeater of a group and returns whether it could.
 #[must_use]
-pub fn plan(drvr: Point, loads: &[Point], limit: usize, unit: i64) -> Fanout {
+pub fn plan(
+    drvr: Point,
+    loads: &[Point],
+    limit: usize,
+    unit: i64,
+    mut place: impl FnMut(&Repeater) -> bool,
+) -> Fanout {
     let all: Vec<Item> = (0..loads.len()).map(Item::Load).collect();
     if limit == 0 || loads.len() <= limit {
         return Fanout {
@@ -171,14 +199,17 @@ pub fn plan(drvr: Point, loads: &[Point], limit: usize, unit: i64) -> Fanout {
         drvr,
         loads,
         reps: Vec::new(),
+        lost: Vec::new(),
         limit,
         unit,
     };
     cx.subdivide(&mut root);
-    cx.make(&mut root);
+    cx.make(&mut root, &mut place);
+    let mut top = root.pins;
+    top.append(&mut cx.lost);
     Fanout {
         repeaters: cx.reps,
-        top: root.pins,
+        top,
     }
 }
 
@@ -190,10 +221,14 @@ mod tests {
         Point { x, y }
     }
 
+    fn ok(_: &Repeater) -> bool {
+        true
+    }
+
     #[test]
     fn a_net_within_the_limit_is_left_alone() {
         let loads = [p(0, 0), p(100, 100)];
-        let f = plan(p(0, 0), &loads, 2, 1);
+        let f = plan(p(0, 0), &loads, 2, 1, ok);
         assert_eq!(f.repeaters.len(), 0);
         assert_eq!(f.top, vec![Item::Load(0), Item::Load(1)]);
     }
@@ -202,7 +237,7 @@ mod tests {
     fn a_square_of_four_with_limit_two_gets_two_repeaters() {
         // Equal sides: the cut is across y at 50. Each half has two loads, popped from the back.
         let loads = [p(0, 0), p(100, 0), p(0, 100), p(100, 100)];
-        let f = plan(p(0, 0), &loads, 2, 1);
+        let f = plan(p(0, 0), &loads, 2, 1, ok);
         assert_eq!(
             f.repeaters,
             vec![
@@ -222,7 +257,7 @@ mod tests {
     #[test]
     fn sixteen_loads_with_limit_four_make_five_repeaters() {
         let loads: Vec<Point> = (0..16).map(|i| p(100 * (i % 4), 100 * (i / 4))).collect();
-        let f = plan(p(0, 0), &loads, 4, 1);
+        let f = plan(p(0, 0), &loads, 4, 1, ok);
         // Two cuts give four parts of four; each half forms two repeaters, and the four repeater
         // inputs of the halves form the fifth.
         assert_eq!(f.repeaters.len(), 5);
@@ -249,7 +284,7 @@ mod tests {
         // Five loads, limit 4: parts of two and three. One group of four, one load left, which
         // is below half the limit and stays on the driver, before the repeater.
         let loads = [p(0, 0), p(100, 0), p(0, 100), p(100, 100), p(50, 100)];
-        let f = plan(p(0, 0), &loads, 4, 1);
+        let f = plan(p(0, 0), &loads, 4, 1, ok);
         assert_eq!(f.repeaters.len(), 1);
         assert_eq!(f.repeaters[0].members.len(), 4);
         assert_eq!(f.top, vec![Item::Load(2), Item::Buffer(0)]);
@@ -266,7 +301,7 @@ mod tests {
             p(50, 100),
             p(50, 0),
         ];
-        let f = plan(p(0, 0), &loads, 4, 1);
+        let f = plan(p(0, 0), &loads, 4, 1, ok);
         assert_eq!(f.repeaters.len(), 2);
         assert_eq!(f.repeaters[0].members.len(), 4);
         assert_eq!(f.repeaters[1].members.len(), 2);
@@ -276,8 +311,105 @@ mod tests {
     #[test]
     fn a_box_not_larger_than_a_unit_is_not_cut() {
         let loads = [p(0, 0), p(0, 0), p(0, 0)];
-        let f = plan(p(0, 0), &loads, 2, 1);
+        let f = plan(p(0, 0), &loads, 2, 1, ok);
         assert_eq!(f.repeaters.len(), 0);
         assert_eq!(f.top.len(), 3);
+    }
+
+    #[test]
+    fn the_repeaters_of_a_grid_are_at_the_loads_nearest_the_driver() {
+        let loads: Vec<Point> = (0..16).map(|i| p(100 * (i % 4), 100 * (i / 4))).collect();
+        let f = plan(p(0, 0), &loads, 4, 1, ok);
+        let at: Vec<Point> = f.repeaters.iter().map(|r| r.at).collect();
+        // Lower half left and right part, upper half left and right part, then the four inputs:
+        // the nearest member of each part to (0, 0), the first of equals.
+        assert_eq!(
+            at,
+            vec![p(0, 0), p(200, 0), p(0, 200), p(200, 200), p(0, 0)]
+        );
+        assert_eq!(
+            f.repeaters[4].members,
+            vec![
+                Item::Buffer(1),
+                Item::Buffer(0),
+                Item::Buffer(3),
+                Item::Buffer(2)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wide_row_is_not_cut() {
+        // dy is 0: the box is not taller than the unit, whatever its width.
+        let loads: Vec<Point> = (0..6).map(|i| p(1000 * i, 0)).collect();
+        let f = plan(p(0, 0), &loads, 2, 1000, ok);
+        assert_eq!(f.repeaters.len(), 0);
+        assert_eq!(f.top.len(), 6);
+    }
+
+    #[test]
+    fn a_box_one_unit_wide_is_not_cut_and_a_wider_one_is() {
+        let loads = [p(0, 0), p(1000, 5000), p(0, 5000)];
+        let f = plan(p(0, 0), &loads, 2, 1000, ok);
+        assert_eq!(f.repeaters.len(), 0);
+        let f = plan(p(0, 0), &loads, 2, 999, ok);
+        assert_eq!(f.repeaters.len(), 2);
+    }
+
+    #[test]
+    fn a_pin_on_the_cut_goes_to_the_lower_part() {
+        // The box is 100 by 100, cut across y at 50; the load 2 is on the cut and joins the
+        // load 0 below. Limit 2: the lower part is the group [2, 0] (popped from the back).
+        let loads = [p(0, 0), p(100, 100), p(50, 50)];
+        let f = plan(p(0, 0), &loads, 2, 1, ok);
+        assert_eq!(f.repeaters[0].members, vec![Item::Load(2), Item::Load(0)]);
+        // The same across x for a wide box: the load 2 at x = 50 is on the cut.
+        let loads = [p(0, 0), p(100, 10), p(50, 5)];
+        let f = plan(p(0, 0), &loads, 2, 1, ok);
+        assert_eq!(f.repeaters[0].members, vec![Item::Load(2), Item::Load(0)]);
+    }
+
+    #[test]
+    fn a_limit_of_one_puts_every_load_behind_a_repeater() {
+        let loads = [p(0, 0), p(100, 0), p(0, 100)];
+        let f = plan(p(0, 0), &loads, 1, 1, ok);
+        // Five repeaters: the three loads, then the two inputs of the first part again, as the
+        // parts cannot reduce below one.
+        assert_eq!(f.repeaters.len(), 5);
+        assert_eq!(
+            f.top,
+            vec![Item::Buffer(2), Item::Buffer(3), Item::Buffer(4)]
+        );
+    }
+
+    #[test]
+    fn a_failed_repeater_leaves_the_group_to_grow_and_the_end_retries_it() {
+        // The square of four, limit 2: the first group fails and keeps both loads; the next
+        // two loads join it (it is never equal to the limit again); the retry at the end of
+        // the part succeeds with all four.
+        let loads = [p(0, 0), p(100, 0), p(0, 100), p(100, 100)];
+        let mut calls = 0;
+        let f = plan(p(0, 0), &loads, 2, 1, |_| {
+            calls += 1;
+            calls > 1
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(f.repeaters.len(), 1);
+        assert_eq!(
+            f.repeaters[0].members,
+            vec![Item::Load(1), Item::Load(0), Item::Load(3), Item::Load(2)]
+        );
+        assert_eq!(f.top, vec![Item::Buffer(0)]);
+    }
+
+    #[test]
+    fn a_group_that_fails_twice_stays_on_the_driver() {
+        let loads = [p(0, 0), p(100, 0), p(0, 100), p(100, 100)];
+        let f = plan(p(0, 0), &loads, 2, 1, |_| false);
+        assert_eq!(f.repeaters.len(), 0);
+        assert_eq!(
+            f.top,
+            vec![Item::Load(1), Item::Load(0), Item::Load(3), Item::Load(2)]
+        );
     }
 }

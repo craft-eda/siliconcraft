@@ -152,4 +152,17 @@ mod tests {
         assert!((wire_rc(2.0, 10.0, 5.0) - 20.0).abs() < 1e-12);
         assert!((wire_slew(2.0, 10.0, 5.0, 1.5) - 30.0).abs() < 1e-12);
     }
+
+    #[test]
+    fn the_load_at_a_slew_is_found_to_one_percent() {
+        // slew = 10 + 2 * load; limit 50 is reached at load 20; the answer is its lower end.
+        let c = load_at_slew(|l| Some(10.0 + 2.0 * l), 50.0, 2.0);
+        assert!((19.8..=20.0).contains(&c), "{c}");
+        assert!(load_at_slew(Some, 50.0, 0.0).is_infinite());
+        assert!(load_at_slew(Some, f64::INFINITY, 2.0).is_infinite());
+        // A slew below the limit at every load the search tries leaves the lower end growing.
+        assert!(load_at_slew(|_| Some(1.0), 50.0, 2.0) > 1e3);
+        // A load with no slew counts as below the limit.
+        assert!(load_at_slew(|_| None, 50.0, 2.0) > 1e3);
+    }
 }

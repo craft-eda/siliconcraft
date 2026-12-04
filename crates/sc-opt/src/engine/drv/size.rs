@@ -5,7 +5,7 @@
 //! itself included) and reads, per cell, the output slew of each arc at the present load and
 //! input slew. The choice is on those numbers only.
 
-use super::super::elmore::load_at_slew;
+use super::super::elmore::margined;
 
 /// A cell the resize may pick, with what the choice reads of it.
 #[derive(Clone, Debug, PartialEq)]
@@ -14,14 +14,9 @@ pub struct Cand {
     pub area: f64,
     /// The slew limit of the output pin of this cell in ps, none when it has none.
     pub limit: Option<f64>,
-    /// The output slew of each timing arc of the cell at the present load and input slew, in ps.
+    /// The output slew of each timing arc of every output pin of the cell (`repairDriverSlew`
+    /// checks the arcs to all outputs) at the present load and input slew, in ps.
     pub arc_slews: Vec<f64>,
-}
-
-/// `limit` less the margin `margin_pct` (`maxSlewMargined`).
-#[must_use]
-pub fn margined(limit: f64, margin_pct: f64) -> f64 {
-    limit * (1.0 - margin_pct / 100.0)
 }
 
 /// How far the worst arc of `c` is over its margined limit, in ps; 0 when it is within it or the
@@ -59,14 +54,9 @@ pub fn least_violation(cands: &[Cand], margin_pct: f64) -> Option<usize> {
     best.map(|(i, _)| i)
 }
 
-/// The load limit a driver gets from the slew left after its resize (`findSlewLoadCap`): the
-/// load at which `slew_at` reaches `limit` (already margined), for a driver of resistance
-/// `drive_res` in kOhm. The repair walks the net against it as its cap limit. A driver with no
-/// resistance has no limit.
-#[must_use]
-pub fn slew_cap_limit(slew_at: impl Fn(f64) -> Option<f64>, limit: f64, drive_res: f64) -> f64 {
-    load_at_slew(slew_at, limit, drive_res)
-}
+// The cap limit a slew left after the resize implies (`findSlewLoadCap`) is
+// `elmore::load_at_slew` on the slew of the output pin at a load; the caller passes it as
+// `wire::Env::max_cap`.
 
 #[cfg(test)]
 mod tests {
@@ -132,11 +122,11 @@ mod tests {
     }
 
     #[test]
-    fn the_slew_left_gives_the_load_where_it_reaches_the_limit() {
-        // slew = 10 + 2 * load; limit 50 is reached at load 20; the bisection is within 1 %.
-        let c = slew_cap_limit(|l| Some(10.0 + 2.0 * l), 50.0, 2.0);
-        assert!((19.8..=20.0).contains(&c), "{c}");
-        assert!(slew_cap_limit(Some, 50.0, 0.0).is_infinite());
-        assert!(slew_cap_limit(|_| Some(1.0), 50.0, 2.0) > 1e3);
+    fn a_tie_at_the_same_violation_keeps_the_first() {
+        let c = [
+            cand(5.0, Some(100.0), &[120.0]),
+            cand(2.0, Some(100.0), &[120.0]),
+        ];
+        assert_eq!(least_violation(&c, 0.0), Some(0));
     }
 }
