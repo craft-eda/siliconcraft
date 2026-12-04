@@ -113,8 +113,8 @@ fn replace_moves(f: Faults) -> Result<(), String> {
     )
 }
 
-/// The XOR branch of the removal of unread gates at open: an unread duplicate XOR that holds a
-/// role stays.
+/// An unread duplicate XOR that holds a role: the open merges it into the XOR it equals (the
+/// folding pass moves the role with the merge) and the pin is on the XOR that stays.
 fn unread_xor(f: Faults) -> Result<(), String> {
     let (mut ir, m, _, made) = module(
         |ir, m, [a, b, _]| {
@@ -125,17 +125,19 @@ fn unread_xor(f: Faults) -> Result<(), String> {
         },
         |v| v[1],
     );
-    let x2 = made[1];
+    let (x1, x2) = (made[0], made[1]);
     let (net, rep) = BitNet::open_with(&mut ir, m, &Serial, f).unwrap();
     ensure(rep.duplicates == 1, "one duplicate")?;
     ensure(
-        (rep.merged, rep.kept) == (0, 1),
-        "the pinned duplicate is kept, not merged",
+        (rep.merged, rep.kept) == (1, 0),
+        "the pinned duplicate is merged",
     )?;
+    ensure(!live(&net, x2), "the merged XOR is gone")?;
     ensure(
-        matches!(net.body().view(id(x2)), View::Xor(_)),
-        "the XOR stays",
-    )
+        net.pinned(id(x1)) && !net.pinned(id(x2)),
+        "the pin is on the XOR that stays",
+    )?;
+    ensure(net.aux().cascade_pops() == 0, "no cascade")
 }
 
 /// The XOR branch, operands: an unread XOR over one node twice (a tie) is removed and the AND it
@@ -256,16 +258,16 @@ fn replace_buffer(f: Faults) -> Result<(), String> {
 type Case = fn(Faults) -> Result<(), String>;
 
 /// The cases that rest on the guards of the delete paths.
-const GUARDED: [(&str, Case); 5] = [
+const GUARDED: [(&str, Case); 4] = [
     ("delete_node cascade", cascade),
-    ("unread xor", unread_xor),
     ("unread xor operand", unread_xor_operand),
     ("aig_cleanup", cleanup),
     ("aig_delete_rec", delete_rec),
 ];
 
 /// The cases that rest on the move of the pin by a replacement.
-const MOVES: [(&str, Case); 3] = [
+const MOVES: [(&str, Case); 4] = [
+    ("open merges a pinned duplicate", unread_xor),
     ("aig_replace merge", replace_merge),
     ("aig_replace buffer", replace_buffer),
     ("replace", replace_moves),

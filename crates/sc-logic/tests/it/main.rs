@@ -29,6 +29,7 @@ mod net;
 mod network;
 mod network_time;
 mod odd_xor;
+mod open_cost;
 mod par_sweep;
 mod parity;
 mod pins;

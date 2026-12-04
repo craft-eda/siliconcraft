@@ -1903,6 +1903,13 @@ impl<B: BorrowMut<BitIr>> BitBody<B, Readers> {
         self.fan[of as usize].push(packed);
     }
 
+    /// Keeps the entries of the list of `of` for which `keep` is true (one pass, the order of the
+    /// rest kept): the bulk drop of the readers that died.
+    #[inline]
+    pub fn reader_retain(&mut self, of: u32, keep: impl FnMut(u32) -> bool) {
+        self.fan[of as usize].retain(keep);
+    }
+
     /// Removes the first entry `packed` of `of`.
     #[inline]
     pub fn reader_remove(&mut self, of: u32, packed: u32) {

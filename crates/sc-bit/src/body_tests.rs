@@ -1499,3 +1499,25 @@ fn a_scratch_session_with_an_xor_row_keeps_its_ir() {
     assert!(!body.release_rows());
     assert!(body.ir().node_count() > BitIr::new().node_count());
 }
+
+#[test]
+fn reader_retain_keeps_the_order_of_the_entries_it_keeps_in_short_and_long_lists() {
+    let (mut ir, m, _) = small();
+    let (mut body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
+    let l = (1..body.id_bound())
+        .find(|&l| body.readers(l).len() >= 2)
+        .unwrap();
+    let before: Vec<u32> = body.readers(l).to_vec();
+    body.reader_retain(l, |e| e != before[0]);
+    assert_eq!(body.readers(l), &before[1..]);
+    // a long list (on the heap) loses the odd entries and keeps the order of the others
+    for k in 0..20 {
+        body.reader_push(l, pack_gate(100 + k));
+    }
+    let all: Vec<u32> = body.readers(l).to_vec();
+    body.reader_retain(l, |e| (e >> 1) % 2 == 0);
+    let want: Vec<u32> = all.into_iter().filter(|e| (e >> 1) % 2 == 0).collect();
+    assert_eq!(body.readers(l), want.as_slice());
+    body.reader_retain(l, |_| false);
+    assert_eq!(body.readers(l), &[] as &[u32]);
+}

@@ -63,6 +63,26 @@ impl FanList {
         s.sort_unstable_by_key(|&x| (x & 1, x >> 1));
     }
 
+    /// Keeps the entries for which `keep` is true, the order of the rest kept. One pass over the
+    /// list: the way to drop many entries of one list (the bulk edits of the open).
+    pub fn retain(&mut self, mut keep: impl FnMut(u32) -> bool) {
+        let n = self.len as usize;
+        if self.heap.is_empty() {
+            let mut w = 0;
+            for r in 0..n {
+                let x = self.inline[r];
+                if keep(x) {
+                    self.inline[w] = x;
+                    w += 1;
+                }
+            }
+            self.len = u32::try_from(w).unwrap_or(u32::MAX);
+        } else {
+            self.heap.retain(|&x| keep(x));
+            self.len = u32::try_from(self.heap.len()).unwrap_or(u32::MAX);
+        }
+    }
+
     /// Removes the first entry equal to `x`, the order of the rest kept.
     #[inline]
     pub fn remove_first(&mut self, x: u32) {

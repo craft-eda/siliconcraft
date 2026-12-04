@@ -413,6 +413,7 @@ pub trait Edit: AigOps {
         aux.stack_old.push(old);
         aux.stack_new.push(new);
         while let Some(o) = self.aux_mut().stack_old.pop() {
+            self.aux_mut().pops += 1;
             let n = self.aux_mut().stack_new.pop().unwrap_or(LocalLit::FALSE);
             if self.num_fanouts(o) == 0 {
                 delete_xor(self, o);
@@ -854,7 +855,7 @@ fn relevel_xor<S: Storage + ?Sized>(s: &mut S, fo: u32, new_node: u32, update_le
 /// Removes an XOR row that nothing reads (the one a replacement took the readers of), with the
 /// operands that lose their last reader, unless a role holds it or it waits on the replacement
 /// stacks. A node that is not an XOR gate is left.
-fn delete_xor<S: Edit + ?Sized>(s: &mut S, id: u32) {
+pub(crate) fn delete_xor<S: Edit + ?Sized>(s: &mut S, id: u32) {
     let Some(g) = s.gate_of(id) else {
         return;
     };

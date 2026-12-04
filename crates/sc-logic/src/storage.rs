@@ -165,6 +165,11 @@ pub struct Faults {
     /// [`crate::AigPackage::aig_replace`] merges a node of another region tag into the node it
     /// replaces, so the content, and the role it holds, move into the region of the old node.
     pub merge_across_tags: bool,
+    /// The open merges the ties and duplicates through the cascade of `replace`, one at a time,
+    /// not by the folding pass (`BitNet::open`): the reference of the tests.
+    pub open_by_cascade: bool,
+    /// The folding pass of the open does not fold `x & !x` (the gate stays).
+    pub open_complement_not_folded: bool,
     /// The cone walks of `Aig_NodeMffcLabel` and `Aig_NodeMffcSupp` go through a node of another
     /// region tag, as if no region held it.
     pub mffc_across_tags: bool,
@@ -197,6 +202,11 @@ pub struct Aux {
     // worklists of `replace`
     pub(crate) levels_a: Vec<Vec<Option<u32>>>,
     pub(crate) levels_b: Vec<Vec<Option<u32>>>,
+    /// The entries popped from the stacks of `replace` (the probe of the cost tests).
+    pub(crate) pops: u64,
+    /// The reader entries and rows the folding pass of the open touched, and the entries each
+    /// `fanout_remove` may scan (the probe of its cost).
+    pub(crate) open_work: u64,
     pub(crate) stack_old: Vec<u32>,
     pub(crate) stack_new: Vec<LocalLit>,
     /// The buffers waiting to be propagated (`vBufs`); empty between calls of the Aig package.
@@ -233,6 +243,8 @@ impl Default for Aux {
             mark_b: Vec::new(),
             levels_a: Vec::new(),
             levels_b: Vec::new(),
+            pops: 0,
+            open_work: 0,
             stack_old: Vec::new(),
             stack_new: Vec::new(),
             bufs: Vec::new(),
@@ -302,6 +314,18 @@ impl Aux {
     #[must_use]
     pub fn reverse_fallbacks(&self) -> u64 {
         self.reverse_fallbacks
+    }
+
+    /// The entries `replace` popped from its stacks: the work of the cascade.
+    #[must_use]
+    pub fn cascade_pops(&self) -> u64 {
+        self.pops
+    }
+
+    /// The reader entries and rows the folding pass of the open touched.
+    #[must_use]
+    pub fn open_work(&self) -> u64 {
+        self.open_work
     }
 
     /// The level of `node`.

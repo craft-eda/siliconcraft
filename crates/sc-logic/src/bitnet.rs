@@ -23,13 +23,15 @@ use std::borrow::BorrowMut;
 use sc_api::diag::Diagnostic;
 use sc_bit::fan::pack_gate;
 use sc_bit::flat::Par;
-use sc_bit::{BIT0101, BModuleId, BitBody, BitIr, Committed, State, View};
+use sc_bit::{BIT0103, BModuleId, BitBody, BitIr, Committed, Opened, State, View};
 
 use crate::algo::Edit;
 use crate::net::{Gate, Kind};
 use crate::network::{Fanouts, Hashed, LocalLit, Network, OutSlot, Reader, Readers};
 use crate::storage::{Aux, Faults, Obj, Prov, Special, Storage};
 use crate::strash::{Fold, StrashKey, fold_xor};
+
+mod fold;
 
 /// What [`BitNet::open`] did to the duplicates it found.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -83,7 +85,7 @@ impl<B: BorrowMut<BitIr>> BitNet<B> {
     /// Opens a session on module `m`, makes the levels and merges the duplicate gates.
     ///
     /// # Errors
-    /// As [`BitBody::open`], and `BIT0101` for a loop through the gates of the module.
+    /// As [`BitBody::open`], and `BIT0103` for a loop through the gates of the module.
     pub fn open<P: Par>(ir: B, m: BModuleId, par: &P) -> Result<(BitNet<B>, OpenReport), Diagnostic>
     where
         B: Sync,
@@ -175,6 +177,23 @@ impl<B: BorrowMut<BitIr>> BitNet<B> {
             duplicates: u32::try_from(opened.duplicates.len()).unwrap_or(u32::MAX),
             ..OpenReport::default()
         };
+        if opened.ties.is_empty() && opened.duplicates.is_empty() {
+            // a hashed body has nothing to merge
+        } else if net.aux.faults.open_by_cascade {
+            net.merge_by_cascade(opened, &mut report);
+        } else {
+            net.fold_open(&opened, &mut report)?;
+        }
+        net.aux.unhashed.clear();
+        Ok((net, report))
+    }
+
+    /// Merges the ties and the duplicates one at a time through the cascade of `replace` (lowest
+    /// id wins, each merge an edit). The open does not use it: the folding pass (`fold_open`)
+    /// merges any body in one pass. It stays as the reference of the tests
+    /// ([`Faults::open_by_cascade`]).
+    fn merge_by_cascade(&mut self, opened: Opened, report: &mut OpenReport) {
+        let net = self;
         // a gate over one node twice is the operand (an XOR the constant): replace it first
         for (t, lit) in opened.ties {
             if !net.is_live(t) {
@@ -216,8 +235,6 @@ impl<B: BorrowMut<BitIr>> BitNet<B> {
                 report.merged += 1;
             }
         }
-        net.aux.unhashed.clear();
-        Ok((net, report))
     }
 
     /// The gate that holds the key of the live gate `d` in the table, when it is another gate. When
@@ -333,7 +350,7 @@ impl<B: BorrowMut<BitIr>> BitNet<B> {
                         }
                         1 => {
                             return Err(Diagnostic::new(
-                                BIT0101,
+                                BIT0103,
                                 "the gates of the module make a loop".to_owned(),
                             ));
                         }
@@ -579,6 +596,8 @@ impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
 
     #[inline]
     fn fanout_remove(&mut self, of: u32, reader: Reader) {
+        // the removal scans the list: the probe of the cost tests counts the entries it may read
+        self.aux.open_work += self.body.readers(of).len() as u64;
         self.body.reader_remove(of, reader.pack());
     }
 
