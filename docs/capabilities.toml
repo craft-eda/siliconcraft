@@ -2258,9 +2258,9 @@ guide = "synthesis/datapath#final-adders"
 name = "Broad final-adder library with hybrid and compound forms"
 need = "Offer ripple, prefix (several families), carry-select, conditional-sum, Ling and hybrid final adders."
 reference = "rsz (simpler: Han-Carlson, Kogge-Stone, Brent-Kung, Sklansky)"
-status = "planned"
+status = "in-progress"
 issues = [518]
-note = "Expected impact: medium to high. Published source: Kogge and Stone 1973; Brent and Kung 1982; none for Ling or hybrid."
+note = "The stage `datapath` chooses for each adder region among Brent-Kung, Sklansky, Kogge-Stone, the points of the Harris family (Han-Carlson, Ladner-Fischer and Knowles forms), sparse trees and the minimum-size graph at a depth and fanout bound, and keeps the choice in the region record; the ripple adder can be forced and is in the bench; lowering builds Brent-Kung. Carry-select, conditional-sum, Ling and hybrid forms are not provided. Expected impact: medium to high. Published source: Kogge and Stone 1973; Brent and Kung 1982; Harris 2003; Roy et al. 2016; none for Ling or hybrid."
 
 [[capability]]
 guide = "synthesis/datapath#arithmetic-in-library-cells"

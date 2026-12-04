@@ -520,6 +520,73 @@ pub fn adder_module(
     Ok((ir, m, a, b, c, outs))
 }
 
+/// The ports of an adder module of [`adder_module`]: the operand bits, the carry-in (the
+/// constant 0 without one) and the outputs (the sums, then the carry out).
+pub struct AdderPorts<'a> {
+    /// The bits of the first operand.
+    pub a: &'a [Lit],
+    /// The bits of the second operand.
+    pub b: &'a [Lit],
+    /// The carry-in.
+    pub c: Lit,
+    /// The outputs.
+    pub outs: &'a [Lit],
+}
+
+/// The check of an adder: every output against the sum of the operands (and the carry-in), on
+/// every pattern when the module has at most 16 inputs, else on 64 words of patterns of `seed`.
+/// Returns the number of patterns.
+///
+/// # Errors
+/// `SYN0434` for the first output that is not the sum, with the operands.
+pub fn check_adder(
+    ir: &BitIr,
+    m: BModuleId,
+    ports: &AdderPorts<'_>,
+    name: &str,
+    seed: u64,
+) -> Result<u64, Diagnostic> {
+    let width = ports.a.len();
+    let cin = ports.c != Lit::FALSE;
+    let mut inputs: Vec<Lit> = Vec::with_capacity(2 * width + 1);
+    for i in 0..width {
+        inputs.push(ports.a[i]);
+        inputs.push(ports.b[i]);
+    }
+    if cin {
+        inputs.push(ports.c);
+    }
+    let mut checked = 0u64;
+    for words in patterns(inputs.len(), seed, 64) {
+        let val = simulate(ir, m, &inputs, &words);
+        let get = |l: Lit| {
+            let v = val.get(&l.node().raw()).copied().unwrap_or(0);
+            if l.is_compl() { !v } else { v }
+        };
+        for lane in 0..64 {
+            let bit = |w: u64| u128::from((w >> lane) & 1);
+            let (mut x, mut y) = (0u128, 0u128);
+            for i in 0..width {
+                x |= bit(words[2 * i]) << i;
+                y |= bit(words[2 * i + 1]) << i;
+            }
+            let z = x + y + if cin { bit(words[2 * width]) } else { 0 };
+            for (k, &o) in ports.outs.iter().enumerate() {
+                if u128::from((get(o) >> lane) & 1) != (z >> k) & 1 {
+                    return Err(Diagnostic::new(
+                        SYN0434,
+                        format!(
+                            "the {name} adder of {width} bits is not the sum at output {k} for a = {x:#x}, b = {y:#x}"
+                        ),
+                    ));
+                }
+            }
+        }
+        checked += 64;
+    }
+    Ok(checked)
+}
+
 /// The bench row of `arch` at `width` with a carry-in when `cin`, the operand bits arriving at
 /// `arrive_a` and `arrive_b` (fs, by bit) and the carry-in at 0: built in a module of its own,
 /// checked against the sum, covered for delay by `cover_region` with `run`, and with `pricing`
@@ -553,6 +620,13 @@ pub fn adder_row(
 ) -> Result<AdderRow, Diagnostic> {
     let (ir, m, a, b, c, outs) = adder_module(arch, width, cin)?;
     // The check: every output against the sum, pattern by pattern.
+    let ports = AdderPorts {
+        a: &a,
+        b: &b,
+        c,
+        outs: &outs,
+    };
+    let checked = check_adder(&ir, m, &ports, &arch.name(), seed)?;
     let mut inputs: Vec<Lit> = Vec::with_capacity(2 * width + 1);
     for i in 0..width {
         inputs.push(a[i]);
@@ -560,35 +634,6 @@ pub fn adder_row(
     }
     if cin {
         inputs.push(c);
-    }
-    let mut checked = 0u64;
-    for words in patterns(inputs.len(), seed, 64) {
-        let val = simulate(&ir, m, &inputs, &words);
-        let get = |l: Lit| {
-            let v = val.get(&l.node().raw()).copied().unwrap_or(0);
-            if l.is_compl() { !v } else { v }
-        };
-        for lane in 0..64 {
-            let bit = |w: u64| u128::from((w >> lane) & 1);
-            let (mut x, mut y) = (0u128, 0u128);
-            for i in 0..width {
-                x |= bit(words[2 * i]) << i;
-                y |= bit(words[2 * i + 1]) << i;
-            }
-            let z = x + y + if cin { bit(words[2 * width]) } else { 0 };
-            for (k, &o) in outs.iter().enumerate() {
-                if u128::from((get(o) >> lane) & 1) != (z >> k) & 1 {
-                    return Err(Diagnostic::new(
-                        SYN0434,
-                        format!(
-                            "the {} adder of {width} bits is not the sum at output {k} for a = {x:#x}, b = {y:#x}",
-                            arch.name()
-                        ),
-                    ));
-                }
-            }
-        }
-        checked += 64;
     }
     // The cover: the whole module as one region, the inputs at the profile.
     let arrivals: Vec<(Lit, Fs)> = a

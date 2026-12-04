@@ -55,6 +55,7 @@ pub mod canonicalize;
 pub mod dce;
 pub mod gvn;
 pub mod prefix;
+pub mod prefix_min;
 pub mod prefix_scan;
 pub mod progress;
 pub mod resource_share;

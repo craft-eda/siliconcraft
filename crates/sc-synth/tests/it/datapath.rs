@@ -329,6 +329,26 @@ fn the_rebuild_is_the_same_with_the_region_check_on_and_off() {
 }
 
 #[test]
+fn a_region_rebuilt_as_a_min_size_graph_keeps_the_function_and_the_regions() {
+    let bit = marked(24, &[OpKind::Add]);
+    let (sites, _) = adder_sites(&bit, &is_add);
+    for bitwise in [false, true] {
+        for fanout in [4u8, 8, 16] {
+            let arch = AdderArch::MinSize { fanout, bitwise };
+            let picks = [Pick { site: 0, arch }];
+            let mut ir = bit.clone();
+            rebuild(&mut ir, &sites, &picks, 1, true)
+                .unwrap_or_else(|d| panic!("{}: {d:?}", arch.name()));
+            assert!(
+                sc_bit::verify(&ir, &regions(1)).diags.is_empty(),
+                "{}",
+                arch.name()
+            );
+        }
+    }
+}
+
+#[test]
 fn a_kind_other_than_an_adder_is_never_a_site() {
     let bit = marked(4, &[OpKind::Add]);
     let (sites, skipped) = adder_sites(&bit, &|_| false);

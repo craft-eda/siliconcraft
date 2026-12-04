@@ -33,6 +33,7 @@
 //! gates that a sum or a carry-out reads are made. The lowering and a scratch region of a rebuild
 //! are both sinks, so an adder is built the same way in both.
 
+use crate::prefix_min::LevelRule;
 use sc_bit::Lit;
 
 /// A prefix graph over `m` positions: `combs[k]` is the cell `m + k` and combines the cell `hi`
@@ -70,6 +71,15 @@ pub enum AdderArch {
         /// The exponent of the sparseness.
         s: u8,
     },
+    /// The graph of few nodes at `ceil(log2 m)` levels in which no node is read by more than
+    /// `fanout` nodes ([`crate::prefix_min::min_size`]).
+    MinSize {
+        /// The largest number of nodes that read one node.
+        fanout: u8,
+        /// The level bound is that of the output position (`ceil(log2 (i + 1))`), not
+        /// `ceil(log2 m)` for every output.
+        bitwise: bool,
+    },
 }
 
 /// `ceil(log2 m)`, 0 for `m <= 1`.
@@ -91,8 +101,12 @@ impl AdderArch {
         AdderArch::KoggeStone,
     ];
 
-    /// Every candidate over `m` positions: the corners, then each taxonomy point and each sparse
-    /// tree whose graph is not one already in the list, in a fixed order.
+    /// The fanout bounds of the minimum-size graphs of the catalogue.
+    pub const MIN_SIZE_FANOUTS: [u8; 3] = [4, 8, 16];
+
+    /// Every candidate over `m` positions: the corners, then each taxonomy point, each sparse
+    /// tree and each minimum-size graph ([`AdderArch::MIN_SIZE_FANOUTS`], both level rules)
+    /// whose graph is not one already in the list, in a fixed order.
     #[must_use]
     pub fn catalogue(m: usize) -> Vec<AdderArch> {
         let mut out: Vec<AdderArch> = AdderArch::ALL.to_vec();
@@ -112,6 +126,11 @@ impl AdderArch {
             more.push(AdderArch::Sparse {
                 s: u8::try_from(s).unwrap_or(u8::MAX),
             });
+        }
+        for bitwise in [false, true] {
+            for fanout in AdderArch::MIN_SIZE_FANOUTS {
+                more.push(AdderArch::MinSize { fanout, bitwise });
+            }
         }
         for a in more {
             let sig = a.graph(m).signature();
@@ -187,7 +206,8 @@ impl AdderArch {
 
     /// The code the architecture is stored as in the record of a datapath region
     /// (`sc_db::ArithRecord::arch`): 0 Brent-Kung, 1 ripple, 2 Sklansky, 3 Kogge-Stone, and for a
-    /// taxonomy point `0x10000 + 256 l + f` and for a sparse tree `0x20000 + s`.
+    /// taxonomy point `0x10000 + 256 l + f`, for a sparse tree `0x20000 + s` and for a
+    /// minimum-size graph `0x30000 + 256 bitwise + fanout`.
     #[must_use]
     pub const fn code(self) -> u32 {
         match self {
@@ -197,6 +217,9 @@ impl AdderArch {
             AdderArch::KoggeStone => 3,
             AdderArch::Taxonomy { l, f } => 0x1_0000 + ((l as u32) << 8) + f as u32,
             AdderArch::Sparse { s } => 0x2_0000 + s as u32,
+            AdderArch::MinSize { fanout, bitwise } => {
+                0x3_0000 + ((bitwise as u32) << 8) + fanout as u32
+            }
         }
     }
 
@@ -204,7 +227,7 @@ impl AdderArch {
     #[must_use]
     #[allow(
         clippy::cast_possible_truncation,
-        reason = "the guard keeps both fields at most 16 and the sparse field is masked to a byte"
+        reason = "the guard keeps both fields at most 16, and the sparse field and the fanout of a minimum-size graph are masked to a byte"
     )]
     pub const fn from_code(code: u32) -> Option<AdderArch> {
         match code {
@@ -222,6 +245,12 @@ impl AdderArch {
             0x2_0000..=0x2_0010 => Some(AdderArch::Sparse {
                 s: (code & 0xff) as u8,
             }),
+            0x3_0000..=0x3_01ff if code & 0xff >= crate::prefix_min::MIN_FANOUT => {
+                Some(AdderArch::MinSize {
+                    fanout: (code & 0xff) as u8,
+                    bitwise: (code >> 8) & 1 == 1,
+                })
+            }
             _ => None,
         }
     }
@@ -236,6 +265,9 @@ impl AdderArch {
             AdderArch::KoggeStone => "kogge_stone".to_owned(),
             AdderArch::Taxonomy { l, f } => format!("tax_l{l}_f{f}"),
             AdderArch::Sparse { s } => format!("sparse{}", 1u32 << s),
+            AdderArch::MinSize { fanout, bitwise } => {
+                format!("min_size{}_f{fanout}", if bitwise { "_bw" } else { "" })
+            }
         }
     }
 
@@ -262,7 +294,9 @@ impl AdderArch {
         }
     }
 
-    /// The graph of the architecture over `m` positions.
+    /// The graph of the architecture over `m` positions. A minimum-size point whose bound is
+    /// below 2 has no graph and gives the Kogge-Stone graph; the catalogue, the codes and the
+    /// names never give such a point.
     #[must_use]
     pub fn graph(self, m: usize) -> PrefixGraph {
         match self {
@@ -272,6 +306,16 @@ impl AdderArch {
             AdderArch::KoggeStone => PrefixGraph::kogge_stone(m),
             AdderArch::Taxonomy { l, f } => PrefixGraph::taxonomy(m, u32::from(l), u32::from(f)),
             AdderArch::Sparse { s } => PrefixGraph::sparse(m, u32::from(s)),
+            AdderArch::MinSize { fanout, bitwise } => {
+                let rule = if bitwise {
+                    LevelRule::BitWise
+                } else {
+                    LevelRule::Fixed
+                };
+                // A bound below 2 has no graph; no catalogue, code or name gives one.
+                crate::prefix_min::min_size(m, u32::from(fanout), rule)
+                    .unwrap_or_else(|| PrefixGraph::kogge_stone(m))
+            }
         }
     }
 }

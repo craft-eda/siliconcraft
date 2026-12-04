@@ -466,6 +466,19 @@ impl Datapath<'_> {
             ));
         };
         let cap = usize::try_from(knobs.max_candidates).unwrap_or(8);
+        // The candidates of a width are made once for the step, not once for each region of
+        // that width: one task for each distinct width, kept by width.
+        let mut widths: Vec<usize> = sites
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| !ctl.exclude.contains(k))
+            .map(|(_, s)| s.live())
+            .collect();
+        widths.sort_unstable();
+        widths.dedup();
+        let lists =
+            sc_kernel::try_map(&widths, |_, &w| Ok(AdderArch::datapath_candidates(w, cap)))?;
+        let by_width: BTreeMap<usize, Vec<AdderArch>> = widths.into_iter().zip(lists).collect();
         let archs: Vec<Vec<AdderArch>> = sites
             .iter()
             .enumerate()
@@ -473,7 +486,7 @@ impl Datapath<'_> {
                 if ctl.exclude.contains(&k) {
                     return Vec::new();
                 }
-                let mut v = AdderArch::datapath_candidates(s.live(), cap);
+                let mut v = by_width.get(&s.live()).cloned().unwrap_or_default();
                 if let Some(a) = ctl.force.get(&k)
                     && !v.contains(a)
                 {
