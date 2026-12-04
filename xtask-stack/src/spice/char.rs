@@ -91,12 +91,25 @@ pub fn axes(lib: &PackedLib, arc: usize, out: Rf) -> Result<(Vec<f64>, Vec<f64>)
     Ok(da)
 }
 
-/// The digest of what decides a characterisation: the key, the text of the models and netlist
-/// of the cell, the text of a deck of the grid and the simulator.
+/// The version of the code that decides a characterisation (the deck, the measures, the
+/// table layout). It is part of every digest: a change of that code bumps it, so a table
+/// of the old code is never read back.
+pub const CODE_VERSION: u32 = 2;
+
+/// The digest of what decides a characterisation: the code version, the key, the text of the
+/// models and netlist of the cell, the text of a deck of the grid with every value of its two
+/// axes, and the simulator.
 #[must_use]
 pub fn digest(key: &Key, data_text: &str, deck_text: &str, simulator: &str) -> String {
     let mut h = Sha256::new();
-    for part in [key.text().as_str(), data_text, deck_text, simulator] {
+    let version = CODE_VERSION.to_string();
+    for part in [
+        version.as_str(),
+        key.text().as_str(),
+        data_text,
+        deck_text,
+        simulator,
+    ] {
         h.update((part.len() as u64).to_le_bytes());
         h.update(part.as_bytes());
     }
@@ -146,11 +159,11 @@ pub fn write(dir: &Path, digest: &str, t: &Table) -> Result<()> {
 /// # Errors
 /// The grid of `t` is not the grid of the arc.
 pub fn patch(lib: &PackedLib, arc: usize, out: Rf, t: &Table) -> Result<PackedLib> {
-    let (s, l) = axes(lib, arc, out)?;
-    if s != t.slews || l != t.loads {
+    let (slews, loads) = axes(lib, arc, out)?;
+    if slews != t.slews || loads != t.loads {
         bail!("the characterised grid is not the grid of the library");
     }
-    let mut p = lib.clone();
+    let mut patched = lib.clone();
     for (which, values) in [(0, &t.delay), (1, &t.slew)] {
         let old = if which == 0 {
             lib.arcs[arc].delay[out.idx()].clone()
@@ -158,16 +171,16 @@ pub fn patch(lib: &PackedLib, arc: usize, out: Rf, t: &Table) -> Result<PackedLi
             lib.arcs[arc].slew[out.idx()].clone()
         }
         .context("no table")?;
-        let v = u32::try_from(p.data.len()).context("the data array is too large")?;
-        p.data.extend_from_slice(values);
-        let new = TableRef { v, ..old };
+        let at = u32::try_from(patched.data.len()).context("the data array is too large")?;
+        patched.data.extend_from_slice(values);
+        let new = TableRef { v: at, ..old };
         if which == 0 {
-            p.arcs[arc].delay[out.idx()] = Some(new);
+            patched.arcs[arc].delay[out.idx()] = Some(new);
         } else {
-            p.arcs[arc].slew[out.idx()] = Some(new);
+            patched.arcs[arc].slew[out.idx()] = Some(new);
         }
     }
-    Ok(p)
+    Ok(patched)
 }
 
 #[cfg(test)]

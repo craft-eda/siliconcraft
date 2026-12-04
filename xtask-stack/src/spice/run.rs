@@ -90,11 +90,15 @@ fn par_map<T: Sync, R: Send>(
             });
         }
     });
-    out.into_inner()
+    let results: Vec<R> = out
+        .into_inner()
         .unwrap_or_default()
         .into_iter()
-        .map(|r| r.expect("every item has a result"))
-        .collect()
+        .flatten()
+        .collect();
+    // A worker that panics unwinds out of the scope above, so every item has a result.
+    assert_eq!(results.len(), items.len(), "an item has no result");
+    results
 }
 
 /// Everything a deck needs from the tools and the library.
@@ -111,16 +115,19 @@ struct Probe {
     net: super::Network,
     pin_c: Vec<f64>,
     probes: Vec<usize>,
+    /// The thresholds of the pin at each probe.
+    thr: Vec<sc_timing::delay::PinThr>,
     span_ps: f64,
 }
 
 impl Probe {
-    /// One capacitor of `load` fF, measured at the driver pin.
-    fn capacitor(load: f64, span_ps: f64) -> Probe {
+    /// One capacitor of `load` fF, measured at the driver pin with its thresholds `thr`.
+    fn capacitor(load: f64, span_ps: f64, thr: sc_timing::delay::PinThr) -> Probe {
         Probe {
             net: super::Network::capacitor(load),
             pin_c: vec![0.0],
             probes: vec![0],
+            thr: vec![thr],
             span_ps,
         }
     }
@@ -177,16 +184,12 @@ impl ArcCtx {
         slew: f64,
         probe: Probe,
     ) -> impl Fn(bool, f64) -> Deck<'a> + use<'a> {
-        let (file, pins, in_thr, out_thr) = (
-            self.file.clone(),
-            self.pins.clone(),
-            self.in_thr,
-            self.out_thr,
-        );
+        let (file, pins, in_thr) = (self.file.clone(), self.pins.clone(), self.in_thr);
         let Probe {
             net,
             pin_c,
             probes,
+            thr,
             span_ps,
         } = probe;
         let key = key.clone();
@@ -203,7 +206,7 @@ impl ArcCtx {
             out_edge: if key.out_rise { Rf::Rise } else { Rf::Fall },
             in_slew_ps: slew,
             in_thr,
-            out_thr,
+            probe_thr: thr.clone(),
             series_k: 0.0,
             net: net.clone(),
             pin_c: pin_c.clone(),
@@ -215,19 +218,31 @@ impl ArcCtx {
     }
 }
 
-/// Runs a deck; after a failure once more with the easier operating point. Returns the
-/// crossings and whether the second run was needed.
+/// The form of a deck: the options it ran with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+enum Form {
+    /// The default options of the kit.
+    Normal,
+    /// Larger `gmin` and more iterations, after a run that did not converge.
+    Relaxed,
+}
+
+/// Runs a deck in the form `start`. A run that did not converge (and only that: a run that
+/// finished without a crossing is a failure) is run once more in the relaxed form when
+/// `may_relax`. Returns the crossings and the form they come from.
 fn simulate<'a>(
     ctx: &Ctx<'_>,
     tag: &str,
     mk: &impl Fn(bool, f64) -> Deck<'a>,
     scale: f64,
-) -> Result<(Vec<Crossing>, bool)> {
-    let first = mk(false, scale);
+    start: Form,
+    may_relax: bool,
+) -> Result<(Vec<Crossing>, Form)> {
+    let first = mk(start == Form::Relaxed, scale);
     let log = deck::run(&ctx.ngspice, &ctx.dir, tag, &deck::text(&first)?)?;
     match deck::crossings(&first, &log) {
-        Ok(c) => Ok((c, false)),
-        Err(_) => {
+        Ok(c) => Ok((c, start)),
+        Err(e) if may_relax && start == Form::Normal && deck::convergence_failure(&log) => {
             let second = mk(true, scale);
             let log = deck::run(
                 &ctx.ngspice,
@@ -235,9 +250,32 @@ fn simulate<'a>(
                 &format!("{tag}r"),
                 &deck::text(&second)?,
             )?;
-            Ok((deck::crossings(&second, &log)?, true))
+            deck::crossings(&second, &log)
+                .map(|c| (c, Form::Relaxed))
+                .map_err(|e2| e2.context(format!("after the relaxed form ({e})")))
         }
+        Err(e) => Err(e),
     }
+}
+
+/// The thresholds of the pin of sink `s`: the pin of its cell, or the driver's thresholds for
+/// a port.
+fn sink_thr(
+    ctx: &Ctx<'_>,
+    lib: &PackedLib,
+    driver: sc_timing::delay::PinThr,
+    s: &super::Sink,
+) -> Result<sc_timing::delay::PinThr> {
+    if s.cell.is_empty() {
+        return Ok(driver);
+    }
+    let sid = ctx.set.cell(&s.cell).context("sink cell")?;
+    Ok(lib
+        .pins_of(sid)
+        .iter()
+        .find(|p| p.name == s.pin)
+        .context("sink pin")?
+        .thresholds)
 }
 
 /// The key of a stage.
@@ -293,22 +331,13 @@ fn ours(
         .unwrap_or(0.0);
     let mut sinks = Vec::new();
     for s in &load.net.sinks {
-        let sink_thr = if s.cell.is_empty() {
-            thr
-        } else {
-            let sid = ctx.set.cell(&s.cell).context("sink cell")?;
-            lib.pins_of(sid)
-                .iter()
-                .find(|p| p.name == s.pin)
-                .context("sink pin")?
-                .thresholds
-        };
+        let sthr = sink_thr(ctx, lib, thr, s)?;
         let r = sink_ceff(
             el[of[s.node] as usize],
             o.drv_slew,
             || Ok(Drive { rd, pi: load.pi }),
             &thr,
-            &sink_thr,
+            &sthr,
             out,
         );
         sinks.push((r.delay, r.slew));
@@ -345,7 +374,12 @@ struct Row {
     rd_kohm: f64,
     status: String,
     reason: Option<String>,
-    retried: bool,
+    /// The deck form of the run the numbers come from.
+    form: Option<Form>,
+    /// How many stages of the population the stage stands for (0: on a worst path only).
+    weight: f64,
+    /// The stage is on one of the worst paths.
+    worst: bool,
     spice_driver_delay: f64,
     spice_driver_slew: f64,
     ours_driver_delay: f64,
@@ -354,8 +388,12 @@ struct Row {
     sinks: Vec<SinkRow>,
     /// On one capacitor of the total load: SPICE delay and slew, then the table.
     cap: Option<[f64; 4]>,
-    /// The largest difference of a re-run at a tenth of the step, in ps.
+    /// The `--ratio` run failed (the stage is still ok).
+    cap_failed: bool,
+    /// The largest difference of a re-run at a tenth of the step in the same form, in ps.
     rerun_diff_ps: Option<f64>,
+    /// The re-run failed (the stage is still ok).
+    rerun_failed: bool,
 }
 
 /// The inputs of every stage run.
@@ -370,11 +408,12 @@ struct Run<'a> {
 /// Runs one stage.
 fn stage_row(
     run: &Run<'_>,
-    index: usize,
+    pick: sample::Pick,
     stage: &Stage,
     stratum: Stratum,
     load: &sample::Load,
 ) -> Row {
+    let index = pick.index;
     let mut row = Row {
         index,
         name: stage.name(),
@@ -385,7 +424,9 @@ fn stage_row(
         rd_kohm: load.rd,
         status: "failed".to_owned(),
         reason: None,
-        retried: false,
+        form: None,
+        weight: pick.weight,
+        worst: pick.worst,
         spice_driver_delay: 0.0,
         spice_driver_slew: 0.0,
         ours_driver_delay: 0.0,
@@ -393,7 +434,9 @@ fn stage_row(
         c_eff: 0.0,
         sinks: Vec::new(),
         cap: None,
+        cap_failed: false,
         rerun_diff_ps: None,
+        rerun_failed: false,
     };
     match stage_inner(run, index, stage, load, &mut row) {
         Ok(()) => "ok".clone_into(&mut row.status),
@@ -429,6 +472,10 @@ fn stage_inner(
     row.ours_driver_slew = o.driver_slew;
     let mut probes = vec![0_usize];
     probes.extend(load.net.sinks.iter().map(|s| s.node));
+    let mut probe_thr = vec![ac.out_thr];
+    for s in &load.net.sinks {
+        probe_thr.push(sink_thr(ctx, lib, ac.out_thr, s)?);
+    }
     let el_max = {
         let (tree, _) = load.net.tree(&load.pin_c)?;
         elmore(&tree).iter().copied().fold(0.0, f64::max)
@@ -445,11 +492,12 @@ fn stage_inner(
             net: load.net.clone(),
             pin_c: load.pin_c.clone(),
             probes,
+            thr: probe_thr,
             span_ps: span,
         },
     );
-    let (cs, retried) = simulate(ctx, &tag, &mk, 1.0)?;
-    row.retried = retried;
+    let (cs, form) = simulate(ctx, &tag, &mk, 1.0, Form::Normal, true)?;
+    row.form = Some(form);
     row.spice_driver_delay = cs[0].t;
     row.spice_driver_slew = cs[0].slew;
     for (i, s) in load.net.sinks.iter().enumerate() {
@@ -462,12 +510,18 @@ fn stage_inner(
         });
     }
     if sample::rerun(run.seed, index) {
-        let (fine, _) = simulate(ctx, &format!("{tag}f"), &mk, 0.1)?;
-        let mut worst = 0.0_f64;
-        for (a, b) in cs.iter().zip(&fine) {
-            worst = worst.max((a.t - b.t).abs()).max((a.slew - b.slew).abs());
+        // The same form as the run it is compared with, and no second try: a re-run that
+        // fails marks this check only.
+        match simulate(ctx, &format!("{tag}f"), &mk, 0.1, form, false) {
+            Ok((fine, _)) => {
+                let mut worst = 0.0_f64;
+                for (a, b) in cs.iter().zip(&fine) {
+                    worst = worst.max((a.t - b.t).abs()).max((a.slew - b.slew).abs());
+                }
+                row.rerun_diff_ps = Some(worst);
+            }
+            Err(_) => row.rerun_failed = true,
         }
-        row.rerun_diff_ps = Some(worst);
     }
     if run.ratio {
         let cap_net = super::Network::capacitor(load.total);
@@ -480,11 +534,16 @@ fn stage_inner(
                 net: cap_net,
                 pin_c: vec![0.0],
                 probes: vec![0],
+                thr: vec![ac.out_thr],
                 span_ps: span,
             },
         );
-        let (c, _) = simulate(ctx, &format!("{tag}c"), &mkc, 1.0)?;
-        row.cap = Some([c[0].t, c[0].slew, o.table_delay_total, o.table_slew_total]);
+        match simulate(ctx, &format!("{tag}c"), &mkc, 1.0, form, false) {
+            Ok((c, _)) => {
+                row.cap = Some([c[0].t, c[0].slew, o.table_delay_total, o.table_slew_total]);
+            }
+            Err(_) => row.cap_failed = true,
+        }
     }
     Ok(())
 }
@@ -496,6 +555,15 @@ struct CharStats {
     cached: usize,
     decks: usize,
     retried: usize,
+}
+
+/// An arc that is not in the cache: its digest, its arc context and its grid.
+struct Todo {
+    key: Key,
+    digest: String,
+    ac: ArcCtx,
+    slews: Vec<f64>,
+    loads: Vec<f64>,
 }
 
 /// The characterised tables of `keys`, from the cache or by simulating the grid of each.
@@ -510,14 +578,6 @@ fn characterise(
         ..CharStats::default()
     };
     let mut tables = BTreeMap::new();
-    // (key index, digest, arc context, grid) of what is not cached.
-    struct Todo {
-        key: Key,
-        digest: String,
-        ac: ArcCtx,
-        slews: Vec<f64>,
-        loads: Vec<f64>,
-    }
     let mut todo: Vec<Todo> = Vec::new();
     let simulator = ctx.ngspice.display().to_string();
     for key in keys {
@@ -529,12 +589,13 @@ fn characterise(
             key,
             "char".to_owned(),
             slews[0],
-            Probe::capacitor(loads[0], 100.0),
+            Probe::capacitor(loads[0], 100.0, ac.out_thr),
         )(false, 1.0);
+        // Every value of both axes is in the key, not only their number.
         let digest = char::digest(
             key,
             &ctx.pdk.data_text(&ac.file)?,
-            &format!("{}{}x{}", deck::text(&probe)?, slews.len(), loads.len()),
+            &format!("{}{slews:?}{loads:?}", deck::text(&probe)?),
             &simulator,
         );
         if let Some(t) = char::read(cache, &digest) {
@@ -571,10 +632,10 @@ fn characterise(
             &t.key,
             format!("char {} {i} {j}", t.key.text()),
             slew,
-            Probe::capacitor(load, 2.0 * at + 50.0),
+            Probe::capacitor(load, 2.0 * at + 50.0, t.ac.out_thr),
         );
-        let (c, retried) = simulate(ctx, &format!("c{n}"), &mk, 1.0)?;
-        Ok((c[0], retried))
+        let (c, form) = simulate(ctx, &format!("c{n}"), &mk, 1.0, Form::Normal, true)?;
+        Ok((c[0], form == Form::Relaxed))
     });
     let mut grids: Vec<Vec<Option<Crossing>>> = todo
         .iter()
@@ -587,7 +648,14 @@ fn characterise(
         grids[*k][i * w + j] = Some(c);
     }
     for (t, g) in todo.iter().zip(grids) {
-        let g: Vec<Crossing> = g.into_iter().map(|c| c.expect("every point ran")).collect();
+        let g: Vec<Crossing> = g.into_iter().flatten().collect();
+        // Every point of the grid ran: a failed one returned above.
+        if g.len() != t.slews.len() * t.loads.len() {
+            bail!(
+                "characterising {}: a point of the grid has no result",
+                t.key.text()
+            );
+        }
         let table = Table {
             slews: t.slews.clone(),
             loads: t.loads.clone(),
@@ -600,13 +668,23 @@ fn characterise(
     Ok((tables, stats))
 }
 
-/// The value at quantile `q` of the sorted values.
-fn quantile(sorted: &[f64], q: f64) -> f64 {
-    if sorted.is_empty() {
+/// The weighted quantile `q` of `(value, weight)` pairs: the smallest value whose cumulative
+/// weight, in ascending order of value, reaches `q` of the total weight.
+fn quantile(values: &mut [(f64, f64)], q: f64) -> f64 {
+    values.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let total: f64 = values.iter().map(|v| v.1).sum();
+    if values.is_empty() || total <= 0.0 {
         return f64::NAN;
     }
-    let i = ((sorted.len() - 1) as f64 * q).round() as usize;
-    sorted[i]
+    let target = q * total;
+    let mut acc = 0.0;
+    for &(v, w) in values.iter() {
+        acc += w;
+        if acc >= target * (1.0 - 1e-12) {
+            return v;
+        }
+    }
+    values[values.len() - 1].0
 }
 
 /// Bias (median signed relative error), p95 and p99 of the absolute relative error, p95 and p99
@@ -614,6 +692,8 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 #[derive(Default, Clone, Debug, Serialize)]
 struct Stat {
     n: usize,
+    /// The population the values stand for (the sum of their weights).
+    weight: f64,
     bias_pct: f64,
     p95_pct: f64,
     p99_pct: f64,
@@ -621,45 +701,57 @@ struct Stat {
     p99_ps: f64,
 }
 
-/// The statistics of pairs (ours, spice). The relative error is over `max(|spice|, floor)`.
-fn errors(pairs: &[(f64, f64)], floor: f64) -> Stat {
-    let mut rel: Vec<f64> = pairs
+/// The statistics of triples (ours, spice, weight). The relative error is over
+/// `max(|spice|, floor)`; every quantile is weighted.
+fn errors(triples: &[(f64, f64, f64)], floor: f64) -> Stat {
+    let mut rel: Vec<(f64, f64)> = triples
         .iter()
-        .map(|(o, s)| 100.0 * (o - s) / s.abs().max(floor))
+        .map(|&(o, s, w)| (100.0 * (o - s) / s.abs().max(floor), w))
         .collect();
-    let mut abs_rel: Vec<f64> = rel.iter().map(|r| r.abs()).collect();
-    let mut abs_ps: Vec<f64> = pairs.iter().map(|(o, s)| (o - s).abs()).collect();
-    rel.sort_by(f64::total_cmp);
-    abs_rel.sort_by(f64::total_cmp);
-    abs_ps.sort_by(f64::total_cmp);
+    let mut abs_rel: Vec<(f64, f64)> = rel.iter().map(|&(r, w)| (r.abs(), w)).collect();
+    let mut abs_ps: Vec<(f64, f64)> = triples
+        .iter()
+        .map(|&(o, s, w)| ((o - s).abs(), w))
+        .collect();
     Stat {
-        n: pairs.len(),
-        bias_pct: quantile(&rel, 0.5),
-        p95_pct: quantile(&abs_rel, 0.95),
-        p99_pct: quantile(&abs_rel, 0.99),
-        p95_ps: quantile(&abs_ps, 0.95),
-        p99_ps: quantile(&abs_ps, 0.99),
+        n: triples.len(),
+        weight: triples.iter().map(|t| t.2).sum(),
+        bias_pct: quantile(&mut rel, 0.5),
+        p95_pct: quantile(&mut abs_rel, 0.95),
+        p99_pct: quantile(&mut abs_rel, 0.99),
+        p95_ps: quantile(&mut abs_ps, 0.95),
+        p99_ps: quantile(&mut abs_ps, 0.99),
     }
 }
 
-/// The four measures of a set of rows.
-fn measures(rows: &[&Row]) -> [(&'static str, Stat); 4] {
+/// The four measures of a set of rows, each value with the weight of its row (`unweighted`
+/// gives every value the weight 1, for the worst-path stages).
+fn measures(rows: &[&Row], unweighted: bool) -> [(&'static str, Stat); 4] {
+    let w = |r: &Row| if unweighted { 1.0 } else { r.weight };
     let ok: Vec<&&Row> = rows.iter().filter(|r| r.status == "ok").collect();
-    let dd: Vec<(f64, f64)> = ok
+    let dd: Vec<(f64, f64, f64)> = ok
         .iter()
-        .map(|r| (r.ours_driver_delay, r.spice_driver_delay))
+        .map(|r| (r.ours_driver_delay, r.spice_driver_delay, w(r)))
         .collect();
-    let ds: Vec<(f64, f64)> = ok
+    let ds: Vec<(f64, f64, f64)> = ok
         .iter()
-        .map(|r| (r.ours_driver_slew, r.spice_driver_slew))
+        .map(|r| (r.ours_driver_slew, r.spice_driver_slew, w(r)))
         .collect();
-    let wd: Vec<(f64, f64)> = ok
+    let wd: Vec<(f64, f64, f64)> = ok
         .iter()
-        .flat_map(|r| r.sinks.iter().map(|s| (s.ours_delay, s.spice_delay)))
+        .flat_map(|r| {
+            r.sinks
+                .iter()
+                .map(move |s| (s.ours_delay, s.spice_delay, w(r)))
+        })
         .collect();
-    let ss: Vec<(f64, f64)> = ok
+    let ss: Vec<(f64, f64, f64)> = ok
         .iter()
-        .flat_map(|r| r.sinks.iter().map(|s| (s.ours_slew, s.spice_slew)))
+        .flat_map(|r| {
+            r.sinks
+                .iter()
+                .map(move |s| (s.ours_slew, s.spice_slew, w(r)))
+        })
         .collect();
     [
         ("driver delay", errors(&dd, 1.0)),
@@ -669,35 +761,43 @@ fn measures(rows: &[&Row]) -> [(&'static str, Stat); 4] {
     ]
 }
 
-/// The text of the tables: per class and over all, the four measures.
+/// The text of the tables: per class and over all (both weighted by the stratum of the draw,
+/// so they describe the population of stages), then the worst-path stages as their own row.
 fn report(rows: &[Row]) -> String {
     let mut s = String::new();
     let mut classes: BTreeMap<Case, Vec<&Row>> = BTreeMap::new();
-    for r in rows {
+    for r in rows.iter().filter(|r| r.weight > 0.0) {
         classes.entry(r.stratum.case).or_default().push(r);
     }
-    let all: Vec<&Row> = rows.iter().collect();
+    let all: Vec<&Row> = rows.iter().filter(|r| r.weight > 0.0).collect();
     let _ = writeln!(
         s,
         "ours against SPICE: signed bias (median), p95 and p99 of the absolute error, in percent \
-         (relative to max(SPICE, 1 ps)); p95 and p99 in ps; stages ok / sinks"
+         (relative to max(SPICE, 1 ps)); p95 and p99 in ps. Each value counts as often as the \
+         stages it stands for (stratum size over stages drawn); n is the values run, pop the \
+         population they stand for. `worst paths` is every stage on a worst path, unweighted."
     );
     let _ = writeln!(
         s,
-        "{:<14} {:<13} {:>5} {:>8} {:>8} {:>8} {:>8} {:>8}",
-        "class", "measure", "n", "bias%", "p95%", "p99%", "p95ps", "p99ps"
+        "{:<14} {:<13} {:>5} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
+        "class", "measure", "n", "pop", "bias%", "p95%", "p99%", "p95ps", "p99ps"
     );
-    let mut groups: Vec<(String, Vec<&Row>)> = classes
+    let mut groups: Vec<(String, Vec<&Row>, bool)> = classes
         .into_iter()
-        .map(|(c, v)| (format!("{c:?}"), v))
+        .map(|(c, v)| (format!("{c:?}"), v, false))
         .collect();
-    groups.push(("all".to_owned(), all));
-    for (name, set) in groups {
-        for (m, e) in measures(&set) {
+    groups.push(("all".to_owned(), all, false));
+    groups.push((
+        "worst paths".to_owned(),
+        rows.iter().filter(|r| r.worst).collect(),
+        true,
+    ));
+    for (name, set, unweighted) in groups {
+        for (m, e) in measures(&set, unweighted) {
             let _ = writeln!(
                 s,
-                "{:<14} {:<13} {:>5} {:>+8.2} {:>8.2} {:>8.2} {:>8.3} {:>8.3}",
-                name, m, e.n, e.bias_pct, e.p95_pct, e.p99_pct, e.p95_ps, e.p99_ps
+                "{:<14} {:<13} {:>5} {:>8.0} {:>+8.2} {:>8.2} {:>8.2} {:>8.3} {:>8.3}",
+                name, m, e.n, e.weight, e.bias_pct, e.p95_pct, e.p99_pct, e.p95_ps, e.p99_ps
             );
         }
     }
@@ -767,7 +867,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         std::fs::read_to_string(&spef_path).with_context(|| spef_path.display().to_string())?;
     let spef = extract::read_spef(&spef_text, &spef_path.display().to_string())?;
     let cells = extract::sink_cells(&spef);
-    let nets = extract::nets_of(&spef)?;
+    let nets = extract::nets_of_grounded(&spef)?;
     let mut by_driver: BTreeMap<String, usize> = BTreeMap::new();
     for (i, n) in nets.iter().enumerate() {
         if let Some(d) = &n.driver {
@@ -832,7 +932,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     let mut tables = BTreeMap::new();
     let mut char_stats = CharStats::default();
     if opts.mode == Mode::SelfChar {
-        let mut keys: Vec<Key> = picked.iter().map(|&i| key_of(&stages[i])).collect();
+        let mut keys: Vec<Key> = picked.iter().map(|p| key_of(&stages[p.index])).collect();
         keys.sort();
         keys.dedup();
         let (t, st) = characterise(&ctx, &keys, &char_dir, opts.jobs)?;
@@ -851,17 +951,29 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         tables: &tables,
     };
     let done = AtomicUsize::new(0);
-    let rows: Vec<Row> = par_map(&picked, opts.jobs, |_, &i| {
-        let load = loads[i].as_ref().expect("a picked stage has a load");
-        let r = stage_row(&run, i, &stages[i], strata[i].expect("stratum"), load);
+    let rows: Vec<Row> = par_map(&picked, opts.jobs, |_, p| {
+        let i = p.index;
+        // A picked stage has a stratum, which only a stage with a load has.
+        let (Some(load), Some(stratum)) = (loads[i].as_ref().ok(), strata[i]) else {
+            return None;
+        };
+        let r = stage_row(&run, *p, &stages[i], stratum, load);
         let d = done.fetch_add(1, Ordering::Relaxed) + 1;
         if d.is_multiple_of(100) {
             eprintln!("  {d} / {} stages", picked.len());
         }
-        r
-    });
+        Some(r)
+    })
+    .into_iter()
+    .flatten()
+    .collect();
     let failed: Vec<&Row> = rows.iter().filter(|r| r.status != "ok").collect();
-    let retried = rows.iter().filter(|r| r.retried).count();
+    let relaxed = rows
+        .iter()
+        .filter(|r| r.form == Some(Form::Relaxed))
+        .count();
+    let rerun_failed = rows.iter().filter(|r| r.rerun_failed).count();
+    let cap_failed = rows.iter().filter(|r| r.cap_failed).count();
     let json = serde_json::to_string_pretty(&rows)?;
     std::fs::write(out.join("rows.json"), &json)?;
     let digest = char::hex(&Sha256::digest(json.as_bytes()));
@@ -869,10 +981,13 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     let reruns: Vec<f64> = rows.iter().filter_map(|r| r.rerun_diff_ps).collect();
     let _ = writeln!(
         text,
-        "\nstages run {}, failed {}, needed the easier operating point {}",
+        "\nstages run {}, failed {}, run in the relaxed form {} (after a run that did not converge); \
+         re-runs failed {}, ratio runs failed {}",
         rows.len(),
         failed.len(),
-        retried
+        relaxed,
+        rerun_failed,
+        cap_failed
     );
     let mut why: BTreeMap<&str, usize> = BTreeMap::new();
     for r in &failed {
@@ -897,10 +1012,14 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     );
     if opts.ratio {
         let (mut d, mut s) = (Vec::new(), Vec::new());
-        for r in rows.iter().filter(|r| r.status == "ok") {
+        for r in rows.iter().filter(|r| r.status == "ok" && r.weight > 0.0) {
             if let Some([cd, cs, td, ts]) = r.cap {
-                d.push((r.ours_driver_delay / td, r.spice_driver_delay / cd));
-                s.push((r.ours_driver_slew / ts, r.spice_driver_slew / cs));
+                d.push((
+                    r.ours_driver_delay / td,
+                    r.spice_driver_delay / cd,
+                    r.weight,
+                ));
+                s.push((r.ours_driver_slew / ts, r.spice_driver_slew / cs, r.weight));
             }
         }
         let (ed, es) = (errors(&d, 1e-9), errors(&s, 1e-9));
@@ -1036,7 +1155,11 @@ fn check_cells(ctx: &Ctx<'_>, opts: &Options, char_dir: &Path) -> Result<()> {
         let n_s = s.len().min(6);
         let at = |v: &[f64], i: usize, mid: bool| -> f64 {
             let i = i.min(v.len() - 1 - usize::from(mid));
-            if mid { 0.5 * (v[i] + v[i + 1]) } else { v[i] }
+            if mid {
+                f64::midpoint(v[i], v[i + 1])
+            } else {
+                v[i]
+            }
         };
         let mut points: Vec<(f64, f64, bool)> = Vec::new();
         for si in [1, 3, 5] {
@@ -1079,9 +1202,9 @@ fn check_cells(ctx: &Ctx<'_>, opts: &Options, char_dir: &Path) -> Result<()> {
                 key,
                 format!("check {} {slew} {load}", key.text()),
                 slew,
-                Probe::capacitor(load, 2.0 * (t.delay + t.slew) + 50.0),
+                Probe::capacitor(load, 2.0 * (t.delay + t.slew) + 50.0, ac.out_thr),
             );
-            let (c, _) = simulate(ctx, &format!("k{n}"), &mk, 1.0)?;
+            let (c, _) = simulate(ctx, &format!("k{n}"), &mk, 1.0, Form::Normal, true)?;
             Ok((c[0].t, t.delay, c[0].slew, t.slew))
         },
     );
@@ -1195,21 +1318,34 @@ mod tests {
     #[test]
     fn the_error_statistics_have_a_signed_bias_and_absolute_tails() {
         // Ours 10 percent high on every value: bias +10, p95 = p99 = 10.
-        let pairs: Vec<(f64, f64)> = (1..=100)
-            .map(|i| (1.1 * f64::from(i) * 10.0, f64::from(i) * 10.0))
+        let t: Vec<(f64, f64, f64)> = (1..=100)
+            .map(|i| (1.1 * f64::from(i) * 10.0, f64::from(i) * 10.0, 1.0))
             .collect();
-        let e = errors(&pairs, 1.0);
+        let e = errors(&t, 1.0);
         assert_eq!(e.n, 100);
         assert!((e.bias_pct - 10.0).abs() < 1e-9 && (e.p95_pct - 10.0).abs() < 1e-9);
         assert!((e.p99_ps - 99.0).abs() < 1.5, "{}", e.p99_ps);
-        // Low by 2 percent for most and by 50 for one: the bias stays at the median, the p99 sees it.
-        let mut p: Vec<(f64, f64)> = (0..99).map(|_| (98.0, 100.0)).collect();
-        p.push((50.0, 100.0));
-        let e = errors(&p, 1.0);
-        assert!((e.bias_pct + 2.0).abs() < 1e-9);
-        assert!((e.p99_pct - 50.0).abs() < 1e-9 || e.p99_pct < 3.0);
         // The floor keeps a tiny reference from giving a huge relative error.
-        let e = errors(&[(1.5, 0.001)], 1.0);
+        let e = errors(&[(1.5, 0.001, 1.0)], 1.0);
         assert!((e.p95_pct - 149.9).abs() < 1e-6, "{}", e.p95_pct);
+    }
+
+    #[test]
+    fn a_value_counts_as_often_as_the_stages_it_stands_for() {
+        // 99 values 2 percent low and one value 50 percent low. Alone, the one is the top 1
+        // percent and p95 sees 2. When it stands for 50 stages it is a third of the
+        // population: p95 sees 50, and the median stays at -2.
+        let mut t: Vec<(f64, f64, f64)> = (0..99).map(|_| (98.0, 100.0, 1.0)).collect();
+        t.push((50.0, 100.0, 1.0));
+        let e = errors(&t, 1.0);
+        assert!((e.p95_pct - 2.0).abs() < 1e-9, "{}", e.p95_pct);
+        t[99].2 = 50.0;
+        let e = errors(&t, 1.0);
+        assert!((e.p95_pct - 50.0).abs() < 1e-9, "{}", e.p95_pct);
+        assert!((e.bias_pct + 2.0).abs() < 1e-9, "{}", e.bias_pct);
+        assert!((e.weight - 149.0).abs() < 1e-9);
+        // The weight 0 of a stage that is only on a worst path moves nothing.
+        t.push((1000.0, 100.0, 0.0));
+        assert_eq!(errors(&t, 1.0).p95_pct.to_bits(), e.p95_pct.to_bits());
     }
 }

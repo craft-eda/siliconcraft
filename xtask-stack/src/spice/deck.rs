@@ -51,8 +51,9 @@ pub struct Deck<'a> {
     pub in_slew_ps: f64,
     /// The thresholds of the input pin.
     pub in_thr: PinThr,
-    /// The thresholds of the output pin.
-    pub out_thr: PinThr,
+    /// The thresholds each probe is measured at: those of the pin at its node (the driver pin
+    /// for node 0, the receiver pin at a sink). One per entry of `probes`.
+    pub probe_thr: Vec<PinThr>,
     /// A resistance in series with the output in kOhm (the calibration of `bench spice`), 0 for
     /// none.
     pub series_k: f64,
@@ -66,7 +67,8 @@ pub struct Deck<'a> {
     pub span_ps: f64,
     /// The factor on the largest time step (1 for the normal run, 0.1 for the re-run).
     pub step_scale: f64,
-    /// Easier operating point: `gmin` and `rshunt` options. Used after a run failed.
+    /// The relaxed form: larger `gmin` and more iterations per operating point step. Used after
+    /// a run that did not converge.
     pub robust: bool,
 }
 
@@ -100,7 +102,9 @@ pub fn text(d: &Deck<'_>) -> Result<String> {
     s.push_str(&d.pdk.header());
     writeln!(s, ".include \"{}\"", d.cell_file.display())?;
     if d.robust {
-        s.push_str(".option gmin=1e-15 rshunt=1e8\n");
+        // The default `gmin` is 1e-12; a larger one and more iterations make the operating
+        // point easier to find.
+        s.push_str(".option gmin=1e-10 itl1=500 itl4=200\n");
     }
     writeln!(s, "VDD VPWR 0 {vdd}\nVSS VGND 0 0")?;
     writeln!(
@@ -135,15 +139,15 @@ pub fn text(d: &Deck<'_>) -> Result<String> {
         }
     }
     // The state before the edge, so that the operating point does not depend on a search.
-    let init = if d.out_edge == Rf::Rise { 0.0 } else { vdd };
-    let mut nodeset = format!(".nodeset v(drv_o)={init}");
+    let level = if d.out_edge == Rf::Rise { 0.0 } else { vdd };
+    let mut nodeset = format!(".nodeset v(drv_o)={level}");
     for n in 0..d.net.node_count {
-        write!(nodeset, " v(n{n})={init}")?;
+        write!(nodeset, " v(n{n})={level}")?;
     }
     writeln!(s, "{nodeset}")?;
-    let stop = START_PS + full + 4.0 * d.span_ps;
-    let step = max_step_ps(d.in_slew_ps, d.step_scale);
-    writeln!(s, ".tran {step}p {stop}p 0 {step}p")?;
+    let t_end = START_PS + full + 4.0 * d.span_ps;
+    let dt = max_step_ps(d.in_slew_ps, d.step_scale);
+    writeln!(s, ".tran {dt}p {t_end}p 0 {dt}p")?;
     s.push_str(".control\nrun\n");
     let i_rf = if d.in_edge == Rf::Rise {
         "rise"
@@ -162,11 +166,11 @@ pub fn text(d: &Deck<'_>) -> Result<String> {
         vdd * d.in_thr.input[ie] / 100.0
     )?;
     let oe = d.out_edge.idx();
-    for &p in &d.probes {
+    for (&p, thr) in d.probes.iter().zip(&d.probe_thr) {
         for (k, pct) in [
-            ("th", d.out_thr.output[oe]),
-            ("lo", d.out_thr.slew_lower[oe]),
-            ("hi", d.out_thr.slew_upper[oe]),
+            ("th", thr.output[oe]),
+            ("lo", thr.slew_lower[oe]),
+            ("hi", thr.slew_upper[oe]),
         ] {
             writeln!(
                 s,
@@ -186,12 +190,43 @@ pub fn parse_measures(log: &str) -> BTreeMap<String, f64> {
     for line in log.lines() {
         let mut w = line.split_whitespace();
         if let (Some(k), Some("="), Some(v)) = (w.next(), w.next(), w.next())
+            && is_measure_name(k)
             && let Ok(v) = v.parse::<f64>()
         {
             vals.insert(k.to_ascii_lowercase(), v * 1e12);
         }
     }
     vals
+}
+
+/// Whether `k` is the name of one of the measures of a deck: `tin`, or `t<node>_th`,
+/// `t<node>_lo`, `t<node>_hi`.
+fn is_measure_name(k: &str) -> bool {
+    let k = k.to_ascii_lowercase();
+    if k == "tin" {
+        return true;
+    }
+    k.strip_prefix('t').is_some_and(|r| {
+        r.split_once('_').is_some_and(|(n, w)| {
+            !n.is_empty()
+                && n.bytes().all(|b| b.is_ascii_digit())
+                && matches!(w, "th" | "lo" | "hi")
+        })
+    })
+}
+
+/// Whether the log says the run did not converge (an operating point or a time step), as
+/// against a run that finished without the crossings.
+#[must_use]
+pub fn convergence_failure(log: &str) -> bool {
+    [
+        "Timestep too small",
+        "singular matrix",
+        "no convergence in DC",
+        "Too many iterations without convergence",
+    ]
+    .iter()
+    .any(|n| log.contains(n))
 }
 
 /// Why a run gave no number, from its log, in a few words.
@@ -208,7 +243,6 @@ pub fn failure_reason(log: &str) -> String {
         ("Too many iterations without convergence", "DC iterations"),
         ("Could not find OSDI", "OSDI library not found"),
         ("pre_osdi", "OSDI library did not load"),
-        ("Error", "ngspice error"),
     ] {
         if log.contains(needle) {
             return why.to_owned();
@@ -240,11 +274,11 @@ pub fn crossings(d: &Deck<'_>, log: &str) -> Result<Vec<Crossing>> {
     let tin = get("tin")?;
     d.probes
         .iter()
-        .map(|&p| {
+        .zip(&d.probe_thr)
+        .map(|(&p, thr)| {
             Ok(Crossing {
                 t: get(&format!("t{p}_th"))? - tin,
-                slew: (get(&format!("t{p}_hi"))? - get(&format!("t{p}_lo"))?).abs()
-                    / d.out_thr.derate,
+                slew: (get(&format!("t{p}_hi"))? - get(&format!("t{p}_lo"))?).abs() / thr.derate,
             })
         })
         .collect()
@@ -299,11 +333,16 @@ mod tests {
 
     #[test]
     fn measures_come_in_ps_and_lower_case() {
-        let log = "noise\nTIN  =  1.5e-10 targ= 1\nT0_th = 2.5e-10\nx = y\n";
+        let log = "noise\nTIN  =  1.5e-10 targ= 1\nT0_th = 2.5e-10\nx = y\nvdd = 0.7\nt_th = 1\n";
         let v = parse_measures(log);
         assert!((v["tin"] - 150.0).abs() < 1e-9);
         assert!((v["t0_th"] - 250.0).abs() < 1e-9);
+        // A line that is no measure of a deck is not read, even when it looks like one.
         assert_eq!(v.len(), 2);
+        assert!(is_measure_name("t12_hi") && !is_measure_name("t12_x") && !is_measure_name("t_hi"));
+        assert!(convergence_failure("doAnalyses: TRAN: Timestep too small"));
+        assert!(!convergence_failure("ngspice stopped: time limit"));
+        assert!(!convergence_failure("no crossing"));
     }
 
     #[test]

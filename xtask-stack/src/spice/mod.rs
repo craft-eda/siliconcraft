@@ -18,19 +18,6 @@
     clippy::disallowed_methods,
     clippy::cast_precision_loss,
     clippy::too_many_lines,
-    clippy::many_single_char_names,
-    clippy::similar_names,
-    clippy::format_push_string,
-    clippy::expect_used,
-    clippy::single_match_else,
-    clippy::implicit_clone,
-    clippy::items_after_statements,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::manual_midpoint,
-    clippy::unnecessary_wraps,
-    clippy::trivially_copy_pass_by_ref,
-    clippy::doc_markdown,
     reason = "a measurement: a command line tool that runs external processes"
 )]
 
@@ -409,7 +396,7 @@ fn run_deck(
         out_edge,
         in_slew_ps: stage.in_slew_ps,
         in_thr: *thr,
-        out_thr: *thr,
+        probe_thr: vec![*thr; probes.len()],
         series_k: if let Cal::Rs(r) = cal { r } else { 0.0 },
         net: net.clone(),
         pin_c: pin_c.to_vec(),

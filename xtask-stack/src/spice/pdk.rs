@@ -4,10 +4,10 @@
 //! sky130 reads the schematic netlists and the typical models of `SC_SKY130_SPICE`
 //! (`nix/sky130-spice.nix`). ASAP7 reads the extracted netlists and the model card of
 //! `SC_ASAP7_SPICE` (`nix/asap7-spice.nix`) and converts them for ngspice: the card is a
-//! BSIM-CMG level 72 card and ngspice runs BSIM-CMG as an OSDI module of the same file, so
-//! `level = 72` cards become `bsimcmg_va` cards with the type of the transistor and the `M`
-//! instances become OSDI `N` instances, with `W` dropped (it is no instance parameter of the
-//! module).
+//! BSIM-CMG 107 level 72 card and ngspice runs BSIM-CMG as an OSDI module of the same version
+//! (the 111 module gives a weaker transistor on this card), so `level = 72` cards become
+//! `bsimcmg` cards with `devtype` and the `M` instances become OSDI `N` instances, with `W`
+//! dropped (it is no instance parameter of the module).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -215,9 +215,9 @@ fn sky130_subckt(root: &Path, cell: &str) -> Result<(PathBuf, Vec<String>)> {
     ))
 }
 
-/// The ASAP7 model card for ngspice: `level = 72` cards become `bsimcmg_va` cards with the
-/// transistor type (1 for n, -1 for p), and the `version` parameter, which the module has as a
-/// fixed value, is dropped.
+/// The ASAP7 model card for ngspice: `level = 72` cards become `bsimcmg` cards (the module of
+/// BSIM-CMG 107, the version of the card) with `devtype` (1 for n, 0 for p), and the `version`
+/// parameter, which the module has as a fixed value, is dropped.
 ///
 /// # Errors
 /// The card has no model of that form.
@@ -238,6 +238,25 @@ pub fn convert_models(card: &str) -> Result<String> {
     Ok(version.replace_all(&out, "").into_owned())
 }
 
+/// The lines of a netlist with the extractor's `$` comments removed and every continuation
+/// line (it starts with a plus sign) joined to the line before it.
+fn logical_lines(netlist: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in netlist.lines() {
+        // A dollar sign starts a comment of the extractor (coordinates).
+        let line = raw.split_once(" $").map_or(raw, |(a, _)| a);
+        if let Some(rest) = line.strip_prefix('+')
+            && let Some(last) = out.last_mut()
+        {
+            last.push(' ');
+            last.push_str(rest.trim());
+        } else {
+            out.push(line.to_owned());
+        }
+    }
+    out
+}
+
 /// The subcircuits of `cell` of an extracted ASAP7 netlist (the cell and its parasitic
 /// subcircuits `PM_<cell>%...`), converted for ngspice, and the pins of the cell.
 #[must_use]
@@ -246,7 +265,8 @@ pub fn convert_cell(netlist: &str, cell: &str) -> Option<(String, Vec<String>)> 
     let mut out = String::new();
     let mut pins = None;
     let mut on = false;
-    for line in netlist.lines() {
+    for line in logical_lines(netlist) {
+        let line = line.as_str();
         let head: Vec<&str> = line.split_whitespace().collect();
         if head
             .first()
@@ -259,8 +279,6 @@ pub fn convert_cell(netlist: &str, cell: &str) -> Option<(String, Vec<String>)> 
             }
         }
         if on {
-            // `$` starts a comment of the extractor (coordinates).
-            let line = line.split_once(" $").map_or(line, |(a, _)| a);
             if line.starts_with(['M', 'm']) {
                 // An OSDI instance is `N`; the module has no `W`.
                 let mut l = String::from("N");
@@ -290,7 +308,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_level_72_card_becomes_a_bsimcmg_va_card() {
+    fn a_level_72_card_becomes_a_bsimcmg_card() {
         let card = ".model nmos_rvt nmos level = 72 \n+version = 107   bulkmod = 1\n\
                     .model pmos_rvt pmos level = 72\n+VERSION=107 x=1\n";
         let out = convert_models(card).unwrap();
@@ -318,5 +336,24 @@ mod tests {
         assert!(text.contains("c1 1 vss 0.1f") && text.contains("PM_INVx1_ASAP7_75t_R%A"));
         assert!(!text.contains("INVx2"), "{text}");
         assert!(convert_cell(net, "NOPE").is_none());
+    }
+
+    #[test]
+    fn a_transistor_line_that_wraps_loses_its_w_too() {
+        let net = ".subckt NAND2x4_ASAP7_75t_R VSS VDD A B Y\n\
+            M0 Y A VSS VSS nmos_rvt L=2e-08 $X=0.1\n\
+            + W=8.1e-08 nfin=3 $Y=0.2\n\
+            + m=2\n\
+            M1 Y B VDD VDD pmos_rvt L=2e-08 W=1e-07 nfin=4\n.ends\n";
+        let (text, _) = convert_cell(net, "NAND2x4_ASAP7_75t_R").unwrap();
+        assert!(
+            text.contains("N0 Y A VSS VSS nmos_rvt L=2e-08 nfin=3 m=2\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("N1 Y B VDD VDD pmos_rvt L=2e-08 nfin=4\n"),
+            "{text}"
+        );
+        assert!(!text.contains("W=") && !text.contains('+'), "{text}");
     }
 }

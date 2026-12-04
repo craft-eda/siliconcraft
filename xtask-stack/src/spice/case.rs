@@ -5,6 +5,7 @@
 //! pin), run in this process with the wire estimate and unit RC of the kit, so the SPEF holds
 //! the wires the timer uses and the dump the slews it computes on them.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -51,7 +52,7 @@ pub fn write(opts: &Options) -> Result<()> {
             bail!("--propagated: the constraints name no clock with `create_clock -name`");
         }
         for c in clocks {
-            sdc.push_str(&format!("\nset_propagated_clock [get_clocks {{{c}}}]\n"));
+            let _ = writeln!(sdc, "\nset_propagated_clock [get_clocks {{{c}}}]");
         }
     }
     let sdc_path = out.join("design.sdc");

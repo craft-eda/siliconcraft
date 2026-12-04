@@ -89,6 +89,20 @@ fn node_name(node: &sc_spef::SpefNode, net: &str) -> String {
 /// # Errors
 /// A coupling capacitor: the comparison is of ground capacitance only.
 pub fn nets_of(spef: &sc_spef::Spef) -> Result<Vec<Net>> {
+    nets_with(spef, false)
+}
+
+/// [`nets_of`] with the coupling capacitors grounded: each one is a capacitor to ground, of
+/// its whole value, at its node of the net (both timers take the coupling of a net so, with no
+/// Miller factor); the partner net does the same with its end of it.
+///
+/// # Errors
+/// The file has no usable net.
+pub fn nets_of_grounded(spef: &sc_spef::Spef) -> Result<Vec<Net>> {
+    nets_with(spef, true)
+}
+
+fn nets_with(spef: &sc_spef::Spef, ground_coupling: bool) -> Result<Vec<Net>> {
     use sc_spef::{SpefConn, SpefDir};
     let mut out = Vec::with_capacity(spef.nets.len());
     for n in &spef.nets {
@@ -113,7 +127,7 @@ pub fn nets_of(spef: &sc_spef::Spef) -> Result<Vec<Net>> {
             }
         }
         for c in &n.caps {
-            if c.b.is_some() {
+            if c.b.is_some() && !ground_coupling {
                 bail!("net {}: a coupling capacitor", net.name);
             }
             net.caps.push((node_name(&c.a, &net.name), c.ff));
@@ -273,6 +287,13 @@ mod tests {
         )
         .unwrap();
         assert!(nets_of(&coupled).is_err());
+        // Grounded (the file is in pF), each net gets the whole coupling at its own node.
+        let g = nets_of_grounded(&coupled).unwrap();
+        assert_eq!(g.len(), 2);
+        assert!(
+            g.iter().all(|n| (n.total_c() - 2000.0).abs() < 1e-9),
+            "{g:?}"
+        );
     }
 
     #[test]

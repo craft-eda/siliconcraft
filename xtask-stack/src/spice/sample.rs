@@ -317,7 +317,11 @@ pub fn load(
         .arc(lib, arc, stage.in_slew_ps, total + SECANT_FF, out)
         .context("no table at the total load")?
         .delay;
-    let rd = ((d1 - d0) / SECANT_FF).abs() * (100.0 / pins[ti].thresholds.output[out.idx()]).ln();
+    let rd = rd_of_slope(
+        (d1 - d0) / SECANT_FF,
+        pins[ti].thresholds.output[out.idx()],
+        out == Rf::Rise,
+    );
     let case = class(pi, rd);
     Ok(Load {
         net,
@@ -327,6 +331,20 @@ pub fn load(
         rd,
         case,
     })
+}
+
+/// The driver resistance in kOhm from the slope of the delay over the load (ps per fF) at an
+/// output threshold of `threshold_pct` of the swing. A single pole crosses the fraction `f` of
+/// the swing at `R C ln(1 / (1 - f))`, so the slope is `R ln(1 / (1 - f))` (`f` is the
+/// threshold for a rising output and its complement for a falling one).
+#[must_use]
+pub fn rd_of_slope(slope: f64, threshold_pct: f64, rise: bool) -> f64 {
+    let f = if rise {
+        threshold_pct / 100.0
+    } else {
+        1.0 - threshold_pct / 100.0
+    };
+    slope.abs() / (1.0 / (1.0 - f)).ln()
 }
 
 /// The class of a pi behind a driver of resistance `rd`.
@@ -375,7 +393,7 @@ impl Stratum {
     /// A class that is rare and taken whole (up to [`RARE_TAKE`]): the near pole case, more
     /// than 16 sinks, the longest bucket.
     #[must_use]
-    pub fn rare(&self) -> bool {
+    pub fn rare(self) -> bool {
         self.case == Case::NearPole
             || self.fanout == 3
             || usize::from(self.length) == BUCKETS_UM.len()
@@ -387,7 +405,7 @@ pub const MIN_TAKE: usize = 5;
 /// The most stages of a rare stratum that are all taken.
 pub const RARE_TAKE: usize = 50;
 
-/// The next value of the stream of SplitMix64.
+/// The next value of the stream of `SplitMix64`.
 fn splitmix(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = *state;
@@ -396,11 +414,26 @@ fn splitmix(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// The indices to simulate: from each stratum `max(MIN_TAKE, share of n)` stages, a rare
-/// stratum up to [`RARE_TAKE`], drawn with a seeded partial shuffle, and every index in
-/// `always`. `strata[i]` is the stratum of stage `i`; the result is sorted.
+/// One stage of the sample.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pick {
+    /// The index of the stage.
+    pub index: usize,
+    /// How many stages of the population the draw stands for: the size of its stratum over the
+    /// number drawn from it. 0 for a stage that is in only because it is on a worst path.
+    pub weight: f64,
+    /// The stage is on one of the worst paths.
+    pub worst: bool,
+}
+
+/// The stages to simulate: from each stratum `max(MIN_TAKE, share of n)` stages, a rare
+/// stratum up to [`RARE_TAKE`], drawn with a seeded partial shuffle, each with the weight
+/// stratum size over stages drawn (so a rare stratum cut at the cap still counts as often as
+/// it occurs), and every index in `always` (weight 0 when the draw did not take it, so the
+/// worst-path stages never move the weighted statistics). `strata[i]` is the stratum of stage
+/// `i`; the result is sorted by index.
 #[must_use]
-pub fn pick(strata: &[Option<Stratum>], always: &[usize], n: usize, seed: u64) -> Vec<usize> {
+pub fn pick(strata: &[Option<Stratum>], always: &[usize], n: usize, seed: u64) -> Vec<Pick> {
     let mut by: BTreeMap<Stratum, Vec<usize>> = BTreeMap::new();
     for (i, s) in strata.iter().enumerate() {
         if let Some(s) = s {
@@ -408,7 +441,7 @@ pub fn pick(strata: &[Option<Stratum>], always: &[usize], n: usize, seed: u64) -
         }
     }
     let total: usize = by.values().map(Vec::len).sum();
-    let mut chosen: Vec<usize> = always.to_vec();
+    let mut chosen: BTreeMap<usize, f64> = BTreeMap::new();
     let mut state = seed;
     for (s, list) in &by {
         let share = (n * list.len()).div_ceil(total.max(1));
@@ -418,16 +451,27 @@ pub fn pick(strata: &[Option<Stratum>], always: &[usize], n: usize, seed: u64) -
             share.max(MIN_TAKE).min(list.len())
         };
         let mut l = list.clone();
-        for k in 0..take.min(l.len()) {
+        for k in 0..take {
             let rest = (l.len() - k) as u64;
             let j = k + usize::try_from(splitmix(&mut state) % rest).unwrap_or(0);
             l.swap(k, j);
         }
-        chosen.extend_from_slice(&l[..take.min(l.len())]);
+        let weight = list.len() as f64 / take as f64;
+        for &i in &l[..take] {
+            chosen.insert(i, weight);
+        }
     }
-    chosen.sort_unstable();
-    chosen.dedup();
+    for &i in always {
+        chosen.entry(i).or_insert(0.0);
+    }
     chosen
+        .into_iter()
+        .map(|(index, weight)| Pick {
+            index,
+            weight,
+            worst: always.contains(&index),
+        })
+        .collect()
 }
 
 /// The seeded decision whether stage `i` is run again at a tenth of the step: two in a hundred.
@@ -441,35 +485,56 @@ pub fn rerun(seed: u64, i: usize) -> bool {
 mod tests {
     use super::*;
 
-    fn st(case: Case, fanout: u8, length: u8) -> Option<Stratum> {
-        Some(Stratum {
+    fn st(case: Case, fanout: u8, length: u8) -> Stratum {
+        Stratum {
             case,
             fanout,
             length,
-        })
+        }
     }
 
     #[test]
     fn the_pick_is_seeded_and_covers_every_stratum() {
         let mut strata = Vec::new();
         for _ in 0..200 {
-            strata.push(st(Case::Capacitive, 0, 0));
+            strata.push(Some(st(Case::Capacitive, 0, 0)));
         }
         for _ in 0..30 {
-            strata.push(st(Case::Shield1, 1, 1));
+            strata.push(Some(st(Case::Shield1, 1, 1)));
         }
         for _ in 0..3 {
-            strata.push(st(Case::NearPole, 0, 0));
+            strata.push(Some(st(Case::NearPole, 0, 0)));
         }
+        let idx = |p: &[Pick]| p.iter().map(|x| x.index).collect::<Vec<_>>();
         let a = pick(&strata, &[], 20, 7);
         assert_eq!(a, pick(&strata, &[], 20, 7));
-        assert_ne!(a, pick(&strata, &[], 20, 8));
+        assert_ne!(idx(&a), idx(&pick(&strata, &[], 20, 8)));
         // The rare stratum is taken whole; the others at least MIN_TAKE.
-        assert_eq!(a.iter().filter(|&&i| i >= 230).count(), 3);
-        assert!(a.iter().filter(|&&i| (200..230).contains(&i)).count() >= MIN_TAKE);
-        assert!(a.iter().filter(|&&i| i < 200).count() >= MIN_TAKE);
-        // An index that must run is in the result.
-        assert!(pick(&strata, &[17], 20, 7).contains(&17));
+        let rare: Vec<&Pick> = a.iter().filter(|x| x.index >= 230).collect();
+        assert_eq!(rare.len(), 3);
+        assert!(rare.iter().all(|x| (x.weight - 1.0).abs() < 1e-12));
+        assert!(a.iter().filter(|x| (200..230).contains(&x.index)).count() >= MIN_TAKE);
+        assert!(a.iter().filter(|x| x.index < 200).count() >= MIN_TAKE);
+        // Each stratum's weights add up to its size: the sample stands for the population.
+        for (lo, hi) in [(0, 200), (200, 230), (230, 233)] {
+            let w: f64 = a
+                .iter()
+                .filter(|x| (lo..hi).contains(&x.index))
+                .map(|x| x.weight)
+                .sum();
+            assert!((w - (hi - lo) as f64).abs() < 1e-9, "{lo}..{hi}: {w}");
+        }
+        // A worst-path stage is in the result and weighs nothing unless the draw took it.
+        let w = pick(&strata, &[17], 20, 7);
+        let p = w.iter().find(|x| x.index == 17).unwrap();
+        assert!(p.worst);
+        assert_eq!(p.weight > 0.0, a.iter().any(|x| x.index == 17));
+        // A rare stratum above the cap is cut but still weighs its whole size.
+        let big: Vec<Option<Stratum>> = (0..400).map(|_| Some(st(Case::NearPole, 0, 0))).collect();
+        let b = pick(&big, &[], 10, 1);
+        assert_eq!(b.len(), RARE_TAKE);
+        let total: f64 = b.iter().map(|x| x.weight).sum();
+        assert!((total - 400.0).abs() < 1e-9);
     }
 
     fn func(n: u8, vars: [u16; 6], bits: u64) -> PinFunc {
@@ -499,6 +564,20 @@ mod tests {
         );
         // The input must be a variable of the function.
         assert!(assign(&nand, &names, 2, true, false).is_err());
+    }
+
+    #[test]
+    fn the_driver_resistance_is_the_one_of_the_rc_that_gives_the_delay() {
+        // A driver of 2 kOhm into C: the 50 percent delay is R C ln 2, the 10 percent
+        // delay of a falling output (90 percent traversed) is R C ln 10.
+        let r = 2.0_f64;
+        let delay = |c: f64, f: f64| r * c * (1.0 / (1.0 - f)).ln();
+        let slope = delay(11.0, 0.5) - delay(10.0, 0.5);
+        assert!((rd_of_slope(slope, 50.0, true) - r).abs() < 1e-12);
+        assert!((rd_of_slope(slope, 50.0, false) - r).abs() < 1e-12);
+        let slope = delay(11.0, 0.9) - delay(10.0, 0.9);
+        assert!((rd_of_slope(slope, 10.0, false) - r).abs() < 1e-12);
+        assert!((rd_of_slope(slope, 90.0, true) - r).abs() < 1e-12);
     }
 
     #[test]
