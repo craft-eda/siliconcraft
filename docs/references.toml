@@ -3704,7 +3704,17 @@ url = "http://www.si2.org/cmc"
 note = "bsimcmg.va header: released by Harshit Agarwal on 09/12/2019; project director Prof. Chenming Hu; Educational Community License, Version 2.0."
 
 [bsimcmg-107]
-authors = ["Sriramkumar V.", "Navid Paydavosi", "Juan Duarte", "Darsen Lu", "Chung-Hsun Lin", "Mohan Dunga", "Shijing Yao", "Ali Niknejad", "Chenming Hu"]
+authors = [
+  "Sriramkumar V.",
+  "Navid Paydavosi",
+  "Juan Duarte",
+  "Darsen Lu",
+  "Chung-Hsun Lin",
+  "Mohan Dunga",
+  "Shijing Yao",
+  "Ali Niknejad",
+  "Chenming Hu",
+]
 title = "BSIM-CMG 107.0.0: BSIM Common Multi-Gate Model Equations (Verilog-A)"
 publisher = "Regents of the University of California"
 year = 2013
