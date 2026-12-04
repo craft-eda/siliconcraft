@@ -16,10 +16,11 @@ use sc_timing::Scenario;
 use sc_timing::types::{El, Rf, VertexId};
 
 use super::buftree::{Bn, Kind, LoadIn, dist, from_tree};
+use super::elmore::shape_factor;
 use super::family::{Edit, Unbuffer};
 use super::moves::{MoveEnv, Target};
 use super::read::OutPin;
-use super::rebuf::{shape_factor, tree_of};
+use super::rebuf::tree_of;
 use crate::setup::FanIn;
 
 /// The fanout below which a driver may take the loads of a buffer when it has no limit
