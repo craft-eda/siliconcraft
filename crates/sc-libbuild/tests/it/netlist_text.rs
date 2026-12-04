@@ -1,6 +1,7 @@
 //! The constraint and placement lines of the netlist text (`sc.netlist 1`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use sc_core::names::NameLookup;
 use sc_libbuild::netlist_text::NetlistText;
 
 fn libs() -> std::path::PathBuf {
@@ -110,8 +111,118 @@ fn malformed_lines_are_lb0152() {
 fn unknown_names_are_lb0153() {
     let (c, m) = first_error("place nope 1 2 N\n");
     assert_eq!(c, "LB0153");
-    assert!(m.contains("`nope` is no instance of the top module"), "{m}");
+    assert!(
+        m.contains("`nope` is no instance of the design by its path from the top"),
+        "{m}"
+    );
     let (c, m) = first_error("pin nope 1 2\n");
     assert_eq!(c, "LB0153");
     assert!(m.contains("`nope` is no port of the top module"), "{m}");
+}
+
+const HIER: &str = "module sub (a, y);\n  input a;\n  output y;\n  \
+sky130_fd_sc_hd__inv_1 g0 (.A(a), .Y(y));\nendmodule\n\
+module top (a, y, z);\n  input a;\n  output y, z;\n  sub u0 (.a(a), .y(y));\n  \
+sky130_fd_sc_hd__inv_1 g1 (.A(a), .Y(z));\nendmodule\n";
+
+#[test]
+fn an_instance_below_the_top_is_placed_by_its_path() {
+    let text =
+        format!("{HEAD}wire_rc 0.002 0.15\nplace u0/g0 100 200\nplace g1 300 400 FS\n{HIER}");
+    let t = NetlistText::read(&text, "t.sn", &libs()).unwrap();
+    let p = t.print().unwrap();
+    assert!(p.contains("place u0/g0 100 200\n"), "{p}");
+    assert!(p.contains("place g1 300 400 FS\n"), "{p}");
+    let (c, m) = {
+        let text = format!("{HEAD}wire_rc 0.002 0.15\nplace u0/nope 1 2\n{HIER}");
+        let d = NetlistText::read(&text, "t.sn", &libs()).err().unwrap();
+        (d[0].code().as_str().to_owned(), d[0].message.clone())
+    };
+    assert_eq!(c, "LB0153");
+    assert!(
+        m.contains("`u0/nope` is no instance of the design by its path"),
+        "{m}"
+    );
+}
+
+#[test]
+fn a_placed_instance_of_a_module_with_two_instances_is_lb0155() {
+    let two = HIER
+        .replace(
+            "sub u0 (.a(a), .y(y));",
+            "sub u0 (.a(a), .y(y));\n  sub u1 (.a(a), .y(z));",
+        )
+        .replace("sky130_fd_sc_hd__inv_1 g1 (.A(a), .Y(z));", "");
+    let text = format!("{HEAD}wire_rc 0.002 0.15\n{two}");
+    let mut t = NetlistText::read(&text, "t.sn", &libs()).unwrap();
+    let inst = {
+        let d = t.db().snapshot().design;
+        (0..d.insts.len())
+            .map(sc_core::id::InstId::new)
+            .find(|&i| d.name(*d.insts.name.get(i.raw())) == "g0")
+            .unwrap()
+    };
+    let mut x = t.db_mut().begin();
+    x.place(
+        inst,
+        sc_core::geom::Point { x: 1, y: 2 },
+        sc_core::geom::Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = x.commit("t");
+    let e = t.print().err().unwrap();
+    assert_eq!(e.code().as_str(), "LB0155", "{e:?}");
+    assert!(
+        e.message.contains("`g0`") && e.message.contains("has no path from the top"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn an_escaped_name_with_a_slash_makes_a_path_that_two_instances_have() {
+    // `\u0/g0 ` in the top and `g0` in the module of `u0` are both `u0/g0`.
+    let text = format!(
+        "{HEAD}wire_rc 0.002 0.15\nplace u0/g0 100 200\n{}",
+        HIER.replace(
+            "sky130_fd_sc_hd__inv_1 g1 (.A(a), .Y(z));",
+            "sky130_fd_sc_hd__inv_1 \\u0/g0  (.A(a), .Y(z));"
+        )
+    );
+    let d = NetlistText::read(&text, "t.sn", &libs()).err().unwrap();
+    assert_eq!(d[0].code().as_str(), "LB0160", "{}", d[0].message);
+    assert!(d[0].message.contains("`u0/g0`"), "{}", d[0].message);
+    // Not named by a `place` line, the design reads; printing its placement is refused.
+    let text = format!(
+        "{HEAD}wire_rc 0.002 0.15\n{}",
+        HIER.replace(
+            "sky130_fd_sc_hd__inv_1 g1 (.A(a), .Y(z));",
+            "sky130_fd_sc_hd__inv_1 \\u0/g0  (.A(a), .Y(z));"
+        )
+    );
+    let mut t = NetlistText::read(&text, "t.sn", &libs()).unwrap();
+    let ids: Vec<sc_core::id::InstId> = {
+        let d = t.db().snapshot().design;
+        (0..d.insts.len())
+            .map(sc_core::id::InstId::new)
+            .filter(|&i| matches!(d.insts.master.get(i.raw()), sc_db::MasterRef::LibCell(_)))
+            .collect()
+    };
+    let mut x = t.db_mut().begin();
+    for (k, &i) in ids.iter().enumerate() {
+        x.place(
+            i,
+            sc_core::geom::Point {
+                x: i32::try_from(k).unwrap() + 1,
+                y: 2,
+            },
+            sc_core::geom::Orient::N,
+            sc_db::PlaceStatus::Placed,
+        )
+        .unwrap();
+    }
+    let _ = x.commit("t");
+    let e = t.print().err().unwrap();
+    assert_eq!(e.code().as_str(), "LB0160", "{}", e.message);
 }

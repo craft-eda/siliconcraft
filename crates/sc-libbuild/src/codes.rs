@@ -484,11 +484,11 @@ pub const LB0150: Code = Code::error("LB0150");
 pub const LB0151: Code = Code::error("LB0151");
 /// A `wire_rc`, `die`, `place` or `pin` line of a netlist text is malformed or repeated.
 pub const LB0152: Code = Code::error("LB0152");
-/// A `place` or `pin` line of a netlist text names nothing in the top module.
+/// A `place` or `pin` line of a netlist text names no instance by its path or no port of the top module.
 pub const LB0153: Code = Code::error("LB0153");
 /// A netlist text with constraints or placement has no `wire_rc` line.
 pub const LB0154: Code = Code::note("LB0154");
-/// A netlist text cannot print the placement of an instance outside the top module.
+/// A netlist text cannot print the placement of an instance that has no path from the top.
 pub const LB0155: Code = Code::error("LB0155");
 /// A macro has shapes on the layer `OVERLAP` and the technology defines no such layer (note).
 pub const LB0156: Code = Code::note("LB0156");
@@ -499,6 +499,9 @@ pub const LB0157: Code = Code::note("LB0157");
 pub const LB0158: Code = Code::error("LB0158");
 /// The Vt class labels of a build disagree with the implant layers of the cell LEF obstructions.
 pub const LB0159: Code = Code::error("LB0159");
+/// Two instances of a netlist text have one path from the top, and a `place` line or the
+/// printed placement names it.
+pub const LB0160: Code = Code::error("LB0160");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -1662,8 +1665,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: LB0153,
-        summary: "a place or pin line of a netlist text names nothing in the top module",
-        explanation: "The name of a `place` line is no instance of the top module, or the name of a `pin` line is no port of the top module (a bit of a vector port is written `a[3]`). The message names the line and the name. Nothing runs. Severity: error.",
+        summary: "a place or pin line of a netlist text names no instance by its path or no port of the top module",
+        explanation: "The name of a `place` line is no instance by its path from the top module (`g0` in the top module, `u0/g1` in the module of the instance `u0`), or the name of a `pin` line is no port of the top module (a bit of a vector port is written `a[3]`). The message names the line and the name. Nothing runs. Severity: error.",
     },
     CodeInfo {
         code: LB0154,
@@ -1672,8 +1675,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: LB0155,
-        summary: "a netlist text cannot print the placement of an instance outside the top module",
-        explanation: "The database holds a placed instance in a module other than the top module, and the text form has `place` lines for the top module only. Nothing is printed. Severity: error.",
+        summary: "a netlist text cannot print the placement of an instance that has no path from the top",
+        explanation: "The database holds a placed instance that has no path from the top: a module on the way has more than one instance, or the top does not reach it. The leaf instances of a module with more than one instance are one object for all of them, so the text form has no `place` line for them. Nothing is printed. Severity: error.",
     },
     CodeInfo {
         code: LB0156,
@@ -1694,6 +1697,11 @@ pub const CODES: &[CodeInfo] = &[
         code: LB0159,
         summary: "a Vt class label disagrees with the implant layers of its cells",
         explanation: "The cells of one declared Vt class have obstructions on different sets of implant layers (`TYPE IMPLANT` in the technology LEF), or two declared classes have cells with the same set. Cells with no implant obstruction do not count. A declared label stands for the class where the LEF has no implant layers; where it has them, both must name the same classes. The message names the classes and the layer sets. Neither source is preferred and no library is built. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0160,
+        summary: "two instances of a netlist text have the same path from the top",
+        explanation: "A `place` line names a path (`u0/g1`) that two instances of the design have, because an instance of the top is named with an escaped name that holds a `/` (`\\u0/g1 `) and the instance `g1` of the module of `u0` has the same path, or the printed placement would write one path for two placed instances. The text form names an instance by its path, so it cannot tell the two apart. Nothing runs. Rename the instance that has the `/`. Severity: error.",
     },
 ];
 

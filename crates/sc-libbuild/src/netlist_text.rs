@@ -16,7 +16,7 @@ use sc_core::id::{InstId, PortId};
 use sc_core::names::NameLookup;
 use sc_db::{Db, PlaceStatus};
 
-use crate::codes::{LB0148, LB0149, LB0150, LB0151, LB0152, LB0153, LB0154, LB0155};
+use crate::codes::{LB0148, LB0149, LB0150, LB0151, LB0152, LB0153, LB0154, LB0155, LB0160};
 
 /// The SDC commands a `sdc` line may hold: the clocks, the input and output delays and the
 /// loads of the ports. Every other command is `LB0151`.
@@ -389,6 +389,47 @@ fn port_name(d: &sc_db::Design, p: u32) -> String {
     }
 }
 
+/// The leaf instances of a design by their path from the top: `g0` in the top module, `u0/g1`
+/// in the module of the instance `u0`. A module with more than one instance has no path for
+/// what is in it (the leaf instances are one object of the database for all of them), so it
+/// and what is below it are left out.
+fn inst_paths(d: &sc_db::Design) -> Vec<(String, InstId)> {
+    let Some(top) = d.top else {
+        return Vec::new();
+    };
+    let mut uses: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut by_module: BTreeMap<u32, Vec<InstId>> = BTreeMap::new();
+    for i in 0..d.insts.len() {
+        let id = InstId::new(i);
+        if !d.insts.is_alive(id) {
+            continue;
+        }
+        by_module
+            .entry(d.insts.parent.get(i).raw())
+            .or_default()
+            .push(id);
+        if let sc_db::MasterRef::Module(m) = *d.insts.master.get(i) {
+            *uses.entry(m.raw()).or_default() += 1;
+        }
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![(top, String::new())];
+    while let Some((m, prefix)) = stack.pop() {
+        for &id in by_module.get(&m.raw()).into_iter().flatten() {
+            let path = format!("{prefix}{}", d.name(*d.insts.name.get(id.raw())));
+            match *d.insts.master.get(id.raw()) {
+                sc_db::MasterRef::Module(sub) => {
+                    if uses.get(&sub.raw()) == Some(&1) {
+                        stack.push((sub, format!("{path}/")));
+                    }
+                }
+                sc_db::MasterRef::LibCell(_) => out.push((path, id)),
+            }
+        }
+    }
+    out
+}
+
 /// Puts the constraints, the die and the placement of a text into the database.
 fn apply_extras(
     db: &mut Db,
@@ -397,13 +438,12 @@ fn apply_extras(
     notes: &mut Vec<Diagnostic>,
 ) -> Result<(), Vec<Diagnostic>> {
     let d = db.snapshot().design;
-    let mut insts: BTreeMap<String, InstId> = BTreeMap::new();
-    for i in 0..d.insts.len() {
-        let id = InstId::new(i);
-        if d.insts.is_alive(id) && Some(*d.insts.parent.get(i)) == d.top {
-            insts.insert(d.name(*d.insts.name.get(i)).to_owned(), id);
-        }
+    let all = inst_paths(&d);
+    let mut count: BTreeMap<&str, u32> = BTreeMap::new();
+    for (path, _) in &all {
+        *count.entry(path).or_default() += 1;
     }
+    let insts: BTreeMap<&str, InstId> = all.iter().map(|(p, i)| (p.as_str(), *i)).collect();
     let mut ports: BTreeMap<String, PortId> = BTreeMap::new();
     for p in 0..d.ports.len() {
         let id = PortId::new(p);
@@ -441,12 +481,26 @@ fn apply_extras(
     };
     let mut seen = BTreeSet::new();
     for p in &x.places {
-        let Some(&inst) = insts.get(&p.name) else {
+        if count.get(p.name.as_str()).is_some_and(|&n| n > 1) {
+            return Err(line_error(
+                LB0160,
+                file,
+                p.line,
+                &format!(
+                    "`{}` is the path of more than one instance (an escaped name has a `/`)",
+                    p.name
+                ),
+            ));
+        }
+        let Some(&inst) = insts.get(p.name.as_str()) else {
             return Err(line_error(
                 LB0153,
                 file,
                 p.line,
-                &format!("`{}` is no instance of the top module", p.name),
+                &format!(
+                    "`{}` is no instance of the design by its path from the top",
+                    p.name
+                ),
             ));
         };
         if !seen.insert(inst) {
@@ -623,8 +677,8 @@ impl NetlistText {
     /// now, so a pass that placed a cell shows it.
     ///
     /// # Errors
-    /// The error of the writer (`VLG02xx`), `LB0155` for a placed instance outside the top
-    /// module.
+    /// The error of the writer (`VLG02xx`), `LB0155` for a placed instance that has no path
+    /// from the top, `LB0160` for two placed instances with one path.
     pub fn print(&self) -> Result<String, Diagnostic> {
         let v = sc_io::verilog::write(&self.db.snapshot().design)?;
         let mut out = String::from("sc.netlist 1\n");
@@ -685,17 +739,33 @@ impl NetlistText {
                 );
             }
         }
+        let all = inst_paths(&d);
+        let mut seen_path: BTreeSet<&str> = BTreeSet::new();
+        let paths: BTreeMap<InstId, &str> = all.iter().map(|(p, i)| (*i, p.as_str())).collect();
         for i in 0..d.insts.len() {
             let inst = InstId::new(i);
             let status = *d.insts.status.get(i);
             if !d.insts.is_alive(inst) || status == PlaceStatus::Unplaced {
                 continue;
             }
-            let name = d.name(*d.insts.name.get(i));
-            if Some(*d.insts.parent.get(i)) != d.top {
+            let Some(name) = paths.get(&inst) else {
                 return Err(Diagnostic::new(
                     LB0155,
-                    format!("instance `{name}` is placed and is not in the top module"),
+                    format!(
+                        "instance `{}` is placed and has no path from the top: a module on the \
+                         way has more than one instance, or the top does not reach it",
+                        d.name(*d.insts.name.get(i))
+                    ),
+                ));
+            };
+            if !seen_path.insert(name) {
+                return Err(Diagnostic::new(
+                    LB0160,
+                    format!(
+                        "the placed instance `{}` has the path `{name}` of another placed \
+                         instance (an escaped name has a `/`)",
+                        d.name(*d.insts.name.get(i))
+                    ),
                 ));
             }
             let _ = writeln!(
