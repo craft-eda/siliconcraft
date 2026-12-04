@@ -24,7 +24,7 @@ use sc_steiner::{Lut, SteinerKnobs};
 use sc_timing::stage::StageCalc;
 use sc_timing::types::{El, VertexId};
 
-use super::buftree::{Asym, Drv, Env, LoadIn, Net, Size, check_tree, fd, from_tree};
+use super::buftree::{Asym, Drv, Env, LoadIn, MARGIN_PCT, Net, Size, check_tree, fd, from_tree};
 use super::elmore::{margined, shape_factor, slew_load_limit};
 use super::family::Edit;
 use super::moves::{MoveEnv, Target};
@@ -131,7 +131,8 @@ impl Sizes {
             let (b, buf) = (&cells[i], &bufs[i]);
             let op = buf.timing.out_pin;
             let drive = calc.drive_resistance_pin(b.cell, op, None);
-            let max_cap = margined(b.out_max_cap).min(slew_load_limit(calc, b, op, drive));
+            let max_cap =
+                margined(b.out_max_cap, MARGIN_PCT).min(slew_load_limit(calc, b, op, drive));
             out.sizes.push(Size {
                 id: out.sizes.len(),
                 cap: b.in_cap_ff,
@@ -292,7 +293,7 @@ pub fn generate(
         wire: sizes.wire,
         shape: shape_factor(env.libs),
         fanout_limit: nl.fanout.map_or(f64::INFINITY, |l| l.0),
-        drvr_slew_limit: margined(slew_limit),
+        drvr_slew_limit: margined(slew_limit, MARGIN_PCT),
         drvr_res: calc.drive_resistance_pin(s.cell, s.out_pin, None),
         rewrite: true,
         buf_delay: &buf_delay,

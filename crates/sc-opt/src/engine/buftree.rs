@@ -35,6 +35,8 @@ use std::rc::Rc;
 
 use sc_core::geom::Point;
 
+use super::elmore::{wire_rc, wire_slew};
+
 /// A delay in fs.
 pub type Fd = i64;
 
@@ -410,7 +412,7 @@ impl<'a> Net<'a> {
     }
 
     fn margined(x: f64) -> f64 {
-        x * (1.0 - MARGIN_PCT / 100.0)
+        super::elmore::margined(x, MARGIN_PCT)
     }
 
     fn drv(&self, rf: usize, cap: f64) -> Drv {
@@ -477,14 +479,13 @@ impl<'a> Net<'a> {
         let l = len as f64;
         let wcap = l * c;
         let wres = l * r;
-        let rc = wres * (wcap / 2.0 + p.cap);
-        let delay = fd(rc);
+        let delay = fd(wire_rc(wres, wcap, p.cap));
         Rc::new(Bn {
             kind: Kind::Wire(Rc::clone(p)),
             at: end,
             cap: p.cap + wcap,
             fanout: p.fanout,
-            max_load_slew: p.max_load_slew - rc * self.env.shape,
+            max_load_slew: p.max_load_slew - wire_slew(wres, wcap, p.cap, self.env.shape),
             area: p.area,
             slack: p.slack - delay,
             rfs: p.rfs,

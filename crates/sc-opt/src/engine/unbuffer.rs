@@ -16,7 +16,7 @@ use sc_timing::Scenario;
 use sc_timing::types::{El, Rf, VertexId};
 
 use super::buftree::{Bn, Kind, LoadIn, dist, from_tree};
-use super::elmore::shape_factor;
+use super::elmore::{shape_factor, wire_slew};
 use super::family::{Edit, Unbuffer};
 use super::moves::{MoveEnv, Target};
 use super::read::OutPin;
@@ -159,7 +159,7 @@ fn walk(n: &Tn, slew: f64, wire: (f64, f64), shape: f64, out: &mut Vec<(Load, f6
     match &n.kind {
         Tk::Load(l) => out.push((*l, slew)),
         Tk::Wire(len, ch) => {
-            let t = len * wire.0 * (ch.cap + len * wire.1 / 2.0) * shape;
+            let t = wire_slew(len * wire.0, len * wire.1, ch.cap, shape);
             walk(ch, slew + t, wire, shape, out);
         }
         Tk::Junction(a, b) => {

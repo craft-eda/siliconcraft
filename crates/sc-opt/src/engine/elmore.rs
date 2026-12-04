@@ -29,8 +29,21 @@ pub fn shape_factor(libs: &LibSet) -> f64 {
     shape_of(&libs.libs[0].library.thresholds)
 }
 
-pub(super) fn margined(x: f64) -> f64 {
-    x * (1.0 - MARGIN_PCT / 100.0)
+/// `x` less the margin `pct` in percent (`slew_margin_`, `cap_margin_`, `maxSlewMargined`).
+pub(super) fn margined(x: f64, pct: f64) -> f64 {
+    x * (1.0 - pct / 100.0)
+}
+
+/// The Elmore delay of a wire of resistance `r_w` and capacitance `c_w` into a load `cap`, in
+/// the unit of the product (kOhm times fF is ps) \[@elmore48\]: `r_w (c_w / 2 + cap)`.
+pub(super) fn wire_rc(r_w: f64, c_w: f64, cap: f64) -> f64 {
+    r_w * (c_w / 2.0 + cap)
+}
+
+/// The slew a wire adds, the Elmore delay of the wire times the shape factor `shape`
+/// (`estimateSlewsInTree`, `repairNetWire`): `shape r_w (c_w / 2 + cap)`.
+pub(super) fn wire_slew(r_w: f64, c_w: f64, cap: f64, shape: f64) -> f64 {
+    wire_rc(r_w, c_w, cap) * shape
 }
 
 /// The load a buffer can drive before its output slew passes the limit (`findBufferLoadLimit
@@ -41,8 +54,8 @@ pub(super) fn slew_load_limit(
     out_pin: u16,
     drive_res: f64,
 ) -> f64 {
-    let max_slew = margined(b.out_max_trans);
-    let in_slew = margined(b.in_max_trans);
+    let max_slew = margined(b.out_max_trans, MARGIN_PCT);
+    let in_slew = margined(b.in_max_trans, MARGIN_PCT);
     load_at_slew(
         |load| calc.gate_slew_ps(b.cell, out_pin, in_slew, load),
         max_slew,
@@ -125,5 +138,18 @@ mod tests {
         t.slew_lower_fall_pct = 10.0;
         t.slew_upper_fall_pct = 90.0;
         assert!((shape_of(&t) - 9.0_f64.ln() * 1.1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_margin_takes_its_percent_off() {
+        assert!((margined(200.0, 20.0) - 160.0).abs() < 1e-12);
+        assert_eq!(margined(200.0, 0.0), 200.0);
+    }
+
+    #[test]
+    fn a_wire_slew_is_the_shaped_elmore_delay() {
+        // 2 kOhm and 10 fF into 5 fF: 2 * (5 + 5) = 20 ps, times 1.5.
+        assert!((wire_rc(2.0, 10.0, 5.0) - 20.0).abs() < 1e-12);
+        assert!((wire_slew(2.0, 10.0, 5.0, 1.5) - 30.0).abs() < 1e-12);
     }
 }
