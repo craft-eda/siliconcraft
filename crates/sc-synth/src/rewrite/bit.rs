@@ -1,38 +1,65 @@
 //! The Bit IR as a target of the generic rewrite driver (`sc_pass::rewrite`).
 //!
-//! [`BitTarget`] rewrites one module of a [`BitIr`]. A site is a gate (`NodeId`), a window is
-//! the root with its cuts, enumerated for the sites of one wave from the current IR by the cut
-//! layer ([`enumerate_nodes`], one call per wave over the cone of its sites, bounded by
-//! [`BitCfg::depth`]), and its MFFC. A replacement is a literal. The layout is `Claims`: the
-//! read set of a window is the leaves of its cut and the write set is the root with its MFFC.
+//! [`BitTarget`] rewrites one module of a [`BitIr`] on the stored body: it opens one session
+//! ([`sc_logic::BitNet`], the stored rows with the reader lists and the table of the gates) and
+//! every edit goes through the body's own `replace` in the serial apply step, so there is no
+//! second edit path and no round-end sweep. Within a wave the edits apply in the order the
+//! driver resolves the claims: gain descending, then site. The cascade of `replace` redirects
+//! the readers, folds the gates that become constant or equal to another gate and frees the
+//! nodes that lose their last reader. The reader index is the session's fanouts, kept true by
+//! every edit, so nothing scans the module for readers. [`BitTarget::finish`] checks the loops
+//! the edits may have made, writes the session back with one parallel commit and checks the
+//! touched rows ([`BitIr::verify_rows`]).
 //!
-//! Splices do not edit the IR. A splice records the pair `(root, literal)`; at the end of the
-//! round one [`BitIr::replace_uses_many`] redirects every use and one [`BitIr::kill_nodes`]
-//! removes the freed nodes, so every window of a round, in any wave, reads the IR of the round
-//! start and the sweep removes each node once. This is sound for the replacements the driver
-//! hosts, which are node equivalences `t == r`: no live function changes at a splice.
+//! A site is an AND gate (its local id in the session; an XOR row is a leaf of the cuts, as in
+//! every port over [`sc_logic::Storage`]), a window is the root with its cuts and its MFFC, and
+//! a replacement is a literal. The cuts of a root are `sc_logic::cut::CutStore` cuts
+//! (mockturtle order) of a sparse store, made from the session as it is when the wave is
+//! prepared: the nodes `depth` levels below the root are inputs, a fanin of another region tag
+//! is a leaf (`Network::cut_tag`), so no cut crosses the boundary of an arithmetic region, and
+//! the store holds the sets of the window only. The layout is `Claims` and nothing else: the
+//! read set of a window is the leaves of its cut and the write set is the root with its MFFC,
+//! and the driver asks [`Target::closes_cycle`] before a splice. The windows of a wave are made
+//! before its splices and proposed in parallel; a splice prices its window again on the session
+//! as it is then (the root may be gone, because the cascade of an earlier splice of the wave
+//! removed it, or its MFFC may be smaller) and applies it only if the root is still a site.
+//!
+//! The next round is seeded from the dirty sites: the readers of the replaced root, every gate
+//! whose operands the cascade set (`BitBody::touched_since` of a mark taken before the splice)
+//! and the nodes that lost a reader, each with the levels above them that `BitCfg::levels`
+//! says.
 //!
 //! [`BitFold`] is the first generator, a constant fold over a cut: a root whose function over
 //! one of its cuts is a constant is replaced by the constant. It is the skeleton that the
 //! rewrite rules of the Bit optimisation plug into.
 //!
-//! Serial: the index of the readers (one pass over the module per round, `reads_of`), claim
-//! resolution, the splice records and the end-of-round sweep. Parallel: the cone walk, the
-//! cuts, the MFFC and the fold of every window (`sc_kernel::try_map`). Memory: the index (per
-//! node, the reader list), plus the cuts, windows and replacements of one wave.
+//! A kept module is refused ([`BitTarget::open`], `SYN1714`): its interface is a boundary of the
+//! hierarchy and no rewrite may change the function of its outputs by a replacement it does not
+//! prove. [`fold_constants`] checks every module against `kept` before it opens the first, so a
+//! refusal writes nothing.
+//!
+//! Serial: the open of the session (parallel inside, see `sc_bit::BitBody`), claim resolution,
+//! the splices (inherently ordered: each edit changes what the next one reads), the loop check
+//! of `finish` (bounded by the levels of the session) and the write-back (parallel inside).
+//! Parallel: the cuts, MFFCs and the fold of every window (`sc_kernel::try_map`). Memory: the
+//! session (per node of the module, see `sc_bit::BitBody`), plus the sparse cut sets, windows
+//! and replacements of one wave; nothing is sized by the design.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use sc_bit::{BModuleId, BitIr, Committed, NodeId};
 use sc_kernel::try_map;
+use sc_logic::cut::{Cut, CutOrder, CutParams, CutStore};
+use sc_logic::{BitNet, Edit, Fanouts, KernelPar, LocalLit, Network, OpenReport, Reader, Storage};
 use sc_pass::rewrite::{
     Edits, Fail, Footprint, Gain, Generator, Layout, Priority, RoundCfg, Seeding, Step, Target,
     drive, run_round,
 };
 
-use crate::map::{Cut, enumerate_nodes};
+use super::bit_loops::loops_from;
+use crate::codes::SYN1714;
 
 /// The settings of a Bit target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,8 +74,6 @@ pub struct BitCfg {
     pub mffc_limit: usize,
     /// The levels above an edit that the dirty walk covers.
     pub levels: u32,
-    /// Whether the round tracks the dirty sites (builds the reader index after the sweep).
-    pub track: bool,
 }
 
 impl Default for BitCfg {
@@ -59,20 +84,20 @@ impl Default for BitCfg {
             depth: 4,
             mffc_limit: 1024,
             levels: 2,
-            track: true,
         }
     }
 }
 
-/// One site with what a rewrite reads: see the module.
+/// One site with what a rewrite reads: see the module. Nodes are local ids of the session.
 #[derive(Debug)]
 pub struct BitWindow {
     /// The root.
-    pub root: NodeId,
+    pub root: u32,
     /// The cuts of the root without the trivial one.
     pub cuts: Vec<Cut>,
-    /// The nodes freed when the root is replaced, ascending, the root included.
-    pub mffc: Vec<NodeId>,
+    /// The nodes freed when the root is replaced, ascending, the root included, as priced when
+    /// the window was made.
+    pub mffc: Vec<u32>,
 }
 
 /// What a rewrite makes: the literal that takes the place of the root, and the cut that
@@ -80,7 +105,7 @@ pub struct BitWindow {
 #[derive(Clone, Copy, Debug)]
 pub struct BitRepl {
     /// The literal that takes the place of the root.
-    pub lit: Lit,
+    pub lit: LocalLit,
     /// The cut over which the root equals the literal.
     pub cut: Cut,
 }
@@ -89,113 +114,152 @@ pub struct BitRepl {
 #[derive(Debug)]
 pub struct BitSpliced {
     /// The root.
-    pub root: NodeId,
-    /// The gates that read the root at the start of the round.
-    pub readers: Vec<NodeId>,
-    /// The nodes freed.
-    pub mffc: Vec<NodeId>,
+    pub root: u32,
+    /// The gates whose operands the splice set, the cascade included, and the gates that read
+    /// the root before it, ascending.
+    pub rewired: Vec<u32>,
+    /// The nodes the root's MFFC held when the splice priced it again, ascending.
+    pub mffc: Vec<u32>,
     /// The nodes that lost a reader and stay: the fanins of the freed nodes outside the MFFC.
-    pub fell: Vec<NodeId>,
+    pub fell: Vec<u32>,
 }
 
-/// One module of a [`BitIr`] as the target of a round.
+/// One module of a [`BitIr`] as the target of a round: a session on the stored body.
 pub struct BitTarget<'a> {
-    ir: &'a mut BitIr,
+    net: BitNet<&'a mut BitIr>,
     module: BModuleId,
     cfg: BitCfg,
-    /// The live nodes of the module, ascending.
-    nodes: Vec<NodeId>,
-    /// For each of `nodes`: the gates that read it and the number of other reads.
-    reads: Vec<(Vec<NodeId>, u32)>,
-    fresh: bool,
-    pending: Vec<(Lit, Lit)>,
-    freed: Vec<u32>,
+    opened: OpenReport,
+}
+
+/// The refusal of a kept module.
+fn refuse_kept(ir: &BitIr, module: BModuleId, kept: &[BModuleId]) -> Result<(), Fail> {
+    if kept.contains(&module) {
+        return Err(vec![Diagnostic::new(
+            SYN1714,
+            format!(
+                "module `{}` is a kept module and the Bit target does not rewrite it",
+                ir.module_name(module)
+            ),
+        )]);
+    }
+    Ok(())
 }
 
 impl<'a> BitTarget<'a> {
-    /// The target of `module` of `ir`.
-    #[must_use]
-    pub fn new(ir: &'a mut BitIr, module: BModuleId, cfg: BitCfg) -> BitTarget<'a> {
-        BitTarget {
-            ir,
+    /// Opens the session on `module` of `ir`. `kept` are the modules that are kept boundaries.
+    ///
+    /// # Errors
+    /// `SYN1714` for a kept module; the errors of the open of the session.
+    pub fn open(
+        ir: &'a mut BitIr,
+        module: BModuleId,
+        cfg: BitCfg,
+        kept: &[BModuleId],
+    ) -> Result<BitTarget<'a>, Fail> {
+        refuse_kept(ir, module, kept)?;
+        let (net, opened) = BitNet::open(ir, module, &KernelPar).map_err(|d| vec![d])?;
+        Ok(BitTarget {
+            net,
             module,
             cfg,
-            nodes: Vec::new(),
-            reads: Vec::new(),
-            fresh: false,
-            pending: Vec::new(),
-            freed: Vec::new(),
-        }
-    }
-
-    /// The IR.
-    #[must_use]
-    pub fn ir(&self) -> &BitIr {
-        self.ir
-    }
-
-    /// Builds the index of the readers from the IR as it is.
-    fn refresh(&mut self) {
-        self.nodes = self.ir.nodes_of(self.module);
-        self.reads = self.ir.reads_of(&self.nodes);
-        self.fresh = true;
-    }
-
-    fn at(&self, n: NodeId) -> Option<usize> {
-        self.nodes.binary_search(&n).ok()
-    }
-
-    fn is_gate(&self, n: NodeId) -> bool {
-        n.raw() != 0
-            && self.ir.is_alive(n)
-            && self.ir.node_module(n) == Some(self.module)
-            && matches!(self.ir.node_kind(n), NodeKind::And | NodeKind::Xor)
-    }
-
-    /// The reads of `n`: the gates and the other reads.
-    fn refs(&self, n: NodeId) -> u32 {
-        self.at(n).map_or(0, |i| {
-            u32::try_from(self.reads[i].0.len())
-                .unwrap_or(u32::MAX)
-                .saturating_add(self.reads[i].1)
+            opened,
         })
     }
 
-    /// The gates of the cone of `root` up to `depth` levels, the root included.
-    fn cone(&self, root: NodeId) -> Vec<NodeId> {
-        let mut seen: Vec<NodeId> = vec![root];
-        let mut frontier = vec![root];
-        for _ in 0..self.cfg.depth {
-            let mut next = Vec::new();
-            for &n in &frontier {
-                for l in self.ir.fanins(n) {
-                    let f = l.node();
-                    if self.is_gate(f) && !seen.contains(&f) {
-                        seen.push(f);
-                        next.push(f);
-                    }
-                }
-            }
-            if next.is_empty() {
-                break;
-            }
-            frontier = next;
-        }
-        seen
+    /// The session.
+    #[must_use]
+    pub fn net(&self) -> &BitNet<&'a mut BitIr> {
+        &self.net
     }
 
-    /// The MFFC of `root` on the reference counts of the round start, `None` above the limit.
-    fn mffc(&self, root: NodeId) -> Option<Vec<NodeId>> {
-        let mut local: BTreeMap<u32, u32> = BTreeMap::new();
+    /// What the open did to the duplicates and the gates with equal operands it found.
+    #[must_use]
+    pub fn opened(&self) -> OpenReport {
+        self.opened
+    }
+
+    /// The session, to change: for the tests of the checks at commit.
+    #[cfg(feature = "testing")]
+    pub fn net_mut(&mut self) -> &mut BitNet<&'a mut BitIr> {
+        &mut self.net
+    }
+
+    /// Checks the loops the edits may have made (a walk from every gate whose operands were
+    /// set, bounded by the levels of the session), writes the session back with one parallel
+    /// commit, then checks the touched rows ([`BitIr::verify_rows`]). The gates made in the
+    /// session have no row before the commit and are not checked after it (the rules of the
+    /// hosted generators make none). Returns what the commit wrote: the roles of the arithmetic
+    /// regions that moved or were dropped are in it.
+    ///
+    /// # Errors
+    /// The `BIT0103` diagnostics of a loop, with nothing written; the error of the commit; or
+    /// the diagnostics of the check of the rows, after the commit (the caller, the runner of a
+    /// pass, restores its input).
+    pub fn finish(self) -> Result<Committed, Fail> {
+        let touched = self.net.body().touched_since(0);
+        let loops = loops_from(&self.net, self.module, &touched);
+        if !loops.is_empty() {
+            return Err(loops);
+        }
+        let rows: Vec<NodeId> = self
+            .net
+            .body()
+            .touched_row_ids()
+            .into_iter()
+            .map(NodeId::new)
+            .collect();
+        let module = self.module;
+        let (ir, committed) = self.net.commit_with(&KernelPar).map_err(|d| vec![d])?;
+        let found = ir.verify_rows(module, &rows);
+        if found.is_empty() {
+            Ok(committed)
+        } else {
+            Err(found)
+        }
+    }
+
+    /// Whether `n` is a live AND gate that a role does not hold.
+    fn is_site(&self, n: u32) -> bool {
+        n != 0 && self.net.cut_gate(n).is_some() && !self.net.pinned(n)
+    }
+
+    /// The reads of `n`: its readers, gates and slots, and one for a role that holds it.
+    fn refs(&self, n: u32) -> usize {
+        self.net.num_fanouts(n) + usize::from(self.net.pinned(n))
+    }
+
+    /// The live gates that read `n`, ascending.
+    fn gate_readers(&self, n: u32) -> Vec<u32> {
+        let mut v: Vec<u32> = self
+            .net
+            .fanouts(n)
+            .iter()
+            .filter_map(|r| match r {
+                Reader::Gate(g) => Some(g),
+                Reader::Out(_) => None,
+            })
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// The MFFC of `root` on the reference counts of the session as it is, `None` above the
+    /// limit.
+    fn mffc(&self, root: u32) -> Option<Vec<u32>> {
+        let net = &self.net;
+        let mut local: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
         let mut out = vec![root];
         let mut stack = vec![root];
         while let Some(n) = stack.pop() {
-            for l in self.ir.fanins(n) {
+            let Some(g) = net.gate_of(n) else { continue };
+            for l in g.fanins {
                 let f = l.node();
-                if !self.is_gate(f) {
+                if f == 0 || net.gate_of(f).is_none() || net.pinned(f) {
                     continue;
                 }
-                let c = local.entry(f.raw()).or_insert_with(|| self.refs(f));
+                let c = local.entry(f).or_insert_with(|| self.refs(f));
                 *c = c.saturating_sub(1);
                 if *c == 0 {
                     out.push(f);
@@ -210,37 +274,120 @@ impl<'a> BitTarget<'a> {
         out.dedup();
         Some(out)
     }
+
+    /// Whether replacing `root` by `lit` closes a loop: `root` is in the fanin cone of the node
+    /// of `lit`, so the readers of `root` would read their own fanin. Levels strictly fall along
+    /// a fanin edge, so the walk follows only the nodes above the level of `root` and stops at
+    /// the others, which cannot reach it: its cost is the part of the cone of `lit` between the
+    /// two levels, never the whole cone, and needs no cutoff. The cascade of `replace` does not
+    /// end on a loop, so no replacement is made before this answers `false`. The visits go to
+    /// the probes of the IR.
+    fn closes_loop(&self, root: u32, lit: LocalLit) -> bool {
+        let floor = self.net.level(root);
+        let mut seen: BTreeSet<u32> = BTreeSet::new();
+        let mut stack = vec![lit.node()];
+        let mut found = false;
+        while let Some(n) = stack.pop() {
+            if n == root {
+                found = true;
+                break;
+            }
+            if n == 0 || self.net.level(n) <= floor || !seen.insert(n) {
+                continue;
+            }
+            if let Some(g) = self.net.gate_of(n) {
+                stack.extend(g.fanins.iter().map(|l| l.node()));
+            }
+        }
+        self.net.body().ir().note_visits(seen.len() as u64);
+        found
+    }
+
+    /// The fanins of the nodes of `mffc` that are not in it, ascending.
+    fn fell(&self, mffc: &[u32]) -> Vec<u32> {
+        let mut fell: Vec<u32> = Vec::new();
+        for &n in mffc {
+            if let Some(g) = self.net.gate_of(n) {
+                for l in g.fanins {
+                    let f = l.node();
+                    if f != 0 && mffc.binary_search(&f).is_err() {
+                        fell.push(f);
+                    }
+                }
+            }
+        }
+        fell.sort_unstable();
+        fell.dedup();
+        fell
+    }
+}
+
+/// The mask of the truth table of a cut of `size` leaves.
+fn row_mask(size: usize) -> u64 {
+    if size >= 6 {
+        u64::MAX
+    } else {
+        (1u64 << (1u32 << size)) - 1
+    }
+}
+
+/// The cuts of `root` over the session, without the trivial one: the cuts of a sparse store of
+/// the window, the nodes `depth` levels below the root its inputs (the constant has the empty
+/// cut, an XOR row or a leaf is an input when the walk reaches it, and a fanin of another region
+/// tag is a leaf).
+fn window_cuts<N: Storage>(net: &N, root: u32, cfg: BitCfg) -> Vec<Cut> {
+    let mut store = CutStore::sparse(CutParams {
+        k: cfg.k,
+        limit: usize::from(cfg.keep) + 1,
+        order: CutOrder::Mockturtle,
+    });
+    store.set_constant(0);
+    let mut seen: BTreeSet<u32> = BTreeSet::from([root]);
+    let mut level = vec![root];
+    for _ in 0..cfg.depth {
+        let mut below = Vec::new();
+        for &n in &level {
+            if let Some((_, f)) = net.cut_gate(n) {
+                for l in f {
+                    let c = l.node();
+                    if c != 0 && seen.insert(c) {
+                        below.push(c);
+                    }
+                }
+            }
+        }
+        level = below;
+    }
+    for &n in &level {
+        if net.cut_gate(n).is_some() {
+            store.set_input(n);
+        }
+    }
+    store.compute_recursive_in(net, root);
+    store
+        .get(root)
+        .unwrap_or_default()
+        .iter()
+        .filter(|c| !c.is_trivial(root))
+        .copied()
+        .collect()
 }
 
 impl Target for BitTarget<'_> {
-    type Site = NodeId;
+    type Site = u32;
     type Window = BitWindow;
     type Replacement = BitRepl;
     type Spliced = BitSpliced;
 
-    fn prepare(&mut self, _first: usize, sites: &[NodeId]) -> Result<Vec<Option<BitWindow>>, Fail> {
-        // The cones of the sites of the wave, in parallel; the cuts of their union in one call
-        // of the cut layer (parallel inside), so a node shared by two cones is cut once.
-        let cones = try_map(sites, |_, &s| {
-            Ok(if self.is_gate(s) {
-                self.cone(s)
-            } else {
-                Vec::new()
-            })
-        })
-        .map_err(|d| vec![d])?;
-        let mut union: Vec<NodeId> = cones.into_iter().flatten().collect();
-        union.sort_unstable();
-        union.dedup();
-        let cuts = enumerate_nodes(self.ir, self.module, &union, self.cfg.k, self.cfg.keep);
+    fn prepare(&mut self, _first: usize, sites: &[u32]) -> Result<Vec<Option<BitWindow>>, Fail> {
         let this = &*self;
         try_map(sites, |_, &root| {
-            if !this.is_gate(root) {
+            if !this.is_site(root) {
                 return Ok(None);
             }
             Ok(this.mffc(root).map(|mffc| BitWindow {
                 root,
-                cuts: cuts.mappable(root).to_vec(),
+                cuts: window_cuts(&this.net, root, this.cfg),
                 mffc,
             }))
         })
@@ -248,78 +395,61 @@ impl Target for BitTarget<'_> {
     }
 
     fn splice(&mut self, w: &BitWindow, r: BitRepl) -> Result<Option<BitSpliced>, Fail> {
-        self.pending.push((Lit::new(w.root, false), r.lit));
-        self.freed.extend(w.mffc.iter().map(|n| n.raw()));
-        let readers = self
-            .at(w.root)
-            .map(|i| self.reads[i].0.clone())
-            .unwrap_or_default();
-        let mut fell: Vec<NodeId> = Vec::new();
-        for &n in &w.mffc {
-            for l in self.ir.fanins(n) {
-                let f = l.node();
-                if f.raw() != 0 && w.mffc.binary_search(&f).is_err() {
-                    fell.push(f);
-                }
-            }
+        // Priced again on the session as it is: an earlier splice of the wave may have freed or
+        // replaced the root, or shared a node of its cone.
+        if !self.is_site(w.root) {
+            return Ok(None);
         }
-        fell.sort_unstable();
-        fell.dedup();
+        let lit = r.lit;
+        if lit.node() == w.root || (lit.node() != 0 && self.net.gate_of(lit.node()).is_none()) {
+            return Ok(None);
+        }
+        let Some(mffc) = self.mffc(w.root) else {
+            return Ok(None);
+        };
+        let mut rewired = self.gate_readers(w.root);
+        let fell = self.fell(&mffc);
+        let mark = self.net.body().touched_mark();
+        if self.net.num_fanouts(w.root) == 0 {
+            self.net.delete_node(w.root);
+        } else {
+            self.net.replace(w.root, lit, true);
+        }
+        rewired.extend(self.net.body().touched_since(mark));
+        rewired.sort_unstable();
+        rewired.dedup();
         Ok(Some(BitSpliced {
             root: w.root,
-            readers,
-            mffc: w.mffc.clone(),
+            rewired,
+            mffc,
             fell,
         }))
     }
 
-    fn end_round(&mut self) -> Result<(), Fail> {
-        if self.pending.is_empty() {
-            return Ok(());
-        }
-        let pairs = std::mem::take(&mut self.pending);
-        self.ir.replace_uses_many(&pairs).map_err(|d| vec![d])?;
-        let mut freed = std::mem::take(&mut self.freed);
-        freed.sort_unstable();
-        freed.dedup();
-        let nodes: Vec<NodeId> = freed.into_iter().map(NodeId::new).collect();
-        self.ir.kill_nodes(&nodes).map_err(|d| vec![d])?;
-        self.fresh = false;
-        if self.cfg.track {
-            self.refresh();
-        }
-        Ok(())
+    fn closes_cycle(&self, w: &BitWindow, r: &BitRepl) -> bool {
+        self.closes_loop(w.root, r.lit)
     }
 
     fn edits(&self, s: &BitSpliced, into: &mut Edits) {
-        into.rewired.extend(s.readers.iter().map(|n| n.raw()));
-        into.fell.extend(s.fell.iter().map(|n| n.raw()));
+        into.rewired.extend(s.rewired.iter().copied());
+        into.fell.extend(s.fell.iter().copied());
     }
 
     fn readers(&self, node: u32, out: &mut Vec<u32>) {
-        if let Some(i) = self.at(NodeId::new(node)) {
-            out.extend(
-                self.reads[i]
-                    .0
-                    .iter()
-                    .filter(|&&r| self.ir.is_alive(r))
-                    .map(|r| r.raw()),
-            );
-        }
+        out.extend(
+            self.net
+                .fanouts(node)
+                .iter()
+                .filter_map(|r| match r {
+                    Reader::Gate(g) => Some(g),
+                    Reader::Out(_) => None,
+                })
+                .filter(|&g| self.net.gate_of(g).is_some()),
+        );
     }
 
-    fn site_of(&self, node: u32) -> Option<NodeId> {
-        let n = NodeId::new(node);
-        self.is_gate(n).then_some(n)
-    }
-}
-
-/// The mask of the truth table of a cut of `size` leaves.
-fn row_mask(size: u8) -> u64 {
-    if size >= 6 {
-        u64::MAX
-    } else {
-        (1u64 << (1u32 << size)) - 1
+    fn site_of(&self, node: u32) -> Option<u32> {
+        self.is_site(node).then_some(node)
     }
 }
 
@@ -347,25 +477,21 @@ impl<'a> Generator<BitTarget<'a>> for BitFold {
     fn seeds(
         &self,
         t: &mut BitTarget<'a>,
-        dirty: Option<&[NodeId]>,
-    ) -> Result<Vec<(NodeId, Priority)>, Fail> {
-        if !t.fresh {
-            t.refresh();
-        }
-        let mut sites: Vec<NodeId> = match dirty {
-            None => t.nodes.iter().copied().filter(|&n| t.is_gate(n)).collect(),
-            Some(d) => d.iter().copied().filter(|&n| t.is_gate(n)).collect(),
+        dirty: Option<&[u32]>,
+    ) -> Result<Vec<(u32, Priority)>, Fail> {
+        let sites: Vec<u32> = match dirty {
+            None => (1..t.net.num_ids()).filter(|&n| t.is_site(n)).collect(),
+            Some(d) => d.iter().copied().filter(|&n| t.is_site(n)).collect(),
         };
-        sites.sort_unstable();
         Ok(sites.into_iter().map(|s| (s, Priority(0))).collect())
     }
 
     fn rewrite(&self, w: &BitWindow) -> Result<Option<(BitRepl, Gain)>, Diagnostic> {
         for c in &w.cuts {
-            let mask = row_mask(c.size());
-            let lit = match c.tt() & mask {
-                0 => Lit::FALSE,
-                x if x == mask => Lit::TRUE,
+            let mask = row_mask(c.num_leaves());
+            let lit = match c.truth() & mask {
+                0 => LocalLit::FALSE,
+                x if x == mask => LocalLit::TRUE,
                 _ => continue,
             };
             let gain = Gain(i64::try_from(w.mffc.len()).unwrap_or(i64::MAX));
@@ -375,8 +501,8 @@ impl<'a> Generator<BitTarget<'a>> for BitFold {
     }
 
     fn footprint(&self, w: &BitWindow, r: &BitRepl, into: &mut Footprint) {
-        into.reads.extend(r.cut.leaves().iter().map(|n| n.raw()));
-        into.writes.extend(w.mffc.iter().map(|n| n.raw()));
+        into.reads.extend(r.cut.leaves().iter().copied());
+        into.writes.extend(w.mffc.iter().copied());
     }
 }
 
@@ -389,42 +515,58 @@ pub struct FoldReport {
     pub spliced: usize,
     /// The windows dropped for a conflict of claims over all rounds.
     pub conflicts: usize,
+    /// The gates with equal operands that the open of a session replaced by their value.
+    pub ties: usize,
+    /// The gates that the open of a session merged into the gate that had their key.
+    pub merged: usize,
+    /// The roles of arithmetic regions that a commit moved to the replacement of their node (a
+    /// role that moves to a constant is counted here).
+    pub roles_moved: u32,
+    /// The roles of arithmetic regions that a commit dropped.
+    pub roles_dropped: u32,
 }
 
 /// Folds the constants of every module of `ir` with [`BitFold`], round after round, the first
 /// from every gate and each later one from the dirty sites of the one before, until a round
-/// does nothing or `limit` rounds have run.
+/// does nothing or `limit` rounds have run. Each module is one session, written back once.
 ///
 /// # Errors
-/// The diagnostics of the first failing round.
+/// `SYN1714` for a module in `kept`, before any module is opened; the diagnostics of the first
+/// failing round or commit.
 pub fn fold_constants(
     ir: &mut BitIr,
+    kept: &[BModuleId],
     cfg: BitCfg,
     round: &RoundCfg,
     limit: u32,
     live: &Live,
 ) -> Result<FoldReport, Fail> {
+    let modules = ir.modules();
+    for &m in &modules {
+        refuse_kept(ir, m, kept)?;
+    }
     let mut rep = FoldReport::default();
     let g = BitFold { levels: cfg.levels };
-    for m in ir.modules() {
-        let mut t = BitTarget::new(ir, m, cfg);
-        drive(
-            limit,
-            g.seeding(),
-            |_, dirty| -> Result<Step<NodeId>, Fail> {
-                let o = run_round(&mut t, &g, live, dirty, round)?;
-                rep.spliced += o.spliced;
-                rep.conflicts += o.conflicts;
-                if o.spliced == 0 && o.conflicts == 0 {
-                    return Ok(Step::End {
-                        stop: "fixpoint",
-                        counted: false,
-                    });
-                }
-                rep.rounds += 1;
-                Ok(Step::Go(o.dirty))
-            },
-        )?;
+    for m in modules {
+        let mut t = BitTarget::open(ir, m, cfg, kept)?;
+        rep.ties += t.opened().ties as usize;
+        rep.merged += t.opened().merged as usize;
+        drive(limit, g.seeding(), |_, dirty| -> Result<Step<u32>, Fail> {
+            let o = run_round(&mut t, &g, live, dirty, round)?;
+            rep.spliced += o.spliced;
+            rep.conflicts += o.conflicts;
+            if o.spliced == 0 && o.conflicts == 0 {
+                return Ok(Step::End {
+                    stop: "fixpoint",
+                    counted: false,
+                });
+            }
+            rep.rounds += 1;
+            Ok(Step::Go(o.dirty))
+        })?;
+        let c = t.finish()?;
+        rep.roles_moved += c.moved;
+        rep.roles_dropped += c.roles_dropped;
     }
     Ok(rep)
 }

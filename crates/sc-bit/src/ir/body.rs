@@ -1758,6 +1758,34 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
             .collect()
     }
 
+    /// A mark on the log of the rows whose operands the session set: [`BitBody::touched_since`]
+    /// gives the local ids set after it. A scratch session keeps no log, so its mark is always 0.
+    #[must_use]
+    pub fn touched_mark(&self) -> usize {
+        self.touched.len()
+    }
+
+    /// The local ids whose operands were set after `mark` ([`BitBody::touched_mark`]), ascending
+    /// and without repeats: the readers that an edit and its cascade rewired.
+    #[must_use]
+    pub fn touched_since(&self, mark: usize) -> Vec<u32> {
+        let mut t: Vec<u32> = self.touched.get(mark..).unwrap_or_default().to_vec();
+        t.sort_unstable();
+        t.dedup();
+        t
+    }
+
+    /// The rows of the IR whose operands the session set, ascending: the rows a verifier of the
+    /// touched rows reads after the commit ([`BitIr::verify_rows`]). A gate made in the session
+    /// has no row yet and is not listed; a scratch session keeps no log and lists none.
+    #[must_use]
+    pub fn touched_row_ids(&self) -> Vec<u32> {
+        let mut t = self.touched.clone();
+        t.sort_unstable();
+        t.dedup();
+        t.into_iter().filter_map(|l| self.row_of(l)).collect()
+    }
+
     /// The rows that the commit writes besides the gates made, ascending, for the tests.
     #[cfg(test)]
     pub(crate) fn touched_rows(&self) -> Vec<u32> {

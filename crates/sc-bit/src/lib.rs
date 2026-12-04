@@ -27,6 +27,7 @@ pub mod order;
 pub mod origin;
 pub mod text;
 pub mod verify;
+mod verify_rows;
 pub mod wires;
 
 #[cfg(test)]
@@ -51,6 +52,8 @@ mod kill_tests;
 mod origin_tests;
 #[cfg(test)]
 mod unit_tests;
+#[cfg(test)]
+mod verify_rows_tests;
 #[cfg(test)]
 mod verify_tests;
 #[cfg(test)]

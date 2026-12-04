@@ -19,7 +19,8 @@
 //!   the commit and sync of the splices, and the [`RoundHooks`] of the caller (`after_splice`,
 //!   `judge`, `replan`);
 //! - [`BitTarget`] is the Bit IR as a target of the same driver (`Layout::Claims`, dirty seeding),
-//!   [`BitFold`] its first generator and [`RewriteRefinement`] the check of a pass that adds nodes;
+//!   one session on the stored body whose `replace` is the one edit path, [`BitFold`] its first
+//!   generator and [`RewriteRefinement`] the check of a pass that adds nodes;
 //! - [`ExpandTarget`] is the Word IR as a target of the expand passes (`Layout::Disjoint`, chunks of ops costed by their entries);
 //! - [`Hooks`] are the test faults, all off unless a test sets one (feature `testing`);
 //! - the callers keep what needs the timer and the commands: the timer view, `dont_touch` and
@@ -27,6 +28,7 @@
 
 mod bit;
 mod bit_check;
+mod bit_loops;
 mod driver;
 mod generator;
 mod hooks;

@@ -56,6 +56,22 @@ fn open_numbers_the_rows_and_lists_the_readers_in_order() {
 }
 
 #[test]
+fn the_rows_set_after_a_mark_are_listed_once_and_in_order() {
+    let (mut ir, m, _) = small();
+    let (mut body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
+    // g (local 3) is set before the mark, x (local 4) twice after it.
+    body.set_fanins(3, [2, 4]);
+    let mark = body.touched_mark();
+    assert_eq!(mark, 1);
+    assert_eq!(body.touched_since(mark), Vec::<u32>::new());
+    body.set_fanins(4, [2, 6]);
+    body.set_fanins(4, [2, 6]);
+    assert_eq!(body.touched_since(mark), vec![4]);
+    assert_eq!(body.touched_since(0), vec![3, 4]);
+    assert_eq!(body.touched_row_ids(), vec![3, 4]);
+}
+
+#[test]
 fn a_row_dead_at_open_is_dead_in_the_session() {
     let (mut ir, m, [a, b, _, _]) = small();
     let extra = ir.and(m, a, Lit::from_raw(b.raw() ^ 1), None).unwrap();

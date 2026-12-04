@@ -237,6 +237,41 @@ fn stale_cuts_stay_until_forgotten_and_recursion_fills_the_fanins() {
     assert!(s.get(5).is_some());
 }
 
+/// A sparse store gives the cuts of a dense one, keeps sets only for the nodes it computes, and
+/// forgets and measures like it.
+#[test]
+fn a_sparse_store_gives_the_cuts_of_a_dense_one_and_keeps_only_its_nodes() {
+    let x = reconv();
+    let params = CutParams::mockturtle();
+    let mut dense = CutStore::new(params);
+    let mut sparse = CutStore::sparse(params);
+    for s in [&mut dense, &mut sparse] {
+        s.set_constant(0);
+        for i in 1..=3 {
+            s.set_input(i);
+        }
+        s.compute_recursive(&x, 6);
+    }
+    for n in 0..=6 {
+        assert_eq!(
+            dense.get(n).map(<[sc_logic::cut::Cut]>::to_vec),
+            sparse.get(n).map(<[sc_logic::cut::Cut]>::to_vec),
+            "{n}"
+        );
+    }
+    assert!(sparse.get(100).is_none());
+    sparse.forget(6);
+    assert!(sparse.get(6).is_none());
+    assert!(sparse.get(5).is_some());
+    // The sets of a node far from the others cost the set, not the table up to its number.
+    let mut far = CutStore::sparse(params);
+    far.set_input(1_000_000);
+    assert!(far.footprint().cap < 4096);
+    let mut wide = CutStore::new(params);
+    wide.set_input(1_000_000);
+    assert!(wide.footprint().cap > 1_000_000);
+}
+
 #[test]
 fn a_merged_cut_that_contains_a_smaller_cut_is_dropped() {
     let mut x = Xag::new(3);

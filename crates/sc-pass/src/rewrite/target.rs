@@ -59,8 +59,13 @@ pub trait Target {
     type Spliced: Send + Sync;
 
     /// Serial. The windows of `sites`, which are the sites at positions `first..` of the round,
-    /// aligned with `sites`; `None` leaves a site as it is. A window reads the state of the
-    /// round start, so what the splices of this and earlier waves did does not show in it.
+    /// aligned with `sites`; `None` leaves a site as it is. A target that edits its state only
+    /// at `end_round` (a splice records, the end of the round writes) reads the state of the
+    /// round start, so what the splices of this and earlier waves did does not show in a window.
+    /// A target whose splices edit the live state in place (the Bit IR target: one session,
+    /// no `end_round`) prepares each wave from that state as it is, so a window shows the
+    /// splices of the earlier waves and not those of its own wave; it prices again in `splice`,
+    /// because an earlier splice of its own wave may have changed or removed what it read.
     ///
     /// # Errors
     /// The diagnostics that end the round.
@@ -70,8 +75,10 @@ pub trait Target {
         sites: &[Self::Site],
     ) -> Result<Vec<Option<Self::Window>>, Fail>;
 
-    /// Serial, in the order of the round. Applies `r` for window `w`. `None` leaves the window
-    /// as it is (the replacement is the same, or does not pay).
+    /// Serial, in the order the driver resolves a wave: the order of the wave under
+    /// [`Layout::Disjoint`], gain descending and then site under [`Layout::Claims`]. Applies `r`
+    /// for window `w`. `None` leaves the window as it is (the replacement is the same, or does
+    /// not pay, or what the window read is gone).
     ///
     /// # Errors
     /// The diagnostics that end the round.

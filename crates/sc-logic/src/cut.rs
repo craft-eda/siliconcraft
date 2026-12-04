@@ -149,6 +149,8 @@ const MT_CAPACITY: usize = 26;
 pub struct CutStore {
     params: CutParams,
     sets: Vec<Option<Vec<Cut>>>,
+    /// The sets of a sparse store ([`CutStore::sparse`]), by node.
+    sparse: Option<std::collections::BTreeMap<u32, Vec<Cut>>>,
     limit_hits: u64,
 }
 
@@ -166,8 +168,33 @@ impl CutStore {
         CutStore {
             params,
             sets: Vec::new(),
+            sparse: None,
             limit_hits: 0,
         }
+    }
+
+    /// An empty store that keeps the sets of the nodes it computes in an ordered map, so its
+    /// memory follows the number of nodes with a set and not the largest node number: for a
+    /// window of a large network.
+    ///
+    /// # Panics
+    /// As [`CutStore::new`].
+    #[must_use]
+    pub fn sparse(params: CutParams) -> CutStore {
+        let mut s = CutStore::new(params);
+        s.sparse = Some(std::collections::BTreeMap::new());
+        s
+    }
+
+    /// Stores the set of `node` and gives it back.
+    fn put(&mut self, node: u32, set: Vec<Cut>) -> &[Cut] {
+        if self.sparse.is_some() {
+            let m = self
+                .sparse
+                .get_or_insert_with(std::collections::BTreeMap::new);
+            return m.entry(node).insert_entry(set).into_mut();
+        }
+        self.slot(node).insert(set)
     }
 
     /// The parameters.
@@ -194,6 +221,9 @@ impl CutStore {
     /// ABC order).
     #[must_use]
     pub fn get(&self, node: u32) -> Option<&[Cut]> {
+        if let Some(m) = &self.sparse {
+            return m.get(&node).map(Vec::as_slice);
+        }
         self.sets.get(node as usize)?.as_deref()
     }
 
@@ -205,25 +235,32 @@ impl CutStore {
         for set in self.sets.iter().flatten() {
             b += sc_bit::Bytes::of_vec(set);
         }
+        if let Some(m) = &self.sparse {
+            for set in m.values() {
+                b += sc_bit::Bytes::of_vec(set);
+            }
+        }
         b
     }
 
     /// Gives an input the cut of itself (`Cut_NodeSetTriv`, `add_unit_cut`).
     pub fn set_input(&mut self, node: u32) {
-        *self.slot(node) = Some(vec![Cut::new(&[node], 0b10)]);
+        self.put(node, vec![Cut::new(&[node], 0b10)]);
     }
 
     /// Gives the constant its set: the empty cut in the mockturtle order (`add_zero_cut`), no
     /// set in the ABC order (the constant has no cuts there).
     pub fn set_constant(&mut self, node: u32) {
         if self.params.order == CutOrder::Mockturtle {
-            *self.slot(node) = Some(vec![Cut::new(&[], 0)]);
+            self.put(node, vec![Cut::new(&[], 0)]);
         }
     }
 
     /// Drops the cuts of `node`, so they are computed again from the fanins.
     pub fn forget(&mut self, node: u32) {
-        if let Some(s) = self.sets.get_mut(node as usize) {
+        if let Some(m) = &mut self.sparse {
+            m.remove(&node);
+        } else if let Some(s) = self.sets.get_mut(node as usize) {
             *s = None;
         }
     }
@@ -261,7 +298,7 @@ impl CutStore {
             }
         };
         self.limit_hits += hits;
-        self.slot(node).insert(set)
+        self.put(node, set)
     }
 
     /// Computes the cuts of `node` and of every fanin below it that has none, fanin 0 first

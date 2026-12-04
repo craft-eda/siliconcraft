@@ -112,20 +112,35 @@ pub fn verify_with(ir: &BitIr, dp_regions: &DpRegionTable, libs: Option<&LibSet>
     }
 }
 
-enum LitFault {
+pub(crate) enum LitFault {
     Missing(u32),
     Dead(u32),
     Foreign(u32),
 }
 
 impl LitFault {
-    fn describe(&self, raw: u32) -> String {
+    pub(crate) fn describe(&self, raw: u32) -> String {
         let (n, what) = match *self {
             LitFault::Missing(n) => (n, "does not exist"),
             LitFault::Dead(n) => (n, "is dead"),
             LitFault::Foreign(n) => (n, "is in another module"),
         };
         format!("literal {raw} names {}, which {what}", NodeId::new(n))
+    }
+}
+
+/// Why the literal `raw` is not a valid literal of `module`, `None` when it is. The one rule of
+/// `BIT0101` for a literal, shared by the whole verifier and [`BitIr::verify_rows`].
+pub(crate) fn lit_fault_of(ir: &BitIr, module: u32, raw: u32) -> Option<LitFault> {
+    let n = raw >> 1;
+    if n >= ir.nodes.alive.len() {
+        Some(LitFault::Missing(n))
+    } else if !*ir.nodes.alive.get(n) {
+        Some(LitFault::Dead(n))
+    } else if n != 0 && *ir.nodes.module.get(n) != module {
+        Some(LitFault::Foreign(n))
+    } else {
+        None
     }
 }
 
@@ -621,16 +636,7 @@ impl<'a> Verifier<'a> {
     }
 
     fn lit_fault(&self, module: u32, raw: u32) -> Option<LitFault> {
-        let n = raw >> 1;
-        if n >= self.node_count() {
-            Some(LitFault::Missing(n))
-        } else if !*self.ir.nodes.alive.get(n) {
-            Some(LitFault::Dead(n))
-        } else if n != 0 && *self.ir.nodes.module.get(n) != module {
-            Some(LitFault::Foreign(n))
-        } else {
-            None
-        }
+        lit_fault_of(self.ir, module, raw)
     }
 
     /// `BIT0101` when `raw` is not a valid literal of `module`; `what` names the slot.

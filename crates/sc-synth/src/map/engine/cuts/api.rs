@@ -33,16 +33,6 @@ pub fn enumerate(ir: &BitIr, m: BModuleId, k: u8, keep: u16) -> Cuts {
     run(&body, &Unit, limits((k, keep, false)), TASK_COST).0
 }
 
-/// As [`enumerate`] over the nodes `nodes` of `m` only (ascending): the cuts of one window of a
-/// rewrite. A fanin of a listed node that is not listed is a leaf. The cost is the nodes given
-/// plus one pass over the ports, cells and instances of the module for the uses of the leaves,
-/// so a caller asks once per wave of windows, never once per window.
-#[must_use]
-pub fn enumerate_nodes(ir: &BitIr, m: BModuleId, nodes: &[NodeId], k: u8, keep: u16) -> Cuts {
-    let body = Body::new(ir, m, nodes, None);
-    run(&body, &Unit, limits((k, keep, false)), TASK_COST).0
-}
-
 /// As [`enumerate`], with each cut priced at the smallest cell that implements its function
 /// (a function with no cell at the price of `k - 1` of the larger two-input gate).
 #[must_use]

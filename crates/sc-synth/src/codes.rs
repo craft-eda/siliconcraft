@@ -566,6 +566,8 @@ pub const SYN1711: Code = Code::error("SYN1711");
 pub const SYN1712: Code = Code::error("SYN1712");
 /// The row check found a copy of a free value that is not read by its row only.
 pub const SYN1713: Code = Code::error("SYN1713");
+/// A kept module was given to the Bit target of the rewrite driver.
+pub const SYN1714: Code = Code::error("SYN1714");
 
 /// The library has no tie cell for a constant that the design uses.
 pub const TIE_NO_CELL: Code = Code::error("APP0901");
@@ -1892,6 +1894,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1713,
         summary: "a copy of a free value that `sroa` made for a row is not read by its row only",
         explanation: "`sroa` may give each row of an inject its own copy of a free value (`undef`), because the inject writes one row and the rows read the write data under disjoint conditions: the copies are one choice. That holds only if the source and every op that read it are gone, and each copy is reached only through the then-arm of the multiplexer of its row, whose select is `eq(i, k)` of one index `i` that is no copy and the same for all copies of the source. The row check reads this from the result before it treats the copies as the free value of their source. A source that is still live, a copy read anywhere else (as the index of the compare, by a register or by an output), a select that is not such a compare, two copies for one row or copies at different indices are each this error: the pass would give one op two choices in one step. The message names the module, the source and the reason. The result of the pass is dropped. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1714,
+        summary: "a kept module was given to the Bit target of the rewrite driver",
+        explanation: "The Bit target of the rewrite driver (`BitTarget`) edits the stored body of one module: it replaces nodes by other literals and frees what they read. A kept module is a boundary of the hierarchy that the design planning treats as a unit, and its outputs and instance pins are read as roots by the removal of unread logic, so a rewrite that changes which node drives them is not one the target may make on its own. The target refuses the module before it opens a session and writes nothing. The message names the module. Pass the other modules, or take the module out of the kept set first. Severity: error.",
     },
     CodeInfo {
         code: TIE_NO_CELL,
