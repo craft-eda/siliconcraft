@@ -81,6 +81,9 @@
         # The transistor netlists and models of `cargo xtask bench spice`, with ngspice in the
         # `ref` shell.
         sky130-spice = pkgs.callPackage ./nix/sky130-spice.nix { };
+        # The ASAP7 netlists, model card and BSIM-CMG (as an OSDI library) of `cargo xtask bench
+        # timing-spice`. OpenVAF is a build input of this package only.
+        asap7-spice = pkgs.callPackage ./nix/asap7-spice.nix { };
         # slang v12.1 and the worker that links it. Only the `synth` shell and the nightly
         # job use them; the default shell and CI never build slang.
         slang = pkgs.callPackage ./nix/slang.nix { };
@@ -218,6 +221,7 @@
           SC_SKY130_MODELS = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-models;
           SC_SKY130_SPICE = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-spice;
           SC_NGSPICE = pkgs.ngspice;
+          SC_ASAP7_SPICE = self.packages.${pkgs.stdenv.hostPlatform.system}.asap7-spice;
           SC_IVERILOG = pkgs.iverilog;
           SC_VERILATOR = pkgs.verilator;
           SC_IBEX = self.packages.${pkgs.stdenv.hostPlatform.system}.ibex-src;
