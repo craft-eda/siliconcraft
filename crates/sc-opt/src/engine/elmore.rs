@@ -2,15 +2,31 @@
 //! (`Resizer::computeSlewShapeFactor`, `findBufferLoadLimitImpliedByDriverSlew`).
 
 use sc_buffer::BufferCell;
+use sc_db::LibSet;
+use sc_db::library::Thresholds;
 use sc_timing::stage::StageCalc;
 
 use super::buftree::MARGIN_PCT;
 
-/// The shape factor of a wire slew (`computeSlewShapeFactor`) for the library thresholds 20 % and
-/// 80 % and derate 1, with the 10 % pessimism.
+/// The shape factor of a wire slew for the library thresholds `th` (`computeSlewShapeFactor`):
+/// the slew of an RC stage is this factor times its time constant. A rising edge is mirrored
+/// into a falling one; the factor is the larger one of the two edges, `ln(high / low)` of the
+/// crossings divided by the slew derate, with 10 % pessimism \[@bakoglu90\].
 #[must_use]
-pub fn shape_factor() -> f64 {
-    4.0_f64.ln() * 1.1
+pub fn shape_of(th: &Thresholds) -> f64 {
+    // Rise: both thresholds flip (1 - upper, 1 - lower); fall: as given. Crossing times of
+    // exp(-t) are -ln(threshold).
+    let rise =
+        ((1.0 - th.slew_lower_rise_pct / 100.0) / (1.0 - th.slew_upper_rise_pct / 100.0)).ln();
+    let fall = (th.slew_upper_fall_pct / th.slew_lower_fall_pct).ln();
+    rise.max(fall) / th.slew_derate * 1.1
+}
+
+/// The shape factor for the libraries of a run. The default library is the first one of the
+/// set, as for the published resizer; a library with other thresholds follows it.
+#[must_use]
+pub fn shape_factor(libs: &LibSet) -> f64 {
+    shape_of(&libs.libs[0].library.thresholds)
 }
 
 pub(super) fn margined(x: f64) -> f64 {
@@ -55,4 +71,44 @@ pub(super) fn slew_load_limit(
         }
     }
     c1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn thr(low: f64, high: f64, derate: f64) -> Thresholds {
+        Thresholds {
+            slew_lower_rise_pct: low,
+            slew_lower_fall_pct: low,
+            slew_upper_rise_pct: high,
+            slew_upper_fall_pct: high,
+            slew_derate: derate,
+            ..Thresholds::default()
+        }
+    }
+
+    #[test]
+    fn thresholds_20_80_give_ln4_with_the_pessimism() {
+        assert!((shape_of(&thr(20.0, 80.0, 1.0)) - 4.0_f64.ln() * 1.1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn thresholds_10_90_give_ln9_with_the_pessimism() {
+        assert!((shape_of(&thr(10.0, 90.0, 1.0)) - 9.0_f64.ln() * 1.1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_derate_of_one_half_doubles_the_factor() {
+        let one = shape_of(&thr(20.0, 80.0, 1.0));
+        assert!((shape_of(&thr(20.0, 80.0, 0.5)) - 2.0 * one).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_larger_edge_decides() {
+        let mut t = thr(20.0, 80.0, 1.0);
+        t.slew_lower_fall_pct = 10.0;
+        t.slew_upper_fall_pct = 90.0;
+        assert!((shape_of(&t) - 9.0_f64.ln() * 1.1).abs() < 1e-12);
+    }
 }

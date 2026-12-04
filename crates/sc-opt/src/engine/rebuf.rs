@@ -249,7 +249,7 @@ pub fn generate(
     )?;
     let loads = loads_of(env, t, &real);
     let tree = tree_of(s.at, &loads)?;
-    let Some(root) = from_tree(&tree, &loads, sizes.wire, shape_factor()) else {
+    let Some(root) = from_tree(&tree, &loads, sizes.wire, shape_factor(env.libs)) else {
         return Ok(None);
     };
     let nl = &t.extra.nl;
@@ -290,7 +290,7 @@ pub fn generate(
     let e = Env {
         sizes: sizes.sizes.clone(),
         wire: sizes.wire,
-        shape: shape_factor(),
+        shape: shape_factor(env.libs),
         fanout_limit: nl.fanout.map_or(f64::INFINITY, |l| l.0),
         drvr_slew_limit: margined(slew_limit),
         drvr_res: calc.drive_resistance_pin(s.cell, s.out_pin, None),

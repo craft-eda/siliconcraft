@@ -418,7 +418,7 @@ fn slews_after(
         .collect();
     let (lf, lb) = (loads_of(&f.sinks), loads_of(&behind_sinks));
     let (tf, tb) = (tree_of(f.at, &lf)?, tree_of(t.stage.at, &lb)?);
-    let shape = shape_factor();
+    let shape = shape_factor(env.libs);
     let (Some(bf), Some(bb)) = (
         from_tree(&tf, &lf, wire, shape),
         from_tree(&tb, &lb, wire, shape),
