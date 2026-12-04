@@ -1,28 +1,24 @@
-//! The script of the `abc` worker of the stage `logic_opt` as one native driver: the commands of
-//! `RECIPE_A` (`crates/sc-synth/src/logic_opt/abc.rs`) in order, each one the port of its ABC
-//! command, and the sweep part of the second script without `&dc2`.
+//! The script of the `abc` worker of the stage `logic_opt` as one native driver on a session:
+//! the commands of `RECIPE_A` (`crates/sc-synth/src/logic_opt/abc.rs`) in order, each one the
+//! port of its ABC command ([`command_in`]), and the whole script ([`script_in`]).
 //!
 //! The script, as ABC runs it after `read_aiger` (which strashes):
 //! `balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z;
-//! balance; resub -K 6 -N 2`, then `&get -n; &fraig -x -C <conflicts>; &dc2; &put`. `&dc2` has no
-//! port yet; [`sweep`] is the script up to it.
-//!
-//! [`recipe_a_steps`] keeps the network after each command, so a comparison with ABC finds the
-//! first command where the two differ (`cargo xtask oracle logic-script`).
+//! balance; resub -K 6 -N 2`, then `&get -n; &fraig -x -C <conflicts>; &dc2; &put`.
 
 use sc_aiger::Aig;
 use sc_kernel::Job;
 
 use crate::balance::{BalanceParams, balance_in};
-use crate::fraig::{FraigParams, fraig};
+use crate::fraig::FraigParams;
 use crate::inc::IncAig;
-use crate::net::{NetError, Xag, from_aig};
+use crate::net::NetError;
 use crate::prelude::*;
 use crate::refactor::{RefactorParams, refactor_net};
 use crate::resub::{ResubParams, resub_net};
-use crate::rwr::{RewriteParams, from_inc, rewrite_net, to_inc};
+use crate::rwr::{RewriteParams, rewrite_net};
 use crate::storage::Storage;
-use crate::sweep::{SweepError, SweepStats};
+use crate::sweep::SweepError;
 
 /// The commands of `RECIPE_A` after the `strash` of the reader, as ABC prints them.
 pub const RECIPE_A_COMMANDS: [&str; 11] = [
@@ -73,81 +69,6 @@ pub fn command_owned(a: IncAig, cmd: &str) -> Result<IncAig, NetError> {
         "resub -K 6 -N 2" => resub_net(a, ResubParams::new(6, 2))?.0,
         _ => return Err(NetError(format!("`{cmd}` is not a command of the recipe"))),
     })
-}
-
-/// Runs one command of [`RECIPE_A_COMMANDS`] on `x`, read as `read_aiger; strash` gives it.
-///
-/// # Errors
-/// As [`command_net`].
-pub fn command(x: &Xag, cmd: &str) -> Result<Xag, NetError> {
-    Ok(from_inc(&command_net(&to_inc(x)?, cmd)?))
-}
-
-/// Runs the commands in order on the network in memory ([`command_net`]); the result is the
-/// network after the last one.
-///
-/// # Errors
-/// As [`command_net`].
-pub fn run_commands(x: &Xag, cmds: &[&str]) -> Result<Xag, NetError> {
-    let mut cur = to_inc(x)?;
-    for c in cmds {
-        cur = command_owned(cur, c)?;
-    }
-    Ok(from_inc(&cur))
-}
-
-/// The network after each command of [`RECIPE_A_COMMANDS`], in order.
-///
-/// # Errors
-/// As [`command`].
-pub fn recipe_a_steps(x: &Xag) -> Result<Vec<Xag>, NetError> {
-    let mut cur = to_inc(x)?;
-    let mut out = Vec::with_capacity(RECIPE_A_COMMANDS.len());
-    for c in RECIPE_A_COMMANDS {
-        cur = command_owned(cur, c)?;
-        out.push(from_inc(&cur));
-    }
-    Ok(out)
-}
-
-/// `RECIPE_A` of the worker: the input as the reader strashes it, then the commands.
-///
-/// # Errors
-/// As [`command`].
-pub fn recipe_a(x: &Xag) -> Result<Xag, NetError> {
-    let mut cur = to_inc(x)?;
-    for c in RECIPE_A_COMMANDS {
-        cur = command_owned(cur, c)?;
-    }
-    Ok(from_inc(&cur))
-}
-
-/// [`recipe_a`] with the network written as AIGER and read again after each command, so that the
-/// next command sees the node order that `read_aiger; strash` of ABC gives (a walk from the
-/// outputs, the lower fanin first). A diagnosis of the order of the nodes that the passes hand on:
-/// ABC hands its own order on without a write.
-///
-/// # Errors
-/// As [`command`].
-pub fn recipe_a_renumbered(x: &Xag) -> Result<Xag, NetError> {
-    let mut cur = x.clone();
-    for c in RECIPE_A_COMMANDS {
-        cur = from_aig(&command(&cur, c)?.to_aig())?;
-    }
-    Ok(cur)
-}
-
-/// `&get -n; &fraig -x -C <conflicts>; &put` (the sweep script without `&dc2`).
-///
-/// # Errors
-/// The errors of [`fraig`].
-pub fn sweep(x: &Xag, conflicts: u64, job: &Job) -> Result<(Xag, SweepStats), SweepError> {
-    let p = FraigParams {
-        conflicts: Some(conflicts.max(1)),
-        ..FraigParams::default()
-    };
-    let s = fraig(x, &p, job)?;
-    Ok((s.xag, s.stats))
 }
 
 /// Runs one command of the recipe on any [`Storage`], in place: `balance`, `rewrite [-z]`,
@@ -214,6 +135,8 @@ pub enum ScriptError {
     Commands(NetError),
     /// The sweep (`&fraig -x`): a cancelled job or a network the simulation cannot hold.
     Sweep(SweepError),
+    /// The answer cannot be read back from the session as an AIG (too many gates to number).
+    Answer(NetError),
 }
 
 /// The script of the worker on the network of `s`, in one session, and the answers read back:
@@ -250,7 +173,7 @@ pub fn current_in<S: Storage>(s: &mut S) -> Result<Aig, ScriptError> {
     for c in RECIPE_A_COMMANDS {
         command_in(s, c).map_err(ScriptError::Commands)?;
     }
-    Ok(crate::plain::aig_of(&*s))
+    crate::plain::aig_of(&*s).map_err(ScriptError::Answer)
 }
 
 /// The sweeping script of the worker on the network of `s`: `&get -n` (`Aig_ManDupDfs`),
@@ -262,6 +185,22 @@ pub fn current_in<S: Storage>(s: &mut S) -> Result<Aig, ScriptError> {
 /// The sweep (the job's `KRN0002` and `KRN0003` are `SweepError::Job`).
 pub fn sweep_in<S: Storage>(s: &mut S, conflicts: u64, job: &Job) -> Result<Aig, ScriptError> {
     use crate::dar::{Dc2Params, dc2_in};
+    fraig_script_in(s, conflicts, job)?;
+    dc2_in(s, Dc2Params::default());
+    crate::plain::aig_of(&*s).map_err(ScriptError::Answer)
+}
+
+/// The first part of [`sweep_in`]: `&get -n` (`Aig_ManDupDfs`) and `&fraig -x -C <conflicts>`,
+/// no answer read back. The grading of the ports against ABC (`cargo xtask oracle logic-script`)
+/// reads the network here, between the sweep and `&dc2`.
+///
+/// # Errors
+/// The sweep (the job's `KRN0002` and `KRN0003` are `SweepError::Job`).
+pub fn fraig_script_in<S: Storage>(
+    s: &mut S,
+    conflicts: u64,
+    job: &Job,
+) -> Result<(), ScriptError> {
     use crate::fraig::fraig_in;
     if !s.aux().faults.skip_get_n {
         s.aig_dup_dfs();
@@ -271,6 +210,5 @@ pub fn sweep_in<S: Storage>(s: &mut S, conflicts: u64, job: &Job) -> Result<Aig,
         ..FraigParams::default()
     };
     fraig_in(s, &p, job).map_err(ScriptError::Sweep)?;
-    dc2_in(s, Dc2Params::default());
-    Ok(crate::plain::aig_of(&*s))
+    Ok(())
 }

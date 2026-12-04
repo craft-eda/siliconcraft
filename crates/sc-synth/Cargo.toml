@@ -49,7 +49,7 @@ tracing = "0.1.44"
 sc-io = { path = "../sc-io" }
 sc-libbuild = { path = "../sc-libbuild" }
 sc-verilog = { path = "../sc-verilog" }
-sc-logic = { path = "../sc-logic", features = ["count-steps"] }
+sc-logic = { path = "../sc-logic", features = ["count-steps", "testing"] }
 sc-synth = { path = ".", features = ["testing"] }
 sc-testdata = { path = "../sc-testdata" }
 sc-bit = { path = "../sc-bit", features = ["testing"] }

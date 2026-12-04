@@ -14,15 +14,15 @@ use std::path::PathBuf;
 
 use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
+use sc_logic::parity::via_inc;
 use sc_logic::parity::{
     Compare, Recipe, Verdict, check, data_dir, read_aig, regenerate, rows, run,
 };
-use sc_logic::recipe::{command, run_commands};
 use sc_logic::script_cases::{Group, groups};
 use sc_logic::{LocalLit, NetError, Xag, isomorphic};
 
 fn port(g: &Group) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, NetError> + '_ {
-    move |aig| run_commands(&from_aig(aig)?, g.commands)
+    move |aig| via_inc(&from_aig(aig)?, g.commands)
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn a_case_of_a_script_is_not_reproduced_by_the_commands_one_by_one() {
         for r in rows(&data_dir(), &g.pass()).unwrap() {
             let mut x = from_aig(&read_aig(&r.input).unwrap()).unwrap();
             for c in g.commands {
-                x = command(&x, c).unwrap();
+                x = via_inc(&x, &[c]).unwrap();
             }
             let abc = from_aig(&read_aig(&r.expected).unwrap()).unwrap();
             differs += u32::from(!isomorphic(&x, &abc));

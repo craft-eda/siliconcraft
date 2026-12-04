@@ -71,6 +71,14 @@ fn lit(r: u32) -> LocalLit {
     LocalLit::from_raw(r)
 }
 
+impl BitNet<Box<BitIr>> {
+    /// Frees the Bit IR the scratch session owns when it holds no XOR row and no origin
+    /// ([`sc_bit::BitBody::release_rows`]); whether it did.
+    pub fn release_rows(&mut self) -> bool {
+        self.body.release_rows()
+    }
+}
+
 impl<B: BorrowMut<BitIr>> BitNet<B> {
     /// Opens a session on module `m`, makes the levels and merges the duplicate gates.
     ///

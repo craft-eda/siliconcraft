@@ -87,3 +87,4 @@ zstd = { version = "0.13.3", default-features = false }
 
 [dev-dependencies]
 sc-io = { path = "../crates/sc-io" }
+sc-logic = { path = "../crates/sc-logic", features = ["testing"] }

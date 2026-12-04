@@ -623,10 +623,47 @@ pub struct BitBody<B, F: FanMode = Readers> {
     /// `slot_dirty`), the journal of the replacements (`replaced`), the identities dropped by a
     /// renumbering (`dropped`) and the local id of each gate made (`made_at`).
     scratch: bool,
+    /// The rows of the IR were released ([`BitBody::release_rows`]): the rows alive at open are
+    /// AND or leaf rows with origin 0, which is what a read of the IR would have given.
+    rows: Rows,
     permuted: bool,
     /// A gate was made past the node limit: the commit gives `BIT0002`.
     full: bool,
     mode: PhantomData<F>,
+}
+
+impl<F: FanMode> BitBody<Box<BitIr>, F> {
+    /// Frees the Bit IR that the scratch session owns, once the session has copied what it
+    /// reads out of its columns. The session reads the IR only for the kind and the origin of a
+    /// row alive at open, so the release is made when no such row is an XOR and every origin is 0
+    /// (a job built from an AIG): then the answers of those reads are fixed and the IR holds
+    /// nothing the session needs. Returns whether the rows were released; a session that is not
+    /// scratch, or whose rows have an XOR or an origin, keeps its IR and the answer is `false`.
+    /// After the release [`BitBody::ir`] is an empty IR.
+    pub fn release_rows(&mut self) -> bool {
+        if !self.scratch || self.rows == Rows::Released {
+            return false;
+        }
+        let ir: &BitIr = &self.ir;
+        let plain = ir.nodes_of(self.module).iter().all(|&n| {
+            *ir.nodes.kind.get(n.raw()) != NodeKind::Xor && *ir.nodes.origin.get(n.raw()) == 0
+        });
+        if !plain || !ir.arith.is_empty() {
+            return false;
+        }
+        self.rows = Rows::Released;
+        *self.ir = BitIr::new();
+        true
+    }
+}
+
+/// Whether a session still reads the rows of the IR it was opened on.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Rows {
+    /// The IR is as at open.
+    Kept,
+    /// [`BitBody::release_rows`] freed it.
+    Released,
 }
 
 /// The form of the identity map, for the tests.
@@ -1223,6 +1260,7 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
             made_at: Vec::new(),
             edits: 0,
             scratch: false,
+            rows: Rows::Kept,
             permuted: false,
             full: false,
             mode: PhantomData,
@@ -1447,7 +1485,7 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
                 self.made_kind.get(&(g & !MADE)).copied().unwrap_or(false)
             }
         } else {
-            *self.ir().nodes.kind.get(g) == NodeKind::Xor
+            self.rows == Rows::Kept && *self.ir().nodes.kind.get(g) == NodeKind::Xor
         }
     }
 
@@ -1483,6 +1521,8 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
             self.origins
                 .binary_search_by_key(&k, |e| e.0)
                 .map_or(0, |i| self.origins[i].1)
+        } else if self.rows == Rows::Released {
+            0
         } else {
             *self.ir().nodes.origin.get(g)
         }

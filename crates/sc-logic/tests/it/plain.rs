@@ -21,6 +21,26 @@ use sc_logic::rwr::{from_inc, to_inc};
 use sc_logic::script_cases::groups;
 use sc_logic::{Faults, from_aig};
 
+/// The recorded jobs of the stage `logic_opt` (`sc-synth/tests/data/logic_opt_jobs`), as
+/// `export_job` wrote them. The folder is the one of a sibling crate, read at run time.
+fn job_rows() -> Vec<(String, Aig)> {
+    let dir = sc_logic::parity::data_dir()
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("sc-synth")
+        .join("tests")
+        .join("data");
+    let rows = sc_logic::parity::rows(&dir, "logic_opt_jobs").expect("the job rows");
+    assert!(rows.len() >= 5, "{} rows", rows.len());
+    rows.iter()
+        .map(|r| {
+            let aig = sc_logic::parity::read_aig(&r.input).unwrap();
+            (format!("job{}", r.name), aig)
+        })
+        .collect()
+}
+
 fn bytes(a: &Aig) -> Vec<u8> {
     sc_aiger::write(a, Format::Binary).expect("write")
 }
@@ -41,6 +61,7 @@ fn inputs() -> Vec<(String, Aig)> {
     for g in groups() {
         v.extend(g.inputs());
     }
+    v.extend(job_rows());
     for (n, seed) in [(300usize, 3u64), (2000, 5), (6000, 11)] {
         let text = crate::network_time::gen_aag(n, seed);
         let aig = sc_aiger::read(&text, "gen").expect("generated AIG");
@@ -169,7 +190,7 @@ fn aig_of_is_from_inc_to_aig_byte_for_byte_after_every_command() {
         }
         for (k, inc) in steps(&aig).iter().enumerate() {
             let old = from_inc(inc).to_aig();
-            assert_eq!(bytes(&aig_of(inc)), bytes(&old), "{name} step {k}");
+            assert_eq!(bytes(&aig_of(inc).unwrap()), bytes(&old), "{name} step {k}");
             n += 1;
         }
     }
@@ -193,12 +214,12 @@ fn j2_mutation_swapped_operands_in_aig_of_is_caught() {
         if inc.num_ands() == 0 {
             continue;
         }
-        let good = gates(&aig_of(&inc));
+        let good = gates(&aig_of(&inc).unwrap());
         inc.aux_mut().faults = Faults {
             aig_of_swaps_operands: true,
             ..Faults::default()
         };
-        caught += usize::from(gates(&aig_of(&inc)) != good);
+        caught += usize::from(gates(&aig_of(&inc).unwrap()) != good);
     }
     assert!(caught >= 10, "{caught}");
 }
@@ -224,7 +245,7 @@ fn aig_of_merges_gates_with_one_key_as_from_inc_does() {
     let inc = with_unhashed_twins();
     let old = from_inc(&inc).to_aig();
     assert_eq!(old.ands.len(), 1);
-    assert_eq!(bytes(&aig_of(&inc)), bytes(&old));
+    assert_eq!(bytes(&aig_of(&inc).unwrap()), bytes(&old));
 }
 
 #[test]
@@ -234,5 +255,44 @@ fn j2_mutation_no_rehash_in_aig_of_is_caught() {
         aig_of_no_rehash: true,
         ..Faults::default()
     };
-    assert_eq!(aig_of(&inc).ands.len(), 2);
+    assert_eq!(aig_of(&inc).unwrap().ands.len(), 2);
+}
+
+/// `export_job` writes in literal order (`Aig::is_binary_order`), which is what the reader of a
+/// job needs: every recorded job is in order, `abc_read_order` takes it and is the `Xag` route.
+/// A model out of order is refused with a message that says so, where `from_aig` reads it with
+/// its second reader.
+#[test]
+fn the_recorded_jobs_are_in_literal_order_and_a_model_out_of_order_is_refused() {
+    for (name, aig) in job_rows() {
+        assert!(aig.is_binary_order(), "{name}");
+        assert_eq!(
+            bytes(&abc_read_order(&aig).unwrap()),
+            bytes(&from_aig(&aig).unwrap().to_aig()),
+            "{name}"
+        );
+    }
+    // gate 6 reads gate 8, which is defined after it
+    let out_of_order = Aig {
+        max_var: 4,
+        inputs: vec![2, 4],
+        outputs: vec![6],
+        ands: vec![
+            AigAnd {
+                lhs: 6,
+                rhs0: 8,
+                rhs1: 2,
+            },
+            AigAnd {
+                lhs: 8,
+                rhs0: 4,
+                rhs1: 2,
+            },
+        ],
+        ..Aig::default()
+    };
+    assert!(!out_of_order.is_binary_order());
+    assert!(from_aig(&out_of_order).is_ok());
+    let e = abc_read_order(&out_of_order).unwrap_err();
+    assert!(e.0.contains("defined later"), "{e}");
 }

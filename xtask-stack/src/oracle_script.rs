@@ -4,10 +4,11 @@
 //! The script is `RECIPE_A` (`strash; balance; rewrite; ...; resub -K 6 -N 2`), then
 //! `&get -n; &fraig -x -C <conflicts>; &dc2; &put`. The command compares, for each input AIG:
 //!
-//! - `recipe`: ABC `RECIPE_A` against `sc_logic::recipe::recipe_a`;
-//! - `sweep`: ABC `RECIPE_A; &get -n; &fraig -x -C n; &put` against `recipe_a` then
-//!   `recipe::sweep`;
-//! - `dc2`: the same script with `&dc2` against `recipe::sweep` then `sc_logic::dar::dc2`.
+//! - `recipe`: ABC `RECIPE_A` against `sc_logic::recipe::command_in` for each command, in one
+//!   scratch session of a job-local Bit IR (as `sc_synth::logic_opt::native` runs a job);
+//! - `sweep`: ABC `RECIPE_A; &get -n; &fraig -x -C n; &put` against the same session continued by
+//!   `&get -n` and `fraig_in`;
+//! - `dc2`: the same script with `&dc2` against the session continued by `dc2_in`.
 //!
 //! A row has the AND count and depth of both sides, whether the two networks are isomorphic
 //! (node for node from the outputs, `sc_logic::isomorphic`), and the wall time and peak resident
@@ -16,7 +17,7 @@
 //! process, polled every millisecond until it exits.
 //!
 //! For a job that is not isomorphic the command runs ABC on each prefix of the script and ours
-//! step by step (`recipe::recipe_a_steps`) and reports the first command after which they differ.
+//! step by step (`recipe::command_in`, the answer after each command) and reports the first command after which they differ.
 //! Inputs are the AIG files of the folders given with `--dir` (the jobs that
 //! the stage `logic_opt` sends to the worker, dumped by the `record` mode of `sc_fake_abc`, see
 //! below) and, with `--epfl`, the AIGER files of the EPFL suite (`SC_EPFL`).
@@ -38,12 +39,16 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use sc_aiger::Format;
+use sc_aiger::{Aig, Format};
+use sc_bit::BitIr;
+use sc_bit::aiger::aig_to_module;
+use sc_bit::flat::Serial;
 use sc_kernel::Job;
+use sc_logic::plain::{abc_read_order, aig_of};
 use sc_logic::recipe::{
-    RECIPE_A_COMMANDS, command, recipe_a, recipe_a_renumbered, recipe_a_steps, sweep,
+    RECIPE_A_COMMANDS, ScriptError, command_in, current_in, fraig_script_in, sweep_in,
 };
-use sc_logic::{Xag, depth, from_aig, isomorphic};
+use sc_logic::{BitNet, Faults, OpenReport, Xag, depth, from_aig, isomorphic};
 
 /// The conflicts of `&fraig -C`, as `logic_opt.conflicts` defaults (3000).
 pub const CONFLICTS: u64 = 3000;
@@ -80,14 +85,14 @@ pub struct Row {
     pub sweep_iso: bool,
     /// ABC with `&dc2` after the sweep.
     pub dc2_abc: Side,
-    /// Ours with `sc_logic::dc2` after the sweep.
+    /// Ours with `&dc2` after the sweep (`sc_logic::recipe::sweep_in`).
     pub dc2_ours: Side,
     pub dc2_iso: bool,
     /// The first command after which the two differ, for `recipe` and for `sweep`.
     pub first_recipe: Option<String>,
     pub first_sweep: Option<String>,
     /// For a job that is not isomorphic: whether the recipe is, with the network renumbered
-    /// between the commands (`recipe_a_renumbered`).
+    /// between the commands (`commands_renumbered`).
     pub iso_renumbered: Option<bool>,
 }
 
@@ -140,6 +145,48 @@ fn load(path: &Path) -> Result<Xag> {
     let aig = sc_aiger::read(&bytes, &path.display().to_string())
         .map_err(|d| anyhow::anyhow!("{}: {}", path.display(), d[0].message))?;
     from_aig(&aig).map_err(|e| anyhow::anyhow!("{}: {}", path.display(), e.0))
+}
+
+fn load_aig(path: &Path) -> Result<Aig> {
+    let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
+    sc_aiger::read(&bytes, &path.display().to_string())
+        .map_err(|d| anyhow::anyhow!("{}: {}", path.display(), d[0].message))
+}
+
+/// Runs `f` on a scratch session of a job-local Bit IR built from `aig` in the node order of ABC
+/// after `read_aiger; strash`, as `sc_synth::logic_opt::native` does for a job.
+fn in_session<T>(aig: &Aig, f: impl FnOnce(&mut BitNet<&mut BitIr>) -> Result<T>) -> Result<T> {
+    let read = abc_read_order(aig).map_err(|e| anyhow::anyhow!(e.0))?;
+    let mut ir = BitIr::new();
+    let (m, _) = aig_to_module(&read, &mut ir, "job").map_err(|d| anyhow::anyhow!("{d:?}"))?;
+    let (mut net, report) = BitNet::open_scratch_with(&mut ir, m, &Serial, Faults::default())
+        .map_err(|d| anyhow::anyhow!("{d:?}"))?;
+    if report != OpenReport::default() {
+        bail!("the job is not strashed: {report:?}");
+    }
+    f(&mut net)
+}
+
+/// The answer after each of `cmds`, all in one session.
+fn commands_on(aig: &Aig, cmds: &[&str]) -> Result<Vec<Aig>> {
+    in_session(aig, |net| {
+        cmds.iter()
+            .map(|c| {
+                command_in(net, c).map_err(|e| anyhow::anyhow!(e.0))?;
+                aig_of(&*net).map_err(|e| anyhow::anyhow!(e.0))
+            })
+            .collect()
+    })
+}
+
+/// The answer after the commands of the recipe, the model written and read again between the
+/// commands (a new session for each), so each one sees the node order of `read_aiger; strash`.
+fn commands_renumbered(aig: &Aig) -> Result<Aig> {
+    let mut cur = aig.clone();
+    for c in RECIPE_A_COMMANDS {
+        cur = commands_on(&cur, &[c])?.remove(0);
+    }
+    Ok(cur)
 }
 
 fn side(x: &Xag, run: Run) -> Side {
@@ -207,32 +254,40 @@ pub fn one(
     renumber: bool,
     dc2: bool,
 ) -> Result<()> {
-    let x = load(input)?;
-    let mut y = if renumber {
-        recipe_a_renumbered(&x)
+    let aig = load_aig(input)?;
+    let script_error = |e: ScriptError| anyhow::anyhow!("{e:?}");
+    let out = if renumber {
+        if with_sweep || dc2 {
+            bail!("--renumber runs the recipe only: it takes neither --sweep nor --dc2");
+        }
+        commands_renumbered(&aig)?
+    } else if dc2 && !with_sweep {
+        bail!("--dc2 follows the sweep: give --sweep too");
     } else {
-        recipe_a(&x)
-    }
-    .map_err(|e| anyhow::anyhow!(e.0))?;
-    if with_sweep {
-        y = sweep(&y, conflicts, &Job::default())
-            .map_err(|e| anyhow::anyhow!("{e:?}"))?
-            .0;
-    }
-    if dc2 {
-        y = sc_logic::dar::dc2(&y, sc_logic::dar::Dc2Params::default())
-            .map_err(|e| anyhow::anyhow!(e.0))?;
-    }
-    let bytes =
-        sc_aiger::write(&y.to_aig(), Format::Binary).map_err(|d| anyhow::anyhow!("{d:?}"))?;
+        in_session(&aig, |net| {
+            let current = current_in(net).map_err(script_error)?;
+            let job = Job::default();
+            if !with_sweep {
+                Ok(current)
+            } else if dc2 {
+                sweep_in(net, conflicts, &job).map_err(script_error)
+            } else {
+                fraig_script_in(net, conflicts, &job).map_err(script_error)?;
+                aig_of(&*net).map_err(|e| anyhow::anyhow!(e.0))
+            }
+        })?
+    };
+    let bytes = sc_aiger::write(&out, Format::Binary).map_err(|d| anyhow::anyhow!("{d:?}"))?;
     std::fs::write(output, bytes)?;
     Ok(())
 }
 
 /// The first command after which ABC and ours differ on `input`.
 fn first_divergence(abc_bin: &Path, input: &Path, work: &Path, sweep_too: bool) -> Result<String> {
-    let x = load(input)?;
-    let steps = recipe_a_steps(&x).map_err(|e| anyhow::anyhow!(e.0))?;
+    let steps = commands_on(&load_aig(input)?, &RECIPE_A_COMMANDS)?
+        .iter()
+        .map(|a| from_aig(a).map_err(|e| anyhow::anyhow!(e.0)))
+        .collect::<Result<Vec<Xag>>>()?;
     let mut script = String::from("strash");
     let mut prev = work.join("prev.aig");
     for (k, c) in RECIPE_A_COMMANDS.iter().enumerate() {
@@ -254,7 +309,8 @@ fn first_divergence(abc_bin: &Path, input: &Path, work: &Path, sweep_too: bool) 
                     &work.join("q.aig"),
                     work,
                 )?;
-                let o1 = command(&load(&prev)?, c).map_err(|e| anyhow::anyhow!(e.0))?;
+                let o1 = from_aig(&commands_on(&load_aig(&prev)?, &[c])?[0])
+                    .map_err(|e| anyhow::anyhow!(e.0))?;
                 if isomorphic(&t1, &o1) {
                     "port agrees on the file order of the input".to_owned()
                 } else {
@@ -570,19 +626,59 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_child_writes_what_the_driver_makes() {
-        let dir = tempfile::tempdir().unwrap();
+    /// `a & b & c` built two ways and read by two outputs: the script merges the copies.
+    fn redundant() -> Xag {
         let mut x = Xag::new(3);
-        let a = x.and(x.input(0), x.input(1));
-        let b = x.and(a, x.input(2));
-        x.add_output(b);
+        let (a, b, c) = (x.input(0), x.input(1), x.input(2));
+        let ab = x.and(a, b);
+        let left = x.and(ab, c);
+        let bc = x.and(b, c);
+        let right = x.and(a, bc);
+        x.add_output(left);
+        x.add_output(right);
+        x
+    }
+
+    /// The child on `x` with the flags, read back.
+    fn child(x: &Xag, sweep: bool, dc2: bool) -> Result<Xag> {
+        let dir = tempfile::tempdir().unwrap();
         let inp = dir.path().join("in.aig");
         std::fs::write(&inp, sc_aiger::write(&x.to_aig(), Format::Binary).unwrap()).unwrap();
         let out = dir.path().join("out.aig");
-        one(&inp, &out, true, 100, false, false).unwrap();
-        let y = load(&out).unwrap();
-        assert!(isomorphic(&y, &recipe_a(&x).unwrap()) || y.num_gates() <= x.num_gates());
-        assert_eq!(y.outputs().len(), 1);
+        one(&inp, &out, sweep, 100, false, dc2)?;
+        load(&out)
+    }
+
+    #[test]
+    fn the_child_writes_the_recipe_that_the_networks_in_memory_give() {
+        let x = redundant();
+        let y = child(&x, false, false).unwrap();
+        let want = sc_logic::parity::via_inc(&x, &RECIPE_A_COMMANDS).unwrap();
+        assert!(isomorphic(&y, &want));
+        assert!(y.num_gates() < x.num_gates(), "{} gates", y.num_gates());
+    }
+
+    #[test]
+    fn the_child_writes_the_whole_script_that_the_networks_in_memory_give() {
+        let x = redundant();
+        let y = child(&x, true, true).unwrap();
+        let (_, last) =
+            sc_logic::parity::script_via_inc(&x.to_aig(), 2, 100, &Job::default()).unwrap();
+        assert!(isomorphic(&y, &from_aig(&last).unwrap()));
+        assert!(y.num_gates() < x.num_gates(), "{} gates", y.num_gates());
+    }
+
+    #[test]
+    fn a_flag_that_the_child_cannot_apply_is_refused() {
+        let x = redundant();
+        let dir = tempfile::tempdir().unwrap();
+        let inp = dir.path().join("in.aig");
+        std::fs::write(&inp, sc_aiger::write(&x.to_aig(), Format::Binary).unwrap()).unwrap();
+        let out = dir.path().join("out.aig");
+        let e = one(&inp, &out, true, 100, true, false).unwrap_err();
+        assert!(e.to_string().contains("--renumber"), "{e}");
+        let e = one(&inp, &out, false, 100, false, true).unwrap_err();
+        assert!(e.to_string().contains("--dc2"), "{e}");
+        assert!(!out.exists());
     }
 }

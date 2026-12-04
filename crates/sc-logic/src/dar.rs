@@ -28,7 +28,7 @@
 //! ([`crate::AigPackage::aig_dup_dfs`]; `&get -n` and `&put` are the begin and the commit of a
 //! rebuild), because the node order is what the pass depends on.
 //!
-//! [`dc2_in`] is the one copy of the script, on any [`Storage`]: an [`IncAig`] or the session of a
+//! [`dc2_in`] is the one copy of the script, on any [`Storage`]: an [`IncAig`](crate::inc::IncAig) or the session of a
 //! Bit IR module ([`crate::BitNet`]). On a session a cut does not cross a region tag, a node a
 //! role holds is no root and ends a cone, a root that holds a role is not replaced by a node of
 //! another region, and every gate made takes the tag and origin of the root it stands for; an XOR
@@ -40,11 +40,8 @@ use crate::dar_cut::{Cuts, SLOTS};
 use crate::dar_lib::{Best, Eval, Query};
 use crate::dar_refactor::{RefactorParams, refactor};
 use crate::dec::{may_take_over, skips_root};
-use crate::inc::IncAig;
-use crate::net::{NetError, Xag};
 use crate::network::LocalLit;
 use crate::prelude::*;
-use crate::rwr::{from_inc, to_inc};
 use crate::storage::Storage;
 
 /// The value standing for no limit on the level (`ABC_INFINITY`).
@@ -261,14 +258,4 @@ pub fn dc2_in<S: Storage>(s: &mut S, params: Dc2Params) {
     s.aig_dup_dfs();
     s.aig_dup_dfs();
     compress2(s, params.update_level);
-}
-
-/// `&get -n; &dc2; &put` (`Gia_ManCompress2`): heavy rewriting of an AIG.
-///
-/// # Errors
-/// A network with an XOR gate (the pass reads and writes AIGs; use [`crate::Xag::to_aig`]).
-pub fn dc2(x: &Xag, params: Dc2Params) -> Result<Xag, NetError> {
-    let mut a: IncAig = to_inc(x)?;
-    dc2_in(&mut a, params);
-    Ok(from_inc(&a))
 }

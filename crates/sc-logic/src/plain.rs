@@ -17,10 +17,11 @@ use std::collections::BTreeMap;
 
 use sc_aiger::{Aig, AigAnd};
 
+use crate::bitnet::{BitNet, OpenReport};
 use crate::net::{Kind, NetError};
 use crate::network::LocalLit;
 use crate::prelude::*;
-use crate::storage::Storage;
+use crate::storage::{Faults, Storage};
 
 /// What goes wrong in [`abc_read_order_with`], for the tests.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -32,6 +33,20 @@ pub struct ReadFaults {
     pub no_rehash: bool,
 }
 
+/// The one error of a model that cannot be numbered: a literal does not fit in 32 bits.
+fn too_big() -> NetError {
+    NetError("the model has too many inputs or gates to number".to_owned())
+}
+
+/// `n` inputs as a count of the model: every input literal `2 * (1 + i)` fits in 32 bits. The one
+/// up-front check of the inputs, made before a model is read or written.
+fn check_inputs(n: usize) -> Result<u32, NetError> {
+    u32::try_from(n)
+        .ok()
+        .filter(|n| n.checked_add(1).and_then(|m| m.checked_mul(2)).is_some())
+        .ok_or_else(too_big)
+}
+
 /// AND gates made as `Abc_AigAnd` makes them, in the arrays of an AIGER model.
 struct Builder {
     n: u32,
@@ -40,9 +55,12 @@ struct Builder {
     no_fold_complement: bool,
     no_rehash: bool,
     swap: bool,
+    /// Set when the literal of a gate does not fit in `u32`: `finish` is an error.
+    too_big: Option<NetError>,
 }
 
 impl Builder {
+    /// A builder for `n` inputs that [`check_inputs`] took.
     fn new(n: u32) -> Builder {
         Builder {
             n,
@@ -51,6 +69,7 @@ impl Builder {
             no_fold_complement: false,
             no_rehash: false,
             swap: false,
+            too_big: None,
         }
     }
 
@@ -77,7 +96,13 @@ impl Builder {
         {
             return l;
         }
-        let lhs = 2 * (self.n + 1 + u32::try_from(self.ands.len()).unwrap_or(u32::MAX));
+        let Some(lhs) = u32::try_from(self.ands.len())
+            .ok()
+            .and_then(|k| self.n.checked_add(1)?.checked_add(k)?.checked_mul(2))
+        else {
+            self.too_big = Some(too_big());
+            return 0;
+        };
         // the pair of `Xag::to_aig`: the larger literal first
         let (rhs0, rhs1) = if self.swap { (lo, hi) } else { (hi, lo) };
         self.ands.push(AigAnd { lhs, rhs0, rhs1 });
@@ -85,15 +110,20 @@ impl Builder {
         lhs
     }
 
-    fn finish(mut self, outputs: Vec<u32>) -> Aig {
+    fn finish(mut self, outputs: Vec<u32>) -> Result<Aig, NetError> {
+        if let Some(e) = self.too_big.take() {
+            return Err(e);
+        }
+        // every gate got a literal, so `n + gates` fits
+        let max_var = self.n + u32::try_from(self.ands.len()).map_err(|_| too_big())?;
         self.ands.shrink_to_fit();
-        Aig {
-            max_var: self.n + u32::try_from(self.ands.len()).unwrap_or(u32::MAX),
+        Ok(Aig {
+            max_var,
             inputs: (1..=self.n).map(|i| 2 * i).collect(),
             outputs,
             ands: self.ands,
             ..Aig::default()
-        }
+        })
     }
 }
 
@@ -102,10 +132,15 @@ impl Builder {
 /// takes the id of the first), then the model is made again by a depth-first walk from the
 /// outputs that takes the lower fanin first (`Abc_NtkRestrash`, `Abc_NtkDfs`).
 ///
+/// The model must be in literal order, as the engine gets a job (`cache::Form::to_aig` of the
+/// canonical form of `export_job`, binary order, `Aig::is_binary_order`): every gate reads inputs
+/// and gates of a lower literal. `from_aig` has a second reader for a model out of order; this one has none and
+/// refuses such a model, so a job that is not in order is `SYN0223` and never a silent change of
+/// the node order. `tests/it/plain.rs` pins both sides.
+///
 /// # Errors
 /// A latch or a property (the network is combinational), a gate that reads a variable defined
-/// later or not at all (`from_aig` has a second reader for a model out of order; the jobs of
-/// the stage are written in order).
+/// later or not at all, or a model with too many gates to number.
 pub fn abc_read_order(aig: &Aig) -> Result<Aig, NetError> {
     abc_read_order_with(aig, ReadFaults::default())
 }
@@ -125,7 +160,7 @@ pub fn abc_read_order_with(aig: &Aig, faults: ReadFaults) -> Result<Aig, NetErro
             "the file has latches or properties; the network is combinational".to_owned(),
         ));
     }
-    let n = u32::try_from(aig.inputs.len()).map_err(|_| NetError("too many inputs".to_owned()))?;
+    let n = check_inputs(aig.inputs.len())?;
     let order = || NetError("a gate reads a variable that is defined later or not at all".into());
     // the variable of the model to the literal of the first network
     let mut var: BTreeMap<u32, u32> = BTreeMap::new();
@@ -189,7 +224,7 @@ pub fn abc_read_order_with(aig: &Aig, faults: ReadFaults) -> Result<Aig, NetErro
         let d = done[(root >> 1) as usize].ok_or_else(order)?;
         outputs.push(d ^ (root & 1));
     }
-    Ok(second.finish(outputs))
+    second.finish(outputs)
 }
 
 /// The model of a network: the gates in the order of a walk from the outputs (`Abc_NtkDfs`),
@@ -197,9 +232,11 @@ pub fn abc_read_order_with(aig: &Aig, faults: ReadFaults) -> Result<Aig, NetErro
 /// `from_inc(&inc).to_aig()` on an [`IncAig`](crate::inc::IncAig), and the same on the session
 /// of a module. An XOR row (a job has none; the passes of a script make none) is written as the
 /// three ANDs of `Xag::to_aig`, hashed.
-#[must_use]
-pub fn aig_of<S: Storage>(s: &S) -> Aig {
-    let n = s.num_inputs();
+///
+/// # Errors
+/// A network with so many gates that a literal of the model does not fit in 32 bits.
+pub fn aig_of<S: Storage>(s: &S) -> Result<Aig, NetError> {
+    let n = check_inputs(s.num_inputs() as usize)?;
     let mut b = Builder::new(n);
     b.reserve(s.num_ands() as usize);
     let faults = s.aux().faults;
@@ -226,4 +263,49 @@ pub fn aig_of<S: Storage>(s: &S) -> Aig {
         .map(|k| at(&map, s.output(k)))
         .collect();
     b.finish(outputs)
+}
+
+/// Why [`open_job`] stopped: the step and its message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobOpenError {
+    /// The step: `strash` (the order of the job), `module` or `open`.
+    pub step: &'static str,
+    /// What went wrong.
+    pub message: String,
+}
+
+impl std::fmt::Display for JobOpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.step, self.message)
+    }
+}
+
+/// The scratch session of a job, owned: the model goes through [`abc_read_order_with`], is built
+/// into a Bit IR of its own (one module of the size of the job) that the session owns and opened
+/// ([`BitNet::open_scratch_with`], serial). The open must report nothing (the job is strashed, so
+/// a duplicate, a tie or a kept gate is a bug); then the session has copied what it reads and
+/// frees the rows of the IR (`BitBody::release_rows`: a job has no XOR row and no origin), so
+/// the job is held once, by the session.
+///
+/// # Errors
+/// A job `abc_read_order` refuses, a module that cannot be built, an open that is not clean.
+pub fn open_job(
+    job: &Aig,
+    faults: Faults,
+    read_faults: ReadFaults,
+) -> Result<BitNet<Box<sc_bit::BitIr>>, JobOpenError> {
+    let step = |step: &'static str, message: String| JobOpenError { step, message };
+    let read = abc_read_order_with(job, read_faults).map_err(|e| step("strash", e.0))?;
+    let mut ir = Box::new(sc_bit::BitIr::new());
+    let (m, _) = sc_bit::aiger::aig_to_module(&read, &mut ir, "job")
+        .map_err(|d| step("module", d.message))?;
+    // the model of the job is not needed once the module has it
+    drop(read);
+    let (mut net, report) = BitNet::open_scratch_with(ir, m, &sc_bit::flat::Serial, faults)
+        .map_err(|d| step("open", d.message))?;
+    if report != OpenReport::default() {
+        return Err(step("open", format!("the job is not strashed: {report:?}")));
+    }
+    net.release_rows();
+    Ok(net)
 }

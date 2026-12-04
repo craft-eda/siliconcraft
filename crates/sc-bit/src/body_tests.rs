@@ -1468,3 +1468,34 @@ fn a_scratch_session_keeps_the_edits_but_not_their_log() {
     assert!(normal_edits > 0 && normal_journal > 0);
     assert_eq!((scratch_edits, scratch_journal), (0, 0));
 }
+
+#[test]
+fn a_scratch_session_of_and_rows_frees_the_ir_it_owns() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let g = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "o", 0, g).unwrap();
+    let (mut body, _) = BitBody::open(Box::new(ir), m, &Serial).unwrap();
+    // a session that is not scratch keeps its IR
+    assert!(!body.release_rows());
+    body.set_scratch();
+    let before = (body.view(3), body.origin(3));
+    assert!(body.ir().node_count() > BitIr::new().node_count());
+    assert!(body.release_rows());
+    assert_eq!(body.ir().node_count(), BitIr::new().node_count());
+    // what the session reads of the rows is what the IR said
+    assert_eq!((body.view(3), body.origin(3)), before);
+    // once only
+    assert!(!body.release_rows());
+}
+
+#[test]
+fn a_scratch_session_with_an_xor_row_keeps_its_ir() {
+    let (ir, m, _) = small();
+    let (mut body, _) = BitBody::open(Box::new(ir), m, &Serial).unwrap();
+    body.set_scratch();
+    assert!(!body.release_rows());
+    assert!(body.ir().node_count() > BitIr::new().node_count());
+}

@@ -10,9 +10,9 @@
 
 use sc_logic::fixtures::rewrite_inputs;
 use sc_logic::net::from_aig;
+use sc_logic::parity::via_inc;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, via_session_ir, via_session_with};
 use sc_logic::prelude::*;
-use sc_logic::recipe::run_commands;
 use sc_logic::script_cases::groups;
 use sc_logic::{BitNet, Faults, KernelPar, NetError, Xag, isomorphic};
 
@@ -91,7 +91,7 @@ fn a_list_of_rewrites_in_one_session_is_the_list_on_an_incaig() {
     ];
     let mut n = 0;
     for (name, aig) in rewrite_inputs() {
-        let want = run_commands(&from_aig(&aig).unwrap(), LIST).unwrap();
+        let want = via_inc(&from_aig(&aig).unwrap(), LIST).unwrap();
         let (got, ir, m) = via_session_ir(&aig, LIST, Faults::default()).unwrap();
         committed_ir_is_valid(&ir, m).unwrap();
         assert!(isomorphic(&got, &want), "{name}");
@@ -500,7 +500,7 @@ pub(super) fn dead_logic_case(
     let (mut ir, m, clean) = dead_and_net(seed, gates, gates / 2);
     let dead = unread_unpinned(&ir, m);
     ensure(dead > 0, "the case has no dead logic")?;
-    let want = run_commands(&from_aig(&clean).map_err(|e| e.0)?, &[cmd]).map_err(|e| e.0)?;
+    let want = via_inc(&from_aig(&clean).map_err(|e| e.0)?, &[cmd]).map_err(|e| e.0)?;
     let total = live_gates(&ir, m);
     {
         let (mut net, _) = BitNet::open(&mut ir, m, &Serial).unwrap();
@@ -731,7 +731,7 @@ fn refusal_end_to_end(f: Faults) -> Result<(), String> {
         .into_iter()
         .find(|(name, _)| name == "mult4")
         .unwrap();
-    let want = run_commands(&from_aig(&aig).unwrap(), &["rewrite -z"]).unwrap();
+    let want = via_inc(&from_aig(&aig).unwrap(), &["rewrite -z"]).unwrap();
     let got = via_session_with(&aig, &["rewrite -z"], f).map_err(|e| format!("{e:?}"))?;
     ensure(
         isomorphic(&got, &want),

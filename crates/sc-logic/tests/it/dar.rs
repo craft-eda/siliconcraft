@@ -7,10 +7,11 @@
     reason = "test helpers on small fixed inputs"
 )]
 
-use sc_logic::dar::{Dc2Params, dc2};
+use sc_logic::dar::Dc2Params;
 use sc_logic::dar_lib::DarLib;
 use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
+use sc_logic::parity::dc2_via_inc as dc2;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, dc2_inputs, equivalent, read_aig, rows};
 use sc_logic::prelude::*;
 use sc_logic::{LocalLit, NetError, Xag, depth};

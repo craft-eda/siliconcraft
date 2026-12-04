@@ -114,6 +114,8 @@ pub const SYN0214: Code = Code::note("SYN0214");
 pub const SYN0215: Code = Code::note("SYN0215");
 /// A pass of the native engine failed on a job.
 pub const SYN0223: Code = Code::error("SYN0223");
+/// The answer of a job of the native engine could not be written as an AIG.
+pub const SYN0224: Code = Code::error("SYN0224");
 /// A divide or remainder by the constant 0 was lowered to 0.
 pub const SYN0113: Code = Code::note("SYN0113");
 /// No usable cell implements a function the synthesis needs.
@@ -885,6 +887,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0223,
         summary: "a pass of the native engine failed on a job",
         explanation: "With `logic_opt.engine` set to `native`, a pass of the script (`balance`, `rewrite`, `refactor`, `resub`, `&fraig -x`) returned an error on the job, or the job is not a combinational AIG the passes can read. The message names the command and the cause. The step stops and the design is not changed, as for a worker that cannot run (`SYN0201`). Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0224,
+        summary: "the answer of a native engine job cannot be written",
+        explanation: "With `logic_opt.engine` set to `native`, the script of a job ran, but its answer has more gates than an AIGER model can number (a literal does not fit in 32 bits), so it cannot be read back from the session. The message names the answer. The step stops and the design is not changed. Severity: error.",
     },
     CodeInfo {
         code: SYN0301,

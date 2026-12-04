@@ -250,7 +250,7 @@ fn a_contradiction_through_a_gate_becomes_the_constant_zero_in_dc2() {
     let h = x.and(g, a.not());
     x.add_output(h);
     x.add_output(h.not());
-    let y = sc_logic::dar::dc2(&x, sc_logic::dar::Dc2Params::default()).unwrap();
+    let y = sc_logic::parity::dc2_via_inc(&x, sc_logic::dar::Dc2Params::default()).unwrap();
     assert_eq!(y.outputs(), &[LocalLit::FALSE, LocalLit::TRUE]);
     assert_eq!(y.num_gates(), 0);
 }
@@ -269,7 +269,7 @@ fn a_supergate_that_contradicts_itself_becomes_the_constant_zero_in_dc2() {
     }
     let h = x.and(left, right);
     x.add_output(h);
-    let y = sc_logic::dar::dc2(&x, sc_logic::dar::Dc2Params::default()).unwrap();
+    let y = sc_logic::parity::dc2_via_inc(&x, sc_logic::dar::Dc2Params::default()).unwrap();
     assert_eq!(y.outputs(), &[LocalLit::FALSE]);
     assert_eq!(y.num_gates(), 0);
 }

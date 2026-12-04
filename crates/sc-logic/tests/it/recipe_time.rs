@@ -17,10 +17,10 @@
 //! files or `gen:<ands>` (the seeded random AIG of `network_time`).
 //!
 //! `conv` and `session` run one whole job each, with two recipes and 3000 conflicts: `conv` is the
-//! conversion path (`from_aig`, `recipe_a`, `sweep`, `dc2`), `session` the scratch session
-//! (`abc_read_order`, a job-local Bit IR, `script_in` in a scratch session; the rows `setup` and `script`). Their rows
+//! script on the networks in memory (`parity::script_via_inc`), `session` the scratch session of
+//! the job (`plain::open_job`, then `current_in`, `fraig_script_in`, `dc2_in` and `aig_of`; the rows `setup`, `current`, `fraig`, `dc2` and `answer`). Their rows
 //! are the CPU time of the thread and the peak resident set from the parsed job on; the row `job`
-//! of `conv` is to be compared with `setup` plus `script` of `session`.
+//! of `conv` is to be compared with the last row of `session` (the peak is the largest so far).
 
 #![allow(
     clippy::expect_used,
@@ -442,22 +442,18 @@ fn child_bitbody(file: &str) {
     }
 }
 
-/// The whole job on the conversion path, as `native::run` does it with two recipes: `from_aig`,
-/// `recipe_a`, the sweep, `dc2`, and both answers written (`Xag::to_aig`).
+/// The whole job on the networks in memory (`parity::script_via_inc`), with two recipes: the
+/// reference of the session, not a path of the flow.
 #[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
 fn child_conv(file: &str) {
-    use sc_logic::dar::{Dc2Params, dc2};
-    use sc_logic::recipe::{recipe_a, sweep};
     let bytes = std::fs::read(file).expect("read file");
     let aig = sc_aiger::read(&bytes, file).expect("parse");
     println!("INFO {} ANDs in", aig.ands.len());
     drop(bytes);
     reset_peak();
     let (t, k) = (Instant::now(), thread_cpu());
-    let x = recipe_a(&from_aig(&aig).expect("net")).expect("recipe");
-    let first = x.to_aig();
-    let (swept, _) = sweep(&x, 3000, &sc_kernel::Job::default()).expect("sweep");
-    let last = dc2(&swept, Dc2Params::default()).expect("dc2").to_aig();
+    let (first, last) = sc_logic::parity::script_via_inc(&aig, 2, 3000, &sc_kernel::Job::default())
+        .expect("script");
     std::hint::black_box(&first);
     row(
         "job",
@@ -487,33 +483,41 @@ fn child_emptyir() {
     drop(many);
 }
 
-/// The whole job in a scratch session: `abc_read_order`, the module, the open, `script_in`
-/// (both answers). The row `setup` is the part before the script.
+/// The whole job in a scratch session of the job (`plain::open_job`, as `sc-synth` runs it) and
+/// `script_in` (both answers). The row `setup` is the part before the script.
 #[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
 fn child_session(file: &str) {
-    use sc_bit::BitIr;
-    use sc_bit::aiger::aig_to_module;
-    use sc_bit::flat::Serial;
-    use sc_logic::BitNet;
-    use sc_logic::plain::abc_read_order;
-    use sc_logic::recipe::script_in;
+    use sc_logic::plain::{ReadFaults, open_job};
+    use sc_logic::recipe::current_in;
     let bytes = std::fs::read(file).expect("read file");
     let aig = sc_aiger::read(&bytes, file).expect("parse");
     println!("INFO {} ANDs in", aig.ands.len());
     drop(bytes);
     reset_peak();
     let (t, k) = (Instant::now(), thread_cpu());
-    let read = abc_read_order(&aig).expect("order");
-    let mut ir = BitIr::new();
-    let (m, _) = aig_to_module(&read, &mut ir, "job").expect("module");
-    drop(read);
-    let (mut net, _) = BitNet::open_scratch(&mut ir, m, &Serial).expect("opens");
+    let mut net =
+        open_job(&aig, sc_logic::Faults::default(), ReadFaults::default()).expect("opens");
     row("setup", t.elapsed().as_secs_f64(), thread_cpu() - k, 0);
+    // the two parts of `script_in`, a row for each
     let (t, k) = (Instant::now(), thread_cpu());
-    let (first, last) = script_in(&mut net, 2, 3000, &sc_kernel::Job::default()).expect("script");
+    let first = current_in(&mut net).expect("the current script");
+    row(
+        "current",
+        t.elapsed().as_secs_f64(),
+        thread_cpu() - k,
+        u32::try_from(first.ands.len()).unwrap_or(u32::MAX),
+    );
+    let (t, k) = (Instant::now(), thread_cpu());
+    sc_logic::recipe::fraig_script_in(&mut net, 3000, &sc_kernel::Job::default()).expect("fraig");
+    row("fraig", t.elapsed().as_secs_f64(), thread_cpu() - k, 0);
+    let (t, k) = (Instant::now(), thread_cpu());
+    sc_logic::dar::dc2_in(&mut net, sc_logic::dar::Dc2Params::default());
+    row("dc2", t.elapsed().as_secs_f64(), thread_cpu() - k, 0);
+    let (t, k) = (Instant::now(), thread_cpu());
+    let last = sc_logic::plain::aig_of(&net).expect("answer");
     std::hint::black_box(&first);
     row(
-        "script",
+        "answer",
         t.elapsed().as_secs_f64(),
         thread_cpu() - k,
         u32::try_from(last.ands.len()).unwrap_or(u32::MAX),
@@ -615,11 +619,11 @@ fn recipe_time() {
                     v.iter().copied().fold(f64::MIN, f64::max)
                         - v.iter().copied().fold(f64::MAX, f64::min)
                 };
-                let (ws, cs) = (spread(&wall), spread(&cpu));
+                let (ws, cs, ps) = (spread(&wall), spread(&cpu), spread(&peak));
                 let (w, c) = (median(&mut wall), median(&mut cpu));
                 totals = (totals.0 + w, totals.1 + c);
                 println!(
-                    "  {label:<16} {w:9.4} s wall (spread {ws:.4}) {c:9.4} s cpu (spread {cs:.4})  ANDs {}  peak {} KiB",
+                    "  {label:<16} {w:9.4} s wall (spread {ws:.4}) {c:9.4} s cpu (spread {cs:.4})  ANDs {}  peak {} KiB (spread {ps})",
                     median(&mut ands),
                     median(&mut peak)
                 );

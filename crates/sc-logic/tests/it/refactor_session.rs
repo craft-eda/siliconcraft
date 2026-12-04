@@ -14,8 +14,8 @@ use sc_core::id::DpRegionId;
 use sc_kernel::run_at;
 use sc_logic::Storage;
 use sc_logic::net::from_aig;
+use sc_logic::parity::via_inc;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, via_session_ir, via_session_with};
-use sc_logic::recipe::run_commands;
 use sc_logic::refactor::{RefactorParams, refactor_in};
 use sc_logic::resub::{ResubParams, resub_in};
 use sc_logic::script_cases::groups;
@@ -96,7 +96,7 @@ fn a_list_of_refactors_and_resubs_in_one_session_is_the_list_on_an_incaig() {
     ];
     let mut n = 0;
     for (name, aig) in sc_logic::fixtures::rewrite_inputs() {
-        let want = run_commands(&from_aig(&aig).unwrap(), LIST).unwrap();
+        let want = via_inc(&from_aig(&aig).unwrap(), LIST).unwrap();
         let (got, ir, m) = via_session_ir(&aig, LIST, Faults::default()).unwrap();
         committed_ir_is_valid(&ir, m).unwrap();
         assert!(isomorphic(&got, &want), "{name}");
@@ -439,7 +439,7 @@ fn the_result_is_the_same_at_1_8_and_16_threads() {
 fn first_difference() -> Option<String> {
     for (name, aig) in sc_logic::fixtures::refactor_inputs() {
         let x = from_aig(&aig).unwrap();
-        let want = run_commands(&x, &["refactor -z"]).unwrap();
+        let want = via_inc(&x, &["refactor -z"]).unwrap();
         let Ok(got) = via_session_with(&aig, &["refactor -z"], Faults::default()) else {
             return Some(name);
         };

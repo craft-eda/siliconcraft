@@ -17,8 +17,8 @@ use sc_core::id::DpRegionId;
 use sc_db::Role;
 use sc_kernel::run_at;
 use sc_logic::net::from_aig;
+use sc_logic::parity::via_inc;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, run_in_session, via_session_ir};
-use sc_logic::recipe::run_commands;
 use sc_logic::script_cases::groups;
 use sc_logic::{BitNet, Faults, KernelPar, NetError, Xag, isomorphic};
 
@@ -92,7 +92,7 @@ fn the_scripts_with_a_balance_on_a_session_are_node_for_node_the_output_of_abc()
 fn the_recipe_in_one_session_is_the_recipe_on_an_incaig() {
     let mut n = 0;
     for (name, aig) in sc_logic::fixtures::balance_inputs() {
-        let want = run_commands(
+        let want = via_inc(
             &from_aig(&aig).unwrap(),
             &sc_logic::recipe::RECIPE_A_COMMANDS,
         )
@@ -462,7 +462,7 @@ fn the_fault_cleanup_skips_xor_leaves_an_unread_xor_row() {
 fn balance_matches_abc_on_the_live_graph_of_a_module_with_dead_logic() {
     for seed in 1..=10_u64 {
         let (mut ir, m, clean) = dead_and_net(seed, 150, 75);
-        let want = run_commands(&from_aig(&clean).unwrap(), &["balance"]).unwrap();
+        let want = via_inc(&from_aig(&clean).unwrap(), &["balance"]).unwrap();
         run_cmds(&mut ir, m, &["balance"], Faults::default());
         committed_ir_is_valid(&ir, m).unwrap();
         let got = from_aig(&sc_bit::aiger::module_to_aig(&ir, m).unwrap()).unwrap();

@@ -136,7 +136,7 @@ impl Command<Ctx> for LogicOptCmd {
         .with_see_also(&["synthesize", "lib.load"])
         .with_diagnostics(&[
             "SYN0001", "SYN0006", "SYN0201", "SYN0202", "SYN0203", "SYN0206",
-            "SYN0207", "SYN0208", "SYN0209", "SYN0210", "SYN0211", "SYN0212", "SYN0214", "SYN0215", "SYN0223", "SYN0301", "SYN0303", "WRK0001", "WRK0003",
+            "SYN0207", "SYN0208", "SYN0209", "SYN0210", "SYN0211", "SYN0212", "SYN0214", "SYN0215", "SYN0223", "SYN0224", "SYN0301", "SYN0303", "WRK0001", "WRK0003",
         ])
         .with_undoable(true)
         .with_cancellable(true)

@@ -321,7 +321,7 @@ pub fn check(
 /// reads the result back: the input is normalised as the other rows are (`from_aig`, then
 /// `to_aig`, ports without symbols), made a module, opened ([`crate::BitNet::open`], serial), run
 /// command by command in that one session, committed and read back as an AIG. The result is
-/// comparable with the output of `run_commands` on the same input by [`isomorphic`].
+/// comparable with the output of `parity::via_inc` on the same input by [`isomorphic`].
 ///
 /// Commands with a generic port: `&dc2` (`&get -n; &dc2; &put`; `&dc2 -l` without the level rule),
 /// the steps of its script, labelled `Dar_ManRewrite [-z]`, `Dar_ManRefactor [-z]` and
@@ -411,6 +411,64 @@ pub fn run_in_session<S: crate::storage::Storage>(net: &mut S, cmd: &str) -> Res
         _ => crate::recipe::command_in(net, cmd)?,
     }
     Ok(())
+}
+
+/// `cmds` on `x` one after the other on an [`IncAig`](crate::inc::IncAig) in memory, as ABC hands
+/// the network from one command to the next ([`crate::recipe::command_owned`]): the reference
+/// that the session is compared with. No session, no Bit IR.
+///
+/// # Errors
+/// A network a pass refuses, or a command that has no port on an `IncAig`.
+#[cfg(any(test, feature = "testing"))]
+pub fn via_inc(x: &Xag, cmds: &[&str]) -> Result<Xag, NetError> {
+    use crate::rwr::{from_inc, to_inc};
+    let mut cur = to_inc(x)?;
+    for c in cmds {
+        cur = crate::recipe::command_owned(cur, c)?;
+    }
+    Ok(from_inc(&cur))
+}
+
+/// `&get -n; &dc2; &put` on `x` as an [`IncAig`](crate::inc::IncAig) in memory.
+///
+/// # Errors
+/// A network with an XOR gate.
+#[cfg(any(test, feature = "testing"))]
+pub fn dc2_via_inc(x: &Xag, params: crate::dar::Dc2Params) -> Result<Xag, NetError> {
+    use crate::rwr::{from_inc, to_inc};
+    let mut a = to_inc(x)?;
+    crate::dar::dc2_in(&mut a, params);
+    Ok(from_inc(&a))
+}
+
+/// The script of the worker on `aig` through the networks in memory: `from_aig`,
+/// [`via_inc`] over the commands of the recipe, and with two `recipes` the sweep
+/// (`fraig -x -C conflicts` on the network) and `&dc2` ([`dc2_via_inc`]). The answers are
+/// `(first, last)` as [`crate::recipe::script_in`] gives them.
+///
+/// # Errors
+/// An input a pass refuses, or a sweep that stops.
+#[cfg(any(test, feature = "testing"))]
+pub fn script_via_inc(
+    aig: &Aig,
+    recipes: u32,
+    conflicts: u64,
+    job: &sc_kernel::Job,
+) -> Result<(Option<Aig>, Aig), NetError> {
+    use crate::fraig::{FraigParams, fraig};
+    let cur = via_inc(&from_aig(aig)?, &crate::recipe::RECIPE_A_COMMANDS)?;
+    if recipes < 2 {
+        return Ok((None, cur.to_aig()));
+    }
+    let p = FraigParams {
+        conflicts: Some(conflicts.max(1)),
+        ..FraigParams::default()
+    };
+    let swept = fraig(&cur, &p, job)
+        .map_err(|e| NetError(e.to_string()))?
+        .xag;
+    let last = dc2_via_inc(&swept, crate::dar::Dc2Params::default())?;
+    Ok((Some(cur.to_aig()), last.to_aig()))
 }
 
 /// The name of the tool of the rows of the mockturtle driver (`nix/mockturtle-driver`).

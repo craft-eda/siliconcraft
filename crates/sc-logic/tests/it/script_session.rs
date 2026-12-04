@@ -1,5 +1,5 @@
-//! The worker script in one session of a job-local Bit IR (`script_in`) against the conversion
-//! path (`from_aig`, `recipe_a`, `sweep`, `dc2`, `Xag::to_aig`): the same answers byte for byte
+//! The worker script in one session of a job-local Bit IR (`script_in`) against the script on
+//! the networks in memory (`parity::script_via_inc`: `from_aig`, `IncAig` commands, `fraig`, `dc2`, `Xag::to_aig`): the same answers byte for byte
 //! (J1 on the fixtures; the recorded job rows are in `sc-synth`), a clean open of the scratch
 //! module (J5) and a cost by the job (J6).
 
@@ -15,12 +15,11 @@ use sc_bit::Probes;
 use sc_bit::aiger::aig_to_module;
 use sc_bit::flat::Serial;
 use sc_kernel::Job;
-use sc_logic::dar::{Dc2Params, dc2};
 use sc_logic::parity::{
     balance_inputs, dc2_inputs, raw_inputs, refactor_inputs, rewrite_inputs, sweep_inputs,
 };
 use sc_logic::plain::{ReadFaults, abc_read_order, abc_read_order_with};
-use sc_logic::recipe::{recipe_a, script_in, sweep};
+use sc_logic::recipe::script_in;
 use sc_logic::script_cases::groups;
 use sc_logic::{BitNet, Faults, OpenReport, from_aig};
 
@@ -55,13 +54,11 @@ fn inputs() -> Vec<(String, Aig)> {
     v.into_iter().filter(|(_, a)| from_aig(a).is_ok()).collect()
 }
 
-/// The answers of the conversion path: `(first, last)`.
+/// The answers of the script on the networks in memory: `(first, last)`.
 fn conversion(aig: &Aig) -> (Aig, Aig) {
-    let x = recipe_a(&from_aig(aig).unwrap()).unwrap();
-    let first = x.to_aig();
-    let (swept, _) = sweep(&x, CONFLICTS, &Job::default()).unwrap();
-    let last = dc2(&swept, Dc2Params::default()).unwrap().to_aig();
-    (first, last)
+    let (first, last) =
+        sc_logic::parity::script_via_inc(aig, 2, CONFLICTS, &Job::default()).unwrap();
+    (first.unwrap(), last)
 }
 
 /// The answers of the scratch session, with the faults of the tests.
@@ -164,9 +161,9 @@ fn j5_a_job_that_is_not_strashed_opens_with_a_report() {
     assert!(rep.duplicates > 0, "{rep:?}");
 }
 
-/// The rows the probes counted and the bytes of the session for the whole script on module
-/// `a`, in an IR that holds a module `b` of `others` gates before it.
-fn work(others: usize) -> (u64, u64) {
+/// The rows the probes counted and the bytes of the session (used and allocated) for the whole
+/// script on module `a`, in an IR that holds a module `b` of `others` gates before it.
+fn work(others: usize) -> (u64, u64, u64, u64) {
     let mut ir = BitIr::new();
     let mb = ir.add_module("b");
     let ins: Vec<_> = (0..6).map(|i| ir.add_input(mb, "i", i).unwrap()).collect();
@@ -187,9 +184,12 @@ fn work(others: usize) -> (u64, u64) {
     let (m, _) = aig_to_module(&job, &mut ir, "a").unwrap();
     ir.set_probes(Probes::counting());
     let (mut net, _) = BitNet::open(&mut ir, m, &Serial).unwrap();
+    // the arrays at the open: the script renumbers them, so only the open shows their first size
+    let at_open: u64 = net.footprint().iter().map(|(_, b)| b.used + b.cap).sum();
     script_in(&mut net, 2, CONFLICTS, &Job::default()).unwrap();
-    let bytes: u64 = net.footprint().iter().map(|(_, b)| b.used).sum();
-    (ir.probes().rows.get(), bytes)
+    let used: u64 = net.footprint().iter().map(|(_, b)| b.used).sum();
+    let cap: u64 = net.footprint().iter().map(|(_, b)| b.cap).sum();
+    (ir.probes().rows.get(), used, cap, at_open)
 }
 
 #[test]
@@ -197,7 +197,10 @@ fn j6_a_job_of_one_module_reads_no_row_of_another_and_its_memory_follows_its_own
     let small = work(20);
     let big = work(4000);
     assert_eq!(small, big);
-    assert!(small.0 > 0 && small.1 > 0, "{small:?}");
+    assert!(
+        small.0 > 0 && small.1 > 0 && small.2 > 0 && small.3 > 0,
+        "{small:?}"
+    );
 }
 
 /// `commands`, then the sweep script, in one session with the given faults.

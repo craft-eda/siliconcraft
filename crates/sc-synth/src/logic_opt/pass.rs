@@ -60,7 +60,7 @@ impl LogicOpt {
     ])
     .with_codes(&[
         "SYN0201", "SYN0202", "SYN0203", "SYN0206", "SYN0207", "SYN0208", "SYN0209", "SYN0210",
-        "SYN0211", "SYN0212", "SYN0214", "SYN0215", "SYN0223", "SYN0301", "SYN0303", "WRK0001",
+        "SYN0211", "SYN0212", "SYN0214", "SYN0215", "SYN0223", "SYN0224", "SYN0301", "SYN0303", "WRK0001",
         "WRK0003",
     ])
     .with_phases(&["optimise"])

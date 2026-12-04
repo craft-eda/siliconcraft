@@ -71,20 +71,21 @@ fn each_step_of_the_script_on_a_session_is_the_step_on_an_incaig() {
 #[test]
 fn the_whole_script_in_one_session_is_the_script_on_an_incaig() {
     use sc_kernel::Job;
-    use sc_logic::dar::{Dc2Params, dc2};
+    use sc_logic::dar::Dc2Params;
     use sc_logic::fixtures::balance_inputs;
     use sc_logic::fraig::{FraigParams, fraig};
-    use sc_logic::recipe::{RECIPE_A_COMMANDS, run_commands};
+    use sc_logic::parity::{dc2_via_inc, via_inc};
+    use sc_logic::recipe::RECIPE_A_COMMANDS;
 
     let mut cmds: Vec<&str> = RECIPE_A_COMMANDS.to_vec();
     cmds.extend(["fraig", "&dc2"]);
     let mut n = 0;
     for (name, aig) in balance_inputs().into_iter().chain(dc2_inputs()) {
-        let x = run_commands(&from_aig(&aig).unwrap(), &RECIPE_A_COMMANDS).unwrap();
+        let x = via_inc(&from_aig(&aig).unwrap(), &RECIPE_A_COMMANDS).unwrap();
         let swept = fraig(&x, &FraigParams::default(), &Job::default())
             .unwrap()
             .xag;
-        let want = dc2(&swept, Dc2Params::default()).unwrap();
+        let want = dc2_via_inc(&swept, Dc2Params::default()).unwrap();
         let (got, ir, m) = via_session_ir(&aig, &cmds, Faults::default()).unwrap();
         committed_ir_is_valid(&ir, m).unwrap();
         assert!(isomorphic(&got, &want), "{name}");

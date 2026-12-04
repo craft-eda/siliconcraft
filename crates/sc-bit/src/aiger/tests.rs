@@ -832,6 +832,37 @@ fn export_job_shape_and_sidecar() {
     assert!(String::from_utf8(none).unwrap().contains("\"region\":null"));
 }
 
+/// What the reader of a job starts from: `export_job` writes in literal order (binary order,
+/// every gate reads lower literals) even when the node numbers of the module are not in
+/// topological order. The reader (`sc_logic::plain::abc_read_order`) gets the canonical form
+/// of this export (`sc-synth` `cache::Form::to_aig`), which is in binary order too
+/// (`the_job_that_the_engine_gets_is_in_binary_order`), so the second reader of `from_aig` is
+/// never needed for a job.
+#[test]
+fn export_job_writes_in_literal_order_when_the_node_numbers_are_not() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let g1 = ir.and(m, a, b, None).unwrap();
+    let g2 = ir.and(m, g1, c, None).unwrap();
+    let g3 = ir.and(m, c, a.not(), None).unwrap();
+    // g2 (a lower node number) now reads g3 (a higher one)
+    ir.replace_uses(g1, g3).unwrap();
+    assert!(g2.node().raw() < g3.node().raw());
+    let job = JobSpec {
+        module: m,
+        region: None,
+        inputs: vec![a, b, c],
+        outputs: vec![g2, g3],
+    };
+    let (aig, _) = export_job(&ir, &job).unwrap();
+    assert!(aig.is_binary_order(), "{aig:?}");
+    assert_eq!(aig.ands.len(), 2);
+    assert!(aig.ands.iter().all(|g| g.rhs0 < g.lhs && g.rhs1 < g.lhs));
+}
+
 #[test]
 fn export_job_refuses_unlisted_sources_and_repeats() {
     let f = job_fixture();

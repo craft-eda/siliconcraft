@@ -1,10 +1,9 @@
 //! The driver of the worker script: the commands in the order of `RECIPE_A`, and the sweep.
 
 use sc_kernel::Job;
-use sc_logic::parity::equivalent;
-use sc_logic::recipe::{
-    RECIPE_A_COMMANDS, command, recipe_a, recipe_a_renumbered, recipe_a_steps, sweep,
-};
+use sc_logic::fraig::{FraigParams, fraig};
+use sc_logic::parity::{equivalent, via_inc};
+use sc_logic::recipe::RECIPE_A_COMMANDS;
 use sc_logic::{BalanceParams, Xag, balance, depth, isomorphic};
 
 fn chain(n: u32) -> Xag {
@@ -28,18 +27,23 @@ fn the_script_has_the_commands_of_the_worker_in_order() {
 #[test]
 fn the_steps_chain_the_commands_and_end_at_the_recipe() {
     let x = chain(8);
-    let steps = recipe_a_steps(&x).unwrap();
+    let steps: Vec<Xag> = (1..=RECIPE_A_COMMANDS.len())
+        .map(|k| via_inc(&x, &RECIPE_A_COMMANDS[..k]).unwrap())
+        .collect();
     assert_eq!(steps.len(), 11);
     let b = balance(&x, None, BalanceParams::default()).unwrap();
     assert!(isomorphic(&steps[0], &b));
-    assert!(isomorphic(&steps[10], &recipe_a(&x).unwrap()));
+    assert!(isomorphic(
+        &steps[10],
+        &via_inc(&x, &RECIPE_A_COMMANDS).unwrap()
+    ));
     assert_eq!(depth(&steps[0], None).unwrap(), 3);
     assert_eq!(equivalent(&x, &steps[10]), Ok((true, true)));
 }
 
 #[test]
 fn an_unknown_command_is_an_error() {
-    assert!(command(&chain(3), "&dc2").is_err());
+    assert!(via_inc(&chain(3), &["&dc2"]).is_err());
 }
 
 #[test]
@@ -53,16 +57,13 @@ fn the_sweep_merges_two_structures_of_one_function() {
     x.add_output(f);
     x.add_output(g);
     assert_eq!(x.num_gates(), 4);
-    let (y, stats) = sweep(&x, 100, &Job::default()).unwrap();
+    let p = FraigParams {
+        conflicts: Some(100),
+        ..FraigParams::default()
+    };
+    let swept = fraig(&x, &p, &Job::default()).unwrap();
+    let (y, stats) = (swept.xag, swept.stats);
     assert_eq!(y.num_gates(), 2);
     assert_eq!(y.outputs()[0], y.outputs()[1]);
     assert_eq!(stats.open, 0);
-}
-
-#[test]
-fn the_renumbered_recipe_computes_the_same_function() {
-    let x = chain(9);
-    let y = recipe_a_renumbered(&x).unwrap();
-    assert_eq!(equivalent(&x, &y), Ok((true, true)));
-    assert_eq!(depth(&y, None).unwrap(), 4);
 }

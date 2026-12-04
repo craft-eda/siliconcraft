@@ -2167,18 +2167,129 @@ fn the_native_engine_is_the_same_at_1_8_and_16_threads() {
     }
 }
 
-/// The conversion keeps every output, complemented or not, and every input.
+/// `k` outputs in two regions (output `i` in region `i % 2`), each `(x1 & x2) ^ c` over two equal
+/// copies of `(a & b) ^ d`: XOR rows in the module (the jobs hold them as three ANDs) that ABC
+/// merges.
+fn xor_regions(k: u32) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    for i in 0..k {
+        let r = Some(DpRegionId::new(i % 2));
+        let [a, b, c, d] = [0, 1, 2, 3].map(|j| ir.add_input(m, "in", 4 * i + j).unwrap());
+        let copy = |ir: &mut BitIr| {
+            let g = ir.and(m, a, b, r).unwrap();
+            ir.xor(m, g, d, r).unwrap()
+        };
+        let (x1, x2) = (copy(&mut ir), copy(&mut ir));
+        let both = ir.and(m, x1, x2, r).unwrap();
+        let o = ir.xor(m, both, c, r).unwrap();
+        ir.add_output(m, "o", i, o).unwrap();
+    }
+    (ir, m)
+}
+
+/// J3: with the window planner on, XOR rows and two regions, the native engine gives the same
+/// module, the same job names and the same progress calls at 1, 8 and 16 threads.
 #[test]
-fn the_conversion_keeps_the_function_of_every_output() {
-    use sc_synth::logic_opt::native::{job_of_xag, xag_of_job};
+fn the_native_engine_with_windows_xor_rows_and_two_regions_is_the_same_at_1_8_and_16_threads() {
+    let (ir0, _m) = xor_regions(40);
+    let rig = Rig::new("copy");
+    let set = sc_synth::WindowSettings {
+        cost: 30.0,
+        rounds: 2,
+        round_gain: 0.001,
+        round: 0,
+        seed: 7,
+        whole_first: false,
+        copied_only: false,
+    };
+    let run_with = |threads: usize| {
+        run_at(threads, || {
+            let mut ir = ir0.clone();
+            let calls = std::sync::Mutex::new(Vec::new());
+            let r = sc_synth::logic_opt_planned(
+                &mut ir,
+                rig.env(),
+                match_lib(),
+                &native_opts(2),
+                Some(&set),
+                &|done, total| calls.lock().unwrap().push((done, total)),
+            )
+            .unwrap();
+            let names = r.jobs.iter().map(|j| j.name.clone()).collect();
+            let calls = calls.into_inner().unwrap();
+            Snap(ir, names, format!("{:?} {:?} {calls:?}", r.splice, r.after))
+        })
+        .unwrap()
+    };
+    let one = run_with(1);
+    // the answers are spliced as ANDs, so the gain is in the census, not in the node count
+    assert!(
+        !one.2.contains("removed: 0,"),
+        "nothing was spliced: {}",
+        one.2
+    );
+    assert!(one.1.len() > 4, "{} jobs", one.1.len());
+    for threads in [8, 16] {
+        assert_eq!(one, run_with(threads), "{threads} threads");
+    }
+}
+
+/// The invariant that `abc_read_order` rests on: the job that the engine gets is
+/// `cache::Form::to_aig` of `canonical(export_job(..))`, in binary order (every gate reads lower
+/// literals) whatever the node numbers of the module are, so `abc_read_order` never meets the
+/// out-of-order model that `from_aig` has a second reader for.
+#[test]
+fn the_job_that_the_engine_gets_is_in_binary_order() {
+    use sc_logic::plain::abc_read_order;
+    use sc_synth::logic_opt::cache::canonical;
+    let mut modules = vec![
+        {
+            let (ir, m, _) = multiplier_ir(3);
+            (ir, m)
+        },
+        xor_regions(12),
+        doubled_trees(3, 20),
+    ];
+    // a module whose node numbers are not a topological order: a low gate reads a high one
+    let (mut ir, m) = duplicated();
+    let nodes = ir.nodes_of(m);
+    let gates: Vec<_> = nodes
+        .into_iter()
+        .filter(|&n| ir.node_kind(n) == NodeKind::And)
+        .map(|n| Lit::new(n, false))
+        .collect();
+    let late = *gates.last().unwrap();
+    ir.replace_uses(gates[0], late).unwrap();
+    modules.push((ir, m));
+    let mut seen = 0;
+    for (ir, m) in &modules {
+        for spec in jobs(ir, *m, true) {
+            let (aig, _) = export_job(ir, &spec).unwrap();
+            let form = canonical(&aig).form.to_aig();
+            assert!(form.is_binary_order(), "{form:?}");
+            assert!(abc_read_order(&form).is_ok());
+            seen += 1;
+        }
+    }
+    assert!(seen >= 4, "{seen} jobs");
+}
+
+/// J2 on a job: the model that the session is built from (`abc_read_order`) is `from_aig(job)` and
+/// `to_aig` byte for byte, and keeps every output, complemented or not, and every input.
+#[test]
+fn the_read_order_keeps_the_function_of_every_output() {
+    use sc_logic::plain::abc_read_order;
+    let xag_of_job = |a: &sc_bit::aiger::Aig| sc_logic::from_aig(a).unwrap();
     let (ir, m, _) = multiplier_ir(3);
     let spec = &jobs(&ir, m, true)[0];
     let (job, _) = export_job(&ir, spec).unwrap();
-    let x = xag_of_job(&job).unwrap();
-    let back = job_of_xag(&x);
+    let x = xag_of_job(&job);
+    let back = abc_read_order(&job).unwrap();
+    assert_eq!(back, x.to_aig());
     assert_eq!(back.inputs.len(), job.inputs.len());
     assert_eq!(back.outputs.len(), job.outputs.len());
-    let y = xag_of_job(&back).unwrap();
+    let y = xag_of_job(&back);
     let n = x.num_inputs() as usize;
     assert!(n <= 12);
     let words = (1usize << n).div_ceil(64).max(1);
@@ -2200,7 +2311,7 @@ fn the_conversion_keeps_the_function_of_every_output() {
     let g = z.and(a, b);
     z.add_output(g.not());
     z.add_output(a.not());
-    let again = xag_of_job(&job_of_xag(&z)).unwrap();
+    let again = xag_of_job(&abc_read_order(&z.to_aig()).unwrap());
     let p = vec![vec![0b1100u64], vec![0b1010u64]];
     assert_eq!(z.simulate(&p), again.simulate(&p));
 }
