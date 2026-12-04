@@ -1,6 +1,6 @@
 //! `BitNet::open` keeps the function of the module: ties and duplicates are replaced by what they
 //! are, and the written module computes what the module computed before. The reference is the
-//! AIGER conversion and `from_aig`, simulated by `Xag::simulate`.
+//! AIGER conversion and `from_aig`, simulated by `IncAig::simulate`.
 
 #![allow(
     clippy::unwrap_used,

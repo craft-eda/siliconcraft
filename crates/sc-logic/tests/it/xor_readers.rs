@@ -1,18 +1,19 @@
 //! `replace` handles the readers that are XOR rows (the analogue of mockturtle
 //! `xag_network::replace_in_node`): a key hit, equal operands, a complement that moves to the
 //! output and a self-flip that runs through two XORs. Each case checks the function by `sc-sim`
-//! (through the `Xag` simulation), that no live XOR still reads the replaced node, and the shape
+//! (through the simulation of a rebuilt module), that no live XOR still reads the replaced node, and the shape
 //! of the result. The fault `xor_readers_skipped` brings back the old behaviour (the XOR readers
 //! are left) and every case fails with it.
 
 #![allow(clippy::unwrap_used, reason = "a failed unwrap is a failed test")]
 
+use super::build::Mod;
 use sc_bit::flat::Serial;
 use sc_bit::{BModuleId, BitIr, Lit, State, View};
 use sc_core::id::DpRegionId;
 use sc_db::Role;
 use sc_logic::prelude::*;
-use sc_logic::{BitNet, Faults, Kind, LocalLit, Xag};
+use sc_logic::{BitNet, Faults, Kind, LocalLit};
 
 type Inputs = [Lit; 5];
 
@@ -45,7 +46,7 @@ fn module<T>(
 
 fn lit_of(
     net: &BitNet<&mut BitIr>,
-    x: &mut Xag,
+    x: &mut Mod,
     memo: &mut [Option<LocalLit>],
     subst: Option<(u32, LocalLit)>,
     l: LocalLit,
@@ -76,10 +77,10 @@ fn lit_of(
     v.not_if(l.is_compl())
 }
 
-/// The network as an `Xag` over the same inputs, with node `subst.0` read as the literal
+/// The network as a module over the same inputs, with node `subst.0` read as the literal
 /// `subst.1` where it is used.
-fn to_xag(net: &BitNet<&mut BitIr>, subst: Option<(u32, LocalLit)>) -> Xag {
-    let mut x = Xag::new(net.num_inputs());
+fn to_xag(net: &BitNet<&mut BitIr>, subst: Option<(u32, LocalLit)>) -> Mod {
+    let mut x = Mod::new(net.num_inputs());
     let mut memo = vec![None; net.num_ids() as usize];
     for k in 0..net.num_outputs() {
         let d = lit_of(net, &mut x, &mut memo, subst, net.output(k));

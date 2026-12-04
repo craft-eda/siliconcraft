@@ -1,11 +1,12 @@
-//! The bit view of one module: the bit-level circuit that the Word IR ops compute, built
-//! read-only on the one logic network of the workspace, [`sc_logic::Xag`], for the scan analysis.
+//! The bit view of one module: the bit-level circuit that the Word IR ops compute, built on the
+//! one logic network of the workspace, the stored Bit IR (a scratch module opened as a
+//! [`sc_logic::BitNet`]) and read through the network traits, for the scan analysis.
 //!
 //! The ops that move or combine bits (`const`, `and`, `or`, `xor`, `not`, `extract`, `concat`,
 //! `replicate`, `zext`, `sext`, `mux`) are expanded bit by bit; every other result (ports, state,
 //! instance outputs, arithmetic, compares, shifts, `onehot_mux`) is one input of the network per
-//! bit. The network hashes its gates and folds constants, so a duplicate in the Word IR is one
-//! gate here. The view is read-only: nothing in the Word IR changes.
+//! bit. The builder hashes its gates and folds constants (`sc_logic::fold_and`,
+//! `sc_logic::fold_xor`), so a duplicate in the Word IR is one gate here. The view is read-only: nothing in the Word IR changes.
 //!
 //! The view adds to the network what the analysis needs and the network does not keep:
 //!
@@ -19,10 +20,138 @@
 
 use std::collections::BTreeMap;
 
+use sc_api::diag::Diagnostic;
+use sc_bit::flat::Serial;
+use sc_bit::hash::HashTable;
+use sc_bit::{BModuleId, BitIr, Lit};
 pub use sc_logic::LocalLit as Sig;
-use sc_logic::{Gate, Kind, Xag};
+use sc_logic::{BitNet, Fold, Gate, Kind, Network, fold_and, fold_xor};
 
 use sc_word::{OpId, OpKind, ValueId, ValueRank, WModuleId, WordIr};
+
+/// The network under construction: a scratch module of a Bit IR with its inputs first, so a node
+/// number is the node of the module (node 0 the constant, `1..=n` the inputs, the gates in
+/// creation order). Gates are made through the folds and the table of the key, as every network
+/// of the workspace makes them.
+struct Net {
+    ir: Box<BitIr>,
+    module: BModuleId,
+    n_inputs: u32,
+    table: HashTable,
+    nodes: u32,
+    /// The first error of the Bit IR (the node limit): the module has no scan view.
+    failed: Option<Diagnostic>,
+}
+
+impl Net {
+    fn new(n_inputs: u32) -> Net {
+        let mut ir = Box::new(BitIr::new());
+        let module = ir.add_module("scan");
+        let mut failed = None;
+        for i in 0..n_inputs {
+            if let Err(d) = ir.add_input(module, "i", i) {
+                failed.get_or_insert(d);
+            }
+        }
+        Net {
+            ir,
+            module,
+            n_inputs,
+            table: HashTable::new(),
+            nodes: 1 + n_inputs,
+            failed,
+        }
+    }
+
+    fn input(&self, i: u32) -> Sig {
+        assert!(i < self.n_inputs, "input {i} of {}", self.n_inputs);
+        Sig::new(1 + i, false)
+    }
+
+    fn make(&mut self, fold: Fold) -> Sig {
+        match fold {
+            Fold::Lit(l) => l,
+            Fold::Gate { key, flip } => {
+                if let Some(hit) = self.table.get(&key.raw()) {
+                    return Sig::new(hit, flip);
+                }
+                if self.failed.is_some() {
+                    return Sig::FALSE;
+                }
+                let [a, b] = key.fanins().map(|l| Lit::from_raw(l.raw()));
+                let made = if key.kind() == Kind::Xor {
+                    self.ir.xor(self.module, a, b, None)
+                } else {
+                    self.ir.and(self.module, a, b, None)
+                };
+                let lit = match made {
+                    Ok(lit) => lit,
+                    Err(d) => {
+                        self.failed = Some(d);
+                        return Sig::FALSE;
+                    }
+                };
+                let node = lit.node().raw();
+                assert_eq!(node, self.nodes, "gates are numbered in creation order");
+                self.nodes += 1;
+                self.table.insert(key.raw(), node);
+                Sig::new(node, flip)
+            }
+        }
+    }
+
+    fn and(&mut self, a: Sig, b: Sig) -> Sig {
+        self.make(fold_and(a, b, 0))
+    }
+
+    fn xor(&mut self, a: Sig, b: Sig) -> Sig {
+        self.make(fold_xor(a, b, 0))
+    }
+
+    fn or(&mut self, a: Sig, b: Sig) -> Sig {
+        self.and(a.not(), b.not()).not()
+    }
+
+    fn mux(&mut self, s: Sig, t: Sig, f: Sig) -> Sig {
+        let on = self.and(s, t);
+        let off = self.and(s.not(), f);
+        self.or(on, off)
+    }
+
+    /// The gates, read through the traits of the network: the module opened as a session.
+    ///
+    /// # Errors
+    /// The error of the Bit IR that stopped the build (the node limit), or of the open.
+    fn gates(self) -> Result<Vec<Gate>, Diagnostic> {
+        let Net {
+            ir,
+            module,
+            n_inputs,
+            nodes,
+            failed,
+            ..
+        } = self;
+        if let Some(d) = failed {
+            return Err(d);
+        }
+        let (net, _) = BitNet::open_scratch(ir, module, &Serial)?;
+        // every gate of the builder is one of the session: they are hashed and folded on
+        // creation, so the open merges and deletes nothing
+        assert_eq!(
+            net.num_ids(),
+            nodes,
+            "the session has the nodes of the builder"
+        );
+        let mut gates = Vec::with_capacity((nodes - 1 - n_inputs) as usize);
+        for n in 1 + n_inputs..nodes {
+            let Some(g) = net.gate_of(n) else {
+                panic!("node {n} after the inputs is not a gate of the module");
+            };
+            gates.push(g);
+        }
+        Ok(gates)
+    }
+}
 
 /// The node of a signal as an index.
 pub trait SigExt {
@@ -57,18 +186,18 @@ pub struct Home {
 /// The network of one module with its readers and homes.
 #[derive(Clone, Debug)]
 pub struct Aig {
-    xag: Xag,
+    n_inputs: u32,
+    gates: Vec<Gate>,
     leaves: Vec<(ValueId, u32)>,
     home: BTreeMap<u32, Home>,
     readers: Vec<[u32; 2]>,
 }
 
 impl Aig {
-    /// The network. It has no output; a caller that simulates adds the signals it reads to a
-    /// clone with [`Xag::add_output`].
+    /// The number of inputs of the network.
     #[must_use]
-    pub fn xag(&self) -> &Xag {
-        &self.xag
+    pub fn num_inputs(&self) -> u32 {
+        self.n_inputs
     }
 
     /// The value and bit of each input of the network, in input order.
@@ -80,7 +209,7 @@ impl Aig {
     /// The number of nodes, the constant and the inputs included.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.xag.num_nodes() as usize
+        1 + self.n_inputs as usize + self.gates.len()
     }
 
     /// Whether the network has no gate and no input.
@@ -92,7 +221,8 @@ impl Aig {
     /// The gate of `node`, `None` for the constant and an input.
     #[must_use]
     pub fn gate(&self, node: usize) -> Option<&Gate> {
-        self.xag.gate(u32::try_from(node).ok()?)
+        let at = node.checked_sub(1 + self.n_inputs as usize)?;
+        self.gates.get(at)
     }
 
     /// The fanins of the AND gate of `node`.
@@ -153,7 +283,7 @@ fn expanded(k: OpKind) -> bool {
 /// The builder: the network and the bits of each value made so far.
 struct Builder<'a> {
     ir: &'a WordIr,
-    xag: Xag,
+    net: Net,
     rank: ValueRank,
     bits: Vec<Option<Vec<Sig>>>,
     /// The first input of each value that is not expanded, by rank.
@@ -175,8 +305,8 @@ impl Builder<'_> {
         // A value that nothing in the module defines (a cycle) has no inputs; it reads as 0.
         (0..w)
             .map(|i| {
-                if slot.is_some() && base + i < self.xag.num_inputs() {
-                    self.xag.input(base + i)
+                if slot.is_some() && base + i < self.net.n_inputs {
+                    self.net.input(base + i)
                 } else {
                     Sig::FALSE
                 }
@@ -205,9 +335,9 @@ impl Builder<'_> {
             let b = self.bits_of(*a);
             for (x, y) in acc.iter_mut().zip(b) {
                 *x = match kind {
-                    OpKind::And => self.xag.and(*x, y),
-                    OpKind::Or => self.xag.or(*x, y),
-                    _ => self.xag.xor(*x, y),
+                    OpKind::And => self.net.and(*x, y),
+                    OpKind::Or => self.net.or(*x, y),
+                    _ => self.net.xor(*x, y),
                 };
             }
         }
@@ -258,7 +388,7 @@ impl Builder<'_> {
                 let f = self.bits_of(args[2]);
                 t.into_iter()
                     .zip(f)
-                    .map(|(t, f)| self.xag.mux(sel, t, f))
+                    .map(|(t, f)| self.net.mux(sel, t, f))
                     .collect()
             }
         }
@@ -274,8 +404,10 @@ impl Builder<'_> {
 }
 
 /// The graph of module `m` of `ir`, built in the topological order of its ops.
-#[must_use]
-pub fn build(ir: &WordIr, m: WModuleId) -> Aig {
+///
+/// # Errors
+/// The error of the Bit IR when the module has more nodes than it holds.
+pub fn build(ir: &WordIr, m: WModuleId) -> Result<Aig, Diagnostic> {
     let order = ir.topological_order(m);
     let rank = ValueRank::of_results(ir, &order);
     // The inputs of the network: every bit of every result of an op that is not expanded.
@@ -307,7 +439,7 @@ pub fn build(ir: &WordIr, m: WModuleId) -> Aig {
     }
     let mut b = Builder {
         ir,
-        xag: Xag::new(n_inputs),
+        net: Net::new(n_inputs),
         bits: vec![None; rank.len()],
         rank,
         first_input,
@@ -325,8 +457,11 @@ pub fn build(ir: &WordIr, m: WModuleId) -> Aig {
             b.read_all(&args);
         }
     }
-    let mut readers = vec![[0u32; 2]; b.xag.num_nodes() as usize];
-    for (_, g) in b.xag.gates() {
+    let n_inputs = b.net.n_inputs;
+    let gates = b.net.gates()?;
+    let nodes = 1 + n_inputs as usize + gates.len();
+    let mut readers = vec![[0u32; 2]; nodes];
+    for g in &gates {
         for f in g.fanins {
             readers[f.index()][usize::from(f.is_compl())] += 1;
         }
@@ -334,10 +469,11 @@ pub fn build(ir: &WordIr, m: WModuleId) -> Aig {
     for s in &b.reads {
         readers[s.index()][usize::from(s.is_compl())] += 1;
     }
-    Aig {
-        xag: b.xag,
+    Ok(Aig {
+        n_inputs,
+        gates,
         leaves,
         home: b.home,
         readers,
-    }
+    })
 }

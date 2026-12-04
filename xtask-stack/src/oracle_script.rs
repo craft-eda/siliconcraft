@@ -48,7 +48,7 @@ use sc_logic::plain::{abc_read_order, aig_of};
 use sc_logic::recipe::{
     RECIPE_A_COMMANDS, ScriptError, command_in, current_in, fraig_script_in, sweep_in,
 };
-use sc_logic::{BitNet, Faults, OpenReport, Xag, depth, from_aig, isomorphic};
+use sc_logic::{BitNet, Faults, OpenReport, depth, isomorphic, reachable_gates};
 
 /// The conflicts of `&fraig -C`, as `logic_opt.conflicts` defaults (3000).
 pub const CONFLICTS: u64 = 3000;
@@ -140,14 +140,7 @@ fn measure(mut cmd: Command, log: &Path) -> Result<(Run, String)> {
     ))
 }
 
-fn load(path: &Path) -> Result<Xag> {
-    let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
-    let aig = sc_aiger::read(&bytes, &path.display().to_string())
-        .map_err(|d| anyhow::anyhow!("{}: {}", path.display(), d[0].message))?;
-    from_aig(&aig).map_err(|e| anyhow::anyhow!("{}: {}", path.display(), e.0))
-}
-
-fn load_aig(path: &Path) -> Result<Aig> {
+fn load(path: &Path) -> Result<Aig> {
     let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
     sc_aiger::read(&bytes, &path.display().to_string())
         .map_err(|d| anyhow::anyhow!("{}: {}", path.display(), d[0].message))
@@ -165,6 +158,29 @@ fn in_session<T>(aig: &Aig, f: impl FnOnce(&mut BitNet<&mut BitIr>) -> Result<T>
         bail!("the job is not strashed: {report:?}");
     }
     f(&mut net)
+}
+
+/// The gates that the outputs of `aig` read and its depth, on a scratch session of the model as
+/// it is (a network of the traits: the inputs are the nodes `1..=n`).
+fn counts(aig: &Aig) -> Result<(u32, u32)> {
+    let mut ir = BitIr::new();
+    let (m, _) = aig_to_module(aig, &mut ir, "job").map_err(|d| anyhow::anyhow!("{d:?}"))?;
+    let (net, _) =
+        BitNet::open_scratch(&mut ir, m, &Serial).map_err(|d| anyhow::anyhow!("{d:?}"))?;
+    Ok((reachable_gates(&net), depth(&net)))
+}
+
+/// Whether two models are the same network from the outputs, node for node
+/// ([`sc_logic::isomorphic`] on two scratch sessions).
+fn same(a: &Aig, b: &Aig) -> Result<bool> {
+    let (mut ia, mut ib) = (BitIr::new(), BitIr::new());
+    let (ma, _) = aig_to_module(a, &mut ia, "a").map_err(|d| anyhow::anyhow!("{d:?}"))?;
+    let (mb, _) = aig_to_module(b, &mut ib, "b").map_err(|d| anyhow::anyhow!("{d:?}"))?;
+    let (na, _) =
+        BitNet::open_scratch(&mut ia, ma, &Serial).map_err(|d| anyhow::anyhow!("{d:?}"))?;
+    let (nb, _) =
+        BitNet::open_scratch(&mut ib, mb, &Serial).map_err(|d| anyhow::anyhow!("{d:?}"))?;
+    Ok(isomorphic(&na, &nb))
 }
 
 /// The answer after each of `cmds`, all in one session.
@@ -189,16 +205,13 @@ fn commands_renumbered(aig: &Aig) -> Result<Aig> {
     Ok(cur)
 }
 
-fn side(x: &Xag, run: Run) -> Side {
-    Side {
-        ands: x.num_gates(),
-        depth: depth(x, None).unwrap_or(0),
-        run,
-    }
+fn side(x: &Aig, run: Run) -> Result<Side> {
+    let (ands, depth) = counts(x)?;
+    Ok(Side { ands, depth, run })
 }
 
 /// ABC on `input` with `script`, answer in `out`.
-fn abc(abc_bin: &Path, input: &Path, script: &str, out: &Path, work: &Path) -> Result<(Xag, Run)> {
+fn abc(abc_bin: &Path, input: &Path, script: &str, out: &Path, work: &Path) -> Result<(Aig, Run)> {
     let _ = std::fs::remove_file(out);
     let mut c = Command::new(abc_bin);
     c.arg("-c").arg(format!(
@@ -221,7 +234,7 @@ fn ours(
     dc2: bool,
     out: &Path,
     work: &Path,
-) -> Result<(Xag, Run)> {
+) -> Result<(Aig, Run)> {
     let _ = std::fs::remove_file(out);
     let mut c = Command::new(std::env::current_exe()?);
     c.args(["oracle", "logic-script-one", "--input"])
@@ -254,7 +267,7 @@ pub fn one(
     renumber: bool,
     dc2: bool,
 ) -> Result<()> {
-    let aig = load_aig(input)?;
+    let aig = load(input)?;
     let script_error = |e: ScriptError| anyhow::anyhow!("{e:?}");
     let out = if renumber {
         if with_sweep || dc2 {
@@ -284,10 +297,7 @@ pub fn one(
 
 /// The first command after which ABC and ours differ on `input`.
 fn first_divergence(abc_bin: &Path, input: &Path, work: &Path, sweep_too: bool) -> Result<String> {
-    let steps = commands_on(&load_aig(input)?, &RECIPE_A_COMMANDS)?
-        .iter()
-        .map(|a| from_aig(a).map_err(|e| anyhow::anyhow!(e.0)))
-        .collect::<Result<Vec<Xag>>>()?;
+    let steps = commands_on(&load(input)?, &RECIPE_A_COMMANDS)?;
     let mut script = String::from("strash");
     let mut prev = work.join("prev.aig");
     for (k, c) in RECIPE_A_COMMANDS.iter().enumerate() {
@@ -295,7 +305,7 @@ fn first_divergence(abc_bin: &Path, input: &Path, work: &Path, sweep_too: bool) 
         script.push_str(c);
         let cur = work.join("p.aig");
         let (theirs, _) = abc(abc_bin, input, &script, &cur, work)?;
-        if !isomorphic(&theirs, &steps[k]) {
+        if !same(&theirs, &steps[k])? {
             // The command alone, on the file that ABC wrote after the command before (the node
             // order of `read_aiger; strash`, the order of the parity rows): does the port agree
             // there?
@@ -309,15 +319,14 @@ fn first_divergence(abc_bin: &Path, input: &Path, work: &Path, sweep_too: bool) 
                     &work.join("q.aig"),
                     work,
                 )?;
-                let o1 = from_aig(&commands_on(&load_aig(&prev)?, &[c])?[0])
-                    .map_err(|e| anyhow::anyhow!(e.0))?;
-                if isomorphic(&t1, &o1) {
+                let o1 = commands_on(&load(&prev)?, &[c])?.remove(0);
+                if same(&t1, &o1)? {
                     "port agrees on the file order of the input".to_owned()
                 } else {
                     format!(
                         "port differs on the file order too: ANDs abc {} ours {}",
-                        t1.num_gates(),
-                        o1.num_gates()
+                        counts(&t1)?.0,
+                        counts(&o1)?.0
                     )
                 }
             };
@@ -326,8 +335,8 @@ fn first_divergence(abc_bin: &Path, input: &Path, work: &Path, sweep_too: bool) 
                 c,
                 k + 1,
                 RECIPE_A_COMMANDS.len(),
-                theirs.num_gates(),
-                steps[k].num_gates()
+                counts(&theirs)?.0,
+                counts(&steps[k])?.0
             ));
         }
         std::fs::copy(&cur, &prev)?;
@@ -345,7 +354,7 @@ fn grade(abc_bin: &Path, input: &Path, name: &str, work: &Path) -> Result<Row> {
     let x = load(input)?;
     let mut row = Row {
         name: name.to_owned(),
-        ands_in: x.num_gates(),
+        ands_in: counts(&x)?.0,
         ..Row::default()
     };
     let recipe = "strash; balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; \
@@ -354,24 +363,24 @@ fn grade(abc_bin: &Path, input: &Path, name: &str, work: &Path) -> Result<Row> {
     let (a, ra) = abc(abc_bin, input, recipe, &work.join("a.aig"), &work)?;
     let a_recipe = a.clone();
     let (o, ro) = ours(input, false, false, false, &work.join("o.aig"), &work)?;
-    row.iso = isomorphic(&a, &o);
-    row.abc = side(&a, ra);
-    row.ours = side(&o, ro);
+    row.iso = same(&a, &o)?;
+    row.abc = side(&a, ra)?;
+    row.ours = side(&o, ro)?;
     let (a, ra) = abc(abc_bin, input, &fraig, &work.join("as.aig"), &work)?;
     let (o, ro) = ours(input, true, false, false, &work.join("os.aig"), &work)?;
-    row.sweep_iso = isomorphic(&a, &o);
-    row.sweep_abc = side(&a, ra);
-    row.sweep_ours = side(&o, ro);
+    row.sweep_iso = same(&a, &o)?;
+    row.sweep_abc = side(&a, ra)?;
+    row.sweep_ours = side(&o, ro)?;
     let dc2 = format!("{recipe}; &get -n; &fraig -x -C {CONFLICTS}; &dc2; &put");
     let (d, rd) = abc(abc_bin, input, &dc2, &work.join("ad.aig"), &work)?;
-    row.dc2_abc = side(&d, rd);
+    row.dc2_abc = side(&d, rd)?;
     let (od, rod) = ours(input, true, false, true, &work.join("od.aig"), &work)?;
-    row.dc2_iso = isomorphic(&d, &od);
-    row.dc2_ours = side(&od, rod);
+    row.dc2_iso = same(&d, &od)?;
+    row.dc2_ours = side(&od, rod)?;
     if !row.iso {
         // The same script with the network renumbered between the commands.
         let (r, _) = ours(input, false, true, false, &work.join("or.aig"), &work)?;
-        row.iso_renumbered = Some(isomorphic(&a_recipe, &r));
+        row.iso_renumbered = Some(same(&a_recipe, &r)?);
         row.first_recipe = Some(first_divergence(abc_bin, input, &work, false)?);
     }
     if row.iso && !row.sweep_iso {
@@ -565,7 +574,9 @@ pub fn run(
     let mut res = Vec::new();
     for (name, path) in &all {
         if let Some(m) = max_ands
-            && load(path).is_ok_and(|x| x.num_gates() > m)
+            && load(path)
+                .and_then(|x| counts(&x))
+                .is_ok_and(|(ands, _)| ands > m)
         {
             continue;
         }
@@ -627,20 +638,21 @@ mod tests {
     }
 
     /// `a & b & c` built two ways and read by two outputs: the script merges the copies.
-    fn redundant() -> Xag {
-        let mut x = Xag::new(3);
+    fn redundant() -> sc_logic::inc::IncAig {
+        use sc_logic::prelude::*;
+        let mut x = sc_logic::inc::IncAig::new(3);
         let (a, b, c) = (x.input(0), x.input(1), x.input(2));
         let ab = x.and(a, b);
         let left = x.and(ab, c);
         let bc = x.and(b, c);
         let right = x.and(a, bc);
-        x.add_output(left);
-        x.add_output(right);
+        x.push_output(left);
+        x.push_output(right);
         x
     }
 
     /// The child on `x` with the flags, read back.
-    fn child(x: &Xag, sweep: bool, dc2: bool) -> Result<Xag> {
+    fn child(x: &sc_logic::inc::IncAig, sweep: bool, dc2: bool) -> Result<Aig> {
         let dir = tempfile::tempdir().unwrap();
         let inp = dir.path().join("in.aig");
         std::fs::write(&inp, sc_aiger::write(&x.to_aig(), Format::Binary).unwrap()).unwrap();
@@ -654,8 +666,9 @@ mod tests {
         let x = redundant();
         let y = child(&x, false, false).unwrap();
         let want = sc_logic::parity::via_inc(&x, &RECIPE_A_COMMANDS).unwrap();
-        assert!(isomorphic(&y, &want));
-        assert!(y.num_gates() < x.num_gates(), "{} gates", y.num_gates());
+        assert!(isomorphic(&sc_logic::from_aig(&y).unwrap(), &want));
+        let n = counts(&y).unwrap().0;
+        assert!(n < x.num_gates(), "{n} gates");
     }
 
     #[test]
@@ -664,8 +677,12 @@ mod tests {
         let y = child(&x, true, true).unwrap();
         let (_, last) =
             sc_logic::parity::script_via_inc(&x.to_aig(), 2, 100, &Job::default()).unwrap();
-        assert!(isomorphic(&y, &from_aig(&last).unwrap()));
-        assert!(y.num_gates() < x.num_gates(), "{} gates", y.num_gates());
+        assert!(isomorphic(
+            &sc_logic::from_aig(&y).unwrap(),
+            &sc_logic::from_aig(&last).unwrap()
+        ));
+        let n = counts(&y).unwrap().0;
+        assert!(n < x.num_gates(), "{n} gates");
     }
 
     #[test]

@@ -7,19 +7,21 @@
     reason = "test helpers on small fixed inputs"
 )]
 
+use super::build::Mod;
 use sc_logic::cut::{CutOrder, CutParams, CutStore, enumerate};
+use sc_logic::inc::IncAig;
 use sc_logic::tt::expand;
-use sc_logic::{Kind, LocalLit, Xag};
+use sc_logic::{Kind, LocalLit, Network};
 
 /// The value of `node` when the leaves take the values of the row bits.
-fn eval(x: &Xag, node: u32, leaves: &[u32], row: u32) -> bool {
+fn eval<N: Network>(x: &N, node: u32, leaves: &[u32], row: u32) -> bool {
     if let Some(i) = leaves.iter().position(|&l| l == node) {
         return (row >> i) & 1 == 1;
     }
     if node == 0 {
         return false;
     }
-    let g = x.gate(node).expect("a leaf or a gate");
+    let g = x.gate_of(node).expect("a leaf or a gate");
     let v = |l: LocalLit| eval(x, l.node(), leaves, row) ^ l.is_compl();
     match g.kind {
         Kind::And => v(g.fanins[0]) & v(g.fanins[1]),
@@ -35,8 +37,8 @@ fn lists(s: &CutStore, n: u32) -> Vec<(Vec<u32>, u64)> {
         .collect()
 }
 
-fn chain() -> Xag {
-    let mut x = Xag::new(3);
+fn chain() -> IncAig {
+    let mut x = IncAig::new(3);
     let (a, b, c) = (x.input(0), x.input(1), x.input(2));
     let g = x.and(a, b);
     let h = x.and(g, c);
@@ -44,8 +46,8 @@ fn chain() -> Xag {
     x
 }
 
-fn reconv() -> Xag {
-    let mut x = Xag::new(3);
+fn reconv() -> IncAig {
+    let mut x = IncAig::new(3);
     let (a, b, c) = (x.input(0), x.input(1), x.input(2));
     let n1 = x.and(a, b);
     let n2 = x.and(a, c);
@@ -120,14 +122,15 @@ fn abc_order_on_a_reconvergent_node() {
 #[test]
 fn every_table_is_the_function_over_its_leaves() {
     // A small network with XOR and complemented edges.
-    let mut x = Xag::new(4);
-    let i: Vec<LocalLit> = (0..4).map(|k| x.input(k)).collect();
-    let a = x.and(i[0], i[1].not());
-    let b = x.xor(a, i[2]);
-    let c = x.and(b.not(), i[3]);
-    let d = x.and(c, a);
-    let e = x.xor(d, b);
-    x.add_output(e);
+    let mut m = Mod::new(4);
+    let i: Vec<LocalLit> = (0..4).map(|k| m.input(k)).collect();
+    let a = m.and(i[0], i[1].not());
+    let b = m.xor(a, i[2]);
+    let c = m.and(b.not(), i[3]);
+    let d = m.and(c, a);
+    let e = m.xor(d, b);
+    m.add_output(e);
+    let x = m.net();
     for params in [
         CutParams::abc_rewrite(),
         CutParams {
@@ -141,8 +144,9 @@ fn every_table_is_the_function_over_its_leaves() {
         },
     ] {
         let s = enumerate(&x, params);
-        for n in 5..x.num_nodes() {
-            for c in s.get(n).unwrap() {
+        for n in 5..x.num_ids() {
+            // an XOR row is a leaf of the cuts of its readers and has none of its own
+            for c in s.get(n).unwrap_or_default() {
                 assert!(c.num_leaves() <= usize::from(params.k));
                 assert!(c.leaves().windows(2).all(|w| w[0] < w[1]));
                 for r in 0..(1u32 << c.num_leaves()) {
@@ -160,7 +164,7 @@ fn every_table_is_the_function_over_its_leaves() {
 
 #[test]
 fn no_cut_dominates_another() {
-    let mut x = Xag::new(5);
+    let mut x = IncAig::new(5);
     let i: Vec<LocalLit> = (0..5).map(|k| x.input(k)).collect();
     let a = x.and(i[0], i[1]);
     let b = x.and(a, i[2]);
@@ -274,7 +278,7 @@ fn a_sparse_store_gives_the_cuts_of_a_dense_one_and_keeps_only_its_nodes() {
 
 #[test]
 fn a_merged_cut_that_contains_a_smaller_cut_is_dropped() {
-    let mut x = Xag::new(3);
+    let mut x = IncAig::new(3);
     let (p, q, r) = (x.input(0), x.input(1), x.input(2));
     let a = x.and(p, q);
     let b = x.and(a, r);
@@ -306,18 +310,19 @@ fn random_networks_have_irredundant_cuts_with_exact_tables() {
     };
     for round in 0..6 {
         let n = 6u32;
-        let mut x = Xag::new(n);
-        let mut lits: Vec<LocalLit> = (0..n).map(|i| x.input(i)).collect();
+        let mut m = Mod::new(n);
+        let mut lits: Vec<LocalLit> = (0..n).map(|i| m.input(i)).collect();
         for _ in 0..40 {
             let a = lits[(rnd() % lits.len() as u64) as usize].not_if(rnd() & 1 == 1);
             let b = lits[(rnd() % lits.len() as u64) as usize].not_if(rnd() & 1 == 1);
             let g = if rnd() % 4 == 0 {
-                x.xor(a, b)
+                m.xor(a, b)
             } else {
-                x.and(a, b)
+                m.and(a, b)
             };
             lits.push(g);
         }
+        let x = m.net();
         for k in [3u8, 4, 6] {
             for order in [CutOrder::Abc, CutOrder::Mockturtle] {
                 let st = enumerate(
@@ -328,7 +333,7 @@ fn random_networks_have_irredundant_cuts_with_exact_tables() {
                         order,
                     },
                 );
-                for node in 1 + n..x.num_nodes() {
+                for node in 1 + n..x.num_ids() {
                     let Some(cs) = st.get(node) else { continue };
                     for (i, u) in cs.iter().enumerate() {
                         for r in 0..(1u32 << u.num_leaves()) {

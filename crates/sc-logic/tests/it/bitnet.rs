@@ -12,7 +12,6 @@ use sc_bit::flat::{Par, Serial, split_parts};
 use sc_bit::{BModuleId, BitIr, Lit};
 use sc_logic::inc::IncAig;
 use sc_logic::prelude::*;
-use sc_logic::rwr::{from_inc, to_inc};
 use sc_logic::{BitNet, LocalLit, Obj, from_aig, isomorphic, parity};
 
 use super::network::{observe, scenario};
@@ -90,7 +89,7 @@ fn inputs() -> Vec<(String, sc_aiger::Aig)> {
 /// The module of the strashed AIG, and the `IncAig` of the same network.
 fn both(aig: &sc_aiger::Aig) -> Option<(BitIr, BModuleId, IncAig)> {
     let x = from_aig(aig).ok()?;
-    let inc = to_inc(&x).ok()?;
+    let inc = x.clone();
     let mut ir = BitIr::new();
     let (m, _) = aig_to_module(&x.to_aig(), &mut ir, "m").unwrap();
     Some((ir, m, inc))
@@ -158,8 +157,7 @@ fn the_same_edits_give_the_same_network_and_commit_writes_it_back() {
         assert_eq!(done.killed as usize, dead, "{name}");
         // the module reads as the network of the IncAig
         let back = from_aig(&module_to_aig(&ir, m).unwrap()).unwrap();
-        let want = from_inc(&inc);
-        assert!(isomorphic(&back, &want), "{name}");
+        assert!(isomorphic(&back, &inc), "{name}");
     }
 }
 

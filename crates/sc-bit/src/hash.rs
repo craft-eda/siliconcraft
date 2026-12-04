@@ -14,7 +14,7 @@
 //! shards in parallel, each in the order of the items, and the result does not depend on the
 //! number of threads.
 //!
-//! The sc-logic network (`StrashKey`, the table of the `Xag` and of the `IncAig`) and the
+//! The sc-logic network (`StrashKey`, the table of the test network `IncAig`) and the
 //! session of a Bit IR body ([`crate::BitBody`]) use this key and table. The hash of the
 //! lowerer of `sc-synth` and the adder sink (`BitSink`) hash through it too; the hash of
 //! `sc-check` is still its own. Choice recorded (root rule on crates): `hashbrown::HashTable` (already a dependency of `sc-db`, passes

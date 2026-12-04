@@ -27,14 +27,13 @@
     reason = "a harness that cannot run or read is a failed test"
 )]
 
+use sc_logic::inc::IncAig;
 use sc_logic::prelude::*;
 use std::process::Command;
 use std::time::Instant;
 
-use sc_logic::Xag;
 use sc_logic::from_aig;
 use sc_logic::recipe::{RECIPE_A_COMMANDS, command_owned};
-use sc_logic::rwr::to_inc;
 
 /// The commands of the rows: `SC_RT_CMDS`, a `,` separated list of recipe commands (`rewrite`,
 /// `rewrite -z`, `refactor`, `refactor -z`, `resub -K 6 -N 2`) for the session rows and the
@@ -234,8 +233,8 @@ fn row(label: &str, wall: f64, cpu: f64, ands: u32) {
 fn child_incaig(file: &str) {
     let bytes = std::fs::read(file).expect("read file");
     let aig = sc_aiger::read(&bytes, file).expect("parse");
-    let x: Xag = from_aig(&aig).expect("net");
-    let mut cur = to_inc(&x).expect("net");
+    let x: IncAig = from_aig(&aig).expect("net");
+    let mut cur = x.clone();
     println!("INFO {} ANDs in", x.num_gates());
     drop((bytes, aig, x));
     println!(
@@ -352,7 +351,7 @@ fn child_bitbody(file: &str) {
     use sc_logic::{BitNet, KernelPar};
     let bytes = std::fs::read(file).expect("read file");
     let aig = sc_aiger::read(&bytes, file).expect("parse");
-    let x: Xag = from_aig(&aig).expect("net");
+    let x: IncAig = from_aig(&aig).expect("net");
     let mut ir = BitIr::new();
     let (m, _) = aig_to_module(&x.to_aig(), &mut ir, "m").expect("a module");
     println!("INFO {} ANDs in", x.num_gates());

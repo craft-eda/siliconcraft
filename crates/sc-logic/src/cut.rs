@@ -24,14 +24,14 @@
 //!
 //! Restructured against the sources: cuts are plain values (up to 6 leaves and a `u64` table)
 //! in one vector for each node, the table is computed with [`crate::tt::expand`] and the graph
-//! is a trait so the same code runs on the append-only [`crate::Xag`] and on a network that
-//! changes. The signature of a cut is a filter only (as in both sources): a result never depends
+//! is a trait so the same code runs on every network that is read through
+//! [`Network`]. The signature of a cut is a filter only (as in both sources): a result never depends
 //! on it. The sort key of mockturtle's `cut_enumeration_update_cut` is the default (the number
 //! of leaves).
 
 use std::borrow::Cow;
 
-use crate::net::{Kind, Xag};
+use crate::net::Kind;
 use crate::network::LocalLit;
 use crate::prelude::*;
 use crate::storage::{Obj, Storage};
@@ -533,17 +533,15 @@ impl CutStore {
     }
 }
 
-/// The cuts of every node of `xag`, in node order: the constant and the inputs first (the
-/// order of `cut_enumeration`, and `Abc_NtkCuts` for the ABC order).
+/// The cuts of every node of `net`: the constant, then every node in id order through
+/// [`CutStore::compute_recursive_in`] (a node that is an input of the storage, a cut point of a
+/// session or an XOR row, has the cut of itself; the ids need not be topological).
 #[must_use]
-pub fn enumerate(xag: &Xag, params: CutParams) -> CutStore {
+pub fn enumerate<S: Storage>(net: &S, params: CutParams) -> CutStore {
     let mut s = CutStore::new(params);
     s.set_constant(0);
-    for i in 0..xag.num_inputs() {
-        s.set_input(1 + i);
-    }
-    for n in 1 + xag.num_inputs()..xag.num_nodes() {
-        s.compute(xag, n);
+    for n in 1..net.num_ids() {
+        s.compute_recursive_in(net, n);
     }
     s
 }

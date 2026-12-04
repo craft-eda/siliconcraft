@@ -25,19 +25,16 @@
 //! neither are cuts with more than two leaves that have no other fanout, as in the source.
 //!
 //! Restructured against the source: the class table and the subgraph forest are built once in
-//! a value ([`Library`]); the network is [`crate::inc::IncAig`] and the cut store
+//! a value ([`Library`]); the network is any [`crate::Storage`] and the cut store
 //! [`crate::cut::CutStore`] instead of the ABC network and cut manager; the decomposition
 //! graph is a small value type. The checks of ABC that assert internal invariants are tests
-//! here. The pass reads and writes AIGs: a network with XOR gates is refused (ABC `strash`
-//! makes three ANDs of an XOR; use [`crate::Xag::to_aig`] and [`crate::from_aig`]).
+//! here. The pass works on AND gates; an XOR row of a session is a leaf of the cuts.
 
 use std::sync::OnceLock;
 
 use crate::cut::{CutParams, CutStore};
 use crate::dec::{self, DecShape};
-use crate::inc::IncAig;
-use crate::net::{Kind, NetError, Xag};
-use crate::network::{LocalLit, OutSlot};
+use crate::network::LocalLit;
 use crate::prelude::*;
 use crate::rwr_data::FOREST;
 
@@ -399,7 +396,7 @@ impl Default for Library {
     }
 }
 
-/// The options of [`rewrite`].
+/// The options of [`rewrite_in`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RewriteParams {
     /// Keep the levels: a replacement may not put a node above its required level (`-l`, on by
@@ -554,92 +551,20 @@ impl<S: Storage> Rw<'_, S> {
     }
 }
 
-/// Reads `x` into the mutable network with the ids of ABC: the constant, the inputs, the
-/// outputs, then the AND nodes in the order of `x`.
-///
-/// The AND nodes keep the order of `x`, the nodes no output reads are left out: ABC hands the
-/// result of a command on in the order its nodes were made (`Abc_AigCleanup` leaves gaps, no
-/// walk from the outputs), so the next pass visits them in that order.
-///
-/// # Errors
-///
-/// A [`NetError`] when a live gate is an XOR gate: the node passes work on AIGs.
-pub fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
-    let mut live = vec![false; x.num_nodes() as usize];
-    for n in x.reachable() {
-        live[n as usize] = true;
-    }
-    let n = x.num_inputs();
-    let mut a = IncAig::new(n);
-    // the outputs are made first, as ABC does (`Storage::abc_id`)
-    let slots: Vec<OutSlot> = (0..x.outputs().len()).map(|_| a.add_output()).collect();
-    let mut map: Vec<LocalLit> = vec![LocalLit::FALSE; x.num_nodes() as usize];
-    // the constant 0 of the Xag is the constant object
-    map[0] = LocalLit::FALSE;
-    for i in 0..n {
-        map[(1 + i) as usize] = a.input(i);
-    }
-    for (id, g) in x.gates() {
-        if !live[id as usize] {
-            continue;
-        }
-        if g.kind != Kind::And {
-            return Err(NetError(
-                "the node passes work on AIGs: the network has an XOR gate".to_owned(),
-            ));
-        }
-        let f = |l: LocalLit| map[l.node() as usize].not_if(l.is_compl());
-        map[id as usize] = a.and(f(g.fanins[0]), f(g.fanins[1]));
-    }
-    for (slot, o) in slots.into_iter().zip(x.outputs()) {
-        a.set_output(slot, map[o.node() as usize].not_if(o.is_compl()));
-    }
-    Ok(a)
-}
-
-/// Writes the network back as a hashed [`Xag`] of the nodes the outputs read.
-#[must_use]
-pub fn from_inc(a: &IncAig) -> Xag {
-    let n = a.num_inputs();
-    let mut x = Xag::new(n);
-    let mut map: Vec<LocalLit> = vec![LocalLit::FALSE; a.num_ids() as usize];
-    map[0] = LocalLit::FALSE;
-    for i in 0..n {
-        map[(1 + i) as usize] = x.input(i);
-    }
-    let conv = |map: &[LocalLit], l: LocalLit| map[l.node() as usize].not_if(l.is_compl());
-    for id in a.dfs() {
-        if let Some(f) = a.fanins(id) {
-            let (p, q) = (conv(&map, f[0]), conv(&map, f[1]));
-            map[id as usize] = x.and(p, q);
-        }
-    }
-    for k in 0..a.num_outputs() {
-        let l = conv(&map, a.output(k));
-        x.add_output(l);
-    }
-    x
-}
-
-/// Rewrites `x` (`Abc_NtkRewrite`): one pass over the nodes.
-///
-/// # Errors
-/// A network with an XOR gate.
-pub fn rewrite(x: &Xag, params: RewriteParams) -> Result<(Xag, RewriteStats), NetError> {
-    let (aig, stats) = rewrite_net(to_inc(x)?, params);
-    Ok((from_inc(&aig), stats))
-}
-
-/// [`rewrite`] on the network in memory, as ABC runs it: the nodes are visited in the order of
+/// `Abc_NtkRewrite` on the network in memory, as ABC runs it: the nodes are visited in the order of
 /// their ids, and the result has the ids of `Abc_NtkReassignIds` (the order a command hands to
 /// the next one).
+#[cfg(any(test, feature = "testing"))]
 #[must_use]
-pub fn rewrite_net(mut aig: IncAig, params: RewriteParams) -> (IncAig, RewriteStats) {
+pub fn rewrite_net(
+    mut aig: crate::inc::IncAig,
+    params: RewriteParams,
+) -> (crate::inc::IncAig, RewriteStats) {
     let stats = rewrite_in(&mut aig, params);
     (aig, stats)
 }
 
-/// [`rewrite_net`] on any [`Storage`], in place: the one copy of the port, run on an `IncAig` or
+/// `Abc_NtkRewrite` on any [`Storage`], in place: the one copy of the port, run on an `IncAig` or
 /// on the session of a Bit IR module ([`crate::BitNet`]).
 ///
 /// The walk over the ids is the loop of ABC and is inherently ordered: a replacement changes

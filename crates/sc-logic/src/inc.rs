@@ -1,4 +1,5 @@
-//! `IncAig`: the storage of the mutable AIG of the node passes: a table of objects, the fanout
+//! `IncAig`: the mutable AIG that the tests read the ports against (feature `testing`; the one
+//! network of the product is the stored Bit IR). The storage of the mutable AIG of the node passes: a table of objects, the fanout
 //! lists (the order of insertion kept), the hash table of the AND nodes and the output slots.
 //! It implements [`Storage`] and nothing else; the algorithms (hashed creation, `replace`,
 //! `delete_node`, levels, MFFC, renumbering, the Aig package) are written once over [`Storage`]
@@ -88,6 +89,101 @@ impl IncAig {
         self.fanouts.push(FanList::default());
         self.aux.push();
         id
+    }
+}
+
+/// Conveniences of the tests.
+impl IncAig {
+    /// The drivers of the outputs.
+    #[must_use]
+    pub fn outputs(&self) -> Vec<LocalLit> {
+        self.outputs.clone()
+    }
+
+    /// Input `i` as a literal.
+    ///
+    /// # Panics
+    /// When `i` is not below the number of inputs.
+    #[must_use]
+    pub fn input(&self, i: u32) -> LocalLit {
+        assert!(i < self.n_inputs, "input {i} of {}", self.n_inputs);
+        LocalLit::new(1 + i, false)
+    }
+
+    /// `a & b`, hashed (`Abc_AigAnd`).
+    pub fn and(&mut self, a: LocalLit, b: LocalLit) -> LocalLit {
+        crate::network::Build::and(self, a, b)
+    }
+
+    /// `a | b`.
+    pub fn or(&mut self, a: LocalLit, b: LocalLit) -> LocalLit {
+        crate::network::Build::or(self, a, b)
+    }
+
+    /// `s ? t : f`.
+    pub fn mux(&mut self, s: LocalLit, t: LocalLit, f: LocalLit) -> LocalLit {
+        crate::network::Build::mux(self, s, t, f)
+    }
+
+    /// Adds an output driven by `l`.
+    pub fn add_output(&mut self, l: LocalLit) {
+        crate::network::Build::push_output(self, l);
+    }
+
+    /// The number of inputs.
+    #[must_use]
+    pub fn num_inputs(&self) -> u32 {
+        self.n_inputs
+    }
+
+    /// The number of ids: the constant, the inputs and the gates made.
+    #[must_use]
+    pub fn num_nodes(&self) -> u32 {
+        u32::try_from(self.objs.len()).unwrap_or(u32::MAX)
+    }
+
+    /// The live gates in id order, with their ids.
+    pub fn gates(&self) -> impl Iterator<Item = (u32, crate::net::Gate)> + '_ {
+        (0..self.num_nodes()).filter_map(|n| self.gate_of(n).map(|g| (n, g)))
+    }
+
+    /// The values of every output over the rows of the input words ([`crate::net::simulate`]).
+    #[must_use]
+    pub fn simulate(&self, inputs: &[Vec<u64>]) -> Vec<Vec<u64>> {
+        crate::net::simulate(self, inputs)
+    }
+
+    /// The number of live AND gates.
+    #[must_use]
+    pub fn num_gates(&self) -> u32 {
+        let n = self.objs.len();
+        u32::try_from(
+            (0..n)
+                .filter(|&i| matches!(self.objs[i], Obj::And(_)))
+                .count(),
+        )
+        .unwrap_or(u32::MAX)
+    }
+
+    /// A copy without the gates that no output reads (`Abc_AigCleanup`).
+    #[must_use]
+    pub fn cleanup_dangling(&self) -> IncAig {
+        use crate::algo::Edit;
+        let mut a = self.clone();
+        a.cleanup();
+        a
+    }
+
+    /// The network as an AIGER model ([`crate::plain::aig_of`]).
+    ///
+    /// # Panics
+    /// When the network has too many gates to number.
+    #[must_use]
+    pub fn to_aig(&self) -> sc_aiger::Aig {
+        match crate::plain::aig_of(self) {
+            Ok(a) => a,
+            Err(e) => panic!("{e}"),
+        }
     }
 }
 

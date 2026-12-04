@@ -37,11 +37,11 @@ use sc_kernel::Job;
 use sc_sat::Model;
 
 use crate::algo::{AigOps, Edit};
-use crate::net::{Kind, Xag};
-use crate::network::LocalLit;
+use crate::net::Kind;
+use crate::network::{LocalLit, Network};
 use crate::storage::{Faults, Storage};
 use crate::sweep::{
-    Cnf, InPlace, PairResult, Rng, Sim, Snapshot, Sweep, SweepError, SweepStats, Target, xag_gate,
+    Cnf, Dense, InPlace, PairResult, Rng, Sim, Snapshot, SweepError, SweepStats, Target, plain_gate,
 };
 
 pub(crate) const NONE: u32 = u32::MAX;
@@ -111,7 +111,7 @@ enum Pair {
 }
 
 pub(crate) struct Man<'a> {
-    pub(crate) x: &'a Xag,
+    pub(crate) x: &'a Dense,
     pub(crate) p: FraigParams,
     pub(crate) n: u32,
     pub(crate) n_in: u32,
@@ -137,7 +137,7 @@ pub(crate) struct Man<'a> {
 
 impl<'a> Man<'a> {
     /// The state of the simulation stage for `x`: no classes yet.
-    pub(crate) fn new(x: &'a Xag, p: FraigParams) -> Result<Man<'a>, SweepError> {
+    pub(crate) fn new(x: &'a Dense, p: FraigParams) -> Result<Man<'a>, SweepError> {
         let n = x.num_nodes();
         let n_in = x.num_inputs();
         Ok(Man {
@@ -389,7 +389,7 @@ impl Man<'_> {
             return false;
         }
         let v = v ^ f.is_compl();
-        let Some((_, g)) = xag_gate(self.x, f.node()) else {
+        let Some((_, g)) = plain_gate(self.x, f.node()) else {
             return false;
         };
         if v {
@@ -445,7 +445,7 @@ impl Man<'_> {
     ) -> Step {
         self.mark[node as usize] |= if value { 2 } else { 1 };
         visit.push(node);
-        let Some((kind, g)) = xag_gate(self.x, node) else {
+        let Some((kind, g)) = plain_gate(self.x, node) else {
             if node != 0 {
                 pat.push((node, value));
             }
@@ -787,30 +787,10 @@ impl<T: Target> Sweeper<'_, T> {
     }
 }
 
-/// SAT sweeping of `x` (ABC `&fraig -x`): the nodes proved equal, or equal to the constant, are
-/// merged. The result is hashed and has no dead node.
-///
-/// A pair that the conflict budget leaves open is counted in `open` and not merged. The result
-/// computes the same function at every output as `x`.
-///
-/// # Errors
-/// `KRN0002` or `KRN0003` of the job, or a network the simulation cannot hold.
-pub fn fraig(x: &Xag, p: &FraigParams, job: &Job) -> Result<Sweep<SweepStats>, SweepError> {
-    let mut nw = Xag::new(x.num_inputs());
-    let (val, stats) = sweep_into(x, &mut nw, p, job, Faults::default())?;
-    for o in x.outputs() {
-        let l = val[o.node() as usize].not_if(o.is_compl());
-        nw.add_output(l);
-    }
-    Ok(Sweep {
-        xag: nw.cleanup_dangling(),
-        stats,
-    })
-}
-
-/// The sweep of [`fraig`] on any [`Storage`], in place: the one copy of the port, run on an
+/// SAT sweeping (ABC `&fraig -x`): the nodes proved equal, or equal to the constant, are merged.
+/// The sweep runs on any [`Storage`], in place: the one copy of the port, run on an
 /// `IncAig` or on the session of a Bit IR module ([`crate::BitNet`]). The first step is
-/// `Abc_AigCleanup`; the gates (an XOR row is a gate here, as in the `Xag`) are read through a
+/// `Abc_AigCleanup`; the gates (an XOR row is a gate here) are read through a
 /// copy in plain arrays (`sweep::Snapshot`) that the simulation and the SAT queries
 /// use, and the result is made in the body above the old gates ([`Edit::begin_rebuild`]), in
 /// the tag and with the origin of the node each gate stands for. A proof merges a node with its
@@ -818,11 +798,12 @@ pub fn fraig(x: &Xag, p: &FraigParams, job: &Job) -> Result<Sweep<SweepStats>, S
 /// pinned node and every role move to their images. The ids at the end are the order of a walk
 /// from the outputs (`&put` makes the network of ABC in that order).
 ///
-/// Serial: one solver and one generator, as in [`fraig`]; the memory is the copy, the
+/// Serial: one solver and one generator, as in ABC; the memory is the copy, the
 /// simulation rows and the solver, in proportion to the module.
 ///
 /// # Errors
-/// As [`fraig`]. On an error the rebuild is undone ([`Edit::abort_rebuild`]): the session is as
+/// `KRN0002` or `KRN0003` of the job, or a network the simulation cannot hold. On an error the rebuild is undone
+/// ([`Edit::abort_rebuild`]): the session is as
 /// it was but for `Abc_AigCleanup`, the order of the reader lists of the outputs' drivers and the
 /// ids of the dead gates the rebuild made.
 pub fn fraig_in<S: Storage>(
@@ -838,7 +819,7 @@ pub fn fraig_in<S: Storage>(
 /// node of the copy, and the counts.
 pub(crate) fn rebuild_sweep<S: Storage, R>(
     s: &mut S,
-    sweep: impl FnOnce(&Xag, &mut InPlace<'_, S>, Faults) -> Result<(Vec<LocalLit>, R), SweepError>,
+    sweep: impl FnOnce(&Dense, &mut InPlace<'_, S>, Faults) -> Result<(Vec<LocalLit>, R), SweepError>,
 ) -> Result<R, SweepError> {
     s.cleanup();
     if !s.aux().topo() {
@@ -852,7 +833,7 @@ pub(crate) fn rebuild_sweep<S: Storage, R>(
         .collect();
     let faults = s.aux().faults;
     let first = s.begin_rebuild();
-    let swept = sweep(&snap.xag, &mut InPlace { s, snap: &snap }, faults);
+    let swept = sweep(&snap.net, &mut InPlace { s, snap: &snap }, faults);
     let (val, stats) = match swept {
         Ok(done) => done,
         Err(e) => {
@@ -874,7 +855,7 @@ pub(crate) fn rebuild_sweep<S: Storage, R>(
 /// The sweep of `x` made in `nw`: the literal of every node of `x` in `nw`, with the counts.
 /// `faults` are those of the tests (the sweeps read `sweep_unproved` and `sweep_encoder_shortens_clause`).
 fn sweep_into<T: Target>(
-    x: &Xag,
+    x: &Dense,
     nw: T,
     p: &FraigParams,
     job: &Job,

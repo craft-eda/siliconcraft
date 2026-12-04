@@ -14,7 +14,7 @@ use sc_logic::inc::IncAig;
 use sc_logic::prelude::*;
 use sc_logic::refactor::{RefactorParams, refactor_net};
 use sc_logic::resub::{ResubParams, resub_net};
-use sc_logic::rwr::{RewriteParams, from_inc, rewrite_net, to_inc};
+use sc_logic::rwr::{RewriteParams, rewrite_net};
 use sc_logic::{BitNet, LocalLit, from_aig, parity};
 
 use super::network::observe;
@@ -75,7 +75,7 @@ fn reversed_module(inc: &IncAig) -> (BitIr, BModuleId) {
 }
 
 fn network(aig: &sc_aiger::Aig) -> Option<IncAig> {
-    let inc = to_inc(&from_aig(aig).ok()?).ok()?;
+    let inc = from_aig(aig).ok()?;
     has_chain(&inc).then_some(inc)
 }
 
@@ -184,7 +184,7 @@ fn a_session_on_reversed_rows_has_the_reverse_levels_of_incaig_and_renumber_sets
 }
 
 fn simulate(inc: &IncAig) -> Vec<Vec<u64>> {
-    let x = from_inc(inc);
+    let x = inc;
     let mut s = 0x9E37_79B9_7F4A_7C15u64;
     let rows: Vec<Vec<u64>> = (0..x.num_inputs())
         .map(|_| {

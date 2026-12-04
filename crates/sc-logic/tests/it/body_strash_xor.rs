@@ -16,7 +16,8 @@ use sc_bit::{ApplyFaults, BModuleId, BitBody, BitIr, Committed, Lit, NodeKind};
 use sc_core::id::DpRegionId;
 use sc_db::Role;
 use sc_kernel::run_at;
-use sc_logic::{KernelPar, StrashFaults, StrashOpts, StrashRun, Xag, from_aig, strash_module_with};
+use sc_logic::inc::IncAig;
+use sc_logic::{KernelPar, StrashFaults, StrashOpts, StrashRun, from_aig, strash_module_with};
 
 use super::apply::Rng;
 use super::body_strash::{
@@ -26,7 +27,7 @@ use super::body_strash::{
 
 /// The network of a module through the AIGER conversion and `from_aig`: the reference of the
 /// tests does not go through `BitNet`.
-fn xag_of(ir: &mut BitIr, m: BModuleId) -> Xag {
+fn xag_of(ir: &mut BitIr, m: BModuleId) -> IncAig {
     from_aig(&module_to_aig(ir, m).unwrap()).unwrap()
 }
 

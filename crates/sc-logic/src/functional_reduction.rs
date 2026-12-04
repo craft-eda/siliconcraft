@@ -14,15 +14,13 @@
 //! pattern; more than `max_patterns` patterns start again from random ones. The pass repeats
 //! until the size no longer shrinks (at most `max_iterations` more times).
 //!
-//! The network is any [`Storage`] ([`functional_reduction_in`]): an [`crate::inc::IncAig`], or the session of
+//! The network is any [`Storage`] ([`functional_reduction_in`]): the session of
 //! a Bit IR module ([`crate::BitNet`]). `substitute_node` is [`Edit::replace`] (the fanouts move
 //! to the replacement, nodes that become equal to a node that exists are merged in turn, the
 //! nodes only the replaced one used are deleted), and the fanout lists and counts are those of
 //! the storage. The reads are the AND view: an XOR row of a session is a free input of the
 //! simulation, of the SAT queries and of the walks (a proof over free XOR rows holds for the
-//! rows' values too), and a node is replaced only by a node of its own region tag. The [`Xag`]
-//! entry point ([`functional_reduction`]) is an AIG: a network with an XOR gate or a tag is
-//! refused ([`SweepError::Unsupported`]).
+//! rows' values too), and a node is replaced only by a node of its own region tag.
 //!
 //! Restructured against the source:
 //! - the simulation is `sc-sim` over the network as it was read: every substitution keeps the
@@ -37,11 +35,10 @@ use sc_kernel::Job;
 use sc_sat::{Lit as SatLit, Model, SatResult};
 
 use crate::algo::{AigOps, Edit};
-use crate::net::{Kind, Xag};
+use crate::net::Kind;
 use crate::network::{LocalLit, Reader};
-use crate::rwr::{from_inc, to_inc};
 use crate::storage::{Obj, Storage};
-use crate::sweep::{Cnf, Rng, Sim, Sweep, SweepError};
+use crate::sweep::{Cnf, Rng, Sim, SweepError};
 
 /// The parameters (`functional_reduction_params`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -376,34 +373,8 @@ impl<S: Storage> Fr<'_, S> {
     }
 }
 
-/// Functional reduction of `x` (mockturtle `functional_reduction`): constant nodes and nodes
-/// equal to one of their neighbours are replaced; the result is hashed.
-///
-/// A pair over the conflict limit is counted in `timeouts` and kept. The result computes the same
-/// function at every output as `x`.
-///
-/// # Errors
-/// `KRN0002` or `KRN0003` of the job, a network the simulation cannot hold, or a network with
-/// an XOR gate or a tag.
-pub fn functional_reduction(
-    x: &Xag,
-    p: &FrParams,
-    job: &Job,
-) -> Result<Sweep<FrStats>, SweepError> {
-    if x.gates().any(|(_, g)| g.tag != 0) {
-        return Err(SweepError::Unsupported(
-            "functional reduction takes an untagged network".to_owned(),
-        ));
-    }
-    let mut a = to_inc(x).map_err(|e| SweepError::Unsupported(e.to_string()))?;
-    let stats = run(&mut a, p, job)?;
-    Ok(Sweep {
-        xag: from_inc(&a),
-        stats,
-    })
-}
-
-/// [`functional_reduction`] on any [`Storage`], in place: the one copy of the pass, run on an
+/// Functional reduction (mockturtle `functional_reduction`): constant nodes and nodes equal to one
+/// of their neighbours are replaced. Runs on any [`Storage`], in place: the one copy of the pass, run on an
 /// `IncAig` or on the session of a Bit IR module ([`crate::BitNet`]). The first step is
 /// `Abc_AigCleanup`, as in the other node ports; at the end the ids are those of a walk from the
 /// outputs ([`AigOps::renumber`]), which drops what the replacements left unread. A role moves
@@ -412,7 +383,7 @@ pub fn functional_reduction(
 /// source.
 ///
 /// # Errors
-/// As [`functional_reduction`], but for the network kinds, which the storage takes.
+/// `KRN0002` or `KRN0003` of the job, or a network the simulation cannot hold.
 pub fn functional_reduction_in<S: Storage>(
     s: &mut S,
     p: &FrParams,

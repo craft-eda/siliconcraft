@@ -5,7 +5,7 @@
 //! `src/base/abci/abcDar.c` (`Abc_NtkToDar`), `src/opt/dar/darScript.c` (`Dar_ManCompress2`),
 //! `darCore.c` (`Dar_ManDefaultRwrParams`, `Dar_ManRewrite`), `darCut.c` (`dar_cut.rs`),
 //! `darLib.c` ([`crate::dar_lib`]), `darRefact.c` (`dar_refactor.rs`) and `darBalance.c`
-//! (`dar_balance.rs`), with the Aig package of `src/aig/aig` ([`crate::inc::IncAig`],
+//! (`dar_balance.rs`), with the Aig package of `src/aig/aig` (`IncAig`,
 //! `algo/aigpkg.rs`, [`crate::AigPackage`]), all of `berkeley-abc/abc` at `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`.
 //! The method is Mishchenko, Chatterjee and Brayton, "DAG-aware AIG rewriting", DAC 2006.
 //!
@@ -28,7 +28,7 @@
 //! ([`crate::AigPackage::aig_dup_dfs`]; `&get -n` and `&put` are the begin and the commit of a
 //! rebuild), because the node order is what the pass depends on.
 //!
-//! [`dc2_in`] is the one copy of the script, on any [`Storage`]: an [`IncAig`](crate::inc::IncAig) or the session of a
+//! [`dc2_in`] is the one copy of the script, on any [`Storage`]: an `IncAig` or the session of a
 //! Bit IR module ([`crate::BitNet`]). On a session a cut does not cross a region tag, a node a
 //! role holds is no root and ends a cone, a root that holds a role is not replaced by a node of
 //! another region, and every gate made takes the tag and origin of the root it stands for; an XOR

@@ -8,14 +8,39 @@
 )]
 
 use sc_kernel::{Job, run_at};
+use sc_logic::inc::IncAig;
 use sc_logic::net::{NetError, from_aig};
 use sc_logic::parity::{Compare, Verdict, data_dir, equivalent, run};
 use sc_logic::{
-    FraigParams, Kind, LocalLit, ParParams, ParStats, SweepError, Xag, isomorphic, par_fraig,
+    FraigParams, Kind, LocalLit, ParParams, ParStats, SweepError, SweepStats, fraig_in, isomorphic,
+    par_fraig_in,
 };
 
-fn par(x: &Xag, p: &ParParams) -> sc_logic::Sweep<ParStats> {
-    par_fraig(x, p, &Job::default()).unwrap()
+use sc_logic::prelude::*;
+
+use super::build::Mod;
+
+/// The network after a sweep and its counts.
+#[derive(Debug)]
+struct Swept<S> {
+    xag: IncAig,
+    stats: S,
+}
+
+fn par(x: &IncAig, p: &ParParams) -> Swept<ParStats> {
+    par_with(x, p, &Job::default()).unwrap()
+}
+
+fn par_with(x: &IncAig, p: &ParParams, job: &Job) -> Result<Swept<ParStats>, SweepError> {
+    let mut y = x.clone();
+    let stats = par_fraig_in(&mut y, p, job)?;
+    Ok(Swept { xag: y, stats })
+}
+
+fn fraig(x: &IncAig, p: &FraigParams, job: &Job) -> Result<Swept<SweepStats>, SweepError> {
+    let mut y = x.clone();
+    let stats = fraig_in(&mut y, p, job)?;
+    Ok(Swept { xag: y, stats })
 }
 
 fn xorshift(s: &mut u64) -> u64 {
@@ -28,9 +53,9 @@ fn xorshift(s: &mut u64) -> u64 {
 /// A random network of about `gates` gates over `inputs` inputs with planted redundancy:
 /// re-associated copies of gates (equal, different structure) and wide ANDs next to the same
 /// AND without one operand (equal on all but a few patterns).
-fn redundant_net(seed: u64, inputs: u32, gates: usize) -> Xag {
+fn redundant_net(seed: u64, inputs: u32, gates: usize) -> IncAig {
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    let mut x = Xag::new(inputs);
+    let mut x = IncAig::new(inputs);
     let ins: Vec<LocalLit> = (0..inputs).map(|i| x.input(i)).collect();
     let mut pool = ins.clone();
     grow(&mut x, &mut s, &mut pool, &ins, gates);
@@ -44,9 +69,9 @@ fn redundant_net(seed: u64, inputs: u32, gates: usize) -> Xag {
 
 /// [`redundant_net`] as many independent blocks of `block` gates, each over 24 of the inputs:
 /// cones stay as small as in a design of modules, so the work grows with the network.
-pub(crate) fn blocked_net(seed: u64, inputs: u32, gates: usize, block: usize) -> Xag {
+pub(crate) fn blocked_net(seed: u64, inputs: u32, gates: usize, block: usize) -> IncAig {
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    let mut x = Xag::new(inputs);
+    let mut x = IncAig::new(inputs);
     let mut left = gates;
     while left > 0 {
         let ins: Vec<LocalLit> = (0..24)
@@ -67,7 +92,7 @@ pub(crate) fn blocked_net(seed: u64, inputs: u32, gates: usize, block: usize) ->
 
 /// Adds about `gates` gates to `pool` (the literals a new gate may read, `ins` the inputs of the
 /// wide ANDs).
-fn grow(x: &mut Xag, s: &mut u64, pool: &mut Vec<LocalLit>, ins: &[LocalLit], gates: usize) {
+fn grow(x: &mut IncAig, s: &mut u64, pool: &mut Vec<LocalLit>, ins: &[LocalLit], gates: usize) {
     let target = pool.len() + gates;
     let pick = |s: &mut u64, pool: &[LocalLit]| {
         let span = pool.len().min(300);
@@ -78,17 +103,13 @@ fn grow(x: &mut Xag, s: &mut u64, pool: &mut Vec<LocalLit>, ins: &[LocalLit], ga
         match xorshift(s) % 8 {
             0 => {
                 let l = pick(s, pool);
-                if let Some(g) = x.gate(l.node()).copied() {
+                if let Some(g) = x.gate_of(l.node()) {
                     let (f0, f1) = (g.fanins[0], g.fanins[1]);
-                    let inner_gate = x.gate(f0.node()).copied();
+                    let inner_gate = x.gate_of(f0.node());
                     let new = match (g.kind, inner_gate) {
                         (Kind::And, Some(h)) if !f0.is_compl() && h.kind == Kind::And => {
                             let inner = x.and(h.fanins[1], f1);
                             Some(x.and(h.fanins[0], inner))
-                        }
-                        (Kind::Xor, Some(h)) if h.kind == Kind::Xor => {
-                            let inner = x.xor(h.fanins[1], f1);
-                            Some(x.xor(h.fanins[0], inner).not_if(f0.is_compl()))
                         }
                         _ => None,
                     };
@@ -104,7 +125,7 @@ fn grow(x: &mut Xag, s: &mut u64, pool: &mut Vec<LocalLit>, ins: &[LocalLit], ga
                         ins[(xorshift(s) % ins.len() as u64) as usize].not_if(xorshift(s) & 1 == 1)
                     })
                     .collect();
-                let chain = |skip: Option<usize>, x: &mut Xag| {
+                let chain = |skip: Option<usize>, x: &mut IncAig| {
                     let mut f = LocalLit::TRUE;
                     for (i, &o) in ops.iter().enumerate() {
                         if Some(i) != skip {
@@ -120,18 +141,14 @@ fn grow(x: &mut Xag, s: &mut u64, pool: &mut Vec<LocalLit>, ins: &[LocalLit], ga
             }
             _ => {
                 let (a, b) = (pick(s, pool), pick(s, pool));
-                let g = if xorshift(s).is_multiple_of(4) {
-                    x.xor(a, b)
-                } else {
-                    x.and(a, b)
-                };
+                let g = x.and(a, b);
                 pool.push(g);
             }
         }
     }
 }
 
-fn dump(x: &Xag) -> String {
+fn dump(x: &IncAig) -> String {
     format!(
         "{:?} {:?} {}",
         x.gates().collect::<Vec<_>>(),
@@ -141,7 +158,7 @@ fn dump(x: &Xag) -> String {
 }
 
 /// Equal on 512 seeded patterns: the function is kept.
-fn same_on_patterns(a: &Xag, b: &Xag) {
+fn same_on_patterns(a: &IncAig, b: &IncAig) {
     let mut s = 0xDEAD_BEEF_u64;
     let ins: Vec<Vec<u64>> = (0..a.num_inputs())
         .map(|_| (0..8).map(|_| xorshift(&mut s)).collect())
@@ -158,7 +175,7 @@ fn blind() -> FraigParams {
     }
 }
 
-fn at(threads: usize, x: &Xag, p: &ParParams) -> (String, ParStats) {
+fn at(threads: usize, x: &IncAig, p: &ParParams) -> (String, ParStats) {
     run_at(threads, || {
         let s = par(x, p);
         (dump(&s.xag), s.stats)
@@ -209,7 +226,7 @@ fn blind_simulation_makes_counter_examples_and_rounds() {
     assert_eq!(s.stats.sweep.open, 0);
     same_on_patterns(&x, &s.xag);
     // The same network as the serial sweep, whose calls are all decided too.
-    let f = sc_logic::fraig(&x, &blind(), &Job::default()).unwrap();
+    let f = fraig(&x, &blind(), &Job::default()).unwrap();
     assert!(isomorphic(&s.xag, &f.xag));
 }
 
@@ -232,28 +249,28 @@ fn the_shards_do_not_depend_on_the_thread_count() {
     assert!(at(1, &x, &wide).1.shards < a.1.shards);
 }
 
-fn ours(aig: &sc_aiger::Aig) -> Result<Xag, NetError> {
+fn ours(aig: &sc_aiger::Aig) -> Result<IncAig, NetError> {
     let x = from_aig(aig)?;
-    par_fraig(&x, &ParParams::default(), &Job::default())
+    par_with(&x, &ParParams::default(), &Job::default())
         .map(|s| s.xag)
         .map_err(|e| NetError(e.to_string()))
 }
 
-fn ours_small_shards(aig: &sc_aiger::Aig) -> Result<Xag, NetError> {
+fn ours_small_shards(aig: &sc_aiger::Aig) -> Result<IncAig, NetError> {
     let x = from_aig(aig)?;
     let p = ParParams {
         shard_cost: 4,
         cex_cap: 1,
         ..ParParams::default()
     };
-    par_fraig(&x, &p, &Job::default())
+    par_with(&x, &p, &Job::default())
         .map(|s| s.xag)
         .map_err(|e| NetError(e.to_string()))
 }
 
 #[test]
 fn the_nine_parity_rows_give_the_network_of_the_serial_sweep() {
-    type Ours = fn(&sc_aiger::Aig) -> Result<Xag, NetError>;
+    type Ours = fn(&sc_aiger::Aig) -> Result<IncAig, NetError>;
     for f in [ours as Ours, ours_small_shards as Ours] {
         let reports = run(&data_dir(), "fraig", Compare::Isomorphic, &f).unwrap();
         assert_eq!(reports.len(), 9);
@@ -265,8 +282,8 @@ fn the_nine_parity_rows_give_the_network_of_the_serial_sweep() {
 }
 
 /// `(a & b) & c` and `a & (b & c)`.
-fn cones() -> Xag {
-    let mut x = Xag::new(3);
+fn cones() -> IncAig {
+    let mut x = IncAig::new(3);
     let (a, b, c) = (x.input(0), x.input(1), x.input(2));
     let ab = x.and(a, b);
     let o1 = x.and(ab, c);
@@ -299,8 +316,8 @@ fn a_pair_the_budget_leaves_open_is_counted_and_never_merged() {
 }
 
 /// The AND of 16 inputs and of the first 15: equal on all but one row of 65536.
-fn nearly_equal() -> Xag {
-    let mut x = Xag::new(16);
+fn nearly_equal() -> IncAig {
+    let mut x = IncAig::new(16);
     let mut f = x.input(0);
     let mut g = LocalLit::TRUE;
     for i in 1..16 {
@@ -330,32 +347,39 @@ fn a_pair_that_differs_is_not_merged() {
 
 #[test]
 fn nodes_with_another_tag_are_not_merged() {
-    let mut x = Xag::new(3);
-    let (a, b, c) = (x.input(0), x.input(1), x.input(2));
-    let ab = x.and_tagged(a, b, 1);
-    let o1 = x.and_tagged(ab, c, 1);
-    let bc = x.and_tagged(b, c, 2);
-    let o2 = x.and_tagged(a, bc, 2);
-    x.add_output(o1);
-    x.add_output(o2);
-    let s = par(&x, &ParParams::default());
-    assert_eq!(s.xag.num_gates(), 4);
-    assert_eq!(s.stats.sweep.tag_skipped, 1);
-    assert_eq!(s.stats.sweep.proved, 0);
+    let mut m = Mod::new(3);
+    let (a, b, c) = (m.input(0), m.input(1), m.input(2));
+    let ab = m.and_tagged(a, b, 1);
+    let o1 = m.and_tagged(ab, c, 1);
+    let bc = m.and_tagged(b, c, 2);
+    let o2 = m.and_tagged(a, bc, 2);
+    m.add_output(o1);
+    m.add_output(o2);
+    let mut x = m.net();
+    let stats = par_fraig_in(&mut x, &ParParams::default(), &Job::default()).unwrap();
+    assert_eq!(sc_logic::reachable_gates(&x), 4);
+    assert_eq!(stats.sweep.tag_skipped, 1);
+    assert_eq!(stats.sweep.proved, 0);
 }
 
 #[test]
 fn the_job_error_is_passed_up() {
     let job = Job::new(Some(0));
-    match par_fraig(&cones(), &ParParams::default(), &job).unwrap_err() {
+    match par_with(&cones(), &ParParams::default(), &job)
+        .err()
+        .unwrap()
+    {
         SweepError::Job(d) => assert_eq!(d.code().as_str(), "KRN0002"),
-        other => panic!("{other}"),
+        SweepError::Sim(e) => panic!("{e}"),
     }
     let job = Job::default();
     job.cancel();
-    match par_fraig(&cones(), &ParParams::default(), &job).unwrap_err() {
+    match par_with(&cones(), &ParParams::default(), &job)
+        .err()
+        .unwrap()
+    {
         SweepError::Job(d) => assert_eq!(d.code().as_str(), "KRN0003"),
-        other => panic!("{other}"),
+        SweepError::Sim(e) => panic!("{e}"),
     }
 }
 

@@ -14,10 +14,10 @@ use sc_logic::net::from_aig;
 use sc_logic::parity::dc2_via_inc as dc2;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, dc2_inputs, equivalent, read_aig, rows};
 use sc_logic::prelude::*;
-use sc_logic::{LocalLit, NetError, Xag, depth};
+use sc_logic::{LocalLit, NetError, depth};
 
-fn port(update_level: bool) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, NetError> {
-    move |aig| dc2(&from_aig(aig)?, Dc2Params { update_level })
+fn port(update_level: bool) -> impl Fn(&sc_aiger::Aig) -> Result<IncAig, NetError> {
+    move |aig| Ok(dc2(&from_aig(aig)?, Dc2Params { update_level }))
 }
 
 #[test]
@@ -51,8 +51,8 @@ fn dc2_is_as_small_and_as_deep_as_abc_and_equivalent() {
         );
         let (a, b) = (ours.cleanup_dangling(), abc.cleanup_dangling());
         assert_eq!(
-            (a.num_gates(), depth(&a, None).unwrap()),
-            (b.num_gates(), depth(&b, None).unwrap()),
+            (a.num_gates(), depth(&a)),
+            (b.num_gates(), depth(&b)),
             "{}",
             r.name
         );
@@ -79,8 +79,7 @@ fn the_function_is_kept_with_and_without_the_level_rule() {
                 Dc2Params {
                     update_level: level,
                 },
-            )
-            .unwrap();
+            );
             assert!(equivalent(&x, &y).unwrap().0, "{name} {level}");
         }
     }
@@ -88,24 +87,15 @@ fn the_function_is_kept_with_and_without_the_level_rule() {
 
 #[test]
 fn a_constant_and_a_single_literal_come_back_unchanged() {
-    let mut x = Xag::new(2);
+    let mut x = IncAig::new(2);
     let (a, b) = (x.input(0), x.input(1));
     let f = x.and(a, b);
     x.add_output(f);
     x.add_output(LocalLit::TRUE);
     x.add_output(a.not());
-    let y = dc2(&x, Dc2Params::default()).unwrap();
+    let y = dc2(&x, Dc2Params::default());
     assert!(equivalent(&x, &y).unwrap().0);
     assert_eq!(y.cleanup_dangling().num_gates(), 1);
-}
-
-#[test]
-fn an_xor_gate_is_refused() {
-    let mut x = Xag::new(2);
-    let (a, b) = (x.input(0), x.input(1));
-    let f = x.xor(a, b);
-    x.add_output(f);
-    assert!(dc2(&x, Dc2Params::default()).is_err());
 }
 
 #[test]

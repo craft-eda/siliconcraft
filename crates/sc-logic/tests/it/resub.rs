@@ -14,11 +14,15 @@ use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, equivalent, rewrite_inputs, rows, run};
 use sc_logic::prelude::*;
-use sc_logic::resub::{ResubParams, ResubStats, resub};
+use sc_logic::resub::{ResubParams, ResubStats, resub_net};
 use sc_logic::window::{DivLimits, Marks, collect_divisors, mffc_cone};
-use sc_logic::{LocalLit, Xag};
+use sc_logic::{LocalLit, NetError};
 
-fn port(p: ResubParams) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, sc_logic::NetError> {
+fn resub(x: &IncAig, p: ResubParams) -> Result<(IncAig, ResubStats), NetError> {
+    resub_net(x.clone(), p)
+}
+
+fn port(p: ResubParams) -> impl Fn(&sc_aiger::Aig) -> Result<IncAig, sc_logic::NetError> {
     move |aig| Ok(resub(&from_aig(aig)?, p)?.0)
 }
 
@@ -124,7 +128,7 @@ fn every_option_set_keeps_the_function_and_never_grows() {
 
 #[test]
 fn options_out_of_range_are_refused() {
-    let x = Xag::new(2);
+    let x = IncAig::new(2);
     for p in [
         ResubParams::new(3, 1),
         ResubParams::new(17, 1),
@@ -135,23 +139,13 @@ fn options_out_of_range_are_refused() {
     }
 }
 
-#[test]
-fn a_network_with_an_xor_gate_is_refused() {
-    let mut x = Xag::new(2);
-    let (a, b) = (x.input(0), x.input(1));
-    let g = x.xor(a, b);
-    x.add_output(g);
-    let e = resub(&x, ResubParams::default()).unwrap_err();
-    assert!(e.0.contains("XOR"), "{e}");
-}
-
-fn run_stats(x: &Xag, k: u32, n: u32) -> (Xag, ResubStats) {
+fn run_stats(x: &IncAig, k: u32, n: u32) -> (IncAig, ResubStats) {
     resub(x, ResubParams::new(k, n)).unwrap()
 }
 
 // ---- the forms, on networks that are not reduced by hashing ----
 
-fn finish(mut x: Xag, outs: &[LocalLit]) -> Xag {
+fn finish(mut x: IncAig, outs: &[LocalLit]) -> IncAig {
     for &o in outs {
         x.add_output(o);
     }
@@ -160,7 +154,7 @@ fn finish(mut x: Xag, outs: &[LocalLit]) -> Xag {
 
 #[test]
 fn a_constant_cone_becomes_the_constant() {
-    let mut x = Xag::new(2);
+    let mut x = IncAig::new(2);
     let (a, b) = (x.input(0), x.input(1));
     let p = x.and(a, b);
     let q = x.and(a, b.not());
@@ -174,7 +168,7 @@ fn a_constant_cone_becomes_the_constant() {
 #[test]
 fn a_node_equal_to_a_divisor_is_replaced_by_it() {
     // d = (a&b) & c is also r = (a&c) & (a&b): the node of lower id is replaced by the other
-    let mut x = Xag::new(3);
+    let mut x = IncAig::new(3);
     let (a, b, c) = (x.input(0), x.input(1), x.input(2));
     let ab = x.and(a, b);
     let d = x.and(ab, c);
@@ -189,8 +183,8 @@ fn a_node_equal_to_a_divisor_is_replaced_by_it() {
 }
 
 /// `x | y` as `x | (!x & y)` with `x` and `y` as outputs: one node less than the cone.
-fn or_form() -> Xag {
-    let mut x = Xag::new(4);
+fn or_form() -> IncAig {
+    let mut x = IncAig::new(4);
     let (a, b, c, d) = (x.input(0), x.input(1), x.input(2), x.input(3));
     let p = x.and(a, b);
     let q = x.and(c, d);
@@ -200,8 +194,8 @@ fn or_form() -> Xag {
 }
 
 /// `x & y` as `x & !(x & !y)`.
-fn and_form() -> Xag {
-    let mut x = Xag::new(4);
+fn and_form() -> IncAig {
+    let mut x = IncAig::new(4);
     let (a, b, c, d) = (x.input(0), x.input(1), x.input(2), x.input(3));
     let p = x.and(a, b);
     let q = x.and(c, d);
@@ -223,7 +217,7 @@ fn an_or_and_an_and_of_two_divisors_save_one_node() {
     assert_eq!((o0.num_gates(), s0.replaced), (4, 0));
 }
 
-fn random_net(seed: u64, n: u32, ng: u32) -> Xag {
+fn random_net(seed: u64, n: u32, ng: u32) -> IncAig {
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut next = move || {
         s ^= s << 13;
@@ -231,7 +225,7 @@ fn random_net(seed: u64, n: u32, ng: u32) -> Xag {
         s ^= s << 17;
         s
     };
-    let mut x = Xag::new(n);
+    let mut x = IncAig::new(n);
     let mut pool: Vec<LocalLit> = (0..n).map(|i| x.input(i)).collect();
     for _ in 0..ng {
         let a = pool[(next() % pool.len() as u64) as usize].not_if(next() & 1 == 1);
@@ -272,16 +266,8 @@ fn every_form_with_two_and_three_gates_is_found_on_random_networks() {
     assert!(total.or_2ands > 0);
 }
 
-fn depth(x: &Xag) -> u32 {
-    let mut lv = vec![0u32; x.num_nodes() as usize];
-    for (n, g) in x.gates() {
-        lv[n as usize] = 1 + lv[g.fanins[0].node() as usize].max(lv[g.fanins[1].node() as usize]);
-    }
-    x.outputs()
-        .iter()
-        .map(|o| lv[o.node() as usize])
-        .max()
-        .unwrap_or(0)
+fn depth(x: &IncAig) -> u32 {
+    sc_logic::depth(x)
 }
 
 #[test]
@@ -309,10 +295,10 @@ fn the_level_rule_keeps_the_depth_that_the_pass_without_it_gives_up() {
 // ---- the windows ----
 
 /// The `IncAig` of a network with its outputs.
-fn inc_of(x: &Xag) -> IncAig {
+fn inc_of(x: &IncAig) -> IncAig {
     let mut a = IncAig::new(x.num_inputs());
     for _ in 0..x.outputs().len() {
-        a.add_output();
+        AigOps::add_output(&mut a);
     }
     let mut map = vec![LocalLit::FALSE; x.num_nodes() as usize];
     map[0] = LocalLit::FALSE;
@@ -334,7 +320,7 @@ fn inc_of(x: &Xag) -> IncAig {
 
 /// A chain `((((a&b)&c)&d)&e)` and a node that reconverges: `s = a&b`, `r = (s&c) & (s&d)`.
 fn reconv() -> (IncAig, u32, [u32; 4]) {
-    let mut x = Xag::new(4);
+    let mut x = IncAig::new(4);
     let (a, b, c, d) = (x.input(0), x.input(1), x.input(2), x.input(3));
     let s = x.and(a, b);
     let sc = x.and(s, c);
@@ -400,7 +386,7 @@ fn the_mffc_cone_is_the_nodes_above_the_leaves_with_the_root_last() {
 
 #[test]
 fn the_divisors_are_the_leaves_the_cone_outside_the_mffc_and_fanouts_with_both_fanins_in() {
-    let mut x = Xag::new(4);
+    let mut x = IncAig::new(4);
     let (a, b, c, d) = (x.input(0), x.input(1), x.input(2), x.input(3));
     let s = x.and(a, b);
     let t = x.and(s, c);
@@ -482,7 +468,7 @@ fn the_mffc_cone_lists_every_node_after_its_fanins_on_random_networks() {
 
 #[test]
 fn a_node_with_exactly_the_fanout_limit_still_brings_in_its_fanouts() {
-    let mut x = Xag::new(4);
+    let mut x = IncAig::new(4);
     let (a, b, c, d) = (x.input(0), x.input(1), x.input(2), x.input(3));
     let s = x.and(a, b);
     let t = x.and(s, c);

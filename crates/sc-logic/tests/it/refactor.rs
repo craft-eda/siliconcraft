@@ -9,7 +9,6 @@
 
 use sc_aiger::{Aig, AigAnd};
 use sc_logic::OutSlot;
-use sc_logic::Xag;
 use sc_logic::cut::reconv_cut;
 use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
@@ -17,28 +16,24 @@ use sc_logic::parity::{
     Compare, Verdict, check, data_dir, equivalent, read_aig, refactor_inputs, rows,
 };
 use sc_logic::prelude::*;
-use sc_logic::refactor::{RefactorParams, refactor};
+use sc_logic::refactor::{RefactorParams, RefactorStats, refactor_net};
 use sc_logic::{LocalLit, NetError};
 
-fn port(p: RefactorParams) -> impl Fn(&Aig) -> Result<Xag, NetError> {
+fn refactor(x: &IncAig, p: RefactorParams) -> Result<(IncAig, RefactorStats), NetError> {
+    refactor_net(x.clone(), p)
+}
+
+fn port(p: RefactorParams) -> impl Fn(&Aig) -> Result<IncAig, NetError> {
     move |aig| Ok(refactor(&from_aig(aig)?, p)?.0)
 }
 
 /// Whether the outputs are equal (exhaustive up to 16 inputs, else on seeded patterns).
-fn same(a: &Xag, b: &Xag) -> Result<bool, String> {
+fn same(a: &IncAig, b: &IncAig) -> Result<bool, String> {
     equivalent(a, b).map(|r| r.0)
 }
 
-fn depth(x: &Xag) -> u32 {
-    let mut lv = vec![0u32; x.num_nodes() as usize];
-    for (n, g) in x.gates() {
-        lv[n as usize] = 1 + lv[g.fanins[0].node() as usize].max(lv[g.fanins[1].node() as usize]);
-    }
-    x.outputs()
-        .iter()
-        .map(|o| lv[o.node() as usize])
-        .max()
-        .unwrap_or(0)
+fn depth(x: &IncAig) -> u32 {
+    sc_logic::depth(x)
 }
 
 #[test]
@@ -228,16 +223,10 @@ fn a_constant_cone_becomes_the_constant() {
 }
 
 #[test]
-fn a_network_with_an_xor_and_a_wrong_cone_size_are_refused() {
-    let mut x = Xag::new(2);
-    let (a, b) = (x.input(0), x.input(1));
-    let o = x.xor(a, b);
-    x.add_output(o);
-    let e = refactor(&x, RefactorParams::default()).unwrap_err();
-    assert!(e.0.contains("XOR"), "{}", e.0);
+fn a_wrong_cone_size_is_refused() {
     for n in [0, 1, 16] {
         let e = refactor(
-            &Xag::new(2),
+            &IncAig::new(2),
             RefactorParams {
                 node_size_max: n,
                 ..RefactorParams::default()
@@ -261,9 +250,9 @@ fn the_pass_is_deterministic() {
 /// `extra_reader` of the chain.
 fn chain(n: u32, extra_reader: Option<u32>) -> IncAig {
     let mut a = IncAig::new(n);
-    a.add_output();
+    AigOps::add_output(&mut a);
     if extra_reader.is_some() {
-        a.add_output();
+        AigOps::add_output(&mut a);
     }
     let mut acc = a.input(0);
     let mut nodes = Vec::new();
@@ -308,7 +297,7 @@ fn a_leaf_with_many_fanouts_is_not_expanded_when_it_brings_two_new_leaves() {
 fn a_reconvergent_leaf_costs_nothing_and_is_taken_first() {
     // root = (a & b) & (a & c)
     let mut n = IncAig::new(3);
-    n.add_output();
+    AigOps::add_output(&mut n);
     let (a, b, c) = (n.input(0), n.input(1), n.input(2));
     let ab = n.and(a, b);
     let ac = n.and(a, c);

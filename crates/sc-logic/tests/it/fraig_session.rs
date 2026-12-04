@@ -1,5 +1,5 @@
 //! The sweeps (`fraig`, `par_fraig`, `functional_reduction`) on the session of a Bit IR module:
-//! the result is that of the `Xag` port (node for node where every call is decided), the function
+//! the result is that of the `IncAig` port (node for node where every call is decided), the function
 //! of the module is kept, a merged node's role moves to its representative, a node never merges
 //! across regions, a merge needs a proof, the result is the same at any thread count and the work
 //! follows the module.
@@ -16,15 +16,16 @@ use sc_core::id::DpRegionId;
 use sc_db::Role;
 use sc_kernel::{Job, run_at};
 use sc_logic::fraig::{FraigParams, fraig_in};
+use sc_logic::inc::IncAig;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, run_in_session, via_session_ir};
-use sc_logic::{BitNet, Faults, KernelPar, NetError, SweepStats, Xag};
+use sc_logic::{BitNet, Faults, KernelPar, NetError, SweepStats};
 
 use super::apply::Rng;
 use super::rewrite_session::{
     committed_ir_is_valid, ensure, kept, live_gates, net, net_in, roles_of,
 };
 
-fn session(cmds: &'static [&'static str]) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, NetError> {
+fn session(cmds: &'static [&'static str]) -> impl Fn(&sc_aiger::Aig) -> Result<IncAig, NetError> {
     move |aig| {
         let (x, ir, m) = via_session_ir(aig, cmds, Faults::default())?;
         committed_ir_is_valid(&ir, m).map_err(NetError)?;

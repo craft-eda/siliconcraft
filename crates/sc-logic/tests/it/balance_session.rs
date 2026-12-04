@@ -16,11 +16,12 @@ use sc_bit::{BModuleId, BitIr, Committed, Lit, NodeKind, Probes};
 use sc_core::id::DpRegionId;
 use sc_db::Role;
 use sc_kernel::run_at;
+use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
 use sc_logic::parity::via_inc;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, run_in_session, via_session_ir};
 use sc_logic::script_cases::groups;
-use sc_logic::{BitNet, Faults, KernelPar, NetError, Xag, isomorphic};
+use sc_logic::{BitNet, Faults, KernelPar, NetError, isomorphic};
 
 use super::apply::Rng;
 use super::rewrite_session::{
@@ -28,7 +29,7 @@ use super::rewrite_session::{
     unread_unpinned,
 };
 
-fn session(cmds: &'static [&'static str]) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, NetError> {
+fn session(cmds: &'static [&'static str]) -> impl Fn(&sc_aiger::Aig) -> Result<IncAig, NetError> {
     move |aig| {
         let (x, ir, m) = via_session_ir(aig, cmds, Faults::default())?;
         committed_ir_is_valid(&ir, m).map_err(NetError)?;

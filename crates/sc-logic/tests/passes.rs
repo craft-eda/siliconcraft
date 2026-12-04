@@ -27,11 +27,13 @@ use std::path::Path;
 use datatest_stable::Utf8Path;
 use sc_kernel::Job;
 use sc_lit::{Case, Failure, Outcome, run_case};
+use sc_logic::balance::balance_net;
+use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
 use sc_logic::parity::{equivalent, read_aig};
-use sc_logic::resub::{ResubParams, resub};
-use sc_logic::rwr::{RewriteParams, rewrite};
-use sc_logic::{BalanceParams, Kind, Xag, balance, depth, isomorphic};
+use sc_logic::resub::{ResubParams, resub_net};
+use sc_logic::rwr::{RewriteParams, rewrite_net};
+use sc_logic::{BalanceParams, Kind, depth, isomorphic};
 use sc_sat::{BatSolver, Budget, Lit, SatResult, SatSolver, gates};
 
 fn fail(code: &str, message: impl Into<String>) -> Failure {
@@ -43,7 +45,7 @@ fn fail(code: &str, message: impl Into<String>) -> Failure {
 }
 
 /// The pass of a `RUN:` line, run on the input network.
-fn run_pass(run: &str, x: &Xag) -> Result<Xag, Failure> {
+fn run_pass(run: &str, x: &IncAig) -> Result<IncAig, Failure> {
     let words: Vec<&str> = run.split_whitespace().collect();
     let zeros = words.contains(&"-z");
     let number = |flag: &str, default: u32| -> Result<u32, Failure> {
@@ -58,19 +60,20 @@ fn run_pass(run: &str, x: &Xag) -> Result<Xag, Failure> {
     let net = |e: sc_logic::NetError| fail("NET", e.to_string());
     match words.first().copied() {
         Some("strash") => Ok(x.clone()),
-        Some("balance") => balance(x, None, BalanceParams::default()).map_err(net),
-        Some("rewrite") => Ok(rewrite(
-            x,
+        Some("balance") => Ok(balance_net(x, BalanceParams::default())),
+        Some("rewrite") => Ok(rewrite_net(
+            x.clone(),
             RewriteParams {
                 update_level: true,
                 use_zeros: zeros,
             },
         )
-        .map_err(net)?
         .0),
         Some("resub") => {
             let p = ResubParams::new(number("-K", 8)?, number("-N", 1)?);
-            Ok(resub(x, if zeros { p.zeros() } else { p }).map_err(net)?.0)
+            Ok(resub_net(x.clone(), if zeros { p.zeros() } else { p })
+                .map_err(net)?
+                .0)
         }
         _ => Err(fail(
             "RUN",
@@ -80,21 +83,21 @@ fn run_pass(run: &str, x: &Xag) -> Result<Xag, Failure> {
 }
 
 /// The statistics that the `CHECK` lines read.
-fn stats(x: &Xag) -> Result<String, Failure> {
+fn stats(x: &IncAig) -> String {
     let y = x.cleanup_dangling();
     let ands = y.gates().filter(|(_, g)| g.kind == Kind::And).count();
     let xors = y.gates().count() - ands;
-    let d = depth(&y, None).map_err(|e| fail("NET", e.to_string()))?;
-    Ok(format!(
+    let d = depth(&y);
+    format!(
         "inputs {}\noutputs {}\nands {ands}\nxors {xors}\ndepth {d}\n",
         y.num_inputs(),
         y.outputs().len()
-    ))
+    )
 }
 
 /// The proof by `sc-sat`: the miter of the two networks, one variable for each node, the
 /// clauses of `sc_sat::gates`, asking that some output pair differs.
-fn proved_equal(a: &Xag, b: &Xag) -> Result<(), String> {
+fn proved_equal(a: &IncAig, b: &IncAig) -> Result<(), String> {
     if a.num_inputs() != b.num_inputs() || a.outputs().len() != b.outputs().len() {
         return Err("the networks have different inputs or outputs".to_owned());
     }
@@ -102,7 +105,7 @@ fn proved_equal(a: &Xag, b: &Xag) -> Result<(), String> {
     let zero = s.new_var();
     s.add_clause(&[Lit::neg(zero)]);
     let inputs: Vec<_> = (0..a.num_inputs()).map(|_| s.new_var()).collect();
-    let build = |x: &Xag, s: &mut BatSolver| -> Vec<Lit> {
+    let build = |x: &IncAig, s: &mut BatSolver| -> Vec<Lit> {
         let mut at: Vec<Option<sc_sat::Var>> = vec![None; x.num_nodes() as usize];
         at[0] = Some(zero);
         for (i, v) in inputs.iter().enumerate() {
@@ -144,7 +147,7 @@ fn proved_equal(a: &Xag, b: &Xag) -> Result<(), String> {
 }
 
 /// The function check: the simulation of `sc-sim`, then the proof of `sc-sat`.
-fn same_function(before: &Xag, after: &Xag) -> Result<(), String> {
+fn same_function(before: &IncAig, after: &IncAig) -> Result<(), String> {
     match equivalent(before, after)? {
         (true, _) => {}
         (false, _) => return Err("an output has another function (simulation)".to_owned()),
@@ -152,7 +155,7 @@ fn same_function(before: &Xag, after: &Xag) -> Result<(), String> {
     proved_equal(before, after)
 }
 
-fn reference(dir: &Path, case: &Case, mine: &Xag) -> Result<(), String> {
+fn reference(dir: &Path, case: &Case, mine: &IncAig) -> Result<(), String> {
     let Some(r) = &case.reference else {
         return Ok(());
     };
@@ -197,7 +200,7 @@ fn aag_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
         let input = from_aig(&aig).map_err(|e| fail("NET", e.to_string()))?;
         let output = run_pass(&case.run, &input)?;
         Ok(Outcome {
-            printed: stats(&output)?,
+            printed: stats(&output),
             function: same_function(&input, &output),
             reference: reference(&dir, case, &output),
         })

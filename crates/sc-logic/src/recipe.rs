@@ -11,12 +11,11 @@ use sc_kernel::Job;
 
 use crate::balance::{BalanceParams, balance_in};
 use crate::fraig::FraigParams;
-use crate::inc::IncAig;
 use crate::net::NetError;
 use crate::prelude::*;
-use crate::refactor::{RefactorParams, refactor_net};
-use crate::resub::{ResubParams, resub_net};
-use crate::rwr::{RewriteParams, rewrite_net};
+use crate::refactor::RefactorParams;
+use crate::resub::ResubParams;
+use crate::rwr::RewriteParams;
 use crate::storage::Storage;
 use crate::sweep::SweepError;
 
@@ -43,7 +42,8 @@ pub const RECIPE_A_COMMANDS: [&str; 11] = [
 ///
 /// # Errors
 /// A network a pass refuses, or a command that is not in the list.
-pub fn command_net(a: &IncAig, cmd: &str) -> Result<IncAig, NetError> {
+#[cfg(any(test, feature = "testing"))]
+pub fn command_net(a: &crate::inc::IncAig, cmd: &str) -> Result<crate::inc::IncAig, NetError> {
     command_owned(a.clone(), cmd)
 }
 
@@ -51,7 +51,11 @@ pub fn command_net(a: &IncAig, cmd: &str) -> Result<IncAig, NetError> {
 ///
 /// # Errors
 /// As [`command_net`].
-pub fn command_owned(a: IncAig, cmd: &str) -> Result<IncAig, NetError> {
+#[cfg(any(test, feature = "testing"))]
+pub fn command_owned(a: crate::inc::IncAig, cmd: &str) -> Result<crate::inc::IncAig, NetError> {
+    use crate::refactor::refactor_net;
+    use crate::resub::resub_net;
+    use crate::rwr::rewrite_net;
     let rw_z = RewriteParams {
         use_zeros: true,
         ..RewriteParams::default()
@@ -73,8 +77,7 @@ pub fn command_owned(a: IncAig, cmd: &str) -> Result<IncAig, NetError> {
 
 /// Runs one command of the recipe on any [`Storage`], in place: `balance`, `rewrite [-z]`,
 /// `refactor [-z]` and `resub [-K k] [-N n] [-z]` (defaults `-K 8 -N 1`), each the one copy of
-/// its port. On an [`IncAig`] it is [`command_owned`] and on the session of a module the same
-/// pass on the rows. The ids at the end of each command are those of the command (`rewrite`,
+/// its port. On the session of a module it runs the pass on the rows. The ids at the end of each command are those of the command (`rewrite`,
 /// `refactor` and `resub` end with `Abc_NtkReassignIds`, `balance` makes the network in the
 /// order it made its nodes), so the next command reads what ABC hands on.
 ///
@@ -142,7 +145,7 @@ pub enum ScriptError {
 /// The script of the worker on the network of `s`, in one session, and the answers read back:
 /// [`RECIPE_A_COMMANDS`] ([`command_in`]), the answer of the current script, and with two
 /// `recipes` `&get -n` (`Aig_ManDupDfs`, the order of a walk from the outputs that
-/// `from_inc` gives the sweep), `&fraig -x -C <conflicts>` ([`crate::fraig::fraig_in`]) and `&dc2`
+/// the sweep reads), `&fraig -x -C <conflicts>` ([`crate::fraig::fraig_in`]) and `&dc2`
 /// ([`crate::dar::dc2_in`]). The answers are `(first, last)`: `first` is the answer of the
 /// current script when there is a sweep after it, `last` the answer of the whole script. The
 /// session is left as the script ends; the caller drops it, nothing is committed.

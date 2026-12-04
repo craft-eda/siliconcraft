@@ -1,13 +1,15 @@
 //! The driver of the worker script: the commands in the order of `RECIPE_A`, and the sweep.
 
 use sc_kernel::Job;
-use sc_logic::fraig::{FraigParams, fraig};
+use sc_logic::balance::balance_net;
+use sc_logic::fraig::{FraigParams, fraig_in};
+use sc_logic::inc::IncAig;
 use sc_logic::parity::{equivalent, via_inc};
 use sc_logic::recipe::RECIPE_A_COMMANDS;
-use sc_logic::{BalanceParams, Xag, balance, depth, isomorphic};
+use sc_logic::{BalanceParams, depth, isomorphic};
 
-fn chain(n: u32) -> Xag {
-    let mut x = Xag::new(n);
+fn chain(n: u32) -> IncAig {
+    let mut x = IncAig::new(n);
     let mut acc = x.input(0);
     for i in 1..n {
         acc = x.and(acc, x.input(i));
@@ -27,17 +29,17 @@ fn the_script_has_the_commands_of_the_worker_in_order() {
 #[test]
 fn the_steps_chain_the_commands_and_end_at_the_recipe() {
     let x = chain(8);
-    let steps: Vec<Xag> = (1..=RECIPE_A_COMMANDS.len())
+    let steps: Vec<IncAig> = (1..=RECIPE_A_COMMANDS.len())
         .map(|k| via_inc(&x, &RECIPE_A_COMMANDS[..k]).unwrap())
         .collect();
     assert_eq!(steps.len(), 11);
-    let b = balance(&x, None, BalanceParams::default()).unwrap();
+    let b = balance_net(&x, BalanceParams::default());
     assert!(isomorphic(&steps[0], &b));
     assert!(isomorphic(
         &steps[10],
         &via_inc(&x, &RECIPE_A_COMMANDS).unwrap()
     ));
-    assert_eq!(depth(&steps[0], None).unwrap(), 3);
+    assert_eq!(depth(&steps[0]), 3);
     assert_eq!(equivalent(&x, &steps[10]), Ok((true, true)));
 }
 
@@ -48,7 +50,7 @@ fn an_unknown_command_is_an_error() {
 
 #[test]
 fn the_sweep_merges_two_structures_of_one_function() {
-    let mut x = Xag::new(3);
+    let mut x = IncAig::new(3);
     let (a, b, c) = (x.input(0), x.input(1), x.input(2));
     let ab = x.and(a, b);
     let f = x.and(ab, c);
@@ -61,8 +63,8 @@ fn the_sweep_merges_two_structures_of_one_function() {
         conflicts: Some(100),
         ..FraigParams::default()
     };
-    let swept = fraig(&x, &p, &Job::default()).unwrap();
-    let (y, stats) = (swept.xag, swept.stats);
+    let mut y = x.clone();
+    let stats = fraig_in(&mut y, &p, &Job::default()).unwrap();
     assert_eq!(y.num_gates(), 2);
     assert_eq!(y.outputs()[0], y.outputs()[1]);
     assert_eq!(stats.open, 0);

@@ -1,5 +1,5 @@
 //! The worker script in one session of a job-local Bit IR (`script_in`) against the script on
-//! the networks in memory (`parity::script_via_inc`: `from_aig`, `IncAig` commands, `fraig`, `dc2`, `Xag::to_aig`): the same answers byte for byte
+//! the networks in memory (`parity::script_via_inc`: `from_aig`, `IncAig` commands, `fraig`, `dc2`, `IncAig::to_aig`): the same answers byte for byte
 //! (J1 on the fixtures; the recorded job rows are in `sc-synth`), a clean open of the scratch
 //! module (J5) and a cost by the job (J6).
 

@@ -14,7 +14,7 @@
 //! made between the nodes and the phase of each object.
 //!
 //! The nodes have ids in creation order and an id is never reused, as in ABC. A literal is
-//! `id << 1 | compl` and the constant node is the constant 0, as in the Bit IR and the `Xag`:
+//! `id << 1 | compl` and the constant node is the constant 0, as in the Bit IR:
 //! `LocalLit::FALSE` is the constant and `LocalLit::TRUE` is the constant 1 (ABC's constant object
 //! is the constant 1, its regular edge; here that edge is the complemented one). A node has its
 //! fanins in id order. Outputs are slots, not ids; the fanout lists keep the order of insertion

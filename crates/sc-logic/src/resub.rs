@@ -26,11 +26,9 @@
 
 use crate::cut::reconv_cut;
 use crate::dec::{self, DecShape, build};
-use crate::inc::IncAig;
-use crate::net::{NetError, Xag};
+use crate::net::NetError;
 use crate::network::LocalLit;
 use crate::prelude::*;
-use crate::rwr::{from_inc, to_inc};
 use crate::storage::Storage;
 use crate::window::{DivLimits, Divisors, Marks, collect_divisors, mffc_cone};
 
@@ -45,7 +43,7 @@ const NODE_FANOUT_MAX: usize = 1000;
 /// `ABC_INFINITY`: the required level without the level rule.
 const INFINITY: i64 = 1_000_000_000;
 
-/// The options of [`resub`]; the defaults are those of the ABC command.
+/// The options of [`resub_in`]; the defaults are those of the ABC command.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ResubParams {
     /// The most leaves of the cut (`-K`, 4 to 16).
@@ -631,26 +629,21 @@ impl<S: Storage> Eval<'_, S> {
     }
 }
 
-/// Resubstitutes `x` (`Abc_NtkResubstitute`): one pass over the nodes.
-///
-/// # Errors
-/// A network with an XOR gate, or options outside the ranges of the command.
-pub fn resub(x: &Xag, params: ResubParams) -> Result<(Xag, ResubStats), NetError> {
-    let (aig, stats) = resub_net(to_inc(x)?, params)?;
-    Ok((from_inc(&aig), stats))
-}
-
-/// [`resub`] on the network in memory, as ABC runs it: the nodes are visited in the order of
+/// `Abc_NtkResubstitute` on the network in memory, as ABC runs it: the nodes are visited in the order of
 /// their ids, and the result has the ids of `Abc_NtkReassignIds`.
 ///
 /// # Errors
 /// Options outside the ranges of the command.
-pub fn resub_net(mut aig: IncAig, params: ResubParams) -> Result<(IncAig, ResubStats), NetError> {
+#[cfg(any(test, feature = "testing"))]
+pub fn resub_net(
+    mut aig: crate::inc::IncAig,
+    params: ResubParams,
+) -> Result<(crate::inc::IncAig, ResubStats), NetError> {
     let stats = resub_in(&mut aig, params)?;
     Ok((aig, stats))
 }
 
-/// [`resub_net`] on any [`Storage`], in place: the one copy of the port, run on an `IncAig` or on
+/// `Abc_NtkResubstitute` on any [`Storage`], in place: the one copy of the port, run on an `IncAig` or on
 /// the session of a Bit IR module ([`crate::BitNet`]).
 ///
 /// The walk over the ids is the loop of ABC. A node that nothing reads and a role holds is no root

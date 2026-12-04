@@ -11,7 +11,8 @@ workspace = true
 [features]
 # Counts the transforms of the NPN search (`npn::work::steps`), for tests of the crates above.
 count-steps = []
-# The parity helpers that run a command list in a Bit IR session ([`parity::via_session`]).
+# The test reference: the `IncAig` network, `from_aig`, the parity harness and the helpers that run a
+# command list on it or in a Bit IR session (`parity::via_session`). Off in the product build.
 testing = []
 
 [dependencies]

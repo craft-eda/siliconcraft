@@ -11,23 +11,46 @@
 use std::path::PathBuf;
 
 use sc_kernel::Job;
+use sc_logic::inc::IncAig;
 use sc_logic::net::{NetError, from_aig};
 use sc_logic::parity::{
     Compare, Recipe, Verdict, check, data_dir, equivalent, regenerate, rows, run, sweep_inputs,
 };
 use sc_logic::{
-    FrParams, FraigParams, LocalLit, SweepError, Xag, fraig, functional_reduction, isomorphic,
+    FrParams, FrStats, FraigParams, LocalLit, SweepError, SweepStats, fraig_in,
+    functional_reduction_in, isomorphic,
 };
 
-fn same_function(a: &Xag, b: &Xag) -> bool {
+use super::build::Mod;
+
+/// The network after a sweep and its counts.
+#[derive(Debug)]
+struct Swept<S> {
+    xag: IncAig,
+    stats: S,
+}
+
+fn fraig(x: &IncAig, p: &FraigParams, job: &Job) -> Result<Swept<SweepStats>, SweepError> {
+    let mut y = x.clone();
+    let stats = fraig_in(&mut y, p, job)?;
+    Ok(Swept { xag: y, stats })
+}
+
+fn functional_reduction(x: &IncAig, p: &FrParams, job: &Job) -> Result<Swept<FrStats>, SweepError> {
+    let mut y = x.clone();
+    let stats = functional_reduction_in(&mut y, p, job)?;
+    Ok(Swept { xag: y, stats })
+}
+
+fn same_function(a: &IncAig, b: &IncAig) -> bool {
     let (eq, exhaustive) = equivalent(a, b).unwrap();
     assert!(exhaustive, "the test networks have at most 16 inputs");
     eq
 }
 
 /// `(a & b) & c` and `a & (b & c)`: equal functions, two structures.
-fn cones() -> Xag {
-    let mut x = Xag::new(3);
+fn cones() -> IncAig {
+    let mut x = IncAig::new(3);
     let (a, b, c) = (x.input(0), x.input(1), x.input(2));
     let ab = x.and(a, b);
     let o1 = x.and(ab, c);
@@ -39,8 +62,8 @@ fn cones() -> Xag {
 }
 
 /// `a ^ b` and `a == b`, each as a sum of products: opposite functions.
-fn opposite_cones() -> Xag {
-    let mut x = Xag::new(2);
+fn opposite_cones() -> IncAig {
+    let mut x = IncAig::new(2);
     let (a, b) = (x.input(0), x.input(1));
     let (p, q) = (x.and(a, b.not()), x.and(a.not(), b));
     let o1 = x.or(p, q);
@@ -52,8 +75,8 @@ fn opposite_cones() -> Xag {
 }
 
 /// `(a & b) & (a & !b)`: the constant 0, not seen by the hashing.
-fn hidden_zero() -> Xag {
-    let mut x = Xag::new(2);
+fn hidden_zero() -> IncAig {
+    let mut x = IncAig::new(2);
     let (a, b) = (x.input(0), x.input(1));
     let (p, q) = (x.and(a, b), x.and(a, b.not()));
     let z = x.and(p, q);
@@ -63,8 +86,8 @@ fn hidden_zero() -> Xag {
 
 /// The AND of 16 inputs and the AND of the first 15: the same on all but one of the 65536 rows,
 /// so no random simulation of a few thousand patterns tells them apart.
-fn nearly_equal() -> Xag {
-    let mut x = Xag::new(16);
+fn nearly_equal() -> IncAig {
+    let mut x = IncAig::new(16);
     let mut f = x.input(0);
     let mut g = LocalLit::TRUE;
     for i in 1..16 {
@@ -78,13 +101,8 @@ fn nearly_equal() -> Xag {
     x
 }
 
-/// Random networks of AND and XOR gates over 8 inputs, with the operands read in a random order.
-fn random_net(seed: u64, gates: usize) -> Xag {
-    random_net_with(seed, gates, true)
-}
-
-/// [`random_net`], with or without XOR gates.
-fn random_net_with(seed: u64, gates: usize, xors: bool) -> Xag {
+/// Random networks of AND gates over 8 inputs, with the operands read in a random order.
+fn random_net(seed: u64, gates: usize) -> IncAig {
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut next = move || {
         s ^= s << 13;
@@ -92,7 +110,7 @@ fn random_net_with(seed: u64, gates: usize, xors: bool) -> Xag {
         s ^= s << 17;
         s
     };
-    let mut x = Xag::new(8);
+    let mut x = IncAig::new(8);
     let mut pool: Vec<LocalLit> = (0..8).map(|i| x.input(i)).collect();
     for _ in 0..gates {
         let pick = |n: &mut dyn FnMut() -> u64, pool: &[LocalLit]| {
@@ -100,11 +118,7 @@ fn random_net_with(seed: u64, gates: usize, xors: bool) -> Xag {
             l.not_if(n().is_multiple_of(2))
         };
         let (a, b) = (pick(&mut next, &pool), pick(&mut next, &pool));
-        let g = if xors && next() % 4 == 0 {
-            x.xor(a, b)
-        } else {
-            x.and(a, b)
-        };
+        let g = x.and(a, b);
         pool.push(g);
     }
     for k in 0..6 {
@@ -113,15 +127,15 @@ fn random_net_with(seed: u64, gates: usize, xors: bool) -> Xag {
     x.cleanup_dangling()
 }
 
-fn sweep(x: &Xag, p: &FraigParams) -> sc_logic::Sweep<sc_logic::SweepStats> {
+fn sweep(x: &IncAig, p: &FraigParams) -> Swept<SweepStats> {
     fraig(x, p, &Job::default()).unwrap()
 }
 
 /// `x0` and `x0 & !(x1 & ... & x15)`: the second is below the first, and differs from it on one
 /// row in 65536 only where `x0` is 1, so only the second solver call of the pair (`x0 = 1`,
 /// other 0) finds it.
-fn one_direction() -> Xag {
-    let mut x = Xag::new(16);
+fn one_direction() -> IncAig {
+    let mut x = IncAig::new(16);
     let mut all = x.input(1);
     for i in 2..16 {
         all = x.and(all, x.input(i));
@@ -173,7 +187,7 @@ fn a_node_equal_to_the_constant_is_replaced_by_it() {
     let x = hidden_zero();
     let s = sweep(&x, &FraigParams::default());
     assert_eq!(s.xag.num_gates(), 0);
-    assert_eq!(s.xag.outputs(), &[LocalLit::FALSE]);
+    assert_eq!(s.xag.outputs(), vec![LocalLit::FALSE]);
     assert!(s.stats.proved >= 1);
 }
 
@@ -227,18 +241,19 @@ fn a_pair_the_budget_leaves_open_is_counted_and_not_merged() {
 
 #[test]
 fn nodes_with_another_tag_are_not_merged() {
-    let mut x = Xag::new(3);
-    let (a, b, c) = (x.input(0), x.input(1), x.input(2));
-    let ab = x.and_tagged(a, b, 1);
-    let o1 = x.and_tagged(ab, c, 1);
-    let bc = x.and_tagged(b, c, 2);
-    let o2 = x.and_tagged(a, bc, 2);
-    x.add_output(o1);
-    x.add_output(o2);
-    let s = sweep(&x, &FraigParams::default());
-    assert_eq!(s.xag.num_gates(), 4);
-    assert_eq!(s.stats.tag_skipped, 1);
-    assert_eq!(s.stats.proved, 0);
+    let mut m = Mod::new(3);
+    let (a, b, c) = (m.input(0), m.input(1), m.input(2));
+    let ab = m.and_tagged(a, b, 1);
+    let o1 = m.and_tagged(ab, c, 1);
+    let bc = m.and_tagged(b, c, 2);
+    let o2 = m.and_tagged(a, bc, 2);
+    m.add_output(o1);
+    m.add_output(o2);
+    let mut x = m.net();
+    let stats = fraig_in(&mut x, &FraigParams::default(), &Job::default()).unwrap();
+    assert_eq!(sc_logic::reachable_gates(&x), 4);
+    assert_eq!(stats.tag_skipped, 1);
+    assert_eq!(stats.proved, 0);
 }
 
 #[test]
@@ -247,13 +262,13 @@ fn the_job_limits_the_solver_and_its_error_is_passed_up() {
     let err = fraig(&cones(), &FraigParams::default(), &job).unwrap_err();
     match err {
         SweepError::Job(d) => assert_eq!(d.code().as_str(), "KRN0002"),
-        other => panic!("{other}"),
+        SweepError::Sim(e) => panic!("{e}"),
     }
     let job = Job::default();
     job.cancel();
     match fraig(&cones(), &FraigParams::default(), &job).unwrap_err() {
         SweepError::Job(d) => assert_eq!(d.code().as_str(), "KRN0003"),
-        other => panic!("{other}"),
+        SweepError::Sim(e) => panic!("{e}"),
     }
 }
 
@@ -273,7 +288,7 @@ fn random_networks_keep_their_function_and_never_grow() {
         let s = sweep(&x, &FraigParams::default());
         assert!(same_function(&x, &s.xag), "seed {seed}");
         assert!(s.xag.num_gates() <= x.num_gates(), "seed {seed}");
-        let y = random_net_with(seed, 150, false);
+        let y = random_net(seed + 100, 150);
         let f = functional_reduction(&y, &FrParams::default(), &Job::default()).unwrap();
         assert!(same_function(&y, &f.xag), "seed {seed}");
         assert!(f.xag.num_gates() <= y.num_gates(), "seed {seed}");
@@ -335,7 +350,7 @@ fn functional_reduction_tells_a_nearly_equal_pair_apart_and_counts_timeouts() {
 
 // The recorded rows of ABC (`&fraig -x`).
 
-fn ours(aig: &sc_aiger::Aig) -> Result<Xag, NetError> {
+fn ours(aig: &sc_aiger::Aig) -> Result<IncAig, NetError> {
     let x = from_aig(aig)?;
     fraig(&x, &FraigParams::default(), &Job::default())
         .map(|s| s.xag)
@@ -390,7 +405,7 @@ fn regenerate_fraig_rows_with_abc() {
     regenerate(&data_dir(), "fraig", &recipe, &sweep_inputs()).unwrap();
 }
 
-fn ours_fr(aig: &sc_aiger::Aig) -> Result<Xag, NetError> {
+fn ours_fr(aig: &sc_aiger::Aig) -> Result<IncAig, NetError> {
     let x = from_aig(aig)?;
     functional_reduction(&x, &FrParams::default(), &Job::default())
         .map(|s| s.xag)
@@ -409,25 +424,6 @@ fn functional_reduction_is_the_function_of_the_recorded_output_of_abc() {
             r.reference
         );
     }
-}
-
-#[test]
-fn functional_reduction_refuses_xor_gates_and_tags() {
-    let mut x = Xag::new(2);
-    let g = x.xor(x.input(0), x.input(1));
-    x.add_output(g);
-    let job = Job::default();
-    assert!(matches!(
-        functional_reduction(&x, &FrParams::default(), &job),
-        Err(SweepError::Unsupported(_))
-    ));
-    let mut y = Xag::new(2);
-    let g = y.and_tagged(y.input(0), y.input(1), 3);
-    y.add_output(g);
-    assert!(matches!(
-        functional_reduction(&y, &FrParams::default(), &job),
-        Err(SweepError::Unsupported(_))
-    ));
 }
 
 /// Why `functional_reduction` can be smaller than the sweep on a row: it may replace a node by a

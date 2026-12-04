@@ -671,15 +671,14 @@ fn dc2_rows_off(f: Faults) -> usize {
     use sc_logic::dar::{Dc2Params, dc2_in};
     use sc_logic::net::from_aig;
     use sc_logic::parity::{data_dir, read_aig, rows};
-    use sc_logic::rwr::{from_inc, to_inc};
     let mut off = 0;
     for row in rows(&data_dir(), "dc2").unwrap() {
         let input = from_aig(&read_aig(&row.input).unwrap()).unwrap();
         let want = from_aig(&read_aig(&row.expected).unwrap()).unwrap();
-        let mut a = to_inc(&input).unwrap();
+        let mut a = input;
         a.aux_mut().faults = f;
         dc2_in(&mut a, Dc2Params::default());
-        off += usize::from(!sc_logic::isomorphic(&from_inc(&a), &want));
+        off += usize::from(!sc_logic::isomorphic(&a, &want));
     }
     off
 }

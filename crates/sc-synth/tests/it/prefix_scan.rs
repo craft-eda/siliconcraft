@@ -129,16 +129,13 @@ fn prefix_carry(gp: &[(bool, bool)], cin: bool, k: usize) -> bool {
 /// Checks `scan` for every assignment: each step is `g | (p & previous)`, the carries equal the
 /// prefix form, and a carry that has a home equals the Word evaluator.
 fn check_scan(m: &M, found: &ModuleScans, scan: &Scan) {
-    // The signals to read, as outputs of a copy of the network; the network simulates them.
+    // The signals to read; the network is evaluated node by node (a gate reads lower nodes).
     let mut sigs: Vec<Sig> = vec![scan.base];
     for s in &scan.steps {
         sigs.extend([s.g, s.p, s.out]);
     }
     sigs.extend(&scan.wrap);
-    let mut xag = found.aig.xag().clone();
-    for s in &sigs {
-        xag.add_output(*s);
-    }
+    let aig = &found.aig;
     m.each(|mask, vals| {
         let rows: Vec<Vec<u64>> = found
             .aig
@@ -146,11 +143,19 @@ fn check_scan(m: &M, found: &ModuleScans, scan: &Scan) {
             .iter()
             .map(|(v, b)| vec![if word_bit(vals, *v, *b) { u64::MAX } else { 0 }])
             .collect();
-        let out = xag.simulate(&rows);
-        let ev = |s: Sig| {
-            let i = sigs.iter().position(|x| *x == s).unwrap();
-            out[i][0] & 1 == 1
-        };
+        let mut value = vec![false; aig.len()];
+        for (i, r) in rows.iter().enumerate() {
+            value[1 + i] = r[0] & 1 == 1;
+        }
+        for n in 1 + rows.len()..aig.len() {
+            let g = aig.gate(n).unwrap();
+            let v = |l: Sig| value[l.node() as usize] ^ l.is_compl();
+            value[n] = match g.kind {
+                sc_logic::Kind::And => v(g.fanins[0]) & v(g.fanins[1]),
+                sc_logic::Kind::Xor => v(g.fanins[0]) ^ v(g.fanins[1]),
+            };
+        }
+        let ev = |s: Sig| value[s.node() as usize] ^ s.is_compl();
         let cin = ev(scan.base);
         let gp: Vec<(bool, bool)> = scan.steps.iter().map(|s| (ev(s.g), ev(s.p))).collect();
         let mut prev = cin;
@@ -220,7 +225,7 @@ fn mux_chain(n: u32) -> M {
 }
 
 fn one_scan(m: &M, steps: usize, kind: ScanKind) -> (ModuleScans, Scan) {
-    let found = analyse(&m.ir, m.m, 2);
+    let found = analyse(&m.ir, m.m, 2).unwrap();
     assert_eq!(found.scans.len(), 1, "{:?}", found.scans);
     let scan = found.scans[0].clone();
     assert_eq!(scan.steps.len(), steps);
@@ -289,7 +294,7 @@ fn leading_one_detectors_are_or_scans_and_thermometers_and_scans() {
         }
         let all = m.join(&cs);
         m.out("found", all);
-        let found = analyse(&m.ir, m.m, 2);
+        let found = analyse(&m.ir, m.m, 2).unwrap();
         assert_eq!(found.scans.len(), 1);
         let scan = &found.scans[0];
         assert_eq!(scan.kind, ScanKind::Or);
@@ -308,7 +313,7 @@ fn leading_one_detectors_are_or_scans_and_thermometers_and_scans() {
         }
         let all = m.join(&cs);
         m.out("all_below", all);
-        let found = analyse(&m.ir, m.m, 2);
+        let found = analyse(&m.ir, m.m, 2).unwrap();
         assert_eq!(found.scans.len(), 1);
         assert_eq!(found.scans[0].kind, ScanKind::And);
         check_scan(&m, &found, &found.scans[0]);
@@ -367,7 +372,7 @@ fn a_priority_mux_over_wide_data_is_one_group_of_lanes() {
         });
     }
     m.out("y", prev);
-    let found = analyse(&m.ir, m.m, 2);
+    let found = analyse(&m.ir, m.m, 2).unwrap();
     assert_eq!(found.scans.len(), w as usize, "one chain per data bit");
     let counts = ScanCounts::of(&found);
     assert_eq!((counts.groups, counts.lanes), (1, w), "{counts:?}");
@@ -397,7 +402,7 @@ fn a_chain_that_skips_a_carry_is_shorter() {
     }
     let all = m.join(&cs);
     m.out("c", all);
-    assert_eq!(analyse(&m.ir, m.m, 4).scans, vec![]);
+    assert_eq!(analyse(&m.ir, m.m, 4).unwrap().scans, vec![]);
 }
 
 #[test]
@@ -413,14 +418,17 @@ fn an_xor_chain_and_a_reduction_are_no_scans() {
     }
     let all = m.join(&cs);
     m.out("parity", all);
-    assert!(analyse(&m.ir, m.m, 2).scans.is_empty(), "g reads the carry");
+    assert!(
+        analyse(&m.ir, m.m, 2).unwrap().scans.is_empty(),
+        "g reads the carry"
+    );
     let mut m = M::new();
     let a = m.input("a", 4);
     let bits: Vec<ValueId> = (0..4).map(|k| m.bit(a, k)).collect();
     let all = m.nary(OpKind::And, &bits);
     m.out("all", all);
     assert!(
-        analyse(&m.ir, m.m, 2).scans.is_empty(),
+        analyse(&m.ir, m.m, 2).unwrap().scans.is_empty(),
         "only the last is read"
     );
 }
@@ -458,7 +466,7 @@ fn the_analysis_changes_nothing_and_counts_marked_ops() {
     let neg = m.nary(OpKind::Neg, &[x]);
     m.out("y", neg);
     let before = m.ir.clone();
-    let found = analyse(&m.ir, m.m, 1);
+    let found = analyse(&m.ir, m.m, 1).unwrap();
     assert!(m.ir.content_eq(&before));
     assert_eq!(found.patterns.len(), 1);
     assert!(!found.patterns[0].marked);
@@ -477,7 +485,7 @@ fn the_analysis_changes_nothing_and_counts_marked_ops() {
         tag,
     );
     m.out("y", neg);
-    let found = analyse(&m.ir, m.m, 1);
+    let found = analyse(&m.ir, m.m, 1).unwrap();
     assert!(found.patterns[0].marked);
 }
 
@@ -553,7 +561,7 @@ type Form = dyn Fn(PatternKind, u64, bool, u32) -> u64;
 
 /// Whether the pattern found at `y` equals `form` for every input.
 fn pattern_matches(m: &M, kind: PatternKind, y: ValueId, w: u32, form: &Form) -> bool {
-    let found = analyse(&m.ir, m.m, 1);
+    let found = analyse(&m.ir, m.m, 1).unwrap();
     let Some(hit) = found
         .patterns
         .iter()
@@ -645,6 +653,7 @@ fn near_misses_are_no_patterns() {
         m.out(n, v);
     }
     let kinds: Vec<PatternKind> = analyse(&m.ir, m.m, 1)
+        .unwrap()
         .patterns
         .iter()
         .map(|p| p.kind)
@@ -660,7 +669,7 @@ fn an_inner_op_with_another_reader_is_shared_and_stays_a_hit() {
     let iso = m.nary(OpKind::And, &[x, neg]);
     m.out("iso", iso);
     m.out("neg", neg);
-    let found = analyse(&m.ir, m.m, 1);
+    let found = analyse(&m.ir, m.m, 1).unwrap();
     let kinds: Vec<(PatternKind, bool)> =
         found.patterns.iter().map(|p| (p.kind, p.shared)).collect();
     assert!(

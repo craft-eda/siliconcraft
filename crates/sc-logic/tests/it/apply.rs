@@ -1,6 +1,6 @@
 //! `BitBody::apply` is the bulk form of `Edit::replace`: the same substitutions through the two
 //! paths give the same committed IR, and the function of the result (by `sc-sim`, through the
-//! `Xag` simulation) is that of the edited network.
+//! network simulation) is that of the edited network.
 //!
 //! A batch is applied only when `Edit::replace` of the same substitutions is a plain edit (no
 //! cascade through the table: `BitNet::edits()` counts one for each replacement), which is the
@@ -13,51 +13,21 @@ use sc_bit::{ApplyFaults, BModuleId, Batch, BitBody, BitIr, Lit, View};
 use sc_core::id::DpRegionId;
 use sc_db::Role;
 use sc_logic::prelude::*;
-use sc_logic::{BitNet, Kind, LocalLit, Xag};
+use sc_logic::{BitNet, LocalLit};
 
 const INPUTS: usize = 6;
 
-fn lit_of(
-    net: &BitNet<&mut BitIr>,
-    x: &mut Xag,
-    memo: &mut [Option<LocalLit>],
-    l: LocalLit,
-) -> LocalLit {
-    let n = l.node();
-    if let Some(v) = memo[n as usize] {
-        return v.not_if(l.is_compl());
-    }
-    let v = if let Some(g) = net.gate_of(n) {
-        let a = lit_of(net, x, memo, g.fanins[0]);
-        let b = lit_of(net, x, memo, g.fanins[1]);
-        match g.kind {
-            Kind::And => x.and(a, b),
-            Kind::Xor => x.xor(a, b),
-        }
-    } else if let Some(i) = (0..net.num_inputs()).find(|&i| net.input_node(i) == n) {
-        x.input(i)
-    } else {
-        LocalLit::FALSE
-    };
-    memo[n as usize] = Some(v);
-    v.not_if(l.is_compl())
-}
-
-/// The network of module `m` as an `Xag`, one output for each output slot.
-pub(crate) fn xag_of(ir: &mut BitIr, m: BModuleId) -> Xag {
-    let (net, _) = BitNet::open(&mut *ir, m, &Serial).unwrap();
-    let mut x = Xag::new(net.num_inputs());
-    let mut memo = vec![None; net.num_ids() as usize];
-    for k in 0..net.num_outputs() {
-        let d = lit_of(&net, &mut x, &mut memo, net.output(k));
-        x.add_output(d);
-    }
-    x
+/// The network of module `m` as an owned session on a copy of the IR (the columns are shared, so
+/// the copy is cheap): the oracle that the tests simulate, compare and prove over the traits.
+pub(crate) fn net_of(ir: &BitIr, m: BModuleId) -> BitNet<Box<BitIr>> {
+    BitNet::open_scratch(Box::new(ir.clone()), m, &Serial)
+        .unwrap()
+        .0
 }
 
 /// The rows of the simulation of every output of module `m` over fixed random patterns.
 pub(crate) fn simulate(ir: &mut BitIr, m: BModuleId) -> Vec<Vec<u64>> {
-    let x = xag_of(ir, m);
+    let x = net_of(ir, m);
     let net_inputs = x.num_inputs() as usize;
     let mut s = 0x9E37_79B9_7F4A_7C15_u64;
     let patterns: Vec<Vec<u64>> = (0..net_inputs)
@@ -72,7 +42,7 @@ pub(crate) fn simulate(ir: &mut BitIr, m: BModuleId) -> Vec<Vec<u64>> {
                 .collect()
         })
         .collect();
-    x.simulate(&patterns)
+    sc_logic::simulate(&x, &patterns)
 }
 
 pub(crate) struct Rng(pub(crate) u64);

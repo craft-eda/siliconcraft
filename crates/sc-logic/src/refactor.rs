@@ -22,20 +22,17 @@
 //! gain (nodes freed minus nodes added) is at least `min_saved` (`-z`: 0).
 //!
 //! Restructured against the source: the truth table is a [`Tt`] of the cut size, the manager is
-//! a local value, the graph and the network are shared with `rewrite` ([`crate::dec`],
-//! [`IncAig`]). A cut with a function the ISOP or the factoring cannot take (the source's memory
+//! a local value, the graph and the network are shared with `rewrite` ([`crate::dec`]). A cut with a function the ISOP or the factoring cannot take (the source's memory
 //! limits) is skipped; the source reads a null graph there. Not ported: don't cares (`-d`, the
-//! containing cone) and the node-level traces. The pass reads and writes AIGs: a network with
-//! an XOR gate is refused (use [`crate::Xag::to_aig`] and [`crate::from_aig`]).
+//! containing cone) and the node-level traces. The pass works on AND gates; an XOR row of a
+//! session is a leaf.
 
 use crate::cut::reconv_cut;
 use crate::dec;
 use crate::factor::{DecGraph, truth_to_graph};
-use crate::inc::IncAig;
-use crate::net::{NetError, Xag};
+use crate::net::NetError;
 use crate::network::LocalLit;
 use crate::prelude::*;
-use crate::rwr::{from_inc, to_inc};
 use crate::storage::Storage;
 use crate::tt::Tt;
 
@@ -48,7 +45,7 @@ const NODE_FANOUT_STOP: usize = 2;
 /// Nodes with more fanouts than this are not refactored.
 const FANOUT_LIMIT: usize = 1000;
 
-/// The options of [`refactor`] (the switches of the command).
+/// The options of [`refactor_in`] (the switches of the command).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RefactorParams {
     /// The most leaves of the cone (`-N`, 10).
@@ -270,29 +267,21 @@ impl<S: Storage> Rf<'_, S> {
     }
 }
 
-/// Refactors `x` (`Abc_NtkRefactor`): one pass over the nodes.
-///
-/// # Errors
-/// A network with an XOR gate, or `node_size_max` outside `2..=15`.
-pub fn refactor(x: &Xag, params: RefactorParams) -> Result<(Xag, RefactorStats), NetError> {
-    let (aig, stats) = refactor_net(to_inc(x)?, params)?;
-    Ok((from_inc(&aig), stats))
-}
-
-/// [`refactor`] on the network in memory, as ABC runs it: the nodes are visited in the order of
+/// `Abc_NtkRefactor` on the network in memory, as ABC runs it: the nodes are visited in the order of
 /// their ids, and the result has the ids of `Abc_NtkReassignIds`.
 ///
 /// # Errors
 /// `node_size_max` outside `2..=15`.
+#[cfg(any(test, feature = "testing"))]
 pub fn refactor_net(
-    mut aig: IncAig,
+    mut aig: crate::inc::IncAig,
     params: RefactorParams,
-) -> Result<(IncAig, RefactorStats), NetError> {
+) -> Result<(crate::inc::IncAig, RefactorStats), NetError> {
     let stats = refactor_in(&mut aig, params)?;
     Ok((aig, stats))
 }
 
-/// [`refactor_net`] on any [`Storage`], in place: the one copy of the port, run on an `IncAig` or
+/// `Abc_NtkRefactor` on any [`Storage`], in place: the one copy of the port, run on an `IncAig` or
 /// on the session of a Bit IR module ([`crate::BitNet`]).
 ///
 /// The walk over the ids is the loop of ABC. A node that nothing reads and a role holds is no root

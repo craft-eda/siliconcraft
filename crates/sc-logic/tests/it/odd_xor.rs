@@ -1,6 +1,6 @@
 //! XOR rows with an odd number of complements are normalised at the open of a session
 //! (`sc_bit::BitBody::open`): the function of the module is the same after the commit. The
-//! functions are compared by `sc-sim` (`Xag::simulate`, over the AIG of the module), not by an
+//! functions are compared by `sc-sim` (`IncAig::simulate`, over the AIG of the module), not by an
 //! evaluator of the test.
 
 #![allow(clippy::unwrap_used, reason = "a failed unwrap is a failed test")]

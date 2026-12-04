@@ -10,14 +10,14 @@
 
 use sc_logic::dar::{DarStep, dar_step_in};
 use sc_logic::fixtures::dc2_inputs;
+use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, via_session_ir};
-use sc_logic::rwr::{from_inc, to_inc};
-use sc_logic::{Faults, NetError, Xag, isomorphic};
+use sc_logic::{Faults, NetError, isomorphic};
 
 use super::rewrite_session::committed_ir_is_valid;
 
-fn session(cmds: &'static [&'static str]) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, NetError> {
+fn session(cmds: &'static [&'static str]) -> impl Fn(&sc_aiger::Aig) -> Result<IncAig, NetError> {
     move |aig| {
         let (x, ir, m) = via_session_ir(aig, cmds, Faults::default())?;
         committed_ir_is_valid(&ir, m).map_err(NetError)?;
@@ -38,10 +38,10 @@ fn dc2_on_a_session_is_node_for_node_the_output_of_abc() {
 }
 
 /// One step of the script on an `IncAig`, as the commands of the session run it.
-fn step_on_incaig(aig: &sc_aiger::Aig, step: DarStep, zeros: bool) -> Xag {
-    let mut a = to_inc(&from_aig(aig).unwrap()).unwrap();
+fn step_on_incaig(aig: &sc_aiger::Aig, step: DarStep, zeros: bool) -> IncAig {
+    let mut a = from_aig(aig).unwrap();
     dar_step_in(&mut a, step, true, zeros);
-    from_inc(&a)
+    a
 }
 
 /// Every step of the script alone on a session is the same step on an `IncAig`, node for node, on
@@ -67,13 +67,13 @@ fn each_step_of_the_script_on_a_session_is_the_step_on_an_incaig() {
 
 /// The worker's script in one session, `&dc2` included: the commands of the recipe, the sweep and
 /// `&dc2`, with no commit between them, give the same network as the commands one after the other
-/// on an `IncAig` (the sweep and `&dc2` through their `Xag` entry points).
+/// on an `IncAig` (the sweep and `&dc2` through their `IncAig` entry points).
 #[test]
 fn the_whole_script_in_one_session_is_the_script_on_an_incaig() {
     use sc_kernel::Job;
     use sc_logic::dar::Dc2Params;
     use sc_logic::fixtures::balance_inputs;
-    use sc_logic::fraig::{FraigParams, fraig};
+    use sc_logic::fraig::{FraigParams, fraig_in};
     use sc_logic::parity::{dc2_via_inc, via_inc};
     use sc_logic::recipe::RECIPE_A_COMMANDS;
 
@@ -82,10 +82,9 @@ fn the_whole_script_in_one_session_is_the_script_on_an_incaig() {
     let mut n = 0;
     for (name, aig) in balance_inputs().into_iter().chain(dc2_inputs()) {
         let x = via_inc(&from_aig(&aig).unwrap(), &RECIPE_A_COMMANDS).unwrap();
-        let swept = fraig(&x, &FraigParams::default(), &Job::default())
-            .unwrap()
-            .xag;
-        let want = dc2_via_inc(&swept, Dc2Params::default()).unwrap();
+        let mut swept = x.clone();
+        fraig_in(&mut swept, &FraigParams::default(), &Job::default()).unwrap();
+        let want = dc2_via_inc(&swept, Dc2Params::default());
         let (got, ir, m) = via_session_ir(&aig, &cmds, Faults::default()).unwrap();
         committed_ir_is_valid(&ir, m).unwrap();
         assert!(isomorphic(&got, &want), "{name}");

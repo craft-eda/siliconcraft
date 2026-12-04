@@ -59,6 +59,7 @@ mod netlist;
 mod pass_names;
 mod prefix;
 mod prefix_min;
+mod prefix_scan;
 mod repeater;
 mod resource_share;
 mod reuse;

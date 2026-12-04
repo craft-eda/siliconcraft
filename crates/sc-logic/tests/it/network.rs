@@ -1,11 +1,11 @@
 //! The literal and the traits of the logic network: one encoding with the constant 0, the same
-//! contract on [`IncAig`] and [`Xag`], and the edits of [`IncAig`].
+//! contract on [`IncAig`] and on the Bit IR session, and the edits of [`IncAig`].
 
 #![allow(clippy::unwrap_used, reason = "a failed unwrap is a failed test")]
 
 use sc_logic::inc::IncAig;
 use sc_logic::prelude::*;
-use sc_logic::{Aux, Kind, LocalLit, Obj, OutSlot, Prov, Reader, Readers, Special, Xag, from_aig};
+use sc_logic::{Aux, Kind, LocalLit, Obj, OutSlot, Prov, Reader, Readers, Special, from_aig};
 
 fn input(i: u32) -> LocalLit {
     LocalLit::new(1 + i, false)
@@ -60,8 +60,8 @@ fn contract<N: Build>(mut n: N, bound_after_gate: u32) {
 }
 
 #[test]
-fn the_contract_holds_on_the_xag() {
-    contract(Xag::new(3), 5);
+fn the_contract_holds_on_the_bit_ir_session() {
+    contract(super::build::Mod::new(3).net(), 5);
 }
 
 #[test]
@@ -105,11 +105,10 @@ fn a_network_read_from_aiger_keeps_its_constant_outputs() {
     let x = from_aig(&aig).unwrap();
     assert_eq!(
         x.outputs(),
-        &[LocalLit::new(3, false), LocalLit::TRUE, LocalLit::FALSE]
+        vec![LocalLit::new(3, false), LocalLit::TRUE, LocalLit::FALSE]
     );
-    let a = sc_logic::rwr::to_inc(&x).unwrap();
-    assert_eq!(a.output(1), LocalLit::TRUE);
-    assert_eq!(a.output(2), LocalLit::FALSE);
+    assert_eq!(x.output(1), LocalLit::TRUE);
+    assert_eq!(x.output(2), LocalLit::FALSE);
 }
 
 /// `x`, `y`, `z`, `g1 = x & y`, `g2 = g1 & z`, outputs on `g2` and on `g1`.
@@ -244,13 +243,13 @@ fn the_aig_package_keeps_the_id_of_the_replaced_node() {
 #[test]
 fn a_contradiction_through_a_gate_becomes_the_constant_zero_in_dc2() {
     // (x & y) & !x is 0 but not folded on creation
-    let mut x = Xag::new(2);
+    let mut x = IncAig::new(2);
     let (a, b) = (x.input(0), x.input(1));
     let g = x.and(a, b);
     let h = x.and(g, a.not());
     x.add_output(h);
     x.add_output(h.not());
-    let y = sc_logic::parity::dc2_via_inc(&x, sc_logic::dar::Dc2Params::default()).unwrap();
+    let y = sc_logic::parity::dc2_via_inc(&x, sc_logic::dar::Dc2Params::default());
     assert_eq!(y.outputs(), &[LocalLit::FALSE, LocalLit::TRUE]);
     assert_eq!(y.num_gates(), 0);
 }
@@ -259,7 +258,7 @@ fn a_contradiction_through_a_gate_becomes_the_constant_zero_in_dc2() {
 fn a_supergate_that_contradicts_itself_becomes_the_constant_zero_in_dc2() {
     // (a & b1..b12) & (!a & c1..c12): the 4-leaf cuts of rewrite and the 12 leaves of refactor
     // never hold both copies of a; balance collects all the literals and they cancel
-    let mut x = Xag::new(25);
+    let mut x = IncAig::new(25);
     let a = x.input(0);
     let mut left = a;
     let mut right = a.not();
@@ -269,7 +268,7 @@ fn a_supergate_that_contradicts_itself_becomes_the_constant_zero_in_dc2() {
     }
     let h = x.and(left, right);
     x.add_output(h);
-    let y = sc_logic::parity::dc2_via_inc(&x, sc_logic::dar::Dc2Params::default()).unwrap();
+    let y = sc_logic::parity::dc2_via_inc(&x, sc_logic::dar::Dc2Params::default());
     assert_eq!(y.outputs(), &[LocalLit::FALSE]);
     assert_eq!(y.num_gates(), 0);
 }
@@ -291,9 +290,11 @@ fn balance_of_an_incaig_keeps_the_constant_outputs() {
 
 #[test]
 fn an_xor_is_found_with_the_polarity_it_has_for_the_operands_asked() {
-    let mut x = Xag::new(2);
-    let (a, b) = (x.input(0), x.input(1));
-    let g = x.xor(a, b);
+    let mut m = super::build::Mod::new(2);
+    let (a, b) = (m.input(0), m.input(1));
+    let g = m.xor(a, b);
+    m.add_output(g);
+    let x = m.net();
     assert_eq!(x.hash_get(Kind::Xor, [a, b], 0), Some(g));
     assert_eq!(x.hash_get(Kind::Xor, [b, a], 0), Some(g));
     assert_eq!(x.hash_get(Kind::Xor, [a.not(), b], 0), Some(g.not()));
@@ -582,7 +583,7 @@ fn the_mffc_stops_at_the_boundary_and_forgets_it_after() {
 fn outputs_are_not_ids_and_abc_counts_them_where_they_were_made() {
     let mut a = IncAig::new(2);
     let (x, y) = (a.input(0), a.input(1));
-    let (s0, s1) = (a.add_output(), a.add_output());
+    let (s0, s1) = (AigOps::add_output(&mut a), AigOps::add_output(&mut a));
     assert_eq!((s0, s1), (OutSlot(0), OutSlot(1)));
     // slots take no id: the first gate is node 3, and ABC counts the two outputs before it
     let g1 = a.and(x, y);

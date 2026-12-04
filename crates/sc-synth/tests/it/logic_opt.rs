@@ -2306,7 +2306,7 @@ fn the_read_order_keeps_the_function_of_every_output() {
         })
         .collect();
     assert_eq!(x.simulate(&pats), y.simulate(&pats));
-    let mut z = sc_logic::Xag::new(2);
+    let mut z = sc_logic::inc::IncAig::new(2);
     let (a, b) = (z.input(0), z.input(1));
     let g = z.and(a, b);
     z.add_output(g.not());

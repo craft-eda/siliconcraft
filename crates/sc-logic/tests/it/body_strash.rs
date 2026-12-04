@@ -1,8 +1,8 @@
 //! Pass 1 of the structural hashing of a module (`sc_logic::body_strash`): every fold rule with a
 //! positive and a negative case and a fault that fails it, the representative (the first gate in
 //! topological order), the roles, equal results at 1, 8 and 16 threads, the parity inputs against
-//! `Xag::from_aig` and `cleanup_dangling`, every small XAG, and random XAGs proved by an `sc-sat`
-//! miter. The function of every result is checked by `sc-sim` (through `Xag::simulate`).
+//! `IncAig::from_aig` and `cleanup_dangling`, every small XAG, and random XAGs proved by an `sc-sat`
+//! miter. The function of every result is checked by `sc-sim` (through `IncAig::simulate`).
 
 #![allow(
     clippy::unwrap_used,
@@ -16,13 +16,14 @@ use sc_bit::{ApplyFaults, BIT0007, BModuleId, BitBody, BitIr, Counts, Lit, NodeK
 use sc_core::id::DpRegionId;
 use sc_db::Role;
 use sc_kernel::{Job, run_at};
+use sc_logic::prelude::*;
 use sc_logic::{
-    KernelPar, Kind, LocalLit, Pass1Report, StrashFaults, StrashKey, StrashOpts, Xag, from_aig,
+    KernelPar, Kind, LocalLit, Pass1Report, StrashFaults, StrashKey, StrashOpts, from_aig,
     isomorphic, parity, strash_module, strash_pass1_held, strash_pass1_with,
 };
 use sc_sat::{BatSolver, Budget, SatResult, SatSolver, gates};
 
-use super::apply::{Rng, simulate, xag_of};
+use super::apply::{Rng, net_of, simulate};
 
 fn opts() -> StrashOpts {
     StrashOpts::default()
@@ -164,8 +165,8 @@ fn an_and_of_a_signal_and_its_complement_is_the_constant_0() {
     assert_eq!((counts(&after, m), rep.folded), ((0, 0), 1));
     assert!(same_function(&ir, &after, m));
     // the constant is 0, not 1
-    let x = xag_of(&mut after.clone(), m);
-    assert_eq!(x.outputs()[0], sc_logic::LocalLit::FALSE);
+    let x = net_of(&after, m);
+    assert_eq!(x.output(0), sc_logic::LocalLit::FALSE);
 }
 
 #[test]
@@ -196,10 +197,10 @@ fn an_and_of_equal_operands_is_the_operand_and_an_and_with_the_constant_is_folde
     let (after, rep) = run(&ir, m);
     assert_eq!((counts(&after, m), rep.folded), ((0, 0), 3));
     assert!(same_function(&ir, &after, m));
-    let x = xag_of(&mut after.clone(), m);
-    assert_eq!(x.outputs()[0], x.input(0));
-    assert_eq!(x.outputs()[1], x.input(1));
-    assert_eq!(x.outputs()[2], sc_logic::LocalLit::FALSE);
+    let x = net_of(&after, m);
+    assert_eq!(x.output(0), x.input(0));
+    assert_eq!(x.output(1), x.input(1));
+    assert_eq!(x.output(2), sc_logic::LocalLit::FALSE);
 }
 
 // ---- the two-level identities ----
@@ -442,9 +443,9 @@ fn xor_folds_equal_complement_and_constant_operands() {
     let (after, rep) = run(&ir, m);
     assert_eq!((counts(&after, m), rep.folded), ((0, 0), 4));
     assert!(same_function(&ir, &after, m));
-    let x = xag_of(&mut after.clone(), m);
-    assert_eq!(x.outputs()[2], x.input(1));
-    assert_eq!(x.outputs()[3], x.input(1).not());
+    let x = net_of(&after, m);
+    assert_eq!(x.output(2), x.input(1));
+    assert_eq!(x.output(3), x.input(1).not());
 }
 
 #[test]
@@ -516,8 +517,8 @@ fn an_xor_of_a_replaced_operand_keeps_its_polarity_in_either_order() {
         // is flipped) when it comes first, the loser when it comes second
         assert_eq!(rep.flipped, u32::from(!s_first), "s_first {s_first}");
         assert!(same_function(&ir, &after, m), "s_first {s_first}");
-        let x = xag_of(&mut after.clone(), m);
-        assert!(equal_by_miter(&xag_of(&mut ir.clone(), m), &x));
+        let x = net_of(&after, m);
+        assert!(equal_by_miter(&net_of(&ir, m), &x));
         // the fault: the batch is refused (an odd row) or the function is wrong
         let lost = try_run(&ir, m, faulty(|f| f.xor_polarity_lost = true));
         assert!(
@@ -649,39 +650,54 @@ pub(super) fn random_net(
 }
 
 /// The proof by `sc-sat`: the miter of the two networks.
-pub(super) fn equal_by_miter(a: &Xag, b: &Xag) -> bool {
-    assert_eq!(a.num_inputs(), b.num_inputs());
-    assert_eq!(a.outputs().len(), b.outputs().len());
-    let mut s = BatSolver::new();
-    let zero = s.new_var();
-    s.add_clause(&[sc_sat::Lit::neg(zero)]);
-    let inputs: Vec<_> = (0..a.num_inputs()).map(|_| s.new_var()).collect();
-    let build = |x: &Xag, s: &mut BatSolver| -> Vec<sc_sat::Lit> {
-        let mut at: Vec<Option<sc_sat::Var>> = vec![None; x.num_nodes() as usize];
-        at[0] = Some(zero);
-        for (i, v) in inputs.iter().enumerate() {
-            at[x.input(i as u32).node() as usize] = Some(*v);
-        }
-        let lit = |at: &[Option<sc_sat::Var>], l: sc_logic::LocalLit| {
-            let v = at[l.node() as usize].unwrap();
+pub(super) fn equal_by_miter<A: Storage, B: Storage>(a: &A, b: &B) -> bool {
+    fn build<S: Storage>(
+        x: &S,
+        s: &mut BatSolver,
+        zero: sc_sat::Var,
+        inputs: &[sc_sat::Var],
+    ) -> Vec<sc_sat::Lit> {
+        // one variable for every node first: the rows of a session are not in topological order
+        let at: Vec<sc_sat::Var> = (0..x.num_ids())
+            .map(|n| {
+                if n == 0 {
+                    zero
+                } else if let Some(i) = (0..x.num_inputs()).find(|&i| x.input_node(i) == n) {
+                    inputs[i as usize]
+                } else {
+                    s.new_var()
+                }
+            })
+            .collect();
+        let lit = |l: sc_logic::LocalLit| {
+            let v = at[l.node() as usize];
             if l.is_compl() {
                 sc_sat::Lit::neg(v)
             } else {
                 sc_sat::Lit::pos(v)
             }
         };
-        for (n, g) in x.gates() {
-            let out = s.new_var();
-            let (p, q) = (lit(&at, g.fanins[0]), lit(&at, g.fanins[1]));
+        for n in 0..x.num_ids() {
+            let Some(g) = x.gate_of(n) else { continue };
+            let out = sc_sat::Lit::pos(at[n as usize]);
+            let (p, q) = (lit(g.fanins[0]), lit(g.fanins[1]));
             match g.kind {
-                Kind::And => gates::add_and(s, sc_sat::Lit::pos(out), p, q),
-                Kind::Xor => gates::add_xor(s, sc_sat::Lit::pos(out), p, q),
+                Kind::And => gates::add_and(s, out, p, q),
+                Kind::Xor => gates::add_xor(s, out, p, q),
             }
-            at[n as usize] = Some(out);
         }
-        x.outputs().iter().map(|o| lit(&at, *o)).collect()
-    };
-    let (oa, ob) = (build(a, &mut s), build(b, &mut s));
+        (0..x.num_outputs()).map(|k| lit(x.output(k))).collect()
+    }
+    assert_eq!(a.num_inputs(), b.num_inputs());
+    assert_eq!(a.num_outputs(), b.num_outputs());
+    let mut s = BatSolver::new();
+    let zero = s.new_var();
+    s.add_clause(&[sc_sat::Lit::neg(zero)]);
+    let inputs: Vec<_> = (0..a.num_inputs()).map(|_| s.new_var()).collect();
+    let (oa, ob) = (
+        build(a, &mut s, zero, &inputs),
+        build(b, &mut s, zero, &inputs),
+    );
     let mut diffs = Vec::new();
     for (p, q) in oa.iter().zip(&ob) {
         let d = s.new_var();
@@ -745,7 +761,7 @@ fn random_networks_keep_their_function_by_a_miter_and_a_second_run_changes_nothi
         let (ir, m) = random_net(seed * 7919, 6, 220, 12);
         let (after, rep) = run(&ir, m);
         folds += rep.folded + rep.merged;
-        let (xa, xb) = (xag_of(&mut ir.clone(), m), xag_of(&mut after.clone(), m));
+        let (xa, xb) = (net_of(&ir, m), net_of(&after, m));
         assert!(equal_by_miter(&xa, &xb), "seed {seed}");
         assert!(same_function(&ir, &after, m), "seed {seed}");
         assert!(

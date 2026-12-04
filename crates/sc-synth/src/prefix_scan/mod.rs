@@ -38,16 +38,22 @@ pub struct ModuleScans {
 }
 
 /// The chains of at least `min_steps` steps and the patterns of module `m`.
-#[must_use]
-pub fn analyse(ir: &WordIr, m: WModuleId, min_steps: u32) -> ModuleScans {
-    let aig = aig::build(ir, m);
+///
+/// # Errors
+/// The error of the Bit IR when the bit view of the module has more nodes than it holds.
+pub fn analyse(
+    ir: &WordIr,
+    m: WModuleId,
+    min_steps: u32,
+) -> Result<ModuleScans, sc_api::diag::Diagnostic> {
+    let aig = aig::build(ir, m)?;
     let scans = chains::find(&aig, min_steps);
     let patterns = patterns::find(ir, m);
-    ModuleScans {
+    Ok(ModuleScans {
         aig,
         scans,
         patterns,
-    }
+    })
 }
 
 /// The buckets of the number of steps of a chain: 2 to 3, 4 to 7, 8 to 15, 16 to 31, 32 to 63,

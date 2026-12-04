@@ -3,10 +3,9 @@
 //!
 //! One literal encoding for every network: `node << 1 | complement`, node 0 the constant 0, so
 //! [`LocalLit::FALSE`] is literal 0 and [`LocalLit::TRUE`] literal 1, as in AIGER. [`LocalLit`] is
-//! the literal of a network whose ids are dense and its own (a session of the Bit IR, an
-//! [`IncAig`](crate::inc::IncAig), an [`Xag`]); `sc_bit::Lit` is the global row literal of the Bit
-//! IR with the same encoding, a separate type, and the two are translated only where a network is
-//! opened on the IR.
+//! the literal of a network whose ids are dense and its own (a session of the Bit IR,
+//! [`BitNet`](crate::BitNet)); `sc_bit::Lit` is the global row literal of the Bit IR with the same
+//! encoding, a separate type, and the two are translated only where a network is opened on the IR.
 //!
 //! The ids of a network are its constant, its inputs and its gates. Outputs are not ids: they are
 //! numbered slots ([`OutSlot`]) that read a literal, and a reader of a node is a gate or a slot
@@ -14,19 +13,19 @@
 //!
 //! The traits are layered by what a network provides:
 //!
-//! - [`Network`]: read the gates, the outputs and the size ([`Xag`], every
-//!   [`Storage`]).
+//! - [`Network`]: read the gates, the outputs and the size (every [`Storage`]).
 //! - [`Hashed`]: find the node of a gate that exists, by its [`StrashKey`] (kind, sorted operands,
 //!   tag).
 //! - [`Fanouts`]: the readers of a node, in the order they were added, and the levels.
-//! - [`Build`]: make hashed gates and outputs ([`Xag`], and every [`Storage`]
-//!   through the algorithms of [`crate::algo`]).
+//! - [`Build`]: make hashed gates and outputs (every [`Storage`] through the algorithms of
+//!   [`crate::algo`]).
 //!
-//! The mutable networks are [`Storage`]s; the algorithms over them are written
-//! once, in [`crate::algo`] ([`crate::AigOps`], [`crate::Edit`], [`crate::AigPackage`]). The ports
-//! work on [`IncAig`](crate::inc::IncAig) and [`Xag`] directly.
+//! The mutable networks are [`Storage`]s; the algorithms over them are written once, in
+//! [`crate::algo`] ([`crate::AigOps`], [`crate::Edit`], [`crate::AigPackage`]). The one network of
+//! the product is the stored Bit IR; the reference of the tests is the `IncAig` (feature
+//! `testing`).
 
-use crate::net::{Gate, Kind, Xag};
+use crate::net::{Gate, Kind};
 use crate::storage::Storage;
 use crate::strash::{Fold, StrashKey, fold_and, fold_xor};
 
@@ -113,8 +112,8 @@ pub trait Network {
     fn num_ids(&self) -> u32;
 
     /// The gate of `node`: `None` for the constant, an input or a deleted node. Fanins are in the
-    /// order the network stores them (by node number in an [`IncAig`](crate::inc::IncAig), by
-    /// literal in an [`Xag`]).
+    /// order the network stores them (by node number in the test network `IncAig`, by literal in
+    /// the Bit IR).
     fn gate_of(&self, node: u32) -> Option<Gate>;
 
     /// The number of outputs.
@@ -323,45 +322,17 @@ pub trait Build: Hashed {
 
     /// Adds an output driven by `driver`; its slot is the number of outputs before the call.
     fn push_output(&mut self, driver: LocalLit) -> OutSlot;
-}
 
-impl Network for Xag {
-    fn num_inputs(&self) -> u32 {
-        Xag::num_inputs(self)
+    /// `a | b`.
+    fn or(&mut self, a: LocalLit, b: LocalLit) -> LocalLit {
+        self.and(a.not(), b.not()).not()
     }
 
-    fn num_ids(&self) -> u32 {
-        self.num_nodes()
-    }
-
-    fn gate_of(&self, node: u32) -> Option<Gate> {
-        Xag::gate(self, node).copied()
-    }
-
-    fn num_outputs(&self) -> u32 {
-        u32::try_from(self.outputs().len()).unwrap_or(u32::MAX)
-    }
-
-    fn output(&self, k: u32) -> LocalLit {
-        self.outputs()[k as usize]
-    }
-}
-
-impl Hashed for Xag {
-    fn hash_lookup(&self, key: &StrashKey) -> Option<LocalLit> {
-        self.table_get(key)
-    }
-}
-
-impl Build for Xag {
-    fn and(&mut self, a: LocalLit, b: LocalLit) -> LocalLit {
-        Xag::and(self, a, b)
-    }
-
-    fn push_output(&mut self, driver: LocalLit) -> OutSlot {
-        let k = u32::try_from(self.outputs().len()).unwrap_or(u32::MAX);
-        self.add_output(driver);
-        OutSlot(k)
+    /// `s ? t : f`, as `(s & t) | (!s & f)`.
+    fn mux(&mut self, s: LocalLit, t: LocalLit, f: LocalLit) -> LocalLit {
+        let on = self.and(s, t);
+        let off = self.and(s.not(), f);
+        self.or(on, off)
     }
 }
 

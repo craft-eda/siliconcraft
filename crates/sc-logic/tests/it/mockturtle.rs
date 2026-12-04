@@ -9,15 +9,17 @@
 use std::path::PathBuf;
 
 use sc_kernel::Job;
+use sc_logic::balance::balance_net;
+use sc_logic::inc::IncAig;
 use sc_logic::net::{NetError, from_aig};
 use sc_logic::parity::{
     Compare, MOCKTURTLE_COMMIT, Recipe, RowReport, Verdict, balance_inputs, check, data_dir,
     refactor_inputs, regenerate, rewrite_inputs, rows, sweep_inputs,
 };
-use sc_logic::refactor::{RefactorParams, refactor};
-use sc_logic::resub::{ResubParams, resub};
-use sc_logic::rwr::{RewriteParams, rewrite};
-use sc_logic::{BalanceParams, FrParams, Xag, balance, depth, functional_reduction};
+use sc_logic::refactor::{RefactorParams, refactor_net};
+use sc_logic::resub::{ResubParams, resub_net};
+use sc_logic::rwr::{RewriteParams, rewrite_net};
+use sc_logic::{BalanceParams, FrParams, depth, functional_reduction_in};
 
 type Inputs = fn() -> Vec<(String, sc_aiger::Aig)>;
 
@@ -70,11 +72,11 @@ fn the_rows_name_the_driver_pass_and_the_commit() {
     }
 }
 
-fn depth_of(x: &Xag) -> u32 {
-    depth(&x.cleanup_dangling(), None).unwrap()
+fn depth_of(x: &IncAig) -> u32 {
+    depth(&x.cleanup_dangling())
 }
 
-type Port<'a> = &'a dyn Fn(&sc_aiger::Aig) -> Result<Xag, NetError>;
+type Port<'a> = &'a dyn Fn(&sc_aiger::Aig) -> Result<IncAig, NetError>;
 
 /// The report of a port against the rows of a folder, with the depth of both networks.
 fn grade(folder: &str, ours: Port<'_>) -> Vec<(RowReport, u32, u32)> {
@@ -92,8 +94,8 @@ fn grade(folder: &str, ours: Port<'_>) -> Vec<(RowReport, u32, u32)> {
         .collect()
 }
 
-fn xag_balance(aig: &sc_aiger::Aig) -> Result<Xag, NetError> {
-    balance(&from_aig(aig)?, None, BalanceParams::default())
+fn xag_balance(aig: &sc_aiger::Aig) -> Result<IncAig, NetError> {
+    Ok(balance_net(&from_aig(aig)?, BalanceParams::default()))
 }
 
 /// `balance` against `xag_balance`: the same function everywhere, the same size and depth but
@@ -122,9 +124,10 @@ fn balance_is_the_function_size_and_depth_of_xag_balance_but_for_two_rows() {
 #[test]
 fn functional_reduction_is_the_function_size_and_depth_of_mockturtle() {
     let g = grade("mt_functional_reduction", &|aig| {
-        functional_reduction(&from_aig(aig)?, &FrParams::default(), &Job::default())
-            .map(|s| s.xag)
-            .map_err(|e| NetError(e.to_string()))
+        let mut x = from_aig(aig)?;
+        functional_reduction_in(&mut x, &FrParams::default(), &Job::default())
+            .map_err(|e| NetError(e.to_string()))?;
+        Ok(x)
     });
     assert_eq!(g.len(), sweep_inputs().len());
     for (r, d, t) in &g {
@@ -143,15 +146,17 @@ fn functional_reduction_is_the_function_size_and_depth_of_mockturtle() {
 fn abc_ports_keep_the_function_of_the_other_mockturtle_rows() {
     for f in ["mt_cut_rewrite_xag_npn", "mt_rewrite_exact"] {
         grade(f, &|a| {
-            Ok(rewrite(&from_aig(a)?, RewriteParams::default())?.0)
+            Ok(rewrite_net(from_aig(a)?, RewriteParams::default()).0)
         });
     }
     for f in ["mt_refactor_sop", "mt_refactor_dsd"] {
         grade(f, &|a| {
-            Ok(refactor(&from_aig(a)?, RefactorParams::default())?.0)
+            Ok(refactor_net(from_aig(a)?, RefactorParams::default())?.0)
         });
     }
     for f in ["mt_sim_resub", "mt_aig_resub"] {
-        grade(f, &|a| Ok(resub(&from_aig(a)?, ResubParams::new(8, 2))?.0));
+        grade(f, &|a| {
+            Ok(resub_net(from_aig(a)?, ResubParams::new(8, 2))?.0)
+        });
     }
 }

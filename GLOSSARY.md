@@ -261,7 +261,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Useful skew | Deliberately skewing clock arrivals to borrow time between pipeline stages. | |
 | Utilisation | The sum of the cell instance areas over the core area; `floorplan.init` sizes the core from it. | `sc_floorplan::init` |
 | Weighted-average wirelength | A smooth approximation of HPWL used for gradient-based placement (Hsu et al., 2011). | `sc_place::gp::wa` |
-| XAG | XOR-and graph. | `sc_logic::net::Xag` |
+| XAG | XOR-and graph. | the stored Bit IR (`sc_logic::BitNet`) |
 
 ## Standards and formats
 

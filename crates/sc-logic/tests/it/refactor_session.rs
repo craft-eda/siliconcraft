@@ -13,19 +13,20 @@ use sc_bit::{BModuleId, BitIr, Committed, Lit, NodeKind};
 use sc_core::id::DpRegionId;
 use sc_kernel::run_at;
 use sc_logic::Storage;
+use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
 use sc_logic::parity::via_inc;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, via_session_ir, via_session_with};
 use sc_logic::refactor::{RefactorParams, refactor_in};
 use sc_logic::resub::{ResubParams, resub_in};
 use sc_logic::script_cases::groups;
-use sc_logic::{BitNet, Faults, KernelPar, NetError, Xag, isomorphic};
+use sc_logic::{BitNet, Faults, KernelPar, NetError, isomorphic};
 
 use super::rewrite_session::{
     committed_ir_is_valid, dead_logic_case, ensure, kept, net, roles_of, xag_with_roles,
 };
 
-fn session(cmds: &'static [&'static str]) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, NetError> {
+fn session(cmds: &'static [&'static str]) -> impl Fn(&sc_aiger::Aig) -> Result<IncAig, NetError> {
     move |aig| {
         let (x, ir, m) = via_session_ir(aig, cmds, Faults::default())?;
         committed_ir_is_valid(&ir, m).map_err(NetError)?;

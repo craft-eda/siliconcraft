@@ -357,7 +357,7 @@ pub(crate) fn probe(
     let found: Vec<ModuleScans> = try_map_costed(
         &modules,
         |m| word.ops_of(*m).len() as u64,
-        |_, m| Ok(analyse(word, *m, MIN_STEPS)),
+        |_, m| analyse(word, *m, MIN_STEPS),
     )?;
     let mut counts = ScanCounts::default();
     for f in &found {

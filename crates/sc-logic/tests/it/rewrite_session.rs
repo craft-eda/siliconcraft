@@ -9,14 +9,15 @@
 )]
 
 use sc_logic::fixtures::rewrite_inputs;
+use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
 use sc_logic::parity::via_inc;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, via_session_ir, via_session_with};
 use sc_logic::prelude::*;
 use sc_logic::script_cases::groups;
-use sc_logic::{BitNet, Faults, KernelPar, NetError, Xag, isomorphic};
+use sc_logic::{BitNet, Faults, KernelPar, NetError, isomorphic};
 
-fn session(cmds: &'static [&'static str]) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, NetError> {
+fn session(cmds: &'static [&'static str]) -> impl Fn(&sc_aiger::Aig) -> Result<IncAig, NetError> {
     move |aig| {
         let (x, ir, m) = via_session_ir(aig, cmds, Faults::default())?;
         committed_ir_is_valid(&ir, m).map_err(NetError)?;
@@ -212,7 +213,7 @@ pub(super) fn roles_of(ir: &BitIr, m: BModuleId) -> Vec<(u32, Role, Lit)> {
 
 /// The network of the module with every role literal as one more output, through the AIGER
 /// conversion: the reference of the tests does not go through `BitNet`.
-pub(super) fn xag_with_roles(ir: &BitIr, m: BModuleId) -> Xag {
+pub(super) fn xag_with_roles(ir: &BitIr, m: BModuleId) -> IncAig {
     let mut copy = ir.clone();
     let n_out = copy
         .ports_of(m)
@@ -225,7 +226,7 @@ pub(super) fn xag_with_roles(ir: &BitIr, m: BModuleId) -> Xag {
     from_aig(&module_to_aig(&copy, m).unwrap()).unwrap()
 }
 
-fn sim_rows(x: &Xag) -> Vec<Vec<u64>> {
+fn sim_rows(x: &IncAig) -> Vec<Vec<u64>> {
     let mut s = 0x9E37_79B9_7F4A_7C15_u64;
     let patterns: Vec<Vec<u64>> = (0..x.num_inputs())
         .map(|_| {

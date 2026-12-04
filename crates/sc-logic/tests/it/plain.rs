@@ -1,7 +1,8 @@
-//! J2: the job model on plain arrays against the route through the `Xag` and the `IncAig`.
+//! J2: the job model on plain arrays against the test network `IncAig`.
 //!
-//! `abc_read_order(a)` is `from_aig(a).to_aig()` and `aig_of(&inc)` is `from_inc(&inc).to_aig()`,
-//! byte for byte (the written AIGER), on the parity inputs, the fixtures and generated jobs.
+//! `abc_read_order(a)` is `from_aig(a).to_aig()` (`aig_of` of the test network), byte for byte
+//! (the written AIGER), and `aig_of` is a fixed point of the read order, on the parity inputs,
+//! the fixtures and generated jobs.
 //! Faults: `x & !x` not folded (`ReadFaults`), operands swapped and no rehash (`Faults`).
 
 #![allow(
@@ -12,12 +13,12 @@
 
 use sc_aiger::{Aig, AigAnd, Format};
 use sc_logic::parity::{
-    balance_inputs, dc2_inputs, raw_inputs, refactor_inputs, rewrite_inputs, sweep_inputs,
+    balance_inputs, dc2_inputs, equivalent, raw_inputs, refactor_inputs, rewrite_inputs,
+    sweep_inputs,
 };
 use sc_logic::plain::{ReadFaults, abc_read_order, abc_read_order_with, aig_of};
 use sc_logic::prelude::*;
 use sc_logic::recipe::{RECIPE_A_COMMANDS, command_owned};
-use sc_logic::rwr::{from_inc, to_inc};
 use sc_logic::script_cases::groups;
 use sc_logic::{Faults, from_aig};
 
@@ -171,8 +172,7 @@ fn the_reader_refuses_what_from_aig_refuses() {
 
 /// The network after each command of the recipe, as the old path hands it on.
 fn steps(aig: &Aig) -> Vec<sc_logic::inc::IncAig> {
-    let x = from_aig(aig).unwrap();
-    let mut cur = to_inc(&x).unwrap();
+    let mut cur = from_aig(aig).unwrap();
     let mut out = vec![cur.clone()];
     for c in RECIPE_A_COMMANDS {
         cur = command_owned(cur, c).unwrap();
@@ -182,19 +182,46 @@ fn steps(aig: &Aig) -> Vec<sc_logic::inc::IncAig> {
 }
 
 #[test]
-fn aig_of_is_from_inc_to_aig_byte_for_byte_after_every_command() {
+fn aig_of_is_a_fixed_point_of_the_read_order_after_every_command() {
     let mut n = 0;
     for (name, aig) in inputs() {
         if from_aig(&aig).is_err() || aig.ands.len() > 3000 {
             continue;
         }
         for (k, inc) in steps(&aig).iter().enumerate() {
-            let old = from_inc(inc).to_aig();
-            assert_eq!(bytes(&aig_of(inc).unwrap()), bytes(&old), "{name} step {k}");
+            let written = aig_of(inc).unwrap();
+            let again = abc_read_order(&written).unwrap();
+            assert_eq!(bytes(&written), bytes(&again), "{name} step {k}");
+            // and it is the function of the network (sc-sim, exhaustive up to 16 inputs)
+            let back = from_aig(&written).unwrap();
+            assert_eq!(
+                equivalent(inc, &back).map(|r| r.0),
+                Ok(true),
+                "{name} step {k}: the written model has another function"
+            );
             n += 1;
         }
     }
     assert!(n >= 100, "{n} networks compared");
+}
+
+/// The function check of the test above sees a wrong output polarity and a dropped cone.
+#[test]
+fn the_function_check_of_aig_of_fails_on_a_wrong_polarity_and_a_dropped_cone() {
+    let (name, aig) = inputs()
+        .into_iter()
+        .find(|(_, a)| from_aig(a).is_ok_and(|x| x.num_gates() > 3))
+        .unwrap();
+    let inc = from_aig(&aig).unwrap();
+    let written = aig_of(&inc).unwrap();
+    let same = |m: &Aig| equivalent(&inc, &from_aig(m).unwrap()).map(|r| r.0);
+    assert_eq!(same(&written), Ok(true), "{name}");
+    let mut flipped = written.clone();
+    flipped.outputs[0] ^= 1;
+    assert_eq!(same(&flipped), Ok(false), "{name}: polarity");
+    let mut dropped = written.clone();
+    dropped.outputs[0] = 0;
+    assert_eq!(same(&dropped), Ok(false), "{name}: cone");
 }
 
 /// The model as plain values: the swapped operands are not binary AIGER, so they are compared
@@ -210,7 +237,7 @@ fn j2_mutation_swapped_operands_in_aig_of_is_caught() {
         if from_aig(&aig).is_err() || aig.ands.len() > 3000 {
             continue;
         }
-        let mut inc = to_inc(&from_aig(&aig).unwrap()).unwrap();
+        let mut inc = from_aig(&aig).unwrap();
         if inc.num_ands() == 0 {
             continue;
         }
@@ -225,7 +252,7 @@ fn j2_mutation_swapped_operands_in_aig_of_is_caught() {
 }
 
 /// Two gates with one key that nothing hashed (`push_gate` bypasses the table), as a network
-/// can hold after edits: `from_inc` makes them one gate, and so must `aig_of`.
+/// can hold after edits: `aig_of` makes them one gate.
 fn with_unhashed_twins() -> sc_logic::inc::IncAig {
     use sc_logic::net::Kind;
     use sc_logic::storage::Prov;
@@ -241,11 +268,12 @@ fn with_unhashed_twins() -> sc_logic::inc::IncAig {
 }
 
 #[test]
-fn aig_of_merges_gates_with_one_key_as_from_inc_does() {
+fn aig_of_merges_gates_with_one_key() {
     let inc = with_unhashed_twins();
-    let old = from_inc(&inc).to_aig();
-    assert_eq!(old.ands.len(), 1);
-    assert_eq!(bytes(&aig_of(&inc).unwrap()), bytes(&old));
+    let m = aig_of(&inc).unwrap();
+    assert_eq!(m.ands.len(), 1);
+    // both outputs read the literal of the one AND
+    assert_eq!(m.outputs, vec![m.ands[0].lhs, m.ands[0].lhs]);
 }
 
 #[test]
@@ -259,7 +287,7 @@ fn j2_mutation_no_rehash_in_aig_of_is_caught() {
 }
 
 /// `export_job` writes in literal order (`Aig::is_binary_order`), which is what the reader of a
-/// job needs: every recorded job is in order, `abc_read_order` takes it and is the `Xag` route.
+/// job needs: every recorded job is in order, `abc_read_order` takes it and is the `IncAig` route.
 /// A model out of order is refused with a message that says so, where `from_aig` reads it with
 /// its second reader.
 #[test]

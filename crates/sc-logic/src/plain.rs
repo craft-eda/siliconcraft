@@ -1,11 +1,10 @@
-//! A job AIG and a network as plain arrays, with no `Xag` between them.
+//! A job AIG and a network as plain arrays.
 //!
 //! The job of the stage `logic_opt` is an AIGER model. [`abc_read_order`] gives it the node order
-//! of ABC after `read_aiger; strash` (what `from_aig(aig).to_aig()` gives, see `net.rs`) and
-//! [`aig_of`] writes any [`Storage`] as the model that `from_inc(&inc).to_aig()` gives: the gates
-//! in the order of a walk from the outputs, hashed on creation, the operands in the order
-//! `Xag::to_aig` writes them. Both make the model on the arrays of the AIGER writer: gates are
-//! numbered as their literal (`n + 1 + k` for gate `k`), so a literal of the network is a literal
+//! of ABC after `read_aiger; strash` (what `from_aig` of the tests gives, see `net.rs`) and
+//! [`aig_of`] writes any [`Storage`] as a model: the gates in the order of a walk from the
+//! outputs, hashed on creation, the larger operand literal first. Both make the model on the arrays of the AIGER writer:
+//! gates are numbered as their literal (`n + 1 + k` for gate `k`), so a literal of the network is a literal
 //! of the model.
 //!
 //! The two are one builder (`Builder`): `Abc_AigAnd` folds (`x & 0`, `x & 1`, `x & x`,
@@ -103,7 +102,7 @@ impl Builder {
             self.too_big = Some(too_big());
             return 0;
         };
-        // the pair of `Xag::to_aig`: the larger literal first
+        // the larger literal first
         let (rhs0, rhs1) = if self.swap { (lo, hi) } else { (hi, lo) };
         self.ands.push(AigAnd { lhs, rhs0, rhs1 });
         self.table.insert((lo, hi), lhs);
@@ -127,14 +126,13 @@ impl Builder {
     }
 }
 
-/// The node order of ABC for a model whose gates are in order: `from_aig(aig)` and then
-/// `to_aig`, on plain arrays. The gates are read in order of their literal and hashed (a copy
+/// The node order of ABC for a model whose gates are in order, on plain arrays. The gates are read in order of their literal and hashed (a copy
 /// takes the id of the first), then the model is made again by a depth-first walk from the
 /// outputs that takes the lower fanin first (`Abc_NtkRestrash`, `Abc_NtkDfs`).
 ///
 /// The model must be in literal order, as the engine gets a job (`cache::Form::to_aig` of the
 /// canonical form of `export_job`, binary order, `Aig::is_binary_order`): every gate reads inputs
-/// and gates of a lower literal. `from_aig` has a second reader for a model out of order; this one has none and
+/// and gates of a lower literal. The test reference `from_aig` has a second reader for a model out of order; this one has none and
 /// refuses such a model, so a job that is not in order is `SYN0223` and never a silent change of
 /// the node order. `tests/it/plain.rs` pins both sides.
 ///
@@ -228,10 +226,9 @@ pub fn abc_read_order_with(aig: &Aig, faults: ReadFaults) -> Result<Aig, NetErro
 }
 
 /// The model of a network: the gates in the order of a walk from the outputs (`Abc_NtkDfs`),
-/// made again through the hashing builder, the operands as `Xag::to_aig` writes them. This is
-/// `from_inc(&inc).to_aig()` on an [`IncAig`](crate::inc::IncAig), and the same on the session
+/// made again through the hashing builder, the larger operand literal first. The same on the session
 /// of a module. An XOR row (a job has none; the passes of a script make none) is written as the
-/// three ANDs of `Xag::to_aig`, hashed.
+/// three ANDs, hashed.
 ///
 /// # Errors
 /// A network with so many gates that a literal of the model does not fit in 32 bits.

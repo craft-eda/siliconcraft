@@ -24,7 +24,9 @@ use std::process::Command;
 
 use sc_aiger::{Aig, Format};
 
-use crate::net::{NetError, Xag, from_aig, isomorphic};
+use crate::inc::IncAig;
+use crate::net::{NetError, from_aig, isomorphic, reachable_gates, simulate};
+use crate::storage::Storage;
 
 /// The most inputs simulated exhaustively.
 pub const EXHAUSTIVE_INPUTS: u32 = 16;
@@ -190,8 +192,11 @@ pub fn read_aig(path: &Path) -> Result<Aig, String> {
 ///
 /// # Errors
 /// Different interfaces.
-pub fn equivalent(a: &Xag, b: &Xag) -> Result<(bool, bool), String> {
-    if a.num_inputs() != b.num_inputs() || a.outputs().len() != b.outputs().len() {
+pub fn equivalent<A: Storage + Sync, B: Storage + Sync>(
+    a: &A,
+    b: &B,
+) -> Result<(bool, bool), String> {
+    if a.num_inputs() != b.num_inputs() || a.num_outputs() != b.num_outputs() {
         return Err("the networks have different inputs or outputs".to_owned());
     }
     let n = a.num_inputs();
@@ -234,13 +239,13 @@ pub fn equivalent(a: &Xag, b: &Xag) -> Result<(bool, bool), String> {
             }
         }
     };
-    let (mut ra, mut rb) = (a.simulate(&rows), b.simulate(&rows));
+    let (mut ra, mut rb) = (simulate(a, &rows), simulate(b, &rows));
     mask_last(&mut ra);
     mask_last(&mut rb);
     Ok((ra == rb, exhaustive))
 }
 
-fn compare(ours: &Xag, reference: &Xag, how: Compare) -> Verdict {
+fn compare(ours: &IncAig, reference: &IncAig, how: Compare) -> Verdict {
     match how {
         Compare::Isomorphic => {
             if isomorphic(ours, reference) {
@@ -248,8 +253,8 @@ fn compare(ours: &Xag, reference: &Xag, how: Compare) -> Verdict {
             } else {
                 Verdict::Different(format!(
                     "not the same network: {} gates against {}",
-                    ours.cleanup_dangling().num_gates(),
-                    reference.cleanup_dangling().num_gates()
+                    reachable_gates(ours),
+                    reachable_gates(reference)
                 ))
             }
         }
@@ -271,7 +276,7 @@ pub fn run(
     dir: &Path,
     pass: &str,
     how: Compare,
-    ours: &dyn Fn(&Aig) -> Result<Xag, NetError>,
+    ours: &dyn Fn(&Aig) -> Result<IncAig, NetError>,
 ) -> Result<Vec<RowReport>, String> {
     let mut out = Vec::new();
     for row in rows(dir, pass)? {
@@ -281,8 +286,8 @@ pub fn run(
         let mine = ours(&input).map_err(|e| format!("{}: {e}", row.name))?;
         out.push(RowReport {
             name: row.name.clone(),
-            ours: mine.cleanup_dangling().num_gates(),
-            reference: reference.num_gates(),
+            ours: reachable_gates(&mine),
+            reference: reachable_gates(&reference),
             verdict: compare(&mine, &reference, how),
         });
     }
@@ -297,7 +302,7 @@ pub fn check(
     dir: &Path,
     pass: &str,
     how: Compare,
-    ours: &dyn Fn(&Aig) -> Result<Xag, NetError>,
+    ours: &dyn Fn(&Aig) -> Result<IncAig, NetError>,
 ) -> Result<Vec<RowReport>, String> {
     let reports = run(dir, pass, how, ours)?;
     if reports.is_empty() {
@@ -319,7 +324,7 @@ pub fn check(
 
 /// Runs `cmds` on `aig` in one Bit IR session, as the node ports run on the stored body, and
 /// reads the result back: the input is normalised as the other rows are (`from_aig`, then
-/// `to_aig`, ports without symbols), made a module, opened ([`crate::BitNet::open`], serial), run
+/// written as a model, ports without symbols), made a module, opened ([`crate::BitNet::open`], serial), run
 /// command by command in that one session, committed and read back as an AIG. The result is
 /// comparable with the output of `parity::via_inc` on the same input by [`isomorphic`].
 ///
@@ -334,7 +339,7 @@ pub fn check(
 /// An input a pass refuses, a command that has no generic port, an open that is not clean (any
 /// duplicate, tie or kept gate in the report), or a Bit IR error.
 #[cfg(any(test, feature = "testing"))]
-pub fn via_session(aig: &Aig, cmds: &[&str]) -> Result<Xag, NetError> {
+pub fn via_session(aig: &Aig, cmds: &[&str]) -> Result<IncAig, NetError> {
     via_session_with(aig, cmds, crate::storage::Faults::default())
 }
 
@@ -347,7 +352,7 @@ pub fn via_session_with(
     aig: &Aig,
     cmds: &[&str],
     faults: crate::storage::Faults,
-) -> Result<Xag, NetError> {
+) -> Result<IncAig, NetError> {
     via_session_ir(aig, cmds, faults).map(|(x, ..)| x)
 }
 
@@ -361,7 +366,7 @@ pub fn via_session_ir(
     aig: &Aig,
     cmds: &[&str],
     faults: crate::storage::Faults,
-) -> Result<(Xag, sc_bit::BitIr, sc_bit::BModuleId), NetError> {
+) -> Result<(IncAig, sc_bit::BitIr, sc_bit::BModuleId), NetError> {
     use crate::bitnet::{BitNet, OpenReport};
     use sc_bit::BitIr;
     use sc_bit::aiger::{aig_to_module, module_to_aig};
@@ -413,36 +418,32 @@ pub fn run_in_session<S: crate::storage::Storage>(net: &mut S, cmd: &str) -> Res
     Ok(())
 }
 
-/// `cmds` on `x` one after the other on an [`IncAig`](crate::inc::IncAig) in memory, as ABC hands
-/// the network from one command to the next ([`crate::recipe::command_owned`]): the reference
-/// that the session is compared with. No session, no Bit IR.
+/// `cmds` on `x` one after the other on an [`IncAig`] in memory, as ABC hands the network from one
+/// command to the next ([`crate::recipe::command_owned`]): the reference that the session is
+/// compared with. No session, no Bit IR.
 ///
 /// # Errors
 /// A network a pass refuses, or a command that has no port on an `IncAig`.
 #[cfg(any(test, feature = "testing"))]
-pub fn via_inc(x: &Xag, cmds: &[&str]) -> Result<Xag, NetError> {
-    use crate::rwr::{from_inc, to_inc};
-    let mut cur = to_inc(x)?;
+pub fn via_inc(x: &IncAig, cmds: &[&str]) -> Result<IncAig, NetError> {
+    let mut cur = x.clone();
     for c in cmds {
         cur = crate::recipe::command_owned(cur, c)?;
     }
-    Ok(from_inc(&cur))
+    Ok(cur)
 }
 
-/// `&get -n; &dc2; &put` on `x` as an [`IncAig`](crate::inc::IncAig) in memory.
-///
-/// # Errors
-/// A network with an XOR gate.
+/// `&get -n; &dc2; &put` on `x` as an [`IncAig`] in memory.
 #[cfg(any(test, feature = "testing"))]
-pub fn dc2_via_inc(x: &Xag, params: crate::dar::Dc2Params) -> Result<Xag, NetError> {
-    use crate::rwr::{from_inc, to_inc};
-    let mut a = to_inc(x)?;
+#[must_use]
+pub fn dc2_via_inc(x: &IncAig, params: crate::dar::Dc2Params) -> IncAig {
+    let mut a = x.clone();
     crate::dar::dc2_in(&mut a, params);
-    Ok(from_inc(&a))
+    a
 }
 
 /// The script of the worker on `aig` through the networks in memory: `from_aig`,
-/// [`via_inc`] over the commands of the recipe, and with two `recipes` the sweep
+/// [`via_inc`] over the commands of the recipe, and with two `recipes` `&get -n`, the sweep
 /// (`fraig -x -C conflicts` on the network) and `&dc2` ([`dc2_via_inc`]). The answers are
 /// `(first, last)` as [`crate::recipe::script_in`] gives them.
 ///
@@ -455,20 +456,21 @@ pub fn script_via_inc(
     conflicts: u64,
     job: &sc_kernel::Job,
 ) -> Result<(Option<Aig>, Aig), NetError> {
-    use crate::fraig::{FraigParams, fraig};
-    let cur = via_inc(&from_aig(aig)?, &crate::recipe::RECIPE_A_COMMANDS)?;
+    use crate::fraig::{FraigParams, fraig_in};
+    use crate::prelude::AigPackage;
+    let mut cur = via_inc(&from_aig(aig)?, &crate::recipe::RECIPE_A_COMMANDS)?;
     if recipes < 2 {
         return Ok((None, cur.to_aig()));
     }
+    let first = cur.to_aig();
     let p = FraigParams {
         conflicts: Some(conflicts.max(1)),
         ..FraigParams::default()
     };
-    let swept = fraig(&cur, &p, job)
-        .map_err(|e| NetError(e.to_string()))?
-        .xag;
-    let last = dc2_via_inc(&swept, crate::dar::Dc2Params::default())?;
-    Ok((Some(cur.to_aig()), last.to_aig()))
+    cur.aig_dup_dfs();
+    fraig_in(&mut cur, &p, job).map_err(|e| NetError(e.to_string()))?;
+    let last = dc2_via_inc(&cur, crate::dar::Dc2Params::default());
+    Ok((Some(first), last.to_aig()))
 }
 
 /// The name of the tool of the rows of the mockturtle driver (`nix/mockturtle-driver`).

@@ -2,11 +2,14 @@
 
 use std::path::PathBuf;
 
+use sc_logic::LocalLit;
+use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
 use sc_logic::parity::{
     Compare, Recipe, Verdict, check, data_dir, equivalent, raw_inputs, regenerate, rows, run,
 };
-use sc_logic::{LocalLit, Xag};
+
+use super::build::Mod;
 
 #[test]
 fn strash_is_node_for_node_the_output_of_abc_strash() {
@@ -35,9 +38,9 @@ fn the_recorded_rows_name_their_source() {
 }
 
 /// The port with its first output negated: a different function and a different network.
-fn wrong(aig: &sc_aiger::Aig) -> Result<Xag, sc_logic::NetError> {
+fn wrong(aig: &sc_aiger::Aig) -> Result<IncAig, sc_logic::NetError> {
     let x = from_aig(aig)?;
-    let mut y = Xag::new(x.num_inputs());
+    let mut y = IncAig::new(x.num_inputs());
     // Copy by the builders, then negate the first output.
     let y = {
         let mut map = vec![LocalLit::FALSE; x.num_nodes() as usize];
@@ -47,10 +50,7 @@ fn wrong(aig: &sc_aiger::Aig) -> Result<Xag, sc_logic::NetError> {
         for (n, g) in x.gates() {
             let a = map[g.fanins[0].node() as usize].not_if(g.fanins[0].is_compl());
             let b = map[g.fanins[1].node() as usize].not_if(g.fanins[1].is_compl());
-            map[n as usize] = match g.kind {
-                sc_logic::Kind::And => y.and(a, b),
-                sc_logic::Kind::Xor => y.xor(a, b),
-            };
+            map[n as usize] = y.and(a, b);
         }
         for (k, o) in x.outputs().iter().enumerate() {
             let l = map[o.node() as usize].not_if(o.is_compl());
@@ -81,14 +81,14 @@ fn a_port_with_a_wrong_output_fails_both_comparisons() {
 #[test]
 fn equivalent_is_exhaustive_up_to_sixteen_inputs_and_sampled_above() {
     let build = |n: u32, flip_last: bool| {
-        let mut x = Xag::new(n);
+        let mut x = Mod::new(n);
         let mut acc = x.input(0);
         for i in 1..n {
             let l = x.input(i);
             acc = x.xor(acc, l);
         }
         x.add_output(if flip_last { acc.not() } else { acc });
-        x
+        x.net()
     };
     assert_eq!(
         equivalent(&build(16, false), &build(16, false)),
@@ -108,14 +108,14 @@ fn equivalent_is_exhaustive_up_to_sixteen_inputs_and_sampled_above() {
     );
     assert!(equivalent(&build(3, false), &build(4, false)).is_err());
     // A difference on one row of 2^16 is found by the exhaustive run.
-    let mut a = Xag::new(16);
+    let mut a = IncAig::new(16);
     let mut all = LocalLit::TRUE;
     for i in 0..16 {
         let l = a.input(i);
         all = a.and(all, l);
     }
     a.add_output(all);
-    let mut b = Xag::new(16);
+    let mut b = IncAig::new(16);
     b.add_output(LocalLit::FALSE);
     assert_eq!(equivalent(&a, &b), Ok((false, true)));
 }
@@ -316,12 +316,13 @@ fn regenerate_refactor_rows_with_abc() {
 /// disjunction against its two-level form.
 #[test]
 fn equivalent_agrees_with_a_function_written_two_ways() {
-    let mut x = Xag::new(3);
+    let mut x = Mod::new(3);
     let (a, b, c) = (x.input(0), x.input(1), x.input(2));
     let p = x.xor(a, b);
     let q = x.or(p, c.not());
     x.add_output(q);
-    let mut y = Xag::new(3);
+    let x = x.net();
+    let mut y = IncAig::new(3);
     let (a, b, c) = (y.input(0), y.input(1), y.input(2));
     let (t, u) = (y.and(a, b.not()), y.and(a.not(), b));
     let p = y.or(t, u);
@@ -330,11 +331,12 @@ fn equivalent_agrees_with_a_function_written_two_ways() {
     assert_eq!(equivalent(&x, &y), Ok((true, true)));
     let mut z = y.clone();
     z.add_output(a);
-    let mut w = Xag::new(3);
+    let mut w = Mod::new(3);
     let (a, b, c) = (w.input(0), w.input(1), w.input(2));
     let p = w.xor(a, b);
     let q = w.or(p, c);
     w.add_output(q);
+    let w = w.net();
     assert_eq!(equivalent(&x, &w), Ok((false, true)));
 }
 

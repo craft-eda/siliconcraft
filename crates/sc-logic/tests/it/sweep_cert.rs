@@ -26,11 +26,12 @@ use sc_equiv_cert::check::{Options, check};
 use sc_equiv_cert::solver::{Answer, Cnf, SolveError, Solver};
 use sc_kernel::Job;
 use sc_logic::BitNet;
+use sc_logic::Faults;
 use sc_logic::fixtures::sweep_inputs;
 use sc_logic::fraig::{FraigParams, fraig_in};
+use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
 use sc_logic::parity::via_session_ir;
-use sc_logic::{Faults, Xag};
 use sc_sat::{BatSolver, Budget, Lit, SatResult, SatSolver};
 
 /// The in-process solver of `sc-sat` behind the interface of the certificate checker.
@@ -61,7 +62,7 @@ impl Solver for InProcess {
 /// The miter of two networks over the same inputs as an AIGER model with one bad state: the two
 /// networks are copied as they are (no hashing, so a merge is not hidden by the strash), and the
 /// bad state is some output that differs.
-fn miter(x: &Xag, y: &Xag) -> Aig {
+fn miter(x: &IncAig, y: &IncAig) -> Aig {
     let (a, b) = (x.to_aig(), y.to_aig());
     let n = a.inputs.len() as u32;
     let mut ands: Vec<AigAnd> = Vec::new();
@@ -129,7 +130,7 @@ fn load(a: &Aig) -> sc_equiv_cert::aiger::Aig {
 
 /// The corpus: the inputs of the sweep rows (the raw inputs are part of them) and the EPFL
 /// circuits of up to 5000 gates when `SC_EPFL` is set, as the reader strashes them.
-fn corpus() -> Vec<(String, Xag)> {
+fn corpus() -> Vec<(String, IncAig)> {
     let mut v: Vec<(String, sc_aiger::Aig)> = sweep_inputs();
     if let Some(dir) = std::env::var_os("SC_EPFL") {
         for sub in ["arithmetic", "random_control"] {
@@ -159,7 +160,7 @@ fn corpus() -> Vec<(String, Xag)> {
 const SWEEPS: [&str; 3] = ["fraig", "par_fraig", "functional_reduction"];
 
 /// The miter certificate of `x` against `swept` is accepted by the checker.
-fn accepted(name: &str, x: &Xag, swept: &Xag) -> bool {
+fn accepted(name: &str, x: &IncAig, swept: &IncAig) -> bool {
     check(
         &load(&miter(x, swept)),
         &load(&witness(x.num_inputs())),
@@ -171,7 +172,7 @@ fn accepted(name: &str, x: &Xag, swept: &Xag) -> bool {
 }
 
 /// The sweep of `x` in a session with the parameters and faults given, read back.
-fn swept_in_session(x: &Xag, p: &FraigParams, faults: Faults) -> Xag {
+fn swept_in_session(x: &IncAig, p: &FraigParams, faults: Faults) -> IncAig {
     let mut ir = BitIr::new();
     let (m, _) = aig_to_module(&x.to_aig(), &mut ir, "m").unwrap();
     {

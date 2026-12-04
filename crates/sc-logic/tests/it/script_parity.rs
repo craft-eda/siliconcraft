@@ -19,9 +19,9 @@ use sc_logic::parity::{
     Compare, Recipe, Verdict, check, data_dir, read_aig, regenerate, rows, run,
 };
 use sc_logic::script_cases::{Group, groups};
-use sc_logic::{LocalLit, NetError, Xag, isomorphic};
+use sc_logic::{LocalLit, NetError, isomorphic};
 
-fn port(g: &Group) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, NetError> + '_ {
+fn port(g: &Group) -> impl Fn(&sc_aiger::Aig) -> Result<IncAig, NetError> + '_ {
     move |aig| via_inc(&from_aig(aig)?, g.commands)
 }
 
@@ -89,7 +89,8 @@ fn a_case_of_a_script_is_not_reproduced_by_the_commands_one_by_one() {
         for r in rows(&data_dir(), &g.pass()).unwrap() {
             let mut x = from_aig(&read_aig(&r.input).unwrap()).unwrap();
             for c in g.commands {
-                x = via_inc(&x, &[c]).unwrap();
+                // the network is written and read again between the commands
+                x = from_aig(&via_inc(&x, &[c]).unwrap().to_aig()).unwrap();
             }
             let abc = from_aig(&read_aig(&r.expected).unwrap()).unwrap();
             differs += u32::from(!isomorphic(&x, &abc));
@@ -103,8 +104,8 @@ fn reassigned_ids_follow_the_walk_from_the_outputs_and_sort_the_operands() {
     // x = i0 & i1, y = i1 & i2, z = x & y; out0 = x, out1 = z; then x is replaced by
     // w = i0 & i2 (made last): out0 reads w, z reads (y, w).
     let mut a = IncAig::new(3);
-    a.add_output();
-    a.add_output();
+    AigOps::add_output(&mut a);
+    AigOps::add_output(&mut a);
     let (i0, i1, i2) = (a.input(0), a.input(1), a.input(2));
     let x = a.and(i0, i1);
     let y = a.and(i1, i2);
@@ -132,7 +133,7 @@ fn reassigned_ids_follow_the_walk_from_the_outputs_and_sort_the_operands() {
 #[test]
 fn replace_reports_the_nodes_that_left_the_table_once() {
     let mut a = IncAig::new(3);
-    a.add_output();
+    AigOps::add_output(&mut a);
     let (i0, i1, i2) = (a.input(0), a.input(1), a.input(2));
     let x = a.and(i0, i1);
     let y = a.and(x, i2);

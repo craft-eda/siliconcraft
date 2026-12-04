@@ -1,9 +1,9 @@
 //! Structural hashing of the XAG: the key of a gate, the folds that need no table and the table.
 //!
-//! This is the one place that decides which gates are the same gate. [`crate::Xag`] builds every
-//! gate through [`fold_and`] or [`fold_xor`], looks the key up in a `sc_bit::hash::HashTable` and makes the
-//! node only on a miss; later the lowerer and the gate sink of the adders of `sc-synth` move
-//! onto it.
+//! This is the one place that decides which gates are the same gate. Every network builds its
+//! gates through [`fold_and`] or [`fold_xor`], looks the key up in a `sc_bit::hash::HashTable` and
+//! makes the node only on a miss; later the lowerer and the gate sink of the adders of `sc-synth`
+//! move onto it.
 //!
 //! Source of the rules (published, read for this file):
 //!

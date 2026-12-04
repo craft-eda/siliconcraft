@@ -14,8 +14,8 @@ use sc_logic::net::from_aig;
 use sc_logic::npn::{self, Transform};
 use sc_logic::parity::{Compare, Verdict, check, data_dir, equivalent, rewrite_inputs, rows, run};
 use sc_logic::prelude::*;
-use sc_logic::rwr::{Library, Npn4, RewriteParams, rewrite};
-use sc_logic::{LocalLit, Xag};
+use sc_logic::rwr::{Library, Npn4, RewriteParams, RewriteStats, rewrite_net};
+use sc_logic::{LocalLit, NetError};
 
 fn params(z: bool) -> RewriteParams {
     RewriteParams {
@@ -24,21 +24,21 @@ fn params(z: bool) -> RewriteParams {
     }
 }
 
-fn port(z: bool) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, sc_logic::NetError> {
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the same shape as the ports that can refuse their options"
+)]
+fn rewrite(x: &IncAig, p: RewriteParams) -> Result<(IncAig, RewriteStats), NetError> {
+    Ok(rewrite_net(x.clone(), p))
+}
+
+fn port(z: bool) -> impl Fn(&sc_aiger::Aig) -> Result<IncAig, sc_logic::NetError> {
     move |aig| Ok(rewrite(&from_aig(aig)?, params(z))?.0)
 }
 
 /// The largest level at an output.
-fn depth(x: &Xag) -> u32 {
-    let mut lv = vec![0u32; x.num_nodes() as usize];
-    for (n, g) in x.gates() {
-        lv[n as usize] = 1 + lv[g.fanins[0].node() as usize].max(lv[g.fanins[1].node() as usize]);
-    }
-    x.outputs()
-        .iter()
-        .map(|o| lv[o.node() as usize])
-        .max()
-        .unwrap_or(0)
+fn depth(x: &IncAig) -> u32 {
+    sc_logic::depth(x)
 }
 
 #[test]
@@ -139,7 +139,7 @@ fn a_zero_gain_replacement_is_taken_only_with_z() {
     assert!(again.num_gates() <= zero.num_gates());
 }
 
-fn small_random(seed: u64, n: u32, ng: u32) -> Xag {
+fn small_random(seed: u64, n: u32, ng: u32) -> IncAig {
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut next = move || {
         s ^= s << 13;
@@ -147,7 +147,7 @@ fn small_random(seed: u64, n: u32, ng: u32) -> Xag {
         s ^= s << 17;
         s
     };
-    let mut x = Xag::new(n);
+    let mut x = IncAig::new(n);
     let mut pool: Vec<LocalLit> = (0..n).map(|i| x.input(i)).collect();
     for _ in 0..ng {
         let a = pool[(next() % pool.len() as u64) as usize].not_if(next() & 1 == 1);
@@ -201,16 +201,6 @@ fn random_small_networks_stay_equivalent_and_never_grow() {
 }
 
 #[test]
-fn a_network_with_an_xor_gate_is_refused() {
-    let mut x = Xag::new(2);
-    let (a, b) = (x.input(0), x.input(1));
-    let g = x.xor(a, b);
-    x.add_output(g);
-    let e = rewrite(&x, params(false)).unwrap_err();
-    assert!(e.0.contains("XOR"), "{e}");
-}
-
-#[test]
 fn the_class_table_has_222_classes_and_the_transforms_give_the_functions() {
     let t = Npn4::new();
     let mut classes = std::collections::BTreeSet::new();
@@ -255,8 +245,8 @@ fn the_library_graphs_compute_their_class_and_nothing_else_is_stored() {
 
 fn inc3() -> IncAig {
     let mut a = IncAig::new(3);
-    a.add_output();
-    a.add_output();
+    AigOps::add_output(&mut a);
+    AigOps::add_output(&mut a);
     a
 }
 
@@ -326,7 +316,7 @@ fn replace_merges_the_fanouts_that_become_equal_and_deletes_the_cone() {
 #[test]
 fn replace_lowers_the_reverse_level_of_a_node_that_lost_a_long_path() {
     let mut a = IncAig::new(4);
-    a.add_output();
+    AigOps::add_output(&mut a);
     let (x, y, z, t) = (a.input(0), a.input(1), a.input(2), a.input(3));
     let s = a.and(x, y);
     let q = a.and(s, z);

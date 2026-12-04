@@ -22,11 +22,11 @@
 //! The operations are generic over `Storage`, so the session of the Bit IR (`BitNet`) runs the same
 //! code as the `IncAig`. Three implementations, one process each:
 //!
-//! - `incaig`: the operations on an `IncAig`, and the conversions `from_aig`, `to_inc`, `from_inc`.
+//! - `incaig`: the operations on an `IncAig`, and its read and write (`from_aig`, `to_aig`).
 //! - `bitbody`: the same operations on a session opened on a Bit IR module read from the file, and
 //!   the session open and the commit.
 //! - `conv`: the path that the session replaces, on the same Bit IR module: the export of the
-//!   module as a job, `from_aig`, `to_inc`, `from_inc` and `to_aig`, and the splice of the answer
+//!   module as a job, `from_aig` and `to_aig`, and the splice of the answer
 //!   back (`export_job` and `splice_job` of `sc-bit`, which the flow's `prepare_splice` and
 //!   `splice_prepared` build on).
 //!
@@ -82,7 +82,6 @@ use sc_bit::flat::Serial;
 use sc_bit::origin::FlatScopes;
 use sc_logic::KernelPar;
 use sc_logic::inc::IncAig;
-use sc_logic::rwr::{from_inc, to_inc};
 use sc_logic::{BitNet, LocalLit, Obj, Reader, from_aig};
 
 use super::proc_stat::{reset_peak, status_kb, thread_cpu};
@@ -119,7 +118,7 @@ fn gates_of(aig: &sc_aiger::Aig) -> Gates {
     Gates {
         n_inputs: x.num_inputs(),
         ands: x.gates().map(|(_, g)| g.fanins).collect(),
-        outputs: x.outputs().to_vec(),
+        outputs: x.outputs(),
     }
 }
 
@@ -464,14 +463,12 @@ fn edit_rows<N: Storage>(base: &N, copy: &impl Fn(&N) -> N) {
     );
 }
 
-/// The conversions between the network and the `Xag` of the passes (`from_aig`, `to_inc`,
-/// `from_inc`) and the copy of the Aig package.
+/// The read of the model into the `IncAig` (`from_aig`), its write (`to_aig`) and the copy of the
+/// Aig package.
 fn run_conversions(aig: &sc_aiger::Aig) {
-    let x = from_aig(aig).expect("a combinational AIG");
-    let a = to_inc(&x).expect("an AIG");
+    let a = from_aig(aig).expect("a combinational AIG");
     op("from_aig", || (), |()| from_aig(aig).expect("an AIG"));
-    op("to_inc", || (), |()| to_inc(&x).expect("an AIG"));
-    op("from_inc", || (), |()| from_inc(&a));
+    op("to_aig", || (), |()| a.to_aig());
     op("aig_dup_dfs", || (), |()| a.aig_dup_dfs_copy());
 }
 
@@ -941,25 +938,19 @@ fn run_conv(file: &str) {
     println!("INFO rss_after_read_kb {}", status_kb("VmHWM:"));
     let job = module_job(&ir, m).expect("a job");
     let (aig, _) = export_job(&ir, &job).expect("exports");
-    let x = from_aig(&aig).expect("a combinational AIG");
-    let a = to_inc(&x).expect("an AIG");
+    let a = from_aig(&aig).expect("a combinational AIG");
     op(
         "conv_export_job",
         || (),
         |()| export_job(&ir, &job).expect("exports"),
     );
     op("conv_from_aig", || (), |()| from_aig(&aig).expect("an AIG"));
-    op("conv_to_inc", || (), |()| to_inc(&x).expect("an AIG"));
     // the edit of a pass: 10 percent of the gates replaced; the answer is the edited network
     let mut edited = a.clone();
     let picked = picks(&edited, 10, 0x5C_u64 + 10);
     replace_picked(&mut edited, &picked, false);
-    op(
-        "conv_from_inc_to_aig",
-        || (),
-        |()| from_inc(&edited).to_aig(),
-    );
-    let answer = from_inc(&edited).to_aig();
+    op("conv_to_aig", || (), |()| edited.to_aig());
+    let answer = edited.to_aig();
     // the splice as the flow makes it: the part that reads the IR (`prepare_splice`), the
     // readers of the nodes it touches (`tracked_nodes` and a scan), and the edits
     // (`splice_prepared`)
