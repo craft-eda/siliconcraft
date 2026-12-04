@@ -20,18 +20,38 @@ pub enum Fault {
     ReverseMoves,
     /// A last-gasp pass is judged by the worst slack alone (`engine.gasp_wns_only`).
     GaspWnsOnly,
+    /// The design-rule repair reads the violating input slews as they are, not clamped to the
+    /// limit of their pin (`drv.no_clamp`).
+    NoClamp,
+    /// A driver resize takes the largest cell, not the one of least violation
+    /// (`drv.resize_largest`).
+    ResizeLargest,
+    /// A driver whose slew a resize does not fix gets no capacitance limit from the slew left
+    /// (`drv.no_slew_cap`).
+    NoSlewCap,
+    /// The shape factor of a wire slew is the fixed one of the 10/90 thresholds, not the one of
+    /// the library (`drv.fixed_shape`).
+    FixedShape,
+    /// A junction puts the repeater in front of the other branch (`drv.junction_other`).
+    JunctionOther,
+    /// The fanout repair groups the loads in their order, with no bisection of their box
+    /// (`drv.region_flat`).
+    RegionFlat,
+    /// A split wire is cut at the full length the limit allows, with no margin for the offset of
+    /// the pin and the legaliser (`drv.no_length_margin`).
+    NoLengthMargin,
 }
 
 #[cfg(feature = "testing")]
 impl Fault {
-    const fn bit(self) -> u8 {
+    const fn bit(self) -> u16 {
         1 << self as u8
     }
 }
 
 #[cfg(feature = "testing")]
 thread_local! {
-    static FAULTS: Cell<u8> = const { Cell::new(0) };
+    static FAULTS: Cell<u16> = const { Cell::new(0) };
 }
 
 /// Whether the fault `f` is armed on this thread.
@@ -59,7 +79,7 @@ pub fn skip_last_move() -> bool {
 #[cfg(feature = "testing")]
 #[must_use = "the fault ends when the guard is dropped"]
 pub struct Armed {
-    before: u8,
+    before: u16,
 }
 
 #[cfg(feature = "testing")]

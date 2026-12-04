@@ -502,24 +502,35 @@ pub fn swap_pins(env: &MoveEnv<'_>, t: &Target<'_>) -> Result<Option<Edit>, Diag
 /// cell of its footprint whose target load is nearest the load; a buffer is also judged by its
 /// delay, a slower delay cell being taken only when the match gains clearly.
 fn target_cell(env: &MoveEnv<'_>, buf: LibCellId, load: f64) -> LibCellId {
-    let calc = env.calc;
-    let out_pin = env
-        .bufs
+    target_cell_of(env.calc, env.bufs, env.sizes, env.tgt, buf, load)
+}
+
+/// `target_cell` on what it reads: the stage model, the buffer list, the cells of a footprint
+/// and the target slews.
+#[must_use]
+pub fn target_cell_of(
+    calc: &StageCalc<'_>,
+    bufs: &[Buf],
+    sizes: &Sizes,
+    tgt: [f64; 2],
+    buf: LibCellId,
+    load: f64,
+) -> LibCellId {
+    let out_pin = bufs
         .iter()
         .find(|b| b.cell == buf)
         .map_or(0, |b| b.timing.out_pin);
-    let dist = |c: LibCellId| (load - calc.target_load_ff(c, env.tgt)).abs();
+    let dist = |c: LibCellId| (load - calc.target_load_ff(c, tgt)).abs();
     let delay = |c: LibCellId| {
-        let op = env
-            .bufs
+        let op = bufs
             .iter()
             .find(|b| b.cell == c)
             .map_or(out_pin, |b| b.timing.out_pin);
-        calc.gate_delay_ps(c, op, None, env.tgt, load)
+        calc.gate_delay_ps(c, op, None, tgt, load)
             .unwrap_or(f64::INFINITY)
     };
     let (mut best, mut best_dist, mut best_delay) = (buf, dist(buf), delay(buf));
-    for &(_, c) in env.sizes.group(buf) {
+    for &(_, c) in sizes.group(buf) {
         let (d, dl) = (dist(c), delay(c));
         if (dl < best_delay && d < best_dist * 1.1) || (d < best_dist && dl < best_delay * 1.1) {
             best = c;

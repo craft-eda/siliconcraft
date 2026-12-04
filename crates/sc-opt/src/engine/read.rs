@@ -686,7 +686,7 @@ impl Reader<'_> {
     /// The driver of net `f` as a stage in front of an input pin: its input port, its cell and
     /// output pin, and its limits. A port has no cell (the cell is a placeholder) and the
     /// limits of the net's driver pin; `None` when the net has no driver.
-    fn driver_of(
+    pub(in crate::engine) fn driver_of(
         &self,
         f: u32,
         ns: &sc_timing::stage::NetStage,

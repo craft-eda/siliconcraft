@@ -19,6 +19,9 @@
 #[path = "support/datapath_host.rs"]
 mod datapath_host;
 
+#[path = "support/netlist_host.rs"]
+mod netlist_host;
+
 #[path = "../../sc-synth/tests/shared/case_checks.rs"]
 mod case_checks;
 
@@ -75,6 +78,22 @@ fn datapath_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
     })?)
 }
 
+/// A `.sn` case: a netlist text and the pass `repair_design` (page "Writing pass tests").
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the signature the datatest harness calls"
+)]
+fn netlist_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
+    let base = path.parent().map_or_else(
+        || std::path::PathBuf::from("."),
+        |p| p.as_std_path().to_path_buf(),
+    );
+    Ok(run_case(path.as_str(), &text, &|c, m| {
+        netlist_host::run_netlist(path.as_str(), &base, c, m)
+    })?)
+}
+
 datatest_stable::harness! {
     { test = datapath_case, root = "tests/passes", pattern = r"^.*\.sw$" },
+    { test = netlist_case, root = "tests/passes", pattern = r"^.*\.sn$" },
 }

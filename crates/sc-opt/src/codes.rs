@@ -225,6 +225,13 @@ pub const SKIP_NO_VERTEX: Code = Code::note("OPT0106");
 /// A root left out of `opt.rebuffer`: a buffer of its tree has no width in whole sites.
 pub const REBUFFER_NO_SITES: Code = Code::note("OPT0107");
 
+/// The design-rule repair stopped on a segment where repeaters made no progress.
+pub const DRV_NO_PROGRESS: Code = Code::warning("OPT0128");
+/// A limit of a net is below what the strongest buffer can meet.
+pub const DRV_LIMIT_BELOW_BUFFER: Code = Code::warning("OPT0129");
+/// The summary of the design-rule repair.
+pub const DRV_SUMMARY: Code = Code::note("OPT0130");
+
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -758,6 +765,21 @@ pub const CODES: &[CodeInfo] = &[
         summary: "a candidate adder could not be mapped and timed alone",
         explanation: "The stage `datapath` ranks each candidate adder by mapping it alone with the area map of the flow and timing it with the netlist timer. The map, the constraints or the timer failed for one candidate; the message names the candidate, the part that failed and its reason. The step stops with this diagnostic and the design is as it was. Report it with the design and the step knobs. Severity: error.",
     },
+    CodeInfo {
+        code: DRV_NO_PROGRESS,
+        summary: "design-rule repair gave a segment up",
+        explanation: "The design-rule repair walks a net from its loads to its driver and puts a repeater wherever the wire so far breaks a limit. At a place where two repeaters in a row did not shrink the load behind them, it gave the segment up: the strongest buffer drives its own input pin and the wire in front of it no better than the driver does. The net keeps its violation. The message gives the count of such segments, the first net and the figures of the first: the drive slew of a repeater pin and the slew budget of the segment. Raise the limit of the net, or use a stronger buffer in `opt.buffers`. Severity: warning.",
+    },
+    CodeInfo {
+        code: DRV_LIMIT_BELOW_BUFFER,
+        summary: "a design-rule limit is below what a buffer meets",
+        explanation: "A load pin of a net has a transition limit below the best slew any buffer of the list gives at that load, or a driver has a capacitance limit below the smallest input capacitance of a buffer. No repeater can bring such a net within its limit. The repair still sizes the driver and buffers the net as far as the limits allow. The message gives the count of such limits, the first net, its limit and the least a buffer gives. Check the constraints and the library limits of the net. Severity: warning.",
+    },
+    CodeInfo {
+        code: DRV_SUMMARY,
+        summary: "design-rule repair summary",
+        explanation: "The summary of the design-rule repair: the nets it repaired, the buffers it inserted, the drivers it resized, the nets it left with a violation, by reason (a net with a module boundary, a marked object, a repeater that could not be made), and the violations of slew, capacitance and fanout by the timer before and after. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -780,6 +802,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 99);
+        assert_eq!(CODES.len(), 102);
     }
 }

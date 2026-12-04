@@ -163,7 +163,7 @@ impl SearchCfg<'_> {
 
 /// The buffers of `ids` the moves use (`findBuffers`): the usable library list, or the list the
 /// user gave, pruned by [`super::bufsel::find_buffers`].
-fn pruned_buffers(
+pub(super) fn pruned_buffers(
     tm: &sc_timing::Timer,
     libs: &sc_db::LibSet,
     calc: &sc_timing::stage::StageCalc<'_>,
@@ -325,25 +325,26 @@ impl<'a> Search<'a> {
             None
         };
         let margin = TNS_SCALE.to_fixed(cfg.margin_ps()).unwrap_or(0);
-        let (start_fig, start_bins, tgt, pruned) = with_ready(&mut timing, db, env, &cfg, |tr| {
-            let (fig, _) = tr.slack_figures(cfg.margin_ps())?;
-            let zero = if cfg.margin_fs == 0 {
-                fig
-            } else {
-                tr.slack_figures(0.0)?.0
-            };
-            let snap = db.snapshot();
-            let (tgt, pruned) = match snap.design.libs.as_deref() {
-                Some(libs) => {
-                    let calc = tr.stage()?;
-                    let pruned = pruned_buffers(tr.timer(), libs, &calc, cfg.buffers);
-                    let t = calc.target_slews(&pruned, TARGET_LOAD_FACTOR);
-                    (t, pruned)
-                }
-                None => ([0.0; 2], Vec::new()),
-            };
-            Ok((zero, tr.slack_bins(El::Late), tgt, pruned))
-        })?;
+        let (start_fig, start_bins, tgt, pruned) =
+            with_ready(&mut timing, db, env, cfg.rules, |tr| {
+                let (fig, _) = tr.slack_figures(cfg.margin_ps())?;
+                let zero = if cfg.margin_fs == 0 {
+                    fig
+                } else {
+                    tr.slack_figures(0.0)?.0
+                };
+                let snap = db.snapshot();
+                let (tgt, pruned) = match snap.design.libs.as_deref() {
+                    Some(libs) => {
+                        let calc = tr.stage()?;
+                        let pruned = pruned_buffers(tr.timer(), libs, &calc, cfg.buffers);
+                        let t = calc.target_slews(&pruned, TARGET_LOAD_FACTOR);
+                        (t, pruned)
+                    }
+                    None => ([0.0; 2], Vec::new()),
+                };
+                Ok((zero, tr.slack_bins(El::Late), tgt, pruned))
+            })?;
         let vt = {
             let snap = db.snapshot();
             snap.design
@@ -433,7 +434,7 @@ impl<'a> Search<'a> {
     }
 
     fn figures_now(&mut self) -> Result<(Fig, (Option<i64>, i64)), Diagnostic> {
-        let f = with_ready(&mut self.timing, self.db, self.env, &self.cfg, |tr| {
+        let f = with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |tr| {
             let (w, t) = tr.wns_tns_fixed(El::Late)?;
             Ok(Fig {
                 wns: w,
@@ -448,7 +449,7 @@ impl<'a> Search<'a> {
     /// index.
     fn violating(&mut self) -> Result<Vec<(u32, usize)>, Diagnostic> {
         let margin_ps = self.cfg.margin_ps();
-        with_ready(&mut self.timing, self.db, self.env, &self.cfg, |tr| {
+        with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |tr| {
             let t = tr.timer();
             let key = |ei: usize| {
                 t.endpoints()
@@ -466,7 +467,7 @@ impl<'a> Search<'a> {
     fn refresh(&mut self, st: &mut Endpoint) -> Result<(), Diagnostic> {
         let (key, hint) = (st.key, st.hint);
         let (ei, slack, worst) =
-            with_ready(&mut self.timing, self.db, self.env, &self.cfg, |tr| {
+            with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |tr| {
                 let ei = resolve(tr, key, hint);
                 let s = ei
                     .and_then(|e| tr.endpoint_slack(e, El::Late))
@@ -484,7 +485,7 @@ impl<'a> Search<'a> {
 
     /// The endpoint with the worst slack: its key and index.
     fn worst_endpoint(&mut self) -> Result<Option<(u32, usize)>, Diagnostic> {
-        with_ready(&mut self.timing, self.db, self.env, &self.cfg, |tr| {
+        with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |tr| {
             let Some(w) = tr.wns_tns_fixed(El::Late)?.0 else {
                 return Ok(None);
             };
@@ -1301,7 +1302,9 @@ impl<'a> Search<'a> {
         }
         let _sync = live.phase("sync");
         self.syncs += 1;
-        with_ready(&mut self.timing, self.db, self.env, &self.cfg, |_| Ok(()))?;
+        with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |_| {
+            Ok(())
+        })?;
         self.timing.record(
             self.env,
             &format!("{}.sync", self.cfg.label),
@@ -1316,7 +1319,7 @@ impl<'a> Search<'a> {
     /// The errors of the last read of the timer.
     fn finish(mut self) -> Result<(StepReport, Changes), Diagnostic> {
         self.accept()?;
-        let fig = with_ready(&mut self.timing, self.db, self.env, &self.cfg, |tr| {
+        let fig = with_ready(&mut self.timing, self.db, self.env, self.cfg.rules, |tr| {
             let (f, _) = tr.slack_figures(self.cfg.margin_ps())?;
             if self.cfg.margin_fs == 0 {
                 Ok(f)
@@ -1568,16 +1571,16 @@ fn resolve(tr: &TimingReady<'_>, key: u32, hint: usize) -> Option<usize> {
 }
 
 /// Runs `f` on the read view of the timer at the latest state of `db`.
-fn with_ready<T>(
+pub(super) fn with_ready<T>(
     timing: &mut Lease<Timing>,
     db: &Db,
     env: &mut Env,
-    cfg: &SearchCfg<'_>,
+    rules: Rules,
     f: impl FnOnce(&TimingReady<'_>) -> Result<T, Diagnostic>,
 ) -> Result<T, Diagnostic> {
     let snap = db.snapshot();
     let at = DesignPlacement::of(db.id(), &snap);
-    let (view, notes) = timing.placed(db, &at, cfg.rules, &env.job)?;
+    let (view, notes) = timing.placed(db, &at, rules, &env.job)?;
     for n in notes {
         env.emit(n);
     }

@@ -55,6 +55,8 @@ struct Cx<'a> {
     lost: Vec<Item>,
     limit: usize,
     unit: i64,
+    /// Test fault: the loads are grouped in their order, with no bisection of their box.
+    flat: bool,
 }
 
 impl Cx<'_> {
@@ -69,6 +71,21 @@ impl Cx<'_> {
     /// the lower part.
     fn subdivide(&self, r: &mut Region) {
         if r.pins.len() <= self.limit || r.x1 - r.x0 <= self.unit || r.y1 - r.y0 <= self.unit {
+            return;
+        }
+        if self.flat {
+            // The fault: parts of `limit` loads in the order of the caller.
+            let pins = std::mem::take(&mut r.pins);
+            for c in pins.chunks(self.limit) {
+                r.parts.push(Region {
+                    x0: r.x0,
+                    y0: r.y0,
+                    x1: r.x1,
+                    y1: r.y1,
+                    pins: c.to_vec(),
+                    parts: Vec::new(),
+                });
+            }
             return;
         }
         let (xm, ym) = (i64::midpoint(r.x0, r.x1), i64::midpoint(r.y0, r.y1));
@@ -176,6 +193,20 @@ pub fn plan(
     loads: &[Point],
     limit: usize,
     unit: i64,
+    place: impl FnMut(&Repeater) -> bool,
+) -> Fanout {
+    plan_with(drvr, loads, limit, unit, false, place)
+}
+
+/// [`plan`] with the test fault `flat`: the loads are grouped in the order of the caller, with no
+/// bisection of their box.
+#[must_use]
+pub fn plan_with(
+    drvr: Point,
+    loads: &[Point],
+    limit: usize,
+    unit: i64,
+    flat: bool,
     mut place: impl FnMut(&Repeater) -> bool,
 ) -> Fanout {
     let all: Vec<Item> = (0..loads.len()).map(Item::Load).collect();
@@ -202,6 +233,7 @@ pub fn plan(
         lost: Vec::new(),
         limit,
         unit,
+        flat,
     };
     cx.subdivide(&mut root);
     cx.make(&mut root, &mut place);

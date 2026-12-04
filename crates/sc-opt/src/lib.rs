@@ -47,10 +47,12 @@ pub mod verify;
 pub use buffers::{site_widths, usable_buffers, width_in_sites};
 pub use codes::CODES;
 pub use edit::{Applied, apply, buffer_pins};
+pub use engine::drv::RepairDesign;
 pub use guard::{Blocked, Fix, Guard, Object};
 pub use hier_state::{Commit, HierState};
 pub use knobs::{
-    OptBufferKnobs, OptKnobs, OptRebufferKnobs, OptRemapTimingKnobs, OptRepairTimingKnobs,
+    OptBufferKnobs, OptKnobs, OptRebufferKnobs, OptRemapTimingKnobs, OptRepairDesignKnobs,
+    OptRepairTimingKnobs,
 };
 pub use names::Names;
 pub use plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch, ResizePlan};

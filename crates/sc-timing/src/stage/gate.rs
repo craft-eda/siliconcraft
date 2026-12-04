@@ -101,6 +101,41 @@ impl StageCalc<'_> {
             .reduce(f64::max)
     }
 
+    /// The output slew in ps of every arc of `cell` (no timing check, every output pin) at the
+    /// load `load_ff`: each arc reads the slew `in_slew_ps(from_pin)` of its input pin, per input
+    /// edge (index 0 rise, 1 fall); an arc whose input has no slew (NaN) is left out
+    /// (`checkDriverArcSlew` of the published resizer).
+    #[must_use]
+    pub fn arc_slews_ps(
+        &self,
+        cell: LibCellId,
+        in_slew_ps: impl Fn(u16) -> [f64; 2],
+        load_ff: f64,
+    ) -> Vec<f64> {
+        let c = calc(self.mode);
+        let n_pins = if (cell.raw() as usize) < self.lib.cells.len() {
+            self.lib.pins_of(cell).len()
+        } else {
+            0
+        };
+        let mut out = Vec::new();
+        for out_pin in 0..n_pins {
+            let Ok(out_pin) = u16::try_from(out_pin) else {
+                break;
+            };
+            for (a, i, o) in self.gate_arcs(cell, out_pin, None) {
+                let slew = in_slew_ps(a.from_pin)[i.idx()];
+                if slew.is_nan() {
+                    continue;
+                }
+                if let Some(r) = c.arc(self.lib, a, slew, load_ff, o) {
+                    out.push(r.slew);
+                }
+            }
+        }
+        out
+    }
+
     /// The delay in ps of the arcs of `cell` from `from_pin` into `out_pin` for the input edge
     /// `in_rf` and the output edge `out_rf` at slew 0 and load 0 (the intrinsic delay of the
     /// arc); the largest over the arcs with different conditions. `None` for no such arc.

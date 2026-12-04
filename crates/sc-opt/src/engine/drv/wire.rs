@@ -58,6 +58,18 @@ pub struct Env {
     pub max_length: i64,
     /// The margin of the slew limits in percent.
     pub slew_margin_pct: f64,
+    /// The test faults of the walk, read once by the caller (a fault belongs to the thread that
+    /// armed it, and the walk runs on pool threads).
+    pub faults: Faults,
+}
+
+/// The test faults of the walk (`hooks::Fault`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Faults {
+    /// A junction puts the repeater in front of the other branch.
+    pub junction_other: bool,
+    /// A split wire has no margin for the offset of the pin and the legaliser.
+    pub no_length_margin: bool,
 }
 
 /// What a node reports upward.
@@ -179,6 +191,20 @@ struct Walk<'a> {
     maker: &'a mut dyn Maker,
     reps: Vec<Rep>,
     stalls: Vec<Stall>,
+}
+
+/// The share of a split wire the repeater distance keeps (no margin under the test fault).
+fn length_keep(env: &Env) -> f64 {
+    if env.faults.no_length_margin {
+        1.0
+    } else {
+        1.0 - LENGTH_MARGIN
+    }
+}
+
+/// `c`, or its opposite under the test fault `flip`.
+fn pick(c: bool, flip: bool) -> bool {
+    if flip { !c } else { c }
 }
 
 /// A length from a float, cut at the unit as `metersToDbu` does; saturating, 0 for no number.
@@ -306,7 +332,7 @@ impl Walk<'_> {
             let buf_dist = if split >= length {
                 length as f64
             } else {
-                split as f64 * (1.0 - LENGTH_MARGIN)
+                split as f64 * length_keep(&env)
             };
             let prev_cap = ref_cap;
             let zero_advance = buf_dist < 1.0;
@@ -386,7 +412,7 @@ impl Walk<'_> {
             let slack_l = self.margined(l.max_slew) - env.r_drvr * l.cap * k;
             let slack_r = self.margined(r.max_slew) - env.r_drvr * r.cap * k;
             // The branch with the smaller slack.
-            if slack_l < slack_r {
+            if pick(slack_l < slack_r, env.faults.junction_other) {
                 rep_l = true;
             } else {
                 rep_r = true;
@@ -395,7 +421,7 @@ impl Walk<'_> {
         }
         if l.cap + r.cap > env.max_cap {
             // The branch with more capacitance.
-            if l.cap > r.cap {
+            if pick(l.cap > r.cap, env.faults.junction_other) {
                 rep_l = true;
             } else {
                 rep_r = true;
@@ -404,7 +430,7 @@ impl Walk<'_> {
         }
         if env.max_length > 0 && l.wire_len + r.wire_len > env.max_length {
             // The longer branch.
-            if l.wire_len > r.wire_len {
+            if pick(l.wire_len > r.wire_len, env.faults.junction_other) {
                 rep_l = true;
             } else {
                 rep_r = true;
@@ -503,6 +529,7 @@ mod tests {
             max_cap: f64::INFINITY,
             max_length: 0,
             slew_margin_pct: 0.0,
+            faults: Faults::default(),
         }
     }
 

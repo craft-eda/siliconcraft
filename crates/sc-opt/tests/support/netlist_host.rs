@@ -1,0 +1,215 @@
+//! The host of the netlist cases (`.sn`) of the passes of this crate: it reads the netlist
+//! text, runs the pass `repair_design` on it through the runner of `sc-pass`
+//! (`run_pass`, the way a pipeline runs a pass) and prints the result with the diagnostics.
+//!
+//! The `RUN:` line is `repair_design [<knob>=<value> ...] [serial] [legalize] [twice] [threads=<n>]`:
+//! `serial` runs one net per wave, `legalize` places the new cells, `twice` runs the pass again on its own result and prints the notes of the second run, `threads` is the pool size
+//! (default 1). `run.self_check` is on.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+
+use std::fmt::Write as _;
+
+use sc_api::diag::Diagnostic;
+use sc_api::knob::{KnobDef, KnobValue, Knobs as _};
+use sc_db::Db;
+use sc_kernel::Ctx;
+use sc_libbuild::netlist_text::NetlistText;
+use sc_lit::{Case, Failure, Outcome};
+use sc_opt::RepairDesign;
+use sc_opt::hooks::{Fault, arm};
+use sc_pass::{NoCheck, run_pass};
+
+#[path = "../../../sc-cmd-timing/tests/passes_support/function.rs"]
+mod function;
+
+fn failure(d: &Diagnostic) -> Failure {
+    Failure {
+        code: d.code().as_str().to_owned(),
+        message: d.message.clone(),
+        bad_request: false,
+    }
+}
+
+fn bad_request(message: String) -> Failure {
+    Failure {
+        code: String::new(),
+        message,
+        bad_request: true,
+    }
+}
+
+/// The knobs of the crates under test.
+fn knob_defs() -> Vec<KnobDef> {
+    let mut k = Vec::new();
+    k.extend(sc_opt::OptKnobs::defs());
+    k.extend(sc_opt::OptBufferKnobs::defs());
+    k.extend(sc_opt::OptRepairDesignKnobs::defs());
+    k.extend(sc_timing::TimingKnobs::defs());
+    k.extend(sc_timing::WireKnobs::defs());
+    k.extend(sc_timing::HfnKnobs::defs());
+    k.extend(sc_synth::knobs::SynthKnobs::defs());
+    k.extend(sc_synth::MapKnobs::defs());
+    k.extend(sc_check::CheckKnobs::defs());
+    k.extend(sc_sat::SatKnobs::defs());
+    k.push(sc_kernel::backend_knob("sta"));
+    k
+}
+
+fn knob_value(name: &str, default: &KnobValue, text: &str) -> Result<KnobValue, Failure> {
+    let bad = || bad_request(format!("knob `{name}` has no value `{text}`"));
+    Ok(match default {
+        KnobValue::Bool(_) => KnobValue::Bool(text.parse().map_err(|_| bad())?),
+        KnobValue::Int(_) => KnobValue::Int(text.parse().map_err(|_| bad())?),
+        KnobValue::Float(_) => KnobValue::Float(text.parse().map_err(|_| bad())?),
+        KnobValue::Str(_) => KnobValue::Str(text.to_owned()),
+        _ => return Err(bad_request(format!("knob `{name}` is not a scalar"))),
+    })
+}
+
+fn fault_of(name: &str) -> Result<Fault, Failure> {
+    Ok(match name {
+        "drv.no_clamp" => Fault::NoClamp,
+        "drv.resize_largest" => Fault::ResizeLargest,
+        "drv.no_slew_cap" => Fault::NoSlewCap,
+        "drv.fixed_shape" => Fault::FixedShape,
+        "drv.junction_other" => Fault::JunctionOther,
+        "drv.region_flat" => Fault::RegionFlat,
+        "drv.no_length_margin" => Fault::NoLengthMargin,
+        _ => return Err(bad_request(format!("no fault `{name}`"))),
+    })
+}
+
+/// Runs the pass on `text` with the options of the `RUN:` line; the printed netlist and the
+/// diagnostics, with the database after.
+fn execute(
+    run: &str,
+    text: &mut NetlistText,
+    fault: Option<Fault>,
+) -> Result<Vec<Diagnostic>, Failure> {
+    let mut words = run.split_whitespace();
+    if words.next() != Some("repair_design") {
+        return Err(bad_request(format!("no pass in `{run}`")));
+    }
+    let defs = knob_defs();
+    let mut ctx = Ctx::new(std::mem::replace(text.db_mut(), Db::new()));
+    for d in &defs {
+        ctx.env.knobs.insert(d.name.clone(), d.default.clone());
+    }
+    ctx.env
+        .knobs
+        .insert("run.self_check".to_owned(), KnobValue::Bool(true));
+    ctx.env.knobs.insert(
+        "timing.wire".to_owned(),
+        KnobValue::Str("steiner".to_owned()),
+    );
+    ctx.env.knobs.insert(
+        "timing.delay_calc".to_owned(),
+        KnobValue::Str("correlate".to_owned()),
+    );
+    if let Some((r, c)) = text.wire_rc() {
+        ctx.env
+            .knobs
+            .insert("wire.signal_r_kohm_per_um".to_owned(), KnobValue::Float(r));
+        ctx.env
+            .knobs
+            .insert("wire.signal_c_ff_per_um".to_owned(), KnobValue::Float(c));
+    }
+    let (mut serial, mut legalize, mut threads, mut twice) = (false, false, 1_usize, false);
+    for w in words {
+        match w.split_once('=') {
+            None if w == "serial" => serial = true,
+            None if w == "legalize" => legalize = true,
+            None if w == "twice" => twice = true,
+            Some(("threads", n)) => {
+                threads = n
+                    .parse()
+                    .map_err(|_| bad_request(format!("threads `{n}`")))?;
+            }
+            Some((k, v)) => {
+                let def = defs
+                    .iter()
+                    .find(|d| d.name == k)
+                    .ok_or_else(|| bad_request(format!("no knob `{k}`")))?;
+                ctx.env
+                    .knobs
+                    .insert(k.to_owned(), knob_value(k, &def.default, v)?);
+            }
+            None => return Err(bad_request(format!("no option `{w}`"))),
+        }
+    }
+    let mut pass =
+        RepairDesign::from_knobs(&ctx.db, &ctx.env.knobs, legalize).map_err(|d| failure(&d))?;
+    pass.serial = serial;
+    let r = sc_kernel::run_at(threads, || {
+        let _armed = fault.map(arm);
+        let mut r = sc_synth::with_subject(&mut ctx.db, |s| {
+            run_pass(&mut ctx.env, &mut pass, s, &NoCheck)
+        });
+        if twice && r.is_ok() {
+            // The notes of the first run are dropped: the case reads the second.
+            let _ = ctx.env.events.take_sorted();
+            r = sc_synth::with_subject(&mut ctx.db, |s| {
+                run_pass(&mut ctx.env, &mut pass, s, &NoCheck)
+            });
+        }
+        (r, ctx)
+    })
+    .map_err(|d| failure(&d))?;
+    let (r, mut ctx) = r;
+    let diags: Vec<Diagnostic> = ctx
+        .env
+        .events
+        .take_sorted()
+        .0
+        .into_iter()
+        .map(|(_, _, d)| d)
+        .collect();
+    *text.db_mut() = std::mem::replace(&mut ctx.db, Db::new());
+    match r {
+        Ok(_) => Ok(diags),
+        Err(d) => Err(failure(&d)),
+    }
+}
+
+/// The case `case` of the file `path` under the fault `fault`.
+pub(crate) fn run_netlist(
+    path: &str,
+    base: &std::path::Path,
+    case: &Case,
+    fault: Option<&str>,
+) -> Result<Outcome, Failure> {
+    let fault = fault.map(fault_of).transpose()?;
+    let read = || {
+        NetlistText::read(&case.input, path, base).map_err(|ds| {
+            ds.iter()
+                .find(|d| d.severity() == sc_api::diag::Severity::Error)
+                .map_or_else(|| bad_request("the text does not read".to_owned()), failure)
+        })
+    };
+    let before = read()?;
+    let mut text = read()?;
+    let diags = execute(&case.run, &mut text, fault)?;
+    let mut printed = text.print().map_err(|d| failure(&d))?;
+    for d in &diags {
+        let _ = writeln!(printed, "// diag {}: {}", d.code().as_str(), d.message);
+    }
+    let function =
+        function::same_function(&before.db().snapshot().design, &text.db().snapshot().design);
+    Ok(Outcome {
+        printed,
+        function,
+        reference: Ok(()),
+    })
+}
+
+/// The printed text of a run on `text` at `threads` threads, for the identity test.
+pub(crate) fn print_at(run: &str, case_input: &str, path: &str, base: &std::path::Path) -> String {
+    let mut text = NetlistText::read(case_input, path, base).unwrap();
+    let diags = execute(run, &mut text, None).unwrap();
+    let mut printed = text.print().unwrap();
+    for d in &diags {
+        let _ = writeln!(printed, "// diag {}: {}", d.code().as_str(), d.message);
+    }
+    printed
+}

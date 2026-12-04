@@ -19,10 +19,17 @@ mod datapath_host_codes;
 mod edit;
 mod expose;
 mod hier_patch;
+#[path = "../support/netlist_host.rs"]
+#[allow(
+    dead_code,
+    reason = "the pass cases use the printed result and the function check; the thread test the printed text"
+)]
+mod netlist_host;
 mod oracle;
 mod punch;
 mod rebuffer;
 mod remove;
+mod repair_design_threads;
 mod segment;
 mod setup;
 mod tree;

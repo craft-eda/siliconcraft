@@ -28,10 +28,8 @@ use super::buftree::{Asym, Drv, Env, LoadIn, MARGIN_PCT, Net, Size, check_tree, 
 use super::elmore::{margined, shape_factor, slew_load_limit};
 use super::family::Edit;
 use super::moves::{MoveEnv, Target};
-use super::read::Extra;
 use crate::buffers::Buf;
 use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove};
-use crate::setup::Stage;
 
 /// The fanout below which a net is buffered (`kRebufferMaxFanout`).
 pub const MAX_FANOUT: usize = 20;
@@ -306,16 +304,16 @@ pub fn generate(
     let mut bufs = Vec::new();
     let mut top = Vec::new();
     best.collect(&mut bufs, &mut top);
-    Ok(plan(env, s, t.extra, &bufs, &sizes.cells).map(Edit::Insert))
+    Ok(plan(env.design, s.net, &t.extra.sink_pins, &bufs, &sizes.cells).map(Edit::Insert))
 }
 
 /// The plan of the buffers of a result: a new net behind each buffer, the loads it drives moved
 /// to it. `None` for no buffer, or a load that is no pin of the module of the net.
 #[must_use]
 pub fn plan(
-    env: &MoveEnv<'_>,
-    stage: &Stage,
-    extra: &Extra,
+    design: &sc_db::Design,
+    net: sc_core::id::NetId,
+    sink_pins: &[Option<sc_core::id::PinId>],
     bufs: &[super::buftree::BufferOut],
     cells: &[LibCellId],
 ) -> Option<BufferPlan> {
@@ -323,8 +321,7 @@ pub fn plan(
     if bufs.is_empty() {
         return None;
     }
-    let design = env.design;
-    let module = *design.nets.parent.get(stage.net.raw());
+    let module = *design.nets.parent.get(net.raw());
     let mut parent: Vec<Option<usize>> = vec![None; bufs.len()];
     for (j, b) in bufs.iter().enumerate() {
         for it in &b.items {
@@ -337,9 +334,9 @@ pub fn plan(
     for (j, b) in bufs.iter().enumerate() {
         for it in &b.items {
             if let Item::Load(k) = *it {
-                let pin = (*extra.sink_pins.get(k)?)?;
+                let pin = (*sink_pins.get(k)?)?;
                 let inst = *design.pins.inst.get(pin.raw());
-                if *design.pins.net.get(pin.raw()) != Some(stage.net)
+                if *design.pins.net.get(pin.raw()) != Some(net)
                     || *design.insts.parent.get(inst.raw()) != module
                 {
                     return None;
@@ -358,14 +355,14 @@ pub fn plan(
             module,
             cell: cells[b.size],
             at: b.at,
-            input: parent[j].map_or(NetRef::Existing(stage.net), |p| {
+            input: parent[j].map_or(NetRef::Existing(net), |p| {
                 NetRef::New(u32::try_from(p).unwrap_or(0))
             }),
             output: NetRef::New(u32::try_from(j).unwrap_or(0)),
         })
         .collect();
     Some(BufferPlan {
-        net: Some(stage.net),
+        net: Some(net),
         nets: vec![module; bufs.len()],
         buffers,
         moves,

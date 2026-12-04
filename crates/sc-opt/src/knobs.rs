@@ -79,6 +79,15 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
+    /// Knobs of the design-rule repair `repair_design`.
+    pub struct OptRepairDesignKnobs in "opt.repair_design" {
+        /// The longest wire in um from a driver or a repeater to a load; a longer one gets
+        /// repeaters. 0 sets none.
+        max_wire_length_um: f64 = 0.0, range(0.0, 1.0e9), proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
     /// Knobs of `opt.repair_timing`.
     pub struct OptRepairTimingKnobs in "opt.repair_timing" {
         /// Endpoints with a setup slack below this value in ps are violating: every setup repair
