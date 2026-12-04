@@ -14,6 +14,7 @@
 mod buffer;
 mod buffer_rows;
 mod drc_view;
+mod optimize;
 mod place_changed;
 pub mod predict;
 mod rebuffer;
@@ -135,6 +136,7 @@ pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 
     reg.add_knobs(sc_opt::OptKnobs::defs());
     reg.add_knobs(sc_opt::OptBufferKnobs::defs());
+    reg.add_knobs(sc_opt::OptRepairDesignKnobs::defs());
     reg.add_knobs(sc_opt::OptRepairTimingKnobs::defs());
     reg.add_knobs(sc_opt::OptRemapTimingKnobs::defs());
     reg.add_knobs(sc_opt::OptRebufferKnobs::defs());
@@ -142,5 +144,6 @@ pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     remove::add(reg);
     rebuffer::add(reg);
     timing_repair::add(reg);
+    optimize::add(reg);
     remap_timing::add(reg);
 }

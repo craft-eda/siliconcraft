@@ -1,0 +1,407 @@
+//! `optimize`: the one optimisation command. It picks, for a flow stage, which passes run
+//! and in which order: design rules, setup, hold, recovery. Every optimisation stays its own
+//! pass (`sc_opt::RepairDesign`, the setup search `sc_opt::engine::Optimize`); this file is the
+//! order and the report. A phase with no pass yet is a warning (`OPT0131`), never a silent
+//! skip.
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_kernel::Ctx;
+use sc_opt::RepairDesign;
+use sc_opt::codes::{PHASE_NO_PASS, PHASES_EMPTY};
+use sc_opt::engine::drv::{Counts, DrvOutcome};
+use sc_opt::hooks::{Fault, armed};
+use sc_pass::{NoCheck, run_pass};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::buffer::undo_commits;
+use crate::timing_repair::{RepairTimingOut, RepairTimingParams};
+
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+    reg.add(Box::new(OptimizeCmd));
+}
+
+/// The flow stage whose preset of phases runs when `phases` is not given. Every stage runs
+/// `design_rules` and `setup`; no preset names `hold` or `recovery`, which have no pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Stage {
+    /// On the placement, before the clock tree: design rules, then setup.
+    #[default]
+    Placed,
+    /// After the clock tree is built.
+    PostCts,
+    /// The last step before routing.
+    Final,
+}
+
+/// One phase of the optimisation, in the order they run.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Phase {
+    /// Slew, capacitance, fanout and length violations: the pass `repair_design`.
+    DesignRules,
+    /// Setup violations: the legacy setup search of the engine.
+    Setup,
+    /// Hold violations. No pass yet.
+    Hold,
+    /// Area and power recovery. No pass yet.
+    Recovery,
+}
+
+impl Phase {
+    fn name(self) -> &'static str {
+        match self {
+            Phase::DesignRules => "design_rules",
+            Phase::Setup => "setup",
+            Phase::Hold => "hold",
+            Phase::Recovery => "recovery",
+        }
+    }
+}
+
+impl Stage {
+    /// The phases of the preset: only phases that have a pass.
+    fn preset(self) -> &'static [Phase] {
+        match self {
+            Stage::Placed | Stage::PostCts | Stage::Final => &[Phase::DesignRules, Phase::Setup],
+        }
+    }
+}
+
+/// The parameters of `optimize`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OptimizeParams {
+    /// The flow stage: its preset names the phases that run when `phases` is not given. Every
+    /// stage runs `design_rules` and `setup`; no preset names `hold` or `recovery`, which have
+    /// no pass.
+    #[serde(default)]
+    pub stage: Stage,
+    /// The phases to run, instead of the preset of `stage`. They always run in the order
+    /// `design_rules`, `setup`, `hold`, `recovery`, whatever the order given; a phase given
+    /// twice runs once. An empty list is `OPT0132`. `hold` and `recovery` have no pass yet and
+    /// give `OPT0131`.
+    #[serde(default)]
+    pub phases: Option<Vec<Phase>>,
+    /// Place the cells each pass inserted or resized, as `legalize_changed` of
+    /// `opt.repair_design` and `opt.repair_timing`. Not given or false: they stay where they
+    /// are, for a later `place.legalize`.
+    #[serde(default)]
+    pub legalize_changed: bool,
+}
+
+/// The violations of the three classes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub(crate) struct DrvCounts {
+    /// Pins over their slew limit.
+    pub slew: u64,
+    /// Drivers over their capacitance limit.
+    pub cap: u64,
+    /// Drivers over their fanout limit.
+    pub fanout: u64,
+}
+
+/// What the design-rule phase did.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub(crate) struct DesignRulesOut {
+    /// The violations at the start.
+    pub start: DrvCounts,
+    /// The violations at the end.
+    pub end: DrvCounts,
+    /// The nets that got an edit.
+    pub nets: u64,
+    /// The buffers inserted.
+    pub buffers: u64,
+    /// The drivers resized.
+    pub resizes: u64,
+    /// The levels of the timing graph walked.
+    pub levels: u64,
+    /// The waves that made an edit (each one syncs the timer once).
+    pub syncs: u64,
+    /// The segments the walk gave up.
+    pub stalls: u64,
+    /// The limits below what the strongest buffer meets.
+    pub below: u64,
+    /// The nets left for a load in another module of the net.
+    pub left_module: u64,
+    /// The nets left for a marked object.
+    pub left_guard: u64,
+}
+
+/// What one phase did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct PhaseOut {
+    /// The phase.
+    pub phase: Phase,
+    /// Whether a pass ran. `false` for a phase with no pass yet (`OPT0131`).
+    pub ran: bool,
+    /// The design-rule phase.
+    pub design_rules: Option<DesignRulesOut>,
+    /// The setup phase, as `opt.repair_timing` reports it.
+    pub setup: Option<RepairTimingOut>,
+}
+
+/// The output of `optimize`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct OptimizeOut {
+    /// The stage.
+    pub stage: Stage,
+    /// The phases in the order they ran.
+    pub phases: Vec<PhaseOut>,
+}
+
+fn counts(c: Counts) -> DrvCounts {
+    DrvCounts {
+        slew: c.slew,
+        cap: c.cap,
+        fanout: c.fanout,
+    }
+}
+
+fn design_rules_out(o: &DrvOutcome) -> DesignRulesOut {
+    DesignRulesOut {
+        start: counts(o.start),
+        end: counts(o.end),
+        nets: o.nets,
+        buffers: o.buffers,
+        resizes: o.resizes,
+        levels: o.levels,
+        syncs: o.syncs,
+        stalls: o.stalls,
+        below: o.below,
+        left_module: o.left_module,
+        left_guard: o.left_guard,
+    }
+}
+
+/// The phases to run, in order, once each.
+fn plan(p: &OptimizeParams) -> Result<Vec<Phase>, Diagnostic> {
+    let mut v: Vec<Phase> = p
+        .phases
+        .clone()
+        .unwrap_or_else(|| p.stage.preset().to_vec());
+    if v.is_empty() {
+        return Err(Diagnostic::new(
+            PHASES_EMPTY,
+            "`phases` is empty: name at least one of design_rules, setup, hold and recovery, or leave it out for the preset of `stage`",
+        ));
+    }
+    v.sort();
+    v.dedup();
+    if armed(Fault::ReversePhases) {
+        v.reverse();
+    }
+    Ok(v)
+}
+
+struct OptimizeCmd;
+
+impl Command<Ctx> for OptimizeCmd {
+    type Params = OptimizeParams;
+    type Output = OptimizeOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "optimize",
+            "Optimise the placed design for its flow stage: design rules, then setup, then hold and recovery, each its own pass",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[
+                "opt",
+                "opt.buffer",
+                "opt.repair_design",
+                "opt.repair_timing",
+                "synth",
+                "run.self_check",
+                "timing",
+                "wire",
+                "kernel.backend.sta",
+            ],
+            &[],
+        )
+        .with_description(
+            "The one optimisation command of the placed flow. It only picks, for a flow stage, which passes run and in which order; each phase is its own pass and its own result. The phases run in a fixed order: `design_rules`, `setup`, `hold`, `recovery`. `stage` gives a preset of the phases that have a pass: every stage runs design rules and setup, and no preset names hold or recovery, which have no pass. `phases` names the phases instead; an empty list is `OPT0132`.\n\n\
+            `design_rules` runs the pass `repair_design`: the slew, capacitance, fanout and (with `opt.repair_design.max_wire_length_um`) length violations are repaired from the outputs to the inputs by fanout repeaters, driver resizes and buffers on the Steiner tree of each net, as the published resizer does. `setup` runs the legacy setup search of the engine on the committed placement, as `opt.repair_timing` does in its setup mode (margin `opt.repair_timing.setup_margin`). Both need a placed, uniquified design and constraints; the timer reads the knobs `timing.*` and `wire.*` as they are set.\n\n\
+            `hold` and `recovery` have no pass yet, so no preset names them; when `phases` names one, the command says so with `OPT0131` and goes on with the other phases. The output has one entry per phase, with the figures of the pass that ran. Each phase opens its own phase of the live view (`design_rules`, `setup`), with the `repair` phase of its pass inside. A failed or cancelled run takes back the commits of every phase, so the design is as it was before the command.",
+        )
+        .with_examples(const { &[Example::flow(
+            "Repair the design rules and the setup slack of a small placed design",
+            r#"[knobs]
+"timing.wire" = "steiner"
+"timing.hfn.threshold" = 2
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/flat.sdc"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
+
+[[step]]
+path = "global"
+command = "place.global"
+params = { init = "center" }
+
+[[step]]
+path = "optimize"
+command = "optimize"
+params = {}
+"#,
+        )] })
+        .with_see_also(&["opt.repair_design", "opt.repair_timing", "place.legalize", "timing.report"])
+        .with_analyses(&["timing"])
+        .with_diagnostics(&[
+            "OPT0003", "OPT0004", "OPT0025", "OPT0026", "OPT0027", "OPT0044", "OPT0090",
+            "OPT0091", "APP1426", "OPT0117", "OPT0119", "OPT0123", "OPT0125", "OPT0126",
+            "OPT0127", "OPT0128", "OPT0129", "OPT0130", "OPT0131", "OPT0132", "KRN0002", "KRN0003",
+        ])
+        .with_phases(&[])
+        .with_optional_phases(&[
+            "design_rules", "setup", "repair", "build", "timing", "update", "paths", "stages",
+            "rewrite", "resolve", "edit", "sync", "undo", "legalize",
+        ])
+        .with_progress(&[("repair", "rounds")])
+        .with_cancellable(true)
+        .with_undoable(true)
+        .with_facts(
+            &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Placed],
+            &[],
+            &[Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
+        )
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: OptimizeParams) -> Result<OptimizeOut, Diagnostic> {
+        sc_timing::ctx::note_first_scenario(ctx, "optimize");
+        let phases = plan(&p)?;
+        let start = ctx.db.history().len();
+        match run_phases(ctx, &p, &phases) {
+            Ok(o) => Ok(o),
+            Err(e) => {
+                // The phases that finished stay committed in the journal: take them all back.
+                let n = ctx.db.history().len().saturating_sub(start);
+                Err(undo_commits(ctx, u32::try_from(n).unwrap_or(u32::MAX), e))
+            }
+        }
+    }
+}
+
+/// The phases in order. A phase that fails leaves its own edits undone (the pass restores the
+/// netlist); the caller takes back the commits of the phases before it.
+fn run_phases(
+    ctx: &mut Ctx,
+    p: &OptimizeParams,
+    phases: &[Phase],
+) -> Result<OptimizeOut, Diagnostic> {
+    let mut out = OptimizeOut {
+        stage: p.stage,
+        phases: Vec::new(),
+    };
+    for &phase in phases {
+        let mut o = PhaseOut {
+            phase,
+            ran: true,
+            design_rules: None,
+            setup: None,
+        };
+        match phase {
+            Phase::DesignRules => {
+                let _p = ctx.env.live.phase("design_rules");
+                let mut pass =
+                    RepairDesign::from_knobs(&ctx.db, &ctx.env.knobs, p.legalize_changed)?;
+                pass.label = "optimize";
+                let env = &mut ctx.env;
+                sc_synth::with_subject(&mut ctx.db, |s| run_pass(env, &mut pass, s, &NoCheck))?;
+                o.design_rules = Some(design_rules_out(&pass.out));
+            }
+            Phase::Setup => {
+                let _p = ctx.env.live.phase("setup");
+                let sp = RepairTimingParams {
+                    legalize_changed: p.legalize_changed,
+                    ..RepairTimingParams::default()
+                };
+                o.setup = Some(crate::timing_repair::setup(ctx, &sp, "optimize")?);
+            }
+            Phase::Hold | Phase::Recovery => {
+                o.ran = false;
+                ctx.env.emit(Diagnostic::new(
+                    PHASE_NO_PASS,
+                    format!(
+                        "the phase `{}` has no pass yet; it changed nothing",
+                        phase.name()
+                    ),
+                ));
+            }
+        }
+        out.phases.push(o);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(p: &OptimizeParams) -> Vec<&'static str> {
+        plan(p).unwrap().into_iter().map(Phase::name).collect()
+    }
+
+    #[test]
+    fn every_preset_names_only_phases_that_have_a_pass() {
+        for stage in [Stage::Placed, Stage::PostCts, Stage::Final] {
+            let p = OptimizeParams {
+                stage,
+                ..OptimizeParams::default()
+            };
+            assert_eq!(names(&p), ["design_rules", "setup"], "{stage:?}");
+        }
+    }
+
+    #[test]
+    fn given_phases_run_once_in_the_fixed_order() {
+        let p = OptimizeParams {
+            phases: Some(vec![Phase::Setup, Phase::DesignRules, Phase::Setup]),
+            ..OptimizeParams::default()
+        };
+        assert_eq!(names(&p), ["design_rules", "setup"]);
+    }
+
+    #[test]
+    fn no_phase_is_refused() {
+        let p = OptimizeParams {
+            phases: Some(Vec::new()),
+            ..OptimizeParams::default()
+        };
+        let e = plan(&p).unwrap_err();
+        assert_eq!(e.code().as_str(), "OPT0132");
+        assert!(e.message.contains("`phases` is empty"), "{}", e.message);
+    }
+
+    #[test]
+    fn unknown_phase_is_refused_with_the_allowed_values() {
+        let e = serde_json::from_value::<OptimizeParams>(serde_json::json!({"phases": ["power"]}))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("unknown variant `power`"), "{e}");
+        for v in ["design_rules", "setup", "hold", "recovery"] {
+            assert!(e.contains(&format!("`{v}`")), "{e}");
+        }
+    }
+}

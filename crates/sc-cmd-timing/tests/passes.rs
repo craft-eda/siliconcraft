@@ -19,7 +19,7 @@
 //!    by a `CHECK` line or by the function check.
 //!
 //! Faults: `repair_design.skip_last_move`, `engine.wns_only`, `engine.skip_restore`,
-//! `engine.reverse_moves` and `engine.gasp_wns_only` (`sc_opt::hooks`) and `remap.corrupt_splices`
+//! `engine.reverse_moves`, `engine.gasp_wns_only` and `optimize.reverse_phases` (`sc_opt::hooks`) and `remap.corrupt_splices`
 //! (`sc_synth::rewrite::Hooks`). `SC_BLESS=1` writes the `CHECK` lines of the current output.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
@@ -144,7 +144,7 @@ fn execute(
     run: &Run<'_>,
     text: &mut NetlistText,
     fault: Option<&str>,
-) -> Result<Vec<Diagnostic>, Failure> {
+) -> Result<(Vec<Diagnostic>, serde_json::Value), Failure> {
     let cmd = reg
         .commands
         .get(run.command)
@@ -190,6 +190,9 @@ fn execute(
             Some("engine.gasp_wns_only") => {
                 Some(sc_opt::hooks::arm(sc_opt::hooks::Fault::GaspWnsOnly))
             }
+            Some("optimize.reverse_phases") => {
+                Some(sc_opt::hooks::arm(sc_opt::hooks::Fault::ReversePhases))
+            }
             _ => None,
         };
         let _synth = (fault.as_deref() == Some("remap.corrupt_splices"))
@@ -209,9 +212,50 @@ fn execute(
         .collect();
     *text.db_mut() = std::mem::replace(&mut ctx.db, Db::new());
     match r {
-        Ok(_) => Ok(diags),
+        Ok(v) => Ok((diags, v)),
         Err(d) => Err(failure(&d)),
     }
+}
+
+/// The figures of the phases of `optimize` as comment lines, so a case checks which phases
+/// ran, in which order, and what each one did.
+fn phase_lines(out: &serde_json::Value) -> String {
+    let mut s = String::new();
+    let get = |v: &serde_json::Value, k: &str| v[k].to_string();
+    for ph in out["phases"].as_array().into_iter().flatten() {
+        let _ = writeln!(
+            s,
+            "// phase {} ran={}",
+            ph["phase"].as_str().unwrap_or("?"),
+            ph["ran"]
+        );
+        let dr = &ph["design_rules"];
+        if !dr.is_null() {
+            let _ = writeln!(
+                s,
+                "// design_rules start={}/{}/{} end={}/{}/{} buffers={} resizes={}",
+                get(&dr["start"], "slew"),
+                get(&dr["start"], "cap"),
+                get(&dr["start"], "fanout"),
+                get(&dr["end"], "slew"),
+                get(&dr["end"], "cap"),
+                get(&dr["end"], "fanout"),
+                get(dr, "buffers"),
+                get(dr, "resizes"),
+            );
+        }
+        let st = &ph["setup"];
+        if !st.is_null() {
+            let _ = writeln!(
+                s,
+                "// setup kept_rounds={} upsized={} stop={}",
+                get(st, "kept_rounds"),
+                get(st, "upsized"),
+                get(st, "stop"),
+            );
+        }
+    }
+    s
 }
 
 fn netlist_run(path: &Utf8Path, case: &Case, fault: Option<&str>) -> Result<Outcome, Failure> {
@@ -224,10 +268,11 @@ fn netlist_run(path: &Utf8Path, case: &Case, fault: Option<&str>) -> Result<Outc
                 | "engine.skip_restore"
                 | "engine.reverse_moves"
                 | "engine.gasp_wns_only"
+                | "optimize.reverse_phases"
         )
     {
         return Err(bad_request(format!(
-            "no fault `{f}`; the faults are repair_design.skip_last_move, remap.corrupt_splices, engine.wns_only, engine.skip_restore, engine.reverse_moves and engine.gasp_wns_only"
+            "no fault `{f}`; the faults are repair_design.skip_last_move, remap.corrupt_splices, engine.wns_only, engine.skip_restore, engine.reverse_moves, engine.gasp_wns_only and optimize.reverse_phases"
         )));
     }
     let base = path.parent().map_or_else(
@@ -245,8 +290,11 @@ fn netlist_run(path: &Utf8Path, case: &Case, fault: Option<&str>) -> Result<Outc
     let mut text = read()?;
     let run = parse_run(&case.run)?;
     let reg = collect();
-    let diags = execute(&reg, &run, &mut text, fault)?;
+    let (diags, output) = execute(&reg, &run, &mut text, fault)?;
     let mut printed = text.print().map_err(|d| failure(&d))?;
+    if run.command == "optimize" {
+        printed.push_str(&phase_lines(&output));
+    }
     for d in &diags {
         let _ = writeln!(printed, "// diag {}: {}", d.code().as_str(), d.message);
     }

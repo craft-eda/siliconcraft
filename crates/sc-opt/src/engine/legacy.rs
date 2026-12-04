@@ -1293,7 +1293,7 @@ impl<'a> Search<'a> {
                 self.db,
                 self.env,
                 &cells,
-                "opt.repair_timing place the cells of a pass",
+                &format!("{} place the cells of a pass", self.cfg.label),
             )?;
             if r.did {
                 // A placement moves no pin: the hierarchy index goes on to its epoch.

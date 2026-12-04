@@ -217,11 +217,13 @@ impl Default for Registry {
 /// `sc_opt::HierState`) come from values that do not cross steps and are not in the list. The
 /// identity check of `bench corpus identity` and the test of a resumed flow leave these metrics
 /// out, and no summary metric of a command may start with one (`APP0056`).
-pub const CROSS_STEP_METRIC_PREFIXES: [&str; 4] = [
+pub const CROSS_STEP_METRIC_PREFIXES: [&str; 6] = [
     "analysis.",
     "opt.buffer.repair.timer.",
     "opt.repair_timing.timer.",
     "opt.repair_timing.sync.",
+    "optimize.timer.",
+    "optimize.sync.",
 ];
 
 /// Whether the metric `name` depends on a value that crosses steps.

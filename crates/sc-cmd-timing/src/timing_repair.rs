@@ -427,7 +427,7 @@ params = {}
             ));
         }
         if p.mode == Mode::Setup {
-            return setup(ctx, &p);
+            return setup(ctx, &p, "opt.repair_timing");
         }
         let mut commits = 0_u32;
         let mut an = sc_kernel::take(&mut ctx.env);
@@ -456,7 +456,11 @@ fn fp_of(f: SlackFigures) -> Fp {
 )]
 /// `opt.repair_timing` in setup mode: the placed WNS phase of the engine (`sc_opt::engine`), on
 /// the committed placement. The step is the pass `optimize` on the netlist of the command.
-fn setup(ctx: &mut Ctx, p: &RepairTimingParams) -> Result<RepairTimingOut, Diagnostic> {
+pub(crate) fn setup(
+    ctx: &mut Ctx,
+    p: &RepairTimingParams,
+    label: &'static str,
+) -> Result<RepairTimingOut, Diagnostic> {
     let ok = OptKnobs::from_values(&ctx.env.knobs)?;
     let bk = OptBufferKnobs::from_values(&ctx.env.knobs)?;
     let rk = OptRepairTimingKnobs::from_values(&ctx.env.knobs)?;
@@ -503,7 +507,7 @@ fn setup(ctx: &mut Ctx, p: &RepairTimingParams) -> Result<RepairTimingOut, Diagn
         buffers: split_ids,
         legalize: p.legalize_changed,
         margin_fs,
-        label: "opt.repair_timing",
+        label,
         out: Outcome::default(),
     };
     let env = &mut ctx.env;
@@ -678,34 +682,34 @@ fn setup(ctx: &mut Ctx, p: &RepairTimingParams) -> Result<RepairTimingOut, Diagn
         let ev = &mut ctx.env.events;
         ev.metric(
             None,
-            "opt.repair_timing.rounds_kept",
+            &format!("{label}.rounds_kept"),
             out.kept_rounds as f64,
         );
         ev.metric(
             None,
-            "opt.repair_timing.rounds_undone",
+            &format!("{label}.rounds_undone"),
             out.undone_rounds as f64,
         );
         ev.metric(
             None,
-            "opt.repair_timing.placements",
+            &format!("{label}.placements"),
             out.placements_tried as f64,
         );
-        ev.metric(None, "opt.repair_timing.upsized", out.upsized as f64);
-        ev.metric(None, "opt.repair_timing.downsized", out.downsized as f64);
-        ev.metric(None, "opt.repair_timing.area_delta_um2", out.area_delta_um2);
+        ev.metric(None, &format!("{label}.upsized"), out.upsized as f64);
+        ev.metric(None, &format!("{label}.downsized"), out.downsized as f64);
+        ev.metric(None, &format!("{label}.area_delta_um2"), out.area_delta_um2);
         if let Some(w) = out.start.setup_wns_ps {
-            ev.metric(None, "opt.repair_timing.start.wns_ps", w);
+            ev.metric(None, &format!("{label}.start.wns_ps"), w);
         }
         ev.metric(
             None,
-            "opt.repair_timing.start.tns_ps",
+            &format!("{label}.start.tns_ps"),
             out.start.setup_tns_ps,
         );
         if let Some(w) = out.end.setup_wns_ps {
-            ev.metric(None, "opt.repair_timing.end.wns_ps", w);
+            ev.metric(None, &format!("{label}.end.wns_ps"), w);
         }
-        ev.metric(None, "opt.repair_timing.end.tns_ps", out.end.setup_tns_ps);
+        ev.metric(None, &format!("{label}.end.tns_ps"), out.end.setup_tns_ps);
     }
     Ok(out)
 }

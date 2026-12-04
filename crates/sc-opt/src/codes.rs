@@ -231,6 +231,10 @@ pub const DRV_NO_PROGRESS: Code = Code::warning("OPT0128");
 pub const DRV_LIMIT_BELOW_BUFFER: Code = Code::warning("OPT0129");
 /// The summary of the design-rule repair.
 pub const DRV_SUMMARY: Code = Code::note("OPT0130");
+/// A phase `optimize` was asked for has no pass yet.
+pub const PHASE_NO_PASS: Code = Code::warning("OPT0131");
+/// `optimize` was given no phase.
+pub const PHASES_EMPTY: Code = Code::error("OPT0132");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -780,6 +784,16 @@ pub const CODES: &[CodeInfo] = &[
         summary: "design-rule repair summary",
         explanation: "The summary of the design-rule repair: the nets it repaired, the buffers it inserted, the drivers it resized, the nets it left, by reason (a load in another module of the net, a marked object), with the first net of each, and the violations of slew, capacitance and fanout by the timer before and after. Severity: note.",
     },
+    CodeInfo {
+        code: PHASE_NO_PASS,
+        summary: "optimisation phase with no pass",
+        explanation: "`optimize` was asked for a phase (by `phases` or by the preset of its `stage`) that has no pass yet, so it changed nothing for that phase. The message names the phase. Leave the phase out of `phases`, or use a `stage` whose preset does not name it. Severity: warning.",
+    },
+    CodeInfo {
+        code: PHASES_EMPTY,
+        summary: "optimize has no phase to run",
+        explanation: "`optimize` was given `phases = []`, so it would change nothing. Leave `phases` out to run the preset of `stage`, or name at least one of `design_rules`, `setup`, `hold` and `recovery`. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -802,6 +816,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 102);
+        assert_eq!(CODES.len(), 104);
     }
 }

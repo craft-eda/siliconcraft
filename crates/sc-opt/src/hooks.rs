@@ -58,6 +58,8 @@ pub enum Fault {
     /// Every key of a flat net that several keys of the work name plans it
     /// (`drv.no_dedupe`).
     NoDedupe,
+    /// `optimize` runs its phases in the reverse order (`optimize.reverse_phases`).
+    ReversePhases,
 }
 
 #[cfg(feature = "testing")]
