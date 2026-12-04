@@ -156,8 +156,14 @@ fn inputs() -> Vec<(String, String)> {
     for f in &mut out {
         if let Some(n) = f.1.strip_prefix("gen:") {
             let n: usize = n.parse().expect("gen:<ands>");
-            let path = dir.join(format!("gen-{n}.aag"));
-            std::fs::write(&path, crate::network_time::gen_aag(n, 7)).expect("write file");
+            // binary AIGER: ABC reads no text form
+            let path = dir.join(format!("gen-{n}.aig"));
+            let aig = sc_aiger::read(&crate::network_time::gen_aag(n, 7), "gen").expect("read");
+            std::fs::write(
+                &path,
+                sc_aiger::write(&aig, sc_aiger::Format::Binary).expect("write"),
+            )
+            .expect("write file");
             f.1 = path.display().to_string();
         }
     }
