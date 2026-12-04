@@ -43,13 +43,28 @@ pub(super) fn slew_load_limit(
 ) -> f64 {
     let max_slew = margined(b.out_max_trans);
     let in_slew = margined(b.in_max_trans);
+    load_at_slew(
+        |load| calc.gate_slew_ps(b.cell, out_pin, in_slew, load),
+        max_slew,
+        drive_res,
+    )
+}
+
+/// The load at which the output slew `slew_at` of a driver of resistance `drive_res` (kOhm)
+/// reaches `max_slew` (`findSlewLoadCap`, `findBufferLoadLimitImpliedByDriverSlew`): the upper
+/// bound starts at twice the load the resistance alone gives and doubles while it is below the
+/// limit, then the bracket is bisected to 1 %; the answer is its lower end. A driver with no
+/// resistance or a limit that is not finite has no load limit. A load with no slew counts as
+/// below the limit.
+pub(super) fn load_at_slew(
+    slew_at: impl Fn(f64) -> Option<f64>,
+    max_slew: f64,
+    drive_res: f64,
+) -> f64 {
     if !max_slew.is_finite() || drive_res == 0.0 {
         return f64::INFINITY;
     }
-    let obj = |load: f64| {
-        calc.gate_slew_ps(b.cell, out_pin, in_slew, load)
-            .map_or(f64::NEG_INFINITY, |s| s - max_slew)
-    };
+    let obj = |load: f64| slew_at(load).map_or(f64::NEG_INFINITY, |s| s - max_slew);
     let (mut c1, mut c2) = (0.0_f64, max_slew / drive_res * 2.0);
     let mut d1 = obj(c2);
     let mut guard = 0;

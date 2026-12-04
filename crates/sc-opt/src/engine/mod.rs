@@ -13,6 +13,7 @@ pub mod bufsel;
 pub mod buftree;
 pub mod clone;
 pub mod crit;
+pub mod drv;
 pub mod elmore;
 pub mod family;
 pub mod legacy;
