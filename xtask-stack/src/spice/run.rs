@@ -6,13 +6,6 @@
 //! model (`ceff` and `sink_ceff`) gives on the same input. The results do not depend on
 //! `--jobs`: every deck is a function of its stage, and the rows are in stage order.
 
-#![allow(
-    clippy::disallowed_methods,
-    clippy::cast_precision_loss,
-    clippy::too_many_lines,
-    reason = "a measurement: a command line tool that runs external processes"
-)]
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -113,6 +106,26 @@ struct Ctx<'a> {
     lib: &'a PackedLib,
 }
 
+/// The load of a deck, what is measured on it and how long the run lasts.
+struct Probe {
+    net: super::Network,
+    pin_c: Vec<f64>,
+    probes: Vec<usize>,
+    span_ps: f64,
+}
+
+impl Probe {
+    /// One capacitor of `load` fF, measured at the driver pin.
+    fn capacitor(load: f64, span_ps: f64) -> Probe {
+        Probe {
+            net: super::Network::capacitor(load),
+            pin_c: vec![0.0],
+            probes: vec![0],
+            span_ps,
+        }
+    }
+}
+
 /// The file, pins and thresholds of one arc.
 struct ArcCtx {
     file: PathBuf,
@@ -155,18 +168,14 @@ impl Ctx<'_> {
 }
 
 impl ArcCtx {
-    /// The deck of the arc of `key` with load `net`.
-    #[allow(clippy::too_many_arguments, reason = "the parts of a deck")]
+    /// The deck of the arc of `key` on the load `probe`.
     fn deck<'a>(
         &self,
         pdk: &'a Pdk,
         key: &Key,
         title: String,
         slew: f64,
-        net: &super::Network,
-        pin_c: &[f64],
-        probes: &[usize],
-        span_ps: f64,
+        probe: Probe,
     ) -> impl Fn(bool, f64) -> Deck<'a> + use<'a> {
         let (file, pins, in_thr, out_thr) = (
             self.file.clone(),
@@ -174,7 +183,12 @@ impl ArcCtx {
             self.in_thr,
             self.out_thr,
         );
-        let (net, pin_c, probes) = (net.clone(), pin_c.to_vec(), probes.to_vec());
+        let Probe {
+            net,
+            pin_c,
+            probes,
+            span_ps,
+        } = probe;
         let key = key.clone();
         move |robust, step_scale| Deck {
             title: title.clone(),
@@ -427,10 +441,12 @@ fn stage_inner(
         &key,
         title.clone(),
         stage.in_slew_ps,
-        &load.net,
-        &load.pin_c,
-        &probes,
-        span,
+        Probe {
+            net: load.net.clone(),
+            pin_c: load.pin_c.clone(),
+            probes,
+            span_ps: span,
+        },
     );
     let (cs, retried) = simulate(ctx, &tag, &mk, 1.0)?;
     row.retried = retried;
@@ -460,10 +476,12 @@ fn stage_inner(
             &key,
             format!("{title} cap"),
             stage.in_slew_ps,
-            &cap_net,
-            &[0.0],
-            &[0],
-            span,
+            Probe {
+                net: cap_net,
+                pin_c: vec![0.0],
+                probes: vec![0],
+                span_ps: span,
+            },
         );
         let (c, _) = simulate(ctx, &format!("{tag}c"), &mkc, 1.0)?;
         row.cap = Some([c[0].t, c[0].slew, o.table_delay_total, o.table_slew_total]);
@@ -511,10 +529,7 @@ fn characterise(
             key,
             "char".to_owned(),
             slews[0],
-            &super::Network::capacitor(loads[0]),
-            &[0.0],
-            &[0],
-            100.0,
+            Probe::capacitor(loads[0], 100.0),
         )(false, 1.0);
         let digest = char::digest(
             key,
@@ -556,10 +571,7 @@ fn characterise(
             &t.key,
             format!("char {} {i} {j}", t.key.text()),
             slew,
-            &super::Network::capacitor(load),
-            &[0.0],
-            &[0],
-            2.0 * at + 50.0,
+            Probe::capacitor(load, 2.0 * at + 50.0),
         );
         let (c, retried) = simulate(ctx, &format!("c{n}"), &mk, 1.0)?;
         Ok((c[0], retried))
@@ -1067,10 +1079,7 @@ fn check_cells(ctx: &Ctx<'_>, opts: &Options, char_dir: &Path) -> Result<()> {
                 key,
                 format!("check {} {slew} {load}", key.text()),
                 slew,
-                &super::Network::capacitor(load),
-                &[0.0],
-                &[0],
-                2.0 * (t.delay + t.slew) + 50.0,
+                Probe::capacitor(load, 2.0 * (t.delay + t.slew) + 50.0),
             );
             let (c, _) = simulate(ctx, &format!("k{n}"), &mk, 1.0)?;
             Ok((c[0].t, t.delay, c[0].slew, t.slew))
