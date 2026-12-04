@@ -526,22 +526,21 @@ fn merge_locked(repo: &Git, opts: &Options, ci: Ci<'_>, docs: DocsInputs<'_>) ->
 
 /// Default limit for `target/` of the merge worktree, in GiB. Measured: one worktree grew to
 /// 416 GB through debug, release, doc and bench builds of many gate runs on a 945 GB disk, and
-/// filled it twice (links and rustdoc failed with "Disk full"). After a removal the dependencies
-/// come from sccache and the workspace crates compile again in full.
+/// filled it twice (links and rustdoc failed with "Disk full"). Above the limit the incremental
+/// folders go first (about two thirds of a grown `target/`; the next build keeps every compiled
+/// unit); only if that is not enough does the whole folder go, and the next run rebuilds.
 pub const DEFAULT_TARGET_LIMIT_GIB: u64 = 150;
 
-/// Removes `target/` of the worktree when it is above the limit; prints one line.
+/// Trims `target/` of the worktree when it is above the limit (`targetsize::trim`); prints one line.
 fn trim_target(wt: &Path, opts: &Options) -> Result<()> {
     let target = wt.join("target");
     if opts.keep_target || !target.is_dir() {
         return Ok(());
     }
-    if let Some(size) = targetsize::trim(&target, opts.target_limit, &[])? {
+    if let Some(t) = targetsize::trim(&target, opts.target_limit, &[])? {
         println!(
-            "merge: removed {} ({} GiB, above the limit of {} GiB)",
-            target.display(),
-            size / GIB,
-            opts.target_limit / GIB
+            "{}",
+            targetsize::describe("merge", &target, t, opts.target_limit)
         );
     }
     Ok(())
@@ -1201,11 +1200,18 @@ mod tests {
     }
 
     #[test]
-    fn target_above_the_limit_is_removed_and_below_is_kept() {
+    fn target_above_the_limit_is_trimmed_and_below_is_kept() {
         let tmp = tempfile::tempdir().unwrap();
         fake_target(tmp.path());
+        let inc = tmp.path().join("target/debug/incremental/c");
+        std::fs::create_dir_all(&inc).unwrap();
+        std::fs::write(inc.join("g.bin"), vec![1u8; 256 * 1024]).unwrap();
         trim_target(tmp.path(), &opts_with(false, GIB)).unwrap();
-        assert!(tmp.path().join("target").is_dir(), "below the limit");
+        assert!(inc.is_dir(), "below the limit");
+        let limit = targetsize::disk_size(&tmp.path().join("target")).unwrap() - 128 * 1024;
+        trim_target(tmp.path(), &opts_with(false, limit)).unwrap();
+        assert!(!inc.exists(), "incremental goes first");
+        assert!(tmp.path().join("target/debug/deps/big.rlib").exists());
         trim_target(tmp.path(), &opts_with(false, 1024)).unwrap();
         assert!(!tmp.path().join("target").exists(), "above the limit");
     }

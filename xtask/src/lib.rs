@@ -114,9 +114,10 @@ pub enum Command {
         /// Keep `target/` of the merge worktree whatever its size.
         #[arg(long, conflicts_with = "status")]
         keep_target: bool,
-        /// After the run, remove `target/` of the merge worktree when it is above this many GiB
-        /// on disk (the next run rebuilds from sccache). The default is 150: one worktree grew
-        /// to 416 GB over many gate runs on a 945 GB disk and filled it twice.
+        /// After the run, trim `target/` of the merge worktree when it is above this many GiB on
+        /// disk: the incremental folders go first, the whole folder only if that is not enough.
+        /// The default is 150: one worktree grew to 416 GB over many gate runs on a 945 GB disk
+        /// and filled it twice.
         #[arg(long, default_value_t = merge::DEFAULT_TARGET_LIMIT_GIB, conflicts_with = "status")]
         target_limit_gib: u64,
         /// Print the merge that is running (branches, pid, start time) or `free`, and exit.

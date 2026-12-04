@@ -109,12 +109,8 @@ fn refresh_with_limit(donor: &Path, limit: u64) -> Result<()> {
         git(donor, &["checkout", "--quiet", "--detach", &want])?;
     }
     // The lock file stays: this process holds it, and clones skip while they find it held.
-    if let Some(size) = targetsize::trim(&target, limit, &[REFRESH_LOCK])? {
-        eprintln!(
-            "donor: emptied target/ ({} GiB, above the limit of {} GiB)",
-            size / GIB,
-            limit / GIB
-        );
+    if let Some(t) = targetsize::trim(&target, limit, &[REFRESH_LOCK])? {
+        eprintln!("{}", targetsize::describe("donor", &target, t, limit));
     }
     // A failed or interrupted build leaves no marker, so the next run builds again.
     let _ = fs::remove_file(&marker);

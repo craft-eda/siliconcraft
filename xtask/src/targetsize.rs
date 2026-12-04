@@ -36,23 +36,69 @@ pub fn disk_size(dir: &Path) -> std::io::Result<u64> {
     Ok(total)
 }
 
-/// Empties `target` when its size is above `limit` bytes, and returns the size it had then.
-/// The entries named in `keep` stay (the donor keeps the lock file it holds); with no entry
-/// kept, the folder itself goes too. A missing folder is left alone.
+/// What `trim` removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trimmed {
+    /// Only the `incremental` folders; the compiled dependencies and crates stay.
+    Incremental { before: u64, after: u64 },
+    /// The whole folder (its entries except the kept ones).
+    All { before: u64 },
+}
+
+/// The `incremental` folders of a `target/`: `target/<profile>/incremental` and, with a
+/// `--target` triple, `target/<triple>/<profile>/incremental`.
+fn incremental_dirs(target: &Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let Ok(top) = fs::read_dir(target) else {
+        return found;
+    };
+    for e in top.flatten() {
+        let p = e.path();
+        if !p.is_dir() {
+            continue;
+        }
+        if p.join("incremental").is_dir() {
+            found.push(p.join("incremental"));
+        }
+        if let Ok(sub) = fs::read_dir(&p) {
+            for s in sub.flatten() {
+                if s.path().join("incremental").is_dir() {
+                    found.push(s.path().join("incremental"));
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Brings `target` under `limit` bytes. First the `incremental` folders go: they are most of a
+/// grown `target/` (measured 69 of 107 GiB) and only cache the codegen of the workspace crates,
+/// so cargo still finds every compiled unit fresh and rebuilds only the crates that changed.
+/// If it is still above the limit, the folder goes (the entries named in `keep` stay; the donor
+/// keeps the lock file it holds; with none kept the folder itself goes). A missing folder or one
+/// at or below the limit is left alone.
 ///
 /// # Errors
 /// The size cannot be read or an entry cannot be removed.
-pub fn trim(target: &Path, limit: u64, keep: &[&str]) -> Result<Option<u64>> {
+pub fn trim(target: &Path, limit: u64, keep: &[&str]) -> Result<Option<Trimmed>> {
     if !target.is_dir() {
         return Ok(None);
     }
-    let size = disk_size(target)?;
-    if !should_trim(size, limit, false) {
+    let before = disk_size(target)?;
+    if !should_trim(before, limit, false) {
         return Ok(None);
+    }
+    for d in incremental_dirs(target) {
+        fs::remove_dir_all(d)?;
+    }
+    let after = disk_size(target)?;
+    if !should_trim(after, limit, false) {
+        return Ok(Some(Trimmed::Incremental { before, after }));
     }
     if keep.is_empty() {
         fs::remove_dir_all(target)?;
-        return Ok(Some(size));
+        return Ok(Some(Trimmed::All { before }));
     }
     for e in fs::read_dir(target)? {
         let e = e?;
@@ -66,7 +112,26 @@ pub fn trim(target: &Path, limit: u64, keep: &[&str]) -> Result<Option<u64>> {
             fs::remove_file(&p)?;
         }
     }
-    Ok(Some(size))
+    Ok(Some(Trimmed::All { before }))
+}
+
+/// The one line that says what `trim` did, for `who` ("merge", "donor").
+pub fn describe(who: &str, target: &Path, t: Trimmed, limit: u64) -> String {
+    match t {
+        Trimmed::Incremental { before, after } => format!(
+            "{who}: removed the incremental folders of {} ({} GiB to {} GiB, above the limit of {} GiB)",
+            target.display(),
+            before / GIB,
+            after / GIB,
+            limit / GIB
+        ),
+        Trimmed::All { before } => format!(
+            "{who}: removed {} ({} GiB, still above the limit of {} GiB after the incremental folders)",
+            target.display(),
+            before / GIB,
+            limit / GIB
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -77,6 +142,12 @@ mod tests {
         let deep = wt.join("target/debug/deps");
         fs::create_dir_all(&deep).unwrap();
         fs::write(deep.join("big.rlib"), vec![1u8; 64 * 1024]).unwrap();
+        let inc = wt.join("target/debug/incremental/sc_x-1/s-2");
+        fs::create_dir_all(&inc).unwrap();
+        fs::write(inc.join("dep-graph.bin"), vec![1u8; 256 * 1024]).unwrap();
+        let cross = wt.join("target/wasm32/debug/incremental/y");
+        fs::create_dir_all(&cross).unwrap();
+        fs::write(cross.join("q.bin"), vec![1u8; 4096]).unwrap();
         fs::write(wt.join("target/.lock"), "").unwrap();
     }
 
@@ -109,7 +180,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fake_target(tmp.path());
         let t = tmp.path().join("target");
-        assert!(trim(&t, 1024, &[]).unwrap().unwrap() >= 64 * 1024);
+        let got = trim(&t, 1024, &[]).unwrap().unwrap();
+        assert!(
+            matches!(got, Trimmed::All { before } if before >= 64 * 1024),
+            "{got:?}"
+        );
         assert!(!t.exists());
     }
 
@@ -121,6 +196,31 @@ mod tests {
         trim(&t, 1024, &[".lock"]).unwrap().unwrap();
         assert!(t.join(".lock").exists());
         assert!(!t.join("debug").exists());
+    }
+
+    #[test]
+    fn incremental_goes_first_and_the_compiled_units_stay() {
+        let tmp = tempfile::tempdir().unwrap();
+        fake_target(tmp.path());
+        let t = tmp.path().join("target");
+        let all = disk_size(&t).unwrap();
+        // The limit sits between the size with and without the incremental folders.
+        let limit = all - 200 * 1024;
+        let got = trim(&t, limit, &[]).unwrap().unwrap();
+        assert!(
+            matches!(got, Trimmed::Incremental { before, after } if before == all && after < limit),
+            "{got:?}"
+        );
+        assert!(
+            t.join("debug/deps/big.rlib").exists(),
+            "compiled units stay"
+        );
+        assert!(!t.join("debug/incremental").exists());
+        assert!(
+            !t.join("wasm32/debug/incremental").exists(),
+            "a target triple too"
+        );
+        assert!(describe("merge", &t, got, limit).contains("incremental folders"));
     }
 
     #[test]
