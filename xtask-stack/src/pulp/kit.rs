@@ -101,6 +101,15 @@ pub(crate) struct KitEntry {
     /// order; none: the kit has one class.
     #[serde(default)]
     pub vt_classes: Vec<String>,
+    /// The Vt classes that synthesis may map to; none: all of them. The cells of every other
+    /// declared class are added to `synth.dont_use` of the synthesis steps only, so the steps
+    /// after them (the timing repair) still choose among all classes.
+    #[serde(default)]
+    pub synth_vt_classes: Vec<String>,
+    /// The pattern of the cell names of a class, with `{}` for its label (`*_75t_{}`); needed
+    /// when `synth_vt_classes` is set.
+    #[serde(default)]
+    pub vt_cell_pattern: Option<String>,
     pub tech_lef: String,
     pub cell_lefs: Vec<String>,
     pub dont_use: Vec<String>,
@@ -750,7 +759,39 @@ pub(crate) struct KitFiles {
     /// `+`.
     pub library: String,
     pub dont_use: Vec<String>,
+    /// The `dont_use` list of the synthesis steps: `dont_use` and the cells of the Vt classes
+    /// synthesis may not map to ([`synth_dont_use`]).
+    pub synth_dont_use: Vec<String>,
     pub buffering: BufferingKit,
+}
+
+/// The `dont_use` list of the synthesis steps of a kit: its base list, then one pattern for
+/// each declared Vt class that is not in `synth_vt_classes` (in order of first appearance in
+/// `vt_classes`). A kit without `synth_vt_classes` has the base list.
+pub(crate) fn synth_dont_use(e: &KitEntry) -> Result<Vec<String>> {
+    let mut out = e.dont_use.clone();
+    if e.synth_vt_classes.is_empty() {
+        return Ok(out);
+    }
+    let pattern = e
+        .vt_cell_pattern
+        .as_deref()
+        .filter(|p| p.contains("{}"))
+        .with_context(|| {
+            format!("{CONFIG}: `synth_vt_classes` needs a `vt_cell_pattern` with `{{}}`")
+        })?;
+    for c in &e.synth_vt_classes {
+        if !e.vt_classes.contains(c) {
+            bail!("{CONFIG}: `synth_vt_classes` names `{c}`, which `vt_classes` does not declare");
+        }
+    }
+    for c in &e.vt_classes {
+        let p = pattern.replace("{}", c);
+        if !e.synth_vt_classes.contains(c) && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    Ok(out)
 }
 
 fn env_dir(var: &str) -> Result<PathBuf> {
@@ -819,6 +860,7 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                 libertys: vec![liberty.clone()],
                 sclibs: vec![sclib],
                 dont_use: lib.dont_use.clone(),
+                synth_dont_use: lib.dont_use.clone(),
                 buffering: BufferingKit {
                     reference: Some(reference(&liberty, lib, kit.cap_unit_pf())?),
                     tap: Some(tap_kit(&text, kit)?),
@@ -877,6 +919,7 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                         e.place_density,
                     )?
                 },
+                synth_dont_use: synth_dont_use(&e)?,
                 dont_use: e.dont_use,
             })
         }
@@ -1480,6 +1523,12 @@ mod tests {
             assert_eq!(of_class, rvt.buffers, "{class}");
         }
         assert_eq!(mvt.buffers.len(), 3 * rvt.buffers.len());
+        // Synthesis maps to R only; the repair steps keep the base list.
+        assert_eq!(mvt.synth_vt_classes, ["R"]);
+        let list = synth_dont_use(&mvt).unwrap();
+        assert_eq!(list[..mvt.dont_use.len()], mvt.dont_use[..]);
+        assert_eq!(list[mvt.dont_use.len()..], ["*_75t_L", "*_75t_SL"]);
+        assert_eq!(synth_dont_use(&rvt).unwrap(), rvt.dont_use);
         assert_eq!(mvt.tracks, rvt.tracks);
         assert_eq!(mvt.layer_rc.len(), rvt.layer_rc.len());
         assert_eq!(mvt.cts_cells, rvt.cts_cells);
@@ -1505,6 +1554,25 @@ mod tests {
         let bad = format!("{text}\n[kit.asap7_two]\nextends = \"asap7_mvt\"\n");
         let e = entry(&bad, "asap7_two").unwrap_err().to_string();
         assert!(e.contains("extends another kit"), "{e}");
+    }
+
+    #[test]
+    fn synth_vt_classes_are_checked_against_the_declared_classes() {
+        let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
+        let mut e = entry(&text, Kit::Asap7Mvt.entry_name()).unwrap();
+        e.synth_vt_classes = vec!["XL".into()];
+        let m = synth_dont_use(&e).unwrap_err().to_string();
+        assert!(
+            m.contains("names `XL`, which `vt_classes` does not declare"),
+            "{m}"
+        );
+        e.synth_vt_classes = vec!["R".into(), "L".into()];
+        let list = synth_dont_use(&e).unwrap();
+        assert_eq!(list.last().map(String::as_str), Some("*_75t_SL"));
+        assert!(!list.iter().any(|p| p == "*_75t_L"), "{list:?}");
+        e.vt_cell_pattern = None;
+        let m = synth_dont_use(&e).unwrap_err().to_string();
+        assert!(m.contains("needs a `vt_cell_pattern`"), "{m}");
     }
 
     #[test]

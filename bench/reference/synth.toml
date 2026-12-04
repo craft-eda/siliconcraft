@@ -521,6 +521,7 @@ via_arrays = [
 # value is that of `kit.asap7` (`extends`): the same RVT files and the clock buffers (R cells), and
 # the `dont_use` patterns, which name no class (`*x1p*_ASAP7*`, `*xp*_ASAP7*`, `SDF*`), so they
 # take out the cells of all three. Only the `buffers` list differs (below).
+# `synth_vt_classes` limits only the synthesis steps.
 [kit.asap7_mvt]
 extends = "asap7"
 vt_classes = ["R", "R", "R", "R", "R", "L", "L", "L", "L", "L", "SL", "SL", "SL", "SL", "SL"]
@@ -564,6 +565,11 @@ buffers = [
   "BUFx16f_ASAP7_75t_SL",
   "BUFx24_ASAP7_75t_SL",
 ]
+# Synthesis maps to the R cells only: the cells of the other classes (`vt_cell_pattern`) are added
+# to `synth.dont_use` of the synthesis steps, and the timing repair steps keep the `dont_use`
+# list above, so they swap cells to L and SL where timing needs it.
+synth_vt_classes = ["R"]
+vt_cell_pattern = "*_75t_{}"
 liberty = [
   "asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib",
   "asap7sc7p5t_SIMPLE_RVT_TT_nldm_211120.lib",

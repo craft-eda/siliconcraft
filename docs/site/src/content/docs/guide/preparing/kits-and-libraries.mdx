@@ -68,7 +68,7 @@ sc lib build --liberty INVBUF_RVT.lib --extra-liberty SIMPLE_RVT.lib INVBUF_LVT.
 
 The label is a name only: the tool orders the classes by the leakage and delay of their cells. If the labels and the implant layers name different classes, the build stops with a diagnostic.
 
-The corpus kit `asap7-mvt` (`cargo xtask bench corpus pnr --kit asap7-mvt`) is this setup. It takes everything but the library from the RVT kit `asap7`; the `dont_use` patterns name no class, so they take out the cells of all three. Its clock period is `asap7_mvt_period_ps` of `bench/corpus/pulp-periods.toml`, not the period of the package constraint file.
+The corpus kit `asap7-mvt` (`cargo xtask bench corpus pnr --kit asap7-mvt`) is this setup. It takes everything but the library from the RVT kit `asap7`; the `dont_use` patterns name no class, so they take out the cells of all three. A kit can limit the classes that synthesis maps to with `synth_vt_classes` (`["R"]` for `asap7-mvt`) and `vt_cell_pattern`, the name pattern of the cells of a class (`*_75t_{}`). The harness adds the patterns of the other classes to `synth.dont_use` of the synthesis steps only; the timing repair steps keep the `dont_use` list of the kit, so they swap cells to L and SL where timing needs it. Its clock period is `asap7_mvt_period_ps` of `bench/corpus/pulp-periods.toml`, not the period of the package constraint file.
 
 ## Cells the tool must not touch
 

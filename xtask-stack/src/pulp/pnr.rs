@@ -171,6 +171,102 @@ fn synth_steps(order: BufferOrder, scan: bool) -> Vec<(&'static str, &'static st
     super::synth::back_steps_scan(order.buffering(), scan)
 }
 
+/// `back` (the `[[step]]` texts of the flow after the front) with the knob `synth.dont_use` on
+/// every step that can read it: `synth` on the synthesis steps (`synth_paths`), `base` on the
+/// others; `skip` names the steps that cannot ([`unreadable_dont_use`]). A knob of the step, not a
+/// `--set`: a `--set` would reach every step, and a step that gets another value than the step
+/// before it fails the check of its input checkpoint (`APP0602`).
+fn step_dont_use_knobs(
+    back: &str,
+    synth_paths: &[&str],
+    synth: &[String],
+    base: &[String],
+    skip: &std::collections::BTreeSet<String>,
+) -> Result<String> {
+    let mut table: toml::Table = toml::from_str(back).context("the steps of the flow")?;
+    let steps = table
+        .get_mut("step")
+        .and_then(toml::Value::as_array_mut)
+        .context("the flow has no steps")?;
+    for step in steps {
+        let step = step.as_table_mut().context("a step is not a table")?;
+        let path = step.get("path").and_then(toml::Value::as_str).unwrap_or("");
+        if skip.contains(path) {
+            continue;
+        }
+        let list = if synth_paths.contains(&path) {
+            synth
+        } else {
+            base
+        };
+        let list = toml::Value::try_from(list)?;
+        let knobs = step
+            .entry("knobs")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .as_table_mut()
+            .context("`knobs` of a step is not a table")?;
+        knobs.insert("synth.dont_use".to_owned(), list);
+    }
+    toml::to_string(&table).context("the steps of the flow")
+}
+
+/// The first step of the flow `text` whose knobs name `synth.dont_use` although the step cannot
+/// read it (`APP0206`), asked of the registry that runs the flow; none when the knobs resolve.
+fn unreadable_dont_use(text: &str) -> Result<Option<String>> {
+    let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0.0.0", None, false))
+        .map_err(|d| anyhow::anyhow!("registry: {}", d.message))?;
+    let flow = sc_app::flow::Flow::parse(text, "flow.toml", &reg)
+        .map_err(|d| anyhow::anyhow!("flow: {}", d.message))?;
+    match sc_app::resolve::resolve(&reg, &flow, &[]) {
+        Ok(_) => Ok(None),
+        Err(d) if d.code().as_str() == "APP0206" && d.step.is_some() => Ok(d.step),
+        Err(d) => bail!("flow: {}", d.message),
+    }
+}
+
+/// `back` with `synth.dont_use` as a knob of the steps that read it ([`step_dont_use_knobs`]).
+fn with_step_dont_use(
+    job: &crate::corpus::Job,
+    sclibs: &[PathBuf],
+    back: &str,
+    black_boxes: Option<&serde_json::Value>,
+    lists: (&[&str], &[String], &[String]),
+) -> Result<String> {
+    let mut skip = std::collections::BTreeSet::new();
+    loop {
+        let out = step_dont_use_knobs(back, lists.0, lists.1, lists.2, &skip)?;
+        let text = flow_text_with(job, sclibs, &out, black_boxes)?;
+        match unreadable_dont_use(&text)? {
+            None => return Ok(out),
+            Some(step) if skip.insert(step.clone()) => {}
+            Some(step) => bail!("step `{step}` cannot read `synth.dont_use`, and is not skipped"),
+        }
+    }
+}
+
+/// `sets` without the `--set synth.dont_use=...` pair.
+fn without_dont_use(sets: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(sets.len());
+    let mut it = sets.into_iter().peekable();
+    while let Some(a) = it.next() {
+        if a == "--set" && it.peek().is_some_and(|n| n.starts_with("synth.dont_use=")) {
+            it.next();
+        } else {
+            out.push(a);
+        }
+    }
+    out
+}
+
+/// The paths of the synthesis steps ([`synth_steps`]): the steps that take the `dont_use` list of
+/// synthesis.
+fn synth_step_paths(order: BufferOrder, scan: bool) -> Vec<&'static str> {
+    synth_steps(order, scan)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect()
+}
+
 /// The steps between the pins and the second global placement of the order `placed`: the
 /// logical trees of synthesis come out, the trees of the nets that one stage of the largest
 /// buffer cannot carry are built on the coarse placement (`select = "stage"`), the design rules
@@ -2616,6 +2712,10 @@ struct Env<'a> {
     pkg: &'a Path,
     logs: &'a Path,
     dont_use: &'a [String],
+    /// The `dont_use` list of the synthesis steps: `dont_use` and the cells of the Vt classes that
+    /// synthesis may not map to ([`super::kit::synth_dont_use`]); the steps after synthesis keep
+    /// `dont_use`.
+    synth_dont_use: &'a [String],
     buffering_kit: &'a BufferingKit,
     /// The target density of the global placements of the kit.
     place_density: f64,
@@ -2683,6 +2783,37 @@ fn variant_floorplan(env: &Env, v: &Variant) -> Result<FloorplanRecord> {
     }
     fp.rtl_trace = env.o.rtl_trace.clone().unwrap_or_default();
     Ok(fp)
+}
+
+/// The `[[step]]` texts of the flow after the front, the `dont_use` list of the steps after
+/// synthesis, and whether synthesis has its own list ([`step_dont_use_knobs`]): then the lists
+/// are knobs of the steps and the base `--set` does not carry one.
+fn flow_steps_text(
+    env: &Env,
+    fp: &FloorplanRecord,
+    sdc: &Path,
+    flow: (&crate::corpus::Job, &[PathBuf], Option<&serde_json::Value>),
+) -> Result<(String, Vec<String>, bool)> {
+    let back = back_steps_with(
+        &super::synth::Constraints::one(sdc),
+        fp,
+        env.tap,
+        env.cts,
+        env.route,
+        env.timer_knobs,
+        &env.o.timing(),
+    )?;
+    let (dont_use, lifted) = super::scan::dont_use(env.dont_use, fp.scan);
+    let (synth_list, _) = super::scan::dont_use(env.synth_dont_use, fp.scan);
+    let split = synth_list != dont_use;
+    let back = if split {
+        let paths = synth_step_paths(fp.buffer_order, fp.scan);
+        let lists = (&paths[..], &synth_list[..], &dont_use[..]);
+        with_step_dont_use(flow.0, flow.1, &back, flow.2, lists)?
+    } else {
+        back
+    };
+    Ok((super::scan::note(fp.scan, lifted) + &back, dont_use, split))
 }
 
 /// Builds the flow file and the knobs of a variant, shared by both thread runs.
@@ -2760,22 +2891,14 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         work.join(KEPT_FLOORPLAN),
         serde_json::to_string_pretty(&fp)? + "\n",
     )?;
-    let back = back_steps_with(
-        &super::synth::Constraints::one(&sdc),
-        &fp,
-        env.tap,
-        env.cts,
-        env.route,
-        env.timer_knobs,
-        &env.o.timing(),
-    )?;
-    let (dont_use, lifted) = super::scan::dont_use(env.dont_use, fp.scan);
-    let back = super::scan::note(fp.scan, lifted) + &back;
+    let (back, dont_use, split) =
+        flow_steps_text(env, &fp, &sdc, (&job, &sclibs, black_boxes.as_ref()))?;
     let flow_text = flow_text_with(&job, &sclibs, &back, black_boxes.as_ref())?;
     let flow = work.join("flow.toml");
     std::fs::write(&flow, flow_text)?;
     let mut sets = set_args(v, &dont_use, env.buffering_kit, env.equiv)?;
     sets.extend(super::scan::flow_sets(fp.scan_ports.as_ref()));
+    let sets = if split { without_dont_use(sets) } else { sets };
     std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
     Ok(Prepared {
         work,
@@ -3822,6 +3945,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     let areas = liberty_files_cells(&kit.libertys)?;
     let dont_use = kit.dont_use.clone();
+    let synth_dont_use = kit.synth_dont_use.clone();
     let version = read(&pkg.join("VERSION"))?.trim().to_owned();
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -3860,6 +3984,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         pkg: &pkg,
         logs: &logs,
         dont_use: &dont_use,
+        synth_dont_use: &synth_dont_use,
         timer_knobs: &timer_knobs,
         buffering_kit: &kit.buffering,
         place_density,
@@ -4389,6 +4514,99 @@ mod tests {
         fp.pdn = None;
         let t = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
         assert!(!t.contains("floorplan.pdn"), "{t}");
+    }
+
+    /// A kit that limits the Vt classes of synthesis gives the extra `dont_use` patterns to the
+    /// synthesis steps (the clock gating among them) and to no later step, as step knobs.
+    #[test]
+    fn only_the_synthesis_steps_take_the_dont_use_of_the_vt_classes() {
+        let text =
+            std::fs::read_to_string(crate::xtask_dir().join("..").join(crate::ref_synth::CONFIG))
+                .unwrap();
+        let e = crate::pulp::kit::entry(&text, Kit::Asap7Mvt.entry_name()).unwrap();
+        let synth_list = crate::pulp::kit::synth_dont_use(&e).unwrap();
+        let fp = FloorplanRecord::new(
+            "asap7sc7p5t",
+            0.6,
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["M3".into()],
+                vertical: vec!["M2".into()],
+            },
+            &[],
+            &[],
+        );
+        let back = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        let paths = synth_step_paths(BufferOrder::Synthesis, false);
+        let skip: std::collections::BTreeSet<String> = ["constraints".to_owned()].into();
+        let text = step_dont_use_knobs(&back, &paths, &synth_list, &e.dont_use, &skip).unwrap();
+        let t: toml::Table = toml::from_str(&text).unwrap();
+        let list_of = |step: &str| -> Vec<String> {
+            let s = t["step"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["path"].as_str() == Some(step))
+                .unwrap_or_else(|| panic!("no step {step}"));
+            s["knobs"]["synth.dont_use"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_str().unwrap().to_owned())
+                .collect()
+        };
+        for step in ["clock_gate", "datapath", "map", "remap", "buffer"] {
+            let l = list_of(step);
+            assert!(l.contains(&"*_75t_L".to_owned()), "{step}: {l:?}");
+            assert!(l.contains(&"*_75t_SL".to_owned()), "{step}: {l:?}");
+            assert!(!l.contains(&"*_75t_R".to_owned()), "{step}: {l:?}");
+        }
+        assert!(
+            t["step"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| { s["path"].as_str() == Some("constraints") && s.get("knobs").is_none() })
+        );
+        for step in ["place_check", "global"] {
+            assert_eq!(list_of(step), e.dont_use, "{step}");
+        }
+        // The knobs a step had stay.
+        let global = t["step"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["path"].as_str() == Some("global"))
+            .unwrap();
+        assert!(global["knobs"].get("place.global.target_density").is_some());
+        // The pair of the global `--set` goes, the others stay.
+        let sets = without_dont_use(vec![
+            "--set".into(),
+            "a=1".into(),
+            "--set".into(),
+            "synth.dont_use=[]".into(),
+            "--set".into(),
+            "b=2".into(),
+        ]);
+        assert_eq!(sets, ["--set", "a=1", "--set", "b=2"]);
+    }
+
+    /// The registry names the step that cannot read the knob; a flow whose knobs all resolve has
+    /// none.
+    #[test]
+    fn a_step_that_cannot_read_the_dont_use_knob_is_named() {
+        let step = |path: &str, command: &str| {
+            format!(
+                "[[step]]\npath = \"{path}\"\ncommand = \"{command}\"\nparams = {{}}\n\
+                 knobs = {{ \"synth.dont_use\" = [\"a\"] }}\n"
+            )
+        };
+        let bad = step("constraints", "io.read_sdc");
+        assert_eq!(
+            unreadable_dont_use(&bad).unwrap().as_deref(),
+            Some("constraints")
+        );
+        let good = step("opt", "opt.remap_timing");
+        assert_eq!(unreadable_dont_use(&good).unwrap(), None);
     }
 
     #[test]
@@ -6465,6 +6683,7 @@ mod tests {
             pkg: &pkg,
             logs: &logs,
             dont_use: &[],
+            synth_dont_use: &[],
             buffering_kit: &kit,
             place_density: 0.6,
             tracks: &[],
@@ -6629,6 +6848,7 @@ mod tests {
             pkg: &pkg,
             logs: &logs,
             dont_use: &[],
+            synth_dont_use: &[],
             buffering_kit: &kit,
             place_density: 0.6,
             tracks: &[],

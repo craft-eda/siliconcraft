@@ -2782,7 +2782,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let kit = super::kit::prepare(root, o.kit, &plain_sc)?;
     let sc = o.profile.as_ref().map_or(plain_sc, |p| p.sc.clone());
     let areas = liberty_files_cells(&kit.libertys)?;
-    let dont_use = kit.dont_use.clone();
+    let dont_use = kit.synth_dont_use.clone();
     let (version, corpus_commit) = match o.corpus {
         Corpus::Epfl => (super::epfl::REPO.to_owned(), super::epfl::COMMIT.to_owned()),
         _ => (
