@@ -29,7 +29,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 14.07 0 14.45 1.06 ;
+        RECT 15.91 0 16.29 1.06 ;
     END
   END din0[1]
   PIN din0[2]
@@ -37,7 +37,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 15.91 0 16.29 1.06 ;
+        RECT 19.59 0 19.97 1.06 ;
     END
   END din0[2]
   PIN din0[3]
@@ -45,7 +45,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 17.75 0 18.13 1.06 ;
+        RECT 23.27 0 23.65 1.06 ;
     END
   END din0[3]
   PIN din0[4]
@@ -53,7 +53,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 19.59 0 19.97 1.06 ;
+        RECT 26.95 0 27.33 1.06 ;
     END
   END din0[4]
   PIN din0[5]
@@ -61,7 +61,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 21.43 0 21.81 1.06 ;
+        RECT 30.63 0 31.01 1.06 ;
     END
   END din0[5]
   PIN din0[6]
@@ -69,7 +69,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 23.27 0 23.65 1.06 ;
+        RECT 34.31 0 34.69 1.06 ;
     END
   END din0[6]
   PIN din0[7]
@@ -77,7 +77,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 25.11 0 25.49 1.06 ;
+        RECT 37.99 0 38.37 1.06 ;
     END
   END din0[7]
   PIN din0[8]
@@ -85,7 +85,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 26.95 0 27.33 1.06 ;
+        RECT 41.67 0 42.05 1.06 ;
     END
   END din0[8]
   PIN din0[9]
@@ -93,7 +93,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 28.79 0 29.17 1.06 ;
+        RECT 45.35 0 45.73 1.06 ;
     END
   END din0[9]
   PIN din0[10]
@@ -101,7 +101,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 30.63 0 31.01 1.06 ;
+        RECT 49.03 0 49.41 1.06 ;
     END
   END din0[10]
   PIN din0[11]
@@ -109,7 +109,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 32.47 0 32.85 1.06 ;
+        RECT 52.71 0 53.09 1.06 ;
     END
   END din0[11]
   PIN din0[12]
@@ -117,7 +117,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 34.31 0 34.69 1.06 ;
+        RECT 56.39 0 56.77 1.06 ;
     END
   END din0[12]
   PIN din0[13]
@@ -125,7 +125,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 36.15 0 36.53 1.06 ;
+        RECT 60.07 0 60.45 1.06 ;
     END
   END din0[13]
   PIN din0[14]
@@ -133,7 +133,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 37.99 0 38.37 1.06 ;
+        RECT 63.75 0 64.13 1.06 ;
     END
   END din0[14]
   PIN din0[15]
@@ -141,7 +141,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 39.83 0 40.21 1.06 ;
+        RECT 67.43 0 67.81 1.06 ;
     END
   END din0[15]
   PIN din0[16]
@@ -149,7 +149,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 41.67 0 42.05 1.06 ;
+        RECT 71.11 0 71.49 1.06 ;
     END
   END din0[16]
   PIN din0[17]
@@ -157,7 +157,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 43.51 0 43.89 1.06 ;
+        RECT 74.79 0 75.17 1.06 ;
     END
   END din0[17]
   PIN din0[18]
@@ -165,7 +165,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 45.35 0 45.73 1.06 ;
+        RECT 78.47 0 78.85 1.06 ;
     END
   END din0[18]
   PIN din0[19]
@@ -173,7 +173,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 47.19 0 47.57 1.06 ;
+        RECT 82.15 0 82.53 1.06 ;
     END
   END din0[19]
   PIN din0[20]
@@ -181,7 +181,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 49.03 0 49.41 1.06 ;
+        RECT 85.83 0 86.21 1.06 ;
     END
   END din0[20]
   PIN din0[21]
@@ -189,7 +189,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 50.87 0 51.25 1.06 ;
+        RECT 89.51 0 89.89 1.06 ;
     END
   END din0[21]
   PIN din0[22]
@@ -197,7 +197,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 52.71 0 53.09 1.06 ;
+        RECT 93.19 0 93.57 1.06 ;
     END
   END din0[22]
   PIN din0[23]
@@ -205,7 +205,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 54.55 0 54.93 1.06 ;
+        RECT 96.87 0 97.25 1.06 ;
     END
   END din0[23]
   PIN din0[24]
@@ -213,7 +213,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 56.39 0 56.77 1.06 ;
+        RECT 100.55 0 100.93 1.06 ;
     END
   END din0[24]
   PIN din0[25]
@@ -221,7 +221,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 58.23 0 58.61 1.06 ;
+        RECT 104.23 0 104.61 1.06 ;
     END
   END din0[25]
   PIN din0[26]
@@ -229,7 +229,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 60.07 0 60.45 1.06 ;
+        RECT 107.91 0 108.29 1.06 ;
     END
   END din0[26]
   PIN din0[27]
@@ -237,7 +237,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 61.91 0 62.29 1.06 ;
+        RECT 111.59 0 111.97 1.06 ;
     END
   END din0[27]
   PIN din0[28]
@@ -245,7 +245,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 63.75 0 64.13 1.06 ;
+        RECT 115.27 0 115.65 1.06 ;
     END
   END din0[28]
   PIN din0[29]
@@ -253,7 +253,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 65.59 0 65.97 1.06 ;
+        RECT 118.95 0 119.33 1.06 ;
     END
   END din0[29]
   PIN din0[30]
@@ -261,7 +261,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 67.43 0 67.81 1.06 ;
+        RECT 122.63 0 123.01 1.06 ;
     END
   END din0[30]
   PIN din0[31]
@@ -269,7 +269,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 69.27 0 69.65 1.06 ;
+        RECT 126.31 0 126.69 1.06 ;
     END
   END din0[31]
   PIN din0[32]
@@ -277,7 +277,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 71.11 0 71.49 1.06 ;
+        RECT 129.99 0 130.37 1.06 ;
     END
   END din0[32]
   PIN din0[33]
@@ -285,7 +285,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 72.95 0 73.33 1.06 ;
+        RECT 133.67 0 134.05 1.06 ;
     END
   END din0[33]
   PIN din0[34]
@@ -293,7 +293,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 74.79 0 75.17 1.06 ;
+        RECT 137.35 0 137.73 1.06 ;
     END
   END din0[34]
   PIN din0[35]
@@ -301,7 +301,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 76.63 0 77.01 1.06 ;
+        RECT 141.03 0 141.41 1.06 ;
     END
   END din0[35]
   PIN din0[36]
@@ -309,7 +309,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 78.47 0 78.85 1.06 ;
+        RECT 144.71 0 145.09 1.06 ;
     END
   END din0[36]
   PIN din0[37]
@@ -317,7 +317,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 80.31 0 80.69 1.06 ;
+        RECT 148.39 0 148.77 1.06 ;
     END
   END din0[37]
   PIN din0[38]
@@ -325,7 +325,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 82.15 0 82.53 1.06 ;
+        RECT 152.07 0 152.45 1.06 ;
     END
   END din0[38]
   PIN din0[39]
@@ -333,7 +333,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 83.99 0 84.37 1.06 ;
+        RECT 155.75 0 156.13 1.06 ;
     END
   END din0[39]
   PIN din0[40]
@@ -341,7 +341,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 85.83 0 86.21 1.06 ;
+        RECT 159.43 0 159.81 1.06 ;
     END
   END din0[40]
   PIN din0[41]
@@ -349,7 +349,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 87.67 0 88.05 1.06 ;
+        RECT 163.11 0 163.49 1.06 ;
     END
   END din0[41]
   PIN din0[42]
@@ -357,7 +357,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 89.51 0 89.89 1.06 ;
+        RECT 166.79 0 167.17 1.06 ;
     END
   END din0[42]
   PIN din0[43]
@@ -365,7 +365,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 91.35 0 91.73 1.06 ;
+        RECT 170.47 0 170.85 1.06 ;
     END
   END din0[43]
   PIN din0[44]
@@ -373,7 +373,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 93.19 0 93.57 1.06 ;
+        RECT 174.15 0 174.53 1.06 ;
     END
   END din0[44]
   PIN din0[45]
@@ -381,7 +381,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 95.03 0 95.41 1.06 ;
+        RECT 177.83 0 178.21 1.06 ;
     END
   END din0[45]
   PIN din0[46]
@@ -389,7 +389,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 96.87 0 97.25 1.06 ;
+        RECT 181.51 0 181.89 1.06 ;
     END
   END din0[46]
   PIN din0[47]
@@ -397,7 +397,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 98.71 0 99.09 1.06 ;
+        RECT 185.19 0 185.57 1.06 ;
     END
   END din0[47]
   PIN dout0[0]
@@ -405,7 +405,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 100.55 0 100.93 1.06 ;
+        RECT 188.87 0 189.25 1.06 ;
     END
   END dout0[0]
   PIN dout0[1]
@@ -413,7 +413,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 102.39 0 102.77 1.06 ;
+        RECT 192.55 0 192.93 1.06 ;
     END
   END dout0[1]
   PIN dout0[2]
@@ -421,7 +421,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 104.23 0 104.61 1.06 ;
+        RECT 196.23 0 196.61 1.06 ;
     END
   END dout0[2]
   PIN dout0[3]
@@ -429,7 +429,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 106.07 0 106.45 1.06 ;
+        RECT 199.91 0 200.29 1.06 ;
     END
   END dout0[3]
   PIN dout0[4]
@@ -437,7 +437,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 107.91 0 108.29 1.06 ;
+        RECT 203.59 0 203.97 1.06 ;
     END
   END dout0[4]
   PIN dout0[5]
@@ -445,7 +445,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 109.75 0 110.13 1.06 ;
+        RECT 207.27 0 207.65 1.06 ;
     END
   END dout0[5]
   PIN dout0[6]
@@ -453,7 +453,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 111.59 0 111.97 1.06 ;
+        RECT 210.95 0 211.33 1.06 ;
     END
   END dout0[6]
   PIN dout0[7]
@@ -461,7 +461,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 113.43 0 113.81 1.06 ;
+        RECT 214.63 0 215.01 1.06 ;
     END
   END dout0[7]
   PIN dout0[8]
@@ -469,7 +469,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 115.27 0 115.65 1.06 ;
+        RECT 218.31 0 218.69 1.06 ;
     END
   END dout0[8]
   PIN dout0[9]
@@ -477,7 +477,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 117.11 0 117.49 1.06 ;
+        RECT 221.99 0 222.37 1.06 ;
     END
   END dout0[9]
   PIN dout0[10]
@@ -485,7 +485,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 118.95 0 119.33 1.06 ;
+        RECT 225.67 0 226.05 1.06 ;
     END
   END dout0[10]
   PIN dout0[11]
@@ -493,7 +493,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 120.79 0 121.17 1.06 ;
+        RECT 229.35 0 229.73 1.06 ;
     END
   END dout0[11]
   PIN dout0[12]
@@ -501,7 +501,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 122.63 0 123.01 1.06 ;
+        RECT 233.03 0 233.41 1.06 ;
     END
   END dout0[12]
   PIN dout0[13]
@@ -509,7 +509,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 124.47 0 124.85 1.06 ;
+        RECT 236.71 0 237.09 1.06 ;
     END
   END dout0[13]
   PIN dout0[14]
@@ -517,7 +517,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 126.31 0 126.69 1.06 ;
+        RECT 240.39 0 240.77 1.06 ;
     END
   END dout0[14]
   PIN dout0[15]
@@ -525,7 +525,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 128.15 0 128.53 1.06 ;
+        RECT 244.07 0 244.45 1.06 ;
     END
   END dout0[15]
   PIN dout0[16]
@@ -533,7 +533,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 129.99 0 130.37 1.06 ;
+        RECT 247.75 0 248.13 1.06 ;
     END
   END dout0[16]
   PIN dout0[17]
@@ -541,7 +541,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 131.83 0 132.21 1.06 ;
+        RECT 251.43 0 251.81 1.06 ;
     END
   END dout0[17]
   PIN dout0[18]
@@ -549,7 +549,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 133.67 0 134.05 1.06 ;
+        RECT 255.11 0 255.49 1.06 ;
     END
   END dout0[18]
   PIN dout0[19]
@@ -557,7 +557,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 135.51 0 135.89 1.06 ;
+        RECT 258.79 0 259.17 1.06 ;
     END
   END dout0[19]
   PIN dout0[20]
@@ -565,7 +565,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 137.35 0 137.73 1.06 ;
+        RECT 262.47 0 262.85 1.06 ;
     END
   END dout0[20]
   PIN dout0[21]
@@ -573,7 +573,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 139.19 0 139.57 1.06 ;
+        RECT 266.15 0 266.53 1.06 ;
     END
   END dout0[21]
   PIN dout0[22]
@@ -581,7 +581,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 141.03 0 141.41 1.06 ;
+        RECT 269.83 0 270.21 1.06 ;
     END
   END dout0[22]
   PIN dout0[23]
@@ -589,7 +589,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 142.87 0 143.25 1.06 ;
+        RECT 273.51 0 273.89 1.06 ;
     END
   END dout0[23]
   PIN dout0[24]
@@ -597,7 +597,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 144.71 0 145.09 1.06 ;
+        RECT 277.19 0 277.57 1.06 ;
     END
   END dout0[24]
   PIN dout0[25]
@@ -605,7 +605,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 146.55 0 146.93 1.06 ;
+        RECT 280.87 0 281.25 1.06 ;
     END
   END dout0[25]
   PIN dout0[26]
@@ -613,7 +613,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 148.39 0 148.77 1.06 ;
+        RECT 284.55 0 284.93 1.06 ;
     END
   END dout0[26]
   PIN dout0[27]
@@ -621,7 +621,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 150.23 0 150.61 1.06 ;
+        RECT 288.23 0 288.61 1.06 ;
     END
   END dout0[27]
   PIN dout0[28]
@@ -629,7 +629,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 152.07 0 152.45 1.06 ;
+        RECT 291.91 0 292.29 1.06 ;
     END
   END dout0[28]
   PIN dout0[29]
@@ -637,7 +637,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 153.91 0 154.29 1.06 ;
+        RECT 295.59 0 295.97 1.06 ;
     END
   END dout0[29]
   PIN dout0[30]
@@ -645,7 +645,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 155.75 0 156.13 1.06 ;
+        RECT 299.27 0 299.65 1.06 ;
     END
   END dout0[30]
   PIN dout0[31]
@@ -653,7 +653,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 157.59 0 157.97 1.06 ;
+        RECT 302.95 0 303.33 1.06 ;
     END
   END dout0[31]
   PIN dout0[32]
@@ -661,7 +661,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 159.43 0 159.81 1.06 ;
+        RECT 306.63 0 307.01 1.06 ;
     END
   END dout0[32]
   PIN dout0[33]
@@ -669,7 +669,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 161.27 0 161.65 1.06 ;
+        RECT 310.31 0 310.69 1.06 ;
     END
   END dout0[33]
   PIN dout0[34]
@@ -677,7 +677,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 163.11 0 163.49 1.06 ;
+        RECT 313.99 0 314.37 1.06 ;
     END
   END dout0[34]
   PIN dout0[35]
@@ -685,7 +685,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 164.95 0 165.33 1.06 ;
+        RECT 317.67 0 318.05 1.06 ;
     END
   END dout0[35]
   PIN dout0[36]
@@ -693,7 +693,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 166.79 0 167.17 1.06 ;
+        RECT 321.35 0 321.73 1.06 ;
     END
   END dout0[36]
   PIN dout0[37]
@@ -701,7 +701,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 168.63 0 169.01 1.06 ;
+        RECT 325.03 0 325.41 1.06 ;
     END
   END dout0[37]
   PIN dout0[38]
@@ -709,7 +709,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 170.47 0 170.85 1.06 ;
+        RECT 328.71 0 329.09 1.06 ;
     END
   END dout0[38]
   PIN dout0[39]
@@ -717,7 +717,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 172.31 0 172.69 1.06 ;
+        RECT 332.39 0 332.77 1.06 ;
     END
   END dout0[39]
   PIN dout0[40]
@@ -725,7 +725,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 174.15 0 174.53 1.06 ;
+        RECT 336.07 0 336.45 1.06 ;
     END
   END dout0[40]
   PIN dout0[41]
@@ -733,7 +733,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 175.99 0 176.37 1.06 ;
+        RECT 339.75 0 340.13 1.06 ;
     END
   END dout0[41]
   PIN dout0[42]
@@ -741,7 +741,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 177.83 0 178.21 1.06 ;
+        RECT 343.43 0 343.81 1.06 ;
     END
   END dout0[42]
   PIN dout0[43]
@@ -749,7 +749,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 179.67 0 180.05 1.06 ;
+        RECT 347.11 0 347.49 1.06 ;
     END
   END dout0[43]
   PIN dout0[44]
@@ -757,7 +757,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 181.51 0 181.89 1.06 ;
+        RECT 350.79 0 351.17 1.06 ;
     END
   END dout0[44]
   PIN dout0[45]
@@ -765,7 +765,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 183.35 0 183.73 1.06 ;
+        RECT 354.47 0 354.85 1.06 ;
     END
   END dout0[45]
   PIN dout0[46]
@@ -773,7 +773,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 185.19 0 185.57 1.06 ;
+        RECT 358.15 0 358.53 1.06 ;
     END
   END dout0[46]
   PIN dout0[47]
@@ -781,7 +781,7 @@ MACRO sc_sram_64x48_1rw
     USE SIGNAL ;
     PORT
       LAYER met4 ;
-        RECT 187.03 0 187.41 1.06 ;
+        RECT 361.83 0 362.21 1.06 ;
     END
   END dout0[47]
   PIN csb0

@@ -538,6 +538,16 @@ fn place_pins(spec: &MacroSpec, w: i64, h: i64, p: &Profile, tech: &Tech) -> Res
                 um(margin)
             );
         }
+        // The pins of the long edges (data and its port) spread over the whole edge between the
+        // margins, in order, on every n-th track, as the published macros put them at the pitch
+        // of their bit columns; the control pins of a short edge stay together.
+        let step = if matches!(side, Side::Bottom | Side::Top) {
+            let n = i64::try_from(pins.len()).unwrap_or(i64::MAX).max(1);
+            let room = (len - 2 * margin - stub_w).max(0) / n;
+            step.max(room / pitch * pitch)
+        } else {
+            step
+        };
         for (k, (name, output)) in pins.into_iter().enumerate() {
             let c = first + step * i64::try_from(k).unwrap_or(0);
             let rect = match side {
