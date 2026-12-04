@@ -33,7 +33,7 @@ use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::drc_view::{DrcCounts, Ready, knobs as timer_knobs};
+use super::drc_view::{DrcCounts, Ready};
 use super::place_changed::{ChangedPlaced, place_changed};
 use super::recover::{RecoverIn, RecoveryOut, recover};
 use super::remove::{Commit, RemovalOut, inserted, remove_trees};
@@ -950,7 +950,7 @@ fn run_body(
         Some(o) => Some(o),
         None => overlay(ctx, &snap, !logical && !committed)?,
     };
-    let tk2 = timer_knobs(&tk, !logical);
+    let tk2 = tk.for_drc(!logical);
     let fallback = (ok.max_fanout > 0).then(|| {
         #[allow(clippy::cast_precision_loss, reason = "a limit")]
         let v = ok.max_fanout as f64;

@@ -19,23 +19,10 @@ use std::ops::Deref;
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
+use sc_timing::Timer;
 use sc_timing::cons::DrcClass;
 use sc_timing::drc::DrcReport;
 use sc_timing::drc::{DrcGuard, DrcReady};
-use sc_timing::{Timer, TimingKnobs};
-
-/// The timer knobs of the stage: no buffered-net model (the timer is built without one), a wire
-/// model only when positions exist, and the delays
-/// and slews from the Liberty tables (`correlate`): estimate mode clamps the gain to the range
-/// of its fit and so the slew of an overloaded driver, which a design-rule check must see. The
-/// stage calculation of the trees and the repair (`Timer::stage_calc`) takes the mode of the
-/// timer.
-pub(super) fn knobs(tk: &TimingKnobs, placed: bool) -> TimingKnobs {
-    let mut tk = tk.clone();
-    if placed { "steiner" } else { "none" }.clone_into(&mut tk.wire);
-    "correlate".clone_into(&mut tk.delay_calc);
-    tk
-}
 
 /// A timer whose arrivals and slews are up to date. Made only by [`Ready::of`] from the guard of
 /// `Timer::drc_ready`, which runs the forward pass to the end; it holds the timer borrowed, so no sync or edit comes between it and

@@ -73,7 +73,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::buffer::step_dbu;
-use super::drc_view::{Ready, knobs as timer_knobs};
+use super::drc_view::Ready;
 use super::remove_guard;
 use super::repair::apply_placed;
 use super::source::{Skip, Source};
@@ -780,7 +780,7 @@ fn body(
     let wk = WireKnobs::from_values(&ctx.env.knobs)?;
     let hk = HfnKnobs::from_values(&ctx.env.knobs)?;
     let map_gain = sc_synth::MapKnobs::from_values(&ctx.env.knobs)?.gain;
-    let tk2 = timer_knobs(&tk, true);
+    let tk2 = tk.for_drc(true);
     let mut out = RebufferOut::default();
     let snap0 = ctx.db.snapshot();
     let Some(libs) = snap0.design.libs.as_deref() else {

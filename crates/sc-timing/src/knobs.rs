@@ -190,6 +190,21 @@ sc_api::knobs! {
     }
 }
 
+impl TimingKnobs {
+    /// The knobs of a design-rule check or repair: the wire model only when positions exist
+    /// (`steiner` for a `placed` design, else `none`), and the delays and slews from the Liberty
+    /// tables (`correlate`): estimate mode clamps the gain to the range of its fit and so the
+    /// slew of an overloaded driver, which a design-rule check must see. The stage calculation
+    /// of the trees and the repair (`Timer::stage_calc`) takes the mode of the timer.
+    #[must_use]
+    pub fn for_drc(&self, placed: bool) -> TimingKnobs {
+        let mut tk = self.clone();
+        if placed { "steiner" } else { "none" }.clone_into(&mut tk.wire);
+        "correlate".clone_into(&mut tk.delay_calc);
+        tk
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use sc_api::knob::{KnobClass, KnobValue, Knobs};
