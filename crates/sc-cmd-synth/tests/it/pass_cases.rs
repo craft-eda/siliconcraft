@@ -192,8 +192,9 @@ const FAULT_ENUMS: &[FaultEnum] = &[
 /// repair, a command that is no pass; its tests arm them (`opt_repair_timing`). `TdmFault` is the
 /// fault of the arrival-driven counter tree, library code that no pass calls yet: its tests call
 /// `plan` and `apply` (`tree_row::tests`), and the row of `FAULT_ENUMS` and the `MUTATE:` case
-/// come with the pass that rebuilds a sum region.
-const NOT_HOOKS: &[&str] = &["Mutation", "Fault", "TdmFault"];
+/// come with the pass that rebuilds a sum region. `ProfileFault` is the same for the final adder
+/// built from an arrival profile (`prefix_profile`; its tests are `tests/it/prefix_profile.rs`).
+const NOT_HOOKS: &[&str] = &["Mutation", "Fault", "TdmFault", "ProfileFault"];
 
 /// The crates whose source is read for fault enums.
 const PASS_CRATES: &[&str] = &["sc-synth", "sc-word", "sc-opt", "sc-cmd-synth"];

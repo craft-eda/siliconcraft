@@ -18,9 +18,9 @@ use sc_bit::hash::{HashTable, Key, tag_of};
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_core::id::{DpRegionId, ModuleId};
 
-use crate::codes::SYN0434;
+use crate::codes::{SYN0434, SYN0435};
 use crate::matchlib::MatchLib;
-use crate::prefix::{AdderArch, GateSink, Prefix};
+use crate::prefix::{AdderArch, GateSink, Prefix, PrefixGraph};
 use crate::timing::ModuleNets;
 use crate::timing::{NoWire, SpanWire};
 use crate::{
@@ -148,6 +148,61 @@ pub fn build_adder<S: GateSink>(
     cin: Lit,
     cout: bool,
 ) -> Result<(Vec<Lit>, Option<Lit>), S::Error> {
+    let graph = arch.graph(live_positions(a, b, cin));
+    build_over(s, &graph, a, b, cin, cout)
+}
+
+/// The sum bits of an adder and its carry out.
+pub type AdderBits = (Vec<Lit>, Option<Lit>);
+
+/// Why [`build_adder_with`] does not build.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BuildError<E> {
+    /// The sink could not make a gate.
+    Sink(E),
+    /// The graph has `graph` positions and the operands `live`
+    /// ([`live_positions`]).
+    Positions {
+        /// The positions of the graph.
+        graph: usize,
+        /// The live positions of the operands.
+        live: usize,
+    },
+}
+
+/// [`build_adder`] over a graph that no architecture names (one built from the arrival profile of
+/// the live positions, [`crate::prefix_profile`]).
+///
+/// # Errors
+/// [`BuildError::Positions`] when the graph does not have [`live_positions`] positions, and the
+/// sink's.
+pub fn build_adder_with<S: GateSink>(
+    s: &mut S,
+    graph: &PrefixGraph,
+    a: &[Lit],
+    b: &[Lit],
+    cin: Lit,
+    cout: bool,
+) -> Result<AdderBits, BuildError<S::Error>> {
+    let live = live_positions(a, b, cin);
+    if graph.positions() != live {
+        return Err(BuildError::Positions {
+            graph: graph.positions(),
+            live,
+        });
+    }
+    build_over(s, graph, a, b, cin, cout).map_err(BuildError::Sink)
+}
+
+/// The adder over `graph`, which has [`live_positions`] positions.
+fn build_over<S: GateSink>(
+    s: &mut S,
+    graph: &PrefixGraph,
+    a: &[Lit],
+    b: &[Lit],
+    cin: Lit,
+    cout: bool,
+) -> Result<(Vec<Lit>, Option<Lit>), S::Error> {
     let skip = dead_low_bits(a, b, cin);
     let mut sums = Vec::with_capacity(a.len());
     for (x, y) in a.iter().zip(b).take(skip) {
@@ -158,8 +213,7 @@ pub fn build_adder<S: GateSink>(
     }
     let (a, b) = (&a[skip..], &b[skip..]);
     let (leaves, off) = Prefix::leaves(a, b, cin);
-    let graph = arch.graph(leaves.len());
-    let mut pre = Prefix::new(leaves, graph);
+    let mut pre = Prefix::new(leaves, graph.clone());
     sums.extend(pre.sums(s, a.len(), off)?);
     let c = if cout { Some(pre.carry_out(s)?) } else { None };
     Ok((sums, c))
@@ -678,6 +732,136 @@ pub fn adder_row(
         priced_area_um2: priced.as_ref().map_or(0.0, |p| p.cover.area),
         um_per_sink: priced.as_ref().map_or(0.0, |p| p.um_per_sink),
     })
+}
+
+/// One row of the bench of a graph that no architecture names (built from an arrival profile).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GraphRow {
+    /// The latest output arrival of the delay cover, in fs.
+    pub delay_fs: Fs,
+    /// The area of the cover's cells in um2.
+    pub area_um2: f64,
+    /// The cells of the cover.
+    pub cells: usize,
+    /// The prefix-operator levels of the graph.
+    pub op_levels: u32,
+    /// The AIG levels of the built module from inputs at 0 (an XOR two levels).
+    pub aig_levels: u32,
+    /// The largest number of readers of a gate of the module.
+    pub fanout_max: u32,
+    /// The patterns the adder was checked on.
+    pub patterns: u64,
+}
+
+/// The parts of an adder module: the Bit IR, the module, the operand bits and the outputs
+/// (the sums, then the carry out).
+pub type GraphModule = (BitIr, BModuleId, Vec<Lit>, Vec<Lit>, Vec<Lit>);
+
+/// The adder of `width` bits over `graph` (which must have `width` positions) alone in a module.
+///
+/// # Errors
+/// The errors of the Bit IR builders.
+pub fn graph_module(graph: &PrefixGraph, width: usize) -> Result<GraphModule, Diagnostic> {
+    let mut ir = BitIr::new();
+    let module = ir.add_module("adder");
+    let mut left = Vec::with_capacity(width);
+    let mut right = Vec::with_capacity(width);
+    for i in 0..width {
+        let bit = u32::try_from(i).unwrap_or(u32::MAX);
+        left.push(ir.add_input(module, "a", bit)?);
+        right.push(ir.add_input(module, "b", bit)?);
+    }
+    let (sums, cout) = {
+        let mut sink = BitSink::new(&mut ir, module, None);
+        build_adder_with(&mut sink, graph, &left, &right, Lit::FALSE, true).map_err(
+            |e| match e {
+                BuildError::Sink(d) => d,
+                BuildError::Positions { graph, live } => Diagnostic::new(
+                    SYN0435,
+                    format!("a graph of {graph} positions cannot add operands of {live} positions"),
+                ),
+            },
+        )?
+    };
+    let mut outs: Vec<Lit> = sums;
+    outs.extend(cout);
+    for (k, &o) in outs.iter().enumerate() {
+        ir.add_output(module, "s", u32::try_from(k).unwrap_or(u32::MAX), o)?;
+    }
+    Ok((ir, module, left, right, outs))
+}
+
+/// The bench row of the adder over `graph` with the operand bits arriving at `arrive.0` and
+/// `arrive.1` (fs, by bit): built alone, checked against the sum ([`check_adder`]) and covered for
+/// delay by `cover_region`, as [`adder_row`] does for an architecture. `env` is the library, the
+/// map options and the cover settings.
+///
+/// # Errors
+/// `SYN0434` for a graph that is not the sum, and the errors of the build and the cover.
+pub fn graph_row(
+    env: (&MatchLib, &MapOpts, &RegionRun<'_>),
+    graph: &PrefixGraph,
+    name: &str,
+    arrive: (&[Fs], &[Fs]),
+    seed: u64,
+) -> Result<GraphRow, Diagnostic> {
+    let (lib, opts, run) = env;
+    let width = graph.positions();
+    let (ir, module, left, right, results) = graph_module(graph, width)?;
+    let ports = AdderPorts {
+        a: &left,
+        b: &right,
+        c: Lit::FALSE,
+        outs: &results,
+    };
+    let patterns = check_adder(&ir, module, &ports, name, seed)?;
+    let mut inputs: Vec<Lit> = Vec::with_capacity(2 * width);
+    let mut arrivals: Vec<(Lit, Fs)> = Vec::with_capacity(2 * width);
+    for i in 0..width {
+        inputs.push(left[i]);
+        inputs.push(right[i]);
+        arrivals.push((left[i], arrive.0.get(i).copied().unwrap_or(0)));
+        arrivals.push((right[i], arrive.1.get(i).copied().unwrap_or(0)));
+    }
+    let whole = WholeModule::new(&ir, module, &arrivals, &inputs, &results);
+    let cover = cover_region(
+        &ir,
+        module,
+        &whole.nets,
+        &whole.region,
+        &whole.outs,
+        &whole.times,
+        lib,
+        opts,
+        run,
+    )?;
+    let (aig_levels, fanout_max) = levels_and_fanout(&ir, module, &results);
+    Ok(GraphRow {
+        delay_fs: latest_arrival(&cover),
+        area_um2: cover.area,
+        cells: cover.gates.len(),
+        op_levels: graph.depth(),
+        aig_levels,
+        fanout_max,
+        patterns,
+    })
+}
+
+/// The delay of one serial step of the cover in the kit (fs): the ripple adders of 32 and of 16
+/// bits, arriving together, are built alone, checked and covered as by [`graph_row`], and the
+/// difference of their delays is the delay of the 16 serial steps between them (the ends of the
+/// adder cancel). This is the unit of the levels of the enumeration times its low-operand steps
+/// ([`crate::prefix_profile::LO_STEP`]).
+///
+/// # Errors
+/// The errors of [`graph_row`].
+pub fn serial_step(env: (&MatchLib, &MapOpts, &RegionRun<'_>)) -> Result<u64, Diagnostic> {
+    let delay = |w: usize| -> Result<u64, Diagnostic> {
+        let zero = vec![0; w];
+        let row = graph_row(env, &PrefixGraph::ripple(w), "ripple", (&zero, &zero), 0)?;
+        Ok(u64::try_from(row.delay_fs).unwrap_or(0))
+    };
+    Ok(delay(32)?.saturating_sub(delay(16)?) / 16)
 }
 
 #[cfg(test)]

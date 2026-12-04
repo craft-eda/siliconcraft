@@ -175,6 +175,8 @@ pub const SYN0429: Code = Code::error("SYN0429");
 pub const SYN0432: Code = Code::warning("SYN0432");
 /// A candidate of a bench is not the function it stands for.
 pub const SYN0434: Code = Code::error("SYN0434");
+/// A prefix graph that does not have the positions of the adder it is given for.
+pub const SYN0435: Code = Code::error("SYN0435");
 /// A region with a gate of several outputs of which only some are constant, left as it is.
 pub const SYN0433: Code = Code::warning("SYN0433");
 /// A region whose cover drives an output with a buffer, and no usable buffer exists.
@@ -989,6 +991,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0434,
         summary: "a bench candidate is not its function",
         explanation: "An isolated bench (`bench arith`) builds each candidate of an arithmetic catalogue (an adder architecture, a multiplier form, a counter tree) alone and checks it against the function it stands for: the sum of its operands, their integer product, or the sum of the terms of a tree. The check simulates every pattern up to 16 input bits and seeded patterns above, and one output differs. This is a fault of the builder of the candidate, not of the design; no row is made. The message names the candidate, the output and the operands of the first pattern that differs. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0435,
+        summary: "a prefix graph does not fit its adder",
+        explanation: "An adder is built over a prefix graph that no architecture names (one made from the arrival profile of its operands), and the graph has a different number of positions than the adder has live positions (the operand bits above the low bits that make no carry, and one more for a carry-in). The adder is not built. This is a fault of the caller that made the graph, not of the design. The message gives both numbers. Severity: error.",
     },
     CodeInfo {
         code: SYN0431,

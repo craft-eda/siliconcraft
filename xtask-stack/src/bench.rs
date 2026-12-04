@@ -928,6 +928,12 @@ pub enum Suite {
         /// `trees.json`, in place of the adder rows.
         #[arg(long)]
         trees: bool,
+        /// Run the rows of the final adder built from an arrival profile (the output profile of
+        /// the counter tree of the `n` by `n` array and others, under a fanout bound and with no
+        /// wire tracks) against the regular forms within the same bounds, and write
+        /// `profiles.json`, in place of the adder rows.
+        #[arg(long)]
+        profiles: bool,
     },
     /// Our mapper against the ABC mapper (`&nf`, plain and after `&dch -f`) on the identical cut,
     /// at the map output: the cell classes (by Liberty function) with count, area and pins per
@@ -1914,6 +1920,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             threads,
             out,
             trees,
+            profiles,
         } => {
             return crate::arith_bench::run(
                 root,
@@ -1926,6 +1933,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     threads: *threads,
                     out: out.clone(),
                     trees: *trees,
+                    profiles: *profiles,
                 },
             );
         }

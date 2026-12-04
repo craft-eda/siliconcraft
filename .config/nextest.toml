@@ -6,7 +6,7 @@ path = "junit.xml"
 # the default profile leaves them out, the nightly profile (`cargo nextest run --profile nightly`)
 # runs every test. Not measured: the list follows the sweeps in the source.
 [profile.default]
-default-filter = "not (package(sc-synth) & binary(it) & test(/^(lower_arith|lower_mul)::(wide_|signed_17x17|signed_products_|eight_bit_products_)/))"
+default-filter = "not (package(sc-synth) & binary(it) & test(/^(lower_arith|lower_mul)::(wide_|signed_17x17|signed_products_|eight_bit_products_)/) | package(sc-synth) & binary(it) & test(/^prefix_enum::wide_/))"
 
 [profile.nightly]
 inherits = "default"

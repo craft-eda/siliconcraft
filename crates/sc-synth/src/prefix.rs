@@ -642,18 +642,37 @@ impl PrefixGraph {
                 .or_insert((pos[lo], pos[m + k]));
             e.1 = e.1.max(pos[m + k]);
         }
+        // One difference array of the cuts for each level: a wire adds one to the cuts from its
+        // low position up to below its highest reader.
+        let mut diff: std::collections::BTreeMap<u32, Vec<i64>> = std::collections::BTreeMap::new();
+        for ((level, _), &(lo, hi)) in &wires {
+            let d = diff.entry(*level).or_insert_with(|| vec![0; m + 1]);
+            d[lo] += 1;
+            d[hi.max(lo)] -= 1;
+        }
         let mut best = 0;
-        let levels: std::collections::BTreeSet<u32> = wires.keys().map(|k| k.0).collect();
-        for level in levels {
-            for cut in 0..m.saturating_sub(1) {
-                let n = wires
-                    .iter()
-                    .filter(|((l, _), (lo, hi))| *l == level && *lo <= cut && cut < *hi)
-                    .count();
-                best = best.max(n);
+        for d in diff.values() {
+            let mut run = 0i64;
+            for &x in d.iter().take(m.saturating_sub(1)) {
+                run += x;
+                best = best.max(usize::try_from(run).unwrap_or(0));
             }
         }
         best
+    }
+
+    /// The largest number of operator cells that read one cell (a leaf is a cell), over all
+    /// levels: the load of the cell before the sum gates, which [`PrefixGraph::max_fanout`]
+    /// counts per level.
+    #[must_use]
+    pub fn max_readers(&self) -> usize {
+        let m = self.positions();
+        let mut n = vec![0usize; m + self.combs.len()];
+        for &(hi, lo) in &self.combs {
+            n[hi] += 1;
+            n[lo] += 1;
+        }
+        n.into_iter().max().unwrap_or(0)
     }
 
     /// The number of positions.

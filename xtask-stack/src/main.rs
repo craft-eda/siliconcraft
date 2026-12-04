@@ -44,6 +44,7 @@ mod oracle_logic;
 mod oracle_script;
 mod place;
 mod place_eval;
+mod profile_bench;
 mod prose;
 mod pulp;
 mod ref_designs;

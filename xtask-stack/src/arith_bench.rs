@@ -54,6 +54,8 @@ pub(crate) struct Opts {
     pub out: Option<PathBuf>,
     /// Run the counter tree rows (`tree_bench.rs`) instead of the adder rows.
     pub trees: bool,
+    /// Run the rows of the final adder built from an arrival profile (`profile_bench.rs`).
+    pub profiles: bool,
 }
 
 /// The default widths.
@@ -333,6 +335,9 @@ fn reference_load_ff(libs: &sc_db::LibSet) -> Result<f64> {
 pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
     if opts.trees {
         return crate::tree_bench::run(root, opts);
+    }
+    if opts.profiles {
+        return crate::profile_bench::run(root, opts);
     }
     let (libs, dont_use_list) = library(root)?;
     let dont_use = DontUse::new(&dont_use_list)

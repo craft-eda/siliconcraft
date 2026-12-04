@@ -3719,3 +3719,10 @@ publisher = "Regents of the University of California"
 year = 2013
 url = "https://www.bsim.berkeley.edu/BSIMCMG/BSIMCMG107.0.0_20130712.tar.gz"
 note = "bsimcmg.va header: released by Navid, Juan, and Sriramkumar on 07/12/2013; project director Prof. Chenming Hu; the nondisclosure statement allows use, copying, modification and redistribution under four conditions."
+
+[heldspirkl14]
+authors = ["Stephan Held", "Sophie Theresa Spirkl"]
+title = "Fast Prefix Adders for Non-Uniform Input Arrival Times"
+venue = "arXiv:1411.2917"
+year = 2014
+url = "https://arxiv.org/abs/1411.2917"
