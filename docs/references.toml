@@ -3692,3 +3692,13 @@ venue = "arXiv:2408.06935"
 year = 2024
 url = "https://arxiv.org/abs/2408.06935"
 note = "Comments of the arXiv page: In proceeding of ICCAD 2024."
+||||||| parent of c0b01de1e (feat(bench): timing-spice, the driver model of the timer against ngspice on the stages of a design)
+
+
+[bsimcmg-111]
+authors = ["Harshit Agarwal", "Chenming Hu"]
+title = "BSIM-CMG 111.0.0: BSIM Common Multi-Gate Model (Verilog-A)"
+publisher = "University of California, BSIM Group"
+year = 2019
+url = "http://bsim.berkeley.edu/models/bsimcmg/"
+note = "Release 111.0.0 of 2019-09-12 as the header of bsimcmg.va gives it (released by Harshit Agarwal, project director Chenming Hu; Educational Community License 2.0). The ASAP7 model card is a version 107 card; the module ignores the parameters it does not have."

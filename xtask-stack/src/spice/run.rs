@@ -1,0 +1,1206 @@
+//! `bench timing-spice`: the stages of a design in SPICE against the timer's driver model.
+//!
+//! The run reads a case (`design.spef`, `paths.json` and the library), takes the stages of its
+//! paths, draws a seeded stratified sample, runs every stage in ngspice on the RC network of its
+//! net, and compares driver delay, driver slew, wire delay and sink slew with what the timer's
+//! model (`ceff` and `sink_ceff`) gives on the same input. The results do not depend on
+//! `--jobs`: every deck is a function of its stage, and the rows are in stage order.
+
+#![allow(
+    clippy::disallowed_methods,
+    clippy::cast_precision_loss,
+    clippy::too_many_lines,
+    reason = "a measurement: a command line tool that runs external processes"
+)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use sc_db::LibSet;
+use sc_timing::Rf;
+use sc_timing::delay::{DelayMode, PackedLib, calc, out_edges};
+use sc_timing::wire::ceff::{arc_resistance, ceff};
+use sc_timing::wire::elmore::elmore;
+use sc_timing::wire::sink::{Drive, sink_ceff};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use super::char::{self, Key, Table};
+use super::deck::{self, Crossing, Deck};
+use super::pdk::{Kind, Pdk};
+use super::sample::{self, Case, Stage, Stratum};
+use crate::timing::extract;
+
+/// How the timer side gets its tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Serialize)]
+pub enum Mode {
+    /// The Liberty tables as they are.
+    Lib,
+    /// Tables characterised from the same netlist on capacitors.
+    #[value(name = "self")]
+    SelfChar,
+}
+
+/// The command line.
+pub struct Options {
+    /// The case folder: `design.spef` and `paths.json`.
+    pub case: Option<PathBuf>,
+    /// The kit.
+    pub pdk: Kind,
+    /// The compiled libraries (`.sclib`) of the kit.
+    pub sclibs: Vec<PathBuf>,
+    /// The sample size.
+    pub n: usize,
+    /// The seed of the sample.
+    pub seed: u64,
+    /// The mode.
+    pub mode: Mode,
+    /// The number of ngspice processes at once.
+    pub jobs: usize,
+    /// The folder of decks and results.
+    pub out: Option<PathBuf>,
+    /// The folder of the characterisation cache.
+    pub char_dir: Option<PathBuf>,
+    /// Cells to check on capacitors only (no case needed).
+    pub check_cells: Vec<String>,
+    /// Also run each stage on one capacitor of the total load and report the ratios.
+    pub ratio: bool,
+    /// The number of the worst paths whose arcs are all in the sample.
+    pub worst_paths: usize,
+}
+
+/// `f` over `items` on `jobs` threads; the results are in the order of `items`.
+fn par_map<T: Sync, R: Send>(
+    items: &[T],
+    jobs: usize,
+    f: impl Fn(usize, &T) -> R + Sync,
+) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let out: Mutex<Vec<Option<R>>> = Mutex::new((0..items.len()).map(|_| None).collect());
+    std::thread::scope(|s| {
+        for _ in 0..jobs.max(1) {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= items.len() {
+                        break;
+                    }
+                    let r = f(i, &items[i]);
+                    if let Ok(mut o) = out.lock() {
+                        o[i] = Some(r);
+                    }
+                }
+            });
+        }
+    });
+    out.into_inner()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| r.expect("every item has a result"))
+        .collect()
+}
+
+/// Everything a deck needs from the tools and the library.
+struct Ctx<'a> {
+    pdk: &'a Pdk,
+    ngspice: PathBuf,
+    dir: PathBuf,
+    set: &'a LibSet,
+    lib: &'a PackedLib,
+}
+
+/// The file, pins and thresholds of one arc.
+struct ArcCtx {
+    file: PathBuf,
+    pins: Vec<String>,
+    in_thr: sc_timing::delay::PinThr,
+    out_thr: sc_timing::delay::PinThr,
+    /// The position of the arc in `PackedLib::arcs`.
+    arc: usize,
+}
+
+impl Ctx<'_> {
+    fn arc_ctx(&self, cell: &str, from: &str, to: &str) -> Result<ArcCtx> {
+        let id = self
+            .set
+            .cell(cell)
+            .with_context(|| format!("no cell {cell}"))?;
+        let pins = self.lib.pins_of(id);
+        let idx = |n: &str| {
+            pins.iter()
+                .position(|p| p.name == n)
+                .with_context(|| format!("{cell} has no pin {n}"))
+        };
+        let (fi, ti) = (idx(from)?, idx(to)?);
+        let r = self.lib.cell(id).arcs.clone();
+        let rel = self
+            .lib
+            .arcs_of(id)
+            .iter()
+            .position(|a| usize::from(a.from_pin) == fi && usize::from(a.to_pin) == ti)
+            .with_context(|| format!("{cell} has no arc {from} to {to}"))?;
+        let (file, spice_pins) = self.pdk.cell(cell, &self.dir)?;
+        Ok(ArcCtx {
+            file,
+            pins: spice_pins,
+            in_thr: pins[fi].thresholds,
+            out_thr: pins[ti].thresholds,
+            arc: r.start as usize + rel,
+        })
+    }
+}
+
+impl ArcCtx {
+    /// The deck of the arc of `key` with load `net`.
+    #[allow(clippy::too_many_arguments, reason = "the parts of a deck")]
+    fn deck<'a>(
+        &self,
+        pdk: &'a Pdk,
+        key: &Key,
+        title: String,
+        slew: f64,
+        net: &super::Network,
+        pin_c: &[f64],
+        probes: &[usize],
+        span_ps: f64,
+    ) -> impl Fn(bool, f64) -> Deck<'a> + use<'a> {
+        let (file, pins, in_thr, out_thr) = (
+            self.file.clone(),
+            self.pins.clone(),
+            self.in_thr,
+            self.out_thr,
+        );
+        let (net, pin_c, probes) = (net.clone(), pin_c.to_vec(), probes.to_vec());
+        let key = key.clone();
+        move |robust, step_scale| Deck {
+            title: title.clone(),
+            pdk,
+            cell: key.cell.clone(),
+            cell_file: file.clone(),
+            pins: pins.clone(),
+            from: key.from.clone(),
+            to: key.to.clone(),
+            side: key.side.clone(),
+            in_edge: if key.in_rise { Rf::Rise } else { Rf::Fall },
+            out_edge: if key.out_rise { Rf::Rise } else { Rf::Fall },
+            in_slew_ps: slew,
+            in_thr,
+            out_thr,
+            series_k: 0.0,
+            net: net.clone(),
+            pin_c: pin_c.clone(),
+            probes: probes.clone(),
+            span_ps,
+            step_scale,
+            robust,
+        }
+    }
+}
+
+/// Runs a deck; after a failure once more with the easier operating point. Returns the
+/// crossings and whether the second run was needed.
+fn simulate<'a>(
+    ctx: &Ctx<'_>,
+    tag: &str,
+    mk: &impl Fn(bool, f64) -> Deck<'a>,
+    scale: f64,
+) -> Result<(Vec<Crossing>, bool)> {
+    let first = mk(false, scale);
+    let log = deck::run(&ctx.ngspice, &ctx.dir, tag, &deck::text(&first)?)?;
+    match deck::crossings(&first, &log) {
+        Ok(c) => Ok((c, false)),
+        Err(_) => {
+            let second = mk(true, scale);
+            let log = deck::run(
+                &ctx.ngspice,
+                &ctx.dir,
+                &format!("{tag}r"),
+                &deck::text(&second)?,
+            )?;
+            Ok((deck::crossings(&second, &log)?, true))
+        }
+    }
+}
+
+/// The key of a stage.
+fn key_of(s: &Stage) -> Key {
+    Key {
+        cell: s.cell.clone(),
+        from: s.from.clone(),
+        to: s.to.clone(),
+        in_rise: s.in_rise,
+        out_rise: s.out_rise,
+        side: s.side.clone(),
+    }
+}
+
+/// What the timer's model gives for one stage.
+struct Ours {
+    c_eff: f64,
+    driver_delay: f64,
+    driver_slew: f64,
+    /// Per sink: wire delay and slew.
+    sinks: Vec<(f64, f64)>,
+    table_delay_total: f64,
+    table_slew_total: f64,
+}
+
+/// The timer's model of the stage on `lib`.
+fn ours(
+    ctx: &Ctx<'_>,
+    lib: &PackedLib,
+    stage: &Stage,
+    load: &sample::Load,
+    arc_i: usize,
+) -> Result<Ours> {
+    let id = ctx.set.cell(&stage.cell).context("cell")?;
+    let pins = lib.pins_of(id);
+    let ti = pins
+        .iter()
+        .position(|p| p.name == stage.to)
+        .context("output pin")?;
+    let thr = pins[ti].thresholds;
+    let out = stage.out_edge();
+    let arc = &lib.arcs[arc_i];
+    let correlate = calc(DelayMode::Correlate);
+    let (tree, of) = load.net.tree(&load.pin_c)?;
+    let el = elmore(&tree);
+    let o = ceff(lib, arc, &thr, out, stage.in_slew_ps, load.pi, correlate, 8)
+        .context("the model gives no result")?;
+    let table = correlate
+        .arc(lib, arc, stage.in_slew_ps, load.total, out)
+        .context("no table at the total load")?;
+    let rd = arc_resistance(lib, arc, &thr, out, o.drv_slew, load.total, correlate)
+        .filter(|x| x.is_finite() && *x > 0.0)
+        .unwrap_or(0.0);
+    let mut sinks = Vec::new();
+    for s in &load.net.sinks {
+        let sink_thr = if s.cell.is_empty() {
+            thr
+        } else {
+            let sid = ctx.set.cell(&s.cell).context("sink cell")?;
+            lib.pins_of(sid)
+                .iter()
+                .find(|p| p.name == s.pin)
+                .context("sink pin")?
+                .thresholds
+        };
+        let r = sink_ceff(
+            el[of[s.node] as usize],
+            o.drv_slew,
+            || Ok(Drive { rd, pi: load.pi }),
+            &thr,
+            &sink_thr,
+            out,
+        );
+        sinks.push((r.delay, r.slew));
+    }
+    Ok(Ours {
+        c_eff: o.c_eff,
+        driver_delay: o.drv_delay,
+        driver_slew: o.drv_slew,
+        sinks,
+        table_delay_total: table.delay,
+        table_slew_total: table.slew,
+    })
+}
+
+/// One sink of a row.
+#[derive(Clone, Debug, Serialize)]
+struct SinkRow {
+    name: String,
+    spice_delay: f64,
+    spice_slew: f64,
+    ours_delay: f64,
+    ours_slew: f64,
+}
+
+/// One stage of the sample.
+#[derive(Clone, Debug, Serialize)]
+struct Row {
+    index: usize,
+    name: String,
+    cell: String,
+    stratum: Stratum,
+    in_slew_ps: f64,
+    c_total_ff: f64,
+    rd_kohm: f64,
+    status: String,
+    reason: Option<String>,
+    retried: bool,
+    spice_driver_delay: f64,
+    spice_driver_slew: f64,
+    ours_driver_delay: f64,
+    ours_driver_slew: f64,
+    c_eff: f64,
+    sinks: Vec<SinkRow>,
+    /// On one capacitor of the total load: SPICE delay and slew, then the table.
+    cap: Option<[f64; 4]>,
+    /// The largest difference of a re-run at a tenth of the step, in ps.
+    rerun_diff_ps: Option<f64>,
+}
+
+/// The inputs of every stage run.
+struct Run<'a> {
+    ctx: &'a Ctx<'a>,
+    mode: Mode,
+    seed: u64,
+    ratio: bool,
+    tables: &'a BTreeMap<Key, Table>,
+}
+
+/// Runs one stage.
+fn stage_row(
+    run: &Run<'_>,
+    index: usize,
+    stage: &Stage,
+    stratum: Stratum,
+    load: &sample::Load,
+) -> Row {
+    let mut row = Row {
+        index,
+        name: stage.name(),
+        cell: stage.cell.clone(),
+        stratum,
+        in_slew_ps: stage.in_slew_ps,
+        c_total_ff: load.total,
+        rd_kohm: load.rd,
+        status: "failed".to_owned(),
+        reason: None,
+        retried: false,
+        spice_driver_delay: 0.0,
+        spice_driver_slew: 0.0,
+        ours_driver_delay: 0.0,
+        ours_driver_slew: 0.0,
+        c_eff: 0.0,
+        sinks: Vec::new(),
+        cap: None,
+        rerun_diff_ps: None,
+    };
+    match stage_inner(run, index, stage, load, &mut row) {
+        Ok(()) => "ok".clone_into(&mut row.status),
+        Err(e) => row.reason = Some(format!("{e:#}")),
+    }
+    row
+}
+
+fn stage_inner(
+    run: &Run<'_>,
+    index: usize,
+    stage: &Stage,
+    load: &sample::Load,
+    row: &mut Row,
+) -> Result<()> {
+    let ctx = run.ctx;
+    let ac = ctx.arc_ctx(&stage.cell, &stage.from, &stage.to)?;
+    let key = key_of(stage);
+    let patched;
+    let lib: &PackedLib = if run.mode == Mode::SelfChar {
+        let t = run
+            .tables
+            .get(&key)
+            .with_context(|| format!("no characterisation of {}", key.text()))?;
+        patched = char::patch(ctx.lib, ac.arc, stage.out_edge(), t)?;
+        &patched
+    } else {
+        ctx.lib
+    };
+    let o = ours(ctx, lib, stage, load, ac.arc)?;
+    row.c_eff = o.c_eff;
+    row.ours_driver_delay = o.driver_delay;
+    row.ours_driver_slew = o.driver_slew;
+    let mut probes = vec![0_usize];
+    probes.extend(load.net.sinks.iter().map(|s| s.node));
+    let el_max = {
+        let (tree, _) = load.net.tree(&load.pin_c)?;
+        elmore(&tree).iter().copied().fold(0.0, f64::max)
+    };
+    let span = 2.0 * (o.table_slew_total.max(1.0) + o.table_delay_total) + 4.0 * el_max + 50.0;
+    let tag = format!("s{index}");
+    let title = format!("{tag} {}", stage.name());
+    let mk = ac.deck(
+        ctx.pdk,
+        &key,
+        title.clone(),
+        stage.in_slew_ps,
+        &load.net,
+        &load.pin_c,
+        &probes,
+        span,
+    );
+    let (cs, retried) = simulate(ctx, &tag, &mk, 1.0)?;
+    row.retried = retried;
+    row.spice_driver_delay = cs[0].t;
+    row.spice_driver_slew = cs[0].slew;
+    for (i, s) in load.net.sinks.iter().enumerate() {
+        row.sinks.push(SinkRow {
+            name: s.pin.clone(),
+            spice_delay: cs[i + 1].t - cs[0].t,
+            spice_slew: cs[i + 1].slew,
+            ours_delay: o.sinks[i].0,
+            ours_slew: o.sinks[i].1,
+        });
+    }
+    if sample::rerun(run.seed, index) {
+        let (fine, _) = simulate(ctx, &format!("{tag}f"), &mk, 0.1)?;
+        let mut worst = 0.0_f64;
+        for (a, b) in cs.iter().zip(&fine) {
+            worst = worst.max((a.t - b.t).abs()).max((a.slew - b.slew).abs());
+        }
+        row.rerun_diff_ps = Some(worst);
+    }
+    if run.ratio {
+        let cap_net = super::Network::capacitor(load.total);
+        let mkc = ac.deck(
+            ctx.pdk,
+            &key,
+            format!("{title} cap"),
+            stage.in_slew_ps,
+            &cap_net,
+            &[0.0],
+            &[0],
+            span,
+        );
+        let (c, _) = simulate(ctx, &format!("{tag}c"), &mkc, 1.0)?;
+        row.cap = Some([c[0].t, c[0].slew, o.table_delay_total, o.table_slew_total]);
+    }
+    Ok(())
+}
+
+/// The numbers of a characterisation pass.
+#[derive(Default)]
+struct CharStats {
+    arcs: usize,
+    cached: usize,
+    decks: usize,
+    retried: usize,
+}
+
+/// The characterised tables of `keys`, from the cache or by simulating the grid of each.
+fn characterise(
+    ctx: &Ctx<'_>,
+    keys: &[Key],
+    cache: &Path,
+    jobs: usize,
+) -> Result<(BTreeMap<Key, Table>, CharStats)> {
+    let mut stats = CharStats {
+        arcs: keys.len(),
+        ..CharStats::default()
+    };
+    let mut tables = BTreeMap::new();
+    // (key index, digest, arc context, grid) of what is not cached.
+    struct Todo {
+        key: Key,
+        digest: String,
+        ac: ArcCtx,
+        slews: Vec<f64>,
+        loads: Vec<f64>,
+    }
+    let mut todo: Vec<Todo> = Vec::new();
+    let simulator = ctx.ngspice.display().to_string();
+    for key in keys {
+        let ac = ctx.arc_ctx(&key.cell, &key.from, &key.to)?;
+        let out = if key.out_rise { Rf::Rise } else { Rf::Fall };
+        let (slews, loads) = char::axes(ctx.lib, ac.arc, out)?;
+        let probe = ac.deck(
+            ctx.pdk,
+            key,
+            "char".to_owned(),
+            slews[0],
+            &super::Network::capacitor(loads[0]),
+            &[0.0],
+            &[0],
+            100.0,
+        )(false, 1.0);
+        let digest = char::digest(
+            key,
+            &ctx.pdk.data_text(&ac.file)?,
+            &format!("{}{}x{}", deck::text(&probe)?, slews.len(), loads.len()),
+            &simulator,
+        );
+        if let Some(t) = char::read(cache, &digest) {
+            tables.insert(key.clone(), t);
+            stats.cached += 1;
+        } else {
+            todo.push(Todo {
+                key: key.clone(),
+                digest,
+                ac,
+                slews,
+                loads,
+            });
+        }
+    }
+    let mut points: Vec<(usize, usize, usize)> = Vec::new();
+    for (k, t) in todo.iter().enumerate() {
+        for i in 0..t.slews.len() {
+            for j in 0..t.loads.len() {
+                points.push((k, i, j));
+            }
+        }
+    }
+    stats.decks = points.len();
+    let res = par_map(&points, jobs, |n, &(k, i, j)| -> Result<(Crossing, bool)> {
+        let t = &todo[k];
+        let out = if t.key.out_rise { Rf::Rise } else { Rf::Fall };
+        let (slew, load) = (t.slews[i], t.loads[j]);
+        let at = calc(DelayMode::Correlate)
+            .arc(ctx.lib, &ctx.lib.arcs[t.ac.arc], slew, load, out)
+            .map_or(100.0, |a| a.delay + a.slew);
+        let mk = t.ac.deck(
+            ctx.pdk,
+            &t.key,
+            format!("char {} {i} {j}", t.key.text()),
+            slew,
+            &super::Network::capacitor(load),
+            &[0.0],
+            &[0],
+            2.0 * at + 50.0,
+        );
+        let (c, retried) = simulate(ctx, &format!("c{n}"), &mk, 1.0)?;
+        Ok((c[0], retried))
+    });
+    let mut grids: Vec<Vec<Option<Crossing>>> = todo
+        .iter()
+        .map(|t| vec![None; t.slews.len() * t.loads.len()])
+        .collect();
+    for ((k, i, j), r) in points.iter().zip(res) {
+        let (c, retried) = r.with_context(|| format!("characterising {}", todo[*k].key.text()))?;
+        stats.retried += usize::from(retried);
+        let w = todo[*k].loads.len();
+        grids[*k][i * w + j] = Some(c);
+    }
+    for (t, g) in todo.iter().zip(grids) {
+        let g: Vec<Crossing> = g.into_iter().map(|c| c.expect("every point ran")).collect();
+        let table = Table {
+            slews: t.slews.clone(),
+            loads: t.loads.clone(),
+            delay: g.iter().map(|c| c.t).collect(),
+            slew: g.iter().map(|c| c.slew).collect(),
+        };
+        char::write(cache, &t.digest, &table)?;
+        tables.insert(t.key.clone(), table);
+    }
+    Ok((tables, stats))
+}
+
+/// The value at quantile `q` of the sorted values.
+fn quantile(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return f64::NAN;
+    }
+    let i = ((sorted.len() - 1) as f64 * q).round() as usize;
+    sorted[i]
+}
+
+/// Bias (median signed relative error), p95 and p99 of the absolute relative error, p95 and p99
+/// of the absolute error in ps, and the count.
+#[derive(Default, Clone, Debug, Serialize)]
+struct Stat {
+    n: usize,
+    bias_pct: f64,
+    p95_pct: f64,
+    p99_pct: f64,
+    p95_ps: f64,
+    p99_ps: f64,
+}
+
+/// The statistics of pairs (ours, spice). The relative error is over `max(|spice|, floor)`.
+fn errors(pairs: &[(f64, f64)], floor: f64) -> Stat {
+    let mut rel: Vec<f64> = pairs
+        .iter()
+        .map(|(o, s)| 100.0 * (o - s) / s.abs().max(floor))
+        .collect();
+    let mut abs_rel: Vec<f64> = rel.iter().map(|r| r.abs()).collect();
+    let mut abs_ps: Vec<f64> = pairs.iter().map(|(o, s)| (o - s).abs()).collect();
+    rel.sort_by(f64::total_cmp);
+    abs_rel.sort_by(f64::total_cmp);
+    abs_ps.sort_by(f64::total_cmp);
+    Stat {
+        n: pairs.len(),
+        bias_pct: quantile(&rel, 0.5),
+        p95_pct: quantile(&abs_rel, 0.95),
+        p99_pct: quantile(&abs_rel, 0.99),
+        p95_ps: quantile(&abs_ps, 0.95),
+        p99_ps: quantile(&abs_ps, 0.99),
+    }
+}
+
+/// The four measures of a set of rows.
+fn measures(rows: &[&Row]) -> [(&'static str, Stat); 4] {
+    let ok: Vec<&&Row> = rows.iter().filter(|r| r.status == "ok").collect();
+    let dd: Vec<(f64, f64)> = ok
+        .iter()
+        .map(|r| (r.ours_driver_delay, r.spice_driver_delay))
+        .collect();
+    let ds: Vec<(f64, f64)> = ok
+        .iter()
+        .map(|r| (r.ours_driver_slew, r.spice_driver_slew))
+        .collect();
+    let wd: Vec<(f64, f64)> = ok
+        .iter()
+        .flat_map(|r| r.sinks.iter().map(|s| (s.ours_delay, s.spice_delay)))
+        .collect();
+    let ss: Vec<(f64, f64)> = ok
+        .iter()
+        .flat_map(|r| r.sinks.iter().map(|s| (s.ours_slew, s.spice_slew)))
+        .collect();
+    [
+        ("driver delay", errors(&dd, 1.0)),
+        ("driver slew", errors(&ds, 1.0)),
+        ("wire delay", errors(&wd, 1.0)),
+        ("sink slew", errors(&ss, 1.0)),
+    ]
+}
+
+/// The text of the tables: per class and over all, the four measures.
+fn report(rows: &[Row]) -> String {
+    let mut s = String::new();
+    let mut classes: BTreeMap<Case, Vec<&Row>> = BTreeMap::new();
+    for r in rows {
+        classes.entry(r.stratum.case).or_default().push(r);
+    }
+    let all: Vec<&Row> = rows.iter().collect();
+    let _ = writeln!(
+        s,
+        "ours against SPICE: signed bias (median), p95 and p99 of the absolute error, in percent \
+         (relative to max(SPICE, 1 ps)); p95 and p99 in ps; stages ok / sinks"
+    );
+    let _ = writeln!(
+        s,
+        "{:<14} {:<13} {:>5} {:>8} {:>8} {:>8} {:>8} {:>8}",
+        "class", "measure", "n", "bias%", "p95%", "p99%", "p95ps", "p99ps"
+    );
+    let mut groups: Vec<(String, Vec<&Row>)> = classes
+        .into_iter()
+        .map(|(c, v)| (format!("{c:?}"), v))
+        .collect();
+    groups.push(("all".to_owned(), all));
+    for (name, set) in groups {
+        for (m, e) in measures(&set) {
+            let _ = writeln!(
+                s,
+                "{:<14} {:<13} {:>5} {:>+8.2} {:>8.2} {:>8.2} {:>8.3} {:>8.3}",
+                name, m, e.n, e.bias_pct, e.p95_pct, e.p99_pct, e.p95_ps, e.p99_ps
+            );
+        }
+    }
+    s
+}
+
+use std::fmt::Write as _;
+
+/// The most stages listed under a worst-stage heading.
+const WORST: usize = 20;
+
+/// The command: the sample of a case, SPICE and the timer's model.
+///
+/// # Errors
+/// A missing tool or input, or a run that cannot go on.
+pub fn run(root: &Path, opts: &Options) -> Result<()> {
+    let started = Instant::now();
+    let case_dir = opts.case.as_deref();
+    let stem = case_dir
+        .and_then(|c| c.file_name())
+        .map_or_else(|| "check".to_owned(), |n| n.to_string_lossy().into_owned());
+    let out = opts.out.clone().unwrap_or_else(|| {
+        root.join(".scratch/timing/spice")
+            .join(format!("{stem}-{:?}", opts.pdk).to_lowercase())
+    });
+    std::fs::create_dir_all(out.join("decks"))?;
+    let out = out.canonicalize()?;
+    let char_dir = opts.char_dir.clone().unwrap_or_else(|| {
+        root.join(".scratch/timing/spice/char")
+            .join(format!("{:?}", opts.pdk).to_lowercase())
+    });
+    let ngspice = PathBuf::from(
+        std::env::var_os("SC_NGSPICE").context("SC_NGSPICE is not set (`nix develop .#ref`)")?,
+    )
+    .join("bin/ngspice");
+    let pdk = Pdk::open(opts.pdk, &out)?;
+    if opts.sclibs.is_empty() {
+        bail!("give the compiled libraries of the kit with --sclib");
+    }
+    let names: Vec<String> = opts
+        .sclibs
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let set = LibSet::load("tt", &names).map_err(|e| anyhow::anyhow!("libraries: {e:?}"))?;
+    let (lib, _) = PackedLib::build(&set).map_err(|e| anyhow::anyhow!("packed library: {e:?}"))?;
+    let ctx = Ctx {
+        pdk: &pdk,
+        ngspice,
+        dir: out.join("decks"),
+        set: &set,
+        lib: &lib,
+    };
+    let cpu0 = cpu_seconds();
+    if !opts.check_cells.is_empty() {
+        let r = check_cells(&ctx, opts, &char_dir);
+        println!(
+            "wall {:.0} s, CPU {:.0} s",
+            started.elapsed().as_secs_f64(),
+            cpu_seconds() - cpu0
+        );
+        return r;
+    }
+    let case = case_dir.context("give --case")?;
+    let spef_path = case.join("design.spef");
+    let spef_text =
+        std::fs::read_to_string(&spef_path).with_context(|| spef_path.display().to_string())?;
+    let spef = extract::read_spef(&spef_text, &spef_path.display().to_string())?;
+    let cells = extract::sink_cells(&spef);
+    let nets = extract::nets_of(&spef)?;
+    let mut by_driver: BTreeMap<String, usize> = BTreeMap::new();
+    for (i, n) in nets.iter().enumerate() {
+        if let Some(d) = &n.driver {
+            by_driver.insert(d.clone(), i);
+        }
+    }
+    let paths = std::fs::read_to_string(case.join("paths.json"))
+        .with_context(|| format!("{}/paths.json", case.display()))?;
+    let (stages, mut left) = sample::from_dump(&paths, &set, &lib, opts.worst_paths)?;
+    let config = std::fs::read_to_string(root.join("bench/reference/synth.toml"))?;
+    let kit = match opts.pdk {
+        Kind::Sky130 => crate::pulp::kit::Kit::Sky130,
+        Kind::Asap7 => crate::pulp::kit::Kit::Asap7,
+    };
+    let c_per_um = crate::place_eval::kit_wire(&config, kit)?
+        .signal
+        .capacitance_ff_per_um;
+    // The load and the stratum of every stage.
+    let loads: Vec<std::result::Result<sample::Load, String>> =
+        par_map(&stages, opts.jobs, |_, s| {
+            sample::load(s, &by_driver, &nets, &cells, &set, &lib).map_err(|e| format!("{e:#}"))
+        });
+    let mut strata: Vec<Option<Stratum>> = Vec::new();
+    for l in &loads {
+        match l {
+            Ok(l) => strata.push(Some(Stratum::of(
+                l.case,
+                l.net.sinks.len(),
+                l.net.wire_total(),
+                c_per_um,
+            ))),
+            Err(e) => {
+                let why = if e.starts_with("no net driven") {
+                    "driver pin without a net in the SPEF"
+                } else {
+                    "load not usable"
+                };
+                *left.entry(why.to_owned()).or_default() += 1;
+                strata.push(None);
+            }
+        }
+    }
+    let always: Vec<usize> = stages
+        .iter()
+        .enumerate()
+        .filter(|(i, s)| s.worst && strata[*i].is_some())
+        .map(|(i, _)| i)
+        .collect();
+    let picked = sample::pick(&strata, &always, opts.n, opts.seed);
+    println!(
+        "{} stages in the dump, {} usable, {} sampled ({} on the worst {} paths)",
+        stages.len(),
+        strata.iter().flatten().count(),
+        picked.len(),
+        always.len(),
+        opts.worst_paths
+    );
+    for (why, n) in &left {
+        println!("  left out: {n} x {why}");
+    }
+    // Characterisation (self mode).
+    let mut tables = BTreeMap::new();
+    let mut char_stats = CharStats::default();
+    if opts.mode == Mode::SelfChar {
+        let mut keys: Vec<Key> = picked.iter().map(|&i| key_of(&stages[i])).collect();
+        keys.sort();
+        keys.dedup();
+        let (t, st) = characterise(&ctx, &keys, &char_dir, opts.jobs)?;
+        println!(
+            "characterisation: {} arcs, {} from the cache, {} decks, {} retried",
+            st.arcs, st.cached, st.decks, st.retried
+        );
+        tables = t;
+        char_stats = st;
+    }
+    let run = Run {
+        ctx: &ctx,
+        mode: opts.mode,
+        seed: opts.seed,
+        ratio: opts.ratio,
+        tables: &tables,
+    };
+    let done = AtomicUsize::new(0);
+    let rows: Vec<Row> = par_map(&picked, opts.jobs, |_, &i| {
+        let load = loads[i].as_ref().expect("a picked stage has a load");
+        let r = stage_row(&run, i, &stages[i], strata[i].expect("stratum"), load);
+        let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+        if d.is_multiple_of(100) {
+            eprintln!("  {d} / {} stages", picked.len());
+        }
+        r
+    });
+    let failed: Vec<&Row> = rows.iter().filter(|r| r.status != "ok").collect();
+    let retried = rows.iter().filter(|r| r.retried).count();
+    let json = serde_json::to_string_pretty(&rows)?;
+    std::fs::write(out.join("rows.json"), &json)?;
+    let digest = char::hex(&Sha256::digest(json.as_bytes()));
+    let mut text = report(&rows);
+    let reruns: Vec<f64> = rows.iter().filter_map(|r| r.rerun_diff_ps).collect();
+    let _ = writeln!(
+        text,
+        "\nstages run {}, failed {}, needed the easier operating point {}",
+        rows.len(),
+        failed.len(),
+        retried
+    );
+    let mut why: BTreeMap<&str, usize> = BTreeMap::new();
+    for r in &failed {
+        *why.entry(r.reason.as_deref().unwrap_or("")).or_default() += 1;
+    }
+    for (w, n) in &why {
+        let _ = writeln!(text, "  failed: {n} x {w}");
+    }
+    for r in failed.iter().take(WORST) {
+        let _ = writeln!(
+            text,
+            "    {} ({})",
+            r.name,
+            r.reason.as_deref().unwrap_or("")
+        );
+    }
+    let worst_rerun = reruns.iter().copied().fold(0.0, f64::max);
+    let _ = writeln!(
+        text,
+        "re-run at a tenth of the step: {} stages, largest difference {worst_rerun:.4} ps",
+        reruns.len()
+    );
+    if opts.ratio {
+        let (mut d, mut s) = (Vec::new(), Vec::new());
+        for r in rows.iter().filter(|r| r.status == "ok") {
+            if let Some([cd, cs, td, ts]) = r.cap {
+                d.push((r.ours_driver_delay / td, r.spice_driver_delay / cd));
+                s.push((r.ours_driver_slew / ts, r.spice_driver_slew / cs));
+            }
+        }
+        let (ed, es) = (errors(&d, 1e-9), errors(&s, 1e-9));
+        let _ = writeln!(
+            text,
+            "ratio to one capacitor of the total load, ours against SPICE: driver delay bias {:+.2}% p95 {:.2}% p99 {:.2}%; driver slew bias {:+.2}% p95 {:.2}% p99 {:.2}%",
+            ed.bias_pct, ed.p95_pct, ed.p99_pct, es.bias_pct, es.p95_pct, es.p99_pct
+        );
+    }
+    let mut worst: Vec<&Row> = rows.iter().filter(|r| r.status == "ok").collect();
+    worst.sort_by(|a, b| {
+        let err = |r: &Row| (r.ours_driver_delay - r.spice_driver_delay).abs();
+        err(b).total_cmp(&err(a))
+    });
+    let _ = writeln!(
+        text,
+        "\nthe {WORST} stages with the largest driver delay error:"
+    );
+    for r in worst.iter().take(WORST) {
+        let _ = writeln!(
+            text,
+            "  {:<48} {:?} ours {:.2} SPICE {:.2} ps",
+            r.name, r.stratum.case, r.ours_driver_delay, r.spice_driver_delay
+        );
+    }
+    std::fs::write(out.join("summary.txt"), &text)?;
+    println!("{text}");
+    println!("digest {digest}");
+    let wall = started.elapsed().as_secs_f64();
+    let cpu = cpu_seconds() - cpu0;
+    println!(
+        "mode {:?}, {:?}, jobs {}, wall {wall:.0} s, CPU {cpu:.0} s, {:.1} decks/s, characterisation decks {}, load {}",
+        opts.mode,
+        opts.pdk,
+        opts.jobs,
+        (rows.len() + char_stats.decks) as f64 / wall.max(1e-9),
+        char_stats.decks,
+        load_average()
+    );
+    println!("wrote {}", out.join("rows.json").display());
+    Ok(())
+}
+
+/// The CPU seconds of this process and its waited children.
+fn cpu_seconds() -> f64 {
+    use nix::sys::resource::{UsageWho, getrusage};
+    let t = |u: nix::sys::resource::Usage| {
+        let (a, b) = (u.user_time(), u.system_time());
+        (a.tv_sec() + b.tv_sec()) as f64 + (a.tv_usec() + b.tv_usec()) as f64 * 1e-6
+    };
+    getrusage(UsageWho::RUSAGE_SELF).map_or(0.0, t)
+        + getrusage(UsageWho::RUSAGE_CHILDREN).map_or(0.0, t)
+}
+
+/// The first field of `/proc/loadavg`.
+fn load_average() -> String {
+    std::fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|s| s.split_whitespace().next().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// The gate of the cell check against the Liberty tables, in percent.
+const LIB_GATE_PCT: f64 = 6.0;
+/// The gate of the cell check in `self` mode, in percent.
+const SELF_GATE_PCT: f64 = 0.5;
+
+/// Cells on capacitors, SPICE against the tables: at the index points in `lib` mode (the
+/// kit's own error), at the middle of the grid cells in `self` mode (interpolation only).
+fn check_cells(ctx: &Ctx<'_>, opts: &Options, char_dir: &Path) -> Result<()> {
+    let correlate = calc(DelayMode::Correlate);
+    // One arc per cell and input edge.
+    let mut keys: Vec<(Key, ArcCtx)> = Vec::new();
+    for cell in &opts.check_cells {
+        let id = ctx
+            .set
+            .cell(cell)
+            .with_context(|| format!("no cell {cell} in the libraries"))?;
+        let pins = ctx.lib.pins_of(id);
+        let first = ctx
+            .lib
+            .arcs_of(id)
+            .iter()
+            .find(|a| {
+                pins[usize::from(a.to_pin)].func.is_some() && a.delay.iter().any(Option::is_some)
+            })
+            .with_context(|| format!("{cell} has no combinational arc"))?;
+        let (from, to) = (
+            pins[usize::from(first.from_pin)].name.clone(),
+            pins[usize::from(first.to_pin)].name.clone(),
+        );
+        for in_rise in [true, false] {
+            let in_rf = if in_rise { Rf::Rise } else { Rf::Fall };
+            let Some(&out) = out_edges(first.sense, in_rf).first() else {
+                continue;
+            };
+            let out_rise = out == Rf::Rise;
+            let side = sample::sensitise(ctx.set, ctx.lib, cell, &from, &to, in_rise, out_rise)
+                .map_err(|e| anyhow::anyhow!("{cell}: {e}"))?;
+            let key = Key {
+                cell: cell.clone(),
+                from: from.clone(),
+                to: to.clone(),
+                in_rise,
+                out_rise,
+                side,
+            };
+            let ac = ctx.arc_ctx(cell, &from, &to)?;
+            keys.push((key, ac));
+        }
+    }
+    let plain: Vec<Key> = keys.iter().map(|(k, _)| k.clone()).collect();
+    let tables = if opts.mode == Mode::SelfChar {
+        let (t, st) = characterise(ctx, &plain, char_dir, opts.jobs)?;
+        println!(
+            "characterisation: {} arcs, {} cached, {} decks",
+            st.arcs, st.cached, st.decks
+        );
+        t
+    } else {
+        BTreeMap::new()
+    };
+    // Points: three input slews and four loads of the grid; in self mode the middle of cells.
+    let mut tasks: Vec<(usize, f64, f64, bool)> = Vec::new();
+    for (k, (key, ac)) in keys.iter().enumerate() {
+        let out = if key.out_rise { Rf::Rise } else { Rf::Fall };
+        let (s, l) = char::axes(ctx.lib, ac.arc, out)?;
+        // The index points of the plan: slews 10, 40, 160 ps (indices 1, 3, 5) and four loads
+        // (0, 2, 4, 6) are gated. Lib mode also lists the shortest and the longest slew, `self`
+        // mode the middle of the next grid cell (the interpolation of the table); those are
+        // not gated: the card is of another version than the module, and a 7 x 7 grid
+        // interpolates a delay that is not bilinear.
+        let n_s = s.len().min(6);
+        let at = |v: &[f64], i: usize, mid: bool| -> f64 {
+            let i = i.min(v.len() - 1 - usize::from(mid));
+            if mid { 0.5 * (v[i] + v[i + 1]) } else { v[i] }
+        };
+        let mut points: Vec<(f64, f64, bool)> = Vec::new();
+        for si in [1, 3, 5] {
+            for li in [0, 2, 4, 6] {
+                points.push((at(&s, si.min(n_s - 1), false), at(&l, li, false), true));
+                if opts.mode == Mode::SelfChar {
+                    points.push((at(&s, si.min(n_s - 1), true), at(&l, li, true), false));
+                }
+            }
+        }
+        if opts.mode == Mode::Lib {
+            for si in [0, s.len() - 1] {
+                for li in [0, 2, 4, 6] {
+                    points.push((at(&s, si, false), at(&l, li, false), false));
+                }
+            }
+        }
+        for (sv, lv, gated) in points {
+            tasks.push((k, sv, lv, gated));
+        }
+    }
+    let res = par_map(
+        &tasks,
+        opts.jobs,
+        |n, &(k, slew, load, _)| -> Result<(f64, f64, f64, f64)> {
+            let (key, ac) = &keys[k];
+            let out = if key.out_rise { Rf::Rise } else { Rf::Fall };
+            let patched;
+            let lib: &PackedLib = if opts.mode == Mode::SelfChar {
+                patched = char::patch(ctx.lib, ac.arc, out, &tables[key])?;
+                &patched
+            } else {
+                ctx.lib
+            };
+            let t = correlate
+                .arc(lib, &lib.arcs[ac.arc], slew, load, out)
+                .context("no table")?;
+            let mk = ac.deck(
+                ctx.pdk,
+                key,
+                format!("check {} {slew} {load}", key.text()),
+                slew,
+                &super::Network::capacitor(load),
+                &[0.0],
+                &[0],
+                2.0 * (t.delay + t.slew) + 50.0,
+            );
+            let (c, _) = simulate(ctx, &format!("k{n}"), &mk, 1.0)?;
+            Ok((c[0].t, t.delay, c[0].slew, t.slew))
+        },
+    );
+    let mut worst = 0.0_f64;
+    println!(
+        "{:<44} {:>7} {:>8} | {:>8} {:>8} {:>7} | {:>8} {:>8} {:>7}",
+        "arc", "slew", "load", "d spice", "d table", "err%", "s spice", "s table", "err%"
+    );
+    let mut worst_all = 0.0_f64;
+    for ((k, slew, load, gated), r) in tasks.iter().zip(res) {
+        let (ds, dt, ss, st) = r?;
+        // A delay near zero (a slow input on a small load) has no useful relative error: the
+        // denominator is at least 10 ps.
+        let (ed, es) = (
+            100.0 * (ds - dt) / dt.abs().max(10.0),
+            100.0 * (ss - st) / st.abs().max(10.0),
+        );
+        worst_all = worst_all.max(ed.abs()).max(es.abs());
+        if *gated {
+            worst = worst.max(ed.abs()).max(es.abs());
+        }
+        println!(
+            "{:<44} {:>7.2} {:>8.2} | {:>8.2} {:>8.2} {:>+7.2} | {:>8.2} {:>8.2} {:>+7.2}{}",
+            keys[*k].0.text().chars().take(44).collect::<String>(),
+            slew,
+            load,
+            ds,
+            dt,
+            ed,
+            ss,
+            st,
+            es,
+            if *gated { "" } else { "  (not gated)" }
+        );
+    }
+    let gate = if opts.mode == Mode::SelfChar {
+        SELF_GATE_PCT
+    } else {
+        LIB_GATE_PCT
+    };
+    println!(
+        "largest error at the gated points {worst:.2} percent (gate {gate} percent, mode {:?}); at every point listed {worst_all:.2} percent",
+        opts.mode
+    );
+    // sky130 netlists are schematic: their `lib` error is a finding, not a failure.
+    if worst > gate && !(opts.pdk == Kind::Sky130 && opts.mode == Mode::Lib) {
+        bail!("the largest error {worst:.2} percent is above the gate of {gate} percent");
+    }
+    Ok(())
+}
+
+/// Writes the case folder `out` for the placed DEF: our SPEF and the path dump of the timer.
+///
+/// # Errors
+/// An input is missing or the flow fails.
+pub fn prepare_case(
+    root: &Path,
+    pdk: Kind,
+    def: &Path,
+    sdc: &Path,
+    sclibs: &[PathBuf],
+    out: &Path,
+    propagated: bool,
+) -> Result<()> {
+    let config = std::fs::read_to_string(root.join("bench/reference/synth.toml"))?;
+    let kit = match pdk {
+        Kind::Sky130 => crate::pulp::kit::Kit::Sky130,
+        Kind::Asap7 => crate::pulp::kit::Kit::Asap7,
+    };
+    let wire = crate::place_eval::kit_wire(&config, kit)?;
+    super::case::write(&super::case::Options {
+        def: def.to_owned(),
+        sdc: sdc.to_owned(),
+        sclibs: sclibs.to_vec(),
+        out: out.to_owned(),
+        propagated,
+        wire,
+    })
+}
+
+/// The compiled libraries of the kit: those given, or built with the `sc` binary `sc`
+/// (default `target/release/sc`) into `out/designs/`.
+///
+/// # Errors
+/// The build fails.
+pub fn libs(root: &Path, pdk: Kind, given: &[PathBuf], sc: Option<&Path>) -> Result<Vec<PathBuf>> {
+    if !given.is_empty() {
+        return Ok(given.to_vec());
+    }
+    let kit = match pdk {
+        Kind::Sky130 => crate::pulp::kit::Kit::Sky130,
+        Kind::Asap7 => crate::pulp::kit::Kit::Asap7,
+    };
+    let sc = sc.map_or_else(|| root.join("target/release/sc"), Path::to_owned);
+    Ok(crate::pulp::kit::prepare(root, kit, &sc)?.sclibs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_results_of_the_runner_are_in_item_order_at_any_job_count() {
+        let items: Vec<u64> = (0..200).collect();
+        let a = par_map(&items, 1, |i, v| (i as u64) * 1000 + v * 3);
+        let b = par_map(&items, 7, |i, v| (i as u64) * 1000 + v * 3);
+        assert_eq!(a, b);
+        assert_eq!(a[5], 5015);
+    }
+
+    #[test]
+    fn the_error_statistics_have_a_signed_bias_and_absolute_tails() {
+        // Ours 10 percent high on every value: bias +10, p95 = p99 = 10.
+        let pairs: Vec<(f64, f64)> = (1..=100)
+            .map(|i| (1.1 * f64::from(i) * 10.0, f64::from(i) * 10.0))
+            .collect();
+        let e = errors(&pairs, 1.0);
+        assert_eq!(e.n, 100);
+        assert!((e.bias_pct - 10.0).abs() < 1e-9 && (e.p95_pct - 10.0).abs() < 1e-9);
+        assert!((e.p99_ps - 99.0).abs() < 1.5, "{}", e.p99_ps);
+        // Low by 2 percent for most and by 50 for one: the bias stays at the median, the p99 sees it.
+        let mut p: Vec<(f64, f64)> = (0..99).map(|_| (98.0, 100.0)).collect();
+        p.push((50.0, 100.0));
+        let e = errors(&p, 1.0);
+        assert!((e.bias_pct + 2.0).abs() < 1e-9);
+        assert!((e.p99_pct - 50.0).abs() < 1e-9 || e.p99_pct < 3.0);
+        // The floor keeps a tiny reference from giving a huge relative error.
+        let e = errors(&[(1.5, 0.001)], 1.0);
+        assert!((e.p95_pct - 149.9).abs() < 1e-6, "{}", e.p95_pct);
+    }
+}

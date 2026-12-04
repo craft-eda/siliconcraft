@@ -392,6 +392,68 @@ pub enum Suite {
         #[arg(long)]
         no_opensta: bool,
     },
+    /// The stages of a design in ngspice against the driver model of the timer: the stages of
+    /// the paths of a case (`design.spef`, `paths.json`), a seeded stratified sample, the RC
+    /// network of each net, the transistor netlists of the kit, and for each stage the driver
+    /// delay and slew, the wire delay and the sink slew of SPICE against ours. Mode `self` feeds
+    /// the timer tables characterised from the same netlist (sky130, whose cell netlists have no
+    /// layout parasitics); mode `lib` the Liberty tables. `--check-cells` runs cells on
+    /// capacitors only. Needs `nix develop .#ref`.
+    TimingSpice {
+        /// The case folder with `design.spef` and `paths.json`.
+        #[arg(long, value_name = "DIR")]
+        case: Option<PathBuf>,
+        /// The kit.
+        #[arg(long, value_enum)]
+        pdk: crate::spice::pdk::Kind,
+        /// A compiled library (`.sclib`) of the kit; repeat for several. Without one the
+        /// libraries are built with `--sc` into `out/designs/`.
+        #[arg(long = "sclib", value_name = "FILE")]
+        sclibs: Vec<PathBuf>,
+        /// The `sc` binary that builds the libraries when no `--sclib` is given. Default:
+        /// `target/release/sc`.
+        #[arg(long, value_name = "FILE")]
+        sc: Option<PathBuf>,
+        /// The sample size.
+        #[arg(long, default_value_t = 2000)]
+        n: usize,
+        /// The seed of the sample.
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// How the timer side gets its tables.
+        #[arg(long, value_enum, default_value = "lib")]
+        mode: crate::spice::run::Mode,
+        /// The number of ngspice processes at once.
+        #[arg(long, default_value_t = 4)]
+        jobs: usize,
+        /// The folder of decks and results. Default: `.scratch/timing/spice/<case>-<pdk>`.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+        /// The folder of the characterisation cache. Default: `.scratch/timing/spice/char/<pdk>`.
+        #[arg(long, value_name = "DIR")]
+        char_dir: Option<PathBuf>,
+        /// Cells to run on capacitors only, against the tables (`lib`) or the characterised
+        /// tables between their points (`self`); fails above 6 percent (`lib`, ASAP7) or 0.5
+        /// percent (`self`).
+        #[arg(long, value_name = "CELL", value_delimiter = ',')]
+        check_cells: Vec<String>,
+        /// Also run each stage on one capacitor of the total load and report the ratios.
+        #[arg(long)]
+        ratio: bool,
+        /// The number of the worst setup paths whose arcs are all in the sample.
+        #[arg(long, default_value_t = 20)]
+        worst_paths: usize,
+        /// Write the case folder `--case` from this placed DEF (our SPEF and the path dump of
+        /// the timer; needs `--sdc` and `--sclib`) and stop.
+        #[arg(long, value_name = "FILE", requires_all = ["case", "sdc"])]
+        prepare_def: Option<PathBuf>,
+        /// The constraints of `--prepare-def`.
+        #[arg(long, value_name = "FILE")]
+        sdc: Option<PathBuf>,
+        /// Time with propagated clocks in `--prepare-def`.
+        #[arg(long)]
+        propagated: bool,
+    },
     /// Our synthesis against the Yosys and ABC reference script (`bench/reference/synth.ys`) on
     /// the designs of issue 1205 (`ibex.minimal`, `cv32e40p.default`, `cvfpu.full`, `ibex.full`,
     /// `snitch_cluster.minimal`) on sky130 at the same clock period: Liberty area, cell count, wall
@@ -1618,6 +1680,54 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     only: only.clone(),
                     out: out.clone(),
                     no_opensta: *no_opensta,
+                },
+            );
+        }
+        Suite::TimingSpice {
+            case,
+            pdk,
+            sclibs,
+            sc,
+            n,
+            seed,
+            mode,
+            jobs,
+            out,
+            char_dir,
+            check_cells,
+            ratio,
+            worst_paths,
+            prepare_def,
+            sdc,
+            propagated,
+        } => {
+            let sclibs = crate::spice::run::libs(root, *pdk, sclibs, sc.as_deref())?;
+            if let (Some(def), Some(sdc), Some(case)) = (prepare_def, sdc, case) {
+                return crate::spice::run::prepare_case(
+                    root,
+                    *pdk,
+                    def,
+                    sdc,
+                    &sclibs,
+                    case,
+                    *propagated,
+                );
+            }
+            return crate::spice::run::run(
+                root,
+                &crate::spice::run::Options {
+                    case: case.clone(),
+                    pdk: *pdk,
+                    sclibs,
+                    n: *n,
+                    seed: *seed,
+                    mode: *mode,
+                    jobs: *jobs,
+                    out: out.clone(),
+                    char_dir: char_dir.clone(),
+                    check_cells: check_cells.clone(),
+                    ratio: *ratio,
+                    worst_paths: *worst_paths,
                 },
             );
         }

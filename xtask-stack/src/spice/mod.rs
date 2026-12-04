@@ -18,6 +18,19 @@
     clippy::disallowed_methods,
     clippy::cast_precision_loss,
     clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    clippy::format_push_string,
+    clippy::expect_used,
+    clippy::single_match_else,
+    clippy::implicit_clone,
+    clippy::items_after_statements,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::manual_midpoint,
+    clippy::unnecessary_wraps,
+    clippy::trivially_copy_pass_by_ref,
+    clippy::doc_markdown,
     reason = "a measurement: a command line tool that runs external processes"
 )]
 
@@ -40,10 +53,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::timing::extract;
 
-/// The supply of the `tt_025C_1v80` corner of the tables.
-const VDD: f64 = 1.8;
-/// The time before the input ramp starts, in ps.
-const START_PS: f64 = 200.0;
+pub mod case;
+pub mod char;
+pub mod deck;
+pub mod pdk;
+pub mod run;
+pub mod sample;
+
+use deck::{Crossing, Deck};
 
 /// The command line.
 pub struct Options {
@@ -97,30 +114,35 @@ struct Stage {
 
 /// A receiver pin.
 #[derive(Clone, Debug)]
-struct Sink {
-    node: usize,
-    cell: String,
-    pin: String,
+pub struct Sink {
+    /// The node of the pin.
+    pub node: usize,
+    /// The Liberty cell of the pin, empty for a port or a node without a pin.
+    pub cell: String,
+    /// The pin name, or the port name.
+    pub pin: String,
 }
 
 /// An RC network from the driver pin (node 0).
 #[derive(Clone, Debug, Default)]
-struct Network {
-    node_count: usize,
+pub struct Network {
+    /// The number of nodes; node 0 is the driver pin.
+    pub node_count: usize,
     /// Resistors in kOhm.
-    res: Vec<(usize, usize, f64)>,
+    pub res: Vec<(usize, usize, f64)>,
     /// The wire capacitance in fF at each node.
-    wire_c: Vec<f64>,
-    sinks: Vec<Sink>,
+    pub wire_c: Vec<f64>,
+    /// The sinks.
+    pub sinks: Vec<Sink>,
 }
 
 impl Network {
-    fn wire_total(&self) -> f64 {
+    pub fn wire_total(&self) -> f64 {
         self.wire_c.iter().sum()
     }
 
     /// The network of a capacitor.
-    fn capacitor(c: f64) -> Network {
+    pub fn capacitor(c: f64) -> Network {
         Network {
             node_count: 1,
             res: Vec::new(),
@@ -144,7 +166,7 @@ impl Network {
     }
 
     /// The network of a net of a SPEF file. Resistors of a node to itself are dropped.
-    fn from_spef(net: &extract::Net, cells: &BTreeMap<String, String>) -> Result<Network> {
+    pub fn from_spef(net: &extract::Net, cells: &BTreeMap<String, String>) -> Result<Network> {
         let driver = net.driver.clone().context("the net has no driver")?;
         let mut ids: BTreeMap<String, usize> = BTreeMap::new();
         ids.insert(driver, 0);
@@ -166,9 +188,15 @@ impl Network {
         }
         let mut out = Vec::new();
         for (node, name) in sinks {
-            let (_, pin) = name
-                .rsplit_once('/')
-                .with_context(|| format!("sink {name} is a port"))?;
+            // A port has no pin capacitance and no cell.
+            let Some((_, pin)) = name.rsplit_once('/') else {
+                out.push(Sink {
+                    node,
+                    cell: String::new(),
+                    pin: name,
+                });
+                continue;
+            };
             let cell = cells
                 .get(&name)
                 .with_context(|| format!("no cell for sink {name}"))?;
@@ -188,7 +216,7 @@ impl Network {
 
     /// The RC tree from node 0, with the lumped capacitance of each node, and the tree node of
     /// each network node. Fails when the resistors do not form a tree over the nodes.
-    fn tree(&self, pin_c: &[f64]) -> Result<(RcTree, Vec<u32>)> {
+    pub fn tree(&self, pin_c: &[f64]) -> Result<(RcTree, Vec<u32>)> {
         let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); self.node_count];
         for &(a, b, r) in &self.res {
             adj[a].push((b, r));
@@ -332,66 +360,6 @@ fn libset() -> Result<(LibSet, PathBuf)> {
     ))
 }
 
-/// The model file every deck includes.
-fn write_models(out: &Path, pdk: &Path) -> Result<PathBuf> {
-    let pr = pdk.join("pr");
-    let mut s = String::from("* the typical models of the two transistors of the cells\n");
-    s.push_str(".option scale=1.0u\n.param mc_mm_switch=0\n.param mc_pr_switch=0\n");
-    writeln!(
-        s,
-        ".include \"{}/models/parameters/lod.spice\"",
-        pr.display()
-    )?;
-    s.push_str(".param sky130_fd_pr__nfet_01v8__dlc_rotweak=0\n");
-    s.push_str(".param sky130_fd_pr__pfet_01v8_hvt__dlc_rotweak=0\n");
-    for f in [
-        "nfet_01v8/sky130_fd_pr__nfet_01v8__tt.pm3.spice",
-        "nfet_01v8/sky130_fd_pr__nfet_01v8__mismatch.corner.spice",
-        "pfet_01v8_hvt/sky130_fd_pr__pfet_01v8_hvt__tt.pm3.spice",
-        "pfet_01v8_hvt/sky130_fd_pr__pfet_01v8_hvt__mismatch.corner.spice",
-    ] {
-        writeln!(s, ".include \"{}/cells/{f}\"", pr.display())?;
-    }
-    let path = out.join("models.spice");
-    std::fs::write(&path, s)?;
-    Ok(path)
-}
-
-/// The file of the transistor netlist of `cell` and the pins of its subcircuit, in order.
-fn subckt(pdk: &Path, cell: &str) -> Result<(PathBuf, Vec<String>)> {
-    let short = cell
-        .strip_prefix("sky130_fd_sc_hd__")
-        .with_context(|| format!("{cell} is no sky130_fd_sc_hd cell"))?;
-    let (kind, _) = short
-        .rsplit_once('_')
-        .with_context(|| format!("{cell} has no drive suffix"))?;
-    let path = pdk
-        .join("sc_hd/cells")
-        .join(kind)
-        .join(format!("{cell}.spice"));
-    let text = std::fs::read_to_string(&path).with_context(|| path.display().to_string())?;
-    let pins = text
-        .lines()
-        .find_map(|l| l.strip_prefix(".subckt "))
-        .with_context(|| format!("no subcircuit in {}", path.display()))?;
-    Ok((
-        path,
-        pins.split_whitespace().skip(1).map(str::to_owned).collect(),
-    ))
-}
-
-/// The thresholds of a pin in volts, by the fraction of the rail, for `meas`.
-fn volts(pct: f64) -> f64 {
-    VDD * pct / 100.0
-}
-
-/// What `run_deck` measures at one node: the crossing of the input threshold, and the slew.
-#[derive(Clone, Copy, Debug)]
-struct Crossing {
-    t: f64,
-    slew: f64,
-}
-
 /// Runs the deck of `stage` on `net` with the pin capacitances `pin_c` by node.
 #[allow(clippy::too_many_arguments, reason = "the parts of a deck")]
 fn run_deck(
@@ -407,7 +375,7 @@ fn run_deck(
     span_ps: f64,
     cal: Cal,
 ) -> Result<Vec<Crossing>> {
-    let (mut file, pins) = subckt(&tools.pdk, &stage.cell)?;
+    let (mut file, pins) = tools.pdk.cell(&stage.cell, out)?;
     if let Cal::Width(k) = cal {
         // The same netlist with every transistor `k` times in parallel (`m`): the models are
         // binned by width, so the widths themselves stay.
@@ -423,116 +391,36 @@ fn run_deck(
         file = out.join(format!("{tag}.cell.spice"));
         std::fs::write(&file, scaled)?;
     }
-    // The input ramp and the measures take the 20, 50 and 80 percent of the sky130 pins.
-    let in_full = stage.in_slew_ps * thr.derate / (0.8 - 0.2);
-    let (v0, v1) = if stage.in_edge == "rise" {
-        (0.0, VDD)
+    let in_edge = if stage.in_edge == "rise" {
+        Rf::Rise
     } else {
-        (VDD, 0.0)
+        Rf::Fall
     };
-    let mut s = format!("* {} ({tag})\n", stage.name);
-    writeln!(s, ".include \"{}\"", tools.models.display())?;
-    writeln!(s, ".include \"{}\"", file.display())?;
-    s.push_str(".temp 25\n");
-    writeln!(s, "VDD VPWR 0 {VDD}\nVSS VGND 0 0")?;
-    writeln!(
-        s,
-        "VIN drv_in 0 PWL(0 {v0} {START_PS}p {v0} {}p {v1})",
-        START_PS + in_full
-    )?;
-    let mut inst = String::from("X0");
-    for p in &pins {
-        let node: String = if *p == stage.from {
-            "drv_in".to_owned()
-        } else if *p == stage.to {
-            "drv_o".to_owned()
-        } else if p == "VGND" || p == "VNB" {
-            "VGND".to_owned()
-        } else if p == "VPWR" || p == "VPB" {
-            "VPWR".to_owned()
-        } else if let Some(v) = stage.side.get(p) {
-            if *v == 0 {
-                "VGND".to_owned()
-            } else {
-                "VPWR".to_owned()
-            }
-        } else {
-            bail!("{}: pin {p} of {} has no value", stage.name, stage.cell);
-        };
-        write!(inst, " {node}")?;
-    }
-    writeln!(s, "{inst} {}", stage.cell)?;
-    // The series resistance of the calibration, or a negligible one.
-    let rs = if let Cal::Rs(r) = cal { r } else { 0.0 };
-    writeln!(s, "RS drv_o n0 {}k", rs.max(1e-6))?;
-    for (i, (a, b, r)) in net.res.iter().enumerate() {
-        writeln!(s, "R{i} n{a} n{b} {r}k")?;
-    }
-    for (n, (w, p)) in net.wire_c.iter().zip(pin_c).enumerate() {
-        let c = w + p;
-        if c > 0.0 {
-            writeln!(s, "C{n} n{n} 0 {c}f")?;
-        }
-    }
-    let stop = 4.0 * in_full + 40.0 * span_ps + START_PS;
-    let dt = (stop / 20000.0).max(0.1);
-    writeln!(s, ".tran {dt}p {stop}p 0 {dt}p")?;
-    s.push_str(".control\nrun\n");
-    let i_rf = if stage.in_edge == "rise" {
-        "rise"
-    } else {
-        "fall"
+    let deck = Deck {
+        title: format!("{} ({tag})", stage.name),
+        pdk: &tools.pdk,
+        cell: stage.cell.clone(),
+        cell_file: file,
+        pins,
+        from: stage.from.clone(),
+        to: stage.to.clone(),
+        side: stage.side.clone(),
+        in_edge,
+        out_edge,
+        in_slew_ps: stage.in_slew_ps,
+        in_thr: *thr,
+        out_thr: *thr,
+        series_k: if let Cal::Rs(r) = cal { r } else { 0.0 },
+        net: net.clone(),
+        pin_c: pin_c.to_vec(),
+        probes: probes.to_vec(),
+        span_ps,
+        step_scale: 1.0,
+        robust: false,
     };
-    let o_rf = if out_edge == Rf::Rise { "rise" } else { "fall" };
-    writeln!(s, "meas tran tin when v(drv_in)={} {i_rf}=1", VDD / 2.0)?;
-    let (lo, hi) = (
-        thr.slew_lower[out_edge.idx()],
-        thr.slew_upper[out_edge.idx()],
-    );
-    let oth = thr.output[out_edge.idx()];
-    for &p in probes {
-        writeln!(s, "meas tran t{p}_th when v(n{p})={} {o_rf}=1", volts(oth))?;
-        writeln!(s, "meas tran t{p}_lo when v(n{p})={} {o_rf}=1", volts(lo))?;
-        writeln!(s, "meas tran t{p}_hi when v(n{p})={} {o_rf}=1", volts(hi))?;
-    }
-    s.push_str(".endc\n.end\n");
-    let deck = out.join(format!("{tag}.sp"));
-    std::fs::write(&deck, s)?;
-    let output = Command::new(&tools.ngspice)
-        .arg("-b")
-        .arg(&deck)
-        .current_dir(out)
-        .output()
-        .context("ngspice")?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    std::fs::write(out.join(format!("{tag}.log")), &text)?;
-    let mut vals: BTreeMap<String, f64> = BTreeMap::new();
-    for line in text.lines() {
-        let mut w = line.split_whitespace();
-        if let (Some(k), Some("="), Some(v)) = (w.next(), w.next(), w.next())
-            && let Ok(v) = v.parse::<f64>()
-        {
-            vals.insert(k.to_ascii_lowercase(), v * 1e12);
-        }
-    }
-    let get = |k: &str| -> Result<f64> {
-        vals.get(k)
-            .copied()
-            .with_context(|| format!("{}: ngspice gave no {k}, see {tag}.log", stage.name))
-    };
-    let tin = get("tin")?;
-    let mut res = Vec::new();
-    for &p in probes {
-        res.push(Crossing {
-            t: get(&format!("t{p}_th"))? - tin,
-            slew: (get(&format!("t{p}_hi"))? - get(&format!("t{p}_lo"))?).abs() / thr.derate,
-        });
-    }
-    Ok(res)
+    let text = deck::text(&deck)?;
+    let log = deck::run(&tools.ngspice, out, tag, &text)?;
+    deck::crossings(&deck, &log)
 }
 
 /// The design of the stage for `OpenSTA`, its SPEF and script; returns per sink and at the driver
@@ -790,7 +678,7 @@ fn run_stage(
             out_edge,
         )
     };
-    let span = table.slew + max_elmore;
+    let span = 10.0 * (table.slew + max_elmore);
     let mut probes = vec![0];
     probes.extend(net.sinks.iter().map(|s| s.node));
     let cap_net = Network::capacitor(total);
@@ -961,8 +849,7 @@ fn calibrate(
 struct Tools {
     ngspice: PathBuf,
     opensta: PathBuf,
-    pdk: PathBuf,
-    models: PathBuf,
+    pdk: pdk::Pdk,
     liberty: PathBuf,
 }
 
@@ -979,14 +866,12 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         .unwrap_or_else(|| root.join("target/bench/spice"));
     std::fs::create_dir_all(&out)?;
     let out = out.canonicalize()?;
-    let pdk = env("SC_SKY130_SPICE")?;
     let (set, liberty) = libset()?;
     let (lib, _) = PackedLib::build(&set).map_err(|e| anyhow::anyhow!("packed library: {e:?}"))?;
     let tools = Tools {
         ngspice: env("SC_NGSPICE")?.join("bin/ngspice"),
         opensta: env("SC_OPENSTA")?.join("bin/sta"),
-        models: write_models(&out, &pdk)?,
-        pdk,
+        pdk: pdk::Pdk::open(pdk::Kind::Sky130, &out)?,
         liberty,
     };
     let text =
