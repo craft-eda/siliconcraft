@@ -3,6 +3,8 @@
 //! The namer is [`sc_db::Names`] (the scan and the name forms are documented there). This type
 //! wraps it to raise `OPT0026` for a module the plan did not announce.
 
+use std::ops::Range;
+
 use sc_api::diag::Diagnostic;
 use sc_core::id::ModuleId;
 use sc_db::Design;
@@ -35,6 +37,13 @@ impl Names {
     #[must_use]
     pub fn scan(d: &Design, touched: &[ModuleId]) -> Names {
         Names(sc_db::Names::scan(d, touched))
+    }
+
+    /// Reads the instances and nets of the rows `insts` and `nets` (the rows a commit added), so
+    /// the names go on past them without a scan of the design.
+    pub fn scan_rows(&mut self, d: &Design, insts: Range<u32>, nets: Range<u32>) {
+        self.0.scan_insts(d, insts);
+        self.0.scan_nets(d, nets);
     }
 
     /// The next instance name `g<k>` of module `m`.

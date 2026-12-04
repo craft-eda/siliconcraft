@@ -40,6 +40,16 @@ pub enum Fault {
     /// A split wire is cut at the full length the limit allows, with no margin for the offset of
     /// the pin and the legaliser (`drv.no_length_margin`).
     NoLengthMargin,
+    /// A tristate driver gets the tree repair, not only the resize (`drv.tristate_tree`).
+    TristateTree,
+    /// The drive resistance of the strongest buffer is no floor for the walk of a net an input
+    /// port drives (`drv.port_no_floor`).
+    PortNoFloor,
+    /// A driver with no fanout limit has none, not the backstop (`drv.no_backstop`).
+    NoBackstop,
+    /// The nets on the input pins of a resized driver are not repaired again
+    /// (`drv.no_requeue`).
+    NoRequeue,
 }
 
 #[cfg(feature = "testing")]

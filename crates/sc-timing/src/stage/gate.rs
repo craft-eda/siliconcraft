@@ -101,6 +101,24 @@ impl StageCalc<'_> {
             .reduce(f64::max)
     }
 
+    /// The output slew in ps of `cell` into `out_pin` at the load `load_ff`: the largest over
+    /// its arcs (no timing check), each read at the slew of its input edge `in_slew_ps` (index 0
+    /// rise, 1 fall). `None` when no arc has a table.
+    #[must_use]
+    pub fn gate_slew_edges_ps(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        in_slew_ps: [f64; 2],
+        load_ff: f64,
+    ) -> Option<f64> {
+        let c = calc(self.mode);
+        self.gate_arcs(cell, out_pin, None)
+            .filter_map(|(a, i, o)| c.arc(self.lib, a, in_slew_ps[i.idx()], load_ff, o))
+            .map(|r| r.slew)
+            .reduce(f64::max)
+    }
+
     /// The output slew in ps of every arc of `cell` (no timing check, every output pin) at the
     /// load `load_ff`: each arc reads the slew `in_slew_ps(from_pin)` of its input pin, per input
     /// edge (index 0 rise, 1 fall); an arc whose input has no slew (NaN) is left out

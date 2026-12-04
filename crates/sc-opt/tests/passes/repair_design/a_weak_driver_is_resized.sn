@@ -14,7 +14,12 @@ cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
 cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
 cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
 cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
 cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
 wire_rc 0.00001 0.1
 sdc create_clock -name clk -period 10
 sdc set_input_delay 0 -clock clk [get_ports {a}]
@@ -45,7 +50,12 @@ endmodule
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
 # CHECK-NEXT: wire_rc 0.00001 0.1
 # CHECK-NEXT: sdc create_clock -name clk -period 10
 # CHECK-NEXT: sdc set_input_delay 0 -clock clk [get_ports {a}]
@@ -55,23 +65,17 @@ endmodule
 # CHECK-NEXT: pin y0 1600000 0
 # CHECK-NEXT: place d 1000 50000
 # CHECK-NEXT: place s0 1600000 20000
-# CHECK-NEXT: place g0 1690 51360
 # CHECK-NEXT: module top (a, y0);
 # CHECK-NEXT:   input a;
 # CHECK-NEXT:   output y0;
 # CHECK-NEXT:   wire w0;
-# CHECK-NEXT:   wire sc_hfn0;
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_2 d (
 # CHECK-NEXT:     .A(a),
 # CHECK-NEXT:     .Y(w0)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s0 (
-# CHECK-NEXT:     .A(sc_hfn0),
-# CHECK-NEXT:     .Y(y0)
-# CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g0 (
 # CHECK-NEXT:     .A(w0),
-# CHECK-NEXT:     .X(sc_hfn0)
+# CHECK-NEXT:     .Y(y0)
 # CHECK-NEXT:   );
 # CHECK-NEXT: endmodule
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
@@ -79,4 +83,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
 # CHECK-NEXT: // diag TIM0210: 1 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0)
-# CHECK-NEXT: // diag OPT0130: repaired 2 nets over 2 levels: 1 buffers, 1 resizes; 0 plans left (a load in another module), 0 edits left out by marks; slew 2 -> 0, capacitance 0 -> 0, fanout 0 -> 0
+# CHECK-NEXT: // diag OPT0130: repaired 1 nets over 2 levels: 0 buffers, 1 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 2 -> 0, capacitance 0 -> 0, fanout 0 -> 0

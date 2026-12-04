@@ -295,6 +295,18 @@ impl Timer {
         (d != crate::graph::NONE).then_some(VertexId(d))
     }
 
+    /// The level of the driver pin of net `n` of the graph, `None` when nothing drives it. The
+    /// timer keeps the levels up to date through its edits, so a net made since the build has one.
+    #[must_use]
+    pub fn net_level(&self, n: u32) -> Option<u32> {
+        let d = self.net_driver(n)?;
+        self.graph
+            .vlevel
+            .get(d.0 as usize)
+            .copied()
+            .filter(|&l| l != crate::graph::NONE)
+    }
+
     /// The top-level input port that drives net `n` of the graph; `None` when a cell drives it,
     /// nothing does, or the source has no ports.
     #[must_use]

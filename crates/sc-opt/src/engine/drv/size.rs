@@ -1,5 +1,5 @@
-//! The resize of a driver for its output slew and the cap limit the slew left implies
-//! (`RepairDesign::repairDriverSlew`, `findSlewLoadCap` \[@openroad-rsz-design-code\]).
+//! The resize of a driver for its output slew (`RepairDesign::repairDriverSlew`
+//! \[@openroad-rsz-design-code\]).
 //!
 //! The caller lists the cells that may stand for the driver (`moves::swappable`, the cell
 //! itself included) and reads, per cell, the output slew of each arc at the present load and

@@ -768,7 +768,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DRV_NO_PROGRESS,
         summary: "design-rule repair gave a segment up",
-        explanation: "The design-rule repair walks a net from its loads to its driver and puts a repeater wherever the wire so far breaks a limit. At a place where two repeaters in a row did not shrink the load behind them, it gave the segment up: the strongest buffer drives its own input pin and the wire in front of it no better than the driver does. The net keeps its violation. The message gives the count of such segments, the first net and the figures of the first: the drive slew of a repeater pin and the slew budget of the segment. Raise the limit of the net, or use a stronger buffer in `opt.buffers`. Severity: warning.",
+        explanation: "The design-rule repair walks a net from its loads to its driver and puts a repeater wherever the wire so far breaks a limit. At a place where two repeaters in a row (`STALL_LIMIT`) did not shrink the load behind them, it gave the segment up: the strongest buffer drives its own input pin and the wire in front of it no better than the driver does. The net keeps its violation. The message gives the count of such segments, the first net and the figures of the first: the drive slew of a repeater pin and the slew budget of the segment. Raise the limit of the net, or use a stronger buffer in `opt.buffers`. Severity: warning.",
     },
     CodeInfo {
         code: DRV_LIMIT_BELOW_BUFFER,
@@ -778,7 +778,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DRV_SUMMARY,
         summary: "design-rule repair summary",
-        explanation: "The summary of the design-rule repair: the nets it repaired, the buffers it inserted, the drivers it resized, the nets it left with a violation, by reason (a net with a module boundary, a marked object, a repeater that could not be made), and the violations of slew, capacitance and fanout by the timer before and after. Severity: note.",
+        explanation: "The summary of the design-rule repair: the nets it repaired, the buffers it inserted, the drivers it resized, the nets it left, by reason (a load in another module of the net, a marked object), with the first net of each, and the violations of slew, capacitance and fanout by the timer before and after. Severity: note.",
     },
 ];
 

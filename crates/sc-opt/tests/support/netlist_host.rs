@@ -76,6 +76,10 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "drv.junction_other" => Fault::JunctionOther,
         "drv.region_flat" => Fault::RegionFlat,
         "drv.no_length_margin" => Fault::NoLengthMargin,
+        "drv.tristate_tree" => Fault::TristateTree,
+        "drv.port_no_floor" => Fault::PortNoFloor,
+        "drv.no_backstop" => Fault::NoBackstop,
+        "drv.no_requeue" => Fault::NoRequeue,
         _ => return Err(bad_request(format!("no fault `{name}`"))),
     })
 }
@@ -99,14 +103,6 @@ fn execute(
     ctx.env
         .knobs
         .insert("run.self_check".to_owned(), KnobValue::Bool(true));
-    ctx.env.knobs.insert(
-        "timing.wire".to_owned(),
-        KnobValue::Str("steiner".to_owned()),
-    );
-    ctx.env.knobs.insert(
-        "timing.delay_calc".to_owned(),
-        KnobValue::Str("correlate".to_owned()),
-    );
     if let Some((r, c)) = text.wire_rc() {
         ctx.env
             .knobs

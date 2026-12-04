@@ -50,7 +50,7 @@ pub struct Env {
     /// The wire in kOhm and fF per database unit of length.
     pub wire: (f64, f64),
     /// The capacitance limit of the walk in fF. When the driver still violates its slew after
-    /// the resize, it is the load that slew allows (`size::slew_cap_limit`); when the driver
+    /// the resize, it is the load that slew allows (`elmore::load_at_slew`); when the driver
     /// violates its capacitance, the library limit less the capacitance margin replaces it; it
     /// is infinite when only a load slew or the length is violated.
     pub max_cap: f64,

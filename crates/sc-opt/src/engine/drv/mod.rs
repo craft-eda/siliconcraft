@@ -7,33 +7,39 @@
 //!   nodes), with the repeaters it asks for.
 //! - `region`: the fanout repair by bisection of the load box (`subdivideRegion`,
 //!   `makeRegionRepeaters`).
-//! - `size`: the resize of a driver by least violation (`repairDriverSlew`) and the cap limit a
-//!   slew left after it implies (`findSlewLoadCap`).
+//! - `size`: the resize of a driver by least violation (`repairDriverSlew`). The cap limit a slew
+//!   left after it implies (`findSlewLoadCap`) is `elmore::load_at_slew`.
 //!
 //! `net` reads one driver net from the timer and makes its plan; this module is the order.
 //!
 //! The drivers that violate a limit are repaired from the outputs to the inputs: in reverse level
-//! order, so a driver sees the loads its fan-out already repaired. Each level runs three
-//! sub-waves: the fanout repair (its repeaters join the level, as the published repair repairs
-//! the net of each repeater without the fanout check), the driver resizes at the clamped input
-//! slews, and the repair of the Steiner tree from the driver's net. A sub-wave reads its nets in
-//! parallel from one state of the timer, applies the edits in net order through
+//! order (the level of the driver pin in the timer, which keeps it up to date through the edits),
+//! so a driver sees the loads its fan-out already repaired. Each level runs three sub-waves: the
+//! fanout repair (its repeaters join the level, as the published repair repairs the net of each
+//! repeater without the fanout check), the driver resizes at the input slews the forward pass
+//! leaves, and the repair of the Steiner tree from the driver's net. A sub-wave reads its nets
+//! in parallel from one state of the timer, applies the edits in net order through
 //! `engine::apply` (one transaction), places the new cells with the shared placer when
 //! legalising, and syncs the timer only when it made an edit. The output is the same at any
 //! thread count: the reads are pure and the apply is ordered. A resized driver loads the nets
-//! on its input pins more, so they join the work at their own, lower level.
+//! on its input pins more, so they join the work at their own, lower level. A cell with two
+//! outputs is resized once in a wave, for the first of its nets; the other net reads the new
+//! cell in the next wave.
 //!
-//! Serial parts, edit sized or inherently ordered: the levels (a level reads what the level
-//! above left), the apply and the sync. The levelisation is a linear pass over the graph nets
-//! after a parallel read of their fan-in. The memory beyond the timer is one level of plans, the
-//! level of every graph net (4 bytes) and, per thread, the arrays of the largest net.
+//! Serial parts, each inherently ordered or small against the work around it: the levels (a
+//! level reads what the level above left); the apply and the sync of each sub-wave; the first
+//! check of the design (`design_rules`, parallel inside the timer) and the walk over its records,
+//! which is the violations; the scan of the names of the design, once, in proportion to its
+//! instances, nets and ports (then the rows of each commit only). With `max_wire_length_um` the
+//! Steiner length of every data net is read once, in parallel. The memory beyond the timer is one
+//! level of plans and, per thread, the arrays of the largest net.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_buffer::Sizes;
-use sc_core::id::{InstId, LibCellId, NetId};
+use sc_core::id::{InstId, LibCellId, ModuleId, NetId};
 use sc_db::dont_touch::DontTouch;
 use sc_db::library::PinDirection;
 use sc_db::{Db, DesignPlacement, InstOrigin};
@@ -42,10 +48,9 @@ use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::{DontUse, NetlistSubject};
 use sc_timing::cons::DrcClass;
 use sc_timing::drc::{DrcNets, LimitMargin};
-use sc_timing::types::VertexId;
-use sc_timing::{HfnKnobs, Rules, Scenario, Timing, TimingKey};
+use sc_timing::{Rules, Scenario, Timing, TimingKey};
 
-use super::apply::{Applied, ApplyCx, apply, modules_of};
+use super::apply::{Applied, ApplyCx, apply};
 use super::elmore::shape_factor;
 use super::family::Edit;
 use super::legacy::{pruned_buffers, with_ready};
@@ -59,7 +64,7 @@ use crate::knobs::{OptBufferKnobs, OptKnobs, OptRepairDesignKnobs};
 use crate::names::Names;
 use crate::pass_placer::PassPlacer;
 use crate::segment::HierDelta;
-use net::{Cx, DrvFaults, Facts, Net, Params, Planned};
+use net::{Cx, DrvFaults, Facts, Params, Planned};
 
 pub mod net;
 pub mod region;
@@ -102,10 +107,14 @@ pub struct DrvOutcome {
     pub stalls: u64,
     /// The limits below what the strongest buffer meets.
     pub below: u64,
-    /// The plans the edit could not make (a load in another module of the net).
+    /// The nets whose plan the edit could not make: a load in another module of the net.
     pub left_module: u64,
-    /// The edits the guard of the marked objects left out.
+    /// The nets whose edit the guard of the marked objects left out.
     pub left_guard: u64,
+    /// The first net left for a load in another module.
+    pub first_left_module: Option<NetId>,
+    /// The first net left for a marked object.
+    pub first_left_guard: Option<NetId>,
 }
 
 /// The pass: repairs the slew, capacitance, fanout and (with `max_wire_length_um`) length
@@ -117,6 +126,10 @@ pub struct RepairDesign {
     pub buffers: Vec<LibCellId>,
     /// What steers the design-rule reads of the timer.
     pub rules: Rules,
+    /// The margin of the slew limits in percent, which `rules` applies in the timer.
+    pub slew_margin: f64,
+    /// Whether the fanout limit of a driver that has none is the backstop, not `opt.max_fanout`.
+    pub backstop: bool,
     /// The longest wire in um, 0 for none.
     pub max_wire_length_um: f64,
     /// Whether the new cells are placed in each wave.
@@ -131,8 +144,8 @@ pub struct RepairDesign {
 
 impl RepairDesign {
     /// The pass for the knobs of `db`'s run: the buffers of `opt.buffers`, the margins of
-    /// `opt.buffer` (the margins of every limit the timer reads), the fanout limit of `opt.max_fanout` (the backstop without it) and
-    /// `opt.repair_design.max_wire_length_um`.
+    /// `opt.buffer` (the margins of every limit the timer reads), the fanout limit of
+    /// `opt.max_fanout` (the backstop without it) and `opt.repair_design.max_wire_length_um`.
     ///
     /// # Errors
     /// The errors of the knobs, of `synth.dont_use` and of the buffer list.
@@ -166,6 +179,8 @@ impl RepairDesign {
                 fanout_fallback: Some(fallback),
                 margin: LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
             },
+            slew_margin: bk.slew_margin,
+            backstop: ok.max_fanout <= 0,
             max_wire_length_um: rk.max_wire_length_um,
             legalize,
             serial: false,
@@ -231,8 +246,6 @@ enum Kind {
 struct Start {
     counts: Counts,
     work: BTreeMap<u32, BTreeSet<NetId>>,
-    hidden: BTreeSet<NetId>,
-    levels: Vec<u32>,
     bufs: Vec<Buf>,
     tgt: [f64; 2],
     marks: DontTouch,
@@ -240,6 +253,7 @@ struct Start {
     min_buf_cap: f64,
     shape: f64,
     unit: i64,
+    max_length: i64,
 }
 
 /// The state of one run: the leases and what the waves share.
@@ -253,8 +267,12 @@ struct Drv<'a> {
     check: bool,
     faults: DrvFaults,
     out: DrvOutcome,
-    levels: Vec<u32>,
     hidden: BTreeSet<NetId>,
+    names: Option<Names>,
+    rows: (u32, u32),
+    repaired: BTreeSet<NetId>,
+    left_module: BTreeSet<NetId>,
+    left_guard: BTreeSet<NetId>,
     bufs: Vec<Buf>,
     tgt: [f64; 2],
     marks: DontTouch,
@@ -271,88 +289,6 @@ fn key_of(tr: &sc_timing::TimingReady<'_>, design: &sc_db::Design, flat: u32) ->
         .or_else(|| tr.design_nets(flat).first().copied())
 }
 
-/// The level of every graph net: 0 for a net a port or a sequential cell drives, else one more
-/// than the highest level of the nets on the input pins of its driver. Nets in a loop keep 0.
-fn levelise(
-    tr: &sc_timing::TimingReady<'_>,
-    design: &sc_db::Design,
-    libs: &sc_db::LibSet,
-    at: &dyn sc_db::PlacementView,
-) -> Vec<u32> {
-    let n = tr.net_count() as usize;
-    let fan: Vec<Vec<u32>> = map_range(n, |i| {
-        let Ok(flat) = u32::try_from(i) else {
-            return Vec::new();
-        };
-        let Some(pin) = tr.net_driver(flat).and_then(|v| tr.vertex_pin(v)) else {
-            return Vec::new();
-        };
-        let Some(lp) = tr.leaf_pin(Scenario(0), pin, at) else {
-            return Vec::new();
-        };
-        if libs.master(lp.cell).seq.is_some() {
-            return Vec::new();
-        }
-        let inst = *design.pins.inst.get(pin.raw());
-        let mut v: Vec<u32> = design
-            .pins_of(inst)
-            .into_iter()
-            .filter_map(|q| {
-                let l = tr.leaf_pin(Scenario(0), q, at)?;
-                (libs
-                    .master(l.cell)
-                    .pins
-                    .get(usize::from(l.lib_pin))?
-                    .direction
-                    == PinDirection::Input)
-                    .then_some(())?;
-                tr.flat_net((*design.pins.net.get(q.raw()))?)
-            })
-            .collect();
-        v.sort_unstable();
-        v.dedup();
-        v
-    });
-    let mut off = vec![0_u32; n + 1];
-    for f in &fan {
-        for &s in f {
-            off[s as usize + 1] += 1;
-        }
-    }
-    for i in 0..n {
-        off[i + 1] += off[i];
-    }
-    let mut pos = off.clone();
-    let mut adj = vec![0_u32; off[n] as usize];
-    let mut indeg = vec![0_u32; n];
-    for (i, f) in fan.iter().enumerate() {
-        indeg[i] = u32::try_from(f.len()).unwrap_or(u32::MAX);
-        for &s in f {
-            adj[pos[s as usize] as usize] = u32::try_from(i).unwrap_or(0);
-            pos[s as usize] += 1;
-        }
-    }
-    let mut level = vec![0_u32; n];
-    let mut queue: Vec<u32> = (0..n)
-        .filter(|&i| indeg[i] == 0)
-        .map(|i| u32::try_from(i).unwrap_or(0))
-        .collect();
-    let mut head = 0;
-    while head < queue.len() {
-        let x = queue[head] as usize;
-        head += 1;
-        for k in off[x]..off[x + 1] {
-            let y = adj[k as usize] as usize;
-            level[y] = level[y].max(level[x] + 1);
-            indeg[y] -= 1;
-            if indeg[y] == 0 {
-                queue.push(u32::try_from(y).unwrap_or(0));
-            }
-        }
-    }
-    level
-}
-
 impl<'a> Drv<'a> {
     fn new(
         db: &'a mut Db,
@@ -361,8 +297,13 @@ impl<'a> Drv<'a> {
         pass: &'a RepairDesign,
         check: bool,
     ) -> Result<Self, Diagnostic> {
+        // The delays from the Liberty tables and a Steiner wire, whatever the knobs say: the
+        // estimate mode clamps the slew of an overloaded driver, and with no wire a tree repair
+        // has nothing to repair. No strip bound (`timing.hfn.threshold` is not read; a bound of
+        // 0 would give every net the strip bound): every net has its Steiner tree.
         let mut key = TimingKey::of(env)?;
-        key.bound = u32::try_from(HfnKnobs::from_values(&env.knobs)?.threshold).unwrap_or(u32::MAX);
+        key.tk = key.tk.for_drc(true);
+        key.bound = u32::MAX;
         let timing = an.lease::<Timing>(db, env, (), key)?;
         let hier = an.lease::<HierState>(db, env, (), false)?;
         let placer = if pass.legalize {
@@ -380,6 +321,9 @@ impl<'a> Drv<'a> {
             check,
             faults: DrvFaults {
                 no_clamp: armed(Fault::NoClamp),
+                tristate_tree: armed(Fault::TristateTree),
+                port_no_floor: armed(Fault::PortNoFloor),
+                no_requeue: armed(Fault::NoRequeue),
                 resize_largest: armed(Fault::ResizeLargest),
                 no_slew_cap: armed(Fault::NoSlewCap),
                 fixed_shape: armed(Fault::FixedShape),
@@ -390,8 +334,12 @@ impl<'a> Drv<'a> {
                 },
             },
             out: DrvOutcome::default(),
-            levels: Vec::new(),
             hidden: BTreeSet::new(),
+            names: None,
+            rows: (0, 0),
+            repaired: BTreeSet::new(),
+            left_module: BTreeSet::new(),
+            left_guard: BTreeSet::new(),
             bufs: Vec::new(),
             tgt: [0.0; 2],
             marks: DontTouch::default(),
@@ -444,29 +392,41 @@ impl<'a> Drv<'a> {
                 shape_factor(libs)
             };
             let mut work: BTreeMap<u32, BTreeSet<NetId>> = BTreeMap::new();
-            let mut hidden = BTreeSet::new();
-            let mut levels = Vec::new();
-            if !rep.records.is_empty() {
-                levels = levelise(tr, design, libs, &at);
-                for r in &rep.records {
-                    let Some(k) = key_of(tr, design, r.net) else {
-                        continue;
-                    };
-                    let lvl = levels.get(r.net as usize).copied().unwrap_or(0);
-                    work.entry(lvl).or_default().insert(k);
-                    if r.class == DrcClass::Transition
-                        && tr.net_driver(r.net).is_some_and(|d| d != r.vertex)
-                    {
-                        hidden.insert(k);
-                    }
+            let mut queue = |flat: u32| {
+                if let Some(k) = key_of(tr, design, flat) {
+                    work.entry(tr.net_level(flat).unwrap_or(0))
+                        .or_default()
+                        .insert(k);
+                }
+            };
+            for r in &rep.records {
+                queue(r.net);
+            }
+            let unit = i64::from(libs.dbu_per_micron());
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_precision_loss,
+                reason = "a length in database units"
+            )]
+            let max_length = (pass.max_wire_length_um * unit as f64) as i64;
+            if max_length > 0
+                && let Some(wire) = calc.wire_rc_per_dbu()
+            {
+                // The nets the Steiner length of which is over the limit violate it, whatever
+                // else they do.
+                let basis = Basis::new(*tr, design, libs, &at, pass.rules.fanout_fallback)?;
+                let rd = basis.reader();
+                let long = map_range(tr.net_count() as usize, |f| {
+                    u32::try_from(f).is_ok_and(|f| net::too_long(&rd, wire, f, max_length))
+                });
+                for (f, _) in long.iter().enumerate().filter(|(_, l)| **l) {
+                    queue(u32::try_from(f).unwrap_or(0));
                 }
             }
             let marks = hier.marks(|| tr.timer().dont_touch());
             Ok(Start {
                 counts,
                 work,
-                hidden,
-                levels,
                 bufs,
                 tgt,
                 marks,
@@ -481,7 +441,8 @@ impl<'a> Drv<'a> {
                     0.0
                 },
                 shape,
-                unit: i64::from(libs.dbu_per_micron()),
+                unit,
+                max_length,
             })
         })
     }
@@ -489,23 +450,14 @@ impl<'a> Drv<'a> {
     fn run(mut self) -> Result<Done, Diagnostic> {
         let st = self.start()?;
         self.out.start = st.counts;
-        self.levels = st.levels;
-        self.hidden = st.hidden;
         self.bufs = st.bufs;
         self.tgt = st.tgt;
         self.marks = st.marks;
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "a length in database units"
-        )]
-        #[allow(clippy::cast_precision_loss, reason = "database units per micron")]
-        let max_length = (self.pass.max_wire_length_um * st.unit as f64) as i64;
         self.params = Some(Params {
             // The timer's limits carry the margins (`Rules::margin`), so the plans apply none.
-            slew_margin: 0.0,
-            cap_margin: 0.0,
+            timer_slew_margin: self.pass.slew_margin,
             shape: st.shape,
-            max_length,
+            max_length: st.max_length,
             unit: st.unit,
             r_strongest: st.r_strongest,
             min_buf_cap: st.min_buf_cap,
@@ -528,6 +480,9 @@ impl<'a> Drv<'a> {
             }
         }
         self.out.end = self.count()?;
+        self.out.nets = self.repaired.len() as u64;
+        self.out.left_module = self.left_module.len() as u64;
+        self.out.left_guard = self.left_guard.len() as u64;
         self.report();
         let Drv {
             out,
@@ -559,13 +514,13 @@ impl<'a> Drv<'a> {
     ) -> Result<(), Diagnostic> {
         // Fanout: the repeaters join the level.
         let planned = self.read(Kind::Fanout, g)?;
-        if let Some(a) = self.commit(&planned)? {
+        if let Some(a) = self.commit(&planned, g)? {
             let outs = self.out_nets(&a.buffers.iter().map(|b| b.0).collect::<Vec<_>>())?;
             g.extend(outs);
         }
         // Resize: the nets on the input pins load more and join the work at their level.
         let planned = self.read(Kind::Resize, g)?;
-        if self.commit(&planned)?.is_some() {
+        if self.commit(&planned, g)?.is_some() && !self.faults.no_requeue {
             for p in &planned {
                 if p.edit.is_some() {
                     for &(net, l) in &p.upstream {
@@ -578,7 +533,7 @@ impl<'a> Drv<'a> {
         }
         // Tree.
         let planned = self.read(Kind::Tree, g)?;
-        self.commit(&planned)?;
+        self.commit(&planned, g)?;
         Ok(())
     }
 
@@ -622,13 +577,12 @@ impl<'a> Drv<'a> {
             return Ok(Vec::new());
         };
         let at = DesignPlacement::of(self.db.id(), &snap);
-        let (pass, bufs, tgt, levels, hidden) =
-            (self.pass, &self.bufs, self.tgt, &self.levels, &self.hidden);
+        let (pass, bufs, tgt, hidden) = (self.pass, &self.bufs, self.tgt, &self.hidden);
         let Some(params) = self.params.as_ref() else {
             return Ok(Vec::new());
         };
         let fallback = pass.rules.fanout_fallback;
-        let planned = with_ready(&mut self.timing, self.db, self.env, pass.rules, |tr| {
+        let mut planned = with_ready(&mut self.timing, self.db, self.env, pass.rules, |tr| {
             let basis = Basis::new(*tr, design, libs, &at, fallback)?;
             let rd = basis.reader();
             let calc = basis.model()?;
@@ -640,7 +594,6 @@ impl<'a> Drv<'a> {
                 sizes: &pass.sizes,
                 bufs,
                 tgt,
-                levels,
                 p: params,
             };
             try_map_costed(
@@ -659,7 +612,23 @@ impl<'a> Drv<'a> {
                 },
             )
         })?;
+        if kind == Kind::Resize {
+            // A cell with two outputs is resized once: the first net in net order; the other
+            // net reads the new cell in the next wave.
+            let mut seen = BTreeSet::new();
+            for p in &mut planned {
+                if let Some(Edit::Resize(r)) = &p.edit
+                    && !seen.insert(r.inst)
+                {
+                    p.edit = None;
+                    p.upstream.clear();
+                }
+            }
+        }
         for (p, &id) in planned.iter().zip(nets) {
+            if let Some(h) = p.hidden {
+                self.hidden.insert(h);
+            }
             self.out.stalls += p.stalls.len() as u64;
             if self.first_stall.is_none()
                 && let Some(s) = p.stalls.first()
@@ -672,15 +641,25 @@ impl<'a> Drv<'a> {
             {
                 self.first_below = Some((id, b.0, b.1));
             }
-            self.out.left_module += u64::from(p.left);
+            if p.left && self.left_module.insert(id) && self.out.first_left_module.is_none() {
+                self.out.first_left_module = Some(id);
+            }
         }
         Ok(planned)
     }
 
     /// Makes the edits of a sub-wave in one transaction, places the new cells and syncs the
     /// timer. `None` when no net has an edit.
-    fn commit(&mut self, planned: &[Planned]) -> Result<Option<Applied>, Diagnostic> {
-        let edits: Vec<Edit> = planned.iter().filter_map(|p| p.edit.clone()).collect();
+    fn commit(
+        &mut self,
+        planned: &[Planned],
+        nets: &[NetId],
+    ) -> Result<Option<Applied>, Diagnostic> {
+        let (edits, edit_nets): (Vec<Edit>, Vec<NetId>) = planned
+            .iter()
+            .zip(nets)
+            .filter_map(|(p, &n)| p.edit.clone().map(|e| (e, n)))
+            .unzip();
         if edits.is_empty() {
             return Ok(None);
         }
@@ -690,11 +669,17 @@ impl<'a> Drv<'a> {
             return Ok(None);
         };
         let hier = self.hier.get(snap.epoch, design, libs)?;
-        let modules = modules_of(&edits);
-        let names = if modules.is_empty() {
-            Names::none()
+        // The names are scanned once for every module; a commit then only adds its rows.
+        let names = if let Some(mut nm) = self.names.take() {
+            nm.scan_rows(
+                design,
+                self.rows.0..design.insts.len(),
+                self.rows.1..design.nets.len(),
+            );
+            nm
         } else {
-            Names::scan(design, &modules)
+            let all: Vec<ModuleId> = (0..design.modules.len()).map(ModuleId::new).collect();
+            Names::scan(design, &all)
         };
         let guard_marks = &self.marks;
         let mut cx = ApplyCx {
@@ -716,15 +701,24 @@ impl<'a> Drv<'a> {
                 return Err(e);
             }
         };
-        let ApplyCx { guard, .. } = cx;
+        let ApplyCx { guard, names, .. } = cx;
+        self.names = Some(names);
+        self.rows = (txn.design().insts.len(), txn.design().nets.len());
         let delta = HierDelta::of(design, txn.design(), txn.ops());
         let change = txn.commit(self.pass.label);
         self.hier.commit = Some((snap.epoch, change.epoch, delta));
         let blocked = guard.finish();
         self.hier.keep(hier, snap.epoch);
         self.hier.blocked.merge(blocked);
-        self.out.nets += edits.len() as u64 - applied.left_out.len() as u64;
-        self.out.left_guard += applied.left_out.len() as u64;
+        for (k, &net) in edit_nets.iter().enumerate() {
+            if applied.left_out.contains(&k) {
+                if self.left_guard.insert(net) && self.out.first_left_guard.is_none() {
+                    self.out.first_left_guard = Some(net);
+                }
+            } else {
+                self.repaired.insert(net);
+            }
+        }
         self.out.buffers += applied.buffers.len() as u64;
         self.out.resizes += applied.resizes.len() as u64;
         self.out.syncs += 1;
@@ -758,8 +752,9 @@ impl<'a> Drv<'a> {
         };
         if let Some((id, s)) = self.first_stall {
             let msg = format!(
-                "{} segments given up, first on net `{}`: a repeater pin drives {:.3} ps against a slew budget of {:.3} ps",
+                "{} segments given up after {} repeaters in a row made no progress, first on net `{}`: a repeater pin drives {:.3} ps against a slew budget of {:.3} ps",
                 self.out.stalls,
+                wire::STALL_LIMIT,
                 name(id),
                 s.drive_slew,
                 s.budget
@@ -776,15 +771,19 @@ impl<'a> Drv<'a> {
             );
             self.env.emit(Diagnostic::new(DRV_LIMIT_BELOW_BUFFER, msg));
         }
+        let first =
+            |id: Option<NetId>| id.map_or_else(String::new, |i| format!(" (first `{}`)", name(i)));
         let o = &self.out;
         let msg = format!(
-            "repaired {} nets over {} levels: {} buffers, {} resizes; {} plans left (a load in another module), {} edits left out by marks; slew {} -> {}, capacitance {} -> {}, fanout {} -> {}",
+            "repaired {} nets over {} levels: {} buffers, {} resizes; left: {} nets with a load in another module{}, {} nets with a marked object{}; slew {} -> {}, capacitance {} -> {}, fanout {} -> {}",
             o.nets,
             o.levels,
             o.buffers,
             o.resizes,
             o.left_module,
+            first(o.first_left_module),
             o.left_guard,
+            first(o.first_left_guard),
             o.start.slew,
             o.end.slew,
             o.start.cap,
@@ -805,6 +804,9 @@ impl Pass<NetlistSubject> for RepairDesign {
 
     fn run(&mut self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
         self.out = DrvOutcome::default();
+        if self.backstop && armed(Fault::NoBackstop) {
+            self.rules.fanout_fallback = None;
+        }
         let check = sc_synth::self_check_on(&env.knobs)?;
         let mut an = sc_kernel::take(env);
         let r = {
@@ -833,11 +835,3 @@ impl Pass<NetlistSubject> for RepairDesign {
         }
     }
 }
-
-#[allow(
-    dead_code,
-    reason = "keeps the vertex type in the imports for the plans"
-)]
-type _V = VertexId;
-#[allow(dead_code, reason = "keeps the net type in the imports for the plans")]
-type _N = Net;

@@ -54,3 +54,11 @@ fn levels_with_a_resize_are_repaired_the_same_at_one_and_four_threads() {
         "over 2 levels",
     );
 }
+
+#[test]
+fn a_level_of_independent_drivers_is_repaired_the_same_at_one_and_four_threads() {
+    same_at_one_and_four(
+        "a_level_of_independent_drivers_is_repaired.sn",
+        "repaired 16 nets over 1 levels",
+    );
+}

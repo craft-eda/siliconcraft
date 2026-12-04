@@ -1,4 +1,5 @@
 # RUN: repair_design
+# MUTATE: drv.port_no_floor
 sc.netlist 1
 liberty ../../libs/sky130.lib
 tech_lef ../../libs/sky130.tlef
@@ -13,7 +14,12 @@ cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
 cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
 cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
 cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
 cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
 wire_rc 0.02 0.1
 sdc create_clock -name clk -period 10
 sdc set_input_delay 0 -clock clk [get_ports {a}]
@@ -45,7 +51,12 @@ endmodule
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
 # CHECK-NEXT: wire_rc 0.02 0.1
 # CHECK-NEXT: sdc create_clock -name clk -period 10
 # CHECK-NEXT: sdc set_input_delay 0 -clock clk [get_ports {a}]
@@ -80,4 +91,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
 # CHECK-NEXT: // diag TIM0210: 2 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1)
-# CHECK-NEXT: // diag OPT0130: repaired 1 nets over 1 levels: 1 buffers, 0 resizes; 0 plans left (a load in another module), 0 edits left out by marks; slew 2 -> 0, capacitance 0 -> 0, fanout 0 -> 0
+# CHECK-NEXT: // diag OPT0130: repaired 1 nets over 1 levels: 1 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 2 -> 0, capacitance 0 -> 0, fanout 0 -> 0
