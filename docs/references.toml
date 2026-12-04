@@ -3692,7 +3692,6 @@ venue = "arXiv:2408.06935"
 year = 2024
 url = "https://arxiv.org/abs/2408.06935"
 note = "Comments of the arXiv page: In proceeding of ICCAD 2024."
-||||||| parent of c0b01de1e (feat(bench): timing-spice, the driver model of the timer against ngspice on the stages of a design)
 
 
 [bsimcmg-111]
