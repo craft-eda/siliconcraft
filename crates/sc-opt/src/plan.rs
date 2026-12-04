@@ -38,9 +38,11 @@ pub struct PinMove {
     pub to: NetRef,
 }
 
-/// A punched port: a new output port on `module` bound to the new net `net`, and a new pin of
-/// the one instance `inst` of the module on the new net `outer` of the parent module. Applying
-/// it adds the port, binds it, adds the pin and connects it.
+/// A punched port: a new scalar port on `module` bound to the new net `net`, and a new pin of
+/// the one instance `inst` of the module on the new net `outer` of the parent module. An output
+/// port takes the signal up from a net a new buffer drives; an input port ([`Punch::input`])
+/// brings it down from `outer` to the loads on `net`. Applying it adds the port, binds it, adds
+/// the pin and connects it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Punch {
     /// The module that gets the port.
@@ -52,6 +54,8 @@ pub struct Punch {
     /// The index of the net in [`BufferPlan::nets`] that the instance pin joins (in the parent
     /// module of `inst`).
     pub outer: u32,
+    /// Whether the port is an input (the signal goes down into `module`), else an output.
+    pub input: bool,
 }
 
 /// The edit of one flat net. Buffers and nets are in creation order; `apply` creates them in

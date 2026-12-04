@@ -286,13 +286,23 @@ fn a_new_port_bound_to_an_old_net_is_refused() {
 }
 
 #[test]
-fn a_new_input_port_is_refused() {
+fn an_input_port_on_a_net_a_buffer_drives_is_refused() {
     let e = manual(&Spoil {
         port_dir: PortDir::Input,
         ..Spoil::default()
     })
     .unwrap_err();
-    expect(&e, "f", &["not a scalar output"]);
+    expect(&e, "f", &["the port is not the only driver of net"]);
+}
+
+#[test]
+fn a_new_bidirectional_port_is_refused() {
+    let e = manual(&Spoil {
+        port_dir: PortDir::Inout,
+        ..Spoil::default()
+    })
+    .unwrap_err();
+    expect(&e, "f", &["not a scalar input or output"]);
 }
 
 #[test]
@@ -337,6 +347,7 @@ fn a_guarded_module_refuses_the_port() {
             inst: u.c1,
             net: 0,
             outer: 1,
+            input: false,
         }],
     };
     let mut names = Names::scan(&before, &[u.top, u.m1]);

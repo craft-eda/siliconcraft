@@ -777,6 +777,19 @@ impl<'a> Hier<'a> {
         self.idx.parent_inst.get(module.index()).copied().flatten()
     }
 
+    /// The pin of the one instance of the module of `port` that stands for it, in the snapshot
+    /// of the index; `None` for a port of the top and for a port with no pin there.
+    #[must_use]
+    pub fn pin_of_port(&self, d: &Design, port: PortId) -> Option<PinId> {
+        let inst = self.parent_inst(*d.ports.module.get(port.raw()))?;
+        let key = (
+            inst.raw(),
+            d.ports.name.get(port.raw()).raw(),
+            bit_key(d.ports.bit_of(port)),
+        );
+        self.idx.pin_of.get(&key).copied()
+    }
+
     /// The port that the pin of a module instance stands for, in the snapshot of the index;
     /// `None` for a pin of a leaf cell and for a pin whose port is not in the snapshot.
     #[must_use]

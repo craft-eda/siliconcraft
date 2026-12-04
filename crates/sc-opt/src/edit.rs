@@ -101,6 +101,40 @@ fn check_dont_touch(
     }
 }
 
+/// The punched ports of `plan`: the port and its net, and the pin of the instance and its net.
+/// `nets` are the new nets of the plan, `net_names` their names.
+fn punch_ports(
+    txn: &mut Txn<'_>,
+    plan: &BufferPlan,
+    nets: &[NetId],
+    net_names: &[String],
+) -> Result<(), Diagnostic> {
+    for p in &plan.punches {
+        let (Some(name), Some(&net), Some(&outer)) = (
+            net_names.get(p.net as usize),
+            nets.get(p.net as usize),
+            nets.get(p.outer as usize),
+        ) else {
+            return Err(bad_plan(format!(
+                "punch with nets {} and {} of a plan with {} new nets",
+                p.net,
+                p.outer,
+                plan.nets.len()
+            )));
+        };
+        let dir = if p.input {
+            PortDir::Input
+        } else {
+            PortDir::Output
+        };
+        let port = txn.add_port(p.module, name, None, dir)?;
+        txn.connect_port(port, Some(net))?;
+        let pin = txn.add_pin(p.inst, name)?;
+        txn.connect(pin, Some(outer))?;
+    }
+    Ok(())
+}
+
 /// Applies `plans` and then `resizes` to `txn`, in the order given. Names come from `names`,
 /// which must have been scanned for every module the plans put a net or a buffer in. Every new
 /// buffer gets `origin`: `InstOrigin::Repair` for the design-rule steps, which may take it out
@@ -159,25 +193,7 @@ pub fn apply(
                     }),
             }
         };
-        // The punched ports: the port and its net, and the pin of the instance and its net.
-        for p in &plan.punches {
-            let (Some(name), Some(&net), Some(&outer)) = (
-                net_names.get(p.net as usize),
-                out.nets.get(first_net + p.net as usize),
-                out.nets.get(first_net + p.outer as usize),
-            ) else {
-                return Err(bad_plan(format!(
-                    "punch with nets {} and {} of a plan with {} new nets",
-                    p.net,
-                    p.outer,
-                    plan.nets.len()
-                )));
-            };
-            let port = txn.add_port(p.module, name, None, PortDir::Output)?;
-            txn.connect_port(port, Some(net))?;
-            let pin = txn.add_pin(p.inst, name)?;
-            txn.connect(pin, Some(outer))?;
-        }
+        punch_ports(txn, plan, &out.nets[first_net..], &net_names)?;
         let mut made = Vec::with_capacity(plan.buffers.len());
         for b in &plan.buffers {
             let master = libs.master(b.cell);

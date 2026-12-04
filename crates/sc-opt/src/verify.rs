@@ -19,12 +19,15 @@
 //!   of its new net, and a new net. The walk is bounded by the number of new buffers plus one.
 //! - (d) Every new buffer reaches at least one terminal that is not a dangling buffer.
 //! - (f) A punched port (`AddPort` with its `ConnectPort` and the `AddPin` on the one instance
-//!   of the module) is a scalar output port of a module that is not the top and has one
-//!   instance; it is bound once, to a new net of the module that a new buffer drives; the pin
-//!   of the instance is the only driver of a new net of the parent module. A pin that moves
-//!   to the new net of the parent must have had, once the module output pins on the way are
-//!   followed down through their ports, the driver that the walk from the new port reaches
-//!   (check (c)). No old port is bound again, and no old instance gets any other pin.
+//!   of the module) is a scalar port of a module that is not the top and has one instance; it
+//!   is bound once, to a new net of the module. An output port is bound to a net that a new
+//!   buffer drives, and the pin of the instance is the only driver of a new net of the parent
+//!   module. An input port is the only driver of its new net, and the pin of the instance is
+//!   a load of a new net of the parent module, which something else drives. A pin that moves
+//!   to the new net of the parent (or of an input port) must have had, once the module output
+//!   pins on the way are followed down through their ports, the driver that the walk from the
+//!   new port reaches (check (c)); the walk crosses an input port to the net of its pin. No old
+//!   port is bound again, and no old instance gets any other pin.
 //! - (g) A swap is two pre-existing pins of one leaf instance that trade their nets (each now
 //!   on the net the other had), the instance keeps its cell, both nets are in the module of the
 //!   instance and the Liberty function of the cell is symmetric in the two pins
@@ -484,6 +487,19 @@ impl<'a> Check<'_, 'a, '_> {
                     };
                     cur = next;
                 }
+                // A punched input port: the walk goes on at the net its pin is on.
+                Drv::Port(q) if self.log.new_ports.contains_key(&q) => {
+                    let Some((&p, _)) = self.log.punch_pins.iter().find(|(_, x)| **x == q) else {
+                        return Err(fail("f", "a punched input port has no pin".to_owned()));
+                    };
+                    let Some(next) = self.net_of(p) else {
+                        return Err(fail(
+                            "f",
+                            format!("the pin {} of a punched port has no net", self.pin_label(p)),
+                        ));
+                    };
+                    cur = next;
+                }
                 Drv::Pin(p) if self.log.new_pins.contains(&p) => {
                     let inst = *self.after.pins.inst.get(p.raw());
                     let Some((pi, _)) = self.buffer_io(inst) else {
@@ -535,13 +551,41 @@ impl<'a> Check<'_, 'a, '_> {
         out
     }
 
-    /// The cell pin or input port that drives, from `d`: a pin of a module instance is followed
-    /// into the module, through its port, to what drives the net of the port. Pre-existing
-    /// drivers only.
+    /// The cell pin or top input port that drives, from `d`: a pin of a module instance is
+    /// followed into the module, through its port, to what drives the net of the port, and an
+    /// input port of a module up through its instance to what drives the net of the pin.
+    /// Pre-existing drivers only.
     fn flat(&self, d: Drv) -> Result<Drv, Diagnostic> {
         let snap = self.hier.design;
         let mut cur = d;
         for _ in 0..=snap.modules.len() {
+            if let Drv::Port(q) = cur {
+                let Some(pin) = self.hier.pin_of_port(snap, q) else {
+                    return Ok(cur);
+                };
+                let Some(n) = *snap.pins.net.get(pin.raw()) else {
+                    return Err(fail(
+                        "c",
+                        format!(
+                            "the pin {} of an input port has no net",
+                            self.pin_label(pin)
+                        ),
+                    ));
+                };
+                let ds = self.snap_drivers(n);
+                let [one] = ds.as_slice() else {
+                    return Err(fail(
+                        "c",
+                        format!(
+                            "net {} above an input port has {} drivers, not one",
+                            self.net_label(n),
+                            ds.len()
+                        ),
+                    ));
+                };
+                cur = *one;
+                continue;
+            }
             let Drv::Pin(p) = cur else {
                 return Ok(cur);
             };
@@ -729,8 +773,8 @@ impl Check<'_, '_, '_> {
                 .name(*after.modules.name.get(module.raw()))
                 .to_owned();
             let what = format!("punched port `{pname}` of module `{mname}`");
-            if dir != PortDir::Output || bit.is_some() {
-                return Err(fail("f", format!("{what} is not a scalar output")));
+            if dir == PortDir::Inout || bit.is_some() {
+                return Err(fail("f", format!("{what} is not a scalar input or output")));
             }
             let Some(inst) = self.hier.parent_inst(module) else {
                 return Err(fail(
@@ -793,6 +837,28 @@ impl Check<'_, '_, '_> {
                     format!("{what}: its pin is not on a new net of the parent module"),
                 ));
             }
+            let ds = self.drivers_of(m)?;
+            if dir == PortDir::Input {
+                // The port drives its net; its pin reads a net of the parent that another
+                // driver drives.
+                if ds != [Drv::Port(q)] {
+                    return Err(fail(
+                        "f",
+                        format!(
+                            "{what}: the port is not the only driver of net {}",
+                            self.net_label(m)
+                        ),
+                    ));
+                }
+                if self.drivers_of(b)?.contains(&Drv::Pin(pin)) {
+                    return Err(fail(
+                        "f",
+                        format!("{what}: its pin drives net {}", self.net_label(b)),
+                    ));
+                }
+                self.end_driver(m)?;
+                continue;
+            }
             if self.drivers_of(b)? != [Drv::Pin(pin)] {
                 return Err(fail(
                     "f",
@@ -802,7 +868,6 @@ impl Check<'_, '_, '_> {
                     ),
                 ));
             }
-            let ds = self.drivers_of(m)?;
             let from_buffer = matches!(
                 ds.as_slice(),
                 [Drv::Pin(p)] if self.log.new_pins.contains(p) && !self.log.punch_pins.contains_key(p)

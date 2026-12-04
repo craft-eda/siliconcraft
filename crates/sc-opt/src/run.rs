@@ -888,6 +888,7 @@ impl Builder<'_> {
             inst,
             net,
             outer,
+            input: false,
         });
         terms.push(buf);
         // `+ 0.0` turns a sum of -0.0 into 0.
