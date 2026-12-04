@@ -227,12 +227,8 @@ pub fn convert_models(card: &str) -> Result<String> {
         bail!("the model card has no level 72 model");
     }
     let out = model.replace_all(card, |c: &regex::Captures<'_>| {
-        let t = if c[2].eq_ignore_ascii_case("nmos") {
-            1
-        } else {
-            -1
-        };
-        format!(".model {} bsimcmg_va type={t}", &c[1])
+        let devtype = u8::from(c[2].eq_ignore_ascii_case("nmos"));
+        format!(".model {} bsimcmg devtype={devtype}", &c[1])
     });
     let version = Regex::new(r"(?i)\bversion\s*=\s*\S+")?;
     Ok(version.replace_all(&out, "").into_owned())
@@ -312,8 +308,8 @@ mod tests {
         let card = ".model nmos_rvt nmos level = 72 \n+version = 107   bulkmod = 1\n\
                     .model pmos_rvt pmos level = 72\n+VERSION=107 x=1\n";
         let out = convert_models(card).unwrap();
-        assert!(out.contains(".model nmos_rvt bsimcmg_va type=1"), "{out}");
-        assert!(out.contains(".model pmos_rvt bsimcmg_va type=-1"), "{out}");
+        assert!(out.contains(".model nmos_rvt bsimcmg devtype=1"), "{out}");
+        assert!(out.contains(".model pmos_rvt bsimcmg devtype=0"), "{out}");
         assert!(!out.to_lowercase().contains("version"), "{out}");
         assert!(out.contains("bulkmod = 1") && out.contains("x=1"));
         assert!(convert_models("* nothing\n").is_err());

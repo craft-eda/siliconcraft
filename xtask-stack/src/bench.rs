@@ -420,8 +420,10 @@ pub enum Suite {
         /// The seed of the sample.
         #[arg(long, default_value_t = 1)]
         seed: u64,
-        /// How the timer side gets its tables.
-        #[arg(long, value_enum, default_value = "lib")]
+        /// How the timer side gets its tables: `self` (default) the tables characterised from
+        /// the same netlist on capacitors, so a difference between a kit's netlists and its
+        /// Liberty tables does not reach the comparison; `lib` the Liberty tables.
+        #[arg(long, value_enum, default_value = "self")]
         mode: crate::spice::run::Mode,
         /// The number of ngspice processes at once.
         #[arg(long, default_value_t = 4)]
@@ -432,9 +434,10 @@ pub enum Suite {
         /// The folder of the characterisation cache. Default: `.scratch/timing/spice/char/<pdk>`.
         #[arg(long, value_name = "DIR")]
         char_dir: Option<PathBuf>,
-        /// Cells to run on capacitors only, against the tables (`lib`) or the characterised
-        /// tables between their points (`self`); fails above 6 percent (`lib`, ASAP7) or 0.5
-        /// percent (`self`).
+        /// Cells to run on capacitors only: with `--mode lib` SPICE against the Liberty tables
+        /// (the fidelity of the kit's netlists, reported with percent and ps per point, no gate);
+        /// with `--mode self` the characterised tables at their grid points (fails above 0.5
+        /// percent) and between them.
         #[arg(long, value_name = "CELL", value_delimiter = ',')]
         check_cells: Vec<String>,
         /// Also run each stage on one capacitor of the total load and report the ratios.

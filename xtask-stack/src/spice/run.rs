@@ -1082,9 +1082,7 @@ fn load_average() -> String {
         .unwrap_or_default()
 }
 
-/// The gate of the cell check against the Liberty tables, in percent.
-const LIB_GATE_PCT: f64 = 6.0;
-/// The gate of the cell check in `self` mode, in percent.
+/// The limit of the cell check in `self` mode at the grid points, in percent.
 const SELF_GATE_PCT: f64 = 0.5;
 
 /// Cells on capacitors, SPICE against the tables: at the index points in `lib` mode (the
@@ -1210,10 +1208,21 @@ fn check_cells(ctx: &Ctx<'_>, opts: &Options, char_dir: &Path) -> Result<()> {
     );
     let mut worst = 0.0_f64;
     println!(
-        "{:<44} {:>7} {:>8} | {:>8} {:>8} {:>7} | {:>8} {:>8} {:>7}",
-        "arc", "slew", "load", "d spice", "d table", "err%", "s spice", "s table", "err%"
+        "{:<44} {:>7} {:>8} | {:>8} {:>8} {:>7} {:>7} | {:>8} {:>8} {:>7} {:>7}",
+        "arc",
+        "slew",
+        "load",
+        "d spice",
+        "d table",
+        "err%",
+        "err ps",
+        "s spice",
+        "s table",
+        "err%",
+        "err ps"
     );
     let mut worst_all = 0.0_f64;
+    let (mut sum, mut count) = (0.0_f64, 0_usize);
     for ((k, slew, load, gated), r) in tasks.iter().zip(res) {
         let (ds, dt, ss, st) = r?;
         // A delay near zero (a slow input on a small load) has no useful relative error: the
@@ -1225,33 +1234,47 @@ fn check_cells(ctx: &Ctx<'_>, opts: &Options, char_dir: &Path) -> Result<()> {
         worst_all = worst_all.max(ed.abs()).max(es.abs());
         if *gated {
             worst = worst.max(ed.abs()).max(es.abs());
+            sum += ed.abs() + es.abs();
+            count += 2;
         }
         println!(
-            "{:<44} {:>7.2} {:>8.2} | {:>8.2} {:>8.2} {:>+7.2} | {:>8.2} {:>8.2} {:>+7.2}{}",
+            "{:<44} {:>7.2} {:>8.2} | {:>8.2} {:>8.2} {:>+7.2} {:>+7.2} | {:>8.2} {:>8.2} {:>+7.2} {:>+7.2}{}",
             keys[*k].0.text().chars().take(44).collect::<String>(),
             slew,
             load,
             ds,
             dt,
             ed,
+            ds - dt,
             ss,
             st,
             es,
-            if *gated { "" } else { "  (not gated)" }
+            ss - st,
+            if *gated {
+                ""
+            } else {
+                "  (not listed in the summary)"
+            }
         );
     }
-    let gate = if opts.mode == Mode::SelfChar {
-        SELF_GATE_PCT
+    if opts.mode == Mode::SelfChar {
+        // The characterised tables must give back SPICE at the grid points: a check of the
+        // harness, not of a kit.
+        println!(
+            "largest error at the grid points {worst:.2} percent (limit {SELF_GATE_PCT} percent); \
+             between the points, the interpolation of the 7 x 7 tables: largest {worst_all:.2} percent"
+        );
+        if worst > SELF_GATE_PCT {
+            bail!("the characterised tables do not reproduce SPICE at the grid points");
+        }
     } else {
-        LIB_GATE_PCT
-    };
-    println!(
-        "largest error at the gated points {worst:.2} percent (gate {gate} percent, mode {:?}); at every point listed {worst_all:.2} percent",
-        opts.mode
-    );
-    // sky130 netlists are schematic: their `lib` error is a finding, not a failure.
-    if worst > gate && !(opts.pdk == Kind::Sky130 && opts.mode == Mode::Lib) {
-        bail!("the largest error {worst:.2} percent is above the gate of {gate} percent");
+        // The kit's own fidelity against its Liberty tables: reported, never a gate.
+        println!(
+            "kit fidelity (SPICE against the Liberty tables, {:?}): at the index points of the plan \
+             mean {:.2} percent, largest {worst:.2} percent; at every point listed largest {worst_all:.2} percent",
+            opts.pdk,
+            sum / count.max(1) as f64
+        );
     }
     Ok(())
 }
