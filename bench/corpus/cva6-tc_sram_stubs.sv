@@ -269,3 +269,57 @@ module cva6_tc_sram_split512 #(
   );
 
 endmodule
+
+// Top of the place and route flow of cva6.default (`xtask-stack/src/pulp/sdc_overlay.rs`):
+// `cva6` without its verification probes and the coprocessor interface. `rvfi_probes_o` is a
+// probe output that the RTL says may be left open when not used, and CvxifEn is 0 in the default
+// configuration, so `cvxif_req_o` is a constant and `cvxif_resp_i` is unread. A chip has none of
+// these as pins; as pins they are 7,600 of the 8,446 ports.
+module cva6_noprobe (
+    input  logic        clk_i,
+    input  logic        rst_ni,
+    input  logic [63:0] boot_addr_i,
+    input  logic [63:0] hart_id_i,
+    input  logic [1:0]  irq_i,
+    input  logic        ipi_i,
+    input  logic        time_irq_i,
+    input  logic        debug_req_i,
+    input  logic        clic_irq_valid_i,
+    input  logic [7:0]  clic_irq_id_i,
+    input  logic [7:0]  clic_irq_level_i,
+    input  logic [1:0]  clic_irq_priv_i,
+    input  logic        clic_irq_v_i,
+    input  logic [5:0]  clic_irq_vsid_i,
+    input  logic        clic_irq_shv_i,
+    output logic        clic_irq_ready_o,
+    input  logic        clic_kill_req_i,
+    output logic        clic_kill_ack_o,
+    output logic [469:0] noc_req_o,
+    input  logic [209:0] noc_resp_i
+);
+  cva6 i_cva6 (
+      .clk_i,
+      .rst_ni,
+      .boot_addr_i,
+      .hart_id_i,
+      .irq_i,
+      .ipi_i,
+      .time_irq_i,
+      .debug_req_i,
+      .clic_irq_valid_i,
+      .clic_irq_id_i,
+      .clic_irq_level_i,
+      .clic_irq_priv_i,
+      .clic_irq_v_i,
+      .clic_irq_vsid_i,
+      .clic_irq_shv_i,
+      .clic_irq_ready_o,
+      .clic_kill_req_i,
+      .clic_kill_ack_o,
+      .rvfi_probes_o(),
+      .cvxif_req_o(),
+      .cvxif_resp_i('0),
+      .noc_req_o,
+      .noc_resp_i
+  );
+endmodule

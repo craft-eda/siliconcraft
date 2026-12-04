@@ -15,7 +15,7 @@ with = "cva6-tc_sram_stubs.sv"
 # associativity times the data width), four times the widest memory of the sky130 view model.
 # The copy makes such a `tc_sram` four columns of 128 bits (`cva6_tc_sram_split512`), with the
 # byte enables of each column's own bytes; every other `tc_sram` is the original leaf.
-reason = "the data cache banks of 512 bits as four columns of 256 x 128"
+reason = "the data cache banks of 512 bits as four columns of 256 x 128, and the top `cva6_noprobe` of the place and route flow (no probe or coprocessor ports)"
 
 [[replace]]
 variant = "cva6.narrow"

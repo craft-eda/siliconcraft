@@ -121,6 +121,23 @@ pub(crate) fn package_sdc(file: &Path, id: &str, kit: Kit) -> Result<String> {
     Ok(append(&text, id, kit, &overlays()?))
 }
 
+/// The variant whose flow runs the wrapper top below.
+pub(crate) const NOPROBE_VARIANT: &str = "cva6.default";
+/// The wrapper of `bench/corpus/cva6-tc_sram_stubs.sv`: `cva6` with `rvfi_probes_o` (verification
+/// probes) and `cvxif_req_o` (the coprocessor interface, off in the default configuration) left
+/// open and `cvxif_resp_i` tied to 0.
+pub(crate) const NOPROBE_TOP: &str = "cva6_noprobe";
+
+/// The constraint text without the lines that name the ports the wrapper does not have
+/// (`cvxif_resp_i`, `rvfi_probes_o`).
+pub(crate) fn without_probe_ports(text: &str) -> String {
+    text.lines()
+        .filter(|l| l.trim() != "cvxif_resp_i" && !l.contains("rvfi_probes_o"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
 /// Whether the variant `id` has an overlay for `kit`.
 ///
 /// # Errors

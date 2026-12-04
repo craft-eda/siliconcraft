@@ -2855,6 +2855,12 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     } else {
         read(&sdc)?
     };
+    // The ports the wrapper top leaves out are not in the constraint file either.
+    let package = if v.top == super::sdc_overlay::NOPROBE_TOP {
+        super::sdc_overlay::without_probe_ports(&package)
+    } else {
+        package
+    };
     let text = timing::kit_sdc(
         &package,
         &env.buffering_kit.sdc_units(env.o.kit),
@@ -3894,7 +3900,17 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                 );
             }
             let (run, skipped) = select_pnr(&m, &o.variants, o.max_cells, &o.max_size)?;
-            (run.into_iter().cloned().collect(), skipped)
+            // The memory-stub copy of cva6.default also holds the wrapper `cva6_noprobe`, the top
+            // of this flow: `rvfi_probes_o` is verification-only (the RTL says it may be left
+            // open) and the coprocessor interface is unused in the default configuration, so a
+            // chip has neither as pins.
+            let mut run: Vec<Variant> = run.into_iter().cloned().collect();
+            for v in &mut run {
+                if v.id == super::sdc_overlay::NOPROBE_VARIANT {
+                    super::sdc_overlay::NOPROBE_TOP.clone_into(&mut v.top);
+                }
+            }
+            (run, skipped)
         }
         Corpus::RtlBench => chip::select(root, &pkg, o)?,
         Corpus::Epfl => bail!("--corpus epfl has no place and route"),
