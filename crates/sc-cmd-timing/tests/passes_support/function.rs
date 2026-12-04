@@ -29,12 +29,55 @@ enum Source {
 /// The netlist as the check reads it.
 struct Flat<'a> {
     d: &'a Design,
+    /// The net each net is joined to through the ports of module instances (its root).
+    root: Vec<u32>,
     /// The driver of each net.
     source: BTreeMap<u32, Source>,
     /// The free points by name.
     free: Vec<String>,
     /// The observed points by name: the net.
     observed: BTreeMap<String, NetId>,
+}
+
+/// The root of each net: nets that a port of a module instance joins to the net of the pin are
+/// one.
+fn roots(d: &Design) -> Vec<u32> {
+    fn find(up: &mut [u32], mut x: u32) -> u32 {
+        while up[x as usize] != x {
+            up[x as usize] = up[up[x as usize] as usize];
+            x = up[x as usize];
+        }
+        x
+    }
+    let mut up: Vec<u32> = (0..d.nets.len()).collect();
+    for i in 0..d.insts.len() {
+        let inst = InstId::new(i);
+        if !d.insts.is_alive(inst) {
+            continue;
+        }
+        let MasterRef::Module(sub) = *d.insts.master.get(i) else {
+            continue;
+        };
+        for p in d.pins_of(inst) {
+            let Some(n) = *d.pins.net.get(p.raw()) else {
+                continue;
+            };
+            let (name, bit) = (*d.pins.port.get(p.raw()), d.pins.bit_of(p));
+            for q in 0..d.ports.len() {
+                let id = PortId::new(q);
+                if *d.ports.alive.get(q)
+                    && *d.ports.module.get(q) == sub
+                    && *d.ports.name.get(q) == name
+                    && d.ports.bit_of(id) == bit
+                    && let Some(m) = d.ports.net_of(id)
+                {
+                    let (a, b) = (find(&mut up, n.raw()), find(&mut up, m.raw()));
+                    up[a as usize] = b;
+                }
+            }
+        }
+    }
+    (0..d.nets.len()).map(|x| find(&mut up, x)).collect()
 }
 
 fn lib_cell(
@@ -56,13 +99,14 @@ impl<'a> Flat<'a> {
     fn new(d: &'a Design) -> Result<Flat<'a>, String> {
         let mut f = Flat {
             d,
+            root: roots(d),
             source: BTreeMap::new(),
             free: Vec::new(),
             observed: BTreeMap::new(),
         };
         for p in 0..d.ports.len() {
             let id = PortId::new(p);
-            if !*d.ports.alive.get(p) {
+            if !*d.ports.alive.get(p) || d.top.is_some_and(|t| *d.ports.module.get(p) != t) {
                 continue;
             }
             let Some(net) = d.ports.net_of(id) else {
@@ -71,7 +115,8 @@ impl<'a> Flat<'a> {
             let name = d.name(*d.ports.name.get(p)).to_owned();
             match *d.ports.dir.get(p) {
                 PortDir::Input => {
-                    f.source.insert(net.raw(), Source::Free(f.free.len()));
+                    f.source
+                        .insert(f.root[net.raw() as usize], Source::Free(f.free.len()));
                     f.free.push(name);
                 }
                 PortDir::Output => {
@@ -84,8 +129,20 @@ impl<'a> Flat<'a> {
             if !d.insts.is_alive(InstId::new(i)) {
                 continue;
             }
+            if matches!(*d.insts.master.get(i), MasterRef::Module(_)) {
+                continue;
+            }
             let (_, m) = lib_cell(d, i)?;
-            let name = d.name(*d.insts.name.get(i)).to_owned();
+            let parent = *d.insts.parent.get(i);
+            let name = if Some(parent) == d.top {
+                d.name(*d.insts.name.get(i)).to_owned()
+            } else {
+                format!(
+                    "{}/{}",
+                    d.name(*d.modules.name.get(parent.raw())),
+                    d.name(*d.insts.name.get(i))
+                )
+            };
             for p in d.pins_of(InstId::new(i)) {
                 let Some(net) = *d.pins.net.get(p.raw()) else {
                     continue;
@@ -107,7 +164,7 @@ impl<'a> Flat<'a> {
                             u16::try_from(idx).map_err(|e| e.to_string())?,
                         )
                     };
-                    if f.source.insert(net.raw(), src).is_some() {
+                    if f.source.insert(f.root[net.raw() as usize], src).is_some() {
                         return Err(format!("net of `{name}/{pn}` has two drivers"));
                     }
                 } else if m.seq.is_some() && dir == PinDirection::Input {
@@ -120,7 +177,9 @@ impl<'a> Flat<'a> {
             if d.nets.is_alive(id)
                 && let Some(v) = d.nets.constant_of(id)
             {
-                f.source.entry(n).or_insert(Source::Constant(v));
+                f.source
+                    .entry(f.root[n as usize])
+                    .or_insert(Source::Constant(v));
             }
         }
         Ok(f)
@@ -128,6 +187,7 @@ impl<'a> Flat<'a> {
 
     /// The value of `net` for the values `vals` of the free points.
     fn value(&self, net: NetId, vals: u32, memo: &mut BTreeMap<u32, bool>) -> Result<bool, String> {
+        let net = NetId::new(self.root[net.raw() as usize]);
         if let Some(v) = memo.get(&net.raw()) {
             return Ok(*v);
         }
