@@ -555,7 +555,12 @@ struct CharStats {
     cached: usize,
     decks: usize,
     retried: usize,
+    /// The arcs with a point that failed, with the reason.
+    failed: Vec<(String, String)>,
 }
+
+/// The arcs characterised at once before their tables are written.
+const CHAR_CHUNK: usize = 6;
 
 /// An arc that is not in the cache: its digest, its arc context and its grid.
 struct Todo {
@@ -611,59 +616,70 @@ fn characterise(
             });
         }
     }
-    let mut points: Vec<(usize, usize, usize)> = Vec::new();
-    for (k, t) in todo.iter().enumerate() {
-        for i in 0..t.slews.len() {
-            for j in 0..t.loads.len() {
-                points.push((k, i, j));
+    // The arcs run in chunks and each finished arc is written to the cache at once, so a
+    // run that is stopped keeps what it has; an arc with a failed point is left out and
+    // listed (its stages fail with the reason).
+    let mut deck_no = 0_usize;
+    for chunk in todo.chunks(CHAR_CHUNK) {
+        let mut points: Vec<(usize, usize, usize)> = Vec::new();
+        for (k, t) in chunk.iter().enumerate() {
+            for i in 0..t.slews.len() {
+                for j in 0..t.loads.len() {
+                    points.push((k, i, j));
+                }
             }
         }
-    }
-    stats.decks = points.len();
-    let res = par_map(&points, jobs, |n, &(k, i, j)| -> Result<(Crossing, bool)> {
-        let t = &todo[k];
-        let out = if t.key.out_rise { Rf::Rise } else { Rf::Fall };
-        let (slew, load) = (t.slews[i], t.loads[j]);
-        let at = calc(DelayMode::Correlate)
-            .arc(ctx.lib, &ctx.lib.arcs[t.ac.arc], slew, load, out)
-            .map_or(100.0, |a| a.delay + a.slew);
-        let mk = t.ac.deck(
-            ctx.pdk,
-            &t.key,
-            format!("char {} {i} {j}", t.key.text()),
-            slew,
-            Probe::capacitor(load, 2.0 * at + 50.0, t.ac.out_thr),
-        );
-        let (c, form) = simulate(ctx, &format!("c{n}"), &mk, 1.0, Form::Normal, true)?;
-        Ok((c[0], form == Form::Relaxed))
-    });
-    let mut grids: Vec<Vec<Option<Crossing>>> = todo
-        .iter()
-        .map(|t| vec![None; t.slews.len() * t.loads.len()])
-        .collect();
-    for ((k, i, j), r) in points.iter().zip(res) {
-        let (c, retried) = r.with_context(|| format!("characterising {}", todo[*k].key.text()))?;
-        stats.retried += usize::from(retried);
-        let w = todo[*k].loads.len();
-        grids[*k][i * w + j] = Some(c);
-    }
-    for (t, g) in todo.iter().zip(grids) {
-        let g: Vec<Crossing> = g.into_iter().flatten().collect();
-        // Every point of the grid ran: a failed one returned above.
-        if g.len() != t.slews.len() * t.loads.len() {
-            bail!(
-                "characterising {}: a point of the grid has no result",
-                t.key.text()
+        stats.decks += points.len();
+        let base = deck_no;
+        deck_no += points.len();
+        let res = par_map(&points, jobs, |n, &(k, i, j)| -> Result<(Crossing, bool)> {
+            let t = &chunk[k];
+            let out = if t.key.out_rise { Rf::Rise } else { Rf::Fall };
+            let (slew, load) = (t.slews[i], t.loads[j]);
+            let at = calc(DelayMode::Correlate)
+                .arc(ctx.lib, &ctx.lib.arcs[t.ac.arc], slew, load, out)
+                .map_or(100.0, |a| a.delay + a.slew);
+            let mk = t.ac.deck(
+                ctx.pdk,
+                &t.key,
+                format!("char {} {i} {j}", t.key.text()),
+                slew,
+                Probe::capacitor(load, 2.0 * at + 50.0, t.ac.out_thr),
             );
+            let (c, form) = simulate(ctx, &format!("c{}", base + n), &mk, 1.0, Form::Normal, true)?;
+            Ok((c[0], form == Form::Relaxed))
+        });
+        let mut grids: Vec<Vec<Option<Crossing>>> = chunk
+            .iter()
+            .map(|t| vec![None; t.slews.len() * t.loads.len()])
+            .collect();
+        let mut failed: Vec<Option<String>> = vec![None; chunk.len()];
+        for ((k, i, j), r) in points.iter().zip(res) {
+            match r {
+                Ok((c, retried)) => {
+                    stats.retried += usize::from(retried);
+                    grids[*k][i * chunk[*k].loads.len() + j] = Some(c);
+                }
+                Err(e) => {
+                    failed[*k].get_or_insert_with(|| format!("point {i} {j}: {e:#}"));
+                }
+            }
         }
-        let table = Table {
-            slews: t.slews.clone(),
-            loads: t.loads.clone(),
-            delay: g.iter().map(|c| c.t).collect(),
-            slew: g.iter().map(|c| c.slew).collect(),
-        };
-        char::write(cache, &t.digest, &table)?;
-        tables.insert(t.key.clone(), table);
+        for ((t, g), f) in chunk.iter().zip(grids).zip(failed) {
+            if let Some(why) = f {
+                stats.failed.push((t.key.text(), why));
+                continue;
+            }
+            let g: Vec<Crossing> = g.into_iter().flatten().collect();
+            let table = Table {
+                slews: t.slews.clone(),
+                loads: t.loads.clone(),
+                delay: g.iter().map(|c| c.t).collect(),
+                slew: g.iter().map(|c| c.slew).collect(),
+            };
+            char::write(cache, &t.digest, &table)?;
+            tables.insert(t.key.clone(), table);
+        }
     }
     Ok((tables, stats))
 }
@@ -940,6 +956,9 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
             "characterisation: {} arcs, {} from the cache, {} decks, {} retried",
             st.arcs, st.cached, st.decks, st.retried
         );
+        for (k, why) in &st.failed {
+            println!("  characterisation failed: {k} ({why})");
+        }
         tables = t;
         char_stats = st;
     }

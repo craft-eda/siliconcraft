@@ -20,7 +20,7 @@ use super::pdk::Pdk;
 /// The time before the input ramp starts, in ps.
 pub const START_PS: f64 = 200.0;
 /// The wall time of one deck in seconds; a run past it is stopped and counts as a failure.
-pub const RUN_LIMIT_S: u64 = 300;
+pub const RUN_LIMIT_S: u64 = 1200;
 /// The largest time step of a run in ps (the step is also at most a fiftieth of the input slew).
 pub const MAX_STEP_PS: f64 = 0.5;
 
