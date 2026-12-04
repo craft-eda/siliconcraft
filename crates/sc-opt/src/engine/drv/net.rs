@@ -62,8 +62,12 @@ pub struct DrvFaults {
     pub port_no_floor: bool,
     /// The nets on the input pins of a resized driver are not repaired again.
     pub no_requeue: bool,
+    /// Every key of a flat net plans it, not the first only.
+    pub no_dedupe: bool,
     /// The walk's faults.
     pub walk: Faults,
+    /// The faults of the plan across modules.
+    pub cross: crate::engine::cross::Faults,
 }
 
 /// What the plans of a repair share.
@@ -94,6 +98,8 @@ pub struct Cx<'a> {
     pub calc: &'a StageCalc<'a>,
     /// The design.
     pub design: &'a Design,
+    /// The hierarchy index of the design.
+    pub hier: &'a crate::segment::Hier<'a>,
     /// The libraries.
     pub libs: &'a LibSet,
     /// The cells of a footprint.
@@ -104,6 +110,24 @@ pub struct Cx<'a> {
     pub tgt: [f64; 2],
     /// The shared parameters.
     pub p: &'a Params,
+}
+
+/// The net of the root segment of the flat net of `id`, for a net with no driver pin (a top
+/// input port drives it): every key of the flat net names the same net, so a plan of it is
+/// made for the root.
+fn root_net(cx: &Cx<'_>, id: NetId) -> NetId {
+    cx.hier.segments(id).ok().map_or(id, |s| s.segs[0].net)
+}
+
+impl Cx<'_> {
+    /// What a buffer plan reads of the hierarchy: the repair punches ports.
+    fn across(&self) -> crate::engine::cross::Across<'_> {
+        crate::engine::cross::Across {
+            hier: self.hier,
+            faults: self.p.faults.cross,
+            punches: true,
+        }
+    }
 }
 
 /// The slew at an input pin of the driver, as the repair reads it.
@@ -163,7 +187,8 @@ pub struct Planned {
     pub stalls: Vec<Stall>,
     /// The limits below what the strongest buffer meets: the limit and the best the buffers give.
     pub below: Vec<(f64, f64)>,
-    /// A plan the edit could not make: a load in another module of the net.
+    /// A plan the edit could not make: loads in other modules that the plan across modules does
+    /// not reach.
     pub left: bool,
     /// The nets on the input pins of a resized driver, with their level.
     pub upstream: Vec<(NetId, u32)>,
@@ -397,7 +422,7 @@ pub fn open(cx: &Cx<'_>, id: NetId) -> Result<Option<Net>, Diagnostic> {
         .map(|&v| tr.vertex_pin(VertexId(v)))
         .collect();
     Ok(Some(Net {
-        id: drv_net.unwrap_or(id),
+        id: drv_net.unwrap_or_else(|| root_net(cx, id)),
         flat,
         ns,
         nl,
@@ -553,7 +578,9 @@ pub fn plan_fanout(cx: &Cx<'_>, n: &Net, f: &Facts) -> Result<Planned, Diagnosti
             items: r.members.clone(),
         })
         .collect();
-    out.edit = plan_buffers(cx.design, n.id, &pins, &bufs, &cells).map(Edit::Insert);
+    out.edit = plan_buffers(Some(&cx.across()), cx.design, n.id, &pins, &bufs, &cells)
+        .ok()
+        .map(Edit::Insert);
     out.left = out.edit.is_none();
     Ok(out)
 }
@@ -842,7 +869,16 @@ pub fn plan_tree(cx: &Cx<'_>, n: &Net, f: &Facts, hidden: bool) -> Result<Planne
             items: r.items.clone(),
         })
         .collect();
-    out.edit = plan_buffers(cx.design, n.id, &pins, &bufs, &maker.cells).map(Edit::Insert);
+    out.edit = plan_buffers(
+        Some(&cx.across()),
+        cx.design,
+        n.id,
+        &pins,
+        &bufs,
+        &maker.cells,
+    )
+    .ok()
+    .map(Edit::Insert);
     out.left = out.edit.is_none();
     Ok(out)
 }

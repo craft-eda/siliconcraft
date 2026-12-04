@@ -1383,7 +1383,7 @@ need = "Buffer trees, slew, cap, fanout repair"
 reference = "rsz repair_design"
 status = "in-progress"
 issues = [78, 851]
-note = "`opt.buffer` builds buffer trees for high-fanout nets on a trial placement and repairs capacitance, transition and fanout violations; `opt.repair_design` repairs on a placement and leaves a tree that meets the limits as it is."
+note = "`opt.buffer` builds buffer trees for high-fanout nets on a trial placement and repairs capacitance, transition and fanout violations; `opt.repair_design` repairs on a placement and leaves a tree that meets the limits as it is. A net with loads in several modules is buffered in the lowest common module of the loads of each buffer, reusing the port of a child module when every load behind it is a load of the buffer and punching a new port otherwise."
 
 [[capability]]
 guide = "placement/buffering-and-repair#buffering"
@@ -1470,7 +1470,7 @@ need = "Further timing moves"
 reference = "rsz (pin swap, clone, split, remove_buffers)"
 status = "in-progress"
 issues = [210]
-note = "`opt.repair_timing` swaps two input pins of the same function of a driver on a worst path to the equivalent pin with the fastest arc (symmetric pins by the Liberty function; an independent check reads the swap from the operation log), and splits the load of a driver with more than 8 loads: the half of the loads with the most slack moves behind the lowest-drive buffer, put at the driver and resized to the target slew. Both are moves of the legacy setup search, in the order unbuffer (a buffer the driver in front can absorb), size up, pin swap, buffer (the search of `rebufferPin` over the net of a driver with fewer than 20 loads), split. `opt.remove_buffers` takes out inserted buffers, and `opt.repair_timing` takes out a buffer on the worst path when the driver in front absorbs its loads. `opt.repair_timing` also clones a combinational gate with more than 8 loads: the half of the loads with the most slack moves to a copy of the half-limit cell."
+note = "`opt.repair_timing` swaps two input pins of the same function of a driver on a worst path to the equivalent pin with the fastest arc (symmetric pins by the Liberty function; an independent check reads the swap from the operation log), and splits the load of a driver with more than 8 loads: the half of the loads with the most slack moves behind the lowest-drive buffer, put at the driver and resized to the target slew. Both are moves of the legacy setup search, in the order unbuffer (a buffer the driver in front can absorb), size up, pin swap, buffer (the search of `rebufferPin` over the net of a driver with fewer than 20 loads, with loads in other modules served through the ports of the hierarchy), split. `opt.remove_buffers` takes out inserted buffers, and `opt.repair_timing` takes out a buffer on the worst path when the driver in front absorbs its loads. `opt.repair_timing` also clones a combinational gate with more than 8 loads: the half of the loads with the most slack moves to a copy of the half-limit cell."
 
 [[capability]]
 guide = "preparing/kits-and-libraries#cells-the-tool-must-not-touch"

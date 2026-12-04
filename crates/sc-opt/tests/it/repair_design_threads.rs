@@ -62,3 +62,11 @@ fn a_level_of_independent_drivers_is_repaired_the_same_at_one_and_four_threads()
         "repaired 16 nets over 1 levels",
     );
 }
+
+#[test]
+fn nets_across_modules_are_repaired_the_same_at_one_and_four_threads() {
+    same_at_one_and_four(
+        "loads_shared_between_buffers_get_a_new_input_port.sn",
+        "2 buffers, 0 resizes; left: 0 nets with a load in another module",
+    );
+}

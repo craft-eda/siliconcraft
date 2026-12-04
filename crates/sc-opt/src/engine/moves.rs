@@ -125,6 +125,8 @@ pub struct MoveEnv<'a> {
     pub margin_ps: f64,
     /// What a buffer removal leaves alone.
     pub guard: &'a crate::remove::Guard,
+    /// The buffer plans refused because they need a new port.
+    pub punch_refused: &'a std::sync::atomic::AtomicU64,
 }
 
 /// One stage of the path of a pass: a driver and its net with the edges the path has there.

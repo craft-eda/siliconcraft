@@ -50,18 +50,26 @@ pub enum Fault {
     /// The nets on the input pins of a resized driver are not repaired again
     /// (`drv.no_requeue`).
     NoRequeue,
+    /// A pin of a child instance that leads to loads of the buffer only is never reused: its
+    /// loads get a new input port (`drv.cross_no_reuse`).
+    CrossNoReuse,
+    /// A pin of a child instance is reused whatever else is behind it (`drv.cross_reuse_any`).
+    CrossReuseAny,
+    /// Every key of a flat net that several keys of the work name plans it
+    /// (`drv.no_dedupe`).
+    NoDedupe,
 }
 
 #[cfg(feature = "testing")]
 impl Fault {
-    const fn bit(self) -> u16 {
+    const fn bit(self) -> u32 {
         1 << self as u8
     }
 }
 
 #[cfg(feature = "testing")]
 thread_local! {
-    static FAULTS: Cell<u16> = const { Cell::new(0) };
+    static FAULTS: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Whether the fault `f` is armed on this thread.
@@ -89,7 +97,7 @@ pub fn skip_last_move() -> bool {
 #[cfg(feature = "testing")]
 #[must_use = "the fault ends when the guard is dropped"]
 pub struct Armed {
-    before: u16,
+    before: u32,
 }
 
 #[cfg(feature = "testing")]

@@ -9,6 +9,7 @@ mod buffers;
 mod case_checks;
 mod clone_filter;
 mod common;
+mod cross;
 #[path = "../support/datapath_host.rs"]
 #[allow(
     dead_code,

@@ -25,6 +25,7 @@ use sc_timing::stage::StageCalc;
 use sc_timing::types::{El, VertexId};
 
 use super::buftree::{Asym, Drv, Env, LoadIn, MARGIN_PCT, Net, Size, check_tree, fd, from_tree};
+use super::cross::{Across, Left};
 use super::elmore::{margined, shape_factor, slew_load_limit};
 use super::family::Edit;
 use super::moves::{MoveEnv, Target};
@@ -304,13 +305,82 @@ pub fn generate(
     let mut bufs = Vec::new();
     let mut top = Vec::new();
     best.collect(&mut bufs, &mut top);
-    Ok(plan(env.design, s.net, &t.extra.sink_pins, &bufs, &sizes.cells).map(Edit::Insert))
+    Ok(insert(env, t, sizes, &bufs))
+}
+
+/// The edit of the buffers of the search. The setup search commits and takes back many edits,
+/// and a new port makes the timer build its topology again, so the plan reuses ports and
+/// punches none; a plan that needs one is counted and left.
+fn insert(
+    env: &MoveEnv<'_>,
+    t: &Target<'_>,
+    sizes: &Sizes,
+    bufs: &[super::buftree::BufferOut],
+) -> Option<Edit> {
+    let across = env.hier.map(|hier| Across {
+        hier,
+        faults: super::cross::Faults::default(),
+        punches: false,
+    });
+    match plan(
+        across.as_ref(),
+        env.design,
+        t.stage.net,
+        &t.extra.sink_pins,
+        bufs,
+        &sizes.cells,
+    ) {
+        Ok(p) => Some(Edit::Insert(p)),
+        Err(Left::Punch) => {
+            env.punch_refused
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            None
+        }
+        Err(Left::Unplanned) => None,
+    }
 }
 
 /// The plan of the buffers of a result: a new net behind each buffer, the loads it drives moved
-/// to it. `None` for no buffer, or a load that is no pin of the module of the net.
-#[must_use]
+/// to it. A load in another module of the flat net is served across the hierarchy (`cross`)
+/// when `across` is given.
+///
+/// # Errors
+/// [`Left`] says why there is no plan: nothing to buffer or a load the plan cannot reach, or a
+/// plan that needs a new port when `across` allows none.
 pub fn plan(
+    across: Option<&Across<'_>>,
+    design: &sc_db::Design,
+    net: sc_core::id::NetId,
+    sink_pins: &[Option<sc_core::id::PinId>],
+    bufs: &[super::buftree::BufferOut],
+    cells: &[LibCellId],
+) -> Result<BufferPlan, Left> {
+    if bufs.is_empty() {
+        return Err(Left::Unplanned);
+    }
+    let module = *design.nets.parent.get(net.raw());
+    // The loads the buffers drive are pins of the module of the net, else the plan reads the
+    // hierarchy.
+    let flat = bufs.iter().flat_map(|b| &b.items).all(|it| match *it {
+        super::buftree::Item::Load(k) => sink_pins.get(k).copied().flatten().is_some_and(|pin| {
+            *design.pins.net.get(pin.raw()) == Some(net)
+                && *design
+                    .insts
+                    .parent
+                    .get(design.pins.inst.get(pin.raw()).raw())
+                    == module
+        }),
+        super::buftree::Item::Buffer(_) => true,
+    });
+    if flat {
+        flat_plan(design, net, sink_pins, bufs, cells).ok_or(Left::Unplanned)
+    } else {
+        super::cross::plan(across.ok_or(Left::Unplanned)?, net, sink_pins, bufs, cells)
+    }
+}
+
+/// The plan of buffers whose loads are all pins of the module of the net.
+fn flat_plan(
     design: &sc_db::Design,
     net: sc_core::id::NetId,
     sink_pins: &[Option<sc_core::id::PinId>],
@@ -318,9 +388,6 @@ pub fn plan(
     cells: &[LibCellId],
 ) -> Option<BufferPlan> {
     use super::buftree::Item;
-    if bufs.is_empty() {
-        return None;
-    }
     let module = *design.nets.parent.get(net.raw());
     let mut parent: Vec<Option<usize>> = vec![None; bufs.len()];
     for (j, b) in bufs.iter().enumerate() {

@@ -257,6 +257,8 @@ pub(crate) struct LeftOut {
     pub fixed: u64,
     /// Stages the timer could not describe.
     pub shape: u64,
+    /// Buffer plans refused because they need a new port.
+    pub punch: u64,
 }
 
 /// The output of `opt.repair_timing`.
@@ -537,6 +539,7 @@ fn setup(ctx: &mut Ctx, p: &RepairTimingParams) -> Result<RepairTimingOut, Diagn
             clock: report.left.clock,
             fixed: report.left.fixed,
             shape: report.left.shape,
+            punch: report.left.punch,
         },
         undone: false,
         legalized: None,

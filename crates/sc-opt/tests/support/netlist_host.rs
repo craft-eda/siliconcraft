@@ -80,6 +80,9 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "drv.port_no_floor" => Fault::PortNoFloor,
         "drv.no_backstop" => Fault::NoBackstop,
         "drv.no_requeue" => Fault::NoRequeue,
+        "drv.no_dedupe" => Fault::NoDedupe,
+        "drv.cross_no_reuse" => Fault::CrossNoReuse,
+        "drv.cross_reuse_any" => Fault::CrossReuseAny,
         _ => return Err(bad_request(format!("no fault `{name}`"))),
     })
 }

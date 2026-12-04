@@ -107,11 +107,13 @@ pub struct DrvOutcome {
     pub stalls: u64,
     /// The limits below what the strongest buffer meets.
     pub below: u64,
-    /// The nets whose plan the edit could not make: a load in another module of the net.
+    /// The nets whose plan the edit could not make: loads in other modules that the plan across
+    /// modules does not reach (a second way up from one buffer, or a way up from behind a new
+    /// input port).
     pub left_module: u64,
     /// The nets whose edit the guard of the marked objects left out.
     pub left_guard: u64,
-    /// The first net left for a load in another module.
+    /// The first net left for loads in other modules.
     pub first_left_module: Option<NetId>,
     /// The first net left for a marked object.
     pub first_left_guard: Option<NetId>,
@@ -324,10 +326,15 @@ impl<'a> Drv<'a> {
                 tristate_tree: armed(Fault::TristateTree),
                 port_no_floor: armed(Fault::PortNoFloor),
                 no_requeue: armed(Fault::NoRequeue),
+                no_dedupe: armed(Fault::NoDedupe),
                 resize_largest: armed(Fault::ResizeLargest),
                 no_slew_cap: armed(Fault::NoSlewCap),
                 fixed_shape: armed(Fault::FixedShape),
                 region_flat: armed(Fault::RegionFlat),
+                cross: crate::engine::cross::Faults {
+                    no_reuse: armed(Fault::CrossNoReuse),
+                    reuse_any: armed(Fault::CrossReuseAny),
+                },
                 walk: wire::Faults {
                     junction_other: armed(Fault::JunctionOther),
                     no_length_margin: armed(Fault::NoLengthMargin),
@@ -577,12 +584,15 @@ impl<'a> Drv<'a> {
             return Ok(Vec::new());
         };
         let at = DesignPlacement::of(self.db.id(), &snap);
+        let hier = self.hier.get(snap.epoch, design, libs)?;
+        let hier_ref = &hier;
         let (pass, bufs, tgt, hidden) = (self.pass, &self.bufs, self.tgt, &self.hidden);
+        let faults = self.faults;
         let Some(params) = self.params.as_ref() else {
             return Ok(Vec::new());
         };
         let fallback = pass.rules.fanout_fallback;
-        let mut planned = with_ready(&mut self.timing, self.db, self.env, pass.rules, |tr| {
+        let planned = with_ready(&mut self.timing, self.db, self.env, pass.rules, |tr| {
             let basis = Basis::new(*tr, design, libs, &at, fallback)?;
             let rd = basis.reader();
             let calc = basis.model()?;
@@ -590,16 +600,28 @@ impl<'a> Drv<'a> {
                 rd: &rd,
                 calc: &calc,
                 design,
+                hier: hier_ref,
                 libs,
                 sizes: &pass.sizes,
                 bufs,
                 tgt,
                 p: params,
             };
+            // A flat net of several modules is in the work under the net of its driver and under
+            // the nets of its segments the timer finds no driver for. Each key reads the same
+            // flat net, so the first key in net order plans it and the others plan nothing.
+            let mut seen = BTreeSet::new();
+            let first: Vec<bool> = nets
+                .iter()
+                .map(|&id| faults.no_dedupe || tr.flat_net(id).is_none_or(|f| seen.insert(f)))
+                .collect();
             try_map_costed(
                 nets,
                 |&id| tr.flat_net(id).map_or(1, |f| tr.net_sinks(f) as u64 + 1),
-                |_, &id| {
+                |k, &id| {
+                    if !first[k] {
+                        return Ok(Planned::default());
+                    }
                     let Some(n) = net::open(&cx, id)? else {
                         return Ok(Planned::default());
                     };
@@ -611,7 +633,9 @@ impl<'a> Drv<'a> {
                     }
                 },
             )
-        })?;
+        });
+        self.hier.keep(hier, snap.epoch);
+        let mut planned = planned?;
         if kind == Kind::Resize {
             // A cell with two outputs is resized once: the first net in net order; the other
             // net reads the new cell in the next wave.
