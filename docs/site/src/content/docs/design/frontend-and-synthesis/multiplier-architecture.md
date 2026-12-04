@@ -115,6 +115,45 @@ A sum of several terms, or a sum with a product, is one counter tree and one fin
 
 The x rail follows the chain: the root is x, in every result bit, when an x bit sits in a bit of an addend or in any bit of a product factor. The one exception is a constant shift that sits directly on an addend: the bits it pushes out of the width carry no x. The x of an `add`, `sub` or unary `-` is one literal for all its bits, so a shift above such a node never drops it, whatever the position of the x in its operands. A shift of the width or more drops the addend, and its x with it; its operand is still read as an operand of the shift, so a z there is refused (`EQV0311`) as in the chain. In the two-valued encoding each result bit that may be x is a fresh free input, as for the other arithmetic operators.
 
+## The tree from arrival times
+
+Lowering has no arrival times and no choices, so every counter tree it makes is the Dadda tree of the table. A tree can also be planned from the time each bit is ready (`sc-synth`, `tdm.rs`). That is library code for a pass that rebuilds the counter tree of a sum region from a timing view (the first choice of an arithmetic region and its re-pick); no pass calls it yet, and lowering never does. It is the Three Dimensional Method [@oklobdzija96, section 3], in the form of three-greedy choices that Stelling et al. state [@stelling98, section 2.5]:
+
+- The bits of one weight are a list sorted by ready time. The columns go from the least significant up; the inputs of a column are its own bits and the carries of the column below.
+- A full adder takes the three earliest bits, the latest of them on its fastest pin; its sum goes back into the list and its carry into the next column. A half adder takes the two earliest first when the column has the parity that needs one: in the paper the column has an even number of inputs and the carry of its last adder goes straight to the final adder; here that carry is an input of the next column, so the rule reads an odd number of inputs above two. A late bit therefore meets only the last counters.
+- 4:2 compressors are not used (no cell of the usable libraries), and the final adder is the one of the table.
+- The counts are Dadda's on the array of partial products: $n^2 - 4n + 3$ full adders and $n - 1$ half adders, the count that Stelling et al. give for any wiring of the method (table 1 of [@stelling98]). On an add chain with room for the carries the full adders are the same and the half adders are fewer (one per column of the odd parity; a Dadda stage takes more). Where the carries leave the matrix (narrow sums, ragged heights) the counts differ.
+- The delays of the counters are parameters of the method (the paper: they "can have any value", fixed by the technology and the circuit). A `CounterModel` holds the time from each input pin to the sum and to the carry of a full adder and of a half adder, read from the smallest full adder and half adder cell of the library (`CounterModel::from_lib`, the arcs at the gain of the cover). The three signals of a full adder go to the pins by the least finish time, which puts the latest on the fastest pin. The counter model of the gate-level counters (`CounterModel::gates`, half units of an XOR) is for the tests.
+- The mapper binds the inputs of a full adder cell to its pins by the number of the leaf nodes, not by arrival. So `tdm::apply` makes the gates one output at a time, in the order each output is ready (the sum and the carry of a counter are separate events, each at its own time): the latest input of a counter is then the node made last, and lands on the fast pin, and a carry that is ready early never takes a later number than a sum that is ready late. `apply` refuses a plan that does not fit the inputs given or cannot be ordered.
+- A Wallace tree [@wallace64] with the columns ordered by arrival (`tdm::wallace`) is a row of the bench and nothing else.
+
+### Evidence of the arrival tree
+
+- Counts, delay and function (`tree_row::tests`, `tdm::tests`): the counts are Dadda's for every width from 3 to 64 bits; with equal arrivals the tree is no slower than Dadda in the counter model on the array of every width and on add chains of 3 to 20 rows; in counter levels it is deeper on some widths (the method minimises the delay, not the level count); every tree adds every pattern of a case of up to 16 input bits (arrays, an add chain with a late row, a product plus a late addend) and the plan builds the same gates every time (the plan is serial, so this is no measure of thread-count independence). A late row of an eight-row sum is ready no later than with Dadda for a lateness of 1 to 4 counter delays, and sooner from 2; the wiring by index (the fault `tdm.by_index`) is slower than Dadda on some width and than the arrival tree at every lateness. The `MUTATE:` pass case of the fault comes with the pass that calls the builder.
+- `cargo xtask bench arith --trees` (sky130 hd, the M1 cell line at gain 4, no wire, the region cover; every row is checked against the sum of its terms; one counter delay is 705 ps, the sum of the full adder from its slowest pin). Equal arrivals, the `n` by `n` array alone:
+
+| bits | Dadda delay (ps) | arrival delay (ps) | delay ratio | area ratio | AIG levels (Dadda, arrival) |
+|---:|---:|---:|---:|---:|---:|
+| 8 | 3034 | 2711 | 0.894 | 0.974 | 17, 15 |
+| 16 | 4484 | 3910 | 0.872 | 0.938 | 25, 23 |
+| 24 | 5326 | 4636 | 0.870 | 0.927 | 29, 27 |
+| 32 | 6100 | 5060 | 0.829 | 0.922 | 33, 29 |
+| 53 | 6943 | 6021 | 0.867 | 0.916 | 37, 35 |
+| 64 | 7019 | 6275 | 0.894 | 0.915 | 37, 37 |
+
+  The tree is faster than Dadda at every width, in the counter model and mapped, and smaller.
+- Skewed arrivals, one operand late by 1 to 4 counter delays (delay and area ratio to Dadda):
+
+| case | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| 8 rows of 16 bits, one late | 0.809, 1.062 | 0.729, 1.034 | 0.654, 1.029 | 0.669, 1.026 |
+| 8 rows of 32 bits, one late | 0.809, 1.061 | 0.729, 1.025 | 0.654, 1.027 | 0.669, 1.026 |
+| 16 by 16 array plus a late addend | 0.943, 1.015 | 0.929, 0.994 | 0.808, 0.975 | 0.733, 0.951 |
+| 32 by 32 array plus a late addend | 0.838, 0.960 | 0.853, 0.953 | 0.781, 0.949 | 0.724, 0.942 |
+
+  The Wallace rows are 1.2 to 2.3 times slower than Dadda on the array and 1.1 times slower on the rows, and between 5 percent smaller and 7 percent larger than Dadda on the array.
+- Stelling et al. [@stelling98] show that the three-greedy choice gives the lexicographically smallest carry vector of a column, that the heuristic does not always give the optimum Three Dimensional circuit of a whole multiplier and is near it in delay, and that a search finds better trees for the whole multiplier up to 40 bits. Their search and the optimal single-column sum are not built here: the tree is the heuristic.
+
 ## Scope
 
 The gold model builds a sum that is not a tree (two plain addends, or a value with another reader) with its own adders, as synthesis does.
@@ -137,6 +176,7 @@ The architecture builds the value of the product. The x rule of the gold model d
 
 ## What would change it
 
-- A second architecture in synthesis (Booth recoding, a Wallace tree, a timing-driven tree, another final adder): it gets a name and its own section here, and the gold model gets the same builder.
+- A mapped delay of the arrival tree above Dadda's with equal arrivals: the model of the counters, the tie-break of equal arrival times or the order of the gates changes.
+- A second architecture in synthesis (Booth recoding, a Wallace tree, another final adder): it gets a name and its own section here, and the gold model gets the same builder.
 - A logic optimisation that removes the internal points of the tree: the shared points are then gone from the netlist and the architecture no longer helps the proof.
 - A change of the collection or row rules in synthesis: the gold builder and the drift test change with it.

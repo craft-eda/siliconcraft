@@ -986,7 +986,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0434,
         summary: "a bench candidate is not its function",
-        explanation: "An isolated bench (`bench arith`) builds each candidate of an arithmetic catalogue (an adder architecture, a multiplier form) alone and checks it against the function it stands for: the sum of its operands, or their integer product. The check simulates every pattern up to 16 input bits and seeded patterns above, and one output differs. This is a fault of the builder of the candidate, not of the design; no row is made. The message names the candidate, the output and the operands of the first pattern that differs. Severity: error.",
+        explanation: "An isolated bench (`bench arith`) builds each candidate of an arithmetic catalogue (an adder architecture, a multiplier form, a counter tree) alone and checks it against the function it stands for: the sum of its operands, their integer product, or the sum of the terms of a tree. The check simulates every pattern up to 16 input bits and seeded patterns above, and one output differs. This is a fault of the builder of the candidate, not of the design; no row is made. The message names the candidate, the output and the operands of the first pattern that differs. Severity: error.",
     },
     CodeInfo {
         code: SYN0431,

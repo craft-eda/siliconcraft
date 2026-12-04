@@ -52,6 +52,8 @@ pub(crate) struct Opts {
     pub threads: usize,
     /// The folder of the JSON rows.
     pub out: Option<PathBuf>,
+    /// Run the counter tree rows (`tree_bench.rs`) instead of the adder rows.
+    pub trees: bool,
 }
 
 /// The default widths.
@@ -206,7 +208,7 @@ pub(crate) fn ps(fs: Fs) -> f64 {
 
 /// The sky130 hd library (`$SC_SKY130_HD`), compiled in a temporary folder, and the `dont_use`
 /// list of `library.sky130_hd` in `bench/reference/synth.toml`.
-fn library(root: &Path) -> Result<(sc_db::LibSet, Vec<String>)> {
+pub(crate) fn library(root: &Path) -> Result<(sc_db::LibSet, Vec<String>)> {
     let hd = std::env::var_os("SC_SKY130_HD")
         .map(PathBuf::from)
         .ok_or_else(|| anyhow!("SC_SKY130_HD is not set; run inside `nix develop .#synth`"))?;
@@ -329,6 +331,9 @@ fn reference_load_ff(libs: &sc_db::LibSet) -> Result<f64> {
 /// # Errors
 /// When the library cannot be built or loaded, a candidate is not the sum, or a cover fails.
 pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
+    if opts.trees {
+        return crate::tree_bench::run(root, opts);
+    }
     let (libs, dont_use_list) = library(root)?;
     let dont_use = DontUse::new(&dont_use_list)
         .map_err(|d| anyhow!("the dont_use list: {:?}", d.first().map(|x| &x.message)))?;

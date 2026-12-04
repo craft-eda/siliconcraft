@@ -63,6 +63,7 @@ mod sweep_probe;
 mod synth_area;
 mod synth_compare;
 mod timing;
+mod tree_bench;
 mod view_bench;
 mod view_client;
 

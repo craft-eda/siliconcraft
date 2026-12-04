@@ -189,8 +189,11 @@ const FAULT_ENUMS: &[FaultEnum] = &[
 
 /// The enums named `*Fault` or `*Mutation` that are no fault hook of a pass: `Mutation` of the
 /// host names the hooks above by string, and `Fault` of `sc-opt` holds the faults of the setup
-/// repair, a command that is no pass; its tests arm them (`opt_repair_timing`).
-const NOT_HOOKS: &[&str] = &["Mutation", "Fault"];
+/// repair, a command that is no pass; its tests arm them (`opt_repair_timing`). `TdmFault` is the
+/// fault of the arrival-driven counter tree, library code that no pass calls yet: its tests call
+/// `plan` and `apply` (`tree_row::tests`), and the row of `FAULT_ENUMS` and the `MUTATE:` case
+/// come with the pass that rebuilds a sum region.
+const NOT_HOOKS: &[&str] = &["Mutation", "Fault", "TdmFault"];
 
 /// The crates whose source is read for fault enums.
 const PASS_CRATES: &[&str] = &["sc-synth", "sc-word", "sc-opt", "sc-cmd-synth"];

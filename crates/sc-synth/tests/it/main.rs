@@ -73,6 +73,7 @@ mod specialise;
 mod sroa;
 mod stored;
 mod strash;
+mod tdm;
 mod width_reduce;
 mod width_reduce_facts;
 mod width_reduce_rules;

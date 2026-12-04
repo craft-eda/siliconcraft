@@ -67,9 +67,11 @@ pub mod specialise;
 pub mod sroa;
 pub mod stored;
 pub mod strash;
+pub mod tdm;
 pub mod techmap;
 pub mod timing;
 pub mod tops;
+pub mod tree_row;
 pub mod uniquify;
 pub mod word;
 

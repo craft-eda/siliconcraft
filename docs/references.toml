@@ -1945,6 +1945,24 @@ pages = "294-306"
 year = 1996
 doi = "10.1109/12.485568"
 
+[stelling98]
+authors = ["Paul F. Stelling", "Charles U. Martel", "Vojin G. Oklobdzija", "R. Ravi"]
+title = "Optimal Circuits for Parallel Multipliers"
+venue = "IEEE Transactions on Computers"
+volume = "47(3)"
+pages = "273-285"
+year = 1998
+doi = "10.1109/12.660163"
+
+[wallace64]
+authors = ["C. S. Wallace"]
+title = "A Suggestion for a Fast Multiplier"
+venue = "IEEE Transactions on Electronic Computers"
+volume = "EC-13(1)"
+pages = "14-17"
+year = 1964
+doi = "10.1109/PGEC.1964.263830"
+
 [bernstein86]
 authors = ["Robert Bernstein"]
 title = "Multiplication by Integer Constants"

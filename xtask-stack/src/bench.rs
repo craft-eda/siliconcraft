@@ -858,6 +858,11 @@ pub enum Suite {
         /// The folder of the JSON rows (`target/bench/arith/` when omitted).
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
+        /// Run the rows of the counter trees (Dadda, the arrival-driven tree and a Wallace tree
+        /// with arrival ordering, an `n` by `n` array each, the tree alone) and write
+        /// `trees.json`, in place of the adder rows.
+        #[arg(long)]
+        trees: bool,
     },
     /// Our mapper against the ABC mapper (`&nf`, plain and after `&dch -f`) on the identical cut,
     /// at the map output: the cell classes (by Liberty function) with count, area and pins per
@@ -1795,6 +1800,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             widths,
             threads,
             out,
+            trees,
         } => {
             return crate::arith_bench::run(
                 root,
@@ -1806,6 +1812,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     },
                     threads: *threads,
                     out: out.clone(),
+                    trees: *trees,
                 },
             );
         }

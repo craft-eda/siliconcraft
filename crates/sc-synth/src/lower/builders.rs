@@ -36,7 +36,7 @@ impl Lowerer<'_> {
     }
 
     /// The columns of `cols` reduced to at most two bits each by the tree of the table.
-    pub(super) fn reduce_columns(
+    pub(crate) fn reduce_columns(
         &mut self,
         m: BModuleId,
         mut cols: Vec<Vec<Lit>>,
