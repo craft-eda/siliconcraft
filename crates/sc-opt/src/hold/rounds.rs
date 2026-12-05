@@ -835,7 +835,7 @@ fn edit_hold(
     };
     let hier = hs.get(snap.epoch, design, libs)?;
     let work = hier.index().work();
-    hs.record(&mut cx.env, "opt.repair_timing", round, work);
+    hs.record(cx.env, "opt.repair_timing", round, work);
     let mut plans: Vec<BufferPlan> = m.inserts.iter().map(|i| i.plan.clone()).collect();
     plans.sort_by_key(|p| p.net);
     let sizes: Vec<ResizePlan> = m.sizes.iter().map(|s| s.plan).collect();
@@ -866,7 +866,7 @@ fn edit_hold(
             return Err(Diagnostic::from(e));
         }
     }
-    if let Err(e) = crate::buffering::verify_edit(&cx.env, &hier, &txn) {
+    if let Err(e) = crate::buffering::verify_edit(cx.env, &hier, &txn) {
         drop(txn);
         return Err(e);
     }
@@ -985,7 +985,7 @@ impl HoldRun<'_> {
         let fin = place_bounded(cx, hs, &changed, &BTreeMap::new(), 0.0, self.round, commits)?;
         let snap = cx.db.snapshot();
         let committed = DesignPlacement::of(cx.db.id(), &snap);
-        let (tm_view, _) = timers.placed(&cx.db, &committed, *self.cfg, &cx.env.job)?;
+        let (tm_view, _) = timers.placed(cx.db, &committed, *self.cfg, &cx.env.job)?;
         let tm = tm_view.timer();
         let guard = tm.timing_ready(sc_timing::Scenario(0))?;
         let tr = guard.ready();
@@ -1107,7 +1107,7 @@ fn read_now(
 ) -> Result<(Now, Snapshot), Diagnostic> {
     let snap = cx.db.snapshot();
     let committed = DesignPlacement::of(cx.db.id(), &snap);
-    let (tm_view, _) = timers.placed(&cx.db, &committed, *cfg, &cx.env.job)?;
+    let (tm_view, _) = timers.placed(cx.db, &committed, *cfg, &cx.env.job)?;
     let tm = tm_view.timer();
     let guard = tm.timing_ready(sc_timing::Scenario(0))?;
     let tr = guard.ready();
@@ -1138,7 +1138,7 @@ fn remove_surplus(
 ) -> Result<(Vec<String>, f64), Diagnostic> {
     let snap = cx.db.snapshot();
     let committed = DesignPlacement::of(cx.db.id(), &snap);
-    let (tm_view, _) = timers.placed(&cx.db, &committed, *cfg, &cx.env.job)?;
+    let (tm_view, _) = timers.placed(cx.db, &committed, *cfg, &cx.env.job)?;
     let tm = tm_view.timer();
     let guard = tm.timing_ready(sc_timing::Scenario(0))?;
     let tr = guard.ready();
@@ -1193,7 +1193,7 @@ fn remove_surplus(
         return Err(e);
     }
     if let Err(e) = crate::buffering::verify_of_edit(
-        &cx.env,
+        cx.env,
         &hier,
         &txn,
         remove::Scope::Marked,
@@ -1277,8 +1277,8 @@ pub fn body(
         margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
     };
     let mut timers = an.lease::<Timing>(
-        &cx.db,
-        &mut cx.env,
+        cx.db,
+        cx.env,
         (),
         TimingKey {
             tk: tk.clone(),
@@ -1287,7 +1287,7 @@ pub fn body(
             per_call: false,
         },
     )?;
-    let mut hs = an.lease::<HierState>(&cx.db, &mut cx.env, (), false)?;
+    let mut hs = an.lease::<HierState>(cx.db, cx.env, (), false)?;
     let zero = Figures {
         setup_wns_ps: None,
         setup_tns_ps: 0.0,
@@ -1343,7 +1343,7 @@ pub fn body(
         let committed = DesignPlacement::of(cx.db.id(), &snap);
         let timing = cx.env.live.phase("timing");
         let update = cx.env.live.phase("update");
-        let (tm_view, notes) = timers.placed(&cx.db, &committed, cfg, &cx.env.job)?;
+        let (tm_view, notes) = timers.placed(cx.db, &committed, cfg, &cx.env.job)?;
         let tm = tm_view.timer();
         let guard = tm.timing_ready(sc_timing::Scenario(0))?;
         let tr = guard.ready();
@@ -1478,7 +1478,7 @@ pub fn body(
         count(cx, round, "candidates", with_move);
         count(cx, round, "moves", moves.len() as u64);
         drop(guard);
-        timers.record(&mut cx.env, "opt.repair_timing.timer", round);
+        timers.record(cx.env, "opt.repair_timing.timer", round);
         let mut ro = RoundOut {
             phase: "hold".to_owned(),
             endpoints: hv.len() as u64,
@@ -1542,7 +1542,7 @@ pub fn body(
             let snap1 = cx.db.snapshot();
             let committed1 = DesignPlacement::of(cx.db.id(), &snap1);
             let update = cx.env.live.phase("update");
-            let (tm_view, _) = timers.placed(&cx.db, &committed1, cfg, &cx.env.job)?;
+            let (tm_view, _) = timers.placed(cx.db, &committed1, cfg, &cx.env.job)?;
             let tm = tm_view.timer();
             let guard = tm.timing_ready(sc_timing::Scenario(0))?;
             let tr1 = guard.ready();
@@ -1555,7 +1555,7 @@ pub fn body(
             let bins1 = bins_of(tr1, El::Early);
             drop(guard);
             drop(sync);
-            timers.record(&mut cx.env, "opt.repair_timing.sync", round);
+            timers.record(cx.env, "opt.repair_timing.sync", round);
             if (hold_harm_now.endpoints == 0 && setup_harm.endpoints == 0)
                 || retries >= HARM_RETRIES
             {
@@ -1773,12 +1773,12 @@ pub fn body(
         drop(live);
     }
     let end = cx.db.snapshot();
-    hs.emit_blocked(&mut cx.env, "opt.repair_timing", &end.design);
+    hs.emit_blocked(cx.env, "opt.repair_timing", &end.design);
     let Some(start) = start else {
         // No baseline row was sent, so there is no loop to stop.
         out.hold = Some(extra);
-        an.give_back(&cx.db, timers);
-        an.give_back(&cx.db, hs);
+        an.give_back(cx.db, timers);
+        an.give_back(cx.db, hs);
         return Ok(out);
     };
     // The placement of the changed cells.
@@ -2003,7 +2003,7 @@ pub fn body(
             out.end.hold_tns_ps,
         );
     }
-    an.give_back(&cx.db, timers);
-    an.give_back(&cx.db, hs);
+    an.give_back(cx.db, timers);
+    an.give_back(cx.db, hs);
     Ok(out)
 }

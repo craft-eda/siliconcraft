@@ -53,6 +53,7 @@ struct Shown {
 }
 
 impl Rows {
+    #[must_use]
     pub fn new(kind: &'static Kind, limit: u32) -> Self {
         Self {
             kind,

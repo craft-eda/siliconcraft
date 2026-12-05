@@ -10,6 +10,7 @@ use super::report::Fp;
 /// The endpoints with a hold violation at the start of the command, by endpoint index, with
 /// their slack. An endpoint that is not here had a slack of zero or more (or none): its floor is
 /// zero, so only the violators are read, which costs their number.
+#[must_use]
 pub fn hold_base(violating: &[(usize, f64)]) -> Vec<(usize, f64)> {
     let mut base = violating.to_vec();
     base.sort_by_key(|&(i, _)| i);
@@ -29,6 +30,7 @@ pub struct HoldHarm {
 
 /// The endpoints of `now` (index, slack) that are harmed against `base`: below their floor by
 /// more than `ripple` ps (`opt.repair_timing.ripple_ps`, 0 is strict).
+#[must_use]
 pub fn hold_harm(base: &[(usize, f64)], now: &[(usize, f64)], ripple: f64) -> HoldHarm {
     let mut h = HoldHarm::default();
     for &(i, s) in now {
@@ -74,6 +76,7 @@ pub fn check_ripple(v: f64) -> Result<f64, Diagnostic> {
 
 /// The bins of the slack of the committed design for the check `el`, without a sweep of the
 /// endpoints.
+#[must_use]
 pub fn bins_of(tr: TimingReady<'_>, el: El) -> [f64; 5] {
     tr.slack_bins(el)
 }

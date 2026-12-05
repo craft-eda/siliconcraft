@@ -174,12 +174,13 @@ params = { mode = "hold" }
     }
 
     fn run(&self, ctx: &mut Ctx, p: RepairTimingParams) -> Result<RepairTimingOut, Diagnostic> {
+        sc_timing::ctx::note_first_scenario(ctx, "opt.repair_timing");
         let mut pass = RepairHold {
             params: HoldParams {
                 legalize: p.legalize_changed,
                 max_rounds: p.max_rounds,
             },
-            label: Some("opt.repair_timing"),
+            scenario_noted: true,
             out: RepairTimingOut::default(),
         };
         let env = &mut ctx.env;

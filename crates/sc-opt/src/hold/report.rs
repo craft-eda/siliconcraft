@@ -36,6 +36,7 @@ pub struct Fp {
 }
 
 impl Fp {
+    #[must_use]
     pub fn out(self) -> Figures {
         let ps = |v: i64| TNS_SCALE.to_f64(v);
         Figures {

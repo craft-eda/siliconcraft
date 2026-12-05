@@ -226,7 +226,7 @@ fn run_call(
             }
             let mut pass = RepairHold {
                 params: *params,
-                label: None,
+                scenario_noted: false,
                 out: crate::hold::RepairTimingOut::default(),
             };
             run_pass(env, &mut pass, subject, &NoCheck)?;

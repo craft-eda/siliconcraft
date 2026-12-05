@@ -35,7 +35,7 @@ fn revert_edit(
     };
     let hier = hs.get(snap.epoch, design, libs)?;
     let work = hier.index().work();
-    hs.record(&mut cx.env, "opt.repair_timing", round, work);
+    hs.record(cx.env, "opt.repair_timing", round, work);
     let marks = hs.known_marks();
     let mut acx = ApplyCx {
         libs,

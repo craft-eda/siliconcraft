@@ -19,8 +19,9 @@ use super::rounds::{HoldParams, body};
 pub struct RepairHold {
     /// What the run is asked for: the placement of the changed cells and the round limit.
     pub params: HoldParams,
-    /// The name the note of the scenario uses, when a command runs the pass; none: `repair_hold`.
-    pub label: Option<&'static str>,
+    /// Whether the caller has noted the scenario the timer uses already (a command notes it
+    /// before its facts are checked).
+    pub scenario_noted: bool,
     /// What the last run did.
     pub out: RepairTimingOut,
 }
@@ -76,7 +77,9 @@ impl Pass<NetlistSubject> for RepairHold {
             db: subject.db_mut(),
             env,
         };
-        sc_timing::ctx::note_first_scenario_in(&mut cx, self.label.unwrap_or("repair_hold"));
+        if !self.scenario_noted {
+            sc_timing::ctx::note_first_scenario_in(&mut cx, "repair_hold");
+        }
         let mut commits = 0_u32;
         let r = match body(&mut cx, &mut an, &self.params, &mut commits) {
             Ok(o) => Ok(o),
