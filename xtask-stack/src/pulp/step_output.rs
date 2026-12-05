@@ -25,6 +25,7 @@ const PHASES: [&str; 3] = ["setup", "trees", "unbuffer"];
 
 /// The phase that the flow step `step` runs: `trees` and `unbuffer` are the steps of the same
 /// names, every other step of `optimize` is a setup repair.
+#[cfg(test)]
 pub(crate) fn optimize_phase(step: &str) -> &'static str {
     match step {
         "trees" => "trees",
