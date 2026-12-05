@@ -656,13 +656,13 @@ pub fn run(ctx: &mut Cx<'_>) -> Result<RebufferOut, Diagnostic> {
 }
 
 fn run_with(ctx: &mut Cx<'_>, fail_after: Option<u32>) -> Result<RebufferOut, Diagnostic> {
-    let mut an = sc_kernel::take(&mut ctx.env);
+    let mut an = sc_kernel::take(ctx.env);
     let mut commits = 0_u32;
     let r = match body(ctx, &mut an, &mut commits, fail_after) {
         Ok(o) => Ok(o),
         Err(e) => Err(crate::buffering::undo_commits(&mut *ctx, commits, e)),
     };
-    sc_kernel::put_back(&mut ctx.env, an, r)
+    sc_kernel::put_back(ctx.env, an, r)
 }
 
 #[allow(clippy::too_many_lines, reason = "the steps of the command in order")]
@@ -693,7 +693,7 @@ fn body(
         Ok(d) => d,
         Err(diags) => {
             return Err(sc_kernel::ctx::fail_in(
-                &mut ctx.env,
+                ctx.env,
                 diags,
                 "reading synth.dont_use",
             ));
@@ -703,7 +703,7 @@ fn body(
         Ok(ids) => ids,
         Err(diags) => {
             return Err(sc_kernel::ctx::fail_in(
-                &mut ctx.env,
+                ctx.env,
                 diags,
                 "choosing the buffers",
             ));
@@ -716,7 +716,7 @@ fn body(
     let routed = remove::routed_nets(&snap0.design);
     let members = remove::tree_members(&hier0, &routed, &guard, &set);
     drop(set);
-    let mut hs = an.lease::<HierState>(&ctx.db, &mut ctx.env, (), false)?;
+    let mut hs = an.lease::<HierState>(ctx.db, ctx.env, (), false)?;
     hs.keep(hier0, snap0.epoch);
     let modules: Vec<ModuleId> = (0..snap0.design.modules.len()).map(ModuleId::new).collect();
     let mut names = Names::scan(&snap0.design, &modules);
@@ -730,8 +730,8 @@ fn body(
         margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
     };
     let mut timers = an.lease::<Timing>(
-        &ctx.db,
-        &mut ctx.env,
+        ctx.db,
+        ctx.env,
         (),
         TimingKey {
             tk: tk2.clone(),
@@ -745,7 +745,7 @@ fn body(
     // The setup and the roots, from the timer on the placement as it is.
     let timing = ctx.env.live.phase("timing");
     let committed = DesignPlacement::of(ctx.db.id(), &snap0);
-    let (tm_view, notes) = timers.placed(&ctx.db, &committed, cfg, &ctx.env.job)?;
+    let (tm_view, notes) = timers.placed(ctx.db, &committed, cfg, &ctx.env.job)?;
     let tm = tm_view.timer();
     for n in notes {
         ctx.env.emit(n);
@@ -898,7 +898,7 @@ fn body(
         let d = &snap0.design;
         for (id, leaves, v) in &above {
             let tmm = timers
-                .placed(&ctx.db, &committed, cfg, &ctx.env.job)?
+                .placed(ctx.db, &committed, cfg, &ctx.env.job)?
                 .0
                 .timer();
             let slack = tmm
@@ -960,7 +960,7 @@ fn body(
         let committed = DesignPlacement::of(ctx.db.id(), &snap);
         let read = ctx.env.live.phase("read");
         let tm = timers
-            .placed(&ctx.db, &committed, cfg, &ctx.env.job)?
+            .placed(ctx.db, &committed, cfg, &ctx.env.job)?
             .0
             .timer();
         // The values this level reads: the stages the last level edited and the required times
@@ -1195,7 +1195,7 @@ fn body(
                 return Err(e);
             }
             if let Err(e) =
-                crate::buffering::verify_cells_edit(&ctx.env, &hier, &txn, Scope::All(&guard))
+                crate::buffering::verify_cells_edit(ctx.env, &hier, &txn, Scope::All(&guard))
             {
                 drop(txn);
                 return Err(e);
@@ -1252,7 +1252,7 @@ fn body(
                         return Err(e);
                     }
                 };
-            if let Err(e) = crate::buffering::verify_edit(&ctx.env, &hier1, &txn) {
+            if let Err(e) = crate::buffering::verify_edit(ctx.env, &hier1, &txn) {
                 drop(txn);
                 return Err(e);
             }
@@ -1325,8 +1325,8 @@ fn body(
         ctx.env.emit(n);
     }
     record(ctx, &out);
-    an.give_back(&ctx.db, timers);
-    an.give_back(&ctx.db, hs);
+    an.give_back(ctx.db, timers);
+    an.give_back(ctx.db, hs);
     Ok(out)
 }
 
