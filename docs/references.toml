@@ -703,6 +703,15 @@ year = 1996
 doi = "10.1109/43.506141"
 summary = "Computes the delay and slew of a precharacterised gate that drives a pi-model RC load by finding an effective capacitance, such that the gate output crosses the threshold at the same time as it would with that single capacitor. The delay calculation takes its equations for the pi load, with the degenerate cases and the stop rule of the iteration written out on the design page, and reads the gate delay and slew from the library tables at that capacitance."
 
+[qpp94]
+authors = ["Jessica Qian", "Satyamurthy Pullela", "Lawrence T. Pillage"]
+title = "Modeling the \"Effective Capacitance\" for the RC Interconnect of CMOS Gates"
+venue = "IEEE TCAD"
+volume = "13(12)"
+pages = "1526-1535"
+year = 1994
+doi = "10.1109/43.331411"
+
 [rph83]
 authors = ["J. Rubinstein", "P. Penfield", "M. A. Horowitz"]
 title = "Signal delay in RC tree networks"
