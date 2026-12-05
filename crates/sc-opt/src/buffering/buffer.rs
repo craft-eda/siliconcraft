@@ -152,7 +152,11 @@ pub fn require_committed(snap: &Snapshot, db_id: u64) -> Result<(), Diagnostic> 
                 && *d.insts.status.get(i) == sc_db::PlaceStatus::Unplaced
         }))
     })?;
-    let bad = firsts.into_iter().flatten().next();
+    let bad = firsts
+        .into_iter()
+        .flatten()
+        .next()
+        .filter(|_| !armed(crate::hooks::TreesFault::NoCellPlaceCheck));
     if let Some(i) = bad {
         return Err(Diagnostic::new(
             crate::codes::NO_COMMITTED_PLACEMENT,
@@ -169,6 +173,7 @@ pub fn require_committed(snap: &Snapshot, db_id: u64) -> Result<(), Diagnostic> 
             && d.ports.net_of(sc_core::id::PortId::new(p)).is_some()
             && at.io_pin(sc_core::id::PortId::new(p)).is_none()
     });
+    let port = port.filter(|_| !armed(crate::hooks::TreesFault::NoPortPlaceCheck));
     match port {
         None => Ok(()),
         Some(p) => Err(Diagnostic::new(
@@ -370,7 +375,7 @@ fn run_body(
     };
     // `opt.logical_trees` reads neither the mode nor the topology.
     let drc_mode = bk.mode == "drc" && !ex.logical;
-    if drc_mode && ex.trees_only {
+    if drc_mode && ex.trees_only && !armed(TreesFault::ModeDrcRuns) {
         return Err(Diagnostic::new(
             crate::codes::TREES_MODE_DRC,
             "`buffer_trees` builds trees only, and `opt.buffer.mode = drc` builds none",
@@ -787,13 +792,15 @@ fn stale(
         flats
     };
     let tin = rule;
+    // The test fault is read here, on the caller: the closures below run on pool threads.
+    let stale_all = armed(TreesFault::StaleAll);
     let (out, did) = match () {
         () if tin.trees_only && tin.select == Select::Threshold => {
             let th = usize::try_from(tin.hk.threshold).unwrap_or(usize::MAX);
             let restored = |t: &crate::remove::Tree| {
                 let sinks: usize = flats_of(tm, t).iter().map(|&f| tm.net_sinks(f)).sum();
                 // Each buffer input is a load of the net above it, and goes with the tree.
-                sinks.saturating_sub(t.insts.len()) >= th
+                stale_all || sinks.saturating_sub(t.insts.len()) >= th
             };
             remove_trees(
                 ctx,
@@ -847,9 +854,10 @@ fn stale(
                 // The pins of the buffers of the tree go with it.
                 let own =
                     |p: u32| p < design.pins.len() && t.insts.contains(design.pins.inst.get(p));
-                source
-                    .stage_check_joined(&ix, &flats, &own, &bufs, &model, &knobs)
-                    .unwrap_or(true)
+                stale_all
+                    || source
+                        .stage_check_joined(&ix, &flats, &own, &bufs, &model, &knobs)
+                        .unwrap_or(true)
             };
             remove_trees(
                 ctx,
@@ -1071,7 +1079,7 @@ fn trees(
         libs,
         logical,
         slacks: &slacks,
-        root_stage: t.select == Select::Stage,
+        root_stage: t.select == Select::Stage && !armed(TreesFault::StageNoRoot),
         dont_touch: &marks,
     };
     let ix = tm.drc_index();

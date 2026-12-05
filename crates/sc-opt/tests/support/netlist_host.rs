@@ -101,6 +101,14 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "remove.fixed_goes" => RemoveFault::FixedGoes.into(),
         "remove.port_net_goes" => RemoveFault::PortNetGoes.into(),
         "remove.netlist_candidate" => RemoveFault::NetlistCandidate.into(),
+        "trees.stage_no_root" => TreesFault::StageNoRoot.into(),
+        "trees.stale_all" => TreesFault::StaleAll.into(),
+        "trees.no_cell_place_check" => TreesFault::NoCellPlaceCheck.into(),
+        "trees.no_port_place_check" => TreesFault::NoPortPlaceCheck.into(),
+        "trees.mode_drc_runs" => TreesFault::ModeDrcRuns.into(),
+        "remove.clock_goes" => RemoveFault::ClockGoes.into(),
+        "remove.loop_is_root" => RemoveFault::LoopIsRoot.into(),
+        "remove.not_plain_goes" => RemoveFault::NotPlainGoes.into(),
         _ => return Err(bad_request(format!("no fault `{name}`"))),
     })
 }

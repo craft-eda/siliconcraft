@@ -52,10 +52,11 @@ const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
 
 /// The options of `buffer_trees` and the knobs they set, besides `select` (`"threshold"` or
 /// `"stage"`): `threshold` (`timing.hfn.threshold`, the terminals that make a net high-fanout),
-/// `max_fanout` (`opt.max_fanout`).
+/// `max_fanout` (`opt.max_fanout`), `mode` (`opt.buffer.mode`).
 const BUFFER_TREES_OPTIONS: &[(&str, &str)] = &[
     ("threshold", "timing.hfn.threshold"),
     ("max_fanout", "opt.max_fanout"),
+    ("mode", "opt.buffer.mode"),
 ];
 
 fn knob_defs() -> Vec<KnobDef> {

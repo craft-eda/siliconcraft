@@ -200,10 +200,8 @@ pub fn candidates_of(snap: &sc_db::Snapshot, scope: Scope<'_>) -> Result<Vec<Ins
     };
     let blocks: Vec<u32> = (0..d.insts.len().div_ceil(BLOCK)).collect();
     // The fault is read here: the blocks run on pool threads, which do not see it.
-    let netlist_fault = armed(RemoveFault::NetlistCandidate);
-    let parts = sc_kernel::try_map(&blocks, |_, &b| {
-        Ok(candidates_with(d, libs, b, scope, netlist_fault))
-    })?;
+    let cand = Cand::read();
+    let parts = sc_kernel::try_map(&blocks, |_, &b| Ok(candidates_with(d, libs, b, scope, cand)))?;
     Ok(parts.into_iter().flatten().collect())
 }
 
@@ -217,7 +215,7 @@ pub const BLOCK: u32 = 1 << 16;
 /// blocks `0..d.insts.len().div_ceil(BLOCK)` in parallel and joins them in block order.
 #[must_use]
 pub fn candidates(d: &Design, libs: &LibSet, b: u32, scope: Scope<'_>) -> Vec<InstId> {
-    candidates_with(d, libs, b, scope, armed(RemoveFault::NetlistCandidate))
+    candidates_with(d, libs, b, scope, Cand::read())
 }
 
 /// [`candidates`] with the test fault `netlist_candidate` given, for a caller that maps the blocks
@@ -227,13 +225,13 @@ fn candidates_with(
     libs: &LibSet,
     b: u32,
     scope: Scope<'_>,
-    netlist_fault: bool,
+    cand: Cand,
 ) -> Vec<InstId> {
     let len = d.insts.len();
     let lo = b.saturating_mul(BLOCK).min(len);
     (lo..lo.saturating_add(BLOCK).min(len))
         .map(InstId::new)
-        .filter(|&i| d.insts.is_alive(i) && allowed(d, libs, i, scope, netlist_fault))
+        .filter(|&i| d.insts.is_alive(i) && allowed(d, libs, i, scope, cand))
         .collect()
 }
 
@@ -244,13 +242,13 @@ fn marked_by(d: &Design, i: InstId, origin: InstOrigin, netlist_fault: bool) -> 
 }
 
 /// Whether `scope` allows the removal of instance `i` (live).
-fn allowed(d: &Design, libs: &LibSet, i: InstId, scope: Scope<'_>, netlist_fault: bool) -> bool {
+fn allowed(d: &Design, libs: &LibSet, i: InstId, scope: Scope<'_>, cand: Cand) -> bool {
     match scope {
-        Scope::Marked => marked_by(d, i, InstOrigin::Repair, netlist_fault),
+        Scope::Marked => marked_by(d, i, InstOrigin::Repair, cand.netlist),
         Scope::All(_) => {
             d.insts.origin_of(i) != InstOrigin::Hold
                 && !dont_touch(d, libs, i)
-                && member_pins(d, libs, i).is_some()
+                && (cand.not_plain || member_pins(d, libs, i).is_some())
         }
     }
 }
@@ -314,6 +312,23 @@ pub struct Grouping<'h, 'a> {
     /// The test faults, read on the thread that made the grouping: the trees are planned on
     /// the threads of a pool, which do not see the fault of the caller.
     faults: Faults,
+}
+
+/// The faults of [`RemoveFault`] that the choice of the candidates reads, taken once on the
+/// caller, because the blocks of the instance table run on pool threads.
+#[derive(Clone, Copy, Debug, Default)]
+struct Cand {
+    netlist: bool,
+    not_plain: bool,
+}
+
+impl Cand {
+    fn read() -> Cand {
+        Cand {
+            netlist: armed(RemoveFault::NetlistCandidate),
+            not_plain: armed(RemoveFault::NotPlainGoes),
+        }
+    }
 }
 
 /// The faults of [`RemoveFault`] that the planning of a tree reads, taken once.
@@ -445,7 +460,7 @@ pub fn group_with<'h, 'a>(
 ) -> Grouping<'h, 'a> {
     let d = hier.design;
     let libs = hier.libs;
-    let netlist_fault = armed(RemoveFault::NetlistCandidate);
+    let cand = Cand::read();
     let mut set: Vec<InstId> = set
         .iter()
         .copied()
@@ -453,8 +468,8 @@ pub fn group_with<'h, 'a>(
             i.raw() < d.insts.len()
                 && d.insts.is_alive(i)
                 && match scope {
-                    Scope::Marked => marked_by(d, i, origin, netlist_fault),
-                    Scope::All(_) => allowed(d, libs, i, scope, netlist_fault),
+                    Scope::Marked => marked_by(d, i, origin, cand.netlist),
+                    Scope::All(_) => allowed(d, libs, i, scope, cand),
                 }
         })
         .collect();
@@ -494,6 +509,7 @@ pub fn group_with<'h, 'a>(
         }
     }
     // The root of each member: walk up, bounded by the set (a longer walk is a loop).
+    let loop_is_root = armed(RemoveFault::LoopIsRoot);
     let mut root_of: Vec<Option<NetId>> = vec![None; set.len()];
     let mut in_loop = vec![false; set.len()];
     for k in 0..set.len() {
@@ -504,6 +520,10 @@ pub fn group_with<'h, 'a>(
                 Some(&up) if steps <= set.len() => {
                     at = up;
                     steps += 1;
+                }
+                Some(_) if loop_is_root => {
+                    root_of[k] = Some(n);
+                    break;
                 }
                 Some(_) => {
                     in_loop[k] = true;
@@ -576,7 +596,7 @@ fn exclusion(
     {
         return Some((Keep::OtherDriver, None));
     }
-    if g.clock_nets.contains(&n) {
+    if g.clock_nets.contains(&n) && !armed(RemoveFault::ClockGoes) {
         return Some((Keep::Clock, None));
     }
     g.named_insts
@@ -604,7 +624,7 @@ pub fn tree_members(
         .copied()
         .filter(|&i| {
             d.insts.is_alive(i)
-                && allowed(d, libs, i, scope, false)
+                && allowed(d, libs, i, scope, Cand::default())
                 && member_pins(d, libs, i)
                     .is_some_and(|(_, z)| exclusion(hier, routed, guard, i, z).is_none())
         })

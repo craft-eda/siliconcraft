@@ -82,6 +82,18 @@ pub enum TreesFault {
     /// A new buffer is placed with its lower-left corner at the place of its tree, not its
     /// middle (`trees.corner_placed`).
     CornerPlaced,
+    /// Under `select = stage` the root of a tree is not asked for one stage of the largest
+    /// buffer (`trees.stage_no_root`).
+    StageNoRoot,
+    /// Every marked tree with a violation is taken out, whatever the rule of the selection says
+    /// of the net it restores (`trees.stale_all`).
+    StaleAll,
+    /// A cell with no place is accepted (`trees.no_cell_place_check`).
+    NoCellPlaceCheck,
+    /// A connected port with no placed I/O pin is accepted (`trees.no_port_place_check`).
+    NoPortPlaceCheck,
+    /// `opt.buffer.mode = drc` is accepted and builds trees (`trees.mode_drc_runs`).
+    ModeDrcRuns,
 }
 
 /// A fault of the removal of buffers (pass `remove_buffers`).
@@ -95,6 +107,13 @@ pub enum RemoveFault {
     /// A buffer of the netlist (not inserted by a repair step) is a candidate of
     /// `scope = marked` (`remove.netlist_candidate`).
     NetlistCandidate,
+    /// A buffer on a clock net is taken out (`remove.clock_goes`).
+    ClockGoes,
+    /// A buffer in a loop is planned as the root of a tree (`remove.loop_is_root`).
+    LoopIsRoot,
+    /// A cell that is no plain buffer is a candidate of `scope = all`
+    /// (`remove.not_plain_goes`).
+    NotPlainGoes,
 }
 
 /// A fault of the order of the phases of the command `optimize`, which is no pass.
@@ -162,22 +181,23 @@ impl From<PhaseFault> for Fault {
 
 #[cfg(feature = "testing")]
 impl Fault {
-    const fn bit(self) -> u32 {
-        // One bit for each variant of the four enums, in the order of their declaration.
-        1 << match self {
+    const fn bit(self) -> u64 {
+        // One bit for each variant of the enums, in the order of their declaration: `Edit` 0,
+        // `Engine` 1 to 4, `Drv` 5 to 18, `Trees` 19 to 24, `Remove` 25 to 30, `Phase` 31.
+        1_u64 << match self {
             Fault::Edit(f) => f as u8,
             Fault::Engine(f) => 1 + f as u8,
             Fault::Drv(f) => 6 + f as u8,
             Fault::Trees(f) => 19 + f as u8,
-            Fault::Remove(f) => 21 + f as u8,
-            Fault::Phase(f) => 24 + f as u8,
+            Fault::Remove(f) => 25 + f as u8,
+            Fault::Phase(f) => 31 + f as u8,
         }
     }
 }
 
 #[cfg(feature = "testing")]
 thread_local! {
-    static FAULTS: Cell<u32> = const { Cell::new(0) };
+    static FAULTS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Whether the fault `f` is armed on this thread.
@@ -205,7 +225,7 @@ pub fn skip_last_move() -> bool {
 #[cfg(feature = "testing")]
 #[must_use = "the fault ends when the guard is dropped"]
 pub struct Armed {
-    before: u32,
+    before: u64,
 }
 
 #[cfg(feature = "testing")]
@@ -266,4 +286,12 @@ pub const MUTATION_NAMES: &[&str] = &[
     "remove.fixed_goes",
     "remove.port_net_goes",
     "remove.netlist_candidate",
+    "trees.stage_no_root",
+    "trees.stale_all",
+    "trees.no_cell_place_check",
+    "trees.no_port_place_check",
+    "trees.mode_drc_runs",
+    "remove.clock_goes",
+    "remove.loop_is_root",
+    "remove.not_plain_goes",
 ];
