@@ -46,6 +46,8 @@
 //! blocked cost of the other stages); the box margin
 //! grows by `route.global.refine_margin_growth` per iteration of the stage; every net runs in
 //! regions (one after the other inside a region, as one-by-one routing), never in a bulk batch.
+//! Inside a region the searches of the next `Negotiation::spec_window` nets run ahead in
+//! parallel (see `PatternRouter::maze_unit`): the result is still one net at a time.
 //! It ends earlier after `route.global.refine_patience` iterations without a better state. The best state seen is restored: the
 //! least (total overflow, largest overflow of one edge and layer, demand plus the via weight
 //! times the vias), which is our own order.
@@ -55,7 +57,9 @@
 //! reroute count; per maze-routed net 12 bytes of offsets, 8 per run and 6 per via, stored
 //! once in net order and rebuilt after every iteration; per thread one [`MazeWork`] for the box
 //! of the largest net it routed, at most `route.maze.max_nodes` nodes, kept in a pool for the
-//! run; 24 bytes per net of the schedule of an iteration.
+//! run (up to twice as many states run in the refinement stage: a thread that waits for the
+//! searches of a window takes part in those of another unit); a bit per node of the box of each
+//! net of a window of the speculation; 24 bytes per net of the schedule of an iteration.
 
 #![allow(
     clippy::many_single_char_names,
@@ -64,6 +68,7 @@
 
 use std::sync::Mutex;
 
+use rustc_hash::FxHashMap;
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
 use sc_api::progress::route_global_iter;
@@ -85,6 +90,10 @@ const REFINE_BULK_SIDE: u32 = 1 << 20;
 
 /// The `GCell`s and layers per task of a scan of the demand.
 const SCAN_GRAIN: usize = 1 << 16;
+
+/// The nets of a window of the speculation (see `PatternRouter::maze_unit`): a constant, so
+/// that the windows, and with them the counters, do not depend on the thread count.
+pub const SPEC_WINDOW: usize = 16;
 
 /// The settings of rip-up and reroute by maze (knobs `route.global.*` and `route.maze.*`).
 #[derive(Clone, Debug)]
@@ -124,6 +133,11 @@ pub struct Negotiation {
     pub via_weight: u64,
     /// The units and layer names of the loop rows.
     pub rows: RowUnits,
+    /// The nets of a window of the speculation in the refinement stage: their searches run in
+    /// parallel on the demand at the start of the window and each is kept when the earlier nets
+    /// of the window changed nothing it read, so the routes are those of one net at a time
+    /// whatever the value; 1 is one net at a time. Not a knob: a constant of the algorithm.
+    pub spec_window: usize,
 }
 
 /// Why the iterations stopped.
@@ -178,7 +192,7 @@ pub struct PhaseWork {
     pub rounds: u64,
     /// The nodes the searches took from their queues, retried routes included.
     pub pops: u64,
-    /// The sum over the barriers of the work of the largest unit.
+    /// The sum over the barriers of the work of the longest chain of a unit.
     pub span: u64,
     /// The sum over the barriers of the larger of the largest unit and the work over
     /// [`BOUND_LANES`].
@@ -191,6 +205,11 @@ pub struct PhaseWork {
     pub side_sum: u64,
     /// The longest side of the box of one net.
     pub side_max: u64,
+    /// The searches of the speculation that were thrown away and made again (a net that read a
+    /// multiplier an earlier net of its window changed).
+    pub retried: u64,
+    /// The nodes those searches took from their queues; not in `pops`.
+    pub wasted: u64,
 }
 
 impl PhaseWork {
@@ -231,8 +250,10 @@ pub struct IterStat {
     pub skipped: u64,
     /// The search work.
     pub maze: MazeStats,
-    /// The sum over the phases of the search work of the largest unit: the work on one thread
-    /// that no count of threads removes. `maze.pops` over this is the most speed-up.
+    /// The sum over the phases of the search work on the longest chain of a unit: the work on
+    /// one thread that no count of threads removes. `maze.pops` over this is the most speed-up.
+    /// A unit that looks ahead (the refinement stage) has its searches in a window as one step
+    /// of the size of the largest, and the searches it makes at their turn in full.
     pub span: u64,
     /// The routes of bulk batches that were thrown away and searched again.
     pub retries: u64,
@@ -362,6 +383,7 @@ impl Negotiation {
             },
             via_weight,
             rows,
+            spec_window: SPEC_WINDOW,
         }
     }
 
@@ -688,6 +710,22 @@ struct GroupOut {
     stats: MazeStats,
     /// The pops of the search of each net routed, as `(net, pops)`.
     net_pops: Vec<(u32, u64)>,
+    /// The speculative searches thrown away, and their pops.
+    retried: u64,
+    wasted: u64,
+    /// The pops on the longest chain of the unit with as many threads as it likes, and with
+    /// [`BOUND_LANES`]: the pops of the unit when it runs one net at a time.
+    path: u64,
+    path8: u64,
+}
+
+/// The search of a net of a window, made on the demand at the start of the window.
+struct Spec {
+    runs: Vec<GridRun>,
+    vias: Vec<GVia>,
+    stats: MazeStats,
+    /// A bit per node of the box of the net: the nodes whose multiplier the search read.
+    reads: Vec<u64>,
 }
 
 /// What a phase gives back.
@@ -930,13 +968,13 @@ impl PatternRouter {
         legs: &mut Vec<crate::grid::Leg>,
         lengths: &mut NetLengths,
         lw: &mut LengthWork,
-        touch: &mut dyn FnMut(usize, usize),
+        touch: &mut dyn FnMut(usize, usize, i64),
     ) -> u64 {
         let grid = &self.p.grid;
         if let Some((old_runs, old_vias)) = self.maze.get(r.net) {
             for_wire_demand(grid, old_runs, |l, t, len| {
                 self.cur.sub(l, t, len);
-                touch(l, t);
+                touch(l, t, len);
             });
             crate::maze::wire_lengths(
                 grid,
@@ -952,33 +990,60 @@ impl PatternRouter {
             self.with_route(r.net as usize, |tree, recs| {
                 for_demand(grid, tree, recs, legs, |l, t, len| {
                     self.cur.sub(l, t, len);
-                    touch(l, t);
+                    touch(l, t, len);
                 });
                 net_vias(tree, recs, self.p.pin_layer)
             })
         }
     }
 
-    /// One unit of a phase: for a region, its nets one after the other; for a bulk batch, one
-    /// net whose route was taken out before and whose new route the batch adds (`region`
-    /// false).
-    fn maze_unit(&self, rip: &[Rip], nets: &[u32], env: &MazeEnv<'_>, region: bool) -> GroupOut {
+    /// The demand of the stored route of `r` per layer and tile (`layer * tiles + tile`), in DBU.
+    fn route_keys(&self, r: &Rip, nt: usize) -> FxHashMap<u32, i64> {
         let grid = &self.p.grid;
-        let mut out = GroupOut::default();
-        let mut work = env.take_work();
-        let mut legs = Vec::new();
-        let mut runs = Vec::new();
-        let mut vias = Vec::new();
-        let mut lengths = NetLengths::default();
-        let mut lw = LengthWork::default();
-        for &k in nets {
+        let mut out: FxHashMap<u32, i64> = FxHashMap::default();
+        let mut add = |l: usize, t: usize, len: i64| {
+            *out.entry(u32::try_from(l * nt + t).unwrap_or(u32::MAX))
+                .or_default() += len;
+        };
+        if let Some((old_runs, _)) = self.maze.get(r.net) {
+            for_wire_demand(grid, old_runs, &mut add);
+        } else {
+            let mut legs = Vec::new();
+            self.with_route(r.net as usize, |tree, recs| {
+                for_demand(grid, tree, recs, &mut legs, &mut add);
+            });
+        }
+        out
+    }
+
+    /// The searches of the nets of one window, in parallel, each on the demand as it is now
+    /// (nobody changes it until they are all done) but with the multipliers of the tiles of the
+    /// net's own old route as they are once that route is out. They record the nodes whose
+    /// multiplier they read.
+    fn spec_window(&self, rip: &[Rip], nets: &[u32], env: &MazeEnv<'_>) -> Vec<Option<Spec>> {
+        let grid = &self.p.grid;
+        let nt = grid.tiles().len();
+        let nl = grid.layers();
+        let tg = grid.tiles();
+        let made = try_map(nets, |_, &k| {
             let r = &rip[k as usize];
-            if region {
-                out.vias_old += self.take_out(r, &mut legs, &mut lengths, &mut lw, &mut |l, t| {
-                    env.units.refresh(env.ctx, l, t);
-                });
-            }
-            let s = route_net_kept(
+            let mut work = env.take_work();
+            let own: Vec<(usize, GIdx, GIdx, u32)> = self
+                .route_keys(r, nt)
+                .into_iter()
+                .filter_map(|(key, len)| {
+                    let (l, t) = (key as usize / nt, key as usize % nt);
+                    let (x, y) = tg.coords(t);
+                    let d = i64::from(self.cur.get(l, t)) - len;
+                    let m = env.ctx.unit_at(l, t, u32::try_from(d.max(0)).unwrap_or(0));
+                    Some((l, GIdx::try_from(x).ok()?, GIdx::try_from(y).ok()?, m))
+                })
+                .collect();
+            work.set_own(r.bx, nl, &own);
+            work.record_reads(true);
+            let mut runs = Vec::new();
+            let mut vias = Vec::new();
+            let stats = route_net_kept(
                 env.ctx,
                 env.units,
                 (
@@ -991,14 +1056,167 @@ impl PatternRouter {
                 &mut runs,
                 &mut vias,
             );
+            let reads = work.take_reads();
+            work.record_reads(false);
+            work.clear_own();
+            env.give_work(work);
+            Ok(Some(Spec {
+                runs,
+                vias,
+                stats,
+                reads,
+            }))
+        });
+        made.unwrap_or_default()
+    }
+
+    /// Whether the search `spec` of net `r`, made on the demand at the start of its window with
+    /// its own old route out, is the search of one net at a time: the demand has `delta` more
+    /// than at the start of the window on the tiles of `changed` (what the earlier nets of the
+    /// window put in and took out) and the old route of `r` is out already, and no node it read
+    /// has another multiplier now. A search is a function of the multipliers it reads.
+    fn spec_valid(
+        &self,
+        spec: &Spec,
+        r: &Rip,
+        changed: &FxHashMap<u32, i64>,
+        env: &MazeEnv<'_>,
+    ) -> bool {
+        let tg = self.p.grid.tiles();
+        let nt = tg.len();
+        let (bw, bh) = r.bx.size();
+        let cells = bw * bh;
+        let (x0, y0) = (usize::from(r.bx.lo.0), usize::from(r.bx.lo.1));
+        for (&key, &delta) in changed {
+            if delta == 0 {
+                continue;
+            }
+            let (l, t) = (key as usize / nt, key as usize % nt);
+            let (x, y) = tg.coords(t);
+            if x < x0 || y < y0 || x - x0 >= bw || y - y0 >= bh {
+                continue;
+            }
+            let node = l * cells + (y - y0) * bw + (x - x0);
+            if spec
+                .reads
+                .get(node >> 6)
+                .is_none_or(|w| w >> (node & 63) & 1 == 0)
+            {
+                continue;
+            }
+            let now = i64::from(self.cur.get(l, t));
+            let at = |d: i64| env.ctx.unit_at(l, t, u32::try_from(d.max(0)).unwrap_or(0));
+            if at(now) != at(now - delta) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// One unit of a phase: for a region, its nets one after the other; for a bulk batch, one
+    /// net whose route was taken out before and whose new route the batch adds (`region`
+    /// false).
+    ///
+    /// With `window` above 1 (the refinement stage) a region runs ahead: the searches of the
+    /// next `window` nets run in parallel on the demand at the start of the window, each with
+    /// its own old route out, and the nets are then taken in order. The route of a net is its
+    /// speculative search when no node that search read has another multiplier than it would
+    /// have with the earlier nets of the window done, else the net is searched again at its
+    /// turn. Either way it is the route of one net at a time, so the result does not depend on
+    /// the window or the threads. Serial part: the take-out and add of each net and the check,
+    /// the length of its routes and of the tiles the earlier nets of the window changed.
+    /// Memory: one search state per search running, a bit per node of the box of the nets of a
+    /// window.
+    fn maze_unit(
+        &self,
+        rip: &[Rip],
+        nets: &[u32],
+        env: &MazeEnv<'_>,
+        region: bool,
+        window: usize,
+    ) -> GroupOut {
+        let grid = &self.p.grid;
+        let nt = grid.tiles().len();
+        let mut out = GroupOut::default();
+        let mut work = env.take_work();
+        let mut legs = Vec::new();
+        let mut runs = Vec::new();
+        let mut vias = Vec::new();
+        let mut lengths = NetLengths::default();
+        let mut lw = LengthWork::default();
+        let spec_on = region && window > 1 && nets.len() > 1;
+        let mut ready: Vec<Option<Spec>> = Vec::new();
+        let mut changed: FxHashMap<u32, i64> = FxHashMap::default();
+        for (idx, &k) in nets.iter().enumerate() {
+            let r = &rip[k as usize];
+            if spec_on && idx % window == 0 {
+                let end = (idx + window).min(nets.len());
+                ready = self.spec_window(rip, &nets[idx..end], env);
+                changed.clear();
+                // The searches of the window: the most and the sum of their pops.
+                let ahead = ready.iter().flatten().fold((0_u64, 0_u64), |a, s| {
+                    (a.0.max(s.stats.pops), a.1 + s.stats.pops)
+                });
+                out.path += ahead.0;
+                out.path8 += barrier_bound(ahead.0, ahead.1);
+            }
+            let mut moved: Vec<(u32, i64)> = Vec::new();
+            if region {
+                out.vias_old +=
+                    self.take_out(r, &mut legs, &mut lengths, &mut lw, &mut |l, t, len| {
+                        env.units.refresh(env.ctx, l, t);
+                        if spec_on {
+                            moved.push((u32::try_from(l * nt + t).unwrap_or(u32::MAX), -len));
+                        }
+                    });
+            }
+            let mut kept = None;
+            if spec_on && let Some(spec) = ready.get_mut(idx % window).and_then(Option::take) {
+                if self.spec_valid(&spec, r, &changed, env) {
+                    kept = Some(spec);
+                } else {
+                    out.retried += 1;
+                    out.wasted += spec.stats.pops;
+                }
+            }
+            let searched_here = kept.is_none();
+            let s = if let Some(spec) = kept {
+                runs = spec.runs;
+                vias = spec.vias;
+                spec.stats
+            } else {
+                route_net_kept(
+                    env.ctx,
+                    env.units,
+                    (
+                        r.bx,
+                        r.margin.saturating_add(self.p.negotiation.search_margin),
+                    ),
+                    &r.pins,
+                    r.kept.as_ref(),
+                    &mut work,
+                    &mut runs,
+                    &mut vias,
+                )
+            };
             out.stats.pops += s.pops;
             out.stats.saturated += s.saturated;
             out.net_pops.push((r.net, s.pops));
+            if searched_here {
+                out.path += s.pops;
+                out.path8 += s.pops;
+            }
             if region {
                 for_wire_demand(grid, &runs, |l, t, len| {
                     self.cur.add(l, t, len);
                     env.units.refresh(env.ctx, l, t);
+                    if spec_on {
+                        moved.push((u32::try_from(l * nt + t).unwrap_or(u32::MAX), len));
+                    }
                 });
+            }
+            for (key, len) in moved {
+                *changed.entry(key).or_default() += len;
             }
             crate::maze::wire_lengths(
                 grid,
@@ -1048,7 +1266,7 @@ impl PatternRouter {
                 &mut legs,
                 &mut lengths,
                 &mut lw,
-                &mut |l, t| touched.push((l, t)),
+                &mut |l, t, _| touched.push((l, t)),
             );
             Ok((vias, touched))
         })?;
@@ -1077,7 +1295,7 @@ impl PatternRouter {
             };
             let search = env.live.phase("search");
             let outs = try_map_costed(&pending, work, |i, _| {
-                Ok(self.maze_unit(rip, &pending[i..=i], env, false))
+                Ok(self.maze_unit(rip, &pending[i..=i], env, false, 1))
             })?;
             drop(search);
             let _add = env.live.phase("add");
@@ -1139,6 +1357,7 @@ impl PatternRouter {
         phase: &Phase,
         env: &MazeEnv<'_>,
         marks: &mut Marks,
+        window: usize,
     ) -> Result<PhaseOut, Diagnostic> {
         let nets = |u: &(u32, u32)| &order[u.0 as usize..u.1 as usize];
         match phase.kind {
@@ -1157,17 +1376,20 @@ impl PatternRouter {
                         .sum::<u64>()
                 };
                 let outs = try_map_costed(&phase.units, work, |_, u| {
-                    Ok(self.maze_unit(rip, nets(u), env, true))
+                    Ok(self.maze_unit(rip, nets(u), env, true, window))
                 })?;
-                let span = outs.iter().map(|o| o.stats.pops).max().unwrap_or(0);
-                let sum = outs.iter().map(|o| o.stats.pops).sum();
+                // The chain of a unit that looks ahead is its windows and its searches made at
+                // their turn; its work is what its searches took, thrown away or kept.
+                let span = outs.iter().map(|o| o.path).max().unwrap_or(0);
+                let span8 = outs.iter().map(|o| o.path8).max().unwrap_or(0);
+                let sum = outs.iter().map(|o| o.stats.pops + o.wasted).sum();
                 Ok(PhaseOut {
                     units: outs.len() as u64,
                     outs,
                     span,
                     retries: 0,
                     rounds: 1,
-                    bound: barrier_bound(span, sum),
+                    bound: barrier_bound(span8, sum),
                 })
             }
             PhaseKind::Bulk => {
@@ -1384,6 +1606,9 @@ impl PatternRouter {
                         p => u64::from(p),
                     })
                     .collect();
+                // The speculation of the refinement stage; the main stage routes its regions
+                // one net at a time inside a unit, the units being the parallel part.
+                let window = if refine { neg.spec_window } else { 1 };
                 let plan = {
                     let _plan = live.phase("plan");
                     schedule(&boxes, &work, sched)
@@ -1394,7 +1619,7 @@ impl PatternRouter {
                             PhaseKind::Regions => "regions",
                             PhaseKind::Bulk => "bulk",
                         });
-                        self.maze_phase(&rip, &plan.order, phase, &env, &mut marks)?
+                        self.maze_phase(&rip, &plan.order, phase, &env, &mut marks, window)?
                     };
                     let mut pops = 0;
                     span += done.span;
@@ -1428,6 +1653,8 @@ impl PatternRouter {
                         vias = vias.saturating_sub(o.vias_old) + o.vias_new;
                         pops += o.stats.pops;
                         work_of.pops += o.stats.pops;
+                        work_of.retried += o.retried;
+                        work_of.wasted += o.wasted;
                         maze.pops += o.stats.pops;
                         maze.saturated += o.stats.saturated;
                     }

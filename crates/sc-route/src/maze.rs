@@ -52,6 +52,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use rustc_hash::FxHashMap;
 use sc_api::diag::Diagnostic;
 use sc_kernel::try_map;
 
@@ -391,6 +392,57 @@ pub struct MazeWork {
     part_pins: Vec<(u32, u32)>,
     /// The tree nodes by block of the box, for the start nodes of a search.
     index: TreeIndex,
+    /// Whether the next route records the nodes whose multiplier its searches read.
+    record: bool,
+    /// The nodes read, as a bit per node of the box.
+    reads: Vec<Cell<u64>>,
+    /// The nodes of the box that have a multiplier of their own (a bit each) and its value.
+    own_bits: Vec<u64>,
+    own_vals: FxHashMap<u32, u32>,
+}
+
+impl MazeWork {
+    /// Makes the next route record the nodes whose multiplier its searches read (a node is a
+    /// `GCell` on a layer of the box), or not.
+    pub fn record_reads(&mut self, on: bool) {
+        self.record = on;
+    }
+
+    /// The nodes read by the last route, a bit per node of its box in node order (layer, row,
+    /// column), and forgets them. Empty when the route did not record.
+    pub fn take_reads(&mut self) -> Vec<u64> {
+        let v = self.reads.iter().map(Cell::get).collect();
+        self.reads.clear();
+        v
+    }
+
+    /// For the next route in the box `bx`: the nodes `(layer, column, row, multiplier)` of
+    /// `own` read that multiplier and not the one of the cache, which is how a route sees the
+    /// demand of the others without its own old route. Cleared by [`MazeWork::clear_own`].
+    pub fn set_own(&mut self, bx: MazeBox, layers: usize, own: &[(usize, GIdx, GIdx, u32)]) {
+        let (bw, bh) = bx.size();
+        let cells = bw * bh;
+        self.own_bits.clear();
+        self.own_bits.resize((cells * layers).div_ceil(64), 0);
+        self.own_vals.clear();
+        for &(l, x, y, m) in own {
+            if !bx.holds((x, y)) || l >= layers {
+                continue;
+            }
+            let v = l * cells
+                + (usize::from(y) - usize::from(bx.lo.1)) * bw
+                + (usize::from(x) - usize::from(bx.lo.0));
+            self.own_bits[v >> 6] |= 1 << (v & 63);
+            self.own_vals
+                .insert(u32::try_from(v).unwrap_or(u32::MAX), m);
+        }
+    }
+
+    /// Forgets the multipliers of [`MazeWork::set_own`].
+    pub fn clear_own(&mut self) {
+        self.own_bits.clear();
+        self.own_vals.clear();
+    }
 }
 
 /// The side of a block of the tree index, in `GCell`s.
@@ -558,6 +610,12 @@ struct BoxGraph<'a> {
     net: u32,
     /// Wire steps whose multiplier was held at the cost model's largest.
     saturated: Cell<u64>,
+    /// The bit per node the search reads the multiplier of, when it records (else empty).
+    reads: &'a [Cell<u64>],
+    /// The nodes with a multiplier of their own, when there are any (else empty), and their
+    /// values.
+    own_bits: &'a [u64],
+    own_vals: &'a FxHashMap<u32, u32>,
 }
 
 impl BoxGraph<'_> {
@@ -568,10 +626,24 @@ impl BoxGraph<'_> {
     }
 
     #[inline]
-    fn unit(&self, l: usize, t: usize) -> u64 {
-        let u = match &self.units.cache {
-            Some(c) => c.v[l * c.tiles + t].load(Ordering::Relaxed),
-            None => self.ctx.unit(l, t),
+    fn unit(&self, l: usize, t: usize, node: usize) -> u64 {
+        if let Some(w) = self.reads.get(node >> 6) {
+            w.set(w.get() | 1 << (node & 63));
+        }
+        let own = self
+            .own_bits
+            .get(node >> 6)
+            .is_some_and(|w| w >> (node & 63) & 1 == 1);
+        let u = if own {
+            self.own_vals
+                .get(&u32::try_from(node).unwrap_or(u32::MAX))
+                .copied()
+                .unwrap_or(0)
+        } else {
+            match &self.units.cache {
+                Some(c) => c.v[l * c.tiles + t].load(Ordering::Relaxed),
+                None => self.ctx.unit(l, t),
+            }
         };
         if u >= self.units.max_unit {
             self.saturated.set(self.saturated.get() + 1);
@@ -652,9 +724,10 @@ impl SearchGraph for BoxGraph<'_> {
             let t1 = tile(nx, ny);
             // The step crosses one edge, held by the `GCell` further along.
             let te = if up { t1 } else { t0 };
-            let c = ((da.max(0).unsigned_abs() + db.max(0).unsigned_abs()) * self.unit(l, te))
-                >> units.shift;
             let u = l * cells + ny * bw + nx;
+            let c = ((da.max(0).unsigned_abs() + db.max(0).unsigned_abs())
+                * self.unit(l, te, if up { u } else { e }))
+                >> units.shift;
             f(u32::try_from(u).unwrap_or(0), c, h(nx, ny));
         }
         // Vias.
@@ -726,6 +799,10 @@ pub fn route_net_kept(
     let (bw, bh) = bx.size();
     let cells = bw * bh;
     let n = cells * nl;
+    w.reads.clear();
+    if w.record {
+        w.reads.resize_with(n.div_ceil(64), || Cell::new(0));
+    }
     w.grow(n, cells);
     w.pins.clear();
     w.pins.extend_from_slice(pins);
@@ -947,6 +1024,9 @@ pub fn route_net_kept(
             ctag: if has_parts { &w.ctag } else { &[] },
             net,
             saturated: Cell::new(0),
+            reads: &w.reads,
+            own_bits: &w.own_bits,
+            own_vals: &w.own_vals,
         };
         let found = w.search.run(&graph, w.sources.iter().copied());
         stats.saturated += graph.saturated.get();

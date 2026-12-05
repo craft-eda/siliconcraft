@@ -1583,7 +1583,7 @@ need = "Guides within capacity"
 reference = "grt (FastRoute family)"
 status = "in-progress"
 issues = [83, 1199]
-note = "`route.global` rips up and reroutes nets on overflowed GCells by maze search under a history cost, in a box that covers an obstruction the route crossed, with the same result at any thread count."
+note = "`route.global` rips up and reroutes nets on overflowed GCells by maze search under a history cost, in a box that covers an obstruction the route crossed, with the same result at any thread count. The refinement stage searches the next nets of a region in parallel and keeps each search whose cost reads are unchanged by the earlier nets, so its routes are those of one net at a time."
 
 [[capability]]
 guide = "routing/global-routing#track-assignment"

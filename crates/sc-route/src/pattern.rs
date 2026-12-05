@@ -121,6 +121,19 @@ pub struct DpCtx<'a> {
 }
 
 impl DpCtx<'_> {
+    /// The multiplier of tile `t` on layer `l` as if its demand were `d`.
+    #[must_use]
+    pub fn unit_at(&self, l: usize, t: usize, d: u32) -> u32 {
+        #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+        let tile = t as sc_grid::Tile;
+        let cap = self.grid.cap();
+        let h = self
+            .history
+            .map_or(0, |h| h[l * self.grid.tiles().len() + t]);
+        self.cost
+            .wire_unit(l, cap.tracks(l, tile), cap.along(l, tile), d, h)
+    }
+
     /// The multiplier of tile `t` on layer `l`.
     #[must_use]
     pub fn unit(&self, l: usize, t: usize) -> u32 {

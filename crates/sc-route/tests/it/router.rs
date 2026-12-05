@@ -868,6 +868,67 @@ fn the_phase_work_of_an_iteration_adds_up_to_its_counters() {
     assert!(regions.regions.span <= regions.regions.bound, "{regions:?}");
 }
 
+/// The router of the refinement tests: `main` main iterations, `refine` refinement iterations, a
+/// speculation window of `spec` nets.
+fn router_spec(g: &RouteGrid, (main, refine): (u32, u32), spec: usize) -> PatternRouter {
+    let mut neg = negotiation();
+    neg.iterations = main;
+    neg.main_share = 0.0;
+    neg.refine_iterations = refine;
+    neg.stall_window = 0;
+    neg.refine_patience = 0;
+    neg.spec_window = spec;
+    router_neg(g, WINDOW, neg)
+}
+
+/// The report of a run without the counters of the speculation, which are what differs.
+fn without_spec(rep: &sc_route::NegotiationReport) -> sc_route::NegotiationReport {
+    let mut rep = rep.clone();
+    for it in &mut rep.iterations {
+        it.regions.retried = 0;
+        it.regions.wasted = 0;
+    }
+    rep
+}
+
+#[test]
+fn the_speculation_of_the_refinement_stage_gives_the_routes_of_one_net_at_a_time() {
+    // Every window size and thread count ends in the state of window 1, which is one net at a
+    // time; and some searches are thrown away, so the check of the multipliers is used.
+    let mut retried = 0;
+    for (seed, nets) in [(3, 200), (5, 200), (7, 150), (9, 180)] {
+        let (g, view) = hotspot_case(seed, nets);
+        let run = |threads: usize, spec: usize| {
+            run_at(threads, || {
+                let mut r = router_spec(&g, (2, 4), spec);
+                r.route(&view, &Job::new(None)).unwrap();
+                (r.state(), r.negotiation().unwrap().clone())
+            })
+            .unwrap()
+        };
+        let (state, rep) = run(1, 1);
+        assert!(
+            rep.iterations
+                .iter()
+                .any(|s| s.refine && s.regions.nets > 0),
+            "the refinement stage reroutes nets: {rep:?}"
+        );
+        for (threads, spec) in [(1, 4), (1, 16), (2, 16), (8, 16), (8, 3)] {
+            let (st, rp) = run(threads, spec);
+            assert_eq!(st, state, "seed {seed}, {threads} threads, window {spec}");
+            assert_eq!(
+                without_spec(&rp),
+                without_spec(&rep),
+                "seed {seed}, window {spec}"
+            );
+            retried += rp.iterations.iter().map(|s| s.regions.retried).sum::<u64>();
+        }
+        // The counters of the speculation are those of the window, not of the threads.
+        assert_eq!(run(1, 16).1, run(8, 16).1);
+    }
+    assert!(retried > 0, "no speculative search was thrown away");
+}
+
 #[test]
 fn a_full_reroute_equals_a_full_route_after_moves() {
     let (g, mut view) = hotspot_case(13, 150);
