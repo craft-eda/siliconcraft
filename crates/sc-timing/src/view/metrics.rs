@@ -46,6 +46,7 @@ pub fn record_rows(
         ),
         ("renumbers", was.renumbers, is.renumbers),
         ("topology_patched", was.topology, is.topology),
+        ("ports_patched", was.ports_patched, is.ports_patched),
         ("tag_changes", was.tag_changes, is.tag_changes),
         ("forward", was.forward, is.forward),
         ("arrival_only", was.arrival_only, is.arrival_only),

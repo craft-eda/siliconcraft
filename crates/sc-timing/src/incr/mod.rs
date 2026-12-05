@@ -151,6 +151,9 @@ pub struct IncrStats {
     pub resolution_names: u64,
     /// Topology edits that split or joined flat nets across the hierarchy.
     pub nets_rejoined: u64,
+    /// Topology edits that added, took away or connected otherwise a port of a module below the
+    /// top (a punch or its undo).
+    pub ports_patched: u64,
     /// The flat nets numbered again because a split or join moved their place in the order:
     /// the old count of flat nets, once per such edit.
     pub nets_renumbered: u64,
@@ -350,7 +353,17 @@ impl Timer {
         let why = match plan {
             Plan::Rebuild(why) => Some(why),
             Plan::Local(local) => {
+                // The columns of a design are shared by `Arc`: this copy is a handle on the design
+                // before the patch, not a copy of its rows.
+                let before = (!local.ports.is_empty())
+                    .then(|| self.src.as_netlist().map(|nl| nl.design().clone()))
+                    .flatten();
                 let why = self.apply(&snap, &local, placement, para, job)?;
+                if let Some(old) = &before
+                    && why.is_none()
+                {
+                    self.port_nets.patch(old, &snap.design, &local.ports);
+                }
                 if why.is_none() {
                     self.refresh_para(placement, para, job)?;
                 }
@@ -1913,6 +1926,14 @@ impl Timer {
             if let Some(m) = self.cache_difference(&fresh, s) {
                 return Err(Diagnostic::new(CACHE_MISMATCH, m));
             }
+        }
+        if let Some(nl) = self.src.as_netlist()
+            && self.port_nets != crate::incr::dirty::PortIndex::new(nl.design())
+        {
+            return Err(Diagnostic::new(
+                CACHE_MISMATCH,
+                "the index of the ports by net differs from one made from the design".to_owned(),
+            ));
         }
         if let Some(m) = para_difference(para, &fresh_para) {
             return Err(Diagnostic::new(CACHE_MISMATCH, m));

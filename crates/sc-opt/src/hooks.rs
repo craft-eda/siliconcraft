@@ -25,6 +25,9 @@ pub enum EngineFault {
     ReverseMoves,
     /// A last-gasp pass is judged by the worst slack alone (`engine.gasp_wns_only`).
     GaspWnsOnly,
+    /// No pass of the setup search is better than the checkpoint, so every edit is taken back
+    /// at the end (`engine.never_better`).
+    NeverBetter,
 }
 
 /// A fault of the design-rule repair (pass `repair_design`).
@@ -126,7 +129,7 @@ impl Fault {
         1 << match self {
             Fault::Edit(f) => f as u8,
             Fault::Engine(f) => 1 + f as u8,
-            Fault::Drv(f) => 5 + f as u8,
+            Fault::Drv(f) => 6 + f as u8,
             Fault::Phase(f) => 24 + f as u8,
         }
     }
@@ -202,6 +205,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.skip_restore",
     "engine.reverse_moves",
     "engine.gasp_wns_only",
+    "engine.never_better",
     "drv.no_clamp",
     "drv.resize_largest",
     "drv.no_slew_cap",

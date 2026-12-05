@@ -16,11 +16,9 @@
 //!   loads there move to the new net of the parent. One such port a buffer.
 //!
 //! The cost is the segments of the flat net, read only when a load is not in the module of the
-//! net. A punch changes the ports of a module, and the timer cannot patch a new port: it builds
-//! its topology again, once for each sub-wave of the design-rule repair that punches. A caller
-//! that cannot pay that (the setup search, which commits and takes back many edits) asks for no
-//! punches ([`Across::punches`]) and gets [`Left::Punch`] for a plan that needs one; a reused
-//! port costs nothing.
+//! net. A punch changes the ports of a module; the timer patches a new port as an edit of the
+//! flat nets, so a punch and its undo cost no rebuild. A caller may still ask for no punches
+//! ([`Across::punches`]) and gets [`Left::Punch`] for a plan that needs one.
 
 use std::collections::{BTreeMap, BTreeSet};
 

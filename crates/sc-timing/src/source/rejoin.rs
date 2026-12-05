@@ -5,129 +5,239 @@
 //! [`Boundary`] holds the joins. A pin of a module instance joins the net it is on (outer) with
 //! the net of the port of the module with its name and bit (inner); the first live port of a
 //! module with a given name and bit, on a net, stands for that name and bit, as in `join_nets`.
-//! Ports and the pins of module instances do not change in a kept sync (a change of either
-//! builds again, `incr::dirty::classify`), so only the outer nets move: [`Boundary::moved`].
+//! A topology edit moves pins onto other nets and adds, takes away and connects ports and pins
+//! of module instances (a punch): [`Boundary::apply`] follows the rows the edit names.
 //!
-//! Memory: per pin of a module instance that has a port, an entry of a sorted set (outer net
-//! and pin, eight bytes and the overhead of the tree) and two sorted pairs (the pin and its
-//! port, the port and its pin, eight bytes each), so about 30 bytes; eight bytes per such port
-//! on a net (its net and the port). Time to make: one pass over the ports and one over the
-//! pins, once per source, on the first edit that touches the flat nets (charged to the job of
-//! that sync).
+//! Memory: a sorted-set entry (about 30 bytes) per live port on a net of a module the source
+//! reaches and per live pin of an instance of such a module, and one per joining pin and per
+//! standing port. Time to make: one pass over the ports and one over the pins, once per
+//! source, on the first edit that touches the flat nets (charged to the job of that sync).
+//! Time per edit: the rows it names and the pins of the names and bits its ports touch.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_core::id::{NetId, PinId, PortId};
 use sc_db::{Design, MasterRef};
 
 const NONE: u32 = u32::MAX;
 
+/// The module, the name and the bit that a pin of an instance of the module and a port of it
+/// share.
+type Key = (u32, u32, i32);
+
+/// The key of port `p` of `d`, when the port is alive, on a net and of a module the source
+/// reaches.
+fn port_state(d: &Design, prefix: &[Option<String>], p: u32) -> Option<Key> {
+    let id = PortId::new(p);
+    if p >= d.ports.len() || !d.ports.is_alive(id) || d.ports.net_of(id).is_none() {
+        return None;
+    }
+    let module = *d.ports.module.get(p);
+    prefix.get(module.index())?.as_ref()?;
+    Some(port_key(d, p))
+}
+
+/// The key of pin `p` of `d` and its net, when the pin and its instance are alive and the
+/// instance is one of a module the source reaches.
+fn pin_state(d: &Design, prefix: &[Option<String>], p: u32) -> Option<(Key, Option<u32>)> {
+    if p >= d.pins.len() || !*d.pins.alive.get(p) {
+        return None;
+    }
+    let inst = *d.pins.inst.get(p);
+    let MasterRef::Module(sub) = *d.insts.master.get(inst.raw()) else {
+        return None;
+    };
+    if !d.insts.is_alive(inst) || prefix.get(sub.index())?.is_none() {
+        return None;
+    }
+    Some((pin_key(d, p)?, d.pins.net.get(p).map(NetId::raw)))
+}
+
+/// The key of pin `p` of `d`, which is a pin of a module instance.
+fn pin_key(d: &Design, p: u32) -> Option<Key> {
+    let MasterRef::Module(sub) = *d.insts.master.get(d.pins.inst.get(p).raw()) else {
+        return None;
+    };
+    let bit = d.pins.bit_of(PinId::new(p)).unwrap_or(i32::MIN);
+    Some((sub.raw(), d.pins.port.get(p).raw(), bit))
+}
+
+/// The key of port `p` of `d`.
+fn port_key(d: &Design, p: u32) -> Key {
+    let bit = d.ports.bit_of(PortId::new(p)).unwrap_or(i32::MIN);
+    (d.ports.module.get(p).raw(), d.ports.name.get(p).raw(), bit)
+}
+
 /// The joins across the module boundaries of a design. See the module comment.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Boundary {
-    /// `(outer net, pin)` of every joining pin on a net, ascending.
+    /// `(key, port)` of every live port on a net, ascending; the first of a key stands for it.
+    ports: BTreeSet<(Key, u32)>,
+    /// `(key, pin)` of every live pin of an instance of a module.
+    pins: BTreeSet<(Key, u32)>,
+    /// `(outer net, pin)` of every joining pin (one whose key has a port) on a net.
     outer: BTreeSet<(u32, u32)>,
-    /// `(pin, port)` of every joining pin, ascending by pin.
-    pin_port: Vec<(u32, u32)>,
-    /// `(port, pin)` of every joining pin, ascending by port.
-    port_pins: Vec<(u32, u32)>,
-    /// `(inner net, port)` of every port that stands for a name and bit, ascending.
-    inner: Vec<(u32, u32)>,
+    /// `(inner net, port)` of every port that stands for its key.
+    inner: BTreeSet<(u32, u32)>,
 }
 
 impl Boundary {
     /// The joins of `d`, whose modules the source reaches where `prefix` has a path.
     pub(crate) fn new(d: &Design, prefix: &[Option<String>]) -> Self {
-        let mut ports: HashMap<(sc_core::id::ModuleId, u32, i32), u32> = HashMap::new();
-        for p in 0..d.ports.len() {
-            let id = PortId::new(p);
-            let module = *d.ports.module.get(p);
-            if d.ports.is_alive(id)
-                && prefix.get(module.index()).is_some_and(Option::is_some)
-                && d.ports.net_of(id).is_some()
-            {
-                let bit = d.ports.bit_of(id).unwrap_or(i32::MIN);
-                ports
-                    .entry((module, d.ports.name.get(p).raw(), bit))
-                    .or_insert(p);
-            }
-        }
         let mut b = Boundary::default();
-        if ports.is_empty() {
-            return b;
-        }
-        let mut rep: BTreeSet<u32> = BTreeSet::new();
-        for p in 0..d.pins.len() {
-            let inst = *d.pins.inst.get(p);
-            let MasterRef::Module(sub) = *d.insts.master.get(inst.raw()) else {
-                continue;
-            };
-            if !*d.pins.alive.get(p)
-                || !d.insts.is_alive(inst)
-                || prefix.get(sub.index()).is_none_or(Option::is_none)
-            {
-                continue;
+        for p in 0..d.ports.len() {
+            if let Some(k) = port_state(d, prefix, p) {
+                b.ports.insert((k, p));
             }
-            let bit = d.pins.bit_of(PinId::new(p)).unwrap_or(i32::MIN);
-            if let Some(&port) = ports.get(&(sub, d.pins.port.get(p).raw(), bit)) {
-                b.pin_port.push((p, port));
-                b.port_pins.push((port, p));
-                rep.insert(port);
-                if let Some(n) = *d.pins.net.get(p) {
-                    b.outer.insert((n.raw(), p));
+        }
+        let mut last: Option<Key> = None;
+        for &(k, p) in &b.ports {
+            if last != Some(k) {
+                last = Some(k);
+                if let Some(n) = d.ports.net_of(PortId::new(p)) {
+                    b.inner.insert((n.raw(), p));
                 }
             }
         }
-        b.port_pins.sort_unstable();
-        for port in rep {
-            if let Some(n) = d.ports.net_of(PortId::new(port)) {
-                b.inner.push((n.raw(), port));
+        for p in 0..d.pins.len() {
+            if let Some((k, net)) = pin_state(d, prefix, p) {
+                b.pins.insert((k, p));
+                if let Some(n) = net
+                    && b.rep(k).is_some()
+                {
+                    b.outer.insert((n, p));
+                }
             }
         }
-        b.inner.sort_unstable();
         b
     }
 
-    /// The port that pin `p` joins, if it is a joining pin.
-    fn port_of(&self, p: u32) -> Option<u32> {
-        self.pin_port
-            .binary_search_by_key(&p, |x| x.0)
-            .ok()
-            .map(|i| self.pin_port[i].1)
+    /// The port that stands for `k`.
+    fn rep(&self, k: Key) -> Option<u32> {
+        self.ports.range((k, 0)..=(k, NONE)).next().map(|&(_, p)| p)
     }
 
     /// The inner net that pin `p` joins in `d`: the net of its port, if it is a joining pin.
     pub(crate) fn inner_of(&self, d: &Design, p: u32) -> Option<u32> {
-        let port = self.port_of(p)?;
+        if p >= d.pins.len() {
+            return None;
+        }
+        let port = self.rep(pin_key(d, p)?)?;
         d.ports.net_of(PortId::new(port)).map(NetId::raw)
     }
 
-    /// Pin `p` moved from net `from` to net `to` (either may be none).
-    pub(crate) fn moved(&mut self, p: u32, from: Option<NetId>, to: Option<NetId>) {
-        if self.port_of(p).is_none() {
-            return;
+    /// The nets of the pins that the ports `ports` join, in `old` and in `new`, and the nets of
+    /// the other ports of their names and bits: a port that appears, goes or changes its net
+    /// joins or leaves them with its own net, and another port of its key may stand for the
+    /// key afterwards.
+    pub(crate) fn joined_by(
+        &self,
+        old: &Design,
+        new: &Design,
+        prefix: &[Option<String>],
+        ports: &[u32],
+    ) -> BTreeSet<u32> {
+        let mut out = BTreeSet::new();
+        for &p in ports {
+            for k in [port_state(old, prefix, p), port_state(new, prefix, p)]
+                .into_iter()
+                .flatten()
+            {
+                for &(_, q) in self.ports.range((k, 0)..=(k, NONE)) {
+                    for d in [old, new] {
+                        if q < d.ports.len() {
+                            out.extend(d.ports.net_of(PortId::new(q)).map(NetId::raw));
+                        }
+                    }
+                }
+                for &(_, q) in self.pins.range((k, 0)..=(k, NONE)) {
+                    for d in [old, new] {
+                        if q < d.pins.len() {
+                            out.extend(d.pins.net.get(q).map(NetId::raw));
+                        }
+                    }
+                }
+            }
         }
-        if let Some(n) = from {
-            self.outer.remove(&(n.raw(), p));
+        out
+    }
+
+    /// Follows the rows an edit changed, from design `old` to design `new`: the ports `ports`
+    /// and the pins `pins` (rows of either design, in any order). The ports and the pins of
+    /// the names and bits the ports touch are taken out as `old` has them and put in as `new`
+    /// has them.
+    pub(crate) fn apply(
+        &mut self,
+        old: &Design,
+        new: &Design,
+        prefix: &[Option<String>],
+        ports: &[u32],
+        pins: &[u32],
+    ) {
+        let mut keys: BTreeSet<Key> = BTreeSet::new();
+        for &p in ports {
+            keys.extend(port_state(old, prefix, p));
+            keys.extend(port_state(new, prefix, p));
         }
-        if let Some(n) = to {
-            self.outer.insert((n.raw(), p));
+        let standing = |b: &Boundary, d: &Design, k: Key| {
+            b.rep(k)
+                .and_then(|p| d.ports.net_of(PortId::new(p)).map(|n| (n.raw(), p)))
+        };
+        let before: Vec<Option<(u32, u32)>> =
+            keys.iter().map(|&k| standing(self, old, k)).collect();
+        let mut affected: BTreeSet<u32> = pins.iter().copied().collect();
+        for &k in &keys {
+            affected.extend(self.pins.range((k, 0)..=(k, NONE)).map(|x| x.1));
+        }
+        for &p in &affected {
+            if let Some((k, net)) = pin_state(old, prefix, p) {
+                self.pins.remove(&(k, p));
+                if let Some(n) = net {
+                    self.outer.remove(&(n, p));
+                }
+            }
+        }
+        for &p in ports {
+            if let Some(k) = port_state(old, prefix, p) {
+                self.ports.remove(&(k, p));
+            }
+        }
+        for &p in ports {
+            if let Some(k) = port_state(new, prefix, p) {
+                self.ports.insert((k, p));
+            }
+        }
+        for (&k, was) in keys.iter().zip(before) {
+            let now = standing(self, new, k);
+            if was != now {
+                if let Some(w) = was {
+                    self.inner.remove(&w);
+                }
+                self.inner.extend(now);
+            }
+        }
+        for &p in &affected {
+            if let Some((k, net)) = pin_state(new, prefix, p) {
+                self.pins.insert((k, p));
+                if let Some(n) = net
+                    && self.rep(k).is_some()
+                {
+                    self.outer.insert((n, p));
+                }
+            }
         }
     }
 
     /// The nets joined with net `n` in `d` across one boundary, pushed to `out`.
     fn neighbours(&self, d: &Design, n: u32, out: &mut Vec<u32>) {
         for &(_, p) in self.outer.range((n, 0)..=(n, NONE)) {
-            if let Some(port) = self.port_of(p)
-                && let Some(m) = d.ports.net_of(PortId::new(port))
-            {
-                out.push(m.raw());
+            if let Some(m) = self.inner_of(d, p) {
+                out.push(m);
             }
         }
-        let lo = self.inner.partition_point(|x| x.0 < n);
-        for &(_, port) in self.inner[lo..].iter().take_while(|x| x.0 == n) {
-            let lo = self.port_pins.partition_point(|x| x.0 < port);
-            for &(_, p) in self.port_pins[lo..].iter().take_while(|x| x.0 == port) {
+        for &(_, port) in self.inner.range((n, 0)..=(n, NONE)) {
+            let k = port_key(d, port);
+            for &(_, p) in self.pins.range((k, 0)..=(k, NONE)) {
                 if let Some(m) = *d.pins.net.get(p) {
                     out.push(m.raw());
                 }

@@ -398,3 +398,39 @@ fn going_back_to_a_mark_undoes_the_patches_without_a_new_build() {
         );
     }
 }
+
+/// A port punched into a module, with the pin of its instance, and the undo of that commit:
+/// the index patched by the commit and by its inverse equals a fresh one each time, and no
+/// build is made.
+#[test]
+fn a_punched_port_and_its_undo_leave_a_patched_index_equal_to_a_fresh_one() {
+    let mut ds = design(10, 8, 2);
+    let snap0 = ds.w.db.snapshot();
+    let mut idx = NetSegments::build(&snap0.design).unwrap();
+    let mut t = ds.w.db.begin();
+    let top_net = nets_of_module(t.design(), ds.top)[0];
+    let m = ds.subs[0];
+    let n = t.add_net("p_n", m).unwrap();
+    let q = t.add_port(m, "p", None, PortDir::Input).unwrap();
+    t.connect_port(q, Some(n)).unwrap();
+    let pp = t.add_pin(ds.sub_insts[0], "p").unwrap();
+    t.connect(pp, Some(top_net)).unwrap();
+    let delta = HierDelta::of(&snap0.design, t.design(), t.ops());
+    let _ = t.commit("punch");
+    assert!(!delta.needs_rebuild());
+    assert!(idx.apply(&delta));
+    let snap1 = ds.w.db.snapshot();
+    let fresh = NetSegments::build(&snap1.design).unwrap();
+    assert!(
+        idx.same_as(&fresh, snap1.design.nets.len()),
+        "after the punch"
+    );
+    assert!(idx.apply(&delta.inverse()));
+    let fresh = NetSegments::build(&snap0.design).unwrap();
+    assert!(
+        idx.same_as(&fresh, snap0.design.nets.len()),
+        "after the undo"
+    );
+    assert_eq!(idx.work().builds, 1);
+    assert_eq!(idx.work().patches, 2);
+}

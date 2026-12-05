@@ -329,32 +329,197 @@ fn a_buffer_on_a_parent_net_with_a_leaf_and_a_module_pin_is_patched() {
     assert_eq!(counts(&t), (0, 4), "{:?}", t.incr_stats());
 }
 
-#[test]
-fn a_port_punched_into_a_submodule_rebuilds_the_topology() {
-    let (mut db, sub, mut t) = start();
-    let top = top(&db);
-    let u1 = inst(&db, top, "u1");
-    let tin = (*db
-        .snapshot()
-        .design
-        .pins
-        .net
-        .get(pin(&db, top, "h3", "A").raw()))
-    .unwrap();
+/// Punches an input `p` into `sub` and its instance `u1`, on the net `tin` in the parent and a
+/// new net in the child, in one commit. With `pin_first` the pin and the net are made
+/// before the port.
+fn punch(db: &mut Db, sub: ModuleId, tin: NetId, dir: PortDir) {
+    let u1 = inst(db, top(db), "u1");
     let mut x = db.begin();
     let n = x.add_net("p_n", sub).unwrap();
-    let q = x.add_port(sub, "p", None, PortDir::Input).unwrap();
+    let q = x.add_port(sub, "p", None, dir).unwrap();
     x.connect_port(q, Some(n)).unwrap();
     let pp = x.add_pin(u1, "p").unwrap();
     x.connect(pp, Some(tin)).unwrap();
     let _ = x.commit("punch");
+}
+
+fn tin(db: &Db) -> NetId {
+    net_of(db, pin(db, top(db), "h3", "A")).unwrap()
+}
+
+#[test]
+fn a_port_punched_into_a_submodule_is_patched_and_so_is_its_undo_and_redo() {
+    let (mut db, sub, mut t) = start();
+    let tin = tin(&db);
+    punch(&mut db, sub, tin, PortDir::Input);
     sync(&mut t, &db);
     let s = t.incr_stats();
     assert_eq!(
-        (s.rebuilds, s.rebuilds_topology, s.topology),
-        (1, 1, 0),
+        (s.rebuilds, s.rebuilds_topology, s.topology, s.nets_rejoined),
+        (0, 0, 1, 1),
         "{s:?}"
     );
+    assert_eq!(s.ports_patched, 1, "{s:?}");
+    db.undo().unwrap();
+    sync(&mut t, &db);
+    assert_eq!(counts(&t), (0, 2), "{:?}", t.incr_stats());
+    db.redo().unwrap();
+    sync(&mut t, &db);
+    assert_eq!(counts(&t), (0, 3), "{:?}", t.incr_stats());
+    assert_eq!(t.incr_stats().ports_patched, 3, "{:?}", t.incr_stats());
+}
+
+fn net_named(db: &Db, m: ModuleId, name: &str) -> NetId {
+    let snap = db.snapshot();
+    let d = &snap.design;
+    (0..d.nets.len())
+        .map(NetId::new)
+        .find(|&n| {
+            d.nets.is_alive(n)
+                && *d.nets.parent.get(n.raw()) == m
+                && db.name(*d.nets.name.get(n.raw())) == name
+        })
+        .unwrap()
+}
+
+/// A cell of the child that reads the punched port, and a cell of the child that drives it
+/// as an output.
+#[test]
+fn a_punched_port_that_a_child_cell_uses_is_patched() {
+    let (mut db, sub, mut t) = start();
+    let tin = tin(&db);
+    punch(&mut db, sub, tin, PortDir::Input);
+    sync(&mut t, &db);
+    let p_n = net_named(&db, sub, "p_n");
+    let g1a = pin(&db, sub, "g1", "A");
+    connect(&mut db, g1a, Some(p_n));
+    sync(&mut t, &db);
+    assert_eq!(counts(&t), (0, 2), "{:?}", t.incr_stats());
+    db.undo().unwrap();
+    sync(&mut t, &db);
+    db.undo().unwrap();
+    sync(&mut t, &db);
+    assert_eq!(counts(&t), (0, 4), "{:?}", t.incr_stats());
+}
+
+/// The pin is added before its port exists, and a second port of the same name does not
+/// change the join; the port then joins the pin that was waiting.
+#[test]
+fn a_port_added_after_its_pin_and_a_port_of_the_same_name_are_patched() {
+    let (mut db, sub, mut t) = start();
+    let (u1, tin) = (inst(&db, top(&db), "u1"), tin(&db));
+    let mut x = db.begin();
+    let pp = x.add_pin(u1, "p").unwrap();
+    x.connect(pp, Some(tin)).unwrap();
+    let _ = x.commit("pin first");
+    sync(&mut t, &db);
+    assert_eq!(counts(&t), (0, 1), "{:?}", t.incr_stats());
+    let mut x = db.begin();
+    let n = x.add_net("p_n", sub).unwrap();
+    let q = x.add_port(sub, "p", None, PortDir::Input).unwrap();
+    x.connect_port(q, Some(n)).unwrap();
+    let _ = x.commit("port");
+    sync(&mut t, &db);
+    assert_eq!(counts(&t), (0, 2), "{:?}", t.incr_stats());
+    let mut x = db.begin();
+    let m = x.add_net("p_m", sub).unwrap();
+    let q2 = x.add_port(sub, "p", None, PortDir::Input).unwrap();
+    x.connect_port(q2, Some(m)).unwrap();
+    let _ = x.commit("second port");
+    sync(&mut t, &db);
+    assert_eq!(counts(&t), (0, 3), "{:?}", t.incr_stats());
+    for k in 4..=6 {
+        db.undo().unwrap();
+        sync(&mut t, &db);
+        assert_eq!(counts(&t), (0, k), "{:?}", t.incr_stats());
+    }
+}
+
+/// Of two ports of one name the first stands for it. When the first leaves its net the second
+/// stands for the name: the join moves to the net of the second, with no rebuild. Its undo
+/// moves it back.
+#[test]
+fn the_first_port_of_a_name_leaving_while_a_second_stays_is_patched() {
+    let (mut db, sub, mut t) = start();
+    let (u1, tin) = (inst(&db, top(&db), "u1"), tin(&db));
+    let mut x = db.begin();
+    let n1 = x.add_net("p_n", sub).unwrap();
+    let n2 = x.add_net("p_m", sub).unwrap();
+    let q1 = x.add_port(sub, "p", None, PortDir::Input).unwrap();
+    x.connect_port(q1, Some(n1)).unwrap();
+    let q2 = x.add_port(sub, "p", None, PortDir::Input).unwrap();
+    x.connect_port(q2, Some(n2)).unwrap();
+    let pp = x.add_pin(u1, "p").unwrap();
+    x.connect(pp, Some(tin)).unwrap();
+    let _ = x.commit("two ports and a pin");
+    sync(&mut t, &db);
+    assert_eq!(counts(&t), (0, 1), "{:?}", t.incr_stats());
+    let mut x = db.begin();
+    x.connect_port(q1, None).unwrap();
+    let _ = x.commit("the first port leaves its net");
+    sync(&mut t, &db);
+    assert_eq!(counts(&t), (0, 2), "{:?}", t.incr_stats());
+    db.undo().unwrap();
+    sync(&mut t, &db);
+    assert_eq!(counts(&t), (0, 3), "{:?}", t.incr_stats());
+    let mut x = db.begin();
+    x.connect_port(q2, None).unwrap();
+    let _ = x.commit("the second port leaves its net");
+    sync(&mut t, &db);
+    assert_eq!(counts(&t), (0, 4), "{:?}", t.incr_stats());
+}
+
+/// A punch of a bus bit: the pin and the port of bit 3 join, the pin of bit 4 has no port of
+/// its bit and joins nothing.
+#[test]
+fn a_port_punched_for_a_bus_bit_is_patched() {
+    let (mut db, sub, mut t) = start();
+    let (u1, tin) = (inst(&db, top(&db), "u1"), tin(&db));
+    let other = net_of(&db, pin(&db, top(&db), "h1", "A")).unwrap();
+    let mut x = db.begin();
+    let n = x.add_net("b3", sub).unwrap();
+    let q = x.add_port(sub, "b", Some(3), PortDir::Input).unwrap();
+    x.connect_port(q, Some(n)).unwrap();
+    let p3 = x.add_pin_bit(u1, "b", Some(3)).unwrap();
+    x.connect(p3, Some(tin)).unwrap();
+    let p4 = x.add_pin_bit(u1, "b", Some(4)).unwrap();
+    x.connect(p4, Some(other)).unwrap();
+    let _ = x.commit("bus punch");
+    sync(&mut t, &db);
+    let s = t.incr_stats();
+    assert_eq!(
+        (s.rebuilds, s.topology, s.ports_patched),
+        (0, 1, 1),
+        "{s:?}"
+    );
+    // The port of bit 4 comes later and takes the waiting pin.
+    let mut x = db.begin();
+    let n4 = x.add_net("b4", sub).unwrap();
+    let q4 = x.add_port(sub, "b", Some(4), PortDir::Input).unwrap();
+    x.connect_port(q4, Some(n4)).unwrap();
+    let _ = x.commit("bit 4");
+    sync(&mut t, &db);
+    assert_eq!(counts(&t), (0, 2), "{:?}", t.incr_stats());
+    db.undo().unwrap();
+    sync(&mut t, &db);
+    db.undo().unwrap();
+    sync(&mut t, &db);
+    assert_eq!(counts(&t), (0, 4), "{:?}", t.incr_stats());
+}
+
+/// A port punched into the top module is an endpoint of the graph: the timer is built again.
+#[test]
+fn a_port_added_to_the_top_module_rebuilds_the_topology() {
+    let (mut db, _, mut t) = start();
+    let top = top(&db);
+    let mut x = db.begin();
+    let n = x.add_net("extra", top).unwrap();
+    let q = x.add_port(top, "extra", None, PortDir::Input).unwrap();
+    x.connect_port(q, Some(n)).unwrap();
+    let _ = x.commit("top port");
+    sync(&mut t, &db);
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.rebuilds_topology), (1, 1), "{s:?}");
 }
 
 #[test]

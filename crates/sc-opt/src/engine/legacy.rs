@@ -85,6 +85,9 @@ fn exact_max(w: Option<i64>) -> i64 {
 #[must_use]
 pub fn better(end: i64, worst: Option<i64>, prev_end: i64, prev_worst: Option<i64>) -> bool {
     let (w, pw) = (exact_max(worst), exact_max(prev_worst));
+    if armed(EngineFault::NeverBetter) {
+        return false;
+    }
     if armed(EngineFault::WnsOnly) {
         return w > pw;
     }
@@ -1007,7 +1010,6 @@ impl<'a> Search<'a> {
         let marks;
         let blocked;
         let mut left = LeftOut::default();
-        let punch_refused = std::sync::atomic::AtomicU64::new(0);
         {
             let _p = live.phase("paths");
             let at = DesignPlacement::of(self.db.id(), &snap);
@@ -1074,7 +1076,6 @@ impl<'a> Search<'a> {
                         self.rebuf_made = true;
                     }
                     let menv = MoveEnv {
-                        punch_refused: &punch_refused,
                         rd: &rd,
                         calc: &calc,
                         sizes: self.cfg.sizes,
@@ -1139,7 +1140,6 @@ impl<'a> Search<'a> {
         self.left.clock += left.clock;
         self.left.fixed += left.fixed;
         self.left.shape += left.shape;
-        self.left.punch += punch_refused.load(std::sync::atomic::Ordering::Relaxed);
         self.hier.blocked.merge(blocked);
         let Some((edit, kind, driver)) = chosen else {
             return Ok(None);

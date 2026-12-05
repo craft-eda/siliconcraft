@@ -8,9 +8,12 @@
 //! instances of plain combinational cells ([`plain`]: a buffer insertion or removal), add or
 //! delete nets, connect the pins of library cells otherwise, and connect the pins of module
 //! instances otherwise, which splits and joins flat nets across the hierarchy ([`Topo`],
-//! patched into the graph by `incr::edit`). Anything else changes the graph in a way the timer builds again: a
-//! port added, removed or connected otherwise (a port punched through the hierarchy) among it.
+//! patched into the graph by `incr::edit`). A port of a submodule and the pin of its instance
+//! that a punch adds join two nets and add no vertex or arc, so they are patched the same way.
+//! Anything else changes the graph in a way the timer builds again: a port of the top module,
+//! or a module, added, removed or changed otherwise.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PortId};
@@ -28,8 +31,8 @@ pub enum Rebuild {
     Library,
     /// The constraints changed.
     Constraints,
-    /// The flat netlist changed in a way a topology edit does not patch: a port, a module or
-    /// the hierarchy changed, a cell that is not [`plain`] was added or removed, a master
+    /// The flat netlist changed in a way a topology edit does not patch: a port of the top
+    /// module, a module or the hierarchy changed, a cell that is not [`plain`] was added or removed, a master
     /// changed to one of another shape, or the patch found a loop, a net with two drivers or
     /// other endpoints.
     Topology,
@@ -55,9 +58,13 @@ pub struct Topo {
     /// Instances of library cells, there before and after, whose pins are connected otherwise,
     /// ascending.
     pub reconnected: Vec<InstId>,
-    /// Instances of modules, there before and after with the same pins, whose pins are
+    /// Instances of modules, there before and after, whose pins were added, removed or
     /// connected otherwise, ascending: their flat nets split and join.
     pub boundary: Vec<InstId>,
+    /// Ports of the modules the source reaches below the top module that were added, taken
+    /// away, or connected otherwise, ascending: the flat nets of the nets they are on split
+    /// and join.
+    pub ports: Vec<PortId>,
     /// Nets added or alive again (an undo of a deletion), ascending: nets of modules the
     /// source reaches that are no constant.
     pub nets_added: Vec<NetId>,
@@ -72,6 +79,9 @@ pub struct Local {
     /// Instances whose library cell changed to one of the same shape: the instance, the old
     /// cell and the new one.
     pub resized: Vec<(InstId, LibCellId, LibCellId)>,
+    /// The ports of modules below the top that changed, ascending, of any module: the rows the
+    /// port index follows ([`Topo::ports`] has those of modules the source reaches).
+    pub ports: Vec<PortId>,
     /// Changed instances, ascending: their pins and the nets on them are marked.
     pub insts: Vec<InstId>,
     /// Changed nets, ascending.
@@ -172,15 +182,14 @@ pub fn plain(libs: &LibSet, lib: &PackedLib, c: LibCellId) -> bool {
 /// can have touched (`sc_db::Dirty` has no port field, but a connection or deletion of a
 /// port that has a net marks that net, the old one and the new one).
 ///
-/// Memory: eight bytes per port on a net and four per port on none. Time to make: the ports
-/// of the design, once at a build. A kept sync leaves the ports as they are, so the index of
-/// the build stays right.
+/// Memory: a tree entry per port. Time to make: the ports of the design, once at a build. A
+/// sync that changes ports patches the index with the rows it changed ([`PortIndex::patch`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PortIndex {
-    /// `(net, port)` of every port row on a net, ascending.
-    by_net: Vec<(u32, u32)>,
+    /// `(net, port)` of every port row on a net.
+    by_net: BTreeSet<(u32, u32)>,
     /// The port rows on no net.
-    loose: Vec<u32>,
+    loose: BTreeSet<u32>,
 }
 
 impl PortIndex {
@@ -189,26 +198,47 @@ impl PortIndex {
     pub fn new(d: &Design) -> Self {
         let mut idx = PortIndex::default();
         for p in 0..d.ports.len() {
-            match d.ports.net_of(PortId::new(p)) {
-                Some(n) => idx.by_net.push((n.raw(), p)),
-                None => idx.loose.push(p),
+            idx.insert(d, p);
+        }
+        idx
+    }
+
+    fn insert(&mut self, d: &Design, p: u32) {
+        match d.ports.net_of(PortId::new(p)) {
+            Some(n) => self.by_net.insert((n.raw(), p)),
+            None => self.loose.insert(p),
+        };
+    }
+
+    fn remove(&mut self, d: &Design, p: u32) {
+        match d.ports.net_of(PortId::new(p)) {
+            Some(n) => self.by_net.remove(&(n.raw(), p)),
+            None => self.loose.remove(&p),
+        };
+    }
+
+    /// Moves the index from design `old` to design `new` for the port rows `ports`, the rows
+    /// that differ between the two. The work is the rows named.
+    pub fn patch(&mut self, old: &Design, new: &Design, ports: &[PortId]) {
+        for p in ports.iter().map(|p| p.raw()) {
+            if p < old.ports.len() {
+                self.remove(old, p);
             }
         }
-        idx.by_net.sort_unstable();
-        idx
+        for p in ports.iter().map(|p| p.raw()) {
+            if p < new.ports.len() {
+                self.insert(new, p);
+            }
+        }
     }
 
     /// The ports on net `n` in the design the index was made from.
     fn on(&self, n: u32) -> impl Iterator<Item = u32> + '_ {
-        let lo = self.by_net.partition_point(|x| x.0 < n);
-        self.by_net[lo..]
-            .iter()
-            .take_while(move |x| x.0 == n)
-            .map(|x| x.1)
+        self.by_net.range((n, 0)..=(n, u32::MAX)).map(|x| x.1)
     }
 
-    /// The ports a sync with the dirty nets `nets` compares, and how many: the ports on those
-    /// nets and the ports on none.
+    /// The ports a sync with the dirty nets `nets` compares: the ports on those nets and the
+    /// ports on none.
     fn candidates<'a>(&'a self, nets: &'a [sc_core::id::NetId]) -> impl Iterator<Item = u32> + 'a {
         self.loose
             .iter()
@@ -217,18 +247,51 @@ impl PortIndex {
     }
 }
 
-/// Whether the ports of the two designs are the same: owner, direction, connection and life.
-/// Only the ports on a net `d` marks, in the old design, and the ports on no net are
-/// compared: a port that gained, lost or changed a net was on a marked net before, or on none.
-/// A port row added is the count check of `classify`.
-fn same_ports(old: &Design, new: &Design, d: &Dirty, idx: &PortIndex) -> bool {
+/// The ports that differ between `old` and `new` in owner, name, bit, direction, connection or
+/// life, or that are rows of one design only, ascending: all of them for the port index, and
+/// those of modules the source reaches (which matter to the flat netlist) apart. `None` when a
+/// port of the top module is among them, or a port changed its module. Only the ports on a net `d` marks, in the old design, and the
+/// ports on no net are compared: a port that gained, lost or changed a net was on a marked
+/// net before, or on none.
+fn changed_ports(
+    old: &Design,
+    new: &Design,
+    d: &Dirty,
+    idx: &PortIndex,
+    reached: &dyn Fn(ModuleId) -> bool,
+) -> Option<(Vec<PortId>, Vec<PortId>)> {
     let (o, n) = (&old.ports, &new.ports);
-    idx.candidates(&d.nets).all(|p| {
-        o.module.get(p) == n.module.get(p)
-            && o.dir.get(p) == n.dir.get(p)
-            && o.net.get(p) == n.net.get(p)
-            && o.is_alive(PortId::new(p)) == n.is_alive(PortId::new(p))
-    })
+    let (lo, hi) = (o.len().min(n.len()), o.len().max(n.len()));
+    let mut rows: BTreeSet<u32> = idx
+        .candidates(&d.nets)
+        .filter(|&p| {
+            p < lo
+                && !(o.module.get(p) == n.module.get(p)
+                    && o.dir.get(p) == n.dir.get(p)
+                    && o.name.get(p) == n.name.get(p)
+                    && o.bit_of(PortId::new(p)) == n.bit_of(PortId::new(p))
+                    && o.net.get(p) == n.net.get(p)
+                    && o.is_alive(PortId::new(p)) == n.is_alive(PortId::new(p)))
+        })
+        .collect();
+    rows.extend(lo..hi);
+    let (mut all, mut out) = (Vec::new(), Vec::new());
+    for p in rows {
+        let before = (p < o.len()).then(|| *o.module.get(p));
+        let after = (p < n.len()).then(|| *n.module.get(p));
+        if before.is_some() && after.is_some() && before != after {
+            return None;
+        }
+        let m = before.or(after)?;
+        if old.top == Some(m) {
+            return None;
+        }
+        all.push(PortId::new(p));
+        if reached(m) {
+            out.push(PortId::new(p));
+        }
+    }
+    Some((all, out))
 }
 
 /// What the changes `d` from design `old` to design `new` mean for a timer on `lib`, whose
@@ -262,19 +325,24 @@ pub fn classify(
         || old.generation != new.generation
         || old.top != new.top
         || old.modules.len() != new.modules.len()
-        || old.ports.len() != new.ports.len()
-        || !same_ports(old, new, d, ports)
     {
         return Plan::Rebuild(Rebuild::Topology);
     }
+    let Some((all_ports, changed)) = changed_ports(old, new, d, ports, reached) else {
+        return Plan::Rebuild(Rebuild::Topology);
+    };
     let mut local = Local {
+        ports: all_ports,
         insts: d.insts.clone(),
         nets: d.nets.clone(),
         all_placement: d.all_placement,
         floorplan: d.floorplan,
         ..Local::default()
     };
-    let mut topo = Topo::default();
+    let mut topo = Topo {
+        ports: changed,
+        ..Topo::default()
+    };
     // A plain library cell of a module the source reaches, in `design`.
     let plain_in = |design: &Design, i: InstId| {
         reached(*design.insts.parent.get(i.raw()))
@@ -315,6 +383,24 @@ pub fn classify(
             _ => return Plan::Rebuild(Rebuild::Topology),
         }
         let (po, pn) = (old.pins_of(i), new.pins_of(i));
+        if let MasterRef::Module(_) = *new.insts.master.get(r) {
+            // The pins of a module instance join nets across the hierarchy: their flat nets
+            // split and join, whether a pin was added, taken away or moved.
+            let same = po == pn
+                && po.iter().all(|p| {
+                    let q = p.raw();
+                    old.pins.port.get(q) == new.pins.port.get(q)
+                        && old.pins.bit_of(*p) == new.pins.bit_of(*p)
+                        && old.pins.net.get(q) == new.pins.net.get(q)
+                });
+            if !same {
+                if !reached(*new.insts.parent.get(r)) {
+                    return Plan::Rebuild(Rebuild::Topology);
+                }
+                topo.boundary.push(i);
+            }
+            continue;
+        }
         if po != pn
             || po
                 .iter()
@@ -326,15 +412,7 @@ pub fn classify(
             .iter()
             .any(|p| old.pins.net.get(p.raw()) != new.pins.net.get(p.raw()))
         {
-            // The pins of a module instance join nets across the hierarchy: their flat nets
-            // split and join.
-            match *new.insts.master.get(r) {
-                MasterRef::LibCell(_) => topo.reconnected.push(i),
-                MasterRef::Module(_) if reached(*new.insts.parent.get(r)) => {
-                    topo.boundary.push(i);
-                }
-                MasterRef::Module(_) => return Plan::Rebuild(Rebuild::Topology),
-            }
+            topo.reconnected.push(i);
         }
     }
     for &n in &d.nets {

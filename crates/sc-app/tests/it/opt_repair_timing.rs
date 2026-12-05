@@ -7,6 +7,7 @@
     clippy::too_many_lines,
     clippy::cast_possible_truncation,
     clippy::type_complexity,
+    clippy::many_single_char_names,
     reason = "test code"
 )]
 
@@ -1985,4 +1986,278 @@ fn a_second_endpoint_is_repaired_while_the_worst_slack_stays() {
             .all(|r| r["phase"] != "legacy" || r["verdict"] != "better"),
         "{wns_only}"
     );
+}
+
+/// The cells the buffer move of the cross-module cases may use: `buf_1` and `inv_1` only, so no
+/// stage can be resized and the sequence reaches the buffer move.
+fn only_unit_cells(c: &mut Ctx) {
+    let drop: Vec<String> = [
+        "*__inv_2",
+        "*__inv_4",
+        "*__inv_6",
+        "*__inv_8",
+        "*__inv_12",
+        "*__inv_16",
+        "*__buf_2",
+        "*__buf_4",
+        "*__buf_6",
+        "*__buf_8",
+        "*__buf_12",
+        "*__buf_16",
+        "*clkinv*",
+        "*clkbuf*",
+        "*bufinv*",
+        "*bufbuf*",
+        "*dly*",
+        "*lpflow*",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    knob(c, "synth.dont_use", KnobValue::List(drop));
+}
+
+/// A net `w` driven by a `buf_1` with its loads in two modules: the head of a chain of
+/// inverters that is critical, in the child `sub`, `n` flops in the top and `m` flops in the
+/// child. The buffer move takes the loads that are not critical behind one buffer, and the
+/// child needs a new input port for its share.
+fn crossing(n: usize, m: usize, k: usize) -> String {
+    let mut v = String::from("module sub (input clk, input x);\n");
+    let mut prev = String::from("x");
+    for j in 0..k {
+        writeln!(v, "  wire c{j};\n  {INV1} i{j} (.A({prev}), .Y(c{j}));").unwrap();
+        prev = format!("c{j}");
+    }
+    writeln!(v, "  wire qc;\n  {DFF} fc (.CLK(clk), .D({prev}), .Q(qc));").unwrap();
+    for i in 0..m {
+        writeln!(
+            v,
+            "  wire gq{i};\n  {DFF} g{i} (.CLK(clk), .D(x), .Q(gq{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("endmodule\nmodule top (input clk, input a, input b, output z);\n");
+    v.push_str("  assign z = 1'b0;\n  wire w;\n");
+    writeln!(v, "  {BUF} d (.A(a), .X(w));").unwrap();
+    for i in 0..n {
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D(w), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("  sub u1 (.clk(clk), .x(w));\nendmodule\n");
+    v
+}
+
+/// The hierarchical design `v` with the constraints `s`, uniquified and placed by hand: the
+/// floorplan of the flow takes a flat netlist only, so the cells go on a grid and the ports on
+/// a line.
+fn start_hier(dir: &Path, v: &str, s: &str) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    let reg = registry();
+    let mut c = ctx(&reg, None, true);
+    knob(&mut c, "timing.wire", KnobValue::Str("steiner".into()));
+    knob(
+        &mut c,
+        "timing.delay_calc",
+        KnobValue::Str("correlate".into()),
+    );
+    let (vf, sf) = (dir.join("d.v"), dir.join("d.sdc"));
+    std::fs::write(&vf, v).unwrap();
+    std::fs::write(&sf, s).unwrap();
+    call(&reg, &mut c, "io.read_verilog", json!({"files": [vf]})).unwrap();
+    call(&reg, &mut c, "io.read_sdc", json!({"files": [sf]})).unwrap();
+    crate::synth_check::stage(&reg, &mut c, "uniquify", json!({})).unwrap();
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let mut t = c.db.begin();
+    let mut k = 0;
+    for i in (0..d.insts.len()).map(InstId::new) {
+        if d.insts.is_alive(i) && matches!(*d.insts.master.get(i.raw()), MasterRef::LibCell(_)) {
+            let at = sc_core::geom::Point {
+                x: 6000 * (k % 8),
+                y: 6000 * (k / 8),
+            };
+            t.place(i, at, sc_core::geom::Orient::N, sc_db::PlaceStatus::Placed)
+                .unwrap();
+            k += 1;
+        }
+    }
+    for (j, p) in (0..d.ports.len()).map(sc_core::id::PortId::new).enumerate() {
+        if d.ports.is_alive(p) && Some(*d.ports.module.get(p.raw())) == d.top {
+            let io = t.add_io_pin(p).unwrap();
+            let at = sc_core::geom::Point {
+                x: -2000,
+                y: 6000 * i32::try_from(j).unwrap(),
+            };
+            t.place_io_pin(io, at, sc_core::geom::Orient::N, sc_db::PlaceStatus::Placed)
+                .unwrap();
+        }
+    }
+    let _ = t.commit("place by hand");
+    let _ = emitted(&mut c);
+    (reg, c)
+}
+
+/// What a run of the crossing design leaves.
+struct Crossing {
+    out: Value,
+    /// `(round, name, value)` of the metrics of the timer and of the hierarchy index.
+    metrics: Vec<(Option<u32>, String, f64)>,
+    /// The ports of the child module, by name.
+    ports: Vec<String>,
+    /// The lines of the design that the run left different from the design before it.
+    changed: Vec<String>,
+}
+
+impl Crossing {
+    /// The sum of the metric `name` over the rounds `rounds` (all when none).
+    fn sum(&self, name: &str, round: Option<u32>) -> f64 {
+        self.metrics
+            .iter()
+            .filter(|m| m.1 == format!("optimize.{name}") && (round.is_none() || m.0 == round))
+            .map(|m| m.2)
+            .sum()
+    }
+
+    /// The rebuilds of the timer, of any reason.
+    fn rebuilds(&self) -> f64 {
+        self.sum("sync.rebuilds", None)
+    }
+
+    /// The round of each row that made `mv` with the verdict `verdict`.
+    fn rounds_of(&self, mv: &str, verdict: &str) -> Vec<u32> {
+        rows_of(&self.out)
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r["move"] == mv && r["verdict"] == verdict)
+            .map(|(k, _)| u32::try_from(k).unwrap())
+            .collect()
+    }
+}
+
+/// The phase `setup` of `optimize` on the crossing design of the shape `(n, m, k)` at the period `period`,
+/// with the independent check of every edit and of every sync (`run.self_check`,
+/// `timing.check_full`): a patched timer that differs from a fresh one is an error.
+fn crossing_run(
+    shape: (usize, usize, usize),
+    period: f64,
+    fault: Option<sc_opt::hooks::Fault>,
+) -> Crossing {
+    let dir = tempfile::tempdir().unwrap();
+    let v = crossing(shape.0, shape.1, shape.2);
+    let (reg, mut c) = start_hier(dir.path(), &v, &sdc2(period));
+    only_unit_cells(&mut c);
+    knob(&mut c, "timing.check_full", KnobValue::Bool(true));
+    knob(&mut c, "run.self_check", KnobValue::Bool(true));
+    let before = text(&c.db.snapshot().design);
+    let out = sc_kernel::run_at(1, || {
+        let _armed = fault.map(sc_opt::hooks::arm);
+        call(&reg, &mut c, "optimize", json!({"phases": ["setup"]}))
+    })
+    .unwrap()
+    .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
+    let out = out["phases"][0]["setup"].clone();
+    let (_, metrics) = c.env.events.take_sorted();
+    let metrics = metrics
+        .into_iter()
+        .map(|m| (m.iter, m.name, m.value))
+        .collect();
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let ports = (0..d.ports.len())
+        .map(sc_core::id::PortId::new)
+        .filter(|&p| {
+            d.ports.is_alive(p)
+                && c.db
+                    .name(*d.modules.name.get(d.ports.module.get(p.raw()).raw()))
+                    == "sub"
+        })
+        .map(|p| c.db.name(*d.ports.name.get(p.raw())).to_owned())
+        .collect();
+    let after = text(d);
+    let changed = after
+        .iter()
+        .flat_map(|(m, rows)| rows.iter().map(move |r| format!("{m}: {r}")))
+        .collect::<std::collections::BTreeSet<_>>()
+        .symmetric_difference(
+            &before
+                .iter()
+                .flat_map(|(m, rows)| rows.iter().map(move |r| format!("{m}: {r}")))
+                .collect(),
+        )
+        .cloned()
+        .collect();
+    Crossing {
+        out,
+        metrics,
+        ports,
+        changed,
+    }
+}
+
+/// The buffer move of the setup search takes the loads that are not critical behind one buffer
+/// when they are in two modules: the child gets a new input port (`sc_hfn0`) for its share.
+/// The timer patches the new port as an edit of its flat nets: no sync builds it again, the
+/// hierarchy index is built once, and every sync equals a fresh timer (`timing.check_full`).
+/// Mutation: a setup move that asks for no punches takes no such plan and no port is added.
+///
+/// The move is reached because only `buf_1` and `inv_1` may be used by the sizing moves, and
+/// the nets on the critical path have no better size; on a design where sizing helps, the
+/// sequence (unbuffer, Vt swap, size up, pin swap, buffer) stops at the size-up before it
+/// asks for a buffer.
+#[test]
+fn a_cross_module_buffer_move_with_a_punch_is_taken() {
+    let r = crossing_run((10, 4, 6), 0.5, None);
+    let taken = r.rounds_of("buffer", "better");
+    assert!(!taken.is_empty(), "{}", r.out);
+    assert!(
+        r.ports.iter().any(|p| p.starts_with("sc_hfn")),
+        "{:?}",
+        r.ports
+    );
+    assert_eq!(r.rebuilds(), 0.0, "{:?}", r.metrics);
+    assert!(r.sum("sync.ports_patched", None) >= 1.0, "{:?}", r.metrics);
+    assert!(
+        taken
+            .iter()
+            .any(|&k| r.sum("sync.ports_patched", Some(k)) >= 1.0)
+    );
+    assert_eq!(r.sum("hier.builds", None), 1.0, "{:?}", r.metrics);
+}
+
+/// A buffer move with a punch that the search does not keep is taken back at the checkpoint
+/// (`engine.never_better`: no pass is better than the start): the port is gone from the design,
+/// which is the design before the run but for the resize of the driver, the timer patched the
+/// punch and its undo with no rebuild, and the hierarchy index is not built again. Mutation:
+/// leave the fault off and the move is kept.
+#[test]
+fn a_cross_module_buffer_move_with_a_punch_is_rolled_back() {
+    let r = crossing_run(
+        (10, 4, 6),
+        0.5,
+        Some(sc_opt::hooks::EngineFault::NeverBetter.into()),
+    );
+    let tried = r.rounds_of("buffer", "worse");
+    assert!(
+        tried
+            .iter()
+            .any(|&k| r.sum("sync.ports_patched", Some(k)) >= 1.0),
+        "{}",
+        r.out
+    );
+    // The punch and its undo are two patches, and nothing of the run is left.
+    assert!(r.sum("sync.ports_patched", None) >= 2.0, "{:?}", r.metrics);
+    // Only the resize of the driver, which the checkpoint of the first pass keeps, is left.
+    assert!(
+        r.changed.iter().all(|l| l.starts_with("top: inst d ")),
+        "{:?}",
+        r.changed
+    );
+    assert!(
+        !r.ports.iter().any(|p| p.starts_with("sc_hfn")),
+        "{:?}",
+        r.ports
+    );
+    assert_eq!(r.rebuilds(), 0.0, "{:?}", r.metrics);
+    assert_eq!(r.sum("hier.builds", None), 1.0, "{:?}", r.metrics);
 }

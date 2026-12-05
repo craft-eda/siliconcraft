@@ -1289,6 +1289,9 @@ impl Timer {
         if !topo.boundary.is_empty() {
             self.stats.nets_rejoined += 1;
         }
+        if !topo.ports.is_empty() {
+            self.stats.ports_patched += 1;
+        }
         let verts: Vec<u32> = fresh
             .iter()
             .copied()

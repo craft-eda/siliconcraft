@@ -146,7 +146,6 @@ hash-collections = [
   "crates/sc-timing/src/source/build.rs",
   "crates/sc-timing/src/source/input_build.rs",
   "crates/sc-timing/src/source/netlist.rs",
-  "crates/sc-timing/src/source/rejoin.rs",
   "crates/sc-ui/src/canvas.rs",
   "crates/sc-ui/src/ctree/diagram.rs",
   "crates/sc-ui/src/ctree/layout.rs",

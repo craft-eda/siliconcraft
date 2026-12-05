@@ -308,9 +308,9 @@ pub fn generate(
     Ok(insert(env, t, sizes, &bufs))
 }
 
-/// The edit of the buffers of the search. The setup search commits and takes back many edits,
-/// and a new port makes the timer build its topology again, so the plan reuses ports and
-/// punches none; a plan that needs one is counted and left.
+/// The edit of the buffers of the search. A buffer whose loads are in other modules punches the
+/// ports it needs: the timer patches a new port as an edit of the flat nets, so a commit and
+/// its undo cost no rebuild.
 fn insert(
     env: &MoveEnv<'_>,
     t: &Target<'_>,
@@ -320,7 +320,7 @@ fn insert(
     let across = env.hier.map(|hier| Across {
         hier,
         faults: super::cross::Faults::default(),
-        punches: false,
+        punches: true,
     });
     match plan(
         across.as_ref(),
@@ -331,12 +331,7 @@ fn insert(
         &sizes.cells,
     ) {
         Ok(p) => Some(Edit::Insert(p)),
-        Err(Left::Punch) => {
-            env.punch_refused
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            None
-        }
-        Err(Left::Unplanned) => None,
+        Err(Left::Punch | Left::Unplanned) => None,
     }
 }
 

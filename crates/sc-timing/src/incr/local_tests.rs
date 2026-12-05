@@ -453,7 +453,7 @@ fn out_slack(t: &mut Timer) -> Vec<u64> {
 }
 
 /// A submodule port reconnected to another net, an existing port: the ports on the nets the
-/// change marks are compared, the port differs, the timer builds again and equals a fresh one.
+/// change marks are compared, the port differs, the timer patches the join and equals a fresh one.
 #[test]
 fn reconnecting_a_submodule_port_equals_a_fresh_timer() {
     let (mut db, p, _, n2) = submodule(false);
@@ -462,13 +462,14 @@ fn reconnecting_a_submodule_port_equals_a_fresh_timer() {
     x.connect_port(p, Some(n2)).unwrap();
     let _ = x.commit("reconnect port");
     let s = synced(&mut db, &mut t);
-    assert_eq!((s.rebuilds, s.rebuilds_topology), (1, 1), "{s:?}");
+    assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
     let mut f = timer(&db, &TimingKnobs::default());
     assert_eq!(out_slack(&mut t), out_slack(&mut f));
     assert_eq!(t.graph().live(), f.graph().live());
 }
 
-/// A port on no net that gets one: it is in the list of loose ports, so it is compared.
+/// A port on no net that gets one: it is in the list of loose ports, so it is compared, and
+/// the timer patches the join.
 #[test]
 fn connecting_a_loose_submodule_port_equals_a_fresh_timer() {
     let (mut db, _, n, _) = submodule(true);
@@ -478,7 +479,7 @@ fn connecting_a_loose_submodule_port_equals_a_fresh_timer() {
     x.connect_port(r, Some(n)).unwrap();
     let _ = x.commit("connect port");
     let s = synced(&mut db, &mut t);
-    assert_eq!((s.rebuilds, s.rebuilds_topology), (1, 1), "{s:?}");
+    assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
     let mut f = timer(&db, &TimingKnobs::default());
     assert_eq!(out_slack(&mut t), out_slack(&mut f));
 }

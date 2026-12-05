@@ -303,31 +303,31 @@ fn the_synced_timer_passes_check_full_with_a_case_analysis() {
     passes_check_full(true);
 }
 
-/// The trees punch a port, a topology edit the timer does not patch: round 1 rebuilds. Round 2
-/// patches the upsizes, round 3 the buffer inside `rep` (a submodule of the uniquified design,
-/// away from the case analysis): no rebuild.
-fn rebuilds_after_the_punch_only(case: bool) {
+/// The trees punch a port and the timer patches it as an edit of its flat nets: no round
+/// builds the timer again. Round 1 patches the punch, round 2 the upsizes, round 3 the buffer
+/// inside `rep` (a submodule of the uniquified design, away from the case analysis).
+fn patches_the_punch(case: bool) {
     let dir = tempfile::tempdir().unwrap();
     let r = run(dir.path(), case, false, 1, false);
     let n = r.out["repair"]["rounds"].as_array().unwrap().len() + 1;
     let topo = per_round(&r.metrics, "rebuilds_topology");
     let all = per_round(&r.metrics, "rebuilds");
     assert_eq!(topo.len(), n, "{:?}", r.metrics);
-    let mut want = vec![0; n];
-    want[0] = 1;
-    assert_eq!(topo, want, "rebuilds for the topology per round");
-    assert_eq!(all, want, "rebuilds per round");
+    assert_eq!(topo, vec![0; n], "rebuilds for the topology per round");
+    assert_eq!(all, vec![0; n], "rebuilds per round");
+    let ports = per_round(&r.metrics, "ports_patched");
+    assert!(ports[0] >= 1, "the punch is patched in round 1: {ports:?}");
     assert_patched(&r);
 }
 
 #[test]
-fn the_timer_rebuilds_only_after_the_punch() {
-    rebuilds_after_the_punch_only(false);
+fn the_timer_patches_the_punch() {
+    patches_the_punch(false);
 }
 
 #[test]
-fn the_timer_rebuilds_only_after_the_punch_with_a_case_analysis() {
-    rebuilds_after_the_punch_only(true);
+fn the_timer_patches_the_punch_with_a_case_analysis() {
+    patches_the_punch(true);
 }
 
 #[test]

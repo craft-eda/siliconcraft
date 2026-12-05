@@ -21,7 +21,7 @@ use std::sync::{Arc, OnceLock};
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Point, centre2, oriented2};
-use sc_core::id::{InstId, LibCellId, NetId, PortId};
+use sc_core::id::{InstId, LibCellId, NetId, PinId, PortId};
 use sc_db::hier::{HierarchyStorage, UnboundedStorage};
 use sc_db::library::{Master, PinDirection, SeqKind};
 use sc_db::{Design, MasterRef, PlaceStatus, PortDir, Snapshot};
@@ -349,20 +349,56 @@ impl NetlistSource {
         // The names that go, read before the rows go.
         let mut gone: Vec<(QueryKind, ObjRef, String)> =
             removed.iter().flat_map(|&i| self.edit_objects(i)).collect();
-        // The pins of module instances that moved, and the nets whose flat nets change.
-        let mut moved: Vec<(u32, Option<NetId>, Option<NetId>)> = Vec::new();
+        // The pins of module instances that were added, taken away or moved, and the ports
+        // that were added, taken away or connected otherwise: the nets whose flat nets change.
+        let mut pin_rows: BTreeSet<u32> = BTreeSet::new();
         for &i in &topo.boundary {
-            for p in self.d.pins_of(i) {
-                let r = p.raw();
-                let (a, b) = (*self.d.pins.net.get(r), *new.pins.net.get(r));
-                if a != b {
-                    moved.push((r, a, b));
-                }
-            }
+            pin_rows.extend(
+                self.d
+                    .pins_of(i)
+                    .into_iter()
+                    .chain(new.pins_of(i))
+                    .map(PinId::raw),
+            );
         }
-        let mut seeds: BTreeSet<u32> = moved
+        let pin_net = |d: &Design, r: u32| -> Option<NetId> {
+            if r < d.pins.len() && *d.pins.alive.get(r) {
+                *d.pins.net.get(r)
+            } else {
+                None
+            }
+        };
+        let port_net = |d: &Design, r: u32| -> Option<NetId> {
+            if r < d.ports.len() {
+                d.ports.net_of(PortId::new(r))
+            } else {
+                None
+            }
+        };
+        // The rows that differ: a pin of such an instance that stays as it was joins as before.
+        let row = |d: &Design, r: u32| {
+            (r < d.pins.len() && *d.pins.alive.get(r)).then(|| {
+                (
+                    *d.pins.net.get(r),
+                    *d.pins.port.get(r),
+                    d.pins.bit_of(PinId::new(r)),
+                )
+            })
+        };
+        let pin_rows: Vec<u32> = pin_rows
+            .into_iter()
+            .filter(|&r| row(&self.d, r) != row(new, r))
+            .collect();
+        let port_rows: Vec<u32> = topo.ports.iter().map(|p| p.raw()).collect();
+        let mut seeds: BTreeSet<u32> = pin_rows
             .iter()
-            .flat_map(|&(_, a, b)| a.into_iter().chain(b))
+            .flat_map(|&r| [pin_net(&self.d, r), pin_net(new, r)])
+            .chain(
+                port_rows
+                    .iter()
+                    .flat_map(|&r| [port_net(&self.d, r), port_net(new, r)]),
+            )
+            .flatten()
             .map(NetId::raw)
             .collect();
         seeds.extend(
@@ -375,7 +411,11 @@ impl NetlistSource {
         let mut classes: Vec<Vec<u32>> = Vec::new();
         // The members of the dissolved classes.
         let mut old_members: Vec<u32> = Vec::new();
-        if !seeds.is_empty() {
+        if seeds.is_empty() {
+            if let Some(b) = self.boundary.as_mut() {
+                b.apply(&self.d, new, &self.flat.prefix, &port_rows, &pin_rows);
+            }
+        } else {
             let mut b = if let Some(b) = self.boundary.take() {
                 b
             } else {
@@ -385,11 +425,10 @@ impl NetlistSource {
             };
             // Both ends of every join that changed: a pin that moved from or onto no net
             // joins its inner net with nothing on that side.
-            seeds.extend(moved.iter().filter_map(|&(p, _, _)| b.inner_of(&self.d, p)));
+            seeds.extend(pin_rows.iter().filter_map(|&r| b.inner_of(&self.d, r)));
+            seeds.extend(b.joined_by(&self.d, new, &self.flat.prefix, &port_rows));
             let old = b.classes(&self.d, &seeds);
-            for &(p, a, z) in &moved {
-                b.moved(p, a, z);
-            }
+            b.apply(&self.d, new, &self.flat.prefix, &port_rows, &pin_rows);
             self.boundary = Some(b);
             let mut dissolved = BTreeSet::new();
             for class in &old {
