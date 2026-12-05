@@ -17,15 +17,26 @@ pub(crate) fn step_output(status: Status, log: &str) -> Option<Value> {
     step_output_of(status, log, "")
 }
 
-/// The command of the setup repair steps of the flow: `optimize` with the one phase `setup`.
+/// The command of the optimisation steps of the flow: `optimize` with one phase.
 pub(crate) const OPTIMIZE: &str = "optimize";
 
-/// The phase that those steps run.
-const SETUP_PHASE: &str = "setup";
+/// The phases that the steps of the flow run, one phase each.
+const PHASES: [&str; 3] = ["setup", "trees", "unbuffer"];
 
-/// [`step_output`] of a step that runs `command`. The output of `optimize` is the setup report
-/// of its one phase `setup`; any other `optimize` output is a fault of the flow list and stops
-/// the harness with its reason.
+/// The phase that the flow step `step` runs: `trees` and `unbuffer` are the steps of the same
+/// names, every other step of `optimize` is a setup repair.
+pub(crate) fn optimize_phase(step: &str) -> &'static str {
+    match step {
+        "trees" => "trees",
+        "unbuffer" => "unbuffer",
+        _ => "setup",
+    }
+}
+
+/// [`step_output`] of a step that runs `command`. The output of `optimize` is the report of its
+/// one phase (`setup`, `trees` or `unbuffer`), so a row keeps `trees.buffers` and not
+/// `trees.phases._.trees.buffers`; any other `optimize` output is a fault of the flow list and
+/// stops the harness with its reason.
 pub(crate) fn step_output_of(status: Status, log: &str, command: &str) -> Option<Value> {
     if status != Status::Ok {
         return None;
@@ -36,9 +47,9 @@ pub(crate) fn step_output_of(status: Status, log: &str, command: &str) -> Option
         .next()?
         .ok()?;
     if command == OPTIMIZE {
-        let setup = optimize_setup(&value)
+        let report = optimize_report(&value)
             .unwrap_or_else(|e| panic!("the output of a step of `optimize`: {e}"));
-        return Some(shorten(setup));
+        return Some(shorten(report));
     }
     Some(shorten(stage_output(value)))
 }
@@ -68,35 +79,41 @@ fn stage_output(value: Value) -> Value {
     }
 }
 
-/// The setup report of an `optimize` output that ran exactly the one phase `setup`; anything
-/// else is an error.
-fn optimize_setup(value: &Value) -> Result<Value, String> {
+/// The report of an `optimize` output that ran exactly one phase of [`PHASES`]; anything else is
+/// an error.
+fn optimize_report(value: &Value) -> Result<Value, String> {
     let phases = value
         .get("phases")
         .and_then(Value::as_array)
         .ok_or("no `phases`")?;
     match phases.as_slice() {
-        [p] if p.get("phase").and_then(Value::as_str) == Some(SETUP_PHASE) => p
-            .get(SETUP_PHASE)
-            .filter(|s| s.is_object())
-            .cloned()
-            .ok_or_else(|| "the phase `setup` has no report".to_owned()),
+        [p] => {
+            let name = p.get("phase").and_then(Value::as_str).unwrap_or("");
+            if !PHASES.contains(&name) {
+                return Err(format!(
+                    "expected one of the phases {PHASES:?}, got `{name}`"
+                ));
+            }
+            p.get(name)
+                .filter(|s| s.is_object())
+                .cloned()
+                .ok_or_else(|| format!("the phase `{name}` has no report"))
+        }
         _ => Err(format!(
-            "expected exactly the one phase `setup`, got {} phase(s)",
+            "expected exactly one phase, got {} phase(s)",
             phases.len()
         )),
     }
 }
 
-/// The node of the output schema of `optimize` that a row keeps: the report of the phase
-/// `setup`.
+/// The node of the output schema of `optimize` that a row keeps: the report of `phase`.
 #[cfg(test)]
-pub(crate) fn optimize_setup_schema(schema: &Value) -> Value {
-    let setup = &schema["$defs"]["PhaseOut"]["properties"][SETUP_PHASE];
-    let r = setup["anyOf"][0]["$ref"]
+pub(crate) fn optimize_phase_schema(schema: &Value, phase: &str) -> Value {
+    let node = &schema["$defs"]["PhaseOut"]["properties"][phase];
+    let r = node["anyOf"][0]["$ref"]
         .as_str()
-        .or_else(|| setup["$ref"].as_str())
-        .expect("the setup phase of the schema of `optimize` names its report");
+        .or_else(|| node["$ref"].as_str())
+        .unwrap_or_else(|| panic!("the phase `{phase}` of the schema of `optimize` names no report"));
     let name = r.rsplit('/').next().unwrap_or(r);
     schema["$defs"][name].clone()
 }
@@ -159,7 +176,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "exactly the one phase `setup`, got 2")]
+    fn the_output_of_a_trees_or_unbuffer_optimize_is_its_phase_report() {
+        for (phase, key) in [("trees", "buffers"), ("unbuffer", "trees")] {
+            let one = json!({"stage": "placed", "phases": [
+                {"phase": phase, "ran": true, phase: {key: 3}}]});
+            let log = format!("{}\n", serde_json::to_string_pretty(&one).unwrap());
+            let v = step_output_of(Status::Ok, &log, OPTIMIZE).unwrap();
+            assert_eq!(v[key], 3, "{phase}");
+            assert!(v.get("phases").is_none(), "{phase}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "exactly one phase, got 2")]
     fn an_optimize_output_with_two_phases_is_an_error() {
         let two = json!({"stage": "placed", "phases": [
             {"phase": "design_rules", "ran": true}, {"phase": "setup", "ran": true}]});

@@ -17904,11 +17904,3 @@ label = "role nets: least slack the model gives"
 unit = "ps"
 digits = 1
 better = "none"
-
-[[metric]]
-key = "trees.phases"
-ignore = true
-
-[[metric]]
-key = "unbuffer.phases"
-ignore = true
