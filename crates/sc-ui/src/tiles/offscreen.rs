@@ -11,6 +11,13 @@ use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 
 use super::gpu::{GpuState, TileCallback};
 
+/// The longest one wait of the readback takes before it looks at the answer again.
+const READBACK_SLICE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The waits of the readback of a frame before it fails (counted, not read from a clock): far above
+/// a software adapter on a loaded box.
+const READBACK_SLICES: u32 = 300;
+
 /// Runs a future to its end on this thread.
 pub(crate) fn block_on<F: Future>(f: F) -> F::Output {
     let mut f = pin!(f);
@@ -128,16 +135,38 @@ pub(crate) fn paint(
             depth_or_array_layers: 1,
         },
     );
-    queue.submit([enc.finish()]);
+    let submitted = queue.submit([enc.finish()]);
     let slice = buf.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r);
     });
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    rx.recv()
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+    // Waits in slices of a second for the submission, and looks for the answer of the map after
+    // each: a wait that ends without running the callback (an error of the poll, a driver that
+    // does not signal) must not leave this thread blocked on the channel for good.
+    let mut slices = 0u32;
+    let answer = loop {
+        let polled = device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submitted.clone()),
+            timeout: Some(READBACK_SLICE),
+        });
+        match rx.try_recv() {
+            Ok(r) => break r,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                return Err("the readback callback was dropped".to_owned());
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                slices += 1;
+                if slices > READBACK_SLICES {
+                    return Err(format!(
+                        "the readback did not finish in {READBACK_SLICES} waits of {} s (last poll: {polled:?})",
+                        READBACK_SLICE.as_secs()
+                    ));
+                }
+            }
+        }
+    };
+    answer.map_err(|e| e.to_string())?;
     let mapped = slice.get_mapped_range().map_err(|e| e.to_string())?;
     let mut px = Vec::with_capacity((w * h * 4) as usize);
     for row in mapped.chunks(bytes_per_row as usize).take(h as usize) {
