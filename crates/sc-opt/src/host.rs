@@ -17,6 +17,7 @@ use sc_synth::netlist::with_subject;
 use crate::RepairDesign;
 use crate::buffering::{BufferTrees, Rebuffer, RemoveBuffers, ScopeParam, Select};
 use crate::engine::RepairSetup;
+use crate::hold::{HoldParams, RepairHold};
 use crate::remap::RemapTiming;
 
 /// The passes of this crate that run on a netlist text.
@@ -27,6 +28,7 @@ pub const NETLIST_PASSES: &[PassMeta] = &[
     BufferTrees::META,
     RemoveBuffers::META,
     Rebuffer::META,
+    RepairHold::META,
 ];
 
 /// The options of `repair_design` and the knobs they set: `legalize` (a boolean, the pass places
@@ -49,6 +51,18 @@ const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
     ("max_fanout", "opt.max_fanout"),
     ("slew_margin", "opt.buffer.slew_margin"),
     ("cap_margin", "opt.buffer.cap_margin"),
+];
+
+/// The options of `repair_hold` and the knobs they set, besides `legalize` and `max_rounds` (the
+/// most rounds, 0 is `OPT0067`; not given: `opt.repair_timing.hold_rounds`): `ripple_ps`
+/// (`opt.repair_timing.ripple_ps`), `max_move_um` (`opt.repair_timing.max_move_um`), `wire` and
+/// `delay_calc` (`timing.wire`, `timing.delay_calc`) and `limit_share` (`opt.buffer.limit_share`).
+const REPAIR_HOLD_OPTIONS: &[(&str, &str)] = &[
+    ("ripple_ps", "opt.repair_timing.ripple_ps"),
+    ("max_move_um", "opt.repair_timing.max_move_um"),
+    ("wire", "timing.wire"),
+    ("delay_calc", "timing.delay_calc"),
+    ("limit_share", "opt.buffer.limit_share"),
 ];
 
 /// The options of `buffer_trees` and the knobs they set, besides `select` (`"threshold"` or
@@ -162,7 +176,7 @@ fn parse_netlist_pipeline(pipeline: &str) -> Result<Pipeline, Diagnostic> {
         return Err(Diagnostic::new(
             SYN1503,
             format!(
-                "pipeline `{pipeline}` names no pass; the passes are repair_design, repair_setup, remap_timing, buffer_trees, remove_buffers and rebuffer"
+                "pipeline `{pipeline}` names no pass; the passes are repair_design, repair_setup, repair_hold, remap_timing, buffer_trees, remove_buffers and rebuffer"
             ),
         ));
     }
@@ -206,6 +220,16 @@ fn run_call(
             };
             run_pass(env, &mut pass, subject, &NoCheck)?;
         }
+        Call::RepairHold(params, knobs) => {
+            for (k, v) in knobs {
+                env.knobs.insert(k.clone(), v.clone());
+            }
+            let mut pass = RepairHold {
+                params: *params,
+                out: crate::hold::RepairTimingOut::default(),
+            };
+            run_pass(env, &mut pass, subject, &NoCheck)?;
+        }
         Call::RemoveBuffers(scope) => {
             let mut pass = RemoveBuffers {
                 scope: *scope,
@@ -241,6 +265,45 @@ enum Call {
     RemoveBuffers(ScopeParam),
     /// `rebuffer`: the knobs of its options.
     Rebuffer(Vec<(String, KnobValue)>),
+    /// `repair_hold`: what the run is asked for and the knobs of its options.
+    RepairHold(HoldParams, Vec<(String, KnobValue)>),
+}
+
+/// The call of `repair_hold`: its `max_rounds` and the `legalize` flag, and the knobs of its other
+/// options.
+fn repair_hold_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Diagnostic> {
+    let mut max_rounds = None;
+    let mut rest = p.clone();
+    let mut bad: Option<Diagnostic> = None;
+    rest.options.retain(|(k, v)| {
+        if k != "max_rounds" {
+            return true;
+        }
+        match v {
+            KnobValue::Int(n) if *n >= 0 => max_rounds = u32::try_from(*n).ok(),
+            _ => {
+                bad = Some(option_error(
+                    p.column,
+                    "repair_hold",
+                    "max_rounds",
+                    "a whole number",
+                    v,
+                ));
+            }
+        }
+        false
+    });
+    if let Some(e) = bad.take() {
+        return Err(e);
+    }
+    let (legalize, knobs) = read_options(&rest, "repair_hold", REPAIR_HOLD_OPTIONS, defs)?;
+    Ok(Call::RepairHold(
+        HoldParams {
+            legalize,
+            max_rounds,
+        },
+        knobs,
+    ))
 }
 
 /// The call of `buffer_trees`: its `select` and the knobs of its other options.
@@ -327,9 +390,12 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
                 let (_, knobs) = read_options(p, "rebuffer", REBUFFER_OPTIONS, defs)?;
                 calls.push(Call::Rebuffer(knobs));
             }
-            Item::Pass(p) if p.name == RemoveBuffers::META.name => {
-                calls.push(remove_buffers_call(p)?);
+            Item::Pass(p) if p.name == RepairHold::META.name => {
+                calls.push(repair_hold_call(p, defs)?);
             }
+            Item::Pass(p) if p.name == RemoveBuffers::META.name => {
+            calls.push(remove_buffers_call(p)?);
+        }
             Item::Pass(p) if p.name == RemapTiming::META.name => {
                 if let Some((k, _)) = p.options.first() {
                     return Err(Diagnostic::new(
@@ -346,7 +412,7 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
                 return Err(Diagnostic::new(
                     SYN1503,
                     format!(
-                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the passes are repair_design, repair_setup, remap_timing, buffer_trees, remove_buffers and rebuffer",
+                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the passes are repair_design, repair_setup, repair_hold, remap_timing, buffer_trees, remove_buffers and rebuffer",
                         p.column, p.name
                     ),
                 ));

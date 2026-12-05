@@ -30,22 +30,45 @@
 //! timer: the paths of the round and, per thread, the plan of one endpoint. Output is identical
 //! at any thread count: units are made into slots in input order and everything after is keyed.
 
-use sc_core::id::NetId;
-use sc_opt::codes::{
+use std::collections::{BTreeMap, BTreeSet};
+
+use sc_api::diag::Diagnostic;
+use sc_api::knob::Knobs as _;
+use sc_buffer::Sizes;
+use sc_core::id::{InstId, LibCellId, NetId};
+use sc_db::{DesignPlacement, InstOrigin, MasterRef, PlaceStatus, Snapshot};
+use sc_kernel::{Cx, fail_in};
+use sc_synth::DontUse;
+use sc_timing::stage::StageWire;
+use sc_timing::types::El;
+use sc_timing::{HfnKnobs, TimingKnobs, TimingReady, WireKnobs};
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use crate::area::design_area;
+use crate::codes::TIMING_UNDO;
+use crate::{HierDelta, HierState, Names, OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, ResizePlan};
+
+use super::guard::{
+    HoldHarm, bins_of, check_ripple, count, hold_base, hold_harm, read_figures,
+};
+use super::place::{Bounded, bisect_prefix, place_bounded};
+use super::report::{Figures, Fp, HoldRoundOut, LeftOut, RepairTimingOut, RoundOut, Stop};
+use super::rows::{Round, Rows};
+use crate::codes::{
     HOLD_BAD_ROUNDS, HOLD_NO_MOVE, HOLD_PLACEMENT_LOST, HOLD_PLACEMENT_PREFIX, HOLD_ROUND_HOLD,
     HOLD_ROUND_LIMIT, HOLD_ROUND_NO_GAIN, HOLD_ROUND_SETUP,
 };
-use sc_opt::{BufferPlan, NetRef, NewBuffer, PinMove, buffer_pins, remove};
+use crate::{BufferPlan, NetRef, NewBuffer, PinMove, buffer_pins, remove};
 
 use sc_timing::{Path, Rules, Timing, TimingKey};
 
-use super::*;
 use sc_kernel::try_map;
-use sc_opt::engine::read::pins;
+use crate::engine::read::pins;
 
 /// One buffer inserted by the command.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
-pub(crate) struct InsertedBuffer {
+pub struct InsertedBuffer {
     /// The instance name.
     pub name: String,
     /// The library cell.
@@ -58,7 +81,7 @@ pub(crate) struct InsertedBuffer {
 
 /// What the hold mode did, besides the figures and rounds of the output.
 #[derive(Clone, Debug, Default, Serialize, JsonSchema)]
-pub(crate) struct HoldOut {
+pub struct HoldOut {
     /// The buffers inserted that stay.
     pub buffers_inserted: u64,
     /// The buffers of this command or an earlier run that were taken out as surplus.
@@ -83,6 +106,15 @@ pub(crate) struct HoldOut {
     pub harm_blocked: u64,
     /// The hold endpoints left below zero at the end.
     pub hold_endpoints_left: u64,
+}
+
+/// What a run of the hold repair is asked for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HoldParams {
+    /// Place the changed cells at the end of the rounds.
+    pub legalize: bool,
+    /// The most rounds; `None`: `opt.repair_timing.hold_rounds`. 0 is `OPT0067`.
+    pub max_rounds: Option<u32>,
 }
 
 /// The most times a round is made again with fewer moves.
@@ -712,27 +744,27 @@ struct Edited {
 
 /// Takes the last commit back. The hierarchy index is dropped: a hold edit changes pins and
 /// nets, so the next use builds a new one.
-fn undo_hold(ctx: &mut Ctx, hs: &mut HierState) -> Result<(), Diagnostic> {
-    ctx.db.undo().map_err(|e| {
+fn undo_hold(cx: &mut Cx<'_>, hs: &mut HierState) -> Result<(), Diagnostic> {
+    cx.db.undo().map_err(|e| {
         Diagnostic::new(
             TIMING_UNDO,
             format!("a round of the hold repair could not be taken back: {e}"),
         )
     })?;
-    ctx.db.discard_redo();
+    cx.db.discard_redo();
     hs.reset();
     Ok(())
 }
 
 /// Takes the last commits back until `commits` is `target`.
 fn roll_hold(
-    ctx: &mut Ctx,
+    cx: &mut Cx<'_>,
     hs: &mut HierState,
     commits: &mut u32,
     target: u32,
 ) -> Result<(), Diagnostic> {
     while *commits > target {
-        undo_hold(ctx, hs)?;
+        undo_hold(cx, hs)?;
         *commits -= 1;
     }
     Ok(())
@@ -759,7 +791,7 @@ fn translate(m: &Moves, ri: &BTreeMap<InstId, InstId>, rn: &BTreeMap<NetId, NetI
 /// The edit of a round: the buffers and sizes in one transaction after the independent check.
 /// Returns the epoch of the commit and the buffers and nets made, in plan order.
 fn edit_hold(
-    ctx: &mut Ctx,
+    cx: &mut Cx<'_>,
     hs: &mut HierState,
     snap: &Snapshot,
     m: &Moves,
@@ -774,7 +806,7 @@ fn edit_hold(
     };
     let hier = hs.get(snap.epoch, design, libs)?;
     let work = hier.index().work();
-    hs.record(&mut ctx.env, "opt.repair_timing", round, work);
+    hs.record(&mut cx.env, "opt.repair_timing", round, work);
     let mut plans: Vec<BufferPlan> = m.inserts.iter().map(|i| i.plan.clone()).collect();
     plans.sort_by_key(|p| p.net);
     let sizes: Vec<ResizePlan> = m.sizes.iter().map(|s| s.plan).collect();
@@ -783,8 +815,8 @@ fn edit_hold(
     touched.sort_unstable();
     touched.dedup();
     let mut names = Names::scan(design, &touched);
-    let mut txn = ctx.db.begin();
-    let applied = match sc_opt::apply(
+    let mut txn = cx.db.begin();
+    let applied = match crate::apply(
         &mut txn,
         libs,
         &mut names,
@@ -805,7 +837,7 @@ fn edit_hold(
             return Err(Diagnostic::from(e));
         }
     }
-    if let Err(e) = super::super::verify_edit(&ctx.env, &hier, &txn) {
+    if let Err(e) = crate::buffering::verify_edit(&cx.env, &hier, &txn) {
         drop(txn);
         return Err(e);
     }
@@ -883,27 +915,27 @@ struct HJudged {
 impl HoldRun<'_> {
     fn judge(
         &mut self,
-        ctx: &mut Ctx,
+        cx: &mut Cx<'_>,
         hs: &mut HierState,
         timers: &mut Timing,
         commits: &mut u32,
         n: usize,
     ) -> Result<bool, Diagnostic> {
         roll_hold(
-            ctx,
+            cx,
             hs,
             commits,
             u32::try_from(self.cur).unwrap_or(u32::MAX),
         )?;
         if n < self.cur {
-            roll_hold(ctx, hs, commits, u32::try_from(n).unwrap_or(u32::MAX))?;
+            roll_hold(cx, hs, commits, u32::try_from(n).unwrap_or(u32::MAX))?;
         }
         self.cur = self.cur.min(n);
         while self.cur < n {
             let k = self.cur;
             let moves = translate(&self.kept[k].moves, &self.ri, &self.rn);
-            let snap = ctx.db.snapshot();
-            let made = edit_hold(ctx, hs, &snap, &moves, self.round)?;
+            let snap = cx.db.snapshot();
+            let made = edit_hold(cx, hs, &snap, &moves, self.round)?;
             for (o, c) in self.kept[k].orig_insts.iter().zip(&made.insts) {
                 self.ri.insert(*o, *c);
             }
@@ -927,7 +959,7 @@ impl HoldRun<'_> {
             .collect();
         self.tried += 1;
         let fin = place_bounded(
-            ctx,
+            cx,
             hs,
             &changed,
             &BTreeMap::new(),
@@ -935,9 +967,9 @@ impl HoldRun<'_> {
             self.round,
             commits,
         )?;
-        let snap = ctx.db.snapshot();
-        let committed = DesignPlacement::of(ctx.db.id(), &snap);
-        let (tm_view, _) = timers.placed(&ctx.db, &committed, *self.cfg, &ctx.env.job)?;
+        let snap = cx.db.snapshot();
+        let committed = DesignPlacement::of(cx.db.id(), &snap);
+        let (tm_view, _) = timers.placed(&cx.db, &committed, *self.cfg, &cx.env.job)?;
         let tm = tm_view.timer();
         let guard = tm.timing_ready(sc_timing::Scenario(0))?;
         let tr = guard.ready();
@@ -980,7 +1012,7 @@ fn hold_inserted(d: &sc_db::Design, b: u32) -> Vec<InstId> {
 /// The surplus buffers: marked `Hold`, with a hold slack at their output at or above their delay
 /// by the stage estimate, so that taking them out leaves the slack at or above zero.
 fn surplus(
-    ctx: &mut Ctx,
+    cx: &mut Cx<'_>,
     tr: TimingReady<'_>,
     snap: &Snapshot,
     at: &dyn sc_db::PlacementView,
@@ -1000,7 +1032,7 @@ fn surplus(
     if all.is_empty() {
         return Ok(all);
     }
-    let _p = ctx.env.live.phase("stages");
+    let _p = cx.env.live.phase("stages");
     let drc = tr.drc()?;
     let inputs = drc.driver_inputs();
     let model = tr
@@ -1053,13 +1085,13 @@ struct Now {
 }
 
 fn read_now(
-    ctx: &mut Ctx,
+    cx: &mut Cx<'_>,
     timers: &mut Timing,
     cfg: &Rules,
 ) -> Result<(Now, Snapshot), Diagnostic> {
-    let snap = ctx.db.snapshot();
-    let committed = DesignPlacement::of(ctx.db.id(), &snap);
-    let (tm_view, _) = timers.placed(&ctx.db, &committed, *cfg, &ctx.env.job)?;
+    let snap = cx.db.snapshot();
+    let committed = DesignPlacement::of(cx.db.id(), &snap);
+    let (tm_view, _) = timers.placed(&cx.db, &committed, *cfg, &cx.env.job)?;
     let tm = tm_view.timer();
     let guard = tm.timing_ready(sc_timing::Scenario(0))?;
     let tr = guard.ready();
@@ -1079,7 +1111,7 @@ fn read_now(
 /// command fixed must not come back). Returns the names taken out and their area.
 #[allow(clippy::too_many_arguments, reason = "the state of the command")]
 fn remove_surplus(
-    ctx: &mut Ctx,
+    cx: &mut Cx<'_>,
     hs: &mut HierState,
     timers: &mut Timing,
     cfg: &Rules,
@@ -1088,15 +1120,15 @@ fn remove_surplus(
     setup0: &[(usize, f64)],
     ripple: f64,
 ) -> Result<(Vec<String>, f64), Diagnostic> {
-    let snap = ctx.db.snapshot();
-    let committed = DesignPlacement::of(ctx.db.id(), &snap);
-    let (tm_view, _) = timers.placed(&ctx.db, &committed, *cfg, &ctx.env.job)?;
+    let snap = cx.db.snapshot();
+    let committed = DesignPlacement::of(cx.db.id(), &snap);
+    let (tm_view, _) = timers.placed(&cx.db, &committed, *cfg, &cx.env.job)?;
     let tm = tm_view.timer();
     let guard = tm.timing_ready(sc_timing::Scenario(0))?;
     let tr = guard.ready();
     let before_hold = hold_base(&violators(tr, El::Early));
     let before_setup = hold_base(&violators(tr, El::Late));
-    let set = surplus(ctx, tr, &snap, &committed)?;
+    let set = surplus(cx, tr, &snap, &committed)?;
     drop(guard);
     if set.is_empty() {
         return Ok((Vec::new(), 0.0));
@@ -1113,7 +1145,7 @@ fn remove_surplus(
     let mut plan = remove::plan_routed_of(&hier, &set, &routed, InstOrigin::Hold);
     let marks = hs.known_marks();
     if !marks.is_empty() {
-        let mut g = sc_opt::Guard::new(design, &marks);
+        let mut g = crate::Guard::new(design, &marks);
         plan.keep_dont_touch(&mut g);
         hs.blocked.merge(g.finish());
     }
@@ -1138,14 +1170,14 @@ fn remove_surplus(
         }
     }
     names.sort_by_key(|n| n.0);
-    let edit_phase = ctx.env.live.phase("edit");
-    let mut txn = ctx.db.begin();
+    let edit_phase = cx.env.live.phase("edit");
+    let mut txn = cx.db.begin();
     if let Err(e) = remove::apply(&mut txn, &plan) {
         drop(txn);
         return Err(e);
     }
-    if let Err(e) = super::super::verify_of_edit(
-        &ctx.env,
+    if let Err(e) = crate::buffering::verify_of_edit(
+        &cx.env,
         &hier,
         &txn,
         remove::Scope::Marked,
@@ -1157,19 +1189,19 @@ fn remove_surplus(
     let delta = HierDelta::of(design, txn.design(), txn.ops());
     let change = txn.commit("opt.repair_timing hold removal");
     for note in &change.notes {
-        ctx.env.emit(note.clone());
+        cx.env.emit(note.clone());
     }
     hs.commit = Some((snap.epoch, change.epoch, delta));
     hs.keep(hier, snap.epoch);
     *commits += 1;
     drop(edit_phase);
-    let (now, _) = read_now(ctx, timers, cfg)?;
+    let (now, _) = read_now(cx, timers, cfg)?;
     let harmed = hold_harm(hold0, &now.hold, ripple).endpoints
         + hold_harm(setup0, &now.setup, ripple).endpoints
         + hold_harm(&before_hold, &now.hold, ripple).endpoints
         + hold_harm(&before_setup, &now.setup, ripple).endpoints;
     if harmed > 0 {
-        undo_hold(ctx, hs)?;
+        undo_hold(cx, hs)?;
         *commits -= 1;
         return Ok((Vec::new(), 0.0));
     }
@@ -1180,22 +1212,22 @@ fn remove_surplus(
     clippy::too_many_lines,
     reason = "the rounds, the placement and the removal in order"
 )]
-pub(super) fn body(
-    ctx: &mut Ctx,
+pub fn body(
+    cx: &mut Cx<'_>,
     an: &mut sc_kernel::Analyses,
-    p: &RepairTimingParams,
+    p: &HoldParams,
     commits: &mut u32,
 ) -> Result<RepairTimingOut, Diagnostic> {
-    let ok = OptKnobs::from_values(&ctx.env.knobs)?;
-    let bk = OptBufferKnobs::from_values(&ctx.env.knobs)?;
-    let rk = OptRepairTimingKnobs::from_values(&ctx.env.knobs)?;
+    let ok = OptKnobs::from_values(&cx.env.knobs)?;
+    let bk = OptBufferKnobs::from_values(&cx.env.knobs)?;
+    let rk = OptRepairTimingKnobs::from_values(&cx.env.knobs)?;
     let ripple = check_ripple(rk.ripple_ps)?;
-    let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
-    let wk = WireKnobs::from_values(&ctx.env.knobs)?;
-    let hk = HfnKnobs::from_values(&ctx.env.knobs)?;
-    let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
+    let tk = TimingKnobs::from_values(&cx.env.knobs)?;
+    let wk = WireKnobs::from_values(&cx.env.knobs)?;
+    let hk = HfnKnobs::from_values(&cx.env.knobs)?;
+    let dont_use = match DontUse::from_knobs(&cx.env.knobs) {
         Ok(d) => d,
-        Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),
+        Err(diags) => return Err(fail_in(cx.env, diags, "reading synth.dont_use")),
     };
     let rounds = match p.max_rounds {
         Some(0) => {
@@ -1207,7 +1239,7 @@ pub(super) fn body(
         Some(r) => r,
         None => u32::try_from(rk.hold_rounds).unwrap_or(u32::MAX),
     };
-    let snap0 = ctx.db.snapshot();
+    let snap0 = cx.db.snapshot();
     let Some(libs0) = snap0.design.libs.as_deref() else {
         return Err(Diagnostic::new(
             sc_timing::codes::NO_LIBRARY,
@@ -1215,9 +1247,9 @@ pub(super) fn body(
         ));
     };
     let sizes = Sizes::new(libs0, |n| dont_use.matches(n));
-    let ids = match sc_opt::usable_buffers(libs0, &ok.buffers, &dont_use) {
+    let ids = match crate::usable_buffers(libs0, &ok.buffers, &dont_use) {
         Ok(ids) => ids,
-        Err(diags) => return Err(fail(ctx, diags, "choosing the buffers")),
+        Err(diags) => return Err(fail_in(cx.env, diags, "choosing the buffers")),
     };
     let fallback = (ok.max_fanout > 0).then(|| {
         #[allow(clippy::cast_precision_loss, reason = "a limit")]
@@ -1229,8 +1261,8 @@ pub(super) fn body(
         margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
     };
     let mut timers = an.lease::<Timing>(
-        &ctx.db,
-        &mut ctx.env,
+        &cx.db,
+        &mut cx.env,
         (),
         TimingKey {
             tk: tk.clone(),
@@ -1239,7 +1271,7 @@ pub(super) fn body(
             per_call: false,
         },
     )?;
-    let mut hs = an.lease::<HierState>(&ctx.db, &mut ctx.env, (), false)?;
+    let mut hs = an.lease::<HierState>(&cx.db, &mut cx.env, (), false)?;
     let zero = Figures {
         setup_wns_ps: None,
         setup_tns_ps: 0.0,
@@ -1286,15 +1318,15 @@ pub(super) fn body(
     let mut round = 0_u32;
     loop {
         round += 1;
-        let live = ctx.env.live.phase("repair");
-        ctx.env
+        let live = cx.env.live.phase("repair");
+        cx.env
             .live
             .progress(u64::from(round), u64::from(rounds) + 1);
-        let snap = ctx.db.snapshot();
-        let committed = DesignPlacement::of(ctx.db.id(), &snap);
-        let timing = ctx.env.live.phase("timing");
-        let update = ctx.env.live.phase("update");
-        let (tm_view, notes) = timers.placed(&ctx.db, &committed, cfg, &ctx.env.job)?;
+        let snap = cx.db.snapshot();
+        let committed = DesignPlacement::of(cx.db.id(), &snap);
+        let timing = cx.env.live.phase("timing");
+        let update = cx.env.live.phase("update");
+        let (tm_view, notes) = timers.placed(&cx.db, &committed, cfg, &cx.env.job)?;
         let tm = tm_view.timer();
         let guard = tm.timing_ready(sc_timing::Scenario(0))?;
         let tr = guard.ready();
@@ -1304,7 +1336,7 @@ pub(super) fn body(
         drop(timing);
         if round == 1 {
             for n in notes {
-                ctx.env.emit(n);
+                cx.env.emit(n);
             }
             start = Some(f0);
             hold0 = hold_base(&violators(tr, El::Early));
@@ -1321,7 +1353,7 @@ pub(super) fn body(
         if round > rounds {
             out.stop = Stop::RoundLimit;
             stop_code = "limit";
-            ctx.env.emit(Diagnostic::new(
+            cx.env.emit(Diagnostic::new(
                 HOLD_ROUND_LIMIT,
                 format!(
                     "the hold repair stopped at `max_rounds` = {rounds}; left: worst hold slack \
@@ -1337,7 +1369,7 @@ pub(super) fn body(
             rows.area0 = design_area(&snap)?;
             let g = f0.out();
             rows.row(
-                &ctx.env.live,
+                &cx.env.live,
                 0,
                 &Round {
                     accepted: 0,
@@ -1352,7 +1384,7 @@ pub(super) fn body(
         }
         hv.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         let eis: Vec<usize> = hv.iter().map(|h| h.0).collect();
-        let paths_phase = ctx.env.live.phase("paths");
+        let paths_phase = cx.env.live.phase("paths");
         let paths = tr.worst_paths(&eis, El::Early)?;
         drop(paths_phase);
         let drc = tr.drc()?;
@@ -1398,7 +1430,7 @@ pub(super) fn body(
             setup0: &setup0,
             blocked: &blocked,
         };
-        let stages = ctx.env.live.phase("stages");
+        let stages = cx.env.live.phase("stages");
         let evals = try_map(&paths, |_, p| {
             Ok(p.as_ref()
                 .map_or(Eval::Left(Left::Shape), |p| planner.plan(p)))
@@ -1409,9 +1441,9 @@ pub(super) fn body(
         let (mut moves, _) = admit(evals, &mut left);
         let marks = hs.marks(|| tr.timer().dont_touch());
         if !marks.is_empty() {
-            let mut g = sc_opt::Guard::new(&snap.design, &marks);
+            let mut g = crate::Guard::new(&snap.design, &marks);
             moves.inserts.retain(|i| {
-                g.plans(std::slice::from_ref(&i.plan), sc_opt::Fix::HoldBuffer)
+                g.plans(std::slice::from_ref(&i.plan), crate::Fix::HoldBuffer)
                     .len()
                     == 1
             });
@@ -1424,11 +1456,11 @@ pub(super) fn body(
         out.left_out.fixed += left.fixed;
         out.left_out.shape += left.port + left.shape;
         extra.setup_blocked += left.setup;
-        count(ctx, round, "endpoints", hv.len() as u64);
-        count(ctx, round, "candidates", with_move);
-        count(ctx, round, "moves", moves.len() as u64);
+        count(cx, round, "endpoints", hv.len() as u64);
+        count(cx, round, "candidates", with_move);
+        count(cx, round, "moves", moves.len() as u64);
         drop(guard);
-        timers.record(&mut ctx.env, "opt.repair_timing.timer", round);
+        timers.record(&mut cx.env, "opt.repair_timing.timer", round);
         let mut ro = RoundOut {
             phase: "hold".to_owned(),
             endpoints: hv.len() as u64,
@@ -1443,7 +1475,7 @@ pub(super) fn body(
             hold: Some(HoldRoundOut::default()),
         };
         if moves.len() == 0 {
-            ctx.env.emit(Diagnostic::new(
+            cx.env.emit(Diagnostic::new(
                 HOLD_NO_MOVE,
                 format!(
                     "the hold repair found no move for {} endpoints: left out {} not a pin of a \
@@ -1463,7 +1495,7 @@ pub(super) fn body(
             out.rounds.push(ro);
             let g = f0.out();
             rows.row(
-                &ctx.env.live,
+                &cx.env.live,
                 round,
                 &Round {
                     accepted: 0,
@@ -1484,15 +1516,15 @@ pub(super) fn body(
         let mut retries = 0_u32;
         let mut exhausted = false;
         let (made, f1, hold_harm_now, setup_harm, hn, bins1) = loop {
-            let edit_phase = ctx.env.live.phase("edit");
-            let made = edit_hold(ctx, &mut hs, &snap, &moves, round)?;
+            let edit_phase = cx.env.live.phase("edit");
+            let made = edit_hold(cx, &mut hs, &snap, &moves, round)?;
             *commits += 1;
             drop(edit_phase);
-            let sync = ctx.env.live.phase("sync");
-            let snap1 = ctx.db.snapshot();
-            let committed1 = DesignPlacement::of(ctx.db.id(), &snap1);
-            let update = ctx.env.live.phase("update");
-            let (tm_view, _) = timers.placed(&ctx.db, &committed1, cfg, &ctx.env.job)?;
+            let sync = cx.env.live.phase("sync");
+            let snap1 = cx.db.snapshot();
+            let committed1 = DesignPlacement::of(cx.db.id(), &snap1);
+            let update = cx.env.live.phase("update");
+            let (tm_view, _) = timers.placed(&cx.db, &committed1, cfg, &cx.env.job)?;
             let tm = tm_view.timer();
             let guard = tm.timing_ready(sc_timing::Scenario(0))?;
             let tr1 = guard.ready();
@@ -1505,7 +1537,7 @@ pub(super) fn body(
             let bins1 = bins_of(tr1, El::Early);
             drop(guard);
             drop(sync);
-            timers.record(&mut ctx.env, "opt.repair_timing.sync", round);
+            timers.record(&mut cx.env, "opt.repair_timing.sync", round);
             if (hold_harm_now.endpoints == 0 && setup_harm.endpoints == 0)
                 || retries >= HARM_RETRIES
             {
@@ -1542,8 +1574,8 @@ pub(super) fn body(
             if !halved {
                 extra.harm_blocked += dropped as u64;
             }
-            let undo = ctx.env.live.phase("undo");
-            undo_hold(ctx, &mut hs)?;
+            let undo = cx.env.live.phase("undo");
+            undo_hold(cx, &mut hs)?;
             *commits -= 1;
             drop(undo);
             let (code, what, n, worst) = if setup_harm.endpoints > 0 {
@@ -1561,7 +1593,7 @@ pub(super) fn body(
                     hold_harm_now.worst_ps,
                 )
             };
-            ctx.env.emit(Diagnostic::new(
+            cx.env.emit(Diagnostic::new(
                 code,
                 format!(
                     "round {round} of the hold repair with {} moves was undone: {n} {what} \
@@ -1580,7 +1612,7 @@ pub(super) fn body(
             }
         };
         if exhausted {
-            ctx.env.emit(Diagnostic::new(
+            cx.env.emit(Diagnostic::new(
                 HOLD_NO_MOVE,
                 format!(
                     "the hold repair found no move left for {} endpoints after the moves that \
@@ -1591,7 +1623,7 @@ pub(super) fn body(
             out.rounds.push(ro);
             let g = f0.out();
             rows.row(
-                &ctx.env.live,
+                &cx.env.live,
                 round,
                 &Round {
                     accepted: 0,
@@ -1639,7 +1671,7 @@ pub(super) fn body(
             rows.bins = bins1;
             let g = f1.out();
             rows.row(
-                &ctx.env.live,
+                &cx.env.live,
                 round,
                 &Round {
                     accepted,
@@ -1652,8 +1684,8 @@ pub(super) fn body(
                 },
             );
         } else {
-            let undo = ctx.env.live.phase("undo");
-            undo_hold(ctx, &mut hs)?;
+            let undo = cx.env.live.phase("undo");
+            undo_hold(cx, &mut hs)?;
             *commits -= 1;
             drop(undo);
             out.undone_rounds += 1;
@@ -1693,7 +1725,7 @@ pub(super) fn body(
                     ),
                 )
             };
-            ctx.env.emit(Diagnostic::new(
+            cx.env.emit(Diagnostic::new(
                 code,
                 format!(
                     "round {round} of the hold repair with {} moves was undone: {why}",
@@ -1703,7 +1735,7 @@ pub(super) fn body(
             out.rounds.push(ro);
             let g = f0.out();
             rows.row(
-                &ctx.env.live,
+                &cx.env.live,
                 round,
                 &Round {
                     accepted: 0,
@@ -1722,19 +1754,19 @@ pub(super) fn body(
         }
         drop(live);
     }
-    let end = ctx.db.snapshot();
-    hs.emit_blocked(&mut ctx.env, "opt.repair_timing", &end.design);
+    let end = cx.db.snapshot();
+    hs.emit_blocked(&mut cx.env, "opt.repair_timing", &end.design);
     let Some(start) = start else {
         // No baseline row was sent, so there is no loop to stop.
         out.hold = Some(extra);
-        an.give_back(&ctx.db, timers);
-        an.give_back(&ctx.db, hs);
+        an.give_back(&cx.db, timers);
+        an.give_back(&cx.db, hs);
         return Ok(out);
     };
     // The placement of the changed cells.
     let mut stays = kept.len();
-    if p.legalize_changed && !kept.is_empty() {
-        let _p = ctx.env.live.phase("legalize");
+    if p.legalize && !kept.is_empty() {
+        let _p = cx.env.live.phase("legalize");
         let k = kept.len();
         let mut run = HoldRun {
             kept: &mut kept,
@@ -1750,9 +1782,9 @@ pub(super) fn body(
             good: None,
             rejected: None,
         };
-        let mut ok_all = run.judge(ctx, &mut hs, &mut timers, commits, k)?;
+        let mut ok_all = run.judge(cx, &mut hs, &mut timers, commits, k)?;
         if !ok_all {
-            let found = bisect_prefix(k, |n| run.judge(ctx, &mut hs, &mut timers, commits, n))?;
+            let found = bisect_prefix(k, |n| run.judge(cx, &mut hs, &mut timers, commits, n))?;
             stays = if found.settled { found.kept } else { 0 };
             ok_all = stays > 0;
         }
@@ -1786,7 +1818,7 @@ pub(super) fn body(
                 }
                 out.kept_rounds = stays as u64;
                 out.undone_rounds += (k - stays) as u64;
-                ctx.env.emit(Diagnostic::new(
+                cx.env.emit(Diagnostic::new(
                     HOLD_PLACEMENT_PREFIX,
                     format!(
                         "the placement of the changed cells of all {k} kept rounds was worse \
@@ -1796,7 +1828,7 @@ pub(super) fn body(
                 ));
             }
         } else {
-            ctx.env.emit(Diagnostic::new(
+            cx.env.emit(Diagnostic::new(
                 HOLD_PLACEMENT_LOST,
                 format!(
                     "after the placement of the changed cells no prefix of the {k} kept rounds \
@@ -1809,7 +1841,7 @@ pub(super) fn body(
                     extra.placement_setup_worst_ps
                 ),
             ));
-            roll_hold(ctx, &mut hs, commits, 0)?;
+            roll_hold(cx, &mut hs, commits, 0)?;
             out.undone = true;
             out.end = start.out();
             stays = 0;
@@ -1836,7 +1868,7 @@ pub(super) fn body(
         }
     }
     // The names and cells of the buffers that stay, from the design.
-    let snap = ctx.db.snapshot();
+    let snap = cx.db.snapshot();
     for k in &kept {
         for (ins, &inst) in k.moves.inserts.iter().zip(&k.new) {
             extra.inserted.push(InsertedBuffer {
@@ -1877,7 +1909,7 @@ pub(super) fn body(
         .sum::<f64>();
     // The removal of surplus buffers.
     let (removed, gone) = remove_surplus(
-        ctx,
+        cx,
         &mut hs,
         &mut timers,
         &cfg,
@@ -1891,13 +1923,13 @@ pub(super) fn body(
     out.area_delta_um2 -= gone;
     extra.removed = removed;
     // The figures at the end.
-    let (now, _) = read_now(ctx, &mut timers, &cfg)?;
+    let (now, _) = read_now(cx, &mut timers, &cfg)?;
     out.end = now.fp.out();
     extra.hold_endpoints_left = now.hold.len() as u64;
     out.hold = Some(extra);
     let g = out.end;
     rows.finish(
-        &ctx.env.live,
+        &cx.env.live,
         stop_code,
         &Round {
             accepted: 0,
@@ -1911,7 +1943,7 @@ pub(super) fn body(
     );
     #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
     {
-        let ev = &mut ctx.env.events;
+        let ev = &mut cx.env.events;
         let h = out.hold.as_ref();
         ev.metric(
             None,
@@ -1953,7 +1985,7 @@ pub(super) fn body(
             out.end.hold_tns_ps,
         );
     }
-    an.give_back(&ctx.db, timers);
-    an.give_back(&ctx.db, hs);
+    an.give_back(&cx.db, timers);
+    an.give_back(&cx.db, hs);
     Ok(out)
 }
