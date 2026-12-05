@@ -78,7 +78,7 @@ const REVERT_PASSES: u32 = 3;
 /// the cells taken back as obstacles. A placement that moved neighbours is undone as a whole
 /// with the take-back (a neighbour may stand on the place of a cell taken back), so the next one
 /// starts from the state before it; the whole placement is checked after the last one
-/// (`OPT0057`). At most [`REVERT_PASSES`] passes take cells back; the
+/// (`OPT0057`). At most `REVERT_PASSES` passes take cells back; the
 /// last placement keeps what is still farther than the bound.
 #[allow(
     clippy::too_many_lines,
