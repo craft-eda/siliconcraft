@@ -829,6 +829,46 @@ fn the_span_of_an_iteration_is_the_largest_unit_of_each_phase() {
 }
 
 #[test]
+fn the_phase_work_of_an_iteration_adds_up_to_its_counters() {
+    // Regions and bulk batches of one iteration: every net is in one of the two kinds, the
+    // pops of the kinds are the pops of the iteration, the bound lies between the span and the
+    // work, and the boxes hold at least the nets' pins.
+    let (g, view) = hotspot_case(3, 150);
+    let run = |bulk_side: u32, bulk_nets: u32| {
+        let mut r = router_sched(
+            &g,
+            ScheduleParams {
+                region: 8,
+                bulk_side,
+                bulk_nets,
+            },
+            1,
+        );
+        r.route(&view, &Job::new(None)).unwrap();
+        r.negotiation().unwrap().iterations[1]
+    };
+    let bulk = run(0, 8);
+    assert_eq!(bulk.regions, sc_route::PhaseWork::default(), "{bulk:?}");
+    assert_eq!(bulk.bulk.nets, bulk.rerouted, "{bulk:?}");
+    assert_eq!(bulk.bulk.pops, bulk.maze.pops, "{bulk:?}");
+    assert_eq!(bulk.bulk.span, bulk.span, "{bulk:?}");
+    assert!(bulk.bulk.rounds >= bulk.bulk.phases && bulk.bulk.phases > 0);
+    assert!(bulk.bulk.units >= bulk.bulk.nets, "{bulk:?}");
+    assert!(
+        bulk.bulk.span <= bulk.bulk.bound && bulk.bulk.bound <= bulk.bulk.pops,
+        "{bulk:?}"
+    );
+    assert!(bulk.bulk.box_nodes >= bulk.bulk.box_nodes_max);
+    assert!(bulk.bulk.side_sum >= bulk.bulk.side_max && bulk.bulk.side_max > 0);
+    let regions = run(u32::MAX, 8);
+    assert_eq!(regions.bulk, sc_route::PhaseWork::default(), "{regions:?}");
+    assert_eq!(regions.regions.nets, regions.rerouted, "{regions:?}");
+    assert_eq!(regions.regions.pops, regions.maze.pops, "{regions:?}");
+    assert_eq!(regions.regions.rounds, regions.regions.phases);
+    assert!(regions.regions.span <= regions.regions.bound, "{regions:?}");
+}
+
+#[test]
 fn a_full_reroute_equals_a_full_route_after_moves() {
     let (g, mut view) = hotspot_case(13, 150);
     let mut s = 99;

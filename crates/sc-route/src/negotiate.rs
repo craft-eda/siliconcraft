@@ -155,6 +155,58 @@ pub enum MainEnd {
     Stall,
 }
 
+/// The lanes of the bound on the speed-up of a barrier: a count for the report, not the thread
+/// count of the run, so the figures do not depend on it.
+const BOUND_LANES: u64 = 8;
+
+/// The work of the phases of one kind in one iteration, by what the searches did (pops), never
+/// by time: a measurement of what the schedule gives the threads.
+///
+/// A barrier is the end of a unit set that runs in parallel: a regions phase, or a round of a
+/// bulk batch. `pops` over `span` is the most speed-up threads give; `pops` over `bound` is the
+/// most they give on [`BOUND_LANES`] lanes (per barrier, the larger of its largest unit and its
+/// work over the lanes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PhaseWork {
+    /// The phases of the kind (bulk: the batches).
+    pub phases: u64,
+    /// The parallel units (regions: squares with work; bulk: searches, one per net and round).
+    pub units: u64,
+    /// The nets routed.
+    pub nets: u64,
+    /// The barriers (regions: one per phase; bulk: the rounds of all batches).
+    pub rounds: u64,
+    /// The nodes the searches took from their queues, retried routes included.
+    pub pops: u64,
+    /// The sum over the barriers of the work of the largest unit.
+    pub span: u64,
+    /// The sum over the barriers of the larger of the largest unit and the work over
+    /// [`BOUND_LANES`].
+    pub bound: u64,
+    /// The sum over the nets of the nodes of their search box.
+    pub box_nodes: u64,
+    /// The most nodes of the box of one net.
+    pub box_nodes_max: u64,
+    /// The sum over the nets of the longer side of their box in `GCell`s.
+    pub side_sum: u64,
+    /// The longest side of the box of one net.
+    pub side_max: u64,
+}
+
+impl PhaseWork {
+    /// Adds the box of a net of the phase.
+    fn add_box(&mut self, bx: &MazeBox, layers: usize) {
+        let nodes = bx.nodes(layers);
+        let (w, h) = bx.size();
+        let side = u64::from(u32::try_from(w.max(h)).unwrap_or(u32::MAX));
+        self.nets += 1;
+        self.box_nodes += nodes;
+        self.box_nodes_max = self.box_nodes_max.max(nodes);
+        self.side_sum += side;
+        self.side_max = self.side_max.max(side);
+    }
+}
+
 /// The state after one iteration (0: the estimate).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IterStat {
@@ -184,6 +236,10 @@ pub struct IterStat {
     pub span: u64,
     /// The routes of bulk batches that were thrown away and searched again.
     pub retries: u64,
+    /// The work of the regions phases.
+    pub regions: PhaseWork,
+    /// The work of the bulk batches.
+    pub bulk: PhaseWork,
 }
 
 /// What the rip-up and reroute did.
@@ -642,6 +698,18 @@ struct PhaseOut {
     span: u64,
     /// The routes a bulk batch threw away.
     retries: u64,
+    /// The barriers of the phase.
+    rounds: u64,
+    /// See [`PhaseWork::bound`].
+    bound: u64,
+    /// The units of the barriers.
+    units: u64,
+}
+
+/// The work of a barrier on [`BOUND_LANES`] lanes at best: its largest unit `largest`, or its
+/// total `sum` over the lanes.
+fn barrier_bound(largest: u64, sum: u64) -> u64 {
+    largest.max(sum.div_ceil(BOUND_LANES))
 }
 
 /// The epoch per `GCell` and layer of the last round of a bulk batch that added to it: 4 bytes
@@ -664,6 +732,7 @@ impl Marks {
 
 /// What the units of an iteration share.
 struct MazeEnv<'a> {
+    live: &'a Live,
     ctx: &'a DpCtx<'a>,
     units: &'a MazeUnits,
     pool: &'a Mutex<Vec<MazeWork>>,
@@ -969,6 +1038,7 @@ impl PatternRouter {
         let grid = &self.p.grid;
         let cap = grid.cap();
         let nt = grid.tiles().len();
+        let take = env.live.phase("take_out");
         let old = try_map(nets, |_, &k| {
             let (mut legs, mut lengths, mut lw) =
                 (Vec::new(), NetLengths::default(), LengthWork::default());
@@ -982,13 +1052,16 @@ impl PatternRouter {
             );
             Ok((vias, touched))
         })?;
+        drop(take);
         // The tiles the routes left are made again once all of them are out: two nets may
         // share one.
+        let refresh = env.live.phase("refresh");
         for (_, touched) in &old {
             for &(l, t) in touched {
                 env.units.refresh(env.ctx, l, t);
             }
         }
+        drop(refresh);
         let mut out = PhaseOut::default();
         out.outs.push(GroupOut {
             vias_old: old.iter().map(|o| o.0).sum(),
@@ -1002,14 +1075,21 @@ impl PatternRouter {
                 let r = &rip[k as usize];
                 r.bx.nodes(nl) * (r.pins.len() as u64).saturating_sub(1).max(1)
             };
+            let search = env.live.phase("search");
             let outs = try_map_costed(&pending, work, |i, _| {
                 Ok(self.maze_unit(rip, &pending[i..=i], env, false))
             })?;
+            drop(search);
+            let _add = env.live.phase("add");
             let epoch = marks.next();
             let mut largest = 0;
+            let mut sum = 0;
             let mut left = Vec::new();
+            out.rounds += 1;
+            out.units += outs.len() as u64;
             for (o, &k) in outs.into_iter().zip(&pending) {
                 largest = largest.max(o.stats.pops);
+                sum += o.stats.pops;
                 let mut clash = false;
                 for_wire_demand(grid, &o.routed.runs, |l, t, len| {
                     #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
@@ -1045,6 +1125,7 @@ impl PatternRouter {
                 out.outs.push(o);
             }
             out.span += largest;
+            out.bound += barrier_bound(largest, sum);
             pending = left;
         }
         Ok(out)
@@ -1079,10 +1160,14 @@ impl PatternRouter {
                     Ok(self.maze_unit(rip, nets(u), env, true))
                 })?;
                 let span = outs.iter().map(|o| o.stats.pops).max().unwrap_or(0);
+                let sum = outs.iter().map(|o| o.stats.pops).sum();
                 Ok(PhaseOut {
+                    units: outs.len() as u64,
                     outs,
                     span,
                     retries: 0,
+                    rounds: 1,
+                    bound: barrier_bound(span, sum),
                 })
             }
             PhaseKind::Bulk => {
@@ -1258,6 +1343,7 @@ impl PatternRouter {
             let mut maze = MazeStats::default();
             let mut span = 0;
             let mut retries = 0;
+            let (mut regions, mut bulk) = (PhaseWork::default(), PhaseWork::default());
             {
                 let _maze = live.phase("maze");
                 let ctx = DpCtx {
@@ -1268,8 +1354,11 @@ impl PatternRouter {
                     pin_layer: self.p.pin_layer,
                     z: false,
                 };
+                let cache_phase = live.phase("cost_cache");
                 let units = units.clone().with_cache(&ctx)?;
+                drop(cache_phase);
                 let env = MazeEnv {
+                    live,
                     ctx: &ctx,
                     units: &units,
                     pool: &pool,
@@ -1295,12 +1384,35 @@ impl PatternRouter {
                         p => u64::from(p),
                     })
                     .collect();
-                let plan = schedule(&boxes, &work, sched);
+                let plan = {
+                    let _plan = live.phase("plan");
+                    schedule(&boxes, &work, sched)
+                };
                 for phase in &plan.phases {
-                    let done = self.maze_phase(&rip, &plan.order, phase, &env, &mut marks)?;
+                    let done = {
+                        let _kind = live.phase(match phase.kind {
+                            PhaseKind::Regions => "regions",
+                            PhaseKind::Bulk => "bulk",
+                        });
+                        self.maze_phase(&rip, &plan.order, phase, &env, &mut marks)?
+                    };
                     let mut pops = 0;
                     span += done.span;
                     retries += done.retries;
+                    let work_of = match phase.kind {
+                        PhaseKind::Regions => &mut regions,
+                        PhaseKind::Bulk => &mut bulk,
+                    };
+                    work_of.phases += 1;
+                    work_of.units += done.units;
+                    work_of.rounds += done.rounds;
+                    work_of.span += done.span;
+                    work_of.bound += done.bound;
+                    for u in &phase.units {
+                        for &k in &plan.order[u.0 as usize..u.1 as usize] {
+                            work_of.add_box(&rip[k as usize].bx, nl);
+                        }
+                    }
                     for o in done.outs {
                         for &(n, p) in &o.net_pops {
                             last_pops[n as usize] = u32::try_from(p).unwrap_or(u32::MAX);
@@ -1315,10 +1427,14 @@ impl PatternRouter {
                         }
                         vias = vias.saturating_sub(o.vias_old) + o.vias_new;
                         pops += o.stats.pops;
+                        work_of.pops += o.stats.pops;
                         maze.pops += o.stats.pops;
                         maze.saturated += o.stats.saturated;
                     }
-                    self.cur.check()?;
+                    {
+                        let _check = live.phase("check");
+                        self.cur.check()?;
+                    }
                     job.charge(pops)?;
                 }
             }
@@ -1330,8 +1446,12 @@ impl PatternRouter {
                     *t = t.saturating_add(1);
                 }
             }
+            let merge = live.phase("merge");
             self.maze = self.maze.merged(&mut routed);
+            drop(merge);
+            let scan = live.phase("scan");
             let (s, _) = self.scan(None)?;
+            drop(scan);
             let it_stat = IterStat {
                 refine,
                 rerouted: rip.len() as u64,
@@ -1339,6 +1459,8 @@ impl PatternRouter {
                 maze,
                 span,
                 retries,
+                regions,
+                bulk,
                 ..stat(k, &s, vias)
             };
             iterations.push(it_stat);
@@ -1346,6 +1468,7 @@ impl PatternRouter {
             send_row(env, (k, limit), &it_stat, &uses);
             let now = score(&s, vias);
             if now < best.0 {
+                let _copy = live.phase("best_copy");
                 best = (now, k, self.cur.copy(), self.maze.clone());
                 best_use = uses;
             }

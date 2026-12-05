@@ -394,7 +394,8 @@ impl PatternRouter {
     }
 
     /// [`PatternRouter::route`] that opens the phase `iteration` on `live` for every rip-up and
-    /// reroute iteration, with `rip_up` and `maze` inside it.
+    /// reroute iteration, with `rip_up`, `maze` and their parts inside it (see the phases of
+    /// `route.global`).
     ///
     /// # Errors
     /// As [`PatternRouter::estimate`].

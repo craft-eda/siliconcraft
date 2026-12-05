@@ -604,6 +604,19 @@ fn place_route_cts_and_pdn_steps_record_their_phases() {
         ["iteration", "iteration/rip_up", "iteration/maze"],
         "{groute:?}"
     );
-    assert_eq!(p.len(), 3, "{groute:?}");
+    // The parts of the maze and the serial steps between its phases nest inside the iteration;
+    // the paths are the same whatever the number of iterations.
+    assert!(
+        p.iter().all(|x| x.starts_with("iteration")) && p.len() <= 18,
+        "{groute:?}"
+    );
+    for part in [
+        "iteration/maze/cost_cache",
+        "iteration/maze/plan",
+        "iteration/merge",
+        "iteration/scan",
+    ] {
+        assert!(p.contains(&part), "{part} in {groute:?}");
+    }
     assert!(groute[0].1 >= 1 && groute[1].1 == groute[0].1 && groute[2].1 == groute[0].1);
 }
