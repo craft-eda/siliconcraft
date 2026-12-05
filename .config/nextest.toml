@@ -6,11 +6,16 @@ path = "junit.xml"
 # the default profile leaves them out, the nightly profile (`cargo nextest run --profile nightly`)
 # runs every test. Not measured: the list follows the sweeps in the source.
 [profile.default]
+# A test that hangs is killed and fails the run: it reports slow after 60 s and is terminated after
+# 10 periods (600 s; the longest test of this profile takes about 100 s).
+slow-timeout = { period = "60s", terminate-after = 10 }
 default-filter = "not (package(sc-synth) & binary(it) & test(/^(lower_arith|lower_mul)::(wide_|signed_17x17|signed_products_|eight_bit_products_)/) | package(sc-synth) & binary(it) & test(/^prefix_enum::wide_/))"
 
 [profile.nightly]
 inherits = "default"
 default-filter = "all()"
+# The long runs of the nightly profile get 20 minutes.
+slow-timeout = { period = "60s", terminate-after = 20 }
 
 # The nightly report has its own path, so the test cache reads the report of the profile it ran.
 [profile.nightly.junit]
