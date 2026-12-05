@@ -6,6 +6,9 @@
 use sc_api::command::Command as _;
 use sc_pass::HostedPipeline;
 
+use sc_cmd_timing::RemapTimingCmd;
+use sc_opt::remap::RemapTiming;
+
 use crate::clock_gate::ClockGateCmd;
 use crate::datapath::DatapathCmd;
 use crate::dft::insert::ScanCmd;
@@ -124,6 +127,16 @@ pub(crate) const SCAN: HostedPipeline = HostedPipeline {
     defaults: &[],
 };
 
+/// The default pipeline of the stage `remap` of `synthesize`.
+pub(crate) const REMAP: HostedPipeline = HostedPipeline {
+    command: "synthesize",
+    stage: "remap",
+    meta: Some(|| RemapTimingCmd.meta()),
+    passes: &[RemapTiming::META],
+    subject: netlist_codes,
+    defaults: &[],
+};
+
 /// The default pipeline of the stage `ties` of `synthesize`.
 pub(crate) const TIES: HostedPipeline = HostedPipeline {
     command: "synthesize",
@@ -145,5 +158,6 @@ pub static PIPELINES: &[HostedPipeline] = &[
     MAP,
     UNIQUIFY,
     SCAN,
+    REMAP,
     TIES,
 ];

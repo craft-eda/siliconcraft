@@ -74,12 +74,12 @@ use serde::{Deserialize, Serialize};
 
 use super::buffer::step_dbu;
 use super::drc_view::Ready;
-use super::remove_guard;
 use super::repair::apply_placed;
 use super::source::{Skip, Source};
 use sc_kernel::fail;
 use sc_opt::HierState;
 use sc_opt::buffers::{Buf, buffer_list, cells_of, sites_of};
+use sc_opt::remove_guard;
 use sc_timing::{Rules, Timing, TimingKey};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
@@ -801,8 +801,8 @@ fn body(
     };
     // The removable buffers, the keep set and the members of the trees.
     let hier0 = Hier::new(&snap0.design, libs)?;
-    let set = super::remove::candidates(&snap0, Scope::All(&Guard::default()))?;
-    let guard = remove_guard::guard(ctx, &snap0, libs, &set)?;
+    let set = sc_opt::remove::candidates_of(&snap0, Scope::All(&Guard::default()))?;
+    let guard = remove_guard::guard(&mut ctx.cx(), &snap0, libs, &set)?;
     let routed = remove::routed_nets(&snap0.design);
     let members = remove::tree_members(&hier0, &routed, &guard, &set);
     drop(set);

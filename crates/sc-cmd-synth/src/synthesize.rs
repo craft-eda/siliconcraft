@@ -1,14 +1,14 @@
 //! `synthesize`: the Word IR to a mapped, tied and buffered netlist, one default pipeline.
 //!
 //! The command is a table of stages and nothing else. A stage is a step (a function that reads
-//! the design and commits it: `remap`, `logical_trees`, `buffer`) or a body that runs hosted
+//! the design and commits it: `logical_trees`, `buffer`) or a body that runs hosted
 //! passes through `sc_pass`: `dce` (`seq_constprop`, `scorr`, `dce`), `logic_opt`,
-//! `clock_gating`, `datapath`, `uniquify`, `scan` and `ties` through `sc_pass::run_pass`, and
+//! `clock_gating`, `datapath`, `uniquify`, `scan`, `remap` and `ties` through `sc_pass::run_pass`, and
 //! `lower` and `map` through `sc_pass::run_transition`, because they change the IR (Word to
 //! Bit, Bit to netlist). The hosted passes are declared in `pipelines.rs`, and a `pipeline`
 //! key of the step names them as one text with a segment for each IR:
 //! `word(lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),
-//! netlist(uniquify,insert_ties)` (the pass `scan` is in the text only with `scan` on). A
+//! netlist(uniquify,remap_timing,insert_ties)` (the pass `scan` is in the text only with `scan` on). A
 //! pass that the text leaves out does not run, except `lower` and `techmap`, which change the
 //! IR and which the text must name. What a stage does besides its passes (the merge and the
 //! copy of the instances after `lower`, the output counts) edits the design and is the body of
@@ -37,7 +37,6 @@ use crate::dft::insert::{Inserted, ScanCmd};
 use crate::uniquify::{DesignUniquified, DesignUniquifyParams, UniquifyCmd};
 use sc_cmd_timing::{
     BufferCmd, BufferOut, BufferParams, LogicalTreesCmd, LogicalTreesParams, RemapTimingCmd,
-    RemapTimingParams,
 };
 use sc_opt::remap::RemapTimingOut;
 use sc_synth::ScanPorts;
@@ -267,7 +266,19 @@ fn run_stage(
             out.scan = Some(ScanCmd.run(ctx, ports.clone())?);
         }
         StageName::Remap => {
-            out.remap = Some(RemapTimingCmd.run(ctx, RemapTimingParams::default())?);
+            // The pipeline of the step may leave the pass out; the stage did not run then.
+            if !ctx
+                .env
+                .pipeline_plan_or(crate::pipelines::REMAP.default_plan())
+                .has(sc_opt::remap::RemapTiming::META.name)
+            {
+                ctx.env.emit(Diagnostic::new(
+                    crate::codes::SYNTHESIZE_REMAP_LEFT_OUT,
+                    "the pipeline of the step leaves out the pass `remap_timing`: the stage `remap` did not run",
+                ));
+                return Ok(());
+            }
+            out.remap = Some(sc_cmd_timing::run_remap_timing(ctx)?);
         }
         StageName::Ties => {
             out.ties = Some(InsertTiesCmd.run(ctx, InsertTiesParams::default())?);

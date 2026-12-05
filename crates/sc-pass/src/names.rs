@@ -46,9 +46,11 @@ pub const PASS_NAMES: &[&str] = &[
     "techmap",
     "uniquify",
     "scan",
+    "remap_timing",
     "insert_ties",
     // The netlist, placed.
-    "optimize",
+    "repair_design",
+    "repair_setup",
 ];
 
 /// British spellings that no pass name, knob or identifier may contain.

@@ -1,6 +1,6 @@
 //! `optimize`: the one optimisation command. It picks, for a flow stage, which passes run
 //! and in which order: design rules, setup, hold, recovery. Every optimisation stays its own
-//! pass (`sc_opt::RepairDesign`, the setup search `sc_opt::engine::Optimize`); this file is the
+//! pass (`sc_opt::RepairDesign`, the setup search `sc_opt::engine::RepairSetup`); this file is the
 //! order and the report. A phase with no pass yet is a warning (`OPT0131`), never a silent
 //! skip.
 
@@ -11,7 +11,7 @@ use sc_kernel::Ctx;
 use sc_opt::RepairDesign;
 use sc_opt::codes::{PHASE_NO_PASS, PHASES_EMPTY};
 use sc_opt::engine::drv::{Counts, DrvOutcome};
-use sc_opt::hooks::{Fault, armed};
+use sc_opt::hooks::{PhaseFault, armed};
 use sc_pass::{NoCheck, run_pass};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -193,7 +193,7 @@ fn plan(p: &OptimizeParams) -> Result<Vec<Phase>, Diagnostic> {
     }
     v.sort();
     v.dedup();
-    if armed(Fault::ReversePhases) {
+    if armed(PhaseFault::ReversePhases) {
         v.reverse();
     }
     Ok(v)

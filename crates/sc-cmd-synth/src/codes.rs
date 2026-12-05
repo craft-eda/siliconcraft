@@ -14,6 +14,9 @@ pub const SYNTHESIZE_SCAN_OFF: Code = Code::error("APP1462");
 pub const SYNTHESIZE_PORTS_WITHOUT_SCAN: Code = Code::error("APP1463");
 /// `synthesize` got `def_out` and its window runs no `buffer` stage.
 pub const SYNTHESIZE_DEF_WITHOUT_BUFFER: Code = Code::error("APP1464");
+/// The stage `remap` of `synthesize` did not run because the pipeline of the step leaves out the
+/// pass `remap_timing`.
+pub const SYNTHESIZE_REMAP_LEFT_OUT: Code = Code::note("APP1452");
 /// Tie cells were added to a placed design and are unplaced.
 pub const TIE_UNPLACED: Code = Code::note("APP0904");
 
@@ -48,6 +51,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYNTHESIZE_DEF_WITHOUT_BUFFER,
         summary: "`synthesize` got `def_out` and its window runs no `buffer` stage",
         explanation: "The parameter `def_out` names the DEF file of the trial placement that the stage `buffer` ends on. The window of the step (`buffering`, `from` and `to`) runs no `buffer` stage, so no placement is made and nothing would write the file. A file that nothing writes is refused, not ignored. Run the stage (`buffering` `full`, with a window that includes `buffer`) or drop `def_out`. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYNTHESIZE_REMAP_LEFT_OUT,
+        summary: "the pipeline of `synthesize` leaves out the pass `remap_timing`, so the stage `remap` did not run",
+        explanation: "The stage `remap` of `synthesize` runs the pass `remap_timing`. The `pipeline` of the step names the netlist passes but not `remap_timing`, so the stage ran nothing and the output has no `remap` entry. Name the pass in the pipeline to run it, or turn `opt.remap_timing.enabled` off to have it report that it is off. The design is as it was. Severity: note.",
     },
     CodeInfo {
         code: TIE_UNPLACED,

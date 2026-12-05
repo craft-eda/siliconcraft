@@ -23,7 +23,7 @@ use sc_opt::{Hier, HierDelta};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::remove_guard;
+use sc_opt::remove_guard;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(RemoveCmd));
@@ -76,18 +76,7 @@ pub struct RemovalOut {
 
 /// The marked live instances of `snap`, ascending.
 pub(super) fn inserted(snap: &Snapshot) -> Result<Vec<InstId>, Diagnostic> {
-    candidates(snap, Scope::Marked)
-}
-
-/// The live instances of `snap` that `scope` allows, ascending.
-pub(super) fn candidates(snap: &Snapshot, scope: Scope<'_>) -> Result<Vec<InstId>, Diagnostic> {
-    let d = &snap.design;
-    let Some(libs) = d.libs.as_deref() else {
-        return Ok(Vec::new());
-    };
-    let blocks: Vec<u32> = (0..d.insts.len().div_ceil(remove::BLOCK)).collect();
-    let parts = try_map(&blocks, |_, &b| Ok(remove::candidates(d, libs, b, scope)))?;
-    Ok(parts.into_iter().flatten().collect())
+    remove::candidates_of(snap, Scope::Marked)
 }
 
 /// The removal plan of `set`, trees in parallel. Under `Scope::All` every tree must be taken
@@ -200,7 +189,7 @@ pub(super) fn remove_trees_in(
         let drives = |b: InstId| {
             d.libs
                 .as_deref()
-                .and_then(|l| super::recover::nets_of(d, l, b))
+                .and_then(|l| sc_opt::edit::buffer_nets(d, l, b))
                 .is_some_and(|(_, z)| only.contains(&z))
         };
         p.kept.retain(|k| {
@@ -437,8 +426,8 @@ fn run_all(
     hier: &Hier<'_>,
     libs: &sc_db::LibSet,
 ) -> Result<RemovalOut, Diagnostic> {
-    let set = candidates(snap, Scope::All(&remove::Guard::default()))?;
-    let guard = remove_guard::guard(ctx, snap, libs, &set)?;
+    let set = remove::candidates_of(snap, Scope::All(&remove::Guard::default()))?;
+    let guard = remove_guard::guard(&mut ctx.cx(), snap, libs, &set)?;
     let marks = sc_timing::ctx::dont_touch_marks(ctx)?;
     let mut blocked = sc_opt::Blocked::default();
     let phase = ctx.env.live.phase("remove");

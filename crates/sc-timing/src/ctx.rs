@@ -5,7 +5,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs as _;
-use sc_kernel::{Backend, Ctx};
+use sc_kernel::{Backend, Ctx, Cx};
 
 use crate::{Timer, TimingKnobs, WireKnobs};
 
@@ -30,20 +30,32 @@ pub fn clock_network_timer_of(
     ctx: &mut Ctx,
     mode: Option<&str>,
 ) -> Result<crate::skew::ClockNetworkTimer, Diagnostic> {
-    ctx.env.backend("sta", &[Backend::Cpu])?;
-    let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
-    let wire = WireKnobs::from_values(&ctx.env.knobs)?;
-    let snap = ctx.db.snapshot();
-    let build = ctx.env.live.phase("build");
+    clock_network_timer_in(&mut ctx.cx(), mode)
+}
+
+/// [`clock_network_timer_of`] for code that holds the database and the environment and not the
+/// context (a pass).
+///
+/// # Errors
+/// As [`clock_network_timer`].
+pub fn clock_network_timer_in(
+    cx: &mut Cx<'_>,
+    mode: Option<&str>,
+) -> Result<crate::skew::ClockNetworkTimer, Diagnostic> {
+    cx.env.backend("sta", &[Backend::Cpu])?;
+    let knobs = TimingKnobs::from_values(&cx.env.knobs)?;
+    let wire = WireKnobs::from_values(&cx.env.knobs)?;
+    let snap = cx.db.snapshot();
+    let build = cx.env.live.phase("build");
     let (t, notes) = match mode {
         Some(m) => {
-            crate::skew::ClockNetworkTimer::new_in_mode(&snap, m, &knobs, &wire, &ctx.env.job)?
+            crate::skew::ClockNetworkTimer::new_in_mode(&snap, m, &knobs, &wire, &cx.env.job)?
         }
-        None => crate::skew::ClockNetworkTimer::new(&snap, &knobs, &wire, &ctx.env.job)?,
+        None => crate::skew::ClockNetworkTimer::new(&snap, &knobs, &wire, &cx.env.job)?,
     };
     drop(build);
     for n in notes {
-        ctx.env.emit(n);
+        cx.env.emit(n);
     }
     Ok(t)
 }

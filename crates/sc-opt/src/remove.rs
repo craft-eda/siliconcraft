@@ -187,6 +187,21 @@ impl RemovePlan {
     }
 }
 
+/// The live instances of `snap` that `scope` allows, ascending: [`candidates`] over every block
+/// of the instance table, in parallel.
+///
+/// # Errors
+/// A failed worker.
+pub fn candidates_of(snap: &sc_db::Snapshot, scope: Scope<'_>) -> Result<Vec<InstId>, Diagnostic> {
+    let d = &snap.design;
+    let Some(libs) = d.libs.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let blocks: Vec<u32> = (0..d.insts.len().div_ceil(BLOCK)).collect();
+    let parts = sc_kernel::try_map(&blocks, |_, &b| Ok(candidates(d, libs, b, scope)))?;
+    Ok(parts.into_iter().flatten().collect())
+}
+
 /// The instance rows of one block of [`candidates`]: `BLOCK` rows each.
 pub const BLOCK: u32 = 1 << 16;
 

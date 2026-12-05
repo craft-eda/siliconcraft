@@ -180,18 +180,20 @@ fn execute(
     let result = sc_kernel::run_at(1, || {
         let _opt = match fault.as_deref() {
             Some("repair_design.skip_last_move") => Some(sc_opt::hooks::arm_skip_last_move()),
-            Some("engine.wns_only") => Some(sc_opt::hooks::arm(sc_opt::hooks::Fault::WnsOnly)),
+            Some("engine.wns_only") => {
+                Some(sc_opt::hooks::arm(sc_opt::hooks::EngineFault::WnsOnly))
+            }
             Some("engine.skip_restore") => {
-                Some(sc_opt::hooks::arm(sc_opt::hooks::Fault::SkipRestore))
+                Some(sc_opt::hooks::arm(sc_opt::hooks::EngineFault::SkipRestore))
             }
             Some("engine.reverse_moves") => {
-                Some(sc_opt::hooks::arm(sc_opt::hooks::Fault::ReverseMoves))
+                Some(sc_opt::hooks::arm(sc_opt::hooks::EngineFault::ReverseMoves))
             }
             Some("engine.gasp_wns_only") => {
-                Some(sc_opt::hooks::arm(sc_opt::hooks::Fault::GaspWnsOnly))
+                Some(sc_opt::hooks::arm(sc_opt::hooks::EngineFault::GaspWnsOnly))
             }
             Some("optimize.reverse_phases") => {
-                Some(sc_opt::hooks::arm(sc_opt::hooks::Fault::ReversePhases))
+                Some(sc_opt::hooks::arm(sc_opt::hooks::PhaseFault::ReversePhases))
             }
             _ => None,
         };

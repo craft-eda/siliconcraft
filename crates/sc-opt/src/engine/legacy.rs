@@ -54,7 +54,7 @@ use super::vt::{VtMap, better_drive, vt_equiv};
 use crate::buffers::buffer_set;
 use crate::codes::{BACK_FAILED, ENDPOINT_NO_MOVE, ENDPOINT_STUCK, FIX_RATE_STOP};
 use crate::hier_state::HierState;
-use crate::hooks::{Fault, armed};
+use crate::hooks::{EngineFault, armed};
 use crate::names::Names;
 use crate::pass_placer::{Moved, PassPlacer};
 use crate::plan::ResizePlan;
@@ -85,7 +85,7 @@ fn exact_max(w: Option<i64>) -> i64 {
 #[must_use]
 pub fn better(end: i64, worst: Option<i64>, prev_end: i64, prev_worst: Option<i64>) -> bool {
     let (w, pw) = (exact_max(worst), exact_max(prev_worst));
-    if armed(Fault::WnsOnly) {
+    if armed(EngineFault::WnsOnly) {
         return w > pw;
     }
     w > pw || (w == pw && end > prev_end)
@@ -100,7 +100,8 @@ pub fn last_gasp_better(
     prev_worst: Option<i64>,
     prev_tns: i64,
 ) -> bool {
-    exact_max(worst) >= exact_max(prev_worst) && (armed(Fault::GaspWnsOnly) || tns >= prev_tns)
+    exact_max(worst) >= exact_max(prev_worst)
+        && (armed(EngineFault::GaspWnsOnly) || tns >= prev_tns)
 }
 
 /// The threshold of the fix rate after pass `iteration`: it doubles every [`LARGE_INTERVAL`].
@@ -556,7 +557,7 @@ impl<'a> Search<'a> {
         let Some(m) = self.journal.take() else {
             return Ok(());
         };
-        if armed(Fault::SkipRestore) {
+        if armed(EngineFault::SkipRestore) {
             self.pending.clear();
             self.swapped_pending.clear();
             let (t, h, pl) = (&mut self.timing, &mut self.hier, &mut self.placer);
@@ -1114,7 +1115,7 @@ impl<'a> Search<'a> {
                             out_rf: rf(rq.output),
                         };
                         let rev: Vec<MoveKind> = seq.iter().rev().copied().collect();
-                        let order: &[MoveKind] = if armed(Fault::ReverseMoves) {
+                        let order: &[MoveKind] = if armed(EngineFault::ReverseMoves) {
                             &rev
                         } else {
                             seq

@@ -2,9 +2,14 @@
 
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
+use sc_api::knob::Knobs as _;
 use sc_buffer::Sizes;
 use sc_core::id::LibCellId;
-use sc_kernel::Env;
+use sc_kernel::{Cx, Env, fail_in};
+use sc_synth::DontUse;
+
+use crate::engine::read::site_area;
+use crate::{OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, usable_buffers};
 use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::NetlistSubject;
 use sc_timing::Rules;
@@ -24,7 +29,7 @@ pub struct Outcome {
 
 /// The pass that optimises the timing of a placed netlist: the legacy setup repair, then its
 /// last gasp.
-pub struct Optimize {
+pub struct RepairSetup {
     /// The sizes of the cells.
     pub sizes: Sizes,
     /// The area of one core site in um^2.
@@ -45,13 +50,74 @@ pub struct Optimize {
     pub out: Outcome,
 }
 
-impl Optimize {
+impl RepairSetup {
+    /// The pass for the committed design of `cx` from the knobs `opt`, `opt.buffer`,
+    /// `opt.repair_timing` and `synth.dont_use`: the sizes, the buffers a split may insert, the
+    /// margin, the rules of the design-rule reads and the guard of the buffer removal (the clock
+    /// network and the objects the constraints name stay, as for `opt.remove_buffers` with every
+    /// buffer). The timer is built once for the guard.
+    ///
+    /// # Errors
+    /// The errors of the knobs, of `synth.dont_use`, of the buffer list, of the library and of
+    /// the guard.
+    pub fn from_knobs(
+        cx: &mut Cx<'_>,
+        legalize: bool,
+        label: &'static str,
+    ) -> Result<Self, Diagnostic> {
+        let ok = OptKnobs::from_values(&cx.env.knobs)?;
+        let bk = OptBufferKnobs::from_values(&cx.env.knobs)?;
+        let rk = OptRepairTimingKnobs::from_values(&cx.env.knobs)?;
+        let dont_use = match DontUse::from_knobs(&cx.env.knobs) {
+            Ok(d) => d,
+            Err(diags) => return Err(fail_in(cx.env, diags, "reading synth.dont_use")),
+        };
+        let snap = cx.db.snapshot();
+        let Some(libs) = snap.design.libs.as_deref() else {
+            return Err(Diagnostic::new(
+                sc_timing::codes::NO_LIBRARY,
+                "the design has no library set",
+            ));
+        };
+        let site = site_area(libs, ": the area of a move is counted in sites")?;
+        let buffers = match usable_buffers(libs, &ok.buffers, &dont_use) {
+            Ok(ids) => ids,
+            Err(diags) => return Err(fail_in(cx.env, diags, "choosing the buffers")),
+        };
+        let fallback = (ok.max_fanout > 0).then(|| {
+            #[allow(clippy::cast_precision_loss, reason = "a limit")]
+            let v = ok.max_fanout as f64;
+            v
+        });
+        #[allow(clippy::cast_possible_truncation, reason = "a margin in fs")]
+        let margin_fs = (rk.setup_margin * 1000.0).round() as i64;
+        let all = crate::remove::candidates_of(
+            &snap,
+            crate::remove::Scope::All(&crate::remove::Guard::default()),
+        )?;
+        let remove_guard = crate::remove_guard::guard(cx, &snap, libs, &all)?;
+        Ok(RepairSetup {
+            remove_guard,
+            sizes: Sizes::new(libs, |n| dont_use.matches(n)),
+            site_um2: site,
+            rules: Rules {
+                fanout_fallback: fallback,
+                margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
+            },
+            buffers,
+            legalize,
+            margin_fs,
+            label,
+            out: Outcome::default(),
+        })
+    }
+
     /// The description of the pass. Its check is exempt: every edit keeps the function of what
     /// it changes (a cell of the same footprint, two pins of a symmetric function, a buffer, a
     /// removed buffer, a copy of a gate), and `run.self_check` runs the independent check of
     /// the edits that add or move pins.
     pub const META: PassMeta = PassMeta::new(
-        "optimize",
+        "repair_setup",
         "Repair the setup slack of a placed netlist by the moves of the published search (unbuffer, Vt swap, size up, pin swap, buffer, clone, split), endpoint by endpoint",
         IrKind::Netlist,
     )
@@ -69,7 +135,7 @@ impl Optimize {
     });
 }
 
-impl Pass<NetlistSubject> for Optimize {
+impl Pass<NetlistSubject> for RepairSetup {
     type Evidence = ();
 
     fn meta(&self) -> PassMeta {

@@ -1,14 +1,14 @@
-# RUN: opt.repair_timing
+# RUN: netlist(repair_setup)
 sc.netlist 1
-liberty ../../libs/timing.lib
-tech_lef ../../libs/timing.tlef
+liberty ../../../../sc-cmd-timing/tests/libs/timing.lib
+tech_lef ../../../../sc-cmd-timing/tests/libs/timing.tlef
 cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
 cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
 cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
 cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
 cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
 cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
-cell_lef ../../libs/sky130_fd_sc_hd__and2_1.lef
+cell_lef ../../../../sc-cmd-timing/tests/libs/sky130_fd_sc_hd__and2_1.lef
 cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
 wire_rc 0.001 0.1
 sdc create_clock -name clk -period 0.03
@@ -48,15 +48,15 @@ module top (a, y0, y1, y2, y3, y4, y5, y6, y7);
   sky130_fd_sc_hd__inv_1 s7 (.A(w), .Y(y7));
 endmodule
 # CHECK: sc.netlist 1
-# CHECK-NEXT: liberty ../../libs/timing.lib
-# CHECK-NEXT: tech_lef ../../libs/timing.tlef
+# CHECK-NEXT: liberty ../../../../sc-cmd-timing/tests/libs/timing.lib
+# CHECK-NEXT: tech_lef ../../../../sc-cmd-timing/tests/libs/timing.tlef
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
-# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__and2_1.lef
+# CHECK-NEXT: cell_lef ../../../../sc-cmd-timing/tests/libs/sky130_fd_sc_hd__and2_1.lef
 # CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
 # CHECK-NEXT: wire_rc 0.001 0.1
 # CHECK-NEXT: sdc create_clock -name clk -period 0.03

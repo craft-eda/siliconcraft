@@ -36,6 +36,7 @@ pub mod port;
 pub mod rebuffer;
 pub mod remap;
 pub mod remove;
+pub mod remove_guard;
 pub mod rewrite;
 pub mod run;
 pub mod segment;

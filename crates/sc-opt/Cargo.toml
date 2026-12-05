@@ -34,7 +34,7 @@ schemars = "1.2.3"
 
 # The fixtures of `rewrite::tests` for the tests of `sc-app`.
 [features]
-testing = ["dep:sc-libbuild", "dep:sc-testdata"]
+testing = ["dep:sc-libbuild", "dep:sc-testdata", "sc-synth/testing"]
 
 [dev-dependencies]
 sc-io = { path = "../sc-io" }

@@ -1756,7 +1756,7 @@ fn the_design_ends_on_its_last_checkpoint() {
         prev = wns_at(r, "after");
     }
     assert_eq!(wns_after_end(&out), prev, "ends on the last checkpoint");
-    let skip = faulted(&v, &s, Some(sc_opt::hooks::Fault::SkipRestore));
+    let skip = faulted(&v, &s, Some(sc_opt::hooks::EngineFault::SkipRestore.into()));
     assert!(wns_after_end(&skip) < prev, "{}", wns_after_end(&skip));
 }
 
@@ -1814,7 +1814,11 @@ fn size_up_comes_before_the_other_moves() {
     let out = faulted(&v, &s, None);
     assert!(rows_of(&out).iter().any(|r| r["move"] == "size_up"));
     assert!(rows_of(&out).iter().any(|r| r["move"] == "split_load"));
-    let rev = faulted(&v, &s, Some(sc_opt::hooks::Fault::ReverseMoves));
+    let rev = faulted(
+        &v,
+        &s,
+        Some(sc_opt::hooks::EngineFault::ReverseMoves.into()),
+    );
     assert_ne!(out["rounds"], rev["rounds"]);
 }
 
@@ -1879,7 +1883,7 @@ fn a_side_load_that_slows_the_worst_endpoint_is_taken_back_to_the_start() {
     assert_eq!(wns_after_end(&out), wns_at(&out, "start"), "{out}");
     assert_eq!(out["end"]["setup_tns_ps"], out["start"]["setup_tns_ps"]);
     assert_eq!(out["upsized"], 0, "{out}");
-    let skip = faulted(&v, &s, Some(sc_opt::hooks::Fault::SkipRestore));
+    let skip = faulted(&v, &s, Some(sc_opt::hooks::EngineFault::SkipRestore.into()));
     assert!(wns_after_end(&skip) < wns_at(&skip, "start"), "{skip}");
 }
 
@@ -1952,7 +1956,7 @@ fn a_second_endpoint_is_repaired_while_the_worst_slack_stays() {
         f(&out["end"]["setup_tns_ps"]) > f(&out["start"]["setup_tns_ps"]),
         "{out}"
     );
-    let (wns_only, _) = run_with(Some(sc_opt::hooks::Fault::WnsOnly));
+    let (wns_only, _) = run_with(Some(sc_opt::hooks::EngineFault::WnsOnly.into()));
     assert!(
         rows_of(&wns_only)
             .iter()

@@ -1,7 +1,7 @@
 //! `opt.repair_timing`: setup repair on the committed placement by the rounds of the optimisation
 //! engine (`sc_opt::engine`, page "Optimisation engine"), and hold repair by delay buffers.
 //!
-//! The setup mode builds the pass `optimize` with the phase of the placed worst slack (resize, pin
+//! The setup mode builds the pass `repair_setup` with the phase of the placed worst slack (resize, pin
 //! swap, split), runs it on the netlist of the command and reports its rounds. A round reads the
 //! endpoints of the critical range (below `opt.repair_timing.setup_margin`, the target and the
 //! range), proposes a move at every stage of their worst paths in parallel, makes the moves that
@@ -30,11 +30,9 @@ use sc_kernel::Ctx;
 use sc_opt::area::design_area;
 use sc_opt::codes::{RESIZES_REVERTED, TIMING_UNDO};
 use sc_opt::engine::{
-    ApplyCx, Edit, Optimize, Outcome, Stop as EngineStop, Verdict, apply, fig_of,
+    ApplyCx, Edit, Outcome, RepairSetup, Stop as EngineStop, Verdict, apply, fig_of,
 };
-use sc_opt::{
-    HierDelta, Names, OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, ResizePlan, usable_buffers,
-};
+use sc_opt::{HierDelta, Names, OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, ResizePlan};
 use sc_pass::{NoCheck, run_pass};
 use sc_synth::DontUse;
 use sc_timing::SlackFigures;
@@ -53,9 +51,7 @@ use super::buffer::undo_commits;
 use super::place_changed::{ChangedPlaced, emit_moves, place_cells, require_legal, stats};
 use sc_kernel::fail;
 use sc_opt::HierState;
-use sc_opt::engine::read::site_area;
 use sc_opt::pass_placer::{Moved, manhattan};
-use sc_timing::Rules;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(RepairTimingCmd));
@@ -455,61 +451,14 @@ fn fp_of(f: SlackFigures) -> Fp {
     reason = "the options, the pass, the report and the output in order"
 )]
 /// `opt.repair_timing` in setup mode: the placed WNS phase of the engine (`sc_opt::engine`), on
-/// the committed placement. The step is the pass `optimize` on the netlist of the command.
+/// the committed placement. The step is the pass `repair_setup` on the netlist of the command.
 pub(crate) fn setup(
     ctx: &mut Ctx,
     p: &RepairTimingParams,
     label: &'static str,
 ) -> Result<RepairTimingOut, Diagnostic> {
-    let ok = OptKnobs::from_values(&ctx.env.knobs)?;
-    let bk = OptBufferKnobs::from_values(&ctx.env.knobs)?;
-    let rk = OptRepairTimingKnobs::from_values(&ctx.env.knobs)?;
-    let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
-        Ok(d) => d,
-        Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),
-    };
-    let snap0 = ctx.db.snapshot();
-    let Some(libs0) = snap0.design.libs.as_deref() else {
-        return Err(Diagnostic::new(
-            sc_timing::codes::NO_LIBRARY,
-            "the design has no library set",
-        ));
-    };
-    let site = site_area(libs0, ": the area of a move is counted in sites")?;
-    let split_ids = match usable_buffers(libs0, &ok.buffers, &dont_use) {
-        Ok(ids) => ids,
-        Err(diags) => return Err(fail(ctx, diags, "choosing the buffers")),
-    };
-    let fallback = (ok.max_fanout > 0).then(|| {
-        #[allow(clippy::cast_precision_loss, reason = "a limit")]
-        let v = ok.max_fanout as f64;
-        v
-    });
-    #[allow(clippy::cast_possible_truncation, reason = "a margin in fs")]
-    let margin_fs = (rk.setup_margin * 1000.0).round() as i64;
-    // The buffers a removal may take: the clock network and the objects the constraints name
-    // stay, as for `opt.remove_buffers` with every buffer.
-    let remove_guard = {
-        let all = crate::remove::candidates(
-            &snap0,
-            sc_opt::remove::Scope::All(&sc_opt::remove::Guard::default()),
-        )?;
-        crate::remove_guard::guard(ctx, &snap0, libs0, &all)?
-    };
-    let mut pass = Optimize {
-        remove_guard,
-        sizes: Sizes::new(libs0, |n| dont_use.matches(n)),
-        site_um2: site,
-        rules: Rules {
-            fanout_fallback: fallback,
-            margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
-        },
-        buffers: split_ids,
-        legalize: p.legalize_changed,
-        margin_fs,
-        label,
-        out: Outcome::default(),
-    };
+    let mut pass = RepairSetup::from_knobs(&mut ctx.cx(), p.legalize_changed, label)?;
+    let site = pass.site_um2;
     let env = &mut ctx.env;
     sc_synth::with_subject(&mut ctx.db, |s| run_pass(env, &mut pass, s, &NoCheck))?;
     let Outcome { report, changes } = std::mem::take(&mut pass.out);

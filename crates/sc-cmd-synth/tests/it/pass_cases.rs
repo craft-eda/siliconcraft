@@ -14,7 +14,7 @@
 //!   new variant is seen without an edit; each row of [`FAULT_ENUMS`] must read its file and give
 //!   a variant) and the rules of `narrow` and of the facts it reads, named `<group>.<variant in
 //!   snake case>`, the form of a `MUTATE:` line;
-//! - a hook is reachable when `Mutation::all()` holds a mutation of its name;
+//! - a hook is reachable when `Mutation::all()` or `sc_opt::hooks::MUTATION_NAMES` holds its name;
 //! - a fault enum that the table does not know is an error, so a new hook cannot hide.
 //!
 //! A pass fails the check when it has no case that runs, when it has no fault hook, when a hook
@@ -61,6 +61,12 @@ const GAPS: &[Gap] = &[
     Gap::NoHooks("seq_constprop"),
     Gap::NoHooks("techmap"),
     Gap::NoHooks("uniquify"),
+    // The setup search: the case of `repair_setup` has one weak driver, so no fault of the engine
+    // changes its result; a fixture with a pass to restore and two moves to order names them.
+    Gap::Unnamed("engine.gasp_wns_only"),
+    Gap::Unnamed("engine.reverse_moves"),
+    Gap::Unnamed("engine.skip_restore"),
+    Gap::Unnamed("engine.wns_only"),
     Gap::Unreachable("lower.decoder_polarity"),
     Gap::Unreachable("lower.decoder_shared_term"),
     Gap::Unreachable("lower.scan_wrong_operator"),
@@ -71,7 +77,7 @@ const GAPS: &[Gap] = &[
 /// type under `tests/passes/` of the crate is never run, so it is no case.
 const HARNESSES: &[(&str, &[&str])] = &[
     ("sc-synth", &["sw", "sb", "sn"]),
-    ("sc-opt", &["sw"]),
+    ("sc-opt", &["sw", "sn"]),
     ("sc-cmd-synth", &["sn"]),
     ("sc-cmd-timing", &["sn"]),
 ];
@@ -87,6 +93,34 @@ struct FaultEnum {
 }
 
 const FAULT_ENUMS: &[FaultEnum] = &[
+    FaultEnum {
+        name: "EditFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "repair_design",
+        prefix: "",
+        pass: "repair_design",
+    },
+    FaultEnum {
+        name: "DrvFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "drv",
+        prefix: "",
+        pass: "repair_design",
+    },
+    FaultEnum {
+        name: "EngineFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "engine",
+        prefix: "",
+        pass: "repair_setup",
+    },
+    FaultEnum {
+        name: "RemapFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "remap",
+        prefix: "",
+        pass: "remap_timing",
+    },
     FaultEnum {
         name: "ControlFault",
         file: "crates/sc-synth/src/ff_extract.rs",
@@ -195,13 +229,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
 ];
 
 /// The enums named `*Fault` or `*Mutation` that are no fault hook of a pass: `Mutation` of the
-/// host names the hooks above by string, and `Fault` of `sc-opt` holds the faults of the setup
-/// repair, a command that is no pass; its tests arm them (`opt_repair_timing`). `TdmFault` is the
+/// host names the hooks above by string, and `Fault` of `sc-opt` is the union of the fault enums of its passes and `PhaseFault` the
+/// order of the phases of `optimize`, a command that is no pass. `TdmFault` is the
 /// fault of the arrival-driven counter tree, library code that no pass calls yet: its tests call
 /// `plan` and `apply` (`tree_row::tests`), and the row of `FAULT_ENUMS` and the `MUTATE:` case
 /// come with the pass that rebuilds a sum region. `ProfileFault` is the same for the final adder
 /// built from an arrival profile (`prefix_profile`; its tests are `tests/it/prefix_profile.rs`).
-const NOT_HOOKS: &[&str] = &["Mutation", "Fault", "TdmFault", "ProfileFault"];
+const NOT_HOOKS: &[&str] = &["Mutation", "Fault", "PhaseFault", "TdmFault", "ProfileFault"];
 
 /// The crates whose source is read for fault enums.
 const PASS_CRATES: &[&str] = &["sc-synth", "sc-word", "sc-opt", "sc-cmd-synth"];
@@ -438,6 +472,7 @@ fn registered() -> BTreeSet<String> {
         NETLIST_PASSES,
         TECHMAP_PASSES,
         sc_cmd_synth::host::NETLIST_PASSES,
+        sc_opt::host::NETLIST_PASSES,
     ];
     lists.extend(PIPELINES.iter().map(|p| p.passes));
     lists
@@ -495,7 +530,12 @@ fn read_tree() -> Tree {
             });
         }
     }
-    let reachable: BTreeSet<String> = Mutation::all().iter().map(Mutation::name).collect();
+    let mut reachable: BTreeSet<String> = Mutation::all().iter().map(Mutation::name).collect();
+    reachable.extend(
+        sc_opt::hooks::MUTATION_NAMES
+            .iter()
+            .map(|n| (*n).to_owned()),
+    );
     for row in FAULT_ENUMS {
         let text = std::fs::read_to_string(root.join(row.file)).unwrap_or_default();
         for v in variants_of(&text, row.name) {

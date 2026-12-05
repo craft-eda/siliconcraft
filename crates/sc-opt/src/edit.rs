@@ -12,7 +12,7 @@ use sc_core::geom::Point;
 use sc_core::id::{InstId, NetId};
 use sc_db::dont_touch::DontTouch;
 use sc_db::library::{FnVar, Function, Master, PinDirection};
-use sc_db::{InstOrigin, LibSet, MasterRef, PortDir, Txn};
+use sc_db::{Design, InstOrigin, LibSet, MasterRef, PortDir, Txn};
 use sc_synth::is_buffer;
 
 use crate::codes::{BAD_PLAN, DONT_TOUCH_EDIT, PLAN_NOT_A_BUFFER};
@@ -237,4 +237,27 @@ pub fn apply(
         out.resized += 1;
     }
     Ok(out)
+}
+
+/// The input and output net of buffer `b`, by its Liberty function.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a and z are the input and output net, b the buffer, c its cell, d the design"
+)]
+#[must_use]
+pub fn buffer_nets(d: &Design, libs: &LibSet, b: InstId) -> Option<(NetId, NetId)> {
+    let MasterRef::LibCell(c) = *d.insts.master.get(b.raw()) else {
+        return None;
+    };
+    let (input, output) = buffer_pins(libs.master(c))?;
+    let (mut a, mut z) = (None, None);
+    for p in d.pins_of(b) {
+        let name = sc_core::names::NameLookup::name(d, *d.pins.port.get(p.raw()));
+        if name == input {
+            a = *d.pins.net.get(p.raw());
+        } else if name == output {
+            z = *d.pins.net.get(p.raw());
+        }
+    }
+    Some((a?, z?))
 }

@@ -1045,7 +1045,7 @@ fn run_body(
     // way to a tree.
     match inserted(&snap1) {
         Ok(m) => st.created.extend(m.into_iter().filter(|&b| {
-            super::recover::nets_of(&snap1.design, libs, b)
+            sc_opt::edit::buffer_nets(&snap1.design, libs, b)
                 .is_none_or(|(_, z)| !violating.contains(&z))
         })),
         Err(e) => return Err(undo_commits(ctx, commits, e)),

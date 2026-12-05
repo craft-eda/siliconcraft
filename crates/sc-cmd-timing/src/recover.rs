@@ -28,9 +28,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, NetId};
-use sc_db::{Design, LibSet, MasterRef, PlacementView, Snapshot};
+use sc_db::{Design, LibSet, PlacementView, Snapshot};
 use sc_kernel::{Ctx, try_map};
-use sc_opt::{Hier, buffer_pins};
+use sc_opt::Hier;
 use sc_timing::drc::DrcReady;
 use sc_timing::drc::{DrcIndex, NetKind, SinkLimit};
 use sc_timing::{El, Rf, Rules, Scenario, Timer};
@@ -84,28 +84,6 @@ struct Cand {
     watch: Vec<NetId>,
 }
 
-/// The input and output net of buffer `b`, by its Liberty function.
-#[allow(
-    clippy::many_single_char_names,
-    reason = "a and z are the input and output net, b the buffer, c its cell, d the design"
-)]
-pub(super) fn nets_of(d: &Design, libs: &LibSet, b: InstId) -> Option<(NetId, NetId)> {
-    let MasterRef::LibCell(c) = *d.insts.master.get(b.raw()) else {
-        return None;
-    };
-    let (input, output) = buffer_pins(libs.master(c))?;
-    let (mut a, mut z) = (None, None);
-    for p in d.pins_of(b) {
-        let name = sc_core::names::NameLookup::name(d, *d.pins.port.get(p.raw()));
-        if name == input {
-            a = *d.pins.net.get(p.raw());
-        } else if name == output {
-            z = *d.pins.net.get(p.raw());
-        }
-    }
-    Some((a?, z?))
-}
-
 /// The smallest transition limit of the sinks of `nl`.
 fn sink_transition(sinks: &[SinkLimit]) -> f64 {
     sinks
@@ -129,7 +107,7 @@ fn candidate(
     gain: f64,
     b: InstId,
 ) -> Result<Option<Cand>, Diagnostic> {
-    let Some((input, output)) = nets_of(d, libs, b) else {
+    let Some((input, output)) = sc_opt::edit::buffer_nets(d, libs, b) else {
         return Ok(None);
     };
     let (Some(fi), Some(fo)) = (tm.flat_net(input), tm.flat_net(output)) else {

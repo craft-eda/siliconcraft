@@ -32,6 +32,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::{Code, Diagnostic};
+use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_api::progress::{Kind, remap_timing_iter};
 use sc_bit::{BIT, BitIr};
@@ -39,8 +40,10 @@ use sc_buffer::Sizes;
 use sc_check::CheckKnobs;
 use sc_core::id::{InstId, LibCellId};
 use sc_db::MasterRef;
-use sc_kernel::{Analyses, Cx, Job, fail_in};
+use sc_kernel::{Analyses, Cx, Env, Job, fail_in};
+use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_sat::SatKnobs;
+use sc_synth::NetlistSubject;
 use sc_synth::rewrite::{
     EngineState, Flow, Next, NoopWhy, RemapGenerator, RoundEdit, RoundError, RoundHooks, Rounds,
     ScopeReport, Selector, Verdict, fixed_names,
@@ -346,6 +349,72 @@ pub fn run(cx: &mut Cx<'_>, an: &mut Analyses) -> Result<RemapTimingOut, Diagnos
             }
             Err(e)
         }
+    }
+}
+
+/// The pass that remaps the critical region of a mapped netlist against the timer, round by
+/// round (see the module doc): `run` on the netlist of the subject, the figures in `out`.
+#[derive(Debug, Default)]
+pub struct RemapTiming {
+    /// What the last run did. Before a run, and after a failed one, `None`.
+    pub out: Option<RemapTimingOut>,
+}
+
+impl RemapTiming {
+    /// The description of the pass. Its check is exempt: each region is read again after its
+    /// splice and compared with the one before it by simulation (`SYN0429`), the self-check of
+    /// the pass.
+    pub const META: PassMeta = PassMeta::new(
+        "remap_timing",
+        "Remap the critical region of a mapped netlist under the gain model and size the cells it touched, round by round, before placement",
+        IrKind::Netlist,
+    )
+    .with_parts(&[Fact::Netlist], &[Fact::Netlist])
+    .with_knobs(&[
+        "opt.remap_timing",
+        "map",
+        "synth",
+        "run.self_check",
+        "timing",
+        "wire",
+        "check",
+        "sat",
+        "kernel.backend.sta",
+    ])
+    .with_codes(&[
+        "OPT0080", "OPT0081", "OPT0082", "OPT0083", "OPT0084", "OPT0085", "OPT0086", "OPT0087",
+        "SYN0429", "SYN0432", "SYN0433", "SYN0461", "SYN0465",
+    ])
+    .with_phases(&["remap"])
+    .with_facts(
+        &[Fact::Library, Fact::Netlist, Fact::Constraints],
+        &[],
+        &[],
+    )
+    .with_check(CheckKind::Exempt {
+        reason: "each region is read again after its splice and compared with the one before it by simulation",
+    });
+}
+
+impl Pass<NetlistSubject> for RemapTiming {
+    type Evidence = ();
+
+    fn meta(&self) -> PassMeta {
+        Self::META
+    }
+
+    fn run(&mut self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
+        self.out = None;
+        let mut an = sc_kernel::take(env);
+        let r = run(
+            &mut Cx {
+                db: subject.db_mut(),
+                env,
+            },
+            &mut an,
+        );
+        self.out = Some(sc_kernel::put_back(env, an, r)?);
+        Ok(())
     }
 }
 

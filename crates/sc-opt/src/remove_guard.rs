@@ -1,5 +1,5 @@
 //! What `opt.remove_buffers` with `scope = "all"` keeps besides the netlist rules: the nets of
-//! the clock network and the objects the stored constraints name ([`sc_opt::remove::Guard`]).
+//! the clock network and the objects the stored constraints name ([`crate::remove::Guard`]).
 //!
 //! The clock nets come from the clock network timer (`sc_timing::ctx::clock_network_timer`: the build of
 //! the timer and its clock pre-pass, no data pass), the one place that finds the clock network
@@ -19,13 +19,13 @@
 
 use std::collections::BTreeMap;
 
+use crate::codes::QUERY_UNSUPPORTED;
+use crate::remove::{Guard, Named};
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, NetId};
 use sc_db::constraints::SrcSpan;
 use sc_db::{LibSet, Snapshot};
-use sc_kernel::Ctx;
-use sc_opt::codes::QUERY_UNSUPPORTED;
-use sc_opt::remove::{Guard, Named};
+use sc_kernel::Cx;
 use sc_timing::source::{ObjRef, SrcPin, TimingSource};
 
 /// The place of a command: the file and the line, with one newline table per file.
@@ -68,8 +68,8 @@ impl<'a> Lines<'a> {
 ///
 /// # Errors
 /// The errors of the timer; `OPT0116` for a query it cannot resolve.
-pub(super) fn guard(
-    ctx: &mut Ctx,
+pub fn guard(
+    cx: &mut Cx<'_>,
     snap: &Snapshot,
     libs: &LibSet,
     set: &[InstId],
@@ -77,7 +77,7 @@ pub(super) fn guard(
     let d = &snap.design;
     let mut g = Guard::default();
     // The clock nets: the net of every pin of a candidate that is a member of the network.
-    let t = sc_timing::ctx::clock_network_timer(ctx).map_err(|e| {
+    let t = sc_timing::ctx::clock_network_timer_in(cx, None).map_err(|e| {
         // The timer reads the constraints first: a query it cannot resolve leaves open which
         // buffers the constraints name. Errors of the clock network pass through.
         const QUERY_CODES: [&str; 6] = [
@@ -123,7 +123,7 @@ pub(super) fn guard(
     })?;
     drop(t);
     // The flat names of the candidates and of the nets they drive.
-    let src = sc_timing::source::netlist::NetlistSource::new_with_job(snap, &ctx.env.job)?;
+    let src = sc_timing::source::netlist::NetlistSource::new_with_job(snap, &cx.env.job)?;
     let objects = src.objects();
     let flat = TimingSource::names(&src);
     let mut inst_by_name: BTreeMap<String, InstId> = BTreeMap::new();
@@ -135,7 +135,7 @@ pub(super) fn guard(
                 inst_by_name.insert(inst.to_owned(), i);
             }
         }
-        if let Some((_, z)) = super::recover::nets_of(d, libs, i) {
+        if let Some((_, z)) = crate::edit::buffer_nets(d, libs, i) {
             net_by_name.insert(flat.net(z.raw()), z);
         }
     }

@@ -59,7 +59,7 @@ use super::read::Basis;
 use crate::buffers::{Buf, buffer_set, usable_buffers};
 use crate::codes::{DRV_LIMIT_BELOW_BUFFER, DRV_NO_PROGRESS, DRV_SUMMARY};
 use crate::hier_state::HierState;
-use crate::hooks::{Fault, armed};
+use crate::hooks::{DrvFault, armed};
 use crate::knobs::{OptBufferKnobs, OptKnobs, OptRepairDesignKnobs};
 use crate::names::Names;
 use crate::pass_placer::PassPlacer;
@@ -322,22 +322,22 @@ impl<'a> Drv<'a> {
             pass,
             check,
             faults: DrvFaults {
-                no_clamp: armed(Fault::NoClamp),
-                tristate_tree: armed(Fault::TristateTree),
-                port_no_floor: armed(Fault::PortNoFloor),
-                no_requeue: armed(Fault::NoRequeue),
-                no_dedupe: armed(Fault::NoDedupe),
-                resize_largest: armed(Fault::ResizeLargest),
-                no_slew_cap: armed(Fault::NoSlewCap),
-                fixed_shape: armed(Fault::FixedShape),
-                region_flat: armed(Fault::RegionFlat),
+                no_clamp: armed(DrvFault::NoClamp),
+                tristate_tree: armed(DrvFault::TristateTree),
+                port_no_floor: armed(DrvFault::PortNoFloor),
+                no_requeue: armed(DrvFault::NoRequeue),
+                no_dedupe: armed(DrvFault::NoDedupe),
+                resize_largest: armed(DrvFault::ResizeLargest),
+                no_slew_cap: armed(DrvFault::NoSlewCap),
+                fixed_shape: armed(DrvFault::FixedShape),
+                region_flat: armed(DrvFault::RegionFlat),
                 cross: crate::engine::cross::Faults {
-                    no_reuse: armed(Fault::CrossNoReuse),
-                    reuse_any: armed(Fault::CrossReuseAny),
+                    no_reuse: armed(DrvFault::CrossNoReuse),
+                    reuse_any: armed(DrvFault::CrossReuseAny),
                 },
                 walk: wire::Faults {
-                    junction_other: armed(Fault::JunctionOther),
-                    no_length_margin: armed(Fault::NoLengthMargin),
+                    junction_other: armed(DrvFault::JunctionOther),
+                    no_length_margin: armed(DrvFault::NoLengthMargin),
                 },
             },
             out: DrvOutcome::default(),
@@ -828,7 +828,7 @@ impl Pass<NetlistSubject> for RepairDesign {
 
     fn run(&mut self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
         self.out = DrvOutcome::default();
-        if self.backstop && armed(Fault::NoBackstop) {
+        if self.backstop && armed(DrvFault::NoBackstop) {
             self.rules.fanout_fallback = None;
         }
         let check = sc_synth::self_check_on(&env.knobs)?;

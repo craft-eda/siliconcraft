@@ -139,7 +139,10 @@ fn netlist(c: &Ctx) -> String {
 
 /// The events of the commands so far: diagnostics and metrics in their step order.
 fn events(c: &mut Ctx) -> String {
-    let (diags, metrics) = c.env.events.take_sorted();
+    let (diags, mut metrics) = c.env.events.take_sorted();
+    // The runner records the size and work of a pass (`synth.remap_timing.*`); the digests are of
+    // the rounds, which record no metric of their own.
+    metrics.retain(|m| !m.name.starts_with("synth.remap_timing."));
     format!("{diags:?}\n{metrics:?}\n")
 }
 

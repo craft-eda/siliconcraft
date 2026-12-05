@@ -7,11 +7,16 @@
 #[cfg(feature = "testing")]
 use std::cell::Cell;
 
-/// A fault of the edit or of the engine.
+/// A fault of `apply` (pass `repair_design`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fault {
+pub enum EditFault {
     /// `apply` leaves out the last pin move of each plan (`repair_design.skip_last_move`).
     SkipLastMove,
+}
+
+/// A fault of the setup search (pass `repair_setup`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineFault {
     /// A pass is judged by the worst slack alone (`engine.wns_only`).
     WnsOnly,
     /// A restore does not go back to the checkpoint (`engine.skip_restore`).
@@ -20,6 +25,11 @@ pub enum Fault {
     ReverseMoves,
     /// A last-gasp pass is judged by the worst slack alone (`engine.gasp_wns_only`).
     GaspWnsOnly,
+}
+
+/// A fault of the design-rule repair (pass `repair_design`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrvFault {
     /// The design-rule repair reads the violating input slews as they are, not clamped to the
     /// limit of their pin (`drv.no_clamp`).
     NoClamp,
@@ -58,14 +68,67 @@ pub enum Fault {
     /// Every key of a flat net that several keys of the work name plans it
     /// (`drv.no_dedupe`).
     NoDedupe,
+}
+
+/// A fault of the order of the phases of the command `optimize`, which is no pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhaseFault {
     /// `optimize` runs its phases in the reverse order (`optimize.reverse_phases`).
     ReversePhases,
+}
+
+/// A fault of the critical remap (pass `remap_timing`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemapFault {
+    /// Every splice of a region is corrupted, so the check of the region must fail
+    /// (`remap.corrupt_splices`).
+    CorruptSplices,
+}
+
+/// A fault of the edit or of the engine, whichever pass it belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// A fault of `apply`.
+    Edit(EditFault),
+    /// A fault of the setup search.
+    Engine(EngineFault),
+    /// A fault of the design-rule repair.
+    Drv(DrvFault),
+    /// A fault of the order of the phases.
+    Phase(PhaseFault),
+}
+
+impl From<EditFault> for Fault {
+    fn from(f: EditFault) -> Fault {
+        Fault::Edit(f)
+    }
+}
+impl From<EngineFault> for Fault {
+    fn from(f: EngineFault) -> Fault {
+        Fault::Engine(f)
+    }
+}
+impl From<DrvFault> for Fault {
+    fn from(f: DrvFault) -> Fault {
+        Fault::Drv(f)
+    }
+}
+impl From<PhaseFault> for Fault {
+    fn from(f: PhaseFault) -> Fault {
+        Fault::Phase(f)
+    }
 }
 
 #[cfg(feature = "testing")]
 impl Fault {
     const fn bit(self) -> u32 {
-        1 << self as u8
+        // One bit for each variant of the four enums, in the order of their declaration.
+        1 << match self {
+            Fault::Edit(f) => f as u8,
+            Fault::Engine(f) => 1 + f as u8,
+            Fault::Drv(f) => 5 + f as u8,
+            Fault::Phase(f) => 24 + f as u8,
+        }
     }
 }
 
@@ -76,10 +139,10 @@ thread_local! {
 
 /// Whether the fault `f` is armed on this thread.
 #[must_use]
-pub fn armed(f: Fault) -> bool {
+pub fn armed(f: impl Into<Fault>) -> bool {
     #[cfg(feature = "testing")]
     {
-        FAULTS.with(Cell::get) & f.bit() != 0
+        FAULTS.with(Cell::get) & f.into().bit() != 0
     }
     #[cfg(not(feature = "testing"))]
     {
@@ -92,7 +155,7 @@ pub fn armed(f: Fault) -> bool {
 /// the net of the old driver while its buffer is in the netlist.
 #[must_use]
 pub fn skip_last_move() -> bool {
-    armed(Fault::SkipLastMove)
+    armed(EditFault::SkipLastMove)
 }
 
 /// The faults of a thread as they were before a test armed one; dropping it puts them back.
@@ -111,14 +174,47 @@ impl Drop for Armed {
 
 /// Arms `f` on this thread until the guard drops.
 #[cfg(feature = "testing")]
-pub fn arm(f: Fault) -> Armed {
+pub fn arm(f: impl Into<Fault>) -> Armed {
     Armed {
-        before: FAULTS.with(|s| s.replace(s.get() | f.bit())),
+        before: FAULTS.with(|s| s.replace(s.get() | f.into().bit())),
     }
 }
 
 /// `apply` leaves out the last pin move of each plan (the self-check of the edit must fail).
 #[cfg(feature = "testing")]
 pub fn arm_skip_last_move() -> Armed {
-    arm(Fault::SkipLastMove)
+    arm(EditFault::SkipLastMove)
 }
+
+/// Arms `f` on this thread until the guard drops: the remap rounds corrupt their splices.
+#[cfg(feature = "testing")]
+pub fn arm_remap(f: RemapFault) -> sc_synth::rewrite::Armed {
+    match f {
+        RemapFault::CorruptSplices => sc_synth::rewrite::Hooks::corrupt_splices(),
+    }
+}
+
+/// The `MUTATE:` names of the faults of this crate, which the case host of `tests/support`
+/// arms: the group of the enum and the variant in snake case.
+pub const MUTATION_NAMES: &[&str] = &[
+    "repair_design.skip_last_move",
+    "engine.wns_only",
+    "engine.skip_restore",
+    "engine.reverse_moves",
+    "engine.gasp_wns_only",
+    "drv.no_clamp",
+    "drv.resize_largest",
+    "drv.no_slew_cap",
+    "drv.fixed_shape",
+    "drv.junction_other",
+    "drv.region_flat",
+    "drv.no_length_margin",
+    "drv.tristate_tree",
+    "drv.port_no_floor",
+    "drv.no_backstop",
+    "drv.no_requeue",
+    "drv.cross_no_reuse",
+    "drv.cross_reuse_any",
+    "drv.no_dedupe",
+    "remap.corrupt_splices",
+];

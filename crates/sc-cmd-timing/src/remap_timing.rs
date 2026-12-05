@@ -1,14 +1,16 @@
 //! `opt.remap_timing`: step 2 of the synthesis flow, the round loop of the critical remap
 //! (Singh et al. 1988: remap the epsilon-critical region and judge the whole round).
 //!
-//! The command shell: the rounds, the area remap and the recovery are `sc_opt::remap`. The
+//! The command shell: the rounds, the area remap and the recovery are the pass
+//! `sc_opt::remap::RemapTiming`, run through the runner. The
 //! timer is `sc_timing::Timing` in the gain regime (no wire, no buffered-net model).
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
-use sc_opt::remap::RemapTimingOut;
+use sc_opt::remap::{RemapTiming, RemapTimingOut};
+use sc_pass::{NoCheck, run_pass};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -23,6 +25,23 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 pub struct RemapTimingParams {}
 
 pub struct RemapTimingCmd;
+
+/// Runs the pass `remap_timing` on the netlist of `ctx` through the runner: the body of the
+/// stage `remap` of `synthesize` and of the command.
+///
+/// # Errors
+/// The errors of the rounds; the design is as it was.
+pub fn run_pass_on(ctx: &mut Ctx) -> Result<RemapTimingOut, Diagnostic> {
+    let mut pass = RemapTiming::default();
+    let env = &mut ctx.env;
+    sc_synth::with_subject(&mut ctx.db, |s| run_pass(env, &mut pass, s, &NoCheck))?;
+    pass.out.ok_or_else(|| {
+        Diagnostic::new(
+            sc_kernel::codes::SILENT_FAILURE,
+            "the pass remap_timing ended without a result",
+        )
+    })
+}
 
 impl Command<Ctx> for RemapTimingCmd {
     type Params = RemapTimingParams;
@@ -105,8 +124,6 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, _: RemapTimingParams) -> Result<RemapTimingOut, Diagnostic> {
-        let mut an = sc_kernel::take(&mut ctx.env);
-        let r = sc_opt::remap::run(&mut ctx.cx(), &mut an);
-        sc_kernel::put_back(&mut ctx.env, an, r)
+        run_pass_on(ctx)
     }
 }

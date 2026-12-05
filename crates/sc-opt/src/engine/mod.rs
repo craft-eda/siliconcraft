@@ -6,7 +6,7 @@
 //! - `apply`: the only writer of the engine.
 //! - `legacy`: [`Search`], the endpoint search with its journal, and the rules it judges by.
 //! - `report`: [`StepReport`].
-//! - `pass`: [`Optimize`], the step as a pass on a netlist.
+//! - `pass`: [`RepairSetup`], the step as a pass on a netlist.
 
 pub mod apply;
 pub mod bufsel;
@@ -30,5 +30,5 @@ pub use apply::{Applied, ApplyCx, apply, free};
 pub use family::Edit;
 pub use legacy::{Changes, Search, SearchCfg, better, fig_of, last_gasp_better};
 pub use moves::{LAST_GASP, LEGACY, MoveKind};
-pub use pass::{Optimize, Outcome};
+pub use pass::{Outcome, RepairSetup};
 pub use report::{Fig, LeftOut, MoveCount, PassRow, Phase, StepReport, Stop, Verdict};

@@ -1374,7 +1374,7 @@ need = "Move-based sizing with cost and rollback"
 reference = "rsz repair_timing (sizeup, vt swap; global sizing phase by Lagrangian relaxation with batched evaluation)"
 status = "in-progress"
 issues = [77, 93, 1578]
-note = "`optimize` runs this setup search as its `setup` phase. `opt.repair_timing` sizes a driver on the worst path up to the weakest stronger and faster cell of its footprint within 4 times its area and leakage, gives a driver the cell of a stronger buffer or inverter in front of it, swaps a driver to the fastest cell of another threshold-voltage class (classes from the implant layers of the cell) that weakens no output, and swaps the cells of the cones of the worst endpoints to that class in one batch at the end. The global sizing phase by Lagrangian relaxation is not built."
+note = "`optimize` runs this setup search as its `setup` phase, and the search is the pass `repair_setup` of a netlist pipeline too, which `pass.run` runs on a netlist text with placement and constraints. `opt.repair_timing` sizes a driver on the worst path up to the weakest stronger and faster cell of its footprint within 4 times its area and leakage, gives a driver the cell of a stronger buffer or inverter in front of it, swaps a driver to the fastest cell of another threshold-voltage class (classes from the implant layers of the cell) that weakens no output, and swaps the cells of the cones of the worst endpoints to that class in one batch at the end. The global sizing phase by Lagrangian relaxation is not built."
 
 [[capability]]
 guide = "placement/buffering-and-repair#buffering"
@@ -2701,7 +2701,7 @@ reference = "none"
 status = "done"
 issues = [300]
 own = true
-note = "`map` stage with `map.scope = critical` or `noncritical` remaps the gates picked by slack of the timer view plus a halo of fan-in gates, in place on the netlist as it is."
+note = "`map` stage with `map.scope = critical` or `noncritical` remaps the gates picked by slack of the timer view plus a halo of fan-in gates, in place on the netlist as it is. The pass `remap_timing` runs the same rounds on the netlist before placement, as the stage `remap` of `synthesize` and from `pass.run` on a netlist text."
 
 [[capability]]
 guide = "synthesis/mapping#relaxing-constraints"

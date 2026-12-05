@@ -3,7 +3,7 @@ title: Optimisation engine
 description: The legacy setup search of the placed timing repair, its endpoint loop, its journal, its moves and its serial and parallel parts.
 ---
 
-The placed setup repair of `opt.repair_timing` is the legacy setup search of the published resizer [@openroad-rsz-setup-code], on the journal of the kernel. The choice rules are the published ones; the engine adds none. The search is `sc_opt::engine::Search` (`legacy.rs`), the moves are `moves.rs`, the only writer is `apply.rs`, and the step is the pass `optimize` (`Optimize`) on a placed netlist.
+The placed setup repair of `opt.repair_timing` is the legacy setup search of the published resizer [@openroad-rsz-setup-code], on the journal of the kernel. The choice rules are the published ones; the engine adds none. The search is `sc_opt::engine::Search` (`legacy.rs`), the moves are `moves.rs`, the only writer is `apply.rs`, and the step is the pass `repair_setup` (`RepairSetup`) on a placed netlist.
 
 ## Decision
 

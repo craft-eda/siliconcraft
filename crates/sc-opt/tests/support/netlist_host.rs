@@ -19,7 +19,7 @@ use sc_kernel::Ctx;
 use sc_libbuild::netlist_text::NetlistText;
 use sc_lit::{Case, Failure, Outcome};
 use sc_opt::RepairDesign;
-use sc_opt::hooks::{Fault, arm};
+use sc_opt::hooks::{DrvFault, EditFault, EngineFault, Fault, RemapFault, arm, arm_remap};
 use sc_pass::{NoCheck, run_pass};
 
 #[path = "../../../sc-cmd-timing/tests/passes_support/function.rs"]
@@ -69,22 +69,30 @@ fn knob_value(name: &str, default: &KnobValue, text: &str) -> Result<KnobValue, 
     })
 }
 
+/// The `MUTATE:` name of the fault of the remap rounds, which `arm_remap` arms.
+const REMAP_FAULT: &str = "remap.corrupt_splices";
+
 fn fault_of(name: &str) -> Result<Fault, Failure> {
     Ok(match name {
-        "drv.no_clamp" => Fault::NoClamp,
-        "drv.resize_largest" => Fault::ResizeLargest,
-        "drv.no_slew_cap" => Fault::NoSlewCap,
-        "drv.fixed_shape" => Fault::FixedShape,
-        "drv.junction_other" => Fault::JunctionOther,
-        "drv.region_flat" => Fault::RegionFlat,
-        "drv.no_length_margin" => Fault::NoLengthMargin,
-        "drv.tristate_tree" => Fault::TristateTree,
-        "drv.port_no_floor" => Fault::PortNoFloor,
-        "drv.no_backstop" => Fault::NoBackstop,
-        "drv.no_requeue" => Fault::NoRequeue,
-        "drv.no_dedupe" => Fault::NoDedupe,
-        "drv.cross_no_reuse" => Fault::CrossNoReuse,
-        "drv.cross_reuse_any" => Fault::CrossReuseAny,
+        "repair_design.skip_last_move" => EditFault::SkipLastMove.into(),
+        "engine.wns_only" => EngineFault::WnsOnly.into(),
+        "engine.skip_restore" => EngineFault::SkipRestore.into(),
+        "engine.reverse_moves" => EngineFault::ReverseMoves.into(),
+        "engine.gasp_wns_only" => EngineFault::GaspWnsOnly.into(),
+        "drv.no_clamp" => DrvFault::NoClamp.into(),
+        "drv.resize_largest" => DrvFault::ResizeLargest.into(),
+        "drv.no_slew_cap" => DrvFault::NoSlewCap.into(),
+        "drv.fixed_shape" => DrvFault::FixedShape.into(),
+        "drv.junction_other" => DrvFault::JunctionOther.into(),
+        "drv.region_flat" => DrvFault::RegionFlat.into(),
+        "drv.no_length_margin" => DrvFault::NoLengthMargin.into(),
+        "drv.tristate_tree" => DrvFault::TristateTree.into(),
+        "drv.port_no_floor" => DrvFault::PortNoFloor.into(),
+        "drv.no_backstop" => DrvFault::NoBackstop.into(),
+        "drv.no_requeue" => DrvFault::NoRequeue.into(),
+        "drv.no_dedupe" => DrvFault::NoDedupe.into(),
+        "drv.cross_no_reuse" => DrvFault::CrossNoReuse.into(),
+        "drv.cross_reuse_any" => DrvFault::CrossReuseAny.into(),
         _ => return Err(bad_request(format!("no fault `{name}`"))),
     })
 }
@@ -95,6 +103,7 @@ fn execute(
     run: &str,
     text: &mut NetlistText,
     fault: Option<Fault>,
+    remap_fault: bool,
 ) -> Result<Vec<Diagnostic>, Failure> {
     if run.trim_start().starts_with("netlist(") {
         // A pipeline, as `pass.run` runs it: `sc_opt::host::run_netlist` with the options of the
@@ -102,6 +111,7 @@ fn execute(
         let rc = text.wire_rc();
         let r = sc_kernel::run_at(1, || {
             let _armed = fault.map(arm);
+            let _remap = remap_fault.then(|| arm_remap(RemapFault::CorruptSplices));
             sc_opt::host::run_netlist(text.db_mut(), run.trim(), rc)
         })
         .map_err(|d| failure(&d))?;
@@ -191,7 +201,11 @@ pub(crate) fn run_netlist(
     case: &Case,
     fault: Option<&str>,
 ) -> Result<Outcome, Failure> {
-    let fault = fault.map(fault_of).transpose()?;
+    let remap_fault = fault == Some(REMAP_FAULT);
+    let fault = fault
+        .filter(|f| *f != REMAP_FAULT)
+        .map(fault_of)
+        .transpose()?;
     let read = || {
         NetlistText::read(&case.input, path, base).map_err(|ds| {
             ds.iter()
@@ -201,7 +215,7 @@ pub(crate) fn run_netlist(
     };
     let before = read()?;
     let mut text = read()?;
-    let diags = execute(&case.run, &mut text, fault)?;
+    let diags = execute(&case.run, &mut text, fault, remap_fault)?;
     let mut printed = text.print().map_err(|d| failure(&d))?;
     for d in &diags {
         let _ = writeln!(printed, "// diag {}: {}", d.code().as_str(), d.message);
@@ -218,7 +232,7 @@ pub(crate) fn run_netlist(
 /// The printed text of a run on `text` at `threads` threads, for the identity test.
 pub(crate) fn print_at(run: &str, case_input: &str, path: &str, base: &std::path::Path) -> String {
     let mut text = NetlistText::read(case_input, path, base).unwrap();
-    let diags = execute(run, &mut text, None).unwrap();
+    let diags = execute(run, &mut text, None, false).unwrap();
     let mut printed = text.print().unwrap();
     for d in &diags {
         let _ = writeln!(printed, "// diag {}: {}", d.code().as_str(), d.message);

@@ -15,9 +15,11 @@ use sc_synth::codes::{SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1507};
 use sc_synth::netlist::with_subject;
 
 use crate::RepairDesign;
+use crate::engine::RepairSetup;
+use crate::remap::RemapTiming;
 
 /// The passes of this crate that run on a netlist text.
-pub const NETLIST_PASSES: &[PassMeta] = &[RepairDesign::META];
+pub const NETLIST_PASSES: &[PassMeta] = &[RepairDesign::META, RemapTiming::META, RepairSetup::META];
 
 /// The options of `repair_design` and the knobs they set: `legalize` (a boolean, the pass places
 /// the cells it adds), `max_wire_length_um` (`opt.repair_design.max_wire_length_um`),
@@ -29,14 +31,28 @@ const REPAIR_DESIGN_OPTIONS: &[(&str, &str)] = &[
     ("cap_margin", "opt.buffer.cap_margin"),
 ];
 
+/// The options of `optimize` and the knobs they set: `legalize` (a boolean, the pass places the
+/// cells it changes), `setup_margin` (`opt.repair_timing.setup_margin`, in ps), `max_fanout`
+/// (`opt.max_fanout`), `slew_margin` and `cap_margin` (`opt.buffer.*`).
+const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
+    ("setup_margin", "opt.repair_timing.setup_margin"),
+    ("max_fanout", "opt.max_fanout"),
+    ("slew_margin", "opt.buffer.slew_margin"),
+    ("cap_margin", "opt.buffer.cap_margin"),
+];
+
 fn knob_defs() -> Vec<KnobDef> {
     let mut k = Vec::new();
     k.extend(crate::OptKnobs::defs());
     k.extend(crate::OptBufferKnobs::defs());
     k.extend(crate::OptRepairDesignKnobs::defs());
+    k.extend(crate::OptRemapTimingKnobs::defs());
+    k.extend(crate::OptRepairTimingKnobs::defs());
+    k.extend(sc_synth::MapKnobs::defs());
     k.extend(sc_timing::TimingKnobs::defs());
     k.extend(sc_timing::WireKnobs::defs());
     k.extend(sc_timing::HfnKnobs::defs());
+    k.push(sc_kernel::backend_knob("sta"));
     k
 }
 
@@ -81,7 +97,9 @@ pub fn run_netlist(
     if parsed.items.is_empty() {
         return Err(Diagnostic::new(
             SYN1503,
-            format!("pipeline `{pipeline}` names no pass; the pass is repair_design"),
+            format!(
+                "pipeline `{pipeline}` names no pass; the passes are repair_design, optimize and remap_timing"
+            ),
         ));
     }
     let defs = knob_defs();
@@ -99,13 +117,34 @@ pub fn run_netlist(
     };
     let calls = calls_of(&parsed, pipeline, &defs)?;
     with_subject(db, |subject| {
-        for (legalize, knobs) in &calls {
+        for call in &calls {
             reset(&mut env);
-            for (k, v) in knobs {
-                env.knobs.insert(k.clone(), v.clone());
+            match call {
+                Call::RepairDesign(legalize, knobs) => {
+                    for (k, v) in knobs {
+                        env.knobs.insert(k.clone(), v.clone());
+                    }
+                    let mut pass =
+                        RepairDesign::from_knobs(subject.db_mut(), &env.knobs, *legalize)?;
+                    run_pass(&mut env, &mut pass, subject, &NoCheck)?;
+                }
+                Call::RepairSetup(legalize, knobs) => {
+                    for (k, v) in knobs {
+                        env.knobs.insert(k.clone(), v.clone());
+                    }
+                    let mut pass = {
+                        let mut cx = sc_kernel::Cx {
+                            db: subject.db_mut(),
+                            env: &mut env,
+                        };
+                        RepairSetup::from_knobs(&mut cx, *legalize, "optimize")?
+                    };
+                    run_pass(&mut env, &mut pass, subject, &NoCheck)?;
+                }
+                Call::RemapTiming => {
+                    run_pass(&mut env, &mut RemapTiming::default(), subject, &NoCheck)?;
+                }
             }
-            let mut pass = RepairDesign::from_knobs(subject.db_mut(), &env.knobs, *legalize)?;
-            run_pass(&mut env, &mut pass, subject, &NoCheck)?;
         }
         Ok::<(), Diagnostic>(())
     })?;
@@ -118,8 +157,15 @@ pub fn run_netlist(
         .collect())
 }
 
-/// What one call of `repair_design` sets: the `legalize` flag and the knobs of its options.
-type Call = (bool, Vec<(String, KnobValue)>);
+/// One call of a pass of this crate.
+enum Call {
+    /// `repair_design`: the `legalize` flag and the knobs of its options.
+    RepairDesign(bool, Vec<(String, KnobValue)>),
+    /// `optimize`: the `legalize` flag and the knobs of its options.
+    RepairSetup(bool, Vec<(String, KnobValue)>),
+    /// `remap_timing`: no option.
+    RemapTiming,
+}
 
 /// The calls of the passes of `parsed`, with their options read.
 fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<Call>, Diagnostic> {
@@ -127,52 +173,32 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
     for item in &parsed.items {
         match item {
             Item::Pass(p) if p.name == RepairDesign::META.name => {
-                let mut legalize = false;
-                let mut knobs = Vec::new();
-                for (k, v) in &p.options {
-                    if k == "legalize" {
-                        let KnobValue::Bool(b) = v else {
-                            return Err(option_error(p.column, k, "a boolean", v));
-                        };
-                        legalize = *b;
-                        continue;
-                    }
-                    let Some((_, knob)) = REPAIR_DESIGN_OPTIONS.iter().find(|(o, _)| o == k) else {
-                        return Err(Diagnostic::new(
-                            SYN1504,
-                            format!(
-                                "column {}: `repair_design` has no option `{k}`; the options are legalize, {}",
-                                p.column,
-                                REPAIR_DESIGN_OPTIONS
-                                    .iter()
-                                    .map(|(o, _)| *o)
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ),
-                        ));
-                    };
-                    let def = defs
-                        .iter()
-                        .find(|d| d.name == *knob)
-                        .ok_or_else(|| option_error(p.column, k, "a known knob", v))?;
-                    let value = def.check(v).map_err(|d| {
-                        Diagnostic::new(
-                            SYN1504,
-                            format!(
-                                "column {}: option `{k}` of `repair_design`: {}",
-                                p.column, d.message
-                            ),
-                        )
-                    })?;
-                    knobs.push(((*knob).to_owned(), value));
+                let (legalize, knobs) =
+                    read_options(p, "repair_design", REPAIR_DESIGN_OPTIONS, defs)?;
+                calls.push(Call::RepairDesign(legalize, knobs));
+            }
+            Item::Pass(p) if p.name == RepairSetup::META.name => {
+                let (legalize, knobs) =
+                    read_options(p, "repair_setup", REPAIR_SETUP_OPTIONS, defs)?;
+                calls.push(Call::RepairSetup(legalize, knobs));
+            }
+            Item::Pass(p) if p.name == RemapTiming::META.name => {
+                if let Some((k, _)) = p.options.first() {
+                    return Err(Diagnostic::new(
+                        SYN1504,
+                        format!(
+                            "column {}: `remap_timing` has no option `{k}`; it has none, its knobs are `opt.remap_timing.*` and `map.*`",
+                            p.column
+                        ),
+                    ));
                 }
-                calls.push((legalize, knobs));
+                calls.push(Call::RemapTiming);
             }
             Item::Pass(p) => {
                 return Err(Diagnostic::new(
                     SYN1503,
                     format!(
-                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the pass is repair_design",
+                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the passes are repair_design, optimize and remap_timing",
                         p.column, p.name
                     ),
                 ));
@@ -191,9 +217,55 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
     Ok(calls)
 }
 
-fn option_error(column: usize, name: &str, want: &str, got: &KnobValue) -> Diagnostic {
+/// The `legalize` flag and the knobs set by the options of the call `p` of the pass `pass`, whose
+/// options are `table` (option, knob) besides `legalize`.
+fn read_options(
+    p: &sc_pass::PassSpec,
+    pass: &str,
+    table: &[(&str, &str)],
+    defs: &[KnobDef],
+) -> Result<(bool, Vec<(String, KnobValue)>), Diagnostic> {
+    let mut legalize = false;
+    let mut knobs = Vec::new();
+    for (k, v) in &p.options {
+        if k == "legalize" {
+            let KnobValue::Bool(b) = v else {
+                return Err(option_error(p.column, pass, k, "a boolean", v));
+            };
+            legalize = *b;
+            continue;
+        }
+        let Some((_, knob)) = table.iter().find(|(o, _)| o == k) else {
+            return Err(Diagnostic::new(
+                SYN1504,
+                format!(
+                    "column {}: `{pass}` has no option `{k}`; the options are legalize, {}",
+                    p.column,
+                    table.iter().map(|(o, _)| *o).collect::<Vec<_>>().join(", ")
+                ),
+            ));
+        };
+        let def = defs
+            .iter()
+            .find(|d| d.name == *knob)
+            .ok_or_else(|| option_error(p.column, pass, k, "a known knob", v))?;
+        let value = def.check(v).map_err(|d| {
+            Diagnostic::new(
+                SYN1504,
+                format!(
+                    "column {}: option `{k}` of `{pass}`: {}",
+                    p.column, d.message
+                ),
+            )
+        })?;
+        knobs.push(((*knob).to_owned(), value));
+    }
+    Ok((legalize, knobs))
+}
+
+fn option_error(column: usize, pass: &str, name: &str, want: &str, got: &KnobValue) -> Diagnostic {
     Diagnostic::new(
         SYN1504,
-        format!("column {column}: option `{name}` of `repair_design` is {want}, not {got:?}"),
+        format!("column {column}: option `{name}` of `{pass}` is {want}, not {got:?}"),
     )
 }
