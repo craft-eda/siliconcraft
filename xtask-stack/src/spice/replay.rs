@@ -7,13 +7,18 @@
 //! sink as its time constant, [`pole`]), and the result is compared at each sink with the
 //! waveform of SPICE there. Two other rules are computed on the same waveform and tree: the
 //! delay `ln 2 m1^2 / sqrt(m2)` of the first two moments (Alpert, Devgan, Kashyap 2000, D2M; a
-//! step metric), and the two poles that match `m1` and `m2` (the transfer `1 / (1 + m1 s + (m1^2
-//! - m2) s^2)`), which is the S2M family on the real waveform.
+//! step metric), and the two poles that match `m1` and `m2` (the transfer
+//! `1 / (1 + m1 s + (m1^2 - m2) s^2)`), which is the S2M family on the real waveform.
 //!
 //! Nothing here changes the timer: the arithmetic of `sink_ceff` (a pole at the Elmore delay on a
 //! driving-point waveform, the delay between the output threshold of the driver pin at the driving
 //! point and the input threshold of the sink pin at the sink, the slew between the slew thresholds
 //! over the derate) is applied to a measured waveform instead of the model's.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "t, u, y, p, v, h, k, e, a, b are the time, the waveforms and the poles of the maths"
+)]
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -267,7 +272,7 @@ fn two_poles(m1: f64, m2: f64) -> Option<(f64, f64)> {
         return None;
     }
     let s = disc.sqrt();
-    Some((0.5 * (m1 + s), 0.5 * (m1 - s)))
+    Some((f64::midpoint(m1, s), f64::midpoint(m1, -s)))
 }
 
 /// A step input on the grid `t`.
@@ -544,7 +549,9 @@ mod tests {
     }
 
     fn grid(end: f64, dt: f64) -> Vec<f64> {
-        (0..=(end / dt) as usize).map(|i| i as f64 * dt).collect()
+        (0..=((end / dt).round() as u32))
+            .map(|i| f64::from(i) * dt)
+            .collect()
     }
 
     #[test]
