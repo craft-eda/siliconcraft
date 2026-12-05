@@ -2366,7 +2366,6 @@ fn back_steps_with(
                 "phases": ["setup"],
                 "legalize_changed": path != "timing_gp",
             }),
-            }
             "opt.repair_design" if path == "drc_coarse" => {
                 serde_json::json!({"legalize_changed": false})
             }
