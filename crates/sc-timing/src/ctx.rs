@@ -69,7 +69,16 @@ pub fn clock_network_timer_in(
 /// # Errors
 /// The errors of the timer build.
 pub fn dont_touch_marks(ctx: &mut Ctx) -> Result<sc_db::dont_touch::DontTouch, Diagnostic> {
-    let snap = ctx.db.snapshot();
+    dont_touch_marks_in(&mut ctx.cx())
+}
+
+/// [`dont_touch_marks`] for code that holds the database and the environment and not the
+/// context (a pass).
+///
+/// # Errors
+/// As [`dont_touch_marks`].
+pub fn dont_touch_marks_in(cx: &mut Cx<'_>) -> Result<sc_db::dont_touch::DontTouch, Diagnostic> {
+    let snap = cx.db.snapshot();
     let commands = snap
         .design
         .constraints
@@ -83,12 +92,12 @@ pub fn dont_touch_marks(ctx: &mut Ctx) -> Result<sc_db::dont_touch::DontTouch, D
         }
         return Ok(out);
     }
-    let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
-    let wire = WireKnobs::from_values(&ctx.env.knobs)?;
-    let (t, _) = Timer::new_buffered(&snap, &knobs, &wire, None, &ctx.env.job).map_err(|e| {
+    let knobs = TimingKnobs::from_values(&cx.env.knobs)?;
+    let wire = WireKnobs::from_values(&cx.env.knobs)?;
+    let (t, _) = Timer::new_buffered(&snap, &knobs, &wire, None, &cx.env.job).map_err(|e| {
         let (others, first) = crate::timer::problems(e);
         for d in others {
-            ctx.env.emit(d);
+            cx.env.emit(d);
         }
         first
     })?;
@@ -98,7 +107,13 @@ pub fn dont_touch_marks(ctx: &mut Ctx) -> Result<sc_db::dont_touch::DontTouch, D
 /// The note `APP1426` for a step that times the first scenario only, when the design has more
 /// than one scenario. A command calls it once, at its start.
 pub fn note_first_scenario(ctx: &mut Ctx, step: &str) {
-    let snap = ctx.db.snapshot();
+    note_first_scenario_in(&mut ctx.cx(), step);
+}
+
+/// [`note_first_scenario`] for code that holds the database and the environment and not the
+/// context (a pass).
+pub fn note_first_scenario_in(cx: &mut Cx<'_>, step: &str) {
+    let snap = cx.db.snapshot();
     let d = &snap.design;
     let list = sc_db::scenarios::effective(&d.scenarios, &d.corners, &d.constraints);
     if let [first, _, ..] = list.as_slice() {
@@ -107,7 +122,7 @@ pub fn note_first_scenario(ctx: &mut Ctx, step: &str) {
             first.name,
             list.len()
         );
-        ctx.env
+        cx.env
             .emit(Diagnostic::new(crate::codes::STEP_ONE_SCENARIO, msg));
     }
 }

@@ -28,25 +28,27 @@ use sc_timing::drc::{DrcGuard, DrcReady};
 /// `Timer::drc_ready`, which runs the forward pass to the end; it holds the timer borrowed, so no sync or edit comes between it and
 /// the reads (`net_limits`, `net_stage`, the stage estimates), in a release build too.
 #[derive(Clone, Copy)]
-pub(super) struct Ready<'a>(DrcReady<'a>);
+pub struct Ready<'a>(DrcReady<'a>);
 
 impl<'a> Ready<'a> {
     /// Runs `Timer::forward_ready` with `job` and takes the timer for the design-rule queries.
     ///
     /// # Errors
     /// The errors of `Timer::forward_ready` and `Timer::drc_ready`.
-    pub(super) fn guard<'t>(tm: &'t mut Timer, job: &Job) -> Result<DrcGuard<'t>, Diagnostic> {
+    pub fn guard<'t>(tm: &'t mut Timer, job: &Job) -> Result<DrcGuard<'t>, Diagnostic> {
         tm.forward_ready(&sc_timing::Timing::meter(job))?;
         tm.drc_ready(sc_timing::Scenario(0))
     }
 
     /// The queries of a guard (the forward pass is up to date: `Timer::drc_ready` runs it).
-    pub(super) fn of(guard: &'a DrcGuard<'_>) -> Ready<'a> {
+    #[must_use]
+    pub fn of(guard: &'a DrcGuard<'_>) -> Ready<'a> {
         Ready(guard.ready())
     }
 
     /// The timer, for as long as it is lent.
-    pub(super) fn timer(self) -> &'a Timer {
+    #[must_use]
+    pub fn timer(self) -> &'a Timer {
         self.0.timer()
     }
 }
@@ -71,7 +73,8 @@ pub struct DrcCounts {
 
 impl DrcCounts {
     /// The counts of a report.
-    pub(super) fn of(rep: &DrcReport) -> DrcCounts {
+    #[must_use]
+    pub fn of(rep: &DrcReport) -> DrcCounts {
         let n = |c: DrcClass| rep.of(c).count() as u64;
         DrcCounts {
             transition: n(DrcClass::Transition),

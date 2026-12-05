@@ -80,11 +80,11 @@ pub const TRIAL_DEF_LOGICAL: Code = Code::error("OPT0036");
 pub const TRIAL_DEF_PLACED: Code = Code::error("OPT0037");
 /// A cell of the trial placement file has no trial place.
 pub const TRIAL_DEF_UNPLACED: Code = Code::error("OPT0038");
-/// `opt.buffer_trees` on a design with a cell that has no place.
+/// `buffer_trees` on a design with a cell that has no place.
 pub const NO_COMMITTED_PLACEMENT: Code = Code::error("OPT0071");
-/// `opt.buffer_trees` with `opt.buffer.mode = drc`.
+/// `buffer_trees` with `opt.buffer.mode = drc`.
 pub const TREES_MODE_DRC: Code = Code::error("OPT0072");
-/// `opt.buffer_trees` on a design with a connected top port that has no placed I/O pin.
+/// `buffer_trees` on a design with a connected top port that has no placed I/O pin.
 pub const NO_IO_PLACE: Code = Code::error("OPT0073");
 /// Trees of inserted buffers that the removal keeps, by reason.
 pub const KEPT_TREES: Code = Code::note("OPT0039");
@@ -463,22 +463,22 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_COMMITTED_PLACEMENT,
         summary: "buffer trees on a design without a committed placement",
-        explanation: "`opt.buffer_trees` builds trees from the positions of the committed placement and the design has a cell with no place (status unplaced). The message names the first one. The command does nothing; run a global placement first. Severity: error.",
+        explanation: "`buffer_trees` builds trees from the positions of the committed placement and the design has a cell with no place (status unplaced). The message names the first one. The command does nothing; run a global placement first. Severity: error.",
     },
     CodeInfo {
         code: TREES_MODE_DRC,
         summary: "buffer trees only, with the repair mode",
-        explanation: "`opt.buffer_trees` was run with `opt.buffer.mode = drc`, which builds no tree for the nets at the threshold. The command builds trees only, so there is nothing for it to do. It changes nothing. Severity: error.",
+        explanation: "`buffer_trees` was run with `opt.buffer.mode = drc`, which builds no tree for the nets at the threshold. The command builds trees only, so there is nothing for it to do. It changes nothing. Severity: error.",
     },
     CodeInfo {
         code: NO_IO_PLACE,
         summary: "buffer trees on a design with an I/O pin without a place",
-        explanation: "`opt.buffer_trees` builds trees from the positions of the committed placement, and a port of the top module that is connected to a net has no placed I/O pin, so the position of its driver or load is unknown (the timer cannot place the net either). The message names the first such port. The command does nothing; place the pins first. Severity: error.",
+        explanation: "`buffer_trees` builds trees from the positions of the committed placement, and a port of the top module that is connected to a net has no placed I/O pin, so the position of its driver or load is unknown (the timer cannot place the net either). The message names the first such port. The command does nothing; place the pins first. Severity: error.",
     },
     CodeInfo {
         code: KEPT_TREES,
         summary: "inserted buffer trees kept",
-        explanation: "A removal of inserted buffers (`opt.remove_buffers`, and `opt.buffer` and `opt.repair_design` before they build trees again) keeps a tree of them as it is: a buffer of the tree is no buffer by function or has a connected pin besides its input and output, a net it drives carries a port, routing or a constant, or has a pin that drives or is bidirectional, a buffer of the tree is fixed, or the buffers drive each other in a loop. One note per reason gives the count of trees and names the first. Severity: note.",
+        explanation: "A removal of inserted buffers (`remove_buffers`, and `opt.buffer` and `opt.repair_design` before they build trees again) keeps a tree of them as it is: a buffer of the tree is no buffer by function or has a connected pin besides its input and output, a net it drives carries a port, routing or a constant, or has a pin that drives or is bidirectional, a buffer of the tree is fixed, or the buffers drive each other in a loop. One note per reason gives the count of trees and names the first. Severity: note.",
     },
     CodeInfo {
         code: REMOVAL_CHECK,
@@ -493,32 +493,32 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: KEPT_CLOCK,
         summary: "buffer trees kept: on the clock network",
-        explanation: "`opt.remove_buffers` with `scope = \"all\"` keeps a buffer when the net it drives is on the clock network by the clock propagation of the timer (`OPT0095` has the netlist rules). The note gives the count of buffers and names the first. Severity: note.",
+        explanation: "`remove_buffers` with `scope = \"all\"` keeps a buffer when the net it drives is on the clock network by the clock propagation of the timer (`OPT0095` has the netlist rules). The note gives the count of buffers and names the first. Severity: note.",
     },
     CodeInfo {
         code: KEPT_CONSTRAINED,
         summary: "buffer trees kept: named by constraints",
-        explanation: "`opt.remove_buffers` with `scope = \"all\"` keeps a buffer when it, a pin of it, or the net it drives is named by a constraint command that the constraints keep, such as a path exception, `set_case_analysis`, `set_load`, a design-rule limit or `set_ideal_network`. The objects are found by the resolver of the timer. The note gives the count of buffers and names the first with the command and its line in the constraint file. Severity: note.",
+        explanation: "`remove_buffers` with `scope = \"all\"` keeps a buffer when it, a pin of it, or the net it drives is named by a constraint command that the constraints keep, such as a path exception, `set_case_analysis`, `set_load`, a design-rule limit or `set_ideal_network`. The objects are found by the resolver of the timer. The note gives the count of buffers and names the first with the command and its line in the constraint file. Severity: note.",
     },
     CodeInfo {
         code: QUERY_UNSUPPORTED,
         summary: "constraint query not supported by the removal of every buffer",
-        explanation: "`opt.remove_buffers` with `scope = \"all\"` finds the objects the constraints name with the resolver of the timer. A query that the resolver reports as an error (`-regexp` or `-nocase`, a spent lookup budget, or any other) leaves open which buffers the command names. The message names the command, its line and what the resolver said. The command changes nothing; write the query with wildcard patterns, or use `scope = \"marked\"`. Severity: error.",
+        explanation: "`remove_buffers` with `scope = \"all\"` finds the objects the constraints name with the resolver of the timer. A query that the resolver reports as an error (`-regexp` or `-nocase`, a spent lookup budget, or any other) leaves open which buffers the command names. The message names the command, its line and what the resolver said. The command changes nothing; write the query with wildcard patterns, or use `scope = \"marked\"`. Severity: error.",
     },
     CodeInfo {
         code: KEPT_BUFFERS,
         summary: "buffers kept by a rule of the netlist",
-        explanation: "`opt.remove_buffers` with `scope = \"all\"` keeps a buffer on its own when the net it drives carries a port, has routing, is constant or has another driver or a bidirectional pin, or when the buffer is fixed (`OPT0108` and `OPT0109` are the clock network and the constraints, `OPT0102` and `OPT0103` cells that are no plain buffer and loops). One note per reason gives the count of buffers and names the first. Severity: note.",
+        explanation: "`remove_buffers` with `scope = \"all\"` keeps a buffer on its own when the net it drives carries a port, has routing, is constant or has another driver or a bidirectional pin, or when the buffer is fixed (`OPT0108` and `OPT0109` are the clock network and the constraints, `OPT0102` and `OPT0103` cells that are no plain buffer and loops). One note per reason gives the count of buffers and names the first. Severity: note.",
     },
     CodeInfo {
         code: KEPT_NOT_PLAIN,
         summary: "buffers kept: no plain buffer or no input net",
-        explanation: "`opt.remove_buffers` with `scope = \"all\"` keeps a cell of its candidates that is no plain buffer: it has a connected pin besides its input and output, or its input pin is not connected to a net. One note gives the count of cells and names the first. Severity: note.",
+        explanation: "`remove_buffers` with `scope = \"all\"` keeps a cell of its candidates that is no plain buffer: it has a connected pin besides its input and output, or its input pin is not connected to a net. One note gives the count of cells and names the first. Severity: note.",
     },
     CodeInfo {
         code: KEPT_LOOP,
         summary: "buffers kept: they drive each other in a loop",
-        explanation: "`opt.remove_buffers` with `scope = \"all\"` keeps buffers that drive each other in a loop, since no net outside the loop could take over their sinks. One note gives the count of buffers and names the first. Severity: note.",
+        explanation: "`remove_buffers` with `scope = \"all\"` keeps buffers that drive each other in a loop, since no net outside the loop could take over their sinks. One note gives the count of buffers and names the first. Severity: note.",
     },
     CodeInfo {
         code: NO_INSERTED,

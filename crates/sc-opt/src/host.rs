@@ -15,11 +15,18 @@ use sc_synth::codes::{SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1507};
 use sc_synth::netlist::with_subject;
 
 use crate::RepairDesign;
+use crate::buffering::{BufferTrees, RemoveBuffers, ScopeParam, Select};
 use crate::engine::RepairSetup;
 use crate::remap::RemapTiming;
 
 /// The passes of this crate that run on a netlist text.
-pub const NETLIST_PASSES: &[PassMeta] = &[RepairDesign::META, RemapTiming::META, RepairSetup::META];
+pub const NETLIST_PASSES: &[PassMeta] = &[
+    RepairDesign::META,
+    RemapTiming::META,
+    RepairSetup::META,
+    BufferTrees::META,
+    RemoveBuffers::META,
+];
 
 /// The options of `repair_design` and the knobs they set: `legalize` (a boolean, the pass places
 /// the cells it adds), `max_wire_length_um` (`opt.repair_design.max_wire_length_um`),
@@ -41,6 +48,14 @@ const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
     ("max_fanout", "opt.max_fanout"),
     ("slew_margin", "opt.buffer.slew_margin"),
     ("cap_margin", "opt.buffer.cap_margin"),
+];
+
+/// The options of `buffer_trees` and the knobs they set, besides `select` (`"threshold"` or
+/// `"stage"`): `threshold` (`timing.hfn.threshold`, the terminals that make a net high-fanout),
+/// `max_fanout` (`opt.max_fanout`).
+const BUFFER_TREES_OPTIONS: &[(&str, &str)] = &[
+    ("threshold", "timing.hfn.threshold"),
+    ("max_fanout", "opt.max_fanout"),
 ];
 
 fn knob_defs() -> Vec<KnobDef> {
@@ -71,6 +86,39 @@ pub fn run_netlist(
     pipeline: &str,
     wire_rc: Option<(f64, f64)>,
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
+    let parsed = parse_netlist_pipeline(pipeline)?;
+    let defs = knob_defs();
+    let mut env = sc_synth::host::host_env("pass.netlist");
+    let reset = |env: &mut sc_kernel::Env| {
+        for d in &defs {
+            env.knobs.insert(d.name.clone(), d.default.clone());
+        }
+        if let Some((r, c)) = wire_rc {
+            env.knobs
+                .insert("wire.signal_r_kohm_per_um".to_owned(), KnobValue::Float(r));
+            env.knobs
+                .insert("wire.signal_c_ff_per_um".to_owned(), KnobValue::Float(c));
+        }
+    };
+    let calls = calls_of(&parsed, pipeline, &defs)?;
+    with_subject(db, |subject| {
+        for call in &calls {
+            reset(&mut env);
+            run_call(call, subject, &mut env)?;
+        }
+        Ok::<(), Diagnostic>(())
+    })?;
+    Ok(env
+        .events
+        .take_sorted()
+        .0
+        .into_iter()
+        .map(|(_, _, d)| d)
+        .collect())
+}
+
+/// The pipeline text read and checked: one segment on the netlist with at least one pass.
+fn parse_netlist_pipeline(pipeline: &str) -> Result<Pipeline, Diagnostic> {
     let parsed = Pipeline::parse(pipeline).map_err(|e| {
         Diagnostic::new(
             SYN1501,
@@ -100,63 +148,62 @@ pub fn run_netlist(
         return Err(Diagnostic::new(
             SYN1503,
             format!(
-                "pipeline `{pipeline}` names no pass; the passes are repair_design, optimize and remap_timing"
+                "pipeline `{pipeline}` names no pass; the passes are repair_design, repair_setup, remap_timing, buffer_trees and remove_buffers"
             ),
         ));
     }
-    let defs = knob_defs();
-    let mut env = sc_synth::host::host_env("pass.netlist");
-    let reset = |env: &mut sc_kernel::Env| {
-        for d in &defs {
-            env.knobs.insert(d.name.clone(), d.default.clone());
-        }
-        if let Some((r, c)) = wire_rc {
-            env.knobs
-                .insert("wire.signal_r_kohm_per_um".to_owned(), KnobValue::Float(r));
-            env.knobs
-                .insert("wire.signal_c_ff_per_um".to_owned(), KnobValue::Float(c));
-        }
-    };
-    let calls = calls_of(&parsed, pipeline, &defs)?;
-    with_subject(db, |subject| {
-        for call in &calls {
-            reset(&mut env);
-            match call {
-                Call::RepairDesign(legalize, knobs) => {
-                    for (k, v) in knobs {
-                        env.knobs.insert(k.clone(), v.clone());
-                    }
-                    let mut pass =
-                        RepairDesign::from_knobs(subject.db_mut(), &env.knobs, *legalize)?;
-                    run_pass(&mut env, &mut pass, subject, &NoCheck)?;
-                }
-                Call::RepairSetup(legalize, knobs) => {
-                    for (k, v) in knobs {
-                        env.knobs.insert(k.clone(), v.clone());
-                    }
-                    let mut pass = {
-                        let mut cx = sc_kernel::Cx {
-                            db: subject.db_mut(),
-                            env: &mut env,
-                        };
-                        RepairSetup::from_knobs(&mut cx, *legalize, "optimize")?
-                    };
-                    run_pass(&mut env, &mut pass, subject, &NoCheck)?;
-                }
-                Call::RemapTiming => {
-                    run_pass(&mut env, &mut RemapTiming::default(), subject, &NoCheck)?;
-                }
+    Ok(parsed)
+}
+
+/// Runs one call of a pass on the subject, with the knobs of its options.
+fn run_call(
+    call: &Call,
+    subject: &mut sc_synth::NetlistSubject,
+    env: &mut sc_kernel::Env,
+) -> Result<(), Diagnostic> {
+    match call {
+        Call::RepairDesign(legalize, knobs) => {
+            for (k, v) in knobs {
+                env.knobs.insert(k.clone(), v.clone());
             }
+            let mut pass = RepairDesign::from_knobs(subject.db_mut(), &env.knobs, *legalize)?;
+            run_pass(env, &mut pass, subject, &NoCheck)?;
         }
-        Ok::<(), Diagnostic>(())
-    })?;
-    Ok(env
-        .events
-        .take_sorted()
-        .0
-        .into_iter()
-        .map(|(_, _, d)| d)
-        .collect())
+        Call::RepairSetup(legalize, knobs) => {
+            for (k, v) in knobs {
+                env.knobs.insert(k.clone(), v.clone());
+            }
+            let mut pass = {
+                let mut cx = sc_kernel::Cx {
+                    db: subject.db_mut(),
+                    env,
+                };
+                RepairSetup::from_knobs(&mut cx, *legalize, "optimize")?
+            };
+            run_pass(env, &mut pass, subject, &NoCheck)?;
+        }
+        Call::BufferTrees(select, knobs) => {
+            for (k, v) in knobs {
+                env.knobs.insert(k.clone(), v.clone());
+            }
+            let mut pass = BufferTrees {
+                select: *select,
+                out: None,
+            };
+            run_pass(env, &mut pass, subject, &NoCheck)?;
+        }
+        Call::RemoveBuffers(scope) => {
+            let mut pass = RemoveBuffers {
+                scope: *scope,
+                out: None,
+            };
+            run_pass(env, &mut pass, subject, &NoCheck)?;
+        }
+        Call::RemapTiming => {
+            run_pass(env, &mut RemapTiming::default(), subject, &NoCheck)?;
+        }
+    }
+    Ok(())
 }
 
 /// One call of a pass of this crate.
@@ -167,6 +214,72 @@ enum Call {
     RepairSetup(bool, Vec<(String, KnobValue)>),
     /// `remap_timing`: no option.
     RemapTiming,
+    /// `buffer_trees`: the rule that chooses the nets and the knobs of its options.
+    BufferTrees(Select, Vec<(String, KnobValue)>),
+    /// `remove_buffers`: the buffers it takes out.
+    RemoveBuffers(ScopeParam),
+}
+
+/// The call of `buffer_trees`: its `select` and the knobs of its other options.
+fn buffer_trees_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Diagnostic> {
+    let mut bad_select: Option<Diagnostic> = None;
+    let mut select = Select::Threshold;
+    let mut rest = p.clone();
+    rest.options.retain(|(k, v)| {
+        if k != "select" {
+            return true;
+        }
+        select = match v {
+            KnobValue::Str(s) if s == "threshold" => Select::Threshold,
+            KnobValue::Str(s) if s == "stage" => Select::Stage,
+            _ => {
+                bad_select = Some(option_error(
+                    p.column,
+                    "buffer_trees",
+                    "select",
+                    "\"threshold\" or \"stage\"",
+                    v,
+                ));
+                select
+            }
+        };
+        false
+    });
+    if let Some(e) = bad_select.take() {
+        return Err(e);
+    }
+    let (_, knobs) = read_options(&rest, "buffer_trees", BUFFER_TREES_OPTIONS, defs)?;
+    Ok(Call::BufferTrees(select, knobs))
+}
+
+/// The call of `remove_buffers`: its `scope`.
+fn remove_buffers_call(p: &sc_pass::PassSpec) -> Result<Call, Diagnostic> {
+    let mut scope = ScopeParam::Marked;
+    for (k, v) in &p.options {
+        if k != "scope" {
+            return Err(Diagnostic::new(
+                SYN1504,
+                format!(
+                    "column {}: `remove_buffers` has no option `{k}`; its one option is scope",
+                    p.column
+                ),
+            ));
+        }
+        scope = match v {
+            KnobValue::Str(s) if s == "marked" => ScopeParam::Marked,
+            KnobValue::Str(s) if s == "all" => ScopeParam::All,
+            _ => {
+                return Err(option_error(
+                    p.column,
+                    "remove_buffers",
+                    "scope",
+                    "\"marked\" or \"all\"",
+                    v,
+                ));
+            }
+        };
+    }
+    Ok(Call::RemoveBuffers(scope))
 }
 
 /// The calls of the passes of `parsed`, with their options read.
@@ -184,6 +297,12 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
                     read_options(p, "repair_setup", REPAIR_SETUP_OPTIONS, defs)?;
                 calls.push(Call::RepairSetup(legalize, knobs));
             }
+            Item::Pass(p) if p.name == BufferTrees::META.name => {
+                calls.push(buffer_trees_call(p, defs)?);
+            }
+            Item::Pass(p) if p.name == RemoveBuffers::META.name => {
+                calls.push(remove_buffers_call(p)?);
+            }
             Item::Pass(p) if p.name == RemapTiming::META.name => {
                 if let Some((k, _)) = p.options.first() {
                     return Err(Diagnostic::new(
@@ -200,7 +319,7 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
                 return Err(Diagnostic::new(
                     SYN1503,
                     format!(
-                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the passes are repair_design, optimize and remap_timing",
+                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the passes are repair_design, repair_setup, remap_timing, buffer_trees and remove_buffers",
                         p.column, p.name
                     ),
                 ));

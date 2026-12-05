@@ -16,13 +16,13 @@
 
 use std::collections::BTreeSet;
 
+use crate::codes::{CHANGED_MOVES, TAKE_BACK_ILLEGAL, WINDOW_RESULT_ILLEGAL};
+use crate::pass_placer::{Moved, is_job_error};
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Point};
 use sc_core::id::InstId;
 use sc_db::PlaceStatus;
-use sc_kernel::Ctx;
-use sc_opt::codes::{CHANGED_MOVES, TAKE_BACK_ILLEGAL, WINDOW_RESULT_ILLEGAL};
-use sc_opt::pass_placer::{Moved, is_job_error};
+use sc_kernel::Cx;
 use sc_place::{ObjSrc, PlaceModel, Scope, Window, check, hpwl, legalize};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -74,7 +74,7 @@ pub fn stats(dists: &[i64], neighbours_moved: u64, hpwl_dbu: f64) -> ChangedPlac
 }
 
 /// Emits `OPT0044` for the moves `cells` (`from` to `to`).
-pub(super) fn emit_moves(ctx: &mut Ctx, cells: &[Moved], dbu_per_um: u32) {
+pub fn emit_moves(ctx: &mut Cx<'_>, cells: &[Moved], dbu_per_um: u32) {
     let mut moves: Vec<(i64, &str)> = cells.iter().map(|c| (c.dist(), c.name.as_str())).collect();
     moves.sort_unstable();
     let away = moves.iter().filter(|m| m.0 > 0).count();
@@ -105,7 +105,7 @@ pub(super) fn emit_moves(ctx: &mut Ctx, cells: &[Moved], dbu_per_um: u32) {
 /// cells of a live clock tree held, and when it fails or its result is not legal (note
 /// `OPT0056`), `Scope::Only`.
 fn place_scoped(
-    ctx: &mut Ctx,
+    ctx: &mut Cx<'_>,
     model: &PlaceModel,
     only: &[bool],
 ) -> Result<(Vec<Point>, Vec<Orient>), Diagnostic> {
@@ -145,7 +145,7 @@ fn place_scoped(
 }
 
 /// Fails with `OPT0057` when the placement of the committed design is not legal.
-pub(super) fn require_legal(ctx: &Ctx) -> Result<(), Diagnostic> {
+pub fn require_legal(ctx: &Cx<'_>) -> Result<(), Diagnostic> {
     let snap = ctx.db.snapshot();
     let (model, _) = PlaceModel::build(&snap, &ctx.env.job)?;
     let report = check(&model, &model.objs.at, &model.objs.orient);
@@ -168,7 +168,7 @@ pub(super) fn require_legal(ctx: &Ctx) -> Result<(), Diagnostic> {
 /// # Errors
 /// The errors of the placement model and of the commit.
 pub fn place_cells(
-    ctx: &mut Ctx,
+    ctx: &mut Cx<'_>,
     changed: &BTreeSet<InstId>,
     build_notes: bool,
     label: &str,
@@ -248,8 +248,8 @@ pub fn place_cells(
 
 /// Places the live cells of `changed` on free sites in one transaction and emits the note of the
 /// moves. Returns what it did and whether it committed. Nothing is committed on an error.
-pub(super) fn place_changed(
-    ctx: &mut Ctx,
+pub fn place_changed(
+    ctx: &mut Cx<'_>,
     changed: &BTreeSet<InstId>,
     label: &str,
 ) -> Result<(ChangedPlaced, bool), Diagnostic> {
@@ -269,7 +269,7 @@ pub(super) fn place_changed(
 /// As [`place_changed`].
 #[doc(hidden)]
 pub fn place_changed_cells(
-    ctx: &mut Ctx,
+    ctx: &mut Cx<'_>,
     changed: &BTreeSet<InstId>,
 ) -> Result<ChangedPlaced, Diagnostic> {
     place_changed(ctx, changed, "place changed cells").map(|(out, _)| out)

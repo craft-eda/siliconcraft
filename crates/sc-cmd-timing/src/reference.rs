@@ -30,7 +30,7 @@ use sc_synth::WireTrialKnobs;
 use sc_timing::graph::ArcKind;
 use sc_timing::{El, Estimator, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 
-use crate::buffer::{Extra, run_with};
+use sc_opt::buffering::{Extra, run_with};
 use sc_opt::trial::trial_placement;
 
 /// Where the placement comes from.
@@ -435,7 +435,7 @@ fn real_side(
     let started = now();
     let mut end: Option<PlacementOverlay> = None;
     let out = run_with(
-        ctx,
+        &mut ctx.cx(),
         point == Point::Committed,
         &mut Extra {
             repair,
@@ -443,7 +443,7 @@ fn real_side(
             overlay_in: overlay,
             legalize_changed: false,
             trees_only: false,
-            select: crate::buffer::Select::Threshold,
+            select: sc_opt::buffering::Select::Threshold,
             logical: false,
         },
     )?;

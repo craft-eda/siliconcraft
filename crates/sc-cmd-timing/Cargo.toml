@@ -14,7 +14,6 @@ sc-buffer = { path = "../sc-buffer" }
 sc-check = { path = "../sc-check" }
 sc-cmd-io = { path = "../sc-cmd-io" }
 sc-core = { path = "../sc-core" }
-sc-ctree = { path = "../sc-ctree" }
 sc-db = { path = "../sc-db" }
 sc-def = { path = "../sc-def" }
 sc-floorplan = { path = "../sc-floorplan" }
@@ -22,7 +21,6 @@ sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
 sc-opt = { path = "../sc-opt" }
 sc-pass = { path = "../sc-pass" }
-sc-place = { path = "../sc-place" }
 sc-sat = { path = "../sc-sat" }
 sc-size = { path = "../sc-size" }
 sc-synth = { path = "../sc-synth" }

@@ -641,12 +641,12 @@ command = "place.split_ties"
             .map(|t| (t.sinks.len() + t.ports.len()) as u64)
             .sum();
         if !made.is_empty() {
-            match place_cells(ctx, &made, false, "place split ties") {
+            match place_cells(&mut ctx.cx(), &made, false, "place split ties") {
                 Ok(pl) => {
                     let dists: Vec<i64> = pl.cells.iter().map(Moved::dist).collect();
                     out.placed = Some(stats(&dists, pl.neighbours.len() as u64, pl.hpwl_dbu));
                 }
-                Err(e) => return Err(undo_commits(ctx, 1, e)),
+                Err(e) => return Err(undo_commits(&mut ctx.cx(), 1, e)),
             }
         }
         Ok(finish(ctx, out))

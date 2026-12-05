@@ -105,7 +105,8 @@ fn run(dir: &Path, case: bool, per_round: bool, threads: usize, check_full: bool
     set(&mut c, "timing.check_full", KnobValue::Bool(check_full));
     let out = sc_kernel::run_at(threads, || {
         if per_round {
-            sc_cmd_timing::run_timer_per_round(&mut c).map(|o| serde_json::to_value(o).unwrap())
+            sc_cmd_timing::run_timer_per_round(&mut c.cx())
+                .map(|o| serde_json::to_value(o).unwrap())
         } else {
             call(&reg, &mut c, "opt.buffer", json!({}))
         }

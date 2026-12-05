@@ -275,8 +275,8 @@ fn synth_step_paths(order: BufferOrder, scan: bool) -> Vec<&'static str> {
 /// ([`TIMED_STEPS`]); the marked buffers of `trees_logical` survive the steps before them (the
 /// flatten keeps the mark, and every checkpoint holds it).
 const PLACED_TREE_STEPS: [(&str, &str); 4] = [
-    ("unbuffer", "opt.remove_buffers"),
-    ("trees", "opt.buffer_trees"),
+    ("unbuffer", "optimize"),
+    ("trees", "optimize"),
     ("drc_coarse", "opt.repair_design"),
     ("trees_verilog", "io.write_verilog"),
 ];
@@ -2352,6 +2352,13 @@ fn back_steps_with(
             "opt.repair_timing" if path == "timing_hold" => {
                 serde_json::json!({"mode": "hold", "legalize_changed": true})
             }
+            // The passes `buffer_trees` and `remove_buffers`, each as the one phase of `optimize`.
+            "optimize" if path == "trees" => {
+                serde_json::json!({"phases": ["trees"], "trees_select": "stage"})
+            }
+            "optimize" if path == "unbuffer" => {
+                serde_json::json!({"phases": ["unbuffer"], "unbuffer_scope": "all"})
+            }
             // The setup repair of a flow stage: only the phase `setup`, the design rules have
             // their own steps.
             "optimize" => serde_json::json!({
@@ -2359,9 +2366,6 @@ fn back_steps_with(
                 "phases": ["setup"],
                 "legalize_changed": path != "timing_gp",
             }),
-            "opt.buffer_trees" => serde_json::json!({"select": "stage"}),
-            "opt.remove_buffers" if fp.buffer_order == BufferOrder::Placed => {
-                serde_json::json!({"scope": "all"})
             }
             "opt.repair_design" if path == "drc_coarse" => {
                 serde_json::json!({"legalize_changed": false})
@@ -6380,7 +6384,7 @@ mod tests {
         .unwrap();
         let at = |c: &str| text.find(&format!("command = \"{c}\"")).unwrap();
         // The buffers of `opt.buffer` stay through global placement.
-        assert!(!text.contains("opt.remove_buffers"), "{text}");
+        assert!(!text.contains("path = \"unbuffer\""), "{text}");
         assert!(at("floorplan.tapcells") < at("place.global"), "{text}");
         assert!(at("place.global") < at("opt.repair_design"), "{text}");
         assert!(at("opt.repair_design") < at("place.legalize"), "{text}");
@@ -7898,7 +7902,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{text}"))
                 .clone();
             s["params"]
-                .get("scope")
+                .get("unbuffer_scope")
                 .and_then(|v| v.as_str().map(str::to_owned))
         };
         assert_eq!(scope(&placed_fp()).as_deref(), Some("all"));
@@ -8031,10 +8035,13 @@ mod tests {
                 .unwrap_or_else(|| panic!("{n}: {text}"))
         };
         let unbuffer = get("unbuffer");
-        assert_eq!(unbuffer["command"].as_str(), Some("opt.remove_buffers"));
+        assert_eq!(unbuffer["command"].as_str(), Some("optimize"));
+        assert_eq!(unbuffer["params"]["phases"][0].as_str(), Some("unbuffer"));
+        assert_eq!(unbuffer["params"]["unbuffer_scope"].as_str(), Some("all"));
         let trees = get("trees");
-        assert_eq!(trees["command"].as_str(), Some("opt.buffer_trees"));
-        assert_eq!(trees["params"]["select"].as_str(), Some("stage"));
+        assert_eq!(trees["command"].as_str(), Some("optimize"));
+        assert_eq!(trees["params"]["phases"][0].as_str(), Some("trees"));
+        assert_eq!(trees["params"]["trees_select"].as_str(), Some("stage"));
         assert_eq!(trees["knobs"]["timing.wire"].as_str(), Some("steiner"));
         assert_eq!(
             trees["knobs"]["timing.delay_calc"].as_str(),

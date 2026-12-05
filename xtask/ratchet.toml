@@ -33,7 +33,7 @@ hash-collections = [
   "crates/sc-cmd-synth/src/lower_inline.rs",
   "crates/sc-cmd-timing/src/rebuffer.rs",
   "crates/sc-cmd-timing/src/reference.rs",
-  "crates/sc-cmd-timing/src/source.rs",
+  "crates/sc-opt/src/buffering/source.rs",
   "crates/sc-cmd-view/src/hier/index.rs",
   "crates/sc-core/src/names.rs",
   "crates/sc-core/src/sorted.rs",

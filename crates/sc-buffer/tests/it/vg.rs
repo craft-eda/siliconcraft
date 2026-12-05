@@ -708,7 +708,7 @@ fn every_stage_of_the_program_starts_and_ends_at_buffer_pins() {
     assert!(entry[0] > 0 && entry[1] > entry[0], "{entry:?}");
 }
 
-/// The cost and full modes on fixed nets, pinned: `opt.buffer` and `opt.buffer_trees` run
+/// The cost and full modes on fixed nets, pinned: `opt.buffer` and `buffer_trees` run
 /// these paths, and the recover mode must not change them. The numbers are those of the program
 /// that takes the wire delays of its closed stages from the model (this model has none; the
 /// cost mode reads the required time only to break ties).

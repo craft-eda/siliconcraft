@@ -18,6 +18,7 @@
 
 pub mod area;
 pub mod buffered;
+pub mod buffering;
 pub mod buffers;
 pub mod codes;
 pub mod datapath;

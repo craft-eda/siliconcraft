@@ -51,6 +51,8 @@ pub const PASS_NAMES: &[&str] = &[
     // The netlist, placed.
     "repair_design",
     "repair_setup",
+    "buffer_trees",
+    "remove_buffers",
 ];
 
 /// British spellings that no pass name, knob or identifier may contain.

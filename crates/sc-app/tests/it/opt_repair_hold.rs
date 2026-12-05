@@ -1,7 +1,7 @@
 //! `opt.repair_timing` with `mode = "hold"` on placed sky130 netlists (needs `SC_SKY130_HD`): a
 //! hold violation fixed by delay buffers with setup unchanged, a round that would break a setup
 //! endpoint undone, the limits of slew and capacitance, the removal of a surplus hold buffer,
-//! the mark that keeps `opt.repair_design` and `opt.remove_buffers` from taking hold buffers out,
+//! the mark that keeps `opt.repair_design` and `remove_buffers` from taking hold buffers out,
 //! and 1 and 8 threads equal.
 #![allow(
     clippy::unwrap_used,
@@ -294,8 +294,8 @@ fn a_hold_buffer_that_is_needed_stays() {
     assert!(inst(&c.db.snapshot().design, "h").is_some());
 }
 
-/// The mark `Hold` keeps `opt.remove_buffers` and `opt.repair_design` from taking a hold buffer
-/// out; the same buffer marked `Repair` is taken out by `opt.remove_buffers`.
+/// The mark `Hold` keeps `remove_buffers` and `opt.repair_design` from taking a hold buffer
+/// out; the same buffer marked `Repair` is taken out by `remove_buffers`.
 #[test]
 fn design_rule_steps_leave_hold_buffers_in_place() {
     let dir = tempfile::tempdir().unwrap();
@@ -315,7 +315,7 @@ fn design_rule_steps_leave_hold_buffers_in_place() {
     for nm in &names {
         assert!(inst(&snap.design, nm).is_some(), "{nm} after repair_design");
     }
-    let _ = call(&reg, &mut c, "opt.remove_buffers", json!({}));
+    let _ = call(&reg, &mut c, "remove_buffers", json!({}));
     let snap = c.db.snapshot();
     for nm in &names {
         assert!(
@@ -334,7 +334,7 @@ fn design_rule_steps_leave_hold_buffers_in_place() {
         let _ = t.commit("mark");
     }
     let _ = emitted(&mut c);
-    call(&reg, &mut c, "opt.remove_buffers", json!({})).unwrap();
+    call(&reg, &mut c, "remove_buffers", json!({})).unwrap();
     let snap = c.db.snapshot();
     for nm in &names {
         assert!(inst(&snap.design, nm).is_none(), "{nm} marked Repair");
@@ -552,7 +552,7 @@ fn a_negative_ripple_is_an_error() {
     assert_eq!(e.code().as_str(), "OPT0070");
 }
 
-/// A mark that goes with a removed net is told: `opt.remove_buffers` takes out a buffer whose
+/// A mark that goes with a removed net is told: `remove_buffers` takes out a buffer whose
 /// output net is a boundary net of an arithmetic region, the region is dissolved in the same
 /// commit and the note `DB0016` reaches the command's diagnostics.
 #[test]
@@ -602,7 +602,7 @@ fn removing_a_buffer_on_a_role_net_dissolves_the_region_with_a_note() {
         r
     };
     let _ = emitted(&mut c);
-    call(&reg, &mut c, "opt.remove_buffers", json!({})).unwrap();
+    call(&reg, &mut c, "remove_buffers", json!({})).unwrap();
     let d = c.db.snapshot().design;
     assert!(!d.dp_regions.is_alive(region), "the region is dissolved");
     let notes = emitted(&mut c);

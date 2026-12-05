@@ -291,7 +291,7 @@ fn the_end_row_has_the_area_after_the_recovery() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = design::start(dir.path(), 1);
     call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
-    call(&reg, &mut c, "opt.remove_buffers", json!({})).unwrap();
+    call(&reg, &mut c, "remove_buffers", json!({})).unwrap();
     let kk = design::inst(&c.db.snapshot().design, "k");
     let mut t = c.db.begin();
     t.set_inst_origin(kk, InstOrigin::Repair).unwrap();

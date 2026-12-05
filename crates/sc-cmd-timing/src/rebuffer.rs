@@ -72,12 +72,12 @@ use sc_timing::{El, HfnKnobs, Rf, Scenario, TimingKnobs, VertexId, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::buffer::step_dbu;
-use super::drc_view::Ready;
-use super::repair::apply_placed;
-use super::source::{Skip, Source};
 use sc_kernel::fail;
 use sc_opt::HierState;
+use sc_opt::buffering::buffer::step_dbu;
+use sc_opt::buffering::drc_view::Ready;
+use sc_opt::buffering::repair::apply_placed;
+use sc_opt::buffering::source::{Skip, Source};
 use sc_opt::buffers::{Buf, buffer_list, cells_of, sites_of};
 use sc_opt::remove_guard;
 use sc_timing::{Rules, Timing, TimingKey};
@@ -298,7 +298,7 @@ struct BufData {
 
 /// A root with its tree, read from the timer.
 struct Prepared {
-    job: super::source::NetJob,
+    job: sc_opt::buffering::source::NetJob,
     root_net: NetId,
     root: RootInfo,
     walk: Walk,
@@ -685,7 +685,7 @@ impl Command<Ctx> for RebufferCmd {
             &[],
         )
         .with_description(
-            "Rebuffers every net for timing on the committed placement, from the last level of the timing graph to the first. The root of a net is its driver: a cell output that is no removable buffer, or a top-level input port with a driving cell. A tree is the root net and the nets of the plain buffers that `opt.remove_buffers` with `scope = \"all\"` takes out below it. The command takes those buffers out of each tree and builds the tree for the largest required time at the driver (the dynamic program of `opt.buffer.builder = vg` in mode `full`, over the Steiner tree of the driver and the leaves, with the delay-pruned buffer list), then a second tree that gives back part of that required time for less buffer width. The old tree, the best tree and the recovered tree are all judged by the same model of a tree of stages, and the one with the least width within the floor wins, so a tree that is already good stays as it is.\n\n\
+            "Rebuffers every net for timing on the committed placement, from the last level of the timing graph to the first. The root of a net is its driver: a cell output that is no removable buffer, or a top-level input port with a driving cell. A tree is the root net and the nets of the plain buffers that `remove_buffers` with `scope = \"all\"` takes out below it. The command takes those buffers out of each tree and builds the tree for the largest required time at the driver (the dynamic program of `opt.buffer.builder = vg` in mode `full`, over the Steiner tree of the driver and the leaves, with the delay-pruned buffer list), then a second tree that gives back part of that required time for less buffer width. The old tree, the best tree and the recovered tree are all judged by the same model of a tree of stages, and the one with the least width within the floor wins, so a tree that is already good stays as it is.\n\n\
             The required time of a leaf is its late required time minus the late arrival at the root, per clock, edge and exception state. A tree with more than `opt.buffer.dp_sinks` leaves has its root planned with the sinks of least required time as terminals of their own and the other sinks in clusters, each behind one buffer, as terminals (`opt.rebuffer.isolate`; off, the root keeps its tree); the buffers nearest the root whose subtree is small enough are rebuffered as roots of their own first. Clock nets, ideal nets, constant nets, nets with several drivers, a fixed or three-state driver, and nets in a guarded module are left out and counted, and so are nets that drive an output port (`OPT0099`) and input ports without a driving cell (`OPT0098`). The buffers the removal keeps stay: a buffer on a net with a port, on the clock network, named by a constraint or fixed is a leaf of the tree above it and the root of its own. A tree with a buffer or a net that `set_dont_touch` marks is left as it is, as in every other move (`OPT0090`).\n\n\
             Each level is one barrier. The trees of a level are planned in parallel, and the old buffers are taken out in one transaction and the new trees built in a second, each checked, with `run.self_check` on, by an independent check (`OPT0094`, `OPT0004`); new buffers are marked as inserted by a repair step and placed where the program puts them, not on a site (`opt.repair_design` or the legaliser put them on sites). A failed run takes back all its commits. The result is the same at any thread count.",
         )
@@ -722,7 +722,7 @@ command = "opt.rebuffer"
 params = {}
 "#,
         )] })
-        .with_see_also(&["opt.remove_buffers", "opt.buffer_trees", "opt.repair_design"])
+        .with_see_also(&["opt.repair_design"])
         .with_analyses(&["timing"])
         .with_diagnostics(&[
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0010", "OPT0011", "OPT0012", "OPT0013",
@@ -762,7 +762,7 @@ fn run_with(ctx: &mut Ctx, fail_after: Option<u32>) -> Result<RebufferOut, Diagn
     let mut commits = 0_u32;
     let r = match body(ctx, &mut an, &mut commits, fail_after) {
         Ok(o) => Ok(o),
-        Err(e) => Err(super::buffer::undo_commits(ctx, commits, e)),
+        Err(e) => Err(sc_opt::buffering::undo_commits(&mut ctx.cx(), commits, e)),
     };
     sc_kernel::put_back(&mut ctx.env, an, r)
 }
@@ -1284,7 +1284,9 @@ fn body(
                 drop(txn);
                 return Err(e);
             }
-            if let Err(e) = super::verify_cells_edit(&ctx.env, &hier, &txn, Scope::All(&guard)) {
+            if let Err(e) =
+                sc_opt::buffering::verify_cells_edit(&ctx.env, &hier, &txn, Scope::All(&guard))
+            {
                 drop(txn);
                 return Err(e);
             }
@@ -1340,7 +1342,7 @@ fn body(
                         return Err(e);
                     }
                 };
-            if let Err(e) = super::verify_edit(&ctx.env, &hier1, &txn) {
+            if let Err(e) = sc_opt::buffering::verify_edit(&ctx.env, &hier1, &txn) {
                 drop(txn);
                 return Err(e);
             }

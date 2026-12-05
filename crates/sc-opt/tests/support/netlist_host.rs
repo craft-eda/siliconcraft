@@ -19,7 +19,9 @@ use sc_kernel::Ctx;
 use sc_libbuild::netlist_text::NetlistText;
 use sc_lit::{Case, Failure, Outcome};
 use sc_opt::RepairDesign;
-use sc_opt::hooks::{DrvFault, EditFault, EngineFault, Fault, RemapFault, arm, arm_remap};
+use sc_opt::hooks::{
+    DrvFault, EditFault, EngineFault, Fault, RemapFault, RemoveFault, TreesFault, arm, arm_remap,
+};
 use sc_pass::{NoCheck, run_pass};
 
 #[path = "../../../sc-cmd-timing/tests/passes_support/function.rs"]
@@ -94,6 +96,11 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "drv.no_dedupe" => DrvFault::NoDedupe.into(),
         "drv.cross_no_reuse" => DrvFault::CrossNoReuse.into(),
         "drv.cross_reuse_any" => DrvFault::CrossReuseAny.into(),
+        "trees.threshold_exclusive" => TreesFault::ThresholdExclusive.into(),
+        "trees.corner_placed" => TreesFault::CornerPlaced.into(),
+        "remove.fixed_goes" => RemoveFault::FixedGoes.into(),
+        "remove.port_net_goes" => RemoveFault::PortNetGoes.into(),
+        "remove.netlist_candidate" => RemoveFault::NetlistCandidate.into(),
         _ => return Err(bad_request(format!("no fault `{name}`"))),
     })
 }

@@ -73,6 +73,30 @@ pub enum DrvFault {
     NoDedupe,
 }
 
+/// A fault of the tree step (pass `buffer_trees`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreesFault {
+    /// A net is selected by `select = threshold` only above the threshold, not at it
+    /// (`trees.threshold_exclusive`).
+    ThresholdExclusive,
+    /// A new buffer is placed with its lower-left corner at the place of its tree, not its
+    /// middle (`trees.corner_placed`).
+    CornerPlaced,
+}
+
+/// A fault of the removal of buffers (pass `remove_buffers`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoveFault {
+    /// A buffer with the status fixed is taken out
+    /// (`remove.fixed_goes`).
+    FixedGoes,
+    /// A buffer on a net with a port is taken out (`remove.port_net_goes`).
+    PortNetGoes,
+    /// A buffer of the netlist (not inserted by a repair step) is a candidate of
+    /// `scope = marked` (`remove.netlist_candidate`).
+    NetlistCandidate,
+}
+
 /// A fault of the order of the phases of the command `optimize`, which is no pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhaseFault {
@@ -99,6 +123,10 @@ pub enum Fault {
     Drv(DrvFault),
     /// A fault of the order of the phases.
     Phase(PhaseFault),
+    /// A fault of the tree step.
+    Trees(TreesFault),
+    /// A fault of the removal of buffers.
+    Remove(RemoveFault),
 }
 
 impl From<EditFault> for Fault {
@@ -116,6 +144,16 @@ impl From<DrvFault> for Fault {
         Fault::Drv(f)
     }
 }
+impl From<TreesFault> for Fault {
+    fn from(f: TreesFault) -> Fault {
+        Fault::Trees(f)
+    }
+}
+impl From<RemoveFault> for Fault {
+    fn from(f: RemoveFault) -> Fault {
+        Fault::Remove(f)
+    }
+}
 impl From<PhaseFault> for Fault {
     fn from(f: PhaseFault) -> Fault {
         Fault::Phase(f)
@@ -130,6 +168,8 @@ impl Fault {
             Fault::Edit(f) => f as u8,
             Fault::Engine(f) => 1 + f as u8,
             Fault::Drv(f) => 6 + f as u8,
+            Fault::Trees(f) => 19 + f as u8,
+            Fault::Remove(f) => 21 + f as u8,
             Fault::Phase(f) => 24 + f as u8,
         }
     }
@@ -221,4 +261,9 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.cross_reuse_any",
     "drv.no_dedupe",
     "remap.corrupt_splices",
+    "trees.threshold_exclusive",
+    "trees.corner_placed",
+    "remove.fixed_goes",
+    "remove.port_net_goes",
+    "remove.netlist_candidate",
 ];

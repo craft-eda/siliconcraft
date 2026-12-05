@@ -10,7 +10,7 @@
 //!   `opt.buffer` and, as a second column, its repair rounds, built in a database of its own and
 //!   read.
 //! - `committed`: the checkpoint of `global`, after global placement of the netlist with its
-//!   trees stripped (`opt.remove_buffers`), at the committed placement. The real side is the
+//!   trees stripped (the pass `remove_buffers`), at the committed placement. The real side is the
 //!   same entry point, new buffers placed where the trees put them.
 //!
 //! Both sides are timed with `timing.delay_calc = correlate` and the kit wire RC (the flow's

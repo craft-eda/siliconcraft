@@ -4,7 +4,7 @@
 //! A buffer is a candidate when the driver above it, given the buffer's loads, still meets
 //! `opt.buffer.limit_share` of its limits by the stage estimate (computed per buffer in parallel). A pass takes, in instance
 //! order, the candidates whose input net no other chosen candidate drives (siblings may share an
-//! input net), takes them out in one transaction (`sc_opt::remove::apply_cells`: the nets they
+//! input net), takes them out in one transaction (`crate::remove::apply_cells`: the nets they
 //! drove stay with no pin until the end, where one commit deletes them all, since a deleted
 //! net makes the timer number the flat nets again), syncs the timer and keeps
 //! the edit when, for each of them, no watched net (the input net, and the nets the cells of
@@ -26,11 +26,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::Hier;
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, NetId};
 use sc_db::{Design, LibSet, PlacementView, Snapshot};
-use sc_kernel::{Ctx, try_map};
-use sc_opt::Hier;
+use sc_kernel::{Cx, try_map};
 use sc_timing::drc::DrcReady;
 use sc_timing::drc::{DrcIndex, NetKind, SinkLimit};
 use sc_timing::{El, Rf, Rules, Scenario, Timer};
@@ -42,7 +42,7 @@ use super::remove::inserted;
 use super::repair::RepairState;
 
 /// What the recovery reads.
-pub(super) struct RecoverIn<'a> {
+pub struct RecoverIn<'a> {
     pub cfg: &'a Rules,
     /// The fanout limit of a driver with none from the constraints or the library.
     pub fallback: Option<f64>,
@@ -107,7 +107,7 @@ fn candidate(
     gain: f64,
     b: InstId,
 ) -> Result<Option<Cand>, Diagnostic> {
-    let Some((input, output)) = sc_opt::edit::buffer_nets(d, libs, b) else {
+    let Some((input, output)) = crate::edit::buffer_nets(d, libs, b) else {
         return Ok(None);
     };
     let (Some(fi), Some(fo)) = (tm.flat_net(input), tm.flat_net(output)) else {
@@ -274,7 +274,7 @@ type Measure = (BTreeMap<NetId, [f64; 3]>, BTreeMap<InstId, f64>);
 
 /// The state of the timer for the checks of a try, on the latest snapshot `snap`.
 fn measure(
-    ctx: &mut Ctx,
+    ctx: &mut Cx<'_>,
     st: &mut RepairState,
     inp: &RecoverIn<'_>,
     snap: &Snapshot,
@@ -284,7 +284,7 @@ fn measure(
     out.measures += 1;
     let at = sc_db::DesignPlacement::of(ctx.db.id(), snap);
     let sync = ctx.env.live.phase("sync");
-    let (tm_view, _) = st.timers.placed(&ctx.db, &at, *inp.cfg, &ctx.env.job)?;
+    let (tm_view, _) = st.timers.placed(ctx.db, &at, *inp.cfg, &ctx.env.job)?;
     let tm = tm_view.timer();
     drop(sync);
     let mut nets: Vec<NetId> = cands.iter().flat_map(|c| c.watch.iter().copied()).collect();
@@ -329,7 +329,7 @@ fn worse(before: &BTreeMap<NetId, [f64; 3]>, after: &BTreeMap<NetId, [f64; 3]>, 
     reason = "the state of the pass and the set"
 )]
 fn try_set(
-    ctx: &mut Ctx,
+    ctx: &mut Cx<'_>,
     st: &mut RepairState,
     inp: &RecoverIn<'_>,
     hier: &Hier<'_>,
@@ -372,7 +372,7 @@ enum Tried {
     reason = "the state of the pass and the set"
 )]
 fn try_once(
-    ctx: &mut Ctx,
+    ctx: &mut Cx<'_>,
     st: &mut RepairState,
     inp: &RecoverIn<'_>,
     hier: &Hier<'_>,
@@ -385,10 +385,10 @@ fn try_once(
     let (v0, s0) = before;
     let edit = ctx.env.live.phase("edit");
     let insts: Vec<InstId> = cands.iter().map(|c| c.inst).collect();
-    let mut plan = sc_opt::remove::plan_routed(hier, &insts, routed);
+    let mut plan = crate::remove::plan_routed(hier, &insts, routed);
     let marks = st.hier.known_marks();
     if !marks.is_empty() {
-        let mut g = sc_opt::Guard::new(hier.design, &marks);
+        let mut g = crate::Guard::new(hier.design, &marks);
         plan.keep_dont_touch(&mut g);
         st.hier.blocked.merge(g.finish());
     }
@@ -397,11 +397,11 @@ fn try_once(
         return Ok(Tried::Worse(insts.into_iter().collect()));
     }
     let mut txn = ctx.db.begin();
-    if let Err(e) = sc_opt::remove::apply_cells(&mut txn, &plan) {
+    if let Err(e) = crate::remove::apply_cells(&mut txn, &plan) {
         drop(txn);
         return Err(e);
     }
-    if let Err(e) = super::verify_cells_edit(&ctx.env, hier, &txn, sc_opt::remove::Scope::Marked) {
+    if let Err(e) = super::verify_cells_edit(ctx.env, hier, &txn, crate::remove::Scope::Marked) {
         drop(txn);
         return Err(e);
     }
@@ -436,7 +436,7 @@ fn try_once(
     let undo = ctx.env.live.phase("undo");
     ctx.db.undo().map_err(|e| {
         Diagnostic::new(
-            sc_opt::codes::RECOVER_UNDO,
+            crate::codes::RECOVER_UNDO,
             format!("the recovery could not undo a try: {e}"),
         )
     })?;
@@ -449,8 +449,8 @@ fn try_once(
 ///
 /// # Errors
 /// What the timer, the removal and its check report; the commits are counted in `st.commits`.
-pub(super) fn recover(
-    ctx: &mut Ctx,
+pub fn recover(
+    ctx: &mut Cx<'_>,
     inp: &RecoverIn<'_>,
     st: &mut RepairState,
 ) -> Result<RecoveryOut, Diagnostic> {
@@ -478,11 +478,11 @@ pub(super) fn recover(
         // The index of the command, patched by every commit of the trees and the rounds, for the
         // first pass; a pass after a removal builds its own.
         let hier = st.hier.get(snap.epoch, d, libs)?;
-        let routed = sc_opt::remove::routed_nets(d);
+        let routed = crate::remove::routed_nets(d);
         let at = sc_db::DesignPlacement::of(ctx.db.id(), &snap);
         let cand_phase = ctx.env.live.phase("candidates");
         let mut cands: Vec<Cand> = {
-            let (tm_view, _) = st.timers.placed(&ctx.db, &at, *inp.cfg, &ctx.env.job)?;
+            let (tm_view, _) = st.timers.placed(ctx.db, &at, *inp.cfg, &ctx.env.job)?;
             let tm = tm_view.timer();
             let guard = Ready::guard(tm, &ctx.env.job)?;
             let tm = Ready::of(&guard);

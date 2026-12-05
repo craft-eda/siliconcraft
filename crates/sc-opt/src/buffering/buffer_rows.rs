@@ -47,7 +47,7 @@ struct Shown {
 
 /// The state of the rows of one command.
 #[derive(Default)]
-pub(super) struct Rows {
+pub struct Rows {
     /// The command has rows (it repairs).
     on: bool,
     /// The command builds the trees of the nets at the threshold before the rounds.
@@ -83,7 +83,8 @@ fn n(v: u64) -> f64 {
 impl Rows {
     /// The rows of a command that repairs `rounds` rounds, on a design of `area0` um^2.
     /// `tree_phase`: the command builds trees before the rounds.
-    pub(super) fn new(rounds: u32, area0: f64, tree_phase: bool) -> Self {
+    #[must_use]
+    pub fn new(rounds: u32, area0: f64, tree_phase: bool) -> Self {
         Self {
             on: true,
             tree_phase,
@@ -94,33 +95,36 @@ impl Rows {
     }
 
     /// True once the first row is out.
-    pub(super) fn started(&self) -> bool {
+    #[must_use]
+    pub fn started(&self) -> bool {
         self.shown.is_some()
     }
 
     /// True when a step waits for its check.
-    pub(super) fn waits(&self) -> bool {
+    #[must_use]
+    pub fn waits(&self) -> bool {
         self.pending.is_some()
     }
 
     /// The violations of the check before any edit (the check of the stale trees).
-    pub(super) fn before(&mut self, drv: u64) {
+    pub fn before(&mut self, drv: u64) {
         self.before = Some(drv);
     }
 
     /// True when the command has rows.
-    pub(super) fn is_on(&self) -> bool {
+    #[must_use]
+    pub fn is_on(&self) -> bool {
         self.on
     }
 
     /// `trees` stale trees were taken out and the area of the design is now `area` um^2.
-    pub(super) fn removal(&mut self, trees: u64, area: f64) {
+    pub fn removal(&mut self, trees: u64, area: f64) {
         self.removed += trees;
         self.added += area - self.area0;
     }
 
     /// A net of the tree phase got a tree; `nets` are its design nets.
-    pub(super) fn tree_net(&mut self, nets: Vec<NetId>) {
+    pub fn tree_net(&mut self, nets: Vec<NetId>) {
         if self.on {
             self.tree_nets.push(nets);
         }
@@ -158,7 +162,7 @@ impl Rows {
     /// Iteration 0, with the violations of the first check (`drv`, those before any edit when
     /// the check of the stale trees gave them) and the area before the first edit. When the
     /// stale trees were taken out and the command has no tree phase, they are step 1.
-    pub(super) fn start(&mut self, live: &Live, drv: u64) {
+    pub fn start(&mut self, live: &Live, drv: u64) {
         if !self.on {
             return;
         }
@@ -176,7 +180,7 @@ impl Rows {
 
     /// Step 1, once the stale trees are out and the trees of the tree phase are in: `buffers`
     /// buffers and `area` um^2 of cells.
-    pub(super) fn trees_done(&mut self, buffers: u64, area: f64) {
+    pub fn trees_done(&mut self, buffers: u64, area: f64) {
         if !self.on {
             return;
         }
@@ -191,7 +195,7 @@ impl Rows {
 
     /// Round `round` committed `moves` (resize, buffer, port), `buffers` buffers and `area` um^2
     /// of cells (negative for smaller cells) on `nets`; its row waits for the check after it.
-    pub(super) fn kept(
+    pub fn kept(
         &mut self,
         round: u32,
         moves: [u64; 3],
@@ -206,7 +210,7 @@ impl Rows {
 
     /// The check after the last kept step gave `drv` violations, on the design nets `left`:
     /// the row of that step.
-    pub(super) fn settle(&mut self, live: &Live, drv: u64, left: &BTreeSet<NetId>) {
+    pub fn settle(&mut self, live: &Live, drv: u64, left: &BTreeSet<NetId>) {
         if let Some(k) = self.pending.take() {
             let fixed = k
                 .nets
@@ -223,7 +227,7 @@ impl Rows {
     /// step). One more row of the last iteration comes first when they differ from the last
     /// row; it keeps the counts of the step it replaces and has the figures of the end (no
     /// detail: the bars are those of the step).
-    pub(super) fn finish(&mut self, live: &Live, stop: Stop, drv: u64, end_area: Option<f64>) {
+    pub fn finish(&mut self, live: &Live, stop: Stop, drv: u64, end_area: Option<f64>) {
         let (end, code) = self.ending(stop, drv, end_area);
         if let (Some((iter, area)), Some(s)) = (end, self.shown) {
             let end = Self::step(iter, s.moves, s.buffers, Vec::new());
@@ -256,7 +260,7 @@ impl Rows {
     }
 
     /// The run failed after the first row: its edits are taken back.
-    pub(super) fn fail(&self, live: &Live) {
+    pub fn fail(&self, live: &Live) {
         if self.started() {
             live.stop(kind(), "failed");
         }

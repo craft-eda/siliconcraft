@@ -1,4 +1,4 @@
-//! `opt.buffer_trees` on a placed sky130 netlist (needs `SC_SKY130_HD`): trees only on the
+//! `buffer_trees` on a placed sky130 netlist (needs `SC_SKY130_HD`): trees only on the
 //! chosen nets, no resize, no repair round, each buffer inside the box of the pins of its net,
 //! the trees that stay on nets below the threshold, the refusals (a cell or an I/O pin without a
 //! place, the repair mode), the same result at 1 and 8 threads, and the output of
@@ -229,7 +229,7 @@ fn trees_are_built_on_the_chosen_nets_only_and_nothing_else_changes() {
     assert!(before_cap.contains("wb"), "{before_cap:?}");
     let before = c.db.snapshot().design;
     let depth = c.db.history().len();
-    let out = run(&reg, &mut c, "opt.buffer_trees", 1);
+    let out = run(&reg, &mut c, "buffer_trees", 1);
     let after = c.db.snapshot().design;
     // Four nets at the threshold and the clock net, which is left out as a clock net.
     assert_eq!(out["nets_selected"], 5, "{out}");
@@ -305,7 +305,7 @@ fn a_design_without_a_placement_is_refused_and_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), 1);
     let epoch = c.db.snapshot().epoch;
-    let e = call(&reg, &mut c, "opt.buffer_trees", json!({})).unwrap_err();
+    let e = call(&reg, &mut c, "buffer_trees", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0071", "{}", e.message);
     assert!(e.message.contains("has no place"), "{}", e.message);
     assert_eq!(c.db.snapshot().epoch, epoch);
@@ -328,7 +328,7 @@ fn a_partly_placed_design_is_refused_and_unchanged() {
     .unwrap();
     let _ = t.commit("unplace one cell");
     let epoch = c.db.snapshot().epoch;
-    let e = call(&reg, &mut c, "opt.buffer_trees", json!({})).unwrap_err();
+    let e = call(&reg, &mut c, "buffer_trees", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0071", "{}", e.message);
     assert!(e.message.contains("f1_7"), "{}", e.message);
     assert_eq!(c.db.snapshot().epoch, epoch);
@@ -348,7 +348,7 @@ fn a_connected_port_without_an_io_pin_is_refused_and_unchanged() {
     )
     .unwrap();
     let epoch = c.db.snapshot().epoch;
-    let e = call(&reg, &mut c, "opt.buffer_trees", json!({})).unwrap_err();
+    let e = call(&reg, &mut c, "buffer_trees", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0073", "{}", e.message);
     assert!(e.message.contains("has no placed I/O pin"), "{}", e.message);
     assert_eq!(c.db.snapshot().epoch, epoch);
@@ -365,7 +365,7 @@ fn the_repair_mode_is_refused_and_nothing_changes() {
         KnobValue::Str("drc".to_owned()),
     );
     let epoch = c.db.snapshot().epoch;
-    let e = call(&reg, &mut c, "opt.buffer_trees", json!({})).unwrap_err();
+    let e = call(&reg, &mut c, "buffer_trees", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0072", "{}", e.message);
     assert_eq!(c.db.snapshot().epoch, epoch);
     let _ = emitted(&mut c);
@@ -384,7 +384,7 @@ fn a_marked_buffer_on_a_net_below_the_threshold_stays() {
     place(&reg, &mut c);
     assert!(cap_violations(&reg, &mut c).contains("wk"));
     let epoch = c.db.snapshot().epoch;
-    let out = run(&reg, &mut c, "opt.buffer_trees", 1);
+    let out = run(&reg, &mut c, "buffer_trees", 1);
     assert_eq!(out["buffers"], 0, "{out}");
     assert!(out["removal"]["trees"] == 0, "{out}");
     assert!(alive(&c.db.snapshot().design, "m"));
@@ -402,13 +402,13 @@ fn a_marked_tree_whose_net_is_at_the_threshold_is_rebuilt() {
     t.set_inst_origin(m, InstOrigin::Repair).unwrap();
     let _ = t.commit("mark m");
     place(&reg, &mut c);
-    let out = run(&reg, &mut c, "opt.buffer_trees", 1);
+    let out = run(&reg, &mut c, "buffer_trees", 1);
     assert_eq!(out["removal"]["trees"], 1, "{out}");
     assert!(out["buffers"].as_u64().unwrap() > 0, "{out}");
     assert!(!alive(&c.db.snapshot().design, "m"));
 }
 
-/// After `opt.repair_design`, `opt.buffer_trees` loses none of its buffers.
+/// After `opt.repair_design`, `buffer_trees` loses none of its buffers.
 #[test]
 fn trees_after_a_repair_lose_no_buffer() {
     let dir = tempfile::tempdir().unwrap();
@@ -417,7 +417,7 @@ fn trees_after_a_repair_lose_no_buffer() {
     run(&reg, &mut c, "opt.repair_design", 1);
     let before = marked(&c.db.snapshot().design);
     assert!(!before.is_empty());
-    run(&reg, &mut c, "opt.buffer_trees", 1);
+    run(&reg, &mut c, "buffer_trees", 1);
     let after = marked(&c.db.snapshot().design);
     assert!(
         before.is_subset(&after),
@@ -430,7 +430,7 @@ fn trees_after_a_repair_lose_no_buffer() {
 fn trees_at(dir: &Path, threads: usize) -> (Value, Vec<Row>) {
     let (reg, mut c) = start(dir, i64::try_from(threads).unwrap());
     place(&reg, &mut c);
-    let out = run(&reg, &mut c, "opt.buffer_trees", threads);
+    let out = run(&reg, &mut c, "buffer_trees", threads);
     let d = c.db.snapshot().design;
     let n = d.insts.len();
     (out, rows(&d, n))
@@ -489,7 +489,7 @@ fn the_new_buffers_are_off_sites_until_the_legaliser_places_them() {
             .find(|x| x["code"] == code)
             .map_or(0, |x| x["count"].as_u64().unwrap())
     };
-    run(&reg, &mut c, "opt.buffer_trees", 1);
+    run(&reg, &mut c, "buffer_trees", 1);
     let after = call(&reg, &mut c, "place.check", json!({"require": "report"})).unwrap();
     // Off the sites: more than before, by at least one per buffer that is not on a site.
     assert!(
@@ -590,7 +590,7 @@ fn fan(
 
 fn stage(reg: &sc_app::Registry, c: &mut Ctx, threads: usize) -> Value {
     sc_kernel::run_at(threads, || {
-        call(reg, c, "opt.buffer_trees", json!({"select": "stage"}))
+        call(reg, c, "buffer_trees", json!({"select": "stage"}))
     })
     .unwrap()
     .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
@@ -831,7 +831,7 @@ fn logical_trees_need_no_placement_and_place_nothing() {
         assert_eq!(after.insts.origin_of(b), InstOrigin::Repair);
     }
     // The placement facts are gone: a placed step refuses the design.
-    assert!(call(&reg, &mut c, "opt.buffer_trees", json!({})).is_err());
+    assert!(call(&reg, &mut c, "buffer_trees", json!({})).is_err());
 }
 
 #[test]
@@ -861,7 +861,7 @@ fn logical_trees_are_taken_out_by_remove_buffers() {
     let before = c.db.snapshot().design;
     let out = logical(&reg, &mut c, 1);
     assert!(out["buffers"].as_u64().unwrap() > 0, "{out}");
-    let _ = call(&reg, &mut c, "opt.remove_buffers", json!({})).unwrap();
+    let _ = call(&reg, &mut c, "remove_buffers", json!({})).unwrap();
     let after = c.db.snapshot().design;
     let old = before.insts.len();
     assert_eq!(rows(&before, old), rows(&after, old));

@@ -1,5 +1,5 @@
 //! `set_dont_touch` on a placed sky130 netlist (needs `SC_SKY130_HD`): the SDC marks the driver
-//! `d0` and the net `w1` and a flop on `w2`; `opt.buffer_trees` buffers the nets of the marked
+//! `d0` and the net `w1` and a flop on `w2`; `buffer_trees` buffers the nets of the marked
 //! driver and of the marked flop (the instances stay as they are), leaves the marked net as it
 //! is, and gives one `OPT0090` note for it.
 #![allow(clippy::unwrap_used, clippy::too_many_lines, reason = "test code")]
@@ -79,7 +79,7 @@ fn run(
     call(&reg, &mut c, "place.global", json!({"init": "center"})).unwrap();
     let _ = emitted(&mut c);
     let before = c.db.snapshot().design;
-    let out = call(&reg, &mut c, "opt.buffer_trees", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer_trees", json!({})).unwrap();
     let notes = emitted(&mut c);
     (before, c.db.snapshot().design, notes, out)
 }
@@ -113,7 +113,7 @@ fn a_marked_net_stays_a_marked_instance_stays_and_each_is_named_once() {
         .collect();
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert!(
-        hits[0].starts_with("`opt.buffer_trees` left net `w1` of module `top` as it is"),
+        hits[0].starts_with("`buffer_trees` left net `w1` of module `top` as it is"),
         "{}",
         hits[0]
     );

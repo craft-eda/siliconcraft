@@ -10,7 +10,7 @@
 //! tried before (`port_move`, once per port, `OPT0035`). Proposals claim the driver
 //! instance and the nets of the flat net (an upsize also reads the nets of its input pins); `sc_kernel::commit_round` keeps
 //! the lowest key (class, flat net) of each conflict, and the winners are applied in one
-//! transaction after `sc_opt::verify`. The losers need no list: the next round checks again.
+//! transaction after `crate::verify`. The losers need no list: the next round checks again.
 //!
 //! The loop stops when nothing violates, when a round commits nothing (`OPT0019`: every move is
 //! strictly monotone, an upsize goes to a larger cell only and a driver gets a tree once, so
@@ -21,21 +21,22 @@
 //! command (patched by each commit, `HierState`), and per thread the arrays of the net it works on (as in `opt.buffer`); the proposals of a round are
 //! held until its commit, and the commit uses a dense index of the claimed resources.
 
+use crate::hooks::{TreesFault, armed};
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::codes::{
+    BUFFERED, LEFT_CAPACITANCE, LEFT_FANOUT, LEFT_GAIN, LEFT_NO_MOVE, LEFT_TRANSITION, NO_MOVE,
+    PORT_BUFFER, ROUND_LIMIT,
+};
+use crate::{
+    BufferPlan, Entry, HierDelta, HierState, Names, ResizePlan, apply, build_net, port_buffer,
+};
 use sc_api::diag::Diagnostic;
 use sc_buffer::{BuildKnobs, Sizes};
 use sc_core::geom::Orient;
 use sc_core::id::{InstId, LibCellId, ModuleId, PinId, PortId};
 use sc_db::{LibSet, PlacementOverlay};
-use sc_kernel::{CommitKey, Ctx, commit_round, try_map_costed};
-use sc_opt::codes::{
-    BUFFERED, LEFT_CAPACITANCE, LEFT_FANOUT, LEFT_GAIN, LEFT_NO_MOVE, LEFT_TRANSITION, NO_MOVE,
-    PORT_BUFFER, ROUND_LIMIT,
-};
-use sc_opt::{
-    BufferPlan, Entry, HierDelta, HierState, Names, ResizePlan, apply, build_net, port_buffer,
-};
+use sc_kernel::{CommitKey, Cx, commit_round, try_map_costed};
 use sc_synth::DontUse;
 use sc_timing::Timer;
 use sc_timing::cons::DrcClass;
@@ -47,12 +48,12 @@ use serde::Serialize;
 use super::buffer_rows::Rows;
 use super::drc_view::{DrcCounts, Ready};
 use super::source::{NetJob, Source};
-use sc_opt::buffers::{Buf, buffer_list};
+use crate::buffers::{Buf, buffer_list};
 use sc_timing::stage::{StageCalc, StageWire};
 
 /// What drives a flat net, for the rule that a driver gets a tree once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Drv {
+pub enum Drv {
     /// A pin of a leaf cell.
     Pin(PinId),
     /// An input port of the top module.
@@ -61,7 +62,8 @@ pub(super) enum Drv {
 
 impl Drv {
     /// The driver of the flat net of `job`.
-    pub(super) fn of(job: &NetJob) -> Option<Drv> {
+    #[must_use]
+    pub fn of(job: &NetJob) -> Option<Drv> {
         match job.segs.driver() {
             Entry::Driver(p) => Some(Drv::Pin(p)),
             Entry::TopPort(p) => Some(Drv::Port(p)),
@@ -122,7 +124,7 @@ pub struct RepairOut {
 }
 
 /// What the repair reads, fixed over the rounds.
-pub(super) struct RepairIn<'a> {
+pub struct RepairIn<'a> {
     /// Whether the first round emits the notes of the timer and of the buffer list (when the
     /// trees did not run).
     pub first_notes: bool,
@@ -138,7 +140,7 @@ pub(super) struct RepairIn<'a> {
 }
 
 /// The state the repair carries over the rounds.
-pub(super) struct RepairState {
+pub struct RepairState {
     /// The trial placement with the buffers placed, `None` for logical.
     pub overlay: Option<PlacementOverlay>,
     /// The estimator and the timer of the command.
@@ -167,13 +169,13 @@ pub(super) struct RepairState {
     pub rows: Rows,
 }
 
-/// `sc_opt::apply` with every new buffer marked as inserted by a repair step and, with `place`,
+/// `crate::apply` with every new buffer marked as inserted by a repair step and, with `place`,
 /// committed `Placed` at its place in the same transaction (a `Place` operation, which
-/// `sc_opt::verify` allows). With `centre` the place of a tree is where the middle of the cell
+/// `crate::verify` allows). With `centre` the place of a tree is where the middle of the cell
 /// goes, so the lower-left corner is put half the cell size below and left of it. The caller
 /// drops the transaction on `Err`.
 #[allow(clippy::too_many_arguments, reason = "the edit and its marks")]
-pub(super) fn apply_placed(
+pub fn apply_placed(
     txn: &mut sc_db::Txn<'_>,
     libs: &LibSet,
     names: &mut Names,
@@ -182,7 +184,7 @@ pub(super) fn apply_placed(
     place: bool,
     centre: bool,
     marks: &sc_db::dont_touch::DontTouch,
-) -> Result<sc_opt::Applied, Diagnostic> {
+) -> Result<crate::Applied, Diagnostic> {
     let applied = apply(
         txn,
         libs,
@@ -196,6 +198,7 @@ pub(super) fn apply_placed(
         for &(inst, at) in &applied.buffers {
             let mut at = at;
             if centre
+                && !armed(TreesFault::CornerPlaced)
                 && let sc_db::MasterRef::LibCell(c) = *txn.design().insts.master.get(inst.raw())
             {
                 let size = libs.master(c).size;
@@ -284,7 +287,8 @@ struct Prop {
 }
 
 /// Why a tree gave no buffer although the net violates.
-pub(super) fn no_tree_why(root_load_ff: f64) -> String {
+#[must_use]
+pub fn no_tree_why(root_load_ff: f64) -> String {
     format!(
         "the tree builder needs no buffer: by its stage estimate the net fits the driver with \
          {root_load_ff} fF left on it"
@@ -527,7 +531,7 @@ fn propose(env: &Env<'_>, v: &NetViol, job: &NetJob, dry: bool) -> Result<Prop, 
     Ok(p)
 }
 
-/// One buffer at input port `port`, which drives the flat net of `job` (`sc_opt::port_buffer`):
+/// One buffer at input port `port`, which drives the flat net of `job` (`crate::port_buffer`):
 /// the port keeps the buffer input and the other top ports bound to its net, and the pins of the
 /// top module on the net move to the buffer output. The cell is the first of the buffer list by
 /// (area, cell) whose stage (at the port, every sink of the flat net but the ports that stay, at
@@ -875,7 +879,7 @@ fn counts_text(c: DrcCounts) -> String {
     )
 }
 
-fn count(ctx: &mut Ctx, round: u32, name: &str, v: u64) {
+fn count(ctx: &mut Cx<'_>, round: u32, name: &str, v: u64) {
     #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
     ctx.env
         .events
@@ -888,8 +892,8 @@ fn count(ctx: &mut Ctx, round: u32, name: &str, v: u64) {
 /// What the timer, the tree builder, the edit and its check report. Commits of earlier rounds
 /// are counted in `st.commits`, so the caller can take them back.
 #[allow(clippy::too_many_lines, reason = "the steps of a round in order")]
-pub(super) fn repair(
-    ctx: &mut Ctx,
+pub fn repair(
+    ctx: &mut Cx<'_>,
     inp: &RepairIn<'_>,
     st: &mut RepairState,
 ) -> Result<RepairOut, Diagnostic> {
@@ -940,7 +944,7 @@ pub(super) fn repair(
             fanout_fallback: inp.fanout_fallback,
             margin: inp.margin,
         };
-        let (guard, timer_notes, rep) = st.timers.round(&mut ctx.env, &ctx.db, at, cfg, round)?;
+        let (guard, timer_notes, rep) = st.timers.round(ctx.env, ctx.db, at, cfg, round)?;
         let tm = Ready::of(&guard);
         let marks = st.hier.marks(|| tm.timer().dont_touch());
         let counts = DrcCounts::of(&rep);
@@ -988,7 +992,7 @@ pub(super) fn repair(
         let hier = st.hier.get(snap.epoch, design, libs)?;
         let hier_now = hier.index().work();
         st.hier
-            .record(&mut ctx.env, "opt.buffer.repair", round, hier_now);
+            .record(ctx.env, "opt.buffer.repair", round, hier_now);
         let source = Source {
             timer: tm,
             at,
@@ -1092,7 +1096,7 @@ pub(super) fn repair(
             if let Some(i) = p.marked {
                 st.hier
                     .blocked
-                    .add(sc_opt::Object::Inst(i), sc_opt::Fix::Resize);
+                    .add(crate::Object::Inst(i), crate::Fix::Resize);
             }
             if p.tried
                 && !matches!(p.mv, Move::Buffer { .. } | Move::PortBuffer { .. })
@@ -1259,7 +1263,7 @@ pub(super) fn repair(
                 return Err(e);
             }
         };
-        if let Err(e) = super::verify_edit(&ctx.env, &hier, &txn) {
+        if let Err(e) = super::verify_edit(ctx.env, &hier, &txn) {
             drop(txn);
             return Err(e);
         }

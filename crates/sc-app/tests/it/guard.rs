@@ -96,7 +96,7 @@ fn every_mutation_without_the_flag_refuses() {
         }
     }
     // The stages of `synthesize` are no commands any more, so the count is lower than it was.
-    assert!(refused >= 43, "{refused}");
+    assert!(refused >= 41, "{refused}");
     for id in ["io.read_upf", "design.flatten", "floorplan.pdn"] {
         assert!(kept.contains(&id), "{id}");
     }
@@ -200,7 +200,7 @@ fn without_a_record_nothing_changes() {
     // A mutation with no flag runs and gives the same design as before.
     let with = format!(
         "{base}{}",
-        step("rm", "opt.remove_buffers", &serde_json::json!({}))
+        step("rm", "place.split_ties", &serde_json::json!({}))
     );
     let (s1, r1, sink) = run(&with);
     assert!(r1.ok, "{:?}", diagnostics(&sink));

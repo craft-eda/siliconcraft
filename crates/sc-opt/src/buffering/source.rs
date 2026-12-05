@@ -4,14 +4,14 @@
 
 use std::collections::HashMap;
 
+use crate::buffers::Buf;
+use crate::{Entry, Hier, Link, NetInput, SegError, SegInput, Segments};
 use sc_api::diag::Diagnostic;
 use sc_buffer::{BufferCell, BuildKnobs, DriverIn, Src, StageModel, Term};
 use sc_core::geom::Point;
 use sc_core::id::NetId;
 use sc_core::names::NameLookup;
 use sc_db::{Design, HierRecord, LibSet, PlaceStatus, PortDir};
-use sc_opt::buffers::Buf;
-use sc_opt::{Entry, Hier, Link, NetInput, SegError, SegInput, Segments};
 use sc_timing::codes::PIN_UNPLACED;
 use sc_timing::drc::{GenericLimits, NetKind, NetLimits};
 
@@ -19,7 +19,7 @@ use super::drc_view::Ready;
 
 /// Why a net gets no tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Skip {
+pub enum Skip {
     Clock,
     Ideal,
     Fixed,
@@ -33,7 +33,7 @@ pub(super) enum Skip {
 }
 
 /// A net that gets a tree.
-pub(super) struct NetJob {
+pub struct NetJob {
     /// The net of the graph.
     pub flat: u32,
     /// The design net the segments start from: the lowest ID of the flat net.
@@ -45,7 +45,8 @@ pub(super) struct NetJob {
 impl NetJob {
     /// The terminals of the net over all its segments (leaf sinks, child pins and fixed ports):
     /// the cost estimate that orders the builds, the largest first.
-    pub(super) fn terminals(&self) -> u64 {
+    #[must_use]
+    pub fn terminals(&self) -> u64 {
         self.segs
             .segs
             .iter()
@@ -55,7 +56,7 @@ impl NetJob {
 }
 
 /// What a net is read from.
-pub(super) struct Source<'a> {
+pub struct Source<'a> {
     /// The timer, its forward pass up to date for every read.
     pub timer: Ready<'a>,
     /// The positions the timer was built at: the trial overlay or the committed placement.
@@ -86,8 +87,9 @@ fn guarded(d: &Design, module: sc_core::id::ModuleId) -> bool {
 impl Source<'_> {
     /// The marked nets a tree on flat net `flat` would change: its design nets. A marked
     /// instance on the net stays as it is when a tree moves its pin, so it does not count.
-    pub(super) fn touched(&self, flat: u32) -> Vec<(sc_opt::Object, sc_opt::Fix)> {
-        use sc_opt::{Fix, Object};
+    #[must_use]
+    pub fn touched(&self, flat: u32) -> Vec<(crate::Object, crate::Fix)> {
+        use crate::{Fix, Object};
         let dt = self.dont_touch;
         if dt.is_empty() {
             return Vec::new();
@@ -101,11 +103,7 @@ impl Source<'_> {
     }
 
     /// Reads flat net `flat`, or says why it gets no tree.
-    pub(super) fn classify(
-        &self,
-        ix: &sc_timing::drc::DrcIndex<'_>,
-        flat: u32,
-    ) -> Result<NetJob, Skip> {
+    pub fn classify(&self, ix: &sc_timing::drc::DrcIndex<'_>, flat: u32) -> Result<NetJob, Skip> {
         match self.timer.net_kind(flat) {
             NetKind::NoDriver => return Err(Skip::Shape),
             NetKind::Ideal => return Err(Skip::Ideal),
@@ -247,7 +245,7 @@ impl Source<'_> {
     }
 
     /// Whether one stage of the largest allowed buffer cannot carry `terms`
-    /// (`sc_opt::stage_over`), under the generic limits `generic` of the net.
+    /// (`crate::stage_over`), under the generic limits `generic` of the net.
     fn stage_hit(
         &self,
         flat: u32,
@@ -262,7 +260,7 @@ impl Source<'_> {
         }
         let cells = self.buffer_cells(generic, bufs, knobs.logical);
         Ok(
-            sc_opt::stage_over(&cells, model, knobs, terms)?.map(|(over, buffer)| {
+            crate::stage_over(&cells, model, knobs, terms)?.map(|(over, buffer)| {
                 super::buffer::StageHit {
                     net: flat,
                     sinks: terms.len(),
@@ -277,7 +275,7 @@ impl Source<'_> {
     /// Whether one stage of the largest allowed buffer cannot carry the load terminals of flat
     /// net `flat` (`select = stage`): the net, its sinks, the limit it breaks and the buffer.
     /// `None` for a net the timer has no limits for or that one stage carries.
-    pub(super) fn stage_check(
+    pub fn stage_check(
         &self,
         ix: &sc_timing::drc::DrcIndex<'_>,
         flat: u32,
@@ -297,7 +295,7 @@ impl Source<'_> {
     /// The stage rule for the net a tree of inserted buffers restores: the sinks of the flat nets
     /// `flats` joined, less the pins of the tree's own buffers (`own`, by pin). The limits are
     /// those of the first net.
-    pub(super) fn stage_check_joined(
+    pub fn stage_check_joined(
         &self,
         ix: &sc_timing::drc::DrcIndex<'_>,
         flats: &[u32],
@@ -325,7 +323,7 @@ impl Source<'_> {
         clippy::too_many_lines,
         reason = "design d, timer t, generic limits g; one pass over the segments"
     )]
-    pub(super) fn input<'a>(
+    pub fn input<'a>(
         &self,
         job: &'a NetJob,
         bufs: &[Buf],

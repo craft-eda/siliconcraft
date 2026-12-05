@@ -152,7 +152,10 @@ fn place_at(
     Places,
 ) {
     let _ = emitted(c);
-    let r = sc_kernel::run_at(threads, || sc_cmd_timing::place_changed_cells(c, changed)).unwrap();
+    let r = sc_kernel::run_at(threads, || {
+        sc_cmd_timing::place_changed_cells(&mut c.cx(), changed)
+    })
+    .unwrap();
     let notes = emitted(c);
     let after = places(&c.db.snapshot().design);
     (r, notes, after)

@@ -14,6 +14,7 @@
 //! candidate instances ([`candidates`]), in fixed blocks in parallel, and the list of routed nets when
 //! the design has routing.
 
+use crate::hooks::{RemoveFault, armed};
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::{Code, Diagnostic};
@@ -220,10 +221,16 @@ pub fn candidates(d: &Design, libs: &LibSet, b: u32, scope: Scope<'_>) -> Vec<In
         .collect()
 }
 
+/// Whether instance `i` carries the mark `origin`.
+fn marked_by(d: &Design, i: InstId, origin: InstOrigin) -> bool {
+    let o = d.insts.origin_of(i);
+    o == origin || (armed(RemoveFault::NetlistCandidate) && o == InstOrigin::Netlist)
+}
+
 /// Whether `scope` allows the removal of instance `i` (live).
 fn allowed(d: &Design, libs: &LibSet, i: InstId, scope: Scope<'_>) -> bool {
     match scope {
-        Scope::Marked => d.insts.origin_of(i) == InstOrigin::Repair,
+        Scope::Marked => marked_by(d, i, InstOrigin::Repair),
         Scope::All(_) => {
             d.insts.origin_of(i) != InstOrigin::Hold
                 && !dont_touch(d, libs, i)
@@ -288,6 +295,25 @@ pub struct Grouping<'h, 'a> {
     lone: Vec<usize>,
     /// Members in a loop.
     loops: Vec<usize>,
+    /// The test faults, read on the thread that made the grouping: the trees are planned on
+    /// the threads of a pool, which do not see the fault of the caller.
+    faults: Faults,
+}
+
+/// The faults of [`RemoveFault`] that the planning of a tree reads, taken once.
+#[derive(Clone, Copy, Debug)]
+struct Faults {
+    fixed_goes: bool,
+    port_net_goes: bool,
+}
+
+impl Faults {
+    fn read() -> Faults {
+        Faults {
+            fixed_goes: armed(RemoveFault::FixedGoes),
+            port_net_goes: armed(RemoveFault::PortNetGoes),
+        }
+    }
 }
 
 impl Grouping<'_, '_> {
@@ -303,16 +329,7 @@ impl Grouping<'_, '_> {
     /// The tree stays, with the reason ([`Kept`]).
     pub fn tree(&self, k: usize) -> Result<Tree, Kept> {
         let (root, ks) = &self.roots[k];
-        let ix = |i: InstId| self.set.binary_search(&i).ok();
-        plan_tree(
-            self.hier,
-            &self.set,
-            &self.pins,
-            &ix,
-            self.routed,
-            *root,
-            ks,
-        )
+        plan_tree(self, *root, ks)
     }
 
     /// The plan from the results of [`Grouping::tree`] in tree order.
@@ -419,7 +436,7 @@ pub fn group_with<'h, 'a>(
             i.raw() < d.insts.len()
                 && d.insts.is_alive(i)
                 && match scope {
-                    Scope::Marked => d.insts.origin_of(i) == origin,
+                    Scope::Marked => marked_by(d, i, origin),
                     Scope::All(_) => allowed(d, libs, i, scope),
                 }
         })
@@ -502,6 +519,7 @@ pub fn group_with<'h, 'a>(
         roots: roots.into_iter().collect(),
         lone,
         loops,
+        faults: Faults::read(),
     }
 }
 
@@ -521,11 +539,11 @@ fn exclusion(
     z: PinId,
 ) -> Option<(Keep, Option<Named>)> {
     let d = hier.design;
-    if *d.insts.status.get(i.raw()) == PlaceStatus::Fixed {
+    if *d.insts.status.get(i.raw()) == PlaceStatus::Fixed && !armed(RemoveFault::FixedGoes) {
         return Some((Keep::Fixed, None));
     }
     let n = net_of(d, z)?;
-    if !hier.ports_of(n).is_empty() {
+    if !hier.ports_of(n).is_empty() && !armed(RemoveFault::PortNetGoes) {
         return Some((Keep::Port, None));
     }
     if routed.contains(&n) {
@@ -598,19 +616,14 @@ pub fn routed_nets(d: &Design) -> BTreeSet<NetId> {
 }
 
 /// The removal of the tree of `root` with members `ks` (indices into `set`), or why it stays.
-fn plan_tree(
-    hier: &Hier<'_>,
-    set: &[InstId],
-    pins: &[Option<(PinId, PinId)>],
-    ix: &dyn Fn(InstId) -> Option<usize>,
-    routed: &BTreeSet<NetId>,
-    root: NetId,
-    ks: &[usize],
-) -> Result<Tree, Kept> {
+fn plan_tree(g: &Grouping<'_, '_>, root: NetId, ks: &[usize]) -> Result<Tree, Kept> {
     #![allow(
         clippy::many_single_char_names,
         reason = "d the design, t the tree, k a member, p a pin, n a net"
     )]
+    let (hier, set, pins, routed, faults) = (g.hier, &g.set[..], &g.pins[..], g.routed, g.faults);
+    let ix_of = |i: InstId| set.binary_search(&i).ok();
+    let ix: &dyn Fn(InstId) -> Option<usize> = &ix_of;
     let d = hier.design;
     let kept = |why| Kept {
         root: Some(root),
@@ -635,12 +648,12 @@ fn plan_tree(
         let Some((_, z)) = pins[k] else {
             return Err(kept(Keep::NotBuffer));
         };
-        if *d.insts.status.get(i.raw()) == PlaceStatus::Fixed {
+        if *d.insts.status.get(i.raw()) == PlaceStatus::Fixed && !faults.fixed_goes {
             return Err(kept(Keep::Fixed));
         }
         t.insts.push(i);
         let Some(n) = net_of(d, z) else { continue };
-        if !hier.ports_of(n).is_empty() {
+        if !hier.ports_of(n).is_empty() && !faults.port_net_goes {
             return Err(kept(Keep::Port));
         }
         if routed.contains(&n) {

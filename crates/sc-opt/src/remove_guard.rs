@@ -1,4 +1,4 @@
-//! What `opt.remove_buffers` with `scope = "all"` keeps besides the netlist rules: the nets of
+//! What `remove_buffers` with `scope = "all"` keeps besides the netlist rules: the nets of
 //! the clock network and the objects the stored constraints name ([`crate::remove::Guard`]).
 //!
 //! The clock nets come from the clock network timer (`sc_timing::ctx::clock_network_timer`: the build of

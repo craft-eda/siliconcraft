@@ -116,6 +116,20 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "remap_timing",
     },
     FaultEnum {
+        name: "TreesFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "trees",
+        prefix: "",
+        pass: "buffer_trees",
+    },
+    FaultEnum {
+        name: "RemoveFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "remove",
+        prefix: "",
+        pass: "remove_buffers",
+    },
+    FaultEnum {
         name: "ControlFault",
         file: "crates/sc-synth/src/ff_extract.rs",
         group: "ff_extract",

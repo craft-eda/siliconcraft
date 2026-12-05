@@ -586,7 +586,7 @@ fn single_scenario_steps_note_the_scenario_they_use_once() {
     for id in [
         "opt.buffer",
         "opt.repair_design",
-        "opt.buffer_trees",
+        "optimize",
         "opt.repair_timing",
         "optimize",
         "cts.check",

@@ -48,10 +48,12 @@ mod hold;
 
 pub(crate) use hold::HoldOut;
 
-use super::buffer::undo_commits;
-use super::place_changed::{ChangedPlaced, emit_moves, place_cells, require_legal, stats};
 use sc_kernel::fail;
 use sc_opt::HierState;
+use sc_opt::buffering::place_changed::{
+    ChangedPlaced, emit_moves, place_cells, require_legal, stats,
+};
+use sc_opt::buffering::undo_commits;
 use sc_opt::pass_placer::{Moved, manhattan};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
@@ -411,7 +413,7 @@ params = { mode = "hold" }
         let mut an = sc_kernel::take(&mut ctx.env);
         let r = match hold::body(ctx, &mut an, &p, &mut commits) {
             Ok(o) => Ok(o),
-            Err(e) => Err(undo_commits(ctx, commits, e)),
+            Err(e) => Err(undo_commits(&mut ctx.cx(), commits, e)),
         };
         sc_kernel::put_back(&mut ctx.env, an, r)
     }
@@ -588,7 +590,7 @@ pub(crate) fn setup(
             })
             .collect();
         let dists: Vec<i64> = cells.iter().map(Moved::dist).collect();
-        emit_moves(ctx, &cells, dbu);
+        emit_moves(&mut ctx.cx(), &cells, dbu);
         let wire = changes.wire.unwrap_or(0.0);
         ctx.env.events.metric(None, "place.hpwl.dbu", wire);
         out.legalized = Some(stats(&dists, neighbours, wire));
@@ -894,7 +896,7 @@ fn place_bounded(
     let mut neighbours = 0_u64;
     loop {
         let pl = place_cells(
-            ctx,
+            &mut ctx.cx(),
             &active,
             pass == 0,
             "opt.repair_timing legalize_changed",
@@ -905,7 +907,7 @@ fn place_bounded(
             for c in &pl.cells {
                 start.insert(c.inst, (c.from, c.from_orient));
             }
-            emit_moves(ctx, &pl.cells, pl.dbu_per_um);
+            emit_moves(&mut ctx.cx(), &pl.cells, pl.dbu_per_um);
         }
         let dist = |c: &Moved| manhattan(start[&c.inst].0, c.to);
         // The cells taken back count with 0: they stand on their start.
@@ -927,7 +929,7 @@ fn place_bounded(
             .collect();
         if far.is_empty() || pass >= REVERT_PASSES {
             if !reverted_from.is_empty() {
-                require_legal(ctx)?;
+                require_legal(&ctx.cx())?;
                 #[allow(clippy::cast_precision_loss, reason = "a distance for a message")]
                 let um = |d: i64| d as f64 / f64::from(pl.dbu_per_um.max(1));
                 ctx.env.emit(Diagnostic::new(
@@ -996,7 +998,7 @@ fn place_bounded(
         pass += 1;
         if active.is_empty() {
             // Nothing is left to place.
-            require_legal(ctx)?;
+            require_legal(&ctx.cx())?;
             let dists = vec![0_i64; reverted_from.len()];
             let now = stats(&dists, neighbours, pl.hpwl_dbu);
             ctx.env.emit(Diagnostic::new(

@@ -1,4 +1,4 @@
-//! `opt.remove_buffers` and `opt.repair_design` on a placed sky130 netlist (needs
+//! `remove_buffers` and `opt.repair_design` on a placed sky130 netlist (needs
 //! `SC_SKY130_HD`): the buffers of `opt.buffer` come out again and the netlist is the one
 //! before them; the repair on the placement places every new buffer; a second repair on its own
 //! output changes nothing; a buffer that is not needed is taken out by the recovery; the result
@@ -122,14 +122,14 @@ fn the_buffers_of_opt_buffer_come_out_again() {
             .all(|&i| mid.insts.origin_of(i) == InstOrigin::Repair)
     );
     let _ = emitted(&mut c);
-    let r = run(&reg, &mut c, "opt.remove_buffers", 1);
+    let r = run(&reg, &mut c, "remove_buffers", 1);
     assert_eq!(r["buffers"], out["buffers"], "{r}");
     let after = c.db.snapshot().design;
     assert!(marked(&after).is_empty());
     assert_eq!(text(&after), text(&before));
     // Nothing left to take out: the note, and no edit.
     let epoch = c.db.snapshot().epoch;
-    let r = run(&reg, &mut c, "opt.remove_buffers", 1);
+    let r = run(&reg, &mut c, "remove_buffers", 1);
     assert_eq!(r["buffers"], 0);
     assert_eq!(c.db.snapshot().epoch, epoch);
     let codes: Vec<String> = emitted(&mut c)
@@ -139,7 +139,7 @@ fn the_buffers_of_opt_buffer_come_out_again() {
     assert!(codes.contains(&"OPT0041".to_owned()), "{codes:?}");
 }
 
-/// The flow `opt.buffer`, `opt.remove_buffers`, placement, `opt.repair_design` at
+/// The flow `opt.buffer`, `remove_buffers`, placement, `opt.repair_design` at
 /// `threads`, with `k` marked as inserted. Returns the context and the output of the repair.
 fn flow(dir: &Path, threads: usize) -> (std::sync::Arc<sc_app::Registry>, Ctx, Value) {
     flow_with(dir, threads, false)
@@ -153,7 +153,7 @@ fn flow_with(
 ) -> (std::sync::Arc<sc_app::Registry>, Ctx, Value) {
     let (reg, mut c) = start(dir, i64::try_from(threads).unwrap());
     run(&reg, &mut c, "opt.buffer", threads);
-    run(&reg, &mut c, "opt.remove_buffers", threads);
+    run(&reg, &mut c, "remove_buffers", threads);
     let k = inst(&c.db.snapshot().design, "k");
     let mut t = c.db.begin();
     t.set_inst_origin(k, InstOrigin::Repair).unwrap();
@@ -161,7 +161,7 @@ fn flow_with(
     place(&reg, &mut c);
     let out = if per_round {
         sc_kernel::run_at(threads, || {
-            sc_cmd_timing::repair_design_timer_per_round(&mut c)
+            sc_cmd_timing::repair_design_timer_per_round(&mut c.cx())
                 .map(|o| serde_json::to_value(o).unwrap())
         })
         .unwrap()
@@ -481,7 +481,7 @@ fn a_failure_after_a_commit_takes_the_commits_back() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), 1);
     run(&reg, &mut c, "opt.buffer", 1);
-    run(&reg, &mut c, "opt.remove_buffers", 1);
+    run(&reg, &mut c, "remove_buffers", 1);
     let k = inst(&c.db.snapshot().design, "k");
     let mut t = c.db.begin();
     t.set_inst_origin(k, InstOrigin::Repair).unwrap();
@@ -783,7 +783,7 @@ fn a_stopped_repair_drops_its_leases() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), 1);
     run(&reg, &mut c, "opt.buffer", 1);
-    run(&reg, &mut c, "opt.remove_buffers", 1);
+    run(&reg, &mut c, "remove_buffers", 1);
     place(&reg, &mut c);
     let log = std::sync::Arc::new(crate::common::StreamLog::default());
     let stopping = c.env.job.clone();
@@ -864,7 +864,7 @@ fn the_trees_only_command_gives_its_values_back() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), 1);
     place(&reg, &mut c);
-    run(&reg, &mut c, "opt.buffer_trees", 1);
+    run(&reg, &mut c, "buffer_trees", 1);
     assert_eq!(c.env.analyses.held(), ["timing", "hier_state"]);
     // The next command, on the committed placement, is served by them: no timer is built.
     let before = analysis(&c, "timing").builds;

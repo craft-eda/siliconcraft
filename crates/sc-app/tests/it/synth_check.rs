@@ -145,7 +145,30 @@ pub(crate) fn call(
     id: &str,
     params: Value,
 ) -> Result<Value, Diagnostic> {
-    reg.command(id).unwrap().run_json(c, params)
+    match id {
+        "buffer_trees" => pass_phase(reg, c, "trees", "trees_select", "select", &params),
+        "remove_buffers" => pass_phase(reg, c, "unbuffer", "unbuffer_scope", "scope", &params),
+        _ => reg.command(id).unwrap().run_json(c, params),
+    }
+}
+
+/// Runs the pass of the phase `phase` of `optimize` (`buffer_trees` is `trees`,
+/// `remove_buffers` is `unbuffer`) alone: its option `option` is the parameter `param` of
+/// `optimize`. The result is what the pass reports.
+fn pass_phase(
+    reg: &Registry,
+    c: &mut Ctx,
+    phase: &str,
+    param: &str,
+    option: &str,
+    options: &Value,
+) -> Result<Value, Diagnostic> {
+    let mut p = serde_json::json!({ "phases": [phase] });
+    if let Some(v) = options.get(option) {
+        p[param] = v.clone();
+    }
+    let mut out = reg.command("optimize").unwrap().run_json(c, p)?;
+    Ok(out["phases"][0][phase].take())
 }
 
 /// Runs the stage `name` of `synthesize` (`lower`, `dce`, `logic_opt`, `clock_gating`,

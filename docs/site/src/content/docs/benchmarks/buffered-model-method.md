@@ -14,7 +14,7 @@ Both come from checkpoints of the corpus place-and-route flow ([corpus placement
 | Point | Checkpoint | Placement | Real side |
 |---|---|---|---|
 | `trial` | `ties`: the unbuffered netlist, the input of `opt.buffer` | the trial placement of `opt.buffer` | the reference entry point: the trees of `opt.buffer`, and as a second column its repair rounds |
-| `committed` | `global`: global placement of the netlist with its trees taken out (`opt.remove_buffers`) | the committed placement | the same entry point, new buffers placed where the trees put them |
+| `committed` | `global`: global placement of the netlist with its trees taken out (`remove_buffers`) | the committed placement | the same entry point, new buffers placed where the trees put them |
 
 The reference entry point (`sc_cmd_timing::reference::measure`, hidden) loads the checkpoint into a database of its own and never takes the caller's: a dropped transaction still moves the high-water marks and keeps its names. It reads every net of the unbuffered design through a timer without the model and with each variant of the model, runs the `opt.buffer` internals on that database, builds a timer on the result and reads the same original driver and sink pins. The database is dropped on return. It is not a `BufferedModel`: the trait has no net key.
 

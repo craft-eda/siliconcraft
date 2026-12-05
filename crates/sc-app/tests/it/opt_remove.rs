@@ -1,4 +1,4 @@
-//! `opt.remove_buffers` with `scope = "all"` on small sky130 netlists (needs `SC_SKY130_HD`):
+//! `remove_buffers` with `scope = "all"` on small sky130 netlists (needs `SC_SKY130_HD`):
 //! every plain buffer of the netlist comes out unless it is on a net with a port, marked `Hold`,
 //! on the clock network, named by a constraint, or has the Liberty `dont_touch`; the independent
 //! check refuses a plan that is mutated past the keep rules; the result is the same at 1 and 8
@@ -50,7 +50,7 @@ fn knob(c: &mut Ctx, k: &str, v: KnobValue) {
 }
 
 fn remove(reg: &sc_app::Registry, c: &mut Ctx, params: Value, threads: usize) -> Value {
-    sc_kernel::run_at(threads, || call(reg, c, "opt.remove_buffers", params))
+    sc_kernel::run_at(threads, || call(reg, c, "remove_buffers", params))
         .unwrap()
         .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
 }
@@ -645,7 +645,7 @@ fn a_query_the_timer_cannot_resolve_refuses_the_scope_with_opt0092() {
         "set_false_path -through [get_pins -regexp {d.*/X}]\n",
     );
     let epoch = c.db.snapshot().epoch;
-    let e = call(&reg, &mut c, "opt.remove_buffers", json!({"scope": "all"})).unwrap_err();
+    let e = call(&reg, &mut c, "remove_buffers", json!({"scope": "all"})).unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0116", "{}", e.message);
     assert!(e.message.contains("TIM0202"), "{}", e.message);
     assert_eq!(c.db.snapshot().epoch, epoch);
