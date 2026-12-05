@@ -459,6 +459,12 @@ pub enum Suite {
         /// print the ratios to SPICE; runs no simulation.
         #[arg(long, value_name = "DIR")]
         replay: Option<PathBuf>,
+        /// Score the stages of the finished run in `<DIR>/rows.json` with the timer of this
+        /// build: SPICE from the rows, the tables of `--mode self` from the characterisation
+        /// cache, no simulation (needs `--case`, `--sclib` and the `.#ref` shell for the cache
+        /// key). Prints the stored model and this build side by side per class.
+        #[arg(long, value_name = "DIR", requires = "case")]
+        rescore: Option<PathBuf>,
         /// Write the case folder `--case` from this placed DEF (our SPEF and the path dump of
         /// the timer; needs `--sdc` and `--sclib`) and stop.
         #[arg(long, value_name = "FILE", requires_all = ["case", "sdc"])]
@@ -1722,6 +1728,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             only,
             save_waves,
             replay,
+            rescore,
             prepare_def,
             sdc,
             propagated,
@@ -1730,6 +1737,25 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                 return crate::spice::replay::run(dir);
             }
             let sclibs = crate::spice::run::libs(root, *pdk, sclibs, sc.as_deref())?;
+            if let Some(dir) = rescore {
+                let opts = crate::spice::run::Options {
+                    case: case.clone(),
+                    pdk: *pdk,
+                    sclibs,
+                    n: *n,
+                    seed: *seed,
+                    mode: *mode,
+                    jobs: *jobs,
+                    out: out.clone(),
+                    char_dir: char_dir.clone(),
+                    check_cells: Vec::new(),
+                    ratio: false,
+                    worst_paths: *worst_paths,
+                    only: Vec::new(),
+                    save_waves: false,
+                };
+                return crate::spice::run::rescore(root, &opts, dir);
+            }
             if let (Some(def), Some(sdc), Some(case)) = (prepare_def, sdc, case) {
                 return crate::spice::run::prepare_case(
                     root,

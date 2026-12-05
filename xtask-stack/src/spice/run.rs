@@ -19,7 +19,7 @@ use sc_timing::delay::{DelayMode, PackedLib, calc, out_edges};
 use sc_timing::wire::ceff::{arc_resistance, ceff};
 use sc_timing::wire::elmore::elmore;
 use sc_timing::wire::sink::{Drive, sink_ceff};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::char::{self, Key, Table};
@@ -233,7 +233,7 @@ impl ArcCtx {
 }
 
 /// The form of a deck: the options it ran with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Form {
     /// The default options of the kit.
     Normal,
@@ -370,7 +370,7 @@ fn ours(
 }
 
 /// One sink of a row.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct SinkRow {
     name: String,
     spice_delay: f64,
@@ -380,7 +380,7 @@ struct SinkRow {
 }
 
 /// One stage of the sample.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Row {
     index: usize,
     name: String,
@@ -684,6 +684,42 @@ struct Todo {
     loads: Vec<f64>,
 }
 
+/// The arc context, grid and cache digest of `key`.
+///
+/// `remap` replaces a folder in the text of the deck (the decks name their model and cell files
+/// under the folder of the run), so a run read back from another folder finds its tables.
+fn todo_of(ctx: &Ctx<'_>, key: &Key, simulator: &str, remap: Option<(&str, &str)>) -> Result<Todo> {
+    let ac = ctx.arc_ctx(&key.cell, &key.from, &key.to)?;
+    let out = if key.out_rise { Rf::Rise } else { Rf::Fall };
+    let (slews, loads) = char::axes(ctx.lib, ac.arc, out)?;
+    let probe = ac.deck(
+        ctx.pdk,
+        key,
+        "char".to_owned(),
+        slews[0],
+        Probe::capacitor(loads[0], 100.0, ac.out_thr),
+        None,
+    )(false, 1.0);
+    // Every value of both axes is in the key, not only their number.
+    let mut deck_text = deck::text(&probe)?;
+    if let Some((from, to)) = remap {
+        deck_text = deck_text.replace(from, to);
+    }
+    let digest = char::digest(
+        key,
+        &ctx.pdk.data_text(&ac.file)?,
+        &format!("{deck_text}{slews:?}{loads:?}"),
+        simulator,
+    );
+    Ok(Todo {
+        key: key.clone(),
+        digest,
+        ac,
+        slews,
+        loads,
+    })
+}
+
 /// The characterised tables of `keys`, from the cache or by simulating the grid of each.
 fn characterise(
     ctx: &Ctx<'_>,
@@ -699,35 +735,12 @@ fn characterise(
     let mut todo: Vec<Todo> = Vec::new();
     let simulator = ctx.ngspice.display().to_string();
     for key in keys {
-        let ac = ctx.arc_ctx(&key.cell, &key.from, &key.to)?;
-        let out = if key.out_rise { Rf::Rise } else { Rf::Fall };
-        let (slews, loads) = char::axes(ctx.lib, ac.arc, out)?;
-        let probe = ac.deck(
-            ctx.pdk,
-            key,
-            "char".to_owned(),
-            slews[0],
-            Probe::capacitor(loads[0], 100.0, ac.out_thr),
-            None,
-        )(false, 1.0);
-        // Every value of both axes is in the key, not only their number.
-        let digest = char::digest(
-            key,
-            &ctx.pdk.data_text(&ac.file)?,
-            &format!("{}{slews:?}{loads:?}", deck::text(&probe)?),
-            &simulator,
-        );
-        if let Some(t) = char::read(cache, &digest) {
-            tables.insert(key.clone(), t);
+        let t = todo_of(ctx, key, &simulator, None)?;
+        if let Some(table) = char::read(cache, &t.digest) {
+            tables.insert(key.clone(), table);
             stats.cached += 1;
         } else {
-            todo.push(Todo {
-                key: key.clone(),
-                digest,
-                ac,
-                slews,
-                loads,
-            });
+            todo.push(t);
         }
     }
     // The arcs run in chunks and each finished arc is written to the cache at once, so a
@@ -1125,54 +1138,19 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         return r;
     }
     let case = case_dir.context("give --case")?;
-    let spef_path = case.join("design.spef");
-    let spef_text =
-        std::fs::read_to_string(&spef_path).with_context(|| spef_path.display().to_string())?;
-    let spef = extract::read_spef(&spef_text, &spef_path.display().to_string())?;
-    let cells = extract::sink_cells(&spef);
-    let nets = extract::nets_of_grounded(&spef)?;
-    let mut by_driver: BTreeMap<String, usize> = BTreeMap::new();
-    for (i, n) in nets.iter().enumerate() {
-        if let Some(d) = &n.driver {
-            by_driver.insert(d.clone(), i);
-        }
-    }
-    let paths = std::fs::read_to_string(case.join("paths.json"))
-        .with_context(|| format!("{}/paths.json", case.display()))?;
-    let (stages, mut left) = sample::from_dump(&paths, &set, &lib, opts.worst_paths)?;
-    let config = std::fs::read_to_string(root.join("bench/reference/synth.toml"))?;
-    let kit = match opts.pdk {
-        Kind::Sky130 => crate::pulp::kit::Kit::Sky130,
-        Kind::Asap7 => crate::pulp::kit::Kit::Asap7,
-    };
-    let c_per_um = crate::place_eval::kit_wire(&config, kit)?
-        .signal
-        .capacitance_ff_per_um;
-    // The load and the stratum of every stage.
-    let loads: Vec<std::result::Result<sample::Load, String>> =
-        par_map(&stages, opts.jobs, |_, s| {
-            sample::load(s, &by_driver, &nets, &cells, &set, &lib).map_err(|e| format!("{e:#}"))
-        });
-    let mut strata: Vec<Option<Stratum>> = Vec::new();
-    for l in &loads {
-        match l {
-            Ok(l) => strata.push(Some(Stratum::of(
-                l.case,
-                l.net.sinks.len(),
-                l.net.wire_total(),
-                c_per_um,
-            ))),
-            Err(e) => {
-                let why = if e.starts_with("no net driven") {
-                    "driver pin without a net in the SPEF"
-                } else {
-                    "load not usable"
-                };
-                *left.entry(why.to_owned()).or_default() += 1;
-                strata.push(None);
-            }
-        }
-    }
+    let CaseData {
+        stages,
+        loads,
+        strata,
+        left,
+    } = read_case(
+        root,
+        case,
+        opts.pdk,
+        (&set, &lib),
+        opts.jobs,
+        opts.worst_paths,
+    )?;
     let always: Vec<usize> = stages
         .iter()
         .enumerate()
@@ -1337,6 +1315,313 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         load_average()
     );
     println!("wrote {}", out.join("rows.json").display());
+    Ok(())
+}
+
+/// The stages of a case with the load and stratum of each.
+struct CaseData {
+    stages: Vec<Stage>,
+    loads: Vec<std::result::Result<sample::Load, String>>,
+    strata: Vec<Option<Stratum>>,
+    /// Why stages of the dump are not stages, with their count.
+    left: BTreeMap<String, usize>,
+}
+
+/// Reads the case folder `case` (`design.spef`, `paths.json`) into stages and their loads.
+fn read_case(
+    root: &Path,
+    case: &Path,
+    pdk: Kind,
+    (set, lib): (&LibSet, &PackedLib),
+    jobs: usize,
+    worst_paths: usize,
+) -> Result<CaseData> {
+    let spef_path = case.join("design.spef");
+    let spef_text =
+        std::fs::read_to_string(&spef_path).with_context(|| spef_path.display().to_string())?;
+    let spef = extract::read_spef(&spef_text, &spef_path.display().to_string())?;
+    let cells = extract::sink_cells(&spef);
+    let nets = extract::nets_of_grounded(&spef)?;
+    let mut by_driver: BTreeMap<String, usize> = BTreeMap::new();
+    for (i, n) in nets.iter().enumerate() {
+        if let Some(d) = &n.driver {
+            by_driver.insert(d.clone(), i);
+        }
+    }
+    let paths = std::fs::read_to_string(case.join("paths.json"))
+        .with_context(|| format!("{}/paths.json", case.display()))?;
+    let (stages, mut left) = sample::from_dump(&paths, set, lib, worst_paths)?;
+    let config = std::fs::read_to_string(root.join("bench/reference/synth.toml"))?;
+    let kit = match pdk {
+        Kind::Sky130 => crate::pulp::kit::Kit::Sky130,
+        Kind::Asap7 => crate::pulp::kit::Kit::Asap7,
+    };
+    let c_per_um = crate::place_eval::kit_wire(&config, kit)?
+        .signal
+        .capacitance_ff_per_um;
+    // The load and the stratum of every stage.
+    let loads: Vec<std::result::Result<sample::Load, String>> = par_map(&stages, jobs, |_, s| {
+        sample::load(s, &by_driver, &nets, &cells, set, lib).map_err(|e| format!("{e:#}"))
+    });
+    let mut strata: Vec<Option<Stratum>> = Vec::new();
+    for l in &loads {
+        match l {
+            Ok(l) => strata.push(Some(Stratum::of(
+                l.case,
+                l.net.sinks.len(),
+                l.net.wire_total(),
+                c_per_um,
+            ))),
+            Err(e) => {
+                let why = if e.starts_with("no net driven") {
+                    "driver pin without a net in the SPEF"
+                } else {
+                    "load not usable"
+                };
+                *left.entry(why.to_owned()).or_default() += 1;
+                strata.push(None);
+            }
+        }
+    }
+    Ok(CaseData {
+        stages,
+        loads,
+        strata,
+        left,
+    })
+}
+
+/// The measures that `--rescore` compares, with the part of a row each reads.
+const BIT_FIELDS: [&str; 5] = [
+    "c_eff",
+    "driver delay",
+    "driver slew",
+    "wire delay",
+    "sink slew",
+];
+
+/// Which of the `BIT_FIELDS` differ in a bit between two rows of the same stage.
+fn bit_diff(a: &Row, b: &Row) -> [bool; 5] {
+    let ne = |x: f64, y: f64| x.to_bits() != y.to_bits();
+    let sinks = |f: fn(&SinkRow) -> f64| a.sinks.iter().zip(&b.sinks).any(|(x, y)| ne(f(x), f(y)));
+    [
+        ne(a.c_eff, b.c_eff),
+        ne(a.ours_driver_delay, b.ours_driver_delay),
+        ne(a.ours_driver_slew, b.ours_driver_slew),
+        sinks(|s| s.ours_delay),
+        sinks(|s| s.ours_slew),
+    ]
+}
+
+/// The groups of `report`: per class, all, and the worst paths.
+fn groups(rows: &[Row]) -> Vec<(String, Vec<&Row>, bool)> {
+    let mut classes: BTreeMap<Case, Vec<&Row>> = BTreeMap::new();
+    for r in rows.iter().filter(|r| r.weight > 0.0) {
+        classes.entry(r.stratum.case).or_default().push(r);
+    }
+    let mut g: Vec<(String, Vec<&Row>, bool)> = classes
+        .into_iter()
+        .map(|(c, v)| (format!("{c:?}"), v, false))
+        .collect();
+    g.push((
+        "all".to_owned(),
+        rows.iter().filter(|r| r.weight > 0.0).collect(),
+        false,
+    ));
+    g.push((
+        "worst paths".to_owned(),
+        rows.iter().filter(|r| r.worst).collect(),
+        true,
+    ));
+    g
+}
+
+/// `--rescore DIR`: the stages of a finished run (`DIR/rows.json`) with the timer's model of
+/// this build in place of the stored one. SPICE is read from the rows, the tables of the `self`
+/// mode from the characterisation cache; nothing is simulated. A stage whose arc is not in the
+/// cache is listed and dropped from both sides. The text goes to `<out>/rescore.txt`.
+///
+/// # Errors
+/// A missing tool variable or input, or rows that do not belong to the case.
+pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
+    let case = opts.case.as_deref().context("give --case")?;
+    let out = opts
+        .out
+        .clone()
+        .unwrap_or_else(|| root.join("target/bench/rescore"));
+    std::fs::create_dir_all(out.join("decks"))?;
+    let out = out.canonicalize()?;
+    let char_dir = opts.char_dir.clone().unwrap_or_else(|| {
+        root.join(".scratch/timing/spice/char")
+            .join(format!("{:?}", opts.pdk).to_lowercase())
+    });
+    // The simulator path is part of the cache digest; it is not run.
+    let ngspice = PathBuf::from(
+        std::env::var_os("SC_NGSPICE").context("SC_NGSPICE is not set (`nix develop .#ref`)")?,
+    )
+    .join("bin/ngspice");
+    let pdk = Pdk::open(opts.pdk, &out)?;
+    if opts.sclibs.is_empty() {
+        bail!("give the compiled libraries of the kit with --sclib");
+    }
+    let names: Vec<String> = opts
+        .sclibs
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let set = LibSet::load("tt", &names).map_err(|e| anyhow::anyhow!("libraries: {e:?}"))?;
+    let (lib, _) = PackedLib::build(&set).map_err(|e| anyhow::anyhow!("packed library: {e:?}"))?;
+    let ctx = Ctx {
+        pdk: &pdk,
+        ngspice,
+        dir: out.join("decks"),
+        set: &set,
+        lib: &lib,
+    };
+    let text = std::fs::read_to_string(dir.join("rows.json"))
+        .with_context(|| format!("{}/rows.json", dir.display()))?;
+    let stored: Vec<Row> = serde_json::from_str(&text).context("rows.json")?;
+    let cd = read_case(
+        root,
+        case,
+        opts.pdk,
+        (&set, &lib),
+        opts.jobs,
+        opts.worst_paths,
+    )?;
+    let simulator = ctx.ngspice.display().to_string();
+    // The decks of the stored run name its folder.
+    let (here, there) = (
+        out.display().to_string(),
+        dir.canonicalize()?.display().to_string(),
+    );
+    let mut tables: BTreeMap<Key, Table> = BTreeMap::new();
+    let mut missing: BTreeMap<Key, ()> = BTreeMap::new();
+    let ok: Vec<&Row> = stored.iter().filter(|r| r.status == "ok").collect();
+    for r in &ok {
+        let stage = cd.stages.get(r.index).context("a row outside the case")?;
+        if stage.name() != r.name {
+            bail!(
+                "row {} is `{}`, the case has `{}`",
+                r.index,
+                r.name,
+                stage.name()
+            );
+        }
+        let key = key_of(stage);
+        if tables.contains_key(&key) || missing.contains_key(&key) {
+            continue;
+        }
+        let t = todo_of(&ctx, &key, &simulator, Some((&here, &there)))?;
+        match char::read(&char_dir, &t.digest) {
+            Some(table) => {
+                tables.insert(key, table);
+            }
+            None => {
+                missing.insert(key, ());
+            }
+        }
+    }
+    let mut old: Vec<Row> = Vec::new();
+    let mut new: Vec<Row> = Vec::new();
+    let mut dropped: Vec<String> = Vec::new();
+    for r in &ok {
+        let stage = &cd.stages[r.index];
+        let key = key_of(stage);
+        let (Some(table), Ok(load)) = (tables.get(&key), &cd.loads[r.index]) else {
+            dropped.push(format!("{} (no cached arc {})", r.name, key.text()));
+            continue;
+        };
+        let ac = ctx.arc_ctx(&stage.cell, &stage.from, &stage.to)?;
+        let patched = char::patch(&lib, ac.arc, stage.out_edge(), table)?;
+        let o = ours(&ctx, &patched, stage, load, ac.arc)?;
+        if o.sinks.len() != r.sinks.len() {
+            bail!(
+                "{}: {} sinks stored, {} now",
+                r.name,
+                r.sinks.len(),
+                o.sinks.len()
+            );
+        }
+        let mut n = (*r).clone();
+        n.c_eff = o.c_eff;
+        n.ours_driver_delay = o.driver_delay;
+        n.ours_driver_slew = o.driver_slew;
+        for (s, v) in n.sinks.iter_mut().zip(&o.sinks) {
+            s.ours_delay = v.0;
+            s.ours_slew = v.1;
+        }
+        old.push((*r).clone());
+        new.push(n);
+    }
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        "rescore of {}: {} ok stages stored, {} rescored, {} dropped (no cached arc)",
+        dir.display(),
+        ok.len(),
+        new.len(),
+        dropped.len()
+    );
+    for d in &dropped {
+        let _ = writeln!(s, "  dropped: {d}");
+    }
+    let _ = writeln!(
+        s,
+        "\nstored model | this build, both against the stored SPICE (percent; d mae is this build minus stored, in percentage points)"
+    );
+    let _ = writeln!(
+        s,
+        "{:<12} {:<13} {:>5} {:>7} {:>7} {:>7} | {:>7} {:>7} {:>7} | {:>7}",
+        "class", "measure", "n", "bias", "p95", "mae", "bias", "p95", "mae", "d mae"
+    );
+    let (go, gn) = (groups(&old), groups(&new));
+    for ((name, a, unw), (_, b, _)) in go.iter().zip(&gn) {
+        if a.is_empty() {
+            continue;
+        }
+        for ((m, x), (_, y)) in measures(a, *unw).into_iter().zip(measures(b, *unw)) {
+            let _ = writeln!(
+                s,
+                "{:<12} {:<13} {:>5} {:>+7.2} {:>7.2} {:>7.3} | {:>+7.2} {:>7.2} {:>7.3} | {:>+7.3}",
+                name,
+                m,
+                x.n,
+                x.bias_pct,
+                x.p95_pct,
+                x.mae_pct,
+                y.bias_pct,
+                y.p95_pct,
+                y.mae_pct,
+                y.mae_pct - x.mae_pct
+            );
+        }
+    }
+    let _ = writeln!(s, "\nrows that differ in a bit, by class");
+    let mut by: BTreeMap<Case, (usize, usize, [usize; 5])> = BTreeMap::new();
+    for (a, b) in old.iter().zip(&new) {
+        let e = by.entry(a.stratum.case).or_default();
+        e.0 += 1;
+        let d = bit_diff(a, b);
+        e.1 += usize::from(d.iter().any(|x| *x));
+        for (k, x) in d.iter().enumerate() {
+            e.2[k] += usize::from(*x);
+        }
+    }
+    let _ = writeln!(
+        s,
+        "{:<12} {:>6} {:>8}  per measure: {}",
+        "class",
+        "rows",
+        "differ",
+        BIT_FIELDS.join(" / ")
+    );
+    for (c, (n, d, f)) in by {
+        let _ = writeln!(s, "{:<12} {n:>6} {d:>8}  {f:?}", format!("{c:?}"));
+    }
+    std::fs::write(out.join("rescore.txt"), &s)?;
+    println!("{s}");
+    println!("wrote {}", out.join("rescore.txt").display());
     Ok(())
 }
 
@@ -1747,6 +2032,32 @@ mod tests {
         assert_eq!(f[8], "15.00", "{f:?}");
         assert_eq!(f[11], "15.000", "{f:?}");
         assert!(line("Capacitive").contains("0.00"));
+    }
+
+    #[test]
+    fn a_rescored_row_that_differs_by_one_bit_is_found_per_measure() {
+        let a = row("s", Case::Shield1, 2, 1.0, "ok");
+        assert_eq!(bit_diff(&a, &a.clone()), [false; 5]);
+        let next = |x: f64| f64::from_bits(x.to_bits() + 1);
+        let mut b = a.clone();
+        b.c_eff = next(b.c_eff);
+        assert_eq!(bit_diff(&a, &b), [true, false, false, false, false]);
+        let mut b = a.clone();
+        b.sinks[1].ours_slew = next(b.sinks[1].ours_slew);
+        assert_eq!(bit_diff(&a, &b), [false, false, false, false, true]);
+        let mut b = a.clone();
+        b.ours_driver_slew = next(b.ours_driver_slew);
+        b.sinks[0].ours_delay = next(b.sinks[0].ours_delay);
+        assert_eq!(bit_diff(&a, &b), [false, false, true, true, false]);
+    }
+
+    #[test]
+    fn a_stored_row_reads_back_to_the_same_bits() {
+        let a = row("s", Case::Shield01, 3, 1.0 + 1e-13, "ok");
+        let back: Row = serde_json::from_str(&serde_json::to_string_pretty(&a).unwrap()).unwrap();
+        assert_eq!(bit_diff(&a, &back), [false; 5]);
+        assert_eq!(back.name, "s");
+        assert_eq!(back.stratum.case, Case::Shield01);
     }
 
     #[test]
