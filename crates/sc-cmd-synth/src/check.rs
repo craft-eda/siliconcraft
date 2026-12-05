@@ -25,6 +25,19 @@ use super::remove_unread::hold_inputs;
 use super::rtl::contract;
 use sc_kernel::fail;
 
+/// Whether the netlist side merged addend trees: the pass is in the pipeline of the stage
+/// `lower` and the knob `synth.word.csa_merge.trees` is on.
+pub(super) fn csa_on(ctx: &mut Ctx) -> Result<bool, Diagnostic> {
+    let plan = ctx
+        .env
+        .pipeline_plan_or(crate::pipelines::LOWER.default_plan());
+    if !plan.has(sc_synth::CsaMerge::META.name) {
+        return Ok(false);
+    }
+    let knobs = ctx.env.pass_knobs_of(&plan, sc_synth::CsaMerge::META.name);
+    Ok(!sc_synth::CsaMerge::from_knobs(&knobs)?.cfg.off)
+}
+
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(CheckCmd));
 }
@@ -214,7 +227,7 @@ command = "synth.check"
             "SYN0911", "SYN0913", "SYN0915", "SYN0916", "APP1002", "CHK0001", "CHK0002",
             "CHK0101", "CHK0102", "CHK0103", "CHK0104", "SYN1002", "SYN1003", "SYN1004", "SYN1005",
             "SYN1006", "SYN1007", "SYN1008", "SYN1009", "SYN1011", "SYN1013", "SYN1117", "SYN1118", "SYN1307",
-            "SYN1308", "SYN1309", "SYN1715", "SYN1716", "SYN1717", "SYN1718", "SYN1719", "SYN1720",
+            "SYN1308", "SYN1309", "SYN1715", "SYN1716", "SYN1717", "SYN1718", "SYN1719", "SYN1720", "SYN1721", "SYN1722", "SYN1723", "WRD0140", "SYN0132", "SYN0133",
         ])
         .with_phases(&["check"])
         .with_progress(&[("check", "modules")])
@@ -320,12 +333,16 @@ command = "synth.check"
             golden,
             design,
             (libs, &lib),
-            LowerOpts::for_golden(
-                datapath,
-                gating,
-                &lib,
-                sc_synth::lower::prove::TreeProof::from_knobs(&sat, &check),
-            ),
+            {
+                let mut o = LowerOpts::for_golden(
+                    datapath,
+                    gating,
+                    &lib,
+                    sc_synth::lower::prove::TreeProof::from_knobs(&sat, &check),
+                );
+                o.csa_trees = csa_on(ctx)?;
+                o
+            },
             subject,
             (&limits, UNIT_COST, hold.as_ref()),
             &ctx.env.job,
@@ -386,6 +403,8 @@ command = "synth.check"
             ("trees_proved", checked.trees.proved as f64),
             ("trees_out_of_scope", checked.trees.out_of_scope as f64),
             ("trees_chained", checked.trees.chained as f64),
+            ("macc_excluded", checked.trees.macc_excluded as f64),
+            ("macc_proved_walk", checked.trees.macc_proved_walk as f64),
         ];
         for (name, v) in counts {
             ctx.env

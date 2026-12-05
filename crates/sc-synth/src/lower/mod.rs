@@ -59,6 +59,10 @@ pub(crate) type R<T> = Result<T, Diagnostic>;
 
 /// What the lowering reads besides the circuit.
 #[derive(Clone, Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch for each fusion or form of the lowering, set by the flow or a test"
+)]
 pub struct LowerOpts {
     /// The knobs `datapath.*`. They steer the lowering of arithmetic.
     pub datapath: DatapathKnobs,
@@ -75,18 +79,10 @@ pub struct LowerOpts {
     /// Open a region for each `onehot_mux` that the frontend marked as the read of an array
     /// (with `arith_regions`).
     pub arrays: bool,
-    /// Which sums are lowered as one counter tree and one final adder (`lower/tree.rs`): `All`
-    /// (the default, which the flow and the golden side of `synth.check` use) or
-    /// `WithProducts`, which gives the chained adders for plain sums (tests use it as the
-    /// reference form that a proved tree must equal when it is lowered as chained).
-    pub trees: Trees,
     /// With a budget the lowering logs every counter tree (`Lowered::tree_log`), so that the
     /// caller can prove it (`prove::prove_tree`); `None` (the flow of the stage `lower`) logs
     /// nothing and costs nothing.
     pub tree_proof: Option<prove::TreeProof>,
-    /// Roots of addend trees that are lowered as chained adders although `trees` would make
-    /// a tree of them (never a tree with a product): the trees the proof could not prove.
-    pub chain_roots: BTreeSet<OpId>,
     /// A fault of the decoder sharing for the tests of `decoders`: never set by a flow.
     pub decoder_fault: Option<DecoderFault>,
     /// The work counters of the Bit IR the lowering builds; off by default. A test turns them on
@@ -104,21 +100,18 @@ pub struct LowerOpts {
     /// flow).
     #[doc(hidden)]
     pub cast_fault: casts::CastFault,
+    /// The golden side of `synth.check` runs `csa_merge` (`synth.word.csa_merge.trees` of the
+    /// flow, and the pass in the pipeline of the netlist side); off, it lowers the ops as they
+    /// are. Default on; the lowering itself never reads it.
+    pub csa_trees: bool,
+    /// A fault of `csa_merge` on the golden side of `synth.check`, for the tests that must fail
+    /// (`None` in every flow; the lowering itself never reads it).
+    #[doc(hidden)]
+    pub csa_fault: Option<crate::csa_merge::CsaFault>,
     /// The free values (`undef` ops) that the golden side of `synth.check` refines to a
     /// constant by a record (`golden_word`): the op lowers to the constant, not to the fill.
     /// Empty in every flow.
     pub undef_consts: std::sync::Arc<BTreeMap<OpId, sc_word::Bits>>,
-}
-
-/// Which sums [`LowerOpts::trees`] lowers as one counter tree.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Trees {
-    /// Every tree of three addends or more, and every tree with a product.
-    All,
-    /// Only the trees with a product: a sum of plain addends is chained adders. It stays for the
-    /// tests, which compare the chained form with the golden side of a tree that was not
-    /// proved; no flow uses it.
-    WithProducts,
 }
 
 impl Default for LowerOpts {
@@ -129,14 +122,14 @@ impl Default for LowerOpts {
             arith_regions: None,
             adders: true,
             arrays: false,
-            trees: Trees::All,
             tree_proof: None,
-            chain_roots: BTreeSet::new(),
             decoder_fault: None,
             probes: sc_bit::Probes::default(),
             scans: false,
             scan_fault: scan::ScanFault::None,
             cast_fault: casts::CastFault::None,
+            csa_trees: true,
+            csa_fault: None,
             undef_consts: std::sync::Arc::default(),
         }
     }
@@ -154,14 +147,14 @@ impl LowerOpts {
             arith_regions: None,
             adders: true,
             arrays: false,
-            trees: Trees::All,
             tree_proof: None,
-            chain_roots: BTreeSet::new(),
             decoder_fault: None,
             probes: sc_bit::Probes::default(),
             scans: false,
             scan_fault: scan::ScanFault::None,
             cast_fault: casts::CastFault::None,
+            csa_trees: true,
+            csa_fault: None,
             undef_consts: std::sync::Arc::default(),
         }
     }
@@ -347,12 +340,6 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) adders: bool,
     /// Whether a marked array read opens a region.
     pub(crate) arrays: bool,
-    /// The addend trees of the module being lowered, by root, and the ops inside them (their
-    /// values are never made).
-    pub(crate) trees: BTreeMap<OpId, tree::Tree>,
-    /// Which trees are planned (`LowerOpts::trees`).
-    pub(crate) trees_mode: Trees,
-    pub(crate) tree_skip: BTreeSet<OpId>,
     /// The `eq` ops of the module that are built through shared predecoders (`lower/cmp.rs`).
     pub(crate) decoders: BTreeMap<OpId, cmp::DecoderPlan>,
     /// The fault of the decoder sharing, a test hook.
@@ -367,8 +354,6 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) arith_count: BTreeMap<(u32, sc_db::ArithKind), u32>,
     /// Whether the counter trees are logged (`LowerOpts::tree_proof`).
     pub(crate) log_trees: bool,
-    /// The roots lowered as chained adders (`LowerOpts::chain_roots`).
-    pub(crate) chain_roots: BTreeSet<OpId>,
     /// Whether increments, decrements and negations are lowered as scans.
     pub(crate) scans: bool,
     pub(crate) scan_fault: scan::ScanFault,
@@ -454,11 +439,9 @@ pub fn lower_live(
         l.arith_base = opts.arith_regions;
         l.adders = opts.adders;
         l.arrays = opts.arrays;
-        l.trees_mode = opts.trees;
         l.decoder_fault = opts.decoder_fault;
         l.decoder_sharing = opts.datapath.decoder_sharing;
         l.log_trees = opts.tree_proof.is_some();
-        l.chain_roots.clone_from(&opts.chain_roots);
         l.scans = opts.scans;
         l.scan_fault = opts.scan_fault;
         l.cast_fault = opts.cast_fault;
@@ -528,9 +511,6 @@ impl<'a> Lowerer<'a> {
             arith_base: None,
             adders: true,
             arrays: false,
-            trees: BTreeMap::new(),
-            trees_mode: Trees::All,
-            tree_skip: BTreeSet::new(),
             decoders: BTreeMap::new(),
             decoder_fault: None,
             decoder_sharing: true,
@@ -538,7 +518,6 @@ impl<'a> Lowerer<'a> {
             arith_addends: Vec::new(),
             arith_count: BTreeMap::new(),
             log_trees: false,
-            chain_roots: BTreeSet::new(),
             scans: false,
             scan_fault: scan::ScanFault::None,
             cast_fault: casts::CastFault::None,
@@ -779,16 +758,6 @@ impl<'a> Lowerer<'a> {
     /// The values an op needs before it can be lowered. A register and a latch do not need
     /// their data: it is set at the end.
     fn needs(&self, op: OpId) -> Vec<ValueId> {
-        if self.tree_skip.contains(&op) {
-            // Inside a tree: its value is never made, so it waits for nothing.
-            return Vec::new();
-        }
-        if let Some(t) = self.trees.get(&op) {
-            let mut v = t.leaves();
-            v.sort_unstable();
-            v.dedup();
-            return v;
-        }
         let mut args = self.word.op_args(op);
         match self.word.op_kind(op) {
             OpKind::Reg => {
@@ -806,7 +775,6 @@ impl<'a> Lowerer<'a> {
 
     fn lower_body(&mut self, md: &mut ModState, body: &[OpId]) {
         let n = body.len();
-        self.plan_trees(md.w, body);
         self.plan_decoders(md.w, body);
         let mut remaining = vec![0usize; n];
         let mut waiting: BTreeMap<ValueId, Vec<usize>> = BTreeMap::new();
@@ -858,10 +826,6 @@ impl<'a> Lowerer<'a> {
             }
             done[i] = true;
             count += 1;
-            if self.tree_skip.contains(&body[i]) {
-                // Its rows are made by the root of its tree; its value is never made.
-                continue;
-            }
             let results = self.lower_op(md, body[i]);
             for (v, lits) in self.word.op_results(body[i]).zip(results) {
                 let v = ValueId::new(v);
@@ -898,8 +862,7 @@ impl<'a> Lowerer<'a> {
             | OpKind::Shl
             | OpKind::ShrU
             | OpKind::ShrS => true,
-            OpKind::Add => self.word.op_args(op).len() > 2 || self.trees.contains_key(&op),
-            OpKind::Sub | OpKind::Neg => self.trees.contains_key(&op),
+            OpKind::Add => self.word.op_args(op).len() > 2,
             _ => false,
         };
         heavy.then(|| {
@@ -939,9 +902,6 @@ impl<'a> Lowerer<'a> {
             | OpKind::AndR
             | OpKind::OrR
             | OpKind::XorR => one(self.lower_logic(md, op, kind)),
-            OpKind::Add | OpKind::Sub | OpKind::Neg if self.trees.contains_key(&op) => {
-                one(self.lower_tree(md, op))
-            }
             OpKind::Add if self.word.op_args(op).len() == 2 => one(self.lower_addsub(md, op, kind)),
             OpKind::Add => one(self.lower_add_n(md, op)),
             OpKind::Sub | OpKind::Neg => one(self.lower_addsub(md, op, kind)),

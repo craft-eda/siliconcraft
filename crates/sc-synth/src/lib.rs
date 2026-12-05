@@ -27,6 +27,7 @@ pub mod arith;
 pub mod check;
 pub mod clock_gating;
 pub mod codes;
+pub mod csa_merge;
 pub mod datapath;
 pub mod equiv_record;
 pub mod exact;
@@ -91,6 +92,7 @@ pub use clock_gating::{
     GateOp, GateRecord, GateReport, RelKind, Relation, Why, enables_kept_for_gating,
 };
 pub use codes::CODES;
+pub use csa_merge::{CsaCfg, CsaEvidence, CsaFault, CsaMerge, CsaRefinement, csa_merge};
 pub use dce::{BitRefinement, BitSubject, Dce, DceFault, ModuleRemoval};
 pub use equiv_record::{EQUIV_RECORD, EquivRecord, RecordKind, RecordRow};
 pub use expand_array_get::{
@@ -106,7 +108,7 @@ pub use ff_extract::{
 pub use gvn::{Gvn, NumberingCounts, gvn};
 pub use insert_ties::{InsertTies, TieFault, TieKnobs, TiesReport};
 pub use knobs::{
-    ClockGateKnobs, DatapathKnobs, DftKnobs, EquivPortKnobs, ExpandArrayGetKnobs,
+    ClockGateKnobs, CsaMergeKnobs, DatapathKnobs, DftKnobs, EquivPortKnobs, ExpandArrayGetKnobs,
     ExpandShiftxKnobs, HierKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs,
     WireTrialKnobs, WordPassKnobs, dev_knob_defs, self_check_on,
 };
@@ -119,7 +121,7 @@ pub use logic_opt::{
     ResultCache, ReuseStats, RunEnv, WindowSettings, jobs, logic_opt, logic_opt_cached,
     logic_opt_live, logic_opt_planned, logic_opt_with,
 };
-pub use lower::{DecoderFault, LowerOpts, Lowered, Trees, ValueMap, lower, lower_live, lower_with};
+pub use lower::{DecoderFault, LowerOpts, Lowered, ValueMap, lower, lower_live, lower_with};
 pub use lower_pass::{Lower, LowerRefinement, LoweringRest};
 pub use map::net_region;
 pub use map::{

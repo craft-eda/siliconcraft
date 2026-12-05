@@ -375,8 +375,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: WRD0160,
-        summary: "macc has fewer than two terms",
-        explanation: "A `word.macc` is a sum of at least two terms: one term is a value, a negation or a product, which the ops `neg` and `mul` and the value itself already say. The message names the op and the number of terms. Severity: error.",
+        summary: "macc has no term",
+        explanation: "A `word.macc` is a sum of at least one term (one term is a value, a negation or a product, so `csa_merge` makes a `macc` of a negated product, as the lowering always did); with no term the sum has no meaning. The message names the op. Severity: error.",
     },
     CodeInfo {
         code: WRD0161,

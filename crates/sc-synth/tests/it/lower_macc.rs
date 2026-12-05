@@ -51,7 +51,7 @@ fn macc(b: &mut B, w: u32, terms: &[MaccTerm]) -> ValueId {
     b.op(OpSpec::Macc { terms, width: w })
 }
 
-/// The same sum as a tree of ops, the shape that `plan_trees` collects.
+/// The same sum as a tree of ops, the shape that `csa_merge` makes a `macc` of.
 type Shape = fn(&mut B, u32, bool) -> ValueId;
 
 /// `a + b + c`.
@@ -522,6 +522,9 @@ fn a_macc_lowers_as_the_tree_of_ops_it_stands_for() {
         }
         for w in [1u32, 2, 3, 4, 8, 16] {
             let [(ia, ..), (ib, ..)] = forms(shape, w);
+            let ib = sc_synth::csa_merge(&ib, &sc_synth::CsaCfg::default())
+                .unwrap()
+                .0;
             let (a, b) = (lowered(&ia, true), lowered(&ib, true));
             assert_eq!(nodes(&a), nodes(&b), "{name} at {w}: gates");
             assert_eq!(
@@ -630,5 +633,56 @@ fn each_fault_of_the_macc_lowering_changes_the_function() {
             differs,
             "{name}: the faulted lowering has the same function"
         );
+    }
+}
+
+/// `csa_merge` of the ops form of each shape is a function-preserving rewrite: at widths 1 to 4
+/// the evaluator on the ops form and on its merge at every input value (the inputs keep their
+/// IDs), and at widths 8 and 16 on 3000 random patterns (the chained and the tree form are a hard miter).
+#[test]
+fn csa_merge_of_the_ops_form_keeps_the_function() {
+    for (name, shape) in SHAPES {
+        for w in [1u32, 2, 3, 4, 8, 16] {
+            let (ib, ins, y) = build(shape, w, 1);
+            let merged = sc_synth::csa_merge(&ib, &sc_synth::CsaCfg::default())
+                .unwrap()
+                .0;
+            {
+                let (ea, eb) = (
+                    Evaluator::new(&ib, ib.modules()[0]).unwrap(),
+                    Evaluator::new(&merged, merged.modules()[0]).unwrap(),
+                );
+                let bits: u32 = ins.iter().map(|(_, n)| *n).sum();
+                let (count, mut seed) = if w <= 4 {
+                    (1u64 << bits, 0)
+                } else {
+                    (3000, 0x9e37_79b9_7f4a_7c15u64)
+                };
+                for q in 0..count {
+                    let mut free = Vec::new();
+                    let mut at = 0;
+                    for (v, n) in &ins {
+                        let x = if w <= 4 {
+                            (q >> at) & ((1u64 << n) - 1)
+                        } else {
+                            seed ^= seed << 13;
+                            seed ^= seed >> 7;
+                            seed ^= seed << 17;
+                            seed & ((1u64 << n) - 1)
+                        };
+                        at += n;
+                        free.push((*v, Bits::from_u64(*n, x).unwrap()));
+                    }
+                    let p = q;
+                    let get =
+                        |r: Vec<(ValueId, Val)>| r.into_iter().find(|(v, _)| *v == y).unwrap().1;
+                    let (a, b) = (get(ea.eval(&free).unwrap()), get(eb.eval(&free).unwrap()));
+                    assert!(
+                        refines(&a, &b) && refines(&b, &a),
+                        "{name} at {w}, pattern {p}: {a:?} {b:?}"
+                    );
+                }
+            }
+        }
     }
 }

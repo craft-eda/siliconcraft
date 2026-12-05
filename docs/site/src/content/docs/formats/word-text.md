@@ -146,7 +146,7 @@ The reference reader works in two phases. While it reads, it finds the syntax, n
 | `WRD0118`, `WRD0119` | A library module holds ports only, and its outputs have the library form. |
 | `WRD0121` | The name of a `reg`, `latch` or `clock_gate` names exactly the bits of the op, and no two such names of a module share a bit. |
 | `WRD0122` | A `reg` with `rst sync_en` has an `en`. |
-| `WRD0160` | A `macc` has at least two terms. |
+| `WRD0160` | A `macc` has at least one term. |
 | `WRD0161` | No operand of a `macc` term is wider than the result. |
 | `WRD0162` | A term of a `macc` with an operand narrower than the result names its extension. |
 | `WRD0163` | A term of a `macc` names an extension only when an operand is narrower than the result. |

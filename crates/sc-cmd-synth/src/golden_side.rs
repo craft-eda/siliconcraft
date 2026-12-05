@@ -58,7 +58,8 @@ pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<GoldenSi
         &SatKnobs::from_values(&ctx.env.knobs)?,
         &CheckKnobs::from_values(&ctx.env.knobs)?,
     );
-    let lower = LowerOpts::for_golden(datapath, gating, &lib, proof);
+    let mut lower = LowerOpts::for_golden(datapath, gating, &lib, proof);
+    lower.csa_trees = crate::check::csa_on(ctx)?;
     let g = golden_bit(
         golden,
         design,

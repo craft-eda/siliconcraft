@@ -103,14 +103,14 @@ impl WordIr {
             .collect()
     }
 
-    /// The stored terms of a `macc` op that fit its operands and result: at least two terms,
+    /// The stored terms of a `macc` op that fit its operands and result: at least one term,
     /// one operand for a plain term and two for a product, a shift below the result width.
     /// The reason is the error.
     pub(crate) fn macc_checked(&self, op: OpId) -> Result<Vec<RawTerm>, String> {
         let raw = self
             .macc_raw(op)
             .ok_or_else(|| format!("{op} is a word.macc whose attribute is no list of terms"))?;
-        if raw.len() < 2 {
+        if raw.is_empty() {
             return Err(format!("{op} is a word.macc with {} terms", raw.len()));
         }
         let want: usize = raw.iter().map(|t| t.operands()).sum();
@@ -131,7 +131,7 @@ impl WordIr {
     }
 
     /// The terms of a `macc` op, in order, with their operands, or the reason that the op does
-    /// not fit its terms (fewer than two, the operand count, a shift at or above the width).
+    /// not fit its terms (none, the operand count, a shift at or above the width).
     ///
     /// # Errors
     /// The reason, as text, for an op that is no `macc` or does not fit its terms.
@@ -200,10 +200,10 @@ pub(crate) struct TermShape {
 /// terms numbered from 0.
 pub(crate) fn faults(w: u32, terms: &[TermShape]) -> Vec<(Code, String)> {
     let mut out = Vec::new();
-    if terms.len() < 2 {
+    if terms.is_empty() {
         out.push((
             WRD0160,
-            format!("word.macc has {} terms, at least 2 are needed", terms.len()),
+            "word.macc has no term, at least 1 is needed".to_owned(),
         ));
     }
     for (i, t) in terms.iter().enumerate() {

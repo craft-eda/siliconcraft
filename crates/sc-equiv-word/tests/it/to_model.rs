@@ -1867,7 +1867,7 @@ fn the_macc_comparison_can_fail() {
 }
 
 /// A `macc` whose stored terms do not fit its operands or result is refused with `EQV0216`
-/// and no panic: fewer than two terms, a product mark without its second operand, a shift at
+/// and no panic: no term, a product mark without its second operand, a shift at
 /// the width.
 #[test]
 fn a_macc_that_does_not_fit_its_terms_is_eqv0216() {
@@ -1881,7 +1881,7 @@ fn a_macc_that_does_not_fit_its_terms_is_eqv0216() {
         .unwrap();
     // The terms of the text: a plain term and two zero extended products (flags and shift).
     let cases: [(&str, Vec<u32>, &str); 3] = [
-        ("one term", vec![0, 0], "1 terms"),
+        ("no term", vec![], "terms"),
         ("an operand missing", vec![0, 0, 0, 0, 0, 0], "operands"),
         ("a shift at the width", vec![0, 4, 6, 0, 6, 0], "shift"),
     ];

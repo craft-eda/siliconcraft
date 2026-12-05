@@ -240,8 +240,8 @@ fn a_fused_sum_is_checked_against_its_proved_golden_tree() {
         c.trees,
         sc_synth::TreeCounts {
             proved: 1,
-            out_of_scope: 0,
-            chained: 0
+            macc_proved_walk: 1,
+            ..sc_synth::TreeCounts::default()
         }
     );
     assert_eq!(c.unproved, 0);
@@ -2127,4 +2127,82 @@ fn flat_check_of_a_netlist_with_instances_is_syn1117_naming_the_count() {
                 .to_owned()
         )]
     );
+}
+
+/// A fault of `csa_merge` (a sign of a term flipped) in the netlist side is `CHK0001`: the golden
+/// side runs the pass on the Word IR it takes as the truth and proves each root against it, so a
+/// fault of the shared pass is not in both sides unseen.
+#[test]
+fn a_wrong_csa_merge_on_the_netlist_side_is_chk0001() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let ins: Vec<ValueId> = (0..4)
+        .map(|i| input(&mut ir, m, &format!("i{i}"), 8))
+        .collect();
+    let t = nary(&mut ir, m, OpKind::Sub, &[ins[0], ins[1]]);
+    let t = nary(&mut ir, m, OpKind::Add, &[t, ins[2]]);
+    let y = nary(&mut ir, m, OpKind::Add, &[t, ins[3]]);
+    output(&mut ir, m, "y", y);
+    let good = sc_synth::csa_merge(&ir, &sc_synth::CsaCfg::default())
+        .unwrap()
+        .0;
+    let db = mapped(&good);
+    let snap = db.snapshot();
+    check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    let bad = sc_synth::csa_merge(
+        &ir,
+        &sc_synth::CsaCfg {
+            fault: Some(sc_synth::CsaFault::SignFlip),
+            ..sc_synth::CsaCfg::default()
+        },
+    )
+    .unwrap()
+    .0;
+    let db = mapped(&bad);
+    let snap = db.snapshot();
+    let errs = check(&ir, &snap.design, 200_000).unwrap_err();
+    assert_eq!(errs[0].code().as_str(), "CHK0001", "{:?}", errs[0]);
+}
+
+/// The same fault of `csa_merge` on both sides: the netlist is built from the faulted merge and
+/// the golden side runs the pass with the same fault. The golden side does not trust it (its
+/// walk does not prove the root, which is excluded and kept as the ops it was), so the check
+/// still says `CHK0001`. Mutation: a golden side that keeps the unproved merge passes.
+#[test]
+fn the_same_csa_merge_fault_on_both_sides_is_chk0001() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let ins: Vec<ValueId> = (0..4)
+        .map(|i| input(&mut ir, m, &format!("i{i}"), 8))
+        .collect();
+    let t = nary(&mut ir, m, OpKind::Sub, &[ins[0], ins[1]]);
+    let t = nary(&mut ir, m, OpKind::Add, &[t, ins[2]]);
+    let y = nary(&mut ir, m, OpKind::Add, &[t, ins[3]]);
+    output(&mut ir, m, "y", y);
+    let fault = Some(sc_synth::CsaFault::SignFlip);
+    let bad = sc_synth::csa_merge(
+        &ir,
+        &sc_synth::CsaCfg {
+            fault,
+            ..sc_synth::CsaCfg::default()
+        },
+    )
+    .unwrap()
+    .0;
+    let db = mapped(&bad);
+    let snap = db.snapshot();
+    let mut golden_opts = LowerOpts::from(DatapathKnobs::default());
+    golden_opts.csa_fault = fault;
+    let errs = check_golden_with(
+        &ir.golden(),
+        &snap.design,
+        (libs(), match_lib()),
+        golden_opts,
+        None,
+        &opts(200_000),
+        &Job::default(),
+        &|_, _| {},
+    )
+    .unwrap_err();
+    assert_eq!(errs[0].code().as_str(), "CHK0001", "{:?}", errs[0]);
 }

@@ -15,13 +15,13 @@ pub const PASS_NAMES: &[&str] = &[
     "canonicalize",
     "resource_share",
     "mux_restructure",
-    "csa_merge",
     "prefix_recognize",
     // The array ops: memories into registers of array type, those into element registers, then the reads.
     "memory_map",
     "sroa",
     "expand_array_get",
     "expand_shiftx",
+    "csa_merge",
     // The Word IR to the Bit IR.
     "lower",
     // The Bit IR, sequential.

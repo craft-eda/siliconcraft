@@ -104,6 +104,12 @@ pub struct TreeCounts {
     pub out_of_scope: u64,
     /// The trees that were not proved (`SYN0132`) and are chained adders on the golden side.
     pub chained: u64,
+    /// The roots of `csa_merge` that the golden side does not merge: the roots that the proof
+    /// against the snapshot or of the counter tree did not prove (`SYN1722`, `SYN0132`) and the
+    /// plain roots wider than 127 bits.
+    pub macc_excluded: u64,
+    /// The `macc` roots proved against the snapshot by the walk.
+    pub macc_proved_walk: u64,
 }
 
 /// The options, the unit cost, the hold inputs and the test hook of [`check_golden_hooked`].
@@ -415,29 +421,25 @@ pub struct GoldenBit {
     pub open: u64,
 }
 
-/// Lowers `golden` and, when `opts` asks for it (`LowerOpts::tree_proof`), proves every counter
-/// tree of plain addends against its Word IR sum (`lower::prove`). A tree that is not proved
-/// (budget, a shape the spec does not read) is lowered as chained adders from then on
-/// (`LowerOpts::chain_roots`), by lowering again, and the trees of that lowering are proved
-/// again, because the operands of a tree can change with the roots before it: the loop ends when
-/// every tree left is proved or has a product, which the proof does not cover and which is
-/// lowered as the netlist has it either way. A tree wider than 127 bits is never planned, so
-/// it costs no second lowering. The proof never refutes: a tree that is not proved is chained,
-/// and a wrong tree of the netlist is found by the comparison of the netlist with this side.
-/// With no `tree_proof` in `opts` the proof is forced with the default budgets, so a tree is never
-/// used on the golden side without it.
+/// Merges the trees of `snapshot` with `csa_merge`, proves each root against it, and lowers the
+/// result; with `opts.tree_proof` every counter tree of plain terms is proved against its `macc`
+/// (`lower::prove`). The snapshot is the truth: a root that `prove_macc` does not prove, or
+/// whose counter tree is not proved (budget, a shape the spec does not read), is put in the
+/// exclusion set of the pass, which runs again from the snapshot (the root is the ops it was,
+/// lowered as chained adders), and the loop ends when every root left is proved or has a
+/// product, which the counter tree proof does not cover and which is lowered as the netlist has
+/// it either way. A plain root wider than 127 bits is never merged here. The proof never
+/// refutes: a root that is not proved is not merged, and a wrong tree of the netlist is found by
+/// the comparison of the netlist with this side. With no `tree_proof` in `opts` the proof is
+/// forced with the default budgets, so a tree is never used on the golden side without it.
 ///
-/// The second lowering is of the whole design (the lowering of a module reads the values of the
-/// modules below it and shares one hash table, so one module cannot be lowered alone). It runs
-/// only after a budget miss, once per round of misses.
-///
-/// The trees of one lowering are proved in parallel (`sc_kernel::map_range`, in tree order, so
-/// the verdicts and the diagnostics come in the order of the lowering at any thread count).
-/// Memory: the logs of all trees of one lowering (`Lowered::tree_log`, until they are proved)
-/// plus, per thread, one solver over the final adder of one tree. The serial part is the lowering itself, and the second lowering
-/// happens only when a tree was not proved.
+/// A second round (the pass and the lowering again) runs only after a miss, once per round of
+/// misses. The roots of one round are proved in parallel (`sc_kernel::map_range`, in root order),
+/// as are the counter trees, so the verdicts and the diagnostics are the same at any thread
+/// count. Memory: the merged copy of the Word IR (shared columns), the logs of all trees of one
+/// lowering and, per thread, one solver over the final adder of one tree.
 fn lower_proved(
-    golden: &WordIr,
+    snapshot: &WordIr,
     libs: &LibSet,
     lib: &MatchLib,
     opts: &LowerOpts,
@@ -447,19 +449,49 @@ fn lower_proved(
     let mut opts = opts.clone();
     opts.tree_proof = Some(budget);
     let mut notes = Vec::new();
+    let mut exclude: std::collections::BTreeSet<sc_word::OpId> = std::collections::BTreeSet::new();
+    let mut chained: std::collections::BTreeSet<sc_word::OpId> = std::collections::BTreeSet::new();
     loop {
-        let lowered = lower(golden, libs, lib, &opts)?;
-        let done = prove_lowered(golden, &lowered, budget, job);
+        let cfg = crate::csa_merge::CsaCfg {
+            exclude: exclude.clone(),
+            plain_limit: Some(crate::csa_merge::GOLDEN_PLAIN_LIMIT),
+            fault: opts.csa_fault,
+            off: !opts.csa_trees,
+        };
+        let (merged, ev) = crate::csa_merge::csa_merge(snapshot, &cfg).map_err(|d| vec![d])?;
+        let macc = crate::lower::prove::prove_macc(snapshot, &merged, &ev.roots);
+        job.check().map_err(|d| vec![d])?;
+        if !macc.unproved.is_empty() {
+            for (root, why) in macc.unproved {
+                notes.push(Diagnostic::new(
+                    crate::codes::SYN1722,
+                    format!(
+                        "the sum {root} in module {}: {why}",
+                        snapshot.module_name(snapshot.op_module(root))
+                    ),
+                ));
+                exclude.insert(root);
+            }
+            continue;
+        }
+        // Only a merge whose roots are all proved is kept, so only it is held to its list.
+        crate::csa_merge::check_edits(snapshot, &merged, &ev.roots, &macc.reached)
+            .map_err(|d| vec![d])?;
+        let lowered = lower(&merged, libs, lib, &opts)?;
+        let done = prove_lowered(&merged, &lowered, budget, job);
         job.check().map_err(|d| vec![d])?;
         if done.unproved.is_empty() {
             let counts = TreeCounts {
                 proved: done.proved,
                 out_of_scope: done.out_of_scope,
-                chained: opts.chain_roots.len() as u64,
+                chained: chained.len() as u64,
+                macc_excluded: exclude.len() as u64 + ev.wide,
+                macc_proved_walk: macc.walked,
             };
             return Ok((lowered, counts, notes));
         }
-        chain_unproved(&mut opts.chain_roots, done.unproved, &mut notes).map_err(|d| vec![d])?;
+        chained.extend(done.unproved.iter().map(|(r, _)| *r));
+        chain_unproved(&mut exclude, done.unproved, &mut notes).map_err(|d| vec![d])?;
     }
 }
 
@@ -485,7 +517,11 @@ fn lower_golden(
     if let Some(g) = &expanded {
         opts.undef_consts = std::sync::Arc::clone(&g.consts);
     }
-    let word = expanded.as_ref().map_or(golden, |g| &g.ir);
+    // The snapshot of the Word IR right before `csa_merge`: the truth of the merge.
+    let thawed = expanded.is_none().then(|| golden.thawed());
+    let word = expanded
+        .as_ref()
+        .map_or_else(|| thawed.as_ref().unwrap_or(golden), |g| &g.ir);
     let (lowered, trees, mut notes) = lower_proved(word, libs, lib, &opts, job)?;
     let open = expanded.as_ref().map_or(0, |g| g.open);
     if let Some(g) = &expanded {

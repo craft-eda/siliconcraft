@@ -75,9 +75,9 @@ use crate::strash::{Strash, StrashFault};
 use crate::techmap::{Techmap, TechmapRefinement};
 use crate::word::{WordRefinement, WordSubject};
 use crate::{
-    Canonicalize, ExpandArrayGet, ExpandFault, ExpandRefinement, ExpandShiftx, Gvn, MemoryMap,
-    MemoryMapFault, MemoryMapRefinement, ResourceShare, ShareFault, ShiftxFault, Sroa, SroaFault,
-    SroaRefinement, WidthReduce,
+    Canonicalize, CsaFault, CsaMerge, CsaRefinement, ExpandArrayGet, ExpandFault, ExpandRefinement,
+    ExpandShiftx, Gvn, MemoryMap, MemoryMapFault, MemoryMapRefinement, ResourceShare, ShareFault,
+    ShiftxFault, Sroa, SroaFault, SroaRefinement, WidthReduce,
 };
 
 /// A test-only fault of a pass, by name.
@@ -109,6 +109,8 @@ pub enum Mutation {
     ExpandArrayGet(ExpandFault),
     /// A fault of `expand_shiftx`.
     ExpandShiftx(ShiftxFault),
+    /// A fault of `csa_merge`.
+    CsaMerge(CsaFault),
     /// A fault of `sroa`.
     Sroa(SroaFault),
     /// A fault of `memory_map`.
@@ -199,6 +201,7 @@ impl Mutation {
             "resource_share" => ShareFault::parse(rest).map(Mutation::ResourceShare),
             "expand_array_get" => ExpandFault::parse(rest).map(Mutation::ExpandArrayGet),
             "expand_shiftx" => ShiftxFault::parse(rest).map(Mutation::ExpandShiftx),
+            "csa_merge" => CsaFault::parse(rest).map(Mutation::CsaMerge),
             "sroa" => SroaFault::parse(rest).map(Mutation::Sroa),
             "memory_map" => MemoryMapFault::parse(rest).map(Mutation::MemoryMap),
             "insert_ties" => match rest {
@@ -212,7 +215,7 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits`, `lower.freeze_keeps_open_bits`, `lower.macc_sign_dropped`, `lower.macc_baugh_wooley_sign_positive`, `lower.macc_sub_pow_noop`, `lower.macc_shift_ignored`, `lower.macc_constant_dropped` or `lower.macc_csd_sign_flipped`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `csa_merge.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits`, `lower.freeze_keeps_open_bits`, `lower.macc_sign_dropped`, `lower.macc_baugh_wooley_sign_positive`, `lower.macc_sub_pow_noop`, `lower.macc_shift_ignored`, `lower.macc_constant_dropped` or `lower.macc_csd_sign_flipped`"
                 ),
             )
         })
@@ -264,6 +267,7 @@ impl Mutation {
             Mutation::ResourceShare(f) => format!("resource_share.{}", f.name()),
             Mutation::ExpandArrayGet(f) => format!("expand_array_get.{}", f.name()),
             Mutation::ExpandShiftx(f) => format!("expand_shiftx.{}", f.name()),
+            Mutation::CsaMerge(f) => format!("csa_merge.{}", f.name()),
             Mutation::Sroa(f) => format!("sroa.{}", f.name()),
             Mutation::MemoryMap(f) => format!("memory_map.{}", f.name()),
         }
@@ -288,6 +292,7 @@ impl Mutation {
                 .map(|f| Mutation::ExpandArrayGet(*f)),
         );
         v.extend(ShiftxFault::ALL.iter().map(|f| Mutation::ExpandShiftx(*f)));
+        v.extend(CsaFault::ALL.iter().map(|f| Mutation::CsaMerge(*f)));
         v.extend(SroaFault::ALL.iter().map(|f| Mutation::Sroa(*f)));
         v.extend(MemoryMapFault::ALL.iter().map(|f| Mutation::MemoryMap(*f)));
         v.push(Mutation::Dce(DceFault::ReadRegister));
@@ -524,6 +529,7 @@ enum WordPass {
     Sroa(Sroa),
     ExpandArrayGet(ExpandArrayGet),
     ExpandShiftx(ExpandShiftx),
+    CsaMerge(CsaMerge),
     /// The pass that hands the Bit IR over; it ends its segment. The flag is the option
     /// `controls`.
     Lower(bool, CastFault),
@@ -540,6 +546,7 @@ pub const WORD_PASSES: &[PassMeta] = &[
     Sroa::META,
     ExpandArrayGet::META,
     ExpandShiftx::META,
+    CsaMerge::META,
     Lower::META,
 ];
 
@@ -610,6 +617,27 @@ fn extract_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass,
         p.cfg.fault = Some(f);
     }
     Ok(WordPass::ExpandShiftx(p))
+}
+
+/// The pass `csa_merge` of a pipeline text.
+fn csa_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
+    let mut p = CsaMerge::from_knobs(&host_env("csa_merge").knobs)?;
+    for (k, v) in &spec.options {
+        if k != "trees" {
+            return Err(err(
+                SYN1504,
+                format!(
+                    "column {}: `csa_merge` has no option `{k}`; the option is trees",
+                    spec.column
+                ),
+            ));
+        }
+        p.cfg.off = !bool_option(spec, k, v)?;
+    }
+    if let Some(Mutation::CsaMerge(f)) = mutation {
+        p.cfg.fault = Some(f);
+    }
+    Ok(WordPass::CsaMerge(p))
 }
 
 /// The pass `memory_map` of a pipeline text.
@@ -696,6 +724,7 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
         n if n == Sroa::META.name => sroa_pass(spec, mutation),
         n if n == ExpandArrayGet::META.name => expand_pass(spec, mutation),
         n if n == ExpandShiftx::META.name => extract_pass(spec, mutation),
+        n if n == CsaMerge::META.name => csa_pass(spec, mutation),
         n if n == Lower::META.name => {
             let mut controls = false;
             for (k, v) in &spec.options {
@@ -845,6 +874,7 @@ fn word_segment(
                 }
                 ran?
             }
+            WordPass::CsaMerge(p) => run_pass(env, p, subject, &CsaRefinement)?,
             WordPass::Lower(controls, fault) => {
                 if i + 1 != n {
                     return Err(err(

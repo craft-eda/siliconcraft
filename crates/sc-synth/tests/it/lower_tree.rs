@@ -197,7 +197,15 @@ fn build_ir(widths: &[u32], f: Build<'_>) -> (WordIr, Vec<ValueId>, ValueId) {
     (ir, ins, y)
 }
 
+/// The Word IR with its addend trees made `macc` ops by the pass `csa_merge`.
+fn merged(ir: &WordIr) -> WordIr {
+    sc_synth::csa_merge(ir, &sc_synth::CsaCfg::default())
+        .unwrap()
+        .0
+}
+
 fn lower_with(ir: &WordIr, marks: bool) -> Lowered {
+    let ir = &merged(ir);
     let table = regions(4);
     let report = verify(ir, &table, &VerifyOptions::structural(1000));
     assert!(errors(&report.diags).is_empty(), "{:#?}", report.diags);
@@ -667,9 +675,9 @@ fn two_plain_addends_have_no_record() {
 }
 
 #[test]
-fn without_trees_the_sum_is_chained_adders_and_the_same_function() {
-    // The golden side of `synth.check` lowers this way: a sum of three operands is two adders
-    // and has no record, and the value is the same as the tree's.
+fn without_the_pass_the_sum_is_chained_adders_and_the_same_function() {
+    // Lowered with no `csa_merge`, a sum of three operands is two adders and has no record, and
+    // the value is the same as the tree's.
     let (ir, ins, y) = build_ir(&[8, 8, 8], &|ir, m, i| {
         let t = nary(ir, m, OpKind::Add, &[i[0], i[1]]);
         nary(ir, m, OpKind::Add, &[t, i[2]])
@@ -680,7 +688,6 @@ fn without_trees_the_sum_is_chained_adders_and_the_same_function() {
         match_lib(),
         &LowerOpts {
             arith_regions: Some(4),
-            trees: sc_synth::Trees::WithProducts,
             ..LowerOpts::default()
         },
     )
@@ -698,58 +705,18 @@ fn without_trees_the_sum_is_chained_adders_and_the_same_function() {
     }
 }
 
-#[test]
-fn with_products_only_the_trees_with_a_product_stay_trees() {
-    let opts = |t| LowerOpts {
-        arith_regions: Some(4),
-        trees: t,
-        ..LowerOpts::default()
-    };
-    // A sum of three plain addends: chained adders. A product in a sum: a tree.
-    let (plain, ..) = build_ir(&[8, 8, 8], &|ir, m, i| {
-        let t = nary(ir, m, OpKind::Add, &[i[0], i[1]]);
-        nary(ir, m, OpKind::Add, &[t, i[2]])
-    });
-    let l = lower(
-        &plain,
-        sky130(),
-        match_lib(),
-        &opts(sc_synth::Trees::WithProducts),
-    )
-    .unwrap();
-    assert_eq!(adders(&l), (2, vec![]));
-    let (prod, ..) = build_ir(&[8, 8, 8], &|ir, m, i| {
-        let p = nary(ir, m, OpKind::Mul, &[i[0], i[1]]);
-        nary(ir, m, OpKind::Add, &[p, i[2]])
-    });
-    let l = lower(
-        &prod,
-        sky130(),
-        match_lib(),
-        &opts(sc_synth::Trees::WithProducts),
-    )
-    .unwrap();
-    assert_eq!(adders(&l), (1, vec![0]));
-    let l = lower(&prod, sky130(), match_lib(), &opts(sc_synth::Trees::All)).unwrap();
-    assert_eq!(adders(&l), (1, vec![0]));
-}
-
 /// The golden side of `synth.check` lowers a sum of plain addends as the counter tree of the
-/// netlist, after the proof of the tree: its Bit IR is the one of `Trees::All`, and the proof
-/// is counted. Mutation: `LowerOpts::for_golden` with `Trees::WithProducts` and no proof fails
-/// the first assertions.
+/// netlist, after the proof of the tree: its Bit IR is the one of the merged sum, and the proof
+/// is counted. Mutation: a golden side that does not run `csa_merge` fails the first assertions.
 #[test]
 fn the_golden_side_of_the_check_lowers_proved_plain_sums_as_trees() {
     let (plain_sum, ..) = build_ir(&[8, 8, 8, 8], &|ir, m, i| {
         let t = nary(ir, m, OpKind::Add, &[i[0], i[1]]);
         nary(ir, m, OpKind::Add, &[t, i[2], i[3]])
     });
-    let nodes = |ir: &WordIr, t| {
-        let opts = LowerOpts {
-            trees: t,
-            ..LowerOpts::default()
-        };
-        lower(ir, sky130(), match_lib(), &opts)
+    let nodes = |ir: &WordIr, merge: bool| {
+        let ir = if merge { merged(ir) } else { ir.clone() };
+        lower(&ir, sky130(), match_lib(), &LowerOpts::default())
             .unwrap()
             .bit
             .node_count()
@@ -773,10 +740,7 @@ fn the_golden_side_of_the_check_lowers_proved_plain_sums_as_trees() {
         .unwrap();
         (g.bit.node_count(), g.trees, g.notes)
     };
-    let (chained, tree) = (
-        nodes(&plain_sum, sc_synth::Trees::WithProducts),
-        nodes(&plain_sum, sc_synth::Trees::All),
-    );
+    let (chained, tree) = (nodes(&plain_sum, false), nodes(&plain_sum, true));
     assert_ne!(chained, tree, "the two lowerings differ on a plain sum");
     let (n, trees, notes) = golden(&plain_sum);
     assert_eq!(n, tree, "the proved plain sum is the tree");
@@ -784,8 +748,8 @@ fn the_golden_side_of_the_check_lowers_proved_plain_sums_as_trees() {
         trees,
         sc_synth::TreeCounts {
             proved: 1,
-            out_of_scope: 0,
-            chained: 0
+            macc_proved_walk: 1,
+            ..sc_synth::TreeCounts::default()
         }
     );
     assert_eq!(notes.len(), 0, "{notes:?}");
@@ -795,8 +759,9 @@ fn the_golden_side_of_the_check_lowers_proved_plain_sums_as_trees() {
         nary(ir, m, OpKind::Add, &[p, i[2]])
     });
     let (n, trees, notes) = golden(&with_product);
-    assert_eq!(n, nodes(&with_product, sc_synth::Trees::All));
+    assert_eq!(n, nodes(&with_product, true));
     assert_eq!((trees.proved, trees.out_of_scope, trees.chained), (0, 1, 0));
+    assert_eq!(trees.macc_proved_walk, 1);
     assert_eq!(notes.len(), 0, "{notes:?}");
 }
 
@@ -813,8 +778,18 @@ mod prove {
         }
     }
 
+    /// The Word IR as the golden side lowers it: merged, plain roots of at most 127 bits.
+    fn golden_word(ir: &WordIr, exclude: &[OpId]) -> WordIr {
+        let cfg = sc_synth::CsaCfg {
+            exclude: exclude.iter().copied().collect(),
+            plain_limit: Some(127),
+            ..sc_synth::CsaCfg::default()
+        };
+        sc_synth::csa_merge(ir, &cfg).unwrap().0
+    }
+
     fn logged(ir: &WordIr) -> Lowered {
-        lower(ir, sky130(), match_lib(), &proofed()).unwrap()
+        lower(&golden_word(ir, &[]), sky130(), match_lib(), &proofed()).unwrap()
     }
 
     fn verdicts(ir: &WordIr, l: &Lowered) -> Vec<Verdict> {
@@ -825,7 +800,8 @@ mod prove {
     }
 
     fn all_proved(name: &str, ir: &WordIr) {
-        let l = logged(ir);
+        let (l, ir) = (logged(ir), golden_word(ir, &[]));
+        let ir = &ir;
         let v = verdicts(ir, &l);
         assert!(!v.is_empty(), "{name}: no tree is logged");
         assert!(v.iter().all(|v| *v == Verdict::Proved), "{name}: {v:?}");
@@ -877,7 +853,8 @@ mod prove {
     /// The tree of `a - b + (c << 2) + k` at 16 bits and its log.
     fn one() -> (WordIr, Lowered) {
         let (ir, ..) = build_ir(&[16, 16, 16], &|ir, m, i| mixed(ir, m, i, 16));
-        let l = logged(&ir);
+        let ir = golden_word(&ir, &[]);
+        let l = lower(&ir, sky130(), match_lib(), &proofed()).unwrap();
         assert_eq!(l.tree_log.len(), 1);
         (ir, l)
     }
@@ -888,8 +865,8 @@ mod prove {
 
     /// The tampered log is unproved, and the root, set to chained adders, gives the golden Bit IR
     /// of the chained form: `golden_chained` takes the unproved roots of `prove_lowered` into
-    /// `chain_roots` as `golden_bit` does and lowers again.
-    fn chained_after(ir: &WordIr, l: &Lowered, t: &TreeLog, want: &str) {
+    /// the exclusion set of the pass as `golden_bit` does and lowers again.
+    fn chained_after(snapshot: &WordIr, ir: &WordIr, l: &Lowered, t: &TreeLog, want: &str) {
         let mut tampered = Lowered {
             bit: l.bit.clone(),
             diags: Vec::new(),
@@ -910,11 +887,17 @@ mod prove {
         let mut chain = std::collections::BTreeSet::new();
         let mut notes = Vec::new();
         sc_synth::lower::prove::chain_unproved(&mut chain, done.unproved, &mut notes).unwrap();
-        let mut o = proofed();
-        o.chain_roots = chain;
-        let g = lower(ir, sky130(), match_lib(), &o).unwrap();
+        let roots: Vec<OpId> = chain.into_iter().collect();
+        // The pass runs again from the snapshot without the roots: they stay the ops they were.
+        let again = golden_word(snapshot, &roots);
+        let g = lower(&again, sky130(), match_lib(), &proofed()).unwrap();
         assert!(g.tree_log.is_empty());
-        assert_eq!(g.bit.node_count(), chained_nodes(ir));
+        assert_eq!(g.bit.node_count(), chained_nodes(snapshot));
+    }
+
+    /// The Word IR of `one()` before the pass.
+    fn pre_merge() -> WordIr {
+        build_ir(&[16, 16, 16], &|ir, m, i| mixed(ir, m, i, 16)).0
     }
 
     /// A tree whose operand has the other sign in the log (as a lowering that took `neg` the
@@ -926,7 +909,7 @@ mod prove {
         let mut t = l.tree_log[0].clone();
         let lits = t.leaves.values_mut().next().unwrap();
         lits[0] = lits[0].not();
-        chained_after(&ir, &l, &t, "not the sum of its operands");
+        chained_after(&pre_merge(), &ir, &l, &t, "not the sum of its operands");
     }
 
     /// An adder whose sum and carry are swapped: its truth table fails, unproved and chained.
@@ -939,7 +922,7 @@ mod prove {
             let mut t = l.tree_log[0].clone();
             let c = &mut t.cells[k];
             (c.sum, c.carry) = (c.carry, c.sum);
-            chained_after(&ir, &l, &t, "truth table");
+            chained_after(&pre_merge(), &ir, &l, &t, "truth table");
         }
     }
 
@@ -950,7 +933,7 @@ mod prove {
         let (ir, l) = one();
         let mut t = l.tree_log[0].clone();
         t.sum[5] = t.sum[5].not();
-        chained_after(&ir, &l, &t, "final adder");
+        chained_after(&pre_merge(), &ir, &l, &t, "final adder");
     }
 
     /// A budget that decides nothing: the tree is not proved.
@@ -985,7 +968,7 @@ mod prove {
             let p = nary(ir, m, OpKind::Mul, &[i[0], i[1]]);
             nary(ir, m, OpKind::Add, &[p, i[2]])
         });
-        let l = logged(&ir);
+        let (l, ir) = (logged(&ir), golden_word(&ir, &[]));
         let v = verdicts(&ir, &l);
         assert!(
             matches!(&v[..], [Verdict::OutOfScope(m)] if m.contains("product")),
@@ -1021,31 +1004,22 @@ mod prove {
     #[test]
     fn the_flow_lowering_logs_nothing() {
         let (ir, ..) = build_ir(&[16, 16, 16], &abc);
-        let l = lower(&ir, sky130(), match_lib(), &LowerOpts::default()).unwrap();
+        let l = lower(&merged(&ir), sky130(), match_lib(), &LowerOpts::default()).unwrap();
         assert!(l.tree_log.is_empty());
+        let on = lower(&merged(&ir), sky130(), match_lib(), &LowerOpts::default()).unwrap();
+        let l = on;
         assert_eq!(logged(&ir).bit.node_count(), l.bit.node_count());
     }
 
-    /// A root in `chain_roots` is the chained adders.
+    /// A root in the exclusion set stays the chained adders.
     #[test]
-    fn a_chained_root_is_lowered_without_a_tree() {
+    fn an_excluded_root_is_lowered_without_a_tree() {
         let (ir, ..) = build_ir(&[8, 8, 8], &abc);
         let root = logged(&ir).tree_log[0].root;
-        let mut o = proofed();
-        o.chain_roots.insert(root);
-        let l = lower(&ir, sky130(), match_lib(), &o).unwrap();
+        let again = golden_word(&ir, &[root]);
+        let l = lower(&again, sky130(), match_lib(), &proofed()).unwrap();
         assert!(l.tree_log.is_empty());
-        let chained = LowerOpts {
-            trees: sc_synth::Trees::WithProducts,
-            ..LowerOpts::default()
-        };
-        assert_eq!(
-            l.bit.node_count(),
-            lower(&ir, sky130(), match_lib(), &chained)
-                .unwrap()
-                .bit
-                .node_count()
-        );
+        assert_eq!(l.bit.node_count(), chained_nodes(&ir));
     }
 
     /// A log whose adder is not the cell it names (its cone leaves the inputs) is unproved.
@@ -1062,16 +1036,20 @@ mod prove {
         );
     }
 
-    /// A sum of three operands in one `add` that is a chained root is a fold of two-operand
+    /// A sum of five operands in one `add` that is an excluded root is a fold of two-operand
     /// adders on the golden side: no counter tree is built that has no proof. Mutation: leaving
     /// `lower_add_n` to build the Dadda tree fails the last assertion.
     #[test]
-    fn a_chained_n_ary_add_is_a_fold_of_adders() {
+    fn an_excluded_n_ary_add_is_a_fold_of_adders() {
         let (ir, ..) = build_ir(&[16; 5], &|ir, m, i| nary(ir, m, OpKind::Add, i));
         let root = logged(&ir).tree_log[0].root;
-        let mut o = proofed();
-        o.chain_roots.insert(root);
-        let golden = lower(&ir, sky130(), match_lib(), &o).unwrap();
+        let golden = lower(
+            &golden_word(&ir, &[root]),
+            sky130(),
+            match_lib(),
+            &proofed(),
+        )
+        .unwrap();
         assert!(golden.tree_log.is_empty());
         let (nested, ..) = build_ir(&[16; 5], &|ir, m, i| {
             let mut acc = nary(ir, m, OpKind::Add, &[i[0], i[1]]);
@@ -1081,7 +1059,7 @@ mod prove {
             acc
         });
         let chained = chained_nodes(&nested);
-        let flow = lower(&ir, sky130(), match_lib(), &LowerOpts::default()).unwrap();
+        let flow = lower(&merged(&ir), sky130(), match_lib(), &LowerOpts::default()).unwrap();
         assert_ne!(chained, flow.bit.node_count());
         assert_eq!(golden.bit.node_count(), chained);
     }
@@ -1126,11 +1104,7 @@ mod prove {
     }
 
     fn chained_nodes(ir: &WordIr) -> u32 {
-        let o = LowerOpts {
-            trees: sc_synth::Trees::WithProducts,
-            ..LowerOpts::default()
-        };
-        lower(ir, sky130(), match_lib(), &o)
+        lower(ir, sky130(), match_lib(), &LowerOpts::default())
             .unwrap()
             .bit
             .node_count()
@@ -1138,7 +1112,7 @@ mod prove {
 
     /// The golden side with a tree the budget does not decide: the note `SYN0132`, the root
     /// counted as chained, the Bit IR the chained adders, and the loop ends. Mutations: no
-    /// `notes.push`, no `chain_roots.insert` and no `chained` count each fail an assertion.
+    /// `notes.push`, no exclusion insert and no `chained` count each fail an assertion.
     #[test]
     fn a_tree_the_budget_leaves_open_is_chained_on_the_golden_side() {
         let (ir, ..) = build_ir(&[16, 16, 16, 16], &|ir, m, i| nary(ir, m, OpKind::Add, i));
@@ -1153,9 +1127,9 @@ mod prove {
         assert_eq!(
             g.trees,
             sc_synth::TreeCounts {
-                proved: 0,
-                out_of_scope: 0,
-                chained: 1
+                chained: 1,
+                macc_excluded: 1,
+                ..sc_synth::TreeCounts::default()
             }
         );
         let (nested, ..) = build_ir(&[16; 4], &|ir, m, i| {
@@ -1177,7 +1151,13 @@ mod prove {
         let (ir, ..) = build_ir(&[128; 3], &abc);
         let g = golden_of(&ir, TreeProof::default());
         assert_eq!(g.notes.len(), 0, "{:?}", g.notes);
-        assert_eq!(g.trees, sc_synth::TreeCounts::default());
+        assert_eq!(
+            g.trees,
+            sc_synth::TreeCounts {
+                macc_excluded: 1,
+                ..sc_synth::TreeCounts::default()
+            }
+        );
         assert_eq!(g.bit.node_count(), chained_nodes(&ir));
     }
 
@@ -1201,7 +1181,7 @@ mod prove {
     }
 
     /// `golden_bit` never uses a tree without its proof: options with no `tree_proof` (and
-    /// `Trees::All`) get the default budgets. Mutation: taking the lowering as it is, with no
+    /// `LowerOpts::default()`) get the default budgets. Mutation: taking the lowering as it is, with no
     /// proof, leaves the counts at 0.
     #[test]
     fn the_golden_side_forces_the_proof() {
@@ -1221,8 +1201,8 @@ mod prove {
             g.trees,
             sc_synth::TreeCounts {
                 proved: 1,
-                out_of_scope: 0,
-                chained: 0
+                macc_proved_walk: 1,
+                ..sc_synth::TreeCounts::default()
             }
         );
     }
@@ -1392,8 +1372,7 @@ fn a_standalone_product_is_a_sum_region_with_its_addend() {
     assert_eq!(of_kind(&l, sc_db::ArithKind::Sum).len(), 0);
 }
 
-/// A sum of three operands that no tree plans (`Trees::WithProducts` lowers plain sums as the
-/// `add` op has them) is a `Sum` region with three plain addends and their `FuseA` roles.
+/// A sum of three operands that no `csa_merge` made a `macc` of (lowered as the `add` op has it) is a `Sum` region with three plain addends and their `FuseA` roles.
 #[test]
 fn a_sum_that_no_tree_plans_is_a_sum_region_with_a_plain_addend_for_each_operand() {
     let (ir, ins, _) = build_ir(&[5, 5, 5], &|ir, m, i| {
@@ -1401,7 +1380,6 @@ fn a_sum_that_no_tree_plans_is_a_sum_region_with_a_plain_addend_for_each_operand
     });
     let opts = LowerOpts {
         arith_regions: Some(BASE),
-        trees: sc_synth::Trees::WithProducts,
         ..LowerOpts::default()
     };
     let l = lower(&ir, sky130(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
@@ -1445,4 +1423,321 @@ fn the_marks_of_sum_regions_change_no_gate_count() {
     let (plain, marked) = (lower_with(&ir, false), lower_with(&ir, true));
     let n = |l: &Lowered| l.bit.nodes_of(top(&l.bit)).len();
     assert_eq!(n(&plain), n(&marked));
+}
+
+// ---- the golden side of csa_merge -------------------------------------------------------------
+
+/// The golden side runs `csa_merge` on its copy of the Word IR and proves each root it rewrote
+/// against a snapshot taken before the pass (`prove_macc`, `check_edits`).
+mod golden_csa {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use sc_synth::lower::prove::prove_macc;
+    use sc_synth::{CsaCfg, CsaFault, csa_merge};
+
+    /// `a - b + (c << 2) + sext(d) - e * f + neg(g)`: every rule the walk reads.
+    fn shape(ir: &mut WordIr, m: WModuleId, i: &[ValueId]) -> ValueId {
+        let t = nary(ir, m, OpKind::Sub, &[i[0], i[1]]);
+        let s = shl_const(ir, m, i[2], 8, 2);
+        let t = nary(ir, m, OpKind::Add, &[t, s]);
+        let x = ext(ir, m, OpKind::Sext, i[3], 8);
+        let t = nary(ir, m, OpKind::Add, &[t, x]);
+        let p = nary(ir, m, OpKind::Mul, &[i[4], i[5]]);
+        let t = nary(ir, m, OpKind::Sub, &[t, p]);
+        let n = nary(ir, m, OpKind::Neg, &[i[6]]);
+        nary(ir, m, OpKind::Add, &[t, n])
+    }
+
+    fn built() -> WordIr {
+        build_ir(&[8, 8, 8, 4, 8, 8, 8], &shape).0
+    }
+
+    fn merged_with(ir: &WordIr, fault: Option<CsaFault>) -> (WordIr, Vec<OpId>) {
+        let cfg = CsaCfg {
+            fault,
+            ..CsaCfg::default()
+        };
+        let (m, ev) = csa_merge(ir, &cfg).unwrap();
+        (m, ev.roots)
+    }
+
+    /// The pass hands over its one root and the walk proves it, whichever rules the tree uses.
+    #[test]
+    fn every_rule_of_the_walk_proves_the_root_it_reads() {
+        let ir = built();
+        let (m, roots) = merged_with(&ir, None);
+        assert_eq!(roots.len(), 1);
+        let p = prove_macc(&ir, &m, &roots);
+        assert_eq!((p.walked, 0, p.unproved.len()), (1, 0, 0), "{p:?}");
+        sc_synth::csa_merge::check_edits(&ir, &m, &roots, &p.reached).unwrap();
+        // Each op kind of the tree is reached by the walk (the root's own ops).
+        assert!(p.reached.len() >= 8, "{:?}", p.reached);
+    }
+
+    /// Each walk step taken out, or each fault of the pass, is a root the walk does not prove:
+    /// the sign of `sub` and `neg`, the shift, the extension. The roots are never refuted.
+    #[test]
+    fn a_wrong_macc_is_not_proved_whichever_term_is_wrong() {
+        let ir = built();
+        for f in [
+            CsaFault::SignFlip,
+            CsaFault::ShiftDropped,
+            CsaFault::ExtensionIgnored,
+        ] {
+            let (m, roots) = merged_with(&ir, Some(f));
+            let p = prove_macc(&ir, &m, &roots);
+            assert_eq!((p.walked, p.unproved.len()), (0, 1), "{f:?}: {p:?}");
+            assert!(p.unproved[0].1.contains("not the sum"), "{f:?}");
+        }
+        // A term over a value that the sum of the ops does not read.
+        let (m, roots) = merged_with(&ir, None);
+        let mut other = m.clone();
+        let terms = other.macc_terms(roots[0]);
+        let mut changed = terms.clone();
+        changed[0].a = other
+            .ops_of(other.modules()[0])
+            .iter()
+            .find_map(|o| {
+                (other.op_kind(*o) == OpKind::Input
+                    && ValueId::new(other.op_results(*o).start) != terms[0].a)
+                    .then(|| ValueId::new(other.op_results(*o).start))
+            })
+            .unwrap();
+        other
+            .rewrite_op(
+                roots[0],
+                OpSpec::Macc {
+                    terms: &changed,
+                    width: 8,
+                },
+            )
+            .unwrap();
+        let p = prove_macc(&ir, &other, &roots);
+        assert_eq!((p.walked, p.unproved.len()), (0, 1), "{p:?}");
+    }
+
+    /// An op outside the listed roots that differs after the pass is `SYN1721`, whether it is
+    /// changed, added or killed.
+    #[test]
+    fn an_edit_outside_a_listed_root_is_syn1721() {
+        let ir = built();
+        let (m, roots) = merged_with(&ir, None);
+        let p = prove_macc(&ir, &m, &roots);
+        // A killed op that the proof did not reach.
+        let mut killed = m.clone();
+        let input = killed
+            .ops_of(killed.modules()[0])
+            .into_iter()
+            .find(|o| killed.op_kind(*o) == OpKind::Output)
+            .unwrap();
+        // Outputs cannot be killed: change the output's operand instead.
+        let first_in = ValueId::new(
+            killed
+                .op_results(
+                    killed
+                        .ops_of(killed.modules()[0])
+                        .into_iter()
+                        .find(|o| killed.op_kind(*o) == OpKind::Input)
+                        .unwrap(),
+                )
+                .start,
+        );
+        killed.set_arg(input, 0, first_in).unwrap();
+        let e = sc_synth::csa_merge::check_edits(&ir, &killed, &roots, &p.reached).unwrap_err();
+        assert_eq!(e.code().as_str(), "SYN1721", "{}", e.message);
+        assert!(e.message.contains("changed"), "{}", e.message);
+        // The same pass result with a root that the list does not name.
+        let e = sc_synth::csa_merge::check_edits(&ir, &m, &[], &p.reached).unwrap_err();
+        assert_eq!(e.code().as_str(), "SYN1721");
+        // An op the proof did not reach but the pass killed.
+        let e = sc_synth::csa_merge::check_edits(&ir, &m, &roots, &BTreeSet::new()).unwrap_err();
+        assert_eq!(e.code().as_str(), "SYN1721");
+        assert!(e.message.contains("killed"), "{}", e.message);
+        // An op added.
+        let mut added = m.clone();
+        let t = added.modules()[0];
+        let v = ValueId::new(added.op_results(added.ops_of(t)[0]).start);
+        added
+            .add_op(
+                t,
+                OpSpec::Nary {
+                    kind: OpKind::Not,
+                    args: &[v],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let e = sc_synth::csa_merge::check_edits(&ir, &added, &roots, &p.reached).unwrap_err();
+        assert!(e.message.contains("added"), "{}", e.message);
+    }
+
+    fn golden_with(ir: &WordIr, fault: Option<CsaFault>) -> sc_synth::GoldenBit {
+        let design = Db::new().snapshot().design;
+        let mut opts = LowerOpts::for_golden(
+            sc_synth::DatapathKnobs::default(),
+            false,
+            match_lib(),
+            TreeProof::default(),
+        );
+        opts.csa_fault = fault;
+        sc_synth::golden_bit(
+            ir,
+            &design,
+            (sky130(), match_lib()),
+            &opts,
+            (sc_synth::GoldMode::Held, sc_synth::golden_word::Undef::Fill),
+            &Job::default(),
+            None,
+        )
+        .unwrap_or_else(|d| panic!("{d:#?}"))
+    }
+
+    /// A fault of `csa_merge` applied on the golden side too is not trusted: the root is
+    /// excluded (`SYN1722`, counted as `macc_excluded`), rebuilt from the snapshot, and the
+    /// golden Bit IR is the one of the ops as they were; the netlist side with the same fault
+    /// gives another value, so `synth.check` says `CHK0001` (`check.rs`). Mutation: the
+    /// comparison of the polynomials in `prove_root` removed fails this test.
+    #[test]
+    fn a_pass_fault_on_the_golden_side_is_excluded_and_the_root_is_rebuilt_from_the_snapshot() {
+        let ir = built();
+        let clean = golden_with(&ir, None);
+        assert_eq!(clean.trees.macc_proved_walk, 1);
+        assert_eq!(clean.trees.macc_excluded, 0);
+        for f in [
+            CsaFault::SignFlip,
+            CsaFault::ShiftDropped,
+            CsaFault::ExtensionIgnored,
+        ] {
+            let g = golden_with(&ir, Some(f));
+            assert_eq!(g.trees.macc_proved_walk, 0, "{f:?}");
+            assert_eq!(g.trees.macc_excluded, 1, "{f:?}");
+            assert_eq!(g.notes.len(), 1, "{f:?}: {:?}", g.notes);
+            assert_eq!(g.notes[0].code().as_str(), "SYN1722");
+            // The rebuilt root is the ops as they were: no tree, the chained adders.
+            // The snapshot with that root excluded, lowered as it is.
+            let (_, roots) = merged_with(&ir, None);
+            let cfg = CsaCfg {
+                exclude: roots.iter().copied().collect(),
+                ..CsaCfg::default()
+            };
+            let excluded = csa_merge(&ir, &cfg).unwrap().0;
+            let chained = lower(&excluded, sky130(), match_lib(), &LowerOpts::default())
+                .unwrap()
+                .bit
+                .node_count();
+            assert_eq!(g.bit.node_count(), chained, "{f:?}");
+            assert_ne!(g.bit.node_count(), clean.bit.node_count(), "{f:?}");
+        }
+    }
+
+    /// The exclusion set, given to the pass, leaves its roots as the ops they were (an excluded
+    /// root is never rewritten), and nothing else changes.
+    #[test]
+    fn an_excluded_root_stays_the_ops_it_was() {
+        let ir = built();
+        let (_, roots) = merged_with(&ir, None);
+        let cfg = CsaCfg {
+            exclude: roots.iter().copied().collect(),
+            ..CsaCfg::default()
+        };
+        let (m, ev) = csa_merge(&ir, &cfg).unwrap();
+        assert_eq!(ev.roots, Vec::<OpId>::new());
+        assert!(m.content_eq(&ir));
+    }
+}
+
+// ---- the walk is exact modulo 2^w ---------------------------------------------------------------
+
+/// The coefficients of the walk are exact modulo `2^w`, not modulo `2^64`.
+mod exact_modulo {
+    use super::*;
+    use sc_synth::lower::prove::prove_macc;
+    use sc_synth::{CsaCfg, csa_merge};
+
+    /// `y + (2 x)^(2^6)`: seven ops that make the monomial `2^64 x^64`, which is 0 modulo `2^w`
+    /// for `w <= 64` and no other value for a larger `w`.
+    fn sum(ir: &mut WordIr, m: WModuleId, i: &[ValueId]) -> ValueId {
+        let mut u = nary(ir, m, OpKind::Add, &[i[0], i[0]]);
+        for _ in 0..6 {
+            u = nary(ir, m, OpKind::Mul, &[u, u]);
+        }
+        nary(ir, m, OpKind::Add, &[u, i[1]])
+    }
+
+    /// The root as the snapshot has it, and the root as a macc of `y` alone (one term).
+    fn pair(w: u32) -> (WordIr, WordIr, OpId) {
+        let (ir, ins, y) = build_ir(&[w, w], &sum);
+        let root = ir.value_op(y);
+        let mut cut = ir.clone();
+        let terms = [sc_word::MaccTerm {
+            sub: false,
+            a: ins[1],
+            b: None,
+            ext: sc_word::Ext::None,
+            shift: 0,
+        }];
+        cut.rewrite_op(
+            root,
+            OpSpec::Macc {
+                terms: &terms,
+                width: w,
+            },
+        )
+        .unwrap();
+        (ir, cut, root)
+    }
+
+    /// The monomial vanishes modulo `2^64` only: a macc without it is proved at 64 bits and
+    /// not at 65, 100 or 128, and a width above 128 is not read. Mutation: the coefficients
+    /// reduced modulo `2^64` (as `i64` wrapping did) prove the 65 and 100 bit macc wrongly.
+    #[test]
+    fn a_monomial_that_vanishes_modulo_64_bits_only_is_not_dropped_above_64_bits() {
+        let proved = |w: u32| {
+            let (ir, cut, root) = pair(w);
+            let p = prove_macc(&ir, &cut, &[root]);
+            (p.walked, p.unproved.len())
+        };
+        assert_eq!(proved(64), (1, 0));
+        for w in [65, 100, 128, 129] {
+            assert_eq!(proved(w), (0, 1), "width {w}");
+        }
+        // The macc with the monomial's own terms is not what the pass makes here, but the walk
+        // of the full form agrees with itself: the pass result is proved at every width.
+        let (ir, ..) = build_ir(&[65, 65], &sum);
+        let (m, ev) = csa_merge(&ir, &CsaCfg::default()).unwrap();
+        let p = prove_macc(&ir, &m, &ev.roots);
+        assert_eq!(p.unproved.len(), 0, "{:?}", p.unproved);
+    }
+}
+
+/// The golden side takes the flow's switch: with `csa_trees` off it merges nothing and the
+/// counts say so.
+#[test]
+fn the_golden_side_merges_nothing_when_the_flow_does_not() {
+    let (ir, ..) = build_ir(&[8, 8, 8, 8], &|ir, m, i| nary(ir, m, OpKind::Add, i));
+    let design = Db::new().snapshot().design;
+    let run = |on: bool| {
+        let mut opts = LowerOpts::for_golden(
+            sc_synth::DatapathKnobs::default(),
+            false,
+            match_lib(),
+            TreeProof::default(),
+        );
+        opts.csa_trees = on;
+        sc_synth::golden_bit(
+            &ir,
+            &design,
+            (sky130(), match_lib()),
+            &opts,
+            (sc_synth::GoldMode::Held, sc_synth::golden_word::Undef::Fill),
+            &Job::default(),
+            None,
+        )
+        .unwrap()
+    };
+    let (on, off) = (run(true), run(false));
+    assert_eq!((on.trees.proved, on.trees.macc_proved_walk), (1, 1));
+    assert_eq!((off.trees.proved, off.trees.macc_proved_walk), (0, 0));
 }

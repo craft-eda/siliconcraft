@@ -13,8 +13,8 @@
 //! table is an `Add` region inside it. A lone `mul` and an `add` of any arity share only the
 //! matrix and the counter tree (`Matrix`, `sum_matrix`).
 //!
-//! The frozen copy holds no `macc`, so no `macc` is logged for the proof of the golden side
-//! (`Lowered::tree_log` holds planned trees only).
+//! With `log_trees` (the golden side) a `macc` is logged for the proof of its counter tree and
+//! final adder (`Lowered::tree_log`, `prove::prove_tree`).
 
 use sc_bit::Lit;
 use sc_db::Ext;
@@ -40,7 +40,6 @@ fn extended(mut lits: Vec<Lit>, w: usize, ext: WExt) -> Vec<Lit> {
 impl Lowerer<'_> {
     /// `macc`: all the terms in one matrix, the counter tree of the table and one final adder.
     pub(crate) fn lower_macc(&mut self, md: &mut ModState, op: OpId) -> R<Vec<Lit>> {
-        let dp = self.word.op_dp_region(op);
         let terms = self
             .word
             .macc_terms_checked(op)
@@ -51,6 +50,8 @@ impl Lowerer<'_> {
         let fault = self.cast_fault;
         let mut tree = Tree::default();
         let mut operands = Vec::with_capacity(terms.len());
+        let mut leaves: std::collections::BTreeMap<ValueId, Vec<Lit>> =
+            std::collections::BTreeMap::new();
         // Operands are lowered first, in term order, so that the region holds only the gates of
         // the sum.
         for t in &terms {
@@ -92,9 +93,12 @@ impl Lowerer<'_> {
                     shift,
                     leaf: Leaf::Plain(t.a, ext),
                 });
+                if self.log_trees {
+                    leaves.insert(t.a, a.clone());
+                }
                 operands.push(Operands::Plain(a));
             }
         }
-        self.tree_region(md.b, w, dp, &tree, &operands)
+        self.lower_sum(md, op, &tree, (&operands, leaves))
     }
 }

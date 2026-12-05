@@ -1,5 +1,5 @@
 //! The drift guard of fused sums: the same sum, written once as a small expression tree, is
-//! built as Word IR and lowered by synthesis (`sc-synth` `lower/tree.rs`) and built as a gold
+//! built as Word IR and lowered by synthesis (`sc-synth` `csa_merge.rs` and `lower/macc.rs`) and built as a gold
 //! model and planned by the fused blaster (`sc-equiv-model` `blast/fuse.rs`). Both sides must
 //! find the same trees: the same number of them, each with the same width and the same
 //! addends in the same order (sign, shift, kind). Synthesis and sign-off are trusted
@@ -201,6 +201,9 @@ fn synth_shapes(e: &E, used: usize) -> Vec<TreeShape> {
         arith_regions: Some(4),
         ..LowerOpts::default()
     };
+    let ir = sc_synth::csa_merge(&ir, &sc_synth::CsaCfg::default())
+        .unwrap_or_else(|d| panic!("{d:#?}"))
+        .0;
     let l = lower(&ir, sky130(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
     let mut out = Vec::new();
     for (k, a) in l.region_addends.iter().enumerate() {

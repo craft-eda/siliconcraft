@@ -589,6 +589,13 @@ pub const SYN1719: Code = Code::warning("SYN1719");
 /// A unit of the row check of a pass of the golden side was not decided.
 pub const SYN1720: Code = Code::warning("SYN1720");
 
+/// On the golden side `csa_merge` changed an op that is no root it listed or op inside one.
+pub const SYN1721: Code = Code::error("SYN1721");
+/// A root of `csa_merge` is not proved against the snapshot and is excluded.
+pub const SYN1722: Code = Code::note("SYN1722");
+/// `csa_merge` could not apply an edit.
+pub const SYN1723: Code = Code::error("SYN1723");
+
 /// The library has no tie cell for a constant that the design uses.
 pub const TIE_NO_CELL: Code = Code::error("APP0901");
 /// The tie cell named by the `tie.cell` knob does not give a needed constant.
@@ -783,12 +790,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0132,
         summary: "a counter tree of the golden side is not proved and is chained adders",
-        explanation: "The golden side of `synth.check` lowers a sum of plain addends as one counter tree and one final adder, the shape of the netlist, and proves the tree against the Word IR sum it replaces before the tree is used: an independent walk of the Word IR ops gives the sum as a linear form over the operand bits, each full and half adder the lowering built is checked by its truth table, the two rows of the final adder are rewritten backwards through the adders to the operand bits and must give that form, and the final adder is proved equal to the sum of its rows by SAT within `sat.inproc_conflicts` conflicts, doubled while the calls fit in `check.escalation_conflicts`. This tree is not proved: the budget ran out, the sum has a shape that the proof does not read, or a step does not hold (the proof never refutes; it does not decide whether the lowering or the log is wrong). The golden side lowers this sum as chained adders instead, so nothing is accepted without proof, and if the tree of the netlist is wrong, the comparison of the netlist with the golden side finds the difference. Trees with a product, and sums wider than 127 bits, are out of scope and give no note. The message names the Word IR op of the sum, its width, its module and the reason. Severity: note.",
+        explanation: "The golden side of `synth.check` lowers a sum of plain addends as one counter tree and one final adder, the shape of the netlist, and proves the tree against the Word IR sum it replaces before the tree is used: the terms of the `macc` that `csa_merge` made of the sum (proved against the Word IR before the pass by `prove_macc`) give the sum as a linear form over the operand bits, each full and half adder the lowering built is checked by its truth table, the two rows of the final adder are rewritten backwards through the adders to the operand bits and must give that form, and the final adder is proved equal to the sum of its rows by SAT within `sat.inproc_conflicts` conflicts, doubled while the calls fit in `check.escalation_conflicts`. This tree is not proved: the budget ran out, the sum has a shape that the proof does not read, or a step does not hold (the proof never refutes; it does not decide whether the lowering or the log is wrong). The golden side lowers this sum as the ops it was (the root is excluded from `csa_merge`), chained adders, so nothing is accepted without proof, and if the tree of the netlist is wrong, the comparison of the netlist with the golden side finds the difference. Trees with a product, and sums wider than 127 bits, are out of scope and give no note. The message names the Word IR op of the sum, its width, its module and the reason. Severity: note.",
     },
     CodeInfo {
         code: SYN0133,
         summary: "a chained sum came back as a counter tree on the golden side",
-        explanation: "When the proof of a counter tree of the golden side of `synth.check` does not finish (`SYN0132`), the root of the sum is lowered as chained adders and the golden side is lowered again. A root that was set to chained adders was proved again as a counter tree, or no root was new, so another lowering would give the same circuit and the loop would not end. This is a fault of the lowering, not of the design or the netlist; the check stops. Report it with the design. Severity: error.",
+        explanation: "When the proof of a counter tree of the golden side of `synth.check` does not finish (`SYN0132`), the root of the sum goes into the exclusion set of `csa_merge`, the pass runs again from the Word IR before it and the golden side is lowered again, with that root as the ops it was (chained adders). An excluded root was proved again as a counter tree, or no root was new, so another lowering would give the same circuit and the loop would not end. This is a fault of the lowering, not of the design or the netlist; the check stops. Report it with the design. Severity: error.",
     },
     CodeInfo {
         code: SYN0134,
@@ -1964,6 +1971,21 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1720,
         summary: "a unit of the row check of a pass of the golden side was not decided",
         explanation: "The golden side of `synth.check` runs `memory_map` and `sroa` with their row checks always on (as in the stage `lower`, see `SYN1702`). The netlist side is built by the same code, so a fault in it is in both sides and no comparison of the netlist with the golden side shows it. A unit that the budget `sat.inproc_conflicts` did not decide therefore leaves the verdict of `synth.check` open: each is counted in the outputs that the check reports as not proved (`SYN0543`, `CHK0002`), so the result is never reported as equal. The command still ends ok, and the budget is not raised to avoid it. The message gives the count and the first unit. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN1721,
+        summary: "the golden side of csa_merge changed an op that no listed root explains",
+        explanation: "The golden side of `synth.check` runs `csa_merge` on a copy of the Word IR it takes as the truth, and the pass hands over the list of roots it rewrote. Every op that differs between the copy and the result must be such a root, or an op the walk of the proof reaches from one (an op that `csa_merge` killed). This op is changed, added or killed and belongs to none, so the pass did more than it says and the golden side is not used. This is a fault of the pass, not of the design. The message names the module and the op. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1722,
+        summary: "a root of csa_merge is not proved against the snapshot on the golden side",
+        explanation: "The golden side of `synth.check` proves each `macc` that `csa_merge` made equal to the sum of ops it replaced, by an independent walk of the Word IR taken before the pass (the sum as a polynomial over the operands modulo `2^W`). A root whose polynomial is not the polynomial of its terms, or that the walk cannot read, is not trusted: it is put back as the ops it was, the pass runs again without it, and the netlist side is compared with that form. The proof never refutes. The message names the module, the root and the reason. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1723,
+        summary: "csa_merge could not apply an edit",
+        explanation: "The pass `csa_merge` rewrites the root of each tree into a `macc` in place and kills the ops inside the tree. The Word IR refused one of these edits (an operand that is the result of the root itself, a killed op that another op still reads, an op that cannot be rewritten). The pass finds each tree from the IR it was given, so this is an internal fault. The design is left as it was. The message names the module, the op and the refusal. Severity: error.",
     },
     CodeInfo {
         code: TIE_NO_CELL,

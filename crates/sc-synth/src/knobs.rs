@@ -352,6 +352,16 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
+    /// Knobs of the pass `csa_merge`.
+    pub struct CsaMergeKnobs in "synth.word.csa_merge" {
+        /// The pattern set `trees`: every sum of three terms or more, or of a product and
+        /// another term, becomes one `macc`. Off, the pass changes nothing and the lowering
+        /// keeps the fixed expansion of each `add` and `mul`.
+        trees: bool = true, any, proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
     /// Knobs of the clock gate insertion.
     pub struct ClockGateKnobs in "synth.clock_gating" {
         /// Insert clock gates in front of registers that share a clock and an enable. On, the
@@ -396,6 +406,7 @@ pub fn dev_knob_defs() -> Vec<sc_api::knob::KnobDef> {
     let mut v = SynthKnobs::defs();
     v.extend(ExpandArrayGetKnobs::defs());
     v.extend(ExpandShiftxKnobs::defs());
+    v.extend(CsaMergeKnobs::defs());
     v.extend(RunSelfCheck::defs().into_iter().map(|mut d| {
         d.default = KnobValue::Bool(true);
         d
@@ -420,6 +431,7 @@ mod tests {
         v.extend(WordPassKnobs::defs());
         v.extend(ExpandArrayGetKnobs::defs());
         v.extend(ExpandShiftxKnobs::defs());
+        v.extend(CsaMergeKnobs::defs());
         v
     }
 

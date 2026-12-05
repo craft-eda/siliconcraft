@@ -1,15 +1,16 @@
 //! The proof of a counter tree of the golden side of `synth.check`.
 //!
 //! The golden side of the check lowers a sum of plain addends as one counter tree and one final
-//! adder, the shape the netlist has (`Trees::All`). So that a fault of the tree lowering is not
+//! adder, the shape the netlist has (`csa_merge` makes the `macc`). So that a fault of the tree lowering is not
 //! shared by both sides unseen, each tree is proved, when the golden side is made, equal to the
 //! Word IR sum it replaces. The method is the one of the algebraic checkers for adder circuits
 //! (Ritirc, Biere and Kauers, FMCAD 2017; Kaufmann, Biere and Kauers, FMCAD 2019), cut down to
 //! what a counter tree needs:
 //!
-//! 1. The spec: an independent walk of the Word ops of the tree (`add`, `sub`, `neg`, `shl` by a
-//!    constant, `zext`, `sext`), which gives the sum as a linear form over the bits of the
-//!    operands, modulo `2^w`. It uses neither `Lowerer::collect` nor the record of the tree.
+//! 1. The spec: the terms of the `macc` read again from the Word IR (sign, shift, extension), which
+//!    gives the sum as a linear form over the bits of the operands, modulo `2^w`. It uses neither
+//!    the lowering nor the record of the tree. The `macc` itself is proved against the ops it
+//!    replaced by `prove_macc`.
 //! 2. The cells: the lowering logs every full and half adder of the counter tree. The log is
 //!    never trusted. Each cell is checked by its truth table over the nodes of its inputs:
 //!    `sum + 2 carry == a + b + c`.
@@ -266,91 +267,44 @@ impl Form {
     }
 }
 
-/// The shift of a `shl` whose amount is a constant (`u32::MAX` for a huge one).
-fn const_shift(word: &WordIr, op: OpId) -> Option<u32> {
-    let args = word.op_args(op);
-    let amount = word.value_op(*args.get(1)?);
-    if word.op_kind(amount) != OpKind::Const {
-        return None;
-    }
-    let bits = word.const_bits(amount);
-    Some(match bits.words() {
-        [] => 0,
-        [x, rest @ ..] if rest.iter().all(|r| *r == 0) => *x,
-        _ => u32::MAX,
-    })
-}
-
-/// The independent walk of the Word ops of a tree: adds `scale` times the value `v` to `out`.
-fn walk(word: &WordIr, t: &TreeLog, v: ValueId, scale: u128, out: &mut Form) -> Result<(), String> {
-    let w = t.width;
-    let scale = scale & out.mask;
-    if word.value_width(v) as usize == w
-        && let Some(lits) = t.leaves.get(&v)
-    {
-        for (i, l) in lits.iter().enumerate() {
-            out.add_lit(*l, scale << i);
-        }
-        return Ok(());
-    }
-    let op = word.value_op(v);
-    let args = word.op_args(op);
-    match word.op_kind(op) {
-        OpKind::Add => {
-            for a in args {
-                walk(word, t, a, scale, out)?;
-            }
-        }
-        OpKind::Sub if args.len() == 2 => {
-            walk(word, t, args[0], scale, out)?;
-            walk(word, t, args[1], scale.wrapping_neg(), out)?;
-        }
-        OpKind::Neg if args.len() == 1 => walk(word, t, args[0], scale.wrapping_neg(), out)?,
-        OpKind::Shl => match const_shift(word, op) {
-            Some(k) if (k as usize) < w => walk(word, t, args[0], scale << k, out)?,
-            Some(_) => {}
-            None => return Err("a shift by a value that is no constant".into()),
-        },
-        k @ (OpKind::Zext | OpKind::Sext) if args.len() == 1 => {
-            let x = args[0];
-            let n = word.value_width(x) as usize;
-            let lits = t
-                .leaves
-                .get(&x)
-                .ok_or_else(|| "an extension of a value that is no operand".to_string())?;
-            if n >= w || lits.len() != n {
-                return Err("the width of an extension".into());
-            }
-            for (i, l) in lits.iter().enumerate() {
-                let c = if k == OpKind::Sext && i + 1 == n {
-                    scale.wrapping_neg() << i
-                } else {
-                    scale << i
-                };
-                out.add_lit(*l, c);
-            }
-        }
-        k => return Err(format!("the op {k:?} in a tree of plain addends")),
-    }
-    Ok(())
-}
-
-/// The spec of the root: its own op is walked, not taken as an operand.
+/// The spec of the root: the terms of its `macc` as a linear form over the bits of the operands.
+/// A term that is a product is out of scope before this is asked.
 fn spec_of(word: &WordIr, t: &TreeLog) -> Result<Form, String> {
     let mut out = Form::new(t.width);
-    let root = ValueId::new(word.op_results(t.root).start);
-    let op = word.value_op(root);
-    let args = word.op_args(op);
-    match word.op_kind(op) {
-        OpKind::Add => args
-            .iter()
-            .try_for_each(|a| walk(word, t, *a, 1, &mut out))?,
-        OpKind::Sub if args.len() == 2 => {
-            walk(word, t, args[0], 1, &mut out)?;
-            walk(word, t, args[1], u128::MAX, &mut out)?;
+    if word.op_kind(t.root) != OpKind::Macc {
+        return Err(format!("the root op {:?}", word.op_kind(t.root)));
+    }
+    let terms = word.macc_terms_checked(t.root)?;
+    for term in terms {
+        if term.b.is_some() {
+            return Err("a product term in a tree of plain addends".into());
         }
-        OpKind::Neg if args.len() == 1 => walk(word, t, args[0], u128::MAX, &mut out)?,
-        k => return Err(format!("the root op {k:?}")),
+        let lits = t
+            .leaves
+            .get(&term.a)
+            .ok_or_else(|| "a term that is no operand of the tree".to_string())?;
+        let n = lits.len();
+        let w = t.width;
+        match term.ext {
+            sc_word::Ext::None if n != w => return Err("the width of a term".into()),
+            sc_word::Ext::Zext | sc_word::Ext::Sext if n >= w => {
+                return Err("the width of an extension".into());
+            }
+            _ => {}
+        }
+        let sign: u128 = if term.sub { u128::MAX } else { 1 };
+        if term.shift as usize >= w {
+            continue;
+        }
+        let scale = sign.wrapping_shl(term.shift) & out.mask;
+        for (i, l) in (0u32..).zip(lits.iter()) {
+            let c = if term.ext == sc_word::Ext::Sext && i as usize + 1 == n {
+                scale.wrapping_neg().wrapping_shl(i)
+            } else {
+                scale.wrapping_shl(i)
+            };
+            out.add_lit(*l, c);
+        }
     }
     out.clean();
     Ok(out)
@@ -689,4 +643,243 @@ pub fn chain_unproved(
         ));
     }
     Ok(())
+}
+
+// ---- the macc against its snapshot -------------------------------------------------------------
+
+/// A variable of the sum: an operand value read with an extension.
+type Var = (u32, u8);
+
+/// A sum of monomials (the variables, sorted) with coefficients exact modulo `2^w`: the shift of
+/// a term is part of its coefficient (`c * 2^shift`), so two forms of one sum have equal keys and
+/// coefficients when the ops compute the same function of the operands, and a monomial that
+/// vanishes modulo `2^w` is left out. `w` is at most 128, so a coefficient is a `u128`.
+type Poly = BTreeMap<Vec<Var>, u128>;
+
+/// The most monomials of one form and the most ops one walk visits.
+const MAX_MONOS: usize = 1 << 12;
+const MAX_STEPS: usize = 1 << 16;
+
+/// The widest root the walk reads (the coefficients are `u128`).
+const MAX_WALK_WIDTH: u32 = 128;
+
+fn ext_code(e: sc_word::Ext) -> u8 {
+    match e {
+        sc_word::Ext::None => 0,
+        sc_word::Ext::Zext => 1,
+        sc_word::Ext::Sext => 2,
+    }
+}
+
+/// The mask of the `w` low bits.
+fn mask_of(w: u32) -> u128 {
+    if w >= 128 {
+        u128::MAX
+    } else {
+        (1u128 << w) - 1
+    }
+}
+
+fn add_mono(p: &mut Poly, key: Vec<Var>, c: u128, mask: u128) {
+    let e = p.entry(key).or_insert(0);
+    *e = e.wrapping_add(c) & mask;
+}
+
+/// The walk of the ops of the snapshot below one value: the sum of the value, as a polynomial
+/// over the operands of the `macc` (`stop`), modulo `2^w`. The ops it expands are `inner`.
+struct SnapWalk<'a> {
+    word: &'a WordIr,
+    w: u32,
+    mask: u128,
+    stop: &'a BTreeSet<u32>,
+    steps: usize,
+    inner: BTreeSet<OpId>,
+}
+
+impl SnapWalk<'_> {
+    fn var(v: ValueId, e: u8) -> Poly {
+        let mut p = Poly::new();
+        p.insert(vec![(v.raw(), e)], 1);
+        p
+    }
+
+    /// The value is read as an operand of the `macc` when it is one and `top` is not set (the
+    /// root's own op is expanded).
+    fn poly(&mut self, v: ValueId, top: bool) -> Result<Poly, String> {
+        self.steps += 1;
+        if self.steps > MAX_STEPS {
+            return Err("the walk is longer than its bound".into());
+        }
+        if !top && self.stop.contains(&v.raw()) {
+            return Ok(Self::var(v, 0));
+        }
+        let op = self.word.value_op(v);
+        let args = self.word.op_args(op);
+        let (w, mask) = (self.w, self.mask);
+        let out = match self.word.op_kind(op) {
+            OpKind::Add => {
+                let mut p = Poly::new();
+                for a in args {
+                    for (k, c) in self.poly(a, false)? {
+                        add_mono(&mut p, k, c, mask);
+                    }
+                }
+                p
+            }
+            OpKind::Sub if args.len() == 2 => {
+                let mut p = self.poly(args[0], false)?;
+                for (k, c) in self.poly(args[1], false)? {
+                    add_mono(&mut p, k, c.wrapping_neg() & mask, mask);
+                }
+                p
+            }
+            OpKind::Neg if args.len() == 1 => self
+                .poly(args[0], false)?
+                .into_iter()
+                .map(|(k, c)| (k, c.wrapping_neg() & mask))
+                .collect(),
+            OpKind::Shl => {
+                let amount = self
+                    .word
+                    .value_op(*args.get(1).ok_or("a shl without an amount")?);
+                if self.word.op_kind(amount) != OpKind::Const {
+                    return Err("a shift by a value that is no constant".into());
+                }
+                let bits = self.word.const_bits(amount);
+                let k = match bits.words() {
+                    [] => 0,
+                    [x, rest @ ..] if rest.iter().all(|r| *r == 0) => *x,
+                    _ => u32::MAX,
+                };
+                let mut p = Poly::new();
+                if k < w {
+                    for (vars, c) in self.poly(args[0], false)? {
+                        add_mono(&mut p, vars, c.wrapping_shl(k) & mask, mask);
+                    }
+                }
+                p
+            }
+            kind @ (OpKind::Zext | OpKind::Sext) if args.len() == 1 => {
+                if self.word.value_width(args[0]) >= w {
+                    return Err("an extension that is no extension".into());
+                }
+                let e = if kind == OpKind::Zext { 1 } else { 2 };
+                Self::var(args[0], e)
+            }
+            OpKind::Mul if args.len() == 2 => {
+                let (pa, pb) = (self.poly(args[0], false)?, self.poly(args[1], false)?);
+                if pa.len().saturating_mul(pb.len()) > MAX_MONOS {
+                    return Err("a product with too many monomials".into());
+                }
+                let mut p = Poly::new();
+                for (va, ca) in &pa {
+                    for (vb, cb) in &pb {
+                        let mut vars = va.clone();
+                        vars.extend(vb.iter().copied());
+                        vars.sort_unstable();
+                        add_mono(&mut p, vars, ca.wrapping_mul(*cb) & mask, mask);
+                    }
+                }
+                p
+            }
+            // Not an op the pass reads: a variable that the `macc` must name itself.
+            _ => return Ok(Self::var(v, 0)),
+        };
+        self.inner.insert(op);
+        if out.len() > MAX_MONOS {
+            return Err("a sum with too many monomials".into());
+        }
+        Ok(out)
+    }
+}
+
+/// The polynomial of the terms of a `macc`, exact modulo `2^w`.
+fn terms_poly(word: &WordIr, op: OpId, w: u32, mask: u128) -> Result<Poly, String> {
+    let mut p = Poly::new();
+    for t in word.macc_terms_checked(op)? {
+        if t.shift >= w {
+            continue;
+        }
+        let c: u128 = if t.sub { u128::MAX } else { 1 };
+        let mut vars = vec![(t.a.raw(), ext_code(t.ext))];
+        if let Some(b) = t.b {
+            vars.push((b.raw(), ext_code(t.ext)));
+        }
+        vars.sort_unstable();
+        add_mono(&mut p, vars, c.wrapping_shl(t.shift) & mask, mask);
+    }
+    Ok(p)
+}
+
+/// The proof of one root: the ops of the snapshot that the walk reached.
+fn prove_root(snapshot: &WordIr, merged: &WordIr, root: OpId) -> Result<BTreeSet<OpId>, String> {
+    if merged.op_kind(root) != OpKind::Macc {
+        return Err("the root is no macc".into());
+    }
+    if !matches!(
+        snapshot.op_kind(root),
+        OpKind::Add | OpKind::Sub | OpKind::Neg
+    ) {
+        return Err(format!("the root was a {:?}", snapshot.op_kind(root)));
+    }
+    let res = ValueId::new(merged.op_results(root).start);
+    let w = merged.value_width(res);
+    if w > MAX_WALK_WIDTH {
+        return Err(format!("the width {w} is above {MAX_WALK_WIDTH}"));
+    }
+    let mask = mask_of(w);
+    let stop: BTreeSet<u32> = merged
+        .macc_terms_checked(root)?
+        .iter()
+        .filter(|t| t.ext == sc_word::Ext::None)
+        .flat_map(|t| std::iter::once(t.a.raw()).chain(t.b.map(ValueId::raw)))
+        .collect();
+    let mut walk = SnapWalk {
+        word: snapshot,
+        w,
+        mask,
+        stop: &stop,
+        steps: 0,
+        inner: BTreeSet::new(),
+    };
+    let mut want = walk.poly(res, true)?;
+    let mut have = terms_poly(merged, root, w, mask)?;
+    want.retain(|_, c| *c != 0);
+    have.retain(|_, c| *c != 0);
+    if want != have {
+        return Err("the sum of the ops is not the sum of the terms".into());
+    }
+    Ok(walk.inner)
+}
+
+/// The proofs of the roots `csa_merge` rewrote.
+#[derive(Debug, Default)]
+pub struct MaccProofs {
+    /// The roots proved by the walk.
+    pub walked: u64,
+    /// The roots not proved, with the reason, in root order.
+    pub unproved: Vec<(OpId, String)>,
+    /// The ops of the snapshot that the walks of the proved roots reached: the ops a root may
+    /// have killed.
+    pub reached: BTreeSet<OpId>,
+}
+
+/// Proves each root (a `macc` of `merged`) equal to the ops of `snapshot` it replaced, in
+/// parallel, in root order. It never refutes: a root it cannot prove (a width above 128 bits
+/// included) is returned in `unproved`. Memory: one polynomial of at most `MAX_MONOS`
+/// monomials for each thread.
+#[must_use]
+pub fn prove_macc(snapshot: &WordIr, merged: &WordIr, roots: &[OpId]) -> MaccProofs {
+    let verdicts = sc_kernel::map_range(roots.len(), |i| prove_root(snapshot, merged, roots[i]));
+    let mut out = MaccProofs::default();
+    for (root, v) in roots.iter().zip(verdicts) {
+        match v {
+            Ok(inner) => {
+                out.walked += 1;
+                out.reached.extend(inner);
+            }
+            Err(why) => out.unproved.push((*root, why)),
+        }
+    }
+    out
 }

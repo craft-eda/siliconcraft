@@ -207,6 +207,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "expand_shiftx",
     },
     FaultEnum {
+        name: "CsaFault",
+        file: "crates/sc-synth/src/csa_merge.rs",
+        group: "csa_merge",
+        prefix: "",
+        pass: "csa_merge",
+    },
+    FaultEnum {
         name: "ShareFault",
         file: "crates/sc-synth/src/resource_share/mod.rs",
         group: "resource_share",

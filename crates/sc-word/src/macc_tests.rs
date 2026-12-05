@@ -384,8 +384,7 @@ fn with_term_text(widths: [u32; 2], terms: &str, result: u32) -> String {
 #[test]
 fn each_verifier_rule_has_its_code_and_the_good_form_has_none() {
     // (text, code); the same rule is raised by the verifier through the text reader.
-    let cases: [(String, &str); 5] = [
-        (with_term_text([4, 4], "add %0", 4), "WRD0160"),
+    let cases: [(String, &str); 4] = [
         (with_term_text([8, 4], "add %0, add %1", 4), "WRD0161"),
         (with_term_text([2, 4], "add %0, add %1", 4), "WRD0162"),
         (with_term_text([4, 4], "add %0 zext, add %1", 4), "WRD0163"),
@@ -418,7 +417,7 @@ fn the_builder_gives_the_same_codes_and_changes_nothing_on_a_failure() {
     let before = ir.op_count();
     let pool = ir.consts_words.len();
     let bad: [(Vec<MaccTerm>, u32, _); 6] = [
-        (vec![term(false, a, None, Ext::None, 0)], 4, WRD0160),
+        (vec![], 4, WRD0160),
         (
             vec![
                 term(false, b, None, Ext::None, 0),
@@ -1022,7 +1021,7 @@ fn the_evaluators_refuse_a_macc_that_does_not_fit_its_terms_with_wrd0102() {
     );
     // The three terms of `module`: flags and shift of each.
     let cases: [(&str, Vec<u32>, &str); 3] = [
-        ("one term", vec![0, 0], "1 terms"),
+        ("one term", vec![0, 0], "operands"),
         ("an operand missing", vec![0, 0, 0, 0, 0, 0], "operands"),
         ("a shift at the width", vec![0, 4, 6, 0, 6, 0], "shift"),
     ];
