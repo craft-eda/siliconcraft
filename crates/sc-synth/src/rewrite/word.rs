@@ -505,7 +505,11 @@ impl<R: ExpandRule> Generator<ExpandTarget> for RuleGen<R> {
         Ok(sites.into_iter().map(|s| (s, Priority(0))).collect())
     }
 
-    fn rewrite(&self, w: &ExpandWindow) -> Result<Option<(Vec<Done>, Gain)>, Diagnostic> {
+    fn rewrite(
+        &self,
+        _t: &ExpandTarget,
+        w: &ExpandWindow,
+    ) -> Result<Option<(Vec<Done>, Gain)>, Diagnostic> {
         let mut done = Vec::with_capacity(w.ops.len());
         for op in &w.ops {
             done.push(self.rule.expand(&w.snap, w.module, *op)?);

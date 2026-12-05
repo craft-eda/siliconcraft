@@ -66,6 +66,7 @@ mod repeater;
 mod resource_share;
 mod reuse;
 mod rewrite_bit;
+mod rewrite_bit_graph;
 mod scan_check;
 mod scan_map;
 mod scope;

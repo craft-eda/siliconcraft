@@ -618,12 +618,17 @@ impl<'a> Generator<BitTarget<'a>> for Loop {
         Ok(vec![(n, Priority(0))])
     }
 
-    fn rewrite(&self, w: &BitWindow) -> Result<Option<(BitRepl, Gain)>, Diagnostic> {
+    fn rewrite(
+        &self,
+        _t: &BitTarget<'a>,
+        w: &BitWindow,
+    ) -> Result<Option<(BitRepl, Gain)>, Diagnostic> {
         // The chain is x, y = x & c, z = y & a, and the local ids follow the rows: z is x + 2.
         Ok(Some((
-            BitRepl {
+            BitRepl::Lit {
                 lit: LocalLit::new(w.root + 2, false),
                 cut: w.cuts[0],
+                writes: vec![w.root],
             },
             Gain(1),
         )))

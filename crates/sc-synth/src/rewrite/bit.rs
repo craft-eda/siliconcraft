@@ -12,24 +12,36 @@
 //! touched rows ([`BitIr::verify_rows`]).
 //!
 //! A site is an AND gate (its local id in the session; an XOR row is a leaf of the cuts, as in
-//! every port over [`sc_logic::Storage`]), a window is the root with its cuts and its MFFC, and
-//! a replacement is a literal. The cuts of a root are `sc_logic::cut::CutStore` cuts
-//! (mockturtle order) of a sparse store, made from the session as it is when the wave is
-//! prepared: the nodes `depth` levels below the root are inputs, a fanin of another region tag
-//! is a leaf (`Network::cut_tag`), so no cut crosses the boundary of an arithmetic region, and
-//! the store holds the sets of the window only. The layout is `Claims` and nothing else: the
-//! read set of a window is the leaves of its cut and the write set is the root with its MFFC,
-//! and the driver asks [`Target::closes_cycle`] before a splice. The windows of a wave are made
-//! before its splices and proposed in parallel; a splice prices its window again on the session
-//! as it is then (the root may be gone, because the cascade of an earlier splice of the wave
-//! removed it, or its MFFC may be smaller) and applies it only if the root is still a site.
+//! every port over [`sc_logic::Storage`]) and a window is the root with its cuts. The window
+//! holds no MFFC: a graph frees the MFFC above its cut (the walk stops at the leaves, as in
+//! `Rwr_NodeRewrite`), so its size is the cut's; only a root that is constant over a cut has the
+//! whole MFFC found, by [`BitFold`], because the literal frees all of it. The cuts of a root are
+//! `sc_logic::cut::CutStore` cuts (mockturtle order) of a sparse store, made from the session as
+//! it is when the wave is prepared: the nodes `depth` levels below the root are inputs, a fanin
+//! of another region tag is a leaf (`Network::cut_tag`), so no cut crosses the boundary of an
+//! arithmetic region, and the store holds the sets of the window only.
+//!
+//! A replacement ([`BitRepl`]) is an existing literal, or a decomposition graph over the leaves
+//! of the window ([`BitGraph`]). A generator decides in
+//! `Generator::rewrite`, which runs in parallel over the shared target and never writes it: it
+//! prices new gates with [`price_graph`] (a per-call [`MffcScratch`] sized by the cone, and
+//! `sc_logic::dec::count_new`). Gates are built only at the splice, by `sc_logic::dec::build`.
+//!
+//! The layout is `Claims` and nothing else. The read set of a window is the leaves of its cut or
+//! graph; the write set is the root with its MFFC (bounded by the leaves for a graph). The target splices in place, so the claims are those of a wave and a site that loses
+//! a claim is made again in a later wave of the round, until no site is left. The driver asks
+//! [`Target::closes_cycle`] before a splice. The splice revalidates what the wave decided on
+//! the session as it is then, each check a step of its own, and a check that fails drops the
+//! site and writes nothing: the root is still a live site no role holds; every leaf of a graph
+//! is alive (a constant reads none); no loop (the driver's check, just before); the gain of a graph is priced again with
+//! the level rule and is still above 0.
 //!
 //! The next round is seeded from the dirty sites: the readers of the replaced root, every gate
 //! whose operands the cascade set (`BitBody::touched_since` of a mark taken before the splice)
 //! and the nodes that lost a reader, each with the levels above them that `BitCfg::levels`
 //! says.
 //!
-//! [`BitFold`] is the first generator, a constant fold over a cut: a root whose function over
+//! [`BitFold`] is the first generator (a replacement by a literal), a constant fold over a cut: a root whose function over
 //! one of its cuts is a constant is replaced by the constant. It is the skeleton that the
 //! rewrite rules of the Bit optimisation plug into.
 //!
@@ -41,9 +53,11 @@
 //! Serial: the open of the session (parallel inside, see `sc_bit::BitBody`), claim resolution,
 //! the splices (inherently ordered: each edit changes what the next one reads), the loop check
 //! of `finish` (bounded by the levels of the session) and the write-back (parallel inside).
-//! Parallel: the cuts, MFFCs and the fold of every window (`sc_kernel::try_map`). Memory: the
-//! session (per node of the module, see `sc_bit::BitBody`), plus the sparse cut sets, windows
-//! and replacements of one wave; nothing is sized by the design.
+//! The splice is edit-sized: the gates of one graph and one `replace`. Parallel: the cuts, MFFCs
+//! and the decision of every window (`sc_kernel::try_map`). Memory: the session (per node of the
+//! module, see `sc_bit::BitBody`), plus, for the windows of one wave, the sparse cut sets, the
+//! replacements and one scratch of the width of its cone for each thread at work (at most
+//! threads times the largest cone, plus one wave of windows); nothing is sized by the design.
 
 use std::collections::BTreeSet;
 
@@ -52,6 +66,9 @@ use sc_api::live::Live;
 use sc_bit::{BModuleId, BitIr, Committed, NodeId};
 use sc_kernel::try_map;
 use sc_logic::cut::{Cut, CutOrder, CutParams, CutStore};
+use sc_logic::dec;
+use sc_logic::factor::DecGraph;
+use sc_logic::window::{MffcScratch, mffc_cone};
 use sc_logic::{BitNet, Edit, Fanouts, KernelPar, LocalLit, Network, OpenReport, Reader, Storage};
 use sc_pass::rewrite::{
     Edits, Fail, Footprint, Gain, Generator, Layout, Priority, RoundCfg, Seeding, Step, Target,
@@ -70,8 +87,6 @@ pub struct BitCfg {
     pub keep: u16,
     /// The levels of the cone of a root that the cuts are enumerated over.
     pub depth: u32,
-    /// The most nodes of an MFFC; a root with a larger one is left as it is.
-    pub mffc_limit: usize,
     /// The levels above an edit that the dirty walk covers.
     pub levels: u32,
 }
@@ -82,7 +97,6 @@ impl Default for BitCfg {
             k: 4,
             keep: 8,
             depth: 4,
-            mffc_limit: 1024,
             levels: 2,
         }
     }
@@ -93,21 +107,142 @@ impl Default for BitCfg {
 pub struct BitWindow {
     /// The root.
     pub root: u32,
-    /// The cuts of the root without the trivial one.
+    /// The cuts of the root without the trivial one. The window holds nothing else: the nodes a
+    /// replacement frees are found by the generator that makes it, bounded by the cut it uses
+    /// ([`price_graph`]) or, for a constant, over the whole cone ([`BitTarget::mffc`]).
     pub cuts: Vec<Cut>,
-    /// The nodes freed when the root is replaced, ascending, the root included, as priced when
-    /// the window was made.
-    pub mffc: Vec<u32>,
 }
 
-/// What a rewrite makes: the literal that takes the place of the root, and the cut that
-/// proves it.
-#[derive(Clone, Copy, Debug)]
-pub struct BitRepl {
-    /// The literal that takes the place of the root.
-    pub lit: LocalLit,
-    /// The cut over which the root equals the literal.
-    pub cut: Cut,
+/// What a rewrite makes: an existing literal, or a graph of new gates. Nothing is built while
+/// the replacement is made: a graph is built at the splice ([`dec::build`], hashing, so a gate
+/// that exists is reused).
+#[derive(Clone, Debug)]
+pub enum BitRepl {
+    /// The literal that takes the place of the root, and the cut over which the root equals it.
+    Lit {
+        /// The literal that takes the place of the root.
+        lit: LocalLit,
+        /// The cut over which the root equals the literal.
+        cut: Cut,
+        /// The root and its whole MFFC, ascending, as the generator found it: a literal does not
+        /// read the cone it frees, so no cut bounds it.
+        writes: Vec<u32>,
+    },
+    /// A decomposition graph over `leaves` (and its complement), which takes the place of the
+    /// root.
+    Graph(BitGraph),
+}
+
+/// A decomposition graph over nodes of the session, priced when it was made.
+#[derive(Clone, Debug)]
+pub struct BitGraph {
+    /// The graph: its leaf `i` is `leaves[i]`.
+    pub graph: DecGraph,
+    /// The literals of the leaves of the graph.
+    pub leaves: Vec<LocalLit>,
+    /// Whether the root of the graph is complemented when it takes the place of the root.
+    pub compl: bool,
+    /// The root and its MFFC above the leaves, ascending, as priced: what the splice frees.
+    pub writes: Vec<u32>,
+}
+
+/// The price of a graph on the session as it is: [`price_graph`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphPrice {
+    /// The nodes the replacement frees (the MFFC of the root above the leaves, root included).
+    pub saved: i64,
+    /// The nodes the graph adds.
+    pub added: i64,
+    /// The root and its MFFC above the leaves, ascending.
+    pub writes: Vec<u32>,
+}
+
+impl GraphPrice {
+    /// What the replacement gains: the nodes it frees minus the nodes it adds.
+    #[must_use]
+    pub fn gain(&self) -> i64 {
+        self.saved - self.added
+    }
+}
+
+/// The price of replacing `root` by `graph` over `leaves` on the session as it is: the MFFC
+/// above the leaves (`scratch`, per thread; the walk stops at the leaves, as `Abc_NodeMffcLabelAig`
+/// does for `Rwr_NodeRewrite`, so its size is the cut's and not the design's) and the gates the
+/// graph adds (those that exist already cost nothing). `None` when the graph would add more gates
+/// than it frees, when a gate would be the root, or when the level rule fails. Reads the session
+/// only.
+///
+/// The level rule is stricter than the one of ABC. `Rwr_NodeRewrite` passes the required level
+/// of the root (`Abc_ObjRequiredLevel`) to `Dec_GraphToNetworkCount` when it updates levels,
+/// else infinity. We pass the level of the root: no gate of the graph is above it, so a
+/// replacement never makes the root later. A session keeps no reverse levels, so it has no
+/// required level to give. The design page names this departure.
+#[must_use]
+pub fn price_graph<N: Storage>(
+    net: &N,
+    scratch: &mut MffcScratch,
+    root: u32,
+    graph: &DecGraph,
+    leaves: &[LocalLit],
+) -> Option<GraphPrice> {
+    let ids: Vec<u32> = leaves.iter().map(|l| l.node()).collect();
+    let writes = mffc_cone(net, scratch, root, &ids);
+    let saved = i64::try_from(writes.len()).unwrap_or(i64::MAX);
+    let level_max = i64::from(net.level(root));
+    let added = dec::count_new(net, scratch, root, graph, leaves, saved, level_max)?;
+    Some(GraphPrice {
+        saved,
+        added,
+        writes: {
+            let mut w = writes;
+            w.sort_unstable();
+            w
+        },
+    })
+}
+
+impl BitRepl {
+    /// The nodes the replacement reads, for the claims: the leaves of the cut of a literal, the
+    /// leaves of a graph. The constant is left out.
+    #[must_use]
+    pub fn reads_of_repl(&self) -> Vec<u32> {
+        match self {
+            BitRepl::Lit { lit, cut, .. } => {
+                let mut v = cut.leaves().to_vec();
+                if lit.node() != 0 {
+                    v.push(lit.node());
+                }
+                v
+            }
+            BitRepl::Graph(g) => g
+                .leaves
+                .iter()
+                .map(|l| l.node())
+                .filter(|&n| n != 0)
+                .collect(),
+        }
+    }
+
+    /// The nodes the new root reads, which a loop check and the alive check look at: the node of
+    /// a literal (a constant reads none, so it can neither close a loop nor lose a leaf), the
+    /// leaves of a graph.
+    #[must_use]
+    pub fn reads_of_root(&self) -> Vec<u32> {
+        match self {
+            BitRepl::Lit { lit, .. } => vec![lit.node()],
+            BitRepl::Graph(g) => g.leaves.iter().map(|l| l.node()).collect(),
+        }
+    }
+
+    /// The nodes the splice frees: the root and its MFFC (the whole one for a literal, bounded by
+    /// the leaves for a graph).
+    #[must_use]
+    pub fn writes_of_repl(&self) -> &[u32] {
+        match self {
+            BitRepl::Lit { writes, .. } => writes,
+            BitRepl::Graph(g) => &g.writes,
+        }
+    }
 }
 
 /// What a splice records.
@@ -122,6 +257,10 @@ pub struct BitSpliced {
     pub mffc: Vec<u32>,
     /// The nodes that lost a reader and stay: the fanins of the freed nodes outside the MFFC.
     pub fell: Vec<u32>,
+    /// The gates the splice made, ascending (a graph; none for a literal).
+    pub new: Vec<u32>,
+    /// What the splice gained, priced again on the session at the splice.
+    pub gain: i64,
 }
 
 /// One module of a [`BitIr`] as the target of a round: a session on the stored body.
@@ -219,8 +358,9 @@ impl<'a> BitTarget<'a> {
         }
     }
 
-    /// Whether `n` is a live AND gate that a role does not hold.
-    fn is_site(&self, n: u32) -> bool {
+    /// Whether `n` is a live AND gate that a role does not hold: a root of a rewrite.
+    #[must_use]
+    pub fn is_site(&self, n: u32) -> bool {
         n != 0 && self.net.cut_gate(n).is_some() && !self.net.pinned(n)
     }
 
@@ -245,9 +385,25 @@ impl<'a> BitTarget<'a> {
         v
     }
 
-    /// The MFFC of `root` on the reference counts of the session as it is, `None` above the
-    /// limit.
-    fn mffc(&self, root: u32) -> Option<Vec<u32>> {
+    /// The sites of a round: every site of the session, or those of `dirty`, all at one
+    /// priority.
+    #[must_use]
+    pub fn sites(&self, dirty: Option<&[u32]>) -> Vec<(u32, Priority)> {
+        let sites: Vec<u32> = match dirty {
+            None => (1..self.net.num_ids())
+                .filter(|&n| self.is_site(n))
+                .collect(),
+            Some(d) => d.iter().copied().filter(|&n| self.is_site(n)).collect(),
+        };
+        sites.into_iter().map(|s| (s, Priority(0))).collect()
+    }
+
+    /// The whole MFFC of `root` on the reference counts of the session as it is, ascending. Its
+    /// size is the number of nodes a replacement of `root` by a literal frees, so the work is
+    /// the work of that edit; a generator asks for it only for a root it will replace by a
+    /// literal, never for a window.
+    #[must_use]
+    pub fn mffc(&self, root: u32) -> Vec<u32> {
         let net = &self.net;
         let mut local: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
         let mut out = vec![root];
@@ -263,29 +419,36 @@ impl<'a> BitTarget<'a> {
                 *c = c.saturating_sub(1);
                 if *c == 0 {
                     out.push(f);
-                    if out.len() > self.cfg.mffc_limit {
-                        return None;
-                    }
                     stack.push(f);
                 }
             }
         }
         out.sort_unstable();
         out.dedup();
-        Some(out)
+        out
     }
 
-    /// Whether replacing `root` by `lit` closes a loop: `root` is in the fanin cone of the node
-    /// of `lit`, so the readers of `root` would read their own fanin. Levels strictly fall along
-    /// a fanin edge, so the walk follows only the nodes above the level of `root` and stops at
-    /// the others, which cannot reach it: its cost is the part of the cone of `lit` between the
-    /// two levels, never the whole cone, and needs no cutoff. The cascade of `replace` does not
-    /// end on a loop, so no replacement is made before this answers `false`. The visits go to
-    /// the probes of the IR.
-    fn closes_loop(&self, root: u32, lit: LocalLit) -> bool {
+    /// Whether replacing `root` by something that reads `from` closes a loop: `root` is in the
+    /// fanin cone of one of the nodes, so the readers of `root` would read their own fanin.
+    /// Levels strictly fall along a fanin edge, so the walk follows only the nodes above the
+    /// level of `root` and stops at the others, which cannot reach it: its cost is the part of
+    /// the cones between the two levels, never the whole cone, and needs no cutoff. The cascade
+    /// of `replace` does not end on a loop, so no replacement is made before this answers
+    /// `false`. The visits go to the probes of the IR.
+    ///
+    /// The floor is sound because the levels of the session are exact before every splice:
+    /// each edit goes through `replace` with `update_level`, which sets the level of every gate
+    /// in the fanout of the change again (`update_level_int`), and a gate that the cascade merges
+    /// into an equal one has the level of that gate (the same operands, so the same level).
+    /// A gate is therefore strictly above its fanins, and a path from a leaf to `root` has
+    /// strictly rising levels, so a node at or below the level of `root` cannot reach it.
+    /// The rule that a graph is no deeper than the root is not needed for this; it keeps the
+    /// depth from growing (see `price_graph`). `a_merge_in_the_cascade_keeps_the_levels_exact`
+    /// tries a cascade that merges gates.
+    fn closes_loop(&self, root: u32, from: &[u32]) -> bool {
         let floor = self.net.level(root);
         let mut seen: BTreeSet<u32> = BTreeSet::new();
-        let mut stack = vec![lit.node()];
+        let mut stack: Vec<u32> = from.to_vec();
         let mut found = false;
         while let Some(n) = stack.pop() {
             if n == root {
@@ -301,6 +464,29 @@ impl<'a> BitTarget<'a> {
         }
         self.net.body().ir().note_visits(seen.len() as u64);
         found
+    }
+
+    /// Whether `n` is the constant or a live node.
+    fn is_alive(&self, n: u32) -> bool {
+        n == 0 || self.net.is_live(n)
+    }
+
+    /// Revalidation step 1: the root is a live site (not freed by an earlier splice, no role).
+    fn splice_check_root(&self, root: u32) -> bool {
+        self.is_site(root)
+    }
+
+    /// Revalidation step 2: every leaf of a graph, or the node of a literal, is alive. The leaves
+    /// of the cut of a constant are not asked: the function of the root over them is constant
+    /// whatever they became, because a replacement keeps the function of what it replaces.
+    fn splice_check_alive(&self, r: &BitRepl) -> bool {
+        r.reads_of_root().into_iter().all(|n| self.is_alive(n))
+    }
+
+    /// Revalidation step 4: the price of a graph on the session as it is, `None` when it no
+    /// longer pays (gain not above 0) or the level rule or the root rule fails.
+    fn reprice(&self, scratch: &mut MffcScratch, root: u32, g: &BitGraph) -> Option<GraphPrice> {
+        price_graph(&self.net, scratch, root, &g.graph, &g.leaves).filter(|p| p.gain() > 0)
     }
 
     /// The fanins of the nodes of `mffc` that are not in it, ascending.
@@ -385,31 +571,62 @@ impl Target for BitTarget<'_> {
             if !this.is_site(root) {
                 return Ok(None);
             }
-            Ok(this.mffc(root).map(|mffc| BitWindow {
+            Ok(Some(BitWindow {
                 root,
                 cuts: window_cuts(&this.net, root, this.cfg),
-                mffc,
             }))
         })
         .map_err(|d| vec![d])
     }
 
+    /// The splice of a replacement, each check of the revalidation its own step. A check that
+    /// fails leaves the session as it is and gives `None`: a decision made on the network of the
+    /// start of the wave is never applied when an earlier splice of the wave changed what it
+    /// read.
+    ///
+    /// 1. the root is still a live site and no role holds it;
+    /// 2. every leaf of a graph is alive (and so is the node of a literal; a constant has none);
+    /// 3. no loop: asked by the driver before the splice ([`Target::closes_cycle`]);
+    /// 4. the gain of a graph is priced again on the session as it is, with the level rule, and
+    ///    the site is dropped when it is no longer positive.
+    ///
+    /// The splice is serial and edit-sized: it builds the gates of the graph (at most the size
+    /// of the cut's graph) and makes one `replace`, whose cascade is the size of what it changes.
     fn splice(&mut self, w: &BitWindow, r: BitRepl) -> Result<Option<BitSpliced>, Fail> {
-        // Priced again on the session as it is: an earlier splice of the wave may have freed or
-        // replaced the root, or shared a node of its cone.
-        if !self.is_site(w.root) {
+        if !self.splice_check_root(w.root) {
             return Ok(None);
         }
-        let lit = r.lit;
-        if lit.node() == w.root || (lit.node() != 0 && self.net.gate_of(lit.node()).is_none()) {
+        if !self.splice_check_alive(&r) {
             return Ok(None);
         }
-        let Some(mffc) = self.mffc(w.root) else {
-            return Ok(None);
+        let mark = self.net.body().touched_mark();
+        let (mffc, gain, lit, new) = match &r {
+            BitRepl::Lit { lit, .. } => {
+                let lit = *lit;
+                if lit.node() == w.root
+                    || (lit.node() != 0 && self.net.gate_of(lit.node()).is_none())
+                {
+                    return Ok(None);
+                }
+                (self.mffc(w.root), 0, lit, Vec::new())
+            }
+            BitRepl::Graph(g) => {
+                let mut scratch = MffcScratch::new();
+                let Some(p) = self.reprice(&mut scratch, w.root, g) else {
+                    return Ok(None);
+                };
+                if self.net.num_fanouts(w.root) == 0 {
+                    return Ok(None);
+                }
+                let before = self.net.num_ids();
+                let prov = self.net.prov(w.root);
+                let lit = dec::build(&mut self.net, &g.graph, &g.leaves, g.compl, prov);
+                let new: Vec<u32> = (before..self.net.num_ids()).collect();
+                (p.writes.clone(), p.gain(), lit, new)
+            }
         };
         let mut rewired = self.gate_readers(w.root);
         let fell = self.fell(&mffc);
-        let mark = self.net.body().touched_mark();
         if self.net.num_fanouts(w.root) == 0 {
             self.net.delete_node(w.root);
         } else {
@@ -423,14 +640,21 @@ impl Target for BitTarget<'_> {
             rewired,
             mffc,
             fell,
+            new,
+            gain,
         }))
     }
 
     fn closes_cycle(&self, w: &BitWindow, r: &BitRepl) -> bool {
-        self.closes_loop(w.root, r.lit)
+        self.closes_loop(w.root, &r.reads_of_root())
+    }
+
+    fn splices_in_place(&self) -> bool {
+        true
     }
 
     fn edits(&self, s: &BitSpliced, into: &mut Edits) {
+        into.new.extend(s.new.iter().copied());
         into.rewired.extend(s.rewired.iter().copied());
         into.fell.extend(s.fell.iter().copied());
     }
@@ -479,14 +703,14 @@ impl<'a> Generator<BitTarget<'a>> for BitFold {
         t: &mut BitTarget<'a>,
         dirty: Option<&[u32]>,
     ) -> Result<Vec<(u32, Priority)>, Fail> {
-        let sites: Vec<u32> = match dirty {
-            None => (1..t.net.num_ids()).filter(|&n| t.is_site(n)).collect(),
-            Some(d) => d.iter().copied().filter(|&n| t.is_site(n)).collect(),
-        };
-        Ok(sites.into_iter().map(|s| (s, Priority(0))).collect())
+        Ok(t.sites(dirty))
     }
 
-    fn rewrite(&self, w: &BitWindow) -> Result<Option<(BitRepl, Gain)>, Diagnostic> {
+    fn rewrite(
+        &self,
+        t: &BitTarget<'a>,
+        w: &BitWindow,
+    ) -> Result<Option<(BitRepl, Gain)>, Diagnostic> {
         for c in &w.cuts {
             let mask = row_mask(c.num_leaves());
             let lit = match c.truth() & mask {
@@ -494,15 +718,26 @@ impl<'a> Generator<BitTarget<'a>> for BitFold {
                 x if x == mask => LocalLit::TRUE,
                 _ => continue,
             };
-            let gain = Gain(i64::try_from(w.mffc.len()).unwrap_or(i64::MAX));
-            return Ok(Some((BitRepl { lit, cut: *c }, gain)));
+            // Only a root that is constant over a cut pays for its whole MFFC.
+            let writes = t.mffc(w.root);
+            let gain = Gain(i64::try_from(writes.len()).unwrap_or(i64::MAX));
+            return Ok(Some((
+                BitRepl::Lit {
+                    lit,
+                    cut: *c,
+                    writes,
+                },
+                gain,
+            )));
         }
         Ok(None)
     }
 
-    fn footprint(&self, w: &BitWindow, r: &BitRepl, into: &mut Footprint) {
-        into.reads.extend(r.cut.leaves().iter().copied());
-        into.writes.extend(w.mffc.iter().copied());
+    fn footprint(&self, _w: &BitWindow, r: &BitRepl, into: &mut Footprint) {
+        // A literal does not read the cone it frees: the whole MFFC of the root goes. A graph
+        // reads its leaves and frees the MFFC above its leaves.
+        into.reads.extend(r.reads_of_repl());
+        into.writes.extend_from_slice(r.writes_of_repl());
     }
 }
 

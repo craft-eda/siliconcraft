@@ -381,7 +381,11 @@ impl<'a, 'b> Generator<NetTarget<'a, 'b>> for NetGen<'_> {
         Ok((0..t.regions.len()).map(|i| (i, Priority(0))).collect())
     }
 
-    fn rewrite(&self, p: &Prepared) -> Result<Option<(RegionCover, Gain)>, Diagnostic> {
+    fn rewrite(
+        &self,
+        _t: &NetTarget<'a, 'b>,
+        p: &Prepared,
+    ) -> Result<Option<(RegionCover, Gain)>, Diagnostic> {
         let w = &self.w;
         w.rw.rewrite(&p.region, &p.times, w.lib, w.opts)
             .map(|c| Some((c, Gain(0))))

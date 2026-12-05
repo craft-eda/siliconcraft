@@ -280,7 +280,7 @@ impl Generator<Toy> for Gen {
         .map(|s| (s, Priority(0)))
         .collect())
     }
-    fn rewrite(&self, w: &Window) -> Result<Option<(u32, Gain)>, Diagnostic> {
+    fn rewrite(&self, _t: &Toy, w: &Window) -> Result<Option<(u32, Gain)>, Diagnostic> {
         Ok((w.mffc.len() >= w.threshold).then_some((w.with, Gain(w.mffc.len() as i64))))
     }
     fn footprint(&self, w: &Window, r: &u32, into: &mut Footprint) {
@@ -608,4 +608,111 @@ fn disjoint_rounds_are_the_same_at_any_thread_count() {
     assert_eq!(one.2, 66);
     assert_eq!(run(8), one);
     assert_eq!(run(16), one);
+}
+
+/// A target that edits its state in `splice`, as the Bit IR session does. Every window writes
+/// the one shared node, so each wave can splice one window only; the others lose the claim and
+/// come back in a later wave of the round.
+struct Shared {
+    /// The gain of each site.
+    gains: Vec<i64>,
+    /// The sites spliced, in the order of the splices.
+    order: Vec<u32>,
+    /// The calls of `prepare`: the waves.
+    waves: usize,
+}
+
+impl Target for Shared {
+    type Site = u32;
+    type Window = u32;
+    type Replacement = ();
+    type Spliced = ();
+
+    fn prepare(
+        &mut self,
+        _first: usize,
+        sites: &[u32],
+    ) -> Result<Vec<Option<u32>>, Vec<Diagnostic>> {
+        self.waves += 1;
+        // a round that does not end is a failure of the test, not a hang
+        assert!(self.waves <= 50, "the round does not end");
+        Ok(sites
+            .iter()
+            .map(|s| (!self.order.contains(s)).then_some(*s))
+            .collect())
+    }
+
+    fn splice(&mut self, w: &u32, (): ()) -> Result<Option<()>, Vec<Diagnostic>> {
+        self.order.push(*w);
+        Ok(Some(()))
+    }
+
+    fn splices_in_place(&self) -> bool {
+        true
+    }
+}
+
+struct SharedGen;
+
+impl Generator<Shared> for SharedGen {
+    fn layout(&self) -> Layout {
+        Layout::Claims
+    }
+    fn seeding(&self) -> Seeding {
+        Seeding::WholeEachRound
+    }
+    fn seeds(
+        &self,
+        t: &mut Shared,
+        _: Option<&[u32]>,
+    ) -> Result<Vec<(u32, Priority)>, Vec<Diagnostic>> {
+        Ok((0..t.gains.len() as u32)
+            .map(|s| (s, Priority(0)))
+            .collect())
+    }
+    fn rewrite(&self, t: &Shared, w: &u32) -> Result<Option<((), Gain)>, Diagnostic> {
+        Ok(Some(((), Gain(t.gains[*w as usize]))))
+    }
+    fn footprint(&self, _w: &u32, _r: &(), into: &mut Footprint) {
+        into.writes.push(0);
+    }
+}
+
+fn shared_round(wave: usize) -> (RoundOut<u32>, Vec<u32>, usize) {
+    let mut t = Shared {
+        gains: vec![3, 5, 1, 4, 2],
+        order: Vec::new(),
+        waves: 0,
+    };
+    let o = run_round(
+        &mut t,
+        &SharedGen,
+        &Live::none(),
+        None,
+        &RoundCfg { claim_wave: wave },
+    )
+    .unwrap();
+    (o, t.order, t.waves)
+}
+
+/// Five windows write one node. Each wave splices the window of the largest gain and the others
+/// are made again in a later wave, until none is left: the round ends, every site is spliced, in
+/// the order of the gains, and the number of waves and windows follows from the wave size.
+#[test]
+fn a_target_that_splices_in_place_retries_the_sites_that_lose_a_claim() {
+    // one wave of 100: 5 windows, 4 lose; then 4, 3, 2, 1
+    let (o, order, waves) = shared_round(100);
+    assert_eq!(order, vec![1, 3, 0, 4, 2]);
+    assert_eq!(
+        (o.sites, o.windows, o.spliced, o.conflicts, waves),
+        (5, 15, 5, 10, 5)
+    );
+    assert_eq!(o.dirty, Vec::<u32>::new());
+    // waves of 2: the claims are those of a wave, and the order is the same
+    let (o, order, waves) = shared_round(2);
+    assert_eq!(order, vec![1, 3, 0, 4, 2]);
+    assert_eq!(
+        (o.sites, o.windows, o.spliced, o.conflicts, waves),
+        (5, 9, 5, 4, 5)
+    );
 }

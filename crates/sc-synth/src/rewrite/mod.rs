@@ -38,7 +38,8 @@ mod state;
 mod word;
 
 pub use bit::{
-    BitCfg, BitFold, BitRepl, BitSpliced, BitTarget, BitWindow, FoldReport, fold_constants,
+    BitCfg, BitFold, BitGraph, BitRepl, BitSpliced, BitTarget, BitWindow, FoldReport, GraphPrice,
+    fold_constants, price_graph,
 };
 pub use bit_check::RewriteRefinement;
 pub use driver::{

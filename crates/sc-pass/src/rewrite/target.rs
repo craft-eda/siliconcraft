@@ -96,6 +96,14 @@ pub trait Target {
         false
     }
 
+    /// Whether a splice edits the live state of the target (the Bit IR session), so a window
+    /// made after it reads the result. Then the claims are those of a wave and a site that loses
+    /// a claim is made again in a later wave of the round; else the claims are those of the
+    /// round and the site is dirty in the next one.
+    fn splices_in_place(&self) -> bool {
+        false
+    }
+
     /// Serial. Ends the round: the sweep of what the splices freed, the state of the next round.
     ///
     /// # Errors
@@ -119,7 +127,7 @@ pub trait Target {
 }
 
 /// A rewrite that runs on a target.
-pub trait Generator<T: Target>: Sync {
+pub trait Generator<T: Target + Sync>: Sync {
     /// How its windows are laid out.
     fn layout(&self) -> Layout;
 
@@ -154,11 +162,13 @@ pub trait Generator<T: Target>: Sync {
     -> Result<Vec<(T::Site, Priority)>, Fail>;
 
     /// Parallel. The replacement of one window and its gain, `None` for no replacement. Reads
-    /// the window only.
+    /// the window and the target (`t`, shared, never written: no splice runs while a wave is
+    /// evaluated), so a rewrite that prices new gates reads the network as the wave sees it.
+    /// A generator that needs only the window ignores `t`.
     ///
     /// # Errors
     /// The diagnostic that ends the round (the lowest window wins).
-    fn rewrite(&self, w: &T::Window) -> Result<Option<(T::Replacement, Gain)>, Diagnostic>;
+    fn rewrite(&self, t: &T, w: &T::Window) -> Result<Option<(T::Replacement, Gain)>, Diagnostic>;
 
     /// What the replacement reads and writes, for the claims of [`Layout::Claims`]. Both lists
     /// are node numbers; the engine sorts them.

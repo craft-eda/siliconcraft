@@ -13,7 +13,7 @@
 //!    holds `4 * threads` of them; under [`Layout::Claims`] they are sorted by `(priority
 //!    descending, site)` and a wave has the constant size of [`RoundCfg::claim_wave`];
 //! 3. per wave: [`Target::prepare`] (serial) makes the windows, [`Generator::rewrite`]
-//!    (parallel, reads the window only) makes the replacements, [`Target::splice`] (serial, in
+//!    (parallel, reads the window and the target, never writes) makes the replacements, [`Target::splice`] (serial, in
 //!    order) applies them and [`Generator::check`] (parallel) checks each splice;
 //! 4. [`Target::end_round`] (serial) finishes the round (the sweep of what the splices freed);
 //! 5. the dirty sites of the round are made from the edits of the splices ([`dirty`]).
@@ -24,10 +24,15 @@
 //!   start of the round and the result cannot depend on the size of a wave. Splices go in the
 //!   order of the seeds.
 //! - `Claims`: windows may overlap. A window states a [`Footprint`] (what it reads and what it
-//!   writes) and the round holds one [`ClaimIndex`]. Within a wave the replacements are
-//!   resolved in `(gain descending, site)` order; a window whose footprint conflicts with an
-//!   earlier accepted one, or whose splice would close a cycle ([`Target::closes_cycle`]), is
-//!   dropped and its site is dirty in the next round. The wave size is a constant, never a
+//!   writes) and the round holds one [`ClaimIndex`] (a target that edits its live state in its splices,
+//!   [`Target::splices_in_place`], holds one for each wave: the windows of a wave are made from
+//!   the same state, so only they can conflict). Within a wave the replacements are resolved in
+//!   `(gain descending, site)` order. A window whose footprint conflicts with an earlier
+//!   accepted one is, for such a target, made again in a later wave of the round, from the state the
+//!   splices left, until no site is left (each wave retires its first proposal, so the queue
+//!   ends), and else dirty in the next round. A window
+//!   whose splice would close a cycle ([`Target::closes_cycle`]) is dropped and its site is
+//!   dirty in the next round. The wave size is a constant, never a
 //!   function of the thread count, so the result is the same at any thread count.
 //!
 //! # Serial and parallel
@@ -35,7 +40,7 @@
 //! Serial: the seeds, `prepare`, claim resolution, `splice` and `end_round` (each is the size
 //! of the edits or of one wave), and the dirty walk (bounded by the edits and `k` levels).
 //! Parallel: `rewrite` and `check`, one task per window, by `sc_kernel::try_map`. Memory: the
-//! windows and replacements of one wave, the claim index of the round (proportional to the
+//! windows and replacements of one wave, the claim index of the wave (proportional to the
 //! footprints accepted), and what the target's `prepare` keeps per window.
 
 pub mod claims;

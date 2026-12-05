@@ -31,7 +31,7 @@ impl Footprint {
     }
 }
 
-/// The claims of the windows accepted in a round so far.
+/// The claims of the windows accepted so far in a round (a wave for a target that splices in place).
 #[derive(Debug, Default)]
 pub struct ClaimIndex {
     reads: BTreeSet<u32>,

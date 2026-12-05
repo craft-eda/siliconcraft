@@ -57,7 +57,7 @@ struct Proposal<T: Target> {
 ///
 /// # Errors
 /// The diagnostics of the first failure of the target or the generator.
-pub fn run_round<T: Target, G: Generator<T>>(
+pub fn run_round<T: Target + Sync, G: Generator<T>>(
     target: &mut T,
     g: &G,
     live: &Live,
@@ -74,7 +74,7 @@ pub fn run_round<T: Target, G: Generator<T>>(
         Layout::Disjoint => sc_kernel::threads().max(1) * WAVE_PER_THREAD,
         Layout::Claims => cfg.claim_wave.max(1),
     };
-    let sites: Vec<T::Site> = seeds.iter().map(|s| s.0).collect();
+    let mut sites: Vec<T::Site> = seeds.iter().map(|s| s.0).collect();
     let mut out = RoundOut {
         sites: sites.len(),
         windows: 0,
@@ -87,6 +87,7 @@ pub fn run_round<T: Target, G: Generator<T>>(
     let track = g.seeding() == Seeding::DirtyAfterFirst;
     let mut edits = Edits::default();
     let mut lost: Vec<T::Site> = Vec::new();
+    let in_place = target.splices_in_place();
     let mut index = ClaimIndex::new();
     let mut done = 0usize;
     while done < sites.len() {
@@ -100,11 +101,19 @@ pub fn run_round<T: Target, G: Generator<T>>(
             .filter_map(|(s, w)| w.map(|w| (s, w)))
             .collect();
         done = end;
+        // A target that edits its live state in splices: the windows of a wave are made from
+        // the state at its start, so only they can conflict, and an earlier wave is in the
+        // state they read. Else the claims of the whole round stand.
+        if in_place {
+            index = ClaimIndex::new();
+        }
+        // The sites of this wave that lost a claim: retried in a later wave of this round.
+        let mut retry: Vec<T::Site> = Vec::new();
         if wave.is_empty() {
             continue;
         }
         out.windows += wave.len();
-        let proposals = propose(g, live, &wave)?;
+        let proposals = propose(g, &*target, live, &wave)?;
         out.proposed += proposals.iter().flatten().count();
         let order = resolution_order(layout, &wave, &proposals);
         let mut proposals = proposals;
@@ -120,7 +129,11 @@ pub fn run_round<T: Target, G: Generator<T>>(
                 fp.normalise();
                 if index.conflicts(&fp) {
                     out.conflicts += 1;
-                    lost.push(*site);
+                    if in_place {
+                        retry.push(*site);
+                    } else {
+                        lost.push(*site);
+                    }
                     continue;
                 }
                 if target.closes_cycle(win, &prop.replacement) {
@@ -135,9 +148,17 @@ pub fn run_round<T: Target, G: Generator<T>>(
                     target.edits(&done_splice, &mut edits);
                 }
                 spliced.push((prop.at, done_splice));
+            } else {
+                // Refused at the splice (what it read has changed): the site is seen again in
+                // the next round, from the state the splices left.
+                lost.push(*site);
             }
         }
         out.spliced += spliced.len();
+        // Every wave retires its first proposal for good (it is spliced, refused at the splice,
+        // or dropped for a cycle) and a retried site is the only one that comes back, so the
+        // queue ends without a cap.
+        sites.extend(retry);
         if g.checks() && !spliced.is_empty() {
             let _check = live.phase(g.phases().check);
             try_map(&spliced, |_, (at, s)| g.check(&wave[*at].1, s)).map_err(|d| vec![d])?;
@@ -145,30 +166,36 @@ pub fn run_round<T: Target, G: Generator<T>>(
     }
     target.end_round()?;
     if track {
-        let k = g.levels();
-        let nodes = dirty_nodes(&edits, k, &mut |node, out_buf| {
-            target.readers(node, out_buf);
-        });
-        let mut next: Vec<T::Site> = nodes
-            .into_iter()
-            .filter_map(|node| target.site_of(node))
-            .collect();
-        next.extend(lost);
-        next.sort_unstable();
-        next.dedup();
-        out.dirty = next;
+        out.dirty = next_sites(target, g.levels(), &edits, lost);
     }
     Ok(out)
 }
 
+/// The sites of the next round: the dirty walk over the edits of the round, and the sites that
+/// were dropped, ascending.
+fn next_sites<T: Target>(target: &T, k: u32, edits: &Edits, lost: Vec<T::Site>) -> Vec<T::Site> {
+    let nodes = dirty_nodes(edits, k, &mut |node, out_buf| {
+        target.readers(node, out_buf);
+    });
+    let mut next: Vec<T::Site> = nodes
+        .into_iter()
+        .filter_map(|node| target.site_of(node))
+        .collect();
+    next.extend(lost);
+    next.sort_unstable();
+    next.dedup();
+    next
+}
+
 /// The replacements of a wave, in parallel, aligned with the wave.
-fn propose<T: Target, G: Generator<T>>(
+fn propose<T: Target + Sync, G: Generator<T>>(
     g: &G,
+    t: &T,
     live: &Live,
     wave: &[(T::Site, T::Window)],
 ) -> Result<Vec<Option<Proposal<T>>>, Fail> {
     let _rewrite = live.phase(g.phases().rewrite);
-    let made = try_map(wave, |_, (_, w)| g.rewrite(w)).map_err(|d| vec![d])?;
+    let made = try_map(wave, |_, (_, w)| g.rewrite(t, w)).map_err(|d| vec![d])?;
     Ok(made
         .into_iter()
         .enumerate()
