@@ -20,7 +20,8 @@ use sc_libbuild::netlist_text::NetlistText;
 use sc_lit::{Case, Failure, Outcome};
 use sc_opt::RepairDesign;
 use sc_opt::hooks::{
-    DrvFault, EditFault, EngineFault, Fault, RemapFault, RemoveFault, TreesFault, arm, arm_remap,
+    DrvFault, EditFault, EngineFault, Fault, RebufferFault, RemapFault, RemoveFault, TreesFault,
+    arm, arm_remap,
 };
 use sc_pass::{NoCheck, run_pass};
 
@@ -109,6 +110,10 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "remove.clock_goes" => RemoveFault::ClockGoes.into(),
         "remove.loop_is_root" => RemoveFault::LoopIsRoot.into(),
         "remove.not_plain_goes" => RemoveFault::NotPlainGoes.into(),
+        "rebuffer.fail_after_second_level" => RebufferFault::FailAfterSecondLevel.into(),
+        "rebuffer.always_new" => RebufferFault::AlwaysNew.into(),
+        "rebuffer.dont_touch_ignored" => RebufferFault::DontTouchIgnored.into(),
+        "rebuffer.isolate_off" => RebufferFault::IsolateOff.into(),
         _ => return Err(bad_request(format!("no fault `{name}`"))),
     })
 }

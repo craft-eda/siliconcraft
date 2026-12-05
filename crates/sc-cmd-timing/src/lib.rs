@@ -34,7 +34,6 @@ pub use sc_opt::buffering::{
 pub use trial_def::write_trial_def;
 
 #[doc(hidden)]
-pub use rebuffer::run_failing_after_level;
 /// The command body of the hidden reference entry points of the benchmark harness
 /// (`xtask-stack`): the buffering with the options of [`Extra`].
 #[doc(hidden)]

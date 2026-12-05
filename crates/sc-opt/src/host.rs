@@ -15,7 +15,7 @@ use sc_synth::codes::{SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1507};
 use sc_synth::netlist::with_subject;
 
 use crate::RepairDesign;
-use crate::buffering::{BufferTrees, RemoveBuffers, ScopeParam, Select};
+use crate::buffering::{BufferTrees, Rebuffer, RemoveBuffers, ScopeParam, Select};
 use crate::engine::RepairSetup;
 use crate::remap::RemapTiming;
 
@@ -26,6 +26,7 @@ pub const NETLIST_PASSES: &[PassMeta] = &[
     RepairSetup::META,
     BufferTrees::META,
     RemoveBuffers::META,
+    Rebuffer::META,
 ];
 
 /// The options of `repair_design` and the knobs they set: `legalize` (a boolean, the pass places
@@ -59,11 +60,23 @@ const BUFFER_TREES_OPTIONS: &[(&str, &str)] = &[
     ("mode", "opt.buffer.mode"),
 ];
 
+/// The options of `rebuffer` and the knobs they set: `margin_ps` (`opt.rebuffer.margin_ps`),
+/// `isolate` (`opt.rebuffer.isolate`), `dp_sinks` (`opt.buffer.dp_sinks`), `wire` and
+/// `delay_calc` (`timing.wire`, `timing.delay_calc`).
+const REBUFFER_OPTIONS: &[(&str, &str)] = &[
+    ("margin_ps", "opt.rebuffer.margin_ps"),
+    ("isolate", "opt.rebuffer.isolate"),
+    ("dp_sinks", "opt.buffer.dp_sinks"),
+    ("wire", "timing.wire"),
+    ("delay_calc", "timing.delay_calc"),
+];
+
 fn knob_defs() -> Vec<KnobDef> {
     let mut k = Vec::new();
     k.extend(crate::OptKnobs::defs());
     k.extend(crate::OptBufferKnobs::defs());
     k.extend(crate::OptRepairDesignKnobs::defs());
+    k.extend(crate::OptRebufferKnobs::defs());
     k.extend(crate::OptRemapTimingKnobs::defs());
     k.extend(crate::OptRepairTimingKnobs::defs());
     k.extend(sc_synth::MapKnobs::defs());
@@ -149,7 +162,7 @@ fn parse_netlist_pipeline(pipeline: &str) -> Result<Pipeline, Diagnostic> {
         return Err(Diagnostic::new(
             SYN1503,
             format!(
-                "pipeline `{pipeline}` names no pass; the passes are repair_design, repair_setup, remap_timing, buffer_trees and remove_buffers"
+                "pipeline `{pipeline}` names no pass; the passes are repair_design, repair_setup, remap_timing, buffer_trees, remove_buffers and rebuffer"
             ),
         ));
     }
@@ -200,6 +213,13 @@ fn run_call(
             };
             run_pass(env, &mut pass, subject, &NoCheck)?;
         }
+        Call::Rebuffer(knobs) => {
+            for (k, v) in knobs {
+                env.knobs.insert(k.clone(), v.clone());
+            }
+            let mut pass = Rebuffer::default();
+            run_pass(env, &mut pass, subject, &NoCheck)?;
+        }
         Call::RemapTiming => {
             run_pass(env, &mut RemapTiming::default(), subject, &NoCheck)?;
         }
@@ -219,6 +239,8 @@ enum Call {
     BufferTrees(Select, Vec<(String, KnobValue)>),
     /// `remove_buffers`: the buffers it takes out.
     RemoveBuffers(ScopeParam),
+    /// `rebuffer`: the knobs of its options.
+    Rebuffer(Vec<(String, KnobValue)>),
 }
 
 /// The call of `buffer_trees`: its `select` and the knobs of its other options.
@@ -301,6 +323,10 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
             Item::Pass(p) if p.name == BufferTrees::META.name => {
                 calls.push(buffer_trees_call(p, defs)?);
             }
+            Item::Pass(p) if p.name == Rebuffer::META.name => {
+                let (_, knobs) = read_options(p, "rebuffer", REBUFFER_OPTIONS, defs)?;
+                calls.push(Call::Rebuffer(knobs));
+            }
             Item::Pass(p) if p.name == RemoveBuffers::META.name => {
                 calls.push(remove_buffers_call(p)?);
             }
@@ -320,7 +346,7 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
                 return Err(Diagnostic::new(
                     SYN1503,
                     format!(
-                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the passes are repair_design, repair_setup, remap_timing, buffer_trees and remove_buffers",
+                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the passes are repair_design, repair_setup, remap_timing, buffer_trees, remove_buffers and rebuffer",
                         p.column, p.name
                     ),
                 ));

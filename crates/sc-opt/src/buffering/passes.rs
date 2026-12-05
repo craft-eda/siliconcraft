@@ -15,6 +15,7 @@ use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::NetlistSubject;
 
 use super::buffer::{BufferOut, Extra, Select, require_committed, run_with};
+use super::rebuffer::{RebufferOut, run as run_rebuffer};
 use super::remove::{RemovalOut, ScopeParam, run_removal};
 
 /// The pass that builds the buffer trees of the high-fanout nets of a placed netlist.
@@ -146,6 +147,75 @@ impl Pass<NetlistSubject> for RemoveBuffers {
             env,
         };
         self.out = Some(run_removal(&mut cx, self.scope)?);
+        Ok(())
+    }
+}
+
+/// The pass that takes the buffers out of every net on the committed placement and builds a
+/// timing-driven buffer tree for each, level by level.
+#[derive(Debug, Default)]
+pub struct Rebuffer {
+    /// What the last run did.
+    pub out: Option<RebufferOut>,
+}
+
+impl Rebuffer {
+    /// The description of the pass. Its check is exempt: every level strips the old buffers and
+    /// builds the new trees in two transactions, and `run.self_check` runs the independent check
+    /// of each (`OPT0094`, `OPT0004`).
+    pub const META: PassMeta = PassMeta::new(
+        "rebuffer",
+        "Take out the buffers of every net on the committed placement and rebuild timing-driven buffer trees",
+        IrKind::Netlist,
+    )
+    .with_parts(&[Fact::Netlist, Fact::Placed], &[Fact::Netlist])
+    .with_knobs(&[
+        "opt",
+        "opt.buffer",
+        "opt.rebuffer",
+        "synth",
+        "run.self_check",
+        "map",
+        "timing",
+        "wire",
+        "kernel.backend.sta",
+    ])
+    .with_options(&[
+        ("margin_ps", "opt.rebuffer.margin_ps"),
+        ("isolate", "opt.rebuffer.isolate"),
+        ("dp_sinks", "opt.buffer.dp_sinks"),
+    ])
+    .with_codes(&[
+        "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0010", "OPT0011", "OPT0012", "OPT0013",
+        "OPT0021", "OPT0022", "OPT0023", "OPT0028", "OPT0029", "OPT0030", "OPT0116", "OPT0094",
+        "OPT0096", "OPT0097", "OPT0098", "OPT0090", "OPT0099", "OPT0100", "OPT0104", "OPT0105",
+        "OPT0106", "OPT0107", "TIM0108", "KRN0002", "KRN0003",
+    ])
+    .with_phases(&["read", "plan", "strip", "build", "sync"])
+    .with_facts(
+        &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Placed],
+        &[],
+        &[Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
+    )
+    .with_check(CheckKind::Exempt {
+        reason: "every edit strips buffers and builds trees, and run.self_check checks each of the two transactions of a level independently",
+    });
+}
+
+impl Pass<NetlistSubject> for Rebuffer {
+    type Evidence = ();
+
+    fn meta(&self) -> PassMeta {
+        Self::META
+    }
+
+    fn run(&mut self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
+        self.out = None;
+        let mut cx = Cx {
+            db: subject.db_mut(),
+            env,
+        };
+        self.out = Some(run_rebuffer(&mut cx)?);
         Ok(())
     }
 }

@@ -323,6 +323,9 @@ pub fn choose(old: &TreeEval, best: &TreeEval, rec: Option<&TreeEval>, relax: f6
     }
     let mut win: Option<(Pick, &TreeEval)> = None;
     for (p, e) in all {
+        if p == Pick::Old && crate::hooks::armed(crate::hooks::RebufferFault::AlwaysNew) {
+            continue;
+        }
         if e.q_root.total_cmp(&floor).is_lt() {
             continue;
         }

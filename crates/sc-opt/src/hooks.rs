@@ -116,6 +116,32 @@ pub enum RemoveFault {
     NotPlainGoes,
 }
 
+/// A fault of the timing rebuffer (pass `rebuffer`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebufferFault {
+    /// The run fails after the commits of its second level that edited something, so the test
+    /// sees that a failed run takes every commit back (`rebuffer.fail_after_second_level`).
+    FailAfterSecondLevel,
+    /// A tree whose new plan is no better than the old tree is replaced all the same
+    /// (`rebuffer.always_new`).
+    AlwaysNew,
+    /// A root whose tree has a net or buffer that `set_dont_touch` marks is rebuffered
+    /// (`rebuffer.dont_touch_ignored`).
+    DontTouchIgnored,
+    /// `opt.rebuffer.isolate` is read as off (`rebuffer.isolate_off`).
+    IsolateOff,
+    /// A root whose net drives an output port is rebuffered (`rebuffer.output_port_taken`).
+    OutputPortTaken,
+    /// An input port with no driving cell is counted as left out for another reason
+    /// (`rebuffer.port_no_drive_miscounted`).
+    PortNoDriveMiscounted,
+    /// A net driven from the clock network is rebuffered (`rebuffer.clock_net_taken`).
+    ClockNetTaken,
+    /// A tree with exactly `opt.buffer.dp_sinks` leaves counts as above the threshold
+    /// (`rebuffer.dp_sinks_exclusive`).
+    DpSinksExclusive,
+}
+
 /// A fault of the order of the phases of the command `optimize`, which is no pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhaseFault {
@@ -146,6 +172,8 @@ pub enum Fault {
     Trees(TreesFault),
     /// A fault of the removal of buffers.
     Remove(RemoveFault),
+    /// A fault of the pass `rebuffer`.
+    Rebuffer(RebufferFault),
 }
 
 impl From<EditFault> for Fault {
@@ -173,6 +201,11 @@ impl From<RemoveFault> for Fault {
         Fault::Remove(f)
     }
 }
+impl From<RebufferFault> for Fault {
+    fn from(f: RebufferFault) -> Fault {
+        Fault::Rebuffer(f)
+    }
+}
 impl From<PhaseFault> for Fault {
     fn from(f: PhaseFault) -> Fault {
         Fault::Phase(f)
@@ -185,7 +218,7 @@ impl From<PhaseFault> for Fault {
 /// hand. The ranges together must fit the 64 bits of the armed set.
 #[cfg(feature = "testing")]
 mod bits {
-    use super::{DrvFault, EditFault, EngineFault, PhaseFault, RemoveFault, TreesFault};
+    use super::{DrvFault, EditFault, EngineFault, PhaseFault, RebufferFault, RemoveFault, TreesFault};
 
     pub(super) const EDIT: u8 = 0;
     pub(super) const ENGINE: u8 = EDIT + EditFault::COUNT;
@@ -193,8 +226,9 @@ mod bits {
     pub(super) const TREES: u8 = DRV + DrvFault::COUNT;
     pub(super) const REMOVE: u8 = TREES + TreesFault::COUNT;
     pub(super) const PHASE: u8 = REMOVE + RemoveFault::COUNT;
+    pub(super) const REBUFFER: u8 = PHASE + PhaseFault::COUNT;
     /// One past the last bit in use.
-    pub(super) const END: u8 = PHASE + PhaseFault::COUNT;
+    pub(super) const END: u8 = REBUFFER + RebufferFault::COUNT;
 
     const _: () = assert!(END <= 64, "the faults need more than 64 bits");
 }
@@ -210,6 +244,7 @@ impl Fault {
                 Fault::Trees(f) => bits::TREES + f as u8,
                 Fault::Remove(f) => bits::REMOVE + f as u8,
                 Fault::Phase(f) => bits::PHASE + f as u8,
+                Fault::Rebuffer(f) => bits::REBUFFER + f as u8,
             }
     }
 }
@@ -313,6 +348,14 @@ pub const MUTATION_NAMES: &[&str] = &[
     "remove.clock_goes",
     "remove.loop_is_root",
     "remove.not_plain_goes",
+    "rebuffer.fail_after_second_level",
+    "rebuffer.always_new",
+    "rebuffer.dont_touch_ignored",
+    "rebuffer.isolate_off",
+    "rebuffer.output_port_taken",
+    "rebuffer.port_no_drive_miscounted",
+    "rebuffer.clock_net_taken",
+    "rebuffer.dp_sinks_exclusive",
 ];
 
 #[cfg(all(test, feature = "testing"))]
@@ -385,6 +428,13 @@ impl TreesFault {
     /// The number of variants: the last one plus one. A variant added after `ModeDrcRuns` changes
     /// this line.
     const COUNT: u8 = TreesFault::ModeDrcRuns as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl RebufferFault {
+    /// The number of variants: the last one plus one. A variant added after `DpSinksExclusive`
+    /// changes this line.
+    const COUNT: u8 = RebufferFault::DpSinksExclusive as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

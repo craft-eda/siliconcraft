@@ -685,9 +685,12 @@ fn an_error_in_a_later_level_restores_the_epoch() {
     let _ = &reg;
     let before = text(&c.db.snapshot().design);
     let e0 = c.db.snapshot().epoch;
-    let e = sc_kernel::run_at(1, || sc_cmd_timing::run_failing_after_level(&mut c, 2))
-        .unwrap()
-        .unwrap_err();
+    let e = sc_kernel::run_at(1, || {
+        let _armed = sc_opt::hooks::arm(sc_opt::hooks::RebufferFault::FailAfterSecondLevel);
+        call(&reg, &mut c, "opt.rebuffer", json!({}))
+    })
+    .unwrap()
+    .unwrap_err();
     assert_eq!(
         e.code().as_str(),
         REBUFFER_DISAGREE.as_str(),

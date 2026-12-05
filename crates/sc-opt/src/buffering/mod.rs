@@ -23,6 +23,7 @@ pub mod buffer_rows;
 pub mod drc_view;
 pub mod passes;
 pub mod place_changed;
+pub mod rebuffer;
 pub mod recover;
 pub mod remove;
 pub mod repair;
@@ -34,7 +35,7 @@ pub use buffer::{
     run_with, undo_commits,
 };
 pub use drc_view::DrcCounts;
-pub use passes::{BufferTrees, RemoveBuffers};
+pub use passes::{BufferTrees, Rebuffer, RemoveBuffers};
 pub use place_changed::{ChangedPlaced, place_cells, place_changed_cells, stats};
 pub use recover::RecoveryOut;
 pub use remove::{RemovalOut, ScopeParam, run_removal};
