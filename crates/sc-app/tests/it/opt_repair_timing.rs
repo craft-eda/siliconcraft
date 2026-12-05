@@ -161,10 +161,30 @@ fn text(d: &Design) -> std::collections::BTreeMap<String, Vec<String>> {
     )
 }
 
+/// The command of a run: the hold repair is `opt.repair_timing` (`mode` given), the setup
+/// repair is the phase `setup` of `optimize`, whose report is the output.
+fn command_of(params: &Value) -> &'static str {
+    if params.get("mode").is_some() {
+        "opt.repair_timing"
+    } else {
+        "optimize"
+    }
+}
+
 fn run(reg: &sc_app::Registry, c: &mut Ctx, threads: usize, params: Value) -> Value {
-    sc_kernel::run_at(threads, || call(reg, c, "opt.repair_timing", params))
+    let command = command_of(&params);
+    let mut params = params;
+    if command == "optimize" {
+        params["phases"] = json!(["setup"]);
+    }
+    let out = sc_kernel::run_at(threads, || call(reg, c, command, params))
         .unwrap()
-        .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
+        .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
+    if command == "optimize" {
+        out["phases"][0]["setup"].clone()
+    } else {
+        out
+    }
 }
 
 fn codes(c: &mut Ctx) -> Vec<String> {
@@ -191,7 +211,7 @@ fn run_rows(
     params: Value,
 ) -> (Value, std::sync::Arc<crate::common::StreamLog>) {
     let log = std::sync::Arc::new(crate::common::StreamLog::default());
-    c.env.live = crate::common::live_to(reg, "s", "opt.repair_timing", &log);
+    c.env.live = crate::common::live_to(reg, "s", command_of(&params), &log);
     let _s = c.env.live.step_span().entered();
     let out = run(reg, c, 1, params);
     (out, log)
@@ -1266,7 +1286,7 @@ fn a_renumbering_of_the_graph_changes_no_pass() {
     assert!(load_moves(&plain.0) >= 1, "{}", plain.0);
     let renumbers = |r: &Said| {
         r.3.iter()
-            .filter(|m| m.1.starts_with("opt.repair_timing.") && m.1.ends_with(".renumbers"))
+            .filter(|m| m.1.starts_with("optimize.") && m.1.ends_with(".renumbers"))
             .map(|m| f64::from_bits(m.2))
             .sum::<f64>()
     };
@@ -1290,7 +1310,7 @@ fn the_undo_of_a_resize_keeps_the_hierarchy_index_after_a_split() {
     let r = said(&reg, &mut c, 1, json!({}));
     let builds: f64 =
         r.3.iter()
-            .filter(|m| m.1 == "opt.repair_timing.hier.builds")
+            .filter(|m| m.1 == "optimize.hier.builds")
             .map(|m| f64::from_bits(m.2))
             .sum();
     let undone = r.0["undone_rounds"].as_u64().unwrap();
@@ -1340,7 +1360,7 @@ fn the_placement_of_the_passes_builds_no_hierarchy_index() {
     assert!(out["undone_rounds"].as_u64().unwrap() >= 1, "{out}");
     let builds: f64 = metrics
         .iter()
-        .filter(|m| m.1 == "opt.repair_timing.hier.builds")
+        .filter(|m| m.1 == "optimize.hier.builds")
         .map(|m| f64::from_bits(m.2))
         .sum();
     let rounds = f64::from(u32::try_from(out["rounds"].as_array().unwrap().len()).unwrap());
@@ -1444,10 +1464,11 @@ fn faulted_codes(v: &str, s: &str, fault: Option<sc_opt::hooks::Fault>) -> (Valu
     let (reg, mut c) = start_v(dir.path(), v, s, true);
     let out = sc_kernel::run_at(1, || {
         let _armed = fault.map(sc_opt::hooks::arm);
-        call(&reg, &mut c, "opt.repair_timing", json!({}))
+        call(&reg, &mut c, "optimize", json!({"phases": ["setup"]}))
     })
     .unwrap()
     .unwrap();
+    let out = out["phases"][0]["setup"].clone();
     (out, codes(&mut c))
 }
 
@@ -1935,10 +1956,11 @@ fn a_second_endpoint_is_repaired_while_the_worst_slack_stays() {
         let (reg, mut c) = start_v(dir.path(), &v, &s, true);
         let out = sc_kernel::run_at(1, || {
             let _armed = fault.map(sc_opt::hooks::arm);
-            call(&reg, &mut c, "opt.repair_timing", json!({}))
+            call(&reg, &mut c, "optimize", json!({"phases": ["setup"]}))
         })
         .unwrap()
         .unwrap();
+        let out = out["phases"][0]["setup"].clone();
         (out, cell(&c, "eb"))
     };
     let (out, eb) = run_with(None);

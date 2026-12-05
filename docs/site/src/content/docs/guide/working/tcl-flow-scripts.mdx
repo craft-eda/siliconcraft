@@ -44,7 +44,7 @@ proc repair {} {
         if {$wns >= 0} {
             return
         }
-        opt.repair_timing -label resize
+        optimize -phases setup -label resize
     }
 }
 
@@ -81,7 +81,7 @@ A failed command is a Tcl error. Its error code is the list `SC`, the diagnostic
 
 ```tcl
 try {
-    opt.repair_timing -label resize
+    optimize -phases setup -label resize
 } trap {SC} {message options} {
     puts "resize failed: $message"
     place.detailed -label detailed

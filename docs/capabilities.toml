@@ -1374,7 +1374,7 @@ need = "Move-based sizing with cost and rollback"
 reference = "rsz repair_timing (sizeup, vt swap; global sizing phase by Lagrangian relaxation with batched evaluation)"
 status = "in-progress"
 issues = [77, 93, 1578]
-note = "`optimize` runs this setup search as its `setup` phase, and the search is the pass `repair_setup` of a netlist pipeline too, which `pass.run` runs on a netlist text with placement and constraints. `opt.repair_timing` sizes a driver on the worst path up to the weakest stronger and faster cell of its footprint within 4 times its area and leakage, gives a driver the cell of a stronger buffer or inverter in front of it, swaps a driver to the fastest cell of another threshold-voltage class (classes from the implant layers of the cell) that weakens no output, and swaps the cells of the cones of the worst endpoints to that class in one batch at the end. The global sizing phase by Lagrangian relaxation is not built."
+note = "`optimize` runs this setup search as its `setup` phase, and the search is the pass `repair_setup` of a netlist pipeline too, which `pass.run` runs on a netlist text with placement and constraints. The search sizes a driver on the worst path up to the weakest stronger and faster cell of its footprint within 4 times its area and leakage, gives a driver the cell of a stronger buffer or inverter in front of it, swaps a driver to the fastest cell of another threshold-voltage class (classes from the implant layers of the cell) that weakens no output, and swaps the cells of the cones of the worst endpoints to that class in one batch at the end. The global sizing phase by Lagrangian relaxation is not built."
 
 [[capability]]
 guide = "placement/buffering-and-repair#buffering"
@@ -1410,7 +1410,7 @@ need = "Early sizing for estimation"
 reference = "rsz"
 status = "in-progress"
 issues = [102, 77]
-note = "`opt.repair_design` and `opt.repair_timing` resize cells for load and timing."
+note = "`opt.repair_design` and the phase `setup` of `optimize` resize cells for load and timing."
 
 [[capability]]
 guide = "synthesis/mapping#physical-aware-mapping"
@@ -1470,7 +1470,7 @@ need = "Further timing moves"
 reference = "rsz (pin swap, clone, split, remove_buffers)"
 status = "in-progress"
 issues = [210]
-note = "`opt.repair_timing` swaps two input pins of the same function of a driver on a worst path to the equivalent pin with the fastest arc (symmetric pins by the Liberty function; an independent check reads the swap from the operation log), and splits the load of a driver with more than 8 loads: the half of the loads with the most slack moves behind the lowest-drive buffer, put at the driver and resized to the target slew. Both are moves of the legacy setup search, in the order unbuffer (a buffer the driver in front can absorb), size up, pin swap, buffer (the search of `rebufferPin` over the net of a driver with fewer than 20 loads, with loads in other modules served through the ports of the hierarchy), split. `opt.remove_buffers` takes out inserted buffers, and `opt.repair_timing` takes out a buffer on the worst path when the driver in front absorbs its loads. `opt.repair_timing` also clones a combinational gate with more than 8 loads: the half of the loads with the most slack moves to a copy of the half-limit cell."
+note = "The phase `setup` of `optimize` swaps two input pins of the same function of a driver on a worst path to the equivalent pin with the fastest arc (symmetric pins by the Liberty function; an independent check reads the swap from the operation log), and splits the load of a driver with more than 8 loads: the half of the loads with the most slack moves behind the lowest-drive buffer, put at the driver and resized to the target slew. Both are moves of the legacy setup search, in the order unbuffer (a buffer the driver in front can absorb), size up, pin swap, buffer (the search of `rebufferPin` over the net of a driver with fewer than 20 loads, with loads in other modules served through the ports of the hierarchy), split. `opt.remove_buffers` takes out inserted buffers, and the phase `setup` of `optimize` takes out a buffer on the worst path when the driver in front absorbs its loads. It also clones a combinational gate with more than 8 loads: the half of the loads with the most slack moves to a copy of the half-limit cell."
 
 [[capability]]
 guide = "preparing/kits-and-libraries#cells-the-tool-must-not-touch"
@@ -2701,7 +2701,7 @@ reference = "none"
 status = "done"
 issues = [300]
 own = true
-note = "`map` stage with `map.scope = critical` or `noncritical` remaps the gates picked by slack of the timer view plus a halo of fan-in gates, in place on the netlist as it is. The pass `remap_timing` runs the same rounds on the netlist before placement, as the stage `remap` of `synthesize` and from `pass.run` on a netlist text."
+note = "`map` stage with `map.scope = critical` or `noncritical` remaps the gates picked by slack of the timer view plus a halo of fan-in gates, in place on the netlist as it is. The pass `remap_timing` runs the same rounds on the netlist before placement, as the stage `remap` of `synthesize` (its own window of the command, `from = \"remap\"`, `to = \"remap\"`) and from `pass.run` on a netlist text."
 
 [[capability]]
 guide = "synthesis/mapping#relaxing-constraints"
@@ -3181,7 +3181,7 @@ need = "Run one greedy sizer in modes (WNS, TNS, design rules, leakage, area, po
 reference = "rsz (partial: separate setup, hold, power and last-gasp phases)"
 status = "in-progress"
 issues = [348]
-note = "`opt.repair_timing` has the setup mode: the endpoint search of the published resizer on the committed placement. Endpoints below the margin are repaired worst first; each pass makes one edit at the best-ranked driver of the worst path of the endpoint from the sequence unbuffer, Vt swap, size up, pin swap, buffer, clone and split, and is kept when the worst slack, then the endpoint slack, rises. After 51 passes that do not improve the endpoint goes back to its last checkpoint; the search stops at the fix rate of the total negative slack. The last gasp and a swap of the cones of the worst endpoints to the fastest Vt class follow. The other modes (total slack, design rules, leakage, area, power) are not built."
+note = "The phase `setup` of `optimize` is the endpoint search of the published resizer on the committed placement. Endpoints below the margin are repaired worst first; each pass makes one edit at the best-ranked driver of the worst path of the endpoint from the sequence unbuffer, Vt swap, size up, pin swap, buffer, clone and split, and is kept when the worst slack, then the endpoint slack, rises. After 51 passes that do not improve the endpoint goes back to its last checkpoint; the search stops at the fix rate of the total negative slack. The last gasp and a swap of the cones of the worst endpoints to the fastest Vt class follow. The other modes (total slack, design rules, leakage, area, power) are not built."
 
 [[capability]]
 guide = "placement/buffering-and-repair#greedy-sizer"

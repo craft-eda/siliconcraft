@@ -32,7 +32,7 @@ pub(crate) struct Point {
     pub remap: Option<RemapOutcome>,
 }
 
-/// The outcome of `opt.remap_timing` at one point of the sweep.
+/// The outcome of the stage `remap` of `synthesize` at one point of the sweep.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RemapOutcome {

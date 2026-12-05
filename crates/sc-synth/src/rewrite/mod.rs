@@ -1,4 +1,4 @@
-//! The region-rewrite engine on the mapped netlist: the scoped round that `opt.remap_timing` and
+//! The region-rewrite engine on the mapped netlist: the scoped round that the stage `remap` of `synthesize` and
 //! The stage `map` with `map.scope = critical | noncritical` run.
 //!
 //! This is the region path of the timing remap. It is not the interface of the plug-ins of

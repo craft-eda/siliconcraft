@@ -76,7 +76,7 @@ use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, utc_stamp, write_new};
 use super::set::Corpus;
 use super::slang_args;
-use super::step_output::{checkpoint_bytes, step_output};
+use super::step_output::{checkpoint_bytes, step_output_of};
 use super::summary;
 use super::synth::{
     EQUIV_TABLE, EquivEntry, StepRow, WALL_FACTOR, equiv_sets, equiv_table, first_error_of,
@@ -358,11 +358,12 @@ const RCX_RULES: &str = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules";
 /// and buffering design page). The default of the knobs stays 0.
 const LAST_REPAIR_MARGIN: f64 = 5.0;
 
-/// The timing repair steps (`opt.repair_timing`, resize rounds): after the repair of the first
-/// placement (`timing_gp`, ideal clocks), after the repair of the legal placement
-/// (`timing_legal`, ideal clocks) and after the clock tree (`timing_cts`, propagated clocks, a
-/// kit with clock tree data only), and the hold repair (`timing_hold`, `mode = "hold"`, clock
-/// tree data only; it follows `timing_cts`). Each moves the cells it resizes onto free sites
+/// The timing repair steps: the setup repair (`optimize` with the phase `setup`, resize rounds)
+/// after the repair of the first placement (`timing_gp`, ideal clocks), after the repair of the
+/// legal placement (`timing_legal`, ideal clocks) and after the clock tree (`timing_cts`,
+/// propagated clocks, a kit with clock tree data only), and the hold repair
+/// (`opt.repair_timing` with `mode = "hold"`, `timing_hold`, clock tree data only; it follows
+/// `timing_cts`). Each moves the cells it resizes onto free sites
 /// (`legalize_changed`), so the clock tree record that `cts.report` needs stays. A run takes
 /// any subset (`--timing-steps`).
 pub(crate) const TIMING_STEPS: [&str; 4] =
@@ -371,8 +372,24 @@ pub(crate) const TIMING_STEPS: [&str; 4] =
 /// The step that sets the latency of the ports after the clock tree.
 const IO_LATENCY: (&str, &str) = ("io_latency", "timing.set_io_latency");
 
-/// The command of the timing repair steps.
-const TIMING_COMMAND: &str = "opt.repair_timing";
+/// The command of the setup repair steps: `optimize` with the one phase `setup`.
+const SETUP_COMMAND: &str = "optimize";
+
+/// The command a timing step of the flow runs, `""` for any other step: what the printed output
+/// of the step is read by (`step_output_of`).
+fn command_of_step(step: &str) -> &'static str {
+    if SETUP_STEPS.contains(&step) {
+        SETUP_COMMAND
+    } else {
+        ""
+    }
+}
+
+/// The steps that run the phase `setup` of `optimize`.
+const SETUP_STEPS: [&str; 3] = ["timing_gp", "timing_legal", "timing_cts"];
+
+/// The command of the hold repair step.
+const HOLD_COMMAND: &str = "opt.repair_timing";
 
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
 /// check of their result see the same wires, and so do the timing weights of legalisation and
@@ -778,7 +795,7 @@ fn place_steps(
         if timing.contains(&step)
             && let Some(at) = v.iter().position(|(p, _)| *p == after)
         {
-            v.insert(at + 1, (step, TIMING_COMMAND));
+            v.insert(at + 1, (step, SETUP_COMMAND));
         }
     }
     // After the timing steps are in, so that `rebuffer_final` comes before `timing_gp`.
@@ -824,10 +841,10 @@ fn place_steps(
         v.push(IO_LATENCY);
         v.extend(LAST_REPAIR_STEPS);
         if timing.contains(&"timing_cts") {
-            v.push(("timing_cts", TIMING_COMMAND));
+            v.push(("timing_cts", SETUP_COMMAND));
         }
         if timing.contains(&"timing_hold") {
-            v.push(("timing_hold", TIMING_COMMAND));
+            v.push(("timing_hold", HOLD_COMMAND));
         }
         v.extend(report);
     } else {
@@ -2335,7 +2352,13 @@ fn back_steps_with(
             "opt.repair_timing" if path == "timing_hold" => {
                 serde_json::json!({"mode": "hold", "legalize_changed": true})
             }
-            "opt.repair_timing" => serde_json::json!({"legalize_changed": path != "timing_gp"}),
+            // The setup repair of a flow stage: only the phase `setup`, the design rules have
+            // their own steps.
+            "optimize" => serde_json::json!({
+                "stage": if path == "timing_cts" { "post_cts" } else { "placed" },
+                "phases": ["setup"],
+                "legalize_changed": path != "timing_gp",
+            }),
             "opt.buffer_trees" => serde_json::json!({"select": "stage"}),
             "opt.remove_buffers" if fp.buffer_order == BufferOrder::Placed => {
                 serde_json::json!({"scope": "all"})
@@ -3141,7 +3164,7 @@ fn run_thread(
         if status == Status::Ok && over.is_some() {
             status = Status::Timeout;
         }
-        let output = step_output(status, &log);
+        let output = step_output_of(status, &log, command_of_step(step));
         // The constraints of an rtl-bench variant are read and resolved by the synthesis steps:
         // the diagnostics of the timer on them are a result of the variant.
         let mut flat_err = None;
@@ -4105,6 +4128,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::step_output::step_output;
     use super::*;
     use sc_api::knob::KnobValue;
 
@@ -4621,7 +4645,7 @@ mod tests {
             unreadable_dont_use(&bad).unwrap().as_deref(),
             Some("constraints")
         );
-        let good = step("opt", "opt.remap_timing");
+        let good = step("opt", "synthesize");
         assert_eq!(unreadable_dont_use(&good).unwrap(), None);
     }
 
@@ -5522,7 +5546,32 @@ mod tests {
                 .iter()
                 .find(|s| s["path"].as_str() == Some(name))
                 .unwrap_or_else(|| panic!("{name}: {text}"));
-            assert_eq!(s["command"].as_str(), Some("opt.repair_timing"));
+            assert_eq!(
+                s["command"].as_str(),
+                Some(if name == "timing_hold" {
+                    "opt.repair_timing"
+                } else {
+                    "optimize"
+                }),
+                "{name}"
+            );
+            if name != "timing_hold" {
+                assert_eq!(
+                    s["params"]["phases"].as_array().map(Vec::len),
+                    Some(1),
+                    "{name}"
+                );
+                assert_eq!(s["params"]["phases"][0].as_str(), Some("setup"), "{name}");
+                assert_eq!(
+                    s["params"]["stage"].as_str(),
+                    Some(if name == "timing_cts" {
+                        "post_cts"
+                    } else {
+                        "placed"
+                    }),
+                    "{name}"
+                );
+            }
             assert_eq!(
                 s["params"].get("mode").and_then(toml::Value::as_str),
                 (name == "timing_hold").then_some("hold"),
@@ -7668,7 +7717,7 @@ mod tests {
         let at = |k: &str| steps.iter().position(|(p, _)| *p == k).unwrap();
         assert_eq!(at("remap"), at("uniquify") + 1);
         assert_eq!(at("ties"), at("remap") + 1);
-        assert_eq!(steps[at("remap")].1, "opt.remap_timing");
+        assert_eq!(steps[at("remap")].1, "synthesize:remap");
     }
 
     fn test_fp() -> FloorplanRecord {
@@ -7723,7 +7772,7 @@ mod tests {
             ("datapath", "synthesize:datapath"),
             ("map", "synthesize:map"),
             ("uniquify", "synthesize:uniquify"),
-            ("remap", "opt.remap_timing"),
+            ("remap", "synthesize:remap"),
             ("ties", "synthesize:ties"),
             ("drc_before", "timing.drc"),
             ("buffer", "synthesize:buffer"),

@@ -1,6 +1,6 @@
 //! The commands of the optimisation stage: `opt.buffer`, `opt.buffer_trees`, `opt.logical_trees`,
-//! `opt.repair_design`, `opt.remove_buffers`, `opt.rebuffer`, `opt.repair_timing` and
-//! `opt.remap_timing`.
+//! `opt.repair_design`, `opt.remove_buffers`, `opt.rebuffer`, `opt.repair_timing` (the hold
+//! mode) and `optimize`, and the body of the stage `remap` of `synthesize`.
 //!
 //! `buffer.rs` holds the buffering commands (one body: a trial placement for `opt.buffer`, the
 //! committed placement for `opt.repair_design`), `source.rs` reads a flat net from the timer
@@ -144,5 +144,4 @@ pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     rebuffer::add(reg);
     timing_repair::add(reg);
     optimize::add(reg);
-    remap_timing::add(reg);
 }

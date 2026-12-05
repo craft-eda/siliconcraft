@@ -1,5 +1,5 @@
 //! The scoped rewrites of the netlist as the commands run them: the stage `map` with
-//! `map.scope = critical | noncritical` and the round loop of `opt.remap_timing`. The round
+//! `map.scope = critical | noncritical` and the round loop of the stage `remap` of `synthesize`. The round
 //! itself is `sc_synth::rewrite::run_rounds`; this module holds what needs the timer and the
 //! commands: the timer view, the marked cells (`set_dont_touch`) and the generator of the scope.
 

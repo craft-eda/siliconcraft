@@ -194,7 +194,7 @@ const BACK_STEPS: [(&str, &str, &[Buffering]); 16] = [
     ("datapath", "synthesize:datapath", ALL),
     ("map", "synthesize:map", ALL),
     ("uniquify", "synthesize:uniquify", BUFFERED),
-    ("remap", "opt.remap_timing", BUFFERED),
+    ("remap", "synthesize:remap", BUFFERED),
     ("ties", "synthesize:ties", ALL),
     (TREES_LOGICAL, "synthesize:logical_trees", LOGICAL_ONLY),
     ("drc_before", "timing.drc", FULL_ONLY),
@@ -4985,7 +4985,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let at = |k: &str| BACK_STEPS.iter().position(|(p, _, _)| *p == k).unwrap();
         assert_eq!(at("remap"), at("uniquify") + 1);
         assert_eq!(at("ties"), at("remap") + 1);
-        assert_eq!(BACK_STEPS[at("remap")].1, "opt.remap_timing");
+        assert_eq!(BACK_STEPS[at("remap")].1, "synthesize:remap");
         assert!(BACK_STEPS[at("remap")].2.contains(&Buffering::Full));
         let at = |k: &str| STEPS.iter().position(|p| *p == k).unwrap();
         assert_eq!(at("remap"), at("uniquify") + 1);

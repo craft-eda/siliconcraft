@@ -12,7 +12,7 @@
 //!
 //! A file that a step must write and did not, or that cannot be read, fails the run: a missing
 //! digest never compares equal. Not covered: the printed output of a step (`--print-output`),
-//! whose counters that are no metrics (for example the rebuild counts of `opt.remap_timing`)
+//! whose counters that are no metrics (for example the rebuild counts of the stage `remap` of `synthesize`)
 //! are checked by their own tests.
 //!
 //! The folder of a run is private to it (a fresh folder under the workspace), and the digests do

@@ -122,9 +122,10 @@ pub const RESIZES_REVERTED: Code = Code::note("OPT0053");
 pub const WINDOW_RESULT_ILLEGAL: Code = Code::note("OPT0056");
 /// The placement after the resizes were taken back is not legal.
 pub const TAKE_BACK_ILLEGAL: Code = Code::error("OPT0057");
-/// The placement after the passes of `opt.repair_timing` that placed their cells is not legal.
+/// The placement after the passes of the phase `setup` of `optimize` that placed their cells is
+/// not legal.
 pub const PASS_PLACEMENT_ILLEGAL: Code = Code::error("OPT0117");
-/// The design is not legal at the start of `opt.repair_timing`: the passes place their cells
+/// The design is not legal at the start of the phase `setup` of `optimize`: the passes place their cells
 /// with no other cell moving.
 pub const PASS_START_ILLEGAL: Code = Code::note("OPT0119");
 /// A round of the hold repair was undone: setup endpoints got worse than at the start.
@@ -152,8 +153,6 @@ pub const HOLD_PLACEMENT_PREFIX: Code = Code::note("OPT0066");
 pub const HOLD_BAD_ROUNDS: Code = Code::error("OPT0067");
 /// A round of the hold repair was undone: hold endpoints got worse than at the start.
 pub const HOLD_ROUND_HOLD: Code = Code::note("OPT0068");
-/// `max_rounds` is given in the setup mode.
-pub const MAX_ROUNDS_MODE: Code = Code::error("OPT0069");
 /// `opt.repair_timing.ripple_ps` is negative.
 pub const NEGATIVE_RIPPLE: Code = Code::error("OPT0070");
 
@@ -609,12 +608,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: REMAP_NO_GAIN,
         summary: "a remap round did not improve the worst slack",
-        explanation: "A round of `opt.remap_timing` remapped the critical region and sized the cells it touched, and the worst setup slack under the step model was not strictly better than before the round (the figures are fixed-point). The round is taken back and the rounds end, since the same round would be made again. The message gives the slack before and after. Severity: note.",
+        explanation: "A round of the stage `remap` of `synthesize` remapped the critical region and sized the cells it touched, and the worst setup slack under the step model was not strictly better than before the round (the figures are fixed-point). The round is taken back and the rounds end, since the same round would be made again. The message gives the slack before and after. Severity: note.",
     },
     CodeInfo {
         code: REMAP_MET,
         summary: "the worst slack is met at the start of the remap",
-        explanation: "The worst setup slack of the design under the step model of `opt.remap_timing` is zero or more before any round. There is no critical region, so nothing is remapped and the design is as it was. Severity: note.",
+        explanation: "The worst setup slack of the design under the step model of the stage `remap` of `synthesize` is zero or more before any round. There is no critical region, so nothing is remapped and the design is as it was. Severity: note.",
     },
     CodeInfo {
         code: REMAP_ROUND_LIMIT,
@@ -623,28 +622,28 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: REMAP_AREA_UNDONE,
-        summary: "the area remap of opt.remap_timing is undone",
-        explanation: "The area remap that follows the rounds of `opt.remap_timing` is kept when the worst setup slack is not worse than before or is still met, and the cell area is smaller. It was not kept: the worst slack ended below both, or no cell area was saved. It is taken back; the cells of the kept rounds stay. The message gives the slack and the area before and after. Severity: note.",
+        summary: "the area remap of the stage remap is undone",
+        explanation: "The area remap that follows the rounds of the stage `remap` of `synthesize` is kept when the worst setup slack is not worse than before or is still met, and the cell area is smaller. It was not kept: the worst slack ended below both, or no cell area was saved. It is taken back; the cells of the kept rounds stay. The message gives the slack and the area before and after. Severity: note.",
     },
     CodeInfo {
         code: REMAP_UNDO_FAILED,
         summary: "a remap round or the area remap could not be taken back",
-        explanation: "A round of `opt.remap_timing` did not improve the worst slack, or its area remap was not kept, and the database could not undo its transaction. The command fails and takes back the commits it made. Report it with the design. Severity: error.",
+        explanation: "A round of the stage `remap` of `synthesize` did not improve the worst slack, or its area remap was not kept, and the database could not undo its transaction. The command fails and takes back the commits it made. Report it with the design. Severity: error.",
     },
     CodeInfo {
         code: REMAP_NO_GATE,
         summary: "a remap round made no edit",
-        explanation: "A round of `opt.remap_timing` made no edit: no gate was in the scope, no region was remapped (the message gives the regions found and how many could not be read, needed a buffer the libraries lack or had a cover that reads a constant), or every region was unchanged (its cover is its cells) and there was nothing to size. A leaf net that is a constant of the timer does not stop a region. The rounds end. The round is in the output with the same counts. Severity: note.",
+        explanation: "A round of the stage `remap` of `synthesize` made no edit: no gate was in the scope, no region was remapped (the message gives the regions found and how many could not be read, needed a buffer the libraries lack or had a cover that reads a constant), or every region was unchanged (its cover is its cells) and there was nothing to size. A leaf net that is a constant of the timer does not stop a region. The rounds end. The round is in the output with the same counts. Severity: note.",
     },
     CodeInfo {
         code: REMAP_NO_SLACK,
         summary: "no worst setup slack for the remap",
-        explanation: "The design has no setup endpoint with a constrained path under the step model of `opt.remap_timing`, so there is no worst slack to improve. Nothing is remapped and the output says `no_slack`. Severity: note.",
+        explanation: "The design has no setup endpoint with a constrained path under the step model of the stage `remap` of `synthesize`, so there is no worst slack to improve. Nothing is remapped and the output says `no_slack`. Severity: note.",
     },
     CodeInfo {
         code: REMAP_RECOVER_UNDO_FAILED,
         summary: "a pass of the area recovery could not be taken back",
-        explanation: "A pass of the area recovery of `opt.remap_timing` made the worst slack, the total negative slack or the number of violating endpoints worse, and the database could not undo its transaction. The command fails and takes back the commits it made. Report it with the design. Severity: error.",
+        explanation: "A pass of the area recovery of the stage `remap` of `synthesize` made the worst slack, the total negative slack or the number of violating endpoints worse, and the database could not undo its transaction. The command fails and takes back the commits it made. Report it with the design. Severity: error.",
     },
     CodeInfo {
         code: STAGE_NETS,
@@ -655,11 +654,6 @@ pub const CODES: &[CodeInfo] = &[
         code: LOGICAL_IGNORES,
         summary: "opt.logical_trees does not read buffer topology and mode",
         explanation: "`opt.logical_trees` builds its trees with every sink at its driver and builds one for each net its `select` rule chooses, so it reads neither `opt.buffer.topology` nor `opt.buffer.mode`. The note names the knobs that were set to another value than their default and are ignored. Severity: note.",
-    },
-    CodeInfo {
-        code: MAX_ROUNDS_MODE,
-        summary: "max_rounds is for the hold mode",
-        explanation: "The parameter `max_rounds` of `opt.repair_timing` is given with `mode = \"setup\"`, which has no round limit. Leave it out, or set `mode = \"hold\"`. Severity: error.",
     },
     CodeInfo {
         code: NEGATIVE_RIPPLE,
@@ -709,12 +703,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PASS_START_ILLEGAL,
         summary: "design not legal at the start, passes place with no other cell moving",
-        explanation: "With `legalize_changed`, the setup mode of `opt.repair_timing` checks the placement once at its start. The window placement of a pass needs every cell it does not flag to be legal, so when the design is not legal the cells of each pass go to the nearest free sites with no other cell moving. The message gives the summary of the check. It is raised once per command. Severity: note.",
+        explanation: "With `legalize_changed`, the phase `setup` of `optimize` checks the placement once at its start. The window placement of a pass needs every cell it does not flag to be legal, so when the design is not legal the cells of each pass go to the nearest free sites with no other cell moving. The message gives the summary of the check. It is raised once per command. Severity: note.",
     },
     CodeInfo {
         code: PASS_PLACEMENT_ILLEGAL,
         summary: "placement after the passes that placed their cells is not legal",
-        explanation: "With `legalize_changed`, each pass of the setup mode of `opt.repair_timing` places the cells it resized with the window scope on a design that was legal at the start. After the last pass the command builds the placement model of the committed design once and checks it: this error says it differs from the model the passes kept (the message names the first object that differs) or that the placement is not legal (the message gives the summary of the check); only a fault of the placement of the passes can cause either. The command takes back all its commits. Severity: error.",
+        explanation: "With `legalize_changed`, each pass of the phase `setup` of `optimize` places the cells it resized with the window scope on a design that was legal at the start. After the last pass the command builds the placement model of the committed design once and checks it: this error says it differs from the model the passes kept (the message names the first object that differs) or that the placement is not legal (the message gives the summary of the check); only a fault of the placement of the passes can cause either. The command takes back all its commits. Severity: error.",
     },
     CodeInfo {
         code: DONT_TOUCH_BLOCKED,
@@ -816,6 +810,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 104);
+        assert_eq!(CODES.len(), 103);
     }
 }

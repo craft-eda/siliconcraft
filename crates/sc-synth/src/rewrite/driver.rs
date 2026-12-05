@@ -1,4 +1,4 @@
-//! The round driver of the netlist target: the loop that `opt.remap_timing` and the stage `map`
+//! The round driver of the netlist target: the loop that the stage `remap` of `synthesize` and the stage `map`
 //! with a scope run over `rewrite_round`.
 //!
 //! One round is, in order:

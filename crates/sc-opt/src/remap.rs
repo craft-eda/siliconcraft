@@ -297,7 +297,7 @@ pub struct AreaRemapOut {
     pub area_delta_um2: f64,
 }
 
-/// The output of `opt.remap_timing`.
+/// The output of the stage `remap` of `synthesize`.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct RemapTimingOut {
     /// Whether the command remapped (`opt.remap_timing.enabled`).

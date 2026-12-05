@@ -1,4 +1,4 @@
-//! The scoped round (`sc_synth::rewrite`) of both its clients, `opt.remap_timing` and the stage `map`
+//! The scoped round (`sc_synth::rewrite`) of both its clients, the stage `remap` and the stage `map`
 //! with `map.scope = critical | noncritical`: the netlist, the events and the command output of
 //! each case are fixed by a digest, at a tight and a relaxed target (needs `SC_SKY130_HD`). The
 //! digests were taken from the scoped round before it moved onto the engine; a change to the
@@ -193,7 +193,7 @@ fn record(d: &Design, period: u32, client: Client, region_cost: Option<i64>) -> 
     let out = match client {
         Client::RemapTiming => {
             knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
-            crate::synth_check::call(&reg, &mut c, "opt.remap_timing", json!({}))
+            crate::synth_check::stage(&reg, &mut c, "remap", json!({}))
                 .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
         }
         Client::MapCritical => scoped(&mut c, &reg, "critical", "wns_range").unwrap(),

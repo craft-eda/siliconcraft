@@ -14,6 +14,19 @@ pub(crate) const MAX_ARRAY: usize = 64;
 /// The first JSON value of a step's log, with every array longer than `MAX_ARRAY` replaced by
 /// its length (recursively). `None` unless the step ended `ok` and the log has a JSON value.
 pub(crate) fn step_output(status: Status, log: &str) -> Option<Value> {
+    step_output_of(status, log, "")
+}
+
+/// The command of the setup repair steps of the flow: `optimize` with the one phase `setup`.
+pub(crate) const OPTIMIZE: &str = "optimize";
+
+/// The phase that those steps run.
+const SETUP_PHASE: &str = "setup";
+
+/// [`step_output`] of a step that runs `command`. The output of `optimize` is the setup report
+/// of its one phase `setup`; any other `optimize` output is a fault of the flow list and stops
+/// the harness with its reason.
+pub(crate) fn step_output_of(status: Status, log: &str, command: &str) -> Option<Value> {
     if status != Status::Ok {
         return None;
     }
@@ -22,6 +35,11 @@ pub(crate) fn step_output(status: Status, log: &str) -> Option<Value> {
         .into_iter::<Value>()
         .next()?
         .ok()?;
+    if command == OPTIMIZE {
+        let setup = optimize_setup(&value)
+            .unwrap_or_else(|e| panic!("the output of a step of `optimize`: {e}"));
+        return Some(shorten(setup));
+    }
     Some(shorten(stage_output(value)))
 }
 
@@ -48,6 +66,39 @@ fn stage_output(value: Value) -> Value {
         Some(name) if value.get(&name).is_some() => value[&name].clone(),
         _ => value,
     }
+}
+
+/// The setup report of an `optimize` output that ran exactly the one phase `setup`; anything
+/// else is an error.
+fn optimize_setup(value: &Value) -> Result<Value, String> {
+    let phases = value
+        .get("phases")
+        .and_then(Value::as_array)
+        .ok_or("no `phases`")?;
+    match phases.as_slice() {
+        [p] if p.get("phase").and_then(Value::as_str) == Some(SETUP_PHASE) => p
+            .get(SETUP_PHASE)
+            .filter(|s| s.is_object())
+            .cloned()
+            .ok_or_else(|| "the phase `setup` has no report".to_owned()),
+        _ => Err(format!(
+            "expected exactly the one phase `setup`, got {} phase(s)",
+            phases.len()
+        )),
+    }
+}
+
+/// The node of the output schema of `optimize` that a row keeps: the report of the phase
+/// `setup`.
+#[cfg(test)]
+pub(crate) fn optimize_setup_schema(schema: &Value) -> Value {
+    let setup = &schema["$defs"]["PhaseOut"]["properties"][SETUP_PHASE];
+    let r = setup["anyOf"][0]["$ref"]
+        .as_str()
+        .or_else(|| setup["$ref"].as_str())
+        .expect("the setup phase of the schema of `optimize` names its report");
+    let name = r.rsplit('/').next().unwrap_or(r);
+    schema["$defs"][name].clone()
 }
 
 /// The size in bytes of the checkpoint `<step>.sckpt` that the step wrote in `run_dir`
@@ -91,6 +142,29 @@ mod tests {
         std::fs::write(cps.join("global.sckpt"), vec![0u8; 1234]).unwrap();
         assert_eq!(checkpoint_bytes(&dir, "global"), Some(1234));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_output_of_a_setup_only_optimize_is_its_setup_report() {
+        let one = json!({"stage": "placed", "phases": [
+            {"phase": "setup", "ran": true, "design_rules": null,
+             "setup": {"end": {"setup_wns_ps": 5.0}}}]});
+        let log = format!("{}\n", serde_json::to_string_pretty(&one).unwrap());
+        assert_eq!(
+            step_output_of(Status::Ok, &log, OPTIMIZE),
+            Some(json!({"end": {"setup_wns_ps": 5.0}}))
+        );
+        // The same output of another command is kept whole.
+        assert_eq!(step_output_of(Status::Ok, &log, "x"), Some(one));
+    }
+
+    #[test]
+    #[should_panic(expected = "exactly the one phase `setup`, got 2")]
+    fn an_optimize_output_with_two_phases_is_an_error() {
+        let two = json!({"stage": "placed", "phases": [
+            {"phase": "design_rules", "ran": true}, {"phase": "setup", "ran": true}]});
+        let log = format!("{}\n", serde_json::to_string_pretty(&two).unwrap());
+        let _ = step_output_of(Status::Ok, &log, OPTIMIZE);
     }
 
     #[test]

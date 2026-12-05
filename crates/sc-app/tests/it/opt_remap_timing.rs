@@ -1,4 +1,4 @@
-//! `opt.remap_timing`: the round loop of the critical remap, the gain sizing and the area remap
+//! The stage `remap` of `synthesize`: the round loop of the critical remap, the gain sizing and the area remap
 //! (needs `SC_SKY130_HD`).
 #![allow(
     clippy::unwrap_used,
@@ -54,9 +54,7 @@ fn remap_hooked(
     let reg = registry();
     sc_kernel::run_at(threads, || {
         let _fault = hooks();
-        reg.command("opt.remap_timing")
-            .unwrap()
-            .run_json(c, json!({}))
+        crate::synth_check::stage(&reg, c, "remap", json!({}))
     })
     .unwrap()
     .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
@@ -300,7 +298,7 @@ fn no_constrained_endpoint_is_opt0086() {
     knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
     let before = c.db.snapshot();
     let log = Arc::new(StreamLog::default());
-    c.env.live = live_to(&reg, "s", "opt.remap_timing", &log);
+    c.env.live = live_to(&reg, "s", "synthesize", &log);
     let _s = c.env.live.step_span().entered();
     let out = remap(&mut c);
     assert_eq!(out["stop"], "no_slack", "{out}");
@@ -317,11 +315,7 @@ fn a_shared_module_stops_with_tim0101() {
     let mut c = sdc_ctx(&reg, shared_design(), sdc);
     call(&reg, &mut c).unwrap();
     knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
-    let err = reg
-        .command("opt.remap_timing")
-        .unwrap()
-        .run_json(&mut c, json!({}))
-        .unwrap_err();
+    let err = crate::synth_check::stage(&reg, &mut c, "remap", json!({})).unwrap_err();
     assert_eq!(err.code().as_str(), "TIM0101", "{}", err.message);
 }
 
@@ -333,14 +327,10 @@ fn a_failing_region_check_in_round_2_undoes_every_round() {
     let n = applied(&c);
     let reg = registry();
     let log = Arc::new(StreamLog::default());
-    c.env.live = live_to(&reg, "s", "opt.remap_timing", &log);
+    c.env.live = live_to(&reg, "s", "synthesize", &log);
     let _s = c.env.live.step_span().entered();
     let fault = Hooks::corrupt_from_round(2);
-    let err = reg
-        .command("opt.remap_timing")
-        .unwrap()
-        .run_json(&mut c, json!({}))
-        .unwrap_err();
+    let err = crate::synth_check::stage(&reg, &mut c, "remap", json!({})).unwrap_err();
     drop(fault);
     assert_eq!(err.code().as_str(), "SYN0429", "{}", err.message);
     assert!(start.design.content_eq(&c.db.snapshot().design));
@@ -357,14 +347,10 @@ fn a_failure_in_round_1_stops_after_the_baseline_row() {
     knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(8));
     let reg = registry();
     let log = Arc::new(StreamLog::default());
-    c.env.live = live_to(&reg, "s", "opt.remap_timing", &log);
+    c.env.live = live_to(&reg, "s", "synthesize", &log);
     let _s = c.env.live.step_span().entered();
     let fault = Hooks::corrupt_from_round(1);
-    let err = reg
-        .command("opt.remap_timing")
-        .unwrap()
-        .run_json(&mut c, json!({}))
-        .unwrap_err();
+    let err = crate::synth_check::stage(&reg, &mut c, "remap", json!({})).unwrap_err();
     drop(fault);
     assert_eq!(err.code().as_str(), "SYN0429", "{}", err.message);
     let (rows, stops, _) = log.loop_events("remap_timing.iter");
@@ -380,7 +366,7 @@ fn disabled_does_nothing() {
     let n = applied(&c);
     let reg = registry();
     let log = Arc::new(StreamLog::default());
-    c.env.live = live_to(&reg, "s", "opt.remap_timing", &log);
+    c.env.live = live_to(&reg, "s", "synthesize", &log);
     let _s = c.env.live.step_span().entered();
     let out = remap(&mut c);
     assert_eq!(out["enabled"], false, "{out}");
@@ -397,7 +383,7 @@ fn the_rows_have_a_baseline_a_row_per_round_an_area_row_and_one_stop() {
     let mut c = mapped(300);
     let reg = registry();
     let log = Arc::new(StreamLog::default());
-    c.env.live = live_to(&reg, "s", "opt.remap_timing", &log);
+    c.env.live = live_to(&reg, "s", "synthesize", &log);
     let _s = c.env.live.step_span().entered();
     let out = remap(&mut c);
     let kind = sc_api::progress::remap_timing_iter();
@@ -564,7 +550,7 @@ fn master_of_g0(c: &Ctx) -> String {
 }
 
 /// The remap family: the gate `g0` with the keep flag (no constraint at all) is not resized or
-/// remapped by `opt.remap_timing`, with its note; the same design without the flag resizes it.
+/// remapped by the stage `remap` of `synthesize`, with its note; the same design without the flag resizes it.
 #[test]
 fn a_kept_gate_is_left_as_it_is_by_the_remap() {
     let big = m1_wns(&fanout_ctx(4, "nand2_8", 1000.0));

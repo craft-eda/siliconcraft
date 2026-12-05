@@ -3,11 +3,11 @@ title: Sizing and buffering
 description: Buffer trees for high-fanout nets and the repair of design-rule violations on a trial placement and on the placement, the removal and recovery of inserted buffers (built), and the design of the dynamic program, gain-based sizing, greedy upsizing and area recovery (not built).
 ---
 
-`opt.buffer` is built, with the clustering builder, the dynamic program for moderate nets and the repeaters along long edges, and then the repair of the design-rule violations that are left. `opt.repair_timing` is built for setup, with resize moves; the initial sizing and the area recovery are not.
+`opt.buffer` is built, with the clustering builder, the dynamic program for moderate nets and the repeaters along long edges, and then the repair of the design-rule violations that are left. The phase `setup` of `optimize` is built for setup, with resize moves; the initial sizing and the area recovery are not.
 
 ## Decision
 
-`opt.buffer` then `opt.repair_timing`, both in the crate `sc-opt` (the commands in `sc-app`). They run on any netlist with a library and constraints. The parts that clock tree synthesis shares are in the layer-2 crate `sc-buffer`: the stage model, the terminal and buffer cell records, the clustering of one level, the choice of a buffer, the dynamic program and the sizes of a cell. `sc-opt` keeps the module segments, the tree of a flat net over its segments, the edit API, the self-check and the codes.
+`opt.buffer` then the phase `setup` of `optimize`, both in the crate `sc-opt` (the commands in `sc-app`). They run on any netlist with a library and constraints. The parts that clock tree synthesis shares are in the layer-2 crate `sc-buffer`: the stage model, the terminal and buffer cell records, the clustering of one level, the choice of a buffer, the dynamic program and the sizes of a cell. `sc-opt` keeps the module segments, the tree of a flat net over its segments, the edit API, the self-check and the codes.
 
 ### What makes timing meaningful
 
@@ -133,9 +133,9 @@ A second rule was tried and left out: a tree that breaks a limit as it is stays 
 
 **What is ours.** The column for the mark, the grouping into trees by root, the rule of what stays, the removal of violating trees only, the candidate test, the slack rule and the retry rule of the recovery are our own; the order of the flow is that of [@alpert07].
 
-### Setup repair (`opt.repair_timing`)
+### Setup repair (the phase `setup` of `optimize`)
 
-`opt.repair_timing` repairs setup violations on the committed placement with the legacy setup search of the published resizer, described on the [engine page](/design/frontend-and-synthesis/timing-driven/engine/): endpoints worst first, one edit per pass from the sequence unbuffer, Vt swap, size up, pin swap, buffer, clone and split, each pass kept when the worst slack and then the endpoint slack rise, with a journal that goes back to the last checkpoint after 51 passes that do not improve.
+The phase `setup` of `optimize` repairs setup violations on the committed placement with the legacy setup search of the published resizer, described on the [engine page](/design/frontend-and-synthesis/timing-driven/engine/): endpoints worst first, one edit per pass from the sequence unbuffer, Vt swap, size up, pin swap, buffer, clone and split, each pass kept when the worst slack and then the endpoint slack rise, with a journal that goes back to the last checkpoint after 51 passes that do not improve.
 
 **Stage read.** A stage is a driver pin on a path and its net, read from the timer with its sinks and slacks, the stage in front of it and the limits of the nets. The moves are the rules of the published generators on that read; none ranks candidates by an estimate of the gain.
 
@@ -213,7 +213,7 @@ Buffers keep the function. Inserted buffers get names that the netlist import re
 
 The constraints mark instances and nets with `set_dont_touch`; `Timer::dont_touch` resolves them to design instances and nets once per command (a later `false` unmarks; every design net of a marked flat net is marked). A command without a timer (`opt.remove_buffers`, `cts.build`) builds the graph and the resolution only (`sc_timing::ctx::dont_touch_marks`, no update, and only when a mark is in the constraints) and reads the same function. The convention is that of the reference resizer [@openroad-rsz]: a marked instance is never resized, moved, removed or replaced; a marked net is never buffered, split or removed. A net that only has a marked sink is buffered as before: the pin of the marked instance moves to the buffer, the instance is as it was. A region of the remap holds no gate that is marked or has a pin on a marked net.
 
-The check has one home, `sc_opt::guard`. The candidate steps ask it before they plan (a net that is marked is not classified for a tree, a marked driver is not resized, a resize of a marked instance is not proposed, a marked gate is no gate of a region, a removal keeps a tree that has a marked member or net, the recovery and the refinement skip marked cells), `sc_opt::apply` refuses any plan that still changes a marked object (`OPT0091`, a fault of the step), and each step names every object that stopped a fix once (`OPT0090`, in object order). `cts.build` rebuilds whole trees and cannot leave a part out: a marked repeater or root net stops it before any change (`OPT0092`); `cts.refine` leaves marked cells and nets out of its passes with the notes. Mapping from the bit IR makes new cells and names no existing object; the remap of `map` stage with a scope and `opt.remap_timing` take marked gates out of their regions.
+The check has one home, `sc_opt::guard`. The candidate steps ask it before they plan (a net that is marked is not classified for a tree, a marked driver is not resized, a resize of a marked instance is not proposed, a marked gate is no gate of a region, a removal keeps a tree that has a marked member or net, the recovery and the refinement skip marked cells), `sc_opt::apply` refuses any plan that still changes a marked object (`OPT0091`, a fault of the step), and each step names every object that stopped a fix once (`OPT0090`, in object order). `cts.build` rebuilds whole trees and cannot leave a part out: a marked repeater or root net stops it before any change (`OPT0092`); `cts.refine` leaves marked cells and nets out of its passes with the notes. Mapping from the bit IR makes new cells and names no existing object; the remap of `map` stage with a scope and the stage `remap` of `synthesize` take marked gates out of their regions.
 
 The tests read an SDC and assert that the marked objects are as they were.
 
@@ -340,7 +340,7 @@ The run is the replay from `opt.buffer` to the placed check. On cva6 the placed 
 
 #### Setup repair candidates on the stage model
 
-The candidates of `opt.repair_timing` (resize, split, flop resize) read the stage model of the timer: the stage behind the path sink at the new slew, the port stage in front of the path pin, the buffer of a split at the slew of its own pin, the setup time of a flop at the data slew, every sink with its library pin. Graded on the placed fronts, `bench corpus pnr --front-at` at the reference targets of `bench/corpus/pulp-grade.toml`, against the commit before the change (same flow, same checkout, back to back, load average 70 to 100):
+The candidates of the phase `setup` of `optimize` (resize, split, flop resize) read the stage model of the timer: the stage behind the path sink at the new slew, the port stage in front of the path pin, the buffer of a split at the slew of its own pin, the setup time of a flop at the data slew, every sink with its library pin. Graded on the placed fronts, `bench corpus pnr --front-at` at the reference targets of `bench/corpus/pulp-grade.toml`, against the commit before the change (same flow, same checkout, back to back, load average 70 to 100):
 
 | design | hypervolume before | hypervolume after | change |
 |---|---|---|---|
@@ -674,7 +674,7 @@ Trial placement, repair column. The model counts the buffers of a whole net, the
 
 ## Revisit when
 
-- The scan of the object arrays in the placement of each pass of `opt.repair_timing` shows in its run time on a design of millions of cells: a spatial index of the rows kept across passes makes the window placement and the scan for the neighbours the size of the windows. Dense rows that move the cells of a pass far: diffusion-based migration [@ren07] in place of the window.
+- The scan of the object arrays in the placement of each pass of the phase `setup` of `optimize` shows in its run time on a design of millions of cells: a spatial index of the rows kept across passes makes the window placement and the scan for the neighbours the size of the windows. Dense rows that move the cells of a pass far: diffusion-based migration [@ren07] in place of the window.
 - The dynamic program on moderate nets wins on worst slack, total negative slack and area over the clustering: `opt.buffer.builder` defaults to `vg`. A faster merge of the solution sets is needed if the work of a large `dp_sinks` is too high.
 - Port punching and the pull leave the fixed loads of `OPT0024` nets over their limit on a design where the ports lead to segments that cannot move (cycles, ports that leave the design, input or far buffers on the way): a second grouping rule or a pin-level rebinding is needed.
 - Stages whose estimate changes by hundreds of picoseconds when a pin moves by a micrometre (a Steiner tree near a change of shape) are left above their limit after legalization or a later move: the stage check needs a margin against small moves of its pins, or a tree whose shape does not depend on them.

@@ -153,7 +153,7 @@ scanned, by class. `dft.check` is the proof: its output counts the chains
 and their cells, and the links it proved. Each chain has one link more
 than it has cells: the way into each cell and the way out of the last one.
 Run `dft.check` again after every step that edits the netlist, such as
-`opt.repair_design`, `opt.remap_timing` or `dft.reorder`. A chain that a
+`opt.repair_design`, the stage `remap` of `synthesize` or `dft.reorder`. A chain that a
 step broke fails the step and names the chain and the position.
 
 ```toml

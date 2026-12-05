@@ -89,8 +89,13 @@ pub(crate) struct OptimizeParams {
     #[serde(default)]
     pub phases: Option<Vec<Phase>>,
     /// Place the cells each pass inserted or resized, as `legalize_changed` of
-    /// `opt.repair_design` and `opt.repair_timing`. Not given or false: they stay where they
-    /// are, for a later `place.legalize`.
+    /// `opt.repair_design` does. In the phase `setup` the cells go to the nearest free sites
+    /// with the window scope (the cells around them may move to make room, the repeaters and
+    /// gates of a live clock tree are held; `OPT0119` once when the design is not legal at the
+    /// start, and then no other cell moves), in a second commit of each pass, and the timer
+    /// judges the pass on that placement, so a pass is kept or undone with its placement.
+    /// After the last pass the whole placement is checked once (`OPT0117`). Not given or false:
+    /// they stay where they are, for a later `place.legalize`.
     #[serde(default)]
     pub legalize_changed: bool,
 }
@@ -142,7 +147,8 @@ pub(crate) struct PhaseOut {
     pub ran: bool,
     /// The design-rule phase.
     pub design_rules: Option<DesignRulesOut>,
-    /// The setup phase, as `opt.repair_timing` reports it.
+    /// The setup phase: the figures of the setup search, its rounds and the placement of the
+    /// cells it changed.
     pub setup: Option<RepairTimingOut>,
 }
 
@@ -226,7 +232,7 @@ impl Command<Ctx> for OptimizeCmd {
         )
         .with_description(
             "The one optimisation command of the placed flow. It only picks, for a flow stage, which passes run and in which order; each phase is its own pass and its own result. The phases run in a fixed order: `design_rules`, `setup`, `hold`, `recovery`. `stage` gives a preset of the phases that have a pass: every stage runs design rules and setup, and no preset names hold or recovery, which have no pass. `phases` names the phases instead; an empty list is `OPT0132`.\n\n\
-            `design_rules` runs the pass `repair_design`: the slew, capacitance, fanout and (with `opt.repair_design.max_wire_length_um`) length violations are repaired from the outputs to the inputs by fanout repeaters, driver resizes and buffers on the Steiner tree of each net, as the published resizer does. `setup` runs the legacy setup search of the engine on the committed placement, as `opt.repair_timing` does in its setup mode (margin `opt.repair_timing.setup_margin`). Both need a placed, uniquified design and constraints; the timer reads the knobs `timing.*` and `wire.*` as they are set.\n\n\
+            `design_rules` runs the pass `repair_design`: the slew, capacitance, fanout and (with `opt.repair_design.max_wire_length_um`) length violations are repaired from the outputs to the inputs by fanout repeaters, driver resizes and buffers on the Steiner tree of each net, as the published resizer does. `setup` runs the legacy setup search of the engine on the committed placement: the endpoints below the margin (`opt.repair_timing.setup_margin`) worst first, one edit per pass from the sequence unbuffer, Vt swap, size up, pin swap, buffer, clone and split, each pass kept when the worst slack, then the endpoint slack, rises, and a last gasp at the end. Both need a placed, uniquified design and constraints; the timer reads the knobs `timing.*` and `wire.*` as they are set.\n\n\
             `hold` and `recovery` have no pass yet, so no preset names them; when `phases` names one, the command says so with `OPT0131` and goes on with the other phases. The output has one entry per phase, with the figures of the pass that ran. Each phase opens its own phase of the live view (`design_rules`, `setup`), with the `repair` phase of its pass inside. A failed or cancelled run takes back the commits of every phase, so the design is as it was before the command.",
         )
         .with_examples(const { &[Example::flow(

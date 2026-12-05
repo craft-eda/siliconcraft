@@ -3,7 +3,7 @@
 //! `sc` (release) loads the checkpoint (a design placed and legal, before the clock trees) and
 //! runs `cts.build`, `cts.refine` (left out with `--no-refine`) and `cts.report`, then reads the
 //! register clock latencies with `timing.clock_latency`. With `--repair` it also sets the I/O
-//! latency and runs the setup and the hold repair of `opt.repair_timing`. The table has the
+//! latency and runs the setup repair (`optimize`) and the hold repair (`opt.repair_timing`). The table has the
 //! skew and the tracking error, the latency (smallest, median, largest), the buffers and area
 //! by role, the latency of the latest sink of each clock split by the role of the buffers on its
 //! way, the trees below clock gates as `cts.build` reports them (the need of each in the
@@ -286,7 +286,8 @@ pub(crate) fn script(checkpoint: &Path, refine: bool, repair: bool, with_cts: bo
     if repair {
         s.push_str(
             "timing.set_io_latency -label io_latency\n\
-             set s [opt.repair_timing -legalize_changed -label timing_cts]\n\
+             set o [optimize -stage post_cts -phases setup -legalize_changed -label timing_cts]\n\
+             set s [dict get [lindex [dict get $o phases] 0] setup]\n\
              set h [opt.repair_timing -legalize_changed -mode hold -label timing_hold]\n\
              puts \"SETUP [dict get $s start] END [dict get $s end]\"\n\
              puts \"HOLD [dict get $h start] END [dict get $h end]\"\n",
@@ -889,11 +890,16 @@ LATS 1.0
             "cts.refine",
             "cts.report",
             "timing.clock_latency",
+            "optimize",
             "opt.repair_timing",
         ] {
             assert!(full.contains(want), "{want}");
         }
         let plain = script(ck, false, false, true);
-        assert!(!plain.contains("cts.refine") && !plain.contains("opt.repair_timing"));
+        assert!(
+            !plain.contains("cts.refine")
+                && !plain.contains("optimize")
+                && !plain.contains("opt.repair_timing")
+        );
     }
 }
