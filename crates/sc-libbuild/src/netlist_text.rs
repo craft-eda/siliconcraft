@@ -26,6 +26,7 @@ const SDC_COMMANDS: &[&str] = &[
     "set_output_delay",
     "set_input_transition",
     "set_load",
+    "set_dont_touch",
 ];
 
 /// The names of the orientations in a `place` line.

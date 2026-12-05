@@ -31,10 +31,12 @@ const REPAIR_DESIGN_OPTIONS: &[(&str, &str)] = &[
     ("cap_margin", "opt.buffer.cap_margin"),
 ];
 
-/// The options of `optimize` and the knobs they set: `legalize` (a boolean, the pass places the
-/// cells it changes), `setup_margin` (`opt.repair_timing.setup_margin`, in ps), `max_fanout`
+/// The options of `repair_setup` and the knobs they set: `legalize` (a boolean, the pass places the
+/// cells it changes), `wire` and `delay_calc` (`timing.wire`, `timing.delay_calc`), `setup_margin` (`opt.repair_timing.setup_margin`, in ps), `max_fanout`
 /// (`opt.max_fanout`), `slew_margin` and `cap_margin` (`opt.buffer.*`).
 const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
+    ("wire", "timing.wire"),
+    ("delay_calc", "timing.delay_calc"),
     ("setup_margin", "opt.repair_timing.setup_margin"),
     ("max_fanout", "opt.max_fanout"),
     ("slew_margin", "opt.buffer.slew_margin"),

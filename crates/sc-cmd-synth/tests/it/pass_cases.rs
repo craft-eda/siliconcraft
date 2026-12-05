@@ -61,12 +61,6 @@ const GAPS: &[Gap] = &[
     Gap::NoHooks("seq_constprop"),
     Gap::NoHooks("techmap"),
     Gap::NoHooks("uniquify"),
-    // The setup search: the case of `repair_setup` has one weak driver, so no fault of the engine
-    // changes its result; a fixture with a pass to restore and two moves to order names them.
-    Gap::Unnamed("engine.gasp_wns_only"),
-    Gap::Unnamed("engine.reverse_moves"),
-    Gap::Unnamed("engine.skip_restore"),
-    Gap::Unnamed("engine.wns_only"),
     Gap::Unreachable("lower.decoder_polarity"),
     Gap::Unreachable("lower.decoder_shared_term"),
     Gap::Unreachable("lower.scan_wrong_operator"),
