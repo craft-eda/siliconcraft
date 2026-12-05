@@ -38,7 +38,8 @@ impl Command<Ctx> for OnePass {
     }
 
     fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
-        let values = ctx.env.pass_knobs("p");
+        let plan = ctx.env.pipeline_plan(&["p"]);
+        let values = ctx.env.pass_knobs_of(&plan, "p");
         if let Some(name) = self.read {
             let _ = values.get(name);
         }
@@ -100,6 +101,7 @@ fn ctx() -> Ctx {
         passes: vec![PassPlan {
             name: "p".to_owned(),
             options: vec![("a.b".to_owned(), KnobValue::Int(2))],
+            defaults: Vec::new(),
         }],
     }));
     ctx
@@ -135,11 +137,15 @@ fn an_option_that_its_pass_read_passes() {
 #[test]
 fn the_pass_sees_the_option_value_and_the_option_counts_as_given() {
     let mut ctx = ctx();
-    let v = ctx.env.pass_knobs("p");
+    let plan = (**ctx.env.pipeline.as_ref().unwrap()).clone();
+    let v = ctx.env.pass_knobs_of(&plan, "p");
     assert_eq!(v.get("a.b"), Some(&KnobValue::Int(2)));
     assert!(v.is_given("a.b") && !v.is_given("a.c"));
     // Another pass, and the step's own values, are not touched by the option.
-    assert_eq!(ctx.env.pass_knobs("q").get("a.b"), Some(&KnobValue::Int(1)));
+    assert_eq!(
+        ctx.env.pass_knobs_of(&plan, "q").get("a.b"),
+        Some(&KnobValue::Int(1))
+    );
     assert_eq!(ctx.env.knobs.get("a.b"), Some(&KnobValue::Int(1)));
 }
 

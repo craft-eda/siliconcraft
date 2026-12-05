@@ -308,6 +308,27 @@ where
     P: Pass<S>,
     C: Check<S, S, Evidence = P::Evidence>,
 {
+    run_pass_at(env, 0, pass, subject, check)
+}
+
+/// [`run_pass`] for the pass at occurrence `occurrence` of its name in the pipeline (the one
+/// [`sc_kernel::Env::pass_knobs_at`] gave): its metrics are `<prefix>.<pass>.<occurrence>.*`, the
+/// first occurrence (0) keeps `<prefix>.<pass>.*`. Nothing about the occurrence stays in `env`.
+///
+/// # Errors
+/// As [`run_pass`].
+pub fn run_pass_at<S, P, C>(
+    env: &mut Env,
+    occurrence: u32,
+    pass: &mut P,
+    subject: &mut S,
+    check: &C,
+) -> Result<PassReport, Diagnostic>
+where
+    S: Subject,
+    P: Pass<S>,
+    C: Check<S, S, Evidence = P::Evidence>,
+{
     let meta = pass.meta();
     if !meta.input_kinds.is_empty() && !subject.holds_kinds(meta.input_kinds) {
         // Nothing to do: no run, no metric, no event.
@@ -325,7 +346,7 @@ where
     guard_input(env, subject, meta.name, &codes, self_check)?;
     let before = subject.save();
     match run_checked(
-        env, pass, &meta, subject, &before, check, &codes, self_check,
+        env, occurrence, pass, &meta, subject, &before, check, &codes, self_check,
     ) {
         Ok(report) => {
             subject.keep(before)?;
@@ -363,6 +384,26 @@ where
     P: Transition<S, T>,
     C: Check<S, T, Evidence = P::Evidence>,
 {
+    run_transition_at(env, 0, pass, from, check)
+}
+
+/// [`run_transition`] for the pass at occurrence `occurrence` of its name ([`run_pass_at`]).
+///
+/// # Errors
+/// As [`run_pass`].
+pub fn run_transition_at<S, T, P, C>(
+    env: &mut Env,
+    occurrence: u32,
+    pass: &mut P,
+    from: &S,
+    check: &C,
+) -> Result<(T, PassReport), Diagnostic>
+where
+    S: Subject,
+    T: Subject,
+    P: Transition<S, T>,
+    C: Check<S, T, Evidence = P::Evidence>,
+{
     let meta = pass.meta();
     let codes = pass.codes();
     let self_check = S::self_check(&env.knobs)?;
@@ -371,7 +412,7 @@ where
     let (mut to, evidence) = pass.run(from, env)?;
     // The work of a transition is the work of its input: the result is made by that work.
     let settled = settle(
-        env, &meta, from, &to, None, false, &evidence, check, &codes, self_check,
+        env, occurrence, &meta, from, &to, None, false, &evidence, check, &codes, self_check,
     )
     .and_then(|report| pass.keep(&mut to, env).map(|()| report));
     match settled {
@@ -416,6 +457,7 @@ fn guard_input<S: Subject>(
 )]
 fn run_checked<S, P, C>(
     env: &mut Env,
+    occurrence: u32,
     pass: &mut P,
     meta: &PassMeta,
     subject: &mut S,
@@ -432,7 +474,7 @@ where
     let evidence = pass.run(subject, env)?;
     let touched = subject.touched(before);
     settle(
-        env, meta, before, subject, touched, true, &evidence, check, codes, self_check,
+        env, occurrence, meta, before, subject, touched, true, &evidence, check, codes, self_check,
     )
 }
 
@@ -447,6 +489,7 @@ where
 )]
 fn settle<S, T, E, C>(
     env: &mut Env,
+    occurrence: u32,
     meta: &PassMeta,
     before: &S,
     after: &T,
@@ -522,7 +565,7 @@ where
     record(
         env,
         codes.metric_prefix,
-        name,
+        &pass_key(name, occurrence),
         before,
         after,
         patterns,
@@ -574,6 +617,14 @@ fn mismatch_diag(code: &Code, pass: &str, m: &Mismatch) -> Diagnostic {
         "before": m.before,
         "after": m.after,
     }))
+}
+
+/// The name of a pass in the metric keys: the first occurrence keeps the id, the k-th adds `.k`.
+fn pass_key(pass: &str, occurrence: u32) -> String {
+    match occurrence {
+        0 => pass.to_owned(),
+        k => format!("{pass}.{k}"),
+    }
 }
 
 fn record<S: Subject, T: Subject>(

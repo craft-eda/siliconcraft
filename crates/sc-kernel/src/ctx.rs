@@ -130,7 +130,7 @@ pub struct Env {
     /// The passes of the `pipeline` key of the step, checked; `None` for a step that runs the
     /// default pipeline of its command.
     pub pipeline: Option<Arc<PipelinePlan>>,
-    /// The knob values handed to passes with options ([`Env::pass_knobs`]), which record the
+    /// The knob values handed to passes with options ([`Env::pass_knobs_at`]), which record the
     /// options that were read.
     pub pass_knobs: Vec<(String, KnobValues)>,
     /// The run seed.
@@ -173,16 +173,43 @@ impl Env {
         }
     }
 
-    /// The knob values pass `pass` reads: the step's values with the options of the pass in the
-    /// pipeline of the step. A step without a pipeline gives the step's values. An option that
-    /// the pass does not read is found by [`Env::unread_option`] at the end of the step.
-    pub fn pass_knobs(&mut self, pass: &str) -> KnobValues {
-        let Some(plan) = self.pipeline.clone() else {
-            return self.knobs.clone();
-        };
-        let values = plan.values_of(pass, &self.knobs);
-        self.pass_knobs.push((pass.to_owned(), values.clone()));
-        values
+    /// The passes the command runs in this step: those of the step's pipeline, or `default`
+    /// (whose entries may carry options).
+    #[must_use]
+    pub fn pipeline_plan_or(&self, default: PipelinePlan) -> PipelinePlan {
+        match &self.pipeline {
+            Some(p) => (**p).clone(),
+            None => default,
+        }
+    }
+
+    /// The knob values the pass at position `i` of `plan` reads, and its occurrence (0 for the
+    /// first entry of its name, `PipelinePlan::occurrence`): the step's values, under the options
+    /// of that entry (the plan is the step's pipeline or the default one of the command). The
+    /// default options of the entry are the lowest layer: a value of the flow, the step or
+    /// `--set` wins over one, and one is not given. Options bind by position: a pass named twice
+    /// reads its own. The caller hands the occurrence to `run_pass_at` and
+    /// `Live::phase_nth`; nothing of it stays in the environment. An option that the pass does
+    /// not read is found by [`Env::unread_option`] at the end of the step.
+    pub fn pass_knobs_at(&mut self, plan: &PipelinePlan, i: usize) -> (KnobValues, u32) {
+        let values = plan.values_at(i, &self.knobs);
+        if let Some(p) = plan.passes.get(i) {
+            self.pass_knobs.push((p.name.clone(), values.clone()));
+        }
+        (values, plan.occurrence(i))
+    }
+
+    /// [`Env::pass_knobs_at`] for the first entry that names `pass`, for a pass that is not
+    /// repeatable. A plan without the pass gives the step's values.
+    pub fn pass_knobs_of(&mut self, plan: &PipelinePlan, pass: &str) -> KnobValues {
+        debug_assert!(
+            plan.passes.iter().filter(|p| p.name == pass).count() <= 1,
+            "pass `{pass}` is named more than once: read each occurrence with `pass_knobs_at`"
+        );
+        match plan.position(pass) {
+            Some(i) => self.pass_knobs_at(plan, i).0,
+            None => self.knobs.clone(),
+        }
     }
 
     /// The first option of a pass in the pipeline that its pass did not read: the pass and the

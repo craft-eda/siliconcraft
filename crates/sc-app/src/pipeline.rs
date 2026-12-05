@@ -51,24 +51,36 @@ fn left_out_by_default(command: &str, name: &str, params: &serde_json::Value) ->
 }
 
 /// The canonical text of the default pipeline of `command` for the `params` of its step: the
-/// passes in order, no options, one segment for each run of passes on one IR.
+/// passes in order with the options of the default pipeline, one segment for each run of passes on one IR.
 pub(crate) fn default_text(command: &str, params: &serde_json::Value) -> Option<String> {
-    let host: Vec<&'static PassMeta> = hosted(command)?
-        .into_iter()
-        .filter(|m| !left_out_by_default(command, m.name, params))
+    hosted(command)?;
+    // Each entry with the options its pipeline gives it.
+    let host: Vec<(&'static PassMeta, Vec<(String, KnobValue)>)> = pipelines()
+        .filter(|p| p.command == command)
+        .flat_map(|p| {
+            p.passes.iter().enumerate().map(move |(i, m)| {
+                let options = p
+                    .default_specs(i)
+                    .into_iter()
+                    .map(|(n, v)| (n.to_owned(), v))
+                    .collect();
+                (m, options)
+            })
+        })
+        .filter(|(m, _)| !left_out_by_default(command, m.name, params))
         .collect();
-    let spec = |p: &PassMeta| {
+    let spec = |p: &PassMeta, options: &[(String, KnobValue)]| {
         Item::Pass(sc_pass::PassSpec {
             name: p.name.to_owned(),
-            options: Vec::new(),
+            options: options.to_vec(),
             column: 0,
         })
     };
     let mut segments: Vec<(IrKind, Vec<Item>)> = Vec::new();
-    for p in &host {
+    for (p, options) in &host {
         match segments.last_mut() {
-            Some((ir, items)) if *ir == p.ir => items.push(spec(p)),
-            _ => segments.push((p.ir, vec![spec(p)])),
+            Some((ir, items)) if *ir == p.ir => items.push(spec(p, options)),
+            _ => segments.push((p.ir, vec![spec(p, options)])),
         }
     }
     let mut segments = segments.into_iter();
@@ -211,14 +223,10 @@ pub(crate) fn check(
         }
         at = segment.last().map_or(anchor, |m| m.ir_after());
     }
+    if let Some(d) = check_twice(step, &metas) {
+        return Err(d);
+    }
     for (i, m) in metas.iter().enumerate() {
-        if metas[..i].iter().any(|o| o.name == m.name) {
-            return Err(err(
-                codes::PIPELINE_TWICE,
-                step,
-                format!("pipeline of step `{step}` names pass `{}` twice", m.name),
-            ));
-        }
         for a in m.after {
             if metas[i + 1..].iter().any(|o| o.name == *a) {
                 return Err(err(
@@ -418,27 +426,10 @@ impl Checked {
         out
     }
 
-    /// The plan a command runs: the passes in order with the checked options by knob name.
+    /// The plan a command runs: the passes in order with the checked options by knob name. The
+    /// options of an entry are those written on it, so a pass named twice has two entries.
     pub(crate) fn plan(&self) -> PipelinePlan {
-        let mut passes = Vec::new();
-        for (m, p) in self.metas.iter().zip(self.pipeline.passes()) {
-            let mut options: Vec<(String, KnobValue)> = p
-                .options
-                .iter()
-                .filter_map(|(name, v)| {
-                    m.options
-                        .iter()
-                        .find(|(o, _)| o == name)
-                        .map(|(_, knob)| ((*knob).to_owned(), v.clone()))
-                })
-                .collect();
-            options.sort_by(|a, b| a.0.cmp(&b.0));
-            passes.push(PassPlan {
-                name: m.name.to_owned(),
-                options,
-            });
-        }
-        PipelinePlan { passes }
+        plan_of(&self.metas, &self.pipeline.passes())
     }
 
     /// True when the command runs its passes in stages with steps between them (`synthesize`).
@@ -541,6 +532,34 @@ impl Checked {
         }
         Ok(())
     }
+}
+
+/// The plan of passes `metas` with the options written on each entry, by position: entry `i`
+/// carries the options of `specs[i]` as knobs (the pass option table), sorted by knob name.
+pub(crate) fn plan_of(metas: &[&'static PassMeta], specs: &[&sc_pass::PassSpec]) -> PipelinePlan {
+    let mut passes = Vec::new();
+    for (m, p) in metas.iter().zip(specs) {
+        let options = m.knob_options(p.options.iter().map(|(n, v)| (n.as_str(), v.clone())));
+        passes.push(PassPlan {
+            name: m.name.to_owned(),
+            options,
+            defaults: Vec::new(),
+        });
+    }
+    PipelinePlan { passes }
+}
+
+/// `APP0118` when a pass that is not repeatable is named twice.
+fn check_twice(step: &str, metas: &[&'static PassMeta]) -> Option<Diagnostic> {
+    metas.iter().enumerate().find_map(|(i, m)| {
+        (!m.repeatable && metas[..i].iter().any(|o| o.name == m.name)).then(|| {
+            err(
+                codes::PIPELINE_TWICE,
+                step,
+                format!("pipeline of step `{step}` names pass `{}` twice", m.name),
+            )
+        })
+    })
 }
 
 #[cfg(test)]

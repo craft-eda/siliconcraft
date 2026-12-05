@@ -439,17 +439,13 @@ impl Command<Ctx> for LowerCmd {
         // skipped when the Word IR holds no `memory`, `sroa` is skipped when the Word IR
         // holds no value of array type, `expand_array_get` when it holds no `array_get`), and the
         // records of the expansion go to the extension with the Bit IR.
-        let plan = ctx.env.pipeline_plan(&[
-            MemoryMap::META.name,
-            Sroa::META.name,
-            ExpandArrayGet::META.name,
-            ExpandShiftx::META.name,
-            Lower::META.name,
-        ]);
+        let plan = ctx
+            .env
+            .pipeline_plan_or(crate::pipelines::LOWER.default_plan());
         let mut records: Vec<UndefRecord> = Vec::new();
         let mut expanded: Option<WordIr> = None;
         if plan.has(MemoryMap::META.name) {
-            let knobs = ctx.env.pass_knobs(MemoryMap::META.name);
+            let knobs = ctx.env.pass_knobs_of(&plan, MemoryMap::META.name);
             let mut map = MemoryMap::from_knobs(&knobs)?;
             let check = MemoryMapRefinement::default();
             let mut subject = WordSubject {
@@ -472,7 +468,7 @@ impl Command<Ctx> for LowerCmd {
             }
         }
         if plan.has(Sroa::META.name) {
-            let knobs = ctx.env.pass_knobs(Sroa::META.name);
+            let knobs = ctx.env.pass_knobs_of(&plan, Sroa::META.name);
             let mut split = Sroa::from_knobs(&knobs)?;
             let check = SroaRefinement::default();
             let mut subject = WordSubject {
@@ -495,7 +491,7 @@ impl Command<Ctx> for LowerCmd {
             }
         }
         if plan.has(ExpandArrayGet::META.name) {
-            let knobs = ctx.env.pass_knobs(ExpandArrayGet::META.name);
+            let knobs = ctx.env.pass_knobs_of(&plan, ExpandArrayGet::META.name);
             let mut expand = ExpandArrayGet::from_knobs(&knobs)?;
             let check = ExpandRefinement::default();
             let mut subject = WordSubject {
@@ -513,7 +509,7 @@ impl Command<Ctx> for LowerCmd {
             }
         }
         if plan.has(ExpandShiftx::META.name) {
-            let knobs = ctx.env.pass_knobs(ExpandShiftx::META.name);
+            let knobs = ctx.env.pass_knobs_of(&plan, ExpandShiftx::META.name);
             let mut expand = ExpandShiftx::from_knobs(&knobs)?;
             let check = ExpandRefinement::default();
             let mut subject = WordSubject {

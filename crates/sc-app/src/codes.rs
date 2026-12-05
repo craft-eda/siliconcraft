@@ -171,6 +171,10 @@ pub(crate) const PASS_GATE: Code = Code::error("APP0054");
 pub(crate) const COMMAND_OWNER: Code = Code::error("APP0055");
 /// A pass declares an input kind that is no op kind of its IR.
 pub(crate) const PASS_INPUT_KIND: Code = Code::error("APP0057");
+/// A default pipeline gives options to an entry that is not in it.
+pub(crate) const PASS_DEFAULT_AT: Code = Code::error("APP0058");
+/// A default pipeline gives an entry an option its pass does not have.
+pub(crate) const PASS_DEFAULT_OPTION: Code = Code::error("APP0059");
 /// A pass id is the name of an anchor or of a unit kind.
 pub(crate) const PASS_ID_RESERVED: Code = Code::error("APP0053");
 
@@ -849,6 +853,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`PassMeta::input_kinds` lists the op kinds that a pass needs in its subject, and the runner skips the pass when the subject holds none of them. A name that is no op kind of the IR of the pass would never match, so the pass would be skipped or run by accident; only the Word IR has op kinds to name, so a pass on another IR declares none. The message names the command, the pass and the kind. Severity: error.",
     },
     CodeInfo {
+        code: PASS_DEFAULT_AT,
+        summary: "a default pipeline gives options to an entry that is not in it",
+        explanation: "`HostedPipeline::defaults` names an entry of the default pipeline by its position in `passes`, and the position is past the end of the list. The declaration is code, not a user option, so this is a bug of the command crate. The message names the command or stage, the position and the number of passes. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_DEFAULT_OPTION,
+        summary: "a default pipeline gives an entry an option its pass does not have",
+        explanation: "`HostedPipeline::defaults` lists an option name that the option table of the pass of that entry does not hold, so the default could not be applied. The declaration is code, not a user option (a user option is `APP0116`), so this is a bug of the command crate. The message names the command or stage, the pass and the option. Severity: error.",
+    },
+    CodeInfo {
         code: COMMAND_OWNER,
         summary: "a command is registered by sc-app itself",
         explanation: "The registry stamps each command with the crate whose entry registered it. `sc-app` registers only `db.migrate` and the `pass.<ir>` commands itself; every other command belongs to a command crate. The message names the command. Severity: error.",
@@ -906,7 +920,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PIPELINE_TWICE,
         summary: "a pipeline names a pass twice",
-        explanation: "Each pass runs at most once in a pipeline, because its metrics carry its name. The message names the pass. Severity: error.",
+        explanation: "A pass runs at most once in a pipeline unless its meta says it is repeatable (`PassMeta::repeatable`), because its metrics and phases carry its name; the occurrences of a repeatable pass are numbered. The message names the pass. Severity: error.",
     },
     CodeInfo {
         code: PIPELINE_AFTER,
@@ -1436,7 +1450,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PASS_ID_TWICE,
         summary: "a pass is in a pipeline twice",
-        explanation: "Two passes of the default pipeline of a command have one id, so their metrics would collide. The message names the command and the id. Severity: error.",
+        explanation: "Two passes of the default pipeline of a command have one id and the pass is not repeatable (`PassMeta::repeatable`), so their metrics would collide. The message names the command and the id. Severity: error.",
     },
     CodeInfo {
         code: PASS_AFTER,

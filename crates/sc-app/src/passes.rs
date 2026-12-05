@@ -72,6 +72,44 @@ fn err(code: Code, message: String) -> Option<Diagnostic> {
     Some(Diagnostic::new(code, message))
 }
 
+/// Checks the options of the default pipeline: each one sits on an entry, is an option of its
+/// pass (`APP0058`, `APP0059`) and its value fits the knob it sets (`API0004`).
+pub(crate) fn check_defaults(
+    p: &HostedPipeline,
+    knobs: &BTreeMap<String, KnobDef>,
+) -> Option<Diagnostic> {
+    let label = label(p);
+    for d in p.defaults {
+        let Some(meta) = p.passes.get(d.at) else {
+            return err(
+                codes::PASS_DEFAULT_AT,
+                format!(
+                    "default pipeline of {label} gives options to entry {}, but it has {} passes",
+                    d.at,
+                    p.passes.len()
+                ),
+            );
+        };
+        for (name, value) in d.options {
+            let Some((_, knob)) = meta.options.iter().find(|(o, _)| o == name) else {
+                return err(
+                    codes::PASS_DEFAULT_OPTION,
+                    format!(
+                        "default pipeline of {label}: pass `{}` has no option `{name}`",
+                        meta.name
+                    ),
+                );
+            };
+            if let Some(def) = knobs.get(*knob)
+                && let Err(e) = def.check(&value.knob())
+            {
+                return Some(e);
+            }
+        }
+    }
+    None
+}
+
 /// Checks one pipeline against the meta of its command and the knob registry. The first
 /// problem found.
 #[allow(
@@ -235,7 +273,7 @@ fn check_id(id: &str, i: usize, passes: &[PassMeta]) -> Option<Diagnostic> {
             ),
         );
     }
-    if passes[..i].iter().any(|p| p.name == name) {
+    if !pass.repeatable && passes[..i].iter().any(|p| p.name == name) {
         return err(
             codes::PASS_ID_TWICE,
             format!("command `{id}` runs pass `{name}` twice"),
@@ -663,5 +701,62 @@ mod tests {
         )
         .unwrap();
         assert_eq!(d.code().as_str(), "APP0039");
+    }
+
+    fn with_defaults(defaults: &'static [sc_pass::PassDefault]) -> HostedPipeline {
+        HostedPipeline {
+            command: "synthesize",
+            stage: "clock_gating",
+            meta: None,
+            passes: &[ClockGating::META],
+            subject: runner_codes,
+            defaults,
+        }
+    }
+
+    #[test]
+    fn an_option_of_a_default_entry_must_be_an_option_of_its_pass_and_fit_its_knob() {
+        use sc_pass::{DefaultValue, PassDefault};
+        let table = knob_table(&registry());
+        let ok = with_defaults(&[PassDefault {
+            at: 0,
+            options: &[("min_width", DefaultValue::Int(4))],
+        }]);
+        assert!(check_defaults(&ok, &table).is_none());
+        assert_eq!(
+            ok.default_plan().passes[0].defaults,
+            vec![(
+                "synth.clock_gating.min_width".to_owned(),
+                sc_api::knob::KnobValue::Int(4)
+            )]
+        );
+        let unknown = with_defaults(&[PassDefault {
+            at: 0,
+            options: &[("nope", DefaultValue::Int(4))],
+        }]);
+        let d = check_defaults(&unknown, &table).unwrap();
+        assert_eq!(d.code().as_str(), "APP0059");
+        assert_eq!(
+            d.message,
+            "default pipeline of synthesize stage clock_gating: pass `clock_gating` has no option `nope`"
+        );
+        let bad = with_defaults(&[PassDefault {
+            at: 0,
+            options: &[("min_width", DefaultValue::Str("x"))],
+        }]);
+        assert_eq!(
+            check_defaults(&bad, &table).unwrap().code().as_str(),
+            "API0004"
+        );
+        let off = with_defaults(&[PassDefault {
+            at: 3,
+            options: &[],
+        }]);
+        let d = check_defaults(&off, &table).unwrap();
+        assert_eq!(d.code().as_str(), "APP0058");
+        assert_eq!(
+            d.message,
+            "default pipeline of synthesize stage clock_gating gives options to entry 3, but it has 1 passes"
+        );
     }
 }

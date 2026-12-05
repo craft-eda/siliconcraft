@@ -229,6 +229,42 @@ impl Live {
     /// In debug builds, if `name` is in neither phase list of the handle and not one of
     /// [`SESSION_PHASES`].
     pub fn phase_total(&self, name: &'static str, total: u64) -> PhaseGuard {
+        self.open_phase(name, name, total)
+    }
+
+    /// Opens the phase `name` of the pass occurrence `k` ([`Live::phase`] for the first, 0):
+    /// the phase of the k-th occurrence is called `<name>.<k>`, so two occurrences of one pass
+    /// in a pipeline make two phase entries. `name` is the phase the command declares. The
+    /// numbered names are made once for each pair and kept (a pipeline names a pass a bounded
+    /// number of times).
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, if `name` is in neither phase list of the handle and not one of
+    /// [`SESSION_PHASES`].
+    pub fn phase_nth(&self, name: &'static str, k: u32) -> PhaseGuard {
+        static NAMES: Mutex<Vec<(&'static str, u32, &'static str)>> = Mutex::new(Vec::new());
+        if k == 0 {
+            return self.phase(name);
+        }
+        let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = names
+            .iter()
+            .find(|(n, i, _)| *n == name && *i == k)
+            .map(|(_, _, f)| *f);
+        let full = if let Some(f) = found {
+            f
+        } else {
+            let f: &'static str = Box::leak(format!("{name}.{k}").into_boxed_str());
+            names.push((name, k, f));
+            f
+        };
+        drop(names);
+        self.open_phase(full, name, 0)
+    }
+
+    /// Opens the span of the phase called `name`, whose declared name is `declared`.
+    fn open_phase(&self, name: &'static str, declared: &'static str, total: u64) -> PhaseGuard {
         let Some(inner) = &self.inner else {
             return PhaseGuard {
                 live: None,
@@ -237,16 +273,16 @@ impl Live {
             };
         };
         debug_assert!(
-            inner.phases.contains(&name)
-                || inner.optional.contains(&name)
-                || SESSION_PHASES.contains(&name),
-            "phase `{name}` is not listed in the meta of the command of step `{}`",
+            inner.phases.contains(&declared)
+                || inner.optional.contains(&declared)
+                || SESSION_PHASES.contains(&declared),
+            "phase `{declared}` is not listed in the meta of the command of step `{}`",
             inner.step
         );
         let unit = inner
             .units
             .iter()
-            .find(|(n, _)| *n == name)
+            .find(|(n, _)| *n == declared)
             .map_or("", |u| u.1);
         let span = tracing::info_span!(
             target: "sc::run",
@@ -704,6 +740,23 @@ mod tests {
         assert_eq!(p[0].get("name"), Some(&Val::S("a".into())));
         assert_eq!(p[0].get("total"), Some(&Val::U(5)));
         assert_eq!(p[0].get("unit"), Some(&Val::S(String::new())));
+    }
+
+    #[test]
+    fn the_phases_of_two_occurrences_of_a_pass_have_two_names() {
+        let r = record(|| {
+            let l = handle();
+            drop(l.phase_nth("a", 0));
+            drop(l.phase_nth("a", 1));
+            drop(l.phase_nth("a", 2));
+            drop(l.phase_nth("a", 1));
+        });
+        let names: Vec<Val> = spans(&r, "phase")
+            .iter()
+            .map(|p| p.get("name").unwrap().clone())
+            .collect();
+        let s = |x: &str| Val::S(x.into());
+        assert_eq!(names, vec![s("a"), s("a.1"), s("a.2"), s("a.1")]);
     }
 
     #[test]

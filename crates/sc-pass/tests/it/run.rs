@@ -10,7 +10,7 @@ use sc_api::knob::{KnobValue, KnobValues};
 use sc_kernel::{Env, Job};
 use sc_pass::{
     Check, CheckKind, IrKind, Mismatch, OutputBy, Pass, PassMeta, SelfCheck, Subject, SubjectCodes,
-    Transition, run_pass, run_transition,
+    Transition, run_pass, run_pass_at, run_transition,
 };
 
 const TST0001: Code = Code::error("TST0001");
@@ -821,4 +821,185 @@ fn a_pass_with_no_input_kinds_always_runs() {
     let r = run_pass(&mut env, &mut pass, &mut toy, &SameValue::new(1)).unwrap();
     assert!(!r.skipped);
     assert!(pass.ran.get());
+}
+
+fn entry(options: &[(&str, KnobValue)]) -> sc_api::pipeline::PassPlan {
+    sc_api::pipeline::PassPlan {
+        name: "toy".into(),
+        options: options
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect(),
+        defaults: Vec::new(),
+    }
+}
+
+#[test]
+fn options_bind_to_the_occurrence_they_are_written_on() {
+    let mut env = env();
+    env.knobs.insert("a.b".into(), KnobValue::Int(1));
+    let plan = sc_api::pipeline::PipelinePlan {
+        passes: vec![entry(&[]), entry(&[("a.b", KnobValue::Int(2))])],
+    };
+    let (first, k0) = env.pass_knobs_at(&plan, 0);
+    assert_eq!(first.get("a.b"), Some(&KnobValue::Int(1)));
+    assert!(!first.is_given("a.b"));
+    let (second, k1) = env.pass_knobs_at(&plan, 1);
+    assert_eq!((k0, k1), (0, 1));
+    // Only the second entry has an option, so only it can leave one unread.
+    assert_eq!(
+        env.unread_option(),
+        Some(("toy".to_owned(), "a.b".to_owned()))
+    );
+    assert_eq!(second.get("a.b"), Some(&KnobValue::Int(2)));
+    assert!(second.is_given("a.b"));
+    assert_eq!(env.unread_option(), None);
+}
+
+/// The metric names the events of `env` hold.
+fn metric_names(env: &mut Env) -> Vec<String> {
+    env.events
+        .take_sorted()
+        .1
+        .into_iter()
+        .map(|m| m.name)
+        .collect()
+}
+
+#[test]
+fn two_occurrences_write_two_sets_of_metric_keys_and_the_first_keeps_its_own() {
+    let mut env = env();
+    let plan = sc_api::pipeline::PipelinePlan {
+        passes: vec![entry(&[]), entry(&[])],
+    };
+    let mut toy = good();
+    for i in 0..2 {
+        let (_, k) = env.pass_knobs_at(&plan, i);
+        run_pass_at(
+            &mut env,
+            k,
+            &mut SetTo::new(4),
+            &mut toy,
+            &SameValue::new(1),
+        )
+        .unwrap();
+    }
+    let names = metric_names(&mut env);
+    assert!(
+        names.contains(&"toy.toy.work".to_owned()) && names.contains(&"toy.toy.1.work".to_owned()),
+        "{names:?}"
+    );
+    assert_eq!(names.len(), 8, "{names:?}");
+    let mut sorted = names.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), 8, "a key is written twice: {names:?}");
+}
+
+#[test]
+fn an_entry_that_does_not_run_leaves_nothing_for_the_next_pass() {
+    let mut env = env();
+    let plan = sc_api::pipeline::PipelinePlan {
+        passes: vec![entry(&[]), entry(&[]), entry(&[])],
+    };
+    let mut toy = Toy {
+        value: -3,
+        valid: true,
+    };
+    // Entry 1 is a second occurrence whose pass the runner skips (no `pos` kind in the subject).
+    let (_, k) = env.pass_knobs_at(&plan, 1);
+    assert_eq!(k, 1);
+    let r = run_pass_at(
+        &mut env,
+        k,
+        &mut NeedsPositive(SetTo::new(4)),
+        &mut toy,
+        &SameValue::new(1),
+    )
+    .unwrap();
+    assert!(r.skipped);
+    // Entry 2 is not read at all (a stage that is off), and the next pass of another command part
+    // runs as the first occurrence: its keys carry no number.
+    run_pass(&mut env, &mut SetTo::new(-3), &mut toy, &SameValue::new(1)).unwrap();
+    let names = metric_names(&mut env);
+    assert!(
+        names
+            .iter()
+            .all(|n| n.starts_with("toy.toy.") && !n.starts_with("toy.toy.1.")),
+        "{names:?}"
+    );
+    assert!(names.contains(&"toy.toy.work".to_owned()), "{names:?}");
+}
+
+const REPEATED: PassMeta = PassMeta::new("toy", "a toy pass", IrKind::Bit)
+    .with_options(&[("zeros", "a.b")])
+    .with_repeatable();
+
+static DEFAULTS: sc_pass::HostedPipeline = sc_pass::HostedPipeline {
+    command: "t",
+    stage: "",
+    meta: None,
+    passes: &[REPEATED, REPEATED],
+    subject: Toy::codes,
+    defaults: &[sc_pass::PassDefault {
+        at: 1,
+        options: &[("zeros", sc_pass::DefaultValue::Bool(true))],
+    }],
+};
+
+#[test]
+fn an_entry_of_a_default_pipeline_carries_its_options_as_the_lowest_layer() {
+    assert!(REPEATED.repeatable && !SetTo::new(1).meta().repeatable);
+    let plan = DEFAULTS.default_plan();
+    assert_eq!(plan.passes[0].defaults, vec![]);
+    assert_eq!(
+        plan.passes[1].defaults,
+        vec![("a.b".to_owned(), KnobValue::Bool(true))]
+    );
+    assert_eq!(plan.passes[1].options, vec![]);
+    // A step without a pipeline runs the default plan; a value of no table gives way to it.
+    let mut env = env();
+    env.knobs.insert("a.b".into(), KnobValue::Bool(false));
+    let plan = env.pipeline_plan_or(plan);
+    let (first, _) = env.pass_knobs_at(&plan, 0);
+    assert_eq!(first.get("a.b"), Some(&KnobValue::Bool(false)));
+    let (second, _) = env.pass_knobs_at(&plan, 1);
+    assert_eq!(second.get("a.b"), Some(&KnobValue::Bool(true)));
+    // It is not given, so the pass that does not read it raises nothing.
+    assert!(!second.is_given("a.b"));
+    assert_eq!(env.unread_option(), None);
+}
+
+#[test]
+fn a_value_of_the_flow_the_step_or_set_wins_over_a_default_option() {
+    let mut env = env();
+    env.knobs.insert("a.b".into(), KnobValue::Bool(false));
+    env.knobs.mark_given("a.b");
+    let plan = DEFAULTS.default_plan();
+    let (second, _) = env.pass_knobs_at(&plan, 1);
+    assert_eq!(second.get("a.b"), Some(&KnobValue::Bool(false)));
+    assert!(second.is_given("a.b"));
+}
+
+#[test]
+fn a_skipped_entry_with_a_default_option_raises_nothing() {
+    let mut env = env();
+    let plan = DEFAULTS.default_plan();
+    let mut toy = Toy {
+        value: -3,
+        valid: true,
+    };
+    // The default option is on entry 1; the runner skips the pass and nothing reads it.
+    let (_, k) = env.pass_knobs_at(&plan, 1);
+    let r = run_pass_at(
+        &mut env,
+        k,
+        &mut NeedsPositive(SetTo::new(4)),
+        &mut toy,
+        &SameValue::new(1),
+    )
+    .unwrap();
+    assert!(r.skipped);
+    assert_eq!(env.unread_option(), None);
+    assert_eq!(metric_names(&mut env), Vec::<String>::new());
 }

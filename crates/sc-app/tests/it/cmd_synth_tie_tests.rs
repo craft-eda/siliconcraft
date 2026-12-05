@@ -395,6 +395,7 @@ fn plan(options: &[(&str, KnobValue)]) -> std::sync::Arc<sc_api::pipeline::Pipel
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), v.clone()))
                 .collect(),
+            defaults: Vec::new(),
         }],
     })
 }

@@ -158,6 +158,7 @@ fn plan(options: &[(&str, KnobValue)]) -> Arc<sc_api::pipeline::PipelinePlan> {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), v.clone()))
                 .collect(),
+            defaults: Vec::new(),
         }],
     })
 }

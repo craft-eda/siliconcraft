@@ -130,6 +130,10 @@ pub struct PassMeta {
     /// pass always runs. Otherwise the runner skips the pass, with no run, no metric and no
     /// event, when the subject holds none of them ([`crate::Subject::holds_kinds`]).
     pub input_kinds: &'static [&'static str],
+    /// A pipeline may name the pass more than once, each occurrence with its own options. Its
+    /// metric keys and phases carry the occurrence (`<pass>` for the first, `<pass>.<k>` for the
+    /// k-th). Any other pass named twice is `APP0118`.
+    pub repeatable: bool,
 }
 
 impl PassMeta {
@@ -157,6 +161,7 @@ impl PassMeta {
             units: Units::Whole,
             charges_own_work: false,
             input_kinds: &[],
+            repeatable: false,
         }
     }
 
@@ -267,6 +272,13 @@ impl PassMeta {
         self
     }
 
+    /// Marks the pass as one that a pipeline may name more than once.
+    #[must_use]
+    pub const fn with_repeatable(mut self) -> Self {
+        self.repeatable = true;
+        self
+    }
+
     /// The kinds of op the pass needs; the runner skips it when the subject holds none.
     #[must_use]
     pub const fn with_input_kinds(mut self, kinds: &'static [&'static str]) -> Self {
@@ -310,4 +322,97 @@ pub struct HostedPipeline {
     pub passes: &'static [PassMeta],
     /// The codes the runner raises for the subjects of the passes.
     pub subject: fn() -> crate::run::SubjectCodes,
+    /// The options of the default pipeline, by position in `passes`: an entry that is not
+    /// listed has none. Each option is one of the pass (`PassMeta::options`).
+    pub defaults: &'static [PassDefault],
+}
+
+/// The options one entry of a default pipeline carries.
+#[derive(Debug, Clone, Copy)]
+pub struct PassDefault {
+    /// The position of the entry in `HostedPipeline::passes`.
+    pub at: usize,
+    /// The option name and its value.
+    pub options: &'static [(&'static str, DefaultValue)],
+}
+
+/// The value of an option in a default pipeline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DefaultValue {
+    /// A boolean.
+    Bool(bool),
+    /// An integer.
+    Int(i64),
+    /// A string (one choice of a choice knob).
+    Str(&'static str),
+}
+
+impl DefaultValue {
+    /// The knob value.
+    #[must_use]
+    pub fn knob(self) -> sc_api::knob::KnobValue {
+        match self {
+            DefaultValue::Bool(b) => sc_api::knob::KnobValue::Bool(b),
+            DefaultValue::Int(i) => sc_api::knob::KnobValue::Int(i),
+            DefaultValue::Str(s) => sc_api::knob::KnobValue::Str(s.to_owned()),
+        }
+    }
+}
+
+impl PassMeta {
+    /// The options as the knobs they set: each option name through the option table of the
+    /// pass, sorted by knob name. A name the pass has no option for is left out (the registry
+    /// refuses it). The one mapping of a pipeline text and of a default pipeline.
+    #[must_use]
+    pub fn knob_options<'a>(
+        &self,
+        options: impl IntoIterator<Item = (&'a str, sc_api::knob::KnobValue)>,
+    ) -> Vec<(String, sc_api::knob::KnobValue)> {
+        let mut out: Vec<(String, sc_api::knob::KnobValue)> = options
+            .into_iter()
+            .filter_map(|(name, v)| {
+                self.options
+                    .iter()
+                    .find(|(o, _)| *o == name)
+                    .map(|(_, knob)| ((*knob).to_owned(), v))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+}
+
+impl HostedPipeline {
+    /// The default options of entry `i` by option name and value, in name order.
+    #[must_use]
+    pub fn default_specs(&self, i: usize) -> Vec<(&'static str, sc_api::knob::KnobValue)> {
+        let mut out: Vec<(&'static str, sc_api::knob::KnobValue)> = self
+            .defaults
+            .iter()
+            .filter(|d| d.at == i)
+            .flat_map(|d| d.options.iter())
+            .map(|(name, v)| (*name, v.knob()))
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(b.0));
+        out
+    }
+
+    /// The default pipeline as a plan: the passes in order, each with its default options as
+    /// `PassPlan::defaults`, the lowest layer of its knob values: a value of the flow, the step
+    /// or `--set` wins, and a default is not given.
+    #[must_use]
+    pub fn default_plan(&self) -> sc_api::pipeline::PipelinePlan {
+        sc_api::pipeline::PipelinePlan {
+            passes: self
+                .passes
+                .iter()
+                .enumerate()
+                .map(|(i, m)| sc_api::pipeline::PassPlan {
+                    name: m.name.to_owned(),
+                    options: Vec::new(),
+                    defaults: m.knob_options(self.default_specs(i)),
+                })
+                .collect(),
+        }
+    }
 }

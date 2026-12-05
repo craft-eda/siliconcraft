@@ -125,15 +125,14 @@ impl Command<Ctx> for InsertTiesCmd {
         ctx.env.job.check()?;
         // The pipeline of the step may leave the pass out; its options win over the knobs of the
         // step for this pass only.
-        if !ctx
+        let plan = ctx
             .env
-            .pipeline_plan(&[InsertTies::META.name])
-            .has(InsertTies::META.name)
-        {
+            .pipeline_plan_or(crate::pipelines::TIES.default_plan());
+        if !plan.has(InsertTies::META.name) {
             return Ok(TiesInserted::none(netlist_stats(&ctx.db)));
         }
         let mut pass = InsertTies::default();
-        let values = ctx.env.pass_knobs(InsertTies::META.name);
+        let values = ctx.env.pass_knobs_of(&plan, InsertTies::META.name);
         // The database is lent to the subject for the run and the knobs of the step are put
         // back, whatever happens.
         {

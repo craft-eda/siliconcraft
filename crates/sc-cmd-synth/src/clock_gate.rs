@@ -197,7 +197,10 @@ impl Command<Ctx> for ClockGateCmd {
     fn run(&self, ctx: &mut Ctx, _: ClockGateParams) -> Result<ClockGateRun, Diagnostic> {
         ctx.env.job.check()?;
         // The options of the pass in the pipeline of the step win for this pass only.
-        let pass_values = ctx.env.pass_knobs(ClockGating::META.name);
+        let plan = ctx
+            .env
+            .pipeline_plan_or(crate::pipelines::CLOCK_GATING.default_plan());
+        let pass_values = ctx.env.pass_knobs_of(&plan, ClockGating::META.name);
         let knobs = ClockGateKnobs::from_values(&pass_values)?;
         if !knobs.enable {
             ctx.env.emit(Diagnostic::new(

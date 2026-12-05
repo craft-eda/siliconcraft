@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 0, see `xtask/layers.toml`; may use `sc-core`, its same-layer exception. Owns the typed interface shared by the registry and the CLI: `Command` and `CommandMeta` (`command.rs`), diagnostics and `Code` (`diag.rs`), events (`event.rs`), design facts (`fact.rs`), knob definitions and provenance (`knob.rs`, `knob_macro.rs`; `KnobValues::with_options` makes the overlay of a pass option, which records the options that were read), the passes of a step as its command reads them (`pipeline.rs`: `PipelinePlan`, `PassPlan`) and the JSON helpers (`json.rs`).
+Layer 0, see `xtask/layers.toml`; may use `sc-core`, its same-layer exception. Owns the typed interface shared by the registry and the CLI: `Command` and `CommandMeta` (`command.rs`), diagnostics and `Code` (`diag.rs`), events (`event.rs`), design facts (`fact.rs`), knob definitions and provenance (`knob.rs`, `knob_macro.rs`; `KnobValues::with_options` makes the overlay of a pass option, which records the options that were read), the passes of a step as its command reads them (`pipeline.rs`: `PipelinePlan`, `PassPlan`; options bind by position, `values_at(i)`; `occurrence(i)` numbers a repeated pass; `Live::phase_nth` names its phases `<name>.<k>`) and the JSON helpers (`json.rs`).
 
 - Holds no command implementations and no registry table. The table is in `sc-app`.
 - Optional feature `command_line` exposes the pure lexer, two-phase line parsing and schema-backed clap builders in `command_line/`. It is off by default and adds only the existing clap dependency. Command IDs and one resolved descriptor/schema are borrowed; builders own clap data and the returned action owns its values. Catalogs, execution, terminal code and filesystem access stay outside this module.

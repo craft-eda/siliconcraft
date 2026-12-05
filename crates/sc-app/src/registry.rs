@@ -489,7 +489,16 @@ impl Registry {
 
     /// Checks the default pipeline of each command that runs passes against its command.
     fn check_passes(&self) -> Option<Diagnostic> {
-        crate::passes::pipelines().find_map(|p| {
+        self.check_hosted(crate::passes::pipelines())
+    }
+
+    /// [`Registry::check_passes`] over `list`: the pipeline against its command, then its
+    /// default options.
+    fn check_hosted<'a>(
+        &self,
+        mut list: impl Iterator<Item = &'a sc_pass::HostedPipeline>,
+    ) -> Option<Diagnostic> {
+        list.find_map(|p| {
             // A registry built by a test may lack a command; the standard registry has every
             // one (`every_pipeline_agrees_with_its_command`).
             self.commands.get(p.command)?;
@@ -501,6 +510,7 @@ impl Registry {
                 &(p.subject)(),
                 &self.knobs,
             )
+            .or_else(|| crate::passes::check_defaults(p, &self.knobs))
         })
     }
 
@@ -846,6 +856,28 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+
+    #[test]
+    fn the_default_options_of_a_pipeline_are_checked_when_the_registry_is_finished() {
+        use sc_pass::{DefaultValue, PassDefault};
+        let reg =
+            Registry::standard(&sc_cmd_base::BuildId::from_parts("0.0.0", None, false)).unwrap();
+        let real = sc_cmd_synth::PIPELINES
+            .iter()
+            .find(|p| p.stage == "clock_gating")
+            .unwrap();
+        assert!(reg.check_hosted(std::iter::once(real)).is_none());
+        let bad: &'static [PassDefault] = &[PassDefault {
+            at: 0,
+            options: &[("nope", DefaultValue::Int(1))],
+        }];
+        let broken = sc_pass::HostedPipeline {
+            defaults: bad,
+            ..*real
+        };
+        let d = reg.check_hosted(std::iter::once(&broken)).unwrap();
+        assert_eq!(d.code().as_str(), "APP0059");
+    }
 
     #[derive(Deserialize, JsonSchema)]
     struct P {

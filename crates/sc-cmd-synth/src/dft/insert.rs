@@ -130,7 +130,10 @@ impl Command<Ctx> for ScanCmd {
     fn run(&self, ctx: &mut Ctx, ports: ScanParams) -> Result<Inserted, Diagnostic> {
         ctx.env.job.check()?;
         let mut pass = Scan::new(ports);
-        let values = ctx.env.pass_knobs(Scan::META.name);
+        let plan = ctx
+            .env
+            .pipeline_plan_or(crate::pipelines::SCAN.default_plan());
+        let values = ctx.env.pass_knobs_of(&plan, Scan::META.name);
         // The database is lent to the subject for the run and the knobs of the step are put
         // back, whatever happens.
         {

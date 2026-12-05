@@ -331,6 +331,20 @@ impl KnobValues {
         }
     }
 
+    /// A copy with each of `defaults` set unless the name is given (by the flow, the step or
+    /// `--set`), which wins. A default is the lowest layer: it is not marked as given and is not
+    /// watched, so a pass that does not read it raises nothing.
+    #[must_use]
+    pub fn with_defaults(&self, defaults: &[(String, KnobValue)]) -> KnobValues {
+        let mut out = self.clone();
+        for (name, v) in defaults {
+            if !out.given.contains(name) {
+                out.values.insert(name.clone(), v.clone());
+            }
+        }
+        out
+    }
+
     /// A copy with each of `options` set and marked as given, which records whether the pass
     /// that holds the copy read it ([`KnobValues::unread`]). The option of a pass in a pipeline
     /// takes this form: it wins over the step and flow values for that pass only.

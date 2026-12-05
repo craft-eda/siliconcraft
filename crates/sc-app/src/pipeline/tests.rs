@@ -552,3 +552,34 @@ fn the_facts_of_a_step_are_the_walk_over_the_passes_it_names() {
     let after = crate::contract::apply(&reg, &flow.steps[0], rtl);
     assert!(after.is_ok_and(|f| f.contains(Fact::Word)));
 }
+
+const REPEATED: PassMeta = PassMeta::new("p", "a repeatable pass", IrKind::Bit)
+    .with_options(&[("opt", "a.b")])
+    .with_repeatable();
+
+const ONCE: PassMeta = PassMeta::new("p", "a pass", IrKind::Bit).with_options(&[("opt", "a.b")]);
+
+#[test]
+fn options_bind_to_the_pass_they_are_written_on_when_a_repeatable_pass_is_named_twice() {
+    let pipeline = Pipeline::parse("bit(p,p{opt=3})").unwrap();
+    let specs = pipeline.passes();
+    assert_eq!(specs.len(), 2);
+    let plan = plan_of(&[&REPEATED, &REPEATED], &specs);
+    assert_eq!(plan.passes[0].options, vec![]);
+    assert_eq!(
+        plan.passes[1].options,
+        vec![("a.b".to_owned(), KnobValue::Int(3))]
+    );
+    let base = KnobValues::new();
+    assert!(!plan.values_at(0, &base).is_given("a.b"));
+    assert!(plan.values_at(1, &base).is_given("a.b"));
+    assert_eq!((plan.occurrence(0), plan.occurrence(1)), (0, 1));
+}
+
+#[test]
+fn only_a_repeatable_pass_may_be_named_twice() {
+    assert!(check_twice("s", &[&REPEATED, &REPEATED]).is_none());
+    let d = check_twice("s", &[&ONCE, &ONCE]).unwrap();
+    assert_eq!(d.code().as_str(), "APP0118");
+    assert_eq!(d.message, "pipeline of step `s` names pass `p` twice");
+}
