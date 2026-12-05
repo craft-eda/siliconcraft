@@ -1,0 +1,44 @@
+# RUN: netlist(repair_hold{max_rounds=0,wire="steiner",delay_calc="correlate"})
+# MUTATE: hold.zero_rounds_ok
+# EXPECT-DIAG: OPT0067
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.001 1.0
+sdc create_clock -name clk -period 10 [get_ports clk]
+sdc set_input_transition 0.02 [get_ports a]
+sdc set_input_delay -max 0.1 -clock clk [get_ports a]
+sdc set_input_delay -min -0.59 -clock clk [get_ports a]
+sdc set_output_delay 0.1 -clock clk [get_ports z]
+die 0 0 100000 100000
+pin clk 0 10000
+pin a 0 50000
+pin z 100000 50000
+place d 10000 50000
+place f0 40000 50000
+module top (clk, a, z);
+  input clk, a;
+  output z;
+  wire w;
+  wire q0;
+  assign z = 1'b0;
+  sky130_fd_sc_hd__buf_1 d (.A(a), .X(w));
+  sky130_fd_sc_hd__dfxtp_1 f0 (.CLK(clk), .D(w), .Q(q0));
+endmodule

@@ -141,6 +141,25 @@ pub enum RebufferFault {
     /// (`rebuffer.dp_sinks_exclusive`).
     DpSinksExclusive,
 }
+/// A fault of the hold repair (pass `repair_hold`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldFault {
+    /// The buffer of a move is the one of the largest delay, not the smallest delay that covers
+    /// the deficit (`hold.largest_buffer`).
+    LargestBuffer,
+    /// A new buffer is placed at its driver, not at the midpoint of the driver and the sink
+    /// (`hold.driver_placed`).
+    DriverPlaced,
+    /// The setup slack of an endpoint is no limit for the delay of a buffer in front of it
+    /// (`hold.no_setup_room`).
+    NoSetupRoom,
+    /// `max_rounds` of 0 is accepted (`hold.zero_rounds_ok`).
+    ZeroRoundsOk,
+    /// A negative `ripple_ps` is accepted (`hold.negative_ripple_ok`).
+    NegativeRippleOk,
+    /// The rounds stop one round after `max_rounds` (`hold.round_limit_late`).
+    RoundLimitLate,
+}
 
 /// A fault of the order of the phases of the command `optimize`, which is no pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,6 +193,8 @@ pub enum Fault {
     Remove(RemoveFault),
     /// A fault of the pass `rebuffer`.
     Rebuffer(RebufferFault),
+    /// A fault of the hold repair.
+    Hold(HoldFault),
 }
 
 impl From<EditFault> for Fault {
@@ -206,6 +227,11 @@ impl From<RebufferFault> for Fault {
         Fault::Rebuffer(f)
     }
 }
+impl From<HoldFault> for Fault {
+    fn from(f: HoldFault) -> Fault {
+        Fault::Hold(f)
+    }
+}
 impl From<PhaseFault> for Fault {
     fn from(f: PhaseFault) -> Fault {
         Fault::Phase(f)
@@ -219,7 +245,7 @@ impl From<PhaseFault> for Fault {
 #[cfg(feature = "testing")]
 mod bits {
     use super::{
-        DrvFault, EditFault, EngineFault, PhaseFault, RebufferFault, RemoveFault, TreesFault,
+        DrvFault, EditFault, EngineFault, HoldFault, PhaseFault, RebufferFault, RemoveFault, TreesFault,
     };
 
     pub(super) const EDIT: u8 = 0;
@@ -228,9 +254,11 @@ mod bits {
     pub(super) const TREES: u8 = DRV + DrvFault::COUNT;
     pub(super) const REMOVE: u8 = TREES + TreesFault::COUNT;
     pub(super) const PHASE: u8 = REMOVE + RemoveFault::COUNT;
+    
     pub(super) const REBUFFER: u8 = PHASE + PhaseFault::COUNT;
+    pub(super) const HOLD: u8 = REBUFFER + RebufferFault::COUNT;
     /// One past the last bit in use.
-    pub(super) const END: u8 = REBUFFER + RebufferFault::COUNT;
+    pub(super) const END: u8 = HOLD + HoldFault::COUNT;
 
     const _: () = assert!(END <= 64, "the faults need more than 64 bits");
 }
@@ -247,6 +275,7 @@ impl Fault {
                 Fault::Remove(f) => bits::REMOVE + f as u8,
                 Fault::Phase(f) => bits::PHASE + f as u8,
                 Fault::Rebuffer(f) => bits::REBUFFER + f as u8,
+                Fault::Hold(f) => bits::HOLD + f as u8,
             }
     }
 }
@@ -358,6 +387,12 @@ pub const MUTATION_NAMES: &[&str] = &[
     "rebuffer.port_no_drive_miscounted",
     "rebuffer.clock_net_taken",
     "rebuffer.dp_sinks_exclusive",
+    "hold.largest_buffer",
+    "hold.driver_placed",
+    "hold.no_setup_room",
+    "hold.zero_rounds_ok",
+    "hold.negative_ripple_ok",
+    "hold.round_limit_late",
 ];
 
 #[cfg(all(test, feature = "testing"))]
@@ -455,4 +490,11 @@ impl PhaseFault {
     /// The number of variants: the last one plus one. A variant added after `ReversePhases` changes
     /// this line.
     const COUNT: u8 = PhaseFault::ReversePhases as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl HoldFault {
+    /// The number of variants: the last one plus one. A variant added after `RoundLimitLate`
+    /// changes this line.
+    const COUNT: u8 = HoldFault::RoundLimitLate as u8 + 1;
 }

@@ -1435,7 +1435,7 @@ need = "Hold buffer insertion"
 reference = "rsz repair_timing -hold"
 status = "in-progress"
 issues = [81, 366]
-note = "`opt.repair_timing` with `mode = \"hold\"` inserts delay buffers in front of the sink pins of hold-violating endpoints, with a setup guard per endpoint."
+note = "The pass `repair_hold` (`pass.run` on a netlist text, and `opt.repair_timing` with `mode = \"hold\"`, which wraps it) inserts delay buffers in front of the sink pins of hold-violating endpoints, with a setup guard per endpoint."
 
 [[capability]]
 guide = "placement/buffering-and-repair#hold-repair"

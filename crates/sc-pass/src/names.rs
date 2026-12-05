@@ -54,6 +54,7 @@ pub const PASS_NAMES: &[&str] = &[
     "buffer_trees",
     "remove_buffers",
     "rebuffer",
+    "repair_hold",
 ];
 
 /// British spellings that no pass name, knob or identifier may contain.

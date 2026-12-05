@@ -20,7 +20,7 @@ use sc_libbuild::netlist_text::NetlistText;
 use sc_lit::{Case, Failure, Outcome};
 use sc_opt::RepairDesign;
 use sc_opt::hooks::{
-    DrvFault, EditFault, EngineFault, Fault, RebufferFault, RemapFault, RemoveFault, TreesFault,
+    DrvFault, EditFault, EngineFault, Fault, RebufferFault, HoldFault, RemapFault, RemoveFault, TreesFault,
     arm, arm_remap,
 };
 use sc_pass::{NoCheck, run_pass};
@@ -118,6 +118,12 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "rebuffer.port_no_drive_miscounted" => RebufferFault::PortNoDriveMiscounted.into(),
         "rebuffer.clock_net_taken" => RebufferFault::ClockNetTaken.into(),
         "rebuffer.dp_sinks_exclusive" => RebufferFault::DpSinksExclusive.into(),
+        "hold.largest_buffer" => HoldFault::LargestBuffer.into(),
+        "hold.driver_placed" => HoldFault::DriverPlaced.into(),
+        "hold.no_setup_room" => HoldFault::NoSetupRoom.into(),
+        "hold.zero_rounds_ok" => HoldFault::ZeroRoundsOk.into(),
+        "hold.negative_ripple_ok" => HoldFault::NegativeRippleOk.into(),
+        "hold.round_limit_late" => HoldFault::RoundLimitLate.into(),
         _ => return Err(bad_request(format!("no fault `{name}`"))),
     })
 }

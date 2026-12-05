@@ -257,6 +257,28 @@ struct Planner<'a> {
     setup0: &'a [(usize, f64)],
     /// The sink pins (by key) whose buffer made an endpoint worse: left alone.
     blocked: &'a BTreeSet<usize>,
+    /// The faults of the planning, taken once on the caller: the plans run on pool threads.
+    faults: PlanFaults,
+}
+
+/// The test faults the planning reads.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlanFaults {
+    largest: bool,
+    driver_placed: bool,
+    no_room: bool,
+}
+
+impl PlanFaults {
+    /// The faults armed on this thread.
+    #[must_use]
+    pub fn current() -> Self {
+        Self {
+            largest: crate::hooks::armed(crate::hooks::HoldFault::LargestBuffer),
+            driver_placed: crate::hooks::armed(crate::hooks::HoldFault::DriverPlaced),
+            no_room: crate::hooks::armed(crate::hooks::HoldFault::NoSetupRoom),
+        }
+    }
 }
 
 fn pin_name(d: &sc_db::Design, p: sc_core::id::PinId) -> String {
@@ -440,6 +462,8 @@ impl Planner<'_> {
         // wire changes the tree and the delay of its other sinks).
         let at = if self.tr.net_sinks(flat) > 1 {
             sink_at
+        } else if self.faults.driver_placed {
+            drv_at
         } else {
             mid(drv_at, sink_at)
         };
@@ -467,7 +491,7 @@ impl Planner<'_> {
         if self.blocked.contains(&(sink_pin.raw() as usize)) {
             return Eval::Left(Left::Setup);
         }
-        let room = self.setup_room(v_end);
+        let room = self.setup_room(v_end).filter(|_| !self.faults.no_room);
         let mut setup_blocked = false;
         let mut best: Option<(&HoldBuf, f64, Claim)> = None;
         let mut covering: Option<(&HoldBuf, f64, Claim)> = None;
@@ -495,7 +519,12 @@ impl Planner<'_> {
                 best = Some((b, dl, cl));
             }
         }
-        if let Some((b, _, cl)) = covering.or(best) {
+        let chosen = if self.faults.largest {
+            best.or(covering)
+        } else {
+            covering.or(best)
+        };
+        if let Some((b, _, cl)) = chosen {
             let plan = BufferPlan {
                 net: Some(net),
                 nets: vec![module],
@@ -1230,7 +1259,7 @@ pub fn body(
         Err(diags) => return Err(fail_in(cx.env, diags, "reading synth.dont_use")),
     };
     let rounds = match p.max_rounds {
-        Some(0) => {
+        Some(0) if !crate::hooks::armed(crate::hooks::HoldFault::ZeroRoundsOk) => {
             return Err(Diagnostic::new(
                 HOLD_BAD_ROUNDS,
                 "`max_rounds` is 0: the hold repair needs at least one round",
@@ -1315,6 +1344,7 @@ pub fn body(
     let mut rows = Rows::new(sc_api::progress::timing_repair_hold_iter(), rounds);
     let stop_code: &'static str;
     let mut area_run = 0.0_f64;
+    let round_late = crate::hooks::armed(crate::hooks::HoldFault::RoundLimitLate);
     let mut round = 0_u32;
     loop {
         round += 1;
@@ -1350,7 +1380,7 @@ pub fn body(
             stop_code = "met";
             break;
         }
-        if round > rounds {
+        if round > rounds + u32::from(round_late) {
             out.stop = Stop::RoundLimit;
             stop_code = "limit";
             cx.env.emit(Diagnostic::new(
@@ -1429,6 +1459,7 @@ pub fn body(
             done_sizing: &done_sizing,
             setup0: &setup0,
             blocked: &blocked,
+            faults: PlanFaults::current(),
         };
         let stages = cx.env.live.phase("stages");
         let evals = try_map(&paths, |_, p| {

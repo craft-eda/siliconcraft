@@ -61,7 +61,7 @@ pub fn read_figures(tr: TimingReady<'_>, margin: f64) -> Result<(Fp, Vec<(usize,
 
 /// `opt.repair_timing.ripple_ps`, refused when negative.
 pub fn check_ripple(v: f64) -> Result<f64, Diagnostic> {
-    if v < 0.0 || v.is_nan() {
+    if (v < 0.0 && !crate::hooks::armed(crate::hooks::HoldFault::NegativeRippleOk)) || v.is_nan() {
         return Err(Diagnostic::new(
             crate::codes::NEGATIVE_RIPPLE,
             format!("`opt.repair_timing.ripple_ps` is {v}: give 0 or more"),

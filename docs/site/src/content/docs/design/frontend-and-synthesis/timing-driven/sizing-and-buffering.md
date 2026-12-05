@@ -168,7 +168,9 @@ The steps of a run follow one another, so the `timing_legal` rows start from dif
 
 **Cost.** Per pass: one path, the stages of the drivers ranked until one move applies, one edit and one sync of the timer. The command has one timer, one hierarchy index (`NetSegments`, patched by each commit; going back to a checkpoint undoes the patches) and one placement model of the design.
 
-### Hold repair (`opt.repair_timing` with `mode = "hold"`)
+### Hold repair (the pass `repair_hold`)
+
+The hold repair is the pass `repair_hold` (`sc_opt::hold`) on a placed netlist; `pass.run` runs it on a netlist text and `opt.repair_timing` with `mode = "hold"` is a thin command around it. Its options are `legalize`, `max_rounds`, `ripple_ps`, `max_move_um`, `wire`, `delay_calc` and `limit_share`. The cases of the pass are `tests/passes/repair_hold/` of `sc-opt`. Three rules have no case, because the netlist text cannot state them: the removal of surplus buffers (a buffer of origin `Hold` is needed), the bisection over the kept rounds (a placement that harms an endpoint is needed) and the guard of the setup slack of a round that planning let through; they are covered by the tests of `sc-app` `opt_repair_hold.rs` and the unit tests of `guard.rs` and `place.rs`.
 
 The hold mode is the same engine with the moves of minimum padding: the least delay added on a short path that meets its constraint, so the least area and the least harm to the long paths [@shenoy93]. The setup mode is unchanged. The guards compare endpoints by the key of their pin or port, not by their index in the timer, because buffers renumber the endpoints.
 

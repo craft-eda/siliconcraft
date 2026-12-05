@@ -183,6 +183,7 @@ params = { mode = "hold" }
                 legalize: p.legalize_changed,
                 max_rounds: p.max_rounds,
             },
+            label: Some("opt.repair_timing"),
             out: RepairTimingOut::default(),
         };
         let env = &mut ctx.env;
