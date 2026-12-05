@@ -43,6 +43,7 @@ use sc_db::{Addend, Ext, Role};
 use sc_word::{OpId, OpKind, ValueId, WModuleId};
 
 use super::arith::SumBuilt;
+use super::casts::CastFault;
 use super::mul::{Matrix, const_bits, csd, sign_width};
 use super::{Lowerer, ModState, R, Trees};
 
@@ -84,7 +85,7 @@ impl Tree {
 }
 
 /// The operand literals of one addend.
-enum Operands {
+pub(super) enum Operands {
     /// The literals of a plain operand.
     Plain(Vec<Lit>),
     /// The literals of the two factors of a product.
@@ -317,6 +318,8 @@ impl Lowerer<'_> {
     ) -> R<(usize, usize, bool)> {
         let w = a.len();
         if let (Some(n), Some(k)) = (sign_width(a), sign_width(b)) {
+            // Fault of the tests: the sign bits keep a positive weight.
+            let positive_sign = self.cast_fault == CastFault::MaccBaughWooleySignPositive;
             for (i, x) in a.iter().enumerate().take(n) {
                 for (j, y) in b.iter().enumerate().take(k) {
                     let col = i + j + shift;
@@ -324,7 +327,8 @@ impl Lowerer<'_> {
                         continue;
                     }
                     let pp = self.and(m, *x, *y, dp)?;
-                    mat.put(col, pp, neg ^ ((i == n - 1) != (j == k - 1)));
+                    let sign_row = (i == n - 1) != (j == k - 1);
+                    mat.put(col, pp, neg ^ (sign_row && !positive_sign));
                 }
             }
             return Ok((n, k, true));
@@ -398,8 +402,22 @@ impl Lowerer<'_> {
             let (mat, ..) = self.build_tree(m, w, &tree, &operands, dp)?;
             return self.sum_logged_tree(m, mat, dp, op, w, (leaves, product));
         }
+        self.tree_region(m, w, dp, &tree, &operands)
+    }
+
+    /// The `Sum` region of a tree: the rows of its matrix, the counter tree and the final
+    /// adder, with the record of the addends and the roles. The one builder of the addend trees
+    /// and of the `macc` op.
+    pub(super) fn tree_region(
+        &mut self,
+        m: BModuleId,
+        w: usize,
+        dp: Option<DpRegionId>,
+        tree: &Tree,
+        operands: &[Operands],
+    ) -> R<Vec<Lit>> {
         self.in_sum_region(m, w, dp, |lw, tag| {
-            let (mat, roles, addends) = lw.build_tree(m, w, &tree, &operands, tag)?;
+            let (mat, roles, addends) = lw.build_tree(m, w, tree, operands, tag)?;
             let sum = lw.sum_matrix(m, mat, tag)?;
             Ok(SumBuilt {
                 sum,
@@ -423,6 +441,7 @@ impl Lowerer<'_> {
         dp: Option<DpRegionId>,
     ) -> R<BuiltTree> {
         let mut mat = Matrix::new(w);
+        mat.sub_pow_noop = self.cast_fault == CastFault::MaccSubPowNoop;
         let mut addends: Vec<Addend> = Vec::with_capacity(tree.terms.len());
         let mut roles: Vec<(Role, Lit)> = Vec::new();
         for (k, (t, ops)) in tree.terms.iter().zip(operands).enumerate() {
@@ -458,9 +477,10 @@ impl Lowerer<'_> {
                     if let Some((x, cl, c)) = split {
                         // A product by a constant: the shifted copies of the operand of the
                         // canonical signed digits of the constant are rows of this matrix.
+                        let flip = self.cast_fault == CastFault::MaccCsdSignFlipped;
                         for (d, negative) in csd(&c) {
                             for (i, l) in x.iter().enumerate() {
-                                mat.put(i + d + sh, *l, t.neg ^ negative);
+                                mat.put(i + d + sh, *l, t.neg ^ negative ^ flip);
                             }
                         }
                         for (i, l) in x.iter().enumerate() {

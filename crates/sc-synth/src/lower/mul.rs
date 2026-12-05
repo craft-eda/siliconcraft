@@ -44,6 +44,8 @@ pub(crate) struct Matrix {
     cols: Vec<Vec<Lit>>,
     /// The sum of the constant 1 bits, modulo `2^width`, least significant bit first.
     konst: Vec<bool>,
+    /// Fault of the tests: a borrow in the constant row is not made.
+    pub(crate) sub_pow_noop: bool,
 }
 
 impl Matrix {
@@ -52,6 +54,7 @@ impl Matrix {
         Matrix {
             cols: vec![Vec::new(); width],
             konst: vec![false; width],
+            sub_pow_noop: false,
         }
     }
 
@@ -75,6 +78,9 @@ impl Matrix {
 
     /// Subtracts `2^col` from the constant, modulo `2^width`.
     pub(crate) fn sub_pow(&mut self, col: usize) {
+        if self.sub_pow_noop {
+            return;
+        }
         let mut c = col;
         while c < self.konst.len() {
             if self.konst[c] {

@@ -43,6 +43,7 @@ mod logic_command_time;
 mod logic_opt;
 mod lower;
 mod lower_arith;
+mod lower_macc;
 mod lower_measure;
 mod lower_mul;
 mod lower_scan;

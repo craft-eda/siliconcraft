@@ -176,6 +176,14 @@ impl Mutation {
                     Some(Mutation::Lower(CastFault::BitcastClosesOpenBits))
                 }
                 "freeze_keeps_open_bits" => Some(Mutation::Lower(CastFault::FreezeKeepsOpenBits)),
+                "macc_sign_dropped" => Some(Mutation::Lower(CastFault::MaccSignDropped)),
+                "macc_baugh_wooley_sign_positive" => {
+                    Some(Mutation::Lower(CastFault::MaccBaughWooleySignPositive))
+                }
+                "macc_sub_pow_noop" => Some(Mutation::Lower(CastFault::MaccSubPowNoop)),
+                "macc_shift_ignored" => Some(Mutation::Lower(CastFault::MaccShiftIgnored)),
+                "macc_constant_dropped" => Some(Mutation::Lower(CastFault::MaccConstantDropped)),
+                "macc_csd_sign_flipped" => Some(Mutation::Lower(CastFault::MaccCsdSignFlipped)),
                 _ => None,
             },
             "gvn" => NumberFault::ALL
@@ -204,7 +212,7 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits` or `lower.freeze_keeps_open_bits`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits`, `lower.freeze_keeps_open_bits`, `lower.macc_sign_dropped`, `lower.macc_baugh_wooley_sign_positive`, `lower.macc_sub_pow_noop`, `lower.macc_shift_ignored`, `lower.macc_constant_dropped` or `lower.macc_csd_sign_flipped`"
                 ),
             )
         })
@@ -236,6 +244,18 @@ impl Mutation {
             }
             Mutation::Lower(CastFault::FreezeKeepsOpenBits) => {
                 "lower.freeze_keeps_open_bits".to_owned()
+            }
+            Mutation::Lower(CastFault::MaccSignDropped) => "lower.macc_sign_dropped".to_owned(),
+            Mutation::Lower(CastFault::MaccBaughWooleySignPositive) => {
+                "lower.macc_baugh_wooley_sign_positive".to_owned()
+            }
+            Mutation::Lower(CastFault::MaccSubPowNoop) => "lower.macc_sub_pow_noop".to_owned(),
+            Mutation::Lower(CastFault::MaccShiftIgnored) => "lower.macc_shift_ignored".to_owned(),
+            Mutation::Lower(CastFault::MaccConstantDropped) => {
+                "lower.macc_constant_dropped".to_owned()
+            }
+            Mutation::Lower(CastFault::MaccCsdSignFlipped) => {
+                "lower.macc_csd_sign_flipped".to_owned()
             }
             Mutation::Gvn(f) => format!("gvn.{}", f.name()),
             Mutation::FfExtract(f) => format!("ff_extract.{}", f.name()),
@@ -278,6 +298,12 @@ impl Mutation {
         v.push(Mutation::Lower(CastFault::BitcastSwapsLowBits));
         v.push(Mutation::Lower(CastFault::BitcastClosesOpenBits));
         v.push(Mutation::Lower(CastFault::FreezeKeepsOpenBits));
+        v.push(Mutation::Lower(CastFault::MaccSignDropped));
+        v.push(Mutation::Lower(CastFault::MaccBaughWooleySignPositive));
+        v.push(Mutation::Lower(CastFault::MaccSubPowNoop));
+        v.push(Mutation::Lower(CastFault::MaccShiftIgnored));
+        v.push(Mutation::Lower(CastFault::MaccConstantDropped));
+        v.push(Mutation::Lower(CastFault::MaccCsdSignFlipped));
         v
     }
 }

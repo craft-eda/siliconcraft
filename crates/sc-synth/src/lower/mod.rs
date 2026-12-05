@@ -30,6 +30,7 @@ pub use cmp::DecoderFault;
 mod div;
 mod hier;
 mod logic;
+mod macc;
 mod mul;
 pub(crate) use mul::Matrix;
 pub mod prove;
@@ -889,6 +890,7 @@ impl<'a> Lowerer<'a> {
     fn heavy_span(&self, op: OpId, kind: OpKind) -> Option<tracing::span::EnteredSpan> {
         let heavy = match kind {
             OpKind::Mul
+            | OpKind::Macc
             | OpKind::DivU
             | OpKind::DivS
             | OpKind::ModU
@@ -944,6 +946,7 @@ impl<'a> Lowerer<'a> {
             OpKind::Add => one(self.lower_add_n(md, op)),
             OpKind::Sub | OpKind::Neg => one(self.lower_addsub(md, op, kind)),
             OpKind::Mul => one(self.lower_mul(md, op)),
+            OpKind::Macc => one(self.lower_macc(md, op)),
             OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => {
                 one(self.lower_div(md, op, kind))
             }

@@ -6,7 +6,7 @@ use sc_word::{OpId, OpKind, ValueId};
 
 use super::{Lowerer, ModState, R};
 
-/// A fault of the cast lowering that the tests inject to see them fail.
+/// A fault of the cast and `macc` lowering that the tests inject to see them fail.
 #[doc(hidden)]
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum CastFault {
@@ -19,6 +19,19 @@ pub enum CastFault {
     BitcastClosesOpenBits,
     /// A `freeze` keeps the open bits of its operand.
     FreezeKeepsOpenBits,
+    /// A subtracted term of a `macc` is added.
+    MaccSignDropped,
+    /// The Baugh-Wooley rows with exactly one sign bit are not complemented: the sign bits of a
+    /// signed product keep a positive weight.
+    MaccBaughWooleySignPositive,
+    /// A borrow in the constant row (`Matrix::sub_pow`) is not made.
+    MaccSubPowNoop,
+    /// The shift of a term of a `macc` is ignored.
+    MaccShiftIgnored,
+    /// A constant term of a `macc` is dropped.
+    MaccConstantDropped,
+    /// The sign of every canonical signed digit of a product by a constant is flipped.
+    MaccCsdSignFlipped,
 }
 
 impl Lowerer<'_> {

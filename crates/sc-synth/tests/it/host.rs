@@ -44,7 +44,7 @@ fn the_list_of_mutations_is_every_name_once() {
             + sc_word::FactRule::ALL.len()
             + 2
             + 2
-            + 3
+            + 9
             + sc_synth::ControlFault::ALL.len()
             + sc_synth::StrashFault::ALL.len()
             + sc_synth::StepFault::ALL.len()
