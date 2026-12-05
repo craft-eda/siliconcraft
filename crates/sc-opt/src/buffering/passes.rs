@@ -46,7 +46,11 @@ impl BufferTrees {
         "kernel.backend.sta",
     ])
     .with_codes(&[
-        "OPT0004", "OPT0071", "OPT0072", "OPT0073", "OPT0088", "OPT0090", "OPT0091", "APP1426",
+        "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0010", "OPT0011", "OPT0012",
+        "OPT0013", "OPT0016", "OPT0017", "OPT0018", "OPT0021", "OPT0022",
+        "OPT0023", "OPT0024", "OPT0028", "OPT0031", "OPT0032", "OPT0039", "OPT0040", "OPT0042",
+        "OPT0071", "OPT0072", "OPT0073", "OPT0088", "OPT0090", "OPT0091", "APP1426", "TIM0419",
+        "KRN0002", "KRN0003",
     ])
     .with_phases(&["build", "verify", "commit"])
     .with_facts(
@@ -115,7 +119,7 @@ impl RemoveBuffers {
     .with_knobs(&["opt", "timing", "wire", "kernel.backend.sta", "run.self_check"])
     .with_codes(&[
         "OPT0003", "OPT0039", "OPT0040", "OPT0041", "OPT0090", "OPT0094", "OPT0095", "OPT0102",
-        "OPT0103", "OPT0108", "OPT0109", "OPT0116",
+        "OPT0103", "OPT0108", "OPT0109", "OPT0116", "TIM0108", "KRN0003",
     ])
     .with_phases(&["remove"])
     .with_facts(

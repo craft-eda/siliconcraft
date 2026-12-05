@@ -234,6 +234,8 @@ pub const DRV_SUMMARY: Code = Code::note("OPT0130");
 pub const PHASE_NO_PASS: Code = Code::warning("OPT0131");
 /// `optimize` was given no phase.
 pub const PHASES_EMPTY: Code = Code::error("OPT0132");
+/// `optimize` was given the parameter of a phase that does not run.
+pub const PHASE_PARAM_UNUSED: Code = Code::error("OPT0133");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -782,6 +784,11 @@ pub const CODES: &[CodeInfo] = &[
         code: PHASE_NO_PASS,
         summary: "optimisation phase with no pass",
         explanation: "`optimize` was asked for a phase (by `phases` or by the preset of its `stage`) that has no pass yet, so it changed nothing for that phase. The message names the phase. Leave the phase out of `phases`, or use a `stage` whose preset does not name it. Severity: warning.",
+    },
+    CodeInfo {
+        code: PHASE_PARAM_UNUSED,
+        summary: "optimize parameter of a phase that does not run",
+        explanation: "`optimize` was given `unbuffer_scope` without the phase `unbuffer`, or `trees_select` without the phase `trees`, so the value would change nothing. The message names the parameter and its phase. Name the phase in `phases`, or leave the parameter out. Severity: error.",
     },
     CodeInfo {
         code: PHASES_EMPTY,

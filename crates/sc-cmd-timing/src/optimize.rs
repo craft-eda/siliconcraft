@@ -11,7 +11,7 @@ use sc_api::fact::Fact;
 use sc_kernel::Ctx;
 use sc_opt::RepairDesign;
 use sc_opt::buffering::{BufferOut, BufferTrees, RemovalOut, RemoveBuffers, ScopeParam, Select};
-use sc_opt::codes::{PHASE_NO_PASS, PHASES_EMPTY};
+use sc_opt::codes::{PHASE_NO_PASS, PHASE_PARAM_UNUSED, PHASES_EMPTY};
 use sc_opt::engine::drv::{Counts, DrvOutcome};
 use sc_opt::hooks::{PhaseFault, armed};
 use sc_pass::{NoCheck, run_pass};
@@ -99,10 +99,10 @@ pub(crate) struct OptimizeParams {
     pub phases: Option<Vec<Phase>>,
     /// For the phase `unbuffer`: which buffers it takes out, `marked` (the default) or `all`.
     #[serde(default)]
-    pub unbuffer_scope: ScopeParam,
+    pub unbuffer_scope: Option<ScopeParam>,
     /// For the phase `trees`: which nets get a tree, `threshold` (the default) or `stage`.
     #[serde(default)]
-    pub trees_select: Select,
+    pub trees_select: Option<Select>,
     /// Place the cells each pass inserted or resized, as `legalize_changed` of
     /// `opt.repair_design` does. In the phase `setup` the cells go to the nearest free sites
     /// with the window scope (the cells around them may move to make room, the repeaters and
@@ -161,8 +161,10 @@ pub(crate) struct PhaseOut {
     /// Whether a pass ran. `false` for a phase with no pass yet (`OPT0131`).
     pub ran: bool,
     /// The phase `unbuffer`: what the removal took out and kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub unbuffer: Option<RemovalOut>,
     /// The phase `trees`: what the tree step built.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub trees: Option<BufferOut>,
     /// The design-rule phase.
     pub design_rules: Option<DesignRulesOut>,
@@ -218,6 +220,20 @@ fn plan(p: &OptimizeParams) -> Result<Vec<Phase>, Diagnostic> {
     }
     v.sort();
     v.dedup();
+    for (given, phase, param) in [
+        (p.unbuffer_scope.is_some(), Phase::Unbuffer, "unbuffer_scope"),
+        (p.trees_select.is_some(), Phase::Trees, "trees_select"),
+    ] {
+        if given && !v.contains(&phase) {
+            return Err(Diagnostic::new(
+                PHASE_PARAM_UNUSED,
+                format!(
+                    "`{param}` is given but the phase `{}` does not run; name it in `phases` or leave `{param}` out",
+                    phase.name()
+                ),
+            ));
+        }
+    }
     if armed(PhaseFault::ReversePhases) {
         v.reverse();
     }
@@ -242,6 +258,7 @@ impl Command<Ctx> for OptimizeCmd {
                 "opt.repair_design",
                 "opt.repair_timing",
                 "synth",
+                "map",
                 "run.self_check",
                 "timing",
                 "wire",
@@ -296,7 +313,8 @@ params = {}
         .with_diagnostics(&[
             "OPT0003", "OPT0004", "OPT0025", "OPT0026", "OPT0027", "OPT0044", "OPT0090",
             "OPT0091", "APP1426", "OPT0117", "OPT0119", "OPT0123", "OPT0125", "OPT0126",
-            "OPT0127", "OPT0128", "OPT0129", "OPT0130", "OPT0131", "OPT0132", "KRN0002", "KRN0003",
+            "OPT0127", "OPT0128", "OPT0129", "OPT0130", "OPT0131", "OPT0132", "OPT0133", "KRN0002",
+            "KRN0003",
             "OPT0039", "OPT0040", "OPT0041", "OPT0071", "OPT0072", "OPT0073", "OPT0088", "OPT0094",
             "OPT0095", "OPT0102", "OPT0103", "OPT0108", "OPT0109", "OPT0116",
         ])
@@ -305,7 +323,7 @@ params = {}
             "unbuffer", "trees", "remove", "verify", "commit", "classify", "design_rules", "setup", "repair", "build", "timing", "update", "paths", "stages",
             "rewrite", "resolve", "edit", "sync", "undo", "legalize",
         ])
-        .with_progress(&[("repair", "rounds")])
+        .with_progress(&[("repair", "rounds"), ("trees", "nets")])
         .with_cancellable(true)
         .with_undoable(true)
         .with_facts(
@@ -316,8 +334,15 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, p: OptimizeParams) -> Result<OptimizeOut, Diagnostic> {
-        sc_timing::ctx::note_first_scenario(ctx, "optimize");
         let phases = plan(&p)?;
+        // The phases `unbuffer` and `trees` raise their own notes (the pass `buffer_trees` the
+        // scenario note, the removal none), as the commands they replace did.
+        if phases
+            .iter()
+            .any(|ph| !matches!(ph, Phase::Unbuffer | Phase::Trees))
+        {
+            sc_timing::ctx::note_first_scenario(ctx, "optimize");
+        }
         let start = ctx.db.history().len();
         match run_phases(ctx, &p, &phases) {
             Ok(o) => Ok(o),
@@ -358,7 +383,7 @@ fn run_phases(
             Phase::Unbuffer => {
                 let _p = ctx.env.live.phase("unbuffer");
                 let mut pass = RemoveBuffers {
-                    scope: p.unbuffer_scope,
+                    scope: p.unbuffer_scope.unwrap_or_default(),
                     out: None,
                 };
                 let env = &mut ctx.env;
@@ -368,7 +393,7 @@ fn run_phases(
             Phase::Trees => {
                 let _p = ctx.env.live.phase("trees");
                 let mut pass = BufferTrees {
-                    select: p.trees_select,
+                    select: p.trees_select.unwrap_or_default(),
                     out: None,
                 };
                 let env = &mut ctx.env;
@@ -445,6 +470,24 @@ mod tests {
         let e = plan(&p).unwrap_err();
         assert_eq!(e.code().as_str(), "OPT0132");
         assert!(e.message.contains("`phases` is empty"), "{}", e.message);
+    }
+
+    #[test]
+    fn the_parameter_of_a_phase_that_does_not_run_is_refused() {
+        let p = OptimizeParams {
+            phases: Some(vec![Phase::Setup]),
+            trees_select: Some(Select::Stage),
+            ..OptimizeParams::default()
+        };
+        let e = plan(&p).unwrap_err();
+        assert_eq!(e.code().as_str(), "OPT0133");
+        assert!(e.message.contains("`trees_select`"), "{}", e.message);
+        let p = OptimizeParams {
+            phases: Some(vec![Phase::Unbuffer]),
+            unbuffer_scope: Some(ScopeParam::All),
+            ..OptimizeParams::default()
+        };
+        assert!(plan(&p).is_ok());
     }
 
     #[test]

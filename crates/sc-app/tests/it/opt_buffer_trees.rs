@@ -1029,3 +1029,68 @@ fn logical_trees_ignore_the_mode_and_the_topology_with_a_note() {
     );
     assert!(notes.iter().all(|d| d.code().as_str() != "OPT0072"));
 }
+
+/// A flow that runs the phase `trees` of `optimize` alone gives a net a tree: the phase reports
+/// its progress in nets, which the command has to list (a debug build refuses a progress name
+/// that its metadata does not carry).
+#[test]
+fn a_flow_runs_the_phase_trees_of_optimize_alone() {
+    use super::upf::{diagnostics, output, run, sclib, step};
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = String::from("module top (input clk, input a);\n");
+    writeln!(v, "  wire w;\n  {BUF} d (.A(a), .X(w));").unwrap();
+    for i in 0..200 {
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D(w), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("endmodule\n");
+    let (vf, sf) = (dir.path().join("t.v"), dir.path().join("t.sdc"));
+    std::fs::write(&vf, v).unwrap();
+    std::fs::write(
+        &sf,
+        "create_clock -name clk -period 10 [get_ports clk]\n\
+         set_input_delay 1 -clock clk [get_ports a]\n\
+         set_input_transition 0.02 [get_ports a]\n",
+    )
+    .unwrap();
+    let mut text = String::from(
+        "[knobs]\n\"timing.hfn.threshold\" = 150\n\"synth.wire.site\" = [\"unithd\"]\n\
+         \"synth.wire.io_layers_horizontal\" = [\"met3\"]\n\
+         \"synth.wire.io_layers_vertical\" = [\"met2\"]\n\n",
+    );
+    for (path, command, params) in [
+        (
+            "load",
+            "lib.load",
+            json!({"corner": "tt", "sclib": [sclib()]}),
+        ),
+        ("netlist", "io.read_verilog", json!({"files": [vf]})),
+        ("constraints", "io.read_sdc", json!({"files": [sf]})),
+        (
+            "floorplan",
+            "floorplan.init",
+            json!({"utilisation": 0.5, "aspect_ratio": 1.0, "core_margin_um": 2.0,
+                   "site": "unithd", "io_layers_horizontal": ["met3"],
+                   "io_layers_vertical": ["met2"], "pins": "even"}),
+        ),
+        ("global", "place.global", json!({"init": "center"})),
+        (
+            "trees",
+            "optimize",
+            json!({"phases": ["trees"], "trees_select": "threshold"}),
+        ),
+    ] {
+        text.push_str(&step(path, command, &params));
+    }
+    let (_, r, sink) = run(&text);
+    assert!(r.ok, "{:?}", diagnostics(&sink));
+    let out = output(&r, "trees");
+    assert_eq!(out["phases"][0]["phase"], "trees", "{out}");
+    assert!(
+        out["phases"][0]["trees"]["nets_buffered"].as_u64().unwrap() >= 1,
+        "{out}"
+    );
+}

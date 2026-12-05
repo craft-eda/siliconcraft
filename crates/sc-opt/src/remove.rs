@@ -199,7 +199,11 @@ pub fn candidates_of(snap: &sc_db::Snapshot, scope: Scope<'_>) -> Result<Vec<Ins
         return Ok(Vec::new());
     };
     let blocks: Vec<u32> = (0..d.insts.len().div_ceil(BLOCK)).collect();
-    let parts = sc_kernel::try_map(&blocks, |_, &b| Ok(candidates(d, libs, b, scope)))?;
+    // The fault is read here: the blocks run on pool threads, which do not see it.
+    let netlist_fault = armed(RemoveFault::NetlistCandidate);
+    let parts = sc_kernel::try_map(&blocks, |_, &b| {
+        Ok(candidates_with(d, libs, b, scope, netlist_fault))
+    })?;
     Ok(parts.into_iter().flatten().collect())
 }
 
@@ -213,24 +217,36 @@ pub const BLOCK: u32 = 1 << 16;
 /// blocks `0..d.insts.len().div_ceil(BLOCK)` in parallel and joins them in block order.
 #[must_use]
 pub fn candidates(d: &Design, libs: &LibSet, b: u32, scope: Scope<'_>) -> Vec<InstId> {
+    candidates_with(d, libs, b, scope, armed(RemoveFault::NetlistCandidate))
+}
+
+/// [`candidates`] with the test fault `netlist_candidate` given, for a caller that maps the blocks
+/// on other threads.
+fn candidates_with(
+    d: &Design,
+    libs: &LibSet,
+    b: u32,
+    scope: Scope<'_>,
+    netlist_fault: bool,
+) -> Vec<InstId> {
     let len = d.insts.len();
     let lo = b.saturating_mul(BLOCK).min(len);
     (lo..lo.saturating_add(BLOCK).min(len))
         .map(InstId::new)
-        .filter(|&i| d.insts.is_alive(i) && allowed(d, libs, i, scope))
+        .filter(|&i| d.insts.is_alive(i) && allowed(d, libs, i, scope, netlist_fault))
         .collect()
 }
 
 /// Whether instance `i` carries the mark `origin`.
-fn marked_by(d: &Design, i: InstId, origin: InstOrigin) -> bool {
+fn marked_by(d: &Design, i: InstId, origin: InstOrigin, netlist_fault: bool) -> bool {
     let o = d.insts.origin_of(i);
-    o == origin || (armed(RemoveFault::NetlistCandidate) && o == InstOrigin::Netlist)
+    o == origin || (netlist_fault && o == InstOrigin::Netlist)
 }
 
 /// Whether `scope` allows the removal of instance `i` (live).
-fn allowed(d: &Design, libs: &LibSet, i: InstId, scope: Scope<'_>) -> bool {
+fn allowed(d: &Design, libs: &LibSet, i: InstId, scope: Scope<'_>, netlist_fault: bool) -> bool {
     match scope {
-        Scope::Marked => marked_by(d, i, InstOrigin::Repair),
+        Scope::Marked => marked_by(d, i, InstOrigin::Repair, netlist_fault),
         Scope::All(_) => {
             d.insts.origin_of(i) != InstOrigin::Hold
                 && !dont_touch(d, libs, i)
@@ -429,6 +445,7 @@ pub fn group_with<'h, 'a>(
 ) -> Grouping<'h, 'a> {
     let d = hier.design;
     let libs = hier.libs;
+    let netlist_fault = armed(RemoveFault::NetlistCandidate);
     let mut set: Vec<InstId> = set
         .iter()
         .copied()
@@ -436,8 +453,8 @@ pub fn group_with<'h, 'a>(
             i.raw() < d.insts.len()
                 && d.insts.is_alive(i)
                 && match scope {
-                    Scope::Marked => marked_by(d, i, origin),
-                    Scope::All(_) => allowed(d, libs, i, scope),
+                    Scope::Marked => marked_by(d, i, origin, netlist_fault),
+                    Scope::All(_) => allowed(d, libs, i, scope, netlist_fault),
                 }
         })
         .collect();
@@ -587,7 +604,7 @@ pub fn tree_members(
         .copied()
         .filter(|&i| {
             d.insts.is_alive(i)
-                && allowed(d, libs, i, scope)
+                && allowed(d, libs, i, scope, false)
                 && member_pins(d, libs, i)
                     .is_some_and(|(_, z)| exclusion(hier, routed, guard, i, z).is_none())
         })
