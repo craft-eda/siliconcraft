@@ -378,12 +378,15 @@ const SETUP_COMMAND: &str = "optimize";
 /// The command a timing step of the flow runs, `""` for any other step: what the printed output
 /// of the step is read by (`step_output_of`).
 fn command_of_step(step: &str) -> &'static str {
-    if SETUP_STEPS.contains(&step) {
+    if SETUP_STEPS.contains(&step) || OPTIMIZE_PHASE_STEPS.contains(&step) {
         SETUP_COMMAND
     } else {
         ""
     }
 }
+
+/// The steps that run the phase `trees` or `unbuffer` of `optimize`.
+const OPTIMIZE_PHASE_STEPS: [&str; 2] = ["unbuffer", "trees"];
 
 /// The steps that run the phase `setup` of `optimize`.
 const SETUP_STEPS: [&str; 3] = ["timing_gp", "timing_legal", "timing_cts"];
@@ -7877,6 +7880,17 @@ mod tests {
             assert_eq!(s["command"].as_str(), Some("opt.rebuffer"));
             assert_eq!(s["knobs"]["timing.wire"].as_str(), Some("steiner"));
         }
+    }
+
+    #[test]
+    fn the_steps_of_one_optimize_phase_keep_the_report_of_their_phase() {
+        for step in ["timing_gp", "timing_legal", "timing_cts", "trees", "unbuffer"] {
+            assert_eq!(command_of_step(step), "optimize", "{step}");
+        }
+        assert_eq!(command_of_step("repair"), "");
+        let log = "{\n\"stage\": \"placed\", \"phases\": [{\"phase\": \"trees\", \"ran\": true, \"trees\": {\"buffers\": 4}}]\n}\n";
+        let out = step_output_of(Status::Ok, log, command_of_step("trees")).unwrap();
+        assert_eq!(out["buffers"], 4, "{out}");
     }
 
     #[test]
