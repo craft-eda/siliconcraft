@@ -108,6 +108,10 @@ pub use knobs::{
     ExpandShiftxKnobs, HierKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs,
     WireTrialKnobs, WordPassKnobs, dev_knob_defs, self_check_on,
 };
+pub use logic_opt::command::{
+    LogicCommand, ScriptCommand, ScriptReport, StepFault, StepFaults, StepReport, run_script,
+    run_script_into,
+};
 pub use logic_opt::{
     AbcExchange, Engine, JobStatus, LogicOpt, LogicOptOpts, OptReport, PlanStats, RefusalStats,
     ResultCache, ReuseStats, RunEnv, WindowSettings, jobs, logic_opt, logic_opt_cached,

@@ -1,0 +1,21 @@
+# RUN: bit(logic_command{command="balance"})
+# MUTATE: logic_command.pair_by_id
+sc.bit 1
+module "m" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = and %1, %2
+  %4 = input "c" 0
+  %5 = and %1, %4
+  %6 = xor %2, %5
+  output "o" 0 %6
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "m" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "b" 0
+# CHECK-NEXT:   %3 = input "c" 0
+# CHECK-NEXT:   %4 = and %1, %3
+# CHECK-NEXT:   %5 = xor %2, %4
+# CHECK-NEXT:   output "o" 0 %5
+# CHECK-NEXT: }

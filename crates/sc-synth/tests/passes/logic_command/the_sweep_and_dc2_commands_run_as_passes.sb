@@ -1,0 +1,20 @@
+# RUN: bit(logic_command{command="fraig",conflicts=3000},logic_command{command="dc2"})
+sc.bit 1
+module "m" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = and %1, %2
+  %4 = and %1, %2
+  %5 = xor %3, %4
+  %6 = and %3, %4
+  output "o" 0 %5
+  output "p" 0 %6
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "m" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "b" 0
+# CHECK-NEXT:   %3 = and %1, %2
+# CHECK-NEXT:   output "o" 0 %0
+# CHECK-NEXT:   output "p" 0 %3
+# CHECK-NEXT: }

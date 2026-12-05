@@ -44,6 +44,7 @@ mod recipe;
 mod recipe_time;
 mod refactor;
 mod refactor_session;
+mod reopen_parity;
 mod resub;
 mod rewrite_scale;
 mod rewrite_session;

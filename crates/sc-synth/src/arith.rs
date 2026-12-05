@@ -9,27 +9,38 @@
 //! `Txn::dissolve_dp_region`, which gives the note `DB0016`, so a mark is never lost without a
 //! trace.
 
+use sc_api::diag::Diagnostic;
 use sc_bit::BitIr;
 use sc_core::id::DpRegionId;
 use sc_db::Role;
 
-/// A region whose roles were pruned: module, region, the roles left, the number taken out.
-type Pruned = (
-    sc_bit::BModuleId,
-    DpRegionId,
-    Vec<(Role, sc_bit::Lit)>,
-    u32,
-    bool,
-);
+use crate::codes::{SYN0918, SYN0921, SYN0923};
+
+/// A region whose roles were pruned: region, the roles left, the number taken out, whether it
+/// is an array region.
+type Pruned = (DpRegionId, Vec<(Role, sc_bit::Lit)>, u32, bool);
 
 /// Takes out the roles of the outputs of an arithmetic region (a sum bit or the carry-out) or
 /// of an array region (a data bit) whose node a pass removed because nothing reads it: the
 /// adder is still an adder with fewer outputs. Returns, per region and in region order, the
 /// number of roles taken out and whether the region is an array region; the caller notes it
-/// (`SYN0918`, `SYN0921`). One pass over the role literals.
+/// (`SYN0918`, `SYN0921`). One pass over the role literals of every module.
 pub fn prune_unread_outputs(ir: &mut BitIr) -> Vec<(DpRegionId, u32, bool)> {
+    let mut out = Vec::new();
+    for m in ir.modules() {
+        out.extend(prune_unread_outputs_in(ir, m));
+    }
+    out
+}
+
+/// [`prune_unread_outputs`] for the regions of module `m`: the cost follows the regions of the
+/// module, never the regions of the design.
+pub fn prune_unread_outputs_in(
+    ir: &mut BitIr,
+    m: sc_bit::BModuleId,
+) -> Vec<(DpRegionId, u32, bool)> {
     let mut changes: Vec<Pruned> = Vec::new();
-    for (m, r, ports) in ir.arith_regions() {
+    for (r, ports) in ir.arith_regions_of(m) {
         let array = ports.iter().any(|(role, _)| matches!(role, Role::RData(_)));
         let keep: Vec<(Role, sc_bit::Lit)> = ports
             .iter()
@@ -38,11 +49,11 @@ pub fn prune_unread_outputs(ir: &mut BitIr) -> Vec<(DpRegionId, u32, bool)> {
             .collect();
         if keep.len() != ports.len() {
             let n = u32::try_from(ports.len() - keep.len()).unwrap_or(u32::MAX);
-            changes.push((m, r, keep, n, array));
+            changes.push((r, keep, n, array));
         }
     }
     let mut out = Vec::with_capacity(changes.len());
-    for (m, r, keep, n, array) in changes {
+    for (r, keep, n, array) in changes {
         ir.set_arith_ports(m, r, keep);
         out.push((r, n, array));
     }
@@ -54,17 +65,22 @@ pub fn prune_unread_outputs(ir: &mut BitIr) -> Vec<(DpRegionId, u32, bool)> {
 /// output of the region reads such a bit (the bit is dead), so the region computes the same
 /// outputs from the operands left. An array region keeps its rule (a lost row select dissolves
 /// it). Returns, per region and in region order, the number of roles taken out; the caller
-/// notes it (`SYN0923`). One pass over the role literals. Call it after
+/// notes it (`SYN0923`). One pass over the role literals of every module. Call it after
 /// [`prune_unread_outputs`].
-#[allow(
-    clippy::type_complexity,
-    reason = "the changes of one region, in one list"
-)]
 pub fn prune_unread_operands(ir: &mut BitIr) -> Vec<(DpRegionId, u32)> {
-    /// A region whose roles change: module, region, the roles it keeps, the roles taken out.
-    type RoleChange = (sc_bit::BModuleId, DpRegionId, Vec<(Role, sc_bit::Lit)>, u32);
+    let mut out = Vec::new();
+    for m in ir.modules() {
+        out.extend(prune_unread_operands_in(ir, m));
+    }
+    out
+}
+
+/// [`prune_unread_operands`] for the regions of module `m`.
+pub fn prune_unread_operands_in(ir: &mut BitIr, m: sc_bit::BModuleId) -> Vec<(DpRegionId, u32)> {
+    /// A region whose roles change: region, the roles it keeps, the roles taken out.
+    type RoleChange = (DpRegionId, Vec<(Role, sc_bit::Lit)>, u32);
     let mut changes: Vec<RoleChange> = Vec::new();
-    for (m, r, ports) in ir.arith_regions() {
+    for (r, ports) in ir.arith_regions_of(m) {
         let array = ports
             .iter()
             .any(|(role, _)| matches!(role, Role::RData(_) | Role::Row(..)));
@@ -81,11 +97,11 @@ pub fn prune_unread_operands(ir: &mut BitIr) -> Vec<(DpRegionId, u32)> {
             .collect();
         if keep.len() != ports.len() {
             let n = u32::try_from(ports.len() - keep.len()).unwrap_or(u32::MAX);
-            changes.push((m, r, keep, n));
+            changes.push((r, keep, n));
         }
     }
     let mut out = Vec::with_capacity(changes.len());
-    for (m, r, keep, n) in changes {
+    for (r, keep, n) in changes {
         ir.set_arith_ports(m, r, keep);
         out.push((r, n));
     }
@@ -95,11 +111,24 @@ pub fn prune_unread_operands(ir: &mut BitIr) -> Vec<(DpRegionId, u32)> {
 /// The regions that lost what makes them an adder, in region order: an operand or carry-in
 /// literal on a node that is no longer live, or no output role left (every sum bit and the
 /// carry-out are gone, or there were none left to record). Constants are never lost. One pass
-/// over the role literals. Call [`prune_unread_outputs`] and [`prune_unread_operands`] first.
+/// over the role literals of every module. Call [`prune_unread_outputs`] and
+/// [`prune_unread_operands`] first.
 #[must_use]
 pub fn lost_regions(ir: &BitIr) -> Vec<DpRegionId> {
     let mut out: Vec<DpRegionId> = Vec::new();
-    for (_, r, ports) in ir.arith_regions() {
+    for m in ir.modules() {
+        out.extend(lost_regions_in(ir, m));
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// [`lost_regions`] for the regions of module `m`, in region order.
+#[must_use]
+pub fn lost_regions_in(ir: &BitIr, m: sc_bit::BModuleId) -> Vec<DpRegionId> {
+    let mut out: Vec<DpRegionId> = Vec::new();
+    for (r, ports) in ir.arith_regions_of(m) {
         let array = ports.iter().any(|(role, _)| matches!(role, Role::RData(_)));
         let input_gone = ports
             .iter()
@@ -112,6 +141,76 @@ pub fn lost_regions(ir: &BitIr) -> Vec<DpRegionId> {
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// The notes of a prune, in the order of the lists: `SYN0918` (outputs of an arithmetic region)
+/// or `SYN0921` (signals of an array region) for each region that lost output roles, then
+/// `SYN0923` for each region that lost operand roles.
+#[must_use]
+pub fn prune_notes_of(
+    outputs: &[(DpRegionId, u32, bool)],
+    operands: &[(DpRegionId, u32)],
+) -> Vec<Diagnostic> {
+    outputs
+        .iter()
+        .map(|&(r, n, array)| {
+            if array {
+                Diagnostic::new(
+                    SYN0921,
+                    format!(
+                        "array region {r} lost the roles of {n} {} that nothing reads",
+                        if n == 1 { "signal" } else { "signals" }
+                    ),
+                )
+            } else {
+                Diagnostic::new(
+                    SYN0918,
+                    format!(
+                        "arithmetic region {r} lost the roles of {n} outputs that nothing reads"
+                    ),
+                )
+            }
+        })
+        .chain(operands.iter().map(|&(r, n)| {
+            Diagnostic::new(
+                SYN0923,
+                format!(
+                    "arithmetic region {r} lost the roles of {n} operand {} that nothing reads",
+                    if n == 1 { "bit" } else { "bits" }
+                ),
+            )
+        }))
+        .collect()
+}
+
+/// What the prune of one module did: the roles taken out and the regions that are lost.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModulePrune {
+    /// Per region, the roles of unread outputs taken out and whether it is an array region.
+    pub outputs: Vec<(DpRegionId, u32, bool)>,
+    /// Per region, the roles of unread operand bits taken out.
+    pub operands: Vec<(DpRegionId, u32)>,
+    /// The regions of the module that lost an input or every output, in region order: their
+    /// roles are taken out here and the caller dissolves them.
+    pub lost: Vec<DpRegionId>,
+}
+
+/// The prune of module `m` that a compaction needs: [`prune_unread_outputs_in`], then
+/// [`prune_unread_operands_in`], then the roles of the regions of [`lost_regions_in`] are taken
+/// out (a lost region keeps no role, so none is left on a row that goes). The cost follows the
+/// regions of the module. It is the hook of `BitBody::commit_compact_hooked`.
+pub fn prune_module(ir: &mut BitIr, m: sc_bit::BModuleId) -> ModulePrune {
+    let outputs = prune_unread_outputs_in(ir, m);
+    let operands = prune_unread_operands_in(ir, m);
+    let lost = lost_regions_in(ir, m);
+    for &r in &lost {
+        ir.set_arith_ports(m, r, Vec::new());
+    }
+    ModulePrune {
+        outputs,
+        operands,
+        lost,
+    }
 }
 
 #[cfg(test)]

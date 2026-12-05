@@ -1,0 +1,677 @@
+//! One command of the logic optimisation script as a pass on the stored body (`LogicCommand`): the
+//! chain of passes with a commit and a compaction after each command, the prune hook of the
+//! compaction (the notes of the roles, the lost regions), the map as evidence of the check, the
+//! roles that the commit drops (none) and the module-scoped prune. The reopen chain against one
+//! session on the recorded rows is `sc-logic` `tests/it/reopen_parity.rs`.
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    clippy::cast_possible_truncation,
+    clippy::assert_is_empty,
+    clippy::verbose_bit_mask,
+    reason = "tests; literals read best as a, b, m"
+)]
+
+use sc_bit::aiger::module_to_aig;
+use sc_bit::{BModuleId, BitIr, Lit};
+use sc_core::id::DpRegionId;
+use sc_db::{Db, DpRegionTable, Role};
+use sc_kernel::Env;
+use sc_logic::net::from_aig;
+use sc_logic::recipe::script_in;
+use sc_logic::{BitNet, Faults, KernelPar, isomorphic};
+use sc_synth::arith::{
+    lost_regions, lost_regions_in, prune_module, prune_unread_operands, prune_unread_operands_in,
+    prune_unread_outputs, prune_unread_outputs_in,
+};
+use sc_synth::{
+    BitSubject, LogicCommand, ScriptCommand, ScriptReport, StepFault, StepFaults, run_script,
+    run_script_into,
+};
+
+fn env() -> Env {
+    let mut env = Env::default();
+    for d in sc_synth::dev_knob_defs() {
+        env.knobs.insert(d.name, d.default);
+    }
+    env.step = "logic_command".into();
+    env.seed = 1;
+    env
+}
+
+fn regions(n: u32) -> DpRegionTable {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    for i in 0..n {
+        t.add_dp_region(&format!("r{i}"));
+    }
+    let _ = t.commit("regions");
+    db.snapshot().design.dp_regions.clone()
+}
+
+fn subject(ir: BitIr, n_regions: u32) -> BitSubject {
+    BitSubject {
+        ir,
+        regions: regions(n_regions),
+        libs: None,
+        tops: Vec::new(),
+        kept: Vec::new(),
+    }
+}
+
+/// A seeded module of `inputs` inputs and `gates` gates with equal gates and shared cones, so
+/// that every command has something to change.
+fn random_module(seed: u64, inputs: u32, gates: u32, outs: u32) -> (BitIr, BModuleId, Vec<Lit>) {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let mut pool: Vec<Lit> = (0..inputs)
+        .map(|i| ir.add_input(m, &format!("i{i}"), 0).unwrap())
+        .collect();
+    for _ in 0..gates {
+        let pick = |n: u64, pool: &[Lit]| pool[(n % pool.len() as u64) as usize];
+        let (mut a, mut b) = (pick(next(), &pool), pick(next(), &pool));
+        if next() & 1 == 1 {
+            a = a.not();
+        }
+        if next() & 3 == 0 {
+            b = b.not();
+        }
+        if a.node() == b.node() {
+            continue;
+        }
+        let g = if next() % 5 == 0 {
+            ir.xor(m, a, b, None).unwrap()
+        } else {
+            ir.and(m, a, b, None).unwrap()
+        };
+        pool.push(g);
+    }
+    for o in 0..outs {
+        let l = pool[pool.len() - 1 - (o as usize % pool.len().min(8))];
+        ir.add_output(m, &format!("o{o}"), 0, l).unwrap();
+    }
+    (ir, m, pool)
+}
+
+/// The module as an AIG in the node order of its stored rows, read as a network.
+fn network(ir: &BitIr, m: BModuleId) -> sc_logic::inc::IncAig {
+    from_aig(&module_to_aig(ir, m).unwrap()).unwrap()
+}
+
+#[test]
+fn the_chain_of_passes_gives_the_network_of_one_session() {
+    for seed in 1..=6u64 {
+        let (ir, m, _) = random_module(seed, 10, 120, 6);
+        let script = ScriptCommand::script(2, 3000).unwrap();
+        // the chain: one pass for each command, a commit and a compaction after each
+        let mut s = subject(ir.clone(), 0);
+        let rep = run_script(&mut env(), &mut s, &script, StepFaults::default()).unwrap();
+        assert_eq!(rep.steps.len(), script.len());
+        assert!(
+            rep.steps.iter().all(|r| r.modules == 1),
+            "one module in each step"
+        );
+        assert!(
+            rep.steps.iter().map(|r| r.rows_dropped).sum::<u64>() > 0,
+            "seed {seed}: the compactions drop rows"
+        );
+        // the one session of the reference mode
+        let mut one = ir.clone();
+        {
+            let (mut net, _) = BitNet::open(&mut one, m, &KernelPar).unwrap();
+            script_in(&mut net, 2, 3000, &sc_kernel::Job::default()).unwrap();
+            net.commit().unwrap();
+        }
+        assert!(
+            isomorphic(&network(&s.ir, m), &network(&one, m)),
+            "seed {seed}: the chain is not the network of one session"
+        );
+    }
+}
+
+/// `s0 = a0 ^ b0` is read, `s1 = a1 ^ a0` with the operand gate `a1 = x & y` is not: both
+/// were killed by an earlier step that did not take the roles out. Region 0 holds the roles
+/// `A0`, `B0`, `A1`, `Sum0` and `Sum1`.
+fn dead_operand_module() -> (BitIr, BModuleId, DpRegionId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let [a0, b0, x, y] = ["a0", "b0", "x", "y"].map(|n| ir.add_input(m, n, 0).unwrap());
+    let r = DpRegionId::new(0);
+    let a1 = ir.and(m, x, y, None).unwrap();
+    let s0 = ir.xor(m, a0, b0, Some(r)).unwrap();
+    let s1 = ir.xor(m, a1, a0, Some(r)).unwrap();
+    ir.add_output(m, "o", 0, s0).unwrap();
+    ir.set_arith_ports(
+        m,
+        r,
+        vec![
+            (Role::A(0), a0),
+            (Role::B(0), b0),
+            (Role::A(1), a1),
+            (Role::Sum(0), s0),
+            (Role::Sum(1), s1),
+        ],
+    );
+    ir.kill_node(s1.node()).unwrap();
+    ir.kill_node(a1.node()).unwrap();
+    (ir, m, r)
+}
+
+fn codes(rep: &ScriptReport) -> Vec<&str> {
+    rep.notes.iter().map(|d| d.code().as_str()).collect()
+}
+
+#[test]
+fn the_hook_takes_out_the_dead_roles_and_the_pass_notes_them() {
+    let (ir, m, r) = dead_operand_module();
+    let mut s = subject(ir, 1);
+    let rep = run_script(
+        &mut env(),
+        &mut s,
+        &[ScriptCommand::Balance],
+        StepFaults::default(),
+    )
+    .unwrap();
+    assert_eq!(codes(&rep), ["SYN0918", "SYN0923"]);
+    assert_eq!(
+        rep.notes[0].message,
+        format!("arithmetic region {r} lost the roles of 1 outputs that nothing reads")
+    );
+    assert_eq!(
+        rep.notes[1].message,
+        format!("arithmetic region {r} lost the roles of 1 operand bit that nothing reads")
+    );
+    assert!(rep.lost.is_empty(), "the region keeps its mark");
+    let roles: Vec<Role> = s.ir.arith_ports(m, r).iter().map(|p| p.0).collect();
+    assert_eq!(roles, [Role::A(0), Role::B(0), Role::Sum(0)]);
+    assert!(rep.steps[0].rows_dropped >= 2, "the dead rows are gone");
+}
+
+/// Mutation: no hook, the commit refuses the operand role on a row that goes.
+#[test]
+fn without_the_hook_the_compaction_refuses_a_role_on_a_dead_row() {
+    let (ir, ..) = dead_operand_module();
+    let mut s = subject(ir.clone(), 1);
+    let e = run_script(
+        &mut env(),
+        &mut s,
+        &[ScriptCommand::Balance],
+        StepFaults {
+            no_hook: true,
+            ..StepFaults::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "BIT0126");
+    assert!(e.message.contains("role A(1) of region 0"), "{}", e.message);
+    assert!(
+        s.ir.content_eq(&ir),
+        "a refused step leaves the Bit IR as it was"
+    );
+}
+
+#[test]
+fn a_region_that_lost_its_last_output_is_named_for_the_dissolve_and_keeps_no_role() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let r = DpRegionId::new(0);
+    let g = ir.and(m, a, b, Some(r)).unwrap();
+    let h = ir.xor(m, a, b, None).unwrap();
+    ir.add_output(m, "o", 0, h).unwrap();
+    ir.set_arith_ports(m, r, vec![(Role::A(0), a), (Role::Sum(0), g)]);
+    ir.kill_node(g.node()).unwrap();
+    let mut s = subject(ir, 1);
+    let rep = run_script(
+        &mut env(),
+        &mut s,
+        &[ScriptCommand::Rewrite],
+        StepFaults::default(),
+    )
+    .unwrap();
+    assert_eq!(codes(&rep), ["SYN0918"]);
+    assert_eq!(rep.lost, [r]);
+    assert!(s.ir.arith_ports(m, r).is_empty());
+}
+
+/// The module has a dead gate before its second input, so the compaction moves that input.
+fn moving_module() -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let _dead = ir.and(m, a, b, None).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let g = ir.and(m, a, c, None).unwrap();
+    let h = ir.xor(m, g, b, None).unwrap();
+    ir.add_output(m, "o", 0, h).unwrap();
+    (ir, m)
+}
+
+#[test]
+fn the_check_pairs_the_leaves_through_the_map() {
+    let (ir, _) = moving_module();
+    let mut s = subject(ir, 0);
+    let rep = run_script(
+        &mut env(),
+        &mut s,
+        &[ScriptCommand::Balance],
+        StepFaults::default(),
+    )
+    .unwrap();
+    assert!(rep.steps[0].rows_moved > 0, "an input got another id");
+    assert!(rep.steps[0].rows_dropped > 0);
+}
+
+/// Mutation: the leaves are paired by their raw ids, which the compaction changed.
+#[test]
+fn pairing_the_leaves_by_id_fails_after_a_renumbering() {
+    let (ir, _) = moving_module();
+    let mut s = subject(ir.clone(), 0);
+    let e = run_script(
+        &mut env(),
+        &mut s,
+        &[ScriptCommand::Balance],
+        StepFault::PairById.into(),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0002");
+    assert!(e.message.contains("input"), "{}", e.message);
+    assert!(s.ir.content_eq(&ir));
+}
+
+/// No role is dropped at a commit while the session pins the nodes that hold roles: not on the
+/// random modules and not on a module whose roles are on gates the commands rewrite.
+#[test]
+fn no_command_drops_a_role_at_its_commit() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let ins: Vec<Lit> = (0..6)
+        .map(|i| ir.add_input(m, &format!("i{i}"), 0).unwrap())
+        .collect();
+    let r = DpRegionId::new(0);
+    // a chain of equal and shared gates, the sum bits on some of them
+    let g0 = ir.and(m, ins[0], ins[1], Some(r)).unwrap();
+    let g1 = ir.and(m, g0, ins[2], Some(r)).unwrap();
+    let g2 = ir.and(m, ins[0], ins[1], Some(r)).unwrap();
+    let g3 = ir.and(m, g2, ins[3], Some(r)).unwrap();
+    let g4 = ir.xor(m, g1, g3, Some(r)).unwrap();
+    ir.add_output(m, "o", 0, g4).unwrap();
+    ir.add_output(m, "p", 0, g1).unwrap();
+    ir.set_arith_ports(
+        m,
+        r,
+        vec![
+            (Role::A(0), ins[0]),
+            (Role::B(0), ins[1]),
+            (Role::Sum(0), g1),
+            (Role::Sum(1), g3),
+            (Role::Sum(2), g4),
+        ],
+    );
+    let mut s = subject(ir, 1);
+    let rep = run_script(
+        &mut env(),
+        &mut s,
+        &ScriptCommand::script(2, 3000).unwrap(),
+        StepFaults::default(),
+    )
+    .unwrap();
+    assert!(rep.steps.iter().all(|r| r.roles_dropped == 0));
+    assert!(!codes(&rep).contains(&"SYN0924"), "{:?}", codes(&rep));
+    assert!(rep.lost.is_empty());
+    assert_eq!(s.ir.arith_ports(m, r).len(), 5, "every role is still there");
+}
+
+/// A random module whose every fifth gate holds a sum role of region 0.
+fn with_roles(seed: u64) -> (BitIr, BModuleId) {
+    let (mut ir, m, pool) = random_module(seed, 8, 150, 6);
+    let roles: Vec<(Role, Lit)> = pool
+        .iter()
+        .skip(8)
+        .step_by(5)
+        .enumerate()
+        .map(|(i, &l)| (Role::Sum(i as u32), l))
+        .collect();
+    ir.set_arith_ports(m, DpRegionId::new(0), roles);
+    (ir, m)
+}
+
+/// No role is dropped at a commit: the whole script over modules with roles on random gates.
+#[test]
+fn no_role_is_dropped_by_a_whole_script_on_modules_with_roles() {
+    for seed in 1..=12u64 {
+        let (ir, m) = with_roles(seed);
+        let roles = ir.arith_ports(m, DpRegionId::new(0)).len();
+        let mut s = subject(ir, 1);
+        let rep = run_script(
+            &mut env(),
+            &mut s,
+            &ScriptCommand::script(2, 3000).unwrap(),
+            StepFaults::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            rep.steps.iter().map(|r| r.roles_dropped).sum::<u64>(),
+            0,
+            "seed {seed}"
+        );
+        assert!(!codes(&rep).contains(&"SYN0924"), "seed {seed}");
+        assert_eq!(
+            s.ir.arith_ports(m, DpRegionId::new(0)).len(),
+            roles,
+            "seed {seed}: every role is still there"
+        );
+    }
+}
+
+/// The note of the roles that a commit drops: its code, the command and module it names, the
+/// count; none for 0. Mutation: the fault that leaves it out fails the second half.
+#[test]
+fn the_roles_a_commit_drops_have_a_note() {
+    let step = LogicCommand::new(ScriptCommand::RewriteZ);
+    assert!(step.dropped_note("top", 0).is_none());
+    let one = step.dropped_note("top", 1).unwrap();
+    assert_eq!(one.code().as_str(), "SYN0924");
+    assert_eq!(
+        one.message,
+        "the command `rewrite -z` dropped 1 role of arithmetic regions in module `top` at its commit"
+    );
+    let two = step.dropped_note("top", 2).unwrap();
+    assert!(two.message.contains("dropped 2 roles"), "{}", two.message);
+    let mut quiet = LogicCommand::new(ScriptCommand::RewriteZ);
+    quiet.faults.silent_roles_dropped = true;
+    assert!(quiet.dropped_note("top", 2).is_none());
+}
+
+/// Two modules: the module-scoped forms read the regions of their module only and give the
+/// answer of the whole-design forms restricted to it.
+#[test]
+fn the_module_scoped_prune_reads_its_module_only() {
+    let build = || {
+        let mut ir = BitIr::new();
+        let mut ms = Vec::new();
+        for (name, r) in [("p", 0), ("q", 1)] {
+            let m = ir.add_module(name);
+            let a = ir.add_input(m, "a", 0).unwrap();
+            let b = ir.add_input(m, "b", 0).unwrap();
+            let r = DpRegionId::new(r);
+            let g = ir.and(m, a, b, Some(r)).unwrap();
+            let h = ir.xor(m, a, b, Some(r)).unwrap();
+            ir.add_output(m, "o", 0, g).unwrap();
+            ir.set_arith_ports(
+                m,
+                r,
+                vec![(Role::A(0), a), (Role::Sum(0), g), (Role::Sum(1), h)],
+            );
+            ir.kill_node(h.node()).unwrap();
+            ms.push(m);
+        }
+        (ir, ms)
+    };
+    let (mut ir, ms) = build();
+    let (p, q) = (ms[0], ms[1]);
+    let out = prune_unread_outputs_in(&mut ir, q);
+    assert_eq!(out, vec![(DpRegionId::new(1), 1, false)]);
+    assert_eq!(
+        ir.arith_ports(p, DpRegionId::new(0)).len(),
+        3,
+        "the other module is untouched"
+    );
+    assert_eq!(ir.arith_ports(q, DpRegionId::new(1)).len(), 2);
+    assert!(prune_unread_operands_in(&mut ir, q).is_empty());
+    assert!(lost_regions_in(&ir, q).is_empty());
+    // the whole-design forms are the module forms in module order
+    let (mut whole, _) = build();
+    let (mut each, ms) = build();
+    let all = prune_unread_outputs(&mut whole);
+    let mut per: Vec<_> = Vec::new();
+    for &m in &ms {
+        per.extend(prune_unread_outputs_in(&mut each, m));
+    }
+    assert_eq!(all, per);
+    assert_eq!(prune_unread_operands(&mut whole), vec![]);
+    assert!(lost_regions(&whole).is_empty());
+    // the hook form returns the lost regions and takes their roles out
+    let (mut ir, ms) = build();
+    let a = ir.arith_ports(ms[0], DpRegionId::new(0))[0].1;
+    ir.set_arith_ports(ms[0], DpRegionId::new(0), vec![(Role::A(0), a)]);
+    let pm = prune_module(&mut ir, ms[0]);
+    assert_eq!(pm.lost, vec![DpRegionId::new(0)]);
+    assert!(ir.arith_ports(ms[0], DpRegionId::new(0)).is_empty());
+}
+
+/// The faults of the session that make the commit drop roles. The test reads which of them do.
+fn session_faults() -> [(&'static str, StepFaults); 2] {
+    let with = |session: Faults| StepFaults {
+        session,
+        ..StepFaults::default()
+    };
+    [
+        (
+            "rebuild_roles_not_moved",
+            with(Faults {
+                rebuild_roles_not_moved: true,
+                ..Faults::default()
+            }),
+        ),
+        (
+            "rebuild_pins_not_roots",
+            with(Faults {
+                rebuild_pins_not_roots: true,
+                ..Faults::default()
+            }),
+        ),
+    ]
+}
+
+/// The self-check is off for a run with a session fault: the fault breaks the roles, not the
+/// function, and the point is the note.
+fn env_unchecked() -> Env {
+    let mut e = env();
+    e.knobs.insert(
+        "run.self_check".into(),
+        sc_api::knob::KnobValue::Bool(false),
+    );
+    e
+}
+
+fn drops_over_seeds(faults: StepFaults) -> (u64, Vec<String>) {
+    let (mut dropped, mut notes) = (0, Vec::new());
+    for seed in 1..=12u64 {
+        let (ir, _) = with_roles(seed);
+        let mut s = subject(ir, 1);
+        let script = ScriptCommand::script(2, 3000).unwrap();
+        let mut rep = ScriptReport::default();
+        let _ = run_script_into(&mut env_unchecked(), &mut s, &script, faults, &mut rep);
+        dropped += rep.steps.iter().map(|r| r.roles_dropped).sum::<u64>();
+        notes.extend(
+            rep.notes
+                .iter()
+                .filter(|d| d.code().as_str() == "SYN0924")
+                .map(|d| d.message.clone()),
+        );
+    }
+    (dropped, notes)
+}
+
+/// A fault of the session makes the commit drop roles, and the pass notes them with `SYN0924`
+/// in `StepReport::notes`. Mutations: `silent_roles_dropped` leaves the note out, and so does
+/// taking `r.notes.extend(dropped)` out of the pass; both fail the assertion on the note.
+#[test]
+fn roles_that_the_commit_drops_are_noted_by_the_pass() {
+    let mut found = Vec::new();
+    for (name, faults) in session_faults() {
+        let (dropped, notes) = drops_over_seeds(faults);
+        found.push((name, dropped, notes.len()));
+        if dropped > 0 {
+            assert!(!notes.is_empty(), "{name}: dropped {dropped} and no note");
+            assert!(
+                notes
+                    .iter()
+                    .all(|m| m.contains("module `top`") && m.contains("at its commit")),
+                "{notes:?}"
+            );
+            let quiet = StepFaults {
+                silent_roles_dropped: true,
+                ..faults
+            };
+            let (again, none) = drops_over_seeds(quiet);
+            assert_eq!(again, dropped, "{name}: the same roles are dropped");
+            assert_eq!(none.len(), 0, "{name}: and none is noted");
+        }
+    }
+    assert!(
+        found
+            .iter()
+            .any(|&(_, dropped, notes)| dropped > 0 && notes > 0),
+        "no session fault makes the commit drop a role: {found:?}"
+    );
+}
+
+/// A port that refuses its options is `SYN0925` with the command, the module and the cause, and
+/// the commands before it are in the report that `run_script_into` keeps.
+#[test]
+fn a_command_that_the_port_refuses_is_syn0925_and_the_earlier_commands_are_kept() {
+    let (ir, _) = moving_module();
+    let mut s = subject(ir.clone(), 0);
+    let mut rep = ScriptReport::default();
+    let e = run_script_into(
+        &mut env(),
+        &mut s,
+        &[ScriptCommand::Balance, ScriptCommand::Resub],
+        StepFaults {
+            bad_resub: true,
+            ..StepFaults::default()
+        },
+        &mut rep,
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0925");
+    assert!(
+        e.message
+            .starts_with("the command `resub -K 3 -N 2` failed on module `m`: resub: K is 4"),
+        "{}",
+        e.message
+    );
+    assert_eq!(rep.steps.len(), 1, "the balance before it is kept");
+    assert!(rep.steps[0].rows_dropped > 0);
+    // the balance was committed: the subject is the result of the balance only
+    let mut only = subject(ir, 0);
+    run_script(
+        &mut env(),
+        &mut only,
+        &[ScriptCommand::Balance],
+        StepFaults::default(),
+    )
+    .unwrap();
+    assert!(s.ir.content_eq(&only.ir));
+}
+
+/// A cancelled job is not wrapped: its own code comes through.
+#[test]
+fn a_cancelled_job_keeps_its_own_code() {
+    let (ir, _) = moving_module();
+    let mut s = subject(ir, 0);
+    let mut e = env();
+    e.job.cancel();
+    let d = run_script(
+        &mut e,
+        &mut s,
+        &[ScriptCommand::Balance],
+        StepFaults::default(),
+    )
+    .unwrap_err();
+    assert!(
+        d.code().as_str().starts_with("KRN"),
+        "{}",
+        d.code().as_str()
+    );
+}
+
+/// The names of the commands are matched exactly and a missing or zero budget is refused.
+#[test]
+fn the_commands_of_a_script_are_matched_exactly() {
+    assert!(ScriptCommand::from_text("balance").is_ok());
+    assert!(ScriptCommand::from_text("&dc2").is_ok());
+    let e = ScriptCommand::from_text("rewrite -zz").unwrap_err();
+    assert!(e.contains("`rewrite -zz` is no command"), "{e}");
+    let e = ScriptCommand::parse("rewritez", None).unwrap_err();
+    assert!(e.contains("`rewritez` is no command"), "{e}");
+    assert!(e.contains("balance, rewrite, rewrite_z"), "{e}");
+    assert!(
+        ScriptCommand::parse("fraig", None)
+            .unwrap_err()
+            .contains("needs the option `conflicts`")
+    );
+    assert!(
+        ScriptCommand::parse("fraig", Some(0))
+            .unwrap_err()
+            .contains("at least 1")
+    );
+    assert_eq!(
+        ScriptCommand::parse("fraig", Some(7)).unwrap(),
+        ScriptCommand::Fraig { conflicts: 7 }
+    );
+    assert!(ScriptCommand::script(2, 0).is_err());
+    assert_eq!(ScriptCommand::script(1, 0).unwrap().len(), 11);
+    assert_eq!(ScriptCommand::script(2, 5).unwrap().len(), 13);
+}
+
+/// Mutation: the pass does not hand its map to the check. A module with no map is a mismatch,
+/// never a pairing by raw id.
+#[test]
+fn a_module_with_no_map_is_a_mismatch() {
+    let (ir, _) = moving_module();
+    let mut s = subject(ir.clone(), 0);
+    let e = run_script(
+        &mut env(),
+        &mut s,
+        &[ScriptCommand::Balance],
+        StepFaults {
+            map_not_kept: true,
+            ..StepFaults::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0002");
+    assert!(e.message.contains("node map"), "{}", e.message);
+    let mut ok = subject(ir, 0);
+    run_script(
+        &mut env(),
+        &mut ok,
+        &[ScriptCommand::Balance],
+        StepFaults::default(),
+    )
+    .unwrap();
+}
+
+/// The result is the same IR text at 1, 8 and 16 threads, on modules with roles.
+#[test]
+fn the_result_is_the_same_text_at_any_thread_count() {
+    let text = |threads: usize, seed: u64| {
+        let (ir, _) = with_roles(seed);
+        let mut s = subject(ir, 1);
+        let script = ScriptCommand::script(2, 3000).unwrap();
+        sc_kernel::run_at(threads, || {
+            run_script(&mut env(), &mut s, &script, StepFaults::default()).unwrap();
+        })
+        .unwrap();
+        sc_bit::text::print(&s.ir, &Db::new().snapshot().design)
+    };
+    for seed in [3u64, 5, 8] {
+        let one = text(1, seed);
+        assert!(one.contains("module"), "{one}");
+        for t in [8, 16] {
+            assert_eq!(text(t, seed), one, "seed {seed}, {t} threads");
+        }
+    }
+}

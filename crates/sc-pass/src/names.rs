@@ -30,6 +30,8 @@ pub const PASS_NAMES: &[&str] = &[
     "dce",
     // The logic optimisation of the Bit IR: the whole script of the engine, job by job.
     "logic_opt",
+    // One command of that script on the stored body, with a commit and a compaction.
+    "logic_command",
     // The Bit IR, combinational (the ports of the ABC passes).
     "strash",
     "balance",

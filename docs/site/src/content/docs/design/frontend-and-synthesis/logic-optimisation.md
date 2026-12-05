@@ -42,6 +42,53 @@ flowchart TD
 
 The CPU of the session is the sum of its rows (`setup`, `current`, `fraig`, `dc2`, `answer`). The peak of the session is reached in the sweep (`&fraig -x`, then `&dc2`), which adds 1.4 to 1.5 MiB and 0.6 MiB to the peak after the current script; that peak (9,772, 13,100 and 20,892 KiB) is below the peak of `conv` for the whole job. An empty Bit IR with one module is 976 B of struct and about 7.2 KB resident. The rows of `sc-synth` `tests/data/logic_opt_jobs` are below 100 gates and measure only that fixed cost.
 
+## One command as a pass on the stored body
+
+Each command of the script (`balance`, `rewrite [-z]`, `refactor [-z]`, `resub -K 6 -N 2`, the sweep `&get -n; &fraig -x` and `&dc2`) can run as a pass of its own, `logic_command` (`sc_synth::LogicCommand`, a `Pass<BitSubject>`, repeatable: a pipeline names it once for each command, `logic_command{command="rewrite_z"}`; `fraig` takes the option `conflicts`, at least 1). The pass opens a session on the stored body of each module (`sc_logic::BitNet`), runs the port of the command and ends with one commit that compacts the module: the dead rows go and the live rows are numbered in session order (page "Bit IR", compaction). `run_script` runs a list of commands, each through the pass runner with its check, so the Bit IR is verified and compared after every command. No stage calls it: the stage `logic_opt` runs the jobs as before. `run_script` returns the notes and the lost regions of all its commands to its caller, and `run_script_into` keeps that report when a command fails, so the commands before it are not lost (their roles are cleared and their Bit IR is kept). The pass host of the IR text emits the notes of each pass in module order and has no design to dissolve regions in; the text of a Bit IR holds no roles, so no region is lost there.
+
+- **Prune hook.** The compaction takes out the roles of outputs on a row that goes and refuses any other role on one, and a session cannot prune the roles while it borrows the IR. The commit therefore takes a hook that runs on the cloned value between the write of the session and the compaction (`commit_compact_hooked`): `prune_module` takes out the roles of unread outputs and operand bits and the roles of the regions that lost an input, and names those regions. The forms of the prune are scoped to the module (`prune_unread_outputs_in`, `prune_unread_operands_in`, `lost_regions_in`): their cost follows the regions of the module and never loops over the regions of the design. Without the hook the first operand role on a dead row is `BIT0126` and nothing is written. A role on a row that is dead when the session opens holds no pin (it is a leftover of a step that killed the row without pruning): the session opens, and the hook takes the role out.
+- **Notes and regions.** Each pass returns the notes of the roles it took out in module order (`SYN0918` outputs, `SYN0921` array signals, `SYN0923` operand bits), the same codes and messages as the stage `logic_opt` raises, and the regions that lost an input or every output (`StepReport::lost`). The caller emits the notes and dissolves the lost regions once, at the end of its run, in its transaction (`DB0016`), so a region is dissolved after the last command that could still read its mark. The roles that the commit itself drops (a chain of replacements that ends at a gate that was made and deleted in the session) have the note `SYN0924`. A session pins every node that holds a role, so none is dropped: `no_role_is_dropped_by_a_whole_script_on_modules_with_roles` runs the whole script over twelve modules with roles and finds none. The note is reached through the pass by the session faults that stop the pins (`rebuild_pins_not_roots` drops 17 roles on those modules), and leaving the note out fails `roles_that_the_commit_drops_are_noted_by_the_pass`.
+- **Errors.** The port of a command that refuses a module is `SYN0925`, with the command, the module and the cause. A cancelled job or an exhausted budget keeps its own code (`KRN0002`, `KRN0003`). A name that is no command, `fraig` without a budget and a budget of 0 are option errors of the host (`SYN1504`); the script of the worker is read from exact command texts.
+- **Evidence and check.** A pass hands the `NodeMap` of each module to its check (`Pass::Evidence`, `Renumbering`: one map for each module, in module order). The check (`CompactionRefinement`) compares the outputs of the module on random patterns, paired by cut point key (a port name and bit, or the number of a register, cell, instance or tri-state row: none is a node id), and pairs the input leaves of the cut through the map: the node that the map gives for an input before must be the node of the same input after. A module with no map is a mismatch. Pairing by the raw id fails when a dead row before an input goes (`StepFault::PairById`, the case `a_dead_gate_before_an_input_goes_and_the_ids_move`).
+- **Reference mode.** The serial reference mode is one session for the whole script (`script_in`), not a chain of passes. After a reopen the reader list of a node is built again in the order of the readers' ids, where one session keeps the order of the edits, and `Aux::ghosts` and the `abc_id` numbers of ABC are lost. The answer is the same: on every recorded row a command run after a commit, a compaction and a reopen gives the network, the outputs and the levels of the command run in the continuing session, and the sets of readers are equal; the chain of one session per command ends in a network isomorphic to the one-session run (`reopen_chain_equals_one_session_on_every_recorded_row` of `sc-logic`). The chain is a test and no parity claim: the order of a reader list can choose another node in a later command, so a row is compared by its answer and not node for node against ABC.
+- **Parallelism.** Flat is the only supported mode, so the stored body is one module and the pass is one session on it. The open, the commit and the compaction are parallel inside it and give the same IR text at 1, 8 and 16 threads (`the_result_is_the_same_text_at_any_thread_count`). The command is an ordered walk over the ids and stays serial. A design with several modules (a hierarchical block) is done module after module: this is a stated departure from parallel by default, and its cost grows with the module count; the memory is that of the largest module.
+
+**Memory.** The peak of one pass follows the module the pass works on and not the design. Input: a seeded random XAG of 300000 gates (64 inputs, every gate live, 18,884 KiB resident as a stored value), `logic_command_peak` and `logic_command_parts` of `sc-synth` (ignored tests; the dev profile of the repository, which is optimised; memory does not depend on the profile; one process for each row, first run of the process; peak is `VmHWM` above the resident set before the part; load average of the box 10 to 11 over the last minute while measuring, 16 cores). Whole pass through the runner, in KiB above the start:
+
+| Command | Threads | Self-check | Peak | Times the module | Wall (s) | CPU (s) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `balance` | 1 | on | 111,996 | 5.9 | 0.41 | 0.40 |
+| `balance` | 1 | off | 109,884 | 5.8 | 0.26 | 0.25 |
+| `balance` | 8 | on | 124,372 | 6.6 | 0.35 | 0.50 |
+| `balance` | 8 | off | 124,404 | 6.6 | 0.20 | 0.32 |
+| `rewrite` | 1 | on | 174,080 | 9.2 | 1.17 | 1.17 |
+| `rewrite` | 1 | off | 173,716 | 9.2 | 1.06 | 1.06 |
+| `rewrite` | 8 | on | 192,628 | 10.2 | 1.11 | 1.24 |
+| `rewrite` | 8 | off | 192,560 | 10.2 | 1.13 | 1.23 |
+
+The self-check changes the peak by less than 2 per cent. The parts, one process for each row, module of 17,916 KiB resident, peak above the resident set before the part (KiB):
+
+| Part | `balance`, 1 thread | `balance`, 8 | `rewrite`, 1 | `rewrite`, 8 |
+| --- | --- | --- | --- | --- |
+| session arrays (the open: ops, reader lists, table) | 54,468 | 57,192 | 54,508 | 57,756 |
+| the command | 57,952 | 64,664 | 122,188 | 136,956 |
+| the write of the commit | 1,536 | 14,164 | 1,088 | 1,024 |
+| the compaction (its lists) | 30,548 | 17,808 | 364 | 0 |
+
+The session arrays are 3.0 times the module. `balance` makes a second network (3.2 times the module) and `rewrite` its cut store and new gates (6.8 times), so the peak of the pass is the open and the command together; the write and the compaction come after the session's arrays are no longer all in use, and the allocator reuses their memory, which is why the parts do not add up (the compaction of `balance` is 30,548 at one thread and 17,808 at eight for that reason). The copy that the runner keeps for the undo shares the columns until they are written: after the commit the resident set is 83,708 KiB (`balance`) and 124,152 KiB (`rewrite`) above the start, and dropping the copy returns 4,584 KiB, the chunks that the commit wrote. The walk of a command is serial, so the threads add 12 to 18 MiB to the peak and take 15 to 23 per cent (`balance`) and none (`rewrite`) off the wall time, with a parallel efficiency (CPU over wall time times threads) of 0.2 and 0.14 at 8 threads.
+
+The same pass on a small module of 20000 gates, alone and in a design that also holds the large module (`rewrite`; KiB; the design is 12,792 KiB alone and 29,052 KiB with the large module):
+
+| Part | alone | with the large module |
+| --- | --- | --- |
+| session arrays | 6,804 | 7,212 |
+| the command | 9,284 | 9,252 |
+| the write of the commit | 1,088 | 1,092 |
+| the compaction | 320 | 936 |
+| copy for the undo returned | 320 | 1,604 |
+
+`balance` gives 6,804 and 7,212, 4,000 and 3,812, 1,628 and 2,588, 1,856 and 2,100. The peak follows the small module (about 7 MiB for the session) and not the design; the difference of 0.4 to 1.6 MiB is the column chunks that the rows of the small module share with the rows of the large one. The input is a random network, not a design.
+
 ## Jobs
 
 A job is the logic between literals of one module. `jobs(ir, module, region_cuts)` makes them.

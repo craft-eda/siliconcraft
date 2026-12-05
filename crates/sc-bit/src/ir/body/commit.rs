@@ -12,6 +12,12 @@
 
 use super::*;
 
+/// What a commit with a compaction hands back: the map and the value of the hook.
+type Compacted<T> = Option<(NodeMap, T)>;
+
+/// The hook of a commit without a compaction, which is never called.
+type NoHook = fn(&mut BitIr, BModuleId) -> Result<(), Diagnostic>;
+
 /// The new operands of rows, by row.
 type RowEdits = Vec<(u32, [u32; 2])>;
 
@@ -43,7 +49,7 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
     /// # Errors
     /// As [`BitBody::commit`].
     pub fn commit_with<P: Par>(self, par: &P) -> Result<(B, Committed), Diagnostic> {
-        let (ir, done, _) = self.commit_inner(par, false)?;
+        let (ir, done, _) = self.commit_inner::<P, (), NoHook>(par, None)?;
         Ok((ir, done))
     }
 
@@ -54,11 +60,11 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
     /// which replaces it when both have passed, so an error of either leaves the value as it was.
     /// The flow does not call it.
     ///
-    /// A caller runs these first, in this order, so that no role is left on a row that goes
-    /// that the compaction cannot take out: `sc_synth::arith::prune_unread_outputs` and
-    /// `prune_unread_operands` (they take out the roles of the rows that nothing reads), then
-    /// `lost_regions` and the dissolving of the regions it names (a region that lost an input).
-    /// A role that is left on a dead row is refused (`BIT0126`).
+    /// The compaction takes out the output roles of a row that goes and refuses any other role, so a caller
+    /// that has regions prunes first. It cannot do it before the call (the session borrows the
+    /// IR) and this crate cannot call `sc-synth`, so it gives the commit a hook:
+    /// [`BitBody::commit_compact_hooked`]. This form has no hook, so a role left on a dead row
+    /// is refused (`BIT0126`).
     ///
     /// # Errors
     /// As [`BitBody::commit`]; `BIT0101` when the compaction finds a live holder of a row that
@@ -68,8 +74,36 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
         self,
         par: &P,
     ) -> Result<(B, Committed, NodeMap), Diagnostic> {
-        let (ir, done, map) = self.commit_inner(par, true)?;
-        Ok((ir, done, map.unwrap_or_default()))
+        let (ir, done, (map, ())) = self.commit_compact_hooked(par, |_, _| Ok(()))?;
+        Ok((ir, done, map))
+    }
+
+    /// [`BitBody::commit_compact_with`] with a hook that runs on the cloned value between the
+    /// write of the session and the compaction, with the module: the caller prunes the roles of
+    /// the rows that nothing reads and takes out the roles of the regions that lost an input
+    /// there (`sc_synth::arith::prune_module`), which it cannot do while the session borrows the
+    /// IR, and which the compaction needs (a role that is left on a row that goes is `BIT0126`).
+    /// The hook returns what the caller needs afterwards (the notes, the regions that are lost);
+    /// it is called once, on the work copy, so an error of the hook leaves the value as it was.
+    /// The map comes back with the value of the hook.
+    ///
+    /// Memory: the work copy shares its columns with the value until they are written; the
+    /// measured parts are on the page "Logic optimisation" (`sc-synth` `logic_command_parts`).
+    ///
+    /// # Errors
+    /// As [`BitBody::commit_compact_with`], and the error of the hook.
+    pub fn commit_compact_hooked<P: Par, T>(
+        self,
+        par: &P,
+        hook: impl FnOnce(&mut BitIr, BModuleId) -> Result<T, Diagnostic>,
+    ) -> Result<(B, Committed, (NodeMap, T)), Diagnostic> {
+        let (ir, done, compacted) = self.commit_inner(par, Some(hook))?;
+        match compacted {
+            Some(mt) => Ok((ir, done, mt)),
+            // a commit given a hook always compacts: `commit_inner` returns `None` only for
+            // `None`
+            None => unreachable!("a commit with a hook compacts"),
+        }
     }
 
     /// The session order of the rows at commit: for each local id ascending, the row it names
@@ -95,11 +129,13 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
         join(par, &parts)
     }
 
-    fn commit_inner<P: Par>(
+    /// The commit: with a hook it also compacts and gives the map and the value of the hook.
+    fn commit_inner<P: Par, T, H: FnOnce(&mut BitIr, BModuleId) -> Result<T, Diagnostic>>(
         self,
         par: &P,
-        compact: bool,
-    ) -> Result<(B, Committed, Option<NodeMap>), Diagnostic> {
+        hook: Option<H>,
+    ) -> Result<(B, Committed, Compacted<T>), Diagnostic> {
+        let compact = hook.is_some();
         if self.scratch {
             return Err(Diagnostic::new(
                 BIT0008,
@@ -149,17 +185,18 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
             shifts: &shifts,
             lost: &lost,
         };
-        let (moved, roles_dropped, map) = if compact {
+        let (moved, roles_dropped, compacted) = if let Some(h) = hook {
             let mut work: BitIr = ir.borrow().clone();
             let (moved, roles_dropped) = plan.write(par, &mut work);
+            let t = h(&mut work, module)?;
             let map = work.compact_rows(par, module, order)?;
             *ir.borrow_mut() = work;
-            (moved, roles_dropped, Some(map))
+            (moved, roles_dropped, Some((map, t)))
         } else {
             let (moved, roles_dropped) = plan.write(par, ir.borrow_mut());
             (moved, roles_dropped, None)
         };
-        let roles_pruned = map.as_ref().map_or(0, |m| {
+        let roles_pruned = compacted.as_ref().map_or(0, |(m, _)| {
             u32::try_from(m.roles_pruned().len()).unwrap_or(u32::MAX)
         });
         Ok((
@@ -172,7 +209,7 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
                 roles_dropped,
                 roles_pruned,
             },
-            map,
+            compacted,
         ))
     }
 

@@ -37,6 +37,8 @@ mod import;
 mod insert_ties;
 mod keep;
 mod keep_mark;
+mod logic_command;
+mod logic_command_time;
 mod logic_opt;
 mod lower;
 mod lower_arith;

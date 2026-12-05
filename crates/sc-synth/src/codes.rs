@@ -361,6 +361,10 @@ pub const SYN0921: Code = Code::note("SYN0921");
 pub const SYN0922: Code = Code::note("SYN0922");
 /// An arithmetic region lost the roles of operand bits that nothing reads.
 pub const SYN0923: Code = Code::note("SYN0923");
+/// A command of the logic optimisation dropped the roles of an arithmetic region at its commit.
+pub const SYN0924: Code = Code::note("SYN0924");
+/// The port of a command of the logic optimisation refused the stored body of a module.
+pub const SYN0925: Code = Code::error("SYN0925");
 
 /// A rebuilt adder region differs from the region it replaces.
 pub const SYN1401: Code = Code::error("SYN1401");
@@ -1406,6 +1410,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0923,
         summary: "an arithmetic region lost the roles of operand bits that nothing reads",
         explanation: "A pass removed the node of an operand bit or of the carry-in of an arithmetic region because nothing reads it: only outputs that nothing reads needed it, as the top bits of a product wider than the bits the design keeps. The region stays an adder of the operand bits left and loses the roles of those bits. The message names the region and the number of roles. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0924,
+        summary: "a command of the logic optimisation dropped the roles of an arithmetic region at its commit",
+        explanation: "A command of the logic optimisation (`logic_command`) ended a replacement chain at a gate that the session made and then deleted, so the node that held a role of an arithmetic region has no row after the commit. The roles that were on it are dropped with it and the region stays with the roles left; a region left with no output or with a lost operand is dissolved at the end of the run (`DB0016`). The roles of rows that nothing reads are taken out by the prune before the compaction and are noted by `SYN0918`, `SYN0921` and `SYN0923`, not by this code. The message names the module and the number of roles. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0925,
+        summary: "the port of a command of the logic optimisation refused the stored body of a module",
+        explanation: "The pass `logic_command` opens a session on the stored body of a module and runs the port of one command on it. The port returned an error: a command whose options are outside the ranges it accepts (`resub` with `-K` below 4, for example), a network that a pass refuses, or a network too large for the simulation graph of the sweep. The message names the command, the module and the cause. A cancelled job or an exhausted work budget is not wrapped: its own code (`KRN0002` or `KRN0003`) comes through. The Bit IR is as it was before the command. Severity: error.",
     },
     CodeInfo {
         code: SYN1401,

@@ -137,6 +137,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "strash",
     },
     FaultEnum {
+        name: "StepFault",
+        file: "crates/sc-synth/src/logic_opt/command.rs",
+        group: "logic_command",
+        prefix: "",
+        pass: "logic_command",
+    },
+    FaultEnum {
         name: "NumberFault",
         file: "crates/sc-word/src/numbering.rs",
         group: "gvn",

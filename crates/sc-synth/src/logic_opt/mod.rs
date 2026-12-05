@@ -23,6 +23,7 @@
 
 pub mod abc;
 pub mod cache;
+pub mod command;
 pub mod estimate;
 pub mod jobs;
 pub mod keep;

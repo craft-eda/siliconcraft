@@ -1,0 +1,24 @@
+# RUN: bit(logic_command{command="refactor"},logic_command{command="resub"})
+sc.bit 1
+module "m" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = input "c" 0
+  %4 = and %1, %2
+  %5 = and %1, %3
+  %6 = and %4, %5
+  %7 = and %2, %3
+  %8 = and %1, %7
+  output "o" 0 %6
+  output "p" 0 %8
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "m" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "b" 0
+# CHECK-NEXT:   %3 = input "c" 0
+# CHECK-NEXT:   %4 = and %2, %3
+# CHECK-NEXT:   %5 = and %1, %4
+# CHECK-NEXT:   output "o" 0 %5
+# CHECK-NEXT:   output "p" 0 %5
+# CHECK-NEXT: }

@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 
+use sc_api::diag::Diagnostic;
 use sc_core::id::{DpRegionId, LibCellId};
 use sc_db::Role;
 
@@ -783,6 +784,130 @@ fn a_commit_that_cannot_compact_writes_nothing() {
     assert!(e.message.contains("cannot go"), "{}", e.message);
     assert!(ir.content_eq(&before), "the session was not written either");
     assert_eq!(ir.node_count(), before.node_count());
+}
+
+/// The hook runs once on the clone between the write of the session and the compaction: the
+/// roles that it takes out are not refused, what it returns comes back, and an error of the
+/// hook leaves the value as it was.
+#[test]
+fn the_hook_of_a_commit_with_compaction_runs_between_the_write_and_the_compaction() {
+    let build = || {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("m");
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let b = ir.add_input(m, "b", 0).unwrap();
+        let g = ir.and(m, a, b, None).unwrap();
+        let h = ir.xor(m, a, b, None).unwrap();
+        ir.add_output(m, "y", 0, h).unwrap();
+        ir.set_arith_ports(
+            m,
+            DpRegionId::new(0),
+            vec![(Role::A(0), g), (Role::Sum(0), h)],
+        );
+        ir.kill_nodes(&[g.node()]).unwrap();
+        (ir, m)
+    };
+    // the hook takes the operand role out: the compaction passes and the value returns
+    let (mut ir, m) = build();
+    let (body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
+    let mut seen = Vec::new();
+    let (_, _, (map, got)) = body
+        .commit_compact_hooked(&Serial, |work, module| {
+            seen.push(module);
+            let kept: Vec<_> = work
+                .arith_ports(module, DpRegionId::new(0))
+                .iter()
+                .copied()
+                .filter(|(r, _)| *r != Role::A(0))
+                .collect();
+            work.set_arith_ports(module, DpRegionId::new(0), kept);
+            Ok(7u32)
+        })
+        .unwrap();
+    assert_eq!((got, seen), (7, vec![m]));
+    assert!(map.dropped() > 0 && map.roles_pruned().is_empty());
+    let roles: Vec<Role> = ir
+        .arith_ports(m, DpRegionId::new(0))
+        .iter()
+        .map(|p| p.0)
+        .collect();
+    assert_eq!(roles, [Role::Sum(0)]);
+    // a hook that fails: nothing is written
+    let (mut ir, m) = build();
+    let before = ir.clone();
+    let (body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
+    let e = body
+        .commit_compact_hooked(&Serial, |_, _| -> Result<(), Diagnostic> {
+            Err(Diagnostic::new(
+                crate::codes::BIT0101,
+                "hook failed".to_owned(),
+            ))
+        })
+        .err()
+        .unwrap();
+    assert!(e.message.contains("hook failed"), "{}", e.message);
+    assert!(ir.content_eq(&before));
+    // a hook that leaves the operand role: the compaction refuses it
+    let (mut ir, m) = build();
+    let (body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
+    let e = body
+        .commit_compact_hooked(&Serial, |_, _| Ok(()))
+        .err()
+        .unwrap();
+    assert_eq!(e.code().as_str(), "BIT0126");
+}
+
+/// A role on a row that is dead at open holds nothing: the session opens with no pin on it, and
+/// the commit with a compaction takes the role out through the hook (a role on a live row is
+/// still a pin).
+#[test]
+fn a_role_on_a_dead_row_opens_without_a_pin_and_goes_at_the_commit() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let g = ir.and(m, a, b, None).unwrap();
+    let h = ir.xor(m, a, b, None).unwrap();
+    ir.add_output(m, "y", 0, h).unwrap();
+    let r = DpRegionId::new(0);
+    ir.set_arith_ports(m, r, vec![(Role::Sum(0), g), (Role::Sum(1), h)]);
+    ir.kill_nodes(&[g.node()]).unwrap();
+    let (body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
+    let holders = body.role_holders();
+    assert_eq!(
+        holders.len(),
+        1,
+        "only the live row holds a role: {holders:?}"
+    );
+    assert_eq!(holders[0].1, 1);
+    let (_, _, (map, ())) = body
+        .commit_compact_hooked(&Serial, |work, module| {
+            let kept: Vec<_> = work
+                .arith_ports(module, r)
+                .iter()
+                .copied()
+                .filter(|(_, l)| work.is_alive(l.node()))
+                .collect();
+            work.set_arith_ports(module, r, kept);
+            Ok(())
+        })
+        .unwrap();
+    assert!(map.dropped() > 0);
+    let roles: Vec<Role> = ir.arith_ports(m, r).iter().map(|p| p.0).collect();
+    assert_eq!(roles, [Role::Sum(1)]);
+    // without the hook the dead output role is taken out by the compaction itself and listed
+    let mut ir2 = BitIr::new();
+    let m2 = ir2.add_module("m");
+    let a = ir2.add_input(m2, "a", 0).unwrap();
+    let b = ir2.add_input(m2, "b", 0).unwrap();
+    let g = ir2.and(m2, a, b, None).unwrap();
+    let h = ir2.xor(m2, a, b, None).unwrap();
+    ir2.add_output(m2, "y", 0, h).unwrap();
+    ir2.set_arith_ports(m2, r, vec![(Role::Sum(0), g), (Role::Sum(1), h)]);
+    ir2.kill_nodes(&[g.node()]).unwrap();
+    let (body, _) = BitBody::open(&mut ir2, m2, &Serial).unwrap();
+    let (_, _, map) = body.commit_compact_with(&Serial).unwrap();
+    assert_eq!(map.roles_pruned(), [(r, Role::Sum(0))]);
 }
 
 /// A mark taken before a compaction names rows that may not exist any more: `BIT0125`.

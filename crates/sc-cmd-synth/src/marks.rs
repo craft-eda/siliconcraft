@@ -4,8 +4,7 @@
 use sc_api::diag::Diagnostic;
 use sc_bit::BitIr;
 use sc_db::Txn;
-use sc_synth::arith::{lost_regions, prune_unread_operands, prune_unread_outputs};
-use sc_synth::codes::{SYN0918, SYN0921, SYN0923};
+use sc_synth::arith::{lost_regions, prune_notes_of, prune_unread_operands, prune_unread_outputs};
 
 /// Takes the roles of unread outputs, and then of the operand bits that only those needed, out
 /// of `bit` and returns one note for each region that lost some: `SYN0918` (outputs) and
@@ -13,36 +12,7 @@ use sc_synth::codes::{SYN0918, SYN0921, SYN0923};
 pub(super) fn prune_notes(bit: &mut BitIr) -> Vec<Diagnostic> {
     let outputs = prune_unread_outputs(bit);
     let operands = prune_unread_operands(bit);
-    outputs
-        .into_iter()
-        .map(|(r, n, array)| {
-            if array {
-                Diagnostic::new(
-                    SYN0921,
-                    format!(
-                        "array region {r} lost the roles of {n} {} that nothing reads",
-                        if n == 1 { "signal" } else { "signals" }
-                    ),
-                )
-            } else {
-                Diagnostic::new(
-                    SYN0918,
-                    format!(
-                        "arithmetic region {r} lost the roles of {n} outputs that nothing reads"
-                    ),
-                )
-            }
-        })
-        .chain(operands.into_iter().map(|(r, n)| {
-            Diagnostic::new(
-                SYN0923,
-                format!(
-                    "arithmetic region {r} lost the roles of {n} operand {} that nothing reads",
-                    if n == 1 { "bit" } else { "bits" }
-                ),
-            )
-        }))
-        .collect()
+    prune_notes_of(&outputs, &operands)
 }
 
 /// Dissolves, in `t`, the arithmetic regions of `bit` that lost a boundary signal, and returns
@@ -53,8 +23,21 @@ pub(super) fn prune_notes(bit: &mut BitIr) -> Vec<Diagnostic> {
 /// The error of the dissolve, which cannot happen for a live region.
 pub(super) fn dissolve_lost(t: &mut Txn<'_>, bit: &BitIr) -> Result<Vec<Diagnostic>, Diagnostic> {
     // The caller has pruned the unread outputs (`prune_notes`) before it set the Bit IR.
+    dissolve_regions(t, &lost_regions(bit))
+}
+
+/// Dissolves, in `t`, the regions `lost` (the regions a run of per-command passes names at its
+/// end, `sc_synth::ScriptReport::lost`) and returns the notes (`DB0016`) in region order. A
+/// region that is dissolved already, or that the design does not hold, is skipped.
+///
+/// # Errors
+/// The error of the dissolve, which cannot happen for a live region.
+pub(super) fn dissolve_regions(
+    t: &mut Txn<'_>,
+    lost: &[sc_core::id::DpRegionId],
+) -> Result<Vec<Diagnostic>, Diagnostic> {
     let mut notes = Vec::new();
-    for r in lost_regions(bit) {
+    for &r in lost {
         if r.raw() >= t.design().dp_regions.len() || !t.design().dp_regions.is_alive(r) {
             continue;
         }
@@ -409,6 +392,47 @@ mod tests {
         let d = db.snapshot().design;
         assert!(!d.dp_regions.is_alive(DpRegionId::new(0)));
         assert!(d.dp_regions.record(DpRegionId::new(0)).is_none());
+    }
+
+    /// A script of per-command passes: the notes of the roles come with each pass in order, the
+    /// region that lost its last output has no role left in the Bit IR after the pass, and the
+    /// stage dissolves the regions the script names once, at its end, in its transaction.
+    #[test]
+    fn a_script_of_passes_dissolves_its_lost_regions_at_the_end() {
+        use sc_synth::{BitSubject, ScriptCommand, StepFaults, run_script};
+        let (mut db, ir) = fixture();
+        let snap = db.snapshot();
+        let mut env = sc_kernel::Env::default();
+        for d in sc_synth::dev_knob_defs() {
+            env.knobs.insert(d.name, d.default);
+        }
+        let mut subject = BitSubject {
+            ir,
+            regions: snap.design.dp_regions.clone(),
+            libs: None,
+            tops: Vec::new(),
+            kept: Vec::new(),
+        };
+        let script = [ScriptCommand::Balance, ScriptCommand::Rewrite];
+        let rep = run_script(&mut env, &mut subject, &script, StepFaults::default()).unwrap();
+        // the note is the one of the first command; the second finds nothing left to prune
+        let codes: Vec<&str> = rep.notes.iter().map(|d| d.code().as_str()).collect();
+        assert_eq!(codes, ["SYN0918"]);
+        assert_eq!(rep.lost, [DpRegionId::new(1)]);
+        let m = subject.ir.modules()[0];
+        assert_eq!(subject.ir.arith_ports(m, DpRegionId::new(1)).len(), 0);
+        assert_eq!(subject.ir.arith_ports(m, DpRegionId::new(0)).len(), 2);
+        // the stage sets the Bit IR and dissolves the lost regions in one transaction
+        let mut t = db.begin();
+        t.set_extension(Arc::new(subject.ir) as Arc<dyn sc_db::Extension>)
+            .unwrap();
+        let notes = super::dissolve_regions(&mut t, &rep.lost).unwrap();
+        let _ = t.commit("synth.logic_opt");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].code().as_str(), "DB0016");
+        let d = db.snapshot().design;
+        assert!(d.dp_regions.is_alive(DpRegionId::new(0)));
+        assert!(!d.dp_regions.is_alive(DpRegionId::new(1)));
     }
 
     #[test]

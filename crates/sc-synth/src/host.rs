@@ -30,7 +30,7 @@
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts` and
 //!   `max_candidates` (the knobs `synth.clock_gating.*`); `logic_opt` takes the knobs `logic_opt.*` as options (the native engine, no worker) and `dont_use`. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
-//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value`,
+//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `strash.<fault>`, `logic_command.<fault>`, `resource_share.<fault>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value`,
 //!   `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place` and `ff_extract.onehot_drop_hold_bit`). The pass tests run a case against a mutation and must see
 //!   it fail; no command reads one.
 //! - Cost. One run reads the text, runs the passes one after the other (each in parallel inside)
@@ -62,6 +62,7 @@ use crate::ff_extract::{ControlFault, FfExtract};
 use crate::insert_ties::{InsertTies, TieFault, TieKnobs};
 use crate::knobs::{ClockGateKnobs, DatapathKnobs, DftKnobs, LogicOptKnobs};
 use crate::logic_opt::LogicOpt;
+use crate::logic_opt::command::{LogicCommand, ScriptCommand, StepFault};
 use crate::lower::LowerOpts;
 use crate::lower::casts::CastFault;
 use crate::lower_pass::{Lower, LowerRefinement};
@@ -102,6 +103,8 @@ pub enum Mutation {
     Strash(StrashFault),
     /// A fault of the sharing of `resource_share`.
     ResourceShare(ShareFault),
+    /// A fault of the check of `logic_command`.
+    LogicCommand(StepFault),
     /// A fault of `expand_array_get`.
     ExpandArrayGet(ExpandFault),
     /// A fault of `expand_shiftx`.
@@ -184,6 +187,7 @@ impl Mutation {
                 .find(|f| f.name() == rest)
                 .map(|f| Mutation::FfExtract(*f)),
             "strash" => StrashFault::parse(rest).map(Mutation::Strash),
+            "logic_command" => StepFault::parse(rest).map(Mutation::LogicCommand),
             "resource_share" => ShareFault::parse(rest).map(Mutation::ResourceShare),
             "expand_array_get" => ExpandFault::parse(rest).map(Mutation::ExpandArrayGet),
             "expand_shiftx" => ShiftxFault::parse(rest).map(Mutation::ExpandShiftx),
@@ -236,6 +240,7 @@ impl Mutation {
             Mutation::Gvn(f) => format!("gvn.{}", f.name()),
             Mutation::FfExtract(f) => format!("ff_extract.{}", f.name()),
             Mutation::Strash(f) => format!("strash.{}", f.name()),
+            Mutation::LogicCommand(f) => format!("logic_command.{}", f.name()),
             Mutation::ResourceShare(f) => format!("resource_share.{}", f.name()),
             Mutation::ExpandArrayGet(f) => format!("expand_array_get.{}", f.name()),
             Mutation::ExpandShiftx(f) => format!("expand_shiftx.{}", f.name()),
@@ -255,6 +260,7 @@ impl Mutation {
         v.extend(FactRule::ALL.iter().map(|r| Mutation::Facts(*r)));
         v.extend(NumberFault::ALL.iter().map(|f| Mutation::Gvn(*f)));
         v.extend(StrashFault::ALL.iter().map(|f| Mutation::Strash(*f)));
+        v.extend(StepFault::ALL.iter().map(|f| Mutation::LogicCommand(*f)));
         v.extend(ShareFault::ALL.iter().map(|f| Mutation::ResourceShare(*f)));
         v.extend(
             ExpandFault::ALL
@@ -884,7 +890,13 @@ pub fn run_word(
 }
 
 /// The passes that run on a Bit IR text.
-pub const BIT_PASSES: &[PassMeta] = &[Dce::META, ClockGating::META, LogicOpt::META, Strash::META];
+pub const BIT_PASSES: &[PassMeta] = &[
+    Dce::META,
+    ClockGating::META,
+    LogicOpt::META,
+    Strash::META,
+    LogicCommand::META,
+];
 
 fn bit_subject(text: &BitText, libs: Option<&Arc<LibSet>>) -> BitSubject {
     BitSubject {
@@ -1032,6 +1044,69 @@ fn logic_opt_pass(
     })
 }
 
+/// Runs the pass `logic_command` of `spec` on `subject`: the option `command` names the command
+/// (`balance`, `rewrite`, `rewrite_z`, `refactor`, `refactor_z`, `resub`, `fraig`, `dc2`) and
+/// `conflicts` is the budget of `fraig`, which needs it. The pass runs with its check
+/// `CompactionRefinement`.
+fn logic_command_pass(
+    subject: &mut BitSubject,
+    spec: &PassSpec,
+    mutation: Option<Mutation>,
+    env: &mut Env,
+) -> Result<(), Diagnostic> {
+    let (mut command, mut conflicts) = (None, None);
+    for (k, v) in &spec.options {
+        match (k.as_str(), v) {
+            ("command", KnobValue::Str(c)) => command = Some(c.clone()),
+            ("conflicts", KnobValue::Int(n)) if *n >= 1 => {
+                conflicts = Some(u64::try_from(*n).unwrap_or(1));
+            }
+            ("command" | "conflicts", other) => {
+                return Err(err(
+                    SYN1504,
+                    format!(
+                        "column {}: option `{k}` of `logic_command` is a name or a positive number, not {other:?}",
+                        spec.column
+                    ),
+                ));
+            }
+            _ => {
+                return Err(err(
+                    SYN1504,
+                    format!(
+                        "column {}: `logic_command` has no option `{k}`; the options are command and conflicts",
+                        spec.column
+                    ),
+                ));
+            }
+        }
+    }
+    let Some(command) = command else {
+        return Err(err(
+            SYN1504,
+            format!(
+                "column {}: `logic_command` needs the option `command`: one of {}",
+                spec.column,
+                ScriptCommand::each(1).map(ScriptCommand::name).join(", ")
+            ),
+        ));
+    };
+    let command = ScriptCommand::parse(&command, conflicts)
+        .map_err(|e| err(SYN1504, format!("column {}: {e}", spec.column)))?;
+    let mut pass = LogicCommand::new(command);
+    if let Some(Mutation::LogicCommand(f)) = mutation {
+        pass.faults = f.into();
+    }
+    let check = pass.check();
+    run_pass(env, &mut pass, subject, &check)?;
+    // the notes of the roles come in module order; the text of an IR holds no roles, so no
+    // region is lost here and none is dissolved (`pass.report.lost` is empty)
+    for d in std::mem::take(&mut pass.report.notes) {
+        env.emit(d);
+    }
+    Ok(())
+}
+
 /// Runs the Bit IR passes `specs` on `subject`, in order.
 fn bit_segment(
     subject: &mut BitSubject,
@@ -1046,6 +1121,7 @@ fn bit_segment(
         } else if s.name != ClockGating::META.name
             && s.name != LogicOpt::META.name
             && s.name != Strash::META.name
+            && s.name != LogicCommand::META.name
         {
             return Err(unknown_pass(s, BIT_PASSES));
         }
@@ -1055,6 +1131,8 @@ fn bit_segment(
             clock_gating_pass(subject, s, env, libs)?;
         } else if s.name == LogicOpt::META.name {
             logic_opt_pass(subject, s, env)?;
+        } else if s.name == LogicCommand::META.name {
+            logic_command_pass(subject, s, mutation, env)?;
         } else if s.name == Strash::META.name {
             no_options(s)?;
             let mut pass = Strash::default();

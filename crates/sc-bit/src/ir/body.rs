@@ -2094,7 +2094,8 @@ impl<B: BorrowMut<BitIr>> BitBody<B, Readers> {
 }
 
 /// The role references of module `m` at open: each role entry of its arithmetic regions is one
-/// reference on the local node that its literal names, as (local id, count). A literal of a row
+/// reference on the local node that its literal names, as (local id, count). A role on a dead row
+/// holds nothing. A literal of a row
 /// of another module or the constant holds nothing. Serial, one lookup in the map of row ids for
 /// each role entry: the entries are a few for each arithmetic region, against the work of the
 /// open that is done for every row.
@@ -2102,6 +2103,11 @@ fn role_pins(ir: &BitIr, m: BModuleId, g2l: &G2l) -> BTreeMap<u32, u32> {
     let mut pins = BTreeMap::new();
     for (_, ports) in ir.arith_regions_of(m) {
         for (_, l) in ports {
+            // a role on a dead row holds nothing: it is a leftover of a step that killed the row
+            // without pruning the role, and the prune of the commit with a compaction takes it out
+            if !ir.is_alive(l.node()) {
+                continue;
+            }
             if let Some(local) = to_local(g2l, l.raw()).filter(|&x| x >> 1 != 0) {
                 *pins.entry(local >> 1).or_insert(0) += 1;
             }

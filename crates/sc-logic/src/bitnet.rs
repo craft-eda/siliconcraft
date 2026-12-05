@@ -410,6 +410,36 @@ impl<B: BorrowMut<BitIr>> BitNet<B> {
         self.body.commit()
     }
 
+    /// [`BitNet::commit_with`] and one compaction of the module ([`BitBody::commit_compact_with`]).
+    ///
+    /// # Errors
+    /// As [`BitBody::commit_compact_with`].
+    pub fn commit_compact_with<P: Par>(
+        self,
+        par: &P,
+    ) -> Result<(B, Committed, sc_bit::NodeMap), Diagnostic>
+    where
+        B: Sync,
+    {
+        self.body.commit_compact_with(par)
+    }
+
+    /// [`BitNet::commit_compact_with`] with a hook on the cloned value between the write and the
+    /// compaction ([`BitBody::commit_compact_hooked`]): the caller prunes the roles there.
+    ///
+    /// # Errors
+    /// As [`BitBody::commit_compact_hooked`].
+    pub fn commit_compact_hooked<P: Par, T>(
+        self,
+        par: &P,
+        hook: impl FnOnce(&mut BitIr, sc_bit::BModuleId) -> Result<T, Diagnostic>,
+    ) -> Result<(B, Committed, (sc_bit::NodeMap, T)), Diagnostic>
+    where
+        B: Sync,
+    {
+        self.body.commit_compact_hooked(par, hook)
+    }
+
     /// [`BitNet::commit`] with the validation and the writes on `par` ([`BitBody::commit_with`]).
     ///
     /// # Errors
