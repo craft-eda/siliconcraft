@@ -96,11 +96,14 @@ pub enum OpKind {
     ReadPort = 111,
     /// A write of one row of a memory at the clock edge.
     WritePort = 112,
+    /// A sum of terms, each a value or a product of two values, with a sign, an extension and
+    /// a constant left shift.
+    Macc = 113,
 }
 
 impl OpKind {
     /// Every kind, in code order.
-    pub const ALL: [OpKind; 44] = [
+    pub const ALL: [OpKind; 45] = [
         OpKind::Input,
         OpKind::Output,
         OpKind::Const,
@@ -145,6 +148,7 @@ impl OpKind {
         OpKind::Memory,
         OpKind::ReadPort,
         OpKind::WritePort,
+        OpKind::Macc,
     ];
 
     /// The pinned code.
@@ -207,8 +211,51 @@ impl OpKind {
             OpKind::Memory => "word.memory",
             OpKind::ReadPort => "word.read_port",
             OpKind::WritePort => "word.write_port",
+            OpKind::Macc => "word.macc",
         }
     }
+}
+
+/// How a `word.macc` term extends its operands that are narrower than the result.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Ext {
+    /// No operand of the term is narrower than the result.
+    None = 0,
+    /// Zero extension.
+    Zext = 1,
+    /// Sign extension.
+    Sext = 2,
+}
+
+impl Ext {
+    /// The text word of an extension, `None` for [`Ext::None`].
+    #[must_use]
+    pub const fn word(self) -> Option<&'static str> {
+        match self {
+            Ext::None => None,
+            Ext::Zext => Some("zext"),
+            Ext::Sext => Some("sext"),
+        }
+    }
+}
+
+/// One term of a `word.macc`: `sign * ext(a) [* ext(b)] * 2^shift`, taken modulo `2^W`, with
+/// every operand extended to the result width `W` first. A constant addend is a plain term on
+/// a `word.const`, a constant factor a product term on one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct MaccTerm {
+    /// The term is subtracted, not added.
+    pub sub: bool,
+    /// The first (or only) factor.
+    pub a: ValueId,
+    /// The second factor of a product term.
+    pub b: Option<ValueId>,
+    /// How the factors narrower than the result are extended; both factors of a product use
+    /// the same extension. [`Ext::None`] exactly when no factor is narrower.
+    pub ext: Ext,
+    /// The constant left shift of the term, below the result width.
+    pub shift: u32,
 }
 
 /// The predicate of a `word.icmp`. The codes are stored in attributes.
@@ -373,6 +420,13 @@ pub enum OpSpec<'a> {
         /// The start, an unsigned integer of any width.
         start: ValueId,
         /// The number of bits.
+        width: u32,
+    },
+    /// A sum of terms; the result width is `width`. See [`MaccTerm`].
+    Macc {
+        /// The terms in order, at least two.
+        terms: &'a [MaccTerm],
+        /// The result width in bits.
         width: u32,
     },
     /// A repetition.
@@ -586,6 +640,7 @@ mod tests {
             (110, Memory, "word.memory"),
             (111, ReadPort, "word.read_port"),
             (112, WritePort, "word.write_port"),
+            (113, Macc, "word.macc"),
         ];
         assert_eq!(OpKind::ALL.len(), table.len());
         for (i, (code, kind, name)) in table.iter().enumerate() {
@@ -594,7 +649,7 @@ mod tests {
             assert_eq!(kind.name(), *name);
             assert_eq!(OpKind::ALL[i], *kind);
         }
-        for code in [0, 6, 18, 27, 56, 104, 109, 113, 255] {
+        for code in [0, 6, 18, 27, 56, 104, 109, 114, 255] {
             assert_eq!(OpKind::from_code(code), None, "{code}");
         }
         for code in 0..=u8::MAX {

@@ -22,6 +22,7 @@ pub mod guards;
 pub mod ids;
 pub mod ir;
 pub mod knobs;
+pub(crate) mod macc;
 pub mod numbering;
 pub mod op;
 pub mod order;
@@ -56,7 +57,7 @@ pub use knobs::WordKnobs;
 pub use numbering::{
     NumberFault, Numbering, ValueKey, ValueTable, is_numbered, number_module, number_module_with,
 };
-pub use op::{OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan};
+pub use op::{Ext, MaccTerm, OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan};
 pub use rank::ValueRank;
 pub use seqname::{Overlaps, bit_count, bit_names, element_name, overlap};
 pub use text::{MAX_CONST_WORDS, MAX_TEXT_BYTES, parse, print};
@@ -75,6 +76,8 @@ mod attach_tests;
 mod eval_care_tests;
 #[cfg(test)]
 mod eval_tests;
+#[cfg(test)]
+mod macc_tests;
 #[cfg(test)]
 mod memory_tests;
 #[cfg(test)]

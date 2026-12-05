@@ -333,6 +333,7 @@ build-allow = []
 # names it (the edge check).
 [isolated.equiv.paths.sc-word]
 allow = [
+  "Ext",
   "MemberOf",
   "OpId",
   "OpKind",

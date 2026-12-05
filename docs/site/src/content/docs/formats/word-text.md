@@ -74,6 +74,7 @@ op          = "input " , string , [ " vector" ]
             | "icmp " , pred , " " , value , ", " , value
             | "extract " , value , ", " , dec
             | "shiftx " , value , ", " , value
+            | "macc " , term , { ", " , term }
             | "replicate " , value , ", " , dec
             | "mux " , value , ", " , value , ", " , value
             | "onehot_mux " , [ "array " ] , values
@@ -89,6 +90,8 @@ op          = "input " , string , [ " vector" ]
             | "clock_gate " , string , " " , value , ", " , value , ", " , value
             | "inst " , string , " " , string , " (" , [ values ] , ")" ;
 
+term        = ( "add" | "sub" ) , " " , value , [ " mul " , value ] ,
+              [ " zext" | " sext" ] , [ " shl " , dec ] ;
 listop       = "add" | "and" | "or" | "xor" | "concat" | "sub" | "mul" | "divu" | "divs"
             | "modu" | "mods" | "shl" | "shru" | "shrs" | "array_create" ;
 unary       = "neg" | "not" | "and_r" | "or_r" | "xor_r" | "zext" | "sext" | "freeze" | "bitcast" ;
@@ -111,7 +114,7 @@ escape      = backslash , ( quote | backslash | "n" ) | backslash , "x" , hexdig
 - **Order of lines.** The `dp_region` lines come before the first module. A module name is unique in the text, and a module does not instantiate itself, directly or through others. The text names no top module: the caller names it, or it is the module that no `inst` names.
 - **Wires.** An `inout` line adds an `inout` port to the module, after the ops; it is not an op and has no value. An `attach` line is one wire of the module: its name and members, all of one width. A member is the bits `lo..hi` (`lo` included, `hi` excluded) of an `inout` port of the module (`port "name"`), of an `inout` pin of an instance (`pin "instance" "port"`, the `inout` port of the callee) or of an output pin of an instance, which drives the wire (`drive "instance" "output"`), or of an input pin of an instance of a cell, a load such as an analog input on a pad wire (`load "instance" "input"`; its operand is an `undef`, the bits come from the wire, `WRD0129`). An instance is named by its instance name, so a module whose instances are members of a wire has no two instances with that name (`WRD0128`). A bit is in the graph or on a wire, never both: no op reads an output pin that drives a wire, and an `inout` bit has no value (`WRD0123`). A wire has at most one driver pin (`WRD0124`), its members have one width (`WRD0125`), every bit of an `inout` port of a module with a body is on a wire (`WRD0126`) and a bit is on one wire (`WRD0127`). A wire with a port of the module as its only member is named like that port. The `inout` pins of a library module are the pins of the cell: it has no attach line. Flattening merges the wires through the `inout` ports of the modules between.
 - **Ports.** The `input` lines of a module give its inputs in port order, the `output` lines its outputs in port order. A port name is unique among the inputs, outputs and `inout` ports of its module. The word `vector` after the name marks a port of one bit that the RTL declares with a range (`logic [0:0] q`): the netlist names its bit `q[0]`, where a port of one bit without the mark is the scalar `q`. A wider port is a vector already and takes no mark (`WRD0109`); the mark is not part of the port index. An `inout` port of one bit takes the mark in the same way (`inout "pad" vector : i1`), and the netlist writes its bit as `pad[0]`. `inst` binds its arguments to the inputs of the callee in port order and returns the callee outputs in port order.
-- **Operand counts.** `add`, `and`, `or`, `xor` and `concat` take 2 or more operands. `sub`, `mul`, `divu`, `divs`, `modu`, `mods`, `shl`, `shru`, `shrs` take 2. `neg`, `not`, `and_r`, `or_r`, `xor_r`, `zext`, `sext`, `extract`, `replicate`, `freeze`, `bitcast` take 1. `array_create` takes 1 or more (one per element). `array_get` and `shiftx` take 2, `array_inject` 3. `memory` takes none, `read_port` 2, `write_port` 6 and the priority `P`. `icmp` takes 2, `mux` 3, `tristate` 2, `onehot_mux` 3 or more (the select and at least two data values), `latch` 2, `clock_gate` 3. `reg` takes the clock and the data, then the enable if `en` is written, then the reset and its value if `rst` is written.
+- **Operand counts.** `add`, `and`, `or`, `xor` and `concat` take 2 or more operands. `sub`, `mul`, `divu`, `divs`, `modu`, `mods`, `shl`, `shru`, `shrs` take 2. `neg`, `not`, `and_r`, `or_r`, `xor_r`, `zext`, `sext`, `extract`, `replicate`, `freeze`, `bitcast` take 1. `array_create` takes 1 or more (one per element). `array_get` and `shiftx` take 2, `array_inject` 3. `macc` takes one operand for each plain term and two for each product term, in the order of the terms. `memory` takes none, `read_port` 2, `write_port` 6 and the priority `P`. `icmp` takes 2, `mux` 3, `tristate` 2, `onehot_mux` 3 or more (the select and at least two data values), `latch` 2, `clock_gate` 3. `reg` takes the clock and the data, then the enable if `en` is written, then the reset and its value if `rst` is written.
 - **Region and location.** `dp_region` lines and the `#k` tag of a line belong to datapath optimisation, and `loc` is a byte range of a source file. None of them has a meaning for the value of a module; a reader parses them and may drop them. A region number is declared once: a second `dp_region` line with the same number is `WRD0203`, whatever its name. A tag names a declared region, and a declared region has an op that uses it (`WRD0202`, `WRD0207`). In `loc "f" a..b` the reference reader does not compare `a` and `b`: `a > b` is read and kept, and has no meaning. A writer writes `a <= b`.
 - **Anchor.** `anchor b` marks an op that is a source of undefined bits (`undef`, `array_get`, `read_port` or `shiftx`; an anchor on any other op is `WRD0156`) and names it for the records of the passes: the base `b` is a number below 4294967295 that is unique among the anchored ops of its module (the base with its leaf is the key; a key used twice is `WRD0157`), and the optional word names a padding op of the mechanical form of that source: `high` the padding of a high index bit, `op` an anchored `undef` op, `pad d` the free value number `d` of the form (a padding op when the base names an `array_get`, `read_port` or `shiftx`; the copy of the source `undef` for one row of a split array register when the base names an `undef`: a reader tells the two apart by the kind of the base op) (`d` below 2147483648). The anchor has no meaning for the value of a module; a reader parses it and a pass that rebuilds an op carries it, as it carries the region tag. A base above the limit, or a `pad` number above it, is `WRD0201`.
 - **Empty ports.** A module may have no inputs, no outputs, or neither. No rule of the verifier counts ports. A module without outputs has no behaviour to observe, and an `inst` of a callee without outputs has no result. The canonical writer numbers the regions `#0`, `#1`, ... in the order of their lines.
@@ -143,6 +146,12 @@ The reference reader works in two phases. While it reads, it finds the syntax, n
 | `WRD0118`, `WRD0119` | A library module holds ports only, and its outputs have the library form. |
 | `WRD0121` | The name of a `reg`, `latch` or `clock_gate` names exactly the bits of the op, and no two such names of a module share a bit. |
 | `WRD0122` | A `reg` with `rst sync_en` has an `en`. |
+| `WRD0160` | A `macc` has at least two terms. |
+| `WRD0161` | No operand of a `macc` term is wider than the result. |
+| `WRD0162` | A term of a `macc` with an operand narrower than the result names its extension. |
+| `WRD0163` | A term of a `macc` names an extension only when an operand is narrower than the result. |
+| `WRD0164` | The shift of a `macc` term is below the result width. |
+| `WRD0165` | A frozen copy holds no `macc`. |
 | `WRD0123` | A bit is in the graph or on a wire, never both: no op reads an output pin that drives a wire. |
 | `WRD0124` | A wire has at most one driver pin (an output pin of an instance). |
 | `WRD0125` | The members of a wire have one width. |
@@ -194,6 +203,7 @@ Each row gives the form of the line, the widths, and the value. In every row `W`
 | `op.sub` | `sub %a, %b` | `R = W`. | `a - b` modulo 2^W. | As `add`. |
 | `op.mul` | `mul %a, %b` | `R = W`. | `a * b` modulo 2^W (the low `W` bits of the product). | As `add`. |
 | `op.neg` | `neg %a` | `R = W`. | `-a` modulo 2^W. | As `add`. |
+| `op.macc` | `%v = macc add %a zext shl 2, sub %b mul %c sext, add %d : iR` | `R` is the result width. Every factor has at most `R` bits. A term with a factor narrower than `R` names its extension (`zext` or `sext`, one for both factors), any other term names none. A shift is at least 1 (it is not written when it is 0) and below `R`. At least two terms. | The sum modulo 2^R of the terms. A term is `a` or `a * b`, each factor first extended to `R` bits, then shifted left by the constant shift of the term, then added (`add`) or subtracted (`sub`). A constant addend is a plain term on a `const`, a constant factor a product term on one. | Bit `i` if, in every term, the bits of every factor up to `i` less the shift (after the extension) are defined; a bit below the shift of a term is defined for that term. |
 | `op.divu` | `divu %a, %b` | `R = W`. | `u(a) / u(b)` rounded down. If `b` is 0 the result is a free value of `W` bits. | All bits or none: all if both operands are fully defined and `b` is not 0. |
 | `op.modu` | `modu %a, %b` | `R = W`. | `u(a)` modulo `u(b)`. If `b` is 0 the result is free. | As `divu`. |
 | `op.divs` | `divs %a, %b` | `R = W`. | `s(a) / s(b)` truncated toward zero, modulo 2^W. The most negative value divided by -1 gives the most negative value. If `b` is 0 the result is free. | As `divu`. |
@@ -376,6 +386,7 @@ A module has a combinational cycle (`WRD0104`) in exactly these cases, and a rea
 | `shrs` | `shift` | see below |
 | `extract` | `extract` | bit `L + j` of the operand |
 | `shiftx` | `all` | every bit of both operands |
+| `macc` | `all` | every bit of every operand |
 | `concat` | `concat` | the bit of the operand that it comes from: with operand `i` of width `Wi`, result bit `j` is bit `j - (sum of the widths after i)` of the operand `i` that holds it |
 | `replicate` | `replicate` | bit `j mod W` of the operand |
 | `zext` | `zext` | bit `j` of the operand if `j < W`, else nothing |
@@ -1146,6 +1157,25 @@ step 2: a=a5 s=7 -> o=1
 step 3: a=a5 s=9 -> o=x
 ```
 
+`macc` is a sum of terms modulo 2^R. It is the cell `$macc_v2` of Yosys (a sum of terms, each a product of two factors or one value, with a sign and an extension [@yosys-docs]); ours adds a constant left shift to each term. The example has the result `a << 2 - a * b + sext(c)` in 8 bits, with `a` and `b` zero extended and `c` sign extended:
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "a" : i4
+  %1 = input "b" : i4
+  %2 = input "c" : i2
+  %3 = macc add %0 zext shl 2, sub %0 mul %1 zext, add %2 sext : i8
+  output "o" %3
+}
+```
+
+```expect
+step 0: a=3 b=5 c=2 -> o=fb
+step 1: a=f b=f c=1 -> o=5c
+step 2: a=0 b=0 c=3 -> o=ff
+```
+
 A memory of three rows with two write ports and a read port. The second write port is the later one and wins where both write a bit; a mask keeps the other bits of a row; a write at an address that is not below 3 writes nothing; a read at such an address is free (`x`):
 
 ```sc.word
@@ -1260,6 +1290,7 @@ One row per construct. The id is stable. A reader keeps an inventory with one ro
 | `op.shrs` | `shrs` | Ops |
 | `op.extract` | `extract` | Ops |
 | `op.shiftx` | `shiftx` | Ops |
+| `op.macc` | `macc` | Ops |
 | `op.concat` | `concat` | Ops |
 | `op.replicate` | `replicate` | Ops |
 | `op.zext` | `zext` | Ops |

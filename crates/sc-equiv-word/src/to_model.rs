@@ -306,7 +306,7 @@ fn arity(kind: OpKind) -> Option<Arity> {
         OpKind::Mux | OpKind::ClockGate | OpKind::ArrayInject => Arity::Exact(3),
         OpKind::Add | OpKind::And | OpKind::Or | OpKind::Xor | OpKind::Concat => Arity::AtLeast(2),
         OpKind::OnehotMux => Arity::AtLeast(3),
-        OpKind::Reg | OpKind::Inst => return None,
+        OpKind::Reg | OpKind::Inst | OpKind::Macc => return None,
     })
 }
 
@@ -407,6 +407,68 @@ impl Cx<'_> {
             } else {
                 acc = self.tmp(op.clone(), vec![acc, *a], w);
             }
+        }
+    }
+
+    /// `macc`: each term is its factors extended to the result width, multiplied, moved up by
+    /// its shift (the low bits of the product with zeros below) and then added to or subtracted
+    /// from the terms before it; the first term is negated when it is subtracted. The last
+    /// step drives `out`.
+    fn macc(&mut self, op: OpId, out: SigId) {
+        let w = self.width(out);
+        let terms = match self.ir.macc_terms_checked(op) {
+            Ok(t) => t,
+            Err(why) => {
+                self.internal(OpKind::Macc, &why);
+                return;
+            }
+        };
+        let mut acc: Option<SigId> = None;
+        let last = terms.len() - 1;
+        for (i, t) in terms.iter().enumerate() {
+            let signed = t.ext == sc_word::Ext::Sext;
+            let mut factors = Vec::new();
+            for v in std::iter::once(t.a).chain(t.b) {
+                let s = self.sig(v);
+                if self.width(s) > w {
+                    self.internal(OpKind::Macc, "has a factor wider than its result");
+                    return;
+                }
+                factors.push(if self.width(s) < w {
+                    self.tmp(Op::Ext { signed, width: w }, vec![s], w)
+                } else {
+                    s
+                });
+            }
+            let mut value = if factors.len() == 2 {
+                self.tmp(Op::Mul, factors, w)
+            } else {
+                factors[0]
+            };
+            if t.shift > 0 {
+                let low = self.tmp(
+                    Op::Slice {
+                        lo: 0,
+                        width: w - t.shift,
+                    },
+                    vec![value],
+                    w - t.shift,
+                );
+                let zeros = self.tmp(Op::Const(Bits4::from_u64(t.shift, 0)), Vec::new(), t.shift);
+                value = self.tmp(Op::Concat, vec![low, zeros], w);
+            }
+            acc = Some(match acc {
+                None if t.sub => self.tmp(Op::Neg, vec![value], w),
+                None => value,
+                Some(a) => {
+                    let op = if t.sub { Op::Sub } else { Op::Add };
+                    if i == last {
+                        self.emit(op, vec![a, value], out);
+                        return;
+                    }
+                    self.tmp(op, vec![a, value], w)
+                }
+            });
         }
     }
 
@@ -1141,6 +1203,7 @@ impl Cx<'_> {
             }
             OpKind::ArrayGet | OpKind::ReadPort => self.array_get(&args, out),
             OpKind::Shiftx => self.shiftx(&args, out),
+            OpKind::Macc => self.macc(op, out),
             OpKind::Memory => self.map_memory(op, out),
             OpKind::ArrayInject => self.array_inject(&args, out),
             OpKind::OnehotMux => self.onehot(&args, out),

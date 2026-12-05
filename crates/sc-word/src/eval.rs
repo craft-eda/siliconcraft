@@ -33,7 +33,7 @@ use num_bigint::{BigInt, BigUint, Sign};
 use sc_api::diag::Diagnostic;
 
 use crate::bits::Bits;
-use crate::codes::{WRD0103, WRD0104, WRD0109, WRD0301, WRD0302, WRD0303};
+use crate::codes::{WRD0102, WRD0103, WRD0104, WRD0109, WRD0301, WRD0302, WRD0303};
 use crate::ids::{OpId, ValueId, WModuleId};
 use crate::ir::WordIr;
 use crate::op::{OpKind, Pred};
@@ -392,6 +392,62 @@ fn or_v<W: Word>(a: &[&V<W>], w: u32) -> V<W> {
     }
 }
 
+/// `x` of `wa` bits extended to `w` bits. A zero extension cares about the new bits; a sign
+/// extension cares about them when it cares about the sign bit.
+fn ext_v<W: Word>(x: &V<W>, wa: u32, w: u32, ext: crate::op::Ext) -> V<W> {
+    if wa >= w {
+        return x.clone();
+    }
+    let hi = W::mask(w).xor(&W::mask(wa));
+    if ext == crate::op::Ext::Sext {
+        if !x.c.bit(wa - 1) {
+            return x.clone();
+        }
+        let b = if x.b.bit(wa - 1) {
+            x.b.or(&hi)
+        } else {
+            x.b.clone()
+        };
+        return V { b, c: x.c.or(&hi) };
+    }
+    V {
+        b: x.b.clone(),
+        c: x.c.or(&hi),
+    }
+}
+
+/// A `macc`: the sum of its terms modulo `2^w`. Bit `i` of the result is cared about when, in
+/// every term, the bits of the factors up to `i` (less the shift) are: a term has the care
+/// prefix of its shortest factor prefix plus its shift.
+fn macc_v<W: Word>(terms: &[crate::macc::RawTerm], a: &[&V<W>], wa: &[u32], w: u32) -> V<W> {
+    let m = W::mask(w);
+    let prefix = |c: &W| u32::try_from(c.trailing_ones()).unwrap_or(w).min(w);
+    let mut acc = W::zero();
+    let mut known = w;
+    let mut at = 0;
+    for t in terms {
+        let fa = ext_v(a[at], wa[at], w, t.ext);
+        let (mut value, mut p) = (fa.b.clone(), prefix(&fa.c));
+        at += 1;
+        if t.product {
+            let fb = ext_v(a[at], wa[at], w, t.ext);
+            value = value.mul(&fb.b).and(&m);
+            p = p.min(prefix(&fb.c));
+            at += 1;
+        }
+        let shifted = value.shl(t.shift).and(&m);
+        known = known.min(p.saturating_add(t.shift).min(w));
+        acc = if t.sub {
+            acc.add(&shifted.xor(&m)).add(&W::one())
+        } else {
+            acc.add(&shifted)
+        }
+        .and(&m);
+    }
+    let c = W::mask(known);
+    V { b: acc.and(&c), c }
+}
+
 /// One op of a prepared module, in evaluation order.
 #[derive(Clone, Debug)]
 struct Node {
@@ -412,6 +468,8 @@ struct Node {
     konst: Option<Slot>,
     /// Every operand and the result have at most 64 bits.
     small: bool,
+    /// The terms of a `macc`, empty for any other op.
+    terms: Vec<crate::macc::RawTerm>,
 }
 
 /// A value as stored: `u64` for at most 64 bits, `BigUint` above.
@@ -514,6 +572,7 @@ fn step<W: Word>(n: &Node, a: &[&V<W>]) -> V<W> {
                 c,
             }
         }
+        OpKind::Macc => macc_v(&n.terms, a, wa, w),
         OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => {
             if !a[0].full(w) || !a[1].full(w) || a[1].b == W::zero() {
                 return V::unknown();
@@ -994,6 +1053,12 @@ fn node(
     };
     let konst = (kind == OpKind::Const).then(|| Slot::known(&ir.const_bits(op)));
     let small = w <= 64 && wa.iter().all(|x| *x <= 64);
+    let terms = if kind == OpKind::Macc {
+        ir.macc_checked(op)
+            .map_err(|why| Diagnostic::new(WRD0102, why))?
+    } else {
+        Vec::new()
+    };
     Ok(Node {
         op,
         kind,
@@ -1005,6 +1070,7 @@ fn node(
         pred,
         konst,
         small,
+        terms,
     })
 }
 

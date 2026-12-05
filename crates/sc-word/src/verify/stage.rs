@@ -15,6 +15,9 @@ use crate::op::OpKind;
 /// A stage of the pipeline, by what it leaves legal.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Stage {
+    /// After `elaborate`, and the frozen copy: no `macc`. This stage lists nothing else, and
+    /// the later stages do not list `macc`: the passes after `elaborate` make it.
+    Elaborate,
     /// After `memory_map`: no `memory`, no `read_port`, no `write_port`.
     MemoryMap,
     /// After `sroa`, and what `memory_map` refuses: an array value only as the array operand of `array_get`, made by
@@ -32,6 +35,7 @@ pub enum Stage {
 impl Stage {
     fn name(self) -> &'static str {
         match self {
+            Stage::Elaborate => "elaborate",
             Stage::MemoryMap => "memory_map",
             Stage::Sroa => "sroa",
             Stage::Expand => "expand",
@@ -122,6 +126,9 @@ pub fn check_stage(ir: &WordIr, stage: Stage) -> Vec<Diagnostic> {
             let array_result = ctx.results_of(o).any(|r| ctx.elem(r) != 0);
             let array_operand = args.iter().any(|a| *a < ctx.values && ctx.elem(*a) != 0);
             let why: Option<String> = match stage {
+                Stage::Elaborate => {
+                    (kind == OpKind::Macc).then(|| "a `macc` is not legal".to_owned())
+                }
                 Stage::MemoryMap => memory_why(kind),
                 Stage::Sroa => {
                     memory_why(kind).or_else(|| sroa_why(&ctx, kind, o, array_result, &other_use))

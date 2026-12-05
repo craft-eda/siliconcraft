@@ -1733,3 +1733,215 @@ fn the_write_ports_of_a_memory_apply_by_priority() {
     let b = map(&text, "top");
     assert_eq!(a.model(), b.model());
 }
+
+/// A fault of the oracle of `macc`, to show that the comparison below can fail.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum MaccFault {
+    None,
+    SignDropped,
+    ExtSwapped,
+    ShiftIgnored,
+}
+
+fn macc_extend(v: i128, wa: u32, sext: bool) -> i128 {
+    if sext && (v >> (wa - 1)) & 1 == 1 {
+        v - (1i128 << wa)
+    } else {
+        v
+    }
+}
+
+/// The three-term sum of `macc_text`, `+-x << s1, +-y * p, +-p * p << s3`, written from the
+/// page: every factor is extended to `w` bits, multiplied, shifted left, added or subtracted.
+fn macc_oracle(
+    (w, n): (u32, u32),
+    (signs, sext, s1, s3): (u32, bool, u32, u32),
+    (x, y, p): (i128, i128, i128),
+    fault: MaccFault,
+) -> u128 {
+    let sext = (sext && n < w) != (fault == MaccFault::ExtSwapped);
+    let shift = |s: u32| {
+        if fault == MaccFault::ShiftIgnored {
+            0
+        } else {
+            s
+        }
+    };
+    let sign = |bit: u32, v: i128| {
+        if signs >> bit & 1 == 1 && fault != MaccFault::SignDropped {
+            -v
+        } else {
+            v
+        }
+    };
+    let pe = macc_extend(p, n, sext);
+    let t1 = sign(0, x << shift(s1));
+    let t2 = sign(1, y * pe);
+    let t3 = sign(2, (pe * pe) << shift(s3));
+    (t1 + t2 + t3).rem_euclid(1i128 << w) as u128
+}
+
+fn macc_text(w: u32, n: u32, signs: u32, sext: bool, s1: u32, s3: u32) -> String {
+    let sub = |bit: u32| if signs >> bit & 1 == 1 { "sub" } else { "add" };
+    let ext = match (n < w, sext) {
+        (false, _) => "",
+        (true, true) => " sext",
+        (true, false) => " zext",
+    };
+    let sh = |s: u32| {
+        if s == 0 {
+            String::new()
+        } else {
+            format!(" shl {s}")
+        }
+    };
+    format!(
+        "sc.word 1\nmodule \"top\" {{\n  %0 = input \"x\" : i{w}\n  %1 = input \"y\" : i{w}\n  \
+         %2 = input \"p\" : i{n}\n  %3 = macc {} %0{}, {} %1 mul %2{ext}, {} %2 mul %2{ext}{} : i{w}\n  \
+         output \"o\" %3\n}}\n",
+        sub(0),
+        sh(s1),
+        sub(1),
+        sub(2),
+        sh(s3)
+    )
+}
+
+fn macc_agrees(w: u32, fault: MaccFault) -> bool {
+    let n = (w / 2).max(1);
+    let mut shifts = vec![0, w - 1];
+    if w > 2 {
+        shifts.push(1);
+    }
+    for signs in 0..8 {
+        for sext in [false, true] {
+            for &s1 in &shifts {
+                for &s3 in &shifts {
+                    let m = map(&macc_text(w, n, signs, sext, s1, s3), "top");
+                    for x in 0..1u64 << w {
+                        for y in 0..1u64 << w {
+                            for p in 0..1u64 << n {
+                                let inputs = [
+                                    ("x", u128::from(x)),
+                                    ("y", u128::from(y)),
+                                    ("p", u128::from(p)),
+                                ];
+                                let got = eval_out(&m, "o", &inputs, 0);
+                                let want = macc_oracle(
+                                    (w, n),
+                                    (signs, sext, s1, s3),
+                                    (i128::from(x), i128::from(y), i128::from(p)),
+                                    fault,
+                                );
+                                if got != want {
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// The mapped `macc` is the integer sum of the page for every input at the widths 1 to 4.
+#[test]
+fn macc_maps_to_the_meaning_of_the_page() {
+    for w in 1..=4 {
+        assert!(macc_agrees(w, MaccFault::None), "width {w}");
+    }
+}
+
+/// The comparison fails when the oracle drops a sign, swaps the extension or ignores a shift.
+#[test]
+fn the_macc_comparison_can_fail() {
+    for f in [
+        MaccFault::SignDropped,
+        MaccFault::ExtSwapped,
+        MaccFault::ShiftIgnored,
+    ] {
+        assert!(!macc_agrees(4, f), "{f:?} is not found");
+    }
+}
+
+/// A `macc` whose stored terms do not fit its operands or result is refused with `EQV0216`
+/// and no panic: fewer than two terms, a product mark without its second operand, a shift at
+/// the width.
+#[test]
+fn a_macc_that_does_not_fit_its_terms_is_eqv0216() {
+    let text = macc_text(4, 2, 0, false, 0, 0);
+    let good = parse(&text);
+    assert!(to_model(&good, "top").is_ok());
+    let op = good
+        .ops_of(good.modules()[0])
+        .into_iter()
+        .find(|o| good.op_kind(*o) == OpKind::Macc)
+        .unwrap();
+    // The terms of the text: a plain term and two zero extended products (flags and shift).
+    let cases: [(&str, Vec<u32>, &str); 3] = [
+        ("one term", vec![0, 0], "1 terms"),
+        ("an operand missing", vec![0, 0, 0, 0, 0, 0], "operands"),
+        ("a shift at the width", vec![0, 4, 6, 0, 6, 0], "shift"),
+    ];
+    for (what, words, reason) in cases {
+        let mut ir = good.clone();
+        ir.set_macc_words_unchecked(op, &words);
+        let ds = to_model(&ir, "top")
+            .err()
+            .unwrap_or_else(|| panic!("{what} is mapped"));
+        assert_eq!(codes(&ds), vec!["EQV0216"], "{what}");
+        assert!(ds[0].message.contains(reason), "{what}: {}", ds[0].message);
+    }
+}
+
+/// With product terms at 8 and 16 bits the mapped model gives the sum of the page on random
+/// inputs, extremes included (the proof by SAT of these widths is in `sc-synth`, without
+/// products: see `macc_equiv.rs`).
+#[test]
+fn macc_with_products_maps_to_the_page_at_8_and_16_bits() {
+    let mut state = 0x1234_5678_9ABC_DEF1u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for w in [8u32, 16] {
+        let n = w / 2;
+        let mask = (1u64 << w) - 1;
+        for signs in 0..8 {
+            for sext in [false, true] {
+                for (s1, s3) in [(0, 0), (1, w - 1), (w - 1, 3)] {
+                    let m = map(&macc_text(w, n, signs, sext, s1, s3), "top");
+                    let mut points = vec![
+                        (0, 0, 0),
+                        (mask, mask, (1 << n) - 1),
+                        (mask, 1, 1 << (n - 1)),
+                    ];
+                    for _ in 0..40 {
+                        points.push((next() & mask, next() & mask, next() & ((1 << n) - 1)));
+                    }
+                    for (x, y, p) in points {
+                        let inputs = [
+                            ("x", u128::from(x)),
+                            ("y", u128::from(y)),
+                            ("p", u128::from(p)),
+                        ];
+                        assert_eq!(
+                            eval_out(&m, "o", &inputs, 0),
+                            macc_oracle(
+                                (w, n),
+                                (signs, sext, s1, s3),
+                                (i128::from(x), i128::from(y), i128::from(p)),
+                                MaccFault::None
+                            ),
+                            "w={w} signs={signs} sext={sext} s1={s1} s3={s3} x={x:#x} y={y:#x} p={p:#x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

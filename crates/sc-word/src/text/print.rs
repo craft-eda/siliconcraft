@@ -122,6 +122,7 @@ impl Printer<'_> {
                 let mark = if ir.is_array_read(op) { "array " } else { "" };
                 let _ = write!(out, " {mark}{}", self.list(&args));
             }
+            OpKind::Macc => self.macc(op, &args, out),
             OpKind::Extract | OpKind::Replicate => {
                 let _ = write!(out, " {}, {}", self.arg(&args, 0), attr[0]);
             }
@@ -148,6 +149,36 @@ impl Printer<'_> {
             loc(s.file, s.start, s.end, out);
         }
         out.push('\n');
+    }
+
+    /// The terms of a `macc`: `add|sub <value> [mul <value>] [zext|sext] [shl <n>]`.
+    fn macc(&self, op: OpId, args: &[ValueId], out: &mut String) {
+        let ir = self.ir;
+        out.push(' ');
+        let mut at = 0;
+        // A macc with a bad attribute prints no terms; the verifier refuses it.
+        for (i, t) in ir.macc_raw(op).unwrap_or_default().iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            let _ = write!(
+                out,
+                "{} {}",
+                if t.sub { "sub" } else { "add" },
+                self.arg(args, at)
+            );
+            at += 1;
+            if t.product {
+                let _ = write!(out, " mul {}", self.arg(args, at));
+                at += 1;
+            }
+            if let Some(w) = t.ext.word() {
+                let _ = write!(out, " {w}");
+            }
+            if t.shift != 0 {
+                let _ = write!(out, " shl {}", t.shift);
+            }
+        }
     }
 
     /// The region tag and the anchor of an op, each preceded by a space.

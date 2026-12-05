@@ -169,7 +169,8 @@ pub fn is_numbered(k: OpKind) -> bool {
         | OpKind::ArrayGet
         | OpKind::ArrayInject
         | OpKind::Bitcast
-        | OpKind::ReadPort => true,
+        | OpKind::ReadPort
+        | OpKind::Macc => true,
         OpKind::Input
         | OpKind::Output
         | OpKind::Undef
@@ -233,6 +234,13 @@ impl ValueKey {
         if kind == OpKind::Const {
             attr = [0, 0];
             bits = ir.const_bits(op).words().to_vec();
+        }
+        // A `macc` is keyed by its terms in order (the sign, product mark, extension and shift
+        // of each, as stored) and its operands in order: no term and no factor is reordered.
+        // The attribute range is a place in the constant pool and is not part of the key.
+        if kind == OpKind::Macc {
+            attr = [0, 0];
+            bits = ir.macc_words(op);
         }
         let args: Vec<u32> = ir.op_args(op).into_iter().map(number).collect();
         let mut key = ValueKey::of_parts_faulty(kind, attr, width, region, args, bits, fault);

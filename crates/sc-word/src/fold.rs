@@ -670,6 +670,7 @@ impl FoldGraph {
                     | OpKind::Bitcast
                     | OpKind::ReadPort
                     | OpKind::Shiftx
+                    | OpKind::Macc
             );
             pure_op[i] = is_numbered(kind) && widths_only && one && !typed;
             for r in results {

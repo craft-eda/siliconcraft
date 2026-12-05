@@ -386,6 +386,7 @@ fn step(n: &Node, a: &[Lanes<'_>], out: &mut Out) {
             }
         }
         OpKind::Add | OpKind::Sub | OpKind::Neg | OpKind::Mul => arith(n.kind, a, w, out),
+        OpKind::Macc => macc(n, a, w, out),
         OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => divide(n.kind, a, w, out),
         OpKind::And => {
             for k in 0..w {
@@ -566,6 +567,76 @@ fn arith(kind: OpKind, a: &[Lanes<'_>], w: usize, out: &mut Out) {
     }
     for k in 0..w {
         out.b[k] &= out.c[k];
+    }
+}
+
+/// The planes of `x` extended to `w` planes: a zero extension cares about the new bits, a sign
+/// extension repeats the sign planes (bits and care).
+fn extended(x: Lanes<'_>, w: usize, sext: bool) -> (Vec<u64>, Vec<u64>) {
+    let wa = x.bits.len();
+    let (mut b, mut c) = (x.bits.to_vec(), x.care.to_vec());
+    for _ in wa..w {
+        if sext {
+            b.push(x.bits[wa - 1]);
+            c.push(x.care[wa - 1]);
+        } else {
+            b.push(0);
+            c.push(ALL);
+        }
+    }
+    (b, c)
+}
+
+/// The planes that say, per bit, that the bits 0 to it are all cared about.
+fn care_prefix(c: &[u64]) -> Vec<u64> {
+    let mut run = ALL;
+    c.iter()
+        .map(|p| {
+            run &= p;
+            run
+        })
+        .collect()
+}
+
+/// `macc`: the terms added or subtracted modulo `2^w`; the care rule is the one of the
+/// reference evaluator (`macc_v`): bit `k` is cared about when, in every term, the bits of
+/// every factor up to `k` less the shift are.
+fn macc(n: &Node, a: &[Lanes<'_>], w: usize, out: &mut Out) {
+    out.c.fill(ALL);
+    let mut acc = vec![0u64; w];
+    let mut at = 0;
+    for t in &n.terms {
+        let sext = t.ext == crate::op::Ext::Sext;
+        let s = t.shift as usize;
+        let (fa, ca) = extended(a[at], w, sext);
+        at += 1;
+        let mut run = care_prefix(&ca);
+        let mut value = fa;
+        if t.product {
+            let (fb, cb) = extended(a[at], w, sext);
+            at += 1;
+            for (r, q) in run.iter_mut().zip(care_prefix(&cb)) {
+                *r &= q;
+            }
+            let mut p = vec![0u64; w];
+            for i in 0..w {
+                let m = fb[i];
+                ripple(&mut p[i..], |k| value[k] & m, 0);
+            }
+            value = p;
+        }
+        for k in 0..w {
+            out.c[k] &= if k < s { ALL } else { run[k - s] };
+        }
+        let shifted = |k: usize| if k < s { 0 } else { value[k - s] };
+        if t.sub {
+            ripple(&mut acc, |k| !shifted(k), ALL);
+        } else {
+            ripple(&mut acc, shifted, 0);
+        }
+    }
+    for ((b, a), c) in out.b.iter_mut().zip(&acc).zip(&out.c) {
+        *b = a & c;
     }
 }
 

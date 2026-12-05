@@ -364,10 +364,59 @@ impl Gen {
         self.amount(iw)
     }
 
+    /// A sum of two to four terms with narrower and full-width factors.
+    fn macc_step(&mut self) {
+        let base = self.pick();
+        let w = self.width(base);
+        if self.ir.value_ty(base).is_array() || w > 70 {
+            return;
+        }
+        let mut terms = Vec::new();
+        for _ in 0..2 + self.rng.below(3) {
+            let narrow = w > 1 && self.rng.chance(50);
+            let fw = if narrow { 1 + self.rng.below(w - 1) } else { w };
+            let pick = |g: &mut Gen| {
+                let v = g.pick();
+                (!g.ir.value_ty(v).is_array()).then_some(v)
+            };
+            let Some(a) = pick(self).and_then(|v| self.fit(v, fw)) else {
+                return;
+            };
+            let b = if self.rng.chance(40) {
+                let Some(x) = pick(self).and_then(|v| self.fit(v, fw)) else {
+                    return;
+                };
+                Some(x)
+            } else {
+                None
+            };
+            terms.push(crate::MaccTerm {
+                sub: self.rng.chance(40),
+                a,
+                b,
+                ext: match (narrow, self.rng.chance(50)) {
+                    (false, _) => crate::Ext::None,
+                    (true, true) => crate::Ext::Sext,
+                    (true, false) => crate::Ext::Zext,
+                },
+                shift: if w > 1 && self.rng.chance(40) {
+                    self.rng.below(w)
+                } else {
+                    0
+                },
+            });
+        }
+        self.add(OpSpec::Macc {
+            terms: &terms,
+            width: w,
+        });
+    }
+
     /// One random array op: arrays of 1 to 6 elements of up to 40 bits, index widths from 1 to
     /// 5 bits so that indexes in and out of range both occur.
     fn array_step(&mut self) {
-        match self.rng.below(9) {
+        match self.rng.below(10) {
+            9 => self.macc_step(),
             8 => {
                 // An extract at a computed start: starts in and past the end of the operand.
                 let a = self.pick();

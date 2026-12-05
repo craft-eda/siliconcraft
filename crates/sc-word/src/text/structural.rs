@@ -133,6 +133,14 @@ impl WordIr {
                         }
                         [start, out.consts_words.len() - start]
                     }
+                    OpKind::Macc => {
+                        let words = self.macc_words(op);
+                        let start = out.consts_words.len();
+                        for w in &words {
+                            out.consts_words.push(*w);
+                        }
+                        [start, out.consts_words.len() - start]
+                    }
                     OpKind::Inst => {
                         let a = self.op_attr(op);
                         let callee = module_map.get(a[0] as usize).copied().unwrap_or(NONE);

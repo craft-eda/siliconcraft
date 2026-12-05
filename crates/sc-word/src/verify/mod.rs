@@ -13,7 +13,7 @@ use sc_db::tables::DpRegionTable;
 use crate::codes::{
     WRD0101, WRD0102, WRD0103, WRD0105, WRD0106, WRD0107, WRD0108, WRD0109, WRD0112, WRD0113,
     WRD0116, WRD0117, WRD0118, WRD0119, WRD0120, WRD0121, WRD0131, WRD0142, WRD0143, WRD0150,
-    WRD0151, WRD0152, WRD0153, WRD0154, WRD0155, WRD0156, WRD0157, WRD0158,
+    WRD0151, WRD0152, WRD0153, WRD0154, WRD0155, WRD0156, WRD0157, WRD0158, WRD0165,
 };
 use crate::ids::{MAX_WIDTH, OpId, StrId};
 use crate::ir::{PORT_VECTOR, REG_KEEP, Role, WordIr, check_reg_flags};
@@ -857,7 +857,7 @@ fn arity(kind: OpKind) -> Option<(usize, usize)> {
         | OpKind::Latch => (2, 2),
         OpKind::Mux | OpKind::ClockGate | OpKind::ArrayInject => (3, 3),
         OpKind::OnehotMux => (3, usize::MAX),
-        OpKind::Reg | OpKind::Inst => return None,
+        OpKind::Reg | OpKind::Inst | OpKind::Macc => return None,
     })
 }
 
@@ -933,6 +933,47 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
         );
         return;
     }
+
+    // The terms of a macc and their operands.
+    let macc_terms = if kind == OpKind::Macc {
+        let Some(raw) = ir.macc_raw(OpId::new(o)) else {
+            ctx.fault(
+                sink,
+                o,
+                WRD0109,
+                format!(
+                    "word.macc: the attribute words {} and {} are not a range of valid terms of the constant pool",
+                    attr[0], attr[1]
+                ),
+            );
+            return;
+        };
+        let want: usize = raw.iter().map(|t| t.operands()).sum();
+        if want != args.len() {
+            ctx.fault(
+                sink,
+                o,
+                WRD0102,
+                format!(
+                    "word.macc with {} terms takes {want} operands, wop#{o} has {}",
+                    raw.len(),
+                    args.len()
+                ),
+            );
+            return;
+        }
+        if ir.role() == Role::Golden {
+            ctx.fault(
+                sink,
+                o,
+                WRD0165,
+                format!("word.macc wop#{o} is in a frozen copy"),
+            );
+        }
+        raw
+    } else {
+        Vec::new()
+    };
 
     // The operands.
     let widths: Vec<Option<u32>> = args
@@ -1201,6 +1242,25 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
                 WRD0101,
                 format!("{name}: operand widths {w:?}, result width {r}"),
             );
+        }
+        OpKind::Macc if has_result => {
+            let mut at = 0;
+            let shapes: Vec<crate::macc::TermShape> = macc_terms
+                .iter()
+                .map(|t| {
+                    let shape = crate::macc::TermShape {
+                        ext: t.ext,
+                        shift: t.shift,
+                        wa: w[at],
+                        wb: t.product.then(|| w[at + 1]),
+                    };
+                    at += t.operands();
+                    shape
+                })
+                .collect();
+            for (code, msg) in crate::macc::faults(r, &shapes) {
+                ctx.fault(sink, o, code, msg);
+            }
         }
         OpKind::Reg if flags_ok => check_reg(ctx, sink, o, &args, &w, rw, attr[0]),
         _ => {}

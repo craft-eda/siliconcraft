@@ -85,6 +85,8 @@ module "ops" {
   %46 = reg "r4[7:0]" %2, %0 en %2 rst async %2, %4 : i8
   %47 = latch "l1[7:0]" %2, %0 : i8
   %48 = clock_gate "g1" %2, %2, %2 : i1
+  %49 = macc add %0, sub %1 mul %0 shl 1 : i8
+  %50 = macc add %3 zext shl 2, sub %3 mul %3 sext, add %2 sext shl 7 : i8
   output "y" %6
   output "z" %39
 }

@@ -446,6 +446,42 @@ fn all_ops(ir: &mut WordIr, plan: &Plan) {
         false,
     );
     add(ir, OpSpec::Freeze { a }, None, false);
+    {
+        use crate::{Ext, MaccTerm};
+        let wide = w > 1;
+        let terms = [
+            MaccTerm {
+                sub: false,
+                a,
+                b: None,
+                ext: Ext::None,
+                shift: 0,
+            },
+            MaccTerm {
+                sub: true,
+                a: b,
+                b: Some(c),
+                ext: Ext::None,
+                shift: u32::from(wide),
+            },
+            MaccTerm {
+                sub: false,
+                a: s,
+                b: Some(t),
+                ext: if wide { Ext::Sext } else { Ext::None },
+                shift: 0,
+            },
+        ];
+        add(
+            ir,
+            OpSpec::Macc {
+                terms: &terms,
+                width: w,
+            },
+            None,
+            true,
+        );
+    }
     let x = add(
         ir,
         OpSpec::Shiftx {

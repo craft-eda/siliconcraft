@@ -69,7 +69,7 @@ Forbidden to the group: `sc-synth`, `sc-libbuild`, `sc-frontend`, `sc-floorplan`
 
 Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.paths.<crate>]`) lists the only paths, after the crate name, that the sources of a group crate may use. A crate with an empty list may not be named at all. The lists are:
 
-- `sc-word`: `MemberOf`, `OpId`, `OpKind`, `OpSpec`, `Pred`, `Reset`, `ResetKind`, `StrId`, `ValueId`, `WModuleId`, `WordIr`, `codes`, `text::Detached`, `text::parse`, `text::parse_with`.
+- `sc-word`: `Ext`, `MemberOf`, `OpId`, `OpKind`, `OpSpec`, `Pred`, `Reset`, `ResetKind`, `StrId`, `ValueId`, `WModuleId`, `WordIr`, `codes`, `text::Detached`, `text::parse`, `text::parse_with`.
 - `sc-frontend`: no path at all.
 - `sc-bit`: no path at all.
 - `sc-sim`: `Counter`, `Edge`, `Flow`, `Id`, `Init`, `Input`, `Role`, `Schedule`, `Seq`, `Spec`, `Stimulus`, `Tick`, `Values`, `mix`, `run`, `words_for`.

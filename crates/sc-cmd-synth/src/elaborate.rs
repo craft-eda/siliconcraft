@@ -202,6 +202,17 @@ params = { top = ["mac4"] }
 }
 
 /// The number of module instances in `modules`.
+/// The output of `elaborate` holds no op that a later pass makes: `Stage::Elaborate` (`macc`).
+fn check_elaborated(ir: &sc_word::WordIr) -> Result<(), Diagnostic> {
+    match sc_word::check_stage(ir, sc_word::Stage::Elaborate)
+        .into_iter()
+        .next()
+    {
+        Some(d) => Err(d),
+        None => Ok(()),
+    }
+}
+
 fn instance_ops(ir: &sc_word::WordIr, modules: &[sc_word::WModuleId]) -> usize {
     modules
         .iter()
@@ -451,6 +462,7 @@ fn finish(
         }
     }
     let ir = subject.ir;
+    check_elaborated(&ir)?;
     let modules = ir.modules();
     {
         // The decoders that the lowering builds through shared predecoders: groups of `eq` of
@@ -769,6 +781,41 @@ mod tests {
         let out = finish(&mut c, done(), b"bundle", &[], &|| Ok(())).unwrap();
         assert_eq!(out.tops, ["top"]);
         assert!(c.db.snapshot().design.ext::<WordIr>(&WORD).is_some());
+    }
+
+    #[test]
+    fn elaborate_refuses_an_op_that_a_later_pass_makes() {
+        use sc_word::{Ext, MaccTerm, OpSpec};
+        let mut ir = WordIr::new();
+        let m = ir.add_module("top").unwrap();
+        let mut input = |name| {
+            let op = ir
+                .add_op(m, OpSpec::Input { name, width: 4 }, None, None)
+                .unwrap();
+            sc_word::ValueId::new(ir.op_results(op).start)
+        };
+        let (a, b) = (input("a"), input("b"));
+        assert!(check_elaborated(&ir).is_ok());
+        let term = |v| MaccTerm {
+            sub: false,
+            a: v,
+            b: None,
+            ext: Ext::None,
+            shift: 0,
+        };
+        ir.add_op(
+            m,
+            OpSpec::Macc {
+                terms: &[term(a), term(b)],
+                width: 4,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        let d = check_elaborated(&ir).unwrap_err();
+        assert_eq!(*d.code(), sc_word::codes::WRD0140);
+        assert!(d.message.contains("macc"), "{}", d.message);
     }
 
     #[test]

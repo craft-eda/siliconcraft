@@ -404,6 +404,7 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
                 | OpKind::Bitcast
                 | OpKind::Freeze => Some(copy_typed_op(&mut b, ir, op, &args)),
                 OpKind::Shiftx => Some(copy_shiftx(&mut b, ir, op, &args, free, &mut dcs)),
+                OpKind::Macc => Some(copy_macc(&mut b, ir, op, &args, w)),
                 OpKind::Undef => Some(free_input(&mut b, w, &mut dcs)),
                 OpKind::Memory | OpKind::ReadPort | OpKind::WritePort => {
                     copy_memory_op(&mut b, ir, op, &args)
@@ -446,6 +447,24 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
         b.out("xs_out", x);
     }
     Copy { ir: b.ir, dcs, map }
+}
+
+/// A `macc` with the operands that the copy made, in term order.
+fn copy_macc(b: &mut B, ir: &WordIr, op: OpId, args: &[ValueId], w: u32) -> ValueId {
+    let mut next = args.iter().copied();
+    let terms: Vec<sc_word::MaccTerm> = ir
+        .macc_terms(op)
+        .into_iter()
+        .map(|t| {
+            let a = next.next().unwrap();
+            let b2 = t.b.map(|_| next.next().unwrap());
+            sc_word::MaccTerm { a, b: b2, ..t }
+        })
+        .collect();
+    b.op(OpSpec::Macc {
+        terms: &terms,
+        width: w,
+    })
 }
 
 /// The read `get` of `op` at the index `ix`, with an index past the last element a new input.

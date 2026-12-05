@@ -67,6 +67,7 @@
 "shrs"
 "extract"
 "shiftx"
+"macc"
 "concat"
 "replicate"
 "zext"

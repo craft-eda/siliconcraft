@@ -11,8 +11,8 @@ use sc_db::Column;
 
 use crate::bits::Bits;
 use crate::codes::{
-    WRD0001, WRD0002, WRD0003, WRD0004, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109, WRD0118,
-    WRD0119, WRD0122, WRD0142, WRD0143, WRD0150, WRD0151,
+    WRD0001, WRD0002, WRD0003, WRD0004, WRD0101, WRD0102, WRD0103, WRD0104, WRD0106, WRD0109,
+    WRD0118, WRD0119, WRD0122, WRD0142, WRD0143, WRD0150, WRD0151,
 };
 use crate::ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 use crate::op::{OpKind, OpSpec, Pred, ResetKind, SrcSpan};
@@ -119,6 +119,8 @@ enum Attr<'a> {
     Inst(WModuleId, &'a str),
     /// The flags (registers only) and the name of a register, latch or clock gate.
     Seq(u32, &'a str),
+    /// The words of the terms of a `macc` (`crate::macc`), stored in the constant pool.
+    Macc(Vec<u32>),
 }
 
 /// An op that passed the local rules.
@@ -129,7 +131,12 @@ struct Shape<'a> {
     results: Vec<Ty>,
 }
 
-impl Shape<'_> {
+impl<'a> Shape<'a> {
+    fn with_attr(mut self, attr: Attr<'a>) -> Self {
+        self.attr = attr;
+        self
+    }
+
     fn plain(kind: OpKind, args: Vec<ValueId>, attr: [u32; 2], result: u32) -> Self {
         Shape::typed(kind, args, attr, Ty::Int(result))
     }
@@ -142,6 +149,21 @@ impl Shape<'_> {
             results: vec![result],
         }
     }
+}
+
+/// The kinds that [`WordIr::rewrite_op`] turns into a `macc`: the roots of an addend tree.
+fn rewritable(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::Add
+            | OpKind::Sub
+            | OpKind::Mul
+            | OpKind::Neg
+            | OpKind::Shl
+            | OpKind::Zext
+            | OpKind::Sext
+            | OpKind::Macc
+    )
 }
 
 /// The kinds whose operands may be arrays. Every other kind reads integers only.
@@ -876,7 +898,22 @@ impl WordIr {
                 ),
             ));
         }
-        let attr = match shape.attr {
+        let attr = self.store_attr(m, shape.attr);
+        Ok(self.add_op_unchecked(
+            m,
+            shape.kind,
+            &shape.args,
+            attr,
+            &shape.results,
+            dp_region,
+            span,
+        ))
+    }
+
+    /// Stores the attribute of a new op: names go into the string pool, constants and macc
+    /// terms into the constant pool.
+    fn store_attr(&mut self, m: WModuleId, attr: Attr<'_>) -> [u32; 2] {
+        match attr {
             Attr::Plain(a) => a,
             Attr::Port(name, kind) => {
                 let same = self.ports[m.index()]
@@ -895,16 +932,83 @@ impl WordIr {
             }
             Attr::Inst(callee, name) => [callee.raw(), self.intern(name)],
             Attr::Seq(flags, name) => [flags, self.intern(name)],
-        };
-        Ok(self.add_op_unchecked(
-            m,
-            shape.kind,
-            &shape.args,
-            attr,
-            &shape.results,
-            dp_region,
-            span,
-        ))
+            Attr::Macc(words) => {
+                let start = self.consts_words.len();
+                for w in words {
+                    self.consts_words.push(w);
+                }
+                [start, self.consts_words.len() - start]
+            }
+        }
+    }
+
+    /// Turns the live op `op` into the `macc` that `spec` describes, keeping its `OpId`, its
+    /// result `ValueId` (so every reader stays), its region tag and its source span. The new op
+    /// has one result of the type of the old one. The old op is an `add`, `sub`, `mul`, `neg`,
+    /// `shl`, `zext`, `sext` or `macc` (the roots of an addend tree; none of them may have an
+    /// anchor, `WRD0156`), the new op is a `macc`. A failing call changes nothing. Only a
+    /// direct read of the result of `op` by the new operands is refused here; a cycle through
+    /// other ops is found by `verify`.
+    ///
+    /// # Errors
+    /// `WRD0003` on a golden value, `WRD0103` for a killed op or a missing operand, `WRD0002`
+    /// when the old kind is none of the list or the spec is no `macc`, `WRD0101` when the
+    /// result type differs from the old one, `WRD0104` when an operand is the result of `op`,
+    /// and the errors of `add_op` for the spec.
+    pub fn rewrite_op(&mut self, op: OpId, spec: OpSpec<'_>) -> Result<(), Diagnostic> {
+        self.check_editable()?;
+        if op.raw() >= self.ops_alive.len() || !*self.ops_alive.get(op.raw()) {
+            return Err(err(WRD0103, format!("{op} does not exist or is killed")));
+        }
+        let m = self.op_module(op);
+        let old = self.op_kind(op);
+        let shape = self.plan(m, &spec)?;
+        if !rewritable(old) || shape.kind != OpKind::Macc {
+            return Err(err(
+                WRD0002,
+                format!(
+                    "rewrite_op: {} to {} is not a rewrite of an addend root into a macc",
+                    old.name(),
+                    shape.kind.name()
+                ),
+            ));
+        }
+        let res = ValueId::new(self.op_results(op).start);
+        if shape.results.len() != 1 || shape.results[0] != self.value_ty(res) {
+            return Err(err(
+                WRD0101,
+                format!(
+                    "rewrite_op: {op} has type {}, the new op makes {:?}",
+                    self.value_ty(res),
+                    shape.results
+                ),
+            ));
+        }
+        if shape.args.contains(&res) {
+            return Err(err(
+                WRD0104,
+                format!("rewrite_op: {op} would read its own result"),
+            ));
+        }
+        if let Some(a) = shape.args.iter().find(|a| self.value_ty(**a).is_array()) {
+            return Err(err(
+                WRD0142,
+                format!(
+                    "{}: operand {a} is an array, and this op reads integers only",
+                    shape.kind.name()
+                ),
+            ));
+        }
+        let attr = self.store_attr(m, shape.attr);
+        let start = self.args_value.len();
+        for a in &shape.args {
+            self.args_value.push(a.raw());
+        }
+        self.ops_args
+            .set(op.raw(), [start, self.args_value.len() - start]);
+        self.ops_attr.set(op.raw(), attr);
+        self.ops_kind.set(op.raw(), shape.kind);
+        Ok(())
     }
 
     /// Adds an op without checking its operands: the building block of `add_op` and of the
@@ -1210,6 +1314,27 @@ impl WordIr {
                 self.live_in(m, start)?;
                 let w = result_width("word.shiftx", u64::from(width))?;
                 Ok(Shape::plain(OpKind::Shiftx, vec![a, start], [0, 0], w))
+            }
+            OpSpec::Macc { terms, width } => {
+                let w = result_width("word.macc", u64::from(width))?;
+                let mut shapes = Vec::with_capacity(terms.len());
+                for t in terms {
+                    let wa = self.live_in(m, t.a)?;
+                    let wb = t.b.map(|b| self.live_in(m, b)).transpose()?;
+                    shapes.push(crate::macc::TermShape {
+                        ext: t.ext,
+                        shift: t.shift,
+                        wa,
+                        wb,
+                    });
+                }
+                if let Some((code, msg)) = crate::macc::faults(w, &shapes).into_iter().next() {
+                    return Err(err(code, msg));
+                }
+                Ok(
+                    Shape::plain(OpKind::Macc, crate::macc::operands(terms), [0, 0], w)
+                        .with_attr(Attr::Macc(crate::macc::encode(terms))),
+                )
             }
             OpSpec::Replicate { a, count } => {
                 let wa = self.live_in(m, a)?;
@@ -2074,6 +2199,8 @@ impl WordIr {
                 a[1] == b[1] && self.str(StrId::new(a[0])) == o.str(StrId::new(b[0]))
             }
             OpKind::Const => self.const_bits(op) == o.const_bits(op),
+            // The attribute of a macc is a place in the constant pool: compare the terms.
+            OpKind::Macc => self.macc_words(op) == o.macc_words(op),
             OpKind::Inst | OpKind::Reg | OpKind::Latch | OpKind::ClockGate => {
                 let (a, b) = (self.op_attr(op), o.op_attr(op));
                 a[0] == b[0] && self.str(StrId::new(a[1])) == o.str(StrId::new(b[1]))

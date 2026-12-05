@@ -22,7 +22,8 @@ use crate::codes::{
 use crate::ids::{MAX_WIDTH, NONE, ValueId, WModuleId};
 use crate::ir::{PORT_VECTOR, REG_ASYNC, REG_EN_FIRST, REG_ENABLE, REG_KEEP, REG_RESET, WordIr};
 use crate::knobs::WordKnobs;
-use crate::op::{OpKind, SrcSpan};
+use crate::macc;
+use crate::op::{Ext, OpKind, SrcSpan};
 use crate::ty::Ty;
 use crate::undef::{Anchor, Leaf, MAX_PAD};
 use crate::verify::{VerifyOptions, verify};
@@ -36,6 +37,8 @@ enum Extra {
     Hex(Span),
     Pred(crate::op::Pred),
     Num(u32),
+    /// The words of the terms of a `macc`: the flags and the shift of each.
+    Macc(Vec<u32>),
     /// The name and the flags of a register, latch or clock gate.
     Seq(String, u32),
     Inst {
@@ -473,6 +476,7 @@ impl<'a> P<'a> {
                 (vec![a], Extra::Num(n))
             }
             OpKind::Zext | OpKind::Sext => (self.c.values_n(1)?, Extra::None),
+            OpKind::Macc => self.macc()?,
             OpKind::Mux => (self.c.values_n(3)?, Extra::None),
             OpKind::Tristate => (self.c.values_n(2)?, Extra::None),
             OpKind::OnehotMux => {
@@ -516,6 +520,47 @@ impl<'a> P<'a> {
             }
             _ => (self.c.values()?, Extra::None),
         })
+    }
+
+    /// The terms of a `macc`: `add|sub <value> [mul <value>] [zext|sext] [shl <n>]`, separated
+    /// by commas. A shift of 0 is not written.
+    fn macc(&mut self) -> R<(Vec<Name<'a>>, Extra)> {
+        let mut args = Vec::new();
+        let mut words = Vec::new();
+        loop {
+            let t = self.c.bump();
+            let sub = match (t.tok == Tok::Ident).then(|| self.c.text(t.span)) {
+                Some("add") => false,
+                Some("sub") => true,
+                _ => return self.c.fail(t.span, "expected `add` or `sub` and a term"),
+            };
+            args.push(self.c.value()?);
+            let mut flags = u32::from(sub) * macc::SUB;
+            if self.c.eat_ident("mul") {
+                args.push(self.c.value()?);
+                flags |= macc::PRODUCT;
+            }
+            if self.c.eat_ident("zext") {
+                flags |= (Ext::Zext as u32) << macc::EXT_SHIFT;
+            } else if self.c.eat_ident("sext") {
+                flags |= (Ext::Sext as u32) << macc::EXT_SHIFT;
+            }
+            let mut shift = 0;
+            if self.c.eat_ident("shl") {
+                let (n, span) = self.c.dec("the shift")?;
+                if n == 0 {
+                    return self.c.fail(span, "a shift of 0 is not written");
+                }
+                shift = n;
+            }
+            words.push(flags);
+            words.push(shift);
+            if self.c.peek().tok != Tok::Comma {
+                break;
+            }
+            self.c.pos += 1;
+        }
+        Ok((args, Extra::Macc(words)))
     }
 
     /// The operands of a clock gate, a latch and a memory: a name, the values and the keep flag.
@@ -840,6 +885,15 @@ fn resolve_wires(
 
 // ----- build -----
 
+/// Appends `words` to the constant pool and gives the range as the attribute.
+fn push_pool(ir: &mut WordIr, words: &[u32]) -> [u32; 2] {
+    let start = ir.consts_words.len();
+    for w in words {
+        ir.consts_words.push(*w);
+    }
+    [start, ir.consts_words.len() - start]
+}
+
 /// Builds the IR. The tree resolved without errors, so every lookup succeeds.
 fn build(
     ast: &Ast<'_>,
@@ -880,14 +934,8 @@ fn build(
                     ports[slot] += 1;
                     [ir.intern(s), index | if *vector { PORT_VECTOR } else { 0 }]
                 }
-                Extra::Hex(_) => {
-                    let words = r.bits.as_ref().map_or(&[][..], Bits::words);
-                    let start = ir.consts_words.len();
-                    for w in words {
-                        ir.consts_words.push(*w);
-                    }
-                    [start, ir.consts_words.len() - start]
-                }
+                Extra::Hex(_) => push_pool(&mut ir, r.bits.as_ref().map_or(&[][..], Bits::words)),
+                Extra::Macc(words) => push_pool(&mut ir, words),
                 Extra::Pred(p) => [u32::from(p.code()), 0],
                 Extra::Num(n) => [*n, 0],
                 Extra::Seq(name, f) => [*f, ir.intern(name)],

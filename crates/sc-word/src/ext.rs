@@ -410,6 +410,12 @@ fn load(
                     ));
                 }
             }
+            OpKind::Macc if a1 % 2 != 0 || u64::from(a0) + u64::from(a1) > u64::from(n_consts) => {
+                return Err(r.malformed(
+                    n(OPS_ATTR),
+                    "a macc term range is odd or past the constant pool",
+                ));
+            }
             OpKind::Icmp if Pred::from_code(a0).is_none() => {
                 return Err(r.malformed(n(OPS_ATTR), "a comparison has an unknown predicate"));
             }

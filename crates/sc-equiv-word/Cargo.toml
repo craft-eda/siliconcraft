@@ -14,6 +14,9 @@ sc-api = { path = "../sc-api" }
 sc-equiv-model = { path = "../sc-equiv-model" }
 sc-word = { path = "../sc-word" }
 
+[dev-dependencies]
+sc-word = { path = "../sc-word", features = ["testing"] }
+
 [[test]]
 name = "it"
 path = "tests/it/main.rs"

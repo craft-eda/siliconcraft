@@ -48,6 +48,7 @@ mod lower_scan;
 mod lower_stage;
 mod lower_tree;
 mod lut;
+mod macc_equiv;
 mod map;
 mod matchlib;
 mod matchlib_multi;
