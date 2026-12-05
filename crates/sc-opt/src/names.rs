@@ -56,8 +56,8 @@ impl Names {
     /// Reads the instances and nets of the rows `insts` and `nets` (the rows a commit added), so
     /// the names go on past them without a scan of the design.
     pub fn scan_rows(&mut self, d: &Design, insts: Range<u32>, nets: Range<u32>) {
-        self.0.scan_insts(d, insts);
-        self.0.scan_nets(d, nets);
+        self.names.scan_insts(d, insts);
+        self.names.scan_nets(d, nets);
     }
 
     /// The next instance name `g<k>` of module `m`.
