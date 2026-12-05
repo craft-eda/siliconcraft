@@ -221,7 +221,11 @@ fn plan(p: &OptimizeParams) -> Result<Vec<Phase>, Diagnostic> {
     v.sort();
     v.dedup();
     for (given, phase, param) in [
-        (p.unbuffer_scope.is_some(), Phase::Unbuffer, "unbuffer_scope"),
+        (
+            p.unbuffer_scope.is_some(),
+            Phase::Unbuffer,
+            "unbuffer_scope",
+        ),
         (p.trees_select.is_some(), Phase::Trees, "trees_select"),
     ] {
         if given && !v.contains(&phase) {

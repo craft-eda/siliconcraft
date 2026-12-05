@@ -7884,7 +7884,13 @@ mod tests {
 
     #[test]
     fn the_steps_of_one_optimize_phase_keep_the_report_of_their_phase() {
-        for step in ["timing_gp", "timing_legal", "timing_cts", "trees", "unbuffer"] {
+        for step in [
+            "timing_gp",
+            "timing_legal",
+            "timing_cts",
+            "trees",
+            "unbuffer",
+        ] {
             assert_eq!(command_of_step(step), "optimize", "{step}");
         }
         assert_eq!(command_of_step("repair"), "");

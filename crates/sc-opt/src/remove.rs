@@ -201,7 +201,9 @@ pub fn candidates_of(snap: &sc_db::Snapshot, scope: Scope<'_>) -> Result<Vec<Ins
     let blocks: Vec<u32> = (0..d.insts.len().div_ceil(BLOCK)).collect();
     // The fault is read here: the blocks run on pool threads, which do not see it.
     let cand = Cand::read();
-    let parts = sc_kernel::try_map(&blocks, |_, &b| Ok(candidates_with(d, libs, b, scope, cand)))?;
+    let parts = sc_kernel::try_map(&blocks, |_, &b| {
+        Ok(candidates_with(d, libs, b, scope, cand))
+    })?;
     Ok(parts.into_iter().flatten().collect())
 }
 
@@ -220,13 +222,7 @@ pub fn candidates(d: &Design, libs: &LibSet, b: u32, scope: Scope<'_>) -> Vec<In
 
 /// [`candidates`] with the test fault `netlist_candidate` given, for a caller that maps the blocks
 /// on other threads.
-fn candidates_with(
-    d: &Design,
-    libs: &LibSet,
-    b: u32,
-    scope: Scope<'_>,
-    cand: Cand,
-) -> Vec<InstId> {
+fn candidates_with(d: &Design, libs: &LibSet, b: u32, scope: Scope<'_>, cand: Cand) -> Vec<InstId> {
     let len = d.insts.len();
     let lo = b.saturating_mul(BLOCK).min(len);
     (lo..lo.saturating_add(BLOCK).min(len))

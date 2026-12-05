@@ -114,7 +114,9 @@ pub(crate) fn optimize_phase_schema(schema: &Value, phase: &str) -> Value {
     let r = node["anyOf"][0]["$ref"]
         .as_str()
         .or_else(|| node["$ref"].as_str())
-        .unwrap_or_else(|| panic!("the phase `{phase}` of the schema of `optimize` names no report"));
+        .unwrap_or_else(|| {
+            panic!("the phase `{phase}` of the schema of `optimize` names no report")
+        });
     let name = r.rsplit('/').next().unwrap_or(r);
     schema["$defs"][name].clone()
 }
