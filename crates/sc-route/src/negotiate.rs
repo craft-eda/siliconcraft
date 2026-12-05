@@ -1112,6 +1112,34 @@ impl PatternRouter {
         true
     }
 
+    /// Adds the route of net `r` to what a unit gives back, and its via levels to `out`.
+    fn record_route(
+        &self,
+        out: &mut GroupOut,
+        r: &Rip,
+        runs: &[GridRun],
+        vias: &[GVia],
+        (lengths, lw): (&mut NetLengths, &mut LengthWork),
+    ) {
+        crate::maze::wire_lengths(
+            &self.p.grid,
+            runs,
+            vias,
+            &r.pins,
+            self.p.pin_layer,
+            lengths,
+            lw,
+        );
+        out.vias_new += lengths.vias;
+        let rd = &mut out.routed;
+        let r0 = rd.runs.len();
+        let v0 = rd.vias.len();
+        rd.runs.extend_from_slice(runs);
+        rd.vias.extend_from_slice(vias);
+        rd.nets
+            .push((r.net, (r0, rd.runs.len()), (v0, rd.vias.len())));
+    }
+
     /// One unit of a phase: for a region, its nets one after the other; for a bulk batch, one
     /// net whose route was taken out before and whose new route the batch adds (`region`
     /// false).
@@ -1126,10 +1154,6 @@ impl PatternRouter {
     /// the length of its routes and of the tiles the earlier nets of the window changed.
     /// Memory: one search state per search running, a bit per node of the box of the nets of a
     /// window.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the window, the take-out, the search or its speculation and the add of one net in one place"
-    )]
     fn maze_unit(
         &self,
         rip: &[Rip],
@@ -1221,23 +1245,7 @@ impl PatternRouter {
             for (key, len) in moved {
                 *changed.entry(key).or_default() += len;
             }
-            crate::maze::wire_lengths(
-                grid,
-                &runs,
-                &vias,
-                &r.pins,
-                self.p.pin_layer,
-                &mut lengths,
-                &mut lw,
-            );
-            out.vias_new += lengths.vias;
-            let rd = &mut out.routed;
-            let r0 = rd.runs.len();
-            let v0 = rd.vias.len();
-            rd.runs.extend_from_slice(&runs);
-            rd.vias.extend_from_slice(&vias);
-            rd.nets
-                .push((r.net, (r0, rd.runs.len()), (v0, rd.vias.len())));
+            self.record_route(&mut out, r, &runs, &vias, (&mut lengths, &mut lw));
         }
         env.give_work(work);
         out
