@@ -705,12 +705,12 @@ summary = "Computes the delay and slew of a precharacterised gate that drives a 
 
 [qpp94]
 authors = ["Jessica Qian", "Satyamurthy Pullela", "Lawrence T. Pillage"]
-title = "Modeling the \"Effective Capacitance\" for the RC Interconnect of CMOS Gates"
+title = "Modeling the \"Effective capacitance\" for the RC interconnect of CMOS gates"
 venue = "IEEE TCAD"
 volume = "13(12)"
 pages = "1526-1535"
 year = 1994
-doi = "10.1109/43.331411"
+doi = "10.1109/43.331409"
 
 [rph83]
 authors = ["J. Rubinstein", "P. Penfield", "M. A. Horowitz"]
