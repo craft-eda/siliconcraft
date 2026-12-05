@@ -146,7 +146,7 @@ pub fn armed(f: impl Into<Fault>) -> bool {
     }
     #[cfg(not(feature = "testing"))]
     {
-        let _ = f;
+        let _fault: Fault = f.into();
         false
     }
 }
