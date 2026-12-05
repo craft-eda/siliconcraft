@@ -4349,6 +4349,44 @@ year = 1999
 summary = "Finds repeating structures (templates) in a netlist by decomposing the circuit graph into clans, grouping the clans into equivalence classes and choosing a covering subset of templates with a binate cover solver. It is relevant to recovering bit slices and other regular structure from a gate netlist for structure-aware placement or optimisation. SiliconCraft does not use it yet."
 uncited = true
 
+[subramanyan14]
+authors = [
+  "Pramod Subramanyan",
+  "Nestan Tsiskaridze",
+  "Wenchao Li",
+  "Adrià Gascón",
+  "Wei Yang Tan",
+  "Ashish Tiwari",
+  "Natarajan Shankar",
+  "Sanjit A. Seshia",
+  "Sharad Malik",
+]
+title = "Reverse Engineering Digital Circuits Using Structural and Functional Analyses"
+venue = "IEEE Transactions on Emerging Topics in Computing, vol. 2, no. 1"
+pages = "63-80"
+year = 2014
+doi = "10.1109/TETC.2013.2294918"
+summary = "Recovers a word-level netlist from a flat gate netlist: 6-input cuts of each node are matched against a library of bit slices, replicated slices that share signals are grouped into multibit adders, subtractors and multiplexers, and a QBF match identifies whole modules, with separate algorithms for counters, shift registers and register files. It is relevant to finding the arithmetic and bit slices of a design that arrives without marks, such as a gate netlist read as input, and to bit-slice detection for structure-aware placement. SiliconCraft does not use it yet."
+uncited = true
+
+[li13wordrev]
+authors = [
+  "Wenchao Li",
+  "Adria Gascon",
+  "Pramod Subramanyan",
+  "Wei Yang Tan",
+  "Ashish Tiwari",
+  "Sharad Malik",
+  "Natarajan Shankar",
+  "Sanjit A. Seshia",
+]
+title = "WordRev: Finding Word-Level Structures in a Sea of Bit-Level Gates"
+venue = "IEEE International Symposium on Hardware-Oriented Security and Trust (HOST 2013)"
+pages = "67-74"
+year = 2013
+summary = "Groups the bits of a flat gate netlist into words: candidate words come from structurally similar wires and from bit slices found by cut enumeration, words are propagated through the gates that connect them, and the operation between words is then identified. It is relevant to recovering word structure, and with it bit slices and arithmetic, from a netlist that carries no names or marks; the companion journal paper extends it to whole modules. SiliconCraft does not use it yet."
+uncited = true
+
 [kahng-cluster-dac24]
 authors = [
   "Andrew B. Kahng",
