@@ -178,7 +178,7 @@ const BOUND_LANES: u64 = 8;
 ///
 /// A barrier is the end of a unit set that runs in parallel: a regions phase, or a round of a
 /// bulk batch. `pops` over `span` is the most speed-up threads give; `pops` over `bound` is the
-/// most they give on [`BOUND_LANES`] lanes (per barrier, the larger of its largest unit and its
+/// most they give on 8 lanes (per barrier, the larger of its largest unit and its
 /// work over the lanes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PhaseWork {
@@ -194,8 +194,7 @@ pub struct PhaseWork {
     pub pops: u64,
     /// The sum over the barriers of the work of the longest chain of a unit.
     pub span: u64,
-    /// The sum over the barriers of the larger of the largest unit and the work over
-    /// [`BOUND_LANES`].
+    /// The sum over the barriers of the larger of the largest unit and the work over 8 lanes.
     pub bound: u64,
     /// The sum over the nets of the nodes of their search box.
     pub box_nodes: u64,
@@ -214,7 +213,7 @@ pub struct PhaseWork {
 
 impl PhaseWork {
     /// Adds the box of a net of the phase.
-    fn add_box(&mut self, bx: &MazeBox, layers: usize) {
+    fn add_box(&mut self, bx: MazeBox, layers: usize) {
         let nodes = bx.nodes(layers);
         let (w, h) = bx.size();
         let side = u64::from(u32::try_from(w.max(h)).unwrap_or(u32::MAX));
@@ -1127,6 +1126,10 @@ impl PatternRouter {
     /// the length of its routes and of the tiles the earlier nets of the window changed.
     /// Memory: one search state per search running, a bit per node of the box of the nets of a
     /// window.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the window, the take-out, the search or its speculation and the add of one net in one place"
+    )]
     fn maze_unit(
         &self,
         rip: &[Rip],
@@ -1635,7 +1638,7 @@ impl PatternRouter {
                     work_of.bound += done.bound;
                     for u in &phase.units {
                         for &k in &plan.order[u.0 as usize..u.1 as usize] {
-                            work_of.add_box(&rip[k as usize].bx, nl);
+                            work_of.add_box(rip[k as usize].bx, nl);
                         }
                     }
                     for o in done.outs {
@@ -1676,9 +1679,9 @@ impl PatternRouter {
             let merge = live.phase("merge");
             self.maze = self.maze.merged(&mut routed);
             drop(merge);
-            let scan = live.phase("scan");
+            let scan_phase = live.phase("scan");
             let (s, _) = self.scan(None)?;
-            drop(scan);
+            drop(scan_phase);
             let it_stat = IterStat {
                 refine,
                 rerouted: rip.len() as u64,

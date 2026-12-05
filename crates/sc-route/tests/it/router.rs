@@ -881,12 +881,16 @@ fn router_spec(g: &RouteGrid, (main, refine): (u32, u32), spec: usize) -> Patter
     router_neg(g, WINDOW, neg)
 }
 
-/// The report of a run without the counters of the speculation, which are what differs.
+/// The report of a run without the counters of the speculation, which are what differs: the
+/// searches thrown away and the chains of the units.
 fn without_spec(rep: &sc_route::NegotiationReport) -> sc_route::NegotiationReport {
     let mut rep = rep.clone();
     for it in &mut rep.iterations {
         it.regions.retried = 0;
         it.regions.wasted = 0;
+        it.regions.span = 0;
+        it.regions.bound = 0;
+        it.span = 0;
     }
     rep
 }

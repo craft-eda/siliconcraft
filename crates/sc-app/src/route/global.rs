@@ -66,6 +66,35 @@ pub struct RouteGlobalOut {
     pub iterations: Vec<GlobalIteration>,
 }
 
+/// The metrics `route.global.iter.regions.*` and `route.global.iter.bulk.*` of each iteration:
+/// the work of the searches of each kind of phase (counts, never times).
+fn phase_work_metrics(ev: &mut sc_api::event::EventBuf, iterations: &[sc_route::IterStat]) {
+    for s in iterations {
+        let k = Some(s.iteration);
+        for (kind, w) in [("regions", &s.regions), ("bulk", &s.bulk)] {
+            let fields = [
+                ("phases", w.phases),
+                ("units", w.units),
+                ("nets", w.nets),
+                ("rounds", w.rounds),
+                ("pops", w.pops),
+                ("span", w.span),
+                ("bound", w.bound),
+                ("box_nodes", w.box_nodes),
+                ("box_nodes_max", w.box_nodes_max),
+                ("side_sum", w.side_sum),
+                ("side_max", w.side_max),
+                ("retried", w.retried),
+                ("wasted", w.wasted),
+            ];
+            #[allow(clippy::cast_precision_loss, reason = "counts")]
+            for (name, v) in fields {
+                ev.metric(k, &format!("route.global.iter.{kind}.{name}"), v as f64);
+            }
+        }
+    }
+}
+
 struct RouteGlobalCmd;
 
 #[allow(
@@ -254,32 +283,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
                 ev.metric(k, "route.global.iter.maze_retries", it.maze_retries as f64);
             }
         }
-        for s in &rep.iterations {
-            let k = Some(s.iteration);
-            for (kind, w) in [("regions", &s.regions), ("bulk", &s.bulk)] {
-                let fields = [
-                    ("phases", w.phases),
-                    ("units", w.units),
-                    ("nets", w.nets),
-                    ("rounds", w.rounds),
-                    ("pops", w.pops),
-                    ("span", w.span),
-                    ("bound", w.bound),
-                    ("box_nodes", w.box_nodes),
-                    ("box_nodes_max", w.box_nodes_max),
-                    ("side_sum", w.side_sum),
-                    ("side_max", w.side_max),
-                    ("retried", w.retried),
-                    ("wasted", w.wasted),
-                ];
-                #[allow(clippy::cast_precision_loss, reason = "counts")]
-                for (name, v) in fields {
-                    ctx.env
-                        .events
-                        .metric(k, &format!("route.global.iter.{kind}.{name}"), v as f64);
-                }
-            }
-        }
+        phase_work_metrics(&mut ctx.env.events, &rep.iterations);
         let nets_maze = prep.est.router().maze_nets().len() as u64;
         #[allow(clippy::cast_precision_loss, reason = "counts")]
         {
