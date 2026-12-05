@@ -530,18 +530,14 @@ fn stage_inner(
         });
     }
     if let Some(dir) = &run.waves {
-        save_stage(
-            dir,
-            ctx,
-            &tag,
-            stage.out_edge(),
-            row,
-            load,
-            &o,
-            &probe_thr,
-            &cs,
-        )
-        .with_context(|| format!("saving the waveforms of {tag}"))?;
+        let measured = Measured {
+            tag: &tag,
+            rf: stage.out_edge(),
+            probe_thr: &probe_thr,
+            cs: &cs,
+        };
+        save_stage(dir, ctx, &measured, row, load, &o)
+            .with_context(|| format!("saving the waveforms of {tag}"))?;
     }
     if sample::rerun(run.seed, index) {
         // The same form as the run it is compared with, and no second try: a re-run that
@@ -595,20 +591,32 @@ fn thr_of(t: &sc_timing::delay::PinThr, rf: Rf) -> replay::Thr {
     }
 }
 
+/// What the run of a stage measured: its tag, the output edge, the thresholds of the probes and
+/// the crossings of SPICE.
+#[derive(Clone, Copy)]
+struct Measured<'a> {
+    tag: &'a str,
+    rf: Rf,
+    probe_thr: &'a [sc_timing::delay::PinThr],
+    cs: &'a [Crossing],
+}
+
 /// Writes `<dir>/<tag>/`: the waveforms of the run (moved from the deck folder), the RC tree,
 /// the thresholds and the numbers of both sides (`stage.json`).
-#[allow(clippy::too_many_arguments, reason = "the parts of one saved stage")]
 fn save_stage(
     dir: &Path,
     ctx: &Ctx<'_>,
-    tag: &str,
-    rf: Rf,
+    run: &Measured<'_>,
     row: &Row,
     load: &sample::Load,
     o: &Ours,
-    probe_thr: &[sc_timing::delay::PinThr],
-    cs: &[Crossing],
 ) -> Result<()> {
+    let Measured {
+        tag,
+        rf,
+        probe_thr,
+        cs,
+    } = *run;
     let out = dir.join(tag);
     std::fs::create_dir_all(&out)?;
     std::fs::rename(ctx.dir.join(format!("{tag}.wave")), out.join("waves.txt"))
