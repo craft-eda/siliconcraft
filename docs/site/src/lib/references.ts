@@ -17,6 +17,7 @@ export interface Reference {
   doi?: string;
   url?: string;
   note?: string;
+  summary?: string;
   uncited?: boolean;
 }
 

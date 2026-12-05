@@ -8,6 +8,9 @@
 #   the authors that the source of this entry does not list.
 # - `title`, `venue` (journal, conference or series), `publisher`, `edition`, `volume`, `pages`,
 #   `year`, `doi` (without the resolver prefix), `url`, `note`.
+# - `summary`: two to four sentences in our own words on what the source gives SiliconCraft: the
+#   method or result we take, the part that uses it, what we leave out. The Bibliography page
+#   shows it under the entry. Never the abstract of the source.
 # - `uncited = true`: the entry is kept although no page cites it yet. An entry without it must be
 #   cited by at least one page; an entry with it must not be.
 #
@@ -90,6 +93,7 @@ url = "https://github.com/storytold/vectorcraft/tree/9997ff021503e4f323f084fb7e6
 title = "IEEE Standard for SystemVerilog: Unified Hardware Design, Specification, and Verification Language"
 venue = "IEEE Std 1800-2023"
 year = 2023
+summary = "The language reference of SystemVerilog. The equivalence check takes from it the operator semantics over 0, 1 and x (clause 11.4.7 for short-circuit operators), the rules of packed and unpacked arrays (clauses 7.4 and 7.6), the selects (11.5.1) and instance arrays (23.3.2). The reader of the language classifies its constructs against this standard."
 
 [ieee1364-2005]
 title = "IEEE Standard for Verilog Hardware Description Language"
@@ -117,11 +121,13 @@ venue = "IEEE Std 1801-2018"
 publisher = "IEEE"
 year = 2018
 note = "ISBN 978-1-5044-5258-8 (PDF). Revision of IEEE Std 1801-2015. Approved 27 September 2018, published 29 March 2019."
+summary = "The standard for the Unified Power Format and, in Annex I, the Switching Activity Interchange Format (SAIF). We use the SAIF grammar and the meaning of its fields (T0, T1, TX, TZ, TC, IG) for the SAIF reader and for the match of waveform data to the same activity fields, and the UPF commands for the UPF reader. Each reader classifies every construct as supported, ignored with a note, or an error."
 
 [ieee1364-1-2002]
 title = "IEEE Standard for Verilog Register Transfer Level Synthesis"
 venue = "IEEE Std 1364.1-2002"
 year = 2002
+summary = "Defines which Verilog constructs a synthesis tool must accept and what hardware each one means. We use its reading of x on the right side of an assignment (clause 5.5), the rule that the event list of a combinational block does not change the netlist (clause 5.1), and the warning about incomplete lists (annex B.4). The RTL mapping of the equivalence check follows these rules; the constructs of the other clauses are classified by the Verilog reader."
 
 [liberty-rm]
 title = "Liberty Reference Manual"
@@ -182,6 +188,7 @@ title = "AIGER 1.9 and Beyond"
 venue = "FMV Technical Report 11/2, JKU Linz"
 year = 2011
 doi = "10.35011/fmvtr.2011-2"
+summary = "Defines the AIGER 1.9 series: the reset value of a latch (including the uninitialised latch), the bad-state section for safety properties, and the constraint, justice and fairness sections. The certificate files of the equivalence check (the model and its witness) and the witness trace use this format. The reader in sc-equiv-cert accepts the bad-state and reset forms and refuses the constraint, justice and fairness sections."
 
 [blif92]
 title = "Berkeley Logic Interchange Format (BLIF)"
@@ -230,6 +237,7 @@ venue = "ACM TODAES"
 volume = "20(2)"
 year = 2015
 doi = "10.1145/2699873"
+summary = "Treats cells as charges and the density map as a charge distribution, so the spreading force is the electric field from a Poisson equation solved with fast cosine transforms, and the objective is wirelength plus a penalty times the density energy. `gp::global` takes the density equations, the filler cells that fill the target utilisation, the Lipschitz-based steplength prediction and the Nesterov descent. The mixed-size handling and its own schedule for the penalty factor are left out."
 
 [eplacems15]
 authors = [
@@ -251,6 +259,7 @@ volume = "34(5)"
 pages = "685-698"
 year = 2015
 doi = "10.1109/TCAD.2015.2391263"
+summary = "Extends the electrostatic placer to mixed-size designs: the same density force and Nesterov solver, with macros and standard cells moved together. We take the solver details that its predecessor leaves open, such as reusing the gradient of the accepted step in the next iteration, for the Nesterov loop of `gp::global`. The macro legalisation and multi-stage mixed-size schedule are left out, since macro placement has its own pass."
 
 [dp19]
 authors = ["Yibo Lin", "Shounak Dhar", "Wuxi Li", "Haoxing Ren", "Brucek Khailany", "David Z. Pan"]
@@ -258,6 +267,7 @@ title = "DREAMPlace: Deep Learning Toolkit-Enabled GPU Acceleration for Modern V
 venue = "DAC"
 year = 2019
 doi = "10.1145/3316781.3317803"
+summary = "The conference paper that casts analytical global placement as neural-network training: wirelength and density become the loss and the density gradient comes from FFT-based transforms. We take its start (cells at the centre with small Gaussian noise), the shifted form of the weighted-average wirelength that avoids overflow, and the HPWL after detailed placement of its Table 2 as the reference of the ISPD 2005 benchmark in `place.global` and its benchmark. We do not take the GPU kernels or the deep-learning framework."
 
 [dp21]
 authors = [
@@ -276,6 +286,7 @@ volume = "40(4)"
 pages = "748-761"
 year = 2021
 doi = "10.1109/TCAD.2020.3003843"
+summary = "The journal version of the DREAMPlace paper: it gives the density-field equations with cosine and sine transforms (Eqs. 7 to 9), the real-FFT algorithm for them, and the schedule of the density weight that is multiplied by a factor between 0.95 and 1.05 per iteration. The density solver and the weight schedule of `place.global` follow these; the GPU implementation is left out."
 
 [replace19]
 authors = ["Chung-Kuan Cheng", "Andrew B. Kahng", "Ilgweon Kang", "Lutong Wang"]
@@ -285,6 +296,7 @@ volume = "38(9)"
 pages = "1717-1730"
 year = 2019
 doi = "10.1109/TCAD.2018.2859220"
+summary = "Builds on the electrostatic placer with a smooth weighted-average wirelength model, a better initial placement and a routability loop that inflates cells in congested tiles and places again. We read it for the routability passes of `gp::routability`, where the cell inflation and the run of the passes on standard cells with fixed macros follow its sections on routability. It is also the algorithm of the reference flow's global placer, which is why the reference rows use it as a yardstick."
 
 [dp4-22]
 authors = ["Peiyu Liao", "Siting Liu", "Zhitang Chen", "Wenlong Lv", "Yibo Lin", "Bei Yu"]
@@ -293,6 +305,7 @@ venue = "Design, Automation and Test in Europe Conference (DATE)"
 pages = "939-944"
 year = 2022
 doi = "10.1145/3539845.3540064"
+summary = "Adds timing to analytical global placement by weighting each net with a criticality that is smoothed over timing updates with momentum, and by using the weights in the preconditioner of the solver. Weights are updated every 15 iterations after the 500th, and not at all while the worst slack is not negative. `place.global` with `place.timing.enabled` follows this scheme; the GPU timer of the paper is not used."
 
 [dp4-23]
 authors = ["Peiyu Liao", "Dawei Guo", "Zizheng Guo", "Siting Liu", "Yibo Lin", "Bei Yu"]
@@ -302,6 +315,7 @@ volume = "42(10)"
 pages = "3374-3387"
 year = 2023
 doi = "10.1109/TCAD.2023.3240132"
+summary = "The journal version of the momentum-based net weighting of the conference paper, with the preconditioner written for weighted nets (Eq. 16) and an added refinement driven by Lagrange multipliers. We use it as the fuller statement of the weight update and of the rule that nothing changes when the worst slack is not negative; the Lagrangian refinement is left out."
 
 [ntuplace3]
 authors = ["Tung-Chieh Chen", "Zhe-Wei Jiang", "Tien-Chang Hsu", "Hsin-Chen Chen", "Yao-Wen Chang"]
@@ -311,6 +325,7 @@ volume = "27(7)"
 pages = "1228-1240"
 year = 2008
 doi = "10.1109/TCAD.2008.923063"
+summary = "An analytical placer for mixed-size designs whose detailed placement includes cell matching: pick cells that share no net and assign them to each other's places by a bipartite matching, which is fast below about 100 cells. `place.detailed` takes the independent-set rule and the set size from this part; the wirelength, density and legalisation parts of the placer are not used."
 
 [abcdplace20]
 authors = ["Yibo Lin", "Wuxi Li", "Jiaqi Gu", "Haoxing Ren", "Brucek Khailany", "David Z. Pan"]
@@ -320,6 +335,7 @@ volume = "39(12)"
 pages = "5083-5096"
 year = 2020
 doi = "10.1109/TCAD.2020.2971531"
+summary = "Gives detailed placement as batches of independent work: independent-set matching (cells of the same size that share no net, assigned to each other's places by a linear assignment), global swap and local re-ordering, each parallel over a set of non-interacting cells. `place.detailed` takes the pass order, the set rule and the set size of about 100 from it. The GPU kernels and the bin data structures for them are left out."
 
 [fpdp05]
 authors = ["Min Pan", "Natarajan Viswanathan", "Chris Chu"]
@@ -327,6 +343,7 @@ title = "An Efficient and Effective Detailed Placement Algorithm"
 venue = "ICCAD"
 year = 2005
 doi = "10.1109/ICCAD.2005.1560039"
+summary = "A fast detailed placer built from three moves: global swap of a cell into its optimal region (the median of the bounding boxes of its nets), vertical swap, and local re-ordering of neighbours in a row, with single-segment clustering to remove overlap. `place.detailed` takes global swap and local re-ordering from it, but makes only moves that are legal as they stand, so the overlap penalties of the paper are not needed."
 
 [hipp07]
 authors = ["Haoxing Ren", "David Z. Pan", "Charles J. Alpert", "Gi-Joon Nam", "Paul Villarrubia"]
@@ -347,6 +364,7 @@ venue = "ISPD"
 pages = "47-53"
 year = 2008
 doi = "10.1145/1353629.1353640"
+summary = "A legaliser that places cells into rows one at a time, and when a cell joins a row it re-places the cells already there by clusters so the squared movement stays minimal while the order is kept. It moves cells less than a Tetris-style legaliser for a small extra run time. `place.legalize` is this algorithm; it is also the legaliser the reference placer's description names."
 
 [chow16]
 authors = ["Wing-Kai Chow", "Chak-Wa Pui", "Evangeline F. Y. Young"]
@@ -354,12 +372,14 @@ title = "Legalization Algorithm for Multiple-Row Height Standard Cell Design"
 venue = "DAC"
 year = 2016
 doi = "10.1145/2897937.2898038"
+summary = "Gives a legalisation for cells that were resized or inserted during timing repair: a window around the target position, a try of insertion points in the rows of the window, and a choice by total displacement while the order of the other cells is kept. The window scope of our legalisation follows this scheme, with Abacus as the solver inside the window. Its handling of multi-row cells is not implemented."
 
 [brenner12]
 authors = ["Ulrich Brenner"]
 title = "VLSI Legalization with Minimum Perturbation by Iterative Augmentation"
 venue = "DATE"
 year = 2012
+summary = "Legalises a placement with minimum total movement by augmenting along shortest paths in a flow network over the rows, so cells are moved in a chain from crowded to free space. The legalisation page names it as the step for dense windows and multi-row cases, where inserted cells cluster or utilisation is near one. We hold it as the flow-based alternative; `place.legalize` does not use it."
 
 [ren07]
 authors = ["Haoxing Ren", "David Z. Pan", "Charles J. Alpert", "Paul G. Villarrubia", "Gi-Joon Nam"]
@@ -367,6 +387,7 @@ title = "Diffusion-Based Placement Migration with Application on Legalization"
 venue = "IEEE TCAD"
 pages = "2158-2172"
 year = 2007
+summary = "Moves cells by diffusion, following a velocity field computed from the local density, so overlaps are removed while the relative order of neighbours is kept. The design pages name it for two cases: a legaliser that keeps the order of a neighbourhood, and the placement of cells after repair passes when the window method moves them far. It is not implemented."
 
 [wa11]
 authors = ["Meng-Kai Hsu", "Yao-Wen Chang", "Valeriy Balabanov"]
@@ -374,6 +395,7 @@ title = "TSV-Aware Analytical Placement for 3D IC Designs"
 venue = "DAC"
 year = 2011
 doi = "10.1145/2024724.2024875"
+summary = "Introduces the weighted-average wirelength model: the maximum and minimum pin coordinate of a net are each approximated by an exponentially weighted mean, which is smooth and closer to HPWL than the log-sum-exp model. The `wa` wirelength model of `place.global` is this model; the 3D IC and through-silicon-via parts are left out."
 
 [wa13]
 authors = ["Meng-Kai Hsu", "Valeriy Balabanov", "Yao-Wen Chang"]
@@ -383,6 +405,7 @@ volume = "32(4)"
 pages = "497-509"
 year = 2013
 doi = "10.1109/TCAD.2012.2226584"
+summary = "The journal version of the weighted-average model, with the proof that it never exceeds HPWL and the numerically safe form that subtracts the net maximum from the exponent. We take the model, the bound (a test checks it) and the safe form for `wa` in `place.global`; the 3D parts are left out."
 
 [nes83]
 authors = ["Yu. E. Nesterov"]
@@ -391,6 +414,7 @@ venue = "Soviet Math. Dokl."
 volume = "27(2)"
 year = 1983
 note = "Translation of Dokl. Akad. Nauk SSSR 269(3):543-547"
+summary = "The accelerated gradient method for convex problems with convergence rate O(1/k^2), with the momentum sequence and a steplength rule that needs a second point. The solver of `place.global` is this method as the placement papers use it; the first steplength is taken from a second point built by a small gradient step, as the paper's rule requires."
 
 [mak80]
 authors = ["John Makhoul"]
@@ -399,6 +423,7 @@ venue = "IEEE Trans. ASSP"
 volume = "28(1)"
 year = 1980
 doi = "10.1109/TASSP.1980.1163351"
+summary = "Computes a cosine transform of N points with one N-point complex FFT, a reorder of the samples and a twiddle multiplication, in one and two dimensions, with the exact inverse. The density solver of `place.global` uses this scheme for the forward and inverse cosine transforms of the density map and its sine variants, so the inverse needs no extra scale from the caller."
 
 [bm58]
 authors = ["G. E. P. Box", "M. E. Muller"]
@@ -408,6 +433,7 @@ volume = "29(2)"
 pages = "610-611"
 year = 1958
 doi = "10.1214/aoms/1177706645"
+summary = "A two-page note that turns two uniform random numbers into two independent normal deviates with a logarithm, a square root and a sine and cosine. `gp::init` uses it to draw the Gaussian noise added to the start position of every movable object, so the start is the same for a given seed."
 
 [ispd05]
 authors = ["G.-J. Nam", "C. J. Alpert", "P. Villarrubia", "B. Winter", "M. Yildiz"]
@@ -465,6 +491,7 @@ year = 1987
 authors = ["Wenchao Li", "Hongxi Wu", "Duanxiang Liu", "Xingquan Li", "Wenxing Zhu"]
 title = "Differentiable Net-Moving and Local Congestion Mitigation for Routability-Driven Global Placement"
 note = "The copy read does not print its venue or year."
+summary = "Routability-driven global placement in an electrostatic placer: cell inflation with momentum over past ratios so cells are not over-inflated, a differentiable congestion function from a Poisson equation that moves two-pin nets, and density changes around power rails for pin access. We take the momentum inflation rule with deflation as the cell inflation of `place.global`; the net moving and the rail density parts are left out."
 
 [xplace24]
 authors = [
@@ -476,6 +503,7 @@ authors = [
   "Martin D.F. Wong",
 ]
 title = "Xplace: An Extremely Fast and Extensible Placement Framework"
+summary = "A GPU analytical global placer built around fast operators, with a mode for detailed-routability-driven placement. We take the routability loop of that mode for the congestion-driven pass of global placement: the congestion of a tile from its utilisation, the restart of the placement state after cells are inflated, and the wire overflow cost that picks the best pass. The GPU kernels and the neural network extension are not used."
 
 [crisp09]
 authors = [
@@ -487,16 +515,19 @@ authors = [
 ]
 title = "CRISP: Congestion Reduction by Iterated Spreading during Placement"
 year = 2009
+summary = "Places and routes in one loop: a fast global route finds congested tiles, the cells there are inflated for a while and global placement spreads them again, and only the congested regions move. We take the rule that inflates cells by the congestion of their tile and the per-iteration area budget for the congestion step of global placement. The joint use with a commercial router and the floorplan shrinking experiments are left out."
 
 [polar14]
 authors = ["Tao Lin", "Chris Chu"]
 title = "POLAR 2.0: An Effective Routability-Driven Placer"
+summary = "A routability-driven placer that keeps a strong wirelength-driven global placement, spreads cells in congested regions by a routability-aware rough legalisation, and inflates cells locally with a history of past inflation. We use its history-based inflation (a fraction of the overflowed tiles grows by a fixed ratio each pass) as one of the inflation rules compared in `place.global`; the rough legalisation is left out."
 
 [simplr11]
 authors = ["Myung-Chul Kim", "Jin Hu", "Dong-Jin Lee", "Igor L. Markov"]
 title = "A SimPLR Method for Routability-driven Placement"
 venue = "ICCAD"
 year = 2011
+summary = "A force-directed placer with a layer- and via-aware global router built in: a lookahead route gives the placer the real congestion, cells are spread apart in congested bins and pulled together elsewhere. We read it for how a routability step uses the global router inside placement and for its per-bin whitespace allocation, which `place.global` compares with other published bin density rules."
 
 [goalplace24]
 authors = ["Anthony Agnesina", "Rongjian Liang", "Geraldo Pradipta", "Anand Rajaram", "Haoxing Ren"]
@@ -504,6 +535,7 @@ title = "GOALPlace: Begin with the End in Mind"
 venue = "arXiv"
 year = 2024
 url = "https://arxiv.org/abs/2407.04579"
+summary = "Learns a target cell density from the routed and optimised results of a flow, adapts it to a placer by an empirical Bayes step, and enforces it in a GPU placer so congestion is handled in one global solve. The routability section of the global placement page weighs it against the router-estimate approach: it sets a target per cell from a routed result and enforces it by inflation, so it has no map to take from the router. We do not use it."
 
 [ntuplace4h14]
 authors = [
@@ -521,6 +553,7 @@ volume = "33(12)"
 pages = "1914-1927"
 year = 2014
 doi = "10.1109/TCAD.2014.2360453"
+summary = "A routability-driven analytical placer for mixed-size designs that treats narrow channels, pin density, routing overflow and net congestion as separate terms of its global placement. We take the idea of reacting to pin density and congestion inside global placement, as the routability passes do. Its identification of design hierarchy and its routability-driven legaliser are not used."
 
 [ntuplace4dr18]
 authors = [
@@ -538,6 +571,7 @@ title = "NTUplace4dr: A Detailed-Routing-Driven Placer for Mixed-Size Circuit De
 venue = "IEEE TCAD"
 volume = "37(3)"
 year = 2018
+summary = "A placer for designs with fence regions, blockages and a detailed-routing score. It bounds the movable area of each density bin by a per-bin target and lowers that target in bins around congested routing edges, which also leaves room for cell sizing. The routability passes of global placement take the per-bin density bound and the use of edge overflow around a bin; its region-aware wirelength model and legaliser are left out."
 
 # Timing, delay and routing trees
 
@@ -549,6 +583,7 @@ volume = "27(1)"
 pages = "70-83"
 year = 2008
 doi = "10.1109/TCAD.2007.907068"
+summary = "A rectilinear Steiner tree builder that solves nets of two to nine pins exactly from tables indexed by the relative order of the pins, and breaks larger nets into smaller ones along a heuristic cut. The Steiner tree engine follows it for low-degree nets and for net breaking, and the routing estimate, the global router and the clock stage model take their wire topologies from it."
 
 [few55]
 authors = ["L. Few"]
@@ -592,6 +627,7 @@ venue = "ISPD"
 pages = "10-17"
 year = 2018
 doi = "10.1145/3177540.3178239"
+summary = "Improves the Prim-Dijkstra spanning tree, which trades wire length against path length from the source by one parameter alpha, with refinements and a Steinerisation of the result. The routing topology source uses it for critical nets, with alpha tied to the timing of the net, while FLUTE serves the other nets. We take the tree construction and the idea of the Steinerisation, whose exact form is our own."
 
 [zsn02]
 authors = ["Hai Zhou", "Narendra Shenoy", "William Nicholls"]
@@ -601,6 +637,7 @@ volume = "81(5)"
 pages = "271-276"
 year = 2002
 doi = "10.1016/S0020-0190(01)00232-0"
+summary = "Builds a rectilinear spanning graph in O(n log n) by joining each pin to its nearest pin in each of the eight octants, and shows that the graph contains a minimum spanning tree. The Prim-Dijkstra builder of the Steiner tree engine scans only the edges of this graph, so its cost no longer grows with the square of the pin count."
 
 [kr92]
 authors = ["Andrew B. Kahng", "Gabriel Robins"]
@@ -610,6 +647,7 @@ volume = "11(7)"
 pages = "893-902"
 year = 1992
 doi = "10.1109/43.144853"
+summary = "The batched iterated 1-Steiner heuristic: add the Steiner points that shorten the minimum spanning tree most, several per round, until no point helps. The Steiner tree crate builds it only for tests, where it gives the length oracle that checks the trees of the production builder."
 
 [dw71]
 authors = ["Dreyfus", "Wagner"]
@@ -636,6 +674,7 @@ venue = "ICCAD"
 pages = "124-131"
 year = 1992
 doi = "10.1109/ICCAD.1992.279387"
+summary = "Gives the timing model of level-sensitive latches in a multi-phase clock schedule: the departure time of a latch is the later of its arrival and its opening edge, and a path is checked against the next opening edge strictly after its launch, with an iteration that converges from below. The timer takes the single-clock edge relation and the latch departure equations, including the strict next-edge rule and the starting point of the iteration, for its latch checks."
 
 [vidhyadharan23]
 authors = ["Sanjay Vidhyadharan"]
@@ -643,6 +682,7 @@ title = "Advanced VLSI Design, Lecture 5: Static Timing Analysis"
 venue = "Course slides, 2023-24"
 year = 2023
 url = "https://sanjayvidhyadharan.in/wp-content/uploads/2023/08/Lec-05_STA-1.pdf"
+summary = "Course slides on the basics of static timing analysis: the setup and hold constraints of a flip-flop, clock skew and jitter, and clock uncertainty as their sum. It is relevant as an introduction to these terms. It does not cover multicycle paths or generated clocks."
 
 [os89]
 authors = ["Peter R. O'Brien", "Thomas L. Savarino"]
@@ -651,6 +691,7 @@ venue = "ICCAD"
 year = 1989
 doi = "10.1007/978-1-4615-0292-0_31"
 note = "reprinted in The Best of ICCAD, Kluwer, 2003, ch. 31, pp. 393-402"
+summary = "Models an RC interconnect tree seen from its driver by the first three moments of its driving-point admittance, giving a pi model of a capacitor, a resistor and a capacitor, with rules to propagate it through resistors and distributed segments. It also defines the Elmore delay as the first moment of the impulse response. The delay calculation takes the Elmore delay and the pi model reduction from it, and the effective capacitance step builds on that pi model."
 
 [dmp96]
 authors = ["Florentin Dartu", "Noel Menezes", "Lawrence T. Pileggi"]
@@ -660,6 +701,7 @@ volume = "15(5)"
 pages = "544-553"
 year = 1996
 doi = "10.1109/43.506141"
+summary = "Computes the delay and slew of a precharacterised gate that drives a pi-model RC load by finding an effective capacitance, such that the gate output crosses the threshold at the same time as it would with that single capacitor. The delay calculation takes its equations for the pi load, with the degenerate cases and the stop rule of the iteration written out on the design page, and reads the gate delay and slew from the library tables at that capacitance."
 
 [rph83]
 authors = ["J. Rubinstein", "P. Penfield", "M. A. Horowitz"]
@@ -685,6 +727,7 @@ title = "Static Timing Analysis for Nanometer Designs: A Practical Approach"
 publisher = "Springer"
 year = 2009
 doi = "10.1007/978-0-387-93820-2"
+summary = "A textbook on static timing analysis that fixes the meaning of the constraints and clock rules the timer follows. We read from it the handling of propagated clocks and source latency, generated clocks and their edges, multicycle and false paths, the relation of clocks with different periods, the registers returned by `all_registers` and the delay added by a driving cell at an input port. It is the reference for these semantics, not for algorithms."
 
 [hit82]
 authors = ["R. B. Hitchcock"]
@@ -692,12 +735,14 @@ title = "Timing Verification and the Timing Analysis Program"
 venue = "DAC"
 year = 1982
 doi = "10.1145/62882.62936"
+summary = "An early timing analysis program that treats the design as blocks in a graph, gives each block a level by its longest path from the inputs, and propagates arrival times a level at a time. The timer uses this block-oriented, levelised propagation for its forward and backward passes and for the clock pre-pass. The parallel split of each level is the timer's own work."
 
 [sutherland99]
 authors = ["I. Sutherland", "B. Sproull", "D. Harris"]
 title = "Logical Effort: Designing Fast CMOS Circuits"
 publisher = "Morgan Kaufmann"
 year = 1999
+summary = "The book on logical effort: a gate delay is a parasitic part plus logical effort times electrical effort, and a path is fastest when each stage has the same effort, with a stage gain near 4 for a chain of inverters. The gain-normalised delay model uses the linear form, the buffer builders size trees to the stage effort and derive the number of stages from it, and the fan-out-of-4 point is the default gain of the mapper and the reference of the estimated delays. The held file is the 1998 draft, so printed page numbers can differ."
 
 [sakurai90]
 authors = ["T. Sakurai", "A. R. Newton"]
@@ -820,6 +865,7 @@ pages = "260-264"
 year = 1982
 doi = "10.1109/TC.1982.1675982"
 url = "https://maths-people.anu.edu.au/~brent/pd/rpb060_IEEETC.pdf"
+summary = "Gives a parallel prefix adder with a regular layout: an up-sweep tree combines the generate and propagate pairs, a down-sweep fills in the rest, with about 2n cells and 2 log n levels. The adder of the lowering of `add`, `sub` and the final adder of a multiplier is this tree at every width; the prefix engine builds it."
 
 [snir86]
 authors = ["Marc Snir"]
@@ -844,6 +890,7 @@ venue = "Advanced Signal Processing Algorithms, Architectures, and Implementatio
 volume = "4791"
 pages = "436-447"
 year = 2002
+summary = "Compares barrel shifter designs, among them the logarithmic shifter with one multiplexer stage per amount bit, by delay, area and wiring. Bit lowering uses the logarithmic form for the shift operators, one multiplexer per bit and stage; the other forms are left out."
 
 [dragon06]
 authors = ["Aho", "Lam", "Sethi", "Ullman"]
@@ -882,6 +929,7 @@ venue = "IEEE Transactions on Computers"
 volume = "C-22(8)"
 pages = "786-793"
 year = 1973
+summary = "Gives a parallel algorithm for recurrences over an associative operation, which includes the carry computation of an adder, in a logarithmic number of steps with every output computed by its own tree. The result is the prefix network with the fewest levels, low fanout and the most wiring. It is the Kogge-Stone point of the adder catalogue of the datapath choice and the corner of the taxonomy with the most wiring."
 
 [msl92]
 authors = ["Mitchell", "Selman", "Levesque"]
@@ -1039,6 +1087,7 @@ venue = "Design Automation Conference (DAC 1998)"
 pages = "348-351"
 year = 1998
 doi = "10.1145/277044.277142"
+summary = "Proves that covering a DAG with library cells gives the delay-optimal result in polynomial time under a load-independent delay model, without cutting the DAG into trees. We take this as the basis of the delay-optimal pass of the delay cover: under that model its arrival times are optimal, and the area passes then run under the required times it gives."
 
 [mishchenko07b]
 authors = ["Alan Mishchenko", "Satrajit Chatterjee", "Robert K. Brayton"]
@@ -1048,6 +1097,7 @@ volume = "26(2)"
 pages = "240-253"
 year = 2007
 doi = "10.1109/TCAD.2006.887925"
+summary = "Gives the pass order of a cut-based mapper: priority cuts, a delay-optimal pass, then area recovery under required times by area flow and by exact local area with reference counts. The mapper takes these passes for the area cover and for the area recovery of the timed map, and the LUT mapper uses the same cut handling. Its structural choices from lossless synthesis are a separate topic."
 
 [chen04]
 authors = ["D. Chen", "J. Cong"]
@@ -1065,6 +1115,7 @@ volume = "14(12)"
 pages = "1480-1489"
 year = 1995
 doi = "10.1109/43.476578"
+summary = "Computes, for every node of the subject graph, the whole curve of best area for each arrival time, instead of one cover per node, and shows how to prune and combine these curves along the DAG. We take the idea of keeping several non-dominated (arrival, area) candidates per node and phase in the delay-aware cover, with `map.covers` as the number kept; one cover per node is the special case. The exact curve computation is left out."
 
 [otten98]
 authors = ["Ralph H. J. M. Otten", "Robert K. Brayton"]
@@ -1073,6 +1124,7 @@ venue = "Design Automation Conference (DAC 1998)"
 pages = "122-127"
 year = 1998
 doi = "10.1145/277044.277071"
+summary = "Argues that synthesis should plan wires and distribute delay over gates and interconnect, so timing is met by construction and not by iterating with layout. It shows that an optimally buffered line has a delay linear in its length and that holding the stage gain fixed makes delay independent of fanout. Gain mode of the timer and the buffered-net model of `sc-buffer` take these two facts; the wire planning flow itself is not implemented."
 
 [kudva02]
 authors = ["Prabhakar Kudva", "Andrew Sullivan", "William Dougherty"]
@@ -1089,6 +1141,7 @@ venue = "Design Automation Conference (DAC 2003)"
 pages = "574-579"
 year = 2003
 doi = "10.1145/775832.775979"
+summary = "Maps a netlist to a library of discrete cell sizes while holding the stage gain (output load over input capacitance) at a target, so that delay no longer depends on unbuffered fanout and sizing can be settled afterwards. We take the gain view for the timer: gain mode times a netlist as if buffering had already run. The gain-based cover itself is not used, because the cover of the flow is the area-flow cover that prices one cell per function."
 
 [karandikar07]
 authors = [
@@ -1113,6 +1166,7 @@ volume = "22(12)"
 pages = "1671-1678"
 year = 2003
 doi = "10.1109/TCAD.2003.819423"
+summary = "Builds a fanout tree from the logical-effort delay model: each level of the tree is sized to a target stage gain, so the buffer area is least under the required times, and a merge step turns continuous sizes into library sizes. We use its effort-based tree as the default fanout builder and its per-level gain target as the basis of `opt.fanout_gain` and the fanout term of the mapper."
 
 [alpert02]
 authors = [
@@ -1164,6 +1218,7 @@ venue = "IEEE International Conference on Computer-Aided Design (ICCAD 1988)"
 pages = "282-285"
 year = 1988
 doi = "10.1109/ICCAD.1988.122511"
+summary = "Timing optimisation works on the epsilon-critical network: the gates whose slack is within a margin of the worst slack, which the method collapses and decomposes again with arrival-ordered structure. We take the selection of that region, with the margin set from the error of the timing model, for the critical remap of the mapper (`map.critical`, `map.scope_halo`) and for the cone replacement moves of logic optimisation, each judged by the timer. The collapse and re-decomposition steps of the original are not copied."
 
 [mishchenko11]
 authors = ["Alan Mishchenko", "Robert Brayton", "Stephen Jang", "Victor Kravets"]
@@ -1172,6 +1227,7 @@ venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 2011)
 pages = "375-382"
 year = 2011
 doi = "10.1109/ICCAD.2011.6105357"
+summary = "Reduces the depth of a mapped circuit by taking the cuts on the critical paths, writing their function as a sum of products and rebuilding each as a balanced tree of ANDs and ORs, then recovering area where the paths have slack. The delay recipes of the timing-driven `logic_opt` jobs run SOP balancing before depth-preserving rewriting and balancing. We take the method for critical cones only, not the full flow of the paper."
 
 [zimmermann09]
 authors = ["Reto Zimmermann"]
@@ -1180,6 +1236,7 @@ venue = "IEEE Symposium on Computer Arithmetic (ARITH 2009)"
 pages = "207-211"
 year = 2009
 doi = "10.1109/ARITH.2009.28"
+summary = "Describes datapath synthesis for standard cells: adders and multipliers are picked from a set of architectures against the timing constraint, with delay minimised on critical paths and area elsewhere. The datapath step takes this slack regime as its cost rule: the candidate with the least area that meets the required time of every output wins, else the one with the best worst slack."
 
 [harris03]
 authors = ["D. Harris"]
@@ -1188,6 +1245,7 @@ venue = "Asilomar Conference on Signals, Systems and Computers 2003"
 pages = "2213-2217"
 year = 2003
 doi = "10.1109/ACSSC.2003.1292373"
+summary = "Places the known parallel prefix adders (Kogge-Stone, Sklansky, Brent-Kung and their relatives) in one space with three axes: logic levels, fanout and wiring tracks. Sparse trees cut the wiring further. The datapath catalogue takes this as its model: one parametric prefix graph generator over levels, fanout and tracks, with Brent-Kung and Sklansky as corners, used when the adder architecture of each add region is chosen."
 
 [roy14adder]
 authors = ["Subhendu Roy", "Mihir Choudhury", "Ruchir Puri", "David Z. Pan"]
@@ -1197,6 +1255,7 @@ volume = "33(10)"
 pages = "1517-1530"
 year = 2014
 doi = "10.1109/TCAD.2014.2341926"
+summary = "Enumerates prefix graph structures to find the best trade-off between depth and size for an adder width, with pruning, which makes the exact enumeration exponential in the width. The datapath catalogue does not build it and keeps graphs of at most ceil(log2 m) levels; the enumeration is the generator to use for a region that wants more levels to save area."
 
 [roy16adder]
 authors = ["Subhendu Roy", "Mihir Choudhury", "Ruchir Puri", "David Z. Pan"]
@@ -1205,6 +1264,7 @@ venue = "IEEE TCAD"
 volume = "35(5)"
 year = 2016
 doi = "10.1109/TCAD.2015.2481794"
+summary = "Gives a polynomial-time algorithm for a prefix graph of few nodes within a depth bound and a bound on the fanout of each node. The minimum-size architecture of the datapath catalogue (sc-synth, prefix_min.rs) follows it for the fanout bounds 4, 8 and 16 and for both level rules (all outputs at the minimum depth, or output i at its own depth)."
 
 [gopalakrishnan02]
 authors = ["P. Gopalakrishnan", "A. Odabasioglu", "L. Pileggi", "S. Raje"]
@@ -1222,6 +1282,7 @@ venue = "ACM Great Lakes Symposium on VLSI (GLSVLSI 2002)"
 pages = "30-36"
 year = 2002
 doi = "10.1145/505306.505314"
+summary = "Estimates wire delay quickly during placement-driven synthesis by an iterative refinement that accounts for driver slew and resistive shielding, which lumped and Elmore delay ignore. We take the idea of fitting the wire estimate from a placement of the same design for the table wire model; the iterative delay metric is not used."
 
 [alpert07]
 authors = [
@@ -1241,6 +1302,7 @@ volume = "95(3)"
 pages = "573-599"
 year = 2007
 doi = "10.1109/JPROC.2006.890096"
+summary = "A survey of the techniques of a fast physical synthesis flow: buffering, logic transformations during placement and clustering for placement, ordered so that timing closure needs few iterations. We take the argument that wire delay dominates in advanced nodes and the order of the flow (buffers out, place, electrical correction, legalise), which the timing-driven design pages compare with ours. The individual transformations are not copied."
 
 [alpert08]
 authors = ["Charles J. Alpert", "Dinesh P. Mehta", "Sachin S. Sapatnekar"]
@@ -1279,6 +1341,7 @@ venue = "Design Automation Conference (DAC 2019)"
 pages = "1-4"
 year = 2019
 doi = "10.1145/3316781.3326334"
+summary = "Describes the open-source flow of OpenROAD from synthesis to detailed routing, with the tools for timing, extraction and power analysis, and the lessons from building it. We use it as the description of the reference flow whose placed netlists and timing reports are the yardstick of the timing work and of the placed-design checks. Its tool internals are left out; the pinned tool versions and options are recorded on the design pages."
 
 [asap7-16]
 authors = [
@@ -1297,6 +1360,7 @@ volume = "53"
 pages = "105-115"
 year = 2016
 doi = "10.1016/j.mejo.2016.04.006"
+summary = "Describes a predictive 7 nm FinFET process kit with a standard-cell library, extracted cell netlists, transistor model cards and layout rules. It is one of the open technologies on which the timing flow is judged after placement and routing, and its extracted netlists and model cards feed the characterisation of cell delays. We use the kit as published data; its design-rule details are read through the LEF and Liberty files, not from the paper."
 
 [gt2n]
 authors = [
@@ -1366,6 +1430,7 @@ authors = ["Jerry R. Burch", "David E. Long"]
 title = "Efficient Boolean Function Matching"
 venue = "IEEE International Conference on Computer-Aided Design (ICCAD 1992)"
 year = 1992
+summary = "Defines NPN equivalence of Boolean functions (input negation, input permutation, output negation) and gives a method to match functions under it. SiliconCraft takes the definition for the NPN classes and the canonical 64-bit truth table used by cut matching; the matching method of the paper is not what the code runs."
 
 [abc-cav10]
 authors = ["Robert Brayton", "Alan Mishchenko"]
@@ -1418,12 +1483,14 @@ authors = ["Andreas Kuehlmann", "Viresh Paruthi", "Florian Krohm", "Malay K. Gan
 title = "Robust Boolean Reasoning for Equivalence Checking and Functional Property Verification"
 venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems, vol. 21, no. 12"
 year = 2002
+summary = "Describes a combinational equivalence engine that combines structural hashing, random simulation to find candidate equal nodes, and SAT sweeping that merges proved pairs under a conflict budget, with budgets raised in rounds for the outputs left open. The combinational check of the synthesis sign-off follows this scheme: a shared gate table, candidate pairs asked in topological order, merged cones, and escalation of the budget for undecided outputs."
 
 [blelloch12]
 authors = ["Guy E. Blelloch", "Jeremy T. Fineman", "Phillip B. Gibbons", "Julian Shun"]
 title = "Internally Deterministic Parallel Algorithms Can Be Fast"
 venue = "PPoPP '12, February 25-29, 2012, New Orleans, Louisiana, USA"
 year = 2012
+summary = "Shows that many problems have fast parallel algorithms whose result and operation trace do not depend on the schedule, using nested parallelism, commutative operations and deterministic reservations. Our mapping engine takes the rounds over a fixed-size prefix of the iterates, with failed iterations retried in the next round, from its deterministic reservations, so the result is the same at any thread count."
 
 [mishchenko07]
 authors = ["Alan Mishchenko", "Sungmin Cho", "Satrajit Chatterjee", "Robert Brayton"]
@@ -1432,6 +1499,7 @@ venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 2007)
 pages = "354-361"
 year = 2007
 url = "https://people.eecs.berkeley.edu/~alanmi/publications/2007/iccad07_map.pdf"
+summary = "Shows that keeping only a few best cuts per node (priority cuts), ranked by arrival, area flow and size, gives mapping quality close to full enumeration at far lower time and memory, and defines exact local area for area recovery. We take the bounded cut enumeration (`keep` cuts of at most `k` leaves per node), the cut ranking of the delay cover and the exact-area passes; the sequential mapping part is left out."
 
 [mishchenko05]
 authors = ["Alan Mishchenko", "Satrajit Chatterjee", "Roland Jiang", "Robert Brayton"]
@@ -1439,12 +1507,14 @@ title = "FRAIGs: A Unifying Representation for Logic Synthesis and Verification"
 venue = "ERL Technical Report, EECS Department, University of California, Berkeley"
 year = 2005
 url = "https://people.eecs.berkeley.edu/~alanmi/publications/2005/tech05_fraigs.pdf"
+summary = "Introduces functionally reduced AIGs (FRAIGs): an AIG kept free of functionally equal nodes by structural hashing plus simulation-guided SAT sweeping, usable for both synthesis and verification. Our sweeping in the equivalence search and in the logic optimiser takes the hashing rules and the order of the equivalence checks from it, with counterexamples fed back into the simulation patterns."
 
 [mishchenko06]
 authors = ["Alan Mishchenko", "Satrajit Chatterjee", "Robert Brayton"]
 title = "DAG-Aware AIG Rewriting: A Fresh Look at Combinational Logic Synthesis"
 venue = "Design Automation Conference (DAC)"
 year = 2006
+summary = "Replaces the small cone under each node of an And-Inverter Graph by a better pre-computed structure from a library of 4-input functions, and counts the gain against the sharing that already exists in the graph, so a change never grows the network by accident. Zero-gain replacements restructure the graph for later steps. The `logic_opt` stage runs it as `rewrite`, `rewrite -z` and `&dc2`, and the Bit IR optimiser ports it node for node; the library of subgraphs is the one we use, the script around it is ours."
 
 [weisfeiler68]
 authors = ["Boris Weisfeiler", "Andrei Leman"]
@@ -1470,11 +1540,13 @@ authors = ["Alan Mishchenko", "Michael Case", "Robert Brayton", "Stephen Jang"]
 title = "Scalable and Scalably-Verifiable Sequential Synthesis"
 venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 2008)"
 year = 2008
+summary = "Finds registers and gates that behave the same in every reachable state by guessing classes from random simulation and then refining them by induction with a SAT solver, with a conflict limit on each call. The merge is checked by the same induction, so the result needs no reachability analysis. The signal correspondence of the equivalence engine and the `scorr` pass use the guess, refine and limit scheme; the limits are ours."
 
 [mishchenko06b]
 authors = ["Alan Mishchenko", "Robert Brayton"]
 title = "Scalable Logic Synthesis using a Simple Circuit Structure"
 url = "https://people.eecs.berkeley.edu/~alanmi/publications/2006/iwls06_sls.pdf"
+summary = "Describes a logic synthesis flow built on one simple structure, the And-Inverter Graph, with fast local steps: cut enumeration, truth tables of small cones, resubstitution and rewriting, each decided by exhaustive simulation of the cone. The `resub` command of the `logic_opt` stage and its port in the Bit IR optimiser follow its resubstitution on windows: re-express a node by existing divisors in the same window and keep the change when it frees more nodes than it adds. The claims of the paper about the scale of the whole flow are not taken."
 
 [yosys-docs]
 authors = ["YosysHQ"]
@@ -1734,6 +1806,7 @@ title = "Hier-RTLMP: A Hierarchical Automatic Macro Placer for Large-scale Compl
 url = "https://arxiv.org/abs/2304.11761v2"
 year = 2023
 note = "arXiv 2304.11761v2, 3 Dec 2023; the version of IEEE TCAD 43(5), 2024."
+summary = "A multilevel macro placer that clusters the design by its RTL hierarchy and dataflow, then places clusters and macros by simulated annealing on sequence pairs, sweeping the dead space until a run fits the core. The `hier` placer of SiliconCraft follows this structure at one level of clusters, with its move set, dead space sweep and multi-start annealing. The deeper levels of the hierarchy and the cell clustering by criticality are left out."
 
 [murata-seqpair]
 authors = ["Hiroshi Murata", "Kunihiro Fujiyoshi", "Shigetoshi Nakatake", "Yoji Kajitani"]
@@ -1743,6 +1816,7 @@ volume = "15(12)"
 pages = "1518-1524"
 year = 1996
 doi = "10.1109/43.552084"
+summary = "Describes a packing of rectangles by a pair of orderings of the blocks, the sequence pair, whose relative positions are read off the two orderings and whose packing is a longest path in each constraint graph. The macro placer `hier` anneals over sequence pairs and packs each candidate this way in quadratic time. The wiring area estimate of the paper is not used."
 
 [adya-markov-fixed-outline]
 authors = ["Saurabh N. Adya", "Igor L. Markov"]
@@ -1752,6 +1826,7 @@ volume = "11(6)"
 pages = "1120-1135"
 year = 2003
 doi = "10.1109/TVLSI.2003.817546"
+summary = "Shows that fixed-outline floorplanning by annealing on sequence pairs fails far more often than the classical area-and-wirelength problem, and proposes slack-based moves and objectives to help it. We take the observation that fixed-outline annealing often fails, which is why the macro placer sweeps the dead space and restarts several runs. The slack-based moves are not used."
 
 [orfs-macro-place]
 authors = ["The OpenROAD Project"]
@@ -1789,6 +1864,7 @@ title = "Simplifying and Isolating Failure-Inducing Input"
 venue = "IEEE Transactions on Software Engineering, vol. 28, no. 2"
 year = 2002
 url = "https://www.cs.purdue.edu/homes/xyzhang/spring07/Papers/delta-debugging.pdf"
+summary = "Presents delta debugging: a way to shrink a failing input to a minimal one by testing smaller and smaller parts of it. The synthesis fuzzer reduces a mismatching random design by deleting statements until no single statement can go."
 
 [herklotz20]
 authors = ["Yann Herklotz", "John Wickerson"]
@@ -1798,6 +1874,7 @@ year = 2020
 pages = "11"
 doi = "10.1145/3373087.3375310"
 url = "https://www.cl.cam.ac.uk/~jpw48/papers/verismith_fpga20.pdf"
+summary = "Shows how to test synthesis tools by generating random, well-defined Verilog and checking that the tool output is equivalent to the input, then reducing each failing case to a small one. We take the idea for the synthesis fuzzer (`cargo xtask fuzz synth-diff`), which compares a flow against the sign-off check on random RTL; our generator is far smaller and the fuzzer is not part of CI."
 
 [manohararajah06]
 authors = ["Valavan Manohararajah", "Stephen D. Brown", "Zvonko G. Vranesic"]
@@ -1807,6 +1884,7 @@ year = 2006
 volume = "25(11)"
 pages = "2331-2340"
 url = "https://www.eecg.utoronto.ca/~brown/papers/tcad06-manohararajah.pdf"
+summary = "Gives area-recovery heuristics for LUT mapping: an area-flow estimate that divides the area of a node among its uses, then exact local area with reference counts, so that area is cut without raising depth. The cover engine takes the area-flow pass (the area of the cell plus leaf flow over the estimated number of uses) and the exact-area passes after it, for cells as well as LUTs."
 
 [rudell89]
 authors = ["Richard L. Rudell"]
@@ -1814,6 +1892,7 @@ title = "Logic Synthesis for VLSI Design"
 venue = "Memorandum No. UCB/ERL M89/49, Electronics Research Laboratory, University of California, Berkeley"
 year = 1989
 url = "http://www2.eecs.berkeley.edu/Pubs/TechRpts/1989/ERL-89-49.pdf"
+summary = "A thesis on logic synthesis for VLSI design whose technology mapping part treats both phases of every node as separate cover targets, with an inverter added where one phase is taken from the other. We take this phase treatment: a node has two phases with their own best implementation, and one inverter is shared per source phase. The other parts (two-level and multilevel optimisation, timing) are not used."
 
 # Equivalence checking: certificates, induction, LRAT and the slang AST serializer
 
@@ -1825,6 +1904,7 @@ year = 2021
 pages = "363-386"
 doi = "10.1007/978-3-030-81688-9_17"
 url = "https://cca.informatik.uni-freiburg.de/papers/YuBiereHeljanko-CAV21.pdf"
+summary = "Defines the certificate form for hardware model checking: a witness circuit that holds the inductive invariant, checked by a small independent tool (certifaiger) through a few SAT obligations. Our certificates are in this form, and our own checker decides the same obligations as certifaiger, split into one claim per latch or property."
 
 [froleyks-cav25]
 authors = ["Nils Froleyks", "Emily Yu", "Mathias Preiner", "Armin Biere", "Keijo Heljanko"]
@@ -1834,6 +1914,7 @@ year = 2025
 pages = "281-295"
 doi = "10.1007/978-3-031-98668-0_14"
 url = "https://cca.informatik.uni-freiburg.de/papers/FroleyksYuPreinerBiereHeljanko-CAV25.pdf"
+summary = "Reports the first hardware model checking competition that required certificates: a counterexample trace for a failing property and an inductive witness circuit for a passing one, both checked by independent tools. It is relevant to the certificate form of our sign-off check, which pairs an AIGER model with a witness and a trace that a separate checker accepts."
 uncited = true
 
 [certifaiger-repo]
@@ -1850,6 +1931,7 @@ year = 2000
 volume = "19(7)"
 pages = "814-819"
 doi = "10.1109/43.851997"
+summary = "Proves sequential equivalence by finding the signal and register pairs that are equal in every reachable state, as a fixed point from simulation classes, and then using them as the inductive strengthening. The induction in the equivalence search finds its candidate lemmas this way and merges proved pairs to simplify later steps."
 
 [houdini01]
 authors = ["Cormac Flanagan", "K. Rustan M. Leino"]
@@ -1859,6 +1941,7 @@ year = 2001
 pages = "500-517"
 doi = "10.1007/3-540-45251-6_29"
 url = "https://users.soe.ucsc.edu/~cormac/papers/fme01.pdf"
+summary = "Finds a set of annotations that hold together by starting with all candidates and dropping each one that fails its inductive step until the rest are inductive, which gives the greatest such set. The induction loop of the equivalence search follows this rule over its candidate lemmas and properties, and the counterexample-to-induction states drop candidates faster."
 
 [case07]
 authors = ["Michael L. Case", "Alan Mishchenko", "Robert K. Brayton"]
@@ -1866,12 +1949,14 @@ title = "Automated extraction of inductive invariants to aid model checking"
 venue = "Formal Methods in Computer-Aided Design (FMCAD 2007)"
 year = 2007
 pages = "165-172"
+summary = "Mines candidate inductive invariants from the design by simulation and proves the survivors by induction, then picks the few that help the proof at hand. The search for lemmas of an x claim in the equivalence check takes its rule for cutting a counterexample to its controlling paths (Sec. V-D) and its filtering of candidates by simulated valid states (Sec. V-B). The use inside interpolation is left out."
 
 [bradley07]
 authors = ["Aaron R. Bradley", "Zohar Manna"]
 title = "Checking safety by inductive generalization of counterexamples to induction"
 venue = "Formal Methods in Computer-Aided Design (FMCAD 2007)"
 year = 2007
+summary = "Shows how to turn a counterexample to induction into a lemma: the state is generalised to a cube and a subclause of its negation that excludes it becomes a candidate invariant, found by an iterated search. The search for lemmas of an x claim in the equivalence check cuts each counterexample to a cube and takes the clauses of two and three literals that it falsifies as candidates for the `induct` loop. We take the clause-from-cube step only, not the full algorithm with its frames."
 
 [lrat17]
 authors = [
@@ -1887,6 +1972,7 @@ year = 2017
 pages = "220-236"
 doi = "10.1007/978-3-319-63046-5_14"
 url = "https://www.cs.cmu.edu/~mheule/publications/lrat.pdf"
+summary = "Defines the LRAT proof format, a clausal proof where each step lists the clauses it needs so that a checker does not have to search for them, and a verified checker for it. It is the proof form that CaDiCaL writes and lrat-trim reads in the sign-off check."
 
 [lrat-trim23]
 authors = ["Florian Pollitt", "Mathias Fleury", "Armin Biere"]
@@ -1896,6 +1982,7 @@ year = 2023
 pages = "21:1-21:12"
 doi = "10.4230/LIPIcs.SAT.2023.21"
 url = "https://cca.informatik.uni-freiburg.de/papers/PollittFleuryBiere-SAT23.pdf"
+summary = "Presents lrat-trim, a checker that trims an LRAT proof from CaDiCaL and verifies it faster than the solver finds it. The equivalence check runs it on the proof of every SAT instance, and counts an instance only when the solver says unsatisfiable and the checker prints VERIFIED."
 
 [lrat-trim-repo]
 authors = ["Armin Biere"]
@@ -1919,6 +2006,7 @@ year = 2024
 pages = "133-152"
 doi = "10.1007/978-3-031-65627-9_7"
 url = "https://cca.informatik.uni-freiburg.de/papers/BiereFallerFazekasFleuryFroleyksPollitt-CAV24.pdf"
+summary = "Describes the architecture and the features of the SAT solver CaDiCaL 2.0, including incremental solving with assumptions, inprocessing and proof output. The equivalence check uses it as an external solver that writes an LRAT proof for every unsatisfiable instance."
 uncited = true
 
 [slang-ast-json]
@@ -1935,6 +2023,7 @@ venue = "IEEE Transactions on Computers"
 volume = "C-22(12)"
 pages = "1045-1047"
 year = 1973
+summary = "Gives a way to multiply two's complement numbers with an array of partial products that are all added, by complementing the partial products of the sign bits and adding one constant, so no row has to be subtracted. Lowering of `mul` uses it when both operands are sign extensions, as the rows of the counter tree. The array adder of the paper is not used; the tree reduces the rows."
 
 [dadda65]
 authors = ["L. Dadda"]
@@ -1943,6 +2032,7 @@ venue = "Alta Frequenza"
 volume = "34"
 pages = "349-356"
 year = 1965
+summary = "Reduces the columns of partial products of a multiplier to two rows with full and half adders in as few stages as possible, taking every column down to the next height of the series 2, 3, 4, 6, 9 and so on, and using few adders. The counter tree of the lowering of `mul` follows this schedule; the final addition is a separate prefix adder."
 
 [golumbic76]
 authors = ["Martin Charles Golumbic"]
@@ -1961,6 +2051,7 @@ volume = "45(3)"
 pages = "294-306"
 year = 1996
 doi = "10.1109/12.485568"
+summary = "Introduces the Three Dimensional Method: the partial product reduction tree is built column by column from the time each bit is ready, with full adders whose inputs have different delays to the sum and carry outputs. The counter tree planner of sc-synth (tdm.rs) takes the delay-driven ordering and choice of inputs of sections 3.2 and 3.3, as library code for rebuilding the counter tree of a sum region from arrival times. Lowering itself builds the Dadda tree, which does not use arrival times."
 
 [stelling98]
 authors = ["Paul F. Stelling", "Charles U. Martel", "Vojin G. Oklobdzija", "R. Ravi"]
@@ -1970,6 +2061,7 @@ volume = "47(3)"
 pages = "273-285"
 year = 1998
 doi = "10.1109/12.660163"
+summary = "Analyses the Three Dimensional Method: the three-greedy choice gives the lexicographically smallest carry vector of a column, the heuristic is near but not always at the optimum for a whole multiplier, and a search finds better trees up to 40 bits. The counter tree planner of sc-synth (tdm.rs) uses the three-greedy choice of section 2.5; the search and the optimal single-column sum are not built. The full adder and half adder counts it gives for Dadda's method are the counts that the lowering page checks."
 
 [wallace64]
 authors = ["C. S. Wallace"]
@@ -1987,11 +2079,13 @@ venue = "Software: Practice and Experience"
 volume = "16(7)"
 pages = "641-652"
 year = 1986
+summary = "Shows how to multiply by an integer constant with a short sequence of shifts, additions and subtractions, and searches for the shortest one. Lowering of `mul` takes from it that a power of two is a shift with no gate and that a constant with few non-zero digits is a few adders. The search of the paper for the best sequence is not used; the constant is recoded in canonical signed digits and the rows go to the counter tree."
 
 [reitwiesner60]
 authors = ["George W. Reitwiesner"]
 title = "Binary Arithmetic"
 pages = "231-308"
+summary = "Treats binary arithmetic and gives the signed digit form with no two adjacent non-zero digits, which has the fewest non-zero digits of any signed digit form of an integer. Lowering of a multiplication by a constant takes this canonical signed digit form: each digit is a shifted copy of the other operand, so a constant with two digits is one adder and more digits go to the counter tree."
 
 [avizienis61]
 authors = ["Algirdas Avizienis"]
@@ -1999,6 +2093,7 @@ title = "Signed-Digit Number Representations for Fast Parallel Arithmetic"
 venue = "IRE Transactions on Electronic Computers"
 pages = "389-400"
 year = 1961
+summary = "Introduces signed-digit number systems, where a digit may be negative, so a number has several codes and carries do not travel far. We use the idea in the form of canonical signed digits: a constant multiplier is written with digits -1, 0 and 1 and no two adjacent non-zero digits, so the multiplication becomes few shifted additions and subtractions. Lowering of `mul` by a constant applies it; the carry-free adder of the paper is not used."
 
 # Routing
 
@@ -2036,6 +2131,7 @@ volume = "3(1)"
 pages = "87-100"
 year = 1984
 doi = "10.1109/TCAD.1984.1270061"
+summary = "Corner stitching stores a layout as rectangular tiles, with empty space as tiles too, and links each tile to its neighbours at its corners, so that a point query, a neighbour walk or an area search costs about what lies near it. The rule checker takes from it the idea that a check should cost what is near it, but not the structure: empty tiles use about three times the memory of the simplest index, and every edit writes a structure that parallel windows read."
 
 [xcheck22]
 authors = ["Zhuolun He", "Yuzhe Ma", "Bei Yu"]
@@ -2150,6 +2246,7 @@ venue = "DAC 2012"
 pages = "768-773"
 year = 2012
 doi = "10.1145/2228360.2228499"
+summary = "A routability measure for a global router in a light mode: it adds a model of local wiring and pin density to the usual edge congestion and reports congestion in terms that point at the cause. We cite it in the literature review of global routing, where it is named for counting pin density and local wires. We take nothing from it into a pass."
 
 [fastroute06]
 authors = ["Min Pan", "Chris Chu"]
@@ -2166,6 +2263,7 @@ venue = "ASP-DAC 2009"
 pages = "576-581"
 year = 2009
 doi = "10.1109/ASPDAC.2009.4796542"
+summary = "Reduces the via count of a 2D global router at three points: Steiner trees are built so that vias are cheap, the 3-bend pattern set is chosen with vias in mind, and layer assignment orders nets so that fewer layer changes are needed. We list it as a global router that routes in 2D and then assigns layers, and as a baseline on the global routing benchmarks. The yield argument for fewer vias is left out."
 
 [boxrouter2-07]
 authors = ["Minsik Cho", "Katrina Lu", "Kun Yuan", "David Z. Pan"]
@@ -2174,6 +2272,7 @@ venue = "ICCAD 2007"
 pages = "503-508"
 year = 2007
 doi = "10.1109/ICCAD.2007.4397314"
+summary = "A hybrid global router that grows boxes around congested regions, routes in them by negotiation and chooses layers by a progressive integer linear programme. The global routing page lists it among the routers compared: it routes with few overflows on the ISPD 2007 and 2008 benchmarks, but the programme needs an external solver and runs serially, so we do not use it."
 
 [nthuroute2-08]
 authors = ["Yen-Jung Chang", "Yu-Ting Lee", "Ting-Chi Wang"]
@@ -2182,6 +2281,7 @@ venue = "ICCAD 2008"
 pages = "338-343"
 year = 2008
 doi = "10.1109/ICCAD.2008.4681595"
+summary = "A faster and more stable version of NTHU-Route with a new history cost, new orders for the congested regions and for the nets to rip up, and two implementation measures. We take its edge capacity (the smaller free tracks of two neighbouring GCells) and its demand map as the model of congestion for the estimate and for the router, and its cost schedule as a reference."
 
 [nthuroute2-10]
 authors = ["Yen-Jung Chang", "Yu-Ting Lee", "Jhih-Rong Gao", "Pei-Ci Wu", "Ting-Chi Wang"]
@@ -2191,6 +2291,7 @@ volume = "29(12)"
 pages = "1931-1944"
 year = 2010
 doi = "10.1109/TCAD.2010.2061590"
+summary = "The journal version of NTHU-Route 2.0, with each enhancement measured alone on the ISPD 1998, 2007 and 2008 designs. We use it for the resource definition (one edge between two neighbouring GCell centres per layer direction), for the history-based cost schedule behind the cost model of the global router, and as a result to compare overflow with."
 
 [nctugr12]
 authors = ["Ke-Ren Dai", "Wen-Hao Liu", "Yih-Lang Li"]
@@ -2200,6 +2301,7 @@ volume = "20(3)"
 pages = "459-472"
 year = 2012
 doi = "10.1109/TVLSI.2010.2102780"
+summary = "A 2D global router with a fixed circular net order for monotonic routing and a simulated-evolution rip-up and reroute that uses a two-stage cost, followed by a layer assignment that cuts vias by shifting layers and reassigning ripped wires. It is the reference for how a 2D route plus separate layer assignment is built and judged on the ISPD 2008 designs; our router plans in 3D and takes from it only the comparison of via and wirelength results."
 
 [nctugr2-13]
 authors = ["Wen-Hao Liu", "Wei-Chun Kao", "Yih-Lang Li", "Kai-Yuan Chao"]
@@ -2209,6 +2311,7 @@ volume = "32(5)"
 pages = "709-722"
 year = 2013
 doi = "10.1109/TCAD.2012.2235124"
+summary = "Bounded-length maze routing that limits the search to a window around a Steiner-aware route, plus a task-based parallel scheme that detects collisions between nets routed at the same time instead of cutting the design into regions. It shows how to parallelise a negotiation router without a fixed partition, which bears on the thread-count independence we require of the global router, and it is a result to compare with on the ISPD 2007 designs."
 
 [fgr08]
 authors = ["Jarrod A. Roy", "Igor L. Markov"]
@@ -2218,6 +2321,7 @@ volume = "27(6)"
 pages = "1066-1077"
 year = 2008
 doi = "10.1109/TCAD.2008.923255"
+summary = "A global router built on negotiated congestion: nets are ripped up and rerouted with a history cost per edge that grows where demand exceeds capacity, shown to be a Lagrangian relaxation of the capacity constraints, with lean data structures for large grids. We take the reading of the history term as the multiplier of a capacity constraint and the capacity per edge between neighbouring GCells. Its maze and pattern engines are not copied."
 
 [maize08]
 authors = ["Michael D. Moffitt"]
@@ -2235,12 +2339,14 @@ venue = "DAC 2020"
 pages = "1-6"
 year = 2020
 doi = "10.1109/DAC18072.2020.9218646"
+summary = "A global router that works directly on the 3D grid: pattern routing and layer assignment are one dynamic programme per net, a two-level 3D maze handles the nets that fail, and a cost that reacts to the remaining resources steers later nets. We take the per-GCell-edge capacity model, 3D pattern routing with the layer choice in the cost, and the view that guides are judged by a detailed router. The patching of guides and the contest-specific guide format are left out."
 
 [sproute2-22]
 authors = ["Jiayuan He", "Udit Agarwal", "Yihang Yang", "Rajit Manohar", "Keshav Pingali"]
 title = "SPRoute 2.0: A detailed-routability-driven deterministic parallel global router with soft capacity"
 venue = "ASP-DAC 2022"
 year = 2022
+summary = "Two ideas for global routing. The soft capacity reserves a share of the tracks of a GCell for detailed routing by pin density and RUDY wire density. Nets are dealt into batches that are maze-routed together on frozen usage, with a scheduler against load imbalance, so the result is the same at any thread count even when nets overlap. We take the soft capacity as the derated capacity the router plans with and the bulk batches as its way to route large overlapping nets; the random edge choice and the thread-count batch size are left out."
 
 [cola08]
 authors = ["Tsung-Hsien Lee", "Ting-Chi Wang"]
@@ -2345,6 +2451,7 @@ venue = "ISPD 2018"
 pages = "140-143"
 year = 2018
 doi = "10.1145/3177540.3177562"
+summary = "The description of the first detailed routing contest with industrial rules: ten benchmark designs, their technology rules, the routing guide format and the scoring of violations. We read the guide format and use the designs as the detailed routing benchmark set. The contest scores come from a tool we cannot run, so we compare only wirelength and vias."
 
 [ispd19dr]
 authors = [
@@ -2369,6 +2476,7 @@ volume = "40(3)"
 pages = "547-559"
 year = 2021
 doi = "10.1109/TCAD.2020.3003234"
+summary = "Describes an open-source detailed router: pin access, track assignment, then a clip-based 3D maze search whose cost counts design rule violations and keeps a history, repeated on clips whose grid offset moves. `route.detailed` follows this scheme for pin access sets, track assignment and the window-by-window repair, and the rule checker design compares its region workers with ours. We take the method and its parameters; the router's own data structures are not copied."
 
 [tritonroutewxl22]
 authors = ["Andrew B. Kahng", "Lutong Wang", "Bangqi Xu"]
@@ -2377,6 +2485,7 @@ venue = "IEEE TCAD"
 volume = "41(4)"
 year = 2022
 doi = "10.1109/TCAD.2021.3079268"
+summary = "Extends the open-source detailed router with an integrated rule checker and a unified resource model, so that global routing capacity and detailed routing see pin access in the same units. We take the half track of static demand per pin access for the capacity of `route.estimate`, and the queue of single nets per clip (rip up, route again, check) for the repair in `route.detailed`."
 
 [pao20]
 authors = ["Andrew B. Kahng", "Lutong Wang", "Bangqi Xu"]
@@ -2385,6 +2494,7 @@ venue = "DAC 2020"
 pages = "1-6"
 year = 2020
 doi = "10.1109/DAC18072.2020.9218532"
+summary = "Describes pin access analysis as a stand-alone step before detailed routing: instances with the same master, orientation and track offset share one analysis, access points are generated per pin under the design rules, and a dynamic programme picks compatible access patterns for each row of cells. We use the unique-instance grouping, the access point and access pattern model and the cluster-level choice in `route.pin_access`. The coupling to one particular router is left out."
 
 [fastpass24]
 authors = ["Fangzhou Wang", "Jinwei Liu", "Wing Ho Lau", "Haocheng Li", "Evangeline F. Y. Young"]
@@ -2394,6 +2504,7 @@ volume = "43(5)"
 pages = "1566-1578"
 year = 2024
 doi = "10.1109/TCAD.2023.3346302"
+summary = "A pin access analysis that builds access points per pin on the shapes of its pins, checks pairs of points of nearby pins with their vias in place, and picks access patterns per cell by a dynamic program over the pins. The pin access query of `sc-route` follows its access point types, conflict graph, pattern search and the choice per cluster of cells in a row. Its routability enhancement flow around the analysis is not used."
 
 [pacdr23]
 authors = ["Yun-Jhe Jiang", "Shao-Yun Fang"]
@@ -2401,6 +2512,7 @@ title = "Pin Access-Oriented Concurrent Detailed Routing"
 venue = "ISPD 2023"
 year = 2023
 doi = "10.1145/3569052.3571875"
+summary = "Routes the pins of a region together after track assignment with an integer linear programme, so no access point is fixed per pin and no net order is needed, after a step that trims and adds helper metal. The pin access query of the detailed router chooses points per pin and patterns per cluster instead, and does not follow this formulation because it needs an external solver."
 
 [ozdal09]
 authors = ["Muhammet Mustafa Ozdal"]
@@ -2410,6 +2522,7 @@ volume = "28(3)"
 pages = "340-349"
 year = 2009
 doi = "10.1109/TCAD.2009.2013274"
+summary = "Escape routing of the nets around dense pin clusters: an optimal polynomial algorithm for uniform tracks, then a multicommodity-flow model with Lagrangian relaxation for arbitrary track structures, aimed at fewer nets that need rip-up and reroute. The detailed-routing design page names it among the papers read for pin access and does not follow it: pin access is solved there by the access points of each pin and a SAT solver per component."
 
 [drcu19]
 authors = [
@@ -2434,6 +2547,7 @@ volume = "39(9)"
 pages = "1902-1915"
 year = 2020
 doi = "10.1109/TCAD.2019.2927542"
+summary = "Routes each clip on a sparse grid graph that keeps only the track crossings and the pin access points, and searches paths that capture the least area, with design rules built into the path costs. Detailed routing takes the sparse track graph with off-track access points, one graph per clip shared by its nets, and the stepwise path costs. The rip-up and reroute schedule of the paper is replaced by our negotiation loop."
 
 [drcu2-19]
 authors = [
@@ -2448,6 +2562,7 @@ venue = "ICCAD 2019"
 pages = "1-7"
 year = 2019
 doi = "10.1109/ICCAD45719.2019.8942074"
+summary = "A detailed router that keeps design rules correct during the search and treats hard-to-reach pins with extra access points, including off-track vias on upper layers. We take its handling of length-dependent spacing, end-of-line and corner spacing as the rule set a track-grid maze router must price, and its per-via choice among several vias as a reference for the via choice of the detailed router. Its ISPD 2019 scores serve as a yardstick in the routing benchmarks; we do not follow its pin access scheme in place of our own access point sets."
 
 [ta02]
 authors = ["Shabbir Batterywala", "Narendra Shenoy", "William Nicholls", "Hai Zhou"]
@@ -2456,6 +2571,7 @@ venue = "ICCAD 2002"
 pages = "59-66"
 year = 2002
 doi = "10.1109/ICCAD.2002.1167514"
+summary = "Puts track assignment between global and detailed routing: the segments of the global routes in one panel are assigned to tracks by a greedy ordering with costs for overlap and for straightness, so that the detailed router starts from mostly straight wires. We take the stage and its panel-wise greedy as the form of our track assignment, with cost terms that can be ramped as the extension points describe."
 
 # Clock tree synthesis
 
@@ -2525,6 +2641,7 @@ volume = "3(3)"
 pages = "341-388"
 year = 1998
 doi = "10.1145/293625.293628"
+summary = "Extends deferred-merge embedding from exact zero skew to a given skew bound by replacing the merging segment with a merging region, and gives ways to choose the merge points inside the region and to build the topology while merging. SiliconCraft cites it for the optional skew target per group in clock tree synthesis, where a bound trades skew for wire. The default is zero skew, and its merges use Manhattan arcs, a simplification of the polygon regions of the paper."
 
 [tsao02]
 authors = ["Chung-Wen Albert Tsao", "Cheng-Kok Koh"]
@@ -2542,6 +2659,7 @@ venue = "Proc. European Design and Test Conference (ED&TC) 1996"
 pages = "230-236"
 year = 1996
 doi = "10.1109/EDTC.1996.494154"
+summary = "Builds a zero-skew clock tree and its buffers in one step instead of adding buffers after the routing: nodes merge pairwise by smallest delay, the places allowed for a merge grow from diagonal segments to blocks, and non-overlapping buffer places come from a shortest-path problem. The DME builder of `sc-cts` takes the buffers per merge, so that both sides of a merge sit on the same buffer level, and the tuning step takes the delay range that a pad may use below a gate input. The Bellman-Ford placement of buffers is left out."
 
 [tellez97]
 authors = ["Gustavo E. Tellez", "Majid Sarrafzadeh"]
@@ -2588,6 +2706,7 @@ venue = "DATE 2010"
 pages = "1468-1473"
 year = 2010
 doi = "10.1109/DATE.2010.5457043"
+summary = "A flow for SPICE-accurate clock tree optimisation: a zero-skew or bounded-skew tree with obstacle avoidance, then buffer and wire tuning in a fixed order, steered by slow-down and speed-up slack, and a correction of sink polarity. SiliconCraft takes the tuning order (sizing first, top down, the timer as the judge) for the refinement step of clock tree synthesis, and the flow as the published method behind its tree building and benchmark use. The accurate delay models of the paper are replaced by the timer of the platform."
 
 [lkm10]
 authors = ["Dong-Jin Lee", "Myung-Chul Kim", "Igor L. Markov"]
@@ -2596,6 +2715,7 @@ venue = "ICCAD 2010"
 pages = "444-451"
 year = 2010
 doi = "10.1109/ICCAD.2010.5653738"
+summary = "A tuning flow for low-power clock trees with tight skew under process variation: a time budget per stage of the tree, then buffer and wire sizing and other moves that meet the budget, run in a fixed order and checked with accurate timing. SiliconCraft follows its pass order in the refinement step of clock tree synthesis (sizing first, then top down), with its own timer as the judge. The variation model for skew and the contest-specific cost terms are left out."
 
 [han20]
 authors = ["Kwangsoo Han", "Andrew B. Kahng", "Jiajia Li"]
@@ -2605,6 +2725,7 @@ volume = "39(2)"
 pages = "478-491"
 year = 2020
 doi = "10.1109/TCAD.2018.2889756"
+summary = "Describes a generalised H-tree, a balanced tree with a different branching factor at each level, and finds the best branching factors and buffer sizes per level by dynamic programming to trade clock power, skew and latency. SiliconCraft takes the level-by-level construction for its default tree builder in clock tree synthesis: sinks are clustered level by level under electrical limits, and the generalised H-tree stays an option for large uniform designs. The dynamic programme over branching factors is not the part that drives the default builder."
 
 [icts24]
 authors = ["Weiguo Li", "Zhipeng Huang", "Bei Yu", "Wenxing Zhu", "Xingquan Li"]
@@ -2613,6 +2734,7 @@ venue = "DAC 2024"
 pages = "1-6"
 year = 2024
 doi = "10.1145/3649329.3658243"
+summary = "Introduces the skew-latency-load tree, which joins a bounded-skew tree with a Steiner shallow-light tree to get lower latency and load capacitance under a skew bound, and builds a hierarchical flow from it with partitioning and buffer optimisation. It is the recent published example of recursive clustering for the top and middle of the tree. We list it as an option beside level clustering and bounded-skew DME; the builders do not use its tree construction."
 
 [restle01]
 authors = ["Phillip J. Restle", "et al."]
@@ -2722,6 +2844,7 @@ venue = "ICCAD 2003"
 pages = "232-239"
 year = 2003
 doi = "10.1109/ICCAD.2003.159695"
+summary = "Computes a clock schedule first, from the register timing graph as a cycle-ratio problem, then turns it into arrival-time intervals per sink and builds the tree to those intervals, saving power where slack is positive. It gives the order we follow: `cts.schedule` before the build, offsets as builder input, and a graph method for the schedule instead of a general solver. Alternating data-path moves and latency moves on the same slack is taken from it for the optimisation steps after CTS."
 
 [ewetz15]
 authors = ["Rickard Ewetz", "Shankarshana Janarthanan", "Cheng-Kok Koh"]
@@ -2738,6 +2861,7 @@ venue = "ISPD 2017"
 pages = "67-74"
 year = 2017
 doi = "10.1145/3036669.3036671"
+summary = "Compares building a clock tree to static per-sink arrival-time windows with building it to pairwise skew constraints that must be updated as the tree grows. Fixed windows are cheap to evaluate, so many topologies can be tried, and the windows are respecified during construction to recover some of the lost margin. We take the form of the input: a tree is built to per-sink target offsets, which `cts.schedule` writes and `cts.build` and `cts.refine` read. The topology search and the respecification of windows are left out."
 
 [ewetz18]
 authors = ["Rickard Ewetz", "Cheng-Kok Koh"]
@@ -2747,6 +2871,7 @@ volume = "38(6)"
 pages = "1161-1174"
 year = 2019
 doi = "10.1109/TCAD.2018.2834437"
+summary = "Extends arrival-time-constrained tree construction with minimum and maximum delay offsets per subtree, so two subtrees join in constant time and many routing topologies, buffer trees, sizes and stem lengths can be explored. A slack graph respecifies the constraints during the build and brings in any timing model. We take the stem of a buffer: wire under a driver that only its branch owns, with the feasible place of the buffer grown by it, as in the buffered gated trees of `cts.build`. The slack graph and the search over topologies are not used."
 
 [roy14]
 authors = ["Subhendu Roy", "Pavlos M. Mattheakis", "Laurent Masse-Navette", "David Z. Pan"]
@@ -2755,6 +2880,7 @@ venue = "ISPD 2014"
 pages = "69-76"
 year = 2014
 doi = "10.1145/2560519.2560524"
+summary = "Changes an already built and routed clock tree in small steps to close timing in several corners and modes together, using the data-path slack of each scenario to decide the moves. We take the idea that cost and decisions are the worst over scenarios, which is why the builder, cost and scheduler traits carry per-scenario delay vectors. The resynthesis moves themselves are not implemented."
 
 [uitimer14]
 authors = ["Tsung-Wei Huang", "Pei-Ci Wu", "Martin D. F. Wong"]
@@ -2771,6 +2897,7 @@ venue = "ISPD 2009"
 pages = "149-150"
 year = 2009
 doi = "10.1145/1514932.1514965"
+summary = "Slides of the first clock network synthesis contest: a SPICE-checked score, the range of arrival times over two supply voltages, under a slew limit and a capacitance budget, with obstacles where buffers cannot sit. They give the benchmark properties (91 to 330 sinks, two inverter sizes, two wire types) and the lessons drawn for the next contest. SiliconCraft uses the published scoring definitions and benchmark form to judge clock trees, and the lessons explain why the next contest used a skew target and power as the score."
 
 [ispd10cts]
 authors = ["C. N. Sze"]
@@ -2779,6 +2906,7 @@ venue = "ISPD 2010"
 pages = "143"
 year = 2010
 doi = "10.1145/1735023.1735058"
+summary = "Slides of the second clock network synthesis contest, which moves to real microprocessor clock benchmarks with more than a thousand sinks, a local skew target in the single-digit picoseconds, Monte Carlo style variation of supply voltage and wire width, and total power as the score. SiliconCraft takes its scoring and constraint definitions as the published yardstick for clock tree synthesis and for its refinement step. The contest evaluator itself is not part of the repository."
 
 [lillis96]
 authors = ["J. Lillis", "Chung-Kuan Cheng", "T.-T. Y. Lin"]
@@ -2836,6 +2964,7 @@ venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and S
 pages = "2009-2022"
 year = 2007
 doi = "10.1109/TCAD.2007.906477"
+summary = "Solves buffer insertion on a tree under slew limits with the least buffer cost, using a dynamic program with pruning of dominated solutions and a faster variant. The buffer builder of the optimiser takes the dynamic program over a Steiner tree with a slew constraint and a minimum-cost objective. The speed-up variants are not used."
 
 [alpert06]
 authors = ["Charles J. Alpert", "Jiang Hu", "Sachin S. Sapatnekar", "C. N. Sze"]
@@ -2844,6 +2973,7 @@ venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and S
 pages = "1140-1146"
 year = 2006
 doi = "10.1109/TCAD.2005.855889"
+summary = "Gives closed-form estimates of the delay of a buffered long wire: the best buffer spacing and the delay per unit length for one buffer type, with the error against a full dynamic program for two-pin and multi-sink nets. The buffered net model of the timer uses these forms and compares its own error with the published points. Its assumptions on uniform wires and a single ideal buffer are replaced by library buffers and measured slews."
 
 [li08]
 authors = [
@@ -2859,6 +2989,7 @@ venue = "International Symposium on Physical Design (ISPD 2008)"
 pages = "71-77"
 year = 2008
 doi = "10.1145/1353629.1353648"
+summary = "Interconnect synthesis that combines buffer insertion, wire sizing and layer assignment in one fast flow, and notes that closed-form buffering results are only estimates once input slew and buffer intrinsic delay count. The buffered-net model of `sc-buffer`, which lets the timer time a net as if it were optimally buffered, uses this to take its numbers from the stage calculation and not from the closed forms. The layer assignment and wire sizing steps are not used."
 
 [spro22]
 title = "SPRoute 2.0: A detailed-routability-driven deterministic parallel global router with soft capacity"
@@ -2866,6 +2997,7 @@ authors = ["J. He", "U. Agarwal", "Y. Yang", "R. Manohar", "K. Pingali"]
 venue = "ASP-DAC"
 year = 2022
 pages = "586-591"
+summary = "Two ideas for global routing. The soft capacity reserves a share of the tracks of a GCell for detailed routing by pin density and RUDY wire density. Nets are dealt into batches that are maze-routed together on frozen usage, with a scheduler against load imbalance, so the result is the same at any thread count even when nets overlap. We take the bulk batches as the way to route large overlapping nets in parallel; the random edge choice and the thread-count batch size are left out."
 
 [nctugr10]
 title = "Multi-Threaded Collision-Aware Global Routing with Bounded-Length Maze Routing"
@@ -2873,6 +3005,7 @@ authors = ["Wen-Hao Liu", "Wei-Chun Kao", "Yih-Lang Li", "Kai-Yuan Chao"]
 venue = "DAC"
 year = 2010
 pages = "200-205"
+summary = "A global router whose maze search is bounded in length, so a connection is searched only in the area that can hold a path of limited length, plus a task-based multi-threaded version that avoids collisions between nets. The global router uses the same idea to bound each search of a connection by the box of its start and its aim grown by a margin. The collision-aware threading is not followed."
 
 [tempia23]
 authors = ["Alessandro Tempia Calvino", "Giovanni De Micheli"]
@@ -2880,6 +3013,7 @@ title = "Technology Mapping Using Multi-Output Library Cells"
 venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 2023)"
 year = 2023
 doi = "10.1109/ICCAD57390.2023.10323999"
+summary = "Maps the whole network onto a library that has multi-output cells such as full and half adders: such cells are detected in the library, matched by a fast Boolean procedure and chosen in the same cover as single-output cells, so no incremental remapping steps are needed. The mapper takes the idea for `map.multi_output`: the extra small cuts and the pairing of roots that let the area cover use adder cells."
 
 [thakur96]
 uncited = true
@@ -2935,6 +3069,7 @@ title = "Re2MaP: Macro Placement by Recursively Prototyping and Packing Tree-bas
 url = "https://arxiv.org/abs/2511.08054v1"
 year = 2025
 note = "arXiv 2511.08054v1, 11 Nov 2025."
+summary = "Places macros in rounds: a mixed-size placement gives a prototype, the macros are moved towards it, and each corner of the region keeps its macros in a packing tree that is relocated by search. The macro placer `re2map` follows this shape: prototype, move, pack and relocate. We leave out its learning-based parts and its benchmark setup."
 
 [remap-dac25]
 authors = [
@@ -2951,6 +3086,7 @@ title = "ReMaP: Macro Placement by Recursively Prototyping and Periphery-Guided 
 venue = "62nd ACM/IEEE Design Automation Conference (DAC)"
 year = 2025
 doi = "10.1109/DAC63849.2025.11132944"
+summary = "A macro placer that prototypes a mixed-size placement, moves the macros onto an ellipse near the periphery with an angle-based analytical step, packs part of them into the corners, fixes them and repeats until all macros are placed. It is the conference version of the method that our `re2map` macro placer follows, and we take the recursive prototype and periphery relocation loop from it. The parameter auto-tuning is left out."
 
 [chang-btree]
 authors = ["Yun-Chih Chang", "Yao-Wen Chang", "Guang-Ming Wu", "Shu-Wei Wu"]
@@ -2959,6 +3095,7 @@ venue = "Design Automation Conference (DAC)"
 year = 2000
 pages = "458-463"
 doi = "10.1145/337292.337541"
+summary = "Represents a non-slicing floorplan as an ordered binary tree, so that a packing follows from the tree in linear time and every move on the tree gives a valid packing. The macro placer keeps one such tree at each corner of the region: the root sits in the corner, a left child beside its parent and a right child above it, with the vertical position from a contour. The simulated-annealing schedule of the paper is not taken."
 
 [re2map-code]
 title = "Re2MaP, the code of the paper"
@@ -2991,6 +3128,7 @@ volume = "27(12)"
 pages = "2156-2168"
 year = 2008
 doi = "10.1109/TCAD.2008.2006155"
+summary = "An incremental physical synthesis step that rips up several gates, replaces them together under a linear timing model and keeps the move only if timing improves. We take its rule that an incremental optimiser must not worsen the timing it started from, which the sizing and buffering passes use to accept or take back a round after placement; the linear model and the latch placement are left out."
 
 [rfc8878]
 authors = ["Y. Collet", "M. Kucherawy"]
@@ -3283,6 +3421,7 @@ venue = "IEEE Std 1497-2001"
 publisher = "IEEE"
 year = 2001
 note = "ISBN 0-7381-3074-5 (print), 0-7381-3075-3 (PDF). Approved 5 December 2001, published 14 December 2001."
+summary = "The reference of the Standard Delay Format. The SDF writer takes from it the layout of the file, the `min:typ:max` triple of a value, the delay and timing-check entries, and the escape of hierarchy dividers and brackets in names. The writer produces SDF 3.0 for back-annotation of a gate-level simulation."
 
 [ritirc17]
 authors = ["Daniela Ritirc", "Armin Biere", "Manuel Kauers"]
@@ -3441,6 +3580,7 @@ title = "ISPD 2015 Benchmarks with Fence Regions and Routing Blockages for Detai
 venue = "ISPD 2015"
 year = 2015
 doi = "10.1145/2717764.2723572"
+summary = "Describes a placement benchmark suite with fence regions, density limits and routing blockages, and scores placements by detailed routing results instead of global-routing overflow alone. We take its point that global-route overflow is a weak judge of routability, which is how the placement quality page grades a placement. The benchmark designs and the contest scoring formula are not used."
 
 [cocke70]
 authors = ["John Cocke"]
@@ -3587,6 +3727,7 @@ note = "MIT OR Apache-2.0; nextest-rs organization; the last release is 2025-09-
 authors = ["Jason Cong", "Guojie Luo", "Kalliopi Tsota", "Bingjun Xiao"]
 title = "Optimizing Routability in Large-Scale Mixed-Size Placement"
 year = 2013
+summary = "A routability-driven mixed-size placer that blocks narrow channels between fixed macros by inflating the macros, adds dummy cells where fixed density is low, and inflates cells in tangled logic before placement to lower the highest pin density. We read it for the pin-density rule of the inflation in `place.global` and for the idea of acting on congestion before it is measured; the macro channel and dummy cell steps are left out."
 
 [yosys-shiftx]
 title = "The cell $shiftx of the internal cell library (techlibs/common/simlib.v)"
@@ -3692,6 +3833,7 @@ venue = "arXiv:2408.06935"
 year = 2024
 url = "https://arxiv.org/abs/2408.06935"
 note = "Comments of the arXiv page: In proceeding of ICCAD 2024."
+summary = "Optimises multipliers and multiply-accumulators together: an optimal compressor tree, an integer linear programme for the stage assignment and wiring of the compressors, and a final adder tuned to the non-uniform arrival profile of the tree. It is a published result for the arithmetic regions of the datapath catalogue and is listed as a reference row of the arithmetic bench; no engine reads it and its programme is not built."
 
 
 [bsimcmg-111]
@@ -3726,3 +3868,969 @@ title = "Fast Prefix Adders for Non-Uniform Input Arrival Times"
 venue = "arXiv:1411.2917"
 year = 2014
 url = "https://arxiv.org/abs/1411.2917"
+
+# Held papers that no page cites yet
+
+[pixley92]
+authors = ["Carl Pixley"]
+title = "A Theory and Implementation of Sequential Hardware Equivalence"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems, vol. 11, no. 12"
+year = 1992
+doi = "10.1109/43.180261"
+summary = "Gives a theory of equivalence between two gate-level designs that have no known reset state: states are equivalent when they give the same outputs for all inputs, and designs are equivalent when every state of one is equivalent to some state of the other (alignability), with BDD algorithms to decide it. It is the background for the paired start of the sign-off check, where every start of the implementation must have some start of gold with equal outputs."
+uncited = true
+
+[blelloch-greedy-mis-spaa12]
+authors = ["Guy E. Blelloch", "Jeremy T. Fineman", "Julian Shun"]
+title = "Greedy Sequential Maximal Independent Set and Matching are Parallel on Average"
+venue = "ACM Symposium on Parallelism in Algorithms and Architectures (SPAA 2012)"
+year = 2012
+url = "https://arxiv.org/abs/1202.3205"
+summary = "Shows that for a random order the dependence chains of the greedy sequential maximal independent set and maximal matching are short, so the iterates can run in parallel rounds and still give the exact sequential result. It is relevant to any pass that must give the result of a fixed sequential order at any thread count, such as conflict-free selection of non-overlapping moves."
+uncited = true
+
+[costamagna25]
+authors = [
+  "Andrea Costamagna",
+  "Alessandro Tempia Calvino",
+  "Alan Mishchenko",
+  "Giovanni De Micheli",
+]
+title = "Area-Oriented Resubstitution for Networks of Look-Up Tables"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+year = 2025
+summary = "Finds substitutions in a network of look-up tables by comparing simulated signatures of the nodes, so the candidate set is large and a substitution may add more than one node. SAT is used only to confirm a chosen candidate. It is relevant to the resubstitution pass of the Bit IR optimiser, as a way to widen the candidates beyond one added node while keeping SAT calls few, and to area recovery by collapsing to LUTs, restructuring and mapping back."
+uncited = true
+
+[lee20]
+authors = [
+  "Siang-Yun Lee",
+  "Heinz Riener",
+  "Alan Mishchenko",
+  "Robert K. Brayton",
+  "Giovanni De Micheli",
+]
+title = "Simulation-Guided Boolean Resubstitution"
+venue = "International Workshop on Logic and Synthesis (IWLS 2020)"
+year = 2020
+summary = "Shows how to build simulation patterns that separate the nodes of a network well, so most wrong resubstitution candidates are rejected by comparing bit-vectors and only the survivors go to a SAT check. It is the base of the simulation-driven resubstitution of the mockturtle library. It is relevant to the resubstitution pass of the Bit IR optimiser and to its self-check, where the same pattern generation lowers the number of SAT calls."
+uncited = true
+
+[tempia26]
+authors = [
+  "Alessandro Tempia Calvino",
+  "Anubhaw Xess",
+  "Anika Prasad",
+  "Jacob Minz",
+  "Eleonora Testa",
+  "Walter Lau Neto",
+  "Alan Mishchenko",
+  "Giovanni De Micheli",
+  "Patrick Vuillod",
+  "Luca Amaru",
+]
+title = "Shared Logic Unleashed: Multiple-Node Boolean Optimization for Next-Gen Synthesis"
+venue = "ACM/IEEE Design Automation Conference (DAC 2026)"
+year = 2026
+doi = "10.1145/3770743.3804422"
+summary = "Extends Boolean resubstitution from one node to several nodes at once: shared logic of a window is removed and resynthesised together, with don't-care conditions, on nodes and on edges. It is relevant to the resubstitution and refactoring passes of the Bit IR optimiser, which change one root at a time, and to area recovery after mapping."
+uncited = true
+
+[hancarlson87]
+authors = ["Tackdon Han", "David A. Carlson"]
+title = "Fast Area-Efficient VLSI Adders"
+venue = "IEEE Symposium on Computer Arithmetic (ARITH 1987)"
+year = 1987
+summary = "Shows how to trade area against delay in a prefix adder: the carries of only the odd positions come from a Kogge-Stone network and the even ones follow with one extra level. The result is a sparse prefix network with one level more than the minimum and about half the wiring. The prefix graph generator of the datapath catalogue (sc-synth, prefix.rs) builds this network as the sparseness-2 case of a sparse tree, and the arithmetic bench measures it against the other adder architectures."
+uncited = true
+
+[heldspirkl17]
+authors = ["Stephan Held", "Sophie Theresa Spirkl"]
+title = "Fast Prefix Adders for Non-Uniform Input Arrival Times"
+venue = "Algorithmica"
+volume = "78"
+year = 2017
+doi = "10.1007/s00453-015-0067-x"
+url = "https://arxiv.org/abs/1411.2917"
+summary = "Builds carry circuits for inputs that arrive at different times and counts delay in the logic gates of the final circuit, not in prefix nodes. It proves a lower bound for a carry bit and gives a construction within a small constant of it, from which a small fast adder follows. It is relevant to the final adder of a counter tree, whose input bits arrive in a profile set by the tree, and to choosing a prefix graph from arrival times."
+uncited = true
+
+[knowles01]
+authors = ["Simon Knowles"]
+title = "A Family of Adders"
+venue = "IEEE Symposium on Computer Arithmetic (ARITH 2001)"
+year = 2001
+summary = "Shows that Kogge-Stone and Ladner-Fischer are the end cases of a family of prefix adders that all have the minimum number of levels and differ in wiring against fanout. The members between them give a better mix of speed and area than either end. The prefix graph generator of the datapath catalogue (sc-synth, prefix.rs) builds the family on the edge of its taxonomy with the minimum level count, and the arithmetic bench measures its members."
+uncited = true
+
+[ladnerfischer80]
+authors = ["Richard E. Ladner", "Michael J. Fischer"]
+title = "Parallel Prefix Computation"
+venue = "Journal of the ACM"
+volume = "27(4)"
+pages = "831-838"
+year = 1980
+doi = "10.1145/322217.322232"
+summary = "Gives a recursive construction of prefix circuits with depth ceil(log2 n) and size linear in n, and a family that trades extra depth for smaller size and lower fanout. Applied to a sequential adder it gives a carry-lookahead adder of logarithmic depth. The prefix graph generator of the datapath catalogue (sc-synth, prefix.rs) builds the Ladner-Fischer family on the edge of its taxonomy where the level count is free."
+uncited = true
+
+[martel95]
+authors = ["Charles Martel", "Vojin Oklobdzija", "R. Ravi", "Paul F. Stelling"]
+title = "Design Strategies for Optimal Multiplier Circuits"
+venue = "IEEE Symposium on Computer Arithmetic (ARITH 1995)"
+pages = "42-49"
+year = 1995
+summary = "Conference version of the analysis of the Three Dimensional Method for partial product reduction trees: it characterises optimal trees, gives a linear-time algorithm for the fastest sum of a set of bits, and proves lower bounds on multiplier delay. The counter tree planner of sc-synth (tdm.rs) cites the journal version, [stelling98], for the same method."
+uncited = true
+
+[chatterjee06]
+authors = [
+  "Satrajit Chatterjee",
+  "Alan Mishchenko",
+  "Robert K. Brayton",
+  "Xinning Wang",
+  "Timothy Kam",
+]
+title = "Reducing Structural Bias in Technology Mapping"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+volume = "25(12)"
+year = 2006
+doi = "10.1109/TCAD.2006.882484"
+summary = "Shows that a mapper that works on one fixed subject graph inherits its structure, and cuts this bias in two ways: several equivalent networks from earlier synthesis steps are merged into one network with structural choices, and library cells are combined into supergates so that matching is less local. Cut-based Boolean matching extends to such networks directly. It is the journal version of the earlier conference paper and is relevant to the cut enumeration and cell matching of the technology mapper, which currently covers one subject graph without choices."
+uncited = true
+
+[coudert97]
+authors = ["Olivier Coudert"]
+title = "Gate Sizing for Constrained Delay/Power/Area Optimization"
+venue = "IEEE Transactions on Very Large Scale Integration (VLSI) Systems"
+volume = "5(4)"
+pages = "465-472"
+year = 1997
+summary = "Describes a gate sizing algorithm that picks a library cell per node of a mapped netlist to reduce power or area under a delay constraint (or the reverse), with discrete choices from the library and a cost model that is cheap enough for large circuits. It is relevant to the sizing moves of post-map timing and area optimisation, where a cell is swapped for another drive strength on the critical region."
+uncited = true
+
+[jang08]
+authors = ["Stephen Jang", "Billy Chan", "Kevin Chung", "Alan Mishchenko"]
+title = "WireMap: FPGA Technology Mapping for Improved Routability"
+venue = "ACM/SIGDA International Symposium on Field Programmable Gate Arrays (FPGA 2008)"
+year = 2008
+summary = "Adds an edge-flow term to the area recovery of a cut-based LUT mapper, so that the number of pin-to-pin connections falls while LUT count and depth stay the same, and routed wire length and channel width fall with it. It is relevant to the LUT objective of the cover engine (`map/lut.rs`), where area flow is the area measure, and to any cover that should also count connections."
+uncited = true
+
+[karandikar08]
+authors = ["Shrirang K. Karandikar", "Sachin S. Sapatnekar"]
+title = "Technology Mapping Using Logical Effort for Solving the Load-Distribution Problem"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+volume = "27(1)"
+year = 2008
+doi = "10.1109/TCAD.2007.907067"
+summary = "Observes that the best match for a gate depends on the load it drives, which is unknown during matching, and that this breaks down at nodes with several fanouts that need different sizes. It maps with logical effort and sizes each branch of a multi-fanout node by its criticality. It is relevant to the choice of drive strength during delay mapping and to the load-dependent delay of the cover objectives."
+uncited = true
+
+[kutzschebauch02]
+authors = ["Thomas Kutzschebauch", "Leon Stok"]
+title = "Layout Driven Decomposition with Congestion Consideration"
+year = 2002
+summary = "Extracts common subexpressions during logic synthesis using placement positions, so that shared logic is chosen with wire length and congestion in mind, and it also uses the dependencies between cube divisors. It is relevant to any restructuring or decomposition step that should know where cells sit, such as a placement-aware step of logic optimisation."
+uncited = true
+
+[lehman97]
+authors = ["Eric Lehman", "Yosinori Watanabe", "Joel Grodstein", "Heather Harkness"]
+title = "Logic Decomposition During Technology Mapping"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+volume = "16(8)"
+pages = "813-834"
+year = 1997
+summary = "Encodes many decompositions of a circuit in one graph and extends it by local rewrites while mapping, so the tree mapper finds the best cover over all structures that algebraic decomposition can reach, at a cost that grows with the graph and not with the number of structures. It is an early form of mapping with structural choices and is relevant to the same problem: the cover should not depend on the subject graph it is given."
+uncited = true
+
+[liu05]
+authors = ["Qinghua Liu", "Malgorzata Marek-Sadowska"]
+title = "Wire Length Prediction-based Technology Mapping and Fanout Optimization"
+venue = "International Symposium on Physical Design (ISPD 2005)"
+year = 2005
+summary = "Predicts wire length before layout and adds it to the cost of technology mapping and of fanout optimisation, which lowers average and peak congestion and gives a small timing gain. It is relevant to a wire-aware cover objective, where the load of a net depends on a predicted length and not only on pin capacitances."
+uncited = true
+
+[pandini02]
+authors = ["Davide Pandini", "Lawrence T. Pileggi", "Andrzej J. Strojwas"]
+title = "Congestion-Aware Logic Synthesis"
+venue = "Design, Automation and Test in Europe Conference and Exhibition (DATE 2002)"
+year = 2002
+summary = "Adds a congestion estimate to the cost function of technology mapping, with a weight that trades area against estimated wiring demand, so that mapped logic is easier to route. It is the conference version of the later journal paper and is relevant to a wire-aware cover objective in the mapper."
+uncited = true
+
+[pandini03]
+authors = ["Davide Pandini", "Lawrence T. Pileggi", "Andrzej J. Strojwas"]
+title = "Global and Local Congestion Optimization in Technology Mapping"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+volume = "22(4)"
+pages = "498-505"
+year = 2003
+doi = "10.1109/TCAD.2003.809646"
+summary = "Argues that congestion cannot be predicted well before layout, so a single congestion weight in the mapping cost is not enough. It maps with one global weight, then unmaps and remaps only the regions that are congested after placement. It is relevant to local, placement-driven remapping of a mapped netlist, as against one top-down mapping."
+uncited = true
+
+[pedram91]
+authors = ["Massoud Pedram", "Narasimha Bhat"]
+title = "Layout Driven Technology Mapping"
+venue = "Design Automation Conference (DAC 1991)"
+year = 1991
+summary = "Presents a mapper that estimates the wire area and wire delay of each match from a global placement of the Boolean network, updated as mapping proceeds, while keeping the dynamic programming of tree mapping. It is relevant to placement-aware mapping, where the load seen by a cell depends on where its sinks are."
+uncited = true
+
+[shelar06]
+authors = ["Rupesh S. Shelar", "Prashant Saxena", "Sachin S. Sapatnekar"]
+title = "Technology Mapping Algorithm Targeting Routing Congestion Under Delay Constraints"
+venue = "IEEE TCAD"
+volume = "25(4)"
+year = 2006
+doi = "10.1109/TCAD.2006.870078"
+summary = "A cut-based mapper that scores every match by the routing congestion its wires would add, using a probabilistic congestion map per match, and then picks the cover with least congestion inside the slack that the delay-optimal cover leaves. It shows how slack can bound a secondary objective during covering without losing delay. It is relevant to a mapper that takes placement positions and congestion as a cost next to area and delay."
+uncited = true
+
+[korte07]
+authors = ["Bernhard Korte", "Dieter Rautenbach", "Jens Vygen"]
+title = "BonnTools: Mathematical Innovation for Layout and Timing Closure of Systems on a Chip"
+venue = "Proceedings of the IEEE"
+volume = "95(3)"
+pages = "555-572"
+year = 2007
+summary = "An overview of the combinatorial and convex methods behind one production flow for flat designs of millions of movable objects: placement, timing optimisation by gate sizing and buffering, clock scheduling with tree construction, and routing. It is the survey to read for how these steps fit together on a flat design and for the delay-budget view of sizing. It is relevant to the design of the optimisation passes (sizing, buffering) and to the clock schedule and tree builder in CTS."
+uncited = true
+
+[chen97-gate-wire-sizing]
+authors = ["Chung-Ping Chen", "Chris C. N. Chu", "D. F. Wong"]
+title = "Fast and Exact Simultaneous Gate and Wire Sizing by Lagrangian Relaxation"
+venue = "Technical report, Department of Computer Sciences, University of Texas at Austin"
+year = 1997
+summary = "Gives the base form of Lagrangian relaxation for sizing under the Elmore delay model: timing constraints move into the objective with one multiplier per edge, and the problem then splits into one local sizing problem per gate or wire, solved in turn with a proof of convergence to the global optimum. The method is the root of the discrete sizers that followed it. It is relevant to sizing in the optimisation passes (the initial sizing and area recovery of the sizing design page), where the continuous form would need a discrete rounding step."
+uncited = true
+
+[flach14]
+authors = ["Guilherme Flach", "Tiago Reimann", "Gracieli Posser", "Marcelo Johann", "Ricardo Reis"]
+title = "Effective Method for Simultaneous Gate Sizing and Vth Assignment Using Lagrangian Relaxation"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+volume = "33(4)"
+pages = "546-557"
+year = 2014
+doi = "10.1109/TCAD.2014.2305847"
+summary = "A discrete sizer in three stages: a start without slew and load violations, a Lagrangian relaxation that picks the cell version of each gate for leakage under the timing constraints, and a recovery of the slack that is left, followed by a power-reduction step. It reports violation-free results on the whole contest benchmark set. It is relevant to leakage-driven sizing and threshold-voltage choice among the cell versions of a library, which the sizing passes do not do yet."
+uncited = true
+
+[held09]
+authors = ["Stephan Held"]
+title = "Gate Sizing for Large Cell-Based Designs"
+venue = "Design, Automation and Test in Europe (DATE) 2009"
+year = 2009
+summary = "Sizes a design with discrete cells by giving each driver pin a slew target and choosing the smallest cell that keeps it, so that the input slews of every stage are known while it sizes. The targets move along an estimate of the local slew gradient, and a local search closes the gap to a lower bound on the worst path delay. It is relevant to the initial sizing of the optimisation passes, which choose each driver's size in topological order against a target, and to sizing on designs of millions of cells."
+uncited = true
+
+[ispd14pl]
+authors = ["ISPD 2014 contest organisers"]
+title = "Detailed-Routing-Driven Placement Contest: Call for Participation"
+venue = "ACM International Symposium on Physical Design (ISPD) 2014"
+year = 2014
+url = "http://www.ispd.cc/contests/14/ispd2014_contest.html"
+summary = "The call for the 2014 contest that scores a placement by the quality of the detailed routing made from it. It lists the sources of poor routability at advanced nodes (pin access, routing-layer limits, spacing rules between cells, global and detailed routes that disagree) and fixes the benchmark form as LEF and DEF 5.7 files per design. It is relevant to the check of a placement by its routed result, and to the placement and detailed-routing steps that share that result."
+uncited = true
+
+[kao01]
+authors = ["William H. Kao", "Chi-Yuan Lo", "Mark Basel", "Raminderpal Singh"]
+title = "Parasitic Extraction: Current State of the Art and Future Trends"
+venue = "Proceedings of the IEEE"
+volume = "89(5)"
+pages = "729-739"
+year = 2001
+summary = "A survey of extraction of resistance, capacitance and inductance, from field solvers to the pattern-based 2.5-D methods used on full chips, and of what follows it: reduction of the RC network, delay calculation and crosstalk. It is background for the parasitics estimator of the timer, which builds Steiner trees, RC trees, pi models and Elmore delays, and for the comparison with external extraction in the CTS and routing checks."
+uncited = true
+
+[livramento13]
+authors = ["Vinicius S. Livramento", "Chrystian Guth", "Jose Luis Guntzel", "Marcelo O. Johann"]
+title = "Fast and Efficient Lagrangian Relaxation-Based Discrete Gate Sizing"
+venue = "Design, Automation and Test in Europe (DATE) 2013"
+year = 2013
+summary = "A Lagrangian relaxation for leakage minimisation that also carries the limits on input slew and output capacitance, with multipliers updated from timing information instead of by subgradient steps. The relaxed subproblem is solved by one greedy pass in topological order, and a short repair step removes the few slew and capacitance violations that remain. It is relevant to the discrete sizing of the optimisation passes, in particular to how the electrical limits enter the objective."
+uncited = true
+
+[schorr16]
+authors = ["Ulrike Elisabeth Schorr"]
+title = "Algorithms for Circuit Sizing in VLSI Design"
+venue = "Dissertation, Rheinische Friedrich-Wilhelms-Universitat Bonn"
+year = 2016
+summary = "A thesis on gate sizing and threshold-voltage choice: the delay and slew models, the convex continuous relaxation, the power-delay trade-off with its discrete algorithms, and three solution methods compared with one another (Lagrangian relaxation, multiplicative weights and min-max resource sharing). It also covers placement-density, slew and capacitance constraints. It is relevant to the sizing passes as the reference on how the formulations relate and when each converges."
+uncited = true
+
+[sharma18]
+authors = ["Ankur Sharma"]
+title = "Lagrangian relaxation-based multi-threaded discrete gate sizer"
+venue = "PhD dissertation, Iowa State University"
+year = 2018
+summary = "A thesis that makes Lagrangian-relaxation sizing run in parallel: two techniques that let threads solve the relaxed subproblem together, faster serial parts (timing update, multiplier update) and a fast greedy timing recovery, tested on the ISPD 2012 and 2013 sizing contests. It reports the speed-up at 8 threads against the share that cannot run in parallel, and extends the sizer to designs with resistive wires. It is relevant to parallel sizing, where the serial share of the timer bounds the gain."
+uncited = true
+
+[chakraborty10]
+authors = ["Ashutosh Chakraborty", "David Z. Pan"]
+title = "Skew Management of NBTI Impacted Gated Clock Trees"
+venue = "ACM International Symposium on Physical Design (ISPD) 2010"
+year = 2010
+summary = "Clock gating changes how long the buffers below a gate sit in the stress state, so their aging differs and the skew of a gated clock tree grows over time. The paper picks a NAND or NOR output stage for each clock-gating cell by an integer linear program, to keep that aging skew small. It is relevant to the choice of clock-gating cells in the clock gate hierarchy of CTS, as a reliability view of skew that the timer does not model."
+uncited = true
+
+[chakraborty13]
+authors = ["Ashutosh Chakraborty", "David Z. Pan"]
+title = "Skew Management of NBTI Impacted Gated Clock Trees"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+volume = "32(6)"
+pages = "918-927"
+year = 2013
+doi = "10.1109/TCAD.2012.2195002"
+summary = "The journal version of the work on aging skew in gated clock trees: the NAND or NOR output stage of each clock-gating cell is chosen by an integer linear program so that the aging of the buffers below the gates stays even. It adds a study of voltage and temperature variation, under which the gain is smaller but remains. It is relevant to the choice of clock-gating cells in the clock gate hierarchy of CTS, as a reliability view of skew that the timer does not model."
+uncited = true
+
+[chan14-nolo]
+authors = ["Tuck-Boon Chan", "Andrew B. Kahng", "Jiajia Li"]
+title = "NOLO: A No-Loop, Predictive Useful Skew Methodology for Improved Timing in IC Implementation"
+summary = "Shows that slacks after synthesis predict slacks after routing much better when useful skew is applied already at that point, and uses this to run the skew optimisation once after synthesis instead of looping through synthesis and placement. A second synthesis run in parallel recovers more timing without longer turnaround. It is relevant to the clock schedule: `cts.schedule` also writes target offsets from the slacks of the register graph before the tree is built, and the paper is evidence for scheduling early in one pass."
+uncited = true
+
+[khadka26]
+authors = ["Barsat Khadka", "Kawsher Roxy", "Md Rubel Ahmed"]
+title = "CTS-Bench: Benchmarking Graph Coarsening Trade-offs for GNNs in Clock Tree Synthesis"
+venue = "ML Bench 2026 Workshop, ASPLOS; arXiv:2602.19330"
+year = 2026
+url = "https://arxiv.org/abs/2602.19330"
+summary = "A benchmark of 4,860 converged designs on five architectures, with the gate-level graph and a clustered graph of each, used to predict clock skew with graph neural networks. Clustering the graph saves memory and training time but loses the structure of the clock distribution, and zero-shot skew prediction then fails. It is relevant only as a caution about learned skew estimates on coarsened netlists; the clock estimators here are analytic and use the timer."
+uncited = true
+
+[lee11-clock-network-thesis]
+authors = ["Dong Jin Lee"]
+title = "High-performance and Low-power Clock Network Synthesis in the Presence of Variation"
+venue = "PhD dissertation, University of Michigan"
+year = 2011
+summary = "The dissertation collects the tuning flow of the ISPD 2010 contest winner, the low-power clock trees for CPUs and clock-tree shaping during placement, with a survey of clock topologies and the contest metrics. It gives the full pass order and the reasons behind it (obstacle-avoiding tree, buffer insertion, then iterative sizing, wire sizing and snaking from the top down), which is the order that `cts.refine` follows. Where a published paper omits a step, the thesis is the longer source for the same method."
+uncited = true
+
+[jiang25-double-side-cts]
+authors = [
+  "Xun Jiang",
+  "Haoran Lu",
+  "Yuxuan Zhao",
+  "Jiarui Wang",
+  "Zizheng Guo",
+  "Heng Wu",
+  "Bei Yu",
+  "Sung Kyu Lim",
+  "Runsheng Wang",
+  "Ru Huang",
+  "Yibo Lin",
+]
+title = "A Systematic Approach for Multi-objective Double-side Clock Tree Synthesis"
+venue = "arXiv:2503.12512"
+year = 2025
+url = "https://arxiv.org/abs/2503.12512"
+summary = "Builds clock trees over front-side and back-side metal layers joined by nano through-silicon vias, with hierarchical clock routing, buffer and via insertion in one step and a final skew refinement, and compares latency, skew, wire length and cell counts with an open-source CTS. It is relevant to a technology with back-side metal and a placement-aware clock builder; the builders in `sc-cts` use front-side layers only."
+uncited = true
+
+[liu00-zero-skew-idme]
+authors = ["I-M. Liu", "T.-L. Chou", "A. Aziz", "D. F. Wong"]
+title = "Zero-Skew Clock Tree Construction by Simultaneous Routing, Wire Sizing and Buffer Insertion"
+venue = "ISPD 2000"
+year = 2000
+summary = "Extends deferred-merge embedding so that wire widths and buffer levels are variables of each merge, which turns merging segments into sets and keeps the tree zero-skew by construction, with pruning and sampling to bound the sets. It is relevant to a builder that sizes wires and places buffers during the merge, as the buffered merge of the DME builder does, instead of as a later step."
+uncited = true
+
+[lu22-gan-cts]
+authors = ["Yi-Chen Lu", "Jeehyun Lee", "Anthony Agnesina", "Kambiz Samadi", "Sung Kyu Lim"]
+title = "A Clock Tree Prediction and Optimization Framework Using Generative Adversarial Learning"
+venue = "IEEE TCAD"
+volume = "41(9)"
+year = 2022
+doi = "10.1109/TCAD.2021.3122109"
+summary = "Learns to predict the outcome of a CTS run (power, wire length, skew, success) from placement images and the CTS parameters, and uses a generative model to propose parameters that improve the target metrics. It is relevant to choosing build knobs from the placement without running every candidate. The tuning of `cts.build` does not use a learned model."
+uncited = true
+
+[uysal21-ocv-aware-cts]
+authors = ["Necati Uysal", "Rickard Ewetz"]
+title = "An OCV-Aware Clock Tree Synthesis Methodology"
+venue = "ICCAD 2021"
+year = 2021
+doi = "10.1109/ICCAD51958.2021.9643585"
+summary = "Predicts the effect of on-chip variation early, by building a virtual tree top down and refining it bottom up into a real tree, so the margins of each sink pair differ instead of being uniform, and keeps several top-level topologies until pruning. It is relevant to a builder and scheduler that must meet setup and hold with derates after CTS; the tree builders use no variation margins in their cost."
+uncited = true
+
+[roy14icsict]
+authors = ["Subhendu Roy", "Pavlos M. Mattheakis", "Laurent Masse-Navette", "David Z. Pan"]
+title = "Evolving Challenges and Techniques for Nanometer SoC Clock Network Synthesis"
+venue = "ICSICT 2014"
+year = 2014
+summary = "Surveys why clock network synthesis has moved from zero skew on one net to a problem with variation, many clocks and modes, and heavy clock gating, and summarises the clock tree resynthesis flow for several corners and modes. It is a short overview that is relevant to the scenarios and gated trees of the CTS design; the method is the one of the cited resynthesis paper."
+uncited = true
+
+[swiftcts26]
+authors = ["Barsat Khadka", "Kawsher Ahmed Roxy", "Md Rubel Ahmed"]
+title = "SwiftCTS: Fast Cross-Design Prediction and Pareto Optimization of Clock Tree Metrics via Few-Shot Calibration"
+venue = "arXiv:2606.11348"
+year = 2026
+url = "https://arxiv.org/abs/2606.11348"
+summary = "Predicts power, wire length and skew of a CTS run with gradient-boosted models on simple statistical features, scales the predictions to a new design with one or two reference runs, and searches the parameter space for Pareto-optimal settings, checked in an open-source flow. It is relevant to picking `cts.build` settings from a few real runs instead of a sweep; no model like it is used."
+uncited = true
+
+[tellez94]
+authors = ["Gustavo E. Tellez", "Majid Sarrafzadeh"]
+title = "Clock Period Constrained Minimal Buffer Insertion in Clock Trees"
+venue = "ICCAD 1994"
+year = 1994
+summary = "Gives a lower bound on the number of buffers a given clock tree needs for a target clock period, with a linear problem solved optimally in linear time, and extends it with a skew bound. It is the earlier form of the buffer count under slew and skew limits that the cited journal paper treats; it is relevant to the repeater step of `cts.refine` and to sizing the stages of a tree."
+uncited = true
+
+[uysal19-blu]
+authors = ["Necati Uysal", "Wen-Hao Liu", "Rickard Ewetz"]
+title = "Latency Constraint Guided Buffer Sizing and Layer Assignment for Clock Trees with Useful Skew"
+venue = "ASP-DAC 2019"
+year = 2019
+doi = "10.1145/3287624.3287681"
+summary = "Turns the delay adjustments wanted on a built useful-skew tree into latency constraints per sink, then sizes buffers and assigns metal layers with an extension of van Ginneken's dynamic program, with relaxed constraints to save power and tightened ones to gain timing. It is relevant to the tracking of per-sink targets in `cts.refine`, whose repeater step uses the same dynamic program with the latency below a net as its objective."
+uncited = true
+
+[vittal95]
+authors = ["Ashok Vittal", "Malgorzata Marek-Sadowska"]
+title = "Power Optimal Buffered Clock Tree Design"
+venue = "DAC 1995"
+year = 1995
+summary = "Formulates low-power clock design with rise-time limits when buffers may be inserted, shows that the plain H-tree is not optimal then and that the problem is NP-hard, and gives a greedy method that chooses topology and buffers together. It is relevant to the buffered level-by-level builder, where buffer count, wire and slew limits are traded against power."
+uncited = true
+
+[chan14-top-level-cto]
+authors = ["Tuck-Boon Chan", "Kwangsoo Han", "Andrew B. Kahng", "Jae-Gon Lee", "Siddhartha Nath"]
+title = "OCV-Aware Top-Level Clock Tree Optimization"
+venue = "GLSVLSI 2014"
+year = 2014
+summary = "Treats the part of a clock tree above the bottom-level buffered trees, with its clock gates, multiplexers and dividers, as one problem and solves the placement of those cells and the buffers between them as a linear program over slack, clock uncertainty from on-chip variation and wirelength. It is relevant to the gate policy of clock tree synthesis (cloning, merging and moving gates) and to balancing the shared top of several clocks, where long non-common paths cost uncertainty. SiliconCraft does not use the method yet."
+uncited = true
+
+[kahng94]
+authors = ["Andrew B. Kahng", "Chung-Wen Albert Tsao"]
+title = "Low-Cost Single-Layer Clock Trees With Exact Zero Elmore Delay Skew"
+summary = "Builds zero-skew trees under the Elmore model on one routing layer with no crossings, by delaying the detour wires that Elmore balancing needs for as long as possible so that they cost little wire. It is background for the zero-skew merges of the tree builder in clock tree synthesis, where a subtree that cannot be balanced at any point on the joining wire is balanced by lengthening wire. The planar topology is not used."
+uncited = true
+
+[lo14]
+authors = ["Shih-Chuan Lo", "Chih-Cheng Hsu", "Mark Po-Hung Lin"]
+title = "Power Optimization for Clock Network with Clock Gate Cloning and Flip-Flop Merging"
+venue = "ISPD 2014"
+year = 2014
+doi = "10.1145/2560519.2560520"
+summary = "Optimises clock power by cloning a clock gate and placing the copies inside the bounding boxes of the flip-flops they drive, together with merging flip-flops into multi-bit cells, instead of treating the two steps apart. It is relevant to the clone, merge and move choices of the gate policy of clock tree synthesis, which trade clock capacitance against enable slack. SiliconCraft does not use the method yet."
+uncited = true
+
+[lee12]
+authors = ["Dong-Jin Lee", "Igor L. Markov"]
+title = "Obstacle-Aware Clock-Tree Shaping during Placement"
+summary = "Moves clock network synthesis into global placement: a virtual clock tree is built around obstacles during the placement iterations, and it pulls registers towards positions that shorten the real tree, since the half-perimeter wirelength used for signal nets does not predict clock wire. It is relevant to placing registers with the clock in mind before clock tree synthesis, where plain wirelength of the clock net is a poor guide. SiliconCraft does not use the method yet."
+uncited = true
+
+[dgreplace25]
+authors = ["Andrew B. Kahng", "Zhiang Wang"]
+title = "DG-RePlAce: A Dataflow-Driven GPU-Accelerated Analytical Global Placement Framework for Machine Learning Accelerators"
+venue = "IEEE TCAD"
+volume = "44(2)"
+pages = "696-709"
+year = 2025
+doi = "10.1109/TCAD.2024.3436521"
+summary = "A global placer for machine learning accelerators that uses the dataflow between blocks and the regular 2-D array of processing elements to guide analytical placement, with a GPU wirelength gradient. It is relevant to structure-aware placement of regular datapath logic and to GPU-parallel global placement. SiliconCraft does not use it yet."
+uncited = true
+
+[hassoun99]
+authors = ["Soha Hassoun", "Carolyn McCreary"]
+title = "Regularity Extraction Via Clan-Based Structural Circuit Decomposition"
+venue = "ICCAD 1999"
+year = 1999
+summary = "Finds repeating structures (templates) in a netlist by decomposing the circuit graph into clans, grouping the clans into equivalence classes and choosing a covering subset of templates with a binate cover solver. It is relevant to recovering bit slices and other regular structure from a gate netlist for structure-aware placement or optimisation. SiliconCraft does not use it yet."
+uncited = true
+
+[kahng-cluster-dac24]
+authors = [
+  "Andrew B. Kahng",
+  "Seokhyeong Kang",
+  "Sayak Kundu",
+  "Kyungjun Min",
+  "Seonghyeon Park",
+  "Bodhisatta Pramanik",
+]
+title = "PPA-Relevant Clustering-Driven Placement for Large-Scale VLSI Designs"
+venue = "61st ACM/IEEE Design Automation Conference (DAC)"
+year = 2024
+doi = "10.1145/3649329.3655991"
+summary = "Places a netlist in two steps: cells are grouped into clusters by logical hierarchy, timing and power, the clusters are placed first, and the cells start from that seed placement. A learned model picks the shape (aspect ratio and utilisation) of each cluster. It is relevant to global placement of designs with a kept logical hierarchy, where the hierarchy record of the flatten gives the cluster candidates and a seed shortens the placement run."
+uncited = true
+
+[louie-orram-arxiv26]
+authors = ["Brayden Louie", "Thinh P. Nguyen", "Matt Liberty", "Austin Rovinski"]
+title = "ORRAM: An OpenROAD-Integrated RAM Generator Using Standard Cells"
+venue = "arXiv:2607.12244 [cs.AR]"
+year = 2026
+url = "https://arxiv.org/abs/2607.12244"
+summary = "Builds a RAM block from library flip-flops or latches, clock gates, decoders and a shared read bus, and places and routes it as one block instead of leaving thousands of flip-flops to the general flow. Timing comes from a static timer, not from circuit simulation. It is relevant to the memory op of the Word IR and to macro-like blocks generated from standard cells, as a comparison for inferring memories as flip-flop arrays."
+uncited = true
+
+[ward-pade-dac12]
+authors = ["Samuel I. Ward", "Duo Ding", "David Z. Pan"]
+title = "PADE: A High-Performance Placer with Automatic Datapath Extraction and Evaluation through High-Dimensional Data Learning"
+venue = "49th ACM/IEEE Design Automation Conference (DAC)"
+year = 2012
+summary = "Finds datapath bit-stacks in a netlist from symmetric structure, an initial placement and relative cell area, scores each candidate by a learned classifier, and keeps the good ones. The kept stacks are aligned as one unit and placed together with the random logic in a single flow. It is relevant to placing marked arithmetic and other bit-sliced logic of a synthesised netlist, where a stack can be taken from the marks instead of being searched for."
+uncited = true
+
+[jiang-regplace-tcad26]
+authors = [
+  "Jiaxi Jiang",
+  "Yuan Pu",
+  "Mingjun Li",
+  "Yuxuan Zhao",
+  "Peiyu Liao",
+  "Zuodong Zhang",
+  "Yibo Lin",
+  "Bei Yu",
+]
+title = "RegPlace: Regularity-Aware Placement for Full-System DNN Accelerator Designs"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+volume = "45(2)"
+year = 2026
+summary = "Finds the processing elements of a spatial array from the module graph, using a graph neural network, and adds a soft loss to analytical global placement that pulls the copies of an element towards the same internal shape. It is relevant to designs with repeated array elements, where regularity enters the placement objective without fixing the cells. We hold it for that use; no pass reads it."
+uncited = true
+
+[kahng-rtlmp-ispd22]
+authors = ["Andrew B. Kahng", "Ravi Varadarajan", "Zhiang Wang"]
+title = "RTL-MP: Toward Practical, Human-Quality Chip Planning and Macro Placement"
+venue = "Proceedings of the 2022 International Symposium on Physical Design (ISPD)"
+year = 2022
+doi = "10.1145/3505170.3506731"
+summary = "The first macro placer of the RTL-MP family: it clusters the logical hierarchy by connection signature, derives the dataflow between clusters from the RTL, and uses it as a cost in an annealed floorplan of blocks and macros. The hierarchical macro placer of the floorplan stage follows its successor, Hier-RTLMP, which is the entry the design page cites; this earlier paper gives the dataflow term and the tuning of the weights."
+uncited = true
+
+[vidal-dataflow-macro-date19]
+authors = [
+  "Alex Vidal-Obiols",
+  "Jordi Cortadella",
+  "Jordi Petit",
+  "Marc Galceran-Oms",
+  "Ferran Martorell",
+]
+title = "RTL-Aware Dataflow-Driven Macro Placement"
+venue = "Design, Automation and Test in Europe (DATE)"
+year = 2019
+summary = "Splits the netlist along its hierarchy tree into blocks of macros and cells, infers the dataflow affinity of two blocks from the latency and width of the flow between them, and lays them out top down as a slicing floorplan that minimises wirelength. It handles blocks with hard and soft parts. It is relevant to the hierarchical macro placer, as a source for hierarchy-driven blocks and dataflow affinity next to Hier-RTLMP."
+uncited = true
+
+[ward-custom-placers-ispd11]
+authors = [
+  "Samuel Ward",
+  "David A. Papa",
+  "Zhuo Li",
+  "Cliff Sze",
+  "Charles Alpert",
+  "Earl Swartzlander",
+]
+title = "Quantifying Academic Placer Performance on Custom Designs"
+venue = "Proceedings of the 2011 International Symposium on Physical Design (ISPD)"
+year = 2011
+summary = "Gives two datapath designs with hand-made layouts and compares academic placers with them: every placer ends with clearly longer wirelength than the manual solution. The designs are test cases for structured logic, with a known good answer. It is relevant as a yardstick for how far the global placer is from a regular layout on bit-sliced logic."
+uncited = true
+
+[ward-keep-straight-ispd12]
+authors = [
+  "Samuel I. Ward",
+  "Myung-Chul Kim",
+  "Natarajan Viswanathan",
+  "Zhuo Li",
+  "Charles Alpert",
+  "Earl E. Swartzlander Jr.",
+  "David Z. Pan",
+]
+title = "Keep it Straight: Teaching Placement how to Better Handle Designs with Datapaths"
+venue = "Proceedings of the 2012 International Symposium on Physical Design (ISPD)"
+year = 2012
+summary = "Shows that wirelength-driven placers lose regularity on designs that mix random logic and datapaths, and adds a bit-stack alignment step to a force-directed placer so that one flow places both. Datapath cells are aligned by extra forces and a final legalisation that keeps the stacks straight. It is relevant to placing bit-sliced logic in the global placer; the extended version is the journal paper of the same authors."
+uncited = true
+
+[ward-structure-aware-tcad13]
+authors = [
+  "Samuel I. Ward",
+  "Myung-Chul Kim",
+  "Natarajan Viswanathan",
+  "Zhuo Li",
+  "Charles J. Alpert",
+  "Earl E. Swartzlander Jr.",
+  "David Z. Pan",
+]
+title = "Structure-Aware Placement Techniques for Designs With Datapaths"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+volume = "32(2)"
+pages = "228-241"
+year = 2013
+summary = "The journal version of the datapath placement flow: structure is given to an existing wirelength-driven placer by bit-stack alignment and a datapath-aware detailed step, and the result is judged by Steiner wirelength and regularity, not only by half-perimeter wirelength. It reports gains over several academic placers on the datapath benchmark suite. It is relevant to any placer extension for bit-sliced logic and to the choice of its quality metrics."
+uncited = true
+
+[chou-structure-aware-dac12]
+authors = ["Sheng Chou", "Meng-Kai Hsu", "Yao-Wen Chang"]
+title = "Structure-Aware Placement for Datapath-Intensive Circuit Designs"
+venue = "49th ACM/IEEE Design Automation Conference (DAC)"
+year = 2012
+summary = "Places datapaths as arrays of bit slices and functional stages with a nonlinear wirelength objective and a sigmoid-based density model, so the regular structure stays aligned while the cells still move. The structure is an input, not a constraint set. It is relevant to global placement of marked arithmetic, as an alternative to treating a datapath as a macro."
+uncited = true
+
+[chowdhary-regularity-tcad99]
+authors = [
+  "Amit Chowdhary",
+  "Sudhakar Kale",
+  "Phani K. Saripella",
+  "Naresh K. Sehgal",
+  "Rajesh K. Gupta",
+]
+title = "Extraction of Functional Regularity in Datapath Circuits"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+volume = "18(9)"
+year = 1999
+summary = "Finds logically equivalent subcircuits of a datapath by generating a complete set of tree-shaped and single-principal-output templates and covering the circuit with them. The covering gives the bit slices and a hierarchy of the regular parts. It is relevant to recognising repeated bit-level structure in a gate netlist for placement, where a mark from the Word IR would otherwise be missing."
+uncited = true
+
+[fang-pasor-todaes25]
+authors = ["Donghao Fang", "Boyang Zhang", "Hailiang Hu", "Wuxi Li", "Bo Yuan", "Jiang Hu"]
+title = "Global Placement Exploiting Soft 2D Regularity"
+venue = "ACM Transactions on Design Automation of Electronic Systems"
+volume = "30(2), Article 17"
+year = 2025
+doi = "10.1145/3705729"
+summary = "Adds a soft regularity term to an electrostatic global placer so that the copies of a processing element in a two-dimensional array take similar relative positions, while random logic is placed in the same run. It compares a flat run with macro-based placement of the element and with a datapath-driven placer. It is relevant to the global placer for array designs, as a way to use regularity without fixing the cells."
+uncited = true
+
+[huang-bit-slicing-dac17]
+authors = [
+  "Chau-Chin Huang",
+  "Bo-Qiao Lin",
+  "Hsin-Ying Lee",
+  "Yao-Wen Chang",
+  "Kuo-Sheng Wu",
+  "Jun-Zhi Yang",
+]
+title = "Graph-Based Logic Bit Slicing for Datapath-Aware Placement"
+venue = "54th ACM/IEEE Design Automation Conference (DAC)"
+year = 2017
+summary = "Cuts a datapath into complete bit slices even when input and output widths differ, with a bipartite edge cover, and then improves the similarity of the slices by simulated annealing. Similar slices let a datapath-aware placer give a shorter routed wirelength. It is relevant to deriving bit slices from a netlist for placement when the marks of arithmetic do not cover the logic."
+uncited = true
+
+[kutzschebauch-regularity-iccad00]
+authors = ["Thomas Kutzschebauch", "Leon Stok"]
+title = "Regularity Driven Logic Synthesis"
+venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD)"
+year = 2000
+summary = "Uses the regularity of a design to guide logic synthesis: a transformation that works on one slice is applied to the same stage of the other slices, which keeps the structure and saves the trial-and-error search. The result is a more regular layout and a shorter synthesis run. It is relevant to logic optimisation on bit-sliced logic, where one decision per slice class can replace one decision per cone."
+uncited = true
+
+[teman16]
+authors = ["Adam Teman", "Davide Rossi", "Pascal Meinerzhagen", "Luca Benini", "Andreas Burg"]
+title = "Power, Area, and Performance Optimization of Standard Cell Memory Arrays Through Controlled Placement"
+venue = "ACM Transactions on Design Automation of Electronic Systems"
+volume = "21(4), article 59"
+year = 2016
+doi = "10.1145/2890498"
+summary = "Shows how to lay out a latch-based memory array built from standard cells by fixing the place of every storage cell, read-mux gate, clock gate and buffer: each bit column is a vertical strip whose read tree shares the row slots, write data runs straight down the column with a repeater every 32 rows, and row selects run straight across. The gain is in utilisation, area and switched wire, not in HPWL. It is relevant to the placement of flop and latch arrays whose structure is known when they are synthesised; the recipe is for one-hot latch memories, so cell widths and mux trees of other arrays need their own derivation."
+uncited = true
+
+[xiang13]
+authors = ["Hua Xiang", "Minsik Cho", "Haoxing Ren", "Matthew Ziegler", "Ruchir Puri"]
+title = "Network Flow Based Datapath Bit Slicing"
+venue = "ISPD"
+pages = "139-146"
+year = 2013
+doi = "10.1145/2451916.2451954"
+summary = "Recovers the bit slices of a datapath from a netlist, given its start and end vectors: a forward and backward search finds the datapath gates, a min-cost max-flow of vertex-disjoint paths fixes which start bit pairs with which end bit, and a second search per pair collects the gates of each slice. Slices may differ in size and logic, and re-solving with changed costs gives other optimal matchings. It is relevant when the slice structure of an array or datapath has to be found after mapping; where names or synthesis keep the bit index, only the linear-time search is needed."
+uncited = true
+
+[liu-gnn-cap-tcad24]
+authors = ["Lihao Liu", "Fan Yang", "Li Shang", "Xuan Zeng"]
+title = "GNN-Cap: Chip-Scale Interconnect Capacitance Extraction Using Graph Neural Network"
+venue = "IEEE TCAD"
+volume = "43(4)"
+year = 2024
+doi = "10.1109/TCAD.2023.3331942"
+summary = "Predicts the total and coupling capacitances of on-chip wires with a graph neural network on the local wire structure, in place of a library of matched patterns. It is relevant for parasitic extraction after routing, as a fast estimate to compare with the table-based extraction of the timer. We hold it as background for a learned extraction model and do not use it."
+uncited = true
+
+[sauter-basilisk-arxiv24]
+authors = ["Philippe Sauter", "Thomas Benz", "Paul Scheffler", "Frank K. Gürkaynak", "Luca Benini"]
+title = "Insights from Basilisk: Are Open-Source EDA Tools Ready for a Multi-Million-Gate, Linux-Booting RV64 SoC Design?"
+venue = "arXiv"
+year = 2024
+url = "https://arxiv.org/abs/2405.04257"
+note = "arXiv 2405.04257v2."
+summary = "Reports what it took to take a multi-million-gate RISC-V system on chip through an open synthesis and place-and-route flow, with changes to logic optimisation scripts, tool interfaces, arithmetic operator libraries and power grid. Its numbers on area, delay, run time and memory against the baseline flow show where an open flow loses at that scale. It is relevant as a scale reference for full-chip runs and for the quality of arithmetic operators, and is not used yet."
+uncited = true
+
+[liu-dreamplace-cong-date21]
+authors = ["Siting Liu", "Qi Sun", "Peiyu Liao", "Yibo Lin", "Bei Yu"]
+title = "Global Placement with Deep Learning-Enabled Explicit Routability Optimization"
+venue = "DATE"
+year = 2021
+summary = "Trains a fully convolutional network to predict congestion hotspots from placement features and puts its output into the objective of a GPU placer, so the placer reduces predicted congestion directly. It is relevant for the routability-driven global placement, as a learned alternative to the router-estimate map that `gp::routability` inflates cells from. We do not use a learned model."
+uncited = true
+
+[gu-dreamplace3-iccad20]
+authors = ["Jiaqi Gu", "Zixuan Jiang", "Yibo Lin", "David Z. Pan"]
+title = "DREAMPlace 3.0: Multi-Electrostatics Based Robust VLSI Placement with Region Constraints"
+venue = "ICCAD"
+year = 2020
+doi = "10.1145/3400302.3415691"
+summary = "Handles fence regions in an electrostatic placer by one density field per region, with virtual blockages that isolate the fields, and adds a self-adaptive quadratic density penalty and entropy injection to keep the descent stable. It is relevant for region constraints in `gp::global` and for the robustness of its penalty schedule. It is not used yet."
+uncited = true
+
+[roy-eco-system-tcad07]
+authors = ["Jarrod A. Roy", "Igor L. Markov"]
+title = "ECO-system: Embracing the Change in Placement"
+venue = "IEEE TCAD"
+year = 2007
+summary = "Legalises and improves a placement after a late change in the netlist or the floorplan: it finds the regions and the part of the netlist that need work, and applies the smallest change that removes the overlaps, up to re-placing a large region. It is relevant for incremental placement after repair and buffering passes, where only the changed cells are placed again next to fixed objects and macros. It is not used yet."
+uncited = true
+
+[karimpour-darav-ehplacer-todaes16]
+authors = [
+  "Nima Karimpour Darav",
+  "Andrew Kennings",
+  "Aysa Fakheri Tabrizi",
+  "David Westwick",
+  "Laleh Behjat",
+]
+title = "Eh?Placer: A High-Performance Modern Technology-Driven Placer"
+venue = "ACM TODAES"
+volume = "21(3)"
+year = 2016
+doi = "10.1145/2899381"
+summary = "A placer for the ISPD contest constraints: fence regions, target density per region and detailed routability, each handled at its own stage from global placement to legalisation. It is relevant for region and density constraints in global placement and legalisation, as a comparison for the per-bin target density of the routability passes. It is not used yet."
+uncited = true
+
+[yan-ml-pnr-survey-arxiv22]
+authors = ["Junchi Yan", "Xianglong Lyu", "Ruoyu Cheng", "Yibo Lin"]
+title = "Towards Machine Learning for Placement and Routing in Chip Design: a Methodological Overview"
+venue = "arXiv:2202.13564"
+year = 2022
+url = "https://arxiv.org/abs/2202.13564"
+summary = "A survey of placement and routing that first describes the classic solvers (analytical placement, congestion handling, global and detailed routing) and then the learning-based methods built on them. It is useful as a map of the placement and routing literature and of the benchmarks and contests that grade it. No part of SiliconCraft uses a learned method."
+uncited = true
+
+[he-ripple-iccad11]
+authors = [
+  "Xu He",
+  "Tao Huang",
+  "Linfu Xiao",
+  "Haitong Tian",
+  "Guxin Cui",
+  "Evangeline F. Y. Young",
+]
+title = "Ripple: An Effective Routability-Driven Placer by Iterative Cell Movement"
+venue = "ICCAD"
+year = 2011
+summary = "A routability-driven placer that estimates congestion after a rough legalisation of an analytical placement and then relieves it by inflating cells in congested regions and by moving whole nets toward lower demand. Its alternating horizontal and vertical inflation is relevant to the inflation rounds of routability-driven global placement. We hold it as background for that technique."
+uncited = true
+
+[he-ripple2-dac13]
+authors = [
+  "Xu He",
+  "Tao Huang",
+  "Wing-Kai Chow",
+  "Jian Kuang",
+  "Ka-Chun Lam",
+  "Wenzan Cai",
+  "Evangeline F. Y. Young",
+]
+title = "Ripple 2.0: High Quality Routability-Driven Placement via Global Router Integration"
+venue = "DAC"
+year = 2013
+summary = "Extends a routability-driven placer with a look-ahead global routing during placement, so that cell inflation and spreading follow the actual routing paths and the pin density of a region. A further step repairs clusters of tangled logic that stay congested. It is relevant to routability-driven global placement that uses a router estimate; no part of SiliconCraft implements it."
+uncited = true
+
+[li-ripplelg-dac18]
+authors = ["Haocheng Li", "Wing-Kai Chow", "Gengjie Chen", "Evangeline F. Y. Young", "Bei Yu"]
+title = "Routability-Driven and Fence-Aware Legalization for Mixed-Cell-Height Circuits"
+venue = "DAC"
+year = 2018
+doi = "10.1145/3195970.3196107"
+summary = "A legaliser for libraries with cells of more than one row height. It inserts cells by windows, keeps power-rail alignment, respects fence regions and edge spacing, and then lowers displacement by two network-flow steps. It is relevant to the legalisation of multi-row cells, which our legalisation does not yet handle."
+uncited = true
+
+[cong-xie-xdp-tcad08]
+authors = ["Jason Cong", "Min Xie"]
+title = "A Robust Mixed-Size Legalization and Detailed Placement Algorithm"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems, vol. 27, no. 8"
+pages = "1349-1363"
+year = 2008
+doi = "10.1109/TCAD.2008.925792"
+summary = "Legalises macros after mixed-size global placement by building two constraint graphs, adjusting them until the longest paths fit the chip, and solving a linear program for the macro coordinates. It then removes cell overlap around the legal macros and improves wirelength by swaps in sliding windows. It is relevant to the macro legalisation step of a mixed-size placement."
+uncited = true
+
+[smartdr-todaes20]
+authors = ["Stèphano M. M. Gonçalves", "Leomar S. da Rosa Jr", "Felipe S. Marques"]
+title = "SmartDR: Algorithms and Techniques for Fast Detailed Routing with Good Design Rule Handling"
+venue = "ACM Transactions on Design Automation of Electronic Systems"
+volume = "26(2)"
+pages = "Article 9"
+year = 2020
+doi = "10.1145/3417133"
+summary = "A detailed router that checks design rules inside its path search: an A* search over intervals that knows minimum area, cut spacing of vias in one path and the via library, and that uses the global routing guides to cut the search. Its pin access shares ghost access paths between pins with a legality check, and a separate check handles thick metal shapes. It is relevant to detailed routing and pin access."
+uncited = true
+
+[archer-tcad09]
+authors = ["Muhammet Mustafa Ozdal", "Martin D. F. Wong"]
+title = "Archer: A History-Based Global Routing Algorithm"
+venue = "IEEE TCAD"
+volume = "28(4)"
+year = 2009
+doi = "10.1109/TCAD.2009.2013991"
+summary = "A global router that rips up and reroutes nets and uses the history of congestion to leave local optima, with a cost that trades overflow against wirelength smoothly. Its Lagrangian relaxation step improves Steiner tree topologies for congestion within a bounded length. It is relevant to the negotiation and cost shaping of rip-up and reroute global routing."
+uncited = true
+
+[bfgr-ispd10]
+authors = ["Jin Hu", "Jarrod Roy", "Igor Markov"]
+title = "Completing High-quality Global Routes"
+venue = "ISPD 2010"
+year = 2010
+summary = "A global router aimed at short wirelength that completes the ISPD 2008 benchmarks without overflow. It stores a routed net without branch points, penalises overflow with a smooth trigonometric function, adjusts Lagrange multipliers while it runs, locks nets in cycles and uses tighter lower bounds to speed up A* search. It is relevant to the rip-up and reroute search and the cost of global routing."
+uncited = true
+
+[boxrouter2-todaes09]
+authors = ["Minsik Cho", "Katrina Lu", "Kun Yuan", "David Z. Pan"]
+title = "BoxRouter 2.0: A Hybrid and Robust Global Router with Layer Assignment for Routability"
+venue = "ACM Transactions on Design Automation of Electronic Systems"
+volume = "14(2)"
+pages = "Article 32"
+year = 2009
+doi = "10.1145/1497561.1497575"
+summary = "The journal version of the BoxRouter 2.0 global router: 2D routing with node shifting for congestion-aware Steiner trees and a negotiation-based A* search, then layer assignment by a progressive integer linear programme that counts vias and blockages. It adds a harder variant of the ISPD 1998 benchmarks. It is relevant to 2D global routing and layer assignment."
+uncited = true
+
+[dgr-differentiable-router]
+title = "DGR: Differentiable Global Router"
+summary = "Gives all nets one forest of routing DAGs, so that the choice of Steiner tree and of the 2D pattern for every two-pin connection is relaxed to continuous probabilities and optimised together by gradient descent on a GPU, with a softmax and a cost of overflow, wirelength and vias. It is relevant to global routing when many nets must be chosen jointly instead of one after the other, and to a GPU backend of pattern routing."
+uncited = true
+
+[diffccd-iccad25]
+authors = ["Yuhao Ji", "Yuntao Lu", "Zuodong Zhang", "Zizheng Guo", "Yibo Lin", "Bei Yu"]
+title = "DiffCCD: Differentiable Concurrent Clock and Data Optimization"
+summary = "Optimises clock skew and logic delay together after clock tree synthesis: slack is made smooth so that gradients reach clock buffer sizes and cell positions, a calibration keeps the gradients close to the timer, and ADMM splits the problem into parts that respect physical limits. It is relevant to useful skew and to timing optimisation after clock tree synthesis, where clock arrival times and data paths change in the same step."
+uncited = true
+
+[ding-pinaccess-ispd17]
+authors = ["Yixiao Ding", "Chris Chu", "Wai-Kei Mak"]
+title = "Pin Accessibility-Driven Detailed Placement Refinement"
+venue = "ISPD 2017"
+doi = "10.1145/3036669.3036679"
+summary = "Refines a legal detailed placement for pin access using only cell flipping, swaps of adjacent cells in a row and shifting: a per-connection cost models how many tapping points stay free, a row-wise dynamic programme picks flips and swaps, and a linear programme then shifts cells. It is relevant to detailed placement when the pin access of the router should shape the final cell positions."
+uncited = true
+
+[fastgr-tcad23]
+authors = [
+  "Siting Liu",
+  "Yuan Pu",
+  "Peiyu Liao",
+  "Hongzhong Wu",
+  "Rui Zhang",
+  "Zhitang Chen",
+  "Wenlong Lv",
+  "Yibo Lin",
+  "Bei Yu",
+]
+title = "FastGR: Global Routing on CPU-GPU With Heterogeneous Task Graph Scheduler"
+venue = "IEEE TCAD"
+volume = "42(7)"
+year = 2023
+summary = "Extends the CPU and GPU global router with a GPU L-shape pattern routing kernel, a conflict graph between nets that lets disjoint nets run in parallel, and a task graph scheduler that overlaps CPU and GPU work, in a fast and a quality-oriented setting. It is relevant to the parallel batching of nets in global routing and to a GPU backend of the pattern routing kernel."
+uncited = true
+
+[fastroute-vlsi12]
+authors = ["Min Pan", "Yue Xu", "Yanheng Zhang", "Chris Chu"]
+title = "FastRoute: An efficient and high-quality global router"
+summary = "The full description of the FastRoute family: congestion-driven and via-aware Steiner trees, three-bend pattern routing, a virtual capacity that is adjusted between rounds, multi-source multi-sink maze routing for the nets left over, and a layer assignment that spirals out from the pins. It is relevant to global routing as the basis of an open router, next to the shorter conference papers on the same router."
+uncited = true
+
+[gap-la-arxiv25]
+authors = ["Chunyuan Zhao", "Zizheng Guo", "Zuodong Zhang", "Yibo Lin"]
+title = "GAP-LA: GPU-Accelerated Performance-Driven Layer Assignment"
+venue = "arXiv"
+note = "arXiv 2507.13375v2, 7 Jan 2026."
+summary = "Layer assignment on a GPU that weighs timing, power and congestion together: segments get layers by dynamic programming over the net tree with per-layer resistance and capacitance, and many nets are processed in parallel. It is relevant to the layer assignment step of global routing when the layer choice must follow delay and not only vias and congestion, and to designs with millions of nets."
+uncited = true
+
+[instantgr26]
+authors = [
+  "Liang Xiao",
+  "Shiju Lin",
+  "Jinwei Liu",
+  "Qinkai Duan",
+  "Tsung-Yi Ho",
+  "Evangeline F. Y. Young",
+]
+title = "InstantGR: Scalable GPU Parallelization for 3-D Global Routing"
+venue = "IEEE TCAD"
+volume = "45(1)"
+year = 2026
+doi = "10.1109/TCAD.2025.3573685"
+summary = "A global router written for GPUs that routes whole unpartitioned designs in 3D, with DAG-based pattern routing in which a net may change layer at flexible points along its tree. It is relevant to the global router and to the estimate used by placement, where a routability map of a very large design is needed quickly: it shows how to batch nets so that many are routed at once without losing quality on the ISPD 2024 contest designs."
+uncited = true
+
+[kahng-inroute-pinaccess-tcad]
+authors = ["Andrew B. Kahng", "Jian Kuang", "Wen-Hao Liu", "Bangqi Xu"]
+title = "In-Route Pin Access-Driven Placement Refinement for Improved Detailed Routing Convergence"
+venue = "IEEE TCAD"
+doi = "10.1109/TCAD.2021.3066528"
+summary = "A placement refinement that runs while detailed routing is in progress: a dynamic programme over cells in a row picks positions and equivalent-cell swaps by a cost of pin accessibility, wirelength and timing, with an accessibility model that looks at neighbouring cells. It is relevant to detailed placement and to the pin access step of the detailed router, as a way to remove unsolvable access conflicts that a fixed placement leaves behind."
+uncited = true
+
+[maize-aspdac08]
+authors = ["Michael D. Moffitt"]
+title = "MaizeRouter: Engineering an Effective Global Router"
+summary = "A global router built from simple edge operations: extreme edge shifting to remove congestion, edge retraction to cut wirelength, and a net representation that decomposes a tree into interdependent segments so resources are not counted twice and the topology can be rebuilt cheaply. It is relevant to rip-up and reroute in the global router as an alternative to maze rerouting; it is the conference version of the journal paper held under its own key."
+uncited = true
+
+[nthuroute1-08]
+authors = ["Jhih-Rong Gao", "Pei-Ci Wu", "Ting-Chi Wang"]
+title = "A New Global Router for Modern Designs"
+summary = "The first NTHU-Route: iterative rip-up and reroute with a history-based cost, an adaptive multi-source multi-sink maze search, an order of nets taken from the identified congested regions, and a last refinement when the loop stalls. It is relevant as the base of the later version that the global router design cites for its cost schedule and edge capacity."
+uncited = true
+
+[routeplacer-kdd24]
+authors = ["Yunbo Hou", "Haoran Ye", "Yingxue Zhang", "Siyuan Xu", "Guojie Song"]
+title = "RoutePlacer: An End-to-End Routability-Aware Placer with Graph Neural Network"
+venue = "KDD 2024"
+year = 2024
+url = "https://arxiv.org/abs/2406.02651"
+summary = "A graph neural network trained to predict routability of a placement, used as a differentiable stand-in for a router so that routability enters the gradient of an analytic placer, or replaces the external router of a two-stage flow. It is relevant to congestion-driven global placement as a learned alternative to the demand maps of a pattern router; it needs training data and a trained model, which our maps do not."
+uncited = true
+
+[tritonroute-iccad18]
+authors = ["Andrew B. Kahng", "Lutong Wang", "Bangqi Xu"]
+title = "TritonRoute: An Initial Detailed Router for Advanced VLSI Technologies"
+venue = "ICCAD 2018"
+year = 2018
+doi = "10.1145/3240765.3240766"
+summary = "The first form of TritonRoute: given route guides, each layer is cut into panels that are routed in parallel by an integer linear programme, layer by layer from the bottom. It is relevant to the detailed router as the origin of the guide-driven flow and of panel parallelism; the later journal version with a 3D maze search and its own rule checker is the one the design follows."
+uncited = true
+
+[case-reach-overapprox]
+authors = ["Michael L. Case", "Alan Mishchenko", "Robert K. Brayton"]
+title = "Inductively Finding a Reachable State Space Over-Approximation"
+summary = "Proves implications between pairs of network nodes together by induction, dropping the ones that fail until a fixed point, so that the conjunction of the survivors contains every reachable state. The more implications it keeps, the tighter the set, which trades run time against quality. It is relevant to the lemma search of the equivalence check (`induct`), whose candidates are proved by the same simultaneous induction, and to unreachable-state don't cares for resynthesis."
+uncited = true
+
+[case-cut-invariants]
+authors = ["Michael Case", "Alan Mishchenko", "Robert Brayton"]
+title = "Cut-Based Inductive Invariant Computation"
+summary = "Takes the clauses over the m-input cuts of each node as candidate invariants and proves them by induction, so the effort and the strength of the invariants are set by the cut size and the number of cuts. The invariants strengthen induction in the checker and serve as don't cares for sequential resynthesis. It is relevant to the candidate lemmas of the equivalence check, which are local to a few registers and proved per group."
+uncited = true
+
+[case09-invariants-thesis]
+authors = ["Mike Case"]
+title = "On Invariants to Characterize the State Space for Sequential Logic Synthesis and Formal Verification"
+venue = "Technical Report UCB/EECS-2009-46, University of California at Berkeley"
+year = 2009
+summary = "A thesis on mining candidate invariants by simulation, storing them compactly and proving them efficiently by induction, with applications to resubstitution, sequential don't cares and to strengthening interpolation and induction in model checking. It is the long form of the invariant work cited for the equivalence check and is relevant to the candidate mining, proving and storage of the `induct` lemmas, and to resynthesis with sequential don't cares."
+uncited = true

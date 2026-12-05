@@ -64,7 +64,18 @@ function referenceList(order: Reference[], idPrefix: string, numbered: boolean):
         type: "listItem",
         spread: false,
         data: { hProperties: { id: `${idPrefix}${ref.key}` } },
-        children: [{ type: "paragraph", children: body }],
+        children: [
+          { type: "paragraph", children: body },
+          ...(!numbered && ref.summary
+            ? [
+                {
+                  type: "paragraph",
+                  data: { hProperties: { className: ["summary"] } },
+                  children: [{ type: "text", value: ref.summary }],
+                },
+              ]
+            : []),
+        ],
       };
     }),
   };

@@ -30,6 +30,7 @@ pub struct Entry {
     pub doi: Option<String>,
     pub url: Option<String>,
     pub note: Option<String>,
+    pub summary: Option<String>,
     #[serde(default)]
     pub uncited: bool,
 }
@@ -50,6 +51,7 @@ impl Entry {
                     &self.doi,
                     &self.url,
                     &self.note,
+                    &self.summary,
                 ]
                 .into_iter()
                 .flatten(),
@@ -340,11 +342,15 @@ mod tests {
             ),
             ("[a]\ntitle = \"t\"\nisbn = \"1\"", "not valid"),
             ("[a]\ntitle = \"\"", "empty field"),
+            ("[a]\ntitle = \"t\"\nsummary = \" \"", "empty field"),
+            ("[a]\ntitle = \"t\"\nsummary = \"x \u{2014} y\"", "em dash"),
         ] {
             let err = format!("{:#}", parse(text).unwrap_err());
             assert!(err.contains(what), "{text}: {err}");
         }
         assert!(parse("[a-1]\nauthors = [\"A\"]\nyear = 1999").is_ok());
+        let ok = parse("[a]\ntitle = \"t\"\nsummary = \"What we take.\"").unwrap();
+        assert_eq!(ok["a"].summary.as_deref(), Some("What we take."));
     }
 
     #[test]

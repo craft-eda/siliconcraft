@@ -37,6 +37,17 @@
   outline: 2px solid var(--sl-color-accent-low);
 }
 
+/* The summary under a bibliography entry: what the source gives SiliconCraft. */
+.sl-markdown-content ul.bibliography li {
+  margin-bottom: 1rem;
+}
+.sl-markdown-content ul.bibliography li p.summary {
+  margin-top: 0.25rem;
+  padding-inline-start: 0.75rem;
+  border-inline-start: 2px solid var(--sl-color-gray-5);
+  color: var(--sl-color-gray-2);
+}
+
 /* Layout. A narrow "On this page" column sits at the right edge from 72rem (below that,
    Starlight's bar at the top of the page); the content column takes all the width between the
    left navigation and that column. Prose, diagrams, tables, code blocks and figures all use

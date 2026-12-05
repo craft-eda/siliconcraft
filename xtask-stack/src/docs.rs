@@ -523,7 +523,7 @@ fn vcs_stamp(root: &Path) -> Option<Stamp> {
 fn bibliography_page() -> String {
     let mut out = header("Bibliography", "docs/references.toml");
     out.push_str(
-        "Every published source that the pages cite, by key. A page cites an entry as `[@key]` or \
+        "Every published source the documentation cites or draws on, by key, with a short note on what it gives SiliconCraft. A page cites an entry as `[@key]` or \
 `[@key, p. 12]`; see [Writing design pages](/contributing/writing-design-pages/).\n\n::bibliography\n",
     );
     out

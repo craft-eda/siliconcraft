@@ -27,6 +27,7 @@ doi = "10.1109/TCAD.2007.907068"
 - Keys are short and stable: lower-case letters, digits and `-` (`eplace15`, `ieee1800-2023`).
 - Copy the fields from the source itself. Leave out a field that is not known; never guess one.
 - Citation data only. The texts are not redistributed.
+- `summary` is optional: two to four sentences in our own words on what the source gives SiliconCraft (the method or result we take, the pass, engine, format or check that uses it, what we leave out). Never copy or paraphrase the abstract. The [Bibliography](/reference/bibliography/) shows it under the entry; the reference list of a page does not.
 
 A page cites an entry in its text:
 
