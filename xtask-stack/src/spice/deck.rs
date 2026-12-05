@@ -70,6 +70,10 @@ pub struct Deck<'a> {
     /// The relaxed form: larger `gmin` and more iterations per operating point step. Used after
     /// a run that did not converge.
     pub robust: bool,
+    /// The file (in the run folder) that gets the waveforms of the probes as text, from `wrdata`,
+    /// with a header line of the vector names; `None` writes none. The deck writes the values
+    /// with ten digits then, which only the waveform file and the crossings of this run see.
+    pub wave: Option<String>,
 }
 
 /// The ramp end points and thresholds of `d`: (start level, end level, full ramp time in ps).
@@ -178,6 +182,17 @@ pub fn text(d: &Deck<'_>) -> Result<String> {
                 vdd * pct / 100.0
             )?;
         }
+    }
+    if let Some(file) = &d.wave {
+        let mut nodes: Vec<usize> = d.probes.clone();
+        nodes.sort_unstable();
+        nodes.dedup();
+        s.push_str("set wr_singlescale\nset wr_vecnames\noption numdgt=10\n");
+        write!(s, "wrdata {file}")?;
+        for n in nodes {
+            write!(s, " v(n{n})")?;
+        }
+        s.push('\n');
     }
     s.push_str(".endc\n.end\n");
     Ok(s)

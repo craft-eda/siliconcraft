@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 use super::char::{self, Key, Table};
 use super::deck::{self, Crossing, Deck};
 use super::pdk::{Kind, Pdk};
+use super::replay;
 use super::sample::{self, Case, Stage, Stratum};
 use crate::timing::extract;
 
@@ -64,6 +65,12 @@ pub struct Options {
     pub ratio: bool,
     /// The number of the worst paths whose arcs are all in the sample.
     pub worst_paths: usize,
+    /// Run only the stages with these names (as in `rows.json`), each once with weight 1, in
+    /// place of the sample.
+    pub only: Vec<String>,
+    /// Save the driver-pin and sink waveforms, the RC tree and the pin capacitances of every
+    /// stage run to `<out>/waves/<tag>/`.
+    pub save_waves: bool,
 }
 
 /// `f` over `items` on `jobs` threads; the results are in the order of `items`.
@@ -183,6 +190,7 @@ impl ArcCtx {
         title: String,
         slew: f64,
         probe: Probe,
+        wave: Option<String>,
     ) -> impl Fn(bool, f64) -> Deck<'a> + use<'a> {
         let (file, pins, in_thr) = (self.file.clone(), self.pins.clone(), self.in_thr);
         let Probe {
@@ -214,6 +222,12 @@ impl ArcCtx {
             span_ps,
             step_scale,
             robust,
+            // Only the run at the normal step writes waveforms: the re-run at a tenth of the
+            // step would overwrite them.
+            wave: wave
+                .clone()
+                .filter(|_| (step_scale - 1.0).abs() < 1e-12)
+                .map(|w| format!("{w}.wave")),
         }
     }
 }
@@ -299,6 +313,8 @@ struct Ours {
     sinks: Vec<(f64, f64)>,
     table_delay_total: f64,
     table_slew_total: f64,
+    /// `Rd` in kOhm.
+    rd: f64,
 }
 
 /// The timer's model of the stage on `lib`.
@@ -349,6 +365,7 @@ fn ours(
         sinks,
         table_delay_total: table.delay,
         table_slew_total: table.slew,
+        rd,
     })
 }
 
@@ -403,6 +420,8 @@ struct Run<'a> {
     seed: u64,
     ratio: bool,
     tables: &'a BTreeMap<Key, Table>,
+    /// The folder of the saved waveforms, when they are saved.
+    waves: Option<PathBuf>,
 }
 
 /// Runs one stage.
@@ -492,9 +511,10 @@ fn stage_inner(
             net: load.net.clone(),
             pin_c: load.pin_c.clone(),
             probes,
-            thr: probe_thr,
+            thr: probe_thr.clone(),
             span_ps: span,
         },
+        run.waves.as_ref().map(|_| tag.clone()),
     );
     let (cs, form) = simulate(ctx, &tag, &mk, 1.0, Form::Normal, true)?;
     row.form = Some(form);
@@ -508,6 +528,10 @@ fn stage_inner(
             ours_delay: o.sinks[i].0,
             ours_slew: o.sinks[i].1,
         });
+    }
+    if let Some(dir) = &run.waves {
+        save_stage(dir, ctx, &tag, stage.out_edge(), row, load, &o, &probe_thr, &cs)
+            .with_context(|| format!("saving the waveforms of {tag}"))?;
     }
     if sample::rerun(run.seed, index) {
         // The same form as the run it is compared with, and no second try: a re-run that
@@ -537,6 +561,7 @@ fn stage_inner(
                 thr: vec![ac.out_thr],
                 span_ps: span,
             },
+            None,
         );
         match simulate(ctx, &format!("{tag}c"), &mkc, 1.0, form, false) {
             Ok((c, _)) => {
@@ -545,6 +570,76 @@ fn stage_inner(
             Err(_) => row.cap_failed = true,
         }
     }
+    Ok(())
+}
+
+/// The thresholds of a pin for the edge `rf`, as fractions of the supply.
+fn thr_of(t: &sc_timing::delay::PinThr, rf: Rf) -> replay::Thr {
+    let e = rf.idx();
+    replay::Thr {
+        input: t.input[e] / 100.0,
+        output: t.output[e] / 100.0,
+        lo: t.slew_lower[e] / 100.0,
+        hi: t.slew_upper[e] / 100.0,
+        derate: t.derate,
+    }
+}
+
+/// Writes `<dir>/<tag>/`: the waveforms of the run (moved from the deck folder), the RC tree,
+/// the thresholds and the numbers of both sides (`stage.json`).
+#[allow(clippy::too_many_arguments, reason = "the parts of one saved stage")]
+fn save_stage(
+    dir: &Path,
+    ctx: &Ctx<'_>,
+    tag: &str,
+    rf: Rf,
+    row: &Row,
+    load: &sample::Load,
+    o: &Ours,
+    probe_thr: &[sc_timing::delay::PinThr],
+    cs: &[Crossing],
+) -> Result<()> {
+    let out = dir.join(tag);
+    std::fs::create_dir_all(&out)?;
+    std::fs::rename(ctx.dir.join(format!("{tag}.wave")), out.join("waves.txt"))
+        .context("the deck wrote no waveform file")?;
+    let (tree, of) = load.net.tree(&load.pin_c)?;
+    let el = elmore(&tree);
+    let sinks = load
+        .net
+        .sinks
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let tn = of[s.node] as usize;
+            replay::SinkMeta {
+                name: s.pin.clone(),
+                node: s.node,
+                tree_node: tn,
+                thr: thr_of(&probe_thr[i + 1], rf),
+                elmore: el[tn],
+                ours: [o.sinks[i].0, o.sinks[i].1],
+                spice: [cs[i + 1].t - cs[0].t, cs[i + 1].slew],
+            }
+        })
+        .collect();
+    let meta = replay::Meta {
+        name: row.name.clone(),
+        out_rise: rf == Rf::Rise,
+        vdd: ctx.pdk.vdd(),
+        driver: thr_of(&probe_thr[0], rf),
+        driver_ours_spice: [o.driver_delay, o.driver_slew, cs[0].t, cs[0].slew],
+        c_eff: o.c_eff,
+        rd: o.rd,
+        class: format!("{:?}", row.stratum.case),
+        tree: replay::TreeMeta {
+            parent: tree.parent.clone(),
+            r: tree.r.clone(),
+            c: tree.c.clone(),
+        },
+        sinks,
+    };
+    std::fs::write(out.join("stage.json"), serde_json::to_string_pretty(&meta)?)?;
     Ok(())
 }
 
@@ -595,6 +690,7 @@ fn characterise(
             "char".to_owned(),
             slews[0],
             Probe::capacitor(loads[0], 100.0, ac.out_thr),
+            None,
         )(false, 1.0);
         // Every value of both axes is in the key, not only their number.
         let digest = char::digest(
@@ -645,6 +741,7 @@ fn characterise(
                 format!("char {} {i} {j}", t.key.text()),
                 slew,
                 Probe::capacitor(load, 2.0 * at + 50.0, t.ac.out_thr),
+                None,
             );
             let (c, form) = simulate(ctx, &format!("c{}", base + n), &mk, 1.0, Form::Normal, true)?;
             Ok((c[0], form == Form::Relaxed))
@@ -715,6 +812,19 @@ struct Stat {
     p99_pct: f64,
     p95_ps: f64,
     p99_ps: f64,
+    /// The weighted mean of the absolute relative error, in percent.
+    mae_pct: f64,
+    /// The weighted mean of the absolute error in ps.
+    mae_ps: f64,
+}
+
+/// The weighted mean of `(value, weight)` pairs, NaN for none.
+fn wmean(v: &[(f64, f64)]) -> f64 {
+    let w: f64 = v.iter().map(|x| x.1).sum();
+    if w <= 0.0 {
+        return f64::NAN;
+    }
+    v.iter().map(|x| x.0 * x.1).sum::<f64>() / w
 }
 
 /// The statistics of triples (ours, spice, weight). The relative error is over
@@ -737,12 +847,17 @@ fn errors(triples: &[(f64, f64, f64)], floor: f64) -> Stat {
         p99_pct: quantile(&mut abs_rel, 0.99),
         p95_ps: quantile(&mut abs_ps, 0.95),
         p99_ps: quantile(&mut abs_ps, 0.99),
+        mae_pct: wmean(&abs_rel),
+        mae_ps: wmean(&abs_ps),
     }
 }
 
-/// The four measures of a set of rows, each value with the weight of its row (`unweighted`
-/// gives every value the weight 1, for the worst-path stages).
-fn measures(rows: &[&Row], unweighted: bool) -> [(&'static str, Stat); 4] {
+/// The measures of a set of rows, each value with the weight of its row (`unweighted` gives
+/// every value the weight 1, for the worst-path stages). Wire delay and sink slew come twice:
+/// per sink (a stage counts as often as it has sinks, so a few nets of hundreds of sinks decide
+/// the statistic) and per stage (the weight of a stage is shared by its sinks, so every stage
+/// counts once).
+fn measures(rows: &[&Row], unweighted: bool) -> Vec<(&'static str, Stat)> {
     let w = |r: &Row| if unweighted { 1.0 } else { r.weight };
     let ok: Vec<&&Row> = rows.iter().filter(|r| r.status == "ok").collect();
     let dd: Vec<(f64, f64, f64)> = ok
@@ -753,28 +868,121 @@ fn measures(rows: &[&Row], unweighted: bool) -> [(&'static str, Stat); 4] {
         .iter()
         .map(|r| (r.ours_driver_slew, r.spice_driver_slew, w(r)))
         .collect();
-    let wd: Vec<(f64, f64, f64)> = ok
-        .iter()
-        .flat_map(|r| {
-            r.sinks
-                .iter()
-                .map(move |s| (s.ours_delay, s.spice_delay, w(r)))
-        })
-        .collect();
-    let ss: Vec<(f64, f64, f64)> = ok
-        .iter()
-        .flat_map(|r| {
-            r.sinks
-                .iter()
-                .map(move |s| (s.ours_slew, s.spice_slew, w(r)))
-        })
-        .collect();
-    [
+    // The weight of a sink: that of its stage, over the stage's sinks when `per_stage`.
+    let sinks = |pick: fn(&SinkRow) -> (f64, f64), per_stage: bool| -> Vec<(f64, f64, f64)> {
+        ok.iter()
+            .flat_map(|r| {
+                let k = if per_stage {
+                    r.sinks.len().max(1) as f64
+                } else {
+                    1.0
+                };
+                r.sinks.iter().map(move |s| {
+                    let (o, sp) = pick(s);
+                    (o, sp, w(r) / k)
+                })
+            })
+            .collect()
+    };
+    let delay = |s: &SinkRow| (s.ours_delay, s.spice_delay);
+    let slew = |s: &SinkRow| (s.ours_slew, s.spice_slew);
+    vec![
         ("driver delay", errors(&dd, 1.0)),
         ("driver slew", errors(&ds, 1.0)),
-        ("wire delay", errors(&wd, 1.0)),
-        ("sink slew", errors(&ss, 1.0)),
+        ("wire delay", errors(&sinks(delay, false), 1.0)),
+        ("sink slew", errors(&sinks(slew, false), 1.0)),
+        ("wire dly /st", errors(&sinks(delay, true), 1.0)),
+        ("sink slew/st", errors(&sinks(slew, true), 1.0)),
     ]
+}
+
+/// The relative error of `o` against `s` in percent, over `max(|s|, 1 ps)`.
+fn rel(o: f64, s: f64) -> f64 {
+    100.0 * (o - s) / s.abs().max(1.0)
+}
+
+/// What a stage is judged by: the largest of the four absolute errors in percent (driver delay,
+/// driver slew, and the mean over the sinks of the wire delay and of the sink slew), and the
+/// four.
+fn stage_error(r: &Row) -> (f64, [f64; 4]) {
+    let mean = |f: fn(&SinkRow) -> f64| {
+        if r.sinks.is_empty() {
+            0.0
+        } else {
+            r.sinks.iter().map(f).sum::<f64>() / r.sinks.len() as f64
+        }
+    };
+    let e = [
+        rel(r.ours_driver_delay, r.spice_driver_delay).abs(),
+        rel(r.ours_driver_slew, r.spice_driver_slew).abs(),
+        mean(|s| rel(s.ours_delay, s.spice_delay).abs()),
+        mean(|s| rel(s.ours_slew, s.spice_slew).abs()),
+    ];
+    (e.iter().copied().fold(0.0, f64::max), e)
+}
+
+/// How many stages the report lists as the worst.
+const WORST_STAGES: usize = 10;
+
+/// The stages that failed, by class with the population they stand for, and each one with its
+/// reason: a failed stage is part of the report, not dropped from it.
+fn failed_text(rows: &[Row]) -> String {
+    let failed: Vec<&Row> = rows.iter().filter(|r| r.status != "ok").collect();
+    let mut s = String::new();
+    let total = rows.len();
+    let _ = writeln!(s, "failed stages: {} of {total} run", failed.len());
+    let mut by: BTreeMap<Case, (usize, f64)> = BTreeMap::new();
+    for r in &failed {
+        let e = by.entry(r.stratum.case).or_default();
+        e.0 += 1;
+        e.1 += r.weight;
+    }
+    for (c, (n, w)) in by {
+        let _ = writeln!(s, "  {c:?}: {n} stages, standing for {w:.0}");
+    }
+    for r in &failed {
+        let _ = writeln!(
+            s,
+            "  FAILED {} ({:?}, weight {:.0}): {}",
+            r.name,
+            r.stratum.case,
+            r.weight,
+            r.reason.as_deref().unwrap_or("no reason")
+        );
+    }
+    s
+}
+
+/// The worst stages by name, by the largest of their four errors.
+fn worst_text(rows: &[Row]) -> String {
+    let mut ok: Vec<(f64, [f64; 4], &Row)> = rows
+        .iter()
+        .filter(|r| r.status == "ok")
+        .map(|r| {
+            let (m, e) = stage_error(r);
+            (m, e, r)
+        })
+        .collect();
+    ok.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.2.name.cmp(&b.2.name)));
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        "the {WORST_STAGES} worst stages by their largest absolute error in percent (driver delay, driver slew, mean wire delay, mean sink slew):"
+    );
+    for (_, e, r) in ok.iter().take(WORST_STAGES) {
+        let _ = writeln!(
+            s,
+            "  {} [{:?}, {} sinks] {:.1} {:.1} {:.1} {:.1}",
+            r.name,
+            r.stratum.case,
+            r.sinks.len(),
+            e[0],
+            e[1],
+            e[2],
+            e[3]
+        );
+    }
+    s
 }
 
 /// The text of the tables: per class and over all (both weighted by the stratum of the draw,
@@ -791,12 +999,15 @@ fn report(rows: &[Row]) -> String {
         "ours against SPICE: signed bias (median), p95 and p99 of the absolute error, in percent \
          (relative to max(SPICE, 1 ps)); p95 and p99 in ps. Each value counts as often as the \
          stages it stands for (stratum size over stages drawn); n is the values run, pop the \
-         population they stand for. `worst paths` is every stage on a worst path, unweighted."
+         population they stand for. `worst paths` is every stage on a worst path, unweighted. \
+         `wire delay` and `sink slew` count every sink as often as its stage; the rows marked `/st` \
+         share the weight of a stage over its sinks, so every stage counts once. mae is the mean \
+         absolute error."
     );
     let _ = writeln!(
         s,
-        "{:<14} {:<13} {:>5} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
-        "class", "measure", "n", "pop", "bias%", "p95%", "p99%", "p95ps", "p99ps"
+        "{:<14} {:<13} {:>5} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
+        "class", "measure", "n", "pop", "bias%", "p95%", "p99%", "mae%", "p95ps", "p99ps", "maeps"
     );
     let mut groups: Vec<(String, Vec<&Row>, bool)> = classes
         .into_iter()
@@ -812,11 +1023,25 @@ fn report(rows: &[Row]) -> String {
         for (m, e) in measures(&set, unweighted) {
             let _ = writeln!(
                 s,
-                "{:<14} {:<13} {:>5} {:>8.0} {:>+8.2} {:>8.2} {:>8.2} {:>8.3} {:>8.3}",
-                name, m, e.n, e.weight, e.bias_pct, e.p95_pct, e.p99_pct, e.p95_ps, e.p99_ps
+                "{:<14} {:<13} {:>5} {:>8.0} {:>+8.2} {:>8.2} {:>8.2} {:>8.2} {:>8.3} {:>8.3} {:>8.3}",
+                name,
+                m,
+                e.n,
+                e.weight,
+                e.bias_pct,
+                e.p95_pct,
+                e.p99_pct,
+                e.mae_pct,
+                e.p95_ps,
+                e.p99_ps,
+                e.mae_ps
             );
         }
     }
+    s.push('\n');
+    s.push_str(&failed_text(rows));
+    s.push('\n');
+    s.push_str(&worst_text(rows));
     s
 }
 
@@ -932,7 +1157,11 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         .filter(|(i, s)| s.worst && strata[*i].is_some())
         .map(|(i, _)| i)
         .collect();
-    let picked = sample::pick(&strata, &always, opts.n, opts.seed);
+    let picked = if opts.only.is_empty() {
+        sample::pick(&strata, &always, opts.n, opts.seed)
+    } else {
+        only_picks(&stages, &strata, &opts.only)?
+    };
     println!(
         "{} stages in the dump, {} usable, {} sampled ({} on the worst {} paths)",
         stages.len(),
@@ -968,6 +1197,13 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         seed: opts.seed,
         ratio: opts.ratio,
         tables: &tables,
+        waves: if opts.save_waves {
+            let w = out.join("waves");
+            std::fs::create_dir_all(&w)?;
+            Some(w)
+        } else {
+            None
+        },
     };
     let done = AtomicUsize::new(0);
     let rows: Vec<Row> = par_map(&picked, opts.jobs, |_, p| {
@@ -1080,6 +1316,37 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     );
     println!("wrote {}", out.join("rows.json").display());
     Ok(())
+}
+
+/// The picks of `--only`: every stage with one of the names, weight 1. A name that no usable
+/// stage has is an error.
+fn only_picks(
+    stages: &[Stage],
+    strata: &[Option<Stratum>],
+    names: &[String],
+) -> Result<Vec<sample::Pick>> {
+    let mut picks: Vec<sample::Pick> = Vec::new();
+    for n in names {
+        let found: Vec<usize> = stages
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| strata[*i].is_some() && s.name() == *n)
+            .map(|(i, _)| i)
+            .collect();
+        if found.is_empty() {
+            bail!("--only: no usable stage is named `{n}`");
+        }
+        for index in found {
+            if !picks.iter().any(|p| p.index == index) {
+                picks.push(sample::Pick {
+                    index,
+                    weight: 1.0,
+                    worst: false,
+                });
+            }
+        }
+    }
+    Ok(picks)
 }
 
 /// The CPU seconds of this process and its waited children.
@@ -1220,6 +1487,7 @@ fn check_cells(ctx: &Ctx<'_>, opts: &Options, char_dir: &Path) -> Result<()> {
                 format!("check {} {slew} {load}", key.text()),
                 slew,
                 Probe::capacitor(load, 2.0 * (t.delay + t.slew) + 50.0, ac.out_thr),
+                None,
             );
             let (c, _) = simulate(ctx, &format!("k{n}"), &mk, 1.0, Form::Normal, true)?;
             Ok((c[0].t, t.delay, c[0].slew, t.slew))
@@ -1370,6 +1638,125 @@ mod tests {
         // The floor keeps a tiny reference from giving a huge relative error.
         let e = errors(&[(1.5, 0.001, 1.0)], 1.0);
         assert!((e.p95_pct - 149.9).abs() < 1e-6, "{}", e.p95_pct);
+    }
+
+    /// A row of a class with `n` sinks whose ours values are `ours` times SPICE's (100 ps).
+    fn row(name: &str, case: Case, n: usize, ours: f64, status: &str) -> Row {
+        Row {
+            index: 0,
+            name: name.to_owned(),
+            cell: "INVx1".to_owned(),
+            stratum: Stratum {
+                case,
+                fanout: 0,
+                length: 0,
+            },
+            in_slew_ps: 10.0,
+            c_total_ff: 1.0,
+            rd_kohm: 1.0,
+            status: status.to_owned(),
+            reason: (status != "ok").then(|| "no characterisation of X".to_owned()),
+            form: None,
+            weight: 1.0,
+            worst: false,
+            spice_driver_delay: 100.0,
+            spice_driver_slew: 100.0,
+            ours_driver_delay: 100.0 * ours,
+            ours_driver_slew: 100.0 * ours,
+            c_eff: 1.0,
+            sinks: (0..n)
+                .map(|k| SinkRow {
+                    name: format!("p{k}"),
+                    spice_delay: 100.0,
+                    spice_slew: 100.0,
+                    ours_delay: 100.0 * ours,
+                    ours_slew: 100.0 * ours,
+                })
+                .collect(),
+            cap: None,
+            cap_failed: false,
+            rerun_diff_ps: None,
+            rerun_failed: false,
+        }
+    }
+
+    fn stat<'a>(m: &'a [(&'static str, Stat)], name: &str) -> &'a Stat {
+        &m.iter().find(|(n, _)| *n == name).expect("measure").1
+    }
+
+    #[test]
+    fn one_big_net_decides_the_sink_weighted_median_and_not_the_stage_weighted_one() {
+        // One stage of 100 sinks 10 percent high and nine exact stages of one sink.
+        let mut rows = vec![row("big", Case::Shield1, 100, 1.1, "ok")];
+        for k in 0..9 {
+            rows.push(row(&format!("small{k}"), Case::Shield1, 1, 1.0, "ok"));
+        }
+        let refs: Vec<&Row> = rows.iter().collect();
+        let m = measures(&refs, false);
+        assert!((stat(&m, "wire delay").bias_pct - 10.0).abs() < 1e-9);
+        assert!(stat(&m, "wire dly /st").bias_pct.abs() < 1e-9);
+        assert!((stat(&m, "sink slew").bias_pct - 10.0).abs() < 1e-9);
+        assert!(stat(&m, "sink slew/st").bias_pct.abs() < 1e-9);
+        // Every stage counts once in the stage-weighted rows.
+        assert!((stat(&m, "wire dly /st").weight - 10.0).abs() < 1e-9);
+        assert!((stat(&m, "wire delay").weight - 109.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_mean_absolute_error_is_weighted_and_per_class() {
+        // Two stages 10 and 30 percent off with weights 3 and 1: mean 15 percent, 15 ps.
+        let mut a = row("a", Case::Shield1, 1, 1.1, "ok");
+        a.weight = 3.0;
+        let mut b = row("b", Case::Shield1, 1, 0.7, "ok");
+        b.weight = 1.0;
+        let c = row("c", Case::Capacitive, 1, 1.0, "ok");
+        let text = report(&[a, b, c]);
+        let line = |class: &str| {
+            text.lines()
+                .find(|l| l.starts_with(class) && l.contains("driver delay"))
+                .map(str::to_owned)
+                .expect("a line")
+        };
+        let f: Vec<String> = line("Shield1")
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        // class, measure (2 words), n, pop, bias, p95, p99, mae%, p95ps, p99ps, maeps (index 8 and 11)
+        assert_eq!(f[8], "15.00", "{f:?}");
+        assert_eq!(f[11], "15.000", "{f:?}");
+        assert!(line("Capacitive").contains("0.00"));
+    }
+
+    #[test]
+    fn a_failed_stage_is_listed_with_its_class_and_reason_and_the_worst_ten_by_name() {
+        let mut rows = vec![row("dead/Y Ar>r", Case::Shield1, 2, 1.0, "failed")];
+        rows[0].weight = 7.0;
+        // Twelve stages with errors of 1 to 12 percent.
+        for k in 1..=12 {
+            rows.push(row(
+                &format!("stage{k:02}"),
+                Case::Shield01,
+                1,
+                1.0 + f64::from(k) / 100.0,
+                "ok",
+            ));
+        }
+        let text = report(&rows);
+        assert!(
+            text.contains("FAILED dead/Y Ar>r (Shield1, weight 7): no characterisation of X"),
+            "{text}"
+        );
+        assert!(text.contains("Shield1: 1 stages, standing for 7"), "{text}");
+        let worst = text.split("worst stages").nth(1).expect("the worst list");
+        let listed: Vec<&str> = worst
+            .lines()
+            .filter(|l| l.trim_start().starts_with("stage"))
+            .map(|l| l.split_whitespace().next().unwrap_or(""))
+            .collect();
+        let want: Vec<String> = (3..=12).rev().map(|k| format!("stage{k:02}")).collect();
+        assert_eq!(listed, want.iter().map(String::as_str).collect::<Vec<_>>());
+        // The failed stage is not in the statistics.
+        assert!(!worst.contains("dead"));
     }
 
     #[test]

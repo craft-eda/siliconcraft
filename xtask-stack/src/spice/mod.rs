@@ -44,6 +44,7 @@ pub mod case;
 pub mod char;
 pub mod deck;
 pub mod pdk;
+pub mod replay;
 pub mod run;
 pub mod sample;
 
@@ -404,6 +405,7 @@ fn run_deck(
         span_ps,
         step_scale: 1.0,
         robust: false,
+        wave: None,
     };
     let text = deck::text(&deck)?;
     let log = deck::run(&tools.ngspice, out, tag, &text)?;

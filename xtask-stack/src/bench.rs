@@ -446,6 +446,19 @@ pub enum Suite {
         /// The number of the worst setup paths whose arcs are all in the sample.
         #[arg(long, default_value_t = 20)]
         worst_paths: usize,
+        /// Run only the stages with this name (as in `rows.json`; repeat for several), each once
+        /// with weight 1, in place of the sample. Only their arcs are characterised.
+        #[arg(long, value_name = "STAGE")]
+        only: Vec<String>,
+        /// Save per stage run the waveform of the driver pin and of every sink, the RC tree, the
+        /// thresholds and both sides' numbers to `<out>/waves/<tag>/`.
+        #[arg(long)]
+        save_waves: bool,
+        /// Put the stages saved in `<DIR>/waves/` through the sink rule of the timer on the
+        /// waveform of SPICE (one pole at the Elmore delay, two poles of the moments, D2M) and
+        /// print the ratios to SPICE; runs no simulation.
+        #[arg(long, value_name = "DIR")]
+        replay: Option<PathBuf>,
         /// Write the case folder `--case` from this placed DEF (our SPEF and the path dump of
         /// the timer; needs `--sdc` and `--sclib`) and stop.
         #[arg(long, value_name = "FILE", requires_all = ["case", "sdc"])]
@@ -1706,10 +1719,16 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             check_cells,
             ratio,
             worst_paths,
+            only,
+            save_waves,
+            replay,
             prepare_def,
             sdc,
             propagated,
         } => {
+            if let Some(dir) = replay {
+                return crate::spice::replay::run(dir);
+            }
             let sclibs = crate::spice::run::libs(root, *pdk, sclibs, sc.as_deref())?;
             if let (Some(def), Some(sdc), Some(case)) = (prepare_def, sdc, case) {
                 return crate::spice::run::prepare_case(
@@ -1737,6 +1756,8 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     check_cells: check_cells.clone(),
                     ratio: *ratio,
                     worst_paths: *worst_paths,
+                    only: only.clone(),
+                    save_waves: *save_waves,
                 },
             );
         }
