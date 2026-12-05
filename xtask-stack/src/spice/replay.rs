@@ -548,17 +548,16 @@ mod tests {
         }
     }
 
-    fn grid(end: f64, dt: f64) -> Vec<f64> {
-        (0..=((end / dt).round() as u32))
-            .map(|i| f64::from(i) * dt)
-            .collect()
+    /// `n + 1` samples `dt` apart from 0.
+    fn grid(n: u32, dt: f64) -> Vec<f64> {
+        (0..=n).map(|i| f64::from(i) * dt).collect()
     }
 
     #[test]
     fn a_pole_gives_the_exact_step_response_on_a_coarse_grid() {
         // Exact between the samples: a grid of 0.5 ps for a pole of 10 ps crosses 0.5 at
         // tau ln 2 up to the interpolation between two samples.
-        let t = grid(200.0, 0.5);
+        let t = grid(400, 0.5);
         let y = pole(&t, &step(&t), 10.0);
         let c = crossing(&t, &y, 0.5).unwrap();
         // The step is a ramp of one sample (0.5 ps), which adds half of it.
@@ -598,7 +597,7 @@ mod tests {
 
     /// A stage whose driver waveform is a pole and whose sink waveform is `tau_true` behind it.
     fn synth(tau_model: f64, tau_true: f64) -> (Meta, Waves) {
-        let t = grid(600.0, 0.5);
+        let t = grid(1200, 0.5);
         let drv = pole(&t, &step(&t), 20.0);
         let sink = pole(&t, &drv, tau_true);
         let vdd = 0.7;
