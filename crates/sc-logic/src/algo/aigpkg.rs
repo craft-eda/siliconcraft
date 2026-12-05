@@ -533,7 +533,7 @@ fn dup_cone<S: Storage>(s: &mut S, image: &mut [Option<LocalLit>], root: u32) {
 
 /// Whether the walks of the maximum fanout-free cone of a root in region `tag` stop at `n`
 /// whatever its references: a node of another region is not in the cone, and a node a role
-/// holds is not freed with it. ([`Edit::mffc_label`] stops only at a pinned node: its cuts
+/// holds is not freed with it. ([`crate::window::MffcScratch`] stops only at a pinned node: its cuts
 /// never leave the region.)
 fn mffc_stops<S: Storage + ?Sized>(s: &S, n: u32, tag: u32) -> bool {
     let f = s.aux().faults;

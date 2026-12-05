@@ -446,9 +446,9 @@ fn edit_rows<N: Storage>(base: &N, copy: &impl Fn(&N) -> N) {
         || copy(base),
         |n| {
             let mut sum = 0u64;
+            let mut mffc = sc_logic::window::MffcScratch::new();
             for &r in &roots {
-                n.next_trav();
-                sum += u64::from(n.mffc_label(r, &[]));
+                sum += u64::from(mffc.label(n, r, &[]));
             }
             sum
         },

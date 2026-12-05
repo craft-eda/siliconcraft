@@ -30,7 +30,7 @@ use crate::net::NetError;
 use crate::network::LocalLit;
 use crate::prelude::*;
 use crate::storage::Storage;
-use crate::window::{DivLimits, Divisors, Marks, collect_divisors, mffc_cone};
+use crate::window::{DivLimits, Divisors, Marks, MffcScratch, collect_divisors, mffc_cone};
 
 /// `ABC_RS_DIV1_MAX`: the size of the simulation store, so the most divisors.
 const DIV1_MAX: usize = 150;
@@ -629,6 +629,164 @@ impl<S: Storage> Eval<'_, S> {
     }
 }
 
+/// The replacement [`evaluate`] chose for a root: the graph over its divisors.
+#[derive(Clone, Debug)]
+pub struct Candidate {
+    /// The root to replace.
+    pub root: u32,
+    /// The gain in nodes.
+    pub gain: i64,
+    graph: Graph,
+    /// The divisors the graph reads.
+    lits: Vec<LocalLit>,
+    /// The leaves of the reconvergence-driven cut the MFFC was measured above.
+    cut: Vec<u32>,
+    /// The size of that MFFC.
+    n_mffc: i64,
+    update_level: bool,
+}
+
+impl Candidate {
+    /// The nodes the candidate reads: the leaves of its cut and its divisors.
+    #[must_use]
+    pub fn support(&self) -> Vec<u32> {
+        let mut v = self.cut.clone();
+        v.extend(self.lits.iter().map(|l| l.node()));
+        v
+    }
+}
+
+/// The state of the evaluations that ABC keeps in the network and the manager: the MFFC labels,
+/// the marks of the divisor walk and the counts. The caller owns it and passes it by `&mut`;
+/// [`evaluate`] reads the network through `&S` only. A host with several threads owns one per
+/// thread.
+#[derive(Default)]
+pub struct Scratch {
+    mffc: MffcScratch,
+    marks: Marks,
+    stats: ResubStats,
+}
+
+impl Scratch {
+    /// A scratch with nothing labelled.
+    #[must_use]
+    pub fn new() -> Scratch {
+        Scratch::default()
+    }
+
+    /// The counts so far (`considered` and the kinds of the replacements found come from the
+    /// evaluations).
+    #[must_use]
+    pub fn stats(&self) -> ResubStats {
+        self.stats
+    }
+}
+
+/// `Abc_NodeResub`: the graph to put in place of `root` when its gain is taken, or `None`.
+/// `params` must be in range (see [`resub_in`]). Reads the network only.
+pub fn evaluate<S: Storage>(
+    aig: &S,
+    root: u32,
+    params: ResubParams,
+    scratch: &mut Scratch,
+) -> Option<Candidate> {
+    if !aig.is_and(root) || aig.num_fanouts(root) > NODE_FANOUT_MAX || dec::skips_root(aig, root) {
+        return None;
+    }
+    let k = params.cut_max as usize;
+    let nw = ((1usize << k) / 64).max(1);
+    let leaves = reconv_cut(aig, root, k, 100_000)?;
+    scratch.stats.considered += 1;
+    let required = if params.update_level {
+        aig.required_level(root)
+    } else {
+        INFINITY
+    };
+    let mffc = mffc_cone(aig, &mut scratch.mffc, root, &leaves);
+    let divs = collect_divisors(
+        aig,
+        root,
+        &leaves,
+        &mffc,
+        required,
+        DivLimits {
+            capacity: DIV1_MAX,
+            max_leaves: k,
+            fanout_stop: DIV_FANOUT_STOP,
+        },
+        &mut scratch.marks,
+    )?;
+    let root_idx = divs.nodes.len() - 1;
+    let mut ev = Eval {
+        aig,
+        divs,
+        nw,
+        sims: Vec::new(),
+        phase: Vec::new(),
+        root: root_idx,
+        n_mffc: i64::try_from(mffc.len()).unwrap_or(i64::MAX),
+        required,
+        up1: Vec::new(),
+        un1: Vec::new(),
+        b1: Vec::new(),
+        up2: Vec::new(),
+        un2: Vec::new(),
+        stats: &mut scratch.stats,
+    };
+    ev.simulate(leaves.len());
+    let (graph, gain) = ev.run(params.steps_max)?;
+    if gain < params.min_saved {
+        return None;
+    }
+    let lits: Vec<LocalLit> = graph
+        .leaves
+        .iter()
+        .map(|&n| LocalLit::new(n, false))
+        .collect();
+    // a root that holds a role is not replaced by a divisor of another region
+    let (r, _) = graph.root();
+    if !graph.is_const() && r < graph.num_leaves() && !dec::may_take_over(aig, root, lits[r].node())
+    {
+        return None;
+    }
+    Some(Candidate {
+        root,
+        gain,
+        graph,
+        lits,
+        cut: leaves,
+        n_mffc: i64::try_from(mffc.len()).unwrap_or(i64::MAX),
+        update_level: params.update_level,
+    })
+}
+
+/// The gain of `cand` on the network as it is now, or `None` when the root, a leaf of the cut or
+/// a divisor is no longer alive, or a divisor is now inside the cone the replacement frees. The
+/// MFFC above the cut is measured again and the gain moves with it (the graph adds the same
+/// nodes as before); nothing is written to the network.
+pub fn revalidate<S: Storage>(aig: &S, cand: &Candidate, scratch: &mut Scratch) -> Option<i64> {
+    if !aig.is_live(cand.root) || !aig.is_and(cand.root) {
+        return None;
+    }
+    if cand.cut.iter().any(|&l| !aig.is_live(l)) || cand.lits.iter().any(|l| !aig.is_live(l.node()))
+    {
+        return None;
+    }
+    let mffc = mffc_cone(aig, &mut scratch.mffc, cand.root, &cand.cut);
+    if cand.lits.iter().any(|l| mffc.contains(&l.node())) {
+        return None;
+    }
+    let added = cand.n_mffc - cand.gain;
+    Some(i64::try_from(mffc.len()).unwrap_or(i64::MAX) - added)
+}
+
+/// Builds the graph over its divisors and replaces the root by it.
+pub fn apply<S: Storage>(aig: &mut S, cand: &Candidate) {
+    let prov = aig.prov(cand.root);
+    let new = build(aig, &cand.graph, &cand.lits, false, prov);
+    aig.replace(cand.root, new, cand.update_level);
+}
+
 /// `Abc_NtkResubstitute` on the network in memory, as ABC runs it: the nodes are visited in the order of
 /// their ids, and the result has the ids of `Abc_NtkReassignIds`.
 ///
@@ -664,83 +822,16 @@ pub fn resub_in<S: Storage>(aig: &mut S, params: ResubParams) -> Result<ResubSta
     if params.update_level {
         aig.start_reverse_levels();
     }
-    let k = params.cut_max as usize;
-    let nw = ((1usize << k) / 64).max(1);
-    let mut stats = ResubStats::default();
-    let mut marks = Marks::new();
+    let mut scratch = Scratch::new();
     let n_ids = aig.num_ids();
     for id in 0..n_ids {
-        if !aig.is_and(id) || aig.num_fanouts(id) > NODE_FANOUT_MAX || dec::skips_root(&*aig, id) {
-            continue;
-        }
-        let Some(leaves) = reconv_cut(&*aig, id, k, 100_000) else {
+        let Some(cand) = evaluate(&*aig, id, params, &mut scratch) else {
             continue;
         };
-        stats.considered += 1;
-        let required = if params.update_level {
-            aig.required_level(id)
-        } else {
-            INFINITY
-        };
-        let mffc = mffc_cone(&mut *aig, id, &leaves);
-        let Some(divs) = collect_divisors(
-            &*aig,
-            id,
-            &leaves,
-            &mffc,
-            required,
-            DivLimits {
-                capacity: DIV1_MAX,
-                max_leaves: k,
-                fanout_stop: DIV_FANOUT_STOP,
-            },
-            &mut marks,
-        ) else {
-            continue;
-        };
-        let root = divs.nodes.len() - 1;
-        let mut ev = Eval {
-            aig: &*aig,
-            divs,
-            nw,
-            sims: Vec::new(),
-            phase: Vec::new(),
-            root,
-            n_mffc: i64::try_from(mffc.len()).unwrap_or(i64::MAX),
-            required,
-            up1: Vec::new(),
-            un1: Vec::new(),
-            b1: Vec::new(),
-            up2: Vec::new(),
-            un2: Vec::new(),
-            stats: &mut stats,
-        };
-        ev.simulate(leaves.len());
-        let Some((graph, gain)) = ev.run(params.steps_max) else {
-            continue;
-        };
-        if gain < params.min_saved {
-            continue;
-        }
-        let lits: Vec<LocalLit> = graph
-            .leaves
-            .iter()
-            .map(|&n| LocalLit::new(n, false))
-            .collect();
-        // a root that holds a role is not replaced by a divisor of another region
-        let (r, _) = graph.root();
-        if !graph.is_const()
-            && r < graph.num_leaves()
-            && !dec::may_take_over(&*aig, id, lits[r].node())
-        {
-            continue;
-        }
-        let prov = aig.prov(id);
-        let new = build(&mut *aig, &graph, &lits, false, prov);
-        aig.replace(id, new, params.update_level);
-        stats.replaced += 1;
-        stats.gained += u32::try_from(gain).unwrap_or(0);
+        apply(aig, &cand);
+        scratch.stats.replaced += 1;
+        scratch.stats.gained += u32::try_from(cand.gain).unwrap_or(0);
     }
     aig.renumber();
-    Ok(stats)
+    Ok(scratch.stats)
 }

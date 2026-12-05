@@ -686,23 +686,6 @@ pub trait Edit: AigOps {
             }
         }
     }
-
-    /// `Abc_NodeMffcLabelAig` with the fanin boundary of the rewriting: labels the nodes of the
-    /// maximum fanout-free cone of `root` above `boundary` with the current traversal id and
-    /// returns their number. The references of the boundary nodes are raised by one while the
-    /// cone is dereferenced, so it stops there.
-    fn mffc_label(&mut self, root: u32, boundary: &[u32]) -> u32 {
-        let mut touched: Vec<u32> = Vec::new();
-        for &b in boundary {
-            self.aux_mut().delta[b as usize] += 1;
-            touched.push(b);
-        }
-        let n = deref_label(self, root, &mut touched);
-        for t in touched {
-            self.aux_mut().delta[t as usize] = 0;
-        }
-        n
-    }
 }
 
 impl<S: Storage> Edit for S {}
@@ -967,23 +950,4 @@ fn update_level_r_int<S: Storage + ?Sized>(s: &mut S) {
         at += 1;
     }
     s.aux_mut().levels_b.clear();
-}
-
-fn deref_label<S: Storage + ?Sized>(s: &mut S, id: u32, touched: &mut Vec<u32>) -> u32 {
-    let t = s.aux().trav_id;
-    s.aux_mut().trav[id as usize] = t;
-    let Obj::And(f) = s.obj(id) else {
-        return 0;
-    };
-    let mut count = 1;
-    for fin in f {
-        let n = fin.node();
-        s.aux_mut().delta[n as usize] -= 1;
-        touched.push(n);
-        // a pinned node stays whatever its references: it is not freed with the cone
-        if s.refs(n) == 0 && (s.aux().faults.pins_not_counted || !is_pinned(s, n)) {
-            count += deref_label(s, n, touched);
-        }
-    }
-    count
 }

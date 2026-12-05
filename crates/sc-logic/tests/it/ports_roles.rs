@@ -14,6 +14,7 @@ use sc_core::id::DpRegionId;
 use sc_db::Role;
 use sc_logic::dec::{self, DecShape};
 use sc_logic::prelude::*;
+use sc_logic::window::MffcScratch;
 use sc_logic::{BitNet, Faults, Kind, LocalLit, Reader};
 
 fn id(l: Lit) -> u32 {
@@ -39,14 +40,14 @@ fn counted(f: Faults) -> Result<(), String> {
     let h = ir.and(m, g, c, None).unwrap();
     ir.add_output(m, "o", 0, h).unwrap();
     pin(&mut ir, m, g);
-    let (mut net, _) = BitNet::open_with(&mut ir, m, &Serial, f).unwrap();
-    net.next_trav();
+    let (net, _) = BitNet::open_with(&mut ir, m, &Serial, f).unwrap();
+    let mut m = MffcScratch::new();
     ensure(
-        net.mffc_label(id(h), &[]) == 1,
+        m.label(&net, id(h), &[]) == 1,
         "a pinned fanin is not in the cone",
     )?;
     ensure(
-        net.is_trav_current(id(h)) && !net.is_trav_current(id(g)),
+        m.contains(id(h)) && !m.contains(id(g)),
         "only the root is labelled",
     )
 }
@@ -60,10 +61,10 @@ fn counted_root(f: Faults) -> Result<(), String> {
     let h = ir.and(m, g, c, None).unwrap();
     ir.add_output(m, "o", 0, h).unwrap();
     pin(&mut ir, m, h);
-    let (mut net, _) = BitNet::open_with(&mut ir, m, &Serial, f).unwrap();
-    net.next_trav();
+    let (net, _) = BitNet::open_with(&mut ir, m, &Serial, f).unwrap();
+    let mut m = MffcScratch::new();
     ensure(
-        net.mffc_label(id(h), &[]) == 2,
+        m.label(&net, id(h), &[]) == 2,
         "a pinned root has its own cone",
     )
 }

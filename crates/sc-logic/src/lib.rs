@@ -59,6 +59,7 @@ pub mod rwr;
 mod rwr_data;
 #[cfg(any(test, feature = "testing"))]
 pub mod script_cases;
+pub mod sparse;
 pub mod storage;
 pub mod strash;
 pub mod sweep;

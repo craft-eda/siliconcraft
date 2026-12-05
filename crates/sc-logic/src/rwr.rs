@@ -37,6 +37,7 @@ use crate::dec::{self, DecShape};
 use crate::network::LocalLit;
 use crate::prelude::*;
 use crate::rwr_data::FOREST;
+use crate::window::MffcScratch;
 
 /// The 24 permutations of 4 items in the order of `Extra_Permutations(4)`.
 pub(crate) fn permutations4() -> [[u8; 4]; 24] {
@@ -432,123 +433,194 @@ pub struct RewriteStats {
     pub cut_bytes: sc_bit::Bytes,
 }
 
-struct Best {
-    gain: i64,
+/// The replacement [`evaluate`] chose for a root: the library subgraph, over which leaves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    /// The root to replace.
+    pub root: u32,
+    /// The gain in nodes.
+    pub gain: i64,
     graph: usize,
     leaves: [LocalLit; 4],
     compl: bool,
     class: u8,
+    update_level: bool,
 }
 
-struct Rw<'a, S: Storage> {
-    aig: &'a mut S,
+impl Candidate {
+    /// The nodes the candidate reads: the leaves of its cut.
+    #[must_use]
+    pub fn support(&self) -> Vec<u32> {
+        self.leaves.iter().map(|l| l.node()).collect()
+    }
+}
+
+/// The state of the evaluations that ABC keeps in the network and the manager: the cut store
+/// (priority cuts kept from root to root, as `Rwr_Man` does), the MFFC labels and the counts. The
+/// caller owns it and passes it by `&mut`; [`evaluate`] reads the network through `&S` only. The
+/// serial loop uses one scratch for the whole run, so the cut store carries the cuts of the nodes
+/// above a root from one root to the next, in the order of ABC.
+pub struct Scratch {
     cuts: CutStore,
-    lib: &'a Library,
-    params: RewriteParams,
+    mffc: MffcScratch,
     stats: RewriteStats,
 }
 
-impl<S: Storage> Rw<'_, S> {
-    /// `Rwr_NodeRewrite`: the best cut and subgraph of `node`.
-    fn best_for(&mut self, node: u32) -> Option<Best> {
-        self.stats.considered += 1;
-        let required = if self.params.update_level {
-            self.aig.required_level(node)
-        } else {
-            i64::MAX
-        };
-        self.cuts.compute_recursive_in(&*self.aig, node);
-        let list = self.cuts.get(node).unwrap_or_default();
-        let mut best: Option<Best> = None;
-        let mut gain_best = -1i64;
-        for cut in list.iter().skip(1) {
-            if cut.num_leaves() < 4 {
-                continue;
-            }
-            let t = u16::try_from(cut.truth() & 0xFFFF).unwrap_or(0);
-            let npn = self.lib.npn();
-            let perm = npn.perm(t);
-            let phase = npn.phase(t);
-            let mut leaves = [LocalLit::FALSE; 4];
-            let mut bad = false;
-            for i in 0..4 {
-                let id = cut.leaves()[usize::from(perm[i])];
-                if !self.aig.is_live(id) {
-                    bad = true;
-                    break;
-                }
-                leaves[i] = LocalLit::new(id, phase & (1 << i) != 0);
-            }
-            if bad {
-                self.stats.cuts_bad += 1;
-                continue;
-            }
-            self.stats.cuts_good += 1;
-            let single = leaves
-                .iter()
-                .filter(|l| self.aig.num_fanouts(l.node()) == 1)
-                .count();
-            if single > 2 {
-                continue;
-            }
-            let ids: Vec<u32> = leaves.iter().map(|l| l.node()).collect();
-            self.aig.next_trav();
-            let saved = i64::from(self.aig.mffc_label(node, &ids));
-            // `Rwr_CutEvaluate`
-            let class = npn.class(t);
-            let mut gain_cur = -1i64;
-            let mut graph_best: Option<usize> = None;
-            for (gi, g) in self.lib.subgraphs(class).iter().enumerate() {
-                let Some(added) = dec::count_new(&*self.aig, node, g, &leaves, saved, required)
-                else {
-                    continue;
-                };
-                if gain_cur < saved - added {
-                    gain_cur = saved - added;
-                    graph_best = Some(gi);
-                }
-            }
-            if let Some(gi) = graph_best.filter(|_| gain_best < gain_cur) {
-                gain_best = gain_cur;
-                best = Some(Best {
-                    gain: gain_cur,
-                    graph: gi,
-                    leaves,
-                    compl: phase & 16 != 0,
-                    class,
-                });
+impl Scratch {
+    /// The scratch of a run: the cut store of ABC `rewrite` with the inputs that have readers
+    /// as cut points.
+    #[must_use]
+    pub fn new<S: Storage>(aig: &S) -> Scratch {
+        let mut cuts = CutStore::new(CutParams::abc_rewrite());
+        for i in 0..aig.num_inputs() {
+            let node = aig.input_node(i);
+            if aig.num_fanouts(node) > 0 {
+                cuts.set_input(node);
             }
         }
-        best
+        Scratch {
+            cuts,
+            mffc: MffcScratch::new(),
+            stats: RewriteStats::default(),
+        }
     }
 
-    fn run(&mut self) {
-        let n_ids = self.aig.num_ids();
-        for id in 0..n_ids {
-            if !self.aig.is_and(id) {
-                continue;
+    /// The counts so far (`considered`, `cuts_bad`, `cuts_good` come from the evaluations).
+    #[must_use]
+    pub fn stats(&self) -> RewriteStats {
+        self.stats
+    }
+
+    /// Drops the cuts of nodes the last edit took out of the table (`Abc_AigAndDelete`).
+    pub fn forget(&mut self, gone: u32) {
+        self.cuts.forget(gone);
+    }
+}
+
+/// `Rwr_NodeRewrite`: the best cut and subgraph of `root` when its gain is taken (positive, or
+/// zero with `use_zeros`), or `None`. Reads the network only; everything it keeps is in `scratch`.
+pub fn evaluate<S: Storage>(
+    aig: &S,
+    root: u32,
+    params: RewriteParams,
+    scratch: &mut Scratch,
+) -> Option<Candidate> {
+    if !aig.is_and(root) || aig.num_fanouts(root) > 1000 || dec::skips_root(aig, root) {
+        return None;
+    }
+    let lib = Library::get();
+    let st = scratch;
+    st.stats.considered += 1;
+    let required = if params.update_level {
+        aig.required_level(root)
+    } else {
+        i64::MAX
+    };
+    st.cuts.compute_recursive_in(aig, root);
+    let list = st.cuts.get(root).unwrap_or_default();
+    let mut best: Option<Candidate> = None;
+    let mut gain_best = -1i64;
+    for cut in list.iter().skip(1) {
+        if cut.num_leaves() < 4 {
+            continue;
+        }
+        let t = u16::try_from(cut.truth() & 0xFFFF).unwrap_or(0);
+        let npn = lib.npn();
+        let perm = npn.perm(t);
+        let phase = npn.phase(t);
+        let mut leaves = [LocalLit::FALSE; 4];
+        let mut bad = false;
+        for i in 0..4 {
+            let id = cut.leaves()[usize::from(perm[i])];
+            if !aig.is_live(id) {
+                bad = true;
+                break;
             }
-            if self.aig.num_fanouts(id) > 1000 || dec::skips_root(&*self.aig, id) {
-                continue;
-            }
-            let Some(best) = self.best_for(id) else {
+            leaves[i] = LocalLit::new(id, phase & (1 << i) != 0);
+        }
+        if bad {
+            st.stats.cuts_bad += 1;
+            continue;
+        }
+        st.stats.cuts_good += 1;
+        let single = leaves
+            .iter()
+            .filter(|l| aig.num_fanouts(l.node()) == 1)
+            .count();
+        if single > 2 {
+            continue;
+        }
+        let ids: Vec<u32> = leaves.iter().map(|l| l.node()).collect();
+        let saved = i64::from(st.mffc.label(aig, root, &ids));
+        // `Rwr_CutEvaluate`
+        let class = npn.class(t);
+        let mut gain_cur = -1i64;
+        let mut graph_best: Option<usize> = None;
+        for (gi, g) in lib.subgraphs(class).iter().enumerate() {
+            let Some(added) = dec::count_new(aig, &st.mffc, root, g, &leaves, saved, required)
+            else {
                 continue;
             };
-            if !(best.gain > 0 || (best.gain == 0 && self.params.use_zeros)) {
-                continue;
+            if gain_cur < saved - added {
+                gain_cur = saved - added;
+                graph_best = Some(gi);
             }
-            let lib = self.lib;
-            let g = &lib.subgraphs(best.class)[best.graph];
-            let prov = self.aig.prov(id);
-            let new = dec::build(&mut *self.aig, g, &best.leaves, best.compl, prov);
-            self.aig.replace(id, new, self.params.update_level);
-            for gone in self.aig.take_unhashed() {
-                self.cuts.forget(gone);
-            }
-            self.stats.rewritten += 1;
-            self.stats.gained += u32::try_from(best.gain).unwrap_or(0);
+        }
+        if let Some(gi) = graph_best.filter(|_| gain_best < gain_cur) {
+            gain_best = gain_cur;
+            best = Some(Candidate {
+                root,
+                gain: gain_cur,
+                graph: gi,
+                leaves,
+                compl: phase & 16 != 0,
+                class,
+                update_level: params.update_level,
+            });
         }
     }
+    best.filter(|b| b.gain > 0 || (b.gain == 0 && params.use_zeros))
+}
+
+/// The gain of `cand` on the network as it is now, or `None` when the root or a leaf is no longer
+/// alive or the subgraph no longer fits (a gate would be the root, or would be above the required
+/// level). The MFFC and the pricing are measured again; nothing is written to the network.
+pub fn revalidate<S: Storage>(aig: &S, cand: &Candidate, scratch: &mut Scratch) -> Option<i64> {
+    if !aig.is_live(cand.root) || !aig.is_and(cand.root) {
+        return None;
+    }
+    if cand.leaves.iter().any(|l| !aig.is_live(l.node())) {
+        return None;
+    }
+    let required = if cand.update_level {
+        aig.required_level(cand.root)
+    } else {
+        i64::MAX
+    };
+    let ids: Vec<u32> = cand.leaves.iter().map(|l| l.node()).collect();
+    let saved = i64::from(scratch.mffc.label(aig, cand.root, &ids));
+    let g = &Library::get().subgraphs(cand.class)[cand.graph];
+    let added = dec::count_new(
+        aig,
+        &scratch.mffc,
+        cand.root,
+        g,
+        &cand.leaves,
+        saved,
+        required,
+    )?;
+    Some(saved - added)
+}
+
+/// Builds the subgraph of the candidate over its leaves and replaces the root by it (the fanouts
+/// that become equal to other nodes are merged on the way, the MFFC is deleted). The edit of
+/// `Dec_GraphUpdateNetwork`, nothing else: the caller forgets the cuts of the nodes
+/// `take_unhashed` returns.
+pub fn apply<S: Storage>(aig: &mut S, cand: &Candidate) {
+    let g = &Library::get().subgraphs(cand.class)[cand.graph];
+    let prov = aig.prov(cand.root);
+    let new = dec::build(aig, g, &cand.leaves, cand.compl, prov);
+    aig.replace(cand.root, new, cand.update_level);
 }
 
 /// `Abc_NtkRewrite` on the network in memory, as ABC runs it: the nodes are visited in the order of
@@ -578,22 +650,20 @@ pub fn rewrite_in<S: Storage>(aig: &mut S, params: RewriteParams) -> RewriteStat
     if params.update_level {
         aig.start_reverse_levels();
     }
-    let mut cuts = CutStore::new(CutParams::abc_rewrite());
-    for i in 0..aig.num_inputs() {
-        let node = aig.input_node(i);
-        if aig.num_fanouts(node) > 0 {
-            cuts.set_input(node);
+    let mut scratch = Scratch::new(&*aig);
+    let n_ids = aig.num_ids();
+    for id in 0..n_ids {
+        let Some(cand) = evaluate(&*aig, id, params, &mut scratch) else {
+            continue;
+        };
+        apply(aig, &cand);
+        for gone in aig.take_unhashed() {
+            scratch.forget(gone);
         }
+        scratch.stats.rewritten += 1;
+        scratch.stats.gained += u32::try_from(cand.gain).unwrap_or(0);
     }
-    let mut rw = Rw {
-        aig,
-        cuts,
-        lib: Library::get(),
-        params,
-        stats: RewriteStats::default(),
-    };
-    rw.run();
-    rw.aig.renumber();
-    rw.stats.cut_bytes = rw.cuts.footprint();
-    rw.stats
+    aig.renumber();
+    scratch.stats.cut_bytes = scratch.cuts.footprint();
+    scratch.stats
 }

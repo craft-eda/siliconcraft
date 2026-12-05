@@ -6,19 +6,20 @@
 //! `src/base/abci/abcResub.c` (`Abc_ManResubCollectDivs`), `berkeley-abc/abc` at
 //! `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`.
 //!
-//! Restructured against the sources: the marks `fMarkA` and `fMarkB` are stamps of an epoch
-//! ([`Marks`]) that never need a clearing walk, and the MFFC comes from [`Edit::mffc_label`]
-//! (the one implementation) with the order of `Abc_NodeMffcConeSupp` rebuilt from the labels.
+//! Restructured against the sources: the marks `fMarkA` and `fMarkB` are a sparse set of the nodes
+//! of one walk ([`Marks`]) that one call clears, and the MFFC comes from [`MffcScratch`], a
+//! read-only walk of ABC's `Abc_NodeMffcLabelAig`, with the order of `Abc_NodeMffcConeSupp`
+//! rebuilt from the labels.
 
 use crate::network::Reader;
-use crate::prelude::*;
+use crate::sparse::IdMap;
 use crate::storage::{Obj, Storage};
 
-/// Marks of nodes by epoch: [`Marks::next`] clears all marks at once.
+/// Marks of nodes of one walk: [`Marks::next`] clears all marks at once. Sized by the nodes
+/// marked, not by the network ([`IdMap`]).
 #[derive(Clone, Debug, Default)]
 pub struct Marks {
-    stamp: Vec<u32>,
-    epoch: u32,
+    set: IdMap<bool>,
 }
 
 impl Marks {
@@ -30,37 +31,106 @@ impl Marks {
 
     /// Clears all marks.
     pub fn next(&mut self) {
-        self.epoch += 1;
+        self.set.clear();
     }
 
     /// Marks `id`.
     pub fn set(&mut self, id: u32) {
-        let i = id as usize;
-        if self.stamp.len() <= i {
-            self.stamp.resize(i + 1, 0);
-        }
-        self.stamp[i] = self.epoch;
+        self.set.insert(id, true);
     }
 
     /// Whether `id` is marked.
     #[must_use]
     pub fn is_set(&self, id: u32) -> bool {
-        self.stamp
-            .get(id as usize)
-            .is_some_and(|&s| s == self.epoch)
+        self.set.contains(id)
+    }
+}
+
+/// The state of the MFFC walks that ABC keeps in the network (the traversal id, the temporary
+/// reference changes): owned by the caller, so the walks read the network through `&S` and write
+/// nothing to it. The labels and the changes are sparse maps of the nodes one walk touches
+/// ([`IdMap`]), so a scratch is as large as its largest cone and not as the network; the labels
+/// are cleared at the start of a walk and the changes are undone at its end.
+#[derive(Clone, Debug, Default)]
+pub struct MffcScratch {
+    inside: IdMap<bool>,
+    delta: IdMap<i32>,
+}
+
+impl MffcScratch {
+    /// A scratch with no label.
+    #[must_use]
+    pub fn new() -> MffcScratch {
+        MffcScratch::default()
+    }
+
+    /// `Abc_NtkIncrementTravId` and `Abc_NodeMffcLabelAig` with the fanin boundary of the
+    /// rewriting (read only): labels the nodes of the maximum fanout-free cone of `root` above
+    /// `boundary` and returns their number. The references of the boundary nodes are raised by
+    /// one while the cone is dereferenced, so it stops there.
+    pub fn label<S: Storage>(&mut self, aig: &S, root: u32, boundary: &[u32]) -> u32 {
+        self.inside.clear();
+        for &b in boundary {
+            *self.delta.entry(b) += 1;
+        }
+        let count = self.deref_label(aig, root);
+        // the changes are undone: the next walk starts from the references of the network
+        self.delta.clear();
+        count
+    }
+
+    /// Whether `id` is in the cone of the last [`MffcScratch::label`] (`Abc_NodeIsTravIdCurrent`).
+    #[must_use]
+    pub fn contains(&self, id: u32) -> bool {
+        self.inside.contains(id)
+    }
+
+    /// The bytes of the maps: the size of the largest cone seen.
+    #[must_use]
+    pub fn footprint(&self) -> usize {
+        self.inside.footprint() + self.delta.footprint()
+    }
+
+    fn refs<S: Storage>(&self, aig: &S, id: u32) -> i64 {
+        i64::try_from(aig.fanouts(id).len()).unwrap_or(i64::MAX)
+            + i64::from(self.delta.get(id).unwrap_or(0))
+    }
+
+    fn deref_label<S: Storage>(&mut self, aig: &S, id: u32) -> u32 {
+        self.inside.insert(id, true);
+        let Obj::And(f) = aig.obj(id) else {
+            return 0;
+        };
+        let mut count = 1;
+        for fin in f {
+            let n = fin.node();
+            *self.delta.entry(n) -= 1;
+            // a pinned node stays whatever its references: it is not freed with the cone
+            if self.refs(aig, n) == 0
+                && (aig.aux().faults.pins_not_counted || !crate::algo::is_pinned(aig, n))
+            {
+                count += self.deref_label(aig, n);
+            }
+        }
+        count
     }
 }
 
 /// `Abc_NodeMffcInside`: the nodes of the maximum fanout-free cone of `root` above `leaves`, in
 /// the order of `Abc_NodeMffcConeSupp` (a depth-first walk, the first fanin first, a node after
-/// its fanins), so the root is last. Its length is the size of the MFFC.
+/// its fanins), so the root is last. Its length is the size of the MFFC. The labels stay in
+/// `mffc` ([`MffcScratch::contains`]).
 ///
 /// # Panics
 /// When `root` is not a live AND node.
-pub fn mffc_cone<S: Storage>(aig: &mut S, root: u32, leaves: &[u32]) -> Vec<u32> {
+pub fn mffc_cone<S: Storage>(
+    aig: &S,
+    mffc: &mut MffcScratch,
+    root: u32,
+    leaves: &[u32],
+) -> Vec<u32> {
     assert!(aig.is_and(root), "the root of an MFFC is an AND node");
-    aig.next_trav();
-    let size = aig.mffc_label(root, leaves);
+    let size = mffc.label(aig, root, leaves);
     let mut out = Vec::with_capacity(size as usize);
     // The cone only (a few nodes): a set of ids, never an array of the network.
     let mut seen: Vec<u32> = Vec::with_capacity(size as usize + 2);
@@ -81,7 +151,7 @@ pub fn mffc_cone<S: Storage>(aig: &mut S, root: u32, leaves: &[u32]) -> Vec<u32>
             for l in [f[1], f[0]] {
                 let m = l.node();
                 // inside the cone: labelled by the dereference (the leaves never are)
-                if aig.is_and(m) && aig.is_trav_current(m) {
+                if aig.is_and(m) && mffc.contains(m) {
                     stack.push((m, false));
                 }
             }

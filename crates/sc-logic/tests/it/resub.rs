@@ -369,19 +369,20 @@ fn a_fanout_limit_stops_the_expansion_of_a_node_that_brings_in_two_leaves() {
 
 #[test]
 fn the_mffc_cone_is_the_nodes_above_the_leaves_with_the_root_last() {
-    let (mut aig, root, ids) = reconv();
+    let (aig, root, ids) = reconv();
+    let mut m = sc_logic::window::MffcScratch::new();
     let (sc, sd) = (ids[1], ids[2]);
     // above the leaves {sc, sd}: the root alone
-    assert_eq!(mffc_cone(&mut aig, root, &[sc, sd]), vec![root]);
+    assert_eq!(mffc_cone(&aig, &mut m, root, &[sc, sd]), vec![root]);
     // above the inputs: s is shared by sc and sd, both inside the cone of the root alone
     let inputs: Vec<u32> = (0..4).map(|i| aig.input(i).node()).collect();
-    let cone = mffc_cone(&mut aig, root, &inputs);
+    let cone = mffc_cone(&aig, &mut m, root, &inputs);
     assert_eq!(cone.len(), 4);
     assert_eq!(*cone.last().unwrap(), root);
     // the order is the walk of ABC: first fanin first, a node after its fanins
     assert_eq!(cone, vec![ids[0], ids[1], ids[2], root]);
-    // the counts are unchanged afterwards
-    assert_eq!(mffc_cone(&mut aig, root, &inputs), cone);
+    // the counts are unchanged afterwards: the same scratch walks the cone again
+    assert_eq!(mffc_cone(&aig, &mut m, root, &inputs), cone);
 }
 
 #[test]
@@ -404,8 +405,13 @@ fn the_divisors_are_the_leaves_the_cone_outside_the_mffc_and_fanouts_with_both_f
         aig.input(2).node(),
         aig.input(3).node(),
     ];
-    let mut aig = aig;
-    let mffc = mffc_cone(&mut aig, r_id, &leaves);
+    let aig = aig;
+    let mffc = mffc_cone(
+        &aig,
+        &mut sc_logic::window::MffcScratch::new(),
+        r_id,
+        &leaves,
+    );
     // s is shared with u: the MFFC of r is t and r
     assert_eq!(mffc, vec![t_id, r_id]);
     let mut m = Marks::new();
@@ -444,13 +450,13 @@ fn the_mffc_cone_lists_every_node_after_its_fanins_on_random_networks() {
     let mut big = 0;
     for seed in 0..200u64 {
         let x = random_net(seed, 6, 80);
-        let mut aig = inc_of(&x);
+        let aig = inc_of(&x);
         let inputs: Vec<u32> = (0..6).map(|i| aig.input(i).node()).collect();
         for id in 0..aig.num_ids() {
             if !aig.is_and(id) {
                 continue;
             }
-            let cone = mffc_cone(&mut aig, id, &inputs);
+            let cone = mffc_cone(&aig, &mut sc_logic::window::MffcScratch::new(), id, &inputs);
             assert_eq!(cone.last(), Some(&id));
             let pos = |n: u32| cone.iter().position(|&c| c == n);
             for (i, &n) in cone.iter().enumerate() {
@@ -475,11 +481,16 @@ fn a_node_with_exactly_the_fanout_limit_still_brings_in_its_fanouts() {
     let r = x.and(t, d);
     let u = x.and(s, a.not());
     let x = finish(x, &[r, u]);
-    let mut aig = inc_of(&x);
+    let aig = inc_of(&x);
     let first = 1 + 4;
     let (t_id, r_id, u_id) = (first + 1, first + 2, first + 3);
     let leaves: Vec<u32> = (0..4).map(|i| aig.input(i).node()).collect();
-    let mffc = mffc_cone(&mut aig, r_id, &leaves);
+    let mffc = mffc_cone(
+        &aig,
+        &mut sc_logic::window::MffcScratch::new(),
+        r_id,
+        &leaves,
+    );
     assert_eq!(mffc, vec![t_id, r_id]);
     let mut m = Marks::new();
     // a and s have two fanouts each

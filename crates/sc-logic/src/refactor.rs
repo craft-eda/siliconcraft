@@ -33,8 +33,10 @@ use crate::factor::{DecGraph, truth_to_graph};
 use crate::net::NetError;
 use crate::network::LocalLit;
 use crate::prelude::*;
+use crate::sparse::IdMap;
 use crate::storage::Storage;
 use crate::tt::Tt;
+use crate::window::MffcScratch;
 
 /// The most leaves of a cone the source accepts (`Abc_CommandRefactor`).
 pub const MAX_CONE_LEAVES: usize = 15;
@@ -91,23 +93,22 @@ pub struct RefactorStats {
     pub gained: u32,
 }
 
-/// Marks of the nodes of one cone by node number: a stamp per node (a row of the table of the
-/// cone) that an epoch clears at once. One array per thread, made once and grown with the
-/// network, never per call.
+/// Marks of the nodes of one cone by node number: the row of the table of the cone of each node
+/// that has one, a sparse map ([`IdMap`]) that a call clears, so its size is that of the largest
+/// cone and not of the network. One per scratch, made once, never per call.
 #[derive(Default)]
 struct ConeMarks {
-    stamp: Vec<u32>,
-    row: Vec<u32>,
-    epoch: u32,
+    row: IdMap<u32>,
 }
 
 thread_local! {
+    /// The marks of the Aig package copy of the refactoring, which keeps no scratch.
     static CONE_MARKS: std::cell::RefCell<ConeMarks> = std::cell::RefCell::new(ConeMarks::default());
 }
 
 /// The function of the cone of `root` over `leaves` (variable `i` is `leaves[i]`). The tables
-/// of the cone nodes are the rows of one array of words, found by the stamps of
-/// [`ConeMarks`], so a call allocates the rows and no table per node.
+/// of the cone nodes are the rows of one array of words, found through [`ConeMarks`], so a call
+/// allocates the rows and no table per node.
 pub(crate) fn cone_truth<S: Storage>(aig: &S, root: u32, leaves: &[u32]) -> Tt {
     CONE_MARKS.with(|m| cone_truth_with(aig, root, leaves, &mut m.borrow_mut()))
 }
@@ -120,16 +121,12 @@ fn cone_truth_with<S: Storage>(aig: &S, root: u32, leaves: &[u32], marks: &mut C
     } else {
         (1u64 << (1u32 << n)) - 1
     };
-    if marks.stamp.len() < aig.num_ids() as usize {
-        marks.stamp.resize(aig.num_ids() as usize, 0);
-        marks.row.resize(aig.num_ids() as usize, 0);
-    }
-    marks.epoch += 1;
-    let epoch = marks.epoch;
+    marks.row.clear();
     let mut rows: Vec<u64> = Vec::with_capacity(32 * nw);
     let add = |marks: &mut ConeMarks, id: u32, rows: &mut Vec<u64>, words: &[u64]| {
-        marks.stamp[id as usize] = epoch;
-        marks.row[id as usize] = u32::try_from(rows.len() / nw).unwrap_or(u32::MAX);
+        marks
+            .row
+            .insert(id, u32::try_from(rows.len() / nw).unwrap_or(u32::MAX));
         rows.extend_from_slice(words);
     };
     for (i, &l) in leaves.iter().enumerate() {
@@ -143,7 +140,7 @@ fn cone_truth_with<S: Storage>(aig: &S, root: u32, leaves: &[u32], marks: &mut C
     // postorder without recursion
     let mut stack = vec![(root, false)];
     while let Some((id, done)) = stack.pop() {
-        if marks.stamp[id as usize] == epoch {
+        if marks.row.contains(id) {
             continue;
         }
         let Some(f) = aig.and_fanins(id) else {
@@ -153,10 +150,7 @@ fn cone_truth_with<S: Storage>(aig: &S, root: u32, leaves: &[u32], marks: &mut C
         };
         if done {
             // A fanin that is not in the cone is the constant 0, as in the table before.
-            let at = |marks: &ConeMarks, l: LocalLit| {
-                (marks.stamp[l.node() as usize] == epoch)
-                    .then(|| marks.row[l.node() as usize] as usize)
-            };
+            let at = |marks: &ConeMarks, l: LocalLit| marks.row.get(l.node()).map(|r| r as usize);
             let (r0, r1) = (at(marks, f[0]), at(marks, f[1]));
             let at_row = rows.len();
             rows.resize(at_row + nw, 0);
@@ -172,99 +166,162 @@ fn cone_truth_with<S: Storage>(aig: &S, root: u32, leaves: &[u32], marks: &mut C
                 };
                 rows[at_row + k] = get(r0, f[0]) & get(r1, f[1]);
             }
-            marks.stamp[id as usize] = epoch;
-            marks.row[id as usize] = u32::try_from(at_row / nw).unwrap_or(u32::MAX);
+            marks
+                .row
+                .insert(id, u32::try_from(at_row / nw).unwrap_or(u32::MAX));
         } else {
             stack.push((id, true));
             stack.push((f[1].node(), false));
             stack.push((f[0].node(), false));
         }
     }
-    if marks.stamp[root as usize] == epoch {
-        let r = marks.row[root as usize] as usize;
+    if let Some(r) = marks.row.get(root) {
+        let r = r as usize;
         Tt::from_words(n, rows[r * nw..(r + 1) * nw].to_vec())
     } else {
         Tt::zero(n)
     }
 }
 
-struct Rf<'a, S: Storage> {
-    aig: &'a mut S,
-    params: RefactorParams,
-    stats: RefactorStats,
-}
-
-struct Found {
+/// The replacement [`evaluate`] chose for a root: the graph over its leaves.
+#[derive(Clone, Debug)]
+pub struct Candidate {
+    /// The root to replace.
+    pub root: u32,
+    /// The gain in nodes (the MFFC for a constant cone).
+    pub gain: i64,
     graph: DecGraph,
     leaves: Vec<LocalLit>,
+    update_level: bool,
 }
 
-impl<S: Storage> Rf<'_, S> {
-    /// `Abc_NodeRefactor`: the graph to put in place of `node`, or `None`.
-    fn best_for(&mut self, node: u32) -> Option<Found> {
-        self.stats.considered += 1;
-        let required = if self.params.update_level {
-            self.aig.required_level(node)
-        } else {
-            i64::MAX
-        };
-        let ids = reconv_cut(
-            &*self.aig,
-            node,
-            self.params.node_size_max,
-            NODE_FANOUT_STOP,
-        )?;
-        let n = u8::try_from(ids.len()).ok()?;
-        let t = cone_truth(&*self.aig, node, &ids);
-        let leaves: Vec<LocalLit> = ids.iter().map(|&i| LocalLit::new(i, false)).collect();
-        if t.is_zero() || t.is_one() {
-            // always accepted: the constant
-            self.aig.next_trav();
-            let saved = i64::from(self.aig.mffc_label(node, &[]));
-            self.stats.gained += u32::try_from(saved).unwrap_or(0);
-            self.stats.refactored += 1;
-            let mut graph = if t.is_zero() {
-                DecGraph::const0()
-            } else {
-                DecGraph::const1()
-            };
-            graph.leaves = u32::from(n);
-            return Some(Found { graph, leaves });
-        }
-        let graph = truth_to_graph(&t)?;
-        self.aig.next_trav();
-        let saved = i64::from(self.aig.mffc_label(node, &ids));
-        let added = dec::count_new(&*self.aig, node, &graph, &leaves, saved, required)?;
-        let min_saved = if self.params.use_zeros {
-            0
-        } else {
-            self.params.min_saved
-        };
-        if saved - added < min_saved {
-            return None;
-        }
-        self.stats.gained += u32::try_from(saved - added).unwrap_or(0);
-        self.stats.refactored += 1;
-        Some(Found { graph, leaves })
+impl Candidate {
+    /// The nodes the candidate reads: the leaves of its cone.
+    #[must_use]
+    pub fn support(&self) -> Vec<u32> {
+        self.leaves.iter().map(|l| l.node()).collect()
+    }
+}
+
+/// The state of the evaluations that ABC keeps in the network and the manager: the MFFC labels
+/// and the marks of the cone tables. The caller owns it and passes it by `&mut`; [`evaluate`]
+/// reads the network through `&S` only. A host with several threads owns one per thread.
+#[derive(Default)]
+pub struct Scratch {
+    mffc: MffcScratch,
+    marks: ConeMarks,
+    considered: u32,
+}
+
+impl Scratch {
+    /// A scratch with nothing labelled.
+    #[must_use]
+    pub fn new() -> Scratch {
+        Scratch::default()
     }
 
-    fn run(&mut self) {
-        let n_ids = self.aig.num_ids();
-        for id in 0..n_ids {
-            if !self.aig.is_and(id)
-                || self.aig.num_fanouts(id) > FANOUT_LIMIT
-                || dec::skips_root(&*self.aig, id)
-            {
-                continue;
-            }
-            let Some(found) = self.best_for(id) else {
-                continue;
-            };
-            let prov = self.aig.prov(id);
-            let new = dec::build(&mut *self.aig, &found.graph, &found.leaves, false, prov);
-            self.aig.replace(id, new, self.params.update_level);
-        }
+    /// The roots evaluated so far (`considered` of the stats).
+    #[must_use]
+    pub fn considered(&self) -> u32 {
+        self.considered
     }
+}
+
+/// `Abc_NodeRefactor`: the graph to put in place of `root` when its gain is taken, or `None`.
+/// `params` is as [`refactor_in`] completes it (`-z` and `-M 0` agree). Reads the network only.
+pub fn evaluate<S: Storage>(
+    aig: &S,
+    root: u32,
+    params: RefactorParams,
+    scratch: &mut Scratch,
+) -> Option<Candidate> {
+    if !aig.is_and(root) || aig.num_fanouts(root) > FANOUT_LIMIT || dec::skips_root(aig, root) {
+        return None;
+    }
+    scratch.considered += 1;
+    let required = if params.update_level {
+        aig.required_level(root)
+    } else {
+        i64::MAX
+    };
+    let ids = reconv_cut(aig, root, params.node_size_max, NODE_FANOUT_STOP)?;
+    let n = u8::try_from(ids.len()).ok()?;
+    let t = cone_truth_with(aig, root, &ids, &mut scratch.marks);
+    let leaves: Vec<LocalLit> = ids.iter().map(|&i| LocalLit::new(i, false)).collect();
+    if t.is_zero() || t.is_one() {
+        // always accepted: the constant
+        let saved = i64::from(scratch.mffc.label(aig, root, &[]));
+        let mut graph = if t.is_zero() {
+            DecGraph::const0()
+        } else {
+            DecGraph::const1()
+        };
+        graph.leaves = u32::from(n);
+        return Some(Candidate {
+            root,
+            gain: saved,
+            graph,
+            leaves,
+            update_level: params.update_level,
+        });
+    }
+    let graph = truth_to_graph(&t)?;
+    let saved = i64::from(scratch.mffc.label(aig, root, &ids));
+    let added = dec::count_new(aig, &scratch.mffc, root, &graph, &leaves, saved, required)?;
+    let min_saved = if params.use_zeros {
+        0
+    } else {
+        params.min_saved
+    };
+    if saved - added < min_saved {
+        return None;
+    }
+    Some(Candidate {
+        root,
+        gain: saved - added,
+        graph,
+        leaves,
+        update_level: params.update_level,
+    })
+}
+
+/// The gain of `cand` on the network as it is now, or `None` when the root or a leaf of the cone
+/// is no longer alive or the graph no longer fits. The MFFC and the pricing are measured again;
+/// nothing is written to the network.
+pub fn revalidate<S: Storage>(aig: &S, cand: &Candidate, scratch: &mut Scratch) -> Option<i64> {
+    if !aig.is_live(cand.root) || !aig.is_and(cand.root) {
+        return None;
+    }
+    if cand.leaves.iter().any(|l| !aig.is_live(l.node())) {
+        return None;
+    }
+    if dec::DecShape::is_const(&cand.graph) {
+        return Some(i64::from(scratch.mffc.label(aig, cand.root, &[])));
+    }
+    let required = if cand.update_level {
+        aig.required_level(cand.root)
+    } else {
+        i64::MAX
+    };
+    let ids: Vec<u32> = cand.leaves.iter().map(|l| l.node()).collect();
+    let saved = i64::from(scratch.mffc.label(aig, cand.root, &ids));
+    let added = dec::count_new(
+        aig,
+        &scratch.mffc,
+        cand.root,
+        &cand.graph,
+        &cand.leaves,
+        saved,
+        required,
+    )?;
+    Some(saved - added)
+}
+
+/// Builds the graph over its leaves and replaces the root by it (`Dec_GraphUpdateNetwork`).
+pub fn apply<S: Storage>(aig: &mut S, cand: &Candidate) {
+    let prov = aig.prov(cand.root);
+    let new = dec::build(aig, &cand.graph, &cand.leaves, false, prov);
+    aig.replace(cand.root, new, cand.update_level);
 }
 
 /// `Abc_NtkRefactor` on the network in memory, as ABC runs it: the nodes are visited in the order of
@@ -315,12 +372,18 @@ pub fn refactor_in<S: Storage>(
     if params.update_level {
         aig.start_reverse_levels();
     }
-    let mut rf = Rf {
-        aig,
-        params,
-        stats: RefactorStats::default(),
-    };
-    rf.run();
-    rf.aig.renumber();
-    Ok(rf.stats)
+    let mut stats = RefactorStats::default();
+    let mut scratch = Scratch::new();
+    let n_ids = aig.num_ids();
+    for id in 0..n_ids {
+        let Some(cand) = evaluate(&*aig, id, params, &mut scratch) else {
+            continue;
+        };
+        apply(aig, &cand);
+        stats.gained += u32::try_from(cand.gain).unwrap_or(0);
+        stats.refactored += 1;
+    }
+    aig.renumber();
+    stats.considered = scratch.considered();
+    Ok(stats)
 }

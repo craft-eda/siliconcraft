@@ -176,18 +176,18 @@ fn build_prov(f: Faults) -> Result<(), String> {
 /// `count_new` looks up in the tag of the root.
 fn lookup(f: Faults) -> Result<(), String> {
     let mut c = case();
-    let (mut net, _) = BitNet::open_with(&mut c.ir, c.m, &Serial, f).unwrap();
+    let (net, _) = BitNet::open_with(&mut c.ir, c.m, &Serial, f).unwrap();
     let leaves = [net.input(0), net.input(1)];
     let (g2, zc) = (id(c.g2), id(c.zc));
-    net.next_trav();
+    let mffc = sc_logic::window::MffcScratch::new();
     // The root in tag 2: the equal gates of tags 0 and 1 are not reused, so one gate is new.
     ensure(
-        dec::count_new(&net, g2, &And2, &leaves, 10, 100) == Some(1),
+        dec::count_new(&net, &mffc, g2, &And2, &leaves, 10, 100) == Some(1),
         "an equal gate of another tag is not reused in the count",
     )?;
     // The root in tag 0: the gate of tag 0 is found.
     ensure(
-        dec::count_new(&net, zc, &And2, &leaves, 10, 100) == Some(0),
+        dec::count_new(&net, &mffc, zc, &And2, &leaves, 10, 100) == Some(0),
         "the equal gate of the root's tag is reused in the count",
     )
 }

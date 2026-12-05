@@ -106,7 +106,7 @@ pub struct Faults {
     /// [`crate::dec::count_new`] and [`crate::dec::build`] look up and make gates in tag 0 instead
     /// of the tag of the root.
     pub build_in_tag0: bool,
-    /// [`crate::algo::Edit::mffc_label`] counts and frees a pinned fanin whose references drop to
+    /// [`crate::window::MffcScratch::label`] counts and frees a pinned fanin whose references drop to
     /// 0, as if no role held it.
     pub pins_not_counted: bool,
     /// [`crate::algo::AigOps::renumber`] numbers only the cone of the outputs, so an unread

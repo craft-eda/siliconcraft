@@ -130,7 +130,7 @@ fn seed(f: Faults) -> Result<(), String> {
 /// `reconv_cut`, the cone and the divisors stop at the XOR row.
 fn windows() -> Result<(), String> {
     let mut c = case();
-    let (mut net, _) = BitNet::open(&mut c.ir, c.m, &Serial).unwrap();
+    let (net, _) = BitNet::open(&mut c.ir, c.m, &Serial).unwrap();
     let (x, g, h) = (id(c.x), id(c.g), id(c.h));
     let (cc, d) = (id(c.ins[2]), id(c.ins[3]));
     let leaves = reconv_cut(&net, h, 8, 100).unwrap();
@@ -146,7 +146,7 @@ fn windows() -> Result<(), String> {
     // by its own case: its walk only pushes AND nodes the dereference labelled, so it stops at
     // the row with or without `and_fanins`; the check here is the result only.
     let leaves = vec![cc, d];
-    let mffc = mffc_cone(&mut net, h, &leaves);
+    let mffc = mffc_cone(&net, &mut sc_logic::window::MffcScratch::new(), h, &leaves);
     ensure(mffc == vec![g, h], "the cone ends at the XOR row")?;
     let lim = DivLimits {
         capacity: 150,

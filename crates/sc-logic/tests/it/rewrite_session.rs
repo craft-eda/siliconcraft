@@ -695,11 +695,11 @@ fn refusal(f: Faults) -> Result<(), String> {
     let [a, b, _] = [0, 1, 2].map(|i| ir.add_input(m, "i", i).unwrap());
     let root = ir.and(m, a, b, None).unwrap();
     ir.add_output(m, "o", 0, root).unwrap();
-    let (mut net, _) = BitNet::open_with(&mut ir, m, &Serial, f).unwrap();
+    let (net, _) = BitNet::open_with(&mut ir, m, &Serial, f).unwrap();
     let leaves = [net.input(0), net.input(1), net.input(2)];
-    net.next_trav();
+    let mffc = sc_logic::window::MffcScratch::new();
     ensure(
-        dec::count_new(&net, root.node().raw(), &Chain, &leaves, 10, 100).is_none(),
+        dec::count_new(&net, &mffc, root.node().raw(), &Chain, &leaves, 10, 100).is_none(),
         "a graph that reads the root is refused",
     )
 }

@@ -23,6 +23,7 @@ mod cut;
 mod dar;
 mod dar_rules;
 mod dar_session;
+mod evaluate;
 mod factor;
 mod fraig_session;
 mod isop;

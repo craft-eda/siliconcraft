@@ -5,6 +5,7 @@
 
 use sc_logic::inc::IncAig;
 use sc_logic::prelude::*;
+use sc_logic::window::MffcScratch;
 use sc_logic::{Aux, Kind, LocalLit, Obj, OutSlot, Prov, Reader, Readers, Special, from_aig};
 
 fn input(i: u32) -> LocalLit {
@@ -193,28 +194,28 @@ fn remove_deletes_the_cone_that_only_the_node_read() {
 
 #[test]
 fn the_mffc_stops_at_shared_nodes_and_labels_the_cone() {
-    let (mut a, [x, y, z], g1, g2) = chain();
+    let (a, [x, y, z], g1, g2) = chain();
+    let mut m = MffcScratch::new();
     // g1 has an output of its own: the cone of g2 is g2 alone
-    a.next_trav();
-    assert_eq!(a.mffc_label(g2.node(), &[g1.node(), z.node()]), 1);
-    assert!(a.is_trav_current(g2.node()) && !a.is_trav_current(g1.node()));
-    a.next_trav();
-    assert_eq!(a.mffc_label(g2.node(), &[x.node(), y.node(), z.node()]), 1);
-    assert!(!a.is_trav_current(g1.node()));
+    assert_eq!(m.label(&a, g2.node(), &[g1.node(), z.node()]), 1);
+    assert!(m.contains(g2.node()) && !m.contains(g1.node()));
+    assert_eq!(m.label(&a, g2.node(), &[x.node(), y.node(), z.node()]), 1);
+    assert!(!m.contains(g1.node()));
     // without the output of g1 it is g1 and g2
     let mut b = IncAig::new(3);
     let h1 = b.and(input(0), input(1));
     let h2 = b.and(h1, input(2));
     b.push_output(h2);
-    b.next_trav();
+    let mut m = MffcScratch::new();
     assert_eq!(
-        b.mffc_label(
+        m.label(
+            &b,
             h2.node(),
             &[input(0).node(), input(1).node(), input(2).node()]
         ),
         2
     );
-    assert!(b.is_trav_current(h1.node()) && b.is_trav_current(h2.node()));
+    assert!(m.contains(h1.node()) && m.contains(h2.node()));
 }
 
 #[test]
@@ -570,13 +571,12 @@ fn the_mffc_stops_at_the_boundary_and_forgets_it_after() {
     let g1 = a.and(input(0), input(1));
     let g2 = a.and(g1, input(2));
     a.push_output(g2);
-    a.next_trav();
-    assert_eq!(a.mffc_label(g2.node(), &[g1.node()]), 1);
-    assert!(a.is_trav_current(g2.node()) && !a.is_trav_current(g1.node()));
+    let mut m = MffcScratch::new();
+    assert_eq!(m.label(&a, g2.node(), &[g1.node()]), 1);
+    assert!(m.contains(g2.node()) && !m.contains(g1.node()));
     // the boundary leaves no trace: the whole cone is counted next
-    a.next_trav();
-    assert_eq!(a.mffc_label(g2.node(), &[]), 2);
-    assert!(a.is_trav_current(g1.node()));
+    assert_eq!(m.label(&a, g2.node(), &[]), 2);
+    assert!(m.contains(g1.node()));
 }
 
 #[test]

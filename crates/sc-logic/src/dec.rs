@@ -9,6 +9,7 @@
 use crate::algo::AigOps;
 use crate::network::LocalLit;
 use crate::storage::{Prov, Storage, is_input_node};
+use crate::window::MffcScratch;
 
 /// Whether the root loops of the node ports pass over `id`: a node that nothing reads and a role
 /// holds. A replacement would only delete the cone it reads and move the role (`replace` has no
@@ -50,26 +51,59 @@ pub trait DecShape {
 }
 
 /// `Dec_GraphToNetworkCount`: the number of nodes the graph adds to `aig` when its leaves are
-/// `leaves`, the nodes of the current traversal id (the MFFC of the root) counting as new. `None`
-/// when more than `node_max` nodes would be added, when a node would be the root itself or when
-/// a node would be above `level_max`. A graph that is a constant or a leaf adds nothing.
+/// `leaves`, the nodes of the MFFC of the root (labelled in `mffc`, a caller-owned scratch, so
+/// nothing is written to the network) counting as new. `None` when more than `node_max` nodes
+/// would be added, when a node would be the root itself or when a node would be above
+/// `level_max`. A graph that is a constant or a leaf adds nothing.
 #[must_use]
 pub fn count_new<G: DecShape, S: Storage>(
     aig: &S,
+    mffc: &MffcScratch,
     root: u32,
     g: &G,
     leaves: &[LocalLit],
     node_max: i64,
     level_max: i64,
 ) -> Option<i64> {
-    count_new_level(aig, root, g, leaves, node_max, level_max).map(|(n, _)| n)
+    count_new_with(
+        aig,
+        &|id| mffc.contains(id),
+        root,
+        g,
+        leaves,
+        node_max,
+        level_max,
+    )
+    .map(|(n, _)| n)
 }
 
-/// [`count_new`] with the level the root of the graph would have in the network (0 for a
+/// [`count_new`] for the Aig package, whose MFFC label is the traversal id of the network, with
+/// the level the root of the graph would have in the network (0 for a
 /// constant or a leaf), as `Dar_RefactTryGraph` leaves it in the root node of the graph.
 #[must_use]
 pub fn count_new_level<G: DecShape, S: Storage>(
     aig: &S,
+    root: u32,
+    g: &G,
+    leaves: &[LocalLit],
+    node_max: i64,
+    level_max: i64,
+) -> Option<(i64, i64)> {
+    count_new_with(
+        aig,
+        &|id| aig.is_trav_current(id),
+        root,
+        g,
+        leaves,
+        node_max,
+        level_max,
+    )
+}
+
+/// The body of [`count_new_level`]: `in_mffc` says which nodes the replacement frees.
+fn count_new_with<G: DecShape, S: Storage>(
+    aig: &S,
+    in_mffc: &dyn Fn(u32) -> bool,
     root: u32,
     g: &G,
     leaves: &[LocalLit],
@@ -109,7 +143,7 @@ pub fn count_new_level<G: DecShape, S: Storage>(
                 return None;
             }
         }
-        if and.is_none_or(|l| aig.is_trav_current(l.node())) {
+        if and.is_none_or(|l| in_mffc(l.node())) {
             counter += 1;
             if counter > node_max {
                 return None;

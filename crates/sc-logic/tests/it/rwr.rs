@@ -15,6 +15,7 @@ use sc_logic::npn::{self, Transform};
 use sc_logic::parity::{Compare, Verdict, check, data_dir, equivalent, rewrite_inputs, rows, run};
 use sc_logic::prelude::*;
 use sc_logic::rwr::{Library, Npn4, RewriteParams, RewriteStats, rewrite_net};
+use sc_logic::window::MffcScratch;
 use sc_logic::{LocalLit, NetError};
 
 fn params(z: bool) -> RewriteParams {
@@ -279,18 +280,16 @@ fn the_mffc_stops_at_the_boundary_and_at_shared_nodes() {
     let s = a.and(p, y.not());
     a.set_output(OutSlot(0), r);
     a.set_output(OutSlot(1), s);
+    let mut m = MffcScratch::new();
     // p is shared with s: the cone of r holds r and q only
-    a.next_trav();
-    assert_eq!(a.mffc_label(r.node(), &[]), 2);
-    assert!(a.is_trav_current(r.node()) && a.is_trav_current(q.node()));
-    assert!(!a.is_trav_current(p.node()));
+    assert_eq!(m.label(&a, r.node(), &[]), 2);
+    assert!(m.contains(r.node()) && m.contains(q.node()));
+    assert!(!m.contains(p.node()));
     // with the boundary on q the cone is r alone
-    a.next_trav();
-    assert_eq!(a.mffc_label(r.node(), &[q.node()]), 1);
-    assert!(!a.is_trav_current(q.node()));
+    assert_eq!(m.label(&a, r.node(), &[q.node()]), 1);
+    assert!(!m.contains(q.node()));
     // the counts are untouched afterwards
-    a.next_trav();
-    assert_eq!(a.mffc_label(r.node(), &[]), 2);
+    assert_eq!(m.label(&a, r.node(), &[]), 2);
 }
 
 #[test]
