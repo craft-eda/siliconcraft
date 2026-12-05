@@ -147,7 +147,11 @@ pub fn parse_waves(text: &str) -> Result<Waves> {
             .map(|x| x.parse::<f64>().with_context(|| format!("row {k}: `{x}`")))
             .collect::<Result<_>>()?;
         if vals.len() != w.v.len() + 1 {
-            bail!("row {k} has {} values, the header {}", vals.len(), w.v.len() + 1);
+            bail!(
+                "row {k} has {} values, the header {}",
+                vals.len(),
+                w.v.len() + 1
+            );
         }
         w.t.push(vals[0] * 1e12);
         for (col, x) in w.v.iter_mut().zip(&vals[1..]) {
@@ -483,10 +487,8 @@ pub fn load(dir: &Path) -> Result<(Meta, Waves)> {
     )
     .with_context(|| m.display().to_string())?;
     let p = dir.join("waves.txt");
-    let w = parse_waves(
-        &std::fs::read_to_string(&p).with_context(|| p.display().to_string())?,
-    )
-    .with_context(|| p.display().to_string())?;
+    let w = parse_waves(&std::fs::read_to_string(&p).with_context(|| p.display().to_string())?)
+        .with_context(|| p.display().to_string())?;
     Ok((meta, w))
 }
 
@@ -553,7 +555,10 @@ mod tests {
         let y = pole(&t, &step(&t), 10.0);
         let c = crossing(&t, &y, 0.5).unwrap();
         // The step is a ramp of one sample (0.5 ps), which adds half of it.
-        assert!((c - 10.0 * std::f64::consts::LN_2 - 0.25).abs() < 0.01, "{c}");
+        assert!(
+            (c - 10.0 * std::f64::consts::LN_2 - 0.25).abs() < 0.01,
+            "{c}"
+        );
         // A ramp of slope k through a pole lags by tau once settled.
         let u: Vec<f64> = t.iter().map(|x| x * 0.01).collect();
         let y = pole(&t, &u, 10.0);

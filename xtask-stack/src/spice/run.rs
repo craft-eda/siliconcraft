@@ -530,8 +530,18 @@ fn stage_inner(
         });
     }
     if let Some(dir) = &run.waves {
-        save_stage(dir, ctx, &tag, stage.out_edge(), row, load, &o, &probe_thr, &cs)
-            .with_context(|| format!("saving the waveforms of {tag}"))?;
+        save_stage(
+            dir,
+            ctx,
+            &tag,
+            stage.out_edge(),
+            row,
+            load,
+            &o,
+            &probe_thr,
+            &cs,
+        )
+        .with_context(|| format!("saving the waveforms of {tag}"))?;
     }
     if sample::rerun(run.seed, index) {
         // The same form as the run it is compared with, and no second try: a re-run that
