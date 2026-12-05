@@ -574,6 +574,20 @@ pub const SYN1712: Code = Code::error("SYN1712");
 pub const SYN1713: Code = Code::error("SYN1713");
 /// A kept module was given to the Bit target of the rewrite driver.
 pub const SYN1714: Code = Code::error("SYN1714");
+/// A free value of the golden side of `synth.check` has no record of its refinement.
+pub const SYN1715: Code = Code::error("SYN1715");
+/// A record of the refinement of a free value cannot be applied on the golden side.
+pub const SYN1716: Code = Code::error("SYN1716");
+/// A record of the refinement of a free value names a free value that the golden side does not
+/// have.
+pub const SYN1717: Code = Code::error("SYN1717");
+/// The mechanical form of an array read or a computed extract on the golden side differs from
+/// the op as the Word IR defines it.
+pub const SYN1718: Code = Code::error("SYN1718");
+/// The solver did not decide whether a mechanical form on the golden side equals its op.
+pub const SYN1719: Code = Code::warning("SYN1719");
+/// A unit of the row check of a pass of the golden side was not decided.
+pub const SYN1720: Code = Code::warning("SYN1720");
 
 /// The library has no tie cell for a constant that the design uses.
 pub const TIE_NO_CELL: Code = Code::error("APP0901");
@@ -1920,6 +1934,36 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1714,
         summary: "a kept module was given to the Bit target of the rewrite driver",
         explanation: "The Bit target of the rewrite driver (`BitTarget`) edits the stored body of one module: it replaces nodes by other literals and frees what they read. A kept module is a boundary of the hierarchy that the design planning treats as a unit, and its outputs and instance pins are read as roots by the removal of unread logic, so a rewrite that changes which node drives them is not one the target may make on its own. The target refuses the module before it opens a session and writes nothing. The message names the module. Pass the other modules, or take the module out of the kept set first. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1715,
+        summary: "a free value of the golden side has no record of its refinement",
+        explanation: "The golden side of `synth.check` lowers the frozen Word IR. Every pass of `synthesize` that gives a free value (`undef`) a value writes a record of it (the anchor of the value and a constant, or the other arm of the one `mux` that reads it), and the golden side applies the records and lowers what is left mechanically, so it holds no free value and the comparison stays two-valued. A free value that is left with no record is not given a value by this check: it is never an extra input of the comparison and never filled in silently. The check refuses it. The message names the module and the anchor of the first free value without a record and counts the others. Run the passes that refine free values through the runner, which writes their records, or give the value a record. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1716,
+        summary: "a record of the refinement of a free value cannot be applied on the golden side",
+        explanation: "A record names the free value of an anchor and says what became of it: a constant, or the other arm of the one `mux` that reads it. The golden side applies each record to the free value of that anchor in the frozen Word IR after the mechanical expansions. A record is refused when its constant has another width than the free value, or when it says the other arm and the free value is not an arm of exactly one `mux`. The message names the module, the anchor and the reason. The comparison does not run. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1717,
+        summary: "a record of the refinement of a free value names no free value of the golden side",
+        explanation: "A record says what a pass did with the free value of an anchor in a module. The golden side applies each record to the free value of that anchor after the mechanical expansions of the frozen Word IR (a record that is an alias is followed to the record it names). A record that no free value of the golden side reaches is not a refinement of anything the check compares, so it is refused and not dropped: either the pass refined a value the frozen copy does not have in that form, or the record is stale. The message names the module, the anchor and the number of other such records. The comparison does not run. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1718,
+        summary: "the mechanical form of an op on the golden side differs from the op",
+        explanation: "The golden side of `synth.check` takes each `array_get` and each `shiftx` apart into its mechanical form (the tree of selects, the shift) with the same builders the netlist side starts from. Because shared code is not a check of itself, each form is compared with the op as the Word IR defines it (`sc-equiv-word`, a miter over the entries and the index, the free values of the form as inputs, the op's free bits as don't-care), one solver call for each op under `sat.inproc_conflicts`. This error says the two differ for some input: the builders have a fault, and the golden side is not used. The message names the module, the anchor and a counterexample. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1719,
+        summary: "the solver did not decide whether a mechanical form on the golden side equals its op",
+        explanation: "The comparison of a mechanical form with its op (`SYN1718`) is one solver call for each op under the budget `sat.inproc_conflicts`, counted in conflicts and never in time, and the budget is not raised to avoid this. The ops that it did not decide are counted. The netlist side is built by the same code as the form, so a fault in that code is in both sides and no comparison of the netlist with the golden side shows it: an op that is not decided leaves the verdict of `synth.check` open. Each is counted in the outputs that the check reports as not proved (`SYN0543`, `CHK0002`), so the result is never reported as equal; the command still ends ok, and the budget is not raised to avoid it. The message gives the count and the first module and anchor. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN1720,
+        summary: "a unit of the row check of a pass of the golden side was not decided",
+        explanation: "The golden side of `synth.check` runs `memory_map` and `sroa` with their row checks always on (as in the stage `lower`, see `SYN1702`). The netlist side is built by the same code, so a fault in it is in both sides and no comparison of the netlist with the golden side shows it. A unit that the budget `sat.inproc_conflicts` did not decide therefore leaves the verdict of `synth.check` open: each is counted in the outputs that the check reports as not proved (`SYN0543`, `CHK0002`), so the result is never reported as equal. The command still ends ok, and the budget is not raised to avoid it. The message gives the count and the first unit. Severity: warning.",
     },
     CodeInfo {
         code: TIE_NO_CELL,

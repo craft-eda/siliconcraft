@@ -119,6 +119,10 @@ impl ExpandFault {
 
 /// What the pass does, as the knobs give it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the knobs of the pass, the golden switch and the evidence flag"
+)]
 pub struct ExpandCfg {
     /// Take the decoded form where it has fewer AND nodes (`synth.word.expand_array_get.decoded`);
     /// off, every read is the tree.
@@ -134,6 +138,26 @@ pub struct ExpandCfg {
     /// The cost of one chunk of ops, in entry bits ([`CHUNK`]; a test makes it smaller to get
     /// many chunks from a small design).
     pub chunk: u64,
+    /// The golden side of `synth.check`: every read is its mechanical form (the tree with the
+    /// free value of the high index bits, constant indices folded), no decoded form, no record.
+    pub golden: bool,
+}
+
+impl ExpandCfg {
+    /// The configuration of the golden side: [`ExpandCfg::golden`] set, the rest as the flow
+    /// has it by default.
+    #[must_use]
+    pub fn for_golden() -> ExpandCfg {
+        ExpandCfg {
+            decoded: false,
+            marks: false,
+            min_rows: u64::MAX,
+            fault: None,
+            evidence: true,
+            chunk: CHUNK,
+            golden: true,
+        }
+    }
 }
 
 /// How the elements of the array of an `array_get` are read.
@@ -224,6 +248,39 @@ pub struct CheckItem {
     pub records: Refinements,
     /// What the ops are, for the message of the check.
     pub what: &'static str,
+    /// The op as the Word IR defines it, for the golden check (`golden_check.rs`): the one
+    /// thing that does not come from the code that built the form.
+    pub spec: Option<Spec>,
+}
+
+/// An op of the Word IR as its text defines it, read from the IR before the expansion: the
+/// reference that the golden side checks the mechanical form against.
+#[derive(Clone, Debug)]
+pub enum Spec {
+    /// `array_get(array, idx)`: `n` entries of `w` bits, an index of `idx.1` bits.
+    Get {
+        /// How the entries are read.
+        src: Src,
+        /// The width of an entry.
+        w: u32,
+        /// The number of entries.
+        n: u32,
+        /// The index value and its width.
+        idx: (ValueId, u32),
+        /// The index when a `const` makes it (the form is then built for that value).
+        const_index: Option<u64>,
+    },
+    /// `shiftx(a, start)` of `n` bits.
+    Shiftx {
+        /// The operand and its width.
+        a: (ValueId, u32),
+        /// The start and its width.
+        start: (ValueId, u32),
+        /// The result width.
+        n: u32,
+        /// The start when a `const` makes it, saturated at `u64::MAX`.
+        const_start: Option<u64>,
+    },
 }
 
 /// What the expansion of one op made.
@@ -253,6 +310,8 @@ pub struct Done {
     pub tree: bool,
     /// What the ops are, for the message of the check (`array reads`, `extracts`).
     pub what: &'static str,
+    /// The op as the Word IR defines it (the golden configuration with `evidence` only).
+    pub spec: Option<Spec>,
 }
 
 /// The options of the constructor: the rules of `canonicalize` with `undef_arm` off.
@@ -407,12 +466,34 @@ pub fn expand_item(cfg: &ExpandCfg, item: &Item) -> Result<Done, Diagnostic> {
             tree: false,
             check,
             what: "array reads",
+            spec: None,
         };
     let shape = MechShape {
         iw: item.iw,
         w,
         anchor: item.anchor,
     };
+    if cfg.golden {
+        // The golden side: the mechanical form only, for a constant index folded as above; the
+        // refinements of the netlist side come from its records. The check compares it with
+        // the op as the Word IR defines it (`Spec`), never with the same code again.
+        let swap = cfg.fault == Some(ExpandFault::SwapLeaves);
+        let built = mechanical_with(item, n_eff, &shape, swap)?;
+        let mut done = make(
+            built.clone(),
+            Vec::new(),
+            false,
+            cfg.evidence.then(|| (built.clone(), built)),
+        );
+        done.spec = cfg.evidence.then(|| Spec::Get {
+            src: item.src.clone(),
+            w,
+            n: item.n,
+            idx: (item.idx, item.iw),
+            const_index: item.const_index,
+        });
+        return Ok(done);
+    }
     if let Some(c) = item.const_index {
         // A constant index is the mechanical form at that index, folded: an element, or the free
         // value of the padding or of the high bits that the index reaches. Nothing is refined, so
@@ -510,16 +591,23 @@ fn decoded_root(
 /// The mechanical form of `item` for the check: the tree with the free value of the high bits,
 /// over the index (a constant index is the constant).
 fn mechanical(item: &Item, n_eff: u32, shape: &MechShape) -> Result<Built, Diagnostic> {
+    mechanical_with(item, n_eff, shape, false)
+}
+
+/// [`mechanical`] with the two arms of every select swapped when `swap` (a fault of the tests).
+fn mechanical_with(
+    item: &Item,
+    n_eff: u32,
+    shape: &MechShape,
+    swap: bool,
+) -> Result<Built, Diagnostic> {
     let mut m = TermBuilder::new(fold_opts());
     let elems = elements(&mut m, item, n_eff)?;
     let idx = match item.const_index {
         Some(c) => m.konst(Bits::from_u64(item.iw, c)?),
         None => m.leaf(item.idx, item.iw),
     };
-    let opts = MechOpts {
-        high: true,
-        swap: false,
-    };
+    let opts = MechOpts { high: true, swap };
     let (root, _) = mech(&mut m, &elems, idx, shape, opts);
     Ok(m.finish(&[root]))
 }
@@ -589,6 +677,7 @@ impl ExpandArrayGet {
             fault: None,
             evidence: crate::knobs::self_check_on(knobs)?,
             chunk: CHUNK,
+            golden: false,
         }))
     }
 

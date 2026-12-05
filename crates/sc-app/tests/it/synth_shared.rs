@@ -1093,7 +1093,7 @@ fn the_golden_side_keeps_every_member_unspecialised() {
         design,
         (libs, &lib),
         &opts,
-        GoldMode::Shared,
+        (GoldMode::Shared, sc_synth::golden_word::Undef::Fill),
         &sc_kernel::Job::default(),
         None,
     )

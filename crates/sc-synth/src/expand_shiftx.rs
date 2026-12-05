@@ -53,7 +53,7 @@ use sc_word::{
 };
 
 use crate::codes::SYN1707;
-use crate::expand_array_get::{Done, ExpandCounts, ExpandEvidence, Refinements, fold_opts};
+use crate::expand_array_get::{Done, ExpandCounts, ExpandEvidence, Refinements, Spec, fold_opts};
 use crate::rewrite::{ExpandRule, ExpandTarget, RuleGen};
 use crate::word::WordSubject;
 
@@ -118,6 +118,23 @@ pub struct ShiftxCfg {
     pub evidence: bool,
     /// The cost of one chunk of ops ([`CHUNK`]; a test makes it smaller to get many chunks).
     pub chunk: u64,
+    /// The golden side of `synth.check`: every op is its mechanical form (the shift, a constant
+    /// start folded), no tree, no record.
+    pub golden: bool,
+}
+
+impl ShiftxCfg {
+    /// The configuration of the golden side.
+    #[must_use]
+    pub fn for_golden() -> ShiftxCfg {
+        ShiftxCfg {
+            tree: false,
+            fault: None,
+            evidence: true,
+            chunk: CHUNK,
+            golden: true,
+        }
+    }
 }
 
 /// An operand of an op of the chain below a start.
@@ -526,6 +543,33 @@ pub fn expand_item(cfg: &ShiftxCfg, item: &ShiftxItem) -> Result<Done, Diagnosti
         n: item.n,
         anchor: item.anchor,
     };
+    if cfg.golden {
+        // The golden side: the mechanical form only; the refinements of the netlist side come
+        // from its records.
+        let built = mechanical(item, &shape, None)?;
+        let spec = cfg.evidence.then_some(Spec::Shiftx {
+            a: (item.a, item.wa),
+            start: (item.start, item.ws),
+            n: item.n,
+            const_start: item.const_start,
+        });
+        let check = cfg.evidence.then(|| (built.clone(), built.clone()));
+        return Ok(Done {
+            module: item.module,
+            op: item.op,
+            result: item.result,
+            built,
+            tag,
+            records: Vec::new(),
+            anchor: item.anchor,
+            idx: (item.start, item.ws),
+            decoded: false,
+            tree: false,
+            check,
+            what: "extracts",
+            spec,
+        });
+    }
     let mut b = TermBuilder::new(fold_opts());
     let mut records: Refinements = Vec::new();
     let mut is_tree = false;
@@ -574,6 +618,7 @@ pub fn expand_item(cfg: &ShiftxCfg, item: &ShiftxItem) -> Result<Done, Diagnosti
         tree: is_tree,
         check,
         what: "extracts",
+        spec: None,
     })
 }
 
@@ -629,6 +674,7 @@ impl ExpandShiftx {
             fault: None,
             evidence: crate::knobs::self_check_on(knobs)?,
             chunk: CHUNK,
+            golden: false,
         }))
     }
 

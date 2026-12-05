@@ -1,0 +1,307 @@
+//! `synth.check` through the golden side of the ops of the lowering without hidden choices
+//! (needs `SC_SKY130_HD`): a few smoke tests of the whole path. The netlist side is the flow of
+//! `synthesize` from `lower` to `map` on a working Word IR; the golden side is the frozen copy.
+//! The cases of each op, the records, the errors and the checks of the passes of the golden side
+//! are in `sc-synth` `tests/it/golden_word.rs`, with no library and no flow.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test code: the fixtures build valid designs"
+)]
+
+use std::sync::Arc;
+
+use sc_api::diag::Diagnostic;
+use sc_api::knob::{KnobValue, KnobValues};
+use sc_app::Registry;
+use sc_db::Db;
+use sc_kernel::Ctx;
+use sc_synth::Tops;
+use sc_word::{Anchor, Bits, Leaf, UNDEF_RECORDS, UndefRecord, UndefRecords, UndefValue, WordIr};
+use serde_json::json;
+
+use crate::synth_check::{call, registry, sky130};
+
+fn word(text: &str) -> WordIr {
+    sc_synth::host::WordText::read(text, "case").unwrap().ir
+}
+
+/// A design whose frozen copy is `golden` and whose working Word IR is `working`.
+fn design(reg: &Registry, golden: &str, working: &str) -> Ctx {
+    let (golden, working) = (word(golden), word(working));
+    let mut c = Ctx::new(Db::new());
+    let mut knobs = KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    knobs.insert("run.self_check".into(), KnobValue::Bool(true));
+    c.env.knobs = knobs;
+    let top = working.modules()[0];
+    let mut t = c.db.begin();
+    t.set_libs(sky130().clone()).unwrap();
+    t.set_extension(Arc::new(golden.golden())).unwrap();
+    t.set_extension(Arc::new(working)).unwrap();
+    t.set_extension(Arc::new(Tops::new(&[top.raw()]))).unwrap();
+    let _ = t.commit("setup");
+    c
+}
+
+/// The flow from `lower` to `map`.
+fn flow(reg: &Registry, c: &mut Ctx) {
+    call(reg, c, "synthesize", json!({"from": "lower", "to": "map"})).unwrap();
+}
+
+fn records(c: &Ctx) -> Vec<UndefRecord> {
+    c.db.snapshot()
+        .design
+        .ext::<UndefRecords>(&UNDEF_RECORDS)
+        .map(UndefRecords::rows)
+        .unwrap_or_default()
+}
+
+/// Replaces the records of the design by `rows` (none: the extension goes).
+fn set_records(c: &mut Ctx, rows: &[UndefRecord]) {
+    let mut t = c.db.begin();
+    if rows.is_empty() {
+        t.remove_extension(&UNDEF_RECORDS);
+    } else {
+        t.set_extension(Arc::new(UndefRecords::default().appended(rows)))
+            .unwrap();
+    }
+    let _ = t.commit("records");
+}
+
+fn check(reg: &Registry, c: &mut Ctx) -> Result<serde_json::Value, Diagnostic> {
+    call(reg, c, "synth.check", json!({}))
+}
+
+fn differs(e: &Diagnostic) {
+    assert_eq!(e.code().as_str(), "CHK0001", "{e:?}");
+    assert!(
+        e.message.starts_with("synth.check: module top: output `"),
+        "{}",
+        e.message
+    );
+}
+
+fn row(anchor: Anchor, value: UndefValue) -> UndefRecord {
+    UndefRecord {
+        run: 0,
+        module: "top".into(),
+        anchor,
+        value,
+    }
+}
+
+const READ5: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"e0\" : i4
+  %1 = input \"e1\" : i4
+  %2 = input \"e2\" : i4
+  %3 = input \"e3\" : i4
+  %4 = input \"e4\" : i4
+  %5 = input \"i\" : i3
+  %6 = array_create %0, %1, %2, %3, %4 : !array<5 x i4>
+  %7 = array_get %6, %5 : i4 anchor 3
+  output \"o\" %7
+}
+";
+
+#[test]
+fn a_decoded_read_with_padding_passes_by_its_records() {
+    let reg = registry();
+    let mut c = design(&reg, READ5, READ5);
+    flow(&reg, &mut c);
+    let out = check(&reg, &mut c).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(out["outputs"].as_u64().unwrap() > 0, "{out}");
+    let lines: Vec<String> = records(&c).iter().map(ToString::to_string).collect();
+    assert_eq!(
+        lines,
+        [
+            "// undef: top anchor 3 pad 0 = const 0x0 : i4",
+            "// undef: top anchor 3 pad 1 = const 0x0 : i4",
+        ]
+    );
+}
+
+#[test]
+fn dropping_the_records_of_a_decoded_read_fails_with_a_difference() {
+    // The netlist reads 0 where the tree has padding; without the records the golden side
+    // leaves the padding to the fill of `lower` (the other arm), which is another value.
+    let reg = registry();
+    let mut c = design(&reg, READ5, READ5);
+    flow(&reg, &mut c);
+    check(&reg, &mut c).unwrap();
+    set_records(&mut c, &[]);
+    differs(&check(&reg, &mut c).unwrap_err());
+}
+
+const MEMORY: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"we\" : i1
+  %2 = input \"a\" : i2
+  %3 = input \"d\" : i2
+  %4 = memory \"m[0:3][1:0]\" : !array<4 x i2>
+  %5 = const 0x3 : i2
+  write_port %4, %0, %2, %1, %3, %5 prio 0
+  %6 = input \"ra\" : i2
+  %7 = read_port %4, %6 : i2 anchor 0
+  output \"o\" %7
+}
+";
+
+#[test]
+fn a_memory_with_a_write_port_and_a_read_port_passes_and_another_mask_fails() {
+    let reg = registry();
+    let mut c = design(&reg, MEMORY, MEMORY);
+    flow(&reg, &mut c);
+    check(&reg, &mut c).unwrap_or_else(|e| panic!("{e:?}"));
+    let other = MEMORY.replacen("const 0x3", "const 0x1", 1);
+    let mut c = design(&reg, &other, MEMORY);
+    flow(&reg, &mut c);
+    differs(&check(&reg, &mut c).unwrap_err());
+}
+
+#[test]
+fn a_golden_proof_that_the_budget_leaves_open_is_never_an_equal_verdict() {
+    // The netlist side is built by the same code as the golden forms, so a proof of a golden
+    // form that the budget does not decide leaves the verdict open: the warnings name it and the
+    // outputs reported as proved are fewer than the outputs, never all of them.
+    let reg = registry();
+    let mut c = design(&reg, READ5, READ5);
+    flow(&reg, &mut c);
+    let whole = check(&reg, &mut c).unwrap();
+    assert_eq!(whole["outputs_unproved"], 0, "{whole}");
+    let mut knobs = c.env.knobs.clone();
+    knobs.insert("sat.inproc_conflicts".into(), KnobValue::Int(0));
+    knobs.insert("check.local_match".into(), KnobValue::Bool(true));
+    c.env.knobs = knobs;
+    let out = check(&reg, &mut c).unwrap();
+    let diags = crate::synth_check::emitted(&mut c);
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code().as_str() == "SYN1719" || d.code().as_str() == "SYN1720"),
+        "{diags:?}"
+    );
+    // The one read is the one golden proof that the budget left open; the netlist side is decided
+    // by its stored literal table and local matching.
+    assert_eq!(out["outputs_unproved"], 1, "{out}");
+}
+
+const TWO_UNDEFS: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"s\" : i1
+  %1 = input \"a\" : i4
+  %2 = input \"b\" : i4
+  %3 = undef : i4 anchor 0
+  %4 = mux %0, %1, %3 : i4
+  %5 = undef : i4 anchor 1
+  %6 = mux %0, %2, %5 : i4
+  output \"y1\" %4
+  output \"y2\" %6
+}
+";
+
+/// The netlist: the first free value became 9, the second took the other arm.
+const REFINED: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"s\" : i1
+  %1 = input \"a\" : i4
+  %2 = input \"b\" : i4
+  %3 = const 0x9 : i4
+  %4 = mux %0, %1, %3 : i4
+  output \"y1\" %4
+  output \"y2\" %2
+}
+";
+
+#[test]
+fn two_free_values_refined_by_records_pass_and_a_dropped_or_wrong_record_fails() {
+    let reg = registry();
+    let mut c = design(&reg, TWO_UNDEFS, REFINED);
+    flow(&reg, &mut c);
+    let a = Anchor::source;
+    let nine = UndefValue::Const(Bits::from_u64(4, 9).unwrap());
+    set_records(
+        &mut c,
+        &[row(a(0), nine.clone()), row(a(1), UndefValue::OtherArm)],
+    );
+    check(&reg, &mut c).unwrap_or_else(|e| panic!("{e:?}"));
+    // The record of the first free value dropped: the fill gives the other arm, not the 9.
+    set_records(&mut c, &[row(a(1), UndefValue::OtherArm)]);
+    differs(&check(&reg, &mut c).unwrap_err());
+    // A record that says another constant.
+    set_records(
+        &mut c,
+        &[
+            row(a(0), UndefValue::Const(Bits::from_u64(4, 3).unwrap())),
+            row(a(1), UndefValue::OtherArm),
+        ],
+    );
+    differs(&check(&reg, &mut c).unwrap_err());
+    // A record that no free value of the golden side reaches is refused, not dropped.
+    set_records(
+        &mut c,
+        &[
+            row(a(0), nine),
+            row(a(1), UndefValue::OtherArm),
+            row(a(7), UndefValue::OtherArm),
+        ],
+    );
+    let e = check(&reg, &mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1717", "{e:?}");
+    assert_eq!(
+        e.message,
+        "module top: the record of anchor 7 names no free value of the golden side"
+    );
+}
+
+const READ_WIDE: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"e0\" : i2
+  %1 = input \"e1\" : i2
+  %2 = input \"e2\" : i2
+  %3 = input \"e3\" : i2
+  %4 = input \"i\" : i4
+  %5 = array_create %0, %1, %2, %3 : !array<4 x i2>
+  %6 = array_get %5, %4 : i2 anchor 5
+  output \"o\" %6
+}
+";
+
+/// The same read where an index of 4 or more gives 0.
+const READ_WIDE_ZERO: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"e0\" : i2
+  %1 = input \"e1\" : i2
+  %2 = input \"e2\" : i2
+  %3 = input \"e3\" : i2
+  %4 = input \"i\" : i4
+  %5 = array_create %0, %1, %2, %3 : !array<4 x i2>
+  %6 = array_get %5, %4 : i2 anchor 5
+  %7 = const 0x4 : i4
+  %8 = icmp ult %4, %7 : i1
+  %9 = const 0x0 : i2
+  %10 = mux %8, %6, %9 : i2
+  output \"o\" %10
+}
+";
+
+#[test]
+fn a_read_that_gives_zero_past_the_end_needs_the_record_of_the_high_free_value() {
+    let reg = registry();
+    let mut c = design(&reg, READ_WIDE, READ_WIDE_ZERO);
+    flow(&reg, &mut c);
+    let high = Anchor::source(5).with_leaf(Leaf::High);
+    // The netlist is 0 past the end; the record says so.
+    set_records(
+        &mut c,
+        &[row(high, UndefValue::Const(Bits::from_u64(2, 0).unwrap()))],
+    );
+    check(&reg, &mut c).unwrap_or_else(|e| panic!("{e:?}"));
+    // The other arm is the tree, which is not 0 past the end.
+    set_records(&mut c, &[row(high, UndefValue::OtherArm)]);
+    differs(&check(&reg, &mut c).unwrap_err());
+}

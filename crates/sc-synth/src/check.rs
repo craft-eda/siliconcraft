@@ -410,6 +410,9 @@ pub struct GoldenBit {
     pub trees: TreeCounts,
     /// The notes of the proofs (`SYN0132`), in the order of the lowering.
     pub notes: Vec<Diagnostic>,
+    /// The proofs of the checks of the golden passes that the budget did not decide (`SYN1719`,
+    /// `SYN1720`). The netlist side is built by the same code, so each leaves the verdict open.
+    pub open: u64,
 }
 
 /// Lowers `golden` and, when `opts` asks for it (`LowerOpts::tree_proof`), proves every counter
@@ -460,6 +463,37 @@ fn lower_proved(
     }
 }
 
+/// The frozen Word IR with the mechanical forms of the memories, arrays and computed extracts
+/// taken apart and the records of the refinements of the free values applied (the frozen copy
+/// itself when it holds none of them), lowered; the trees with their proofs, the notes, and the
+/// number of proofs of the golden passes that the budget of `check` did not decide.
+fn lower_golden(
+    golden: &WordIr,
+    design: &Design,
+    (libs, lib): (&LibSet, &MatchLib),
+    lower_opts: &LowerOpts,
+    (undef, check): (crate::golden_word::Undef, Option<&CheckOpts>),
+    job: &Job,
+) -> Result<(Lowered, TreeCounts, Vec<Diagnostic>, u64), Vec<Diagnostic>> {
+    let faults = crate::golden_word::GoldenFaults {
+        // The budget of the check is the budget of the proofs of the golden passes.
+        conflicts: check.and_then(|c| c.budget.conflicts),
+        ..crate::golden_word::GoldenFaults::default()
+    };
+    let expanded = crate::golden_word::golden_word_with(golden, design, undef, job, faults)?;
+    let mut opts = lower_opts.clone();
+    if let Some(g) = &expanded {
+        opts.undef_consts = std::sync::Arc::clone(&g.consts);
+    }
+    let word = expanded.as_ref().map_or(golden, |g| &g.ir);
+    let (lowered, trees, mut notes) = lower_proved(word, libs, lib, &opts, job)?;
+    let open = expanded.as_ref().map_or(0, |g| g.open);
+    if let Some(g) = &expanded {
+        notes.extend(g.notes.iter().cloned());
+    }
+    Ok((lowered, trees, notes, open))
+}
+
 /// The body of `check_golden_mode` that makes the golden side. The register correspondence
 /// asks the base of its relations on exactly this circuit, in the pass and in the check.
 ///
@@ -470,14 +504,15 @@ pub fn golden_bit(
     design: &Design,
     (libs, lib): (&LibSet, &MatchLib),
     lower_opts: &LowerOpts,
-    mode: GoldMode,
+    (mode, undef): (GoldMode, crate::golden_word::Undef),
     job: &Job,
     check: Option<&CheckOpts>,
 ) -> Result<GoldenBit, Vec<Diagnostic>> {
     // Spans named `phase` are read by the phase recorder (`phases.json`), so the cost of each
     // part of the check is measured; they cost nothing without a subscriber.
     let lower_span = tracing::info_span!("phase", name = "golden_lower").entered();
-    let (mut lowered, trees, notes) = lower_proved(golden, libs, lib, lower_opts, job)?;
+    let (mut lowered, trees, notes, open) =
+        lower_golden(golden, design, (libs, lib), lower_opts, (undef, check), job)?;
     // The stage `lower` propagates the constants of the instances into the modules, so the netlist
     // is compared with the propagated modules, as the Bit IR of the stage `map` is. The pass is
     // checked here as it is in the stage `lower`, so its folding rules are not trusted: the facts
@@ -575,6 +610,7 @@ pub fn golden_bit(
         occurrences,
         trees,
         notes,
+        open,
     })
 }
 
@@ -644,12 +680,15 @@ fn check_golden_mode(
         occurrences,
         trees,
         notes: tree_notes,
+        open: golden_open,
     } = golden_bit(
         golden,
         design,
         (libs, lib),
         &lower_opts.into(),
-        mode,
+        // The records are claims that the comparison tests; the fill of `lower` is the same on
+        // both sides for what no pass refined.
+        (mode, crate::golden_word::Undef::Fill),
         job,
         Some(opts),
     )?;
@@ -686,7 +725,10 @@ fn check_golden_mode(
         nodes: lowered.bit.node_count(),
         held: c.held,
         hold_rounds: c.hold_rounds,
-        unproved: c.unproved,
+        // A proof of a golden reference form that the budget did not decide leaves the verdict
+        // open: the netlist side is built by the same code, so it is counted with the outputs
+        // that are not proved.
+        unproved: c.unproved + golden_open,
         held_test_ports: c.held_ports,
         trees,
         notes: tree_notes.into_iter().chain(c.notes).collect(),

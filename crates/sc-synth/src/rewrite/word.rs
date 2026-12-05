@@ -383,6 +383,7 @@ impl Target for ExpandTarget {
                     out,
                     records: d.records.clone(),
                     what: d.what,
+                    spec: d.spec.clone(),
                 });
             }
         }

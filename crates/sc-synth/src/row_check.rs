@@ -982,17 +982,17 @@ fn read_by_structure(
 }
 
 /// The assignment of a model to the inputs of the units, by the names of the miter.
-type Assign = BTreeMap<String, bool>;
+pub(crate) type Assign = BTreeMap<String, bool>;
 
 /// The result of one SAT call.
-enum Answer {
+pub(crate) enum Answer {
     Proved,
     Differs(Assign),
     Open,
 }
 
 /// The AIG cone of `bad` on a fresh solver, asked whether it can be 1.
-fn solve_bad(
+pub(crate) fn solve_bad(
     aig: &Aig,
     names: &BTreeMap<u32, String>,
     bads: &[ALit],
@@ -1099,7 +1099,7 @@ fn confirmed(
 }
 
 /// The inputs of a counterexample, for a message.
-fn show(assign: &Assign) -> String {
+pub(crate) fn show(assign: &Assign) -> String {
     let mut parts: Vec<String> = assign
         .iter()
         .take(8)

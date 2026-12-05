@@ -33,6 +33,8 @@ pub mod exact;
 pub mod expand_array_get;
 pub mod expand_shiftx;
 pub mod ff_extract;
+pub mod golden_check;
+pub mod golden_word;
 pub mod host;
 pub mod inline;
 pub mod insert_ties;

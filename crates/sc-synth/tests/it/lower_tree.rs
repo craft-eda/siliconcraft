@@ -766,7 +766,7 @@ fn the_golden_side_of_the_check_lowers_proved_plain_sums_as_trees() {
                 match_lib(),
                 TreeProof::default(),
             ),
-            sc_synth::GoldMode::Held,
+            (sc_synth::GoldMode::Held, sc_synth::golden_word::Undef::Fill),
             &Job::default(),
             None,
         )
@@ -1118,7 +1118,7 @@ mod prove {
                 match_lib(),
                 proof,
             ),
-            sc_synth::GoldMode::Held,
+            (sc_synth::GoldMode::Held, sc_synth::golden_word::Undef::Fill),
             &Job::default(),
             None,
         )
@@ -1212,7 +1212,7 @@ mod prove {
             &design,
             (sky130(), match_lib()),
             &LowerOpts::default(),
-            sc_synth::GoldMode::Held,
+            (sc_synth::GoldMode::Held, sc_synth::golden_word::Undef::Fill),
             &Job::default(),
             None,
         )

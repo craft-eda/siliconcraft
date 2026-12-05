@@ -365,6 +365,16 @@ impl WordIr {
         g
     }
 
+    /// An editable copy of a frozen value (role `Working`). The golden side of `synth.check`
+    /// lowers the mechanical forms of the array, memory and computed-extract ops on it; the
+    /// frozen value itself stays as it is.
+    #[must_use]
+    pub fn thawed(&self) -> WordIr {
+        let mut w = self.clone();
+        w.role = Role::Working;
+        w
+    }
+
     /// Whether this is the working value or a frozen copy.
     #[must_use]
     pub fn role(&self) -> Role {

@@ -103,6 +103,10 @@ pub struct LowerOpts {
     /// flow).
     #[doc(hidden)]
     pub cast_fault: casts::CastFault,
+    /// The free values (`undef` ops) that the golden side of `synth.check` refines to a
+    /// constant by a record (`golden_word`): the op lowers to the constant, not to the fill.
+    /// Empty in every flow.
+    pub undef_consts: std::sync::Arc<BTreeMap<OpId, sc_word::Bits>>,
 }
 
 /// Which sums [`LowerOpts::trees`] lowers as one counter tree.
@@ -132,6 +136,7 @@ impl Default for LowerOpts {
             scans: false,
             scan_fault: scan::ScanFault::None,
             cast_fault: casts::CastFault::None,
+            undef_consts: std::sync::Arc::default(),
         }
     }
 }
@@ -156,6 +161,7 @@ impl LowerOpts {
             scans: false,
             scan_fault: scan::ScanFault::None,
             cast_fault: casts::CastFault::None,
+            undef_consts: std::sync::Arc::default(),
         }
     }
 
@@ -366,6 +372,8 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) scans: bool,
     pub(crate) scan_fault: scan::ScanFault,
     pub(crate) cast_fault: casts::CastFault,
+    /// The refined free values (`LowerOpts::undef_consts`).
+    pub(crate) undef_consts: std::sync::Arc<BTreeMap<OpId, sc_word::Bits>>,
     /// Whether the adders of the Dadda stage are logged now: while the matrix of a logged tree
     /// is summed.
     pub(crate) log_cells: bool,
@@ -453,6 +461,7 @@ pub fn lower_live(
         l.scans = opts.scans;
         l.scan_fault = opts.scan_fault;
         l.cast_fault = opts.cast_fault;
+        l.undef_consts = std::sync::Arc::clone(&opts.undef_consts);
         l
     };
     let order = {
@@ -532,6 +541,7 @@ impl<'a> Lowerer<'a> {
             scans: false,
             scan_fault: scan::ScanFault::None,
             cast_fault: casts::CastFault::None,
+            undef_consts: std::sync::Arc::default(),
             log_cells: false,
             cell_log: Vec::new(),
             last_rows: None,

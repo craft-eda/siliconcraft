@@ -21,7 +21,7 @@ impl Lowerer<'_> {
         let args = self.word.op_args(op);
         let of = |md: &ModState, v: ValueId| md.dc.get(&v).cloned();
         let mask: Option<Vec<bool>> = match kind {
-            OpKind::Undef => Some(vec![true; width]),
+            OpKind::Undef => (!self.undef_consts.contains_key(&op)).then(|| vec![true; width]),
             OpKind::Extract => of(md, args[0]).map(|m| {
                 let low = self.word.op_attr(op)[0] as usize;
                 m[low..low + width].to_vec()
@@ -69,6 +69,12 @@ impl Lowerer<'_> {
                     .collect())
             }
             OpKind::Undef => {
+                // A free value that the golden side refined by a record is the constant.
+                if let Some(bits) = self.undef_consts.get(&op) {
+                    return Ok((0..width)
+                        .map(|k| if bits.bit(k) { Lit::TRUE } else { Lit::FALSE })
+                        .collect());
+                }
                 md.undef_bits += u64::from(width);
                 Ok(vec![Lit::FALSE; width as usize])
             }
