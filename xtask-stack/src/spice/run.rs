@@ -1020,6 +1020,10 @@ fn report(rows: &[Row]) -> String {
         true,
     ));
     for (name, set, unweighted) in groups {
+        if set.iter().all(|r| r.status != "ok") {
+            // No value to count (a class with only failed stages is in the failed list below).
+            continue;
+        }
         for (m, e) in measures(&set, unweighted) {
             let _ = writeln!(
                 s,
