@@ -21,7 +21,8 @@ use sc_lit::{Case, Failure, Outcome};
 use sc_opt::RepairDesign;
 use sc_opt::hooks::{
     DrvFault, EditFault, EngineFault, Fault, RebufferFault, HoldFault, RemapFault, RemoveFault, TreesFault,
-    arm, arm_remap,
+    arm,
+    arm_remap,
 };
 use sc_pass::{NoCheck, run_pass};
 

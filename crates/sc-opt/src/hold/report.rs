@@ -48,7 +48,6 @@ impl Fp {
     }
 }
 
-
 /// What one round did.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct RoundOut {

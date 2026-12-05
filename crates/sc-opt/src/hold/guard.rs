@@ -43,9 +43,11 @@ pub fn hold_harm(base: &[(usize, f64)], now: &[(usize, f64)], ripple: f64) -> Ho
     h
 }
 
-
 /// The figures of the timer and the endpoints below the margin, worst first.
-pub fn read_figures(tr: TimingReady<'_>, margin: f64) -> Result<(Fp, Vec<(usize, f64)>), Diagnostic> {
+pub fn read_figures(
+    tr: TimingReady<'_>,
+    margin: f64,
+) -> Result<(Fp, Vec<(usize, f64)>), Diagnostic> {
     let (f, below) = tr.slack_figures(margin)?;
     Ok((
         Fp {

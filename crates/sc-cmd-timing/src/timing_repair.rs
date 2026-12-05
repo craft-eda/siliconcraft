@@ -25,10 +25,8 @@ use sc_core::id::InstId;
 use sc_kernel::Ctx;
 use sc_opt::area::design_area;
 use sc_opt::buffering::place_changed::{emit_moves, stats};
-use sc_opt::engine::{RepairSetup, Stop as EngineStop, Outcome, Verdict, fig_of};
-use sc_opt::hold::{
-    Fp, HoldParams, LeftOut, RepairHold, Round, RoundOut, Rows, Stop,
-};
+use sc_opt::engine::{Outcome, RepairSetup, Stop as EngineStop, Verdict, fig_of};
+use sc_opt::hold::{Fp, HoldParams, LeftOut, RepairHold, Round, RoundOut, Rows, Stop};
 
 pub(crate) use sc_opt::hold::RepairTimingOut;
 use sc_opt::pass_placer::Moved;
@@ -76,7 +74,6 @@ pub(crate) enum Mode {
     Hold,
 }
 
-
 /// The stop code of the progress rows for the stop of the engine.
 fn stop_code(stop: EngineStop) -> &'static str {
     match stop {
@@ -85,7 +82,6 @@ fn stop_code(stop: EngineStop) -> &'static str {
         EngineStop::Done => "no_move",
     }
 }
-
 
 struct RepairTimingCmd;
 

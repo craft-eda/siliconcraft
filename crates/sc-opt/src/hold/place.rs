@@ -102,12 +102,7 @@ pub fn place_bounded(
     let mut pass = 0_u32;
     let mut neighbours = 0_u64;
     loop {
-        let pl = place_cells(
-            cx,
-            &active,
-            pass == 0,
-            "opt.repair_timing legalize_changed",
-        )?;
+        let pl = place_cells(cx, &active, pass == 0, "opt.repair_timing legalize_changed")?;
         neighbours += pl.neighbours.len() as u64;
         *commits += u32::from(pl.did);
         if pass == 0 {
@@ -246,7 +241,10 @@ pub struct Prefix {
 /// lies between. It makes at most `ceil(log2 k)` judgements and one more when the
 /// last one was of a prefix that did harm, and it assumes that a prefix that does harm is not
 /// followed by one that does none (what the figures of a command can only make likely).
-pub fn bisect_prefix<E>(k: usize, mut ok: impl FnMut(usize) -> Result<bool, E>) -> Result<Prefix, E> {
+pub fn bisect_prefix<E>(
+    k: usize,
+    mut ok: impl FnMut(usize) -> Result<bool, E>,
+) -> Result<Prefix, E> {
     let (mut lo, mut hi) = (0_usize, k);
     let mut tried = 0_u64;
     let mut last = None;

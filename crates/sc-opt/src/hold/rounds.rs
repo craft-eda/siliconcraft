@@ -47,11 +47,11 @@ use serde::Serialize;
 
 use crate::area::design_area;
 use crate::codes::TIMING_UNDO;
-use crate::{HierDelta, HierState, Names, OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, ResizePlan};
-
-use super::guard::{
-    HoldHarm, bins_of, check_ripple, count, hold_base, hold_harm, read_figures,
+use crate::{
+    HierDelta, HierState, Names, OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, ResizePlan,
 };
+
+use super::guard::{HoldHarm, bins_of, check_ripple, count, hold_base, hold_harm, read_figures};
 use super::place::{Bounded, bisect_prefix, place_bounded};
 use super::report::{Figures, Fp, HoldRoundOut, LeftOut, RepairTimingOut, RoundOut, Stop};
 use super::rows::{Round, Rows};
@@ -63,8 +63,8 @@ use crate::{BufferPlan, NetRef, NewBuffer, PinMove, buffer_pins, remove};
 
 use sc_timing::{Path, Rules, Timing, TimingKey};
 
-use sc_kernel::try_map;
 use crate::engine::read::pins;
+use sc_kernel::try_map;
 
 /// One buffer inserted by the command.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -950,12 +950,7 @@ impl HoldRun<'_> {
         commits: &mut u32,
         n: usize,
     ) -> Result<bool, Diagnostic> {
-        roll_hold(
-            cx,
-            hs,
-            commits,
-            u32::try_from(self.cur).unwrap_or(u32::MAX),
-        )?;
+        roll_hold(cx, hs, commits, u32::try_from(self.cur).unwrap_or(u32::MAX))?;
         if n < self.cur {
             roll_hold(cx, hs, commits, u32::try_from(n).unwrap_or(u32::MAX))?;
         }
@@ -987,15 +982,7 @@ impl HoldRun<'_> {
             })
             .collect();
         self.tried += 1;
-        let fin = place_bounded(
-            cx,
-            hs,
-            &changed,
-            &BTreeMap::new(),
-            0.0,
-            self.round,
-            commits,
-        )?;
+        let fin = place_bounded(cx, hs, &changed, &BTreeMap::new(), 0.0, self.round, commits)?;
         let snap = cx.db.snapshot();
         let committed = DesignPlacement::of(cx.db.id(), &snap);
         let (tm_view, _) = timers.placed(&cx.db, &committed, *self.cfg, &cx.env.job)?;
