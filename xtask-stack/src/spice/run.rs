@@ -1496,7 +1496,7 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
         dir.canonicalize()?.display().to_string(),
     );
     let mut tables: BTreeMap<Key, Table> = BTreeMap::new();
-    let mut missing: BTreeMap<Key, ()> = BTreeMap::new();
+    let mut missing: std::collections::BTreeSet<Key> = std::collections::BTreeSet::new();
     let ok: Vec<&Row> = stored.iter().filter(|r| r.status == "ok").collect();
     for r in &ok {
         let stage = cd.stages.get(r.index).context("a row outside the case")?;
@@ -1509,7 +1509,7 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
             );
         }
         let key = key_of(stage);
-        if tables.contains_key(&key) || missing.contains_key(&key) {
+        if tables.contains_key(&key) || missing.contains(&key) {
             continue;
         }
         let t = todo_of(&ctx, &key, &simulator, Some((&here, &there)))?;
@@ -1518,7 +1518,7 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
                 tables.insert(key, table);
             }
             None => {
-                missing.insert(key, ());
+                missing.insert(key);
             }
         }
     }
