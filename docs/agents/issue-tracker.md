@@ -1,6 +1,6 @@
 # Issue tracker: GitHub
 
-Issues for this repo live in the private GitHub repo `zarubaf/siliconcraft`. Use the `gh` CLI for all operations.
+Issues for this repo live in the private GitHub repo `craft-eda/siliconcraft`. Use the `gh` CLI for all operations.
 
 ## Writing issues
 

@@ -142,7 +142,8 @@ Shell variables used below.
 ```sh
 PROJECT=siliconcraft-ci
 REGION=us-east1
-REPO=zarubaf/siliconcraft
+REPO=craft-eda/siliconcraft
+REPO_ID=$(gh api repos/$REPO -q .id)
 ```
 
 Select the project and enable the APIs.
@@ -172,17 +173,17 @@ gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$LAUNCH_
 gcloud iam service-accounts add-iam-policy-binding $VM_SA --member=serviceAccount:$LAUNCH_SA --role=roles/iam.serviceAccountUser
 ```
 
-The Workload Identity pool and provider for GitHub Actions on `main` of this repository, and the binding of the launcher account to it (no key).
+The Workload Identity pool and provider for GitHub Actions on `main` of this repository (matched by its numeric ID, which a transfer or rename keeps), and the binding of the launcher account to it (no key).
 
 ```sh
 gcloud iam workload-identity-pools create github --location=global --display-name=GitHub
 gcloud iam workload-identity-pools providers create-oidc siliconcraft --location=global \
   --workload-identity-pool=github --issuer-uri=https://token.actions.githubusercontent.com \
-  --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
-  --attribute-condition="assertion.repository == '$REPO' && assertion.ref == 'refs/heads/main'"
+  --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.repository_id=assertion.repository_id,attribute.ref=assertion.ref" \
+  --attribute-condition="assertion.repository_id == '$REPO_ID' && assertion.ref == 'refs/heads/main'"
 NUM=$(gcloud projects describe $PROJECT --format='value(projectNumber)')
 gcloud iam service-accounts add-iam-policy-binding $LAUNCH_SA --role=roles/iam.workloadIdentityUser \
-  --member="principalSet://iam.googleapis.com/projects/$NUM/locations/global/workloadIdentityPools/github/attribute.repository/$REPO"
+  --member="principalSet://iam.googleapis.com/projects/$NUM/locations/global/workloadIdentityPools/github/attribute.repository_id/$REPO_ID"
 ```
 
 The cache disk, with a weekly snapshot (about two kept).

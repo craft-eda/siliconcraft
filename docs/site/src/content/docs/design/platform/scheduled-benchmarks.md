@@ -57,7 +57,7 @@ With `GITHUB_OUTPUT` set it writes `run`, one `<subcommand>=true|false` per targ
 
 ### Login
 
-The `plan` and `cleanup` jobs ask GitHub for an OIDC token. Workload Identity Federation (WIF) exchanges it: the pool `github` and provider `siliconcraft` accept the token only when the repository is `zarubaf/siliconcraft` and the ref is `refs/heads/main`. The token then impersonates the service account `sc-ci-launcher`. No key is stored anywhere. The launcher account may create and delete instances in the project `siliconcraft-ci` and may run the VM as `sc-ci-vm`, which holds only the log writer role.
+The `plan` and `cleanup` jobs ask GitHub for an OIDC token. Workload Identity Federation (WIF) exchanges it: the pool `github` and provider `siliconcraft` accept the token only when the repository ID is that of `craft-eda/siliconcraft` (it survives a transfer or rename) and the ref is `refs/heads/main`. The token then impersonates the service account `sc-ci-launcher`. No key is stored anywhere. The launcher account may create and delete instances in the project `siliconcraft-ci` and may run the VM as `sc-ci-vm`, which holds only the log writer role.
 
 ### Retry ladder
 

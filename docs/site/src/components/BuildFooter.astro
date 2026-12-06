@@ -13,7 +13,7 @@ try {
 } catch {
   throw new Error("generated/build.json is missing or unreadable: run `cargo xtask docs` first");
 }
-const href = build && `https://github.com/zarubaf/siliconcraft/commit/${build.commit}`;
+const href = build && `https://github.com/craft-eda/siliconcraft/commit/${build.commit}`;
 ---
 
 <Default><slot /></Default>

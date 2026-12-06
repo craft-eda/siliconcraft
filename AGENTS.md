@@ -54,7 +54,7 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 
 ### Issue tracker
 
-GitHub issues in `zarubaf/siliconcraft`, with milestones and `C-tracking-issue` epics. See `docs/agents/issue-tracker.md`.
+GitHub issues in `craft-eda/siliconcraft`, with milestones and `C-tracking-issue` epics. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

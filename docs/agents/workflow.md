@@ -62,6 +62,6 @@ Before a task is dispatched, its write-up says:
 - A branch that selects the full CI run (Cargo.toml/lock, xtask, CI, toolchain, nix; see `xtask/AGENTS.md`) goes in its own train, after the others.
 - An agent reports a fix as soon as it lands; long measurements follow as a separate report.
 - After a push to `main`, fast-forward the main checkout (`git merge --ff-only origin/main`, only when it is clean): worktrees branch from its local HEAD.
-- After every push, check `gh run list --limit 3` and fix a failing run first. A local pass does not replace it. The self-hosted runner keeps its caches under `~/.cache/siliconcraft-ci/` between runs, and a disk-full event can corrupt them: clear the matching folder and run `gh run rerun`. A run that stays queued means the runner may be offline: `gh api repos/zarubaf/siliconcraft/actions/runners`.
+- After every push, check `gh run list --limit 3` and fix a failing run first. A local pass does not replace it. The self-hosted runner keeps its caches under `~/.cache/siliconcraft-ci/` between runs, and a disk-full event can corrupt them: clear the matching folder and run `gh run rerun`. A run that stays queued means the runner may be offline: `gh api repos/craft-eda/siliconcraft/actions/runners`.
 - The CI inside `cargo xtask merge` runs in the dev shell of the merge worktree (`nix develop <worktree> -c cargo xtask ci`), not in that of the checkout that started the merge, so a change of `flake.nix` is tested as it will be used.
 - Check the exit code of a merge run before closing an issue.
