@@ -507,7 +507,7 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         );
     }
     if o.front == super::FrontMode::FrontAt {
-        print!("{}", front_run::front_at_report(&sweep.rows));
+        print!("{}", front_run::front_at_report(&sweep.rows, false));
     }
     front_run::finish_searches(root, o, &searches, &commit)?;
     Ok(logs)

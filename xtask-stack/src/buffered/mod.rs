@@ -382,6 +382,7 @@ fn run_flow(root: &Path, o: &Opts, design: &str, stop: &str) -> Result<PathBuf> 
             stop_after: Some(stop.to_owned()),
             front: crate::pulp::pnr::FrontMode::Off,
             front_at: Vec::new(),
+            arm: crate::pulp::pnr::Arm::default(),
             margin: crate::pulp::pnr::Margin::Meet,
             flow: crate::pulp::pnr::Flow::Ours,
             keep_steps: keep,

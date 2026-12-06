@@ -1323,6 +1323,7 @@ fn start_run(root: &Path, design: &str, ps: u64, threads: usize) -> Result<PathB
             stop_after: None,
             front: FrontMode::FrontAt,
             front_at: vec![ps],
+            arm: crate::pulp::pnr::Arm::default(),
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: KEEP.iter().map(|s| (*s).to_owned()).collect(),

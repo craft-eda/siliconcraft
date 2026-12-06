@@ -897,6 +897,7 @@ fn options(variant: &str, ps: u64, threads: u32, logs: &Path) -> pnr::Options {
         stop_after: None,
         front: pnr::FrontMode::FrontAt,
         front_at: vec![ps],
+        arm: crate::pulp::pnr::Arm::default(),
         margin: pnr::Margin::Meet,
         flow: pnr::Flow::Ours,
         keep_steps: Vec::new(),

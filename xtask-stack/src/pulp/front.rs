@@ -60,6 +60,50 @@ pub(crate) fn achieved_period_ps(period_ps: f64, paths: &[PathSlack]) -> Option<
         .reduce(f64::max)
 }
 
+/// The setup figures of a design timed at `period_ps`: the worst slack (clipped at 0), the total
+/// negative slack and the number of violating endpoints, from the worst path per endpoint. A
+/// slack is scaled like the achieved period: `slack x T / window`, the slack of a full-cycle path
+/// of the same period.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SetupFigures {
+    /// The worst slack in ps, at most 0.
+    pub wns_ps: f64,
+    /// The sum over the endpoints of their negative worst slack in ps, at most 0.
+    pub tns_ps: f64,
+    /// The endpoints with a negative worst slack.
+    pub violators: u64,
+}
+
+/// The [`SetupFigures`] of `paths`; a path that is not constrained (see [`achieved_period_ps`])
+/// is no path. `None` when no path is constrained.
+pub(crate) fn setup_figures(period_ps: f64, paths: &[PathSlack]) -> Option<SetupFigures> {
+    let mut worst: std::collections::BTreeMap<&str, f64> = std::collections::BTreeMap::new();
+    for p in paths
+        .iter()
+        .filter(|p| p.window_ps > 0.0 && p.slack_ps.is_finite() && p.window_ps.is_finite())
+    {
+        let s = p.slack_ps * period_ps / p.window_ps;
+        let e = worst.entry(p.endpoint.as_str()).or_insert(s);
+        if s < *e {
+            *e = s;
+        }
+    }
+    if worst.is_empty() {
+        return None;
+    }
+    let wns = worst
+        .values()
+        .copied()
+        .fold(f64::INFINITY, f64::min)
+        .min(0.0);
+    let neg = worst.values().filter(|s| **s < 0.0);
+    Some(SetupFigures {
+        wns_ps: wns,
+        tns_ps: neg.clone().sum(),
+        violators: neg.count() as u64,
+    })
+}
+
 /// The setup paths of the text of `report_checks -path_delay max -format full` (times in ps,
 /// `set_cmd_units -time ps`): the worst path per endpoint and edge pair. A recovery or removal
 /// check is not an endpoint and is dropped. The window of a path is the time of the first clock
@@ -277,6 +321,11 @@ pub(crate) struct Judged {
     pub clock_cells: BTreeSet<String>,
     /// The hold buffers (`hold<N>` instances) of the CTS stage repair of the other flow.
     pub hold_buffers: BTreeSet<String>,
+    /// The counts of the max slew, max capacitance and max fanout violations, as the timer of the
+    /// judge counts them; absent when the judge did not print them.
+    pub drv: Option<[u64; 3]>,
+    /// The total power in W of the judge's `report_power`; absent when it did not print it.
+    pub power_w: Option<f64>,
 }
 
 /// The files the judge reads.
@@ -294,6 +343,10 @@ const MARK_GENCLK: &str = "SC_FRONT_GENCLK ";
 /// The line `check_setup -no_clock` of `OpenSTA` prints for register and latch clock pins that
 /// no clock reaches: `Warning: There are 12 unclocked register/latch pins.`
 const UNCLOCKED_TEXT: &str = "unclocked register/latch pin";
+/// The line the judge prints for the design-rule violation counts: slew, capacitance, fanout.
+const MARK_DRV: &str = "SC_FRONT_DRV ";
+const MARK_POWER_BEGIN: &str = "SC_FRONT_POWER_BEGIN";
+const MARK_POWER_END: &str = "SC_FRONT_POWER_END";
 const MARK_BEGIN: &str = "SC_FRONT_PATHS_BEGIN";
 const MARK_END: &str = "SC_FRONT_PATHS_END";
 
@@ -337,6 +390,14 @@ impl Judge {
                 "set n 0\ncatch {{ set n [llength [get_property [get_clocks {c}] sources]] }}\nputs \"{MARK_GENCLK}{c} $n\""
             );
         }
+        // The violation counts and the power of the placed design, with the same parasitics.
+        let _ = writeln!(
+            t,
+            "catch {{ puts \"{MARK_DRV}[sta::max_slew_violation_count] [sta::max_capacitance_violation_count] [sta::max_fanout_violation_count]\" }}\n\
+             puts \"{MARK_POWER_BEGIN}\"\n\
+             catch {{ report_power }}\n\
+             puts \"{MARK_POWER_END}\""
+        );
         let _ = writeln!(t, "puts \"{MARK_BEGIN}\"");
         // One query per (launch clock, launch edge, capture clock, capture edge): the worst
         // path per endpoint of that pair, so no count of paths of another pair can push it out.
@@ -441,6 +502,7 @@ pub(crate) fn parse_judge_output(log: &str, libs: &LibCells) -> Result<Judged> {
     let mut inside = false;
     let mut paths = String::new();
     let mut ended = false;
+    let mut power = false;
     let mut clocks: Option<u64> = None;
     let mut unclocked = 0u64;
     for l in log.lines() {
@@ -452,6 +514,24 @@ pub(crate) fn parse_judge_output(log: &str, libs: &LibCells) -> Result<Judged> {
                     .parse()
                     .with_context(|| format!("the judge printed `{l}`"))?,
             );
+        } else if l == MARK_POWER_BEGIN {
+            power = true;
+        } else if l == MARK_POWER_END {
+            power = false;
+        } else if power {
+            if let Some(w) = total_power_w(l) {
+                j.power_w = Some(w);
+            }
+        } else if let Some(r) = l.strip_prefix(MARK_DRV) {
+            let n: Vec<u64> = r
+                .split_whitespace()
+                .filter_map(|t| t.parse().ok())
+                .collect();
+            if let [a, b, c] = n[..] {
+                j.drv = Some([a, b, c]);
+            } else {
+                bail!("the judge printed `{l}`");
+            }
         } else if l == MARK_BEGIN {
             inside = true;
         } else if l == MARK_END {
@@ -491,6 +571,17 @@ pub(crate) fn parse_judge_output(log: &str, libs: &LibCells) -> Result<Judged> {
     }
     j.paths = parse_paths(&paths)?;
     Ok(j)
+}
+
+/// The total power in W of the `Total` line of the table of `report_power`: the four columns are
+/// internal, switching, leakage and total power, then the share.
+fn total_power_w(l: &str) -> Option<f64> {
+    let mut w = l.split_whitespace();
+    if w.next()? != "Total" {
+        return None;
+    }
+    let n: Vec<f64> = w.filter_map(|t| t.parse().ok()).collect();
+    (n.len() >= 4).then(|| n[3])
 }
 
 /// The count of a `check_setup -no_clock` line (`There are 3 unclocked register/latch pins.`).
@@ -979,6 +1070,42 @@ mod tests {
             slack_ps: slack,
             window_ps: window,
         }
+    }
+
+    #[test]
+    fn the_setup_figures_count_the_worst_path_of_each_endpoint_once() {
+        // Endpoint a: worst -40 (the other path -10 is not counted again); b meets; c is a half
+        // cycle path whose slack of -10 over a window of 5000 is -20 at the period.
+        let paths = [
+            p("a", -10.0, 10000.0),
+            p("a", -40.0, 10000.0),
+            p("b", 300.0, 10000.0),
+            p("c", -10.0, 5000.0),
+        ];
+        let f = setup_figures(10000.0, &paths).unwrap();
+        assert_eq!(f.wns_ps, -40.0);
+        assert_eq!(f.tns_ps, -60.0);
+        assert_eq!(f.violators, 2);
+        // A design that meets has 0, not a positive slack.
+        let f = setup_figures(10000.0, &[p("a", 25.0, 10000.0)]).unwrap();
+        assert_eq!((f.wns_ps, f.tns_ps, f.violators), (0.0, 0.0, 0));
+        assert_eq!(setup_figures(10000.0, &[p("a", 1.0, 0.0)]), None);
+    }
+
+    #[test]
+    fn the_judge_output_has_the_violation_counts_and_the_total_power() {
+        let libs = LibCells::new();
+        let log = "SC_FRONT_DRV 3 0 12\nSC_FRONT_POWER_BEGIN\nGroup Internal Switching Leakage Total\n\
+                   Sequential 1.0e-03 2.0e-03 3.0e-09 3.0e-03 50.0%\n\
+                   Total 1.0e-03 2.0e-03 3.0e-09 3.5e-03 100.0%\nSC_FRONT_POWER_END\n\
+                   SC_FRONT_PATHS_BEGIN\nSC_FRONT_PATHS_END\n";
+        let j = parse_judge_output(log, &libs).unwrap();
+        assert_eq!(j.drv, Some([3, 0, 12]));
+        assert_eq!(j.power_w, Some(3.5e-3));
+        let j = parse_judge_output("SC_FRONT_PATHS_BEGIN\nSC_FRONT_PATHS_END\n", &libs).unwrap();
+        assert_eq!((j.drv, j.power_w), (None, None));
+        let bad = "SC_FRONT_DRV 3 0\nSC_FRONT_PATHS_BEGIN\nSC_FRONT_PATHS_END\n";
+        assert!(parse_judge_output(bad, &libs).is_err());
     }
 
     #[test]

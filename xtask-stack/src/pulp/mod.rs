@@ -8,6 +8,7 @@
 pub(crate) mod budget;
 pub(crate) mod elaborate;
 pub(crate) use elaborate::{load_average, physical_cores};
+pub(crate) mod arms;
 pub(crate) mod buffering;
 pub(crate) mod die;
 pub(crate) mod endpoints;
@@ -363,6 +364,37 @@ pub enum Action {
             conflicts_with_all = ["front", "min_search", "period_ps"]
         )]
         front_at: Vec<u64>,
+        /// With `--front-at`: also run each variant at the targets of these sets, one period per
+        /// variant from its `sky130_period_ps`: `period` (the period itself) and `tight` (0.9
+        /// times it, rounded up to whole ps). Alone it replaces the list of `--front-at`.
+        #[arg(
+            long,
+            value_enum,
+            value_delimiter = ',',
+            value_name = "SET[,SET...]",
+            conflicts_with_all = ["front", "min_search", "period_ps"]
+        )]
+        target_set: Vec<pnr::TargetSet>,
+        /// The folder of the logs and run folders of the sweep (default: a folder named by the
+        /// start time under `out/corpus/`); its `rows.jsonl` is an arm of `bench corpus
+        /// pnr-arms`.
+        #[arg(long, value_name = "DIR")]
+        run_dir: Option<std::path::PathBuf>,
+        /// The `sc` binary of the run, for every step, instead of the one the workspace builds.
+        /// With `--search-from`, the binary of the arm.
+        #[arg(long, value_name = "FILE")]
+        sc: Option<std::path::PathBuf>,
+        /// Freeze the search of the timing optimisation: run each point of `--front-at` up to the
+        /// input of its first setup repair step, copy that step's run folder (the checkpoint) to
+        /// `DIR/<variant>/front-at-<ps>/` and stop. Run it once per base build; no judge runs.
+        /// A measurement: `--record` is refused.
+        #[arg(long, value_name = "DIR")]
+        freeze_search: Option<std::path::PathBuf>,
+        /// Run each point of `--front-at` from the checkpoint that `--freeze-search` wrote in
+        /// `DIR`, through the first setup repair step to the measuring point, and judge it. The
+        /// arms differ in `--sc` or in `--set` only. A measurement: `--record` is refused.
+        #[arg(long, value_name = "DIR", conflicts_with = "freeze_search")]
+        search_from: Option<std::path::PathBuf>,
         /// The all-out point of `--front-at`: repair every timing step to a setup margin of 4.5
         /// percent of the period (`opt.repair_timing.setup_margin`, `pnr::ALL_OUT_PERMILLE`)
         /// while the period and the constraints stay the listed ones, so the flow trades area
@@ -465,6 +497,24 @@ pub enum Action {
         /// to read a difference; default a temporary folder.
         #[arg(long, value_name = "DIR")]
         details: Option<PathBuf>,
+    },
+    /// Compares two arms of a measurement of the timing optimisation: the run folders (`--run-dir`
+    /// of `bench corpus pnr --front-at`, usually `--search-from` runs of two binaries or `--set`
+    /// lists) of a base and a candidate, and optionally of a null arm (the base again). Prints
+    /// per design and target the judged worst slack (clipped at 0, as a share of the period),
+    /// TNS, violators, power, area, slew, capacitance and fanout violations, CPU and wall
+    /// time, the band of each design from the null arm (floors 2 ps and 0.2 %) and the verdict.
+    /// The exit status is non-zero when the candidate is rejected.
+    PnrArms {
+        /// The run folder of the base arm.
+        #[arg(long, value_name = "DIR")]
+        base: std::path::PathBuf,
+        /// The run folder of the candidate arm.
+        #[arg(long, value_name = "DIR")]
+        candidate: std::path::PathBuf,
+        /// The run folder of the null arm, which sets the bands.
+        #[arg(long, value_name = "DIR")]
+        null: Option<std::path::PathBuf>,
     },
     /// The thread-count check of `pnr`: runs each variant through the same flow at 1 thread and
     /// at `--threads N` and fails unless the cells, the HPWL, the SHA-256 of every step's
@@ -749,6 +799,11 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             flow,
             front,
             front_at,
+            target_set,
+            run_dir,
+            sc,
+            freeze_search,
+            search_from,
             all_out,
             keep_steps,
             stop_after,
@@ -778,12 +833,18 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                     pnr::FrontMode::Front
                 } else if *min_search {
                     pnr::FrontMode::MinSearch
-                } else if !front_at.is_empty() {
+                } else if !front_at.is_empty() || !target_set.is_empty() {
                     pnr::FrontMode::FrontAt
                 } else {
                     pnr::FrontMode::Off
                 },
                 front_at: front_at.clone(),
+                arm: pnr::Arm {
+                    sc: sc.clone(),
+                    freeze: freeze_search.clone(),
+                    from: search_from.clone(),
+                    targets: target_set.clone(),
+                },
                 margin: if *all_out {
                     pnr::Margin::AllOut
                 } else {
@@ -791,7 +852,10 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 },
                 flow: *flow,
                 keep_steps: checked_keep_steps(keep_steps)?,
-                logs: None,
+                logs: run_dir
+                    .as_ref()
+                    .map(|p| std::path::absolute(p))
+                    .transpose()?,
                 period_ps: *period_ps,
                 macro_def: macro_def
                     .as_ref()
@@ -851,6 +915,17 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 details: details.clone(),
             },
         ),
+        Action::PnrArms {
+            base,
+            candidate,
+            null,
+        } => {
+            if arms::run(base, candidate, null.as_deref())? {
+                Ok(())
+            } else {
+                anyhow::bail!("the candidate is rejected")
+            }
+        }
         Action::PnrDeterminism {
             variants,
             kit,
@@ -878,6 +953,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 stop_after: None,
                 front: pnr::FrontMode::Off,
                 front_at: Vec::new(),
+                arm: crate::pulp::pnr::Arm::default(),
                 margin: pnr::Margin::Meet,
                 flow: pnr::Flow::Ours,
                 keep_steps: Vec::new(),

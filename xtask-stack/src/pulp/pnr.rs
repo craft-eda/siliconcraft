@@ -135,6 +135,41 @@ impl BufferOrder {
     }
 }
 
+/// A set of target periods of the judged runs of `--front-at`, one period per variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum TargetSet {
+    /// The `sky130_period_ps` of the variant.
+    Period,
+    /// 0.9 times `sky130_period_ps`, rounded up to whole ps.
+    Tight,
+}
+
+impl TargetSet {
+    /// The target of `period_ps` (the `sky130_period_ps` of a variant) in this set, in ps.
+    pub(crate) fn target_ps(self, period_ps: u64) -> u64 {
+        match self {
+            TargetSet::Period => period_ps,
+            TargetSet::Tight => (period_ps * 9).div_ceil(10),
+        }
+    }
+}
+
+/// The options of an arm of the search measurement (`--freeze-search`, `--search-from`) and the
+/// binary and the target sets of the runs.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Arm {
+    /// The `sc` binary of the run, instead of the one the workspace builds.
+    pub sc: Option<PathBuf>,
+    /// Write the checkpoint at the input of the first setup repair step of each run into this
+    /// folder and stop there (`--freeze-search`).
+    pub freeze: Option<PathBuf>,
+    /// Start each run from the checkpoint of this folder at the input of the first setup repair
+    /// step (`--search-from`).
+    pub from: Option<PathBuf>,
+    /// The target sets of `--front-at` besides its list of periods (`--target-set`).
+    pub targets: Vec<TargetSet>,
+}
+
 /// How a run takes its periods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FrontMode {
@@ -1209,6 +1244,7 @@ pub(crate) use front_run::{GradeArgs, summary as front_summary};
 /// Runs the sweep of the flow of `o`: ours through [`run`].
 pub(crate) fn run_flow(root: &Path, o: &Options) -> Result<PathBuf> {
     check_buffer_order(o, false)?;
+    check_arm(o)?;
     if o.flow == Flow::Orfs && o.kit == Kit::Asap7Mvt {
         bail!("--kit asap7-mvt has no flow of ORFS: the reference flow reads one Vt class");
     }
@@ -1370,6 +1406,8 @@ pub(crate) struct Options {
     pub front: FrontMode,
     /// The target periods in ps of `--front-at` (the mode `FrontAt`); empty otherwise.
     pub front_at: Vec<u64>,
+    /// The binary, the frozen checkpoints and the target sets of the runs.
+    pub arm: Arm,
     /// The all-out point of `--front-at` (`--all-out`): the timing repair steps repair to a setup
     /// margin of [`ALL_OUT_PERMILLE`] of the period, `opt.repair_timing.setup_margin`, while the
     /// target period and the constraint text stay the listed period. `Meet`: the repair stops at
@@ -2640,6 +2678,95 @@ fn step_argv(sc: &Path, flow: &Path, steps: &[&str], i: usize, sets: &[String]) 
     a
 }
 
+/// Refuses the combinations of the arm options that have no meaning.
+///
+/// # Errors
+/// `--freeze-search` with `--search-from`, either without `--front-at`, with `--record`, with the
+/// flow of ORFS or with `--stop-after`.
+pub(crate) fn check_arm(o: &Options) -> Result<()> {
+    let a = &o.arm;
+    if (a.freeze.is_some() || a.from.is_some()) && o.front != FrontMode::FrontAt {
+        bail!("--freeze-search and --search-from are for the runs of --front-at or --target-set");
+    }
+    if a.freeze.is_some() && a.from.is_some() {
+        bail!("--freeze-search writes the checkpoints and --search-from reads them: give one");
+    }
+    if (a.freeze.is_some() || a.from.is_some() || a.sc.is_some()) && o.record {
+        bail!("--freeze-search, --search-from and --sc are measurements: --record is refused");
+    }
+    if (a.freeze.is_some() || a.from.is_some()) && o.stop_after.is_some() {
+        bail!("--freeze-search and --search-from fix where the run stops: drop --stop-after");
+    }
+    if (a.freeze.is_some() || a.from.is_some() || !a.targets.is_empty()) && o.flow != Flow::Ours {
+        bail!("--freeze-search, --search-from and --target-set are options of our flow");
+    }
+    Ok(())
+}
+
+/// The index of the first setup repair step of the flow ([`SETUP_STEPS`]) when the run is an arm of
+/// the search measurement (`--freeze-search`, `--search-from`), else 0.
+///
+/// # Errors
+/// An arm option and a flow without a setup repair step (`--timing-steps` without one).
+fn arm_start(env: &Env, all: &[&str]) -> Result<usize> {
+    if env.o.arm.from.is_none() && env.o.arm.freeze.is_none() {
+        return Ok(0);
+    }
+    match all.iter().position(|s| SETUP_STEPS.contains(s)) {
+        Some(i) if i > 0 => Ok(i),
+        _ => bail!(
+            "--freeze-search and --search-from need a setup repair step in the flow ({}): give --timing-steps with one",
+            SETUP_STEPS.join(", ")
+        ),
+    }
+}
+
+/// Points the `--input-run` of the first search step at the frozen checkpoint of the step before
+/// it: `<from>/<tag>/run-<before>`, an absolute path.
+fn frozen_input(argv: &mut [String], from_variant: &Path, tag: Option<&str>, before: &str) {
+    let mut dir = from_variant.to_path_buf();
+    if let Some(t) = tag {
+        dir.push(t);
+    }
+    dir.push(format!("run-{before}"));
+    if let Some(at) = argv.iter().position(|a| a == "--input-run") {
+        argv[at + 1] = dir.to_string_lossy().into_owned();
+    }
+}
+
+/// Copies the run folder of `step` (the step before the first setup repair step) of `run_dir`
+/// to `<freeze>/<variant>/<tag>/run-<step>`, sharing the blocks of the file where the file
+/// system can.
+///
+/// # Errors
+/// The copy fails.
+fn freeze_checkpoint(env: &Env, v: &Variant, run_dir: &Path, step: &str) -> Result<()> {
+    let Some(freeze) = &env.o.arm.freeze else {
+        return Ok(());
+    };
+    let mut to = freeze.join(&v.id);
+    if let Some(t) = env.tag {
+        to.push(t);
+    }
+    std::fs::create_dir_all(&to)?;
+    let to = to.join(format!("run-{step}"));
+    if to.exists() {
+        std::fs::remove_dir_all(&to)?;
+    }
+    let st = Command::new("cp")
+        .arg("-r")
+        .arg("--reflink=auto")
+        .arg(run_dir.join(format!("run-{step}")))
+        .arg(&to)
+        .status()
+        .context("cannot start `cp`")?;
+    if !st.success() {
+        bail!("cannot copy the checkpoint of `{step}` to {}", to.display());
+    }
+    println!("{}: froze the input of the search at `{step}`", v.id);
+    Ok(())
+}
+
 /// Runs `argv` in `work` under `bench corpus measure`.
 fn measure(
     exe: &Path,
@@ -3107,7 +3234,22 @@ fn run_thread(
     let mut stopped = None;
     let mut failure = None;
     let mut power_failed = false;
+    let start = match arm_start(env, &all) {
+        Ok(s) => s,
+        Err(e) => {
+            let (row, fail) = failed_step("setup", Status::Error, format!("{e:#}"));
+            rows.push(row);
+            failure = Some(fail);
+            all.len()
+        }
+    };
     for (i, step) in all.iter().enumerate() {
+        if failure.is_some() {
+            break;
+        }
+        if i < start && env.o.arm.from.is_some() {
+            continue;
+        }
         let k = stage_of[i];
         let stage = &plan[k];
         let wall_limit = stage.cpu_s * WALL_FACTOR;
@@ -3151,6 +3293,9 @@ fn run_thread(
             }
         };
         let mut argv = step_argv(env.sc, &flow, &all, i, &sets);
+        if let (Some(from), true) = (&env.o.arm.from, i == start) {
+            frozen_input(&mut argv, &from.join(&v.id), env.tag, all[i - 1]);
+        }
         argv.push("--print-output".into());
         let measured = measure(
             env.exe,
@@ -3349,6 +3494,13 @@ fn run_thread(
         }
         last_ok = Some((*step).to_owned());
         if env.o.stop_after.as_deref() == Some(*step) {
+            break;
+        }
+        if env.o.arm.freeze.is_some() && i + 1 == start {
+            if let Err(e) = freeze_checkpoint(env, v, run_dir, step) {
+                let (_, fail) = failed_step("freeze", Status::Error, format!("{e:#}"));
+                failure = Some(fail);
+            }
             break;
         }
     }
@@ -3910,6 +4062,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     check_buffer_order(o, false)?;
     front_run::check_options(o)?;
+    check_arm(o)?;
     if o.flow != Flow::Ours {
         bail!("`run` is the flow of ours; `run_flow` dispatches the other flows");
     }
@@ -3965,7 +4118,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let workers = std::env::var("SC_WORKERS")
         .context("SC_WORKERS is not set; run inside `nix develop .#synth`")?;
     let (commit, dirty) = source_state(|args| git(root, args));
-    let plain_sc = crate::ref_designs::sc_binary(root)?;
+    let plain_sc = match &o.arm.sc {
+        Some(p) => std::fs::canonicalize(p).with_context(|| format!("--sc {}", p.display()))?,
+        None => crate::ref_designs::sc_binary(root)?,
+    };
     let kit = super::kit::prepare(root, o.kit, &plain_sc)?;
     let front_ctx = if o.front.measures() {
         let config = std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
@@ -4125,7 +4281,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         }
     }
     if o.front == FrontMode::FrontAt {
-        print!("{}", front_run::front_at_report(&sweep.rows));
+        print!(
+            "{}",
+            front_run::front_at_report(&sweep.rows, o.arm.freeze.is_some())
+        );
     }
     front_run::finish_searches(root, o, &searches, &source_commit)?;
     if o.compare {
@@ -4151,6 +4310,85 @@ mod tests {
     use super::super::step_output::step_output;
     use super::*;
     use sc_api::knob::KnobValue;
+
+    #[test]
+    fn the_tight_target_is_nine_tenths_rounded_up() {
+        assert_eq!(TargetSet::Period.target_ps(8000), 8000);
+        assert_eq!(TargetSet::Tight.target_ps(8000), 7200);
+        assert_eq!(TargetSet::Tight.target_ps(3501), 3151);
+        assert_eq!(TargetSet::Tight.target_ps(3500), 3150);
+    }
+
+    #[test]
+    fn the_arm_options_refuse_what_has_no_meaning() {
+        let mut o = options_for_arm();
+        o.arm.freeze = Some("f".into());
+        assert!(
+            check_arm(&o)
+                .unwrap_err()
+                .to_string()
+                .contains("--front-at")
+        );
+        o.front = FrontMode::FrontAt;
+        o.front_at = vec![8000];
+        assert!(check_arm(&o).is_ok());
+        o.arm.from = Some("g".into());
+        assert!(check_arm(&o).unwrap_err().to_string().contains("give one"));
+        o.arm.freeze = None;
+        o.record = true;
+        assert!(check_arm(&o).unwrap_err().to_string().contains("--record"));
+    }
+
+    fn options_for_arm() -> Options {
+        Options {
+            corpus: Corpus::Pulp,
+            variants: Vec::new(),
+            max_cells: u64::MAX,
+            max_size: "x".into(),
+            cpu_limit_s: None,
+            mem_cap_mib: None,
+            jobs: 1,
+            dry: true,
+            record: false,
+            kit: Kit::Sky130,
+            threads: 1,
+            compare: false,
+            extra_sets: Vec::new(),
+            stop_after: None,
+            front: FrontMode::Off,
+            front_at: Vec::new(),
+            arm: Arm::default(),
+            margin: Margin::Meet,
+            flow: Flow::Ours,
+            keep_steps: Vec::new(),
+            logs: None,
+            period_ps: None,
+            macro_def: None,
+            macro_placer: None,
+            timing_steps: Vec::new(),
+            buffer_order: BufferOrder::Synthesis,
+            rtl_trace: None,
+            summary: None,
+        }
+    }
+
+    #[test]
+    fn the_frozen_input_replaces_the_input_run_of_the_first_search_step() {
+        let mut argv: Vec<String> = ["sc", "--input-run", "run-rebuffer_final", "--set", "a=1"]
+            .map(str::to_owned)
+            .to_vec();
+        frozen_input(
+            &mut argv,
+            Path::new("/frozen/ibex.minimal"),
+            Some("front-at-8000"),
+            "rebuffer_final",
+        );
+        assert_eq!(
+            argv[2],
+            "/frozen/ibex.minimal/front-at-8000/run-rebuffer_final"
+        );
+        assert_eq!(argv[4], "a=1");
+    }
 
     fn tap() -> TapKit {
         TapKit {
@@ -5319,6 +5557,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            arm: Arm::default(),
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
@@ -6608,6 +6847,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            arm: Arm::default(),
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
@@ -6673,6 +6913,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            arm: Arm::default(),
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
@@ -6746,6 +6987,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            arm: Arm::default(),
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
@@ -6911,6 +7153,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            arm: Arm::default(),
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
@@ -7682,6 +7925,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            arm: Arm::default(),
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
@@ -8167,6 +8411,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            arm: Arm::default(),
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
@@ -8364,6 +8609,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            arm: Arm::default(),
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
@@ -8471,6 +8717,7 @@ mod tests {
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
+            arm: Arm::default(),
             margin: Margin::Meet,
             flow,
             keep_steps: Vec::new(),

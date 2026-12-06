@@ -59,7 +59,10 @@ pub(super) fn front_tag(index: u8) -> String {
 /// `--front` or `--min-search` with `--period-ps` (the periods are the targets), with
 /// `--compare`, on another kit than sky130 or with another corpus.
 pub(super) fn check_options(o: &Options) -> Result<()> {
-    if o.front == FrontMode::FrontAt || !o.front_at.is_empty() || o.margin == super::Margin::AllOut
+    if o.front == FrontMode::FrontAt
+        || !o.front_at.is_empty()
+        || !o.arm.targets.is_empty()
+        || o.margin == super::Margin::AllOut
     {
         check_front_at(o)?;
     }
@@ -124,8 +127,8 @@ fn check_front_at(o: &Options) -> Result<()> {
     if o.period_ps.is_some() {
         bail!("--front-at is refused with --period-ps: the periods are the list of --front-at");
     }
-    if o.front_at.is_empty() {
-        bail!("--front-at needs at least one period");
+    if o.front_at.is_empty() && o.arm.targets.is_empty() {
+        bail!("--front-at needs at least one period, or --target-set a set of them");
     }
     let mut seen = BTreeSet::new();
     for &ps in &o.front_at {
@@ -150,7 +153,22 @@ pub(crate) fn front_runs(variants: &[Variant], kit: Kit, o: &Options) -> Result<
     let mut out = Vec::new();
     if o.front == FrontMode::FrontAt {
         for v in variants {
-            for &ps in &o.front_at {
+            let mut periods = o.front_at.clone();
+            if !o.arm.targets.is_empty() {
+                let base = v
+                    .period_ps(Kit::Sky130, None)?
+                    .map(|p| p.ps)
+                    .with_context(|| format!("{} has no sky130 period for --target-set", v.id))?;
+                periods.extend(o.arm.targets.iter().map(|t| t.target_ps(base)));
+            }
+            let mut seen = BTreeSet::new();
+            for ps in periods {
+                if !seen.insert(ps) {
+                    bail!(
+                        "{}: the target {ps} ps is listed twice (the runs would share a folder)",
+                        v.id
+                    );
+                }
                 out.push(FrontRun {
                     variant: v.id.clone(),
                     index: None,
@@ -238,6 +256,19 @@ pub(super) fn judge_value(
         None => {
             o["note"] = serde_json::json!("no constrained endpoint: the achieved period is absent");
         }
+    }
+    if let Some(f) = front::setup_figures(period_ps as f64, &judged.paths) {
+        o["wns_ps"] = serde_json::json!(f.wns_ps);
+        o["tns_ps"] = serde_json::json!(f.tns_ps);
+        o["violators"] = serde_json::json!(f.violators);
+    }
+    if let Some([slew, cap, fanout]) = judged.drv {
+        o["slew_violations"] = serde_json::json!(slew);
+        o["cap_violations"] = serde_json::json!(cap);
+        o["fanout_violations"] = serde_json::json!(fanout);
+    }
+    if let Some(w) = judged.power_w {
+        o["power_w"] = serde_json::json!(w);
     }
     if let Some(x) = overflow {
         o["overflow"] = serde_json::json!(x);
@@ -569,7 +600,9 @@ pub(super) fn run_item(env: &Env, item: &Item) -> Done {
             row.front_index = r.index;
             row.setup_margin_ps = (e.o.margin == super::Margin::AllOut)
                 .then(|| super::all_out_margin_ps(r.period.ps));
-            judge_row(&e, v, &mut row, r.period.ps);
+            if e.o.arm.freeze.is_none() {
+                judge_row(&e, v, &mut row, r.period.ps);
+            }
             Done {
                 rows: vec![row],
                 search: None,
@@ -591,11 +624,15 @@ pub(super) fn run_item(env: &Env, item: &Item) -> Done {
 
 /// The lines of the runs of `--front-at`, one per row: variant, target, met or missed, achieved
 /// period and area, or why the run has no result.
-pub(super) fn front_at_report(rows: &[Row]) -> String {
+pub(super) fn front_at_report(rows: &[Row], frozen: bool) -> String {
     use std::fmt::Write as _;
     let mut s = String::new();
     for r in rows {
         let name = r.design_id.trim_start_matches("pulp/");
+        if frozen && r.status == Status::Ok {
+            let _ = writeln!(s, "{name}: frozen");
+            continue;
+        }
         let Some(p) = point_of(r) else {
             let _ = writeln!(
                 s,
@@ -1489,6 +1526,7 @@ pub(super) mod tests {
             stop_after: None,
             front,
             front_at: Vec::new(),
+            arm: crate::pulp::pnr::Arm::default(),
             margin: crate::pulp::pnr::Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
@@ -1708,7 +1746,7 @@ pub(super) mod tests {
             serde_json::json!({"period_ps": 9062, "area_um2": 10.0, "achieved_ps": 8900.0}),
         );
         assert_eq!(
-            front_at_report(&[r]),
+            front_at_report(&[r], false),
             "a.x: target 9062 ps met, achieved 8900.0 ps, area 10.0 um2, margin 300 ps\n"
         );
     }
@@ -1757,7 +1795,7 @@ pub(super) mod tests {
         failed.outputs.clear();
         failed.status = Status::Error;
         failed.failed_step = Some("legalize_new".into());
-        let t = front_at_report(&[met, missed, failed]);
+        let t = front_at_report(&[met, missed, failed], false);
         let lines: Vec<&str> = t.lines().collect();
         assert_eq!(
             lines[0],
