@@ -88,6 +88,8 @@ pub const SYN0135: Code = Code::note("SYN0135");
 pub const SYN0136: Code = Code::error("SYN0136");
 /// The split of the hold entries of a `onehot_mux` changed what a module shows.
 pub const SYN0137: Code = Code::error("SYN0137");
+/// Regions of the lowering could not open, so their adders and sums are not marked.
+pub const SYN0138: Code = Code::note("SYN0138");
 /// A worker job of the logic optimisation failed.
 pub const SYN0201: Code = Code::error("SYN0201");
 /// A job result was not accepted: its gain is below the threshold.
@@ -811,6 +813,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0137,
         summary: "the split of the hold entries of a onehot_mux changed what the module shows",
         explanation: "Before it takes the controls, `ff_extract` splits the entry of a `onehot_mux` that is the register output off the data of the register, `mux(bit, q, onehot_mux(rest))`. The split is an equality: the value of every op that something reads is the same, `undef` bits included, so it is not a refinement of an `undef`. The pass checks it on random patterns, with all zeros and all ones, by the reference evaluator on the module before and after: the outputs, the operands of the latches, clock gates and instances, the next state of every register and the asynchronous reset signal and value. The message names the value and the pattern. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0138,
+        summary: "regions could not open and their adders are not marked",
+        explanation: "The lowering opens a region for every adder, carry chain, sum and marked array read, and numbers the regions from the first free region of the design. The tag of a region is its number plus one and the key of the gate hash holds at most `sc_bit::hash::MAX_TAG`, so a region whose number is past that limit, whose number overflows 32 bits, or whose count does not fit 32 bits cannot open. Its gates are built without a region of their own and carry the region of the op, so the circuit is the same and the later passes that read the marks see no adder there. The note is raised once per lowering run and gives the count of regions that could not open. Severity: note.",
     },
     CodeInfo {
         code: SYN0136,

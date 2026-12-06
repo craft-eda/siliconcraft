@@ -536,7 +536,7 @@ A measurement on a larger design shows that the XOR gates lost in the answers co
 
 ## Arithmetic marks: measured
 
-`datapath.arith_marks` is on by default and its off path stays, because the unmarked flow has the lowest synthesis-only area (the figures below) and is the flow whose area the marked one is compared with; the addend trees have no knob. The job of a marked region runs the current script alone, with no knob, because it gave the shorter period on every run of the leave-one-out of the placed flow. The numbers are synthesis alone (no placement), sky130 HD, flat, default knobs, 16 threads, on `b8b53f2d5a` (main) against the branch that adds them, on a host with a load average of 17 to 57 (area and delay do not depend on the load). Area in um2 and critical path in ns without wires.
+The lowering always marks adders and sums; the unmarked flow has the lowest synthesis-only area (the figures below), which is the flow the marked one is compared with. The addend trees have no knob. The job of a marked region runs the current script alone, with no knob, because it gave the shorter period on every run of the leave-one-out of the placed flow. The numbers are synthesis alone (no placement), sky130 HD, flat, default knobs, 16 threads, on `b8b53f2d5a` (main) against the branch that adds them, on a host with a load average of 17 to 57 (area and delay do not depend on the load). Area in um2 and critical path in ns without wires.
 
 `bench synth-compare --reference abc-speed --no-equiv` (the delay of both netlists by one timer under the constraint text of the reference script, the design period in the table):
 

@@ -75,10 +75,6 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of the datapath lowering.
     pub struct DatapathKnobs in "datapath" {
-        /// Whether lowering marks every adder and carry chain as an arithmetic region with
-        /// boundary roles, so that later passes keep their structure. Off: the arithmetic is
-        /// ordinary logic, and the synthesis-only area is the lowest.
-        arith_marks: bool = true, any, measured("leave-one-out of the placed flow, logic optimisation design page"), experimental, semantic;
         /// Whether lowering opens a region for each `onehot_mux` that the frontend marked as the
         /// read of an array (`frontend.array_marks`), with the row selects and the data bits as
         /// boundary signals, so that logic optimisation keeps its row grouping. Off: the read is

@@ -85,15 +85,17 @@ impl Lowerer<'_> {
         parent: Option<DpRegionId>,
     ) -> Option<(DpRegionId, u32)> {
         let base = self.arith_base?;
-        if !self.adders && kind != ArithKind::ArrayRead {
-            return None;
-        }
         // The tag of a region is its number plus one and the hash key holds `MAX_TAG`: a region
         // past that is not opened, so the adder is lowered without a mark and no key can panic.
-        let raw = base.checked_add(u32::try_from(self.arith_new.len()).ok()?)?;
-        if raw >= sc_bit::hash::MAX_TAG {
+        // The three ways a number does not fit are counted and noted once per run (`SYN0138`).
+        let raw = u32::try_from(self.arith_new.len().saturating_add(self.region_offset))
+            .ok()
+            .and_then(|n| base.checked_add(n))
+            .filter(|raw| *raw < sc_bit::hash::MAX_TAG);
+        let Some(raw) = raw else {
+            self.arith_unopened += 1;
             return None;
-        }
+        };
         let id = DpRegionId::new(raw);
         let label = match kind {
             ArithKind::Add => "add",

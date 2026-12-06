@@ -1119,6 +1119,74 @@ fn without_the_option_nothing_is_marked() {
     assert_eq!(l.bit.arith_regions().count(), 0);
 }
 
+/// Two adders over distinct operands: two regions open, no gate is shared or folded.
+fn two_adders() -> WordIr {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 4);
+    let b = input(&mut ir, m, "b", 4);
+    let c = input(&mut ir, m, "c", 4);
+    let s = nary(&mut ir, m, OpKind::Add, &[a, b]);
+    let t = nary(&mut ir, m, OpKind::Add, &[b, c]);
+    output(&mut ir, m, "s", s);
+    output(&mut ir, m, "t", t);
+    ir
+}
+
+/// Lowers `two_adders` with the region numbering at `base` as if `already` regions were open
+/// (`LowerOpts::region_offset`, the way to reach the exits of the region number with real
+/// input sizes: a number past the tag limit, a sum that overflows `u32`, a count that does not
+/// fit `u32`). Returns the notes `SYN0138`.
+fn unopened_notes(base: u32, already: usize) -> (Lowered, Vec<Diagnostic>) {
+    let opts = LowerOpts {
+        arith_regions: Some(base),
+        region_offset: already,
+        ..LowerOpts::default()
+    };
+    let l = lower(&two_adders(), sky130(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
+    let notes = l
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "SYN0138")
+        .cloned()
+        .collect();
+    (l, notes)
+}
+
+fn assert_two_unopened(base: u32, already: usize) {
+    let (l, notes) = unopened_notes(base, already);
+    assert_eq!(l.regions.len(), 0, "no region may open");
+    assert_eq!(notes.len(), 1, "one note for the run: {notes:#?}");
+    assert_eq!(notes[0].severity(), Severity::Note);
+    assert!(
+        notes[0].message.starts_with("2 regions could not open"),
+        "{}",
+        notes[0].message
+    );
+}
+
+#[test]
+fn a_region_number_past_the_tag_limit_is_noted_with_its_count() {
+    assert_two_unopened(3, sc_bit::hash::MAX_TAG as usize);
+}
+
+#[test]
+fn a_region_number_that_overflows_u32_is_noted_with_its_count() {
+    assert_two_unopened(3, u32::MAX as usize);
+}
+
+#[test]
+fn a_region_count_that_does_not_fit_u32_is_noted_with_its_count() {
+    assert_two_unopened(3, u32::MAX as usize + 1);
+}
+
+#[test]
+fn regions_that_open_raise_no_note() {
+    let (l, notes) = unopened_notes(3, 0);
+    assert_eq!(l.regions.len(), 2);
+    assert!(notes.is_empty(), "{notes:#?}");
+}
+
 fn gate_count(l: &Lowered) -> usize {
     let t = top(&l.bit);
     l.bit
@@ -1178,10 +1246,9 @@ fn memory_read(rows: u32) -> WordIr {
     read_of(rows, 8, true)
 }
 
-fn lowered_array(ir: &WordIr, arrays: bool, adders: bool) -> Lowered {
+fn lowered_array(ir: &WordIr, arrays: bool) -> Lowered {
     let opts = LowerOpts {
         arith_regions: Some(0),
-        adders,
         arrays,
         ..LowerOpts::default()
     };
@@ -1197,7 +1264,7 @@ fn lowered_array(ir: &WordIr, arrays: bool, adders: bool) -> Lowered {
 #[test]
 fn the_read_of_a_memory_is_one_array_region_with_row_and_data_roles() {
     let ir = memory_read(16);
-    let l = lowered_array(&ir, true, true);
+    let l = lowered_array(&ir, true);
     assert_eq!(l.regions.len(), 1);
     let rec = l.regions[0].1;
     assert_eq!(
@@ -1233,7 +1300,7 @@ fn the_read_of_a_memory_is_one_array_region_with_row_and_data_roles() {
 #[test]
 fn every_bit_of_an_array_read_groups_the_rows_the_same_way() {
     let ir = memory_read(16);
-    let l = lowered_array(&ir, true, true);
+    let l = lowered_array(&ir, true);
     let roles = roles_of(&l, 0, 0);
     let sel_of: BTreeMap<u32, u32> = roles
         .iter()
@@ -1286,10 +1353,8 @@ fn every_bit_of_an_array_read_groups_the_rows_the_same_way() {
 #[test]
 fn a_read_with_the_array_marks_off_opens_no_region() {
     let ir = memory_read(16);
-    assert_eq!(lowered_array(&ir, false, false).regions.len(), 0);
-    assert_eq!(lowered_array(&ir, false, true).regions.len(), 0);
-    // The marks of the adders off: the array read still has its region.
-    assert_eq!(lowered_array(&ir, true, false).regions.len(), 1);
+    assert_eq!(lowered_array(&ir, false).regions.len(), 0);
+    assert_eq!(lowered_array(&ir, true).regions.len(), 1);
 }
 
 /// The ANDs that carry the tag of region `k` in the top module.
@@ -1306,7 +1371,7 @@ fn a_onehot_mux_that_is_no_array_read_opens_no_region_whatever_its_size() {
     // A unique `case` or a CSR read mux is a `onehot_mux` too; only the frontend's mark makes an
     // array read. Both knobs are on, the ops have 16 and 40 arms.
     for rows in [16, 40] {
-        let l = lowered_array(&read_of(rows, 8, false), true, true);
+        let l = lowered_array(&read_of(rows, 8, false), true);
         assert_eq!(l.regions.len(), 0, "{rows} arms");
         assert_eq!(l.bit.arith_regions().count(), 0, "{rows} arms");
     }
@@ -1315,7 +1380,7 @@ fn a_onehot_mux_that_is_no_array_read_opens_no_region_whatever_its_size() {
 #[test]
 fn array_reads_of_17_and_24_rows_and_of_one_bit_are_regions_with_every_role() {
     for (rows, width) in [(17u32, 8u32), (24, 8), (16, 1), (24, 1)] {
-        let l = lowered_array(&read_of(rows, width, true), true, true);
+        let l = lowered_array(&read_of(rows, width, true), true);
         assert_eq!(l.regions.len(), 1, "{rows} x {width}");
         assert_eq!(l.regions[0].1.width, width);
         let roles = roles_of(&l, 0, 0);
@@ -1368,7 +1433,7 @@ fn an_array_read_with_constant_rows_keeps_the_roles_of_all_its_bits() {
     ir.set_array_read(op).unwrap();
     let y = value(&ir, op);
     output(&mut ir, m, "y", y);
-    let l = lowered_array(&ir, true, true);
+    let l = lowered_array(&ir, true);
     assert_eq!(l.regions.len(), 1);
     assert_eq!(roles_of(&l, 0, 0).len(), 16 + 4);
     // 14 ANDs of the variable rows and the tree over the 15 terms that are not zero, a bit.
@@ -1393,7 +1458,7 @@ fn a_second_read_that_overlaps_an_earlier_one_keeps_all_its_gates_tagged() {
         let y = value(&ir, op);
         output(&mut ir, m, name, y);
     }
-    let l = lowered_array(&ir, true, true);
+    let l = lowered_array(&ir, true);
     assert_eq!(l.regions.len(), 2);
     assert_eq!(tagged_with(&l, 0), 8 * (16 + 15));
     assert_eq!(tagged_with(&l, 1), 8 * (16 + 15));

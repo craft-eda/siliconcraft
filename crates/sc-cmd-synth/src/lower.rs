@@ -63,7 +63,7 @@ pub(crate) struct Lowering {
     /// The number of tri-state port bits.
     pub tri_ports: u32,
     /// The number of addend trees: sums of several operands, products, shifts and extensions
-    /// that one counter tree and one final adder compute (with `datapath.arith_marks` on).
+    /// that one counter tree and one final adder compute.
     pub fused_trees: u32,
     /// The number of addends of the largest addend tree.
     pub tree_addends_max: u32,
@@ -374,7 +374,7 @@ impl Command<Ctx> for LowerCmd {
             "SYN0001", "SYN0002", "SYN0005", "SYN0006", "SYN0101", "SYN0102", "SYN0103", "SYN0105",
             "SYN0106", "SYN0107", "SYN0108", "SYN0109", "SYN0110", "SYN0111", "SYN0113",
             "SYN0120", "SYN0121", "SYN0122", "SYN0123", "SYN0124", "SYN0125", "SYN0126", "SYN0127", "SYN0128",
-            "SYN0129", "SYN0130", "SYN0134", "SYN0135", "SYN0136",
+            "SYN0129", "SYN0130", "SYN0134", "SYN0135", "SYN0136", "SYN0138",
             "WRD0140",
             "SYN0003", "SYN0004",
             "SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119", "SYN0137",

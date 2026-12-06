@@ -52,7 +52,7 @@ use sc_bit::{BModuleId, BitIr, Lit};
 use sc_db::LibSet;
 use sc_word::{OpId, OpKind, StrId, ValueId, WModuleId, WordIr};
 
-use crate::codes::{SYN0101, SYN0102, SYN0107, SYN0113, SYN0129};
+use crate::codes::{SYN0101, SYN0102, SYN0107, SYN0113, SYN0129, SYN0138};
 use crate::knobs::DatapathKnobs;
 use crate::matchlib::MatchLib;
 
@@ -74,9 +74,10 @@ pub struct LowerOpts {
     /// builds (the next free region of the design); `None` opens no regions. The regions are
     /// listed in [`Lowered::regions`] in ID order.
     pub arith_regions: Option<u32>,
-    /// Open the regions of adders and carry chains (with `arith_regions`). Off with the array
-    /// marks on opens only the array regions.
-    pub adders: bool,
+    /// Test hook: the lowering numbers its regions as if this many were already open, to reach
+    /// the exits of the region number (`SYN0138`) with real input sizes. 0 in every flow.
+    #[doc(hidden)]
+    pub region_offset: usize,
     /// Open a region for each `onehot_mux` that the frontend marked as the read of an array
     /// (with `arith_regions`).
     pub arrays: bool,
@@ -124,7 +125,7 @@ impl Default for LowerOpts {
             datapath: DatapathKnobs::default(),
             carriers: None,
             arith_regions: None,
-            adders: true,
+            region_offset: 0,
             arrays: false,
             tree_proof: None,
             decoder_fault: None,
@@ -150,7 +151,7 @@ impl LowerOpts {
             datapath,
             carriers: gating.then(|| crate::map::seq::carriers_for_gating(lib)),
             arith_regions: None,
-            adders: true,
+            region_offset: 0,
             arrays: false,
             tree_proof: None,
             decoder_fault: None,
@@ -177,10 +178,9 @@ impl LowerOpts {
         arith_base: u32,
         scans: bool,
     ) -> Self {
-        let (marks, arrays) = (datapath.arith_marks, datapath.array_marks);
+        let arrays = datapath.array_marks;
         LowerOpts {
-            arith_regions: (marks || arrays).then_some(arith_base),
-            adders: marks,
+            arith_regions: Some(arith_base),
             arrays,
             scans,
             ..LowerOpts::for_flow(datapath, gating, lib)
@@ -342,8 +342,10 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) failed: bool,
     /// The first region ID for the arithmetic regions, if they are opened.
     pub(crate) arith_base: Option<u32>,
-    /// Whether adders and carry chains open regions.
-    pub(crate) adders: bool,
+    /// The regions the numbering counts as open already (`LowerOpts::region_offset`).
+    pub(crate) region_offset: usize,
+    /// The regions that could not open because their number does not fit (`SYN0138`).
+    pub(crate) arith_unopened: u64,
     /// Whether a marked array read opens a region.
     pub(crate) arrays: bool,
     /// The `eq` ops of the module that are built through shared predecoders (`lower/cmp.rs`).
@@ -443,7 +445,7 @@ pub fn lower_live(
         }
         l.bit.set_probes(opts.probes.clone());
         l.arith_base = opts.arith_regions;
-        l.adders = opts.adders;
+        l.region_offset = opts.region_offset;
         l.arrays = opts.arrays;
         l.decoder_fault = opts.decoder_fault;
         l.decoder_sharing = opts.datapath.decoder_sharing;
@@ -470,6 +472,16 @@ pub fn lower_live(
         progress(i as u64 + 1, total);
     }
     top.record("bit_nodes", l.bit.node_count());
+    if l.arith_unopened > 0 {
+        l.diags.push(Diagnostic::new(
+            SYN0138,
+            format!(
+                "{} regions could not open: their number is past the limit of a region tag, so \
+                 their adders, sums and array reads are not marked",
+                l.arith_unopened
+            ),
+        ));
+    }
     if l.failed {
         return Err(l.diags);
     }
@@ -515,7 +527,8 @@ impl<'a> Lowerer<'a> {
             diags: Vec::new(),
             failed: false,
             arith_base: None,
-            adders: true,
+            region_offset: 0,
+            arith_unopened: 0,
             arrays: false,
             decoders: BTreeMap::new(),
             decoder_fault: None,
