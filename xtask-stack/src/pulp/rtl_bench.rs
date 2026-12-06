@@ -745,8 +745,11 @@ pub(crate) struct Variant {
     pub licence: String,
     /// The top module.
     pub top: String,
-    /// `sv-2017` or `verilog-2005`.
+    /// `sv-2017`, `verilog-2005`, or `vhdl-2008`.
     pub language: String,
+    /// Target VHDL library (`vhdl_library` of `design.toml`, default `"work"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vhdl_library: Option<String>,
     /// The synthesis file list, relative to the package root. Its lines are relative to
     /// `designs/<design>/`.
     pub files: String,
@@ -988,6 +991,8 @@ struct DesignSynth {
     slang_flags: Vec<String>,
     #[serde(default)]
     parameters: BTreeMap<String, toml::Value>,
+    #[serde(default)]
+    vhdl_library: Option<String>,
 }
 
 fn parameter_text(design: &str, key: &str, v: &toml::Value) -> Result<String> {
@@ -1050,6 +1055,7 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             licence: v.licence,
             top: v.top,
             language: v.language,
+            vhdl_library: synth.vhdl_library.clone(),
             files: v.synthesis_files,
             include_dirs: v.include_dirs,
             defines: v.defines,
@@ -1092,13 +1098,43 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
 /// # Errors
 /// An option has no meaning for our frontend yet.
 pub(crate) fn knobs(flags: &[String]) -> Result<Vec<(String, sc_api::knob::KnobValue)>> {
-    let out = Vec::new();
-    for f in flags {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < flags.len() {
+        let f = flags[i].as_str();
         if f.starts_with("--timescale=") {
             // Ignored, see above.
+        } else if f == "--timescale" {
+            i += 1;
+            if i >= flags.len() {
+                bail!("slang option `--timescale` of design.toml has no value");
+            }
+        } else if f == "--allow-use-before-declare" {
+            out.push((
+                "frontend.allow_use_before_declare".to_owned(),
+                sc_api::knob::KnobValue::Bool(true),
+            ));
+        } else if let Some(fmt) = f.strip_prefix("--translate-off-format=") {
+            if !sc_frontend::exchange::bundle::TRANSLATE_OFF_FORMATS.contains(&fmt) {
+                bail!("slang translate-off format `{fmt}` is not in TRANSLATE_OFF_FORMATS");
+            }
+        } else if f == "--translate-off-format" {
+            i += 1;
+            let Some(fmt) = flags.get(i).map(String::as_str) else {
+                bail!("slang option `--translate-off-format` of design.toml has no value");
+            };
+            if !sc_frontend::exchange::bundle::TRANSLATE_OFF_FORMATS.contains(&fmt) {
+                bail!("slang translate-off format `{fmt}` is not in TRANSLATE_OFF_FORMATS");
+            }
+        } else if f == "--allow-toplevel-iface-ports" {
+            // Accepted: top-level interface ports are allowed by slang when elaborating a
+            // named top module with modport-qualified interface ports (as in caliptra_top).
+        } else if f.starts_with("-Wno-") {
+            // Warning suppression: warnings never fail elaboration in our frontend.
         } else {
             bail!("slang option `{f}` of design.toml has no meaning for our frontend yet");
         }
+        i += 1;
     }
     Ok(out)
 }
@@ -1125,6 +1161,7 @@ mod tests {
             licence: "MIT".into(),
             top: "t".into(),
             language: "sv-2017".into(),
+            vhdl_library: None,
             files: format!("designs/{design}/variants/v/synth.f"),
             include_dirs: vec!["designs/a/src/inc".into()],
             defines: BTreeMap::from([
@@ -1310,9 +1347,22 @@ mod tests {
             [
                 "blackparrot.unicore",
                 "boom.smallv3",
+                "bsg-manycore.pod_1x1_4x2y",
+                "bsg-manycore.pod_1x1",
+                "caliptra.core",
+                "gemmini.rocket16x16",
+                "microwatt.core",
+                "naxriscv.rv64",
+                "neorv32.default",
+                "occamy.full",
+                "occamy.q2c2",
                 "opentitan.earlgrey",
+                "saturn.rocketv256d128",
+                "taxi.eth_phy_10g",
+                "taxi.kc705_gmii",
                 "vortex.default",
-                "wally.rv64gc"
+                "wally.rv64gc",
+                "xiangshan.minimal",
             ]
         );
         let ot = m

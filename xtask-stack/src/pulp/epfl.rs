@@ -185,6 +185,7 @@ pub(crate) fn job(pkg: &Path, v: &Variant) -> crate::corpus::Job {
         top: vec![v.top.clone()],
         parameters: Vec::new(),
         library: None,
+        vhdl_library: None,
         knobs: Vec::new(),
     }
 }

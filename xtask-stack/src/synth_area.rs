@@ -114,14 +114,7 @@ pub(crate) fn flow_text_with(
         v.iter().map(|p| p.to_string_lossy().into_owned()).collect()
     };
     let load = serde_json::json!({"corner": "tt", "sclib": paths(sclibs)});
-    let read = serde_json::json!({
-        "sources": paths(&job.sources),
-        "headers": paths(&job.headers),
-        "include_dirs": paths(&job.include_dirs),
-        "defines": job.defines,
-        "roots": job.roots,
-        "compilation_unit": job.unit,
-    });
+    let read = job.read_params();
     let mut elaborate = serde_json::json!({"top": job.top, "parameters": job.parameters});
     if let Some(b) = black_boxes {
         elaborate["black_boxes"] = b.clone();
@@ -845,6 +838,7 @@ mod tests {
             parameters: Vec::new(),
             knobs: Vec::new(),
             library: None,
+            vhdl_library: None,
         };
         let text = flow_text(&job, std::slice::from_ref(&sclib), &steps).unwrap();
         let flow = Flow::parse(&text, "synth-area.toml", &reg).unwrap();

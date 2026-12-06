@@ -609,3 +609,785 @@ clock = "clk"
 setup_ns = 0.1
 hold_ns = 0.0
 clk_to_out_ns = 0.5
+
+[[variant]]
+id = "bsg-manycore.pod_1x1_4x2y"
+
+[[variant.module]]
+module = "bsg_mem_1rw_sync"
+[variant.module.stub]
+reason = "BaseJump memory wrapper: els_p words of width_p bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:width_p", "param:els_p"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "bsg_mem_1rw_sync_mask_write_byte"
+[variant.module.stub]
+reason = "BaseJump memory wrapper: els_p words of data_width_p bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:data_width_p", "param:els_p"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "bsg_mem_1rw_sync_mask_write_bit"
+[variant.module.stub]
+reason = "BaseJump memory wrapper: els_p words of width_p bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:width_p", "param:els_p"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "bsg_mem_1r1w"
+[variant.module.stub]
+reason = "BaseJump memory wrapper: els_p words of width_p bits; arcs against the write clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:width_p", "param:els_p"]
+leakage_mw = 0.0
+clock = "w_clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "bsg-manycore.pod_1x1"
+
+[[variant.module]]
+module = "bsg_mem_1rw_sync"
+[variant.module.stub]
+reason = "BaseJump memory wrapper: els_p words of width_p bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:width_p", "param:els_p"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "bsg_mem_1rw_sync_mask_write_byte"
+[variant.module.stub]
+reason = "BaseJump memory wrapper: els_p words of data_width_p bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:data_width_p", "param:els_p"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "bsg_mem_1rw_sync_mask_write_bit"
+[variant.module.stub]
+reason = "BaseJump memory wrapper: els_p words of width_p bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:width_p", "param:els_p"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "bsg_mem_1r1w"
+[variant.module.stub]
+reason = "BaseJump memory wrapper: els_p words of width_p bits; arcs against the write clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:width_p", "param:els_p"]
+leakage_mw = 0.0
+clock = "w_clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "caliptra.core"
+
+[[variant.module]]
+module = "ecc_ram_tdp_file"
+[variant.module.stub]
+reason = "Caliptra ECC true dual-port RAM: 2^ADDR_WIDTH words of DATA_WIDTH bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:addra", "width:dina"]
+leakage_mw = 0.0
+clock = "clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "sib_mem"
+[variant.module.stub]
+reason = "Adams Bridge sample-in-ball RAM: DEPTH words of DATA_WIDTH bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:DEPTH", "param:DATA_WIDTH"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "decompose_w1_mem"
+[variant.module.stub]
+reason = "Adams Bridge decompose RAM: 2^ADDR_WIDTH words of DATA_WIDTH bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:addr", "width:din"]
+leakage_mw = 0.0
+clock = "clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "gemmini.rocket16x16"
+
+[[variant.module]]
+module = "cc_dir_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "cc_banks_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "rockettile_dcache_data_arrays_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "rockettile_dcache_tag_array_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "mem_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "mem_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with a read and a write port; words are 2^address bits; arcs against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "rockettile_icache_tag_array_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "rockettile_icache_data_arrays_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "mem_1_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "occamy.full"
+
+[[variant.module]]
+module = "tc_sram"
+[variant.module.stub]
+reason = "tech_cells_generic SRAM wrapper: NumWords words of DataWidth bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "tc_sram_impl"
+[variant.module.stub]
+reason = "tech_cells_generic SRAM wrapper with implementation IO: NumWords words of DataWidth bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "occamy.q2c2"
+
+[[variant.module]]
+module = "tc_sram"
+[variant.module.stub]
+reason = "tech_cells_generic SRAM wrapper: NumWords words of DataWidth bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "tc_sram_impl"
+[variant.module.stub]
+reason = "tech_cells_generic SRAM wrapper with implementation IO: NumWords words of DataWidth bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "saturn.rocketv256d128"
+
+[[variant.module]]
+module = "cc_dir_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "cc_banks_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "rockettile_dcache_data_arrays_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "rockettile_dcache_tag_array_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "rockettile_icache_tag_array_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "rockettile_icache_data_arrays_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "mem_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "xiangshan.minimal"
+
+[[variant.module]]
+module = "array_0_0_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with a read and a write port; words are 2^address bits; arcs against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_0_1_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_0_2_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_0_3_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_0_4_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_0_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_10_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_11_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_12_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_13_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_14_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_15_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_16_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_17_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_18_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_19_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_1_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_2_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_3_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_4_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_5_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_6_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with a read and a write port; words are 2^address bits; arcs against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_7_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with a read and a write port; words are 2^address bits; arcs against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_8_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_9_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_mcp2_0_ext"
+[variant.module.stub]
+reason = "XiangShan generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5

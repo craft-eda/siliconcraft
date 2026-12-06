@@ -32,6 +32,22 @@ defined. The tools define SYNTHESIS, so one of the four is needed. YOSYS also se
 FMA (bp_be_pipe_fma.sv:122-128), so no retiming is needed."""
 redundant_in = "rtl-bench v0.1.1 (the synthesis defines of the variant)"
 
+[[define]]
+variant = "bsg-manycore.pod_1x1_4x2y"
+name = "YOSYS"
+reason = """basejump bsg_defines.sv: with SYNTHESIS set, BSG_VIVADO_SYNTH_FAILS expands to an \
+identifier (a syntax error where it is used) unless one of DC, CDS_TOOL_DEFINE, SURELOG or YOSYS is \
+defined. The tools define SYNTHESIS, so one of the four is needed."""
+redundant_in = "rtl-bench v0.2.1 (the synthesis defines of the variant)"
+
+[[define]]
+variant = "bsg-manycore.pod_1x1"
+name = "YOSYS"
+reason = """basejump bsg_defines.sv: with SYNTHESIS set, BSG_VIVADO_SYNTH_FAILS expands to an \
+identifier (a syntax error where it is used) unless one of DC, CDS_TOOL_DEFINE, SURELOG or YOSYS is \
+defined. The tools define SYNTHESIS, so one of the four is needed."""
+redundant_in = "rtl-bench v0.2.1 (the synthesis defines of the variant)"
+
 [[macro]]
 variant = "wally.rv64gc"
 module = "ram1p1rwe"

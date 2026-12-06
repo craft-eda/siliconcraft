@@ -180,6 +180,402 @@ name = "serial_tl_clk"
 port = "serial_tl_0_clock_in"
 
 [[variant]]
+id = "bsg-manycore.pod_1x1_4x2y"
+design = "bsg-manycore"
+name = "BSG Manycore"
+description = "Machine pod_1x1_4X2Y, the machine of upstream's Verilator flow: one pod of 4 x 2 compute tiles (8 vanilla cores), 4 vcache banks on each of the north and south edges, half-ruche network with ruche factor 3."
+licence = "SHL-0.51 AND BSD-3-Clause AND MIT"
+top = "bsg_manycore_pod_ruche_array"
+language = "sv-2017"
+files = "designs/bsg-manycore/variants/pod_1x1_4x2y/synth.f"
+include_dirs = ["designs/bsg-manycore/src/basejump_stl/bsg_misc", "designs/bsg-manycore/src/basejump_stl/bsg_cache", "designs/bsg-manycore/src/basejump_stl/bsg_noc", "designs/bsg-manycore/src/basejump_stl/bsg_tag", "designs/bsg-manycore/src/bsg_manycore/v", "designs/bsg-manycore/src/bsg_manycore/v/vanilla_bean", "designs/bsg-manycore/src/bsg_manycore/imports/HardFloat/source", "designs/bsg-manycore/src/bsg_manycore/imports/HardFloat/source/RISCV"]
+single_unit = false
+slang_flags = ["-Wno-index-oob"]
+resets = []
+
+[variant.defines]
+YOSYS = ""
+
+[variant.parameters]
+addr_width_p = "28"
+barrier_ruche_factor_X_p = "3"
+data_width_p = "32"
+dmem_size_p = "1024"
+icache_block_size_in_words_p = "4"
+icache_entries_p = "1024"
+icache_tag_width_p = "12"
+ipoly_hashing_p = "0"
+num_pods_x_p = "1"
+num_pods_y_p = "1"
+num_subarray_x_p = "1"
+num_subarray_y_p = "1"
+num_tiles_x_p = "4"
+num_tiles_y_p = "2"
+pod_x_cord_width_p = "5"
+pod_y_cord_width_p = "6"
+ruche_factor_X_p = "3"
+vcache_addr_width_p = "29"
+vcache_block_size_in_words_p = "8"
+vcache_data_width_p = "32"
+vcache_dma_data_width_p = "32"
+vcache_sets_p = "64"
+vcache_size_p = "2048"
+vcache_ways_p = "4"
+vcache_word_tracking_p = "1"
+wh_cid_width_p = "2"
+wh_cord_width_p = "7"
+wh_flit_width_p = "32"
+wh_len_width_p = "4"
+wh_ruche_factor_p = "2"
+x_cord_width_p = "7"
+y_cord_width_p = "7"
+
+[[variant.macros]]
+module = "bsg_mem_1rw_sync"
+model = "designs/bsg-manycore/src/basejump_stl/bsg_mem/bsg_mem_1rw_sync_synth.sv"
+
+[[variant.macros]]
+module = "bsg_mem_1rw_sync_mask_write_byte"
+model = "designs/bsg-manycore/src/basejump_stl/bsg_mem/bsg_mem_1rw_sync_mask_write_byte_synth.sv"
+
+[[variant.macros]]
+module = "bsg_mem_1rw_sync_mask_write_bit"
+model = "designs/bsg-manycore/src/basejump_stl/bsg_mem/bsg_mem_1rw_sync_mask_write_bit_synth.sv"
+
+[[variant.macros]]
+module = "bsg_mem_1r1w"
+model = "designs/bsg-manycore/src/basejump_stl/bsg_mem/bsg_mem_1r1w_synth.sv"
+
+[[variant.clocks]]
+name = "clk"
+port = "clk_i"
+
+[[variant]]
+id = "bsg-manycore.pod_1x1"
+design = "bsg-manycore"
+name = "BSG Manycore"
+description = "Machine pod_1x1: one pod of 16 x 8 compute tiles (128 vanilla cores), 16 vcache banks on each of the north and south edges, half-ruche network with ruche factor 3, IPOLY DRAM hashing."
+licence = "SHL-0.51 AND BSD-3-Clause AND MIT"
+top = "bsg_manycore_pod_ruche_array"
+language = "sv-2017"
+files = "designs/bsg-manycore/variants/pod_1x1/synth.f"
+include_dirs = ["designs/bsg-manycore/src/basejump_stl/bsg_misc", "designs/bsg-manycore/src/basejump_stl/bsg_cache", "designs/bsg-manycore/src/basejump_stl/bsg_noc", "designs/bsg-manycore/src/basejump_stl/bsg_tag", "designs/bsg-manycore/src/bsg_manycore/v", "designs/bsg-manycore/src/bsg_manycore/v/vanilla_bean", "designs/bsg-manycore/src/bsg_manycore/imports/HardFloat/source", "designs/bsg-manycore/src/bsg_manycore/imports/HardFloat/source/RISCV"]
+single_unit = false
+slang_flags = ["-Wno-index-oob"]
+resets = []
+
+[variant.defines]
+YOSYS = ""
+
+[variant.parameters]
+addr_width_p = "28"
+barrier_ruche_factor_X_p = "3"
+data_width_p = "32"
+dmem_size_p = "1024"
+icache_block_size_in_words_p = "4"
+icache_entries_p = "1024"
+icache_tag_width_p = "12"
+ipoly_hashing_p = "1"
+num_pods_x_p = "1"
+num_pods_y_p = "1"
+num_subarray_x_p = "1"
+num_subarray_y_p = "1"
+num_tiles_x_p = "16"
+num_tiles_y_p = "8"
+pod_x_cord_width_p = "3"
+pod_y_cord_width_p = "4"
+ruche_factor_X_p = "3"
+vcache_addr_width_p = "29"
+vcache_block_size_in_words_p = "8"
+vcache_data_width_p = "32"
+vcache_dma_data_width_p = "32"
+vcache_sets_p = "64"
+vcache_size_p = "2048"
+vcache_ways_p = "4"
+vcache_word_tracking_p = "1"
+wh_cid_width_p = "2"
+wh_cord_width_p = "7"
+wh_flit_width_p = "32"
+wh_len_width_p = "4"
+wh_ruche_factor_p = "2"
+x_cord_width_p = "7"
+y_cord_width_p = "7"
+
+[[variant.macros]]
+module = "bsg_mem_1rw_sync"
+model = "designs/bsg-manycore/src/basejump_stl/bsg_mem/bsg_mem_1rw_sync_synth.sv"
+
+[[variant.macros]]
+module = "bsg_mem_1rw_sync_mask_write_byte"
+model = "designs/bsg-manycore/src/basejump_stl/bsg_mem/bsg_mem_1rw_sync_mask_write_byte_synth.sv"
+
+[[variant.macros]]
+module = "bsg_mem_1rw_sync_mask_write_bit"
+model = "designs/bsg-manycore/src/basejump_stl/bsg_mem/bsg_mem_1rw_sync_mask_write_bit_synth.sv"
+
+[[variant.macros]]
+module = "bsg_mem_1r1w"
+model = "designs/bsg-manycore/src/basejump_stl/bsg_mem/bsg_mem_1r1w_synth.sv"
+
+[[variant.clocks]]
+name = "clk"
+port = "clk_i"
+
+[[variant]]
+id = "caliptra.core"
+design = "caliptra"
+name = "Caliptra"
+description = "Caliptra Core in passive mode with the internal TRNG, AXI SoC interface and the default memory sizes."
+licence = "Apache-2.0 AND BSD-2-Clause AND Unlicense"
+top = "caliptra_top"
+language = "sv-2017"
+files = "designs/caliptra/variants/core/synth.f"
+include_dirs = ["designs/caliptra/src/src/integration/rtl", "designs/caliptra/src/src/integration/rtl/caliptra_reg", "designs/caliptra/src/src/libs/rtl", "designs/caliptra/src/src/keyvault/rtl", "designs/caliptra/src/src/pcrvault/rtl", "designs/caliptra/src/src/datavault/rtl", "designs/caliptra/src/src/riscv_core/veer_el2/rtl", "designs/caliptra/src/src/riscv_core/veer_el2/rtl/include", "designs/caliptra/src/src/ahb_lite_bus/rtl", "designs/caliptra/src/src/caliptra_prim/rtl", "designs/caliptra/src/src/lc_ctrl/rtl", "designs/caliptra/src/src/entropy_src/rtl", "designs/caliptra/src/src/csrng/rtl", "designs/caliptra/src/src/edn/rtl", "designs/caliptra/src/src/caliptra_prim_generic/rtl", "designs/caliptra/src/src/sha512/rtl", "designs/caliptra/src/src/sha256/rtl", "designs/caliptra/src/src/doe/rtl", "designs/caliptra/src/src/sha512_masked/rtl", "designs/caliptra/src/src/hmac/rtl", "designs/caliptra/src/src/hmac_drbg/rtl", "designs/caliptra/src/src/ecc/rtl", "designs/caliptra/src/submodules/adams-bridge/src/abr_top/rtl", "designs/caliptra/src/submodules/adams-bridge/src/abr_libs/rtl", "designs/caliptra/src/submodules/adams-bridge/src/abr_sampler_top/rtl", "designs/caliptra/src/submodules/adams-bridge/src/rej_bounded/rtl", "designs/caliptra/src/submodules/adams-bridge/src/rej_sampler/rtl", "designs/caliptra/src/submodules/adams-bridge/src/exp_mask/rtl", "designs/caliptra/src/submodules/adams-bridge/src/sample_in_ball/rtl", "designs/caliptra/src/submodules/adams-bridge/src/cbd_sampler/rtl", "designs/caliptra/src/submodules/adams-bridge/src/abr_sha3/rtl", "designs/caliptra/src/submodules/adams-bridge/src/abr_prim/rtl", "designs/caliptra/src/submodules/adams-bridge/src/abr_prim_generic/rtl", "designs/caliptra/src/submodules/adams-bridge/src/ntt_top/rtl", "designs/caliptra/src/submodules/adams-bridge/src/barrett_reduction/rtl", "designs/caliptra/src/submodules/adams-bridge/src/decompose/rtl", "designs/caliptra/src/submodules/adams-bridge/src/sk_decode/rtl", "designs/caliptra/src/submodules/adams-bridge/src/sk_encode/rtl", "designs/caliptra/src/submodules/adams-bridge/src/makehint/rtl", "designs/caliptra/src/submodules/adams-bridge/src/norm_check/rtl", "designs/caliptra/src/submodules/adams-bridge/src/sig_encode_z/rtl", "designs/caliptra/src/submodules/adams-bridge/src/sigdecode_h/rtl", "designs/caliptra/src/submodules/adams-bridge/src/sig_decode_z/rtl", "designs/caliptra/src/submodules/adams-bridge/src/pk_decode/rtl", "designs/caliptra/src/submodules/adams-bridge/src/power2round/rtl", "designs/caliptra/src/submodules/adams-bridge/src/compress/rtl", "designs/caliptra/src/submodules/adams-bridge/src/decompress/rtl", "designs/caliptra/src/src/axi/rtl", "designs/caliptra/src/src/soc_ifc/rtl", "designs/caliptra/src/src/kmac/rtl", "designs/caliptra/src/src/aes/rtl", "designs/caliptra/src/src/caliptra_tlul/rtl", "designs/caliptra/src/src/sha3/rtl"]
+single_unit = true
+slang_flags = ["--allow-toplevel-iface-ports"]
+resets = ["cptra_rst_b", "cptra_pwrgood"]
+
+[variant.defines]
+CALIPTRA_INTERNAL_TRNG = ""
+
+[variant.parameters]
+
+[[variant.macros]]
+module = "ecc_ram_tdp_file"
+model = "designs/caliptra/src/src/ecc/rtl/ecc_ram_tdp_file.sv"
+
+[[variant.macros]]
+module = "sib_mem"
+model = "designs/caliptra/src/submodules/adams-bridge/src/sample_in_ball/rtl/sib_mem.sv"
+
+[[variant.macros]]
+module = "decompose_w1_mem"
+model = "designs/caliptra/src/submodules/adams-bridge/src/decompose/rtl/decompose_w1_mem.sv"
+
+[[variant.clocks]]
+name = "clk"
+port = "clk"
+
+[[variant]]
+id = "gemmini.rocket16x16"
+design = "gemmini"
+name = "Gemmini"
+description = "One Rocket core with one Gemmini, a 16x16 mesh of int8 processing elements: chipyard.GemminiRocketConfig (gemmini.DefaultGemminiConfig ++ WithNHugeCores(1) ++ WithSystemBusWidth(128) ++ AbstractConfig) on the TestHarness."
+licence = "BSD-3-Clause AND Apache-2.0 AND BSD-2-Clause"
+top = "ChipTop"
+language = "sv-2017"
+files = "designs/gemmini/variants/rocket16x16/synth.f"
+include_dirs = ["designs/gemmini/src/generated"]
+single_unit = false
+slang_flags = ["--timescale=1ns/1ps"]
+resets = ["reset_io"]
+
+[variant.defines]
+SYNTHESIS = "1"
+
+[variant.parameters]
+
+[[variant.macros]]
+module = "cc_dir_ext"
+model = "designs/gemmini/src/generated/chipyard.harness.TestHarness.GemminiRocketConfig.top.mems.v"
+
+[[variant.macros]]
+module = "cc_banks_0_ext"
+model = "designs/gemmini/src/generated/chipyard.harness.TestHarness.GemminiRocketConfig.top.mems.v"
+
+[[variant.macros]]
+module = "rockettile_dcache_data_arrays_0_ext"
+model = "designs/gemmini/src/generated/chipyard.harness.TestHarness.GemminiRocketConfig.top.mems.v"
+
+[[variant.macros]]
+module = "rockettile_dcache_tag_array_ext"
+model = "designs/gemmini/src/generated/chipyard.harness.TestHarness.GemminiRocketConfig.top.mems.v"
+
+[[variant.macros]]
+module = "mem_ext"
+model = "designs/gemmini/src/generated/chipyard.harness.TestHarness.GemminiRocketConfig.top.mems.v"
+
+[[variant.macros]]
+module = "mem_0_ext"
+model = "designs/gemmini/src/generated/chipyard.harness.TestHarness.GemminiRocketConfig.top.mems.v"
+
+[[variant.macros]]
+module = "rockettile_icache_tag_array_ext"
+model = "designs/gemmini/src/generated/chipyard.harness.TestHarness.GemminiRocketConfig.top.mems.v"
+
+[[variant.macros]]
+module = "rockettile_icache_data_arrays_0_ext"
+model = "designs/gemmini/src/generated/chipyard.harness.TestHarness.GemminiRocketConfig.top.mems.v"
+
+[[variant.macros]]
+module = "mem_1_ext"
+model = "designs/gemmini/src/generated/chipyard.harness.TestHarness.GemminiRocketConfig.top.mems.v"
+
+[[variant.clocks]]
+name = "uncore_clk"
+port = "clock_uncore"
+
+[[variant.clocks]]
+name = "jtag_tck"
+port = "jtag_TCK"
+
+[[variant.clocks]]
+name = "serial_tl_clk"
+port = "serial_tl_0_clock_in"
+
+[[variant]]
+id = "microwatt.core"
+design = "microwatt"
+name = "Microwatt"
+description = "Single-core 64-bit OpenPOWER CPU with FPU, BTC, 64-line 2-way I/D caches and MMU: the default core configuration."
+licence = "CC-BY-4.0"
+top = "core"
+language = "vhdl-2008"
+files = "designs/microwatt/variants/core/synth.f"
+include_dirs = []
+single_unit = false
+slang_flags = []
+macros = []
+resets = ["rst"]
+
+[variant.defines]
+
+[variant.parameters]
+
+[[variant.clocks]]
+name = "clk"
+port = "clk"
+
+[[variant]]
+id = "naxriscv.rv64"
+design = "naxriscv"
+name = "NaxRiscv"
+description = "naxriscv.Gen64 --withRvc --withFloat --withDouble: RV64IMAFDCSU, two decoders, two ALUs, 16 KiB 4-way instruction and data caches, Sv39 MMU, as upstream builds its rv64imafdcsu target."
+licence = "MIT AND BSD-3-Clause AND Apache-2.0"
+top = "NaxRiscv"
+language = "verilog-2005"
+files = "designs/naxriscv/variants/rv64/synth.f"
+include_dirs = ["designs/naxriscv/src/generated"]
+single_unit = false
+slang_flags = []
+macros = []
+resets = ["reset"]
+
+[variant.defines]
+
+[variant.parameters]
+
+[[variant.clocks]]
+name = "clk"
+port = "clk"
+
+[[variant]]
+id = "neorv32.default"
+design = "neorv32"
+name = "NEORV32"
+description = "Full NEORV32 processor top (neorv32_top) with its default generic configuration."
+licence = "BSD-3-Clause"
+top = "neorv32_top"
+language = "vhdl-2008"
+vhdl_library = "neorv32"
+files = "designs/neorv32/variants/default/synth.f"
+include_dirs = []
+single_unit = false
+slang_flags = []
+macros = []
+resets = ["rstn_i"]
+
+[variant.defines]
+
+[variant.parameters]
+
+[[variant.clocks]]
+name = "clk"
+port = "clk_i"
+
+[[variant]]
+id = "occamy.full"
+design = "occamy"
+name = "Occamy"
+description = "full.hjson of upstream, unmodified: 6 quadrants of 4 clusters of 9 cores, 8 HBM2E ports. The simulation model of this variant has not been built (see recipe/README.md)."
+licence = "SHL-0.51 AND Apache-2.0 AND Apache-2.0 WITH SHL-2.0 AND LGPL-2.1-or-later"
+top = "occamy_top"
+language = "sv-2017"
+files = "designs/occamy/variants/full/synth.f"
+include_dirs = ["designs/occamy/src/deps/apb/include", "designs/occamy/src/deps/axi/include", "designs/occamy/src/deps/axi_stream/include", "designs/occamy/src/deps/common_cells/include", "designs/occamy/src/deps/idma/src/include", "designs/occamy/src/deps/idma/target/rtl/include", "designs/occamy/src/deps/idma/test", "designs/occamy/src/deps/obi/include", "designs/occamy/src/deps/register_interface/include", "designs/occamy/src/deps/snitch_cluster/hw/mem_interface/include", "designs/occamy/src/deps/snitch_cluster/hw/reqrsp_interface/include", "designs/occamy/src/deps/snitch_cluster/hw/snitch/include", "designs/occamy/src/deps/snitch_cluster/hw/snitch_ssr/include", "designs/occamy/src/deps/snitch_cluster/hw/tcdm_interface/include", "designs/occamy/src/occamy/hw/spm_interface/include", "designs/occamy/src/occamy/hw/vendor/openhwgroup_cva6/common/local/util", "designs/occamy/src/occamy/hw/vendor/pulp_platform_axi_tlb/include"]
+single_unit = false
+slang_flags = ["--translate-off-format", "pragma,translate_off,translate_on", "--allow-use-before-declare", "-Wno-duplicate-definition"]
+resets = ["rst_ni", "rst_periph_ni", "jtag_trst_ni"]
+
+[variant.defines]
+SNITCH_ENABLE_PERF = ""
+TARGET_CV64A6_IMAFDC_SV39 = ""
+TARGET_OCCAMY_SIM = ""
+TARGET_RTL = ""
+TARGET_SNITCH_CLUSTER = ""
+TARGET_SYNTHESIS = ""
+WB_DCACHE = "1"
+
+[variant.parameters]
+
+[[variant.macros]]
+module = "tc_sram"
+model = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_sram.sv"
+
+[[variant.macros]]
+module = "tc_sram_impl"
+model = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_sram_impl.sv"
+
+[[variant.clocks]]
+name = "clk_i"
+port = "clk_i"
+
+[[variant.clocks]]
+name = "clk_periph_i"
+port = "clk_periph_i"
+
+[[variant]]
+id = "occamy.q2c2"
+design = "occamy"
+name = "Occamy"
+description = "Our configuration, full.hjson with nr_s1_quadrant = 2 and s1_quadrant.nr_clusters = 2 (recipe/q2c2.diff): 2 quadrants of 2 clusters, the smallest variant with several quadrants and several clusters per quadrant."
+licence = "SHL-0.51 AND Apache-2.0 AND Apache-2.0 WITH SHL-2.0 AND LGPL-2.1-or-later"
+top = "occamy_top"
+language = "sv-2017"
+files = "designs/occamy/variants/q2c2/synth.f"
+include_dirs = ["designs/occamy/src/deps/apb/include", "designs/occamy/src/deps/axi/include", "designs/occamy/src/deps/axi_stream/include", "designs/occamy/src/deps/common_cells/include", "designs/occamy/src/deps/idma/src/include", "designs/occamy/src/deps/idma/target/rtl/include", "designs/occamy/src/deps/idma/test", "designs/occamy/src/deps/obi/include", "designs/occamy/src/deps/register_interface/include", "designs/occamy/src/deps/snitch_cluster/hw/mem_interface/include", "designs/occamy/src/deps/snitch_cluster/hw/reqrsp_interface/include", "designs/occamy/src/deps/snitch_cluster/hw/snitch/include", "designs/occamy/src/deps/snitch_cluster/hw/snitch_ssr/include", "designs/occamy/src/deps/snitch_cluster/hw/tcdm_interface/include", "designs/occamy/src/occamy/hw/spm_interface/include", "designs/occamy/src/occamy/hw/vendor/openhwgroup_cva6/common/local/util", "designs/occamy/src/occamy/hw/vendor/pulp_platform_axi_tlb/include"]
+single_unit = false
+slang_flags = ["--translate-off-format", "pragma,translate_off,translate_on", "--allow-use-before-declare", "-Wno-duplicate-definition"]
+resets = ["rst_ni", "rst_periph_ni", "jtag_trst_ni"]
+
+[variant.defines]
+SNITCH_ENABLE_PERF = ""
+TARGET_CV64A6_IMAFDC_SV39 = ""
+TARGET_OCCAMY_SIM = ""
+TARGET_RTL = ""
+TARGET_SNITCH_CLUSTER = ""
+TARGET_SYNTHESIS = ""
+WB_DCACHE = "1"
+
+[variant.parameters]
+
+[[variant.macros]]
+module = "tc_sram"
+model = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_sram.sv"
+
+[[variant.macros]]
+module = "tc_sram_impl"
+model = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_sram_impl.sv"
+
+[[variant.clocks]]
+name = "clk_i"
+port = "clk_i"
+
+[[variant.clocks]]
+name = "clk_periph_i"
+port = "clk_periph_i"
+
+[[variant]]
 id = "opentitan.earlgrey"
 design = "opentitan"
 name = "OpenTitan Earl Grey"
@@ -441,6 +837,158 @@ path = "designs/opentitan/src/hw/ip/prim/rtl/prim_pad_wrapper_pkg.sv"
 sha256 = "af14a8b1331d9c7d46a7d4b3784768868c113407179a6e4db0db5245e2301de6"
 
 [[variant]]
+id = "saturn.rocketv256d128"
+design = "saturn"
+name = "Saturn"
+description = "One Rocket core with one Saturn vector unit, VLEN 256 and a 128-bit datapath (the reference parameters): chipyard.REFV256D128RocketConfig (saturn.rocket.WithRocketVectorUnit(256, 128, VectorParams.refParams) ++ WithSystemBusWidth(128) ++ WithNHugeCores(1) ++ AbstractConfig) on the TestHarness."
+licence = "BSD-3-Clause AND Apache-2.0 AND BSD-2-Clause"
+top = "ChipTop"
+language = "sv-2017"
+files = "designs/saturn/variants/rocketv256d128/synth.f"
+include_dirs = ["designs/saturn/src/generated"]
+single_unit = false
+slang_flags = ["--timescale=1ns/1ps"]
+resets = ["reset_io"]
+
+[variant.defines]
+SYNTHESIS = "1"
+
+[variant.parameters]
+
+[[variant.macros]]
+module = "cc_dir_ext"
+model = "designs/saturn/src/generated/chipyard.harness.TestHarness.REFV256D128RocketConfig.top.mems.v"
+
+[[variant.macros]]
+module = "cc_banks_0_ext"
+model = "designs/saturn/src/generated/chipyard.harness.TestHarness.REFV256D128RocketConfig.top.mems.v"
+
+[[variant.macros]]
+module = "rockettile_dcache_data_arrays_0_ext"
+model = "designs/saturn/src/generated/chipyard.harness.TestHarness.REFV256D128RocketConfig.top.mems.v"
+
+[[variant.macros]]
+module = "rockettile_dcache_tag_array_ext"
+model = "designs/saturn/src/generated/chipyard.harness.TestHarness.REFV256D128RocketConfig.top.mems.v"
+
+[[variant.macros]]
+module = "rockettile_icache_tag_array_ext"
+model = "designs/saturn/src/generated/chipyard.harness.TestHarness.REFV256D128RocketConfig.top.mems.v"
+
+[[variant.macros]]
+module = "rockettile_icache_data_arrays_0_ext"
+model = "designs/saturn/src/generated/chipyard.harness.TestHarness.REFV256D128RocketConfig.top.mems.v"
+
+[[variant.macros]]
+module = "mem_ext"
+model = "designs/saturn/src/generated/chipyard.harness.TestHarness.REFV256D128RocketConfig.top.mems.v"
+
+[[variant.clocks]]
+name = "uncore_clk"
+port = "clock_uncore"
+
+[[variant.clocks]]
+name = "jtag_tck"
+port = "jtag_TCK"
+
+[[variant.clocks]]
+name = "serial_tl_clk"
+port = "serial_tl_0_clock_in"
+
+[[variant]]
+id = "taxi.eth_phy_10g"
+design = "taxi"
+name = "Taxi"
+description = "10GBASE-R PCS, 64-bit datapath, no gearbox interface: encoder, decoder, scrambler, block lock, BER monitor."
+licence = "CERN-OHL-S-2.0 AND MIT"
+top = "taxi_eth_phy_10g"
+language = "sv-2017"
+files = "designs/taxi/variants/eth_phy_10g/synth.f"
+include_dirs = []
+single_unit = false
+slang_flags = []
+macros = []
+resets = ["tx_rst", "rx_rst"]
+
+[variant.defines]
+
+[variant.parameters]
+BITSLIP_HIGH_CYCLES = "0"
+BITSLIP_LOW_CYCLES = "7"
+BIT_REVERSE = "1'b0"
+COUNT_125US = "195"
+CTRL_W = "8"
+DATA_W = "64"
+HDR_W = "2"
+PRBS31_EN = "1'b1"
+RX_GBX_IF_EN = "0"
+RX_SERDES_PIPELINE = "2"
+SCRAMBLER_DISABLE = "1'b0"
+TX_GBX_IF_EN = "0"
+TX_SERDES_PIPELINE = "2"
+
+[[variant.clocks]]
+name = "tx_clk"
+port = "tx_clk"
+
+[[variant.clocks]]
+name = "rx_clk"
+port = "rx_clk"
+
+[[variant]]
+id = "taxi.kc705_gmii"
+design = "taxi"
+name = "Taxi"
+description = "KC705 1G Ethernet example core with the GMII PHY, XFCP over UART, I2C master and statistics."
+licence = "CERN-OHL-S-2.0 AND MIT"
+top = "fpga_core"
+language = "sv-2017"
+files = "designs/taxi/variants/kc705_gmii/synth.f"
+include_dirs = []
+single_unit = false
+slang_flags = ["--timescale", "1ns/1ps"]
+macros = []
+resets = ["rst", "sfp_gmii_rst", "phy_sgmii_rst"]
+
+[variant.defines]
+
+[variant.parameters]
+BASET_PHY_TYPE = '"GMII"'
+FAMILY = '"kintex7"'
+SFP_INVERT = "1'b1"
+SIM = "1'b1"
+USE_CLK90 = "1'b1"
+VENDOR = '"XILINX"'
+
+[[variant.clocks]]
+name = "clk"
+port = "clk"
+
+[[variant.clocks]]
+name = "clk90"
+port = "clk90"
+
+[[variant.clocks]]
+name = "sfp_gmii_clk"
+port = "sfp_gmii_clk"
+
+[[variant.clocks]]
+name = "phy_sgmii_clk"
+port = "phy_sgmii_clk"
+
+[[variant.clocks]]
+name = "phy_rgmii_rx_clk"
+port = "phy_rgmii_rx_clk"
+
+[[variant.clocks]]
+name = "phy_gmii_rx_clk"
+port = "phy_gmii_rx_clk"
+
+[[variant.clocks]]
+name = "phy_gmii_tx_clk"
+port = "phy_gmii_tx_clk"
+
+[[variant]]
 id = "vortex.default"
 design = "vortex"
 name = "Vortex"
@@ -511,3 +1059,141 @@ reason = "memory model of generic/mem; the package lists no macro for wally"
 [[variant.clocks]]
 name = "clk"
 port = "clk"
+
+[[variant]]
+id = "xiangshan.minimal"
+design = "xiangshan"
+name = "XiangShan"
+description = "MinimalConfig, one core: the smallest configuration of XiangShan, as upstream's CI builds it (make verilog CONFIG=MinimalConfig)."
+licence = "MulanPSL-2.0 AND Apache-2.0 AND BSD-3-Clause"
+top = "XSTop"
+language = "sv-2017"
+files = "designs/xiangshan/variants/minimal/synth.f"
+include_dirs = []
+single_unit = false
+slang_flags = []
+resets = ["io_reset", "io_systemjtag_reset"]
+
+[variant.defines]
+
+[variant.parameters]
+
+[[variant.macros]]
+module = "array_0_0_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_0_0_ext.v"
+
+[[variant.macros]]
+module = "array_0_1_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_0_1_ext.v"
+
+[[variant.macros]]
+module = "array_0_2_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_0_2_ext.v"
+
+[[variant.macros]]
+module = "array_0_3_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_0_3_ext.v"
+
+[[variant.macros]]
+module = "array_0_4_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_0_4_ext.v"
+
+[[variant.macros]]
+module = "array_0_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_0_ext.v"
+
+[[variant.macros]]
+module = "array_10_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_10_ext.v"
+
+[[variant.macros]]
+module = "array_11_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_11_ext.v"
+
+[[variant.macros]]
+module = "array_12_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_12_ext.v"
+
+[[variant.macros]]
+module = "array_13_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_13_ext.v"
+
+[[variant.macros]]
+module = "array_14_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_14_ext.v"
+
+[[variant.macros]]
+module = "array_15_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_15_ext.v"
+
+[[variant.macros]]
+module = "array_16_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_16_ext.v"
+
+[[variant.macros]]
+module = "array_17_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_17_ext.v"
+
+[[variant.macros]]
+module = "array_18_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_18_ext.v"
+
+[[variant.macros]]
+module = "array_19_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_19_ext.v"
+
+[[variant.macros]]
+module = "array_1_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_1_ext.v"
+
+[[variant.macros]]
+module = "array_2_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_2_ext.v"
+
+[[variant.macros]]
+module = "array_3_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_3_ext.v"
+
+[[variant.macros]]
+module = "array_4_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_4_ext.v"
+
+[[variant.macros]]
+module = "array_5_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_5_ext.v"
+
+[[variant.macros]]
+module = "array_6_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_6_ext.v"
+
+[[variant.macros]]
+module = "array_7_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_7_ext.v"
+
+[[variant.macros]]
+module = "array_8_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_8_ext.v"
+
+[[variant.macros]]
+module = "array_9_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_9_ext.v"
+
+[[variant.macros]]
+module = "array_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_ext.v"
+
+[[variant.macros]]
+module = "array_mcp2_0_ext"
+model = "designs/xiangshan/src/generated/synth/rtl/array_mcp2_0_ext.v"
+
+[[variant.clocks]]
+name = "clk"
+port = "io_clock"
+
+[[variant.clocks]]
+name = "rtc_clk"
+port = "io_rtc_clock"
+
+[[variant.clocks]]
+name = "jtag_tck"
+port = "io_systemjtag_jtag_TCK"
