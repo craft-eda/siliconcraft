@@ -20,8 +20,8 @@ use sc_libbuild::netlist_text::NetlistText;
 use sc_lit::{Case, Failure, Outcome};
 use sc_opt::RepairDesign;
 use sc_opt::hooks::{
-    DrvFault, EditFault, EngineFault, Fault, HoldFault, LogicalFault, RebufferFault, RemapFault, RemoveFault,
-    TreesFault, TrialFault, arm, arm_remap,
+    DrvFault, EditFault, EngineFault, Fault, HoldFault, LogicalFault, RebufferFault, RemapFault,
+    RemoveFault, TreesFault, TrialFault, arm, arm_remap,
 };
 use sc_pass::{NoCheck, run_pass};
 

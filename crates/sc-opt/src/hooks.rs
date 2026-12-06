@@ -298,8 +298,8 @@ impl From<PhaseFault> for Fault {
 #[cfg(feature = "testing")]
 mod bits {
     use super::{
-        DrvFault, EditFault, EngineFault, HoldFault, LogicalFault, PhaseFault, RebufferFault, RemoveFault,
-        TreesFault, TrialFault,
+        DrvFault, EditFault, EngineFault, HoldFault, LogicalFault, PhaseFault, RebufferFault,
+        RemoveFault, TreesFault, TrialFault,
     };
 
     pub(super) const EDIT: u8 = 0;
@@ -310,7 +310,7 @@ mod bits {
     pub(super) const PHASE: u8 = REMOVE + RemoveFault::COUNT;
 
     pub(super) const REBUFFER: u8 = PHASE + PhaseFault::COUNT;
-    
+
     pub(super) const HOLD: u8 = REBUFFER + RebufferFault::COUNT;
     pub(super) const LOGICAL: u8 = HOLD + HoldFault::COUNT;
     pub(super) const TRIAL: u8 = LOGICAL + LogicalFault::COUNT;
