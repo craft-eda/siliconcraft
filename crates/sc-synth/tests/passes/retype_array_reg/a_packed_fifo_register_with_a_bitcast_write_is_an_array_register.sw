@@ -1,5 +1,6 @@
 # RUN: word(retype_array_reg)
 # MUTATE: retype_array_reg.keep_flat_reader
+# MUTATE: retype_array_reg.wrong_name
 sc.word 1
 module "top" {
   %0 = input "clk" : i1

@@ -1895,7 +1895,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1705,
         summary: "the row check found a part that sroa or memory_map did not carry",
-        explanation: "For each register of array type that `sroa` split, each element register has the clock, the enable, the reset kind and signal, the keep flag, the region tag and a name that the old register gives it: `element_name` of its name from the top, `(N - 1 - k) * W`. Each read that `sroa` rebuilt carries the anchor and the region tag of the read it replaces. For `memory_map`, the register of a memory has the name, the keep flag and the region tag of the memory, the clock of its write ports (a constant 0 with none), no enable and no reset; each read port is an `array_get` of the register at its address with its anchor and tag, and each op made for a port carries its region tag. The check compares them by structure, not by SAT, and one differs. The message names the module, the register or read and the part. The result of the pass is dropped. Severity: error.",
+        explanation: "For each register of array type that `sroa` split, each element register has the clock, the enable, the reset kind and signal, the keep flag, the region tag and a name that the old register gives it: `sc_word::array_element_name` of its name. Each read that `sroa` rebuilt carries the anchor and the region tag of the read it replaces. For `memory_map`, the register of a memory has the name, the keep flag and the region tag of the memory, the clock of its write ports (a constant 0 with none), no enable and no reset; each read port is an `array_get` of the register at its address with its anchor and tag, and each op made for a port carries its region tag. The check compares them by structure, not by SAT, and one differs. The message names the module, the register or read and the part. The result of the pass is dropped. Severity: error.",
     },
     CodeInfo {
         code: SYN1706,
@@ -1920,7 +1920,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1710,
         summary: "the name of an array register does not name its elements",
-        explanation: "`sroa` names the register of element `k` of an array register of `N` elements of `W` bits by `element_name` of the name of the array register, from bit `(N - 1 - k) * W`. The name of the register must therefore name all `N * W` bits in the form of `bit_names`, as `mem[0:15][7:0]` does; this name does not, so no element name exists and the design is left as it was. Severity: error.",
+        explanation: "`sroa` names the register of element `k` of an array register of `N` elements of `W` bits by `sc_word::array_element_name` of the name of the array register. The name of the register must therefore name all `N * W` bits in the form of `bit_names`, as `mem[0:15][7:0]` does; this name does not, so no element name exists and the design is left as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1711,

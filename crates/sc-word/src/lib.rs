@@ -59,7 +59,9 @@ pub use numbering::{
 };
 pub use op::{Ext, MaccTerm, OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan};
 pub use rank::ValueRank;
-pub use seqname::{Overlaps, bit_count, bit_names, element_name, overlap};
+pub use seqname::{
+    Overlaps, array_element_name, array_name_of_flat, bit_count, bit_names, element_name, overlap,
+};
 pub use text::{MAX_CONST_WORDS, MAX_TEXT_BYTES, parse, print};
 pub use ty::Ty;
 pub use undef::{Anchor, Leaf, UNDEF_RECORDS, UndefRecord, UndefRecords, Value as UndefValue};

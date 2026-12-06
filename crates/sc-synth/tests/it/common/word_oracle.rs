@@ -174,6 +174,47 @@ pub struct Copy {
     pub map: std::collections::BTreeMap<u32, ValueId>,
 }
 
+std::thread_local! {
+    /// The flat registers that the pass under test makes array registers: name and element
+    /// width. A listed register is modelled as one input for each element, named as the array
+    /// register has them, and joined by a `concat`, so the names are part of the comparison.
+    static GRIDS: std::cell::RefCell<std::collections::BTreeMap<String, u32>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Runs `f` with the flat registers `grids` (name, element width) modelled by element.
+#[allow(
+    dead_code,
+    reason = "used by the case binaries through `shared/case_checks.rs`"
+)]
+pub fn with_grids<T>(grids: std::collections::BTreeMap<String, u32>, f: impl FnOnce() -> T) -> T {
+    GRIDS.with(|g| *g.borrow_mut() = grids);
+    let out = f();
+    GRIDS.with(|g| g.borrow_mut().clear());
+    out
+}
+
+/// The element names and width of a flat register that is modelled by element.
+fn flat_rows(ir: &WordIr, r: OpId) -> Option<(Vec<String>, u32)> {
+    let name = ir.str(StrId::new(ir.op_attr(r)[1])).to_owned();
+    let w = GRIDS.with(|g| g.borrow().get(&name).copied())?;
+    let total = ir.value_width(value(ir, r));
+    let names = (0..total / w)
+        .map(|k| {
+            sc_word::element_name(&name, k * w, w)
+                .map(|n| sanitise(&n))
+                .unwrap_or_default()
+        })
+        .collect();
+    Some((names, w))
+}
+
+fn sanitise(n: &str) -> String {
+    n.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
 /// A register is a free input `reg_<name>` (its output) with the output `next_<name>`, its next
 /// state as `sc_word::reg_next` has it: the data, held by the enable, under a synchronous reset
 /// (which acts only while the enable is 1 for a reset under the enable). An asynchronous reset
@@ -215,7 +256,15 @@ fn reg_inputs(
                     inputs.push((format!("reg_{n}"), elem, i, k as u32));
                 }
             }
-            sc_word::Ty::Int(w) => inputs.push((format!("reg_{}", reg_name(ir, *r)), w, i, 0)),
+            sc_word::Ty::Int(w) => {
+                if let Some((names, elem)) = flat_rows(ir, *r) {
+                    for (k, n) in names.into_iter().enumerate() {
+                        inputs.push((format!("reg_{n}"), elem, i, k as u32));
+                    }
+                } else {
+                    inputs.push((format!("reg_{}", reg_name(ir, *r)), w, i, 0));
+                }
+            }
         }
     }
     inputs.sort();
@@ -232,6 +281,14 @@ fn reg_inputs(
             let elems: Vec<ValueId> = v.into_iter().map(|(_, q)| q).collect();
             let arr = b.op(OpSpec::ArrayCreate { args: &elems });
             map.insert(value(ir, *r).raw(), arr);
+        } else if flat_rows(ir, *r).is_some() {
+            v.sort_by_key(|(k, _)| *k);
+            let elems: Vec<ValueId> = v.into_iter().rev().map(|(_, q)| q).collect();
+            let joined = b.op(OpSpec::Nary {
+                kind: OpKind::Concat,
+                args: &elems,
+            });
+            map.insert(value(ir, *r).raw(), joined);
         } else {
             map.insert(value(ir, *r).raw(), v[0].1);
         }
@@ -245,7 +302,7 @@ fn row_names(ir: &WordIr, r: OpId, len: u32, elem: u32) -> Vec<String> {
     let name = ir.str(StrId::new(ir.op_attr(r)[1])).to_owned();
     (0..len)
         .map(|k| {
-            sc_word::element_name(&name, (len - 1 - k) * elem, elem)
+            sc_word::array_element_name(&name, len, elem, k)
                 .unwrap_or_else(|| panic!("register {name:?} has no name for element {k}"))
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
@@ -297,12 +354,20 @@ fn reg_outputs(
         };
         let rows: Vec<String> = match ir.value_ty(value(ir, *r)) {
             sc_word::Ty::Array { len, elem } => row_names(ir, *r, len, elem),
-            sc_word::Ty::Int(_) => Vec::new(),
+            sc_word::Ty::Int(_) => flat_rows(ir, *r).map(|(n, _)| n).unwrap_or_default(),
         };
+        let flat_elem = flat_rows(ir, *r).map(|(_, w)| w);
         // One output for the register, or for each element of an array register.
         let row = |b: &mut B, v: ValueId, k: usize| {
             let n = rows.len() as u32;
             let iw = (32 - n.saturating_sub(1).leading_zeros()).max(1);
+            if let Some(w) = flat_elem {
+                return b.op(OpSpec::Extract {
+                    a: v,
+                    low: k as u32 * w,
+                    width: w,
+                });
+            }
             let i = b.k(iw, k as u64);
             b.op(OpSpec::ArrayGet { a: v, i })
         };

@@ -1,4 +1,5 @@
 # RUN: word(retype_array_reg)
+# MUTATE: retype_array_reg.reset_value
 sc.word 1
 module "top" {
   %0 = input "clk" : i1

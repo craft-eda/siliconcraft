@@ -93,25 +93,47 @@ pub fn word_same_function(before: &WordIr, after: &WordIr) -> Res<()> {
     if opaque(before) || opaque(after) {
         return Ok(());
     }
-    // The oracle models a register of array type element by element (the names of `sroa`) and a
-    // flat register whole, so it cannot pair a register with the array register that
-    // `retype_array_reg` made of it, which has the list of the names of its elements as its name.
-    // The self-check of that pass (`RetypeRefinement`, which pairs them under the new names) runs
-    // in every case and is the function check.
-    let retyped = |ir: &WordIr| {
-        ir.modules().into_iter().any(|m| {
-            ir.ops_of(m).into_iter().any(|o| {
-                ir.op_kind(o) == OpKind::Reg
-                    && ir
-                        .value_ty(sc_word::ValueId::new(ir.op_results(o).start))
-                        .is_array()
-                    && ir.str(sc_word::StrId::new(ir.op_attr(o)[1])).contains(',')
+    // A flat register that a pass made an array register (`retype_array_reg`) is modelled by
+    // element, with the names that the array register gives its elements, so the names are
+    // compared too.
+    let grids = retyped_grids(before, after);
+    word_oracle::with_grids(grids, || word_same_function_paired(before, after))
+}
+
+/// The flat registers of `before` whose name is gone in `after` where an array register of
+/// element width `w` has the name `array_name_of_flat(flat, w)`: name and `w`.
+fn retyped_grids(before: &WordIr, after: &WordIr) -> std::collections::BTreeMap<String, u32> {
+    let regs = |ir: &WordIr| -> Vec<(String, sc_word::Ty)> {
+        ir.modules()
+            .into_iter()
+            .flat_map(|m| ir.ops_of(m))
+            .filter(|o| ir.op_kind(*o) == OpKind::Reg)
+            .map(|o| {
+                (
+                    ir.str(sc_word::StrId::new(ir.op_attr(o)[1])).to_owned(),
+                    ir.value_ty(sc_word::ValueId::new(ir.op_results(o).start)),
+                )
             })
-        })
+            .collect()
     };
-    if retyped(after) && !retyped(before) {
-        return Ok(());
+    let after_regs = regs(after);
+    let mut out = std::collections::BTreeMap::new();
+    for (name, ty) in regs(before) {
+        if !matches!(ty, sc_word::Ty::Int(_)) || after_regs.iter().any(|(n, _)| *n == name) {
+            continue;
+        }
+        for (new, t) in &after_regs {
+            if let sc_word::Ty::Array { elem, .. } = t
+                && sc_word::array_name_of_flat(&name, *elem).as_deref() == Some(new.as_str())
+            {
+                out.insert(name.clone(), *elem);
+            }
+        }
     }
+    out
+}
+
+fn word_same_function_paired(before: &WordIr, after: &WordIr) -> Res<()> {
     let has_memory =
         !word_oracle::memories(before).is_empty() || !word_oracle::memories(after).is_empty();
     if free_bits(before, after) <= 20 {

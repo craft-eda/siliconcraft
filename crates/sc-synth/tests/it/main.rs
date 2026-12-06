@@ -70,6 +70,7 @@ mod prefix_profile;
 mod prefix_scan;
 mod repeater;
 mod resource_share;
+mod retype_array_reg;
 mod reuse;
 mod rewrite_bit;
 mod rewrite_bit_graph;

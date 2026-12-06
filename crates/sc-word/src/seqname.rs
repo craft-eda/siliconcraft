@@ -283,6 +283,36 @@ pub fn element_name(name: &str, lo: u32, width: u32) -> Option<String> {
     Some(out.join(","))
 }
 
+/// The name of element `k` of the array register `name` of `n` elements of `w` bits. Element 0
+/// is in the low bits of the value but is the first (most significant) run of the name
+/// (`m[0:3][1:0]` names element 0 `m[0][1:0]`), so the run of element `k` starts `(n - 1 - k) * w`
+/// bits above the low end of the name. `None` when `k >= n` or the name has no such run.
+#[must_use]
+pub fn array_element_name(name: &str, n: u32, w: u32, k: u32) -> Option<String> {
+    if k >= n {
+        return None;
+    }
+    element_name(name, (n - 1 - k) * w, w)
+}
+
+/// The name of the array register that holds the bits of the flat register `name` as elements
+/// of `w` bits: the names of the elements `0, 1, ...` of the flat register (element `k` is its
+/// bits from `k * w`), element 0 first, joined as the pieces of one name. The inverse of
+/// [`array_element_name`]: `array_element_name(&array_name_of_flat(name, w), n, w, k)` is
+/// `element_name(name, k * w, w)`. `None` when `w` does not divide the bits of the name.
+#[must_use]
+pub fn array_name_of_flat(name: &str, w: u32) -> Option<String> {
+    let total = u32::try_from(bit_count(name)?).ok()?;
+    if w == 0 || total % w != 0 {
+        return None;
+    }
+    let mut parts = Vec::with_capacity((total / w) as usize);
+    for k in 0..total / w {
+        parts.push(element_name(name, k * w, w)?);
+    }
+    Some(parts.join(","))
+}
+
 /// The boxes of the names with one prefix and one number of selectors.
 #[derive(Default)]
 struct Bucket {

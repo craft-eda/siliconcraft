@@ -61,7 +61,7 @@ use sc_kernel::{Env, try_map_costed};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 use sc_word::{
     Bits, OpId, OpKind, OpSpec, Reset, ResetKind, SrcSpan, StrId, Ty, ValueId, WModuleId, WordIr,
-    element_name,
+    array_name_of_flat, check_undef_single_use,
 };
 
 use crate::sroa::Uses;
@@ -77,6 +77,17 @@ pub enum RetypeFault {
     WrongElementWidth,
     /// The readers of the old register are not rewritten: they keep reading the flat register.
     KeepFlatReader,
+    /// The `concat` of the elements is read most significant element first as element 0.
+    ConcatOrder,
+    /// The two arms of a `mux` of the data are swapped.
+    MuxArmOrder,
+    /// The reset value of the new register is zero.
+    ResetValue,
+    /// A `mux` or `concat` of the data that another op reads is rebuilt (its operands get a
+    /// second reader, which a free value must not have).
+    SkipSingleReader,
+    /// The new register is named with the elements in the other order.
+    WrongName,
 }
 
 impl RetypeFault {
@@ -85,6 +96,11 @@ impl RetypeFault {
         RetypeFault::SkipGridCheck,
         RetypeFault::WrongElementWidth,
         RetypeFault::KeepFlatReader,
+        RetypeFault::ConcatOrder,
+        RetypeFault::MuxArmOrder,
+        RetypeFault::ResetValue,
+        RetypeFault::SkipSingleReader,
+        RetypeFault::WrongName,
     ];
 
     /// The name after `retype_array_reg.` in a `MUTATE:` line.
@@ -94,6 +110,11 @@ impl RetypeFault {
             RetypeFault::SkipGridCheck => "skip_grid_check",
             RetypeFault::WrongElementWidth => "wrong_element_width",
             RetypeFault::KeepFlatReader => "keep_flat_reader",
+            RetypeFault::ConcatOrder => "concat_order",
+            RetypeFault::MuxArmOrder => "mux_arm_order",
+            RetypeFault::ResetValue => "reset_value",
+            RetypeFault::SkipSingleReader => "skip_single_reader",
+            RetypeFault::WrongName => "wrong_name",
         }
     }
 
@@ -147,6 +168,8 @@ struct Cand {
     readers: Vec<OpId>,
     /// The counts of the readers of the values of the module.
     uses: Arc<Uses>,
+    /// The work of judging it: its readers and the ops of its data.
+    cost: u64,
 }
 
 /// The rewrite of one register.
@@ -154,7 +177,11 @@ struct Cand {
 struct Plan {
     module: WModuleId,
     reg: OpId,
-    ty: Ty,
+    /// The number of elements and their width.
+    len: u32,
+    elem: u32,
+    /// Whether the register has an enable.
+    enable: bool,
     name: String,
     /// The name of the new register: the names of the elements of the old one, element 0 first
     /// (the name of the element `k` of an array register is the run `N - 1 - k` from its low end).
@@ -244,7 +271,13 @@ struct Data {
 }
 
 /// Reads the data `root` of a register as an array of type `ty`. `None` when it is in no form.
-fn data_of(ir: &WordIr, c: &Cand, root: ValueId, ty: Ty) -> Option<Data> {
+fn data_of(
+    ir: &WordIr,
+    c: &Cand,
+    root: ValueId,
+    ty: Ty,
+    fault: Option<RetypeFault>,
+) -> Option<Data> {
     let Ty::Array {
         len: count,
         elem: width,
@@ -279,6 +312,7 @@ fn data_of(ir: &WordIr, c: &Cand, root: ValueId, ty: Ty) -> Option<Data> {
                     bits: ir.const_bits(op),
                 });
                 memo.insert(v, Ref::New(id));
+                old.push(op);
             }
             OpKind::Mux => {
                 if !expanded {
@@ -289,7 +323,10 @@ fn data_of(ir: &WordIr, c: &Cand, root: ValueId, ty: Ty) -> Option<Data> {
                     }
                     continue;
                 }
-                let (on, off) = (*memo.get(&args[1])?, *memo.get(&args[2])?);
+                let (mut on, mut off) = (*memo.get(&args[1])?, *memo.get(&args[2])?);
+                if fault == Some(RetypeFault::MuxArmOrder) {
+                    std::mem::swap(&mut on, &mut off);
+                }
                 let id = u32::try_from(nodes.len()).ok()?;
                 nodes.push(Node::Mux {
                     like: op,
@@ -308,7 +345,11 @@ fn data_of(ir: &WordIr, c: &Cand, root: ValueId, ty: Ty) -> Option<Data> {
                 let id = u32::try_from(nodes.len()).ok()?;
                 nodes.push(Node::Create {
                     like: op,
-                    elems: args.iter().rev().copied().collect(),
+                    elems: if fault == Some(RetypeFault::ConcatOrder) {
+                        args.clone()
+                    } else {
+                        args.iter().rev().copied().collect()
+                    },
                 });
                 memo.insert(v, Ref::New(id));
                 old.push(op);
@@ -318,7 +359,9 @@ fn data_of(ir: &WordIr, c: &Cand, root: ValueId, ty: Ty) -> Option<Data> {
     }
     // The old `mux` and `concat` go with the register: nothing else may read them.
     for op in &old {
-        if !matches!(ir.op_kind(*op), OpKind::Mux | OpKind::Concat) {
+        if fault == Some(RetypeFault::SkipSingleReader)
+            || !matches!(ir.op_kind(*op), OpKind::Mux | OpKind::Concat)
+        {
             continue;
         }
         let v = ValueId::new(ir.op_results(*op).start);
@@ -365,21 +408,29 @@ fn plan_reg(ir: &WordIr, c: &Cand, fault: Option<RetypeFault>) -> Option<Plan> {
             if ir.op_kind(vop) != OpKind::Const {
                 return None;
             }
-            Some((kind, ir.const_bits(vop)))
+            let bits = if fault == Some(RetypeFault::ResetValue) {
+                Bits::zero(t)
+            } else {
+                ir.const_bits(vop)
+            };
+            Some((kind, bits))
         }
     };
-    let data = data_of(ir, c, args[1], ty)?;
+    let data = data_of(ir, c, args[1], ty, fault)?;
     let name = ir.str(StrId::new(ir.op_attr(c.reg)[1])).to_owned();
     let (len, elem) = (t / w, w);
-    let mut parts = Vec::with_capacity(len as usize);
-    for k in 0..len {
-        parts.push(element_name(&name, k * elem, elem)?);
+    let mut new_name = array_name_of_flat(&name, elem)?;
+    if fault == Some(RetypeFault::WrongName) {
+        let mut parts: Vec<String> = new_name.split(',').map(str::to_owned).collect();
+        parts.reverse();
+        new_name = parts.join(",");
     }
-    let new_name = parts.join(",");
     Some(Plan {
         module: c.module,
         reg: c.reg,
-        ty,
+        len,
+        elem,
+        enable: shape.enable,
         name,
         new_name,
         extracts: grid.extracts,
@@ -431,10 +482,30 @@ fn scan_module(ir: &WordIr, m: WModuleId) -> Vec<Cand> {
         .map(|(reg, readers)| Cand {
             module: m,
             reg,
+            cost: readers.len() as u64 + cone_size(ir, ir.op_args(reg)[1]),
             readers,
             uses: Arc::clone(&uses),
         })
         .collect()
+}
+
+/// The number of ops of the data `root` of a register that [`data_of`] can walk (`mux`, `concat`
+/// and `bitcast`, each once), the work that judging the register does on its data.
+fn cone_size(ir: &WordIr, root: ValueId) -> u64 {
+    let mut seen: BTreeSet<ValueId> = BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(v) = stack.pop() {
+        if !seen.insert(v) {
+            continue;
+        }
+        let op = ir.value_op(v);
+        match ir.op_kind(op) {
+            OpKind::Mux => stack.extend(ir.op_args(op).into_iter().skip(1)),
+            OpKind::Concat => stack.extend(ir.op_args(op)),
+            _ => {}
+        }
+    }
+    seen.len() as u64
 }
 
 /// A new op like `like`: its region tag and source place.
@@ -471,10 +542,7 @@ fn rewrite_readers(
     indices: &mut BTreeMap<(u32, u32), ValueId>,
     map: &mut BTreeMap<ValueId, ValueId>,
 ) -> Result<(), Diagnostic> {
-    let Ty::Array { len, .. } = plan.ty else {
-        return Ok(());
-    };
-    let width = (len - 1).max(1).ilog2() + 1;
+    let width = (plan.len - 1).max(1).ilog2() + 1;
     for (op, k) in &plan.extracts {
         let at = if let Some(v) = indices.get(&(width, *k)) {
             *v
@@ -505,12 +573,7 @@ fn apply_module(
     let mut indices: BTreeMap<(u32, u32), ValueId> = BTreeMap::new();
     for plan in plans {
         let m = plan.module;
-        let Ty::Array { len, elem } = plan.ty else {
-            continue;
-        };
-        let Some(shape) = ir.reg_shape(plan.reg) else {
-            continue;
-        };
+        let (len, elem) = (plan.len, plan.elem);
         let args = ir.op_args(plan.reg);
         let zero = Bits::zero(len * elem);
         let placeholder = add_like(ir, m, plan.reg, OpSpec::ConstArray { bits: &zero, elem })?;
@@ -529,7 +592,7 @@ fn apply_module(
             .zip(reset_value)
             .map(|((kind, _), v)| Reset {
                 kind: *kind,
-                signal: args[2 + usize::from(shape.enable)],
+                signal: args[2 + usize::from(plan.enable)],
                 value: result(ir, v),
             });
         let reg = add_like(
@@ -540,7 +603,7 @@ fn apply_module(
                 name: &plan.new_name,
                 clk: args[0],
                 d: result(ir, placeholder),
-                en: shape.enable.then(|| args[2]),
+                en: plan.enable.then(|| args[2]),
                 reset,
             },
         )?;
@@ -582,7 +645,7 @@ fn apply_module(
             rewrite_readers(ir, plan, qa, &mut indices, &mut map)?;
         }
         if plan.reset.is_some() {
-            cands.push(ir.value_op(args[2 + usize::from(shape.enable) + 1]));
+            cands.push(ir.value_op(args[2 + usize::from(plan.enable) + 1]));
         }
         cands.push(plan.reg);
         cands.push(placeholder);
@@ -630,7 +693,7 @@ impl Pass<WordSubject> for RetypeArrayReg {
         Self::META
     }
 
-    fn run(&mut self, subject: &mut WordSubject, _env: &mut Env) -> Result<Renames, Diagnostic> {
+    fn run(&mut self, subject: &mut WordSubject, env: &mut Env) -> Result<Renames, Diagnostic> {
         self.counts = RetypeCounts::default();
         let fault = self.fault;
         let ir = &subject.ir;
@@ -645,11 +708,7 @@ impl Pass<WordSubject> for RetypeArrayReg {
             |_, m| Ok(scan_module(ir, *m)),
         )?;
         let cands: Vec<Cand> = found.into_iter().flatten().collect();
-        let judged = try_map_costed(
-            &cands,
-            |c| c.readers.len() as u64 + 1,
-            |_, c| Ok(plan_reg(ir, c, fault)),
-        )?;
+        let judged = try_map_costed(&cands, |c| c.cost, |_, c| Ok(plan_reg(ir, c, fault)))?;
         let plans: Vec<Plan> = judged.into_iter().flatten().collect();
         if plans.is_empty() {
             return Ok(Renames::new());
@@ -657,9 +716,10 @@ impl Pass<WordSubject> for RetypeArrayReg {
         let mut renames = Renames::new();
         let mut out = subject.ir.clone();
         let mut counts = RetypeCounts::default();
-        let by_module: BTreeSet<WModuleId> = plans.iter().map(|p| p.module).collect();
-        for m in by_module {
-            let of_m: Vec<&Plan> = plans.iter().filter(|p| p.module == m).collect();
+        // The plans are in module order (the candidates come module by module).
+        for of_m in plans.chunk_by(|a, b| a.module == b.module) {
+            let m = of_m[0].module;
+            let of_m: Vec<&Plan> = of_m.iter().collect();
             let (map, cands) = apply_module(&mut out, &of_m, fault)?;
             out.replace_uses_map(&map)?;
             let mut cands = cands;
@@ -675,6 +735,19 @@ impl Pass<WordSubject> for RetypeArrayReg {
                     .insert(p.name.clone(), p.new_name.clone());
                 counts.regs += 1;
                 counts.elements += p.elements;
+            }
+        }
+        // A free value has one reader: a rebuilt `mux` or `concat` that another op still read
+        // would give its operands a second one. The check runs only under `run.self_check`.
+        if crate::knobs::self_check_on(&env.knobs)? {
+            let (before, after) = (
+                check_undef_single_use(&subject.ir).len(),
+                check_undef_single_use(&out),
+            );
+            if after.len() > before
+                && let Some(d) = after.into_iter().next()
+            {
+                return Err(d);
             }
         }
         subject.ir = out;
@@ -699,6 +772,65 @@ impl sc_pass::Check<WordSubject> for RetypeRefinement {
         env: &Env,
         patterns: u32,
     ) -> Result<Vec<sc_pass::Mismatch>, Diagnostic> {
-        refine(before, after, renames, env, patterns)
+        let mut found = names_wrong(before, after, renames);
+        found.extend(refine(before, after, renames, env, patterns)?);
+        Ok(found)
     }
+}
+
+/// The renames that the pass reports, held to the rule of the names: the register that
+/// `array_name_of_flat` gives the new name is in the module after, of array type, with the bits
+/// and the elements of the flat register before, and no two registers have one new name.
+fn names_wrong(
+    before: &WordSubject,
+    after: &WordSubject,
+    renames: &Renames,
+) -> Vec<sc_pass::Mismatch> {
+    let (b, a) = (&before.ir, &after.ir);
+    let mut found = Vec::new();
+    let mut bad = |unit: &str, what: String| {
+        found.push(sc_pass::Mismatch {
+            unit: unit.to_owned(),
+            what,
+            pattern: 0,
+            before: String::new(),
+            after: String::new(),
+        });
+    };
+    for (module, pairs) in renames {
+        let regs_of = |ir: &WordIr| -> BTreeMap<String, Ty> {
+            ir.modules()
+                .into_iter()
+                .filter(|m| ir.module_name(*m) == module)
+                .flat_map(|m| ir.ops_of(m))
+                .filter(|o| ir.op_kind(*o) == OpKind::Reg)
+                .map(|o| {
+                    (
+                        ir.str(StrId::new(ir.op_attr(o)[1])).to_owned(),
+                        ir.value_ty(ValueId::new(ir.op_results(o).start)),
+                    )
+                })
+                .collect()
+        };
+        let (regs_b, regs_a) = (regs_of(b), regs_of(a));
+        let mut taken: BTreeSet<&str> = BTreeSet::new();
+        for (old, new) in pairs {
+            if !taken.insert(new) {
+                bad(module, format!("two registers are named {new:?}"));
+            }
+            let want = match (regs_b.get(old), regs_a.get(new)) {
+                (Some(Ty::Int(w)), Some(Ty::Array { len, elem })) if len * elem == *w => {
+                    array_name_of_flat(old, *elem)
+                }
+                _ => None,
+            };
+            if want.as_deref() != Some(new.as_str()) {
+                bad(
+                    module,
+                    format!("register {old:?} is now {new:?}, not {want:?}"),
+                );
+            }
+        }
+    }
+    found
 }

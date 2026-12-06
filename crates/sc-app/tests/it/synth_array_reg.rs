@@ -129,14 +129,7 @@ module \"top\" {
     assert_eq!((with, without), (8, 2));
 }
 
-/// A packed FIFO as `fifo_v3` makes it (`logic [DEPTH-1:0][W-1:0] mem_q`): one flat register with
-/// an enable and an asynchronous reset, read as an array and written through `array_inject` under
-/// the enable. The pass `retype_array_reg` gives it the array type before `sroa`, so each of the
-/// four rows holds through its own write, and every flop has an enable that is its row's (four
-/// different ones; the flat register had the one of the register).
-#[test]
-fn a_packed_fifo_gets_one_enable_for_each_row() {
-    let text = "sc.word 1
+const PACKED_FIFO: &str = "sc.word 1
 module \"top\" {
   %0 = input \"clk\" : i1
   %1 = input \"rst_n\" : i1
@@ -155,10 +148,57 @@ module \"top\" {
   output \"rd\" %10
 }
 ";
-    let word = sc_synth::host::WordText::read(text, "case").unwrap().ir;
+
+/// A packed FIFO as `fifo_v3` makes it (`logic [DEPTH-1:0][W-1:0] mem_q`): one flat register with
+/// an enable and an asynchronous reset, read as an array and written through `array_inject` under
+/// the enable. The pass `retype_array_reg` gives it the array type before `sroa`, so each of the
+/// four rows holds through its own write, and every flop has an enable that is its row's (four
+/// different ones; the flat register had the one of the register).
+#[test]
+fn a_packed_fifo_gets_one_enable_for_each_row() {
+    let word = sc_synth::host::WordText::read(PACKED_FIFO, "case")
+        .unwrap()
+        .ir;
     let reg = crate::synth_check::registry();
     let mut c = crate::synth_expand_array_get::ctx(&reg, word);
     crate::synth_check::stage(&reg, &mut c, "lower", json!({})).unwrap();
     let d = c.db.snapshot().design;
     assert_eq!(flops(&d), (16, 4, true, 16));
+}
+
+/// The packed FIFO of [`PACKED_FIFO`] through `synth.check`: the flops keep the names of the bits
+/// of the flat register (`mem_q[0]` to `mem_q[15]`), so the netlist pairs with the frozen Word
+/// IR flop by flop, and every output is proved equal.
+#[test]
+fn a_packed_fifo_passes_synth_check() {
+    use sc_api::knob::{KnobValue, KnobValues};
+    let reg = crate::synth_check::registry();
+    let word = sc_synth::host::WordText::read(PACKED_FIFO, "case")
+        .unwrap()
+        .ir;
+    let mut c = sc_kernel::Ctx::new(sc_db::Db::new());
+    let mut knobs = KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    knobs.insert("run.self_check".into(), KnobValue::Bool(true));
+    c.env.knobs = knobs;
+    let top = word.modules()[0];
+    let mut t = c.db.begin();
+    t.set_libs(crate::synth_check::sky130().clone()).unwrap();
+    t.set_extension(std::sync::Arc::new(word.golden())).unwrap();
+    t.set_extension(std::sync::Arc::new(word)).unwrap();
+    t.set_extension(std::sync::Arc::new(sc_synth::Tops::new(&[top.raw()])))
+        .unwrap();
+    let _ = t.commit("setup");
+    crate::synth_check::call(
+        &reg,
+        &mut c,
+        "synthesize",
+        json!({"from": "lower", "to": "map"}),
+    )
+    .unwrap();
+    let out = crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    assert_eq!(out["registers"], 16, "{out}");
+    crate::synth_check::proved(out);
 }

@@ -15,8 +15,7 @@
 //! each element register:
 //!
 //! - an array `reg` of `N` elements of `W` bits is `N` registers of `W` bits, named by
-//!   `element_name` from the top (`mem[0:15][7:0]` gives `mem[0][7:0]` for element 0:
-//!   `lo = (N - 1 - k) * W`), with the clock, the enable, the reset signal and the keep flag of
+//!   `array_element_name` (`mem[0:15][7:0]` gives `mem[0][7:0]` for element 0), with the clock, the enable, the reset signal and the keep flag of
 //!   the register, the reset value cut into the rows, and the region tag;
 //! - `array_inject(a, i, v)` is, for element `k`, `mux(eq(i, k), v_k, a_k)`; an index that is a
 //!   constant changes one element, an element no index of that width reaches is `a_k`;
@@ -64,7 +63,7 @@ use sc_kernel::{Env, try_map_costed};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 use sc_word::{
     Anchor, Bits, Leaf, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, Stage, Ty, ValueId,
-    ValueRank, WModuleId, WordIr, check_stage, element_name,
+    ValueRank, WModuleId, WordIr, array_element_name, check_stage,
 };
 
 use crate::codes::{SYN1710, SYN1711};
@@ -738,14 +737,12 @@ impl Planner<'_> {
                 .to_owned();
             let mut names = Vec::with_capacity(n as usize);
             for k in 0..n {
-                let lo = (n - 1 - k) * w;
-                let Some(e) = element_name(&name, lo, w) else {
+                let Some(e) = array_element_name(&name, n, w, k) else {
                     return Err(Diagnostic::new(
                         SYN1710,
                         format!(
-                            "module {}: {op} (reg {name:?}) of {n} elements of {w} bits has no name for element {k} (bits {lo} to {} from the bottom): the name must name all {} bits",
+                            "module {}: {op} (reg {name:?}) of {n} elements of {w} bits has no name for element {k}: the name must name all {} bits",
                             self.seed.name,
-                            lo + w - 1,
                             u64::from(n) * u64::from(w),
                         ),
                     ));

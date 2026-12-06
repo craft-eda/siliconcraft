@@ -407,166 +407,162 @@ pub(crate) fn refine(
     env: &Env,
     patterns: u32,
 ) -> Result<Vec<Mismatch>, Diagnostic> {
-    {
-        let none = BTreeMap::new();
-        let (b, a) = (&before.ir, &after.ir);
-        let live = |ir: &WordIr| -> Vec<WModuleId> {
-            ir.modules()
-                .into_iter()
-                .filter(|m| !ir.is_library(*m))
-                .collect()
-        };
-        let after_modules = live(a);
-        let before_names: BTreeSet<&str> = live(b).iter().map(|m| b.module_name(*m)).collect();
-        for m in &after_modules {
-            if !before_names.contains(a.module_name(*m)) {
-                return Err(unpaired(a.module_name(*m), "the module is new"));
-            }
+    let none = BTreeMap::new();
+    let (b, a) = (&before.ir, &after.ir);
+    let live = |ir: &WordIr| -> Vec<WModuleId> {
+        ir.modules()
+            .into_iter()
+            .filter(|m| !ir.is_library(*m))
+            .collect()
+    };
+    let after_modules = live(a);
+    let before_names: BTreeSet<&str> = live(b).iter().map(|m| b.module_name(*m)).collect();
+    for m in &after_modules {
+        if !before_names.contains(a.module_name(*m)) {
+            return Err(unpaired(a.module_name(*m), "the module is new"));
         }
-        let mut found = Vec::new();
-        for (index, mb) in (0u64..).zip(live(b)) {
-            let name = b.module_name(mb);
-            let Some(ma) = after_modules.iter().find(|m| a.module_name(**m) == name) else {
-                return Err(unpaired(name, "the module is missing"));
-            };
-            let (sb, sa) = (
-                side(b, mb, renames.get(name).unwrap_or(&none)),
-                side(a, *ma, &none),
-            );
-            for (k, (_, wb)) in &sb.free {
-                match sa.free.get(k) {
-                    None => return Err(unpaired(name, &format!("{} is missing", k.describe()))),
-                    Some((_, wa)) if wa != wb => {
-                        return Err(unpaired(
-                            name,
-                            &format!("{} has {wa} bits instead of {wb}", k.describe()),
-                        ));
-                    }
-                    Some(_) => {}
-                }
-            }
-            if let Some(k) = sa.free.keys().find(|k| !sb.free.contains_key(*k)) {
-                return Err(unpaired(name, &format!("{} is new", k.describe())));
-            }
-            for k in sb.cuts.keys() {
-                if !sa.cuts.contains_key(k) {
-                    return Err(unpaired(name, &format!("{} is missing", k.describe())));
-                }
-            }
-            if let Some(k) = sa.cuts.keys().find(|k| !sb.cuts.contains_key(*k)) {
-                return Err(unpaired(name, &format!("{} is new", k.describe())));
-            }
-            for k in sb.regs.keys() {
-                if !sa.regs.contains_key(k) {
-                    return Err(unpaired(name, &format!("{} is missing", k.describe())));
-                }
-            }
-            if let Some(k) = sa.regs.keys().find(|k| !sb.regs.contains_key(*k)) {
-                return Err(unpaired(name, &format!("{} is new", k.describe())));
-            }
-            for k in sb.mems.keys() {
-                if !sa.mems.contains_key(k) {
-                    return Err(unpaired(name, &format!("{} is missing", k.describe())));
-                }
-            }
-            if let Some(k) = sa.mems.keys().find(|k| !sb.mems.contains_key(*k)) {
-                return Err(unpaired(name, &format!("{} is new", k.describe())));
-            }
-            let eb = Evaluator::new(b, mb).map_err(|e| cannot_evaluate(name, "before", &e))?;
-            let ea = Evaluator::new(a, *ma).map_err(|e| cannot_evaluate(name, "after", &e))?;
-            let mut rng = env.rng(TaskKey(index));
-            let mut bad: BTreeSet<&Key> = BTreeSet::new();
-            for p in 0..patterns {
-                let mut fb = Vec::with_capacity(sb.free.len());
-                let mut fa = Vec::with_capacity(sb.free.len());
-                for (k, (vb, w)) in &sb.free {
-                    let bits = match p {
-                        0 => Bits::zero(*w),
-                        1 => ones(*w),
-                        _ => random_bits(&mut rng, *w),
-                    };
-                    fb.push((*vb, bits.clone()));
-                    if let Some((va, _)) = sa.free.get(k) {
-                        fa.push((*va, bits));
-                    }
-                }
-                // The evaluator wants no particular order, but a fixed one is cheap.
-                let rb = eb
-                    .eval(&fb)
-                    .map_err(|e| cannot_evaluate(name, "before", &e))?;
-                let ra = ea
-                    .eval(&fa)
-                    .map_err(|e| cannot_evaluate(name, "after", &e))?;
-                for (k, vb) in &sb.cuts {
-                    if bad.contains(k) {
-                        continue;
-                    }
-                    let (Some(x), Some(y)) = (
-                        lookup(&rb, *vb),
-                        sa.cuts.get(k).and_then(|va| lookup(&ra, *va)),
-                    ) else {
-                        return Err(unpaired(
-                            name,
-                            &format!("{} has no value in the evaluation", k.describe()),
-                        ));
-                    };
-                    if !refines(x, y) {
-                        bad.insert(k);
-                        found.push(Mismatch {
-                            unit: name.to_owned(),
-                            what: k.describe(),
-                            pattern: p,
-                            before: text(x),
-                            after: text(y),
-                        });
-                    }
-                }
-                for (k, (mem_b, ports_b)) in &sb.mems {
-                    if bad.contains(k) {
-                        continue;
-                    }
-                    let Some((mem_a, ports_a)) = sa.mems.get(k) else {
-                        continue;
-                    };
-                    let x = memory_next(b, *mem_b, ports_b, &rb)
-                        .map_err(|e| cannot_evaluate(name, "before", &e))?;
-                    let y = memory_next(a, *mem_a, ports_a, &ra)
-                        .map_err(|e| cannot_evaluate(name, "after", &e))?;
-                    if !refines(&x, &y) {
-                        bad.insert(k);
-                        found.push(Mismatch {
-                            unit: name.to_owned(),
-                            what: k.describe(),
-                            pattern: p,
-                            before: text(&x),
-                            after: text(&y),
-                        });
-                    }
-                }
-                for (k, ob) in &sb.regs {
-                    if bad.contains(k) {
-                        continue;
-                    }
-                    let Some(oa) = sa.regs.get(k) else { continue };
-                    let x =
-                        reg_next(b, *ob, &rb).map_err(|e| cannot_evaluate(name, "before", &e))?;
-                    let y =
-                        reg_next(a, *oa, &ra).map_err(|e| cannot_evaluate(name, "after", &e))?;
-                    if !refines(&x, &y) {
-                        bad.insert(k);
-                        found.push(Mismatch {
-                            unit: name.to_owned(),
-                            what: k.describe(),
-                            pattern: p,
-                            before: text(&x),
-                            after: text(&y),
-                        });
-                    }
-                }
-            }
-        }
-        Ok(found)
     }
+    let mut found = Vec::new();
+    for (index, mb) in (0u64..).zip(live(b)) {
+        let name = b.module_name(mb);
+        let Some(ma) = after_modules.iter().find(|m| a.module_name(**m) == name) else {
+            return Err(unpaired(name, "the module is missing"));
+        };
+        let (sb, sa) = (
+            side(b, mb, renames.get(name).unwrap_or(&none)),
+            side(a, *ma, &none),
+        );
+        for (k, (_, wb)) in &sb.free {
+            match sa.free.get(k) {
+                None => return Err(unpaired(name, &format!("{} is missing", k.describe()))),
+                Some((_, wa)) if wa != wb => {
+                    return Err(unpaired(
+                        name,
+                        &format!("{} has {wa} bits instead of {wb}", k.describe()),
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        if let Some(k) = sa.free.keys().find(|k| !sb.free.contains_key(*k)) {
+            return Err(unpaired(name, &format!("{} is new", k.describe())));
+        }
+        for k in sb.cuts.keys() {
+            if !sa.cuts.contains_key(k) {
+                return Err(unpaired(name, &format!("{} is missing", k.describe())));
+            }
+        }
+        if let Some(k) = sa.cuts.keys().find(|k| !sb.cuts.contains_key(*k)) {
+            return Err(unpaired(name, &format!("{} is new", k.describe())));
+        }
+        for k in sb.regs.keys() {
+            if !sa.regs.contains_key(k) {
+                return Err(unpaired(name, &format!("{} is missing", k.describe())));
+            }
+        }
+        if let Some(k) = sa.regs.keys().find(|k| !sb.regs.contains_key(*k)) {
+            return Err(unpaired(name, &format!("{} is new", k.describe())));
+        }
+        for k in sb.mems.keys() {
+            if !sa.mems.contains_key(k) {
+                return Err(unpaired(name, &format!("{} is missing", k.describe())));
+            }
+        }
+        if let Some(k) = sa.mems.keys().find(|k| !sb.mems.contains_key(*k)) {
+            return Err(unpaired(name, &format!("{} is new", k.describe())));
+        }
+        let eb = Evaluator::new(b, mb).map_err(|e| cannot_evaluate(name, "before", &e))?;
+        let ea = Evaluator::new(a, *ma).map_err(|e| cannot_evaluate(name, "after", &e))?;
+        let mut rng = env.rng(TaskKey(index));
+        let mut bad: BTreeSet<&Key> = BTreeSet::new();
+        for p in 0..patterns {
+            let mut fb = Vec::with_capacity(sb.free.len());
+            let mut fa = Vec::with_capacity(sb.free.len());
+            for (k, (vb, w)) in &sb.free {
+                let bits = match p {
+                    0 => Bits::zero(*w),
+                    1 => ones(*w),
+                    _ => random_bits(&mut rng, *w),
+                };
+                fb.push((*vb, bits.clone()));
+                if let Some((va, _)) = sa.free.get(k) {
+                    fa.push((*va, bits));
+                }
+            }
+            // The evaluator wants no particular order, but a fixed one is cheap.
+            let rb = eb
+                .eval(&fb)
+                .map_err(|e| cannot_evaluate(name, "before", &e))?;
+            let ra = ea
+                .eval(&fa)
+                .map_err(|e| cannot_evaluate(name, "after", &e))?;
+            for (k, vb) in &sb.cuts {
+                if bad.contains(k) {
+                    continue;
+                }
+                let (Some(x), Some(y)) = (
+                    lookup(&rb, *vb),
+                    sa.cuts.get(k).and_then(|va| lookup(&ra, *va)),
+                ) else {
+                    return Err(unpaired(
+                        name,
+                        &format!("{} has no value in the evaluation", k.describe()),
+                    ));
+                };
+                if !refines(x, y) {
+                    bad.insert(k);
+                    found.push(Mismatch {
+                        unit: name.to_owned(),
+                        what: k.describe(),
+                        pattern: p,
+                        before: text(x),
+                        after: text(y),
+                    });
+                }
+            }
+            for (k, (mem_b, ports_b)) in &sb.mems {
+                if bad.contains(k) {
+                    continue;
+                }
+                let Some((mem_a, ports_a)) = sa.mems.get(k) else {
+                    continue;
+                };
+                let x = memory_next(b, *mem_b, ports_b, &rb)
+                    .map_err(|e| cannot_evaluate(name, "before", &e))?;
+                let y = memory_next(a, *mem_a, ports_a, &ra)
+                    .map_err(|e| cannot_evaluate(name, "after", &e))?;
+                if !refines(&x, &y) {
+                    bad.insert(k);
+                    found.push(Mismatch {
+                        unit: name.to_owned(),
+                        what: k.describe(),
+                        pattern: p,
+                        before: text(&x),
+                        after: text(&y),
+                    });
+                }
+            }
+            for (k, ob) in &sb.regs {
+                if bad.contains(k) {
+                    continue;
+                }
+                let Some(oa) = sa.regs.get(k) else { continue };
+                let x = reg_next(b, *ob, &rb).map_err(|e| cannot_evaluate(name, "before", &e))?;
+                let y = reg_next(a, *oa, &ra).map_err(|e| cannot_evaluate(name, "after", &e))?;
+                if !refines(&x, &y) {
+                    bad.insert(k);
+                    found.push(Mismatch {
+                        unit: name.to_owned(),
+                        what: k.describe(),
+                        pattern: p,
+                        before: text(&x),
+                        after: text(&y),
+                    });
+                }
+            }
+        }
+    }
+    Ok(found)
 }
 
 #[cfg(test)]

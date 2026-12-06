@@ -5,7 +5,7 @@
 //!
 //! - by structure (exact, no search): each element register is a register with the clock, the
 //!   enable, the reset kind and signal, the keep flag and the region tag of the array register
-//!   and the name `element_name(name, (N - 1 - k) * W, W)` (`SYN1705`); each read that the
+//!   and the name `array_element_name(name, N, W, k)` (`SYN1705`); each read that the
 //!   pass rebuilt as a read carries the anchor and the region tag of the read it replaces;
 //! - by the equivalence checker, one unit for each next state (the data and the reset value of
 //!   each row), each value that the pass replaced (a read, a `bitcast` of an array) and each
@@ -681,8 +681,7 @@ fn structure_regs(
             ));
         }
         for (k, row) in r.rows.iter().enumerate() {
-            let want =
-                sc_word::element_name(&old_name, (n - 1 - u32::try_from(k).unwrap_or(0)) * w, w);
+            let want = sc_word::array_element_name(&old_name, n, w, u32::try_from(k).unwrap_or(n));
             let at = format!("element {k} of register {:?}", r.name);
             if !after.is_alive(*row) || after.op_kind(*row) != OpKind::Reg {
                 return Err(r5(web, &format!("{at} is not a live register")));
