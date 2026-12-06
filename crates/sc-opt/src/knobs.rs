@@ -104,10 +104,6 @@ sc_api::knobs! {
         /// and `ibex.full`); with 0 every such shift undoes the round. The default is a decision
         /// of the owner, not a published value. A negative value is `OPT0070`.
         ripple_ps: f64 = 0.5, range(-1.0e12, 1.0e12), proposed, experimental, semantic;
-        /// With `legalize_changed`, a resized cell that the placement moves farther than this
-        /// many um (rectilinear) does not stay. 0 is off: no resize is taken back. The hold repair
-        /// places with no bound and does not read it.
-        max_move_um: f64 = 0.0, range(0.0, 1.0e9), measured("ibex.minimal sky130: taking a resize back loses more timing than the move, see the design page"), experimental, semantic;
     }
 }
 

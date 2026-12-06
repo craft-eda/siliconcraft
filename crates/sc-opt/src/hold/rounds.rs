@@ -18,7 +18,7 @@
 //! start, and no setup endpoint is below zero and below its slack at the start (the guard of the
 //! setup mode, mirrored); otherwise the transaction is undone and the rounds end.
 //!
-//! After the rounds the changed cells are placed (`legalize_changed`, the same bounded placement
+//! After the rounds the changed cells are placed (`legalize_changed`, the same placement
 //! and bisection as the setup mode). Last, the buffers marked `Hold` whose hold slack is at or
 //! above their delay by the stage estimate are taken out in one transaction (the removal of
 //! surplus buffers of this command or an earlier run), kept under the same do-no-harm rule.
@@ -52,7 +52,7 @@ use crate::{
 };
 
 use super::guard::{HoldHarm, bins_of, check_ripple, count, hold_base, hold_harm, read_figures};
-use super::place::{Bounded, bisect_prefix, place_bounded};
+use super::place::{Placed, bisect_prefix, place_changed};
 use super::report::{Figures, Fp, HoldRoundOut, LeftOut, RepairTimingOut, RoundOut, Stop};
 use super::rows::{Round, Rows};
 use crate::codes::{
@@ -942,7 +942,7 @@ struct HoldRun<'a> {
 
 struct HJudged {
     prefix: usize,
-    fin: Bounded,
+    fin: Placed,
     figures: Fp,
     hold: HoldHarm,
     setup: HoldHarm,
@@ -989,7 +989,7 @@ impl HoldRun<'_> {
             })
             .collect();
         self.tried += 1;
-        let fin = place_bounded(cx, hs, &changed, &BTreeMap::new(), 0.0, self.round, commits)?;
+        let fin = place_changed(cx, &changed, commits)?;
         let snap = cx.db.snapshot();
         let committed = DesignPlacement::of(cx.db.id(), &snap);
         let (tm_view, _) = timers.placed(cx.db, &committed, *self.cfg, &cx.env.job)?;

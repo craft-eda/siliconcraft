@@ -721,10 +721,9 @@ fn a_design_with_no_move_left_stops_with_the_note() {
     assert!(out["left_out"]["clock"].as_u64().unwrap() >= 1, "{out}");
 }
 
-/// The chains design at the utilisation `util`, with `legalize_changed` and the bound `bound`.
-fn bounded(
+/// The chains design at the utilisation `util`, with `legalize_changed`.
+fn placed_run(
     util: f64,
-    bound: f64,
     threads: usize,
 ) -> (
     Value,
@@ -733,12 +732,6 @@ fn bounded(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, util);
-    // The bound is on the moves of resized cells: no split.
-    knob(
-        &mut c,
-        "opt.repair_timing.max_move_um",
-        KnobValue::Float(bound),
-    );
     let (out, _, diags, _) = said(&reg, &mut c, threads, json!({"legalize_changed": true}));
     let _ = call(&reg, &mut c, "place.check", json!({"require": "legal"})).unwrap();
     (out, diags, text(&c.db.snapshot().design))
@@ -769,8 +762,8 @@ fn a_resize_in_a_packed_row_moves_the_neighbours_and_ends_legal() {
 
 #[test]
 fn the_undone_passes_are_the_same_at_1_and_8_threads() {
-    let (a, da, ta) = bounded(0.5, 2.0, 1);
-    let (b, db, tb) = bounded(0.5, 2.0, 8);
+    let (a, da, ta) = placed_run(0.5, 1);
+    let (b, db, tb) = placed_run(0.5, 8);
     assert_eq!(a, b);
     // The file name of the constraints is in a timer note.
     let opt = |d: Vec<String>| -> Vec<String> {

@@ -16,7 +16,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::codes::{CHANGED_MOVES, TAKE_BACK_ILLEGAL, WINDOW_RESULT_ILLEGAL};
+use crate::codes::{CHANGED_MOVES, WINDOW_RESULT_ILLEGAL};
 use crate::pass_placer::{Moved, is_job_error};
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Point};
@@ -142,23 +142,6 @@ fn place_scoped(
     ));
     let (pos, orient, _) = legalize(model, &model.objs.at, Scope::Only(only), &ctx.env.job)?;
     Ok((pos, orient))
-}
-
-/// Fails with `OPT0057` when the placement of the committed design is not legal.
-pub fn require_legal(ctx: &Cx<'_>) -> Result<(), Diagnostic> {
-    let snap = ctx.db.snapshot();
-    let (model, _) = PlaceModel::build(&snap, &ctx.env.job)?;
-    let report = check(&model, &model.objs.at, &model.objs.orient);
-    if report.is_legal() {
-        return Ok(());
-    }
-    Err(Diagnostic::new(
-        TAKE_BACK_ILLEGAL,
-        format!(
-            "the placement after the resizes were taken back is not legal: {}",
-            report.summary()
-        ),
-    ))
 }
 
 /// Places the live cells of `changed` on free sites in one transaction (when one moved), with

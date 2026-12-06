@@ -2,7 +2,7 @@
 //!
 //! `rounds.rs` is the body (the rounds of delay buffers, the placement of the changed cells and
 //! the removal of surplus buffers; its module page has the method), `guard.rs` the endpoints a
-//! round must not harm and the timer reads that judge it, `place.rs` the bounded placement of the
+//! round must not harm and the timer reads that judge it, `place.rs` the placement of the
 //! changed cells and the bisection over the kept rounds, `rows.rs` the rows of a repair loop on
 //! the live channel and `report.rs` the figures and the report. The setup repair of `optimize`
 //! reports with the same figures, rows and report. The body takes the database and the
@@ -22,7 +22,7 @@ pub mod rows;
 
 pub use guard::{HoldHarm, bins_of, check_ripple, hold_base, hold_harm, read_figures};
 pub use pass::RepairHold;
-pub use place::{Bounded, bisect_prefix, place_bounded};
+pub use place::{Placed, bisect_prefix, place_changed};
 pub use report::{Figures, Fp, HoldRoundOut, LeftOut, RepairTimingOut, RoundOut, Stop};
 pub use rounds::{HoldOut, HoldParams, InsertedBuffer};
 pub use rows::{Round, Rows};

@@ -113,15 +113,15 @@ pub const LARGE_EXPOSURE: Code = Code::warning("OPT0045");
 // never reused: each pass of the setup repair places its own cells and is judged on them.
 /// The hold repair could not undo a round.
 pub const TIMING_UNDO: Code = Code::error("OPT0052");
-/// Resizes of the hold or setup repair taken back because the cell had to move too far.
-pub const RESIZES_REVERTED: Code = Code::note("OPT0053");
+// `OPT0053` (resizes taken back because the cell had to move too far) is retired and never
+// reused: the placement of the changed cells has no bound on the move.
 // `OPT0055` (the placement made the hold figures worse than at the start) is retired and
 // never reused: hold is judged per endpoint now, `OPT0059`.
 /// The window placement of the changed cells was not legal; they were placed with only the
 /// changed cells.
 pub const WINDOW_RESULT_ILLEGAL: Code = Code::note("OPT0056");
-/// The placement after the resizes were taken back is not legal.
-pub const TAKE_BACK_ILLEGAL: Code = Code::error("OPT0057");
+// `OPT0057` (the placement after the resizes were taken back was not legal) is retired and
+// never reused.
 /// The placement after the passes of the phase `setup` of `optimize` that placed their cells is
 /// not legal.
 pub const PASS_PLACEMENT_ILLEGAL: Code = Code::error("OPT0117");
@@ -688,19 +688,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The option `max_rounds` of the pass `repair_hold` (`hold_max_rounds` of the phase `hold` of `optimize`) is 0. Give a value of 1 or more, or leave it out for `opt.repair_timing.hold_rounds`. Severity: error.",
     },
     CodeInfo {
-        code: RESIZES_REVERTED,
-        summary: "resizes taken back because the cell had to move too far",
-        explanation: "After a placement of resized cells with a move bound above 0, the cells that moved farther than the bound got their original cell back at their original place. The message gives how many cells were taken back, the passes it took and the largest move before and after. The hold repair places with a bound of 0, which is off, so it does not raise this code; the knob `opt.repair_timing.max_move_um` is not read by it. Severity: note.",
-    },
-    CodeInfo {
         code: WINDOW_RESULT_ILLEGAL,
         summary: "window result not legal, placed with only the changed cells",
         explanation: "With `legalize_changed`, the placement of the changed cells with the window scope (the cells around them may move) failed or left a placement that is not legal, because the design was not legal apart from the changed cells. The cells were placed again on the nearest free sites with no other cell moving. The message gives the summary of the check or the reason of the failure. Severity: note.",
-    },
-    CodeInfo {
-        code: TAKE_BACK_ILLEGAL,
-        summary: "placement after the resizes were taken back is not legal",
-        explanation: "After the hold or setup repair took back resizes of cells that moved too far (`OPT0053`) and placed the rest again, the whole placement was not legal. The message gives the summary of the check. The command takes back all its commits. Severity: error.",
     },
     CodeInfo {
         code: PASS_START_ILLEGAL,
@@ -817,6 +807,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 104);
+        assert_eq!(CODES.len(), 102);
     }
 }

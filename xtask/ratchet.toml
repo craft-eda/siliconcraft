@@ -1,7 +1,7 @@
 # Ratchets (see `src/ratchet.rs`): debts that may only shrink. `cargo xtask ratchet --bless`
 # rewrites this file from the code and refuses to raise a count or add a file.
 
-too-many-lines = 715
+too-many-lines = 714
 too-many-arguments = 217
 
 hash-collections = [
@@ -32,8 +32,6 @@ hash-collections = [
   "crates/sc-cmd-io/src/spef.rs",
   "crates/sc-cmd-synth/src/lower_inline.rs",
   "crates/sc-cmd-timing/src/reference.rs",
-  "crates/sc-opt/src/buffering/rebuffer.rs",
-  "crates/sc-opt/src/buffering/source.rs",
   "crates/sc-cmd-view/src/hier/index.rs",
   "crates/sc-core/src/names.rs",
   "crates/sc-core/src/sorted.rs",
@@ -111,6 +109,8 @@ hash-collections = [
   "crates/sc-libbuild/src/scan.rs",
   "crates/sc-liberty/src/include.rs",
   "crates/sc-macro/src/problem.rs",
+  "crates/sc-opt/src/buffering/rebuffer.rs",
+  "crates/sc-opt/src/buffering/source.rs",
   "crates/sc-opt/src/segment.rs",
   "crates/sc-opt/src/verify.rs",
   "crates/sc-pins/src/file.rs",
