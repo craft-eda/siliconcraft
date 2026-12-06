@@ -76,7 +76,7 @@ pub(super) fn inst(d: &Design, name: &str) -> InstId {
 }
 
 /// The report of the phase `design_rules` of `optimize` with `extra` params.
-fn rules(reg: &sc_app::Registry, c: &mut Ctx, threads: usize, extra: Value) -> Value {
+fn rules(reg: &sc_app::Registry, c: &mut Ctx, threads: usize, extra: &Value) -> Value {
     let mut p = json!({"phases": ["design_rules"]});
     for (k, v) in extra.as_object().unwrap() {
         p[k] = v.clone();
@@ -121,7 +121,7 @@ fn a_slew_margin_overfixes_and_the_check_reads_the_limit_as_it_is() {
         knob(&mut c, "opt.buffer.slew_margin", KnobValue::Float(margin));
         place(&reg, &mut c);
         assert_eq!(exact_transition(&reg, &mut c), 0);
-        let out = rules(&reg, &mut c, 1, json!({}));
+        let out = rules(&reg, &mut c, 1, &json!({}));
         assert_eq!(exact_transition(&reg, &mut c), 0);
         out
     };
@@ -145,7 +145,7 @@ fn a_cap_margin_overfixes_and_the_check_reads_the_limit_as_it_is() {
     let (reg, mut c) = setup_with(dir.path(), &fan_design(), 50, sdc);
     knob(&mut c, "opt.buffer.cap_margin", KnobValue::Float(99.0));
     place(&reg, &mut c);
-    let out = rules(&reg, &mut c, 1, json!({}));
+    let out = rules(&reg, &mut c, 1, &json!({}));
     assert_ne!(out["start"]["cap"], 0, "{out}");
     assert_ne!(out["nets"], 0, "{out}");
     knob(&mut c, "timing.wire", KnobValue::Str("steiner".into()));
@@ -212,7 +212,7 @@ fn legalize_changed_places_the_changed_cells() {
         let dir = tempfile::tempdir().unwrap();
         let (reg, mut c) = placed_start(dir.path(), 1, true);
         let _ = emitted(&mut c);
-        let out = rules(&reg, &mut c, 1, json!({"legalize_changed": changed}));
+        let out = rules(&reg, &mut c, 1, &json!({"legalize_changed": changed}));
         let notes = emitted(&mut c);
         let check = call(&reg, &mut c, "place.check", json!({"require": "report"})).unwrap();
         (out, notes, check["violations"].clone())
@@ -241,7 +241,7 @@ fn the_phase_is_the_same_at_1_and_8_threads() {
     let go = |threads: usize| {
         let dir = tempfile::tempdir().unwrap();
         let (reg, mut c) = placed_start(dir.path(), i64::try_from(threads).unwrap(), true);
-        let out = rules(&reg, &mut c, threads, json!({"legalize_changed": true}));
+        let out = rules(&reg, &mut c, threads, &json!({"legalize_changed": true}));
         (out, cells(&c.db.snapshot().design))
     };
     assert_eq!(go(1), go(8));
