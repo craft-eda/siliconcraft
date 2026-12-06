@@ -15,12 +15,10 @@ module "top" {
 # CHECK-NEXT: module "top" {
 # CHECK-NEXT:   %0 = input "a" : i2
 # CHECK-NEXT:   %1 = input "b" : i2
-# CHECK-NEXT:   output "o" %8
-# CHECK-NEXT:   %2 = zext %0 : i8
-# CHECK-NEXT:   %3 = zext %1 : i8
-# CHECK-NEXT:   %4 = extract %2, 0 : i5
-# CHECK-NEXT:   %5 = extract %3, 0 : i5
-# CHECK-NEXT:   %6 = shl %4, %5 : i5
-# CHECK-NEXT:   %7 = const 0x5 : i5
-# CHECK-NEXT:   %8 = icmp ult %7, %6 : i1
+# CHECK-NEXT:   output "o" %6
+# CHECK-NEXT:   %2 = zext %0 : i5
+# CHECK-NEXT:   %3 = zext %1 : i5
+# CHECK-NEXT:   %4 = shl %2, %3 : i5
+# CHECK-NEXT:   %5 = const 0x5 : i5
+# CHECK-NEXT:   %6 = icmp ult %5, %4 : i1
 # CHECK-NEXT: }

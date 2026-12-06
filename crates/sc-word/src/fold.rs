@@ -1336,7 +1336,12 @@ impl FoldGraph {
                 } else if low >= wy {
                     Some((Rule::ExtractOfZext, Out::Const(zeros(w))))
                 } else {
-                    None
+                    // Over the edge of the operand: its bits from `low`, then zeros.
+                    let part = self.low_part(y, low);
+                    Some((
+                        Rule::ExtractOfZext,
+                        Out::Term(Term::new(OpKind::Zext, [0, 0], w, vec![part])),
+                    ))
                 }
             }
             OpKind::Sext => {
@@ -1351,10 +1356,27 @@ impl FoldGraph {
                         Out::Term(Term::new(OpKind::Replicate, [w, 0], w, vec![sign])),
                     ))
                 } else {
-                    None
+                    // Over the edge of the operand: its bits from `low`, then copies of its
+                    // sign, which is the top bit of that part.
+                    let part = self.low_part(y, low);
+                    Some((
+                        Rule::ExtractOfSext,
+                        Out::Term(Term::new(OpKind::Sext, [0, 0], w, vec![part])),
+                    ))
                 }
             }
             _ => None,
+        }
+    }
+
+    /// The bits of `y` from `low` up (`y` itself for `low` 0), for an extract that reaches
+    /// over the top of the extension of `y`.
+    fn low_part(&mut self, y: u32, low: u32) -> u32 {
+        if low == 0 {
+            y
+        } else {
+            let wy = self.w(y);
+            self.mk(Term::extract(y, low, wy - low), None)
         }
     }
 

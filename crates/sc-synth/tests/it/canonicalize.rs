@@ -533,11 +533,17 @@ fn extract_of_zext_takes_the_operand_or_zero() {
         let x = b.ext(OpKind::Zext, o.a, o.w + 3);
         vec![b.extract(x, 0, o.w), b.extract(x, o.w, 3)]
     });
-    // An extract over the edge of the operand has bits of both: not rewritten.
-    let c = Case::neg(Rule::ExtractOfZext).left(&[OpKind::Extract, OpKind::Zext]);
+    // An extract that reaches over the edge of the operand is the operand from `low`, zero
+    // extended.
+    let c = Case::pos(Rule::ExtractOfZext);
     check(&c, &|b, o| {
         let x = b.ext(OpKind::Zext, o.a, o.w + 3);
         vec![b.extract(x, 0, o.w + 1)]
+    });
+    let c = Case::pos(Rule::ExtractOfZext).from(2);
+    check(&c, &|b, o| {
+        let x = b.ext(OpKind::Zext, o.a, o.w + 3);
+        vec![b.extract(x, 1, o.w + 1), b.extract(x, o.w - 1, 3)]
     });
 }
 
@@ -548,10 +554,17 @@ fn extract_of_sext_takes_the_operand_or_the_sign() {
         let x = b.ext(OpKind::Sext, o.a, o.w + 3);
         vec![b.extract(x, 0, o.w), b.extract(x, o.w, 3)]
     });
-    let c = Case::neg(Rule::ExtractOfSext).left(&[OpKind::Extract, OpKind::Sext]);
+    // An extract that reaches over the edge of the operand is the operand from `low`, sign
+    // extended.
+    let c = Case::pos(Rule::ExtractOfSext);
     check(&c, &|b, o| {
         let x = b.ext(OpKind::Sext, o.a, o.w + 3);
         vec![b.extract(x, 0, o.w + 1)]
+    });
+    let c = Case::pos(Rule::ExtractOfSext).from(2);
+    check(&c, &|b, o| {
+        let x = b.ext(OpKind::Sext, o.a, o.w + 3);
+        vec![b.extract(x, 1, o.w + 1), b.extract(x, o.w - 1, 3)]
     });
 }
 
