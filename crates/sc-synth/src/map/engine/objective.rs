@@ -26,6 +26,10 @@
 use sc_core::id::LibCellId;
 
 use crate::map::cost::Site;
+use crate::map::engine::cuts::MAX_LEAVES;
+
+/// The wiring that leaves the inputs of a cell in the order of its group.
+pub(in crate::map) const IDENTITY: [u8; MAX_LEAVES] = [0, 1, 2, 3, 4, 5];
 
 /// What a pass of the cover engine asks of its objective.
 ///
@@ -109,6 +113,15 @@ pub(in crate::map) trait Objective: Sync {
         at: Site<'_>,
         leaves: &[Self::Mark],
     ) -> Self::Mark;
+    /// The wiring of the inputs of a cell with several outputs for the marks of its leaves (in
+    /// cell input order): `perm[slot]` is the leaf on that input slot of the cell, a permutation
+    /// that keeps every output function. `at` is a root of the group, which names its two
+    /// outputs. The one function that the forward marks, the required-time walk and the
+    /// emitted netlist all read, so the three agree. The identity by default (the area
+    /// objective).
+    fn wiring(&self, _cell: LibCellId, _at: Site<'_>, _leaves: &[Self::Mark]) -> [u8; MAX_LEAVES] {
+        IDENTITY
+    }
     /// The mark of the inverter at `at` on the other phase, whose mark is `other`.
     fn mark_inverted(&self, other: Self::Mark, at: Site<'_>) -> Self::Mark;
     /// Whether phase `at` may carry `mark`: it is a mark of an implemented phase and meets the

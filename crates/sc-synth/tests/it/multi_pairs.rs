@@ -57,8 +57,10 @@ fn chosen_cells(ir: &BitIr, m: BModuleId, keep: u16, slot: bool) -> Vec<(String,
         enumerate_priced_nodes(ir, m, &nodes, 6, keep, match_lib())
     };
     let (g, _) = find(ir, &cuts, match_lib());
+    // One entry for each pair of nodes: the wirings of a pair that tie are one pair.
+    let mut seen = BTreeSet::new();
     g.iter()
-        .filter(|g| g.size == 3)
+        .filter(|g| g.size == 3 && seen.insert([g.roots[0].node, g.roots[1].node]))
         .map(|g| (libs().master(g.cell).name.clone(), g.size))
         .collect()
 }
@@ -187,13 +189,25 @@ fn a_node_is_a_root_of_one_chosen_group() {
         .collect();
     assert!(roots.len() >= 3, "three nodes can be roots: {roots:?}");
     let chosen = select(&all);
+    // A node is a root of one pair; the wirings of that pair that tie (the two duals of a full
+    // adder) carry different phases of it.
     let mut seen = BTreeSet::new();
     for g in &chosen {
         for r in &g.roots {
-            assert!(seen.insert(r.node), "node {} is a root twice", r.node);
+            assert!(
+                seen.insert((r.node, r.compl)),
+                "node {} is a root twice in phase {}",
+                r.node,
+                r.compl
+            );
         }
     }
-    assert_eq!(chosen.iter().filter(|g| g.size == 3).count(), 1);
+    let pairs: BTreeSet<[u32; 2]> = chosen
+        .iter()
+        .filter(|g| g.size == 3)
+        .map(|g| [g.roots[0].node, g.roots[1].node])
+        .collect();
+    assert_eq!(pairs.len(), 1);
 }
 
 /// `a ^ b` as it comes back from the stage `logic_opt`: three ANDs and no XOR node.

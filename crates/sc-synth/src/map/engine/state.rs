@@ -266,8 +266,10 @@ pub(in crate::map) struct State<'a, O: Objective> {
     af: Vec<[O::Value; 2]>,
     /// The groups (cells with several outputs).
     groups: Vec<GInfo>,
-    /// The group of each node, `NO_GROUP` for none (a node is a root of at most one group).
-    group_at: Vec<u32>,
+    /// The group of each node by the phase it carries, `NO_GROUP` for none. A (node, phase) is
+    /// the root of at most one group; a node can be the root of two, one for each phase (the
+    /// two wirings of a pair that tie, a cell that is its own dual), and the cover chooses.
+    group_at: Vec<[u32; 2]>,
     /// The flop sources whose complement can be the second output of a twin cell, as (local
     /// index, twin), ascending: a few entries, searched, so no table per node.
     qn: Vec<(usize, FlopTwin)>,
@@ -329,8 +331,18 @@ pub(in crate::map) struct Shape {
     pub cells: Vec<(LibCellId, u8)>,
     /// The inverter.
     pub inv_cell: LibCellId,
-    /// The groups: cell, the output position of each root, input count.
-    pub groups: Vec<(LibCellId, [u8; 2], u8)>,
+    /// The groups.
+    pub groups: Vec<ShapeGroup>,
+}
+
+/// A group as the delay model reads it.
+pub(in crate::map) struct ShapeGroup {
+    pub cell: LibCellId,
+    /// The input count.
+    pub len: u8,
+    /// The two roots: local node, the phase the output carries, the position of the output among
+    /// the output pins of the cell.
+    pub roots: [(u32, u8, u8); 2],
 }
 
 /// What the implementation of a used phase reads, for the required-time walk.
@@ -601,7 +613,7 @@ impl<'a, O: Objective> State<'a, O> {
             ok: vec![[false; 2]; n_nodes],
             af: vec![[obj.none(); 2]; n_nodes],
             groups: Vec::new(),
-            group_at: vec![NO_GROUP; n_nodes],
+            group_at: vec![[NO_GROUP; 2]; n_nodes],
             qn: Vec::new(),
         };
         for &(node, twin) in flop_qn {
@@ -700,7 +712,7 @@ impl<'a, O: Objective> State<'a, O> {
                     known = false;
                     break;
                 };
-                known &= self.logic[n] && self.group_at[n] == NO_GROUP;
+                known &= self.logic[n] && self.group_at[n][usize::from(r.compl)] == NO_GROUP;
                 *slot = GRoot {
                     node: n as u32,
                     phase: u8::from(r.compl),
@@ -713,7 +725,7 @@ impl<'a, O: Objective> State<'a, O> {
             let late = u8::from(rank[roots[1].node as usize] > rank[roots[0].node as usize]);
             let gi = self.groups.len() as u32;
             for r in &roots {
-                self.group_at[r.node as usize] = gi;
+                self.group_at[r.node as usize][usize::from(r.phase)] = gi;
             }
             self.groups.push(GInfo {
                 cell: g.cell,
@@ -729,7 +741,7 @@ impl<'a, O: Objective> State<'a, O> {
     /// by, as the statistics of the engine (`ties` left at 0).
     pub(in crate::map) fn footprint(&self) -> EngineStats {
         let n = self.ids.len();
-        let per_node = std::mem::size_of::<u32>() * 3 // ids, order, group_at
+        let per_node = std::mem::size_of::<u32>() * 4 // ids, order, group_at (two phases)
             + std::mem::size_of::<f64>() // uses
             + 1 // logic
             + 2 * (std::mem::size_of::<Imp>() + 1 + std::mem::size_of::<u32>())
@@ -920,21 +932,26 @@ impl<'a, O: Objective> State<'a, O> {
                     }
                 }
             }
-            if let Some((gi, p, v)) = self.group_flow(n)
-                && self.obj.better(&v, &direct[p].0)
-            {
-                direct[p] = (v, Imp::Group(gi));
+            for (gi, p, v) in self.group_flows(n).into_iter().flatten() {
+                if self.obj.better(&v, &direct[p].0) {
+                    direct[p] = (v, Imp::Group(gi));
+                }
             }
             self.settle(led, n, direct);
         }
     }
 
-    /// The area flow that node `n` would have as a root of its group: the cell area plus the
+    /// The area flow that node `n` would have as a root of each of its groups: the cell area plus the
     /// flow of its leaves, shared by the roots in proportion to their estimated uses. The group,
     /// the phase of `n` it carries and the flow; `None` for a node without a group or with a
     /// leaf that has no implementation yet.
-    fn group_flow(&self, n: usize) -> Option<(u32, usize, O::Value)> {
-        let gi = self.group_at[n];
+    fn group_flows(&self, n: usize) -> [Option<(u32, usize, O::Value)>; 2] {
+        [0, 1].map(|p| self.group_flow(n, p))
+    }
+
+    /// The same for the group that `n` is a root of in phase `p`.
+    fn group_flow(&self, n: usize, p: usize) -> Option<(u32, usize, O::Value)> {
+        let gi = self.group_at[n][p];
         if gi == NO_GROUP {
             return None;
         }
@@ -1016,7 +1033,11 @@ impl<'a, O: Objective> State<'a, O> {
             groups: self
                 .groups
                 .iter()
-                .map(|g| (g.cell, [g.roots[0].pos, g.roots[1].pos], g.len))
+                .map(|g| ShapeGroup {
+                    cell: g.cell,
+                    len: g.len,
+                    roots: g.roots.map(|r| (r.node, r.phase, r.pos)),
+                })
                 .collect(),
         }
     }
@@ -1324,7 +1345,7 @@ impl<O: Objective> State<'_, O> {
         // A group root on its group keeps it until the later root decides.
         let (held, decide) = self.group_role(l, n);
         for p in 0..2 {
-            if l.le(n, p, 0) || held == Some(p) {
+            if l.le(n, p, 0) || held[p] {
                 continue;
             }
             let cur = l.imp(n, p);
@@ -1355,10 +1376,10 @@ impl<O: Objective> State<'_, O> {
             let arr = self.arrival(l, n, p, best.1);
             l.put_arr(n, p, arr);
         }
-        if let Some(gi) = decide {
+        for gi in decide.into_iter().flatten() {
             self.decide(l, gi, None);
         }
-        if self.group_at[n] == NO_GROUP {
+        if !self.has_group(n) {
             self.swap(l, n, None);
         }
         self.refresh_arr(l, n);
@@ -1443,22 +1464,26 @@ impl<O: Objective> State<'_, O> {
 
     /// For node `n`: the phase that is on its group (kept until the later root decides), and the
     /// group when `n` is the later root and decides it.
-    fn group_role(&self, l: &mut impl Ledger, n: usize) -> (Option<usize>, Option<usize>) {
-        let mut held = None;
-        let mut decide = None;
-        let gi = self.group_at[n];
-        if gi != NO_GROUP {
-            let g = self.groups[gi as usize];
-            let me = usize::from(g.roots[0].node as usize != n);
-            let phase = usize::from(g.roots[me].phase);
-            if matches!(l.imp(n, phase), Imp::Group(_)) {
-                held = Some(phase);
-            }
-            if me == usize::from(g.late) {
-                decide = Some(gi as usize);
+    fn group_role(&self, l: &mut impl Ledger, n: usize) -> ([bool; 2], [Option<usize>; 2]) {
+        let mut held = [false; 2];
+        let mut decide = [None; 2];
+        for phase in 0..2 {
+            let gi = self.group_at[n][phase];
+            if gi != NO_GROUP {
+                let g = self.groups[gi as usize];
+                let me = usize::from(g.roots[0].node as usize != n);
+                held[phase] = matches!(l.imp(n, phase), Imp::Group(_));
+                if me == usize::from(g.late) {
+                    decide[phase] = Some(gi as usize);
+                }
             }
         }
         (held, decide)
+    }
+
+    /// Whether node `n` is a root of a group in either phase.
+    fn has_group(&self, n: usize) -> bool {
+        self.group_at[n] != [NO_GROUP; 2]
     }
 
     /// The exact pass under a delay objective: as [`State::exact`], each used phase choosing
@@ -1472,7 +1497,7 @@ impl<O: Objective> State<'_, O> {
             self.refresh(led, m, n);
             let (held, decide) = self.group_role(led, n);
             for p in Self::phase_order(led, n) {
-                if led.refs[n][p] == 0 || held == Some(p) {
+                if led.refs[n][p] == 0 || held[p] {
                     m[n][p] = self.mark_of(m, n, p, led.imp[n][p]);
                     continue;
                 }
@@ -1506,11 +1531,11 @@ impl<O: Objective> State<'_, O> {
                 }
                 m[n][p] = self.mark_of(m, n, p, best.1);
             }
-            if let Some(gi) = decide {
+            for gi in decide.into_iter().flatten() {
                 self.decide(led, gi, Some(&mut *m));
                 self.refresh(led, m, n);
             }
-            if self.group_at[n] == NO_GROUP {
+            if !self.has_group(n) {
                 self.swap(led, n, Some(&mut *m));
             }
             for p in 0..2 {
@@ -2141,6 +2166,45 @@ impl<O: Objective> State<'_, O> {
         &self,
         led: &Global,
     ) -> (Vec<Gate>, Vec<(Lit, Lit)>, Vec<FlopComplement>) {
+        self.emit_with(led, None)
+    }
+
+    /// As [`State::emit`], the inputs of each cell with several outputs wired as the objective
+    /// chooses for the marks of its leaves (`Objective::wiring`).
+    pub(in crate::map) fn emit_marked(
+        &self,
+        led: &Global,
+        marks: &[[O::Mark; 2]],
+    ) -> (Vec<Gate>, Vec<(Lit, Lit)>, Vec<FlopComplement>) {
+        self.emit_with(led, Some(marks))
+    }
+
+    /// The leaf on each input slot of group `info`: the order of `ins`, or the wiring the
+    /// objective chooses for the marks of the leaves.
+    fn group_wiring(&self, info: &GInfo, marks: Option<&[[O::Mark; 2]]>) -> [Lit; 6] {
+        let len = usize::from(info.len);
+        let mut out = info.ins;
+        let Some(m) = marks else {
+            return out;
+        };
+        let mut leaf_marks = [self.obj.mark_none(); MAX_LEAVES];
+        for (o, l) in leaf_marks.iter_mut().zip(&info.ins[..len]) {
+            *o = m[self.loc(l.node().raw())][usize::from(l.is_compl())];
+        }
+        let root = info.roots[0];
+        let at = self.site(root.node as usize, root.phase, &info.ins[..len]);
+        let perm = self.obj.wiring(info.cell, at, &leaf_marks[..len]);
+        for (slot, o) in out.iter_mut().enumerate().take(len) {
+            *o = info.ins[usize::from(perm[slot])];
+        }
+        out
+    }
+
+    fn emit_with(
+        &self,
+        led: &Global,
+        marks: Option<&[[O::Mark; 2]]>,
+    ) -> (Vec<Gate>, Vec<(Lit, Lit)>, Vec<FlopComplement>) {
         let mut gates = Vec::new();
         let mut flop_qn = Vec::new();
         let mut wires = Vec::new();
@@ -2201,10 +2265,11 @@ impl<O: Objective> State<'_, O> {
                 continue;
             }
             o.sort_by_key(|x| x.0);
+            let slots = self.group_wiring(info, marks);
             gates.push(Gate {
                 root: o[0].1,
                 cell: info.cell,
-                inputs: info.ins[..usize::from(info.len)]
+                inputs: slots[..usize::from(info.len)]
                     .iter()
                     .map(|l| self.resolve(led, self.loc(l.node().raw()), usize::from(l.is_compl())))
                     .collect(),

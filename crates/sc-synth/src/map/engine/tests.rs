@@ -27,7 +27,7 @@ use super::{CoverInput, CoverResult};
 use crate::map::cost::{MinArea, Site};
 use crate::map::cover::cover;
 use crate::map::engine::cuts::{Cuts, Unit, enumerate, priced, priced_in};
-use crate::map::multi::{Group, find_in};
+use crate::map::multi::{Group, find_in, select};
 use crate::map::seq::depths;
 use crate::matchlib::MatchLib;
 
@@ -1199,6 +1199,45 @@ fn the_chunking_fixtures_give_the_serial_cover_in_rounds() {
             &format!("fixture B, chunk {chunk}"),
         );
         assert!(counts[0][0].rounds > 1, "{counts:?}");
+    }
+}
+
+/// A full adder whose two duals are both groups: a node is the root of two groups (one for each
+/// phase), so the later root decides twice at one node. The rounds give the serial cover.
+#[test]
+fn both_duals_of_a_full_adder_give_the_serial_cover_in_rounds() {
+    // The leaves are gates, so a negated leaf is not dearer than a plain one and both wirings tie.
+    let (mut ir, m, i) = module(6);
+    let g: Vec<Lit> = (0..3)
+        .map(|k| ir.and(m, i[2 * k], i[2 * k + 1], None).unwrap())
+        .collect();
+    let x = ir.xor(m, g[0], g[1], None).unwrap();
+    let s = ir.xor(m, x, g[2], None).unwrap();
+    let ab = ir.and(m, g[0], g[1], None).unwrap();
+    let ac = ir.and(m, g[0], g[2], None).unwrap();
+    let bc = ir.and(m, g[1], g[2], None).unwrap();
+    let t = ir.and(m, ab.not(), ac.not(), None).unwrap();
+    let co = ir.and(m, t, bc.not(), None).unwrap().not();
+    ir.add_output(m, "s", 0, s).unwrap();
+    ir.add_output(m, "c", 0, co).unwrap();
+    for chunk in [TASK_COST, 1] {
+        let (cuts, _) = small_cuts(&ir, m, chunk);
+        let (found, _) = find_in(&ir, &cuts, lib(), chunk);
+        let groups = select(&found);
+        let roots = |g: &Group| [g.roots[0].node, g.roots[1].node];
+        let duals = groups
+            .iter()
+            .filter(|g| g.size == 3 && groups.iter().filter(|h| roots(h) == roots(g)).count() > 1)
+            .count();
+        assert!(duals >= 2, "chunk {chunk}: {groups:?}");
+        rounds_equal_serial(
+            &ir,
+            m,
+            &cuts,
+            &[s, co],
+            &groups,
+            &format!("duals, chunk {chunk}"),
+        );
     }
 }
 

@@ -55,6 +55,12 @@ fn only(keep: &[&str]) -> MatchLib {
 
 /// `s = a ^ b ^ c`, `co = maj(a, b, c)` as two outputs.
 fn adder() -> (BitIr, BModuleId, Lit, Lit) {
+    let (ir, m, _, s, co) = adder_in();
+    (ir, m, s, co)
+}
+
+/// As [`adder`], with the three inputs.
+fn adder_in() -> (BitIr, BModuleId, Vec<Lit>, Lit, Lit) {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let i: Vec<Lit> = (0..3).map(|k| ir.add_input(m, "i", k).unwrap()).collect();
@@ -67,7 +73,7 @@ fn adder() -> (BitIr, BModuleId, Lit, Lit) {
     let co = ir.and(m, t, bc.not(), None).unwrap().not();
     ir.add_output(m, "s", 0, s).unwrap();
     ir.add_output(m, "c", 0, co).unwrap();
-    (ir, m, s, co)
+    (ir, m, i, s, co)
 }
 
 /// A model whose arcs into the outputs `SUM` and `COUT` of `fa_1` are `sum` and `carry`
@@ -116,8 +122,20 @@ fn timed_with(
     model: &dyn MatchDelay,
     req: Vec<(Lit, Fs)>,
 ) -> Cover {
+    timed_arriving(ir, m, lib, model, Vec::new(), req)
+}
+
+/// As [`timed_with`], the inputs arriving at `inputs`.
+fn timed_arriving(
+    ir: &BitIr,
+    m: BModuleId,
+    lib: &MatchLib,
+    model: &dyn MatchDelay,
+    inputs: Vec<(Lit, Fs)>,
+    req: Vec<(Lit, Fs)>,
+) -> Cover {
     let times = ModuleTimes {
-        inputs: Vec::new(),
+        inputs,
         outputs: req,
         missing: 0,
         loads: Vec::new(),
@@ -141,7 +159,7 @@ fn timed_with(
         true,
     );
     let groups = find(ir, &cuts, lib).0;
-    assert!(groups.iter().any(|g| g.size == 3), "{groups:?}");
+    assert!(groups.iter().any(|g| g.size >= 2), "{groups:?}");
     let t = DelayInputs {
         model,
         wire: &NoWire,
@@ -256,4 +274,295 @@ fn a_group_whose_partner_misses_is_taken_for_the_root_that_meets() {
     assert_eq!(fa[0].partners, []);
     assert_eq!(arrivals(&c)[0], 100_000);
     assert!(arrivals(&c)[1] <= 500_000);
+}
+
+/// The later arc of each input pin of the cell `name` to its outputs, in fs, by input pin: the
+/// cell arcs the mapper reads.
+fn worst_arcs(lib: &MatchLib, cell: LibCellId) -> Vec<(u16, Fs)> {
+    let c = lib.multi_cells().iter().find(|c| c.cell == cell).unwrap();
+    c.inputs
+        .iter()
+        .map(|&p| {
+            let worst = c
+                .arcs
+                .iter()
+                .filter(|a| a.from == p)
+                .map(|a| (a.ps * 1000.0).round() as Fs)
+                .max()
+                .unwrap();
+            (p, worst)
+        })
+        .collect()
+}
+
+/// The pin of the cell of `gate` that reads input `late`, and whether it is a fastest pin.
+fn late_on_fastest_pin(lib: &MatchLib, gate: &sc_synth::Gate, late: Lit) -> bool {
+    let c = lib
+        .multi_cells()
+        .iter()
+        .find(|c| c.cell == gate.cell)
+        .unwrap();
+    let at = gate
+        .inputs
+        .iter()
+        .position(|l| l.node() == late.node())
+        .unwrap();
+    let arcs = worst_arcs(lib, gate.cell);
+    let mine = arcs.iter().find(|a| a.0 == c.inputs[at]).unwrap().1;
+    mine == arcs.iter().map(|a| a.1).min().unwrap()
+}
+
+/// The pins of the full adder differ in speed (so the test can fail), and the model of the
+/// counter tree reads the same ones.
+#[test]
+fn the_pins_of_the_full_adder_differ_in_speed() {
+    let lib = only(&["fa_1", "ha_1", "inv_1"]);
+    let arcs = worst_arcs(&lib, cell("fa_1"));
+    assert!(arcs.iter().map(|a| a.1).min() < arcs.iter().map(|a| a.1).max());
+    let model = sc_synth::tdm::CounterModel::from_lib(&lib).unwrap();
+    let fastest = arcs.iter().map(|a| a.1).min().unwrap();
+    let from_model = Fs::try_from(model.fa[2][0].max(model.fa[2][1])).unwrap();
+    assert!(
+        (fastest - from_model).abs() < 2_000,
+        "{fastest} {from_model}"
+    );
+}
+
+#[test]
+fn the_late_input_of_a_full_adder_is_on_a_fastest_pin_whichever_leaf_it_is() {
+    let lib = lib();
+    for late in 0..3 {
+        let (ir, m, inputs, s, co) = adder_in();
+        let times = vec![(inputs[late], 300_000)];
+        let c = timed_arriving(
+            &ir,
+            m,
+            &lib,
+            &real(),
+            times,
+            vec![(s, 5_000_000), (co, 5_000_000)],
+        );
+        let fa: Vec<_> = c.gates.iter().filter(|g| name(g.cell) == "fa_1").collect();
+        assert_eq!(fa.len(), 1, "{late}: {:?}", names(&c));
+        assert!(
+            late_on_fastest_pin(&lib, fa[0], inputs[late]),
+            "leaf {late}: {:?}",
+            fa[0].inputs
+        );
+    }
+}
+
+/// `s = a ^ b`, `c = a & b`.
+fn half() -> (BitIr, BModuleId, Vec<Lit>, Lit, Lit) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "i", 0).unwrap();
+    let b = ir.add_input(m, "i", 1).unwrap();
+    let s = ir.xor(m, a, b, None).unwrap();
+    let c = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "s", 0, s).unwrap();
+    ir.add_output(m, "c", 0, c).unwrap();
+    (ir, m, vec![a, b], s, c)
+}
+
+#[test]
+fn the_late_input_of_a_half_adder_is_on_a_fastest_pin_whichever_leaf_it_is() {
+    let lib = only(&["ha_1", "xor2_1", "inv_1", "nand2_1", "nor2_1", "and2_1"]);
+    let mut seen = 0;
+    for late in 0..2 {
+        let (ir, m, inputs, s, co) = half();
+        let c = timed_arriving(
+            &ir,
+            m,
+            &lib,
+            &CellLine::new(libs(), &lib, 4.0, false),
+            vec![(inputs[late], 300_000)],
+            vec![(s, 5_000_000), (co, 5_000_000)],
+        );
+        let ha: Vec<_> = c.gates.iter().filter(|g| name(g.cell) == "ha_1").collect();
+        assert_eq!(ha.len(), 1, "{late}: {:?}", names(&c));
+        assert!(
+            late_on_fastest_pin(&lib, ha[0], inputs[late]),
+            "leaf {late}: {:?}",
+            ha[0].inputs
+        );
+        seen += 1;
+    }
+    assert_eq!(seen, 2);
+}
+
+#[test]
+fn the_wiring_is_the_same_at_1_and_8_threads() {
+    let lib = lib();
+    let run = || {
+        let (ir, m, i, s, co) = adder_in();
+        let c = timed_arriving(
+            &ir,
+            m,
+            &lib,
+            &real(),
+            vec![(i[2], 300_000)],
+            vec![(s, 5_000_000), (co, 5_000_000)],
+        );
+        format!("{:?}", c.gates)
+    };
+    let one = sc_kernel::pool(1).unwrap().install(run);
+    let eight = sc_kernel::pool(8).unwrap().install(run);
+    assert_eq!(one, eight);
+}
+
+/// A model that adds `extra` fs to every pin delay of `target` and leaves the rest as the cell
+/// lines have it.
+struct Slow {
+    inner: CellLine,
+    target: LibCellId,
+    extra: Fs,
+}
+
+impl MatchDelay for Slow {
+    fn name(&self) -> &'static str {
+        "slow"
+    }
+
+    fn pin_delay(&self, cell: LibCellId, pin: u16, load_ff: f64) -> Option<Fs> {
+        let d = self.inner.pin_delay(cell, pin, load_ff)?;
+        Some(if cell == self.target {
+            d + self.extra
+        } else {
+            d
+        })
+    }
+
+    fn arc_delay(&self, cell: LibCellId, from: u16, to: u16, load_ff: f64) -> Option<Fs> {
+        self.inner.arc_delay(cell, from, to, load_ff)
+    }
+
+    fn fanout_delay(&self, load_ff: f64, cell: LibCellId) -> Fs {
+        self.inner.fanout_delay(load_ff, cell)
+    }
+
+    fn c_ref_ff(&self) -> f64 {
+        self.inner.c_ref_ff()
+    }
+}
+
+/// A full adder over three leaves, the one at `gate_leaf` the AND of two inputs (a node with a
+/// choice of cells: the cheap `and2_1`, slow in the model, or `nand2_1` and `inv_1`), the others
+/// inputs. Returns the module, the other two leaves and the outputs.
+fn adder_over_and(gate_leaf: usize) -> (BitIr, BModuleId, Vec<Lit>, Lit, Lit) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let pq: Vec<Lit> = (0..2).map(|k| ir.add_input(m, "p", k).unwrap()).collect();
+    let others: Vec<Lit> = (0..2).map(|k| ir.add_input(m, "o", k).unwrap()).collect();
+    let g = ir.and(m, pq[0], pq[1], None).unwrap();
+    let mut leaves = others.clone();
+    leaves.insert(gate_leaf, g);
+    let x = ir.xor(m, leaves[0], leaves[1], None).unwrap();
+    let s = ir.xor(m, x, leaves[2], None).unwrap();
+    let ab = ir.and(m, leaves[0], leaves[1], None).unwrap();
+    let ac = ir.and(m, leaves[0], leaves[2], None).unwrap();
+    let bc = ir.and(m, leaves[1], leaves[2], None).unwrap();
+    let t = ir.and(m, ab.not(), ac.not(), None).unwrap();
+    let co = ir.and(m, t, bc.not(), None).unwrap().not();
+    ir.add_output(m, "s", 0, s).unwrap();
+    ir.add_output(m, "c", 0, co).unwrap();
+    (ir, m, others, s, co)
+}
+
+/// The required times of the delay cover go back through the pins that the wiring puts the
+/// leaves on, not through the slots of the group: the cheap but slow cell of an early leaf is
+/// refused when the pin it is wired to cannot take it, whichever slot the leaf has.
+#[test]
+fn the_required_time_of_a_leaf_is_that_of_the_pin_it_is_wired_to() {
+    let lib = only(&["fa_1", "and2_1", "nand2_1", "inv_1", "xor2_1", "nor2_1"]);
+    let mut with_group = 0;
+    for extra in [100_000, 400_000] {
+        let model = Slow {
+            inner: CellLine::new(libs(), &lib, 4.0, false),
+            target: cell("and2_1"),
+            extra,
+        };
+        for gate_leaf in 0..3 {
+            for late in 0..2 {
+                let (ir, m, others, s, co) = adder_over_and(gate_leaf);
+                let arriving = vec![(others[late], 300_000)];
+                // Held to 0, every output is relaxed to its pass-D arrival; it must meet it.
+                let d = timed_arriving(
+                    &ir,
+                    m,
+                    &lib,
+                    &model,
+                    arriving.clone(),
+                    vec![(s, 0), (co, 0)],
+                );
+                let at = arrivals(&d);
+                for margin in [2_000, 60_000, 200_000] {
+                    let req = vec![(s, at[0] + margin), (co, at[1] + margin)];
+                    let c = timed_arriving(&ir, m, &lib, &model, arriving.clone(), req.clone());
+                    let got = arrivals(&c);
+                    assert!(
+                        got[0] <= req[0].1 && got[1] <= req[1].1,
+                        "extra {extra} leaf {gate_leaf} late {late} margin {margin}: {got:?} against {req:?}: {:?}",
+                        names(&c)
+                    );
+                    with_group += usize::from(names(&c).contains(&"fa_1".to_owned()));
+                }
+            }
+        }
+    }
+    assert!(with_group > 0, "no cover took the full adder");
+}
+
+/// The late input of a full adder is on a fastest pin when the required times bind: just above
+/// what pass D reaches, so a wiring that is later on any output misses.
+#[test]
+fn the_late_input_of_a_full_adder_is_on_a_fastest_pin_under_binding_required_times() {
+    let lib = lib();
+    for late in 0..3 {
+        let (ir, m, inputs, s, co) = adder_in();
+        let times = vec![(inputs[late], 300_000)];
+        let d = timed_arriving(&ir, m, &lib, &real(), times.clone(), vec![(s, 0), (co, 0)]);
+        let at = arrivals(&d);
+        let req = vec![(s, at[0] + 1_000), (co, at[1] + 1_000)];
+        let c = timed_arriving(&ir, m, &lib, &real(), times, req.clone());
+        let fa: Vec<_> = c.gates.iter().filter(|g| name(g.cell) == "fa_1").collect();
+        assert_eq!(fa.len(), 1, "{late}: {:?}", names(&c));
+        assert!(
+            late_on_fastest_pin(&lib, fa[0], inputs[late]),
+            "leaf {late}: {:?}",
+            fa[0].inputs
+        );
+        let got = arrivals(&c);
+        assert!(got[0] <= req[0].1 && got[1] <= req[1].1, "{got:?} {req:?}");
+    }
+}
+
+/// The same for a half adder, and the pins of `ha_1` differ in speed in the fixture library, so
+/// the test can fail.
+#[test]
+fn the_late_input_of_a_half_adder_is_on_a_fastest_pin_under_binding_required_times() {
+    let lib = only(&["ha_1", "xor2_1", "inv_1", "nand2_1", "nor2_1", "and2_1"]);
+    let arcs = worst_arcs(&lib, cell("ha_1"));
+    assert!(
+        arcs.iter().map(|a| a.1).min() < arcs.iter().map(|a| a.1).max(),
+        "the pins of ha_1 do not differ in speed: {arcs:?}"
+    );
+    let model = CellLine::new(libs(), &lib, 4.0, false);
+    for late in 0..2 {
+        let (ir, m, inputs, s, co) = half();
+        let times = vec![(inputs[late], 300_000)];
+        let d = timed_arriving(&ir, m, &lib, &model, times.clone(), vec![(s, 0), (co, 0)]);
+        let at = arrivals(&d);
+        let req = vec![(s, at[0] + 1_000), (co, at[1] + 1_000)];
+        let c = timed_arriving(&ir, m, &lib, &model, times, req.clone());
+        let ha: Vec<_> = c.gates.iter().filter(|g| name(g.cell) == "ha_1").collect();
+        assert_eq!(ha.len(), 1, "{late}: {:?}", names(&c));
+        assert!(
+            late_on_fastest_pin(&lib, ha[0], inputs[late]),
+            "leaf {late}: {:?}",
+            ha[0].inputs
+        );
+        let got = arrivals(&c);
+        assert!(got[0] <= req[0].1 && got[1] <= req[1].1, "{got:?} {req:?}");
+    }
 }

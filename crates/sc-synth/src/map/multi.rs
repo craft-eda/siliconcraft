@@ -265,37 +265,46 @@ fn run_groups(
     out.into_values().collect()
 }
 
-/// The groups to use, so that each node is a root of at most one: three-leaf groups first, then
-/// by cell area, leaves, roots and cell (the order of [`groups`] breaks the remaining ties). A
-/// greedy choice in that order; it is deterministic and does not depend on the thread count.
+/// The groups to use, so that each pair of nodes has its groups and no node is a root of two
+/// pairs: three-leaf groups first, then by cell area, leaves, roots and cell (the order of
+/// [`groups`] breaks the remaining ties). A greedy choice in that order; it is deterministic and
+/// does not depend on the thread count.
 ///
 /// A pair of nodes over a leaf set has several wirings (cells, input and output negations; a
 /// full adder is its own dual, so one pair has a wiring with every input and both outputs
-/// negated). The pair takes the wiring with the fewest negated source leaves
-/// ([`Group::negated_sources`]), then the smallest area, then the order of [`groups`]. That
-/// choice is made before the pairs compete, so a pair does not lose its roots to another pair
-/// by the cost of its wiring.
+/// negated). The pair keeps the wirings with the fewest negated source leaves
+/// ([`Group::negated_sources`]), then the smallest area: every one that ties, ordered by what
+/// they say of the wiring (the phase each output carries, the negated inputs, the inputs) and
+/// not by node number. The cover chooses among them by its own cost, as the paper does. The
+/// wirings are chosen before the pairs compete, so a pair does not lose its roots to another
+/// pair by the cost of its wiring.
 ///
-/// Departures from the paper: (1) it keeps every wiring of a cut and decides in the covering,
-/// here one wiring is chosen before the cover; (2) it removes the incompatible multi-output cuts
-/// (roots that overlap without being equal), here a greedy order decides which pair keeps a
-/// node; (3) the partially dangling cuts are found by fanout (see `without_inner_pairs`).
+/// Departures from the paper: (1) it keeps every wiring of a cut, here only those that tie on
+/// negated source leaves and area; (2) it removes the incompatible multi-output cuts (roots that
+/// overlap without being equal), here a greedy order decides which pair keeps a node; (3) the
+/// partially dangling cuts are found by fanout (see `without_inner_pairs`).
 #[must_use]
 pub fn select(groups: &[Group]) -> Vec<Group> {
-    let mut best: BTreeMap<([u32; 2], [u32; 3]), &Group> = BTreeMap::new();
+    let mut best: BTreeMap<([u32; 2], [u32; 3]), Vec<&Group>> = BTreeMap::new();
     for g in groups {
         let key = ([g.roots[0].node, g.roots[1].node], g.leaves);
-        match best.get(&key) {
-            Some(b)
-                if (b.negated_sources, b.area.to_bits())
-                    <= (g.negated_sources, g.area.to_bits()) => {}
+        let cost = |g: &Group| (g.negated_sources, g.area.to_bits());
+        let entry = best.entry(key).or_default();
+        match entry.first().map(|b| cost(b).cmp(&cost(g))) {
+            Some(std::cmp::Ordering::Less) => {}
+            Some(std::cmp::Ordering::Equal) => entry.push(g),
             _ => {
-                best.insert(key, g);
+                entry.clear();
+                entry.push(g);
             }
         }
     }
-    let mut order: Vec<&Group> = best.into_values().collect();
+    let mut order: Vec<Vec<&Group>> = best.into_values().collect();
+    for ties in &mut order {
+        ties.sort_by_key(|g| wiring_key(g));
+    }
     order.sort_by(|a, b| {
+        let (a, b) = (a[0], b[0]);
         b.size
             .cmp(&a.size)
             .then(a.area.total_cmp(&b.area))
@@ -305,14 +314,28 @@ pub fn select(groups: &[Group]) -> Vec<Group> {
     });
     let mut used = BTreeSet::new();
     let mut chosen = Vec::new();
-    for g in order {
-        if g.roots.iter().any(|r| used.contains(&r.node)) {
+    for ties in order {
+        if ties[0].roots.iter().any(|r| used.contains(&r.node)) {
             continue;
         }
-        used.extend(g.roots.iter().map(|r| r.node));
-        chosen.push(g.clone());
+        used.extend(ties[0].roots.iter().map(|r| r.node));
+        chosen.extend(ties.into_iter().cloned());
     }
     chosen
+}
+
+/// The order of the wirings of one pair that tie, without the number of a root: the cell, then
+/// the phase each output pin carries, then the negated inputs and, for each input, the position
+/// of its leaf in the leaf list of the pair (a position, not a node number: the leaf list is the
+/// same for every wiring of the pair). Which root is the lower node depends on the order the
+/// nodes were made, so the roots are read by output pin.
+fn wiring_key(g: &Group) -> (LibCellId, [(u16, bool); 2], u8, [u8; 6]) {
+    let mut by_pin = [
+        (g.roots[0].pin, g.roots[0].compl),
+        (g.roots[1].pin, g.roots[1].compl),
+    ];
+    by_pin.sort_unstable();
+    (g.cell, by_pin, g.in_neg, g.perm)
 }
 
 /// What the pair search of a module found, and the memory of its cover (`cover_bytes`).

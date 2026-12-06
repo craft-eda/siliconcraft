@@ -124,7 +124,7 @@ Lowering has no arrival times and no choices, so every counter tree it makes is 
 - 4:2 compressors are not used (no cell of the usable libraries), and the final adder is the one of the table.
 - The counts are Dadda's on the array of partial products: $n^2 - 4n + 3$ full adders and $n - 1$ half adders, the count that Stelling et al. give for any wiring of the method (table 1 of [@stelling98]). On an add chain with room for the carries the full adders are the same and the half adders are fewer (one per column of the odd parity; a Dadda stage takes more). Where the carries leave the matrix (narrow sums, ragged heights) the counts differ.
 - The delays of the counters are parameters of the method (the paper: they "can have any value", fixed by the technology and the circuit). A `CounterModel` holds the time from each input pin to the sum and to the carry of a full adder and of a half adder, read from the smallest full adder and half adder cell of the library (`CounterModel::from_lib`, the arcs at the gain of the cover). The three signals of a full adder go to the pins by the least finish time, which puts the latest on the fastest pin. The counter model of the gate-level counters (`CounterModel::gates`, half units of an XOR) is for the tests.
-- The mapper binds the inputs of a full adder cell to its pins by the number of the leaf nodes, not by arrival. So `tdm::apply` makes the gates one output at a time, in the order each output is ready (the sum and the carry of a counter are separate events, each at its own time): the latest input of a counter is then the node made last, and lands on the fast pin, and a carry that is ready early never takes a later number than a sum that is ready late. `apply` refuses a plan that does not fit the inputs given or cannot be ordered.
+- The mapper wires the symmetric inputs of a full adder or half adder cell by the arrival of its leaves, the latest on the fastest pin (the delay cover, page "Technology mapping"). `tdm::apply` makes the gates in the order of the plan; the mapper binds the pins, so the order of the gate numbers does not decide which leaf is on which pin. `apply` refuses a plan that does not fit the inputs given or cannot be ordered.
 - A Wallace tree [@wallace64] with the columns ordered by arrival (`tdm::wallace`) is a row of the bench and nothing else.
 
 ### Evidence of the arrival tree
@@ -134,23 +134,23 @@ Lowering has no arrival times and no choices, so every counter tree it makes is 
 
 | bits | Dadda delay (ps) | arrival delay (ps) | delay ratio | area ratio | AIG levels (Dadda, arrival) |
 |---:|---:|---:|---:|---:|---:|
-| 8 | 3034 | 2711 | 0.894 | 0.974 | 17, 15 |
-| 16 | 4484 | 3910 | 0.872 | 0.938 | 25, 23 |
-| 24 | 5326 | 4636 | 0.870 | 0.927 | 29, 27 |
-| 32 | 6100 | 5060 | 0.829 | 0.922 | 33, 29 |
-| 53 | 6943 | 6021 | 0.867 | 0.916 | 37, 35 |
-| 64 | 7019 | 6275 | 0.894 | 0.915 | 37, 37 |
+| 8 | 2857 | 2792 | 0.977 | 1.000 | 17, 15 |
+| 16 | 4121 | 3924 | 0.952 | 1.000 | 25, 23 |
+| 24 | 4820 | 4664 | 0.968 | 1.000 | 29, 27 |
+| 32 | 5346 | 5074 | 0.949 | 1.000 | 33, 29 |
+| 53 | 6076 | 5893 | 0.970 | 1.000 | 37, 35 |
+| 64 | 6166 | 6117 | 0.992 | 1.000 | 37, 37 |
 
-  The tree is faster than Dadda at every width, in the counter model and mapped, and smaller.
+  The tree is faster than Dadda at every width, in the counter model and mapped, and of the same area.
 - Skewed arrivals, one operand late by 1 to 4 counter delays (delay and area ratio to Dadda):
 
 | case | 1 | 2 | 3 | 4 |
 |---|---|---|---|---|
-| 8 rows of 16 bits, one late | 0.809, 1.062 | 0.729, 1.034 | 0.654, 1.029 | 0.669, 1.026 |
-| 8 rows of 32 bits, one late | 0.809, 1.061 | 0.729, 1.025 | 0.654, 1.027 | 0.669, 1.026 |
+| 8 rows of 16 bits, one late | 0.820, 0.987 | 0.737, 0.987 | 0.647, 0.991 | 0.653, 1.038 |
+| 8 rows of 32 bits, one late | 0.820, 0.993 | 0.737, 0.993 | 0.647, 0.996 | 0.653, 1.055 |
 | 16 by 16 array plus a late addend | 0.943, 1.015 | 0.929, 0.994 | 0.808, 0.975 | 0.733, 0.951 |
 | 32 by 32 array plus a late addend | 0.838, 0.960 | 0.853, 0.953 | 0.781, 0.949 | 0.724, 0.942 |
-
+  The Wallace rows are 1.4 to 2.6 times slower than Dadda on the array and 1.1 to 1.2 times slower on the rows, and 3.5 to 12 percent larger than Dadda on the array.
   The Wallace rows are 1.2 to 2.3 times slower than Dadda on the array and 1.1 times slower on the rows, and between 5 percent smaller and 7 percent larger than Dadda on the array.
 - Stelling et al. [@stelling98] show that the three-greedy choice gives the lexicographically smallest carry vector of a column, that the heuristic does not always give the optimum Three Dimensional circuit of a whole multiplier and is near it in delay, and that a search finds better trees for the whole multiplier up to 40 bits. Their search and the optimal single-column sum are not built here: the tree is the heuristic.
 

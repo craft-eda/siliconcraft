@@ -37,8 +37,9 @@ use super::cost::{CostModel, Site};
 use super::cover::{Cover, CoverTiming, Relax};
 use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes, add, node_load, sinks_of, sub};
 use super::engine::cands::CellSet;
-use super::engine::objective::Objective;
-use super::engine::state::{CoverView, Covered, DELAY_VISIT, Run, Shape, State, Use};
+use super::engine::cuts::MAX_LEAVES;
+use super::engine::objective::{IDENTITY, Objective};
+use super::engine::state::{CoverView, Covered, DELAY_VISIT, Run, Shape, ShapeGroup, State, Use};
 use super::engine::{CoverInput, CoverResult, EngineStats};
 use super::objective::AreaObjective;
 use crate::codes::{SYN0411, SYN0413};
@@ -84,6 +85,144 @@ struct GroupArcs {
     dep: [bool; 6],
 }
 
+/// The input wirings of a cell with several outputs that the cover may choose from: the
+/// permutations of its inputs that leave every output function as it is.
+struct Wiring {
+    cell: LibCellId,
+    /// The number of inputs.
+    len: u8,
+    /// The wirings, identity first, then in lexicographic order: `perm[slot]` is the leaf at
+    /// that input slot.
+    perms: Vec<[u8; MAX_LEAVES]>,
+}
+
+/// The two roots of a group: local node, the phase the output carries, the output position.
+type GroupRoots = [(u32, u8, u8); 2];
+
+/// A required time that stands for none, so that the slack of an output without one orders the
+/// wirings by its arrival.
+const NO_REQUIRED: Fs = i64::MAX / 4;
+
+/// What the choice of a wiring reads of one output of a group: the arc of each input slot at the
+/// load of its root, the inputs it depends on, the fanout delay and the required time.
+#[derive(Clone, Copy, Default)]
+struct OutTimes {
+    arcs: [Fs; MAX_LEAVES],
+    dep: [bool; MAX_LEAVES],
+    fanout: Fs,
+    required: Fs,
+}
+
+/// The wiring among `perms` (the identity first) for the arrivals `leaves`: the incumbent is the
+/// identity, and a wiring replaces the best so far only when the slack of neither output is
+/// lower and the slack of one differs, so a tight output is never traded for a loose one. The
+/// slack of an output is its required time less its arrival; an output with no required time
+/// ([`FS_INF`]) has a large constant in its place, so its slack orders by arrival.
+fn pick_wiring(
+    perms: &[[u8; MAX_LEAVES]],
+    outs: &[OutTimes; 2],
+    leaves: &[Fs],
+) -> [u8; MAX_LEAVES] {
+    let slacks = |perm: &[u8; MAX_LEAVES]| -> [Fs; 2] {
+        outs.map(|o| {
+            let mut t = Fs::MIN;
+            for slot in 0..leaves.len() {
+                if o.dep[slot] {
+                    t = t.max(add(leaves[usize::from(perm[slot])], o.arcs[slot]));
+                }
+            }
+            let required = if o.required == FS_INF {
+                NO_REQUIRED
+            } else {
+                o.required
+            };
+            required.saturating_sub(add(t, o.fanout))
+        })
+    };
+    let mut best = (slacks(&IDENTITY), IDENTITY);
+    for perm in perms.iter().filter(|p| **p != IDENTITY) {
+        let s = slacks(perm);
+        if s[0] >= best.0[0] && s[1] >= best.0[1] && s != best.0 {
+            best = (s, *perm);
+        }
+    }
+    best.1
+}
+
+/// Whether every table of `outs` is unchanged by swapping variables `i` and `j`.
+fn swap_symmetric(outs: &[u64], k: usize, i: usize, j: usize) -> bool {
+    outs.iter().all(|&bits| {
+        (0..1usize << k).all(|r| {
+            let (a, b) = (r >> i & 1, r >> j & 1);
+            let s = r & !(1 << i) & !(1 << j) | b << i | a << j;
+            bits >> r & 1 == bits >> s & 1
+        })
+    })
+}
+
+/// One step of [`class_perms`]: slot `s` takes each unused leaf of its class in turn.
+fn extend_perm(
+    class: &[u8],
+    k: usize,
+    cur: &mut [u8; MAX_LEAVES],
+    used: &mut [bool; MAX_LEAVES],
+    s: usize,
+    out: &mut Vec<[u8; MAX_LEAVES]>,
+) {
+    if s == k {
+        out.push(*cur);
+        return;
+    }
+    for t in 0..k {
+        if !used[t] && class[t] == class[s] {
+            used[t] = true;
+            cur[s] = t as u8;
+            extend_perm(class, k, cur, used, s + 1, out);
+            used[t] = false;
+        }
+    }
+}
+
+/// The permutations of `0..k` that keep every slot in the class of its leaf, ascending (the
+/// identity first).
+fn class_perms(class: &[u8], k: usize) -> Vec<[u8; MAX_LEAVES]> {
+    let mut out = Vec::new();
+    let mut cur = IDENTITY;
+    extend_perm(class, k, &mut cur, &mut [false; MAX_LEAVES], 0, &mut out);
+    out
+}
+
+/// The wirings of the cells of the groups of `shape`, ascending by cell.
+fn wirings_of(shape: &Shape, lib: &MatchLib) -> Vec<Wiring> {
+    let mut out: Vec<Wiring> = Vec::new();
+    for &ShapeGroup { cell, len, .. } in &shape.groups {
+        if out.iter().any(|w| w.cell == cell) {
+            continue;
+        }
+        let Some(c) = lib.multi_cells().iter().find(|c| c.cell == cell) else {
+            continue;
+        };
+        let k = c.inputs.len();
+        if k != usize::from(len) || k > MAX_LEAVES {
+            continue;
+        }
+        let tables: Vec<u64> = c.outputs.iter().map(|o| o.bits).collect();
+        let mut class = [0u8; MAX_LEAVES];
+        for j in 0..k {
+            class[j] = (0..j)
+                .find(|&i| swap_symmetric(&tables, k, i, j))
+                .map_or(j as u8, |i| class[i]);
+        }
+        out.push(Wiring {
+            cell,
+            len,
+            perms: class_perms(&class, k),
+        });
+    }
+    out.sort_unstable_by_key(|w| w.cell);
+    out
+}
+
 /// The delay data of a module's cover, by local index: the load of each node, the arrival of
 /// each source and the pins of the cells. Made once from the state of the cover (`State::shape`).
 pub(in crate::map) struct Timing<'a> {
@@ -102,6 +241,10 @@ pub(in crate::map) struct Timing<'a> {
     src: Vec<Fs>,
     /// The arcs of the outputs of the groups, ascending by (cell, output).
     arcs: Vec<GroupArcs>,
+    /// The wirings of the cells of the groups, ascending by cell.
+    wirings: Vec<Wiring>,
+    /// The roots of the group of each (node, phase) that is a root, ascending by that pair.
+    roots: Vec<((u32, u8), GroupRoots)>,
 }
 
 /// Whether the table `bits` of `k` variables depends on variable `i`.
@@ -156,11 +299,12 @@ impl<'a> Timing<'a> {
             })
             .collect();
         let mut arcs: Vec<GroupArcs> = Vec::new();
-        for &(cell, outs, len) in &shape.groups {
+        for g in &shape.groups {
+            let (cell, len) = (g.cell, g.len);
             let Some(c) = lib.multi_cells().iter().find(|c| c.cell == cell) else {
                 continue;
             };
-            for out in outs {
+            for out in g.roots.map(|r| r.2) {
                 if arcs.iter().any(|a| a.cell == cell && a.out == out) {
                     continue;
                 }
@@ -184,6 +328,13 @@ impl<'a> Timing<'a> {
             }
         }
         arcs.sort_unstable_by_key(|a| (a.cell, a.out));
+        let wirings = wirings_of(shape, lib);
+        let mut roots: Vec<((u32, u8), GroupRoots)> = shape
+            .groups
+            .iter()
+            .flat_map(|g| g.roots.map(|r| ((r.0, r.1), g.roots)))
+            .collect();
+        roots.sort_unstable_by_key(|r| r.0);
         Timing {
             model: d.model,
             ids: shape.ids.clone(),
@@ -195,7 +346,70 @@ impl<'a> Timing<'a> {
             wire_d,
             src,
             arcs,
+            wirings,
+            roots,
         }
+    }
+
+    /// The wiring of the inputs of `cell` for the group that (`n`, `p`) is a root of, given the
+    /// arrivals `leaves` in the order of the group and the required time `req` of a (node,
+    /// phase): `perm[slot]` is the index in `leaves` of the signal on that input slot.
+    ///
+    /// Among the permutations that keep every output function, the incumbent is the identity
+    /// (the order of the group); another permutation replaces the best so far only when it is no
+    /// worse on the slack of every output of the group and better on one, in the order of
+    /// [`Wiring::perms`]. The slack of an output is its required time less its arrival over the
+    /// loaded arcs of [`Timing::group_at`] (the required time of an output with none is a large
+    /// constant, so that its slack orders by arrival). It never trades a tight output for a
+    /// loose one. The identity for a cell without symmetric inputs, an unknown cell, a (node,
+    /// phase) that is no root, or another number of leaves.
+    fn wiring(
+        &self,
+        cell: LibCellId,
+        n: usize,
+        p: usize,
+        leaves: &[Fs],
+        req: &dyn Fn(usize, usize) -> Fs,
+    ) -> [u8; MAX_LEAVES] {
+        let Ok(i) = self.wirings.binary_search_by_key(&cell, |w| w.cell) else {
+            return IDENTITY;
+        };
+        let w = &self.wirings[i];
+        if usize::from(w.len) != leaves.len() || w.perms.len() < 2 {
+            return IDENTITY;
+        }
+        let Ok(r) = self
+            .roots
+            .binary_search_by_key(&(n as u32, p as u8), |r| r.0)
+        else {
+            return IDENTITY;
+        };
+        let roots = self.roots[r].1;
+        // Per output: the arcs of its inputs at the load of its root, the fanout delay and the
+        // required time.
+        let mut outs = [OutTimes::default(); 2];
+        for (o, &(rn, rp, pos)) in outs.iter_mut().zip(&roots) {
+            let Ok(a) = self
+                .arcs
+                .binary_search_by_key(&(cell, pos), |a| (a.cell, a.out))
+            else {
+                return IDENTITY;
+            };
+            let g = &self.arcs[a];
+            let (rn, rp) = (rn as usize, usize::from(rp));
+            for slot in 0..leaves.len() {
+                o.dep[slot] = g.dep[slot];
+                if g.dep[slot] {
+                    o.arcs[slot] = self
+                        .model
+                        .arc_delay(cell, g.ins[slot], g.pin, self.load[rn][rp])
+                        .unwrap_or(0);
+                }
+            }
+            o.fanout = self.fo(rn, rp, cell);
+            o.required = req(rn, rp);
+        }
+        pick_wiring(&w.perms, &outs, leaves)
     }
 
     /// The local index of the node with raw ID `raw`.
@@ -241,7 +455,8 @@ impl<'a> Timing<'a> {
         Some(add(a, self.fo(n, p, cell)))
     }
 
-    /// The arrival of output `out` of the cell with several outputs `cell` at (`n`, `p`): the
+    /// The arrival of output `out` of the cell with several outputs `cell` at (`n`, `p`) from
+    /// the arrivals `leaves` on its input slots (already wired, see [`Timing::wiring`]): the
     /// latest over the inputs its function depends on of the leaf arrival plus the arc, plus the
     /// fanout delay of the cell. `None` when the model has no arc or no input matters.
     fn group_at(
@@ -328,6 +543,19 @@ pub(in crate::map) trait Arrivals: Send + Sync {
         p: usize,
         leaves: &[Fs],
     ) -> Option<Fs>;
+    /// The wiring of the inputs of a cell with several outputs, a root of which is (`n`, `p`),
+    /// for the arrivals `leaves` and the required times `req`: `perm[slot]` is the leaf on that
+    /// input slot. The identity by default.
+    fn wiring(
+        &self,
+        _cell: LibCellId,
+        _n: usize,
+        _p: usize,
+        _leaves: &[Fs],
+        _req: &dyn Fn(usize, usize) -> Fs,
+    ) -> [u8; MAX_LEAVES] {
+        IDENTITY
+    }
     /// The delay through the inverter that drives phase `p` of node `n`.
     fn inv_delay(&self, n: usize, p: usize) -> Option<Fs>;
     /// The delay that a cell adds at its output, whatever input the signal comes from.
@@ -373,6 +601,17 @@ impl Arrivals for Timing<'_> {
         leaves: &[Fs],
     ) -> Option<Fs> {
         Timing::group_at(self, cell, out, n, p, leaves)
+    }
+
+    fn wiring(
+        &self,
+        cell: LibCellId,
+        n: usize,
+        p: usize,
+        leaves: &[Fs],
+        req: &dyn Fn(usize, usize) -> Fs,
+    ) -> [u8; MAX_LEAVES] {
+        Timing::wiring(self, cell, n, p, leaves, req)
     }
 
     fn inv_delay(&self, n: usize, p: usize) -> Option<Fs> {
@@ -457,6 +696,8 @@ impl Required {
 
 /// What differs between the two delay objectives.
 pub(in crate::map) trait Side: Sync {
+    /// The required time of phase `p` of node `n` that the pass holds, [`FS_INF`] for none.
+    fn required(&self, n: usize, p: usize) -> Fs;
     /// Whether `a` is strictly better than `b`.
     fn better(&self, a: &Arrival, b: &Arrival) -> bool;
     /// Whether arrival `at` is too late for phase `p` of node `n`, a logic node.
@@ -472,6 +713,10 @@ pub(in crate::map) trait Side: Sync {
 pub(in crate::map) struct First;
 
 impl Side for First {
+    fn required(&self, _: usize, _: usize) -> Fs {
+        FS_INF
+    }
+
     fn better(&self, a: &Arrival, b: &Arrival) -> bool {
         a.at < b.at || (a.at == b.at && a.flow < b.flow)
     }
@@ -523,6 +768,10 @@ fn fits_swap(mark: Fs, own: Fs, d: Fs, other: Fs) -> bool {
 pub(in crate::map) struct Under<'r>(&'r Required);
 
 impl Side for Under<'_> {
+    fn required(&self, n: usize, p: usize) -> Fs {
+        self.0.req(n, p)
+    }
+
     fn better(&self, a: &Arrival, b: &Arrival) -> bool {
         a.flow < b.flow
     }
@@ -586,6 +835,17 @@ impl<T: Arrivals, C: CostModel + ?Sized, S: Side> Delay<'_, T, C, S> {
         } else {
             v
         }
+    }
+
+    /// The arrivals `leaves` of a group, on the input slots of the wiring that [`Objective::wiring`]
+    /// gives (the same function that the required-time walk and the netlist read).
+    fn wired(&self, cell: LibCellId, at: Site<'_>, leaves: &[Fs]) -> [Fs; MAX_LEAVES] {
+        let perm = Objective::wiring(self, cell, at, leaves);
+        let mut out = [0; MAX_LEAVES];
+        for (slot, o) in out.iter_mut().enumerate().take(leaves.len()) {
+            *o = leaves[usize::from(perm[slot])];
+        }
+        out
     }
 
     fn nothing() -> Arrival {
@@ -686,7 +946,9 @@ impl<T: Arrivals, C: CostModel + ?Sized, S: Side> Objective for Delay<'_, T, C, 
         let tm = self.timing();
         let n = tm.idx(at.node);
         let ats = Self::ats(leaves);
-        let Some(a) = tm.group_at(cell, out, n, usize::from(at.phase), &ats[..leaves.len()]) else {
+        let wired = self.wired(cell, at, &ats[..leaves.len()]);
+        let Some(a) = tm.group_at(cell, out, n, usize::from(at.phase), &wired[..leaves.len()])
+        else {
             return Self::nothing();
         };
         let flows = Self::flows(leaves);
@@ -730,8 +992,26 @@ impl<T: Arrivals, C: CostModel + ?Sized, S: Side> Objective for Delay<'_, T, C, 
 
     fn mark_group(&self, cell: LibCellId, out: usize, at: Site<'_>, leaves: &[Fs]) -> Fs {
         let tm = self.timing();
-        tm.group_at(cell, out, tm.idx(at.node), usize::from(at.phase), leaves)
-            .unwrap_or(NO_MARK)
+        let wired = self.wired(cell, at, leaves);
+        tm.group_at(
+            cell,
+            out,
+            tm.idx(at.node),
+            usize::from(at.phase),
+            &wired[..leaves.len()],
+        )
+        .unwrap_or(NO_MARK)
+    }
+
+    fn wiring(&self, cell: LibCellId, at: Site<'_>, leaves: &[Fs]) -> [u8; MAX_LEAVES] {
+        let tm = self.timing();
+        tm.wiring(
+            cell,
+            tm.idx(at.node),
+            usize::from(at.phase),
+            leaves,
+            &|n, p| self.side.required(n, p),
+        )
     }
 
     fn mark_inverted(&self, other: Fs, at: Site<'_>) -> Fs {
@@ -766,10 +1046,17 @@ impl<T: Arrivals, C: CostModel + ?Sized, S: Side> Objective for Delay<'_, T, C, 
 /// chosen cover in reverse visit order, `req(leaf) = min over users of (req(user) - delay)`, the
 /// inverter phase of a node before the phase it reads. The second table leaves out what comes
 /// through an inverter on a phase.
+///
+/// A group sends the required time of each root to its leaves through the arcs of the pins the
+/// wiring puts them on: the wiring of `Objective::wiring`, from the marks `marks` of the leaves
+/// and the required times `held` that the forward pass held (`Required`, the one the marks and the
+/// netlist read).
 fn required_times<O: Objective, T: Arrivals>(
     view: &CoverView<'_, '_, O>,
     tm: &T,
     required: &[(Lit, Fs)],
+    marks: &[[Fs; 2]],
+    held: &dyn Fn(usize, usize) -> Fs,
 ) -> (Vec<[Fs; 2]>, Vec<[Fs; 2]>) {
     let mut req = vec![[FS_INF; 2]; view.len()];
     let mut own = req.clone();
@@ -804,7 +1091,14 @@ fn required_times<O: Objective, T: Arrivals>(
                     }
                 }
                 Use::Group { cell, out, ins } => {
-                    for (slot, &(x, q)) in ins.as_slice().iter().enumerate() {
+                    let ins = ins.as_slice();
+                    let mut leaf_marks = [NO_MARK; MAX_LEAVES];
+                    for (m, &(x, q)) in leaf_marks.iter_mut().zip(ins) {
+                        *m = marks[x][q];
+                    }
+                    let perm = tm.wiring(cell, n, p, &leaf_marks[..ins.len()], held);
+                    for (slot, &leaf) in perm[..ins.len()].iter().enumerate() {
+                        let (x, q) = ins[usize::from(leaf)];
                         let Some((fo, d)) = tm.group_back(cell, out, n, p, slot) else {
                             continue;
                         };
@@ -987,7 +1281,7 @@ where
     );
     let mut worst = vec![worst_of(&st, &marks, demands)];
     let req = Required::new(shape.ids.len());
-    let (r, own) = required_times(&st.view(&led), tm, &required);
+    let (r, own) = required_times(&st.view(&led), tm, &required, &marks, &|_, _| FS_INF);
     req.store(&r, &own);
     let under: UnderRequired<'_, '_, T, C> = Delay {
         area,
@@ -1008,7 +1302,7 @@ where
     )?;
     worst.push(worst_of(&st, &marks, demands));
     for i in 0..exact {
-        let (r, own) = required_times(&st.view(&led), tm, &required);
+        let (r, own) = required_times(&st.view(&led), tm, &required, &marks, &|n, p| req.req(n, p));
         req.store(&r, &own);
         st.exact_marked(&mut led, &mut marks);
         passes.push(st.objective(&led));
@@ -1022,7 +1316,7 @@ where
         )?;
         worst.push(worst_of(&st, &marks, demands));
     }
-    let (gates, wires, flop_qn) = st.emit(&led);
+    let (gates, wires, flop_qn) = st.emit_marked(&led, &marks);
     let arrival = demands
         .iter()
         .map(|x| (*x, shown(st.mark_at(&marks, *x))))
@@ -1071,6 +1365,55 @@ fn worst_of<O: Objective<Mark = Fs>>(st: &State<'_, O>, marks: &[[Fs; 2]], deman
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two inputs and two outputs with the arcs `sum` and `carry` of the two input slots.
+    fn two_outputs(sum: [Fs; 2], carry: [Fs; 2], r_sum: Fs, r_carry: Fs) -> [OutTimes; 2] {
+        let out = |a: [Fs; 2], required| {
+            let mut o = OutTimes {
+                required,
+                ..OutTimes::default()
+            };
+            o.arcs[..2].copy_from_slice(&a);
+            o.dep[..2].copy_from_slice(&[true, true]);
+            o
+        };
+        [out(sum, r_sum), out(carry, r_carry)]
+    }
+
+    const SWAP: [u8; MAX_LEAVES] = [1, 0, 2, 3, 4, 5];
+
+    /// Arcs 45 and 50 to the sum, 45 and 40 to the carry, leaves arriving at 0 and 50: the
+    /// identity gives sum 100 and carry 90, the swap 95 and 95.
+    fn trade(r_sum: Fs, r_carry: Fs) -> [OutTimes; 2] {
+        two_outputs([45, 50], [45, 40], r_sum, r_carry)
+    }
+
+    #[test]
+    fn a_wiring_that_loosens_a_tight_output_is_not_taken_for_an_earlier_later_output() {
+        let perms = [IDENTITY, SWAP];
+        // The carry is held to 90 and meets it with the identity (slack 0); the swap makes it
+        // 95 (slack -5). The later output is earlier with the swap: only the slack decides.
+        assert_eq!(pick_wiring(&perms, &trade(100, 90), &[0, 50]), IDENTITY);
+        // Neither output has a required time: nothing dominates, the incumbent stays.
+        assert_eq!(
+            pick_wiring(&perms, &trade(FS_INF, FS_INF), &[0, 50]),
+            IDENTITY
+        );
+    }
+
+    #[test]
+    fn a_wiring_that_is_no_worse_on_every_output_replaces_the_incumbent() {
+        let perms = [IDENTITY, SWAP];
+        // Arcs 50 and 45 to both outputs, leaves at 10 and 0: the identity arrives at 60, the
+        // swap at 55, on both outputs.
+        let outs = two_outputs([50, 45], [50, 45], 100, 100);
+        assert_eq!(pick_wiring(&perms, &outs, &[10, 0]), SWAP);
+        // The same with no required time on one output (its slack orders by arrival).
+        let outs = two_outputs([50, 45], [50, 45], FS_INF, 100);
+        assert_eq!(pick_wiring(&perms, &outs, &[10, 0]), SWAP);
+        // The leaves the other way round: the identity is the earlier and stays.
+        assert_eq!(pick_wiring(&perms, &outs, &[0, 10]), IDENTITY);
+    }
 
     #[test]
     fn an_infinite_arrival_fits_an_infinite_required_time_only() {

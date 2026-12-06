@@ -454,3 +454,91 @@ fn a_latent_group_that_loses_leaves_the_cover_as_it_was() {
     );
     check(&ir, m, &on);
 }
+
+/// A full adder over three gate nodes, the sum node made before the carry node or after it. The
+/// leaves are AND gates of two inputs each (`nor` false: the cheap phase is the complement, a
+/// NAND) or ANDs of two complemented inputs (`nor` true: the cheap phase is the node, a NOR).
+/// The outputs are read in the phase that the cheaper wiring does not give for free: complemented
+/// after the AND leaves, plain after the NOR leaves.
+fn adder_over_gates(carry_first: bool, nor: bool) -> (BitIr, BModuleId) {
+    let (mut ir, m, i) = inputs(6);
+    let g: Vec<Lit> = (0..3)
+        .map(|k| {
+            let (a, b) = (i[2 * k], i[2 * k + 1]);
+            if nor {
+                ir.and(m, a.not(), b.not(), None).unwrap()
+            } else {
+                ir.and(m, a, b, None).unwrap()
+            }
+        })
+        .collect();
+    let (s, c) = if carry_first {
+        let c = maj(&mut ir, m, g[0], g[1], g[2]);
+        (xor3(&mut ir, m, g[0], g[1], g[2]), c)
+    } else {
+        let s = xor3(&mut ir, m, g[0], g[1], g[2]);
+        (s, maj(&mut ir, m, g[0], g[1], g[2]))
+    };
+    let (s, c) = if nor { (s, c) } else { (s.not(), c.not()) };
+    ir.add_output(m, "s", 0, s).unwrap();
+    ir.add_output(m, "c", 0, c).unwrap();
+    (ir, m)
+}
+
+/// The inputs of the full adder cell of the cover of `adder_over_gates`: whether each is the
+/// complement of its gate.
+fn adder_inputs(carry_first: bool, nor: bool) -> Vec<bool> {
+    let (ir, m) = adder_over_gates(carry_first, nor);
+    let (cover, groups) = cover_of(&ir, m, true);
+    assert!(
+        groups.iter().any(|g| g.size == 3),
+        "carry first {carry_first}, nor {nor}: {groups:?}"
+    );
+    let fa: Vec<_> = cover
+        .gates
+        .iter()
+        .filter(|g| name(g.cell).starts_with("fa_"))
+        .collect();
+    assert_eq!(fa.len(), 1, "carry first {carry_first}, nor {nor}");
+    fa[0].inputs.iter().map(|l| l.is_compl()).collect()
+}
+
+#[test]
+fn the_cover_takes_the_wiring_of_a_full_adder_that_reads_its_leaves_in_the_cheap_phase() {
+    for carry_first in [false, true] {
+        // A NAND is cheaper than an AND: the wiring with the inputs negated, which then gives
+        // the complemented outputs the outputs read.
+        assert_eq!(adder_inputs(carry_first, false), [true; 3], "AND leaves");
+        // A NOR is cheaper than an OR: the plain wiring.
+        assert_eq!(adder_inputs(carry_first, true), [false; 3], "NOR leaves");
+    }
+}
+
+#[test]
+fn both_duals_of_a_full_adder_are_alternatives_of_the_cover() {
+    let (ir, m) = adder_over_gates(false, false);
+    let (_, groups) = cover_of(&ir, m, true);
+    let fa: Vec<&Group> = groups.iter().filter(|g| g.size == 3).collect();
+    let neg: BTreeSet<u8> = fa.iter().map(|g| g.in_neg.count_ones() as u8).collect();
+    assert_eq!(fa.len(), 2, "{fa:?}");
+    assert_eq!(neg, BTreeSet::from([0, 3]));
+}
+
+#[test]
+fn the_alternatives_of_a_full_adder_do_not_depend_on_the_order_the_nodes_were_made() {
+    for nor in [false, true] {
+        let mut lists = Vec::new();
+        for carry_first in [false, true] {
+            let (ir, m) = adder_over_gates(carry_first, nor);
+            let (_, groups) = cover_of(&ir, m, true);
+            lists.push(
+                groups
+                    .iter()
+                    .filter(|g| g.size == 3)
+                    .map(|g| g.in_neg)
+                    .collect::<Vec<_>>(),
+            );
+        }
+        assert_eq!(lists[0], lists[1], "nor {nor}");
+    }
+}

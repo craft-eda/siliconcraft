@@ -574,11 +574,8 @@ pub enum ApplyError<E> {
 /// The literals of every signal of `plan`, given those of its inputs (column-major) and `make`,
 /// which builds one output of one counter from the literals of its inputs.
 ///
-/// The outputs are made in the order they are ready, each by its own time: the sum and the carry
-/// of a counter are separate events, so a carry that is ready early gets a node number below a sum
-/// that is ready late. The mapper binds the inputs of a full adder cell to its pins by node
-/// number, so the latest input of a counter is then the node made last, on the fast pin. Ties
-/// keep the order of the plan.
+/// The counters are made in the order of the plan, each as soon as its inputs are made, the sum
+/// before the carry. The mapper binds the pins of a full adder cell, so the order decides no pin.
 ///
 /// # Errors
 /// [`ApplyError::Inputs`] when `inputs` are not the inputs of the plan, [`ApplyError::Stuck`]
@@ -610,33 +607,25 @@ pub fn apply<E>(
             }
         }
     }
-    let mut ready: BinaryHeap<Reverse<(u64, usize, bool)>> = BinaryHeap::new();
-    let release = |ready: &mut BinaryHeap<Reverse<(u64, usize, bool)>>, k: usize| {
-        let c = &plan.counters[k];
-        ready.push(Reverse((plan.arrival[c.sum as usize], k, false)));
-        ready.push(Reverse((plan.arrival[c.carry as usize], k, true)));
-    };
-    for (k, p) in pending.iter().enumerate() {
-        if *p == 0 {
-            release(&mut ready, k);
-        }
-    }
+    let mut ready: BinaryHeap<Reverse<usize>> = pending
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p == 0)
+        .map(|(k, _)| Reverse(k))
+        .collect();
     let mut emitted = 0;
-    while let Some(Reverse((_, k, carry))) = ready.pop() {
+    while let Some(Reverse(k)) = ready.pop() {
         let c = &plan.counters[k];
         let at = |i: usize| lits[c.ins[i] as usize];
         let ins = [at(0), at(1), if c.half { Lit::FALSE } else { at(2) }];
-        let (which, sig) = if carry {
-            (CounterOut::Carry, c.carry)
-        } else {
-            (CounterOut::Sum, c.sum)
-        };
-        lits[sig as usize] = make(c.half, ins, which).map_err(ApplyError::Make)?;
-        emitted += 1;
-        for r in &readers[sig as usize] {
-            pending[*r] -= 1;
-            if pending[*r] == 0 {
-                release(&mut ready, *r);
+        for (which, sig) in [(CounterOut::Sum, c.sum), (CounterOut::Carry, c.carry)] {
+            lits[sig as usize] = make(c.half, ins, which).map_err(ApplyError::Make)?;
+            emitted += 1;
+            for r in &readers[sig as usize] {
+                pending[*r] -= 1;
+                if pending[*r] == 0 {
+                    ready.push(Reverse(*r));
+                }
             }
         }
     }
@@ -748,23 +737,6 @@ mod tests {
         assert_eq!(m.fa[0], [30, 20]);
         assert_eq!(m.fa[2], [10, 9]);
         assert_eq!(m.ha[0], [9, 3]);
-    }
-
-    /// A counter makes its outputs at their own times: a carry that is ready before the sum gets
-    /// the lower node, so the mapper, which binds pins by node number, sees the earlier signal
-    /// first. Mutation: emission by the sum arrival only makes the sum first.
-    #[test]
-    fn a_fast_carry_is_made_before_a_slow_sum() {
-        let model = CounterModel::from_cells([[20, 5]; 3], [[20, 5]; 2]);
-        let p = plan(&[vec![0, 0, 0]], &model, TdmFault::None);
-        let mut order = Vec::new();
-        let lits = apply(&p, &[Lit::TRUE; 3], |_, _, out| {
-            order.push(out);
-            Ok::<_, ()>(Lit::TRUE)
-        })
-        .unwrap();
-        assert_eq!(order, [CounterOut::Carry, CounterOut::Sum]);
-        assert_eq!(lits.len(), p.arrival.len());
     }
 
     /// The literals of a wrong number of inputs are refused, with both numbers.
