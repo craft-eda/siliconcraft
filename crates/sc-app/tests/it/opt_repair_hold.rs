@@ -1,4 +1,4 @@
-//! `opt.repair_timing` with `mode = "hold"` on placed sky130 netlists (needs `SC_SKY130_HD`): a
+//! The phase `hold` of `optimize` on placed sky130 netlists (needs `SC_SKY130_HD`): a
 //! hold violation fixed by delay buffers with setup unchanged, a round that would break a setup
 //! endpoint undone, the limits of slew and capacitance, the removal of a surplus hold buffer,
 //! the mark that keeps `opt.repair_design` and `remove_buffers` from taking hold buffers out,
@@ -110,9 +110,10 @@ thread_local! {
 }
 
 fn hold(reg: &sc_app::Registry, c: &mut Ctx, threads: usize, params: Value) -> Value {
-    let out = sc_kernel::run_at(threads, || call(reg, c, "opt.repair_timing", params))
+    let out = sc_kernel::run_at(threads, || call(reg, c, "optimize", params))
         .unwrap()
         .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
+    let out = out["phases"][0]["hold"].clone();
     let ds: Vec<(String, String)> = emitted(c)
         .iter()
         .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
@@ -151,7 +152,7 @@ fn origin_count(c: &Ctx, o: InstOrigin) -> usize {
 fn a_hold_violation_is_fixed_by_buffers_and_setup_stays_met() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), &design(2), &sdc(10.0, 0.1, -0.3, ""));
-    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    let out = hold(&reg, &mut c, 1, json!({"phases": ["hold"]}));
     assert!(f(&out["start"]["hold_wns_ps"]) < -50.0, "{out}");
     assert!(f(&out["end"]["hold_wns_ps"]) >= 0.0, "{out}");
     assert_eq!(out["end"]["hold_tns_ps"], 0.0, "{out}");
@@ -191,7 +192,7 @@ fn an_endpoint_whose_setup_slack_cannot_pay_for_a_buffer_gets_no_move() {
     // Setup slack of the flops: 1.0 - 0.8 - the path, a few ps; hold violation of 300 ps.
     let (reg, mut c) = start(dir.path(), &design(2), &sdc(1.0, 0.8, -0.3, ""));
     let before = text(&c.db.snapshot().design);
-    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    let out = hold(&reg, &mut c, 1, json!({"phases": ["hold"]}));
     let cs = codes();
     assert_eq!(out["kept_rounds"], 0, "{out}");
     assert_eq!(out["hold"]["buffers_inserted"], 0, "{out}");
@@ -221,7 +222,7 @@ fn endpoints_that_can_pay_are_fixed_while_those_that_cannot_are_left() {
              set_input_delay -min -0.3 -clock clk [get_ports b]\n\
              set_output_delay 0.1 -clock clk [get_ports z]\n";
     let (reg, mut c) = start(dir.path(), &v, s);
-    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    let out = hold(&reg, &mut c, 1, json!({"phases": ["hold"]}));
     assert_eq!(out["hold"]["buffers_inserted"], 2, "{out}");
     assert!(out["hold"]["setup_blocked"].as_u64().unwrap() >= 1, "{out}");
     assert!(out["rounds"][0]["kept"] == true, "{out}");
@@ -256,7 +257,7 @@ fn a_surplus_hold_buffer_is_taken_out() {
         t.set_inst_origin(h, InstOrigin::Hold).unwrap();
         let _ = t.commit("mark");
     }
-    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    let out = hold(&reg, &mut c, 1, json!({"phases": ["hold"]}));
     assert_eq!(out["stop"], "clean", "{out}");
     assert_eq!(out["hold"]["buffers_removed"], 1, "{out}");
     assert_eq!(out["hold"]["removed"], json!(["h"]), "{out}");
@@ -287,7 +288,7 @@ fn a_hold_buffer_that_is_needed_stays() {
     let mut t = c.db.begin();
     t.set_inst_origin(h, InstOrigin::Hold).unwrap();
     let _ = t.commit("mark");
-    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    let out = hold(&reg, &mut c, 1, json!({"phases": ["hold"]}));
     assert_eq!(out["hold"]["buffers_removed"], 0, "{out}");
     assert!(f(&out["start"]["hold_wns_ps"]) >= 0.0, "{out}");
     assert!(f(&out["start"]["hold_wns_ps"]) < 100.0, "{out}");
@@ -300,7 +301,7 @@ fn a_hold_buffer_that_is_needed_stays() {
 fn design_rule_steps_leave_hold_buffers_in_place() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), &design(2), &sdc(10.0, 0.1, -0.3, ""));
-    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    let out = hold(&reg, &mut c, 1, json!({"phases": ["hold"]}));
     let n = out["hold"]["buffers_inserted"].as_u64().unwrap() as usize;
     assert!(n >= 1, "{out}");
     let names: Vec<String> = out["hold"]["inserted"]
@@ -351,7 +352,7 @@ fn a_buffer_that_breaks_a_slew_or_capacitance_limit_is_not_taken() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (reg, mut c) = start(dir.path(), &design(2), &sdc(10.0, 0.1, -0.3, limit));
-        let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+        let out = hold(&reg, &mut c, 1, json!({"phases": ["hold"]}));
         let cs = codes();
         assert_eq!(out["hold"]["buffers_inserted"], 0, "{limit}: {out}");
         assert!(cs.contains(&"OPT0063".to_owned()), "{limit}: {cs:?}");
@@ -359,7 +360,7 @@ fn a_buffer_that_breaks_a_slew_or_capacitance_limit_is_not_taken() {
     }
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), &design(2), &sdc(10.0, 0.1, -0.3, ""));
-    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    let out = hold(&reg, &mut c, 1, json!({"phases": ["hold"]}));
     assert!(
         out["hold"]["buffers_inserted"].as_u64().unwrap() >= 1,
         "{out}"
@@ -375,7 +376,7 @@ fn the_buffers_are_placed_with_legalize_changed() {
         &reg,
         &mut c,
         1,
-        json!({"mode": "hold", "legalize_changed": true}),
+        json!({"phases": ["hold"], "legalize_changed": true}),
     );
     assert!(
         out["hold"]["buffers_inserted"].as_u64().unwrap() >= 1,
@@ -397,8 +398,8 @@ fn zero_rounds_is_an_error() {
     let e = call(
         &reg,
         &mut c,
-        "opt.repair_timing",
-        json!({"mode": "hold", "max_rounds": 0}),
+        "optimize",
+        json!({"phases": ["hold"], "hold_max_rounds": 0}),
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0067");
@@ -422,7 +423,7 @@ fn run_at(
         &reg,
         &mut c,
         threads,
-        json!({"mode": "hold", "legalize_changed": true}),
+        json!({"phases": ["hold"], "legalize_changed": true}),
     );
     let cs = codes();
     (out, cs, text(&c.db.snapshot().design))
@@ -449,7 +450,7 @@ fn net_of(d: &Design, name: &str, pin: &str) -> Option<sc_core::id::NetId> {
 fn the_inserted_list_pairs_each_buffer_with_its_pins() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), &design(6), &sdc(10.0, 0.1, -0.3, ""));
-    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    let out = hold(&reg, &mut c, 1, json!({"phases": ["hold"]}));
     let list = out["hold"]["inserted"].as_array().unwrap();
     assert_eq!(list.len(), 6, "{out}");
     let snap = c.db.snapshot();
@@ -487,7 +488,7 @@ fn a_deficit_beyond_one_cell_takes_rounds_and_sizes_the_buffer_of_the_command() 
             "*lpflow*".to_owned(),
         ]),
     );
-    let out = hold(&reg, &mut c, 1, json!({"mode": "hold", "max_rounds": 12}));
+    let out = hold(&reg, &mut c, 1, json!({"phases": ["hold"], "hold_max_rounds": 12}));
     let rounds = out["rounds"].as_array().unwrap();
     assert!(rounds.len() >= 2, "{out}");
     assert!(
@@ -523,7 +524,7 @@ fn the_ripple_knob_decides_whether_a_tiny_shift_of_a_sibling_undoes_the_round() 
         if let Some(r) = ripple {
             knob(&mut c, "opt.repair_timing.ripple_ps", KnobValue::Float(r));
         }
-        let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+        let out = hold(&reg, &mut c, 1, json!({"phases": ["hold"]}));
         (out, codes())
     };
     let (kept, _) = run_with(None);
@@ -547,8 +548,8 @@ fn a_negative_ripple_is_an_error() {
         "opt.repair_timing.ripple_ps",
         KnobValue::Float(-0.1),
     );
-    // Only the hold mode reads the ripple.
-    let e = call(&reg, &mut c, "opt.repair_timing", json!({"mode": "hold"})).unwrap_err();
+    // Only the phase `hold` reads the ripple.
+    let e = call(&reg, &mut c, "optimize", json!({"phases": ["hold"]})).unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0070");
 }
 
@@ -560,7 +561,7 @@ fn removing_a_buffer_on_a_role_net_dissolves_the_region_with_a_note() {
     use sc_db::{ArithKind, ArithRecord, Role};
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), &design(2), &sdc(10.0, 0.1, -0.3, ""));
-    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    let out = hold(&reg, &mut c, 1, json!({"phases": ["hold"]}));
     let names: Vec<String> = out["hold"]["inserted"]
         .as_array()
         .unwrap()

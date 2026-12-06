@@ -1,6 +1,6 @@
 //! The pass `repair_hold` on a netlist, on the contract of `sc-pass`: the body of `rounds.rs`
 //! on the database and the environment of the runner, so `pass.run` on a netlist text, the
-//! command `opt.repair_timing` and the tests call the same code.
+//! phase `hold` of `optimize` and the tests call the same code.
 
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;

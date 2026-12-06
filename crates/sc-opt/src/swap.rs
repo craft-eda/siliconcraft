@@ -1,7 +1,7 @@
 //! The swap of two input pins of one cell: pins of the same logic function trade their nets.
 //!
 //! [`commutative`] is the one rule for both sides of the edit: the candidate generator of
-//! `opt.repair_timing` asks it before it proposes a swap, and the independent check of an edit
+//! the phase `setup` of `optimize` asks it before it proposes a swap, and the independent check of an edit
 //! ([`mod@crate::verify`]) asks it again, from the operation log, before it accepts the two moved
 //! pins as a swap.
 

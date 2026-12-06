@@ -50,7 +50,7 @@ The core reserves the names of its own functions, which a front end binds beside
 
 ### Step paths
 
-Each call is a step whose path is unique in the run. The path is the names of the user procedures the call is in (outermost first, as the front end reports them), then the command: `repair.opt.repair_timing`. A path that is taken gets `_2`, `_3`, ... on its last segment, the first that is free: `repair.opt.repair_timing_2`.
+Each call is a step whose path is unique in the run. The path is the names of the user procedures the call is in (outermost first, as the front end reports them), then the command: `repair.optimize`. A path that is taken gets `_2`, `_3`, ... on its last segment, the first that is free: `repair.opt.repair_timing_2`.
 
 `label` on any call replaces the command in the path: a call with `label place` in procedure `flow` is the step `flow.place`. The core adds `label` to every entry of the call table, and the registry refuses a command that declares a parameter `label` (`APP0036`). Flows whose numbers are tracked over time set `label` on every call.
 

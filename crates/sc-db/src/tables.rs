@@ -46,7 +46,7 @@ pub enum InstOrigin {
     /// Inserted by a design-rule repair step (the stage `buffer`, `opt.repair_design`), which may take
     /// it out again.
     Repair,
-    /// Inserted by the hold repair (`opt.repair_timing` with `mode = "hold"`). The design-rule
+    /// Inserted by the hold repair (the phase `hold` of `optimize`). The design-rule
     /// steps never take it out; the hold repair may.
     Hold,
 }

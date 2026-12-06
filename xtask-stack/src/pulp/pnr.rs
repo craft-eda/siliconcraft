@@ -399,7 +399,7 @@ const LAST_REPAIR_MARGIN: f64 = 5.0;
 /// after the repair of the first placement (`timing_gp`, ideal clocks), after the repair of the
 /// legal placement (`timing_legal`, ideal clocks) and after the clock tree (`timing_cts`,
 /// propagated clocks, a kit with clock tree data only), and the hold repair
-/// (`opt.repair_timing` with `mode = "hold"`, `timing_hold`, clock tree data only; it follows
+/// (`optimize` with the phase `hold`, `timing_hold`, clock tree data only; it follows
 /// `timing_cts`). Each moves the cells it resizes onto free sites
 /// (`legalize_changed`), so the clock tree record that `cts.report` needs stays. A run takes
 /// any subset (`--timing-steps`).
@@ -415,7 +415,7 @@ const SETUP_COMMAND: &str = "optimize";
 /// The command a timing step of the flow runs, `""` for any other step: what the printed output
 /// of the step is read by (`step_output_of`).
 fn command_of_step(step: &str) -> &'static str {
-    if SETUP_STEPS.contains(&step) || OPTIMIZE_PHASE_STEPS.contains(&step) {
+    if SETUP_STEPS.contains(&step) || OPTIMIZE_PHASE_STEPS.contains(&step) || step == "timing_hold" {
         SETUP_COMMAND
     } else {
         ""
@@ -428,8 +428,8 @@ const OPTIMIZE_PHASE_STEPS: [&str; 4] = ["unbuffer", "trees", "rebuffer_coarse",
 /// The steps that run the phase `setup` of `optimize`.
 const SETUP_STEPS: [&str; 3] = ["timing_gp", "timing_legal", "timing_cts"];
 
-/// The command of the hold repair step.
-const HOLD_COMMAND: &str = "opt.repair_timing";
+/// The command of the hold repair step: `optimize` with the one phase `hold`.
+const HOLD_COMMAND: &str = "optimize";
 
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
 /// check of their result see the same wires, and so do the timing weights of legalisation and
@@ -2392,8 +2392,8 @@ fn back_steps_with(
                 serde_json::json!({"method": "assign", "anchor": "net", "section_slots": 200})
             }
             // The legalisation of the flow follows the repair of the first placement right after.
-            "opt.repair_timing" if path == "timing_hold" => {
-                serde_json::json!({"mode": "hold", "legalize_changed": true})
+            "optimize" if path == "timing_hold" => {
+                serde_json::json!({"stage": "post_cts", "phases": ["hold"], "legalize_changed": true})
             }
             // The passes `buffer_trees` and `remove_buffers`, each as the one phase of `optimize`.
             "optimize" if path == "trees" => {
@@ -6217,35 +6217,29 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name}: {text}"));
             assert_eq!(
                 s["command"].as_str(),
-                Some(if name == "timing_hold" {
-                    "opt.repair_timing"
+                Some("optimize"),
+                "{name}"
+            );
+            assert_eq!(
+                s["params"]["phases"].as_array().map(Vec::len),
+                Some(1),
+                "{name}"
+            );
+            assert_eq!(
+                s["params"]["phases"][0].as_str(),
+                Some(if name == "timing_hold" { "hold" } else { "setup" }),
+                "{name}"
+            );
+            assert_eq!(
+                s["params"]["stage"].as_str(),
+                Some(if matches!(name, "timing_cts" | "timing_hold") {
+                    "post_cts"
                 } else {
-                    "optimize"
+                    "placed"
                 }),
                 "{name}"
             );
-            if name != "timing_hold" {
-                assert_eq!(
-                    s["params"]["phases"].as_array().map(Vec::len),
-                    Some(1),
-                    "{name}"
-                );
-                assert_eq!(s["params"]["phases"][0].as_str(), Some("setup"), "{name}");
-                assert_eq!(
-                    s["params"]["stage"].as_str(),
-                    Some(if name == "timing_cts" {
-                        "post_cts"
-                    } else {
-                        "placed"
-                    }),
-                    "{name}"
-                );
-            }
-            assert_eq!(
-                s["params"].get("mode").and_then(toml::Value::as_str),
-                (name == "timing_hold").then_some("hold"),
-                "{name}"
-            );
+            assert!(s["params"].get("mode").is_none(), "{name}");
             // The legalisation of the flow follows `timing_gp` right after.
             assert_eq!(
                 s["params"]["legalize_changed"].as_bool(),
@@ -8564,6 +8558,7 @@ mod tests {
             "timing_gp",
             "timing_legal",
             "timing_cts",
+            "timing_hold",
             "trees",
             "unbuffer",
             "rebuffer_coarse",

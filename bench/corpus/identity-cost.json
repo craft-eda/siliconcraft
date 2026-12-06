@@ -25,7 +25,7 @@
     "commit": "9f5bcd6801450010bff2a0bb7197bc1b87af4e90",
     "rows": [
       {
-        "point": "opt.repair_timing",
+        "point": "optimize",
         "krate": "sc-app",
         "build_s": 57.808802533,
         "test_build_s": 72.368290817,

@@ -1,4 +1,4 @@
-//! `opt.repair_timing` on placed sky130 netlists (needs `SC_SKY130_HD`): the worst slack
+//! The phases `setup` and `hold` of `optimize` on placed sky130 netlists (needs `SC_SKY130_HD`): the worst slack
 //! improves by resizing the weak driver of a loaded net, a pin swap and a split are made where
 //! they win, clock stages are never resized, each round is judged on the best state of the step
 //! (kept, stayed on or taken back), and the result is the same at 1, 8 and 16 threads.
@@ -162,30 +162,36 @@ fn text(d: &Design) -> std::collections::BTreeMap<String, Vec<String>> {
     )
 }
 
-/// The command of a run: the hold repair is `opt.repair_timing` (`mode` given), the setup
-/// repair is the phase `setup` of `optimize`, whose report is the output.
-fn command_of(params: &Value) -> &'static str {
+/// The command of a run: both repairs are `optimize` with one phase, `setup` or (`mode` given,
+/// only `hold`) `hold`.
+fn command_of(_params: &Value) -> &'static str {
+    "optimize"
+}
+
+/// The phase a run asks for: `hold` when `mode` is given.
+fn phase_of(params: &Value) -> &'static str {
     if params.get("mode").is_some() {
-        "opt.repair_timing"
+        "hold"
     } else {
-        "optimize"
+        "setup"
     }
 }
 
 fn run(reg: &sc_app::Registry, c: &mut Ctx, threads: usize, params: Value) -> Value {
     let command = command_of(&params);
+    let phase = phase_of(&params);
     let mut params = params;
-    if command == "optimize" {
-        params["phases"] = json!(["setup"]);
+    if let Some(o) = params.as_object_mut() {
+        o.remove("mode");
+        if let Some(m) = o.remove("max_rounds") {
+            o.insert("hold_max_rounds".into(), m);
+        }
     }
+    params["phases"] = json!([phase]);
     let out = sc_kernel::run_at(threads, || call(reg, c, command, params))
         .unwrap()
         .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
-    if command == "optimize" {
-        out["phases"][0]["setup"].clone()
-    } else {
-        out
-    }
+    out["phases"][0][phase].clone()
 }
 
 fn codes(c: &mut Ctx) -> Vec<String> {
@@ -1597,7 +1603,7 @@ fn a_resize_does_not_overload_the_net_of_its_side_input() {
 /// goes through the fast pin. Which pin is fast depends on the cell: `B` of a NAND is slow, `A`
 /// of a NOR is. With the late signal on the fast pin nothing is traded. Everything else is the
 /// largest size, so the swap is the only move of the first cycle; the edit passes the independent check of the
-/// swap (`opt.repair_timing` runs `verify` on every edit).
+/// swap (the phase `setup` of `optimize` runs `verify` on every edit).
 #[test]
 fn a_pin_swap_moves_the_path_to_the_faster_pin() {
     // (cell, late signal on A, swaps, the pin the late signal ends on)

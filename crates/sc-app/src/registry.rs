@@ -211,7 +211,7 @@ impl Default for Registry {
 /// Prefixes of metric names whose values depend on whether the step before kept an analysis
 /// value for this step (a value of an analysis that crosses steps, `Analysis::CROSSES_STEPS`), so
 /// they differ between a straight run and a resumed one. They are `analysis.` (what the manager
-/// reports of itself) and the counts of the timer of the stage `buffer` and `opt.repair_timing`
+/// reports of itself) and the counts of the timer of the stage `buffer` and `optimize`
 /// (`sc_timing::Timing`, the one value that crosses steps): its work per round and the work
 /// of its syncs. The other counters that commands write (`<command>.repair.hier.*`, of
 /// `sc_opt::HierState`) come from values that do not cross steps and are not in the list. The
@@ -1173,7 +1173,8 @@ mod tests {
         assert_eq!(e.code().as_str(), "APP0020");
         assert!(e.message.contains("`a.b`"), "{}", e.message);
         let mut blank = meta("a.b");
-        blank.description = "  \n ";
+        blank.description = "  
+ ";
         assert_eq!(code_of(with(vec![blank])), "APP0020");
         let mut no_summary = meta("a.b");
         no_summary.summary = "";

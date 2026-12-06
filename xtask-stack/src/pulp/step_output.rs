@@ -21,23 +21,24 @@ pub(crate) fn step_output(status: Status, log: &str) -> Option<Value> {
 pub(crate) const OPTIMIZE: &str = "optimize";
 
 /// The phases that the steps of the flow run, one phase each.
-const PHASES: [&str; 4] = ["setup", "trees", "unbuffer", "rebuffer"];
+const PHASES: [&str; 5] = ["setup", "trees", "unbuffer", "rebuffer", "hold"];
 
 /// The phase that the flow step `step` runs: `trees` and `unbuffer` are the steps of the same
-/// names, `rebuffer_coarse` and `rebuffer_final` run `rebuffer`, every other step of `optimize` is
-/// a setup repair.
+/// names, `rebuffer_coarse` and `rebuffer_final` run `rebuffer`, `timing_hold` is the hold repair,
+/// every other step of `optimize` is a setup repair.
 #[cfg(test)]
 pub(crate) fn optimize_phase(step: &str) -> &'static str {
     match step {
         "trees" => "trees",
         "unbuffer" => "unbuffer",
         "rebuffer_coarse" | "rebuffer_final" => "rebuffer",
+        "timing_hold" => "hold",
         _ => "setup",
     }
 }
 
 /// [`step_output`] of a step that runs `command`. The output of `optimize` is the report of its
-/// one phase (`setup`, `trees`, `unbuffer` or `rebuffer`), so a row keeps `trees.buffers` and not
+/// one phase (`setup`, `trees`, `unbuffer`, `rebuffer` or `hold`), so a row keeps `trees.buffers` and not
 /// `trees.phases._.trees.buffers`; any other `optimize` output is a fault of the flow list and
 /// stops the harness with its reason.
 pub(crate) fn step_output_of(status: Status, log: &str, command: &str) -> Option<Value> {
@@ -181,11 +182,12 @@ mod tests {
     }
 
     #[test]
-    fn the_output_of_a_trees_unbuffer_or_rebuffer_optimize_is_its_phase_report() {
+    fn the_output_of_a_trees_unbuffer_rebuffer_or_hold_optimize_is_its_phase_report() {
         for (phase, key) in [
             ("trees", "buffers"),
             ("unbuffer", "trees"),
             ("rebuffer", "roots"),
+            ("hold", "kept_rounds"),
         ] {
             let one = json!({"stage": "placed", "phases": [
                 {"phase": phase, "ran": true, phase: {key: 3}}]});

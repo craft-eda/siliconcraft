@@ -1,4 +1,4 @@
-//! `opt.repair_timing` with `mode = "hold"`: hold repair by minimum padding, on the engine of the
+//! The phase `hold` of `optimize`: hold repair by minimum padding, on the engine of the
 //! setup mode (rounds, keep rule, transaction and undo, placement of the changed cells with the
 //! bisection over the kept rounds).
 //!

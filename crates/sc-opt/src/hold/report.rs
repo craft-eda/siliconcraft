@@ -125,7 +125,7 @@ pub struct LeftOut {
     pub shape: u64,
 }
 
-/// The output of `opt.repair_timing`.
+/// The output of the phase `hold` and of the phase `setup` of `optimize`.
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct RepairTimingOut {
     /// The figures at the start.

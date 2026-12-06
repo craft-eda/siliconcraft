@@ -6,7 +6,7 @@
 //! changed cells and the bisection over the kept rounds, `rows.rs` the rows of a repair loop on
 //! the live channel and `report.rs` the figures and the report. The setup repair of `optimize`
 //! reports with the same figures, rows and report. The body takes the database and the
-//! environment (`sc_kernel::Cx`), so the pass and the command `opt.repair_timing` call it alike.
+//! environment (`sc_kernel::Cx`), so the pass and the phase `hold` of `optimize` call it alike.
 
 #![allow(
     clippy::missing_errors_doc,

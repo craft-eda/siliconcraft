@@ -1444,7 +1444,7 @@ need = "Hold buffer insertion"
 reference = "rsz repair_timing -hold"
 status = "in-progress"
 issues = [81, 366]
-note = "The pass `repair_hold` (`pass.run` on a netlist text, and `opt.repair_timing` with `mode = \"hold\"`, which wraps it) inserts delay buffers in front of the sink pins of hold-violating endpoints, with a setup guard per endpoint."
+note = "The pass `repair_hold` (`pass.run` on a netlist text, and the phase `hold` of `optimize`) inserts delay buffers in front of the sink pins of hold-violating endpoints, with a setup guard per endpoint."
 
 [[capability]]
 guide = "placement/buffering-and-repair#hold-repair"
@@ -3369,7 +3369,7 @@ reference = "rsz `repair_timing -hold` (simpler: buffer insertion with a cap and
 status = "in-progress"
 issues = [366]
 own = true
-note = "`opt.repair_timing` with `mode = \"hold\"` adds delay buffers before hold-violating endpoints in rounds and sizes the launch register, within the slew and capacitance limits and with a setup guard."
+note = "The phase `hold` of `optimize` adds delay buffers before hold-violating endpoints in rounds and sizes the launch register, within the slew and capacitance limits and with a setup guard."
 
 [[capability]]
 guide = "placement/buffering-and-repair#register-sizing"

@@ -1,4 +1,4 @@
-//! The placement of `legalize_changed` in `opt.repair_design` and `opt.repair_timing`: the buffers
+//! The placement of `legalize_changed` in `opt.repair_design` and the phases `setup` and `hold` of `optimize`: the buffers
 //! the command inserted and the cells it resized go to the nearest free sites. The model and the
 //! rows are read once, as for `place.legalize`.
 //!

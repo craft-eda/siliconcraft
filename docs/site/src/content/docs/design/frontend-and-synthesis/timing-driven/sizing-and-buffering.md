@@ -170,7 +170,7 @@ The steps of a run follow one another, so the `timing_legal` rows start from dif
 
 ### Hold repair (the pass `repair_hold`)
 
-The hold repair is the pass `repair_hold` (`sc_opt::hold`) on a placed netlist; `pass.run` runs it on a netlist text and `opt.repair_timing` with `mode = "hold"` is a thin command around it. Its options are `legalize`, `max_rounds`, `ripple_ps`, `wire`, `delay_calc` and `limit_share`.
+The hold repair is the pass `repair_hold` (`sc_opt::hold`) on a placed netlist; `pass.run` runs it on a netlist text and the phase `hold` of `optimize` runs it. Its options are `legalize`, `max_rounds`, `ripple_ps`, `wire`, `delay_calc` and `limit_share`.
 
 The hold mode is the same engine with the moves of minimum padding: the least delay added on a short path that meets its constraint, so the least area and the least harm to the long paths [@shenoy93]. The setup mode is unchanged. The guards compare endpoints by the key of their pin or port, not by their index in the timer, because buffers renumber the endpoints.
 

@@ -111,9 +111,9 @@ pub const LARGE_EXPOSURE: Code = Code::warning("OPT0045");
 // figure worse than at the start), `OPT0054` (its cost against the end of the rounds), `OPT0059`
 // (it harmed hold endpoints) and `OPT0060` (a prefix of the kept rounds stayed) are retired and
 // never reused: each pass of the setup repair places its own cells and is judged on them.
-/// `opt.repair_timing` could not undo a round.
+/// The hold repair could not undo a round.
 pub const TIMING_UNDO: Code = Code::error("OPT0052");
-/// Resizes of `opt.repair_timing` taken back because the cell had to move too far.
+/// Resizes of the hold or setup repair taken back because the cell had to move too far.
 pub const RESIZES_REVERTED: Code = Code::note("OPT0053");
 // `OPT0055` (the placement made the hold figures worse than at the start) is retired and
 // never reused: hold is judged per endpoint now, `OPT0059`.
@@ -595,17 +595,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: HOLD_ROUND_SETUP,
         summary: "hold repair round undone: setup endpoints got worse",
-        explanation: "A round of `opt.repair_timing` with `mode = \"hold\"` improved hold but was taken back, with no other round, because at least one setup endpoint had a slack below zero and below its slack at the start of the command (a new violation or a worse one; a setup violation that is not worse never counts, and there is no tolerance). The message gives the count of those endpoints and the worst slack among them, and the row of the round has both. The command goes on to the removal of surplus hold buffers. Severity: note.",
+        explanation: "A round of the phase `hold` of `optimize` improved hold but was taken back, with no other round, because at least one setup endpoint had a slack below zero and below its slack at the start of the command (a new violation or a worse one; a setup violation that is not worse never counts, and there is no tolerance). The message gives the count of those endpoints and the worst slack among them, and the row of the round has both. The command goes on to the removal of surplus hold buffers. Severity: note.",
     },
     CodeInfo {
         code: HOLD_ROUND_NO_GAIN,
         summary: "hold repair round undone: no gain",
-        explanation: "A round of `opt.repair_timing` with `mode = \"hold\"` did not improve the hold figures strictly (the total negative hold slack, then the worst hold slack, in fixed point) and was taken back. The message gives the figures before and after. The command goes on to the removal of surplus hold buffers. Severity: note.",
+        explanation: "A round of the phase `hold` of `optimize` did not improve the hold figures strictly (the total negative hold slack, then the worst hold slack, in fixed point) and was taken back. The message gives the figures before and after. The command goes on to the removal of surplus hold buffers. Severity: note.",
     },
     CodeInfo {
         code: HOLD_ROUND_HOLD,
         summary: "hold repair round undone: hold endpoints got worse",
-        explanation: "A round of `opt.repair_timing` with `mode = \"hold\"` was taken back because at least one hold endpoint had a slack below zero and below its slack at the start of the command (a new violation or a worse one; there is no tolerance). The message gives the count and the worst slack; the row of the round has both. The command goes on to the removal of surplus hold buffers. Severity: note.",
+        explanation: "A round of the phase `hold` of `optimize` was taken back because at least one hold endpoint had a slack below zero and below its slack at the start of the command (a new violation or a worse one; there is no tolerance). The message gives the count and the worst slack; the row of the round has both. The command goes on to the removal of surplus hold buffers. Severity: note.",
     },
     CodeInfo {
         code: REMAP_NO_GAIN,
@@ -665,32 +665,32 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: HOLD_NO_MOVE,
         summary: "hold repair found no move",
-        explanation: "In a round of `opt.repair_timing` with `mode = \"hold\"` no hold-violating endpoint has a buffer that meets the slew and capacitance limits and leaves its setup slack at or above its floor (the lower of its slack at the start of the command and zero), a register that can be sized, or a data pin that can take a buffer. The message gives the endpoints read and why the others were left out (an endpoint is also left out once a buffer of the command on its pin made an endpoint worse). The command goes on to the removal of surplus hold buffers. Severity: note.",
+        explanation: "In a round of the phase `hold` of `optimize` no hold-violating endpoint has a buffer that meets the slew and capacitance limits and leaves its setup slack at or above its floor (the lower of its slack at the start of the command and zero), a register that can be sized, or a data pin that can take a buffer. The message gives the endpoints read and why the others were left out (an endpoint is also left out once a buffer of the command on its pin made an endpoint worse). The command goes on to the removal of surplus hold buffers. Severity: note.",
     },
     CodeInfo {
         code: HOLD_ROUND_LIMIT,
         summary: "hold repair stopped at its round limit",
-        explanation: "`opt.repair_timing` with `mode = \"hold\"` reached `max_rounds` (default `opt.repair_timing.hold_rounds`) with hold endpoints below zero. The message gives the worst hold slack, the total and the endpoints left. Severity: warning.",
+        explanation: "The phase `hold` of `optimize` reached `max_rounds` (default `opt.repair_timing.hold_rounds`) with hold endpoints below zero. The message gives the worst hold slack, the total and the endpoints left. Severity: warning.",
     },
     CodeInfo {
         code: HOLD_PLACEMENT_LOST,
         summary: "hold repair: no prefix of the rounds survives the placement",
-        explanation: "After `opt.repair_timing` with `mode = \"hold\"` placed the buffers it inserted and the cells it resized, a setup endpoint or a hold endpoint was below zero and below its slack at the start of the command, and no prefix of the kept rounds placed without that, so the command took back all its commits. The message gives the count of the harmed endpoints of each kind, the worst slack among them and the placements made. Severity: warning.",
+        explanation: "After the phase `hold` of `optimize` placed the buffers it inserted and the cells it resized, a setup endpoint or a hold endpoint was below zero and below its slack at the start of the command, and no prefix of the kept rounds placed without that, so the command took back all its commits. The message gives the count of the harmed endpoints of each kind, the worst slack among them and the placements made. Severity: warning.",
     },
     CodeInfo {
         code: HOLD_PLACEMENT_PREFIX,
         summary: "hold repair: the placement did harm, a prefix of the rounds stays",
-        explanation: "After `opt.repair_timing` with `mode = \"hold\"` placed the cells of all its kept rounds, a setup or hold endpoint was below zero and below its slack at the start of the command. The command took back the newest rounds by bisection over the prefixes and placed again, and kept the largest prefix whose placement does no harm. The message gives the rounds kept of the total and the placements made; the rows of the dropped rounds say `dropped_by_placement`. Severity: note.",
+        explanation: "After the phase `hold` of `optimize` placed the cells of all its kept rounds, a setup or hold endpoint was below zero and below its slack at the start of the command. The command took back the newest rounds by bisection over the prefixes and placed again, and kept the largest prefix whose placement does no harm. The message gives the rounds kept of the total and the placements made; the rows of the dropped rounds say `dropped_by_placement`. Severity: note.",
     },
     CodeInfo {
         code: HOLD_BAD_ROUNDS,
         summary: "hold repair needs at least one round",
-        explanation: "The parameter `max_rounds` of `opt.repair_timing` is 0. Give a value of 1 or more, or leave it out for `opt.repair_timing.hold_rounds`. Severity: error.",
+        explanation: "The option `max_rounds` of the pass `repair_hold` (`hold_max_rounds` of the phase `hold` of `optimize`) is 0. Give a value of 1 or more, or leave it out for `opt.repair_timing.hold_rounds`. Severity: error.",
     },
     CodeInfo {
         code: RESIZES_REVERTED,
         summary: "resizes taken back because the cell had to move too far",
-        explanation: "After `opt.repair_timing` placed the cells it resized on free sites, the cells that moved farther than `opt.repair_timing.max_move_um` got their original cell back at their original place. The message gives how many cells were taken back, the passes it took and the largest move before and after. Severity: note.",
+        explanation: "After the hold or setup repair placed the cells it resized on free sites, the cells that moved farther than `opt.repair_timing.max_move_um` got their original cell back at their original place. The message gives how many cells were taken back, the passes it took and the largest move before and after. Severity: note.",
     },
     CodeInfo {
         code: WINDOW_RESULT_ILLEGAL,
@@ -700,7 +700,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TAKE_BACK_ILLEGAL,
         summary: "placement after the resizes were taken back is not legal",
-        explanation: "After `opt.repair_timing` took back resizes of cells that moved too far (`OPT0053`) and placed the rest again, the whole placement was not legal. The message gives the summary of the check. The command takes back all its commits. Severity: error.",
+        explanation: "After the hold or setup repair took back resizes of cells that moved too far (`OPT0053`) and placed the rest again, the whole placement was not legal. The message gives the summary of the check. The command takes back all its commits. Severity: error.",
     },
     CodeInfo {
         code: PASS_START_ILLEGAL,
@@ -730,7 +730,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TIMING_UNDO,
         summary: "timing repair could not undo a round",
-        explanation: "`opt.repair_timing` takes a round back with the undo of the database and the undo failed. The message gives the reason. The command takes back its other commits. Severity: error.",
+        explanation: "The hold repair takes a round back with the undo of the database and the undo failed. The message gives the reason. The command takes back its other commits. Severity: error.",
     },
     CodeInfo {
         code: REBUFFER_DONE,

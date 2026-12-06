@@ -1,12 +1,11 @@
-//! The commands of the optimisation stage: `optimize`, `opt.repair_design` and
-//! `opt.repair_timing` (the hold mode), and the bodies of the stages `remap`, `logical_trees` and
-//! `buffer` of `synthesize`.
+//! The commands of the optimisation stage: `optimize` and `opt.repair_design`, and the bodies of
+//! the stages `remap`, `logical_trees` and `buffer` of `synthesize`.
 //!
 //! `buffer.rs` holds `opt.repair_design` and the shells of the stages `buffer` and
 //! `logical_trees` (parameters and metadata; the body is `sc_opt::buffering`: the passes
 //! `buffer_trial` and `logical_trees`, the committed placement for `opt.repair_design`),
 //! `optimize.rs` the order of the passes of a flow stage,
-//! `timing_repair.rs` `opt.repair_timing` and `remap_timing.rs` the shell of the
+//! `timing_repair.rs` the report of the phase `setup` and `remap_timing.rs` the shell of the
 //! pass `remap_timing`. [`register`] adds the commands and the knobs of the crate to a registry.
 
 mod buffer;
@@ -19,7 +18,7 @@ pub mod size_input;
 mod timing_repair;
 mod trial_def;
 
-/// The stage estimates of `opt.repair_timing` for the agreement tests of the crate.
+/// The stage estimates of the setup search for the agreement tests of the crate.
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub mod testing;
@@ -78,6 +77,6 @@ pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add_knobs(sc_opt::OptRemapTimingKnobs::defs());
     reg.add_knobs(sc_opt::OptRebufferKnobs::defs());
     buffer::add(reg);
-    timing_repair::add(reg);
-    optimize::add(reg);
+    
+optimize::add(reg);
 }

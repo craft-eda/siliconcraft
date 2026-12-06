@@ -1,4 +1,4 @@
-//! The placement of the cells of each pass of `opt.repair_timing` as an analysis of the manager:
+//! The placement of the cells of each pass of the phase `setup` of `optimize` as an analysis of the manager:
 //! one model of the design for the command, leased for its whole run.
 //!
 //! The model is patched by its writer (`add`, `remove`, `refresh`, `place`), so it never syncs
@@ -45,7 +45,7 @@ pub fn is_job_error(d: &Diagnostic) -> bool {
     c == sc_kernel::codes::CANCELLED.as_str() || c == sc_kernel::codes::BUDGET.as_str()
 }
 
-/// The placement of the cells of each pass of `opt.repair_timing`: one model of the design for
+/// The placement of the cells of each pass of the phase `setup` of `optimize`: one model of the design for
 /// the command, kept up to date with the cells the passes resize and move (`PlaceModel::refresh`,
 /// which costs the pins of those cells), so a pass places its own cells on the design it is
 /// judged on, and what the pass sees is what is kept. The flagged cells and their neighbours

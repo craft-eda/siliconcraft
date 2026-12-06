@@ -40,10 +40,10 @@ pub struct Point {
 /// crates `sc-timing`, `sc-db` and `sc-synth`. Each slice that moves a file rewrites its row.
 pub const POINTS: &[Point] = &[
     Point {
-        name: "opt.repair_timing",
+        name: "optimize",
         krate: "sc-cmd-timing",
-        file: "crates/sc-cmd-timing/src/timing_repair.rs",
-        after: "impl Command<Ctx> for RepairTimingCmd",
+        file: "crates/sc-cmd-timing/src/optimize.rs",
+        after: "impl Command<Ctx> for OptimizeCmd",
         func: "fn run(",
     },
     Point {

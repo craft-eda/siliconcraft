@@ -1,4 +1,4 @@
-//! The stage estimates of `opt.repair_timing` for the agreement tests: the stage of each cell on
+//! The stage estimates of the setup search for the agreement tests: the stage of each cell on
 //! the worst path of an endpoint is read from the timer exactly as a round reads it, and every
 //! candidate the estimates give is returned (a round keeps only the best one).
 

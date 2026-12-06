@@ -1,4 +1,4 @@
-//! Agreement tests: the estimates of `opt.repair_timing` against the cone trial of the timer
+//! Agreement tests: the estimates of the setup search against the cone trial of the timer
 //! (`Timer::evaluate`) or, for a move it cannot trial, a commit and a retime.
 
 mod bounds;

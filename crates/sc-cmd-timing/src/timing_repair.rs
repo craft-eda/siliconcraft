@@ -1,8 +1,8 @@
-//! `opt.repair_timing`: hold repair by delay buffers, and [`setup`], the body of the phase
-//! `setup` of `optimize`: setup repair on the committed placement by the rounds of the
-//! optimisation engine (`sc_opt::engine`, page "Optimisation engine").
+//! [`setup`], the body of the phase `setup` of `optimize`: setup repair on the committed
+//! placement by the rounds of the optimisation engine (`sc_opt::engine`, page "Optimisation
+//! engine").
 //!
-//! The setup body builds the pass `repair_setup` with the phase of the placed worst slack (resize, pin
+//! The body builds the pass `repair_setup` with the phase of the placed worst slack (resize, pin
 //! swap, split), runs it on the netlist of the command and reports its rounds. A round reads the
 //! endpoints of the critical range (below `opt.repair_timing.setup_margin`, the target and the
 //! range), proposes a move at every stage of their worst paths in parallel, makes the moves that
@@ -10,68 +10,29 @@
 //! timer once and judges the state by one cost against the best mark of the journal; the step
 //! ends on its best state. The serial parts and the memory bound are on the engine page.
 //!
-//! The command is the rounds of `hold.rs`: one delay buffer per violating endpoint, kept when
-//! the hold figures improve and no endpoint ends below zero and below its slack at the start.
-//!
 //! Output is identical at any thread count: paths, stages and proposals are made into slots in
 //! input order and everything after is serial and keyed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
 use sc_core::id::InstId;
 use sc_kernel::Ctx;
 use sc_opt::area::design_area;
 use sc_opt::buffering::place_changed::{emit_moves, stats};
 use sc_opt::engine::{Outcome, RepairSetup, Stop as EngineStop, Verdict, fig_of};
-use sc_opt::hold::{Fp, HoldParams, LeftOut, RepairHold, Round, RoundOut, Rows, Stop};
+use sc_opt::hold::{Fp, LeftOut, Round, RoundOut, Rows, Stop};
 
 pub(crate) use sc_opt::hold::RepairTimingOut;
 use sc_opt::pass_placer::Moved;
 use sc_pass::{NoCheck, run_pass};
 use sc_timing::SlackFigures;
-use schemars::JsonSchema;
-use serde::Deserialize;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    reg.add(Box::new(RepairTimingCmd));
-}
-
-/// The parameters of `opt.repair_timing`. The knobs `opt`, the stage `buffer`, `opt.repair_timing`
-/// and `timing` steer it.
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+/// The parameters of the phase `setup`: the placement of the changed cells.
+#[derive(Debug, Default)]
 pub(crate) struct RepairTimingParams {
-    /// Place the buffers and the sized cells at the end of the rounds (`OPT0053`, `OPT0057`,
-    /// `OPT0065`, `OPT0066`). Not given or false: they stay where they are, for a later
-    /// `place.legalize`.
-    #[serde(default)]
+    /// Place the buffers and the sized cells at the end of the rounds.
     pub legalize_changed: bool,
-    /// `hold` (the only mode, and the default) repairs hold violations by delay buffers on the
-    /// sink pins of the violating endpoints, then register sizing, and takes out surplus
-    /// buffers it inserted (`InstOrigin::Hold`). The setup repair is the phase `setup` of
-    /// `optimize`. The hold mode keeps a round only when the hold figures improve and no hold or setup endpoint ends below
-    /// zero and below its slack at the start of the command. Target hold slack 0, no margin.
-    #[serde(default)]
-    #[allow(
-        dead_code,
-        reason = "the one mode: the parameter keeps the flows that name it valid"
-    )]
-    pub mode: Mode,
-    /// The most rounds; not given: `opt.repair_timing.hold_rounds`. 0 is `OPT0067`.
-    #[serde(default)]
-    pub max_rounds: Option<u32>,
-}
-
-/// What `opt.repair_timing` repairs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Mode {
-    /// Hold violations, by delay buffers.
-    #[default]
-    Hold,
 }
 
 /// The stop code of the progress rows for the stop of the engine.
@@ -80,112 +41,6 @@ fn stop_code(stop: EngineStop) -> &'static str {
         EngineStop::Clean => "met",
         EngineStop::FixRate => "fix_rate",
         EngineStop::Done => "no_move",
-    }
-}
-
-struct RepairTimingCmd;
-
-impl Command<Ctx> for RepairTimingCmd {
-    type Params = RepairTimingParams;
-    type Output = RepairTimingOut;
-
-    fn meta(&self) -> CommandMeta {
-        CommandMeta::new(
-            "opt.repair_timing",
-            "Repair hold violations on the placement by delay buffers",
-            CommandKind::Mutation,
-            Stability::Experimental,
-            &[
-                "opt",
-                "opt.buffer",
-                "opt.repair_timing",
-                "synth",
-                "run.self_check",
-                "map",
-                "timing",
-                "wire",
-                "kernel.backend.sta",
-            ],
-            &[],
-        )
-        .with_description(
-            "Hold repair on the committed placement by minimum padding. It needs a placed, uniquified design and constraints. The timer reads the knobs `timing.*` and `wire.*` as they are set, so its slacks are the ones `timing.report` gives; `timing.wire = steiner` gives the stages their wire. The setup repair is the phase `setup` of `optimize`.\n\n\
-            Each round takes every endpoint with a hold slack below zero, worst first (target slack 0, no margin), walks its worst early path in parallel and gives it one move: a delay buffer in front of its sink pin, put at the midpoint of the driver and the sink, of the smallest delay that covers the deficit by the stage estimate (the buffer and delay cells of the library, `synth.dont_use` and the Liberty flag respected); when the pin is already driven by a buffer this command inserted, that buffer is sized to a slower cell; when no buffer meets the slew and capacitance limits (the output of the buffer and its sink within `opt.buffer.limit_share` of them, and the driver above it) the launch register is sized down. New buffers carry the mark `Hold`, which `opt.repair_design` and `opt.remove_buffers` leave alone. A round is kept only when the hold figures are strictly better, no hold endpoint is below zero and below its slack at the start of the command, and no setup endpoint is below zero and below its slack at the start (`OPT0061`; otherwise the round is undone and the rounds end, `OPT0062` for no gain, `OPT0068` for hold endpoints); `legalize_changed` places the new buffers and the sized cells at the end of the rounds with the window scope, and when that harms a hold or setup endpoint takes the newest half of the kept rounds back and places again, halving what is left, until the largest prefix of the kept rounds whose placement does no harm stays (`OPT0066`), or takes all back when none does (`OPT0065`); with `opt.repair_timing.max_move_um` above 0 a cell that moves farther gets its original cell back at its original place (`OPT0053`, `OPT0057`). At the end the buffers marked `Hold` whose hold slack is above their delay are taken out in one transaction under the same rule. The output has `hold` with the counts, the area added and the list of inserted buffers (name, cell, driver pin, sink pin), and the rows of the rounds carry the hold and setup endpoints that undid them. `max_rounds` (default `opt.repair_timing.hold_rounds`) bounds the rounds (`OPT0064`, `OPT0067`).",
-        )
-        .with_examples(const { &[Example::flow(
-            "Repair the hold slack of a small placed design",
-            r#"[knobs]
-"timing.wire" = "steiner"
-"timing.hfn.threshold" = 2
-
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/flat_hold.sdc"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "global"
-command = "place.global"
-params = { init = "center" }
-
-[[step]]
-path = "repair"
-command = "opt.repair_timing"
-params = { mode = "hold" }
-"#,
-        )] })
-        .with_see_also(&["optimize", "opt.repair_design", "place.legalize", "timing.report"])
-        .with_analyses(&["timing"])
-        .with_diagnostics(&[
-            "OPT0090", "OPT0091",
-            "APP1426",
-            "OPT0002", "OPT0003", "OPT0004", "OPT0044",
-            "OPT0052", "OPT0053", "OPT0057", "OPT0061", "OPT0062",
-            "OPT0063", "OPT0064", "OPT0065", "OPT0066", "OPT0067", "OPT0068", "OPT0070", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "TIM0108", "KRN0002",
-            "KRN0003",
-        ])
-        .with_phases(&["repair"])
-        .with_optional_phases(&[
-            "build", "timing", "update", "paths", "stages", "rewrite", "resolve", "edit", "sync", "undo", "legalize",
-        ])
-        .with_progress(&[("repair", "rounds")])
-        .with_cancellable(true)
-        .with_undoable(true)
-        .with_facts(
-            &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Placed],
-            &[],
-            &[Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
-        )
-    }
-
-    fn run(&self, ctx: &mut Ctx, p: RepairTimingParams) -> Result<RepairTimingOut, Diagnostic> {
-        sc_timing::ctx::note_first_scenario(ctx, "opt.repair_timing");
-        let mut pass = RepairHold {
-            params: HoldParams {
-                legalize: p.legalize_changed,
-                max_rounds: p.max_rounds,
-            },
-            scenario_noted: true,
-            out: RepairTimingOut::default(),
-        };
-        let env = &mut ctx.env;
-        sc_synth::with_subject(&mut ctx.db, |s| run_pass(env, &mut pass, s, &NoCheck))?;
-        Ok(pass.out)
     }
 }
 
