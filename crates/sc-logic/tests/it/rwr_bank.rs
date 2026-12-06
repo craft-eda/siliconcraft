@@ -10,7 +10,7 @@ use sc_bit::flat::Serial;
 use sc_logic::net::from_aig;
 use sc_logic::parity::rewrite_inputs;
 use sc_logic::prelude::*;
-use sc_logic::rwr::{self, CutBank, RewriteParams, Scratch};
+use sc_logic::rwr::{self, CutBank, RewriteParams, RewriteStats, Scratch};
 use sc_logic::window::MffcScratch;
 use sc_logic::{BitNet, Faults, Reader};
 
@@ -77,7 +77,9 @@ fn after_edits_the_refreshed_bank_equals_a_fill_of_the_body_and_the_stale_one_do
         let stale = CutBank::fill(&net).unwrap();
         for id in 0..net.num_ids() {
             let mut mffc = MffcScratch::new();
-            let Some(c) = rwr::evaluate_in(&net, id, P, &bank, &mut mffc) else {
+            let Some(c) =
+                rwr::evaluate_in(&net, id, P, &bank, &mut mffc, &mut RewriteStats::default())
+            else {
                 continue;
             };
             let readers: Vec<u32> = net
@@ -95,15 +97,16 @@ fn after_edits_the_refreshed_bank_equals_a_fill_of_the_body_and_the_stale_one_do
             let mut frontier = readers;
             frontier.extend(net.body().touched_since(mark));
             frontier.extend(before..net.num_ids());
-            bank.refresh(&net, &gone, &frontier).unwrap();
+            bank.refresh(&net, &gone, &frontier);
             edits += 1;
             let fresh = CutBank::fill(&net).unwrap();
             same_sets(&net, &bank, &fresh, "refreshed");
             // the decisions over the refreshed bank are those over the fill
             let mut m2 = MffcScratch::new();
             for n in 0..net.num_ids() {
-                let a = rwr::evaluate_in(&net, n, P, &bank, &mut mffc);
-                let b = rwr::evaluate_in(&net, n, P, &fresh, &mut m2);
+                let a =
+                    rwr::evaluate_in(&net, n, P, &bank, &mut mffc, &mut RewriteStats::default());
+                let b = rwr::evaluate_in(&net, n, P, &fresh, &mut m2, &mut RewriteStats::default());
                 assert_eq!(format!("{a:?}"), format!("{b:?}"), "node {n}");
             }
             let differs = (0..net.num_ids()).any(|n| {

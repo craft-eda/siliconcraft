@@ -47,7 +47,6 @@
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use sc_api::diag::Diagnostic;
-use sc_logic::Fanouts;
 use sc_logic::rwr::{self, RewriteParams};
 use sc_logic::window::{MffcScratch, mffc_cone};
 use sc_pass::rewrite::{Fail, Footprint, Gain, Generator, Layout, Priority, Seeding};
@@ -99,13 +98,14 @@ impl<'a> Generator<BitTarget<'a>> for RewriteGen {
     fn seeds(
         &self,
         t: &mut BitTarget<'a>,
-        dirty: Option<&[u32]>,
+        _dirty: Option<&[u32]>,
     ) -> Result<Vec<(u32, Priority)>, Fail> {
-        // a gate that nothing reads is no root: the compaction takes it out
-        let net = t.net();
-        let mut sites = t.sites(dirty);
-        sites.retain(|&(n, _)| net.num_fanouts(n) > 0);
-        Ok(sites)
+        Ok(t.port_sites())
+    }
+
+    /// The generator checks nothing of its own: the splice revalidates and the pass has its check.
+    fn checks(&self) -> bool {
+        false
     }
 
     fn rewrite(
@@ -122,7 +122,7 @@ impl<'a> Generator<BitTarget<'a>> for RewriteGen {
         };
         let mut mffc = MffcScratch::new();
         let mut stats = rwr::RewriteStats::default();
-        let found = rwr::evaluate_in_counted(net, w.root, self.params, bank, &mut mffc, &mut stats);
+        let found = rwr::evaluate_in(net, w.root, self.params, bank, &mut mffc, &mut stats);
         self.cuts_bad
             .fetch_add(u64::from(stats.cuts_bad), Ordering::Relaxed);
         let rank = self

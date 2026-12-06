@@ -469,12 +469,6 @@ impl Candidate {
         let prov = aig.prov(self.root);
         dec::build(aig, g, &self.leaves, self.compl, prov)
     }
-
-    /// Whether the replacement keeps the levels (`replace` updates them).
-    #[must_use]
-    pub fn update_level(&self) -> bool {
-        self.update_level
-    }
 }
 
 /// The state of the evaluations that ABC keeps in the network and the manager: the cut store
@@ -511,12 +505,6 @@ impl Scratch {
     pub fn cut_set<S: Storage>(&mut self, aig: &S, node: u32) -> Option<&[crate::cut::Cut]> {
         self.cuts.compute_recursive_in(aig, node);
         self.cuts.get(node)
-    }
-
-    /// The bytes of the cut sets the walks of this scratch made (for the measurements).
-    #[must_use]
-    pub fn cut_bytes(&self) -> sc_bit::Bytes {
-        self.cuts.footprint()
     }
 
     /// The counts so far (`considered`, `cuts_bad`, `cuts_good` come from the evaluations).
@@ -607,66 +595,67 @@ impl CutBank {
     }
 
     /// Follows the edits of a wave. `gone` are the nodes they took out of the table of gates (the
-    /// nodes of `take_unhashed`) and `frontier` the gates whose operands they set or that they
-    /// made (the readers of a replaced root, the gates the cascade rewired, the new gates).
+    /// nodes of `take_unhashed`) and `frontier` the nodes whose operands they set or that they
+    /// made (the readers of a replaced root, the gates the cascade rewired, every node the build
+    /// and the cascade made, XOR rows included).
     ///
     /// The serial loop makes the sets of a node at its visit, from the sets of its fanins after
-    /// the earlier edits (`Abc_NodeGetCutsRecursive`), and drops those of the nodes out of the
-    /// table (`Abc_AigAndDelete`). This does the same before the next wave: the sets of `gone` are
-    /// dropped, and the gates of the frontier, the live nodes of `gone` and, from them upward, the
-    /// readers of every gate whose set changed are made again from the sets of their fanins,
-    /// level by level, the gates of a level in parallel. A set names a dead leaf only if it is in
-    /// the closure of the frontier (a cut of a gate has a leaf of a fanin's cut, so the first
-    /// gates that name a leaf are its readers), so afterwards every set is the one a fill of the
-    /// body as it is would make. The work follows the edits: a gate is made again only if a set
-    /// below it changed. Returns the number of gates made again.
+    /// the earlier edits (`Abc_NodeGetCutsRecursive`), seeds an input or an XOR row that has no set
+    /// with the cut of itself (`CutStore::compute_recursive_in`), and drops those of the nodes out
+    /// of the table (`Abc_AigAndDelete`). This does the same before the next wave: the sets of
+    /// `gone` are dropped, an XOR row without a set is a leaf again, and the gates of the
+    /// frontier, the live nodes of `gone` and, from them upward, the readers of every gate whose
+    /// set changed are made again from the sets of their fanins, in order of level. A set names a
+    /// removed node only in the closure of those gates (a cut of a gate has a leaf of a fanin's
+    /// cut, so the first gates that name a leaf are its readers), so afterwards every set is the
+    /// one a fill of the body as it is would make.
     ///
-    /// # Errors
-    /// The error of the parallel map (none is raised by the cut computation itself).
-    pub fn refresh<S: Storage + Sync>(
-        &mut self,
-        aig: &S,
-        gone: &[u32],
-        frontier: &[u32],
-    ) -> Result<usize, sc_api::diag::Diagnostic> {
+    /// Serial, and edit-sized: a gate is made again only if a set below it changed, so the work
+    /// follows the edits of the wave and never the body. Returns the number of gates made again.
+    pub fn refresh<S: Storage>(&mut self, aig: &S, gone: &[u32], frontier: &[u32]) -> usize {
         use std::collections::{BTreeMap, BTreeSet};
         for &n in gone {
             self.cuts.forget(n);
         }
         let mut work: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+        let readers_of = |aig: &S, n: u32, work: &mut BTreeMap<u32, BTreeSet<u32>>| {
+            for r in aig.fanouts(n) {
+                if let crate::network::Reader::Gate(g) = r
+                    && aig.cut_gate(g).is_some()
+                    && aig.is_live(g)
+                {
+                    work.entry(aig.level(g)).or_default().insert(g);
+                }
+            }
+        };
         for &n in frontier.iter().chain(gone) {
             if !aig.is_live(n) {
                 continue;
             }
             if aig.cut_gate(n).is_some() {
                 work.entry(aig.level(n)).or_default().insert(n);
-            } else if matches!(aig.obj(n), crate::storage::Obj::Input) {
-                // an XOR row of the session that left the table: a leaf again
+            } else if matches!(aig.obj(n), crate::storage::Obj::Input) && self.cuts.get(n).is_none()
+            {
+                // an XOR row made or taken out of the table: a leaf again, and its readers change
                 self.cuts.set_input(n);
+                readers_of(aig, n, &mut work);
             }
         }
         let mut redone = 0;
         while let Some((_, nodes)) = work.pop_first() {
-            let ids: Vec<u32> = nodes.into_iter().collect();
-            let made = sc_kernel::try_map(&ids, |_, &n| Ok(self.cuts.compute_set(aig, n)))?;
-            for (&n, set) in ids.iter().zip(made) {
-                let Some((set, hits)) = set else { continue };
+            for n in nodes {
+                let Some((set, hits)) = self.cuts.compute_set(aig, n) else {
+                    continue;
+                };
                 let changed = self.cuts.get(n) != Some(&set[..]);
                 self.cuts.store(n, set, hits);
                 redone += 1;
                 if changed {
-                    for r in aig.fanouts(n) {
-                        if let crate::network::Reader::Gate(g) = r
-                            && aig.cut_gate(g).is_some()
-                            && aig.is_live(g)
-                        {
-                            work.entry(aig.level(g)).or_default().insert(g);
-                        }
-                    }
+                    readers_of(aig, n, &mut work);
                 }
             }
         }
-        Ok(redone)
+        redone
     }
 
     /// The sets of `node`, `None` when it has none.
@@ -674,30 +663,13 @@ impl CutBank {
     pub fn get(&self, node: u32) -> Option<&[crate::cut::Cut]> {
         self.cuts.get(node)
     }
-
-    /// The bytes of the sets.
-    #[must_use]
-    pub fn footprint(&self) -> sc_bit::Bytes {
-        self.cuts.footprint()
-    }
 }
 
-/// [`evaluate`] over the sets of a [`CutBank`]: the same decision (one copy of
-/// `Rwr_NodeRewrite`), reading the bank and the network only, so any number of roots can be
-/// decided at once. `mffc` is the scratch of the caller's thread.
+/// [`evaluate`] over the sets of a [`CutBank`]: the same decision (one copy of `Rwr_NodeRewrite`),
+/// reading the bank and the network only, so any number of roots can be decided at once. `mffc`
+/// is the scratch of the caller's thread; what the decision looked at is added to `stats`
+/// (`considered`, `cuts_bad`, `cuts_good`).
 pub fn evaluate_in<S: Storage>(
-    aig: &S,
-    root: u32,
-    params: RewriteParams,
-    bank: &CutBank,
-    mffc: &mut MffcScratch,
-) -> Option<Candidate> {
-    evaluate_in_counted(aig, root, params, bank, mffc, &mut RewriteStats::default())
-}
-
-/// [`evaluate_in`] that adds what the decision looked at to `stats` (`considered`, `cuts_bad`,
-/// `cuts_good`), for the thread's own counts.
-pub fn evaluate_in_counted<S: Storage>(
     aig: &S,
     root: u32,
     params: RewriteParams,
@@ -785,7 +757,7 @@ fn decide<S: Storage>(
             });
         }
     }
-    best.filter(|b| b.gain > 0 || (b.gain == 0 && params.use_zeros))
+    best.filter(|b| b.accepts(b.gain))
 }
 
 /// The level the graph of a replacement of `root` may not be above.
@@ -809,8 +781,7 @@ pub fn revalidate<S: Storage>(aig: &S, cand: &Candidate, scratch: &mut Scratch) 
 }
 
 impl Candidate {
-    /// Whether the root is a live AND node and every leaf is alive: the first step of
-    /// [`revalidate`], for a caller that asks the two steps one by one.
+    /// Whether the root is a live AND node and every leaf is alive.
     #[must_use]
     pub fn alive<S: Storage>(&self, aig: &S) -> bool {
         aig.is_live(self.root)

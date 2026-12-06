@@ -298,10 +298,11 @@ pub struct BitTarget<'a> {
     /// The cut sets of every gate, for a generator that decides over them
     /// ([`BitTarget::with_cut_bank`]); kept up to date by the splices.
     bank: Option<CutBank>,
-    /// What the splices of the wave left for the store: the nodes out of the table and the gates
-    /// whose operands they set or that they made ([`CutBank::refresh`], before the next wave).
+    /// What the splices of the wave left for the store: the nodes they took out of the table (the
+    /// rewired gates among them) and the nodes they made, the build and the cascade of `replace`
+    /// included ([`CutBank::refresh`], before the next wave).
     pending_gone: Vec<u32>,
-    pending_frontier: Vec<u32>,
+    pending_new: Vec<u32>,
     faults: BitFaults,
 }
 
@@ -351,7 +352,7 @@ impl<'a> BitTarget<'a> {
             cuts: true,
             bank: None,
             pending_gone: Vec::new(),
-            pending_frontier: Vec::new(),
+            pending_new: Vec::new(),
             faults: BitFaults::default(),
         }
     }
@@ -458,7 +459,24 @@ impl<'a> BitTarget<'a> {
     /// Whether `n` is a live AND gate that a role does not hold: a root of a rewrite.
     #[must_use]
     pub fn is_site(&self, n: u32) -> bool {
-        n != 0 && self.net.cut_gate(n).is_some() && !self.net.pinned(n) && !self.net.frozen(n)
+        n != 0 && self.net.cut_gate(n).is_some() && !self.net.pinned(n)
+    }
+
+    /// Whether `n` is a root of the loop of the `rewrite` port: a live AND gate that
+    /// `dec::skips_root` does not skip (a node that nothing reads and a role holds, a frozen node).
+    /// A node that a role holds and something reads is a root: the role moves to the replacement.
+    fn is_port_root(&self, n: u32) -> bool {
+        n != 0 && self.net.cut_gate(n).is_some() && !dec::skips_root(&self.net, n)
+    }
+
+    /// The sites of a round of the `rewrite` port: every gate that something reads, in id order, all
+    /// at one priority. The decision refuses what is no root (the cone of the port's own rules).
+    #[must_use]
+    pub fn port_sites(&self) -> Vec<(u32, Priority)> {
+        (1..self.net.num_ids())
+            .filter(|&n| self.net.cut_gate(n).is_some() && self.net.num_fanouts(n) > 0)
+            .map(|n| (n, Priority(0)))
+            .collect()
     }
 
     /// The reads of `n`: its readers, gates and slots, and one for a role that holds it.
@@ -509,7 +527,7 @@ impl<'a> BitTarget<'a> {
             let Some(g) = net.gate_of(n) else { continue };
             for l in g.fanins {
                 let f = l.node();
-                if f == 0 || net.gate_of(f).is_none() || net.pinned(f) || net.frozen(f) {
+                if f == 0 || net.gate_of(f).is_none() || net.pinned(f) {
                     continue;
                 }
                 let c = local.entry(f).or_insert_with(|| self.refs(f));
@@ -569,8 +587,12 @@ impl<'a> BitTarget<'a> {
     }
 
     /// Revalidation step 1: the root is a live site (not freed by an earlier splice, no role).
-    fn splice_check_root(&self, root: u32) -> bool {
-        self.is_site(root)
+    fn splice_check_root(&self, root: u32, r: &BitRepl) -> bool {
+        if matches!(r, BitRepl::Rwr { .. }) {
+            self.is_port_root(root)
+        } else {
+            self.is_site(root)
+        }
     }
 
     /// Revalidation step 2: every leaf of a graph, or the node of a literal, is alive. The leaves
@@ -665,12 +687,24 @@ impl Target for BitTarget<'_> {
     fn prepare(&mut self, _first: usize, sites: &[u32]) -> Result<Vec<Option<BitWindow>>, Fail> {
         // the sets the edits of the wave made stale, made again before the decisions of this one
         if let Some(bank) = &mut self.bank
-            && !(self.pending_gone.is_empty() && self.pending_frontier.is_empty())
+            && !(self.pending_gone.is_empty() && self.pending_new.is_empty())
         {
-            bank.refresh(&self.net, &self.pending_gone, &self.pending_frontier)
-                .map_err(|d| vec![d])?;
+            bank.refresh(&self.net, &self.pending_gone, &self.pending_new);
             self.pending_gone.clear();
-            self.pending_frontier.clear();
+            self.pending_new.clear();
+        }
+        if !self.cuts {
+            // the generator decides over the store and refuses what is no root: one parallel map
+            // for the wave, the one of its decisions
+            return Ok(sites
+                .iter()
+                .map(|&root| {
+                    Some(BitWindow {
+                        root,
+                        cuts: Vec::new(),
+                    })
+                })
+                .collect());
         }
         let this = &*self;
         try_map(sites, |_, &root| {
@@ -679,11 +713,7 @@ impl Target for BitTarget<'_> {
             }
             Ok(Some(BitWindow {
                 root,
-                cuts: if this.cuts {
-                    window_cuts(&this.net, root, this.cfg)
-                } else {
-                    Vec::new()
-                },
+                cuts: window_cuts(&this.net, root, this.cfg),
             }))
         })
         .map_err(|d| vec![d])
@@ -703,14 +733,15 @@ impl Target for BitTarget<'_> {
     /// The splice is serial and edit-sized: it builds the gates of the graph (at most the size
     /// of the cut's graph) and makes one `replace`, whose cascade is the size of what it changes.
     fn splice(&mut self, w: &BitWindow, r: BitRepl) -> Result<Option<BitSpliced>, Fail> {
-        if !self.splice_check_root(w.root) {
+        if !self.splice_check_root(w.root, &r) {
             return Ok(None);
         }
         if !self.splice_check_alive(&r) {
             return Ok(None);
         }
         let mark = self.net.body().touched_mark();
-        let (mffc, gain, lit, new) = match &r {
+        let before = self.net.num_ids();
+        let (mffc, gain, lit) = match &r {
             BitRepl::Lit { lit, .. } => {
                 let lit = *lit;
                 if lit.node() == w.root
@@ -718,7 +749,7 @@ impl Target for BitTarget<'_> {
                 {
                     return Ok(None);
                 }
-                (self.mffc(w.root), 0, lit, Vec::new())
+                (self.mffc(w.root), 0, lit)
             }
             BitRepl::Graph(g) => {
                 let mut scratch = MffcScratch::new();
@@ -728,11 +759,9 @@ impl Target for BitTarget<'_> {
                 if self.net.num_fanouts(w.root) == 0 {
                     return Ok(None);
                 }
-                let before = self.net.num_ids();
                 let prov = self.net.prov(w.root);
                 let lit = dec::build(&mut self.net, &g.graph, &g.leaves, g.compl, prov);
-                let new: Vec<u32> = (before..self.net.num_ids()).collect();
-                (p.writes.clone(), p.gain(), lit, new)
+                (p.writes.clone(), p.gain(), lit)
             }
             BitRepl::Rwr { cand, .. } => {
                 let mut scratch = MffcScratch::new();
@@ -750,10 +779,8 @@ impl Target for BitTarget<'_> {
                 }
                 let mut mffc = mffc_cone(&self.net, &mut scratch, w.root, &cand.support());
                 mffc.sort_unstable();
-                let before = self.net.num_ids();
                 let lit = cand.build(&mut self.net);
-                let new: Vec<u32> = (before..self.net.num_ids()).collect();
-                (mffc, gain, lit, new)
+                (mffc, gain, lit)
             }
         };
         let mut rewired = self.gate_readers(w.root);
@@ -763,13 +790,17 @@ impl Target for BitTarget<'_> {
         } else {
             self.net.replace(w.root, lit, true);
         }
+        // the gates the build and the cascade of `replace` made (a fresh XOR row of the cascade is
+        // never logged as touched)
+        let new: Vec<u32> = (before..self.net.num_ids()).collect();
         rewired.extend(self.net.body().touched_since(mark));
         rewired.sort_unstable();
         rewired.dedup();
         if self.bank.is_some() {
+            // every gate whose operands the cascade set was taken out of the table (`replace`
+            // logs it in `take_unhashed`, a frozen gate too), so `gone` names the rewired gates
             self.pending_gone.extend(self.net.take_unhashed());
-            self.pending_frontier.extend(rewired.iter().copied());
-            self.pending_frontier.extend(new.iter().copied());
+            self.pending_new.extend(new.iter().copied());
         }
         Ok(Some(BitSpliced {
             root: w.root,
