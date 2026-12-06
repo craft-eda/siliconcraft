@@ -186,16 +186,12 @@ fn run_steps(mode: &Mode, test_cache: bool) -> Result<()> {
     } else {
         skip("help examples", "the sc-cli closure is not affected");
     }
-    if sel.is_full()
-        || ["sc-tiles", "sc-server", "xtask-stack"]
-            .iter()
-            .any(|c| sel.crates.contains(*c))
-    {
+    if view_bench_runs(mode, &sel) {
         view_bench()?;
     } else {
         skip(
             "view bench",
-            "sc-tiles, sc-server and xtask-stack are not affected",
+            "no --full and no change in sc-tiles or sc-server; the nightly run covers it",
         );
     }
     if sel.docs {
@@ -225,6 +221,16 @@ fn help_examples() -> Result<()> {
             "help-examples",
         ],
     )
+}
+
+/// The viewer benchmark runs in the explicit full run (nightly) and when the viewer crates
+/// themselves change. It takes minutes on an idle host and much longer on a loaded one, so a
+/// change upstream of the viewer, or of the benchmark tool, waits for the nightly run.
+fn view_bench_runs(mode: &Mode, sel: &affected::Selection) -> bool {
+    matches!(mode, Mode::Full)
+        || ["sc-tiles", "sc-server"]
+            .iter()
+            .any(|c| sel.changed.contains(*c))
 }
 
 /// The viewer gate on the designs of `bench/view.toml` that run in CI (Ibex). Our synthesis needs
@@ -549,6 +555,22 @@ mod tests {
 
     /// The full run passes the nightly profile to the test steps, so the slow tests run; an
     /// affected run keeps the default profile. The profile names a section of the config.
+    #[test]
+    fn the_view_bench_runs_nightly_and_for_viewer_changes_only() {
+        let ws = affected::Workspace::default();
+        let affected = Mode::Affected { base: None };
+        let full = affected::full_selection(&ws, vec!["--full".into()]);
+        assert!(view_bench_runs(&Mode::Full, &full));
+        assert!(!view_bench_runs(&affected, &full), "a full selection from a changed file");
+        let mut viewer = affected::Selection::default();
+        viewer.changed.insert("sc-server".into());
+        assert!(view_bench_runs(&affected, &viewer));
+        let mut upstream = affected::Selection::default();
+        upstream.changed.insert("sc-db".into());
+        upstream.crates.insert("sc-server".into());
+        assert!(!view_bench_runs(&affected, &upstream));
+    }
+
     #[test]
     fn the_full_run_tests_with_the_nightly_profile() {
         let ws = affected::Workspace::default();

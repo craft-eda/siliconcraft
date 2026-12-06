@@ -33,10 +33,37 @@ const FULL_FILES: [&str; 8] = [
     "rustfmt.toml",
 ];
 const FULL_PREFIXES: [&str; 2] = ["nix/", ".cargo/"];
-const TOOLING_PREFIXES: [&str; 4] = ["xtask/", "xtask-cloud/", "xtask-stack/", ".github/"];
+/// Files that decide how every test runs (the CI driver and its selection, the workflows): their
+/// change builds and tests every headless crate. Other files of xtask only test xtask.
+const TOOLING_FILES: [&str; 2] = ["xtask/src/ci.rs", "xtask/src/affected.rs"];
+const TOOLING_PREFIXES: [&str; 1] = [".github/"];
+
+/// The tool that runs the docs build, the guide and help examples and the coverage: its change
+/// runs those steps besides its own tests.
+const STACK_PREFIX: &str = "xtask-stack/";
+
+/// The name `changed_files` gives a change of the root `Cargo.toml` that touches only package
+/// metadata (licence, links, description, publishing): it changes no build.
+pub const CARGO_TOML_METADATA: &str = "Cargo.toml (metadata only)";
+
+/// The package keys that change no build.
+const METADATA_KEYS: [&str; 11] = [
+    "authors",
+    "categories",
+    "description",
+    "documentation",
+    "homepage",
+    "keywords",
+    "license",
+    "license-file",
+    "publish",
+    "readme",
+    "repository",
+];
 
 /// Files at the root that only the always-run checks read.
-const TEXT_ONLY: [&str; 10] = [
+const TEXT_ONLY: [&str; 11] = [
+    CARGO_TOML_METADATA,
     "AGENTS.md",
     "CLAUDE.md",
     "GLOSSARY.md",
@@ -172,14 +199,17 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
     let mut docs = false;
     let mut guide = false;
     let mut tooling = false;
+    let mut stack = false;
     let has = |name: &str| ws.packages.iter().any(|p| p.name == name);
     for f in changed {
         if FULL_FILES.contains(&f.as_str()) || FULL_PREFIXES.iter().any(|p| f.starts_with(p)) {
             full.push(format!("{f} changes every build"));
             continue;
         }
-        let mut mapped = TOOLING_PREFIXES.iter().any(|p| f.starts_with(p));
+        let mut mapped = TOOLING_FILES.contains(&f.as_str())
+            || TOOLING_PREFIXES.iter().any(|p| f.starts_with(p));
         tooling |= mapped;
+        stack |= f.starts_with(STACK_PREFIX);
         if let Some(p) = owner(ws, f) {
             seeds.insert(p.name.clone());
             mapped = true;
@@ -239,9 +269,9 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
         changed: seeds,
         tested,
         crates,
-        docs: docs || cli || tooling,
-        guide: guide || cli || tooling,
-        help: cli || tooling,
+        docs: docs || cli || tooling || stack,
+        guide: guide || cli || tooling || stack,
+        help: cli || tooling || stack,
     }
 }
 
@@ -417,6 +447,11 @@ fn normalise(path: &Path) -> PathBuf {
 /// the working tree and untracked files; paths relative to the root. Renames list both names.
 pub fn changed_files(base: &str) -> Result<Vec<String>> {
     let mut out = BTreeSet::new();
+    let root_manifest_meta = || -> bool {
+        let old = cmd::output("git", &["show", &format!("{base}:Cargo.toml")]);
+        let new = std::fs::read_to_string("Cargo.toml");
+        matches!((old, new), (Ok(o), Ok(n)) if metadata_only(&o, &n))
+    };
     for args in [
         vec!["diff", "--name-only", "--no-renames", base],
         vec!["ls-files", "--others", "--exclude-standard"],
@@ -427,7 +462,38 @@ pub fn changed_files(base: &str) -> Result<Vec<String>> {
             }
         }
     }
+    if out.contains("Cargo.toml") && root_manifest_meta() {
+        out.remove("Cargo.toml");
+        out.insert(CARGO_TOML_METADATA.to_owned());
+    }
     Ok(out.into_iter().collect())
+}
+
+/// Two versions of a manifest differ only in package metadata ([`METADATA_KEYS`] of `[package]`
+/// and `[workspace.package]`). A text that is not TOML is a build change.
+pub fn metadata_only(old: &str, new: &str) -> bool {
+    fn strip(text: &str) -> Option<toml::Table> {
+        let mut t: toml::Table = text.parse().ok()?;
+        let tables = [
+            t.get_mut("package"),
+        ];
+        for table in tables.into_iter().flatten() {
+            if let Some(table) = table.as_table_mut() {
+                for k in METADATA_KEYS {
+                    table.remove(k);
+                }
+            }
+        }
+        if let Some(ws) = t.get_mut("workspace").and_then(|w| w.as_table_mut())
+            && let Some(pkg) = ws.get_mut("package").and_then(|p| p.as_table_mut())
+        {
+            for k in METADATA_KEYS {
+                pkg.remove(k);
+            }
+        }
+        Some(t)
+    }
+    matches!((strip(old), strip(new)), (Some(a), Some(b)) if a == b)
 }
 
 /// The commit to diff against: the merge base of `base` (default `origin/main`) and HEAD, or
@@ -613,6 +679,8 @@ mod tests {
         let s = sel(&ws, &["xtask/src/ci.rs"]);
         assert_eq!(s.tested, s.crates);
         assert_eq!(set(&s.tested), ["a", "b", "c", "xtask"]);
+        let s = sel(&ws, &["xtask/src/affected.rs"]);
+        assert_eq!(set(&s.tested), ["a", "b", "c", "xtask"]);
         assert_eq!(set(&s.changed), ["xtask"]);
     }
 
@@ -636,11 +704,47 @@ mod tests {
     }
 
     #[test]
+    fn an_xtask_change_outside_the_ci_driver_tests_only_xtask() {
+        let mut ws = chain();
+        ws.packages.push(pkg("xtask", "xtask", &[]));
+        let s = sel(&ws, &["xtask/src/vendor.rs"]);
+        assert!(!s.is_full());
+        assert_eq!(set(&s.changed), ["xtask"]);
+        assert_eq!(set(&s.tested), ["xtask"]);
+        assert_eq!(set(&s.crates), ["xtask"]);
+    }
+
+    #[test]
+    fn an_xtask_stack_change_tests_it_and_the_steps_it_drives() {
+        let ws = small();
+        let s = sel(&ws, &["xtask-stack/src/docs.rs"]);
+        assert!(!s.is_full());
+        assert_eq!(names(&s), ["xtask-stack"]);
+        assert!(s.docs && s.guide && s.help);
+    }
+
+    #[test]
+    fn a_cargo_toml_change_of_metadata_only_is_not_a_build_change() {
+        let old = "[workspace]\nmembers = [\"a\"]\n\n[workspace.package]\nedition = \"2024\"\nlicense = \"UNLICENSED\"\npublish = false\n";
+        let meta = "[workspace]\nmembers = [\"a\"]\n\n[workspace.package]\nedition = \"2024\"\nlicense = \"Apache-2.0\"\nrepository = \"https://x\"\nhomepage = \"https://y\"\npublish = false\n";
+        let build = "[workspace]\nmembers = [\"a\", \"b\"]\n\n[workspace.package]\nedition = \"2024\"\nlicense = \"Apache-2.0\"\npublish = false\n";
+        let edition = "[workspace]\nmembers = [\"a\"]\n\n[workspace.package]\nedition = \"2021\"\nlicense = \"UNLICENSED\"\npublish = false\n";
+        assert!(metadata_only(old, meta));
+        assert!(!metadata_only(old, build));
+        assert!(!metadata_only(old, edition));
+        assert!(!metadata_only(old, "not toml ["));
+        let ws = small();
+        let s = sel(&ws, &[CARGO_TOML_METADATA]);
+        assert!(!s.is_full());
+        assert!(s.crates.is_empty());
+    }
+
+    #[test]
     fn tooling_keeps_headless_coverage_without_unrelated_gui() {
         let ws = small();
         for path in [
             "xtask/src/ci.rs",
-            "xtask-stack/src/main.rs",
+            "xtask/src/affected.rs",
             ".github/workflows/ci.yml",
         ] {
             let s = sel(&ws, &[path]);
