@@ -664,12 +664,12 @@ mod tests {
         let root = p.child.id().cast_signed();
         // The shell starts its children one after the other, so a snapshot can fall between two
         // starts. Compare the two views on a tree that two reads of the children agree on; a
-        // real difference between them stays and fails after the time limit.
+        // real difference between them stays and fails after 1000 tries (about 10 s).
         let sorted = |mut v: Vec<i32>| {
             v.sort_unstable();
             v
         };
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut tries = 0;
         let (a, b) = loop {
             assert!(!p.exited(), "the shell ended before its children were seen");
             let a = sorted(process_tree(root));
@@ -678,7 +678,8 @@ mod tests {
             if a.len() >= 2 && a == again && a == b {
                 break (a, b);
             }
-            if std::time::Instant::now() > deadline {
+            tries += 1;
+            if tries == 1000 {
                 break (a, b);
             }
             std::thread::sleep(Duration::from_millis(10));
