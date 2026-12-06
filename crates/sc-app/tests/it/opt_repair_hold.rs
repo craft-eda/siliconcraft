@@ -488,7 +488,12 @@ fn a_deficit_beyond_one_cell_takes_rounds_and_sizes_the_buffer_of_the_command() 
             "*lpflow*".to_owned(),
         ]),
     );
-    let out = hold(&reg, &mut c, 1, json!({"phases": ["hold"], "hold_max_rounds": 12}));
+    let out = hold(
+        &reg,
+        &mut c,
+        1,
+        json!({"phases": ["hold"], "hold_max_rounds": 12}),
+    );
     let rounds = out["rounds"].as_array().unwrap();
     assert!(rounds.len() >= 2, "{out}");
     assert!(

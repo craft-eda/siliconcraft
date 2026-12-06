@@ -415,7 +415,8 @@ const SETUP_COMMAND: &str = "optimize";
 /// The command a timing step of the flow runs, `""` for any other step: what the printed output
 /// of the step is read by (`step_output_of`).
 fn command_of_step(step: &str) -> &'static str {
-    if SETUP_STEPS.contains(&step) || OPTIMIZE_PHASE_STEPS.contains(&step) || step == "timing_hold" {
+    if SETUP_STEPS.contains(&step) || OPTIMIZE_PHASE_STEPS.contains(&step) || step == "timing_hold"
+    {
         SETUP_COMMAND
     } else {
         ""
@@ -6215,11 +6216,7 @@ mod tests {
                 .iter()
                 .find(|s| s["path"].as_str() == Some(name))
                 .unwrap_or_else(|| panic!("{name}: {text}"));
-            assert_eq!(
-                s["command"].as_str(),
-                Some("optimize"),
-                "{name}"
-            );
+            assert_eq!(s["command"].as_str(), Some("optimize"), "{name}");
             assert_eq!(
                 s["params"]["phases"].as_array().map(Vec::len),
                 Some(1),
@@ -6227,7 +6224,11 @@ mod tests {
             );
             assert_eq!(
                 s["params"]["phases"][0].as_str(),
-                Some(if name == "timing_hold" { "hold" } else { "setup" }),
+                Some(if name == "timing_hold" {
+                    "hold"
+                } else {
+                    "setup"
+                }),
                 "{name}"
             );
             assert_eq!(
