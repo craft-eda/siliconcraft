@@ -130,6 +130,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "remove_buffers",
     },
     FaultEnum {
+        name: "RebufferFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "rebuffer",
+        prefix: "",
+        pass: "rebuffer",
+    },
+    FaultEnum {
         name: "ControlFault",
         file: "crates/sc-synth/src/ff_extract.rs",
         group: "ff_extract",
