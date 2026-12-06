@@ -200,7 +200,7 @@ Theirs-only violations come from the reference checker's own windows. Its worker
 | ASAP7 power grid, ibex.minimal | 0.40 s wall, 0.85 s CPU | 11.1 s wall, 40.6 s CPU with the read | 96 |
 | ASAP7 fixture, seed 3 | 0.020 s wall, 0.11 s CPU | 0.20 s wall, 0.71 s CPU with the read | 3.0 |
 
-Our one-thread run of the same Ibex takes 3.5 s. The reference reads its LEF and DEF in 1 s and ours in 0.5 to 0.9 s, measured apart. Peak resident set of `sc run` with `lib.load`, `io.read_placed_def` and `route.check` on the routed Ibex is 1147 MiB at 1 thread and 1321 MiB at 8 threads; the reference peaks at 2.6 GiB at 8.
+Our one-thread run of the same Ibex takes 3.5 s. The reference reads its LEF and DEF in 1 s and ours in 0.5 to 0.9 s, measured apart. Peak resident set of `siliconcraft run` with `lib.load`, `io.read_placed_def` and `route.check` on the routed Ibex is 1147 MiB at 1 thread and 1321 MiB at 8 threads; the reference peaks at 2.6 GiB at 8.
 
 ## Power grid
 

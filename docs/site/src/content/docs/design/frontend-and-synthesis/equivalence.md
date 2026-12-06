@@ -277,7 +277,7 @@ Escalation alone decides the first three. In `ita_controller` and `ct_ifu_lbuf` 
 - `nvdla.top`: `map` passes; `opt` (383 s) and `map` leave too little of the limit for `check`.
 - `ita.default`: `ita_controller` is decided; `ita_dotp`, a dot product, keeps `oup_o[21]` to `oup_o[25]` open with pairs that stay open at every budget, and `map` reaches the limit.
 
-Hints of the cover, `map` stage (and `synth.check` after it) from one checkpoint after `io.read_sdc`, the release `sc` without and with the hints, the defaults above, CPU s of the step (without hints at host load average 47 to 115, with hints at 12 to 32; the times are within about 30 % at one load):
+Hints of the cover, `map` stage (and `synth.check` after it) from one checkpoint after `io.read_sdc`, the release `siliconcraft` without and with the hints, the defaults above, CPU s of the step (without hints at host load average 47 to 115, with hints at 12 to 32; the times are within about 30 % at one load):
 
 | Variant | `map` without hints | `map` with hints | `check` |
 | --- | ---: | ---: | ---: |
@@ -287,7 +287,7 @@ Hints of the cover, `map` stage (and `synth.check` after it) from one checkpoint
 
 - `ita.default`: `synth.check` without hints leaves `oup_o[20]` to `oup_o[25]` of `ita_dotp` undecided.
 
-Hints of `synth.check` (the stored table moved onto the lowered Word IR), the same release `sc` on the same checkpoint after `ties` stage, with the hints and without them, the defaults above, CPU s of the step, host load average 5 to 50:
+Hints of `synth.check` (the stored table moved onto the lowered Word IR), the same release `siliconcraft` on the same checkpoint after `ties` stage, with the hints and without them, the defaults above, CPU s of the step, host load average 5 to 50:
 
 | Variant | `check` without hints | `check` with hints |
 | --- | ---: | ---: |
@@ -305,7 +305,7 @@ Hints of the copies that the stage `buffer` changed apart, `ita.default` sky130 
 | `ita.default` | 6056 (open, `oup_o[20]` to `oup_o[25]` of each of `ita_dotp_1` to `ita_dotp_15`) | 22.6 |
 - `pulp_c910.default`: stops before synthesis, in the elaboration of `ct_rtu_rob_rt`.
 
-Price-first `logic_opt` stage, structural hashing with rounds and the stored hints together, against the previous main, `cargo xtask bench corpus synth --variant <id>`, release `sc`, CPU s of the step, host load average 20 to 70 (the times are within about 30 %); cells, flops and area are equal on both sides:
+Price-first `logic_opt` stage, structural hashing with rounds and the stored hints together, against the previous main, `cargo xtask bench corpus synth --variant <id>`, release `siliconcraft`, CPU s of the step, host load average 20 to 70 (the times are within about 30 %); cells, flops and area are equal on both sides:
 
 | Variant | `opt` before, after | `check` before, after |
 | --- | ---: | ---: |
@@ -316,7 +316,7 @@ Price-first `logic_opt` stage, structural hashing with rounds and the stored hin
 
 The netlists of `ibex-small` and `cdc-fifo-gray` (`bench synth-area`) are byte-identical with and without these steps.
 
-The hint pass, each step alone from the same checkpoint with the release `sc` of main and of the change, the defaults above, CPU s of the step, host load average 20 to 80 (a shared host). Without the pass the reduction of a register file asks each folded data pin (`enable ? data : register`) against its register output, which the patterns do not tell apart because the decoded write enable is almost never 1; every such pair is refuted with a counterexample of its own, and every 64 of them both whole modules are simulated again. With the pass the cells of the register file are proved by their hints first and their gates are not swept.
+The hint pass, each step alone from the same checkpoint with the release `siliconcraft` of main and of the change, the defaults above, CPU s of the step, host load average 20 to 80 (a shared host). Without the pass the reduction of a register file asks each folded data pin (`enable ? data : register`) against its register output, which the patterns do not tell apart because the decoded write enable is almost never 1; every such pair is refuted with a counterexample of its own, and every 64 of them both whole modules are simulated again. With the pass the cells of the register file are proved by their hints first and their gates are not swept.
 
 | Variant | `map` without, with the pass | `check` without, with the pass | Peak RSS of `map` without, with |
 | --- | ---: | ---: | ---: |

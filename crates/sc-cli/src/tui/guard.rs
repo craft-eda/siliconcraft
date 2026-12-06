@@ -12,9 +12,9 @@
 //!   UI's. The session catches the panic of a command and reports it as `KRN0004` with its
 //!   text, so nothing is lost.
 //! - SIGTERM and SIGHUP set flags that the loop reads each turn with
-//!   [`Guard::pending_exit`] (`sc watch`), or with [`Guard::pending_hangup`] and
-//!   [`Guard::take_terminate`] (`sc run`). The loop then restores the terminal and ends the
-//!   process with the code `128 + signal`; `sc run` first cancels the running step on a
+//!   [`Guard::pending_exit`] (`siliconcraft watch`), or with [`Guard::pending_hangup`] and
+//!   [`Guard::take_terminate`] (`siliconcraft run`). The loop then restores the terminal and ends the
+//!   process with the code `128 + signal`; `siliconcraft run` first cancels the running step on a
 //!   SIGTERM and waits for it. With [`Guard::catch_interrupt`], SIGINT sets a flag that the
 //!   loop takes with [`Guard::take_interrupt`]. No thread is started and the handlers only
 //!   set a flag.
@@ -196,7 +196,7 @@ impl Guard {
     }
 
     /// True once per SIGTERM that arrived since the last call (several in between count as
-    /// one). `sc run` cancels the running step on the first and leaves on the next.
+    /// one). `siliconcraft run` cancels the running step on the first and leaves on the next.
     #[must_use]
     pub fn take_terminate(&self) -> bool {
         #[cfg(unix)]

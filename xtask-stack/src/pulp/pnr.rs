@@ -3344,7 +3344,7 @@ struct ThreadOutcome {
     outputs: BTreeMap<String, serde_json::Value>,
     /// The step of the deepest checkpoint this run wrote, when one step finished.
     last_ok: Option<String>,
-    /// The step that a limit of time stopped after it stored its checkpoint (`sc run` ends the
+    /// The step that a limit of time stopped after it stored its checkpoint (`siliconcraft run` ends the
     /// step on the SIGTERM of `measure`, and a step that keeps what it reached, like the
     /// detailed route, stores it): its run folder is kept beside the one of `last_ok`.
     stopped: Option<String>,

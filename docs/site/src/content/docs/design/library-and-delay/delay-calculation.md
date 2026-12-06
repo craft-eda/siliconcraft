@@ -121,7 +121,7 @@ The `timing.delay_calc` knob is `proposed`. The default `estimate` is the mode t
 
 ### Measurement: the pinned designs
 
-`cargo xtask bench timing-correlate` (see [Timing correlation references](/design/timing/timing-correlation/) for the inputs, the flow and the full results) times the placed pinned designs, `ibex-small` (2481 correlation endpoints) and `cdc-fifo-gray` (108), with `sc` and OpenSTA. The table gives the median absolute error of the late slack at the correlation endpoints against OpenSTA, in ps; after placement OpenSTA reads our SPEF, so both see the same wires. A knob is changed with `--set NAME=VALUE`.
+`cargo xtask bench timing-correlate` (see [Timing correlation references](/design/timing/timing-correlation/) for the inputs, the flow and the full results) times the placed pinned designs, `ibex-small` (2481 correlation endpoints) and `cdc-fifo-gray` (108), with `siliconcraft` and OpenSTA. The table gives the median absolute error of the late slack at the correlation endpoints against OpenSTA, in ps; after placement OpenSTA reads our SPEF, so both see the same wires. A knob is changed with `--set NAME=VALUE`.
 
 | Setting | `ibex-small` | `cdc-fifo-gray` |
 |---|---|---|
@@ -137,7 +137,7 @@ The `timing.delay_calc` knob is `proposed`. The default `estimate` is the mode t
 - `timing.wire`: without wires the placed Ibex is off by a median of 3.3 ns (the FIFO by 252.3 ps), so `none` is for timing before placement only.
 - `wire.signal_layer_range`: all layers (unset, the default) give horizontal 0.000356 kOhm and 0.0861 fF per um, vertical 0.0254 kOhm and 0.0805 fF per um; the lowest three layers (`li1` to `met2`) give 0.000893 and 0.0847, 0.0381 and 0.0828. OpenSTA reads the same wires and OpenROAD gets the same unit RC, so the correlation cannot tell which layers the routes will use; that needs extraction from routed geometry. The knob stays `proposed`.
 
-Stage delay error by the wire length of the stage's net, `sc` minus OpenSTA, both on our SPEF, in ps: the median error and the median absolute error. A stage is a cell input pin, its output pin and the next pin of the worst path of an endpoint (the cell arc and the wire to that sink), compared where both tools have the same stage on the path of the same endpoint, each with its own input slew; length is the wire capacitance over the mean unit capacitance. `OpenSTA` is its median stage delay.
+Stage delay error by the wire length of the stage's net, `siliconcraft` minus OpenSTA, both on our SPEF, in ps: the median error and the median absolute error. A stage is a cell input pin, its output pin and the next pin of the worst path of an endpoint (the cell arc and the wire to that sink), compared where both tools have the same stage on the path of the same endpoint, each with its own input slew; length is the wire capacitance over the mean unit capacitance. `OpenSTA` is its median stage delay.
 
 | Design | Length (um) | Stages | OpenSTA | `ceff` | `lumped` |
 |---|---|---|---|---|---|
@@ -271,7 +271,7 @@ The cost, `timing.report` and `timing.drc` resumed from the checkpoint after the
 
 ### Measurement: design-rule agreement with OpenSTA after placement
 
-`serial_link.default` on sky130, our corpus placement (12645 cells, `bench corpus pnr`) and the ORFS placement with `repair_design` (`bench ref-pnr`), each timed by `sc` (`timing.wire = steiner`, `timing.delay_calc = correlate`, the RC of the platform `setRC.tcl`) and by OpenSTA in OpenROAD, once on its own wires (`estimate_parasitics -placement`) and once on our SPEF (`io.write_spef`), so that the delay calculation and the wires are compared apart. Violators pin by pin (`report_check_types -max_slew -max_capacitance -violators -digits 5` against `timing.drc`): matched, missed (OpenSTA only) and extra (`sc` only), with the largest ratio to the limit:
+`serial_link.default` on sky130, our corpus placement (12645 cells, `bench corpus pnr`) and the ORFS placement with `repair_design` (`bench ref-pnr`), each timed by `siliconcraft` (`timing.wire = steiner`, `timing.delay_calc = correlate`, the RC of the platform `setRC.tcl`) and by OpenSTA in OpenROAD, once on its own wires (`estimate_parasitics -placement`) and once on our SPEF (`io.write_spef`), so that the delay calculation and the wires are compared apart. Violators pin by pin (`report_check_types -max_slew -max_capacitance -violators -digits 5` against `timing.drc`): matched, missed (OpenSTA only) and extra (`siliconcraft` only), with the largest ratio to the limit:
 
 | Placement, wires | Slew, table at `Ceff` | Slew, adopted rule | Capacitance |
 |---|---|---|---|

@@ -22,7 +22,7 @@ mkdir -p out
 
 ```sh run
 HD=$SC_SKY130_HD
-target/debug/sc lib build \
+target/debug/siliconcraft lib build \
   --liberty $HD/sky130_fd_sc_hd__tt_025C_1v80.lib \
   --tech-lef $HD/sky130_fd_sc_hd__nom.tlef \
   --cell-lefs $HD/cells/*.lef \
@@ -39,7 +39,7 @@ target/debug/sc lib build \
 
 ```sh run
 HD=$SC_SKY130_HD
-target/debug/sc lib build \
+target/debug/siliconcraft lib build \
   --liberty $HD/sky130_fd_sc_hd__ss_100C_1v60.lib \
   --tech-lef $HD/sky130_fd_sc_hd__nom.tlef \
   --cell-lefs $HD/cells/*.lef \
@@ -56,7 +56,7 @@ target/debug/sc lib build \
 
 ```sh run
 HD=$SC_SKY130_HD
-target/debug/sc lib build \
+target/debug/siliconcraft lib build \
   --liberty $HD/sky130_fd_sc_hd__ff_n40C_1v95.lib \
   --tech-lef $HD/sky130_fd_sc_hd__nom.tlef \
   --cell-lefs $HD/cells/*.lef \
@@ -88,7 +88,7 @@ params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
 ```
 
 ```sh run
-target/debug/sc run out/corners.toml --run-dir out/corners --print-output
+target/debug/siliconcraft run out/corners.toml --run-dir out/corners --print-output
 ```
 
 ```text out
@@ -147,7 +147,7 @@ params = { scenario = "func_ss", out_dir = "out/mcmm/ss", summary = true, paths_
 ```
 
 ```sh run
-target/debug/sc run out/mcmm.toml --run-dir out/mcmm-run --print-output
+target/debug/siliconcraft run out/mcmm.toml --run-dir out/mcmm-run --print-output
 ```
 
 ```text out
@@ -220,7 +220,7 @@ warning[TIM0718]: 1 of the 1 setup paths walked pass a stage whose gain lies abo
 }
 ```
 
-Without `scenario` a command reports the worst over the scenarios that cover the check, and a report adds the figures of each scenario in order. With `scenario` it gives the figures of that scenario alone. The same parameter is on `timing.summary`, `timing.slack`, `timing.paths`, `timing.clock_latency`, `timing.clock_skew` and `timing.drc`; the [command reference](/reference/sc/) has each. The path commands without a name show the path of the scenario that has the worst slack for the check and name it.
+Without `scenario` a command reports the worst over the scenarios that cover the check, and a report adds the figures of each scenario in order. With `scenario` it gives the figures of that scenario alone. The same parameter is on `timing.summary`, `timing.slack`, `timing.paths`, `timing.clock_latency`, `timing.clock_skew` and `timing.drc`; the [command reference](/reference/siliconcraft/) has each. The path commands without a name show the path of the scenario that has the worst slack for the check and name it.
 
 The total negative slack of the worst figure adds, for each endpoint, its smallest slack over the scenarios that cover the check. It is not the sum of the totals of the scenarios, which would count an endpoint once for each scenario.
 

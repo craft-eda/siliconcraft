@@ -5,7 +5,7 @@ description: How a run records the time of every step phase from the tracing spa
 
 ## Decision
 
-Phase cost comes from one mechanism. A command marks a phase only with `Live::phase(name)` (pin access, detailed routing and the equivalence check too: their libraries take the `Live` of the step, and no library keeps a timer of its own), which opens a `phase` span inside the `step` span of the runner. `PhaseLayer` (`sc-app` `phases.rs`) is one more layer of the `tracing` registry that `trace.rs` builds, next to the text layer and the Tracy layer. Every `sc run` with a run directory installs it unless `--no-phases` is given, and writes `<run dir>/phases.json` when the run ends. The other layers see the same spans as before.
+Phase cost comes from one mechanism. A command marks a phase only with `Live::phase(name)` (pin access, detailed routing and the equivalence check too: their libraries take the `Live` of the step, and no library keeps a timer of its own), which opens a `phase` span inside the `step` span of the runner. `PhaseLayer` (`sc-app` `phases.rs`) is one more layer of the `tracing` registry that `trace.rs` builds, next to the text layer and the Tracy layer. Every `siliconcraft run` with a run directory installs it unless `--no-phases` is given, and writes `<run dir>/phases.json` when the run ends. The other layers see the same spans as before.
 
 A layer filter lets only the `step` and `phase` spans reach the layer, so no other span or event is enabled for it. With `--no-phases` the layer is not installed, and a run without a run directory records nothing.
 
@@ -22,7 +22,7 @@ A sampler thread wakes every 10 ms. While a phase is open it counts the tasks of
 
 File format (`schema_version` 1): `{"schema_version":1,"threads":N,"phases":[{"step","path","calls","wall_s","cpu_s","one_thread_s"?}]}`, rows in first-open order. The file is a measurement: floats are written as they are, `-0.0` as `0.0`, and nothing compares it byte for byte. `threads` is the size of the run's pool.
 
-The corpus harnesses (`bench corpus pnr` and `synth`) run each step as its own `sc run --run-dir run-<step>` and read that file right after the step into the `phases` of the step row (path, calls, wall, CPU and one-thread time). A missing or unreadable file gives no phases and is never an error of the row. The harness adds the step itself to what the run-time page draws: a step with no phase is one row named as the step, and a step with phases gets a row `(other)` for its time outside its top-level phases. A place-and-route row keeps the phases of both its runs, at one thread and at `--threads N`. The [run-time page](/benchmarks/run-time/) draws the run at `--threads N`.
+The corpus harnesses (`bench corpus pnr` and `synth`) run each step as its own `siliconcraft run --run-dir run-<step>` and read that file right after the step into the `phases` of the step row (path, calls, wall, CPU and one-thread time). A missing or unreadable file gives no phases and is never an error of the row. The harness adds the step itself to what the run-time page draws: a step with no phase is one row named as the step, and a step with phases gets a row `(other)` for its time outside its top-level phases. A place-and-route row keeps the phases of both its runs, at one thread and at `--threads N`. The [run-time page](/benchmarks/run-time/) draws the run at `--threads N`.
 
 Bounds. The table has one entry per distinct (step, phase path): the number of steps times the phases of their commands, whatever the design size or the call count. A phase enter and exit take one lock and one `getrusage` call, so phases are meant to be coarse (a pass, a round), not per net or per node. The sampler scans the entries every 10 ms, which is the same bounded table. The serial part is the sampler thread and the lock; both are edit-sized next to the work of a phase.
 
@@ -30,7 +30,7 @@ The CPU time comes from the `nix` crate (feature `resource`, a safe `getrusage`)
 
 ## Evidence
 
-Measured on the NAS (shared, 20 threads, `run.threads=20`) on 2026-11-11, with `ibex.minimal` of the sky130 corpus. Each step ran as the harness runs it: `sc run <flow> --from S --to S --input-run <previous step run>`, once with the layer on and once with `--no-phases`, back to back and in alternating order. The load average was 19 to 23 during the `global` runs and 13 to 21 during the `droute` runs, so the wall times carry the noise of other jobs. CPU is user plus system of the process.
+Measured on the NAS (shared, 20 threads, `run.threads=20`) on 2026-11-11, with `ibex.minimal` of the sky130 corpus. Each step ran as the harness runs it: `siliconcraft run <flow> --from S --to S --input-run <previous step run>`, once with the layer on and once with `--no-phases`, back to back and in alternating order. The load average was 19 to 23 during the `global` runs and 13 to 21 during the `droute` runs, so the wall times carry the noise of other jobs. CPU is user plus system of the process.
 
 | Step | Runs per mode | Mode | Wall min / median | CPU min / median |
 | --- | --- | --- | --- | --- |

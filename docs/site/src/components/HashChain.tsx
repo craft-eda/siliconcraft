@@ -6,7 +6,7 @@
 // it on the chain. Not hashed: non-semantic knobs (`run.work_budget` is one), the tool version and
 // the order of keys in the flow file; a `.sclib` file enters as its body digest, so the same
 // library built again changes nothing, while its path is a param and is hashed. `run.seed` is
-// read by every step; `place.global.max_iters` only by `place.global` (`sc help knob`).
+// read by every step; `place.global.max_iters` only by `place.global` (`siliconcraft help knob`).
 // The server renders the default (no change); the choices appear when the script runs.
 
 import { useEffect, useId, useState } from "react";

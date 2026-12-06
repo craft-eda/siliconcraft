@@ -19,13 +19,13 @@ flowchart TD
 1. [Step contracts](/design/tools-and-ui/step-contracts/): what a command requires, provides and invalidates.
 2. [Flows and step hashes](/design/tools-and-ui/flows-and-step-hashes/): the flow tree and the step key.
 3. [Run directory and resume](/design/tools-and-ui/run-directory-and-resume/): the files of a run and how it resumes.
-4. [Command help](/design/tools-and-ui/command-help/): one source for `sc help`, `--help` and the command pages.
-5. [Terminal UI](/design/tools-and-ui/terminal-ui/): run reporting on three channels, `sc run`, `sc watch`.
-6. [Native workstation](/design/tools-and-ui/native-workstation/): the native workstation over a design served by `sc serve`.
+4. [Command help](/design/tools-and-ui/command-help/): one source for `siliconcraft help`, `--help` and the command pages.
+5. [Terminal UI](/design/tools-and-ui/terminal-ui/): run reporting on three channels, `siliconcraft run`, `siliconcraft watch`.
+6. [Native workstation](/design/tools-and-ui/native-workstation/): the native workstation over a design served by `siliconcraft serve`.
 7. [Persistent checked sessions](/design/tools-and-ui/persistent-sessions/): live execution, bounded replay, undo and redo, recovery.
 8. [Benchmark charts](/design/tools-and-ui/benchmark-charts/): the chart library of the benchmark pages and how the pages degrade without JavaScript.
 9. [Tile pyramid](/design/tools-and-ui/view-tiles/): the tile grid, the representation per level and layer, the tile encoding and the archive.
-10. [View server](/design/tools-and-ui/view-server/): `sc serve`, its routes, limits, threading and discovery.
+10. [View server](/design/tools-and-ui/view-server/): `siliconcraft serve`, its routes, limits, threading and discovery.
 11. [Layer colours and fill patterns](/design/tools-and-ui/layer-colours/): the token set of the layout canvas, the generated scheme, patterns by routing direction and their colour-vision check.
 12. [Design queries](/design/tools-and-ui/design-queries/): `design.find` and `design.object`, the object model, bounds and the alternatives.
 13. [Documentation interface](/design/tools-and-ui/documentation/): typography, reading surfaces and navigation.

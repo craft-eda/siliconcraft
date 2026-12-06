@@ -86,7 +86,7 @@ A node of the recorded hierarchy (the instance tree of `design.flatten`) is the 
 
 ## Measurements
 
-Input: the routed CVA6 checkpoint (sky130, 2,200,813 names: 1,237,367 pins and the instances, nets and ports; 138.8 MB of key bytes), a 28 core machine with a load average of 21 to 23 while the numbers were taken (other jobs ran), release build, requests over the unix socket of `sc serve` by curl, median of 5 to 20 requests; the run at 1 thread is `RAYON_NUM_THREADS=1`, back to back with the run at 16.
+Input: the routed CVA6 checkpoint (sky130, 2,200,813 names: 1,237,367 pins and the instances, nets and ports; 138.8 MB of key bytes), a 28 core machine with a load average of 21 to 23 while the numbers were taken (other jobs ran), release build, requests over the unix socket of `siliconcraft serve` by curl, median of 5 to 20 requests; the run at 1 thread is `RAYON_NUM_THREADS=1`, back to back with the run at 16.
 
 | | 1 thread | 16 threads |
 | --- | --- | --- |
@@ -105,7 +105,7 @@ The FST is 4,373,562 bytes (4.2 MiB) for 138.8 MB of keys, with 134 split keys. 
 
 Parallel efficiency, the speedup over the threads (CPU time over wall time times threads was 0.27 to 0.58 at 16 threads and 0.85 to 0.98 at 1 thread): count of all pins 0.30, `*lsu*` count 0.48, the three fuzzy searches 0.40 to 0.46, the build 0.12. The load of the machine held the 16 threads to about 6 free cores, so these are lower bounds. The build is serial in the FST pass, 287 of 395 ms (73 percent of the wall time with one thread busy at 16 threads); the walks have no serial part but the merge of heaps and the page. A typed character of a search box costs 40 to 55 ms on this design.
 
-Clock tree, routed CVA6 checkpoint (one tree: 29,258 sinks, 4,606 buffers, 21 levels), the same machine (a load average of 16 to 18 on 28 cores, other jobs running), `sc serve --set timing.clocks=propagated`, the served timer built once (6 s at 16 threads, 28 s at 1 thread, the process at 1.11 GB and 1.09 GB after it, 0.51 GB before), requests as above; the floor of a request over the socket with curl is 4 to 6 ms:
+Clock tree, routed CVA6 checkpoint (one tree: 29,258 sinks, 4,606 buffers, 21 levels), the same machine (a load average of 16 to 18 on 28 cores, other jobs running), `siliconcraft serve --set timing.clocks=propagated`, the served timer built once (6 s at 16 threads, 28 s at 1 thread, the process at 1.11 GB and 1.09 GB after it, 0.51 GB before), requests as above; the floor of a request over the socket with curl is 4 to 6 ms:
 
 | | 1 thread | 16 threads |
 | --- | --- | --- |

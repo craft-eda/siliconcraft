@@ -1,7 +1,7 @@
 # The viewer gate of `cargo xtask view-bench` (gates G1 to G6 of the tile pyramid design; G4,
 # the cached frame time, needs a GPU and is measured by the workstation, not here).
 #
-# Each design is built into a tile pyramid (`sc tiles build`), served (`sc serve`) and replayed
+# Each design is built into a tile pyramid (`siliconcraft tiles build`), served (`siliconcraft serve`) and replayed
 # with the route of `tile-route` (fit, four zooms toward a corner, pans at the finest level, four
 # zooms out) over the injected link. Thresholds live here. A value that is left out is reported
 # and not gated.
@@ -15,7 +15,7 @@ conns = 16
 screen = "2048x1536"
 # The route stops with an error after this long.
 timeout_s = 120
-# `sc serve` must print its ready line (checkpoint load and pyramid build) within this time.
+# `siliconcraft serve` must print its ready line (checkpoint load and pyramid build) within this time.
 ready_timeout_s = 300
 
 # `cargo xtask ci` runs on a shared host and the route is real time with injected sleeps. In that

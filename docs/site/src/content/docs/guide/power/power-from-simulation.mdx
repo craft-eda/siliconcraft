@@ -74,10 +74,10 @@ puts "leakage from counts: [expr {round(100.0 * $leak / [dict get $total leakage
 puts "internal from counts: [expr {round(100.0 * $internal / [dict get $total internal_nw])}] percent"
 ```
 
-Run it from the repository root with `sc run`. The library `out/hd.sclib` is the one of [Getting started](/guide/getting-started/):
+Run it from the repository root with `siliconcraft run`. The library `out/hd.sclib` is the one of [Getting started](/guide/getting-started/):
 
 ```sh
-sc run out/replay.tcl --run-dir out/replayrun
+siliconcraft run out/replay.tcl --run-dir out/replayrun
 ```
 
 The `puts` lines are in the log of the run, next to the steps. This is what the run prints, without the notes of the timer:

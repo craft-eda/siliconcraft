@@ -70,7 +70,7 @@ The graph is not copied. A second scenario adds 2.2 MB (about 20 percent of the 
 
 The update with two scenarios costs about 2.5 times that of one at 1 and at 8 threads, and 8 threads gain about 1.5 times on the update. Peak memory grows by 29 MiB (22 percent). The share of wall time with one thread busy was not sampled. A design of millions of gates is needed for numbers about parallel efficiency.
 
-**Correlation per corner** ([timing correlation](/design/timing/timing-correlation/)): `cargo xtask bench timing-correlate --design cdc-fifo-gray --corner ss --corner ff`, `sc` at `728c934fd68db30e48a2845ad55e226078314f18`, OpenSTA at `b3e1b3989809e1c70f265a9e7be33438c3ebf8bf`, before placement, with `report_checks -corner` per corner on the OpenSTA side. Each corner is compared by name against its own limit of 1 ps. 108 endpoints per corner, none only in one timer. Differences in ps:
+**Correlation per corner** ([timing correlation](/design/timing/timing-correlation/)): `cargo xtask bench timing-correlate --design cdc-fifo-gray --corner ss --corner ff`, `siliconcraft` at `728c934fd68db30e48a2845ad55e226078314f18`, OpenSTA at `b3e1b3989809e1c70f265a9e7be33438c3ebf8bf`, before placement, with `report_checks -corner` per corner on the OpenSTA side. Each corner is compared by name against its own limit of 1 ps. 108 endpoints per corner, none only in one timer. Differences in ps:
 
 | corner | check | max | median |
 |---|---|---|---|

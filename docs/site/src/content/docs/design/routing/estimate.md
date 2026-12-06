@@ -331,7 +331,7 @@ The power straps on `met4` and `met5` take as much capacity on both sides (withi
 
 ### Knob sweep
 
-The same three placements, `sc run` of `lib.load`, `io.read_placed_def` and `route.estimate` with one knob changed from `layer_r_weight = 0`, rank correlation and hotspot share against the OpenROAD maps above:
+The same three placements, `siliconcraft run` of `lib.load`, `io.read_placed_def` and `route.estimate` with one knob changed from `layer_r_weight = 0`, rank correlation and hotspot share against the OpenROAD maps above:
 
 | Setting | Our flow | ORFS without repair | ORFS with repair |
 |---|---|---|---|
@@ -346,7 +346,7 @@ No setting moves the 2D correlation by more than 0.01 except the lower slope, wh
 
 ### Cost at 1 and 8 threads
 
-One `sc run` of `lib.load`, `io.read_placed_def` and `route.estimate` on our flow's placement (12 554 cells, 13 159 nets, 75 by 76 GCells), seven runs each, interleaved with the build before shared pieces were counted once, median CPU time of the process, at a load average of 157 to 186 on the 28-core host (other jobs; the wall times are not comparable and are left out). The peak resident set is that of the whole process; it varies between two levels at 8 threads with the allocator, on both builds.
+One `siliconcraft run` of `lib.load`, `io.read_placed_def` and `route.estimate` on our flow's placement (12 554 cells, 13 159 nets, 75 by 76 GCells), seven runs each, interleaved with the build before shared pieces were counted once, median CPU time of the process, at a load average of 157 to 186 on the 28-core host (other jobs; the wall times are not comparable and are left out). The peak resident set is that of the whole process; it varies between two levels at 8 threads with the allocator, on both builds.
 
 | Build | Threads | CPU (process) | Peak RSS |
 |---|---|---|---|

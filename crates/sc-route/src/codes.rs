@@ -156,7 +156,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: REPAIR_CANCELLED,
         summary: "the repair of the detailed route was cancelled and kept its best state",
-        explanation: "`route.detailed` was cancelled (SIGINT or SIGTERM of `sc run`, or a cancel of the session) while its repair ran, after its first iteration ended. The repair stopped at its next check, dropped the iteration it was in and ended as at its last row: the state with the fewest violations of the iterations that ended is stored, checked and written with its violation report and metrics. The message gives the last iteration that ended, the iteration whose state is kept and its violations. The step ends, and the run ends after it as cancelled, so no later step runs on a route that did not finish. Run the step again, or set `route.detailed.iterations`, to route further. Severity: warning.",
+        explanation: "`route.detailed` was cancelled (SIGINT or SIGTERM of `siliconcraft run`, or a cancel of the session) while its repair ran, after its first iteration ended. The repair stopped at its next check, dropped the iteration it was in and ended as at its last row: the state with the fewest violations of the iterations that ended is stored, checked and written with its violation report and metrics. The message gives the last iteration that ended, the iteration whose state is kept and its violations. The step ends, and the run ends after it as cancelled, so no later step runs on a route that did not finish. Run the step again, or set `route.detailed.iterations`, to route further. Severity: warning.",
     },
     CodeInfo {
         code: WRONG_WAY_RULES,

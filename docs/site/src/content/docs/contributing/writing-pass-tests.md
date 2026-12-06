@@ -123,7 +123,7 @@ The runner is `tests/passes.rs` of `sc-cmd-timing` (the commands are layer 4); i
 `pass run` takes the IR from the header of the file (`sc.word` or `sc.bit`), runs the pipeline and prints the canonical text:
 
 ```sh
-sc pass run --path case.sw --pipeline 'word(canonicalize{decoders=false}, width_reduce)'
+siliconcraft pass run --path case.sw --pipeline 'word(canonicalize{decoders=false}, width_reduce)'
 ```
 
 They use the same code as the runner (`sc_synth::host`).

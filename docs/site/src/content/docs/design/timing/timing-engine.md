@@ -223,7 +223,7 @@ Agreement with the reference timer (OpenSTA 3.1.0 at the pinned commit, `report_
 
 The values of the pins both report agree (capacitance to 3e-6, fanout exactly). sky130 hd gives no fanout limit, so the first five rows check no fanout; the last row shows the SDC limit, the `fanout_load` sum and the tighter-of rule against the reference. The differences are, in order: (1) the reference does not report a capacitance or a fanout that is only slightly above its limit (the smallest excess it reports is 1.9 % for capacitance and 2 for fanout) while it reports slews 0.06 % above; we have not found the rule and report them; (2) nets the reference holds constant through logic (it propagates constants through logic; the timer does too, but only through cells with a truth table function over their own pins) and the slew extrapolation outside the table, both known differences of the timer, not of the check. A further Liberty file of a build with other `default_*` limits than the first gives its own pins its own values (`LB0079`; the ASAP7 kit has such a file).
 
-The agreement is measured by running `sc` and OpenSTA on the same netlist and SDC and comparing the sets of pins; it is not part of CI (the unit tests in `drc_tests.rs` are).
+The agreement is measured by running `siliconcraft` and OpenSTA on the same netlist and SDC and comparing the sets of pins; it is not part of CI (the unit tests in `drc_tests.rs` are).
 
 ### Paths, summaries and reports
 

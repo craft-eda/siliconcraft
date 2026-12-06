@@ -4,7 +4,7 @@
 # One clock of 17.5 ns. The input and output delays are 20 % of the period (3.5 ns). The inputs are
 # driven by `sky130_fd_sc_hd__buf_2` and the outputs load 10 fF, the values of the constraint
 # file of the synthesis script (`bench/reference/synth.toml`). The asynchronous resets `rst_ni`
-# and `scan_rst_ni` have no input delay. `sc` does not time recovery and removal checks yet
+# and `scan_rst_ni` have no input delay. `siliconcraft` does not time recovery and removal checks yet
 # (#123), so a reset path would be timed by OpenSTA only, and the unbuffered reset net would
 # be the worst path of the report. With no input delay neither tool times a path from them.
 set period 17.5

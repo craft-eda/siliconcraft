@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 6, see `xtask/layers.toml`. The Tcl front end of flow scripts: `sc run flow.tcl`, linked into every build of `sc-cli`. It binds the sandboxed interpreter of `sc-tclcore` (`molt-forked`, pinned by rev in the workspace `Cargo.toml`, profile `full`; its limits, its Tcl command table and its typed errors) to the language-neutral core `sc_app::script`. Design page: `design/platform/flow-scripts.md`; coverage page: `coverage/tcl.md` (generated from `CONSTRUCTS`).
+Layer 6, see `xtask/layers.toml`. The Tcl front end of flow scripts: `siliconcraft run flow.tcl`, linked into every build of `sc-cli`. It binds the sandboxed interpreter of `sc-tclcore` (`molt-forked`, pinned by rev in the workspace `Cargo.toml`, profile `full`; its limits, its Tcl command table and its typed errors) to the language-neutral core `sc_app::script`. Design page: `design/platform/flow-scripts.md`; coverage page: `coverage/tcl.md` (generated from `CONSTRUCTS`).
 
 ## Invariants
 

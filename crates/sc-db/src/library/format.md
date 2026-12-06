@@ -46,7 +46,7 @@ identity and caching" gives the reasons.
 The format version is 1; the format is not stable. `FORMAT_VERSION` stays at 1 and a
 format change updates the golden files. A file written in another layout still passes the
 version check; its body matches its hash but does not decode, which is `SCL0011` (rebuild it
-with `sc lib build`).
+with `siliconcraft lib build`).
 
 # Reading
 

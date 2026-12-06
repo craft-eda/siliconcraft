@@ -109,7 +109,7 @@ params = { nets_out = "out/power-saif.nets" }
 ```
 
 ```sh run
-target/debug/sc run out/power-saif.toml --run-dir out/power-saif --print-output
+target/debug/siliconcraft run out/power-saif.toml --run-dir out/power-saif --print-output
 ```
 
 ```text out
@@ -289,7 +289,7 @@ params = { uniform = { density = 0.02, prob = 0.5 } }
 ```
 
 ```sh run
-target/debug/sc run out/power-uniform.toml --run-dir out/power-uniform --print-output
+target/debug/siliconcraft run out/power-uniform.toml --run-dir out/power-uniform --print-output
 ```
 
 ```text out
@@ -380,7 +380,7 @@ note[PWR0027]: 8 uses of the slew of a clock pin with no propagated clock (an id
 
 Nets of the clock network keep the activity of the fastest clock that reaches them. A net you gave in `activity` keeps your value, and a constant stays a constant. A note (`PWR0029`) says the mode is on and how many nets took the value.
 
-Read the result like any other, with one difference: the activities do not depend on the design, so a change in the power between two runs comes from the cells, the loads and the slews. This is the way to compare the power of two netlists, two libraries or two placements at the same activity, and the way to compare `sc` with another tool at the same activity. Under a uniform activity the register outputs toggle as often as the inputs, so the result is not an estimate for a workload: use the propagated activity for that.
+Read the result like any other, with one difference: the activities do not depend on the design, so a change in the power between two runs comes from the cells, the loads and the slews. This is the way to compare the power of two netlists, two libraries or two placements at the same activity, and the way to compare `siliconcraft` with another tool at the same activity. Under a uniform activity the register outputs toggle as often as the inputs, so the result is not an estimate for a workload: use the propagated activity for that.
 </GuideSection>
 
 ## Power estimation
@@ -389,7 +389,7 @@ Read the result like any other, with one difference: the activities do not depen
 Run `power.report` on a design with a library, a netlist and constraints. It ignores `timing.buffered`, so it reports the power of the real nets, and it changes nothing in the design.
 
 ```sh run
-target/debug/sc run out/power-user.toml --run-dir out/power-user --print-output
+target/debug/siliconcraft run out/power-user.toml --run-dir out/power-user --print-output
 ```
 
 ```text out

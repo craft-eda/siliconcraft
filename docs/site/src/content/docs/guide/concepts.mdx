@@ -30,7 +30,7 @@ How generic logic, mapped logic and layout share the same records.
 
 ## Session
 
-A session is an open design with its single writer, its snapshots and its job system. A command runs inside a session. `sc run` opens one session for the whole flow, so a design built by one step is there for the next. Any other `sc` command opens its own session with an empty design and ends with it.
+A session is an open design with its single writer, its snapshots and its job system. A command runs inside a session. `siliconcraft run` opens one session for the whole flow, so a design built by one step is there for the next. Any other `siliconcraft` command opens its own session with an empty design and ends with it.
 
 Reading and writing are separate:
 
@@ -41,7 +41,7 @@ A query command only reads. A mutation command changes the design in one transac
 
 ## Steps and flows
 
-A command is a registered operation with typed parameters. The [registry](/reference/sc/) is the single table of commands, and the command line is generated from it.
+A command is a registered operation with typed parameters. The [registry](/reference/siliconcraft/) is the single table of commands, and the command line is generated from it.
 
 A step is a command with parameters, knob overrides and an enable switch. A flow is a tree of steps, written as a flow file. Each step reads one input: the output of the previous step, or the step named by `after`. File order is a valid run order. A disabled step passes its input through.
 
@@ -69,7 +69,7 @@ A resumed run gives the same design at every step as the continuous run. It alwa
 
 ## Codes and severities
 
-Every diagnostic has a stable code, a severity (`error`, `warning` or `note`), the step path and the epoch. The prefix names the area: `DEF`, `LIB`, `APP` and so on. `sc explain <code>` prints the explanation, and the [code reference](/reference/codes/) lists all of them. One code has one meaning, and the last sentence of its explanation is its severity.
+Every diagnostic has a stable code, a severity (`error`, `warning` or `note`), the step path and the epoch. The prefix names the area: `DEF`, `LIB`, `APP` and so on. `siliconcraft explain <code>` prints the explanation, and the [code reference](/reference/codes/) lists all of them. One code has one meaning, and the last sentence of its explanation is its severity.
 
 Two knobs change severities. `diag.deny_warnings` turns every warning into an error. `diag.policy` sets `allow`, `warn` or `deny` per code; errors stay errors. This flow file turns the note `DEF0212` into an error, and the run stops at `write_def`.
 
@@ -101,7 +101,7 @@ params = { out = "out/p.def", def_version = "5.8" }
 Save it as `out/policy.toml` and run it. It uses `out/hd.sclib` from [Getting started](/guide/getting-started/):
 
 ```sh run exit=1
-target/debug/sc run out/policy.toml --run-dir out/run-policy
+target/debug/siliconcraft run out/policy.toml --run-dir out/run-policy
 ```
 
 ```text out

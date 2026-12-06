@@ -24,7 +24,7 @@ The core is the module `script` of `sc-app`. It needs the private step entry poi
 
 ### One script is one run
 
-`sc run <file>` picks the front end by the file extension (`.tcl` for Tcl); any other file is a TOML flow.
+`siliconcraft run <file>` picks the front end by the file extension (`.tcl` for Tcl); any other file is a TOML flow.
 
 A script is one run: one run id, one session, one run directory, no child process, no journal and no step cache. `--from`, `--to`, `--input-run` and `-i` select or resume the steps of a TOML flow and are `APP1302` with a script.
 
@@ -82,11 +82,11 @@ The same script, inputs, knobs and build give the same calls in the same order: 
 
 ## The Tcl front end
 
-Tcl is the first front end: the crate `sc-tcl`, linked into every build of `sc`.
+Tcl is the first front end: the crate `sc-tcl`, linked into every build of `siliconcraft`.
 
 ### The interpreter
 
-The interpreter is `molt-forked`, a Tcl interpreter in Rust: no C library and no Tcl install, `#![forbid(unsafe_code)]`, an embedding API with an application context (`Interp<Ctx>`) and a static command table. It targets the portable language of Tcl 8.6.18 and leaves out the host services (files, processes, sockets, channels, event loop, loading), which is the sandbox flow scripts need. Other crates checked: `molt`, which it forks, has had no release since 2020; `tcl` and `tcl-sys` bind the C library, which the `sc` binary would then have to carry; `tclrs` compiles Tcl to another virtual machine and has few users.
+The interpreter is `molt-forked`, a Tcl interpreter in Rust: no C library and no Tcl install, `#![forbid(unsafe_code)]`, an embedding API with an application context (`Interp<Ctx>`) and a static command table. It targets the portable language of Tcl 8.6.18 and leaves out the host services (files, processes, sockets, channels, event loop, loading), which is the sandbox flow scripts need. Other crates checked: `molt`, which it forks, has had no release since 2020; `tcl` and `tcl-sys` bind the C library, which the `siliconcraft` binary would then have to carry; `tclrs` compiles Tcl to another virtual machine and has few users.
 
 The workspace pins our fork `silicon-org/molt-forked` at rev `9875d8d44636bec011ff363250720f73cb2f5138`: upstream 0.6.0 with three fixes. The licence field of the crate is `BSD-3-Clause`, the licence of its `LICENSE.txt` (upstream metadata said MIT). Arrays, variables and procedures keep a stable order: upstream keeps arrays in a `HashMap` with a random seed, so `array names`, `array get` and `parray` gave another order in every process. With the fix the order is the order of creation, and `unset` moves the last element into the place it frees; a test runs the same script in two processes and compares the order. The third bounds the nesting of a script and the size of values (below). The first two are offered upstream. `deny.toml` allows this one git source by name. The pin moves to the crates.io release once upstream has released the fixes.
 
@@ -164,7 +164,7 @@ The tests of the Tcl front end (`crates/sc-tcl/tests/it/`) run Tcl scripts on th
 - A nested output goes through Tcl and back into a call as the same JSON, floats to the bit, fields in their order; an integer outside the 64-bit range is `APP1321`.
 - `array names` gives the same order in two processes.
 
-Build of `sc-cli` with the release profile, one run each, on the build host (28 threads, `-j 8`, load average 16 to 18): without the feature the `sc` binary is 98.9 MB (72.2 MB stripped), with it 100.0 MB (73.0 MB stripped), 1.1 MB more. The build without the feature took 167 s with the dependencies in the compiler cache (sccache); the feature on top of it took 12 s more, for the three crates of the interpreter, `sc-tcl` and the link of `sc`.
+Build of `sc-cli` with the release profile, one run each, on the build host (28 threads, `-j 8`, load average 16 to 18): without the feature the `siliconcraft` binary is 98.9 MB (72.2 MB stripped), with it 100.0 MB (73.0 MB stripped), 1.1 MB more. The build without the feature took 167 s with the dependencies in the compiler cache (sccache); the feature on top of it took 12 s more, for the three crates of the interpreter, `sc-tcl` and the link of `siliconcraft`.
 
 ## What would change it
 

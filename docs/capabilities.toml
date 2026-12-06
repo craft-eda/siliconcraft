@@ -64,7 +64,7 @@ need = "Viewer attaches to a running session"
 reference = "none"
 status = "done"
 issues = []
-note = "A viewer reads the design from a live session served by `sc serve --live`."
+note = "A viewer reads the design from a live session served by `siliconcraft serve --live`."
 
 [[capability]]
 guide = "preparing/kits-and-libraries#compiled-libraries"
@@ -767,7 +767,7 @@ reference = "none"
 status = "done"
 issues = [564]
 own = true
-note = "`sc equiv frontend` proves the frozen Word IR equal to the RTL, with a certificate checked by an external checker; one clock only."
+note = "`siliconcraft equiv frontend` proves the frozen Word IR equal to the RTL, with a certificate checked by an external checker; one clock only."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#rtl-against-a-netlist"
@@ -777,7 +777,7 @@ reference = "none"
 status = "in-progress"
 issues = [569]
 own = true
-note = "`sc equiv netlist` proves a gate-level netlist equal to the RTL, with a certificate checked by an external checker; one clock only."
+note = "`siliconcraft equiv netlist` proves a gate-level netlist equal to the RTL, with a certificate checked by an external checker; one clock only."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#proofs-and-certificates"
@@ -1610,7 +1610,7 @@ need = "DRC-clean routed shapes"
 reference = "drt"
 status = "in-progress"
 issues = [84, 1252]
-note = "`route.detailed` routes clips of GCells in parallel with rip-up and reroute from the pin access points, following the reference router. The repair holds the shape store of the rule checker, edited in place, and builds the local engine of a clip or check window inside its task; it holds no engine of every shape. A cancel (SIGINT or SIGTERM of `sc run`) after the first iteration stops the repair at its next check and stores and reports its best state, as the last row does, and the run ends there as cancelled."
+note = "`route.detailed` routes clips of GCells in parallel with rip-up and reroute from the pin access points, following the reference router. The repair holds the shape store of the rule checker, edited in place, and builds the local engine of a clip or check window inside its task; it holds no engine of every shape. A cancel (SIGINT or SIGTERM of `siliconcraft run`) after the first iteration stops the repair at its next check and stores and reports its best state, as the last row does, and the run ends there as cancelled."
 
 [[capability]]
 guide = "routing/detailed-routing#pin-access"
@@ -1895,16 +1895,16 @@ need = "Interactive layout and timing views"
 reference = "gui (Qt)"
 status = "in-progress"
 issues = [63, 168, 1049]
-note = "A native workstation shell with docking panels and a layout canvas over a design served by `sc serve`, with layer, hierarchy, timing, clock tree and design rule panels, and a routing congestion heat map (use, overflow or demand per GCell and layer) from the stored global route."
+note = "A native workstation shell with docking panels and a layout canvas over a design served by `siliconcraft serve`, with layer, hierarchy, timing, clock tree and design rule panels, and a routing congestion heat map (use, overflow or demand per GCell and layer) from the stored global route."
 
 [[capability]]
 guide = "working/gui#tile-pyramid"
-name = "Tile pyramid of a placed design (`sc tiles build`, `.sctiles`)"
+name = "Tile pyramid of a placed design (`siliconcraft tiles build`, `.sctiles`)"
 need = "Layout viewing at any zoom of designs with millions of cells"
 reference = "gui (Qt)"
 status = "done"
 issues = [1177]
-note = "`sc tiles build` writes one archive per checkpoint with exact vector tiles at the finest level and coarser representations above, content-addressed and read by a fuzzed decoder."
+note = "`siliconcraft tiles build` writes one archive per checkpoint with exact vector tiles at the finest level and coarser representations above, content-addressed and read by a fuzzed decoder."
 
 [[capability]]
 guide = "working/gui#timing-paths-and-histograms"
@@ -1913,7 +1913,7 @@ need = "Worst paths, endpoint slack summary and a path inspector for a viewer"
 reference = "gui (Qt)"
 status = "done"
 issues = [1236]
-note = "`sc serve` builds one timer per checkpoint in the background and serves `timing.summary` and `timing.paths`, shown in the workstation; wires are Steiner trees, with no routed parasitics."
+note = "`siliconcraft serve` builds one timer per checkpoint in the background and serves `timing.summary` and `timing.paths`, shown in the workstation; wires are Steiner trees, with no routed parasitics."
 
 [[capability]]
 guide = "working/gui#clock-tree-debugger"
@@ -1931,7 +1931,7 @@ need = "Run the rule check of a design from the viewer and find, filter and see 
 reference = "gui (Qt)"
 status = "done"
 issues = [1238]
-note = "`sc serve` runs `route.check` as a job per checkpoint and serves the violations as markers, shown in the workstation DRC panel and on the canvas."
+note = "`siliconcraft serve` runs `route.check` as a job per checkpoint and serves the violations as markers, shown in the workstation DRC panel and on the canvas."
 
 [[capability]]
 guide = "working/gui#technology-layers"
@@ -1940,16 +1940,16 @@ need = "See the routing, the power grid and the vias of a routed design layer by
 reference = "gui (Qt)"
 status = "done"
 issues = [1207]
-note = "`sc tiles build` puts pins, obstructions, wires and vias on their technology layer, one blob per tile and group, and the workstation draws only the groups switched on."
+note = "`siliconcraft tiles build` puts pins, obstructions, wires and vias on their technology layer, one blob per tile and group, and the workstation draws only the groups switched on."
 
 [[capability]]
 guide = "working/gui#command-service"
-name = "Tile, inspection and live command service over HTTP (`sc serve`)"
+name = "Tile, inspection and live command service over HTTP (`siliconcraft serve`)"
 need = "Viewer and scripts read the design of a checkpoint without a database"
 reference = "gui in process"
 status = "done"
 issues = [1178, 1179]
-note = "`sc serve` serves the tile pyramid and the object, search, hierarchy and net queries of a checkpoint over a Unix socket; with `--live` one session runs commands, undo and redo."
+note = "`siliconcraft serve` serves the tile pyramid and the object, search, hierarchy and net queries of a checkpoint over a Unix socket; with `--live` one session runs commands, undo and redo."
 
 [[capability]]
 guide = "working/querying-the-design#queries-over-the-view-protocol"
@@ -1958,7 +1958,7 @@ need = "Thin viewer on snapshots"
 reference = "gui in process"
 status = "in-progress"
 issues = [168, 64]
-note = "The viewer reads immutable snapshots through `sc serve`; servable commands run on a served view, and `design.find`, `design.object` and `cts.report` answer object and clock tree queries."
+note = "The viewer reads immutable snapshots through `siliconcraft serve`; servable commands run on a served view, and `design.find`, `design.object` and `cts.report` answer object and clock tree queries."
 
 [[capability]]
 guide = "working/gui#headless-rendering"
@@ -2021,7 +2021,7 @@ need = "Man-page style help with options, examples and related commands"
 reference = "Tcl help command"
 status = "done"
 issues = []
-note = "`sc help`, `sc <command> --help`, `help` in an interactive `sc run` and one generated page per command, all from the registry; examples run with recorded output"
+note = "`siliconcraft help`, `siliconcraft <command> --help`, `help` in an interactive `siliconcraft run` and one generated page per command, all from the registry; examples run with recorded output"
 
 [[capability]]
 guide = "working/settings#knobs-and-where-values-come-from"
@@ -2047,7 +2047,7 @@ need = "A flow written as a script that runs commands in one process, reads thei
 reference = "Tcl flow scripts"
 status = "done"
 issues = [1375]
-note = "`sc run` runs a script that calls registry commands, with values from command outputs, `checkpoint.save` and `checkpoint.load`, knobs and sourcing."
+note = "`siliconcraft run` runs a script that calls registry commands, with values from command outputs, `checkpoint.save` and `checkpoint.load`, knobs and sourcing."
 
 [[capability]]
 guide = "working/commands-and-flows#python-and-mcp"

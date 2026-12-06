@@ -4,7 +4,7 @@ title: Tile pyramid
 
 ## Decision
 
-A placed and routed design is shown from a pyramid of tiles in one file, built once per checkpoint by `sc tiles build` and read by every viewer. The viewer needs no database: it asks for the tiles that cover the screen and draws them.
+A placed and routed design is shown from a pyramid of tiles in one file, built once per checkpoint by `siliconcraft tiles build` and read by every viewer. The viewer needs no database: it asks for the tiles that cover the screen and draws them.
 
 **Groups.** A tile is stored as one blob per group: the placement group (rows, instances, blockages, I/O pins, labels) or one technology layer (its pins, obstructions and wires; for a cut layer its vias). A viewer asks for the groups it shows, so a placement view never downloads routing: `GET /v1/t/{id}/{group}/{z}/{x}/{y}` with the group `p` or the layer index, or `GET /v1/t/{id}/{z}/{x}/{y}?g=...` for several groups of one tile in one message (a round trip per tile, not per blob). Each blob has its own hash, the directory is sorted by `(z, x, y, group)`, an absent blob is empty, and the metadata lists the groups that have blobs. The representation rule and the deepening below are per layer, as before; the byte budget of a blob (99th percentile at most 256 KiB) applies per blob.
 

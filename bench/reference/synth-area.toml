@@ -1,5 +1,5 @@
 # The row of the reference synthesis (Yosys 0.70, `bench ref-synth --design`) that `bench synth-area`
-# prints next to our numbers: the counts of its flat netlist and the counts of `sc` in the
+# prints next to our numbers: the counts of its flat netlist and the counts of `siliconcraft` in the
 # `correlate` delay mode on it with no wires. The values are the ones of the page
 # `design/frontend-and-synthesis/pinned-designs`.
 

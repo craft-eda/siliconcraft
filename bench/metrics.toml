@@ -1,4 +1,4 @@
-# The metrics of the benchmark pages: every number a flow step prints (`sc run --print-output`,
+# The metrics of the benchmark pages: every number a flow step prints (`siliconcraft run --print-output`,
 # kept in the `outputs` of a corpus row) and the cost of every step. Read by `cargo xtask docs`
 # (`xtask-stack/src/bench_metrics.rs`), which fails on a numeric leaf that has no entry here.
 #

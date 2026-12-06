@@ -40,7 +40,7 @@
         # The public ISPD 2026 buffering and sizing benchmarks we read (aes and jpeg).
         ispd26 = pkgs.callPackage ./nix/ispd26.nix { };
         # The headless Tracy 0.14.1 tools (`tracy-capture`, `tracy-csvexport`) that
-        # `cargo xtask bench corpus profile` runs; the version of the Tracy client of `sc`.
+        # `cargo xtask bench corpus profile` runs; the version of the Tracy client of `siliconcraft`.
         tracy-tools = pkgs.callPackage ./nix/tracy-tools.nix { };
         # The ISPD 2005 contest scripts (hpwl.pl, legal2.pl); run only by `cargo xtask`.
         ispd2005-scripts = pkgs.callPackage ./nix/ispd2005-scripts.nix { };

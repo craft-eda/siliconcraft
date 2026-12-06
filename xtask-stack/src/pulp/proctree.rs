@@ -17,7 +17,7 @@
 //! sum of the resident sets of the tree is kept next to it, since processes run at the same
 //! time.
 //!
-//! At the time limit or the CPU limit the command first gets SIGTERM, to it alone (`sc run`
+//! At the time limit or the CPU limit the command first gets SIGTERM, to it alone (`siliconcraft run`
 //! cancels its step, and a step that keeps what it reached, like the detailed route, writes
 //! it); its tree is killed as above when it has not ended after the grace of the limits
 //! ([`STOP_GRACE`] for `bench corpus measure`), or at once when the tree passes the memory cap
@@ -46,7 +46,7 @@ use std::os::unix::process::CommandExt as _;
 const KILL_GRACE: Duration = Duration::from_secs(5);
 
 /// How long a command has, after the SIGTERM of a limit of time, to stop and write what it
-/// keeps before the tree is killed. `sc run` turns a SIGTERM into a cancel of its step; the
+/// keeps before the tree is killed. `siliconcraft run` turns a SIGTERM into a cancel of its step; the
 /// detailed route then ends at its next check and stores, checks and writes its best state.
 pub(crate) const STOP_GRACE: Duration = Duration::from_secs(300);
 

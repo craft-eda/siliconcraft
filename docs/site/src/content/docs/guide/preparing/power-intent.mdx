@@ -54,7 +54,7 @@ params = { path = "out/two_domain.upf" }
 `--to intent` stops the run after the read and `--print-output` prints the output of that step:
 
 ```sh run
-target/debug/sc run out/power_intent.toml --to intent --run-dir out/power_intent_read --print-output
+target/debug/siliconcraft run out/power_intent.toml --to intent --run-dir out/power_intent_read --print-output
 ```
 
 ```text out
@@ -81,7 +81,7 @@ target/debug/sc run out/power_intent.toml --to intent --run-dir out/power_intent
 The whole flow also writes the intent back:
 
 ```sh run
-target/debug/sc run out/power_intent.toml --run-dir out/power_intent --print-output
+target/debug/siliconcraft run out/power_intent.toml --run-dir out/power_intent --print-output
 ```
 
 ```text out
@@ -139,7 +139,7 @@ params = { files = ["out/two_domain.upf"] }
 ```
 
 ```sh run
-target/debug/sc run out/power_intent_again.toml --run-dir out/power_intent_again --print-output
+target/debug/siliconcraft run out/power_intent_again.toml --run-dir out/power_intent_again --print-output
 ```
 
 ```text out

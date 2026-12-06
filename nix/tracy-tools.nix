@@ -1,5 +1,5 @@
 # The Tracy command-line tools `tracy-capture` and `tracy-csvexport`, version 0.14.1
-# (protocol 82, the one of the `tracy-client-sys` 0.30.1 that `sc` is built with; the nixpkgs
+# (protocol 82, the one of the `tracy-client-sys` 0.30.1 that `siliconcraft` is built with; the nixpkgs
 # package is 0.13.1 and speaks another protocol). Upstream wolfpld/tracy tag v0.14.1 (BSD-3-Clause).
 # Only the two headless targets are built: no GUI, no window system libraries. They are run as
 # processes by `cargo xtask bench corpus profile`, never linked. The CMake dependencies that

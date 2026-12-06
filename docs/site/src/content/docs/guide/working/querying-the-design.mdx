@@ -1,6 +1,6 @@
 ---
 title: Querying the design
-description: Find objects by kind and name pattern, describe one object with its connections, pins, children and wires, from a flow and over the command route of sc serve.
+description: Find objects by kind and name pattern, describe one object with its connections, pins, children and wires, from a flow and over the command route of siliconcraft serve.
 requires: getting-started
 sidebar:
   order: 6
@@ -8,7 +8,7 @@ sidebar:
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-Two commands answer questions about the objects of a design. `design.find` says which objects: by kind and name pattern, counted or listed in pages. `design.object` describes one object and adds the parts you ask for. The workstation asks the same two commands over the command route of `sc serve`, so what a panel shows is what these examples print. The design is the netlist and placement of [Getting started](/guide/getting-started/). The decision behind the commands is on the [design queries](/design/tools-and-ui/design-queries/) page and the fields of each kind are in the [field reference](/reference/design-fields/).
+Two commands answer questions about the objects of a design. `design.find` says which objects: by kind and name pattern, counted or listed in pages. `design.object` describes one object and adds the parts you ask for. The workstation asks the same two commands over the command route of `siliconcraft serve`, so what a panel shows is what these examples print. The design is the netlist and placement of [Getting started](/guide/getting-started/). The decision behind the commands is on the [design queries](/design/tools-and-ui/design-queries/) page and the fields of each kind are in the [field reference](/reference/design-fields/).
 
 Each step of a flow is one command with its parameters. On the route the same parameters are the JSON body of `POST /v1/{content id}/cmd/design.find` (or `design.object`); a `GET` with the parameters in the query string answers the same. Run every command from the repository root. This flow loads the library and the design, then has one step for each question below; `--to` stops after one step and `--print-output` prints what that step answered:
 
@@ -79,7 +79,7 @@ params = { ref = "net:clk", include = "shapes", within = [0, 0, 20000, 20000] }
 `kind` is one kind (`module`, `instance`, `net`, `pin`, `port`) or a list; without it all kinds are searched. `name` is a pattern with `*` for any text, `?` for one character and `\` as the escape. A plain text matches only that exact name, so `*f0*` finds the names that contain `f0`. A pin is `instance/pin`. Every item has its kind, row, full name and a typed reference that `design.object` takes. The order is the kind (module, instance, net, pin, port) and then the name in byte order. A name without a wildcard is one lookup in the name index; `f*` walks only the names under `f`; a pattern that starts with `*` walks the whole index under the work budget. When more match than `limit`, `next` is the cursor, the reference of the last item, to pass as `after`:
 
 ```sh run
-target/debug/sc run out/query.toml --to find --print-output --run-dir out/q-find
+target/debug/siliconcraft run out/query.toml --to find --print-output --run-dir out/q-find
 ```
 
 ```json out
@@ -122,7 +122,7 @@ The route request is `{"kind": "instance", "name": "f*", "limit": 3}`.
 `match = "fuzzy"` is for a search box: `name` is typed text and its characters in order anywhere in the full name are a match. Case is ignored unless the text has an upper-case letter. The answer is the best `limit` matches, best first, each with its `score` and the `positions` of the matched characters, so a client can highlight them. A fuzzy answer has no cursor and no `count`; `cut` is true when the work budget stopped a walk, so a better match may be missing:
 
 ```sh run
-target/debug/sc run out/query.toml --to fuzzy --print-output --run-dir out/q-fuzzy
+target/debug/siliconcraft run out/query.toml --to fuzzy --print-output --run-dir out/q-fuzzy
 ```
 
 ```json out
@@ -157,7 +157,7 @@ The route request is `{"kind": ["instance", "net"], "name": "f1", "match": "fuzz
 `count = true` gives the number of matches and no items. A page has at most 1000 items. The cursor is the reference of the last item, so it stays valid while the design does not change. A walk that needs more than the work budget (`work`, or the bound of the server) in keys and transitions is stopped with its own code instead of being slow.
 
 ```sh run
-target/debug/sc run out/query.toml --to count --print-output --run-dir out/q-count
+target/debug/siliconcraft run out/query.toml --to count --print-output --run-dir out/q-count
 ```
 
 ```json out
@@ -177,7 +177,7 @@ target/debug/sc run out/query.toml --to count --print-output --run-dir out/q-cou
 The next page starts after the reference of the last item of the one before:
 
 ```sh run
-target/debug/sc run out/query.toml --to page --print-output --run-dir out/q-page
+target/debug/siliconcraft run out/query.toml --to page --print-output --run-dir out/q-page
 ```
 
 ```json out
@@ -214,7 +214,7 @@ target/debug/sc run out/query.toml --to page --print-output --run-dir out/q-page
 `design.object` takes a typed reference (`inst:`, `net:`, `pin:`, `port:`, `module:` and the name), or `kind` and `id`, or nothing for the top module. It always gives the kind, row, name, reference, the box of a placed instance and the fields of its kind:
 
 ```sh run
-target/debug/sc run out/query.toml --to instance --print-output --run-dir out/q-instance
+target/debug/siliconcraft run out/query.toml --to instance --print-output --run-dir out/q-instance
 ```
 
 ```json out
@@ -274,7 +274,7 @@ target/debug/sc run out/query.toml --to instance --print-output --run-dir out/q-
 `include` adds parts, one or a list; `limit` and `after` page the part you asked for. `connections` lists, for each pin of an instance, the net and the other pins of the net with their places, nearest first (`nearest` limits them):
 
 ```sh run
-target/debug/sc run out/query.toml --to connections --print-output --run-dir out/q-connections
+target/debug/siliconcraft run out/query.toml --to connections --print-output --run-dir out/q-connections
 ```
 
 ```json out
@@ -505,7 +505,7 @@ target/debug/sc run out/query.toml --to connections --print-output --run-dir out
 The route request for it is `{"ref": "inst:f0", "include": ["connections"], "limit": 2, "nearest": 2}`. `children` lists the instances in a module, or in an instance of a module; without a reference the object is the top module:
 
 ```sh run
-target/debug/sc run out/query.toml --to children --print-output --run-dir out/q-children
+target/debug/siliconcraft run out/query.toml --to children --print-output --run-dir out/q-children
 ```
 
 ```json out
@@ -569,7 +569,7 @@ target/debug/sc run out/query.toml --to children --print-output --run-dir out/q-
 `pins` lists the pins and ports of a net with place and direction:
 
 ```sh run
-target/debug/sc run out/query.toml --to pins --print-output --run-dir out/q-pins
+target/debug/siliconcraft run out/query.toml --to pins --print-output --run-dir out/q-pins
 ```
 
 ```json out
@@ -677,7 +677,7 @@ target/debug/sc run out/query.toml --to pins --print-output --run-dir out/q-pins
 `shapes` gives the wires and vias of a net as rectangles, and `within` keeps only those that touch a box. This is how the viewer draws the wires of a selected net in the visible box. The design has no routing, so the list is empty:
 
 ```sh run
-target/debug/sc run out/query.toml --to shapes --print-output --run-dir out/q-shapes
+target/debug/siliconcraft run out/query.toml --to shapes --print-output --run-dir out/q-shapes
 ```
 
 ```json out
@@ -801,7 +801,7 @@ params = { tree = 0, cut = { budget = 2, ticks = 3 } }
 The first three nodes of the tree, with their columns:
 
 ```sh run
-target/debug/sc run out/ctree.toml --to nodes --print-output --run-dir out/c-nodes
+target/debug/siliconcraft run out/ctree.toml --to nodes --print-output --run-dir out/c-nodes
 ```
 
 ```json out
@@ -913,7 +913,7 @@ warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717
 One node with its path from the root and the nodes directly below it, each with its fields (the viewer draws the path and the children on the canvas from this one answer):
 
 ```sh run
-target/debug/sc run out/ctree.toml --to node --print-output --run-dir out/c-node
+target/debug/siliconcraft run out/ctree.toml --to node --print-output --run-dir out/c-node
 ```
 
 ```json out
@@ -1275,7 +1275,7 @@ warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717
 The arrivals at the pins of a page: `pins` is a list, and `network` adds the clock merged over the clocks at each pin of the clock network, buffers and inverters included, not only at register pins:
 
 ```sh run
-target/debug/sc run out/ctree.toml --to arrivals --print-output --run-dir out/c-arrivals
+target/debug/siliconcraft run out/ctree.toml --to arrivals --print-output --run-dir out/c-arrivals
 ```
 
 ```json out
@@ -1363,7 +1363,7 @@ warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717
 The report of the tree with a histogram of the arrivals at its sinks in four bins: counts per bin for the early and the late arrival, rising and falling edge at the pin, all on the axis from `lo` to `hi`, with the worst sink of each kind and the skew per edge:
 
 ```sh run
-target/debug/sc run out/ctree.toml --to tree --print-output --run-dir out/c-tree
+target/debug/siliconcraft run out/ctree.toml --to tree --print-output --run-dir out/c-tree
 ```
 
 ```json out
@@ -1531,7 +1531,7 @@ warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717
 With `subtree` the figures, the latency and the histogram are those of the part of the tree below one node, at the cost of that subtree:
 
 ```sh run
-target/debug/sc run out/ctree.toml --to subtree --print-output --run-dir out/c-subtree
+target/debug/siliconcraft run out/ctree.toml --to subtree --print-output --run-dir out/c-subtree
 ```
 
 ```json out
@@ -1715,7 +1715,7 @@ warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717
 The viewer does not ask for a tree node by node. With `cut` the report gives the nodes that fit a diagram: `budget` of them (200 without it), opened breadth-first from the root, with `expand` and `collapse` to open or close nodes by number. Each node has its arrival and slew at the pin (the early and the late value for the rising and the falling edge), its level, its place and the aggregates of the subtree below it (sinks, buffers, inverters, gates, the smallest and the largest sink arrival of each kind, and the box of its nodes). A node that is not opened is `collapsed`; a node whose children are all sinks is a `driver` and gives `ticks`, quantiles of the arrivals of its sinks and not the sinks themselves. The cut costs its visible nodes whatever the size of the tree, and the aggregates of the whole tree are made once for a served timer:
 
 ```sh run
-target/debug/sc run out/ctree.toml --to cut --print-output --run-dir out/c-cut
+target/debug/siliconcraft run out/ctree.toml --to cut --print-output --run-dir out/c-cut
 ```
 
 ```json out
@@ -1918,7 +1918,7 @@ params = { ref = "marker:all/0" }
 The counts of the check, by rule kind and by layer:
 
 ```sh run
-target/debug/sc run out/drc.toml --to check --print-output --run-dir out/d-check
+target/debug/siliconcraft run out/drc.toml --to check --print-output --run-dir out/d-check
 ```
 
 ```json out
@@ -1970,7 +1970,7 @@ note: 12 more DRC0101 in the run record
 The first two markers with the columns of a list, and the markers of one rule kind:
 
 ```sh run
-target/debug/sc run out/drc.toml --to markers --print-output --run-dir out/d-markers
+target/debug/siliconcraft run out/drc.toml --to markers --print-output --run-dir out/d-markers
 ```
 
 ```json out
@@ -2066,7 +2066,7 @@ note: 12 more DRC0101 in the run record
 ```
 
 ```sh run
-target/debug/sc run out/drc.toml --to shorts --print-output --run-dir out/d-shorts
+target/debug/siliconcraft run out/drc.toml --to shorts --print-output --run-dir out/d-shorts
 ```
 
 ```json out
@@ -2101,7 +2101,7 @@ note: 12 more DRC0101 in the run record
 One marker with its owners:
 
 ```sh run
-target/debug/sc run out/drc.toml --to marker --print-output --run-dir out/d-marker
+target/debug/siliconcraft run out/drc.toml --to marker --print-output --run-dir out/d-marker
 ```
 
 ```json out
@@ -2173,7 +2173,7 @@ note: 12 more DRC0101 in the run record
 
 ## Errors
 
-A parameter outside what a command accepts (a page above 1000, a cursor past the end, an empty pattern, a part that does not apply to the kind) is `APP1415`. An object that does not exist is `APP1416`. A walk above the work budget is `APP1417`, and a name that two objects have is `APP1418`. On the route they are the statuses 400, 404 and 400 with the code in the message; `sc explain APP1415` says more.
+A parameter outside what a command accepts (a page above 1000, a cursor past the end, an empty pattern, a part that does not apply to the kind) is `APP1415`. An object that does not exist is `APP1416`. A walk above the work budget is `APP1417`, and a name that two objects have is `APP1418`. On the route they are the statuses 400, 404 and 400 with the code in the message; `siliconcraft explain APP1415` says more.
 
 ## Queries over the view protocol
 

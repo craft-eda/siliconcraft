@@ -40,8 +40,9 @@ nix develop
 cargo build --release -p sc-cli
 ```
 
-Then follow [Getting started](https://docs.craft-eda.org/guide/getting-started/): compile a
-library, run a flow, look at the result.
+This builds `target/release/siliconcraft`. Then follow
+[Getting started](https://docs.craft-eda.org/guide/getting-started/): compile a library, run a flow,
+look at the result.
 
 ## Documentation
 

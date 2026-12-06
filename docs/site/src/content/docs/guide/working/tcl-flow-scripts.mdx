@@ -54,10 +54,10 @@ route.global -min_layer met1 -max_layer met5 -tile_um 5 -label route
 checkpoint.save routed
 ```
 
-Run it with `sc run`, as a TOML flow. Knobs come from `--set`, as for a flow; here the clock buffers that clock tree synthesis may use:
+Run it with `siliconcraft run`, as a TOML flow. Knobs come from `--set`, as for a flow; here the clock buffers that clock tree synthesis may use:
 
 ```sh
-sc run out/flow.tcl --run-dir out/tclrun \
+siliconcraft run out/flow.tcl --run-dir out/tclrun \
   --set 'cts.cells=["sky130_fd_sc_hd__clkbuf_4","sky130_fd_sc_hd__clkbuf_8"]'
 ```
 
@@ -88,7 +88,7 @@ try {
 }
 ```
 
-An error that the script does not catch ends the script, and `sc run` exits with status 1. A cancel (Ctrl-C) and the limits of the run end the script even inside `catch` or `try`.
+An error that the script does not catch ends the script, and `siliconcraft run` exits with status 1. A cancel (Ctrl-C) and the limits of the run end the script even inside `catch` or `try`.
 </GuideSection>
 
 ## Name the steps

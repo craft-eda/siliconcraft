@@ -2,7 +2,7 @@
 //!
 //! For each point (a function in a command body of `sc-app`, or in a domain crate) the tool
 //! inserts `std::hint::black_box(<n>);` as the first statement of the function, builds `siliconcraft`
-//! (`cargo build -p sc-cli --bin sc`, which includes the `sc-server` and `sc-tcl` tail) and the
+//! (`cargo build -p sc-cli --bin siliconcraft`, which includes the `sc-server` and `sc-tcl` tail) and the
 //! test binaries of the crate that holds the function (`cargo nextest run -p <crate> --no-run`),
 //! and restores the file. `<n>` is new on every run, so the edit changes the code generation.
 //!

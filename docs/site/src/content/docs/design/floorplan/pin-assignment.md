@@ -31,7 +31,7 @@ flowchart LR
 
 ## Measurements
 
-All HPWL in millions of DBU (sky130, 1000 DBU per micron). Unless a table says otherwise, the numbers are our measure (`place.check`, `place.detailed`), which is within 0.04 % of the OpenROAD HPWL procedure of `bench place-eval` on every DEF scored in experiment 6. Each run is one `sc run` of the release build at 28 threads; the results are identical at 1 thread.
+All HPWL in millions of DBU (sky130, 1000 DBU per micron). Unless a table says otherwise, the numbers are our measure (`place.check`, `place.detailed`), which is within 0.04 % of the OpenROAD HPWL procedure of `bench place-eval` on every DEF scored in experiment 6. Each run is one `siliconcraft run` of the release build at 28 threads; the results are identical at 1 thread.
 
 Setups:
 
@@ -145,7 +145,7 @@ The reference runs its first placement at its place density (0.60 on sky130, `PL
 
 ### First placement: stop and start of the second
 
-The first placement only gives the assignment rough places of the nets. Its settings are step knobs of `global_first` in the corpus flow data (`FIRST_PLACEMENT_KNOBS` and `SECOND_PLACEMENT_INIT` in `xtask-stack/src/pulp/pnr.rs`); the defaults of `place.global` do not change. Inputs: the netlists, floorplans and tap cells of `bench corpus pnr --kit sky130 --threads 8` (the checkpoint after `floorplan.tapcells`, kept), then the steps from `global_first` to `place.detailed`, one `sc run` each at 8 threads, as the corpus flow runs them. The knobs of the first placement: the overflow stop `place.global.overflow_stop` (default 0.1), the iteration cap `place.global.max_iters` (default 3000; at the cap the step warns `PLC0401`) and the bin cap `place.global.bins_max` (default 1024; the grid is the smallest power of two whose square holds the cells and fillers, so 64 is coarser than the default grid of every design here). The second placement starts at the centre (`init = "center"`) or at the cells of the first (`init = "current"`, the committed places; the fillers start at random either way).
+The first placement only gives the assignment rough places of the nets. Its settings are step knobs of `global_first` in the corpus flow data (`FIRST_PLACEMENT_KNOBS` and `SECOND_PLACEMENT_INIT` in `xtask-stack/src/pulp/pnr.rs`); the defaults of `place.global` do not change. Inputs: the netlists, floorplans and tap cells of `bench corpus pnr --kit sky130 --threads 8` (the checkpoint after `floorplan.tapcells`, kept), then the steps from `global_first` to `place.detailed`, one `siliconcraft run` each at 8 threads, as the corpus flow runs them. The knobs of the first placement: the overflow stop `place.global.overflow_stop` (default 0.1), the iteration cap `place.global.max_iters` (default 3000; at the cap the step warns `PLC0401`) and the bin cap `place.global.bins_max` (default 1024; the grid is the smallest power of two whose square holds the cells and fillers, so 64 is coarser than the default grid of every design here). The second placement starts at the centre (`init = "center"`) or at the cells of the first (`init = "current"`, the committed places; the fillers start at random either way).
 
 Final HPWL after detailed placement (million DBU) and its geometric mean against today's flow (full first placement, second from the centre):
 

@@ -67,7 +67,7 @@ Evidence for the rule: a clippy `disallowed-types` entry for the hash collection
 
 ## Rebuild time of a one-line edit
 
-`cargo xtask build-time` puts `std::hint::black_box(<n>u64);` as the first statement of one function, builds `sc` (`cargo build -p sc-cli --bin sc`, which includes the `sc-server` and `sc-tcl` tail) and the test binaries of the crate that holds the function (`cargo nextest run -p <crate> --no-run`), and restores the file. Dev profile, incremental, no compiler cache, a target folder of its own. The base is recorded in `bench/corpus/identity-cost.json` under `build_time` (`cargo xtask build-time --record bench/corpus/identity-cost.json` sets it), at commit `9f5bcd6801`: one run per point, in seconds, with the load average at the start and the end. The box was shared and the load was between 43 and 168, so the figures show the order of magnitude and are not a base for a comparison; a slice repeats the points on a quiet box, back to back, three runs. The same record holds `app_test_build_s` (104 s, the median test build of the `sc-app` points) and the `sc-app` lines (127,987 in `src/`, 56,946 in `tests/`).
+`cargo xtask build-time` puts `std::hint::black_box(<n>u64);` as the first statement of one function, builds `siliconcraft` (`cargo build -p sc-cli --bin siliconcraft`, which includes the `sc-server` and `sc-tcl` tail) and the test binaries of the crate that holds the function (`cargo nextest run -p <crate> --no-run`), and restores the file. Dev profile, incremental, no compiler cache, a target folder of its own. The base is recorded in `bench/corpus/identity-cost.json` under `build_time` (`cargo xtask build-time --record bench/corpus/identity-cost.json` sets it), at commit `9f5bcd6801`: one run per point, in seconds, with the load average at the start and the end. The box was shared and the load was between 43 and 168, so the figures show the order of magnitude and are not a base for a comparison; a slice repeats the points on a quiet box, back to back, three runs. The same record holds `app_test_build_s` (104 s, the median test build of the `sc-app` points) and the `sc-app` lines (127,987 in `src/`, 56,946 in `tests/`).
 
 | Point | Edited crate | `sc` build | Test build of the crate | Load |
 |---|---|---|---|---|
@@ -82,7 +82,7 @@ Evidence for the rule: a clippy `disallowed-types` entry for the hash collection
 | `sc-db` (domain function) | `sc-db` | 37 | 21 | 51 to 44 |
 | `sc-synth` (domain function) | `sc-synth` | 103 | 117 | 71 to 83 |
 
-A body edit in a domain crate rebuilds the crates above it incrementally, so the cost is the incremental compile of the edited crate and the link of `sc`, not a rebuild of the dependents. Every command body of `sc-app` is in one crate, so the five command groups share one compile unit; a command crate is split further only when its `sc` build after the move is not clearly below the base of the same point.
+A body edit in a domain crate rebuilds the crates above it incrementally, so the cost is the incremental compile of the edited crate and the link of `siliconcraft`, not a rebuild of the dependents. Every command body of `sc-app` is in one crate, so the five command groups share one compile unit; a command crate is split further only when its `siliconcraft` build after the move is not clearly below the base of the same point.
 
 ## Evidence
 

@@ -42,7 +42,7 @@ The tables hold netlist and placement data. Extensions hold the data of the laye
 
 ### Decision
 
-The sc tool and its workers use the system allocator (glibc malloc). No allocator crate is linked, and no code calls `malloc_trim`.
+The siliconcraft tool and its workers use the system allocator (glibc malloc). No allocator crate is linked, and no code calls `malloc_trim`.
 
 The rule was fixed before the runs. Another allocator is adopted when, on the pulp_c910 and snitch_cluster.default timing flows, peak RSS drops by at least 10 %, CPU time is no worse than 3 % at comparable load and the outputs are byte-identical. Otherwise `malloc_trim(0)` at the step boundary is adopted when it meets the same rule. Neither option met the rule on both designs, so neither is used.
 

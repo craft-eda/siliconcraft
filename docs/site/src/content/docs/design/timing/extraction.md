@@ -65,7 +65,7 @@ Agreement with OpenRCX shows that the extraction is consistent with its tables a
 - **Diagonal term.** The sum is 0.8 % below OpenRCX. Parts that are not done: OpenRCX keeps the wires of one track that have different bases in sub-tracks and walks each as a source and as a target (`getTrackPtr`, `grids.cpp:628-678`; `getNextSubTrack`, `extCC.cpp:302-313`), where one sequence per track is used here; it cuts the wire at the ends of overlapping wires of its own sub-track before it measures it (`extCC.cpp:398-414`); and it takes the first track of a layer from the first DEF track, where the library offset of the layer is used (`extFlow.cpp:316-329`). Their share is not measured.
 - **Point wires.** A path of one point has no length and no capacitance; OpenRCX has a box of its width.
 - **Non-default rules.** The resistance of a wire wider than the default width is scaled by the width ratio; OpenRCX has no width term. The reference run has no net with a non-default rule, so only a unit test covers the scaling.
-- **Delay calculation.** The timer of `sc` differs from OpenSTA by 22 ps at the median on the same SPEF; it is not an extraction difference.
+- **Delay calculation.** The timer of `siliconcraft` differs from OpenSTA by 22 ps at the median on the same SPEF; it is not an extraction difference.
 
 ## Wire estimate against extraction
 

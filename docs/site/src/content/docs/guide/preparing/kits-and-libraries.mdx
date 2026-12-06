@@ -62,7 +62,7 @@ A kit with several threshold-voltage (Vt) classes on one site gives the Vt moves
 The class of a cell comes from one of two places. Where the cell LEF files obstruct implant layers (`TYPE IMPLANT` in the technology LEF), the class is the set of implant layers a cell obstructs. The open ASAP7 files have no implant layers and the Liberty files no `threshold_voltage_group`, so the build input declares the class of each Liberty file with `vt_classes`, one label for each file in the order `liberty`, then `extra_liberty`:
 
 ```sh
-sc lib build --liberty INVBUF_RVT.lib --extra-liberty SIMPLE_RVT.lib INVBUF_LVT.lib SIMPLE_LVT.lib \
+siliconcraft lib build --liberty INVBUF_RVT.lib --extra-liberty SIMPLE_RVT.lib INVBUF_LVT.lib SIMPLE_LVT.lib \
   --vt-classes R R L L --tech-lef tech.lef --cell-lefs R.lef L.lef --out kit.sclib
 ```
 

@@ -3,7 +3,7 @@ title: Native workstation
 description: The native shell and its canvas on the tile pyramid of a served design.
 ---
 
-The native workstation is the shell of menus, docking panels, toolbar and preferences on the shared application UI [@craft-application-ui; @craft-libs-ui], with a layout canvas over a design that a server (`sc serve`, see [the view server](/design/tools-and-ui/view-server/)) gives it. It holds no database: everything it shows comes from HTTP, and a window that is not connected says "Not connected".
+The native workstation is the shell of menus, docking panels, toolbar and preferences on the shared application UI [@craft-application-ui; @craft-libs-ui], with a layout canvas over a design that a server (`siliconcraft serve`, see [the view server](/design/tools-and-ui/view-server/)) gives it. It holds no database: everything it shows comes from HTTP, and a window that is not connected says "Not connected".
 
 ## Responsibilities
 
@@ -19,8 +19,8 @@ The panel layout persists through eframe storage. A saved layout that cannot be 
 
 *Open* (File menu, the home button, `Ctrl/Cmd+O`) asks for one of three things.
 
-- **A checkpoint here.** The workstation starts `sc serve CHECKPOINT --run DIR` (with `--live --work DIR` to run commands) in a private temporary run directory, reads the one JSON line the server prints (it names the socket and gives the content id) and connects. The process is owned by the window: it gets SIGTERM, then SIGKILL after two seconds, when the design is closed, when another is opened, when the window closes (also while a design is still opening: the window waits for the open to stop what it started) and when opening fails. A design that is closed or replaced is stopped on a thread of its own, never on the UI thread.
-- **A server on another machine.** The workstation runs `ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -L <local socket>:<run dir>/session.sock host`, optionally after `ssh host sc serve ...` that starts the server there (the first line of that process gives the remote socket). It waits until the forwarded socket answers, owns both processes and stops them like the local one; if the forward ends first, opening fails with that reason and nothing stays running.
+- **A checkpoint here.** The workstation starts `siliconcraft serve CHECKPOINT --run DIR` (with `--live --work DIR` to run commands) in a private temporary run directory, reads the one JSON line the server prints (it names the socket and gives the content id) and connects. The process is owned by the window: it gets SIGTERM, then SIGKILL after two seconds, when the design is closed, when another is opened, when the window closes (also while a design is still opening: the window waits for the open to stop what it started) and when opening fails. A design that is closed or replaced is stopped on a thread of its own, never on the UI thread.
+- **A server on another machine.** The workstation runs `ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -L <local socket>:<run dir>/session.sock host`, optionally after `ssh host siliconcraft serve ...` that starts the server there (the first line of that process gives the remote socket). It waits until the forwarded socket answers, owns both processes and stops them like the local one; if the forward ends first, opening fails with that reason and nothing stays running.
 - **A socket.** The socket of a server that somebody else runs; nothing is owned.
 
 An open runs on its own thread and can be cancelled; a checkpoint of millions of cells loads for minutes, and the window stays alive meanwhile. `sc-ui --local CHECKPOINT [--live]`, `--socket PATH` and `--remote HOST RUN_DIR [--start CHECKPOINT [--live-work DIR]]` open at start.
@@ -35,7 +35,7 @@ flowchart LR
   p["pulse: activity, history, observations"] --> ui
   f["fetch threads (16)"] -->|"compressed and decoded tiles"| ui
   ui -->|"wgpu callback"| gpu["GPU"]
-  w --> srv["sc serve"]
+  w --> srv["siliconcraft serve"]
   s --> srv
   p --> srv
   f --> srv
@@ -111,7 +111,7 @@ The bound: once a plan has been checked, its kept blobs take at most half of the
 
 A raster texture is `R8Uint`, two samples a texel, the even sample of a row in the high nibble, as the tile stores it. The shader reads the samples around a point with `textureLoad` and filters them as the linear sampler of the software adapter filtered the earlier one-byte texture: the position in 1/256 of a sample (rounded), the rows first, the step of each lerp rounded to a whole byte with ties to even. A layer whose edges are not drawn reads the four samples of its cell (four loads); a layer whose edges are drawn compares the cell with its four neighbours one sample away, which share its weights and a block of four by four samples without its corners (ten loads). The loads do not branch on the position of the fragment. A filter in the shader is needed: rasters are drawn magnified (up to twice within a level, four times and more as a stand-in), no 4-bit format can be filtered by the sampler, and a one-byte copy would double the GPU bytes. A render test on that adapter draws a raster tile at four scales (one across the corner of four tiles) and compares every pixel with images drawn by the one-byte texture and its sampler, in the commit that still drew with them; they are equal. A GPU whose own sampler rounds otherwise drew the one-byte texture up to one level of 255 apart from what the shader draws now.
 
-Measured with `cargo xtask view-bench --client` (the ignored render test `measure_the_whole_die_with_every_group`) on the CVA6 after clock tree synthesis (`cva6-cts-main.sckpt`, die 5 340 by 5 342 µm, no routing: 13 groups, the placement and twelve technology layers with pins and obstructions), served once by one build (a release `sc` of 14 Nov 2026 that still loads the checkpoint), the whole die with every group on, 2 560 by 1 600 pixels at two pixels a point, 60 cached frames timed after the view is sharp, then a pan of one view and back and a zoom in by two and out. The client before is the cache of decoded tiles with one-byte textures (4d9183e36), at its cap of 512 MiB (cut) and at a cap of 3.9 GiB that lets it draw the natural level 3 (`SC_TILE_BENCH_CAP`). On the 28-core host (62 GiB) with lavapipe, back to back, at a load average of 15 to 21.
+Measured with `cargo xtask view-bench --client` (the ignored render test `measure_the_whole_die_with_every_group`) on the CVA6 after clock tree synthesis (`cva6-cts-main.sckpt`, die 5 340 by 5 342 µm, no routing: 13 groups, the placement and twelve technology layers with pins and obstructions), served once by one build (a release `siliconcraft` of 14 Nov 2026 that still loads the checkpoint), the whole die with every group on, 2 560 by 1 600 pixels at two pixels a point, 60 cached frames timed after the view is sharp, then a pan of one view and back and a zoom in by two and out. The client before is the cache of decoded tiles with one-byte textures (4d9183e36), at its cap of 512 MiB (cut) and at a cap of 3.9 GiB that lets it draw the natural level 3 (`SC_TILE_BENCH_CAP`). On the 28-core host (62 GiB) with lavapipe, back to back, at a load average of 15 to 21.
 
 | Lavapipe | Before, cap 512 MiB | Before, cap 3.9 GiB | e606963f5 | cc8e1dc50 (ancestors kept) |
 | --- | --- | --- | --- | --- |

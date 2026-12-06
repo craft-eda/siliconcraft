@@ -32,7 +32,7 @@ Tests: `crates/sc-libbuild/src/physical.rs` (the sign of `ORIGIN` against the re
 
 Measurement on `ibex.minimal` sky130 from the routed and filled design of `bench corpus pnr` (the step `gds`, the stream of the platform for the cells, the technology file of the platform for the layers):
 
-The stream has 185 structures (the cells in use, the via definitions and the top), 39,109 instance references, 207,641 wire boundaries, 155,010 via references and 815 pin shapes with labels. It is 21.8 MB plain and 4.87 MB as gzip. `sc run --from gds --to gds` on the checkpoint of the routed design (process start, checkpoint load and the write), three runs each, with the load average of the host between 31 and 36 on a host of 28 cores:
+The stream has 185 structures (the cells in use, the via definitions and the top), 39,109 instance references, 207,641 wire boundaries, 155,010 via references and 815 pin shapes with labels. It is 21.8 MB plain and 4.87 MB as gzip. `siliconcraft run --from gds --to gds` on the checkpoint of the routed design (process start, checkpoint load and the write), three runs each, with the load average of the host between 31 and 36 on a host of 28 cores:
 
 | Threads | Wall (s) | CPU (s) | Peak RSS (MiB) |
 |---|---|---|---|

@@ -1,9 +1,9 @@
 # The limits of `cargo xtask bench timing-correlate`, one entry per pinned design of
 # `bench/designs.toml`. Page: `design/timing/timing-correlation`.
 #
-# `endpoints` is the number of correlation endpoints of `sc`, and `reference_only` the endpoints
-# that a reference times and `sc` does not correlate, each with the kind `sc` gives it; both
-# must match exactly, so `sc` cannot stop timing an endpoint unseen. The rank correlations of
+# `endpoints` is the number of correlation endpoints of `siliconcraft`, and `reference_only` the endpoints
+# that a reference times and `siliconcraft` does not correlate, each with the kind `siliconcraft` gives it; both
+# must match exactly, so `siliconcraft` cannot stop timing an endpoint unseen. The rank correlations of
 # `correlate` mode are not stored: Spearman's rho must be at least 0.9 (the timing engine
 # design, section 11) with our SPEF and with the trees of OpenROAD. The rank correlations of
 # `estimate` mode (`*_rho`), far from the references because estimate mode clamps the gain to
@@ -78,7 +78,7 @@ hold_max_abs_ps = 1.0
 # OpenSTA on our SPEF and on the OpenRCX SPEF is at most 10 ps. A median that measures 0 has a
 # floor (1e-6 for a term, 1e-5 for a resistance), so a change of the printed digits of a SPEF
 # is not a failure. Errors are relative per net, slack differences are in ps. The `slack_*`
-# limits are the timer of `sc` against OpenSTA on the OpenRCX SPEF (delay calculation and
+# limits are the timer of `siliconcraft` against OpenSTA on the OpenRCX SPEF (delay calculation and
 # extraction together, printed, not a parity target); the `sta_*` limits are OpenSTA on our SPEF
 # against OpenSTA on the OpenRCX SPEF (the extraction alone). The term limits are the median
 # and the 99th percentile of the absolute error of one term of the net capacitance as a
@@ -195,7 +195,7 @@ c_median = 0.00345138 # measured 0.27611 %
 c_p99 = 0.0290981     # measured 2.32785 %
 r_median = 1e-05      # measured 0.000140 %, floor 1e-5
 
-# The power correlation (`bench timing-correlate --power`): `power.report` of `sc` against
+# The power correlation (`bench timing-correlate --power`): `power.report` of `siliconcraft` against
 # `report_power` of `OpenSTA` with our SPEF, on the routed reference run. Two runs are gated, each
 # with a limit per part of each group and of the total: the largest absolute relative difference
 # `(sc - OpenSTA) / OpenSTA`, so a result too low fails as a result too high does. A limit is the
@@ -203,7 +203,7 @@ r_median = 1e-05      # measured 0.000140 %, floor 1e-5
 # measures 0.0 and has a floor; the switching floor of 1e-5 is the bound of the single-precision
 # sums of the reference tool over thousands of instances); a part that is 0 on both sides has the
 # limit 0. The uniform run is gated a second time on the combinational switching without the
-# tie cells (`tie_rest_rel`): the reference tool gives a tie cell the global activity, `sc`
+# tie cells (`tie_rest_rel`): the reference tool gives a tie cell the global activity, `siliconcraft`
 # keeps it constant, and the run prints the switching of the tie cells. The run
 # `uniform` gives every net one density (`power.report` argument `uniform`, `OpenSTA`
 # `set_power_activity -global`); the run `registers` gives the output of every flop one density
@@ -269,16 +269,16 @@ leakage_rel = 0.0   # measured 0
 internal_rel = 0.0  # measured 0
 switching_rel = 0.0 # measured 0
 
-# The simulation (`--simulate`): `power.report` of `sc` and `OpenSTA` against a zero-delay simulation
+# The simulation (`--simulate`): `power.report` of `siliconcraft` and `OpenSTA` against a zero-delay simulation
 # of the netlist with random inputs. Each entry is a value of the run and its limit is a band
 # around it: the run fails when `|value - entry| > max(0.25 |entry|, floor)` (floor 0.02 for the
 # relative differences of the class means and of the per-net errors, 0.01 for the power), so a
 # result too low fails as a result too high does. The keys are `<class>/rel_density` and
-# `<class>/rel_prob` (the mean of `sc` over the mean of the simulation, minus 1),
+# `<class>/rel_prob` (the mean of `siliconcraft` over the mean of the simulation, minus 1),
 # `<class>/err_<density|prob>_<p50|p90>` (the median and the 90th percentile of the relative error
-# of `sc` over the nets with at least 100 simulated changes or cycles at 1), and
+# of `siliconcraft` over the nets with at least 100 simulated changes or cycles at 1), and
 # `power/<group>/<part>` and `power/<group>/<part>_sta` (the power with the propagated activity of
-# `sc` and of `OpenSTA` against the power of `sc` with the simulated activity, minus 1).
+# `siliconcraft` and of `OpenSTA` against the power of `siliconcraft` with the simulated activity, minus 1).
 [power.simulate]
 "clock network/err_density_p50" = 0.00198
 "clock network/err_density_p90" = 0.00198
