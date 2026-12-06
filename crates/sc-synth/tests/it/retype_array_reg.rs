@@ -13,7 +13,6 @@ fn text(case: &str) -> String {
     std::fs::read_to_string(format!("{dir}/{case}.sw"))
         .unwrap()
         .lines()
-        .take_while(|l| l.starts_with("# ") || !l.starts_with("# CHECK"))
         .filter(|l| !l.starts_with("# "))
         .collect::<Vec<_>>()
         .join("\n")
@@ -73,14 +72,14 @@ fn the_reset_value_is_caught_by_the_self_check() {
 }
 
 #[test]
-fn a_second_reader_of_an_undef_is_caught_by_the_single_use_check() {
+fn a_second_reader_of_an_undef_is_caught_by_the_self_check() {
     let (c, m) = fails(
         "a_data_op_that_an_output_also_reads_keeps_the_register_flat",
         "skip_single_reader",
     );
-    // `check_undef_single_use`, run by the pass under `run.self_check`.
+    // The self-check of the pass (`RetypeRefinement`), not the pass itself.
     assert_eq!(c, "WRD0141");
-    assert!(m.contains("uses, not 1"), "{m}");
+    assert!(m.contains("more than one reader after the pass"), "{m}");
 }
 
 #[test]

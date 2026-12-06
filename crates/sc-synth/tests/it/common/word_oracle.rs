@@ -209,6 +209,7 @@ fn flat_rows(ir: &WordIr, r: OpId) -> Option<(Vec<String>, u32)> {
     Some((names, w))
 }
 
+/// A name as a word of letters, digits and `_`.
 fn sanitise(n: &str) -> String {
     n.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
@@ -302,11 +303,10 @@ fn row_names(ir: &WordIr, r: OpId, len: u32, elem: u32) -> Vec<String> {
     let name = ir.str(StrId::new(ir.op_attr(r)[1])).to_owned();
     (0..len)
         .map(|k| {
-            sc_word::array_element_name(&name, len, elem, k)
-                .unwrap_or_else(|| panic!("register {name:?} has no name for element {k}"))
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                .collect()
+            sanitise(
+                &sc_word::array_element_name(&name, len, elem, k)
+                    .unwrap_or_else(|| panic!("register {name:?} has no name for element {k}")),
+            )
         })
         .collect()
 }
@@ -402,10 +402,7 @@ fn reg_outputs(
 
 /// The name of a register, as a word of letters, digits and `_`.
 fn reg_name(ir: &WordIr, r: OpId) -> String {
-    ir.str(StrId::new(ir.op_attr(r)[1]))
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect()
+    sanitise(ir.str(StrId::new(ir.op_attr(r)[1])))
 }
 
 /// A copy of the module with the free values of `free` as inputs. With `probe = (v, mask)` the

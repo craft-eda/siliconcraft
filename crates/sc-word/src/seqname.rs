@@ -389,6 +389,61 @@ mod tests {
     }
 
     #[test]
+    fn element_zero_of_an_array_name_is_its_first_run() {
+        assert_eq!(
+            array_element_name("m[0:3][1:0]", 4, 2, 0).as_deref(),
+            Some("m[0][1:0]")
+        );
+        assert_eq!(
+            array_element_name("m[0:3][1:0]", 4, 2, 3).as_deref(),
+            Some("m[3][1:0]")
+        );
+        assert_eq!(array_element_name("m[0:3][1:0]", 4, 2, 4), None);
+    }
+
+    #[test]
+    fn the_name_of_a_flat_register_as_an_array_names_every_bit_as_before() {
+        let all = [
+            "q[7:0]",
+            "q[0:7]",
+            "m[3:0][7:0]",
+            "m[0:3][0:7]",
+            "a,b[2:0],c[0:3]",
+            "m[1][7:6],m[0][1:0]",
+        ];
+        for name in all {
+            let total = u32::try_from(bit_count(name).unwrap()).unwrap();
+            let flat = names(name, total);
+            for w in 1..=total {
+                let Some(array) = array_name_of_flat(name, w) else {
+                    assert!(!total.is_multiple_of(w), "{name} {w}");
+                    continue;
+                };
+                let n = total / w;
+                // The array has the bits of the flat register: element `k` is named as the
+                // bits `k * w ..` of the flat name, and the value bit `i` keeps its name.
+                let mut by_value_bit = Vec::new();
+                for k in 0..n {
+                    let e = array_element_name(&array, n, w, k).unwrap();
+                    assert_eq!(
+                        Some(e.clone()),
+                        element_name(name, k * w, w),
+                        "{name} {w} {k}"
+                    );
+                    by_value_bit.extend(names(&e, w));
+                }
+                assert_eq!(by_value_bit, flat, "{name} {w}");
+            }
+        }
+        assert_eq!(array_name_of_flat("q[7:0]", 3), None);
+        assert_eq!(array_name_of_flat("q[7:0]", 0), None);
+        assert_eq!(
+            array_name_of_flat("q[7:0]", 2).as_deref(),
+            Some("q[1:0],q[3:2],q[5:4],q[7:6]")
+        );
+    }
+
+    #[test]
     fn an_element_name_names_the_run_it_was_cut_from() {
         let all = [
             "m[3:0][7:0]",

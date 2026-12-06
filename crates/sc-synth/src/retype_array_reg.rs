@@ -60,8 +60,8 @@ use sc_core::id::DpRegionId;
 use sc_kernel::{Env, try_map_costed};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 use sc_word::{
-    Bits, OpId, OpKind, OpSpec, Reset, ResetKind, SrcSpan, StrId, Ty, ValueId, WModuleId, WordIr,
-    array_name_of_flat, check_undef_single_use,
+    Anchor, Bits, OpId, OpKind, OpSpec, Reset, ResetKind, SrcSpan, StrId, Ty, ValueId, WModuleId,
+    WordIr, array_name_of_flat,
 };
 
 use crate::sroa::Uses;
@@ -168,8 +168,6 @@ struct Cand {
     readers: Vec<OpId>,
     /// The counts of the readers of the values of the module.
     uses: Arc<Uses>,
-    /// The work of judging it: its readers and the ops of its data.
-    cost: u64,
 }
 
 /// The rewrite of one register.
@@ -200,6 +198,7 @@ struct Plan {
 }
 
 /// What the readers of a register say about its grid.
+#[derive(Clone)]
 struct Grid {
     w: u32,
     extracts: Vec<(OpId, u32)>,
@@ -288,10 +287,13 @@ fn data_of(
     let mut memo: BTreeMap<ValueId, Ref> = BTreeMap::new();
     let mut nodes: Vec<Node> = Vec::new();
     let mut old: Vec<OpId> = Vec::new();
-    // The readers of each value among the ops of the data, for the one-reader rule.
-    let mut inner: BTreeMap<ValueId, u32> = BTreeMap::new();
-    *inner.entry(root).or_default() +=
-        u32::try_from(ir.op_args(c.reg).iter().filter(|a| **a == root).count()).ok()?;
+    // The `mux` and `concat` ops of the data go with the register, so each is read once, by
+    // its parent in the data (the root by the register). The count is checked when the op is
+    // first reached: a tree that many registers read is refused at its top, not walked.
+    let single = fault == Some(RetypeFault::SkipSingleReader);
+    let reg_slots = u32::try_from(ir.op_args(c.reg).iter().filter(|a| **a == root).count()).ok()?;
+    let private =
+        |v: ValueId| single || c.uses.of_value(v) == if v == root { reg_slots } else { 1 };
     // Post-order with an explicit stack: a chain of selects can be long.
     let mut stack: Vec<(ValueId, bool)> = vec![(root, false)];
     while let Some((v, expanded)) = stack.pop() {
@@ -316,9 +318,11 @@ fn data_of(
             }
             OpKind::Mux => {
                 if !expanded {
+                    if !private(v) {
+                        return None;
+                    }
                     stack.push((v, true));
                     for a in &args[1..] {
-                        *inner.entry(*a).or_default() += 1;
                         stack.push((*a, false));
                     }
                     continue;
@@ -338,7 +342,9 @@ fn data_of(
                 old.push(op);
             }
             OpKind::Concat => {
-                if args.len() != count as usize || args.iter().any(|a| ir.value_width(*a) != width)
+                if !private(v)
+                    || args.len() != count as usize
+                    || args.iter().any(|a| ir.value_width(*a) != width)
                 {
                     return None;
                 }
@@ -357,18 +363,6 @@ fn data_of(
             _ => return None,
         }
     }
-    // The old `mux` and `concat` go with the register: nothing else may read them.
-    for op in &old {
-        if fault == Some(RetypeFault::SkipSingleReader)
-            || !matches!(ir.op_kind(*op), OpKind::Mux | OpKind::Concat)
-        {
-            continue;
-        }
-        let v = ValueId::new(ir.op_results(*op).start);
-        if c.uses.of_value(v) != inner.get(&v).copied().unwrap_or(0) {
-            return None;
-        }
-    }
     Some(Data {
         nodes,
         root: *memo.get(&root)?,
@@ -376,17 +370,19 @@ fn data_of(
     })
 }
 
-/// Judges one register: the rewrite, or `None` when it stays flat.
-fn plan_reg(ir: &WordIr, c: &Cand, fault: Option<RetypeFault>) -> Option<Plan> {
+/// The first judgement of a register: its readers are on one grid and nothing else reads it.
+fn grid_stage(ir: &WordIr, c: &Cand, fault: Option<RetypeFault>) -> Option<Grid> {
+    let t = ir.value_width(ValueId::new(ir.op_results(c.reg).start));
+    let grid = grid_of(ir, c, t, fault == Some(RetypeFault::SkipGridCheck))?;
+    grid.others.is_empty().then_some(grid)
+}
+
+/// Judges one register that passed [`grid_stage`]: the rewrite, or `None` when it stays flat.
+fn plan_reg(ir: &WordIr, c: &Cand, grid: Grid, fault: Option<RetypeFault>) -> Option<Plan> {
     let q = ValueId::new(ir.op_results(c.reg).start);
     let t = ir.value_width(q);
-    let skip = fault == Some(RetypeFault::SkipGridCheck);
-    let grid = grid_of(ir, c, t, skip)?;
-    if !grid.others.is_empty() {
-        return None;
-    }
     let w = match fault {
-        Some(RetypeFault::WrongElementWidth) if grid.w % 2 == 0 => grid.w / 2,
+        Some(RetypeFault::WrongElementWidth) if grid.w.is_multiple_of(2) => grid.w / 2,
         _ => grid.w,
     };
     let ty = Ty::array(t / w, w)?;
@@ -482,7 +478,6 @@ fn scan_module(ir: &WordIr, m: WModuleId) -> Vec<Cand> {
         .map(|(reg, readers)| Cand {
             module: m,
             reg,
-            cost: readers.len() as u64 + cone_size(ir, ir.op_args(reg)[1]),
             readers,
             uses: Arc::clone(&uses),
         })
@@ -693,7 +688,7 @@ impl Pass<WordSubject> for RetypeArrayReg {
         Self::META
     }
 
-    fn run(&mut self, subject: &mut WordSubject, env: &mut Env) -> Result<Renames, Diagnostic> {
+    fn run(&mut self, subject: &mut WordSubject, _env: &mut Env) -> Result<Renames, Diagnostic> {
         self.counts = RetypeCounts::default();
         let fault = self.fault;
         let ir = &subject.ir;
@@ -708,7 +703,30 @@ impl Pass<WordSubject> for RetypeArrayReg {
             |_, m| Ok(scan_module(ir, *m)),
         )?;
         let cands: Vec<Cand> = found.into_iter().flatten().collect();
-        let judged = try_map_costed(&cands, |c| c.cost, |_, c| Ok(plan_reg(ir, c, fault)))?;
+        let gridded = try_map_costed(
+            &cands,
+            |c| c.readers.len() as u64 + 1,
+            |_, c| Ok(grid_stage(ir, c, fault)),
+        )?;
+        // The work of the second judgement is the walk of the data, known only now.
+        let pending: Vec<(&Cand, Grid, u64)> = cands
+            .iter()
+            .zip(gridded)
+            .filter_map(|(c, g)| {
+                g.map(|g| {
+                    (
+                        c,
+                        g,
+                        c.readers.len() as u64 + cone_size(ir, ir.op_args(c.reg)[1]),
+                    )
+                })
+            })
+            .collect();
+        let judged = try_map_costed(
+            &pending,
+            |p| p.2,
+            |_, p| Ok(plan_reg(ir, p.0, p.1.clone(), fault)),
+        )?;
         let plans: Vec<Plan> = judged.into_iter().flatten().collect();
         if plans.is_empty() {
             return Ok(Renames::new());
@@ -737,19 +755,6 @@ impl Pass<WordSubject> for RetypeArrayReg {
                 counts.elements += p.elements;
             }
         }
-        // A free value has one reader: a rebuilt `mux` or `concat` that another op still read
-        // would give its operands a second one. The check runs only under `run.self_check`.
-        if crate::knobs::self_check_on(&env.knobs)? {
-            let (before, after) = (
-                check_undef_single_use(&subject.ir).len(),
-                check_undef_single_use(&out),
-            );
-            if after.len() > before
-                && let Some(d) = after.into_iter().next()
-            {
-                return Err(d);
-            }
-        }
         subject.ir = out;
         self.counts = counts;
         Ok(renames)
@@ -772,6 +777,21 @@ impl sc_pass::Check<WordSubject> for RetypeRefinement {
         env: &Env,
         patterns: u32,
     ) -> Result<Vec<sc_pass::Mismatch>, Diagnostic> {
+        // A free value has one reader: a rebuilt `mux` or `concat` that another op still read
+        // would give its operands a second one (`WRD0141`). Only a violation that the input
+        // does not have counts.
+        let had = undef_violations(&before.ir);
+        for (key, n) in undef_violations(&after.ir) {
+            if n > had.get(&key).copied().unwrap_or(0) {
+                return Err(Diagnostic::new(
+                    sc_word::codes::WRD0141,
+                    format!(
+                        "module {}: a word.undef with anchor {:?} has more than one reader after the pass",
+                        key.0, key.1
+                    ),
+                ));
+            }
+        }
         let mut found = names_wrong(before, after, renames);
         found.extend(refine(before, after, renames, env, patterns)?);
         Ok(found)
@@ -833,4 +853,21 @@ fn names_wrong(
         }
     }
     found
+}
+
+/// The `undef` ops that are not read by exactly one operand slot, counted by module name and
+/// anchor (the op ids change when a pass reorders a module, the anchor does not).
+fn undef_violations(ir: &WordIr) -> BTreeMap<(String, Option<Anchor>), u32> {
+    let mut out: BTreeMap<(String, Option<Anchor>), u32> = BTreeMap::new();
+    for m in ir.modules().into_iter().filter(|m| !ir.is_library(*m)) {
+        let ops = ir.ops_of(m);
+        let uses = Uses::of(ir, &ops);
+        for op in ops.iter().filter(|o| ir.op_kind(**o) == OpKind::Undef) {
+            if uses.of_value(ValueId::new(ir.op_results(*op).start)) != 1 {
+                *out.entry((ir.module_name(m).to_owned(), ir.op_anchor(*op)))
+                    .or_default() += 1;
+            }
+        }
+    }
+    out
 }
