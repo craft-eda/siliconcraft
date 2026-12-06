@@ -2,6 +2,8 @@
 
 Published sources that the code cites as a reference. No source text is copied into the repo, except the files named in `THIRD-PARTY-NOTICES`, the data stored byte for byte as the table below says, and the copy of `fst-reader` in `third-party/fst-reader`.
 
+Every stored data file, with its source and licence, is in `data-sources.toml` (checked by `cargo xtask data-sources`); this page keeps the notices of the third-party material that the table names.
+
 | Source | License | Use |
 |---|---|---|
 | Si2 LEF/DEF parser (`lef.y`, `def.y`), published by Si2 | Apache-2.0 | Cited as a reference for LEF and DEF statements that the Language References do not describe. |

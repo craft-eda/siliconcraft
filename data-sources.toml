@@ -1,0 +1,733 @@
+# Source and licence of every stored data file.
+#
+# Rule (AGENTS.md): stored data needs a licence that allows redistribution, and its source and
+# licence are recorded per file. A tracked file with a data extension has exactly one row here;
+# `cargo xtask data-sources` (run by `cargo xtask ci`) checks it. The extensions, the allow list of
+# licences and the pattern rules are in `xtask/src/datasources.rs`.
+#
+# Fields:
+#   path    a file or a glob (`*` and `?` inside one segment, `**` for any number of segments)
+#   except  globs that `path` matches but another row describes
+#   origin  written   written in this repository
+#           generated made by our tool or by a named open tool, from the named inputs
+#           copied    copied from a named upstream, at a commit or version
+#   licence SPDX id or expression of the files as stored here (`unknown` if not known). Written
+#           and generated files are Apache-2.0, the licence of the repository.
+#   source  where it came from
+#   how     how it was made, or how to make it again
+#   open    only on a known open item: what is unclear and what closes it
+#
+# Pins (commits, versions) are those of the files in `nix/`; they are not repeated except where
+# the row names a tool run.
+
+# ---------------------------------------------------------------------------------------------
+# Test inputs written here
+
+[[data]]
+path = "crates/sc-equiv-rtl/tests/rtl/**"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the equivalence tests of the RTL frontend (one author, no copied text)"
+how = "hand-written SystemVerilog; a header comment may name a construct of the PULP FPU or of a language clause that the test is about, no source is copied"
+
+[[data]]
+path = "crates/sc-frontend/tests/rtl/**"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the tests of the RTL frontend (one author, no copied text)"
+how = "hand-written SystemVerilog, include files and options files"
+
+[[data]]
+path = "crates/sc-frontend/tests/vhdl/**"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the tests of the VHDL frontend"
+how = "hand-written VHDL"
+
+[[data]]
+path = "crates/sc-frontend/tests/mixed/**"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the mixed-language tests"
+how = "hand-written VHDL and options files"
+
+[[data]]
+path = "crates/sc-app/tests/rtl/**"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the tests of the app commands"
+how = "hand-written SystemVerilog"
+
+[[data]]
+path = "crates/sc-equiv/tests/hold/**"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the sign-off fixtures of registers that only hold their reset value"
+how = "hand-written Verilog"
+
+[[data]]
+path = "crates/sc-equiv/tests/dont_care/**"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the don't-care tests of the equivalence check"
+how = "hand-written Verilog"
+
+[[data]]
+path = "crates/sc-synth/tests/passes/**"
+origin = "written"
+licence = "Apache-2.0"
+source = "pass tests of sc-synth"
+how = "IR text (.sw Word IR, .sb Bit IR, .sn netlist IR) with CHECK lines, written by hand or reduced from a failing case; memory_map holds hand-written Verilog"
+
+[[data]]
+path = "crates/sc-opt/tests/passes/**"
+origin = "written"
+licence = "Apache-2.0"
+source = "pass tests of sc-opt"
+how = "IR text with CHECK lines, and small SDC files, written by hand"
+
+[[data]]
+path = "crates/sc-cmd-*/tests/passes/**"
+origin = "written"
+licence = "Apache-2.0"
+source = "pass tests of the command crates"
+how = "IR text with CHECK lines, written by hand"
+
+[[data]]
+path = "crates/sc-app/help/data/**"
+origin = "written"
+licence = "Apache-2.0"
+source = "inputs of the examples in the command help"
+how = "hand-written tiny designs, constraints, power intent, activity and waveform files; the outputs the help shows are made by `cargo xtask help-examples`"
+
+[[data]]
+path = "crates/sc-app/help/examples.json"
+origin = "generated"
+licence = "Apache-2.0"
+source = "the examples of the command help"
+how = "`cargo xtask help-examples` from the inputs in crates/sc-app/help/data"
+
+[[data]]
+path = "crates/sc-testdata/data/**"
+origin = "written"
+licence = "Apache-2.0"
+source = "two-domain test design (README.md in the folder)"
+how = "hand-written gate-level Verilog and UPF; the cells are names of sky130_fd_sc_hd cells, no library text is copied"
+
+[[data]]
+path = "crates/sc-timing/testdata/**"
+origin = "generated"
+licence = "Apache-2.0"
+source = "small.v and small.sdc are written here; the report files are the output of our timing.report on them"
+how = "run the timing report on small.v with small.sdc and keep the text"
+
+[[data]]
+path = "crates/sc-io/testdata/verilog/**"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the reader and writer tests; cells are names of sky130_fd_sc_hd and IHP cells, no library text"
+how = "hand-written structural Verilog"
+
+[[data]]
+path = "crates/sc-io/testdata/sdc/example.sdc"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the SDC reader tests"
+how = "hand-written; covers the supported subset"
+
+[[data]]
+path = "crates/sc-io/testdata/bookshelf/tiny/*"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the Bookshelf reader tests (a tiny design)"
+how = "hand-written Bookshelf files"
+
+[[data]]
+path = "crates/sc-io/testdata/lef/lef60.lef"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the LEF 6.0 reader test"
+how = "hand-written; uses statements of the LEF/DEF 6.0 language reference, no text copied"
+
+[[data]]
+path = "crates/sc-io/testdata/def/sky130_*.def"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the DEF reader and writer tests (sky130_60 uses DEF 6.0 statements)"
+how = "hand-written; cell names are those of sky130_fd_sc_hd, no library text"
+
+[[data]]
+path = "crates/sc-io/testdata/def/ihp_pads.def"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the I/O ring tests"
+how = "hand-written; pad cell names are those of the IHP sg13g2 I/O library"
+
+[[data]]
+path = "crates/sc-io/testdata/def/orfs_pins.def"
+origin = "copied"
+licence = "BSD-3-Clause"
+source = "a trimmed DEF written by OpenROAD-flow-scripts after the I/O placement stage (3_2_place_iop) for the design serial_link on sky130hd; flow scripts BSD-3-Clause (nix/orfs.nix)"
+how = "header, two rows, two track rows, two components, four pins and one net copied unchanged, with 3 of the met5 shapes of VDD and VSS (the file header says so)"
+
+[[data]]
+path = "crates/sc-io/testdata/def/scanchains_58.def"
+origin = "copied"
+licence = "unknown"
+source = "the SCANCHAINS examples 8-26 and 8-27 of the LEF/DEF 5.8 Language Reference (March 2020), with the changes named in the file header"
+how = "copied from the reference with changes; the reference is a published document whose redistribution terms are not recorded here"
+open = "licence of text copied from the LEF/DEF 5.8 Language Reference not checked; close it by rewriting the cases as hand-written scan chains with the same constructs, or by recording a licence that allows the copy"
+
+[[data]]
+path = "crates/sc-io/testdata/pinrules/*"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the pad ring tests"
+how = "hand-written pin rule files"
+
+# ---------------------------------------------------------------------------------------------
+# Contest and upstream files that need a decision
+
+[[data]]
+path = "crates/sc-io/testdata/lef/ispd19/*.lef"
+origin = "copied"
+licence = "unknown"
+source = "the .input.lef of the benchmarks ispd19_sample4 and ispd19_test4 of the ISPD 2019 Initial Detailed Routing Contest (https://www.ispd.cc/contests/19/), copied unmodified (sources.toml in the folder has the URLs and checksums)"
+how = "downloaded from the contest page"
+open = "the contest page states no licence; replace by a small synthetic LEF written here with the same constructs (LEF58_CORNERSPACING properties, cut enclosure and via rules, database unit 2000 and 1000), or fetch the files through nix like nix/ispd2005.nix, then delete the folder"
+
+[[data]]
+path = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules"
+origin = "copied"
+licence = "unknown"
+source = "OpenROAD-flow-scripts flow/platforms/sky130hs/rcx_patterns.rules at commit d4559fcdd0b460bada482e3f91d36c3bbcf0587c (README.md in the folder); generated by OpenRCX from the SkyWater sky130 process data"
+how = "copied unmodified (SHA-256 in the README)"
+open = "the platform folder has no licence file at that commit; the ORFS scripts are BSD-3-Clause and the sky130 PDK is Apache-2.0, but the file itself states neither; close it by asking the platform authors for a licence note, or by generating the rules ourselves from the PDK with OpenRCX at test time through nix"
+
+[[data]]
+path = "crates/sc-io/testdata/gds/asap7.lyt"
+origin = "copied"
+licence = "BSD-3-Clause"
+source = "KLayout technology file of the asap7 platform of OpenROAD-flow-scripts (nix/orfs.nix); the ASAP7 platform is BSD-3-Clause"
+how = "copied from flow/platforms/asap7 of the pinned ORFS"
+
+[[data]]
+path = "crates/sc-io/testdata/gds/sky130hd.lyt"
+origin = "copied"
+licence = "Apache-2.0"
+source = "KLayout technology file of the sky130hd platform of OpenROAD-flow-scripts (nix/orfs.nix), from the SkyWater sky130 PDK (Apache-2.0)"
+how = "copied from flow/platforms/sky130hd of the pinned ORFS"
+
+# ---------------------------------------------------------------------------------------------
+# Reference data from open tools on open kits
+
+[[data]]
+path = "crates/sc-steiner/data/flute/*.dat"
+origin = "copied"
+licence = "BSD-3-Clause"
+source = "FLUTE lookup tables POWV9.dat and POST9.dat (FLUTE 3.1 as received in FastRoute 4.1) from OpenROAD src/stt/src/flt/etc at the commit of nix/openroad-rev.nix; THIRD_PARTY.md and the LICENSE in the folder"
+how = "copied byte for byte"
+
+[[data]]
+path = "crates/sc-synth/tests/libs/*.lib"
+origin = "copied"
+licence = "Apache-2.0"
+source = "excerpts of sky130_fd_sc_hd__tt_025C_1v80.lib (cells buf_1, buf_2, conb_1, inv_1) of fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd at the commit of nix/sky130.nix (Apache-2.0)"
+how = "cells cut out of the Liberty file; the variants (flagged, limited, swap) change the attribute named in the file header comment"
+
+[[data]]
+path = "crates/sc-synth/tests/libs/*.lef"
+origin = "copied"
+licence = "Apache-2.0"
+source = "per-cell LEF files of sky130_fd_sc_hd (fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd at the commit of nix/sky130.nix, Apache-2.0)"
+how = "copied unmodified"
+
+[[data]]
+path = "crates/sc-synth/tests/libs/*.tlef"
+origin = "copied"
+licence = "Apache-2.0"
+source = "sky130_fd_sc_hd__nom.tlef of fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd at the commit of nix/sky130.nix (Apache-2.0)"
+how = "copied"
+
+[[data]]
+path = "crates/sc-opt/tests/libs/*.lib"
+origin = "copied"
+licence = "Apache-2.0"
+source = "excerpt of sky130_fd_sc_hd__tt_025C_1v80.lib (fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd at the commit of nix/sky130.nix, Apache-2.0)"
+how = "17 cells cut out; max_transition 0.75 added on the nand2 inputs (file header)"
+
+[[data]]
+path = "crates/sc-opt/tests/libs/*.{lef,tlef}"
+origin = "copied"
+licence = "Apache-2.0"
+source = "per-cell LEF files and the nominal tech LEF of sky130_fd_sc_hd (same upstream and commit as the Liberty excerpt, Apache-2.0)"
+how = "copied unmodified"
+
+[[data]]
+path = "crates/sc-cmd-timing/tests/libs/*.lib"
+origin = "copied"
+licence = "Apache-2.0"
+source = "excerpt of sky130_fd_sc_hd__tt_025C_1v80.lib (fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd at the commit of nix/sky130.nix, Apache-2.0)"
+how = "8 cells cut out; max_capacitance 0.01 set on the outputs of buf_1, buf_2 and buf_4 (file header)"
+
+[[data]]
+path = "crates/sc-cmd-timing/tests/libs/*.{lef,tlef}"
+origin = "copied"
+licence = "Apache-2.0"
+source = "per-cell LEF files and the nominal tech LEF of sky130_fd_sc_hd (same upstream and commit, Apache-2.0)"
+how = "copied unmodified"
+
+[[data]]
+path = "bench/reference/models/sky130_fd_sc_hd__dlclkp_1.v"
+origin = "written"
+licence = "Apache-2.0"
+source = "written by hand from the Liberty description of the cell and the Liberty Reference Manual (file header); not derived from the PDK Verilog"
+how = "hand-written model"
+
+[[data]]
+path = "bench/reference/models/*"
+except = ["bench/reference/models/sky130_fd_sc_hd__dlclkp_1.v"]
+origin = "written"
+licence = "Apache-2.0"
+source = "models and testbenches of the clock gate checks of `cargo xtask bench sec`"
+how = "hand-written"
+
+[[data]]
+path = "bench/reference/ibex-routed/netlist.v.zst"
+origin = "generated"
+licence = "Apache-2.0"
+source = "OpenROAD (nix/openroad-rev.nix) on ibex.minimal (lowRISC Ibex, Apache-2.0, nix/ibex-src.nix) with sky130_fd_sc_hd (Apache-2.0) and ORFS (BSD-3-Clause); README.md in the folder"
+how = "`cargo xtask bench ref-pnr --variant ibex.minimal --route`, as the README says"
+
+[[data]]
+path = "bench/reference/ibex-routed/routed.def.zst"
+origin = "generated"
+licence = "Apache-2.0"
+source = "same run as netlist.v.zst"
+how = "same command; the routed DEF of OpenROAD"
+
+[[data]]
+path = "bench/reference/ibex-routed/routed-openrcx.spef.zst"
+origin = "generated"
+licence = "Apache-2.0"
+source = "same run; OpenRCX extraction with the sky130hd rcx_patterns.rules (see the open row of that file)"
+how = "same command; extract_parasitics and write_spef in one OpenROAD process"
+
+[[data]]
+path = "bench/reference/ibex-routed/flow.sdc"
+origin = "generated"
+licence = "Apache-2.0"
+source = "5_route.sdc written by OpenROAD in the same run"
+how = "same command; kept as written"
+
+[[data]]
+path = "bench/reference/routed-def/*.def"
+origin = "generated"
+licence = "BSD-3-Clause"
+source = "OpenROAD (nix/openroad-rev.nix) on generated netlists of 16 flops and xor cells: routed.def on sky130_fd_sc_hd (Apache-2.0), asap7-routed.def on asap7sc7p5t RVT (BSD-3-Clause) with the ORFS platform files (BSD-3-Clause); README.md in the folder"
+how = "`cargo xtask bench def-roundtrip --update-fixture` and `cargo xtask bench drc-asap7-fixture`"
+
+[[data]]
+path = "bench/reference/spice/*.spef"
+origin = "generated"
+licence = "Apache-2.0"
+source = "net sections of OpenROAD estimate_parasitics on placements of ibex.full (Ibex, Apache-2.0) and cvfpu.full (PULP cvfpu, Solderpad Hardware License 0.51), and of our io.write_spef on the same placement (header of stages.toml); net names only come from the designs"
+how = "the *D_NET sections of the named nets cut unmodified, header kept; run as stages.toml says"
+
+[[data]]
+path = "bench/reference/logic/dp-probe.*"
+origin = "generated"
+licence = "Apache-2.0"
+source = "dp-probe.v is written here; dp-probe.aig is made from it by Yosys 0.70 (ISC) with dp-probe.ys"
+how = "`yosys -q bench/reference/logic/dp-probe.ys`"
+
+[[data]]
+path = "bench/reference/ibex/prim_clock_gating.sv"
+origin = "written"
+licence = "Apache-2.0"
+source = "written here; ports and parameters follow prim_clock_gating of the lowRISC primitive library (Apache-2.0), no source copied"
+how = "hand-written wrapper of the sky130 clock gate cell"
+
+[[data]]
+path = "bench/frontend/ibex/prim_clock_gating.sv"
+origin = "written"
+licence = "Apache-2.0"
+source = "written here; ports and parameters follow prim_clock_gating of the lowRISC primitive library (Apache-2.0), no source copied"
+how = "hand-written behavioural latch"
+
+[[data]]
+path = "bench/reference/golden_map.v"
+origin = "written"
+licence = "Apache-2.0"
+source = "1:1 map of the generic gates of `abc -g` to sky130_fd_sc_hd cells (cell names only), for golden.ys"
+how = "hand-written techmap"
+
+[[data]]
+path = "bench/reference/smoke/mac4.sv"
+origin = "written"
+licence = "Apache-2.0"
+source = "smoke design of `cargo xtask bench ref-synth`"
+how = "hand-written"
+
+[[data]]
+path = "bench/reference/ibex-sim/tb.sv"
+origin = "written"
+licence = "Apache-2.0"
+source = "testbench of ibex.minimal for Verilator"
+how = "hand-written"
+
+[[data]]
+path = "bench/designs/*/*.sdc"
+origin = "written"
+licence = "Apache-2.0"
+source = "constraints of the pinned gate-level designs ibex-small and cdc-fifo-gray (header of each file)"
+how = "hand-written, values chosen for the sky130 reference flow"
+
+[[data]]
+path = "bench/corpus/adapters/sky130/prim_pad_wrapper.sv"
+origin = "written"
+licence = "Apache-2.0"
+source = "written here as a replacement of prim_pad_wrapper of OpenTitan (Apache-2.0) with the same ports, on the sky130_ef_io cells (Apache-2.0); the upstream source is not copied (its hash is checked by rtl-bench-overlay.toml)"
+how = "hand-written"
+
+[[data]]
+path = "bench/corpus/cva6-*tc_sram_stubs.sv"
+origin = "copied"
+licence = "SHL-0.51"
+source = "cva6/support/tc_sram_stubs.sv of the PULP benchmark package (nix/pulp-bench.nix), Solderpad Hardware License 0.51, copyright ETH Zurich and University of Bologna (file header)"
+how = "one change: the 512-bit single-port tc_sram is split in four columns (file header); bench/corpus/pulp-replace.toml has the hash of the original"
+
+[[data]]
+path = "bench/corpus/identity-*.json"
+origin = "generated"
+licence = "Apache-2.0"
+source = "cost and baseline records of our flows on open designs"
+how = "`cargo xtask build-time --record` and the identity run of the corpus"
+
+[[data]]
+path = "bench/frontend/sv-tests.tsv"
+origin = "written"
+licence = "Apache-2.0"
+source = "our expected verdict for each test file of sv-tests (nix/sv-tests.nix); file names only, no test source copied"
+how = "from our frontend run, reviewed by hand"
+
+[[data]]
+path = "bench/results/**"
+origin = "generated"
+licence = "Apache-2.0"
+source = "measurements of our tools, and of OpenROAD and ORFS (grade, orfs-front), on open designs (PULP, rtl-bench corpus, Ibex, EPFL) with open kits (sky130, ASAP7)"
+how = "the scheduled benchmark (`cargo xtask bench`), committed by the bot; no result against a closed tool"
+
+[[data]]
+path = "crates/sc-app/tests/golden/*.json"
+origin = "generated"
+licence = "Apache-2.0"
+source = "our io.* cell listing of the sky130_ef_io (Apache-2.0, nix/sky130-io.nix) and IHP sg13g2 (Apache-2.0, nix/ihp-io.nix) I/O libraries"
+how = "golden output of the test that lists the I/O cells"
+
+[[data]]
+path = "crates/sc-app/tests/data/waveform/*"
+origin = "generated"
+licence = "Apache-2.0"
+source = "classes_tb.v is written here; classes.vcd and classes.fst are the dump of a simulation of it by Icarus Verilog (GPL-2.0-or-later; its licence does not cover the dump)"
+how = "simulate the testbench and keep the dump"
+
+[[data]]
+path = "crates/sc-wave/tests/data/*"
+origin = "generated"
+licence = "Apache-2.0"
+source = "the *_tb.v testbenches are written here; the .vcd and .fst files are dumps of their simulation (Icarus Verilog, GPL-2.0-or-later, and for the vl pair Verilator, LGPL-3.0-only or Artistic-2.0; the licence of a tool does not cover the dump it writes)"
+how = "simulate each testbench and keep the dump; fuzz.rs and the sc-wave tests say how"
+
+[[data]]
+path = "xtask-stack/data/sram/fakeram2/*.lef"
+origin = "copied"
+licence = "BSD-3-Clause"
+source = "flow/platforms/asap7/lef/fakeram_256x128.lef of OpenROAD-flow-scripts at the commit of nix/orfs.nix, written by FakeRAM2.0 (BSD-3-Clause)"
+how = "copied unmodified (README.md in the folder)"
+
+[[data]]
+path = "xtask-stack/data/sram/golden/*"
+origin = "generated"
+licence = "Apache-2.0"
+source = "our `cargo xtask sram gen` (profile sky130-openram-v1)"
+how = "golden output of the generator, calibrated against the efabless sky130 SRAM macros (Apache-2.0, nix/sky130-sram.nix)"
+
+# ---------------------------------------------------------------------------------------------
+# Golden outputs of our tools and inventories
+
+[[data]]
+path = "crates/sc-equiv-rtl/tests/ast/**"
+origin = "generated"
+licence = "Apache-2.0"
+source = "the AST of the slang worker (MIT) for each file of crates/sc-equiv-rtl/tests/rtl"
+how = "bless of the AST tests of sc-equiv-rtl"
+
+[[data]]
+path = "crates/sc-frontend/tests/exchange/**"
+origin = "generated"
+licence = "Apache-2.0"
+source = "exchange JSON of the slang worker for the files of crates/sc-frontend/tests/rtl"
+how = "bless of the frontend exchange tests"
+
+[[data]]
+path = "crates/sc-frontend/tests/vhdl_exchange/**"
+origin = "generated"
+licence = "Apache-2.0"
+source = "exchange JSON of the GHDL worker for the files of crates/sc-frontend/tests/vhdl"
+how = "bless of the VHDL exchange tests"
+
+[[data]]
+path = "crates/sc-frontend/tests/word/**"
+origin = "generated"
+licence = "Apache-2.0"
+source = "Word IR text of our frontend for the files of crates/sc-frontend/tests/rtl"
+how = "bless of the Word IR tests"
+
+[[data]]
+path = "crates/sc-frontend/tests/vhdl_word/**"
+origin = "generated"
+licence = "Apache-2.0"
+source = "Word IR text of our frontend for the files of crates/sc-frontend/tests/vhdl"
+how = "bless of the VHDL Word IR tests"
+
+[[data]]
+path = "crates/sc-sdf/tests/golden/*.sdf"
+origin = "generated"
+licence = "Apache-2.0"
+source = "our io.write_sdf on the small test design"
+how = "golden output of the SDF writer test"
+
+[[data]]
+path = "crates/sc-dft/tests/golden/*.stil"
+origin = "generated"
+licence = "Apache-2.0"
+source = "our STIL writer on a two-chain test design"
+how = "golden output of the STIL writer test"
+
+[[data]]
+path = "crates/sc-synth/tests/data/logic_opt_jobs/*"
+origin = "generated"
+licence = "Apache-2.0"
+source = "small AIG jobs; the answers are those of our logic_opt (index.tsv has the command and commit of each row)"
+how = "`sc_logic::parity::regenerate` as the sc-logic parity page says"
+
+[[data]]
+path = "crates/sc-logic/tests/data/mt_*/**"
+origin = "generated"
+licence = "Apache-2.0"
+source = "inputs: small AIGs (adders, multipliers, parity, random networks) made for these tests; answers: mockturtle (MIT, nix/mockturtle-src.nix) at the commit in index.tsv, run on those inputs"
+how = "`sc_logic::parity::regenerate`; index.tsv has the command of each row"
+
+[[data]]
+path = "crates/sc-logic/tests/data/**"
+except = ["crates/sc-logic/tests/data/mt_*/**"]
+origin = "generated"
+licence = "Apache-2.0"
+source = "inputs: small AIGs and ASCII AIGER cases (adders, multipliers, parity, random networks) made for these tests; answers: ABC (University of California permissive licence, nix/abc.nix) at the commit in index.tsv or in the EXPECT-REF line, run on those inputs"
+how = "`sc_logic::parity::regenerate`; index.tsv or the case file has the command of each row"
+
+[[data]]
+path = "crates/sc-equiv-cert/tests/fixtures/{model,witness,forged,comb-model,comb-witness}.aag"
+origin = "copied"
+licence = "MIT"
+source = "the model and witness pairs of the install check of certifaiger 10.4.0 (MIT, nix/certifaiger.nix), copied to nix/certifaiger-test and here (README in the folder)"
+how = "copied unmodified"
+
+[[data]]
+path = "nix/certifaiger-test/*.aag"
+origin = "copied"
+licence = "MIT"
+source = "model and witness pairs of the test of certifaiger 10.4.0 (MIT, Froleyks/certifaiger, nix/certifaiger.nix)"
+how = "copied unmodified for the nix install check"
+
+[[data]]
+path = "crates/sc-equiv-cert/tests/fixtures/**"
+except = ["crates/sc-equiv-cert/tests/fixtures/{model,witness,forged,comb-model,comb-witness}.aag"]
+origin = "written"
+licence = "Apache-2.0"
+source = "AIGER models and witnesses written for the tests of the certificate checks (README in the folder); the .check/.stdout files are captures of certifaiger runs"
+how = "hand-written or made from the pairs above by the edits that the README names; captures by the command in the README"
+
+[[data]]
+path = "crates/sc-equiv-search/tests/fixtures/**"
+origin = "generated"
+licence = "Apache-2.0"
+source = "models written for the lemma search tests and the witnesses our search wrote for them, with the output of certifaiger (MIT) on each pair"
+how = "the tests of sc-equiv-search regenerate them; the check.txt files are captures of certifaiger runs"
+
+[[data]]
+path = "crates/*/data/*-inventory.tsv"
+except = [
+  "crates/sc-bookshelf/data/bookshelf-inventory.tsv",
+  "crates/sc-spef/data/spef-inventory.tsv",
+  "crates/sc-rcx-rules/data/rcx-inventory.tsv",
+  "crates/sc-gds/data/*",
+  "crates/sc-routefmt/data/*",
+  "crates/sc-frontend/data/*",
+]
+origin = "written"
+licence = "Apache-2.0"
+source = "the construct names of the published reference named in the first line of each file (language references, IEEE standards, vendor-neutral guides); names and clause numbers only, no reference text"
+how = "written here from the reference; checked against the readers by `cargo xtask coverage`"
+
+[[data]]
+path = "crates/sc-bookshelf/data/bookshelf-inventory.tsv"
+origin = "generated"
+licence = "Apache-2.0"
+source = "construct names of the Bookshelf grammar of Limbo (MIT, nix/limbo-src.nix); names only"
+how = "listed from the Limbo parser and checked against the oracle of `cargo xtask oracle bookshelf`"
+
+[[data]]
+path = "crates/sc-spef/data/spef-inventory.tsv"
+origin = "generated"
+licence = "Apache-2.0"
+source = "token and section names of the SPEF reader of OpenSTA (GPL-3.0; names only, no code); the published SPEF standard (IEEE 1481) defines the same names"
+how = "listed from the reader, checked by `cargo xtask coverage`"
+
+[[data]]
+path = "crates/sc-rcx-rules/data/rcx-inventory.tsv"
+origin = "generated"
+licence = "Apache-2.0"
+source = "keyword names of the rules reader of OpenRCX (BSD-3-Clause, nix/openroad-rev.nix); names only"
+how = "listed from the reader, checked by `cargo xtask coverage`"
+
+[[data]]
+path = "crates/sc-liberty/tests/data/liberty-previous-keys.tsv"
+origin = "written"
+licence = "Apache-2.0"
+source = "the keys of our own Liberty inventory before it moved to suite R-2020.09"
+how = "frozen copy of the earlier inventory keys"
+
+[[data]]
+path = "crates/sc-tclcore/data/tcl86-commands.tsv"
+origin = "written"
+licence = "Apache-2.0"
+source = "command names of the Tcl 8.6 manual (TclCmd); names only"
+how = "written here from the manual"
+
+[[data]]
+path = "crates/sc-equiv-rtl/data/slang-kinds.tsv"
+origin = "generated"
+licence = "Apache-2.0"
+source = "enum value names of slang (MIT, nix/slang.nix); names and header names only"
+how = "listed from the slang headers at the commit in the first line"
+
+[[data]]
+path = "workers/slang/kinds.tsv"
+origin = "generated"
+licence = "Apache-2.0"
+source = "AST kind names of slang (MIT, nix/slang.nix) with our context and schema columns; names only"
+how = "listed from slang; the worker tests check it"
+
+[[data]]
+path = "workers/ghdl/kinds.tsv"
+origin = "generated"
+licence = "unknown"
+source = "Iir_Kind names of GHDL (GPL-2.0-or-later, nix package ghdl-mcode) with our context and schema columns; identifier names only, no code"
+how = "listed from GHDL; the worker tests check it"
+open = "identifier names taken from a GPL-2.0-or-later source; names are facts, but the question is open until reviewed; close it by recording the review, or by generating the list at build time from the pinned GHDL instead of storing it"
+
+[[data]]
+path = "crates/sc-gds/data/gds-layermap-inventory.tsv"
+origin = "written"
+licence = "Apache-2.0"
+source = "element names of the KLayout technology file format that our layer map reader classifies; names only"
+how = "written here"
+
+[[data]]
+path = "crates/sc-routefmt/data/*-inventory.tsv"
+origin = "written"
+licence = "Apache-2.0"
+source = "the line forms of the ISPD 2008 and ISPD 2018 contest file formats; names only"
+how = "written here from the contest descriptions"
+
+[[data]]
+path = "crates/sc-frontend/data/*-inventory.tsv"
+origin = "written"
+licence = "Apache-2.0"
+source = "construct names of IEEE Std 1800-2023, 1076-2008 and 1076.6-2004; names only"
+how = "written here from the standards"
+
+# ---------------------------------------------------------------------------------------------
+# Windows, icons, fonts and UI test data
+
+[[data]]
+path = "crates/sc-ui/src/*/testdata/*.json"
+origin = "generated"
+licence = "Apache-2.0"
+source = "answers of our server on Ibex (Apache-2.0) and CVA6 (Solderpad Hardware License 0.51) placed and routed on sky130; names and numbers only"
+how = "dumped from a run of the stack that the sc-ui tests name"
+
+[[data]]
+path = "crates/sc-ui/src/tiles/testdata/*.png"
+origin = "generated"
+licence = "Apache-2.0"
+source = "renders of our tile renderer, from the same test stacks"
+how = "golden images of the render and snapshot tests"
+
+[[data]]
+path = "crates/sc-craft-adapter/src/testdata/*.json"
+origin = "written"
+licence = "Apache-2.0"
+source = "a saved workspace written for the workspace migration test"
+how = "hand-written"
+
+[[data]]
+path = "crates/sc-craft-adapter/assets/icons/*.svg"
+origin = "copied"
+licence = "MIT OR Apache-2.0"
+source = "assets/icons of VectorCraft (MIT or Apache-2.0, pinned in SOURCE-NOTICES.md); the lucide icons keep their ISC and Feather notices (assets/icons/LICENSE-lucide.txt); eda-*.svg are drawn here"
+how = "copied, with the original licence comment in each file"
+
+[[data]]
+path = "crates/sc-craft-adapter/assets/fonts/*.ttf"
+origin = "copied"
+licence = "OFL-1.1"
+source = "Inter and JetBrains Mono, from assets/fonts of VectorCraft (SOURCE-NOTICES.md); notices OFL-Inter.txt and OFL-JetBrainsMono.txt in the folder"
+how = "copied unmodified"
+
+[[data]]
+path = "docs/site/src/assets/fonts/dm-sans.ttf"
+origin = "copied"
+licence = "OFL-1.1"
+source = "DMSans[opsz,wght].ttf from github.com/google/fonts, ofl/dmsans (README.md and OFL.txt in the folder)"
+how = "copied unmodified"
+
+[[data]]
+path = "assets/**"
+origin = "written"
+licence = "Apache-2.0"
+source = "the artwork of SiliconCraft and its two sister applications; PNG and ICNS are rendered from the SVG (assets/app-icon/README.md)"
+how = "supplied artwork, kept byte for byte; rendered with the helper the README names"
+
+[[data]]
+path = "docs/site/public/favicon.png"
+origin = "generated"
+licence = "Apache-2.0"
+source = "rendered from assets/app-icon/siliconcraft.svg"
+how = "rendered from the application icon"
+
+[[data]]
+path = "docs/site/test/*.json"
+origin = "written"
+licence = "Apache-2.0"
+source = "cases of the docs site tests"
+how = "hand-written"
+
+# ---------------------------------------------------------------------------------------------
+# Code that is stored with data extensions
+
+[[data]]
+path = "workers/ghdl/src/*"
+origin = "written"
+licence = "Apache-2.0"
+source = "Ada specs and bodies of the GHDL worker (written here; they link GHDL as a library in a separate process)"
+how = "hand-written"
+
+[[data]]
+path = "third-party/*/*.json"
+origin = "copied"
+licence = "MIT OR Apache-2.0"
+source = "upstream metadata of the copied crates third-party/batsat and third-party/rayon-core"
+how = "copied from the crate"

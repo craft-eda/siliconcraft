@@ -16,6 +16,8 @@ pub mod claim;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 pub mod cmd;
 mod conflict;
+#[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
+pub mod datasources;
 mod donor;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 pub mod examples;
@@ -173,6 +175,9 @@ pub enum Command {
         #[command(subcommand)]
         action: bot::Action,
     },
+    /// Check that every stored data file has a row with its source and licence in
+    /// `data-sources.toml`, and print the counts by licence and the open rows.
+    DataSources,
     /// Sync GitHub labels with `.github/labels.tsv`.
     Labels {
         /// Also delete labels that are not in the file.
@@ -365,6 +370,7 @@ fn run_command(cli: Cli) -> Result<()> {
             record,
         } => run_build_time(target_dir, runs, only, out, record),
         Command::Ratchet { bless } => ratchet::run(&workspace_root(), bless),
+        Command::DataSources => datasources::run(&workspace_root()),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
         Command::Runner { action } => runner::run(&action),
         Command::Bot { action } => bot::run(&action),

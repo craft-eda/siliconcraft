@@ -89,6 +89,7 @@ fn skip(step: &str, why: &str) {
 /// The checks of the repository's text: files and commit messages.
 fn repo_text_checks(root: &Path) -> Result<()> {
     conflict::check(root)?;
+    crate::datasources::ci_check(root)?;
     trailers::check(root)
 }
 
