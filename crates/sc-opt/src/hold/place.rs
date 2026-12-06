@@ -56,7 +56,7 @@ fn revert_edit(
     }
     drop(acx);
     let delta = HierDelta::of(design, txn.design(), txn.ops());
-    let change = txn.commit("opt.repair_timing");
+    let change = txn.commit("repair_hold place");
     hs.commit = Some((snap.epoch, change.epoch, delta));
     hs.keep(hier, snap.epoch);
     Ok(())
@@ -102,7 +102,7 @@ pub fn place_bounded(
     let mut pass = 0_u32;
     let mut neighbours = 0_u64;
     loop {
-        let pl = place_cells(cx, &active, pass == 0, "opt.repair_timing legalize_changed")?;
+        let pl = place_cells(cx, &active, pass == 0, "repair_hold legalize_changed")?;
         neighbours += pl.neighbours.len() as u64;
         *commits += u32::from(pl.did);
         if pass == 0 {
@@ -195,7 +195,7 @@ pub fn place_bounded(
         for inst in &far {
             active.remove(inst);
         }
-        let _ = t.commit("opt.repair_timing take back resizes");
+        let _ = t.commit("repair_hold take back resizes");
         *commits += 1;
         pass += 1;
         if active.is_empty() {

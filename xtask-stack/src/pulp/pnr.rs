@@ -78,7 +78,7 @@ use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, utc_stamp, write_new};
 use super::set::Corpus;
 use super::slang_args;
-use super::step_output::{checkpoint_bytes, step_output_of};
+use super::step_output::{OPTIMIZE, checkpoint_bytes, step_output_of};
 use super::summary;
 use super::synth::{
     EQUIV_TABLE, EquivEntry, StepRow, WALL_FACTOR, equiv_sets, equiv_table, first_error_of,
@@ -312,8 +312,8 @@ fn synth_step_paths(order: BufferOrder, scan: bool) -> Vec<&'static str> {
 /// ([`TIMED_STEPS`]); the marked buffers of `trees_logical` survive the steps before them (the
 /// flatten keeps the mark, and every checkpoint holds it).
 const PLACED_TREE_STEPS: [(&str, &str); 4] = [
-    ("unbuffer", "optimize"),
-    ("trees", "optimize"),
+    ("unbuffer", OPTIMIZE),
+    ("trees", OPTIMIZE),
     ("drc_coarse", "opt.repair_design"),
     ("trees_verilog", "io.write_verilog"),
 ];
@@ -409,28 +409,27 @@ pub(crate) const TIMING_STEPS: [&str; 4] =
 /// The step that sets the latency of the ports after the clock tree.
 const IO_LATENCY: (&str, &str) = ("io_latency", "timing.set_io_latency");
 
-/// The command of the setup repair steps: `optimize` with the one phase `setup`.
-const SETUP_COMMAND: &str = "optimize";
-
 /// The command a timing step of the flow runs, `""` for any other step: what the printed output
 /// of the step is read by (`step_output_of`).
 fn command_of_step(step: &str) -> &'static str {
-    if SETUP_STEPS.contains(&step) || OPTIMIZE_PHASE_STEPS.contains(&step) || step == "timing_hold"
-    {
-        SETUP_COMMAND
+    if SETUP_STEPS.contains(&step) || OPTIMIZE_PHASE_STEPS.contains(&step) {
+        OPTIMIZE
     } else {
         ""
     }
 }
 
-/// The steps that run the phase `trees`, `unbuffer` or `rebuffer` of `optimize`.
-const OPTIMIZE_PHASE_STEPS: [&str; 4] = ["unbuffer", "trees", "rebuffer_coarse", "rebuffer_final"];
+/// The steps that run the phase `trees`, `unbuffer`, `rebuffer` or `hold` of `optimize`.
+const OPTIMIZE_PHASE_STEPS: [&str; 5] = [
+    "unbuffer",
+    "trees",
+    "rebuffer_coarse",
+    "rebuffer_final",
+    "timing_hold",
+];
 
 /// The steps that run the phase `setup` of `optimize`.
 const SETUP_STEPS: [&str; 3] = ["timing_gp", "timing_legal", "timing_cts"];
-
-/// The command of the hold repair step: `optimize` with the one phase `hold`.
-const HOLD_COMMAND: &str = "optimize";
 
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
 /// check of their result see the same wires, and so do the timing weights of legalisation and
@@ -836,7 +835,7 @@ fn place_steps(
         if timing.contains(&step)
             && let Some(at) = v.iter().position(|(p, _)| *p == after)
         {
-            v.insert(at + 1, (step, SETUP_COMMAND));
+            v.insert(at + 1, (step, OPTIMIZE));
         }
     }
     // After the timing steps are in, so that `rebuffer_final` comes before `timing_gp`.
@@ -882,10 +881,10 @@ fn place_steps(
         v.push(IO_LATENCY);
         v.extend(LAST_REPAIR_STEPS);
         if timing.contains(&"timing_cts") {
-            v.push(("timing_cts", SETUP_COMMAND));
+            v.push(("timing_cts", OPTIMIZE));
         }
         if timing.contains(&"timing_hold") {
-            v.push(("timing_hold", HOLD_COMMAND));
+            v.push(("timing_hold", OPTIMIZE));
         }
         v.extend(report);
     } else {
@@ -2393,14 +2392,14 @@ fn back_steps_with(
                 serde_json::json!({"method": "assign", "anchor": "net", "section_slots": 200})
             }
             // The legalisation of the flow follows the repair of the first placement right after.
-            "optimize" if path == "timing_hold" => {
+            OPTIMIZE if path == "timing_hold" => {
                 serde_json::json!({"stage": "post_cts", "phases": ["hold"], "legalize_changed": true})
             }
             // The passes `buffer_trees` and `remove_buffers`, each as the one phase of `optimize`.
-            "optimize" if path == "trees" => {
+            OPTIMIZE if path == "trees" => {
                 serde_json::json!({"phases": ["trees"], "trees_select": "stage"})
             }
-            "optimize" if path == "unbuffer" => {
+            OPTIMIZE if path == "unbuffer" => {
                 serde_json::json!({"phases": ["unbuffer"], "unbuffer_scope": "all"})
             }
             "optimize" if path == "rebuffer_coarse" || path == "rebuffer_final" => {
@@ -2408,7 +2407,7 @@ fn back_steps_with(
             }
             // The setup repair of a flow stage: only the phase `setup`, the design rules have
             // their own steps.
-            "optimize" => serde_json::json!({
+            OPTIMIZE => serde_json::json!({
                 "stage": if path == "timing_cts" { "post_cts" } else { "placed" },
                 "phases": ["setup"],
                 "legalize_changed": path != "timing_gp",

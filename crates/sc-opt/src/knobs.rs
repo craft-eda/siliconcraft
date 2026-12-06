@@ -95,19 +95,18 @@ sc_api::knobs! {
         /// no margin. The default is the 95th percentile of the deviation of the slack of our
         /// timer from the judge's, near zero slack, once the offset of each run is taken out.
         setup_margin: f64 = 11.9, range(0.0, 1.0e12), measured("ibex.minimal, cvfpu.fp32_fma and serial_link.default at five periods each: endpoints within 2 percent of the period, our slack less the judge slack less the median of its run, 95th percentile 11.9 ps; see the design page"), experimental, semantic;
-        /// The most rounds of the hold mode (its `max_rounds` default).
+        /// The most rounds of the phase `hold` of `optimize` (its `max_rounds` default).
         hold_rounds: i64 = 40, range(1, 100_000), proposed, experimental, semantic;
-        /// How far in ps an endpoint may end below its floor in the do-no-harm guards of the hold
-        /// mode: the floor of a setup or hold endpoint is the lower of its slack at the start of
+        /// How far in ps an endpoint may end below its floor in the do-no-harm guards of the phase
+        /// `hold`: the floor of a setup or hold endpoint is the lower of its slack at the start of
         /// the command and zero. A new buffer or a resize shifts the load on the other sinks of a
         /// net, and the endpoints behind them, by 0.00002 to 5 ps (measured on `ibex.minimal`
         /// and `ibex.full`); with 0 every such shift undoes the round. The default is a decision
         /// of the owner, not a published value. A negative value is `OPT0070`.
         ripple_ps: f64 = 0.5, range(-1.0e12, 1.0e12), proposed, experimental, semantic;
         /// With `legalize_changed`, a resized cell that the placement moves farther than this
-        /// many um (rectilinear) does not stay: in the hold mode it gets its original cell back at
-        /// its original place. 0 is off: no resize is
-        /// taken back.
+        /// many um (rectilinear) does not stay. 0 is off: no resize is taken back. The hold repair
+        /// places with no bound and does not read it.
         max_move_um: f64 = 0.0, range(0.0, 1.0e9), measured("ibex.minimal sky130: taking a resize back loses more timing than the move, see the design page"), experimental, semantic;
     }
 }

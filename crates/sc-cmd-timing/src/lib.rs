@@ -36,8 +36,8 @@ pub use sc_opt::buffering::{
 pub use trial_def::write_trial_def;
 
 #[doc(hidden)]
-/// The command body of the hidden reference entry points of the benchmark harness
-/// (`xtask-stack`): the buffering with the options of [`Extra`].
+/// The buffering with the options of [`Extra`], the hidden entry of the reference readers of
+/// the benchmark harness (`xtask-stack`).
 #[doc(hidden)]
 pub use sc_opt::buffering::{Extra, Select, run_with};
 #[doc(hidden)]

@@ -52,7 +52,7 @@ impl Fp {
 /// What one round did.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct RoundOut {
-    /// The phase: `wns` for the worst-slack phase of the engine, `hold` for the hold mode.
+    /// The phase: `wns` for the worst-slack phase of the engine, `hold` for the phase `hold`.
     pub phase: String,
     /// The endpoints the round worked on.
     pub endpoints: u64,
@@ -62,7 +62,7 @@ pub struct RoundOut {
     pub candidates: u64,
     /// The moves committed.
     pub moves: u64,
-    /// The move made, in the setup mode: `size_up`, `swap_pins` or `split_load`.
+    /// The move made, in the phase `setup`: `size_up`, `swap_pins` or `split_load`.
     #[serde(rename = "move", skip_serializing_if = "Option::is_none")]
     pub mv: Option<String>,
     /// What the pass did: `better` (a checkpoint), `worse` (the edit stays while at most 50
@@ -74,12 +74,12 @@ pub struct RoundOut {
     pub before: Figures,
     /// The figures after the moves (before an undo).
     pub after: Figures,
-    /// What undid the round, in the hold mode; absent in the setup mode.
+    /// What undid the round, in the phase `hold`; absent in the phase `setup`.
     #[serde(flatten)]
     pub hold: Option<HoldRoundOut>,
 }
 
-/// What undid a round of the hold mode.
+/// What undid a round of the phase `hold`.
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct HoldRoundOut {
     /// The hold endpoints that made the round be undone (0 when it was kept or undone for
@@ -110,7 +110,7 @@ pub enum Stop {
     /// The fix rate of the total negative slack stayed below its threshold at two checks in a
     /// row.
     FixRate,
-    /// The round limit of the hold mode.
+    /// The round limit of the phase `hold`.
     RoundLimit,
 }
 
@@ -133,7 +133,7 @@ pub struct RepairTimingOut {
     /// The figures at the end (after the placement of the changed cells, if asked for).
     pub end: Figures,
     /// With `legalize_changed`, the figures after the placement of the changed cells: in the
-    /// setup mode the end (each pass is judged after its placement), in the hold mode after the
+    /// phase `setup` the end (each pass is judged after its placement), in the phase `hold` after the
     /// placement at the end of the rounds. `null` without it.
     pub after_placement: Option<Figures>,
     /// The rounds.
@@ -156,35 +156,35 @@ pub struct RepairTimingOut {
     pub stop: Stop,
     /// The stages left out, over the rounds.
     pub left_out: LeftOut,
-    /// The hold mode: whether the commits were taken back after the placement of the changed
-    /// cells. Always false in the setup mode.
+    /// The phase `hold`: whether the commits were taken back after the placement of the changed
+    /// cells. Always false in the phase `setup`.
     pub undone: bool,
     /// The placement of the changed cells, measured from their places before their first move
-    /// (setup mode: over the kept passes; hold mode: a cell taken back counts with 0).
+    /// (phase `setup`: over the kept passes; phase `hold`: a cell taken back counts with 0).
     pub legalized: Option<ChangedPlaced>,
-    /// The hold mode: the first placement of the changed cells, before any resize was taken
-    /// back. `null` in the setup mode.
+    /// The phase `hold`: the first placement of the changed cells, before any resize was taken
+    /// back. `null` in the phase `setup`.
     pub placed_first: Option<ChangedPlaced>,
-    /// The hold mode: the figures after the last kept round, before the placement of the
-    /// changed cells. `null` in the setup mode, which has no placement after its rounds.
+    /// The phase `hold`: the figures after the last kept round, before the placement of the
+    /// changed cells. `null` in the phase `setup`, which has no placement after its rounds.
     pub after_rounds: Option<Figures>,
-    /// The hold mode: the worst setup slack the placement (and the reverts) lost against the end
-    /// of the rounds in ps; negative when it gained. `null` in the setup mode.
+    /// The phase `hold`: the worst setup slack the placement (and the reverts) lost against the end
+    /// of the rounds in ps; negative when it gained. `null` in the phase `setup`.
     pub placement_loss_wns_ps: Option<f64>,
-    /// The hold mode: the total setup slack lost the same way in ps; 0 in the setup mode.
+    /// The phase `hold`: the total setup slack lost the same way in ps; 0 in the phase `setup`.
     pub placement_loss_tns_ps: f64,
-    /// The hold mode: the hold endpoints that made the placement take back all commits (0 when
+    /// The phase `hold`: the hold endpoints that made the placement take back all commits (0 when
     /// it did not): slack below zero and below the slack at the start.
     pub placement_hold_endpoints: u64,
     /// The lowest hold slack of those endpoints in ps.
     pub placement_hold_worst_ps: Option<f64>,
-    /// The kept rounds that stay with their placement: in the setup mode all of them, in the
-    /// hold mode all of them or the largest prefix whose placement does no harm (`OPT0066`); 0
+    /// The kept rounds that stay with their placement: in the phase `setup` all of them, in the
+    /// phase `hold` all of them or the largest prefix whose placement does no harm (`OPT0066`); 0
     /// when none does. `null` without `legalize_changed`.
     pub placement_kept_rounds: Option<u64>,
-    /// The placements of the changed cells made: one per pass that resized a cell in the setup
-    /// mode, the first one included in the hold mode.
+    /// The placements of the changed cells made: one per pass that resized a cell in the phase
+    /// `setup`, the first one included in the phase `hold`.
     pub placements_tried: u64,
-    /// The hold mode: the buffers, sizes and removals. `null` in the setup mode.
+    /// The phase `hold`: the buffers, sizes and removals. `null` in the phase `setup`.
     pub hold: Option<HoldOut>,
 }

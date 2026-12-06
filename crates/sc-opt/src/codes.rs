@@ -690,7 +690,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RESIZES_REVERTED,
         summary: "resizes taken back because the cell had to move too far",
-        explanation: "After the hold or setup repair placed the cells it resized on free sites, the cells that moved farther than `opt.repair_timing.max_move_um` got their original cell back at their original place. The message gives how many cells were taken back, the passes it took and the largest move before and after. Severity: note.",
+        explanation: "After a placement of resized cells with a move bound above 0, the cells that moved farther than the bound got their original cell back at their original place. The message gives how many cells were taken back, the passes it took and the largest move before and after. The hold repair places with a bound of 0, which is off, so it does not raise this code; the knob `opt.repair_timing.max_move_um` is not read by it. Severity: note.",
     },
     CodeInfo {
         code: WINDOW_RESULT_ILLEGAL,

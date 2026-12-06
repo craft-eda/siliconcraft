@@ -878,7 +878,7 @@ fn edit_hold(
         return Err(e);
     }
     let delta = HierDelta::of(design, txn.design(), txn.ops());
-    let change = txn.commit("opt.repair_timing hold");
+    let change = txn.commit("repair_hold round");
     hs.commit = Some((snap.epoch, change.epoch, delta));
     hs.keep(hier, snap.epoch);
     Ok(Edited {
@@ -1210,7 +1210,7 @@ fn remove_surplus(
         return Err(e);
     }
     let delta = HierDelta::of(design, txn.design(), txn.ops());
-    let change = txn.commit("opt.repair_timing hold removal");
+    let change = txn.commit("repair_hold removal");
     for note in &change.notes {
         cx.env.emit(note.clone());
     }

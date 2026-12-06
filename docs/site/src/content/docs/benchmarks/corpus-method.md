@@ -105,7 +105,7 @@ These rows place the changed cells of a step once, after its rounds; the setup s
 
 ### I/O latency and the hold repair
 
-Measured on `ibex.minimal`, `ibex.full` and `cvfpu.fp32_fma` (sky130, `--threads 16`, `--cpu-limit 8000` for the `ibex.full` rows, `nix develop .#synth`, load average 20 to 140 on a shared host, so CPU times are upper figures; the figures at `cts_report` come from a step with the phase `hold` of `optimize` run at the end of the flow, after `def`, that changes nothing when hold is clean). `timing_hold` was run at two places: A, right after `timing_cts`, and B, after the last repair (`repair_fourth`). Figures in ps.
+Measured on `ibex.minimal`, `ibex.full` and `cvfpu.fp32_fma` (sky130, `--threads 16`, `--cpu-limit 8000` for the `ibex.full` rows, `nix develop .#synth`, load average 20 to 140 on a shared host, so CPU times are upper figures; the figures at `cts_report` come from a hold-mode `opt.repair_timing` step run at the end of the flow, after `def`, that changes nothing when hold is clean). `timing_hold` was run at two places: A, right after `timing_cts`, and B, after the last repair (`repair_fourth`). Figures in ps.
 
 | Design | I/O latency median (ps), register pins | `timing_cts` start: setup WNS / TNS, hold WNS / TNS | `timing_cts` end: setup WNS / TNS, hold WNS / TNS | A after `timing_hold`: setup, hold WNS | A at `cts_report`: setup WNS / TNS, hold WNS / TNS | B after `timing_hold`: setup WNS / TNS, hold WNS | B at `cts_report` |
 | --- | --- | --- | --- | --- | --- | --- | --- |

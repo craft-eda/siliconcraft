@@ -257,7 +257,7 @@ fn timing_report_writes_files_and_metrics() {
     ] {
         assert_eq!(metric(&m, name).to_bits(), want.to_bits(), "{name}");
     }
-    // The printed output has the figures of the whole design in ps, as opt.repair_timing has them.
+    // The printed output has the figures of the whole design in ps, as the phases of `optimize` have them.
     assert_eq!(
         out["setup_wns_ps"].as_f64().unwrap().to_bits(),
         wns.to_bits()

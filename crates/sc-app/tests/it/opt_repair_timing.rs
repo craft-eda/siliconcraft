@@ -162,36 +162,21 @@ fn text(d: &Design) -> std::collections::BTreeMap<String, Vec<String>> {
     )
 }
 
-/// The command of a run: both repairs are `optimize` with one phase, `setup` or (`mode` given,
-/// only `hold`) `hold`.
-fn command_of(_params: &Value) -> &'static str {
-    "optimize"
+/// The phase a run asks for: the one in `phases`, else `setup`.
+fn phase_of(params: &Value) -> String {
+    params["phases"][0].as_str().unwrap_or("setup").to_owned()
 }
 
-/// The phase a run asks for: `hold` when `mode` is given.
-fn phase_of(params: &Value) -> &'static str {
-    if params.get("mode").is_some() {
-        "hold"
-    } else {
-        "setup"
-    }
-}
-
+/// Runs `optimize` with `params` (`phases` defaults to the phase `setup`; the phase `hold` takes
+/// `hold_max_rounds`) and returns the report of the one phase.
 fn run(reg: &sc_app::Registry, c: &mut Ctx, threads: usize, params: Value) -> Value {
-    let command = command_of(&params);
     let phase = phase_of(&params);
     let mut params = params;
-    if let Some(o) = params.as_object_mut() {
-        o.remove("mode");
-        if let Some(m) = o.remove("max_rounds") {
-            o.insert("hold_max_rounds".into(), m);
-        }
-    }
     params["phases"] = json!([phase]);
-    let out = sc_kernel::run_at(threads, || call(reg, c, command, params))
+    let out = sc_kernel::run_at(threads, || call(reg, c, "optimize", params))
         .unwrap()
         .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
-    out["phases"][0][phase].clone()
+    out["phases"][0][phase.as_str()].clone()
 }
 
 fn codes(c: &mut Ctx) -> Vec<String> {
@@ -218,7 +203,7 @@ fn run_rows(
     params: Value,
 ) -> (Value, std::sync::Arc<crate::common::StreamLog>) {
     let log = std::sync::Arc::new(crate::common::StreamLog::default());
-    c.env.live = crate::common::live_to(reg, "s", command_of(&params), &log);
+    c.env.live = crate::common::live_to(reg, "s", "optimize", &log);
     let _s = c.env.live.step_span().entered();
     let out = run(reg, c, 1, params);
     (out, log)
@@ -365,7 +350,7 @@ fn repair_rows_match_their_kind_and_stop_is_named() {
     }
     v.push_str("endmodule\n");
     let (reg, mut c) = start_v(dir.path(), &v, hold_sdc, true);
-    let (out, log) = run_rows(&reg, &mut c, json!({"mode": "hold"}));
+    let (out, log) = run_rows(&reg, &mut c, json!({"phases": ["hold"]}));
     let hk = hold_kind();
     let (rows, stops) = check_loop(&log, hk);
     assert_eq!(stops, ["met"], "{out}");
@@ -486,14 +471,18 @@ fn hold_rows_name_limit_and_no_move() {
             .to_vec(),
         ),
     );
-    let (out, log) = run_rows(&reg, &mut c, json!({"mode": "hold", "max_rounds": 1}));
+    let (out, log) = run_rows(
+        &reg,
+        &mut c,
+        json!({"phases": ["hold"], "hold_max_rounds": 1}),
+    );
     let (rows, stops) = check_loop(&log, hk);
     assert_eq!(stops, ["limit"], "{out}");
     assert_eq!(rows.len(), 2, "{rows:?}");
     // No room in the setup slack: no buffer fits and no move is left.
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start_v(dir.path(), &v, &hold_sdc(1.0, 0.8, -0.3), true);
-    let (out, log) = run_rows(&reg, &mut c, json!({"mode": "hold"}));
+    let (out, log) = run_rows(&reg, &mut c, json!({"phases": ["hold"]}));
     let (rows, stops) = check_loop(&log, hk);
     assert_eq!(stops, ["no_move"], "{out}");
     assert_eq!(
@@ -1456,7 +1445,7 @@ fn the_setup_mode_leases_each_analysis_once_and_keeps_the_timer_and_the_index() 
 fn the_hold_mode_leases_its_timer_and_index_once() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), 60, 1.0, "");
-    run(&reg, &mut c, 1, json!({"mode": "hold"}));
+    run(&reg, &mut c, 1, json!({"phases": ["hold"]}));
     for name in ["timing", "hier_state"] {
         let s = analysis(&c, name);
         assert_eq!(s.builds, 1, "{name}: {s:?}");
