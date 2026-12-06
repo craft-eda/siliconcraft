@@ -45,6 +45,33 @@ impl SumBuilt {
     }
 }
 
+/// What `open_arith` hands back: the region when it opened, and the gate count before the build.
+/// A region whose number does not fit (`SYN0138`) has no id and `unfit` set; it is counted by
+/// [`Lowerer::count_unfit`] only if the build made a gate, as a region that opened would have
+/// been kept.
+#[derive(Clone, Copy)]
+pub(crate) struct Open {
+    pub(crate) id: Option<DpRegionId>,
+    before: u32,
+    unfit: bool,
+}
+
+impl Open {
+    /// No region and nothing to count: the lowering marks no regions at all.
+    pub(crate) const fn none() -> Open {
+        Open {
+            id: None,
+            before: 0,
+            unfit: false,
+        }
+    }
+
+    /// The region tag of the gates: the region when open, else the region of the op.
+    pub(crate) fn tag(self, dp: Option<DpRegionId>) -> Option<DpRegionId> {
+        self.id.or(dp)
+    }
+}
+
 /// The lowering as the gate sink of an adder: its gates, hashed and folded, in a module and
 /// region.
 struct Site<'l, 'a> {
@@ -83,20 +110,26 @@ impl Lowerer<'_> {
         m: BModuleId,
         width: usize,
         parent: Option<DpRegionId>,
-    ) -> Option<(DpRegionId, u32)> {
-        let base = self.arith_base?;
+    ) -> Open {
+        let Some(base) = self.arith_base else {
+            return Open::none();
+        };
         // The tag of a region is its number plus one and the hash key holds `MAX_TAG`: a region
         // past that is not opened, so the adder is lowered without a mark and no key can panic.
         // The three ways a number does not fit are counted and noted once per run (`SYN0138`).
-        let raw = u32::try_from(self.arith_new.len().saturating_add(self.region_offset))
+        // `region_offset` (a test hook) only moves the fit test, never the id.
+        let fits = u32::try_from(self.arith_new.len().saturating_add(self.region_offset))
             .ok()
             .and_then(|n| base.checked_add(n))
-            .filter(|raw| *raw < sc_bit::hash::MAX_TAG);
-        let Some(raw) = raw else {
-            self.arith_unopened += 1;
-            return None;
-        };
-        let id = DpRegionId::new(raw);
+            .is_some_and(|raw| raw < sc_bit::hash::MAX_TAG);
+        if !fits {
+            return Open {
+                id: None,
+                before: self.bit.node_count(),
+                unfit: true,
+            };
+        }
+        let id = DpRegionId::new(base + u32::try_from(self.arith_new.len()).unwrap_or(0));
         let label = match kind {
             ArithKind::Add => "add",
             ArithKind::CarryOut => "carry",
@@ -116,18 +149,26 @@ impl Lowerer<'_> {
             },
         ));
         self.arith_addends.push(Vec::new());
-        Some((id, self.bit.node_count()))
+        Open {
+            id: Some(id),
+            before: self.bit.node_count(),
+            unfit: false,
+        }
+    }
+
+    /// Counts a region that could not open (`SYN0138`) when its build made a gate, the case in
+    /// which an open region would have been kept.
+    pub(crate) fn count_unfit(&mut self, open: Open) {
+        if open.unfit && self.bit.node_count() != open.before {
+            self.arith_unopened += 1;
+        }
     }
 
     /// Closes the region opened by `open_arith`: sets its roles, or takes it back when the
     /// adder made no gate.
-    pub(crate) fn close_arith(
-        &mut self,
-        open: Option<(DpRegionId, u32)>,
-        m: BModuleId,
-        roles: Vec<(Role, Lit)>,
-    ) {
-        let Some((id, before)) = open else { return };
+    pub(crate) fn close_arith(&mut self, open: Open, m: BModuleId, roles: Vec<(Role, Lit)>) {
+        let Some(id) = open.id else { return };
+        let before = open.before;
         if self.bit.node_count() == before {
             self.arith_addends.pop();
             if let Some((_, rec)) = self.arith_new.pop()
@@ -154,9 +195,10 @@ impl Lowerer<'_> {
         build: impl FnOnce(&mut Self, Option<DpRegionId>) -> R<SumBuilt>,
     ) -> R<Vec<Lit>> {
         let open = self.open_arith(ArithKind::Sum, m, width, dp);
-        let tag = open.map_or(dp, |(id, _)| Some(id));
+        let tag = open.tag(dp);
         let made = build(self, tag)?;
-        if let Some((id, _)) = open {
+        self.count_unfit(open);
+        if let Some(id) = open.id {
             let mut roles = made.roles;
             for (i, l) in made.sum.iter().enumerate() {
                 roles.push((Role::Sum(u32::try_from(i).unwrap_or(u32::MAX)), *l));
@@ -184,9 +226,10 @@ impl Lowerer<'_> {
         dp: Option<DpRegionId>,
     ) -> R<Vec<Lit>> {
         let open = self.open_arith(ArithKind::Add, m, a.len(), dp);
-        let tag = open.map_or(dp, |(id, _)| Some(id));
+        let tag = open.tag(dp);
         let sum = self.adder_in(m, a, b, cin, tag)?;
-        if open.is_some() {
+        self.count_unfit(open);
+        if open.id.is_some() {
             let mut roles: Vec<(Role, Lit)> = Vec::new();
             for (i, ((x, y), s)) in a.iter().zip(b).zip(&sum).enumerate() {
                 let bit = u32::try_from(i).unwrap_or(u32::MAX);
@@ -226,9 +269,10 @@ impl Lowerer<'_> {
             return Ok(cin);
         }
         let open = self.open_arith(ArithKind::CarryOut, m, a.len(), dp);
-        let tag = open.map_or(dp, |(id, _)| Some(id));
+        let tag = open.tag(dp);
         let cout = self.carry_out_in(m, a, b, cin, tag)?;
-        if open.is_some() {
+        self.count_unfit(open);
+        if open.id.is_some() {
             let mut roles: Vec<(Role, Lit)> = Vec::new();
             for (i, (x, y)) in a.iter().zip(b).enumerate() {
                 let bit = u32::try_from(i).unwrap_or(u32::MAX);

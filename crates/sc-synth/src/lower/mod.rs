@@ -476,8 +476,8 @@ pub fn lower_live(
         l.diags.push(Diagnostic::new(
             SYN0138,
             format!(
-                "{} regions could not open: their number is past the limit of a region tag, so \
-                 their adders, sums and array reads are not marked",
+                "{} regions could not open: their number does not fit a region tag, so their \
+                 adders, sums, carry chains and array reads are not marked",
                 l.arith_unopened
             ),
         ));

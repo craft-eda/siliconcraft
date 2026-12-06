@@ -1138,12 +1138,16 @@ fn two_adders() -> WordIr {
 /// input sizes: a number past the tag limit, a sum that overflows `u32`, a count that does not
 /// fit `u32`). Returns the notes `SYN0138`.
 fn unopened_notes(base: u32, already: usize) -> (Lowered, Vec<Diagnostic>) {
+    unopened_notes_of(&two_adders(), base, already)
+}
+
+fn unopened_notes_of(ir: &WordIr, base: u32, already: usize) -> (Lowered, Vec<Diagnostic>) {
     let opts = LowerOpts {
         arith_regions: Some(base),
         region_offset: already,
         ..LowerOpts::default()
     };
-    let l = lower(&two_adders(), sky130(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
+    let l = lower(ir, sky130(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
     let notes = l
         .diags
         .iter()
@@ -1178,6 +1182,57 @@ fn a_region_number_that_overflows_u32_is_noted_with_its_count() {
 #[test]
 fn a_region_count_that_does_not_fit_u32_is_noted_with_its_count() {
     assert_two_unopened(3, u32::MAX as usize + 1);
+}
+
+#[test]
+fn the_first_region_at_the_tag_limit_opens_and_the_next_does_not() {
+    // The tag of a region is its number plus one: number MAX_TAG - 1 is the last that fits, so of
+    // two adders the first opens and the second is the one region counted. A `<=` in the fit
+    // test lets the second one open (and its tag break the hash key).
+    let (l, notes) = unopened_notes(sc_bit::hash::MAX_TAG - 1, 0);
+    assert_eq!(l.regions.len(), 1);
+    assert_eq!(notes.len(), 1, "{notes:#?}");
+    assert!(
+        notes[0].message.starts_with("1 regions could not open"),
+        "{}",
+        notes[0].message
+    );
+}
+
+#[test]
+fn two_modules_raise_one_note_with_the_summed_count() {
+    let mut ir = WordIr::new();
+    for name in ["top", "other"] {
+        let m = ir.add_module(name).unwrap();
+        let a = input(&mut ir, m, "a", 4);
+        let b = input(&mut ir, m, "b", 4);
+        let c = input(&mut ir, m, "c", 4);
+        let s = nary(&mut ir, m, OpKind::Add, &[a, b]);
+        let t = nary(&mut ir, m, OpKind::Add, &[b, c]);
+        output(&mut ir, m, "s", s);
+        output(&mut ir, m, "t", t);
+    }
+    let (l, notes) = unopened_notes_of(&ir, 3, sc_bit::hash::MAX_TAG as usize);
+    assert_eq!(l.regions.len(), 0);
+    assert_eq!(notes.len(), 1, "{notes:#?}");
+    assert!(
+        notes[0].message.starts_with("4 regions could not open"),
+        "{}",
+        notes[0].message
+    );
+}
+
+#[test]
+fn an_adder_that_makes_no_gate_is_not_counted_when_its_region_cannot_open() {
+    // Constant operands fold: the region would have been taken back, so nothing is lost.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let x = konst(&mut ir, m, 4, 5);
+    let y = konst(&mut ir, m, 4, 6);
+    let s = nary(&mut ir, m, OpKind::Add, &[x, y]);
+    output(&mut ir, m, "s", s);
+    let (_, notes) = unopened_notes_of(&ir, 3, sc_bit::hash::MAX_TAG as usize);
+    assert!(notes.is_empty(), "{notes:#?}");
 }
 
 #[test]

@@ -132,7 +132,7 @@ impl Lowerer<'_> {
         let dp = self.word.op_dp_region(op);
         let m = md.b;
         let open = self.open_arith(ArithKind::Add, m, w, dp);
-        let tag = open.map_or(dp, |(id, _)| Some(id));
+        let tag = open.tag(dp);
         // One leaf for every bit, the graph the adder form takes. The AND scan of an increment
         // has `g_0 = x_0` and `p_j = x_j` (the carry into bit 0 is 1); the OR scan of a negation
         // and of a decrement has `g_j = x_j` and `p_j = 1`, and the decrement is the complement
@@ -178,7 +178,8 @@ impl Lowerer<'_> {
             };
             sum.push(if form == Form::Dec { s.not() } else { s });
         }
-        if open.is_some() {
+        self.count_unfit(open);
+        if open.id.is_some() {
             let (a, bb, cin): (Vec<Lit>, Vec<Lit>, Lit) = match form {
                 Form::Inc => (xs.clone(), vec![Lit::FALSE; w], Lit::TRUE),
                 Form::Dec => (xs.clone(), vec![Lit::TRUE; w], Lit::FALSE),

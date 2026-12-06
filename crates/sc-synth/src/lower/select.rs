@@ -56,9 +56,9 @@ impl Lowerer<'_> {
         let open = if self.arrays && self.word.is_array_read(op) {
             self.open_arith(ArithKind::ArrayRead, md.b, width, dp)
         } else {
-            None
+            super::arith::Open::none()
         };
-        let tag = open.map_or(dp, |(id, _)| Some(id));
+        let tag = open.tag(dp);
         let mut out = Vec::with_capacity(width);
         let mut terms = Vec::with_capacity(data.len());
         for k in 0..width {
@@ -68,7 +68,8 @@ impl Lowerer<'_> {
             }
             out.push(self.tree(Gate::Or, md.b, &terms, tag)?);
         }
-        if open.is_some() {
+        self.count_unfit(open);
+        if open.id.is_some() {
             let mut roles: Vec<(Role, Lit)> = Vec::with_capacity(sel.len() + width);
             for (i, s) in sel.iter().enumerate() {
                 roles.push((Role::Row(0, u32::try_from(i).unwrap_or(u32::MAX)), *s));

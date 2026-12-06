@@ -88,7 +88,8 @@ pub const SYN0135: Code = Code::note("SYN0135");
 pub const SYN0136: Code = Code::error("SYN0136");
 /// The split of the hold entries of a `onehot_mux` changed what a module shows.
 pub const SYN0137: Code = Code::error("SYN0137");
-/// Regions of the lowering could not open, so their adders and sums are not marked.
+/// Regions of the lowering (adders, sums, carry chains and array reads) could not open, so they
+/// are not marked.
 pub const SYN0138: Code = Code::note("SYN0138");
 /// A worker job of the logic optimisation failed.
 pub const SYN0201: Code = Code::error("SYN0201");
@@ -816,8 +817,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN0138,
-        summary: "regions could not open and their adders are not marked",
-        explanation: "The lowering opens a region for every adder, carry chain, sum and marked array read, and numbers the regions from the first free region of the design. The tag of a region is its number plus one and the key of the gate hash holds at most `sc_bit::hash::MAX_TAG`, so a region whose number is past that limit, whose number overflows 32 bits, or whose count does not fit 32 bits cannot open. Its gates are built without a region of their own and carry the region of the op, so the circuit is the same and the later passes that read the marks see no adder there. The note is raised once per lowering run and gives the count of regions that could not open. Severity: note.",
+        summary: "regions could not open: their adders, sums, carry chains and array reads are not marked",
+        explanation: "The lowering opens a region for every adder, carry chain, sum and marked array read, and numbers the regions from the first free region of the design. The tag of a region is its number plus one and the key of the gate hash holds at most `sc_bit::hash::MAX_TAG`, so a region whose number is past that limit, whose number overflows 32 bits, or whose count does not fit 32 bits cannot open. Its gates are built without a region of their own and carry the region of the op, so the circuit is the same and the later passes that read the marks see no adder there. A region is counted only when its build made a gate, as an open region would have been kept. The note is raised once per lowering run and gives the count of regions that could not open. Severity: note.",
     },
     CodeInfo {
         code: SYN0136,
