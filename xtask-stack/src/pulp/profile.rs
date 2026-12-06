@@ -1,5 +1,5 @@
 //! `bench corpus profile`: one PULP variant through the steps of `synth` with a Tracy trace of
-//! each step. The `sc` is built with the `tracy` feature into `target/tracy`, a
+//! each step. The `siliconcraft` is built with the `tracy` feature into `target/tracy`, a
 //! `tracy-capture` of the 0.14.1 tools (`nix/tracy-tools.nix`) records each step, and
 //! `tracy-csvexport` turns the trace into the zone statistics that are printed. The slang and
 //! ABC workers are separate processes: the CPU time and memory of the step include them, the
@@ -67,7 +67,7 @@ pub(crate) fn parse_csv(text: &str) -> Result<Vec<(String, u64, f64)>> {
     Ok(out)
 }
 
-/// Joins the total-time and self-time exports by zone name. The zones of `sc` are named by the
+/// Joins the total-time and self-time exports by zone name. The zones of `siliconcraft` are named by the
 /// step path (`opt`), `<step> \u{203a} <phase>` and the span name; the other fields are zone text.
 pub(crate) fn join(
     total: &[(String, u64, f64)],
@@ -137,7 +137,7 @@ fn export(tools: &Path, trace: &Path, own: bool) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Builds `sc` with the `tracy` feature (`tracy-alloc` for the memory profile) into `target/tracy` and returns its path.
+/// Builds `siliconcraft` with the `tracy` feature (`tracy-alloc` for the memory profile) into `target/tracy` and returns its path.
 fn build_tracy_sc(root: &Path, alloc: bool) -> Result<PathBuf> {
     let target = root.join("target/tracy");
     let st = Command::new("cargo")
@@ -157,7 +157,7 @@ fn build_tracy_sc(root: &Path, alloc: bool) -> Result<PathBuf> {
     if !st.success() {
         bail!("the tracy build of sc failed ({st})");
     }
-    Ok(target.join("release/sc"))
+    Ok(target.join("release/siliconcraft"))
 }
 
 /// The steps the profiled flow runs: the full flow.

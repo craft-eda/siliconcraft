@@ -29,7 +29,7 @@ pub const LAYOUT: &[(&str, &str)] = &[
     ("metrics.parquet", "The metrics of the run."),
     (
         "stream.jsonl",
-        "The stream of the run: step begins and ends, phases, units, progress, loop rows, work samples and copies of metrics, with times. Not a result; `sc watch` follows it.",
+        "The stream of the run: step begins and ends, phases, units, progress, loop rows, work samples and copies of metrics, with times. Not a result; `siliconcraft watch` follows it.",
     ),
     (
         "phases.json",

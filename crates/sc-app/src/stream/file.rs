@@ -1,4 +1,4 @@
-//! `stream.jsonl`: the stream of a run, for `sc watch`.
+//! `stream.jsonl`: the stream of a run, for `siliconcraft watch`.
 //!
 //! One [`StreamLine`] per line: the time since the file was created (`t_ms`) and a
 //! [`StreamEvent`], in arrival order. The file is not a result. It carries wall-clock times and
@@ -118,7 +118,7 @@ impl StreamWriter {
     }
 
     /// Writes one line into the buffer, and flushes it if the line ends a step or the buffer
-    /// is 100 ms old, so `sc watch` is never far behind. A write error is kept for
+    /// is 100 ms old, so `siliconcraft watch` is never far behind. A write error is kept for
     /// [`Sink::finish`]; a listener cannot return it.
     fn write(&self, st: &mut State, t_ms: u64, event: &StreamEvent) {
         let Ok(mut text) = serde_json::to_string(&Out { t_ms, event }) else {

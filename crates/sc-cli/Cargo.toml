@@ -14,7 +14,7 @@ name = "sc_cli"
 path = "src/lib.rs"
 
 [[bin]]
-name = "sc"
+name = "siliconcraft"
 path = "src/main.rs"
 
 [features]
@@ -23,8 +23,8 @@ default = ["tui"]
 tracy = ["sc-app/tracy"]
 # Tracy memory profile of every allocation. Costly: use it with a viewer attached.
 tracy-alloc = ["tracy"]
-# The terminal UI (`src/tui/`): `sc watch` and the interactive and drawn `sc run`, on ratatui
-# and crossterm. Without it `sc run FLOW` prints plain lines.
+# The terminal UI (`src/tui/`): `siliconcraft watch` and the interactive and drawn `siliconcraft run`, on ratatui
+# and crossterm. Without it `siliconcraft run FLOW` prints plain lines.
 # Syntax colours for the source row of RTL snippets, from tree-sitter and its grammar of
 # SystemVerilog (C code). Not a default feature: it adds a C grammar to the build.
 highlight = ["dep:streaming-iterator", "dep:tree-sitter", "dep:tree-sitter-systemverilog"]

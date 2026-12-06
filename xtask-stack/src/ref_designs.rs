@@ -5,7 +5,7 @@
 //! reference script (the netlists must be byte-identical) into `out/designs/<name>/netlist.v`.
 //! The golden form of the RTL is checked against the netlist with kepler-formal (`-v sec`,
 //! within a time limit; a timeout is a result, not an error). `OpenSTA` times the netlist with the
-//! SDC of `bench/designs/<name>/`, and the release `sc` binary times it in the `estimate` and the
+//! SDC of `bench/designs/<name>/`, and the release `siliconcraft` binary times it in the `estimate` and the
 //! `correlate` delay mode with `timing.report`, without wires. Nothing is tuned: the numbers are
 //! printed side by side. Every tool runs as a separate process. Netlists and logs stay under
 //! `out/`, which is not tracked.
@@ -79,7 +79,7 @@ struct Tools {
     ric3: PathBuf,
     sta: PathBuf,
     hd: PathBuf,
-    /// The release `sc` and the library it loads, rebuilt in this run.
+    /// The release `siliconcraft` and the library it loads, rebuilt in this run.
     sc: PathBuf,
     sclib: PathBuf,
 }
@@ -200,7 +200,7 @@ fn summary_counts(text: &str) -> Option<Counts> {
     })
 }
 
-/// The first line of each `note[TIM...]` and `warning[TIM...]` diagnostic of an `sc` run, once.
+/// The first line of each `note[TIM...]` and `warning[TIM...]` diagnostic of an `siliconcraft` run, once.
 pub fn timing_notes(output: &str) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     for l in output.lines() {
@@ -330,7 +330,7 @@ pub(crate) fn sta_script(lib: &Path, netlist: &Path, top: &str, sdc: &Path) -> S
     )
 }
 
-/// The flow file of `sc`: library, netlist, constraints, report.
+/// The flow file of `siliconcraft`: library, netlist, constraints, report.
 fn flow_text(sclib: &Path, netlist: &Path, sdc: &Path, report: &Path) -> String {
     format!(
         "[[step]]\npath = \"load\"\ncommand = \"lib.load\"\nparams = {{ corner = \"tt\", \
@@ -349,10 +349,10 @@ fn flow_text(sclib: &Path, netlist: &Path, sdc: &Path, report: &Path) -> String 
     )
 }
 
-/// The cargo arguments of the release `sc`.
+/// The cargo arguments of the release `siliconcraft`.
 pub const SC_RELEASE_BUILD: &[&str] = &["build", "--release", "-p", "sc-cli", "--locked"];
 
-/// The release `sc` binary, built now, in a target folder that this source tree owns
+/// The release `siliconcraft` binary, built now, in a target folder that this source tree owns
 /// ([`xtask::claim::claim_target`]).
 ///
 /// # Errors
@@ -361,14 +361,14 @@ pub fn sc_binary(root: &Path) -> Result<PathBuf> {
     let target = xtask::claim::target_dir(root);
     xtask::claim::claim_target(root, &target)?;
     crate::cmd::run("cargo", SC_RELEASE_BUILD)?;
-    let bin = target.join("release").join("sc");
+    let bin = target.join("release").join("siliconcraft");
     if !bin.is_file() {
         bail!("{} was not built", bin.display());
     }
     Ok(bin)
 }
 
-/// Runs `sc` with `args` and returns its output, or an error with it when `sc` fails.
+/// Runs `siliconcraft` with `args` and returns its output, or an error with it when `siliconcraft` fails.
 pub(crate) fn sc(bin: &Path, args: &[String]) -> Result<String> {
     let out = Command::new(bin)
         .args(args)
@@ -392,7 +392,7 @@ pub(crate) fn sc(bin: &Path, args: &[String]) -> Result<String> {
 }
 
 /// The compiled sky130 library under `out/designs`, always rebuilt with `bin`, so it never
-/// outlives a change of its inputs or of the build id of `sc`.
+/// outlives a change of its inputs or of the build id of `siliconcraft`.
 pub fn build_sclib(root: &Path, hd: &Path, bin: &Path) -> Result<PathBuf> {
     build_sclib_of(
         root,
@@ -407,7 +407,7 @@ pub fn build_sclib(root: &Path, hd: &Path, bin: &Path) -> Result<PathBuf> {
 /// in `out/designs/`. The corner libraries of a multi-corner run are built this way.
 ///
 /// # Errors
-/// `sc lib build` fails or `SC_ORFS` is not set.
+/// `siliconcraft lib build` fails or `SC_ORFS` is not set.
 pub fn build_sclib_of(
     root: &Path,
     hd: &Path,
@@ -477,7 +477,7 @@ pub fn sky130_lefs() -> Result<(PathBuf, PathBuf)> {
     Ok((tech, cells))
 }
 
-/// The timing of `sc` in one delay mode.
+/// The timing of `siliconcraft` in one delay mode.
 fn ours(
     bin: &Path,
     sclib: &Path,
@@ -619,7 +619,7 @@ fn row(name: &str, who: &str, t: &Timing) -> String {
     )
 }
 
-/// The `sc` diagnostics of a row, one indented line each.
+/// The `siliconcraft` diagnostics of a row, one indented line each.
 fn print_notes(t: &Timing) {
     for n in &t.notes {
         let short: String = n.chars().take(240).collect();
@@ -726,7 +726,7 @@ fn equivalence(
     Ok(())
 }
 
-/// Times the netlist of `dir` with `OpenSTA` and `sc` for the SDC `sdc` (`sdc_rel` in the report).
+/// Times the netlist of `dir` with `OpenSTA` and `siliconcraft` for the SDC `sdc` (`sdc_rel` in the report).
 fn timing(t: &Tools, design: &Design, name: &str, sdc: (&str, &Path), dir: &Path) -> Result<()> {
     let (sdc_rel, sdc) = sdc;
     let netlist = dir.join("netlist.v");

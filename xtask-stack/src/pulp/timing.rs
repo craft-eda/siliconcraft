@@ -914,7 +914,7 @@ pub(crate) fn parse_design_period(summary: &str, period_ns: f64) -> Result<Desig
     })
 }
 
-/// The text of a step log of `sc run --print-output` from its JSON object on (the output of the
+/// The text of a step log of `siliconcraft run --print-output` from its JSON object on (the output of the
 /// last step comes as JSON, the diagnostics around it).
 ///
 /// # Errors

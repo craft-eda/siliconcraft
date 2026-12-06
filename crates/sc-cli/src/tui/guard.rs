@@ -1,7 +1,7 @@
 //! The guard of the terminal: what gives the terminal back when the program does not leave
 //! by the normal way.
 //!
-//! One guard serves `sc watch` and `sc run`. While it lives:
+//! One guard serves `siliconcraft watch` and `siliconcraft run`. While it lives:
 //!
 //! - A panic on the thread that installed the guard (the UI) first resets the terminal
 //!   (scroll region, attributes, cursor, raw mode), then calls the hook that was installed
@@ -135,7 +135,7 @@ impl Guard {
     }
 
     /// Catches SIGINT too: it no longer ends the process but sets a flag that the loop
-    /// takes with [`Guard::take_interrupt`] (the interactive `sc run` cancels the running
+    /// takes with [`Guard::take_interrupt`] (the interactive `siliconcraft run` cancels the running
     /// step, and a second one leaves). Unregistered on drop.
     ///
     /// # Errors

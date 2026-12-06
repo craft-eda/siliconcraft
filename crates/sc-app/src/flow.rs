@@ -62,7 +62,7 @@ pub struct StepDef {
     pub knobs: toml::Table,
     /// The passes the command runs in this step, as text: an anchor and a list of passes with
     /// options, such as `bit(clock_gating{min_width=2})`. Only commands with a default pipeline
-    /// take it (`sc help <command>` shows it). Absent, the command runs its default pipeline.
+    /// take it (`siliconcraft help <command>` shows it). Absent, the command runs its default pipeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<String>,
     /// False skips the step but keeps it in the tree. Its children take its input.
@@ -555,7 +555,7 @@ impl Flow {
             .filter(|&i| on_chain[i] && from_i.is_none_or(|s| self.chain(i).any(|j| j == s)))
             .collect();
         // A flow without steps and without a selection selects nothing, which is no error:
-        // an interactive `sc run` starts from it.
+        // an interactive `siliconcraft run` starts from it.
         if kept.is_empty() && (from.is_some() || to.is_some()) {
             return Err(Diagnostic::new(
                 codes::SELECT_EMPTY,

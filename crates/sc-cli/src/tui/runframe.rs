@@ -1,4 +1,4 @@
-//! The live frame of `sc run`: a rounded box with the phases of the step, the running units
+//! The live frame of `siliconcraft run`: a rounded box with the phases of the step, the running units
 //! and, when a loop is open, its table, chart and detail widget.
 //!
 //! The frame reads the terminal-free view of the running step ([`RunView`]) and the time as

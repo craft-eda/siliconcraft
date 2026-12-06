@@ -1,8 +1,8 @@
 //! The help text of commands and knobs, from the registry.
 //!
 //! One renderer builds a page (sections of paragraphs, option items and code blocks)
-//! from a command or a knob, and two writers print it: plain text for the terminal (`sc help`,
-//! `sc <command> --help`, `help` in an interactive `sc run`) and Markdown for the generated reference
+//! from a command or a knob, and two writers print it: plain text for the terminal (`siliconcraft help`,
+//! `siliconcraft <command> --help`, `help` in an interactive `siliconcraft run`) and Markdown for the generated reference
 //! pages. Nothing here is typed twice: the summary, description, examples, related commands and
 //! diagnostic codes come from [`CommandMeta`], the options from the params schema, the knobs
 //! from the knob registry and the output of an example from `help/examples.json`, which
@@ -511,7 +511,7 @@ fn paragraphs(text: &str) -> Vec<Block> {
 }
 
 fn synopsis(meta: &CommandMeta, params: &[ParamInfo]) -> String {
-    let mut s = format!("sc {}", meta.id.replace('.', " "));
+    let mut s = format!("siliconcraft {}", meta.id.replace('.', " "));
     for p in params {
         let opt = format!("{} {}", flag(&p.name), p.value);
         if p.required {
@@ -699,7 +699,7 @@ fn command_page(reg: &Registry, id: &str) -> Option<Page> {
         sections.push(Section {
             title: "Diagnostics",
             blocks: vec![
-                Block::Para("`sc explain CODE` gives the details of a code.".to_owned()),
+                Block::Para("`siliconcraft explain CODE` gives the details of a code.".to_owned()),
                 Block::Items(items),
             ],
         });
@@ -708,7 +708,7 @@ fn command_page(reg: &Registry, id: &str) -> Option<Page> {
     for (n, e) in meta.examples.iter().enumerate() {
         blocks.push(Block::Para(format!("{}.", e.title.trim_end_matches('.'))));
         let body = match e.kind {
-            ExampleKind::Command(args) => format!("sc {args}"),
+            ExampleKind::Command(args) => format!("siliconcraft {args}"),
             ExampleKind::Flow(toml) => format!(
                 "# flow.toml\n{}\n\nsc run flow.toml --print-output",
                 toml.trim()
@@ -734,7 +734,7 @@ fn command_page(reg: &Registry, id: &str) -> Option<Page> {
     });
     if let Some(host) = crate::pipeline::hosted(id) {
         let mut blocks = vec![Block::Para(format!(
-            "The command runs the passes below in this order, written `{}`. A step names its own list in the `pipeline` key, with options for the passes; `sc help pass <name>` shows a pass.",
+            "The command runs the passes below in this order, written `{}`. A step names its own list in the `pipeline` key, with options for the passes; `siliconcraft help pass <name>` shows a pass.",
             crate::pipeline::default_text(id, &serde_json::Value::Null).unwrap_or_default()
         ))];
         blocks.push(Block::Items(
@@ -917,7 +917,7 @@ fn pass_page(reg: &Registry, name: &str) -> Option<Page> {
         sections.push(Section {
             title: "Diagnostics",
             blocks: vec![
-                Block::Para("`sc explain CODE` gives the details of a code.".to_owned()),
+                Block::Para("`siliconcraft explain CODE` gives the details of a code.".to_owned()),
                 Block::Items(
                     meta.codes
                         .iter()
@@ -1024,7 +1024,10 @@ fn knob_page(reg: &Registry, name: &str) -> Option<Page> {
         title: "Usage",
         blocks: vec![
             Block::Para("On the command line:".to_owned()),
-            Block::Code(format!("sc --set {}={} <command> ...", k.name, value)),
+            Block::Code(format!(
+                "siliconcraft --set {}={} <command> ...",
+                k.name, value
+            )),
             Block::Para("In a flow file:".to_owned()),
             Block::Code(format!("[knobs]\n\"{}\" = {}", k.name, value)),
         ],

@@ -7,7 +7,7 @@
 //! fuzzy pattern keeps in the cache of the filter; on the checkpoint also the raster levels over
 //! the world of its tile pyramid (the first vector level, the base of the coverage pyramid) and
 //! the build of the coverage pyramid with its entries and bytes. Over the route:
-//! for each thread count, `sc serve` of the base build (the `--base` program, main) and of the head
+//! for each thread count, `siliconcraft serve` of the base build (the `--base` program, main) and of the head
 //! build (`--sc`) in alternating order (base first in even runs, head first in odd ones, at least
 //! five runs; the median, the least and the most are printed), each answering the
 //! requests both serve (the top object and the placement tiles of levels 0 to 2); the head also
@@ -41,10 +41,10 @@ pub struct Options {
     /// The checkpoint (with a recorded hierarchy).
     #[arg(long, value_name = "FILE")]
     checkpoint: PathBuf,
-    /// The `sc` program of the head (this branch).
+    /// The `siliconcraft` program of the head (this branch).
     #[arg(long, value_name = "FILE")]
     sc: PathBuf,
-    /// The `sc` program of the base (main), run back to back with the head on the requests both
+    /// The `siliconcraft` program of the base (main), run back to back with the head on the requests both
     /// serve. Without it only the head is measured.
     #[arg(long, value_name = "FILE")]
     base: Option<PathBuf>,
@@ -191,7 +191,7 @@ fn timed<R>(pid: u32, every: Duration, f: impl FnOnce() -> Result<R>) -> Result<
     })
 }
 
-/// A running `sc serve`.
+/// A running `siliconcraft serve`.
 struct Server {
     child: std::process::Child,
     target: sc_tiles::http::Target,
@@ -205,7 +205,7 @@ impl Drop for Server {
     }
 }
 
-/// Starts `sc serve` in the run directory `run`. The directory is kept from run to run of one
+/// Starts `siliconcraft serve` in the run directory `run`. The directory is kept from run to run of one
 /// program (the server reuses its tile pyramid there); only the files of the session go.
 fn serve(sc: &Path, checkpoint: &Path, threads: usize, run: &Path) -> Result<Server> {
     for f in ["session.json", "session.sock", "session.lock"] {

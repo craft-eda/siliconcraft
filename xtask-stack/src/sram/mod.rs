@@ -4,7 +4,7 @@
 //!   profile `xtask-stack/data/sram/sky130-openram-v1.toml`.
 //! - `gen` writes a LEF and a Liberty file for each macro of a TOML spec.
 //! - `golden` compares (or with `--bless` rewrites) the golden files of `xtask-stack/data/sram/golden`.
-//! - `demo` generates a small example design with one SRAM and runs it through `sc` (see `demo.rs`).
+//! - `demo` generates a small example design with one SRAM and runs it through `siliconcraft` (see `demo.rs`).
 //!
 //! Design page: `design/library-and-delay/sram-abstract-views`.
 

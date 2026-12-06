@@ -7,7 +7,7 @@
 //! each black box is an instance of its view, `floorplan.init` takes the macros as movable
 //! blocks, and `floorplan.place_macros` with the placer of the macro data places and fixes them
 //! right after it (`--macro-placer mixed`: the mixed-size global placement does). Each variant runs the synthesis steps of `bench corpus synth` (full
-//! buffering, one `sc run --from S --to S` per step, resuming from the run of the step before),
+//! buffering, one `siliconcraft run --from S --to S` per step, resuming from the run of the step before),
 //! then `design.flatten` (`floorplan.init` refuses a design with a module instance),
 //! `floorplan.init` (`pins = "none"`), `floorplan.tapcells` (the tap cell, distance and end cap of
 //! the kit, as the reference platform sets them), the power grid steps of the kit
@@ -32,10 +32,10 @@
 //! step if the flow failed sooner), from the last run, and the run directory of a step that a
 //! limit stopped after it stored its checkpoint (the detailed route keeps its best state on the
 //! SIGTERM of `measure`). Each step of this harness runs as its
-//! own `sc run` process with its own
+//! own `siliconcraft run` process with its own
 //! `--run-dir`, so even a query step (`synth.check`, `place.check`) writes a full, self-
 //! contained checkpoint rather than the small alias it would write as part of one multi-step
-//! `sc run` (`StepStore::alias` needs the input "held by this run"); keeping the last step's
+//! `siliconcraft run` (`StepStore::alias` needs the input "held by this run"); keeping the last step's
 //! run directory alone is therefore enough to open it later, at the cost of one placed
 //! design's full checkpoint per variant (the size of its database, the same order as its
 //! netlist). The written netlist (`out/netlist.v`) is deleted from every run after the
@@ -2654,7 +2654,7 @@ fn set_args(
     Ok(out)
 }
 
-/// The command of one step: `sc run <flow> --from S --to S`, resuming from the run of the step
+/// The command of one step: `siliconcraft run <flow> --from S --to S`, resuming from the run of the step
 /// before. `flow` is an absolute path, so the run directory (the current directory of the
 /// process) can be the thread-specific subfolder while one `flow.toml` is shared by both runs.
 fn step_argv(sc: &Path, flow: &Path, steps: &[&str], i: usize, sets: &[String]) -> Vec<String> {
@@ -3987,7 +3987,7 @@ fn keep_output(kept: &Path, work: &Path, name: &str) -> std::io::Result<bool> {
 }
 
 /// Deletes every `run-<step>` directory of `dir` but `keep`'s, and `out/`. Each step of this
-/// harness runs as its own `sc run` process with its own `--run-dir` (never several steps of
+/// harness runs as its own `siliconcraft run` process with its own `--run-dir` (never several steps of
 /// one `--run-dir`), so a step's checkpoint is never the small alias of a query step that
 /// shares its database with the run before it (`StepStore::alias` needs the input "held by
 /// this run"): every kept step's checkpoint is a full, self-contained copy of the database,
@@ -4947,7 +4947,7 @@ mod tests {
     }
 
     /// The flow after the front steps holds the contracts of its commands: every fact a step
-    /// requires is there when it runs (`APP0701` at the start of `sc run` otherwise), with and
+    /// requires is there when it runs (`APP0701` at the start of `siliconcraft run` otherwise), with and
     /// without the clock tree and routing steps.
     #[test]
     fn every_step_of_the_flow_has_the_facts_it_requires() {
@@ -6819,7 +6819,7 @@ mod tests {
 
     #[test]
     fn the_resume_chain_links_every_step_to_the_one_before() {
-        let sc = Path::new("/bin/sc");
+        let sc = Path::new("/bin/siliconcraft");
         let flow = Path::new("/work/a.x/flow.toml");
         let all = steps(true, true);
         let sets = vec!["--set".to_owned(), "x=1".to_owned()];
@@ -7415,7 +7415,7 @@ mod tests {
             front: None,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
-            sc: Path::new("/nonexistent/sc"),
+            sc: Path::new("/nonexistent/siliconcraft"),
             sclibs: &[],
             pkg: &pkg,
             logs: &logs,
@@ -7581,7 +7581,7 @@ mod tests {
             front: None,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
-            sc: Path::new("/nonexistent/sc"),
+            sc: Path::new("/nonexistent/siliconcraft"),
             sclibs: &[],
             pkg: &pkg,
             logs: &logs,
@@ -8921,7 +8921,13 @@ mod tests {
         all.extend(RTL_STEPS.iter().map(|s| s.0));
         let argv = |name: &str| {
             let i = all.iter().position(|s| *s == name).unwrap();
-            let a = step_argv(Path::new("sc"), Path::new("/f.toml"), &all, i, &[]);
+            let a = step_argv(
+                Path::new("siliconcraft"),
+                Path::new("/f.toml"),
+                &all,
+                i,
+                &[],
+            );
             let k = a.iter().position(|x| x == "--input-run").unwrap();
             a[k + 1].clone()
         };

@@ -1,4 +1,4 @@
-//! `cargo xtask bench timing-correlate --placed DIR`: the timer of `sc` against the judge on the
+//! `cargo xtask bench timing-correlate --placed DIR`: the timer of `siliconcraft` against the judge on the
 //! final placed netlist of one `bench corpus pnr --front-at` run.
 //!
 //! `DIR` is the folder of one run (`<sweep>/<variant>/front-at-<ps>`). Our side is the
@@ -273,9 +273,12 @@ pub(crate) fn run(root: &Path, dir: &Path, bound: bool) -> Result<()> {
     for s in &sets {
         cmd.arg("--set").arg(s);
     }
-    let out = cmd.output().context("sc run")?;
+    let out = cmd.output().context("siliconcraft run")?;
     if !out.status.success() {
-        bail!("sc run failed:\n{}", String::from_utf8_lossy(&out.stderr));
+        bail!(
+            "siliconcraft run failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     std::fs::remove_dir_all(work.join("run-ours")).ok();
     let ours = parse_ours(&std::fs::read_to_string(

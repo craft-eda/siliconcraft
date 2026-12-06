@@ -12,9 +12,9 @@
 //!
 //! The method is our own (the notes of the route fundamental study); ACE is `sc_grid::rank`.
 //!
-//! Everything here is a pure function of the files `sc` writes, read in file order, so the
-//! result does not depend on the thread count of `sc`. The passes over the `GCell`s are serial:
-//! they cost O(`GCell`s) and O(violations), a few seconds against the minutes of the `sc` run
+//! Everything here is a pure function of the files `siliconcraft` writes, read in file order, so the
+//! result does not depend on the thread count of `siliconcraft`. The passes over the `GCell`s are serial:
+//! they cost O(`GCell`s) and O(violations), a few seconds against the minutes of the `siliconcraft` run
 //! before them.
 
 #![allow(

@@ -1,4 +1,4 @@
-//! The loop of `sc run`: one main thread that draws, one thread for the session, one that
+//! The loop of `siliconcraft run`: one main thread that draws, one thread for the session, one that
 //! reads keys and one that waits for signals.
 //!
 //! The main thread runs [`main_loop`]: it waits on one channel ([`UiMsg`]) for a key, a
@@ -120,7 +120,7 @@ pub(crate) enum Exit {
     Now(i32),
 }
 
-/// What `sc run` was asked to do.
+/// What `siliconcraft run` was asked to do.
 pub(crate) struct Request {
     pub reg: Arc<Registry>,
     pub cat: Arc<Catalog>,
@@ -577,7 +577,7 @@ fn last_resize(msgs: &[UiMsg]) -> Option<Size> {
     })
 }
 
-/// The terminal of `sc run`: the pinned area is always on the bottom rows of the screen.
+/// The terminal of `siliconcraft run`: the pinned area is always on the bottom rows of the screen.
 fn pinned_terminal<W: Write>(w: W, size: Size, cursor_row: u16) -> InlineTerminal<W> {
     InlineTerminal::new(w, size, cursor_row).anchor_bottom()
 }
@@ -912,7 +912,7 @@ fn engine_thread(req: Request, env: EngineEnv) {
             .unwrap_or_else(|| "a panic without a message".to_owned());
         let _ = tx.send(UiMsg::Diag(Box::new(Diagnostic::new(
             sc_app::codes::SESSION_PANICKED,
-            format!("the session of `sc run` panicked: {text}"),
+            format!("the session of `siliconcraft run` panicked: {text}"),
         ))));
         let _ = tx.send(UiMsg::Done(101));
     }
@@ -1209,7 +1209,7 @@ fn turns(
     }
 }
 
-/// Runs `sc run` on `surface` and returns the exit code. Plain output (no drawing) goes to
+/// Runs `siliconcraft run` on `surface` and returns the exit code. Plain output (no drawing) goes to
 /// `plain_err`; the output of the last step (`--print-output`) and the diagnostics outside
 /// the record are returned for the caller to print after the terminal is restored.
 pub(crate) fn run_app(
@@ -1926,7 +1926,7 @@ mod tests {
         let size = Size::new(60, 20);
         let mut term = pinned_terminal(Vec::new(), size, 4);
         let mut screen = Screen::new(60, 20);
-        screen.put_line(0, "$ sc run -i");
+        screen.put_line(0, "$ siliconcraft run -i");
         screen.set_cursor(1, 0);
         let mut fed = 0;
         let mut show = |app: &mut App, term: &mut InlineTerminal<Vec<u8>>, screen: &mut Screen| {

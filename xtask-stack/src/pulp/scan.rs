@@ -32,7 +32,7 @@ pub(crate) const KNOB: &str = "corpus.scan";
 /// The knob of the period of the test clock, in ns.
 const PERIOD_KNOB: &str = "dft.test_period_ns";
 
-/// The default of [`PERIOD_KNOB`] (the value of the knob in `sc`).
+/// The default of [`PERIOD_KNOB`] (the value of the knob in `siliconcraft`).
 pub(crate) const DEFAULT_PERIOD_NS: f64 = 100.0;
 
 /// The pattern of the `dont_use` list that keeps the scan cells out of the mapping.
@@ -357,8 +357,8 @@ pub(crate) fn stage_params(command: &str) -> Option<Value> {
         .then(|| serde_json::json!({ "scan": true }))
 }
 
-/// Whether `set` is the switch of the variant. It is read by the runner and is no knob of `sc`,
-/// so it is not given to `sc run`.
+/// Whether `set` is the switch of the variant. It is read by the runner and is no knob of `siliconcraft`,
+/// so it is not given to `siliconcraft run`.
 pub(crate) fn is_switch(set: &str) -> bool {
     set.split_once('=').is_some_and(|(n, _)| n.trim() == KNOB)
 }

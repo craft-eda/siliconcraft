@@ -5,7 +5,7 @@
 //! the stage `map` requires), the stage `map` (for area), the stage `uniquify`,
 //! the stage `ties`, the design-rule steps of buffering (`BACK_STEPS`), `synth.check` and
 //! `io.write_verilog`. Each step is one
-//! `sc run --from S --to S` that resumes from the run of the step before, and runs under
+//! `siliconcraft run --from S --to S` that resumes from the run of the step before, and runs under
 //! the hidden `bench corpus measure`, so every step has its wall time, CPU time and peak memory,
 //! and the time limit of the variant (shared by its steps) and the memory cap kill the whole
 //! tree. The first step that fails ends the variant. Results are tracking only.
@@ -268,7 +268,7 @@ const LEGACY_STEPS: [&str; 13] = [
 ];
 
 /// The steps whose printed output is also kept as `<step>.output.json`, which the buffering
-/// columns read. Every step prints its output (`sc run --print-output`) for the row's `outputs`.
+/// columns read. Every step prints its output (`siliconcraft run --print-output`) for the row's `outputs`.
 const OUTPUT_STEPS: [&str; 6] = [
     "datapath",
     "remap",
@@ -344,7 +344,7 @@ pub(crate) struct Options {
     pub equiv: Option<EquivRun>,
     /// The technology kit.
     pub kit: Kit,
-    /// `run.threads` of every `sc run` of the flow.
+    /// `run.threads` of every `siliconcraft run` of the flow.
     pub threads: u32,
     /// What the flow does about the design rules and the high-fanout nets.
     pub buffering: Buffering,
@@ -434,14 +434,14 @@ pub(crate) fn steps_of(mode: Buffering) -> Vec<&'static str> {
 pub(crate) struct Profile {
     /// The folder of `bin/tracy-capture` (`SC_TRACY_TOOLS`).
     pub tools: PathBuf,
-    /// The `sc` built with the `tracy` feature.
+    /// The `siliconcraft` built with the `tracy` feature.
     pub sc: PathBuf,
 }
 
 /// The memory limit of a capture, in percent of the physical memory (`tracy-capture -m`).
 const CAPTURE_MEMORY_PERCENT: u32 = 10;
 
-/// Seconds `sc` waits for the capture to connect before its first span (`SC_TRACY_WAIT`).
+/// Seconds `siliconcraft` waits for the capture to connect before its first span (`SC_TRACY_WAIT`).
 const CONNECT_WAIT_S: u64 = 10;
 
 /// A free TCP port on the loopback interface.
@@ -640,7 +640,7 @@ pub(crate) struct Sweep {
     pub cpu_limit_s: u64,
     pub wall_limit_s: u64,
     pub mem_cap_mib: u64,
-    /// `run.threads` of every `sc run` of the sweep; 0 in a file written before the harness
+    /// `run.threads` of every `siliconcraft run` of the sweep; 0 in a file written before the harness
     /// recorded it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub threads: u32,
@@ -788,7 +788,7 @@ fn code_of(word: &str) -> Option<&str> {
         .then_some(word)
 }
 
-/// The first error of the output of `sc run`: the first line that names a diagnostic code
+/// The first error of the output of `siliconcraft run`: the first line that names a diagnostic code
 /// and the word `error`, else the last non-empty line. Returns the line and the code.
 pub(crate) fn first_error_of(log: &str) -> (Option<String>, Option<String>) {
     for l in log.lines() {
@@ -1074,7 +1074,7 @@ pub(crate) fn toml_inline_table(m: &BTreeMap<String, String>) -> Result<String> 
     Ok(format!("{{ {} }}", parts.join(", ")))
 }
 
-/// The command of one step: `sc run flow.toml --from S --to S`, resuming from the run
+/// The command of one step: `siliconcraft run flow.toml --from S --to S`, resuming from the run
 /// of the step before.
 fn step_argv(sc: &Path, steps: &[&str], i: usize, sets: &[String]) -> Vec<String> {
     let mut a = vec![
@@ -1555,7 +1555,7 @@ fn opensta_binary() -> Result<Option<PathBuf>> {
     crate::reference::binary("OpenSTA", "SC_OPENSTA", "bin/sta").map(Some)
 }
 
-/// The `sc run` command line of one of our timer's timing steps.
+/// The `siliconcraft run` command line of one of our timer's timing steps.
 fn sc_timing_argv(
     sc: &Path,
     mode: &str,
@@ -1874,7 +1874,7 @@ fn outcomes(rows: &[StepRow], codes: &BTreeMap<String, String>) -> BTreeMap<Stri
         .collect()
 }
 
-/// The `--set` argument that gives every `sc run` of the flow its thread count.
+/// The `--set` argument that gives every `siliconcraft run` of the flow its thread count.
 fn thread_set(threads: u32) -> [String; 2] {
     ["--set".to_owned(), format!("run.threads={threads}")]
 }
@@ -2776,7 +2776,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     let workers = std::env::var("SC_WORKERS")
         .context("SC_WORKERS is not set; run inside `nix develop .#synth`")?;
-    // Read before `sc` is built: a commit made during the sweep is not the one that was built.
+    // Read before `siliconcraft` is built: a commit made during the sweep is not the one that was built.
     let (commit, dirty) = source_state(|args| git(root, args));
     let plain_sc = crate::ref_designs::sc_binary(root)?;
     let kit = super::kit::prepare(root, o.kit, &plain_sc)?;
@@ -3485,7 +3485,7 @@ mod tests {
             cpu_limit_s: 10,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
-            sc: Path::new("/nonexistent/sc"),
+            sc: Path::new("/nonexistent/siliconcraft"),
             sclibs: &[PathBuf::from("/nonexistent/lib.sclib")],
             libertys: &[PathBuf::from("/nonexistent/lib.lib")],
             pkg: &pkg,
@@ -3604,7 +3604,7 @@ mod tests {
             cpu_limit_s: 10,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
-            sc: Path::new("/nonexistent/sc"),
+            sc: Path::new("/nonexistent/siliconcraft"),
             sclibs: &[],
             libertys: &[],
             pkg: &pkg,
@@ -3626,7 +3626,7 @@ mod tests {
         let e = row.first_error.unwrap();
         assert!(e.contains("a.nop has no sky130_period_ps"), "{e}");
         assert_eq!(row.clock_period_ps, None);
-        // The override is a measurement: the flow goes on to the next failure (no `sc`), and
+        // The override is a measurement: the flow goes on to the next failure (no `siliconcraft`), and
         // the row records the period and that it came from the option.
         let row = run_variant(&mke(&o2), &v);
         assert_eq!(row.clock_period_ps, Some(9000));
@@ -3695,7 +3695,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             cpu_limit_s: 1000,
             root: tmp.path(),
             exe: &exe,
-            sc: Path::new("/nonexistent/sc"),
+            sc: Path::new("/nonexistent/siliconcraft"),
             sclibs: &[PathBuf::from("/nonexistent/lib.sclib")],
             libertys: &[PathBuf::from("/nonexistent/lib.lib")],
             pkg: &pkg,
@@ -4351,7 +4351,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
 
     #[test]
     fn steps_resume_from_the_step_before() {
-        let sc = Path::new("/bin/sc");
+        let sc = Path::new("/bin/siliconcraft");
         let first = step_argv(sc, &STEPS, 0, &[]);
         assert!(!first.contains(&"--input-run".to_owned()));
         let third = step_argv(sc, &STEPS, 3, &["--set".into(), "a=1".into()]);
@@ -4535,7 +4535,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         ] {
             assert!(sets.iter().any(|s| s == want), "{want} in {sets:?}");
         }
-        // `sc` reads the value of `--set` as TOML (`resolve::parse_set`): the resets are a table.
+        // `siliconcraft` reads the value of `--set` as TOML (`resolve::parse_set`): the resets are a table.
         let resets = sets
             .iter()
             .find_map(|s| s.strip_prefix("equiv.resets="))
@@ -4758,7 +4758,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             cpu_limit_s: 10,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
-            sc: Path::new("/nonexistent/sc"),
+            sc: Path::new("/nonexistent/siliconcraft"),
             sclibs: &[PathBuf::from("/nonexistent/lib.sclib")],
             libertys: &[PathBuf::from("/nonexistent/lib.lib")],
             pkg: tmp.path(),
@@ -4862,7 +4862,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             cpu_limit_s: 10,
             root: tmp,
             exe: Path::new("/nonexistent/xtask"),
-            sc: Path::new("/nonexistent/sc"),
+            sc: Path::new("/nonexistent/siliconcraft"),
             sclibs: &[PathBuf::from("/nonexistent/lib.sclib")],
             libertys: &[PathBuf::from("/nonexistent/lib.lib")],
             pkg: tmp,

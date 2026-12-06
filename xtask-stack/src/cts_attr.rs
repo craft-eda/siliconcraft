@@ -1,6 +1,6 @@
 //! `cargo xtask bench cts-attr`: the clock tree of a checkpoint, built and measured, in one table.
 //!
-//! `sc` (release) loads the checkpoint (a design placed and legal, before the clock trees) and
+//! `siliconcraft` (release) loads the checkpoint (a design placed and legal, before the clock trees) and
 //! runs `cts.build`, `cts.refine` (left out with `--no-refine`) and `cts.report`, then reads the
 //! register clock latencies with `timing.clock_latency`. With `--repair` it also sets the I/O
 //! latency and runs the setup repair (`optimize`) and the hold repair (`optimize` with the phase `hold`). The table has the
@@ -661,7 +661,7 @@ fn run_script(
     let log_text = std::fs::read_to_string(&log).unwrap_or_default();
     if m.exit_code != Some(0) {
         bail!(
-            "sc run {name} failed ({m:?}); log {}:\n{}",
+            "siliconcraft run {name} failed ({m:?}); log {}:\n{}",
             log.display(),
             crate::ref_pnr::tail(&log, 40)
         );

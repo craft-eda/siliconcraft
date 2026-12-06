@@ -1,4 +1,4 @@
-//! `sc serve`: tiles and inspection of one checkpoint over HTTP on a Unix socket.
+//! `siliconcraft serve`: tiles and inspection of one checkpoint over HTTP on a Unix socket.
 //!
 //! See `AGENTS.md` and the design page `view-server`.
 
@@ -65,7 +65,7 @@ pub struct Config {
     pub max_work: u64,
     /// The largest body of a command reply in bytes; a bigger one is a 413.
     pub max_timing_bytes: usize,
-    /// The knob values of `sc serve --set`, checked by the caller: on top of the defaults of a
+    /// The knob values of `siliconcraft serve --set`, checked by the caller: on top of the defaults of a
     /// view, for its timer and its commands.
     pub knobs: sc_api::knob::KnobValues,
 }
@@ -269,7 +269,7 @@ pub fn serve(
     })
 }
 
-/// What `sc serve` needs.
+/// What `siliconcraft serve` needs.
 pub struct Options {
     /// The checkpoint to serve.
     pub checkpoint: PathBuf,

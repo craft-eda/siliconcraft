@@ -1119,7 +1119,7 @@ mod tests {
     }
 
     /// The library of a macro view gives the supply voltage (`nom_voltage`), and the library
-    /// build of `sc` stores it: `power.report` raises `PWR0017` for a cell of a library without
+    /// build of `siliconcraft` stores it: `power.report` raises `PWR0017` for a cell of a library without
     /// it, so a variant with macro views would fail its power step. Needs `SC_SKY130_HD`
     /// (`nix develop`).
     #[test]

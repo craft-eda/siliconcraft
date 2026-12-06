@@ -146,7 +146,7 @@ impl MacroData {
     }
 
     /// Generates the views of the variant `id` on `kit` into `dir`, builds one library per
-    /// view with `sc` and gives the param and files the flow needs.
+    /// view with `siliconcraft` and gives the param and files the flow needs.
     pub(crate) fn views(&self, id: &str, kit: Kit, sc: &Path, dir: &Path) -> Result<VariantViews> {
         self.views_in(id, kit, Some(sc), dir)
     }

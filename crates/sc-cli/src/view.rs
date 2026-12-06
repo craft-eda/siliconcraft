@@ -1,6 +1,6 @@
 //! The view model: what a run looks like so far, with no terminal code.
 //!
-//! The terminal UI, plain output and `sc watch` all read this. Feed it the records of the
+//! The terminal UI, plain output and `siliconcraft watch` all read this. Feed it the records of the
 //! run ([`View::record`]) and the live events ([`View::live`], with progress in a named
 //! unit); read the live area ([`View::running`]), the status line
 //! ([`View::status`]) and the finished rows ([`View::take_history`]).
@@ -367,7 +367,7 @@ impl View {
         });
     }
 
-    /// The threads of the run, when the header gave them (`sc watch` has no header).
+    /// The threads of the run, when the header gave them (`siliconcraft watch` has no header).
     #[must_use]
     pub fn threads(&self) -> Option<u32> {
         self.threads
@@ -1988,7 +1988,7 @@ mod tests {
     #[test]
     fn the_threads_come_from_the_header() {
         let mut v = view();
-        assert_eq!(v.threads(), None, "sc watch has no header");
+        assert_eq!(v.threads(), None, "siliconcraft watch has no header");
         v.header("b", "dir", 6);
         assert_eq!(v.threads(), Some(6));
     }

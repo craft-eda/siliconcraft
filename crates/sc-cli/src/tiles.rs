@@ -1,4 +1,4 @@
-//! `sc tiles`: build, serve and inspect tile pyramids.
+//! `siliconcraft tiles`: build, serve and inspect tile pyramids.
 
 use std::fmt::Write as _;
 use std::io::BufWriter;

@@ -361,7 +361,7 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
     let pages: Vec<(&str, String)> = vec![
         ("glossary.md", glossary_page(&read("GLOSSARY.md")?)),
         ("xtask.md", commands_page(cli)),
-        ("sc.md", sc_page(&sc)),
+        ("siliconcraft.md", sc_page(&sc)),
         ("knobs.md", knobs_page(&reg)),
         ("flow-file.md", flow_page()),
         ("config-files.md", config_page()),
@@ -1016,20 +1016,20 @@ fn docs_build_id() -> BuildId {
     BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false)
 }
 
-/// The `sc` command reference: the global options, then every command.
+/// The `siliconcraft` command reference: the global options, then every command.
 fn sc_page(sc: &Command) -> String {
     let mut out = header("Command reference", "sc_cli::args::command");
     if let Some(about) = sc.get_about() {
         let _ = writeln!(out, "{about}\n");
     }
-    out.push_str("Run every command as `sc <command>`.\n\n");
+    out.push_str("Run every command as `siliconcraft <command>`.\n\n");
     render_args(&mut out, sc, "Global options");
     out.push_str(
-        "The full help of each registry command, with its options, knobs, facts, diagnostics and examples, is on its own page: see [Commands](/reference/commands/). `sc help <command>` prints the same text.\n\n",
+        "The full help of each registry command, with its options, knobs, facts, diagnostics and examples, is on its own page: see [Commands](/reference/commands/). `siliconcraft help <command>` prints the same text.\n\n",
     );
-    // `help` is a command of `sc`, not the one clap adds.
+    // `help` is a command of `siliconcraft`, not the one clap adds.
     for sub in sc.get_subcommands() {
-        render_command(&mut out, sub, "sc", 2);
+        render_command(&mut out, sub, "siliconcraft", 2);
     }
     out
 }
@@ -1046,13 +1046,13 @@ fn command_slug(id: &str) -> String {
 }
 
 /// The index of the command pages and one page per registry command, rendered by the same code
-/// as `sc help <command>` (`sc_app::help`). The pages are hidden from the sidebar, so the index
+/// as `siliconcraft help <command>` (`sc_app::help`). The pages are hidden from the sidebar, so the index
 /// is the way in.
 fn command_pages(reg: &Registry) -> Vec<(String, String)> {
     let fmt = sc_app::help::Format::Markdown { link: command_link };
     let mut index = header("Commands", "sc_app::help");
     index.push_str(
-        "Every registry command has a page with its description, options, knobs, facts, diagnostics and examples. `sc help <command>` and `sc <command> --help` print the same text. The options common to all commands are on the [command reference](/reference/sc/); the knobs are on the [knob reference](/reference/knobs/).\n\n",
+        "Every registry command has a page with its description, options, knobs, facts, diagnostics and examples. `siliconcraft help <command>` and `siliconcraft <command> --help` print the same text. The options common to all commands are on the [command reference](/reference/siliconcraft/); the knobs are on the [knob reference](/reference/knobs/).\n\n",
     );
     index.push_str(&sc_app::help::command_list(reg, fmt));
     let mut pages = vec![("index.md".to_owned(), index)];
@@ -1060,7 +1060,7 @@ fn command_pages(reg: &Registry) -> Vec<(String, String)> {
         let meta = c.meta();
         let body = sc_app::help::command(reg, meta.id, fmt).unwrap_or_default();
         let page = format!(
-            "---\ntitle: {}\ndescription: {}\nsidebar:\n  hidden: true\n---\n\n{MARKER}\n\nThis page is generated from the command registry. `sc help {}` prints the same text. Do not edit it.\n\n{}\n\n{body}",
+            "---\ntitle: {}\ndescription: {}\nsidebar:\n  hidden: true\n---\n\n{MARKER}\n\nThis page is generated from the command registry. `siliconcraft help {}` prints the same text. Do not edit it.\n\n{}\n\n{body}",
             meta.id,
             serde_json::to_string(meta.summary).unwrap_or_default(),
             meta.id,
@@ -1072,20 +1072,20 @@ fn command_pages(reg: &Registry) -> Vec<(String, String)> {
 }
 
 /// The index of the pass pages and one page per pass, rendered by the same code as
-/// `sc help pass <name>` (`sc_app::help`). The pages are hidden from the sidebar, so the index is
+/// `siliconcraft help pass <name>` (`sc_app::help`). The pages are hidden from the sidebar, so the index is
 /// the way in.
 fn pass_pages(reg: &Registry) -> Vec<(String, String)> {
     let fmt = sc_app::help::Format::Markdown { link: command_link };
     let mut index = header("Passes", "sc_app::help");
     index.push_str(
-        "A pass is one transforming step inside a command. A flow step names the passes of its command, in order and with options, in its `pipeline` key; the grammar is on the [flow file](/reference/flow-file/) page. The stage `lower` of `synthesize` runs the passes that the key names in the order of its default pipeline (`memory_map`, `sroa`, `ff_extract`, `expand_array_get`, `expand_shiftx`, `csa_merge`, `lower`), whatever order the key writes them in; a pass the key leaves out does not run. Each pass has a page with its IR, check, options, facts and diagnostics. `sc help pass <name>` prints the same text.\n\n",
+        "A pass is one transforming step inside a command. A flow step names the passes of its command, in order and with options, in its `pipeline` key; the grammar is on the [flow file](/reference/flow-file/) page. The stage `lower` of `synthesize` runs the passes that the key names in the order of its default pipeline (`memory_map`, `sroa`, `ff_extract`, `expand_array_get`, `expand_shiftx`, `csa_merge`, `lower`), whatever order the key writes them in; a pass the key leaves out does not run. Each pass has a page with its IR, check, options, facts and diagnostics. `siliconcraft help pass <name>` prints the same text.\n\n",
     );
     index.push_str(&sc_app::help::pass_list(fmt));
     let mut pages = vec![("index.md".to_owned(), index)];
     for name in sc_app::help::pass_names() {
         let body = sc_app::help::pass(reg, name, fmt).unwrap_or_default();
         let page = format!(
-            "---\ntitle: {name}\nsidebar:\n  hidden: true\n---\n\n{MARKER}\n\nThis page is generated from the pass descriptions. `sc help pass {name}` prints the same text. Do not edit it.\n\n{body}"
+            "---\ntitle: {name}\nsidebar:\n  hidden: true\n---\n\n{MARKER}\n\nThis page is generated from the pass descriptions. `siliconcraft help pass {name}` prints the same text. Do not edit it.\n\n{body}"
         );
         pages.push((format!("{name}.md"), page));
     }
@@ -1118,7 +1118,7 @@ fn knobs_page(reg: &Registry) -> String {
     let mut out = header("Knob reference", "sc_app::Registry");
     out.push_str(
         "A knob is a named setting with a type, a default, a class and a stability tier. \
-Class and stability are shown as they are written in `config.lock`. `sc help knob <name>` prints the same facts for one knob.\n\n\
+Class and stability are shown as they are written in `config.lock`. `siliconcraft help knob <name>` prints the same facts for one knob.\n\n\
 ## Precedence\n\n\
 A knob value comes from the default, then the flow `[knobs]` table, then the `knobs` of a step, \
 then `--set`. A value at a higher level replaces the lower one as a whole. A table knob or a \
@@ -1170,7 +1170,7 @@ tables in run order. Each step takes the output of the previous step, or of the 
 Knob values follow the precedence rule in the knob reference.\n\n\
 ## Pipeline\n\n\
 A step may name the passes its command runs, in the `pipeline` key. Only a command with a \
-default pipeline takes it: `sc help <command>` shows the default, and the [passes](/reference/passes/) \
+default pipeline takes it: `siliconcraft help <command>` shows the default, and the [passes](/reference/passes/) \
 have their own pages. Without the key the command runs its default pipeline, and the step is \
 hashed as before.\n\n\
 ```toml\n\
@@ -2357,9 +2357,9 @@ mod tests {
         assert!(page.starts_with("---\ntitle: Command reference\n---\n"));
         assert!(page.contains("`--hermetic`"));
         assert!(page.contains("`--color"));
-        assert!(page.contains("`sc db stats`"));
-        assert!(page.contains("`sc run`"));
-        assert!(page.find("`--hermetic`") < page.find("`sc db stats`"));
+        assert!(page.contains("`siliconcraft db stats`"));
+        assert!(page.contains("`siliconcraft run`"));
+        assert!(page.find("`--hermetic`") < page.find("`siliconcraft db stats`"));
         assert!(!page.contains('\u{2014}'));
     }
 

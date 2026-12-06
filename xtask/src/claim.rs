@@ -4,7 +4,7 @@
 //! files, and the record does not say which tree it came from (its paths are relative to the
 //! workspace root). In a target folder that two worktrees share, the binary of one tree then
 //! links the crates that the other tree built last whenever the files of the first are older: a
-//! placed run of one branch got an `sc` with the `sc-synth` of another worktree, which refused a
+//! placed run of one branch got an `siliconcraft` with the `sc-synth` of another worktree, which refused a
 //! knob value that the branch adds (`API0004`).
 //!
 //! `cargo xtask ci` and the forwarded commands claim the folder before they build anything but
@@ -106,7 +106,7 @@ pub fn claim(root: &Path, target: &Path, members: &[String]) -> Result<()> {
                 bail!(
                     "the target folder {} holds a build and names no source tree: cargo takes a \
                      crate as up to date by the times of its files, so a build here could link \
-                     crates of another tree into this `sc`; use an empty target folder for this \
+                     crates of another tree into this `siliconcraft`; use an empty target folder for this \
                      tree (CARGO_TARGET_DIR)",
                     target.display()
                 );
@@ -124,7 +124,7 @@ pub fn claim(root: &Path, target: &Path, members: &[String]) -> Result<()> {
         bail!(
             "the target folder {} builds the source tree {named} ({}), not {ours}: cargo takes a \
              crate as up to date by the times of its files, so a build here would link crates \
-             of the other tree into this `sc`; use an empty target folder for this tree \
+             of the other tree into this `siliconcraft`; use an empty target folder for this tree \
              (CARGO_TARGET_DIR)",
             target.display(),
             file.display()

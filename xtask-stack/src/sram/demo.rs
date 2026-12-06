@@ -1,17 +1,17 @@
-//! `sram demo`: a small sky130 design with one generated SRAM, placed and timed by `sc`.
+//! `sram demo`: a small sky130 design with one generated SRAM, placed and timed by `siliconcraft`.
 //!
 //! The design registers an address, data and two controls, feeds them to a 128 x 32 SRAM and
 //! registers its output (76 flip-flops and the SRAM). The command
 //!
 //! 1. generates the views of the SRAM (`sram gen`) and builds a compiled library from them,
-//! 2. runs `sc`: `lib.load`, `io.read_verilog`, `io.read_sdc`, `floorplan.init` with the SRAM as
+//! 2. runs `siliconcraft`: `lib.load`, `io.read_verilog`, `io.read_sdc`, `floorplan.init` with the SRAM as
 //!    a movable macro, mixed-size `place.global`, `place.legalize`, `place.detailed`,
 //!    `place.check`, `timing.report` and `io.write_def`,
 //! 3. checks the result: the SRAM is placed on the row and site grid inside the core, the
 //!    report marks the estimated view, and the clock-to-q and setup arcs of the SRAM are in the
 //!    worst paths,
 //! 4. with `OpenSTA` (`SC_OPENSTA`): reads the generated Liberty next to the sky130 one and times
-//!    the same netlist, and compares the worst slacks with `sc` without wires; with `OpenROAD`
+//!    the same netlist, and compares the worst slacks with `siliconcraft` without wires; with `OpenROAD`
 //!    (`SC_OPENROAD`): reads the generated LEF, so that both external tools have read the
 //!    same bytes.
 //!

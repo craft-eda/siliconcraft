@@ -1,4 +1,4 @@
-//! The `sc` command line.
+//! The `siliconcraft` command line.
 //!
 //! The command tree is generated from the registry (see [`args`]). [`run`](fn@run) takes the
 //! registry, the build id, the arguments and the two output streams, so tests can inject
@@ -140,19 +140,19 @@ fn color_in_args(args: &[OsString]) -> Option<String> {
     })
 }
 
-/// Runs `sc` with `args` (the first is the program name) and returns the exit code: 0 for
+/// Runs `siliconcraft` with `args` (the first is the program name) and returns the exit code: 0 for
 /// success, 1 for a failed step or an error diagnostic, 2 for a usage error.
 ///
 /// `workers` is the result of loading the worker manifest (`Workers::from_env`, which only
 /// the binary calls). An error is printed and fails the run, like an error of `prepare`; it
-/// does not affect help or `sc explain`.
+/// does not affect help or `siliconcraft explain`.
 ///
 /// `color_auto` is what `--color auto` means. Standard output never carries colour except
 /// for help and usage text, which follow `--color`.
 ///
-/// This entry point never starts an interactive command: `sc watch`, `sc run` without a flow
-/// and `sc run -i` fail with `APP0405`, so a test does not depend on the terminal it runs in,
-/// and `sc run FLOW` without `--run-dir` writes no run directory. [`main_with`] asks the real
+/// This entry point never starts an interactive command: `siliconcraft watch`, `siliconcraft run` without a flow
+/// and `siliconcraft run -i` fail with `APP0405`, so a test does not depend on the terminal it runs in,
+/// and `siliconcraft run FLOW` without `--run-dir` writes no run directory. [`main_with`] asks the real
 /// terminal and numbers the run directories under `./.sc/runs`.
 #[must_use]
 pub fn run(
@@ -208,13 +208,13 @@ struct Host {
     help_color_auto: bool,
     /// The line width of help text.
     width: usize,
-    /// True if standard input and output are a terminal, so `sc watch` and an interactive
-    /// `sc run` may run.
+    /// True if standard input and output are a terminal, so `siliconcraft watch` and an interactive
+    /// `siliconcraft run` may run.
     interactive: bool,
-    /// Where `sc run` numbers its run directories when `--run-dir` is not given; none in
+    /// Where `siliconcraft run` numbers its run directories when `--run-dir` is not given; none in
     /// the injected entry point, which then writes no run directory.
     runs: Option<PathBuf>,
-    /// True for the real process (`main_with`): `sc run` may install signal handlers and a
+    /// True for the real process (`main_with`): `siliconcraft run` may install signal handlers and a
     /// panic hook. False in the injected entry point, so tests keep the handlers of the test
     /// process.
     #[cfg_attr(
@@ -333,7 +333,7 @@ fn required(m: &ArgMatches, id: &str) -> String {
     text(m, id).expect("clap requires this argument")
 }
 
-/// `sc <command> --help`: prints the full help of the command and returns the exit code, or
+/// `siliconcraft <command> --help`: prints the full help of the command and returns the exit code, or
 /// `None` if the arguments do not ask for it.
 fn command_help_flag(reg: &Registry, args: &[OsString], host: &Host, io: &mut Io) -> Option<i32> {
     let id = help_target(reg, args)?;
@@ -350,7 +350,7 @@ fn command_help_flag(reg: &Registry, args: &[OsString], host: &Host, io: &mut Io
 /// The global options that take a value.
 const VALUE_OPTIONS: [&str; 5] = ["--run-dir", "--set", "--sarif", "--color", "--trace"];
 
-/// The registry command whose full help `sc <command> --help` shows: `--help` is in `args`,
+/// The registry command whose full help `siliconcraft <command> --help` shows: `--help` is in `args`,
 /// and the words before the first option of the command, global options skipped, name a
 /// command. `-h` keeps the short help of the command tree.
 fn help_target(reg: &Registry, args: &[OsString]) -> Option<String> {
@@ -393,11 +393,14 @@ fn tree_help(reg: &Registry, build: &BuildId, words: &[String]) -> Option<String
         cmd = cmd.find_subcommand(w)?;
     }
     let mut cmd = cmd.clone();
-    cmd = cmd.bin_name(format!("sc {}", words.join(" ").replace('.', " ")));
+    cmd = cmd.bin_name(format!(
+        "siliconcraft {}",
+        words.join(" ").replace('.', " ")
+    ));
     Some(cmd.render_long_help().to_string())
 }
 
-/// `sc help`: the commands, the knobs, or the full help of one of them.
+/// `siliconcraft help`: the commands, the knobs, or the full help of one of them.
 fn help_command(reg: &Registry, build: &BuildId, m: &ArgMatches, host: &Host, io: &mut Io) -> i32 {
     use sc_app::help::{self, Format};
     let words: Vec<String> = m
@@ -416,29 +419,29 @@ fn help_command(reg: &Registry, build: &BuildId, m: &ArgMatches, host: &Host, io
         Diagnostic::new(
             sc_app::codes::HELP_TOPIC_UNKNOWN,
             format!(
-                "`{what}` is not a command, a knob, a pass or a built-in command; `sc help` lists the \
-                 commands, `sc help knob` the knobs and `sc help pass` the passes"
+                "`{what}` is not a command, a knob, a pass or a built-in command; `siliconcraft help` lists the \
+                 commands, `siliconcraft help knob` the knobs and `siliconcraft help pass` the passes"
             ),
         )
     };
     let result = match words.first().map(String::as_str) {
         None => Ok(format!(
-            "Usage: sc help <command>\n       sc help knob <name>\n       sc help pass <name>\n\nThe commands. `sc help \
-             <command>` shows the full help of one; `sc <command> --help` shows the same.\n\n\
+            "Usage: siliconcraft help <command>\n       siliconcraft help knob <name>\n       siliconcraft help pass <name>\n\nThe commands. `siliconcraft help \
+             <command>` shows the full help of one; `siliconcraft <command> --help` shows the same.\n\n\
              {}\nThe built-in commands `run`, `watch`, `explain` and `help` are described by \
-             `sc help <name>`.\n",
+             `siliconcraft help <name>`.\n",
             help::command_list(reg, fmt)
         )),
         Some("knob") => match words.get(1..) {
             Some([]) | None => Ok(format!(
-                "The knobs. `sc help knob <name>` shows the full help of one.\n\n{}",
+                "The knobs. `siliconcraft help knob <name>` shows the full help of one.\n\n{}",
                 help::knob_list(reg, host.width)
             )),
             Some([name]) => help::knob(reg, name, fmt).ok_or_else(|| unknown(name)),
             Some(rest) => Err(unknown(&rest.join(" "))),
         },
         Some("pass") if words.len() == 1 => Ok(format!(
-            "The passes that a step can name in its `pipeline` key. `sc help pass <name>` \
+            "The passes that a step can name in its `pipeline` key. `siliconcraft help pass <name>` \
              shows the full help of one.\n\n{}",
             help::pass_list(fmt)
         )),
@@ -540,7 +543,7 @@ fn run_command(
     run_plain(reg, inv, trace.as_deref(), PrintOutput::Always, io)
 }
 
-/// Runs `sc` with the standard registry and the given build id. `--color auto` uses colour
+/// Runs `siliconcraft` with the standard registry and the given build id. `--color auto` uses colour
 /// if standard error is a terminal and `NO_COLOR` is unset or empty.
 #[must_use]
 pub fn main_with(

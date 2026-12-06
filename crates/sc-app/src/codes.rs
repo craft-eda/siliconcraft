@@ -267,24 +267,24 @@ pub(crate) const HERMETIC_OPT_OUT: Code = Code::error("APP0402");
 pub(crate) const HERMETIC_PYTHON: Code = Code::error("APP0403");
 /// A Python hook needs the Python front-end.
 pub(crate) const PYTHON_FRONT_END: Code = Code::error("APP0404");
-/// An interactive command (`sc watch`, `sc run` without a flow, `sc run -i`) needs a terminal.
+/// An interactive command (`siliconcraft watch`, `siliconcraft run` without a flow, `siliconcraft run -i`) needs a terminal.
 pub const NO_TERMINAL: Code = Code::error("APP0405");
-/// A line typed in `sc run` cannot be run.
+/// A line typed in `siliconcraft run` cannot be run.
 pub const SHELL_LINE: Code = Code::error("APP0406");
-/// `undo` in `sc run` with no line to take back.
+/// `undo` in `siliconcraft run` with no line to take back.
 pub const SHELL_NOTHING_TO_UNDO: Code = Code::error("APP0407");
-/// `redo` in `sc run` with no line that `undo` took back.
+/// `redo` in `siliconcraft run` with no line that `undo` took back.
 pub const SHELL_NOTHING_TO_REDO: Code = Code::error("APP0408");
-/// `save` in `sc run` would overwrite a file.
+/// `save` in `siliconcraft run` would overwrite a file.
 pub const SHELL_SAVE_EXISTS: Code = Code::error("APP0409");
-/// `unset` in `sc run` names a knob that is not set there.
+/// `unset` in `siliconcraft run` names a knob that is not set there.
 pub const SHELL_KNOB_NOT_SET: Code = Code::error("APP0410");
-/// `save` in `sc run` with no line that ran.
+/// `save` in `siliconcraft run` with no line that ran.
 pub const SHELL_NOTHING_TO_SAVE: Code = Code::error("APP0411");
 // `APP0412` (the interactive session held the most lines it kept) and `APP0413` (an option
-// of `sc` did not apply to the interactive session) are retired and never reused: the
+// of `siliconcraft` did not apply to the interactive session) are retired and never reused: the
 // session writes a run directory, so it keeps every line and takes every option.
-/// `sc help` or `help` in `sc run` names no command, knob or built-in.
+/// `siliconcraft help` or `help` in `siliconcraft run` names no command, knob or built-in.
 pub const HELP_TOPIC_UNKNOWN: Code = Code::error("APP0414");
 /// The trace filter (`--trace` or `SC_LOG`) is not valid.
 pub const BAD_TRACE_FILTER: Code = Code::error("APP0415");
@@ -292,19 +292,19 @@ pub const BAD_TRACE_FILTER: Code = Code::error("APP0415");
 pub const TRACE_ALREADY_SET: Code = Code::error("APP0416");
 /// `--trace` was given to a run that writes no run directory.
 pub const TRACE_NO_RUN_DIR: Code = Code::error("APP0417");
-/// The terminal of an interactive `sc run` does not support scroll regions.
+/// The terminal of an interactive `siliconcraft run` does not support scroll regions.
 pub const NO_SCROLL_REGIONS: Code = Code::error("APP0418");
-/// `sc run FLOW` was given a flow file with no step.
+/// `siliconcraft run FLOW` was given a flow file with no step.
 pub const FLOW_EMPTY: Code = Code::error("APP0419");
-/// `save` in an interactive `sc run` under `--hermetic`: the mode is not in the file.
+/// `save` in an interactive `siliconcraft run` under `--hermetic`: the mode is not in the file.
 pub const SAVE_HERMETIC: Code = Code::note("APP0420");
-/// The session of `sc run` panicked outside a command.
+/// The session of `siliconcraft run` panicked outside a command.
 pub const SESSION_PANICKED: Code = Code::error("APP0421");
 /// `phases.json` of a run could not be written.
 pub const PHASES_NOT_WRITTEN: Code = Code::warning("APP0422");
 /// The stream of the session does not see its steps, so loop rows are missing.
 pub const STREAM_UNSEEN: Code = Code::warning("APP0423");
-/// The run directory of `sc serve` cannot be trusted.
+/// The run directory of `siliconcraft serve` cannot be trusted.
 pub const SERVE_RUN_DIR: Code = Code::error("APP1401");
 /// Another server already holds the run directory.
 pub const SERVE_BUSY: Code = Code::error("APP1402");
@@ -332,7 +332,7 @@ pub const SERVED_ROUTE_NONE: Code = Code::error("APP1465");
 pub const SERVED_ROUTE_STALE: Code = Code::error("APP1466");
 /// A request panicked while it held the timer of the served view.
 pub const SERVED_TIMER_LOST: Code = Code::error("APP1414");
-/// A `--set` knob of `sc serve` that no servable command and not the timer reads.
+/// A `--set` knob of `siliconcraft serve` that no servable command and not the timer reads.
 pub const SERVE_KNOB_UNREAD: Code = Code::note("APP1420");
 /// A served request of a command asks for a file to be written.
 pub const SERVED_NO_FILE: Code = Code::error("APP1421");
@@ -720,7 +720,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: HELP_NO_DESCRIPTION,
         summary: "command has no description",
-        explanation: "A command has an empty `description`, or one that is only white space. The help (`sc help <command>`) and the reference page are made from it. Set it with `with_description`. Severity: error.",
+        explanation: "A command has an empty `description`, or one that is only white space. The help (`siliconcraft help <command>`) and the reference page are made from it. Set it with `with_description`. Severity: error.",
     },
     CodeInfo {
         code: HELP_NO_EXAMPLE,
@@ -745,12 +745,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: HELP_KNOB_UNDOCUMENTED,
         summary: "knob has no description",
-        explanation: "A knob has an empty `doc`. The help (`sc help knob <name>`) and the knob reference are made from it. Give the knob a doc line. Severity: error.",
+        explanation: "A knob has an empty `doc`. The help (`siliconcraft help knob <name>`) and the knob reference are made from it. Give the knob a doc line. Severity: error.",
     },
     CodeInfo {
         code: HELP_NO_SUMMARY,
         summary: "command has no summary",
-        explanation: "A command has an empty `summary`, or one that is only white space. The summary is the one line of `sc help`, of the command lists and of the page description. Set it in `CommandMeta::new`. Severity: error.",
+        explanation: "A command has an empty `summary`, or one that is only white space. The summary is the one line of `siliconcraft help`, of the command lists and of the page description. Set it in `CommandMeta::new`. Severity: error.",
     },
     CodeInfo {
         code: HELP_EXAMPLE_EMPTY,
@@ -820,7 +820,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: STEP_COMMAND,
         summary: "a step or hook names an unknown command",
-        explanation: "The `command` of a step or of a command hook is not registered. Check the spelling, or list the commands with `sc help`. Severity: error.",
+        explanation: "The `command` of a step or of a command hook is not registered. Check the spelling, or list the commands with `siliconcraft help`. Severity: error.",
     },
     CodeInfo {
         code: STEP_AFTER,
@@ -880,7 +880,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PIPELINE_NONE,
         summary: "a pipeline on a command that runs none",
-        explanation: "A step has a `pipeline` key, and its command does not run passes that a flow can name. Remove the key, or use a command that lists a default pipeline in `sc help <command>`. The message names the step and the command. Severity: error.",
+        explanation: "A step has a `pipeline` key, and its command does not run passes that a flow can name. Remove the key, or use a command that lists a default pipeline in `siliconcraft help <command>`. The message names the step and the command. Severity: error.",
     },
     CodeInfo {
         code: PIPELINE_ANCHOR,
@@ -890,7 +890,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PIPELINE_PASS_UNKNOWN,
         summary: "a pipeline names an unknown pass",
-        explanation: "The name in the pipeline is no pass of any command. `sc help pass` lists the passes. The message names the pass and the column. Severity: error.",
+        explanation: "The name in the pipeline is no pass of any command. `siliconcraft help pass` lists the passes. The message names the pass and the column. Severity: error.",
     },
     CodeInfo {
         code: PIPELINE_PASS_IR,
@@ -910,7 +910,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PIPELINE_OPTION,
         summary: "a pass is given an option it does not have",
-        explanation: "The pass has no option of that name. `sc help pass <name>` lists its options with the knob each one sets. The message names the pass, the option and the options it has. Severity: error.",
+        explanation: "The pass has no option of that name. `siliconcraft help pass <name>` lists its options with the knob each one sets. The message names the pass, the option and the options it has. Severity: error.",
     },
     CodeInfo {
         code: PIPELINE_NOT_HOSTED,
@@ -1020,12 +1020,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: MIGRATE_IN_PLACE,
         summary: "db.migrate replaces its input file inside a flow",
-        explanation: "A `db.migrate` step or hook has no `out` param, so it replaces its input checkpoint. The hash of every step that reads that file covers its content before the run, so a replaced file would make a later resume refuse, and the flow could not tell that the step made the file. In-place migration is allowed only as the single command of a run, for example `sc db migrate --path <file>`. In a flow, set `out` to a new path. Severity: error.",
+        explanation: "A `db.migrate` step or hook has no `out` param, so it replaces its input checkpoint. The hash of every step that reads that file covers its content before the run, so a replaced file would make a later resume refuse, and the flow could not tell that the step made the file. In-place migration is allowed only as the single command of a run, for example `siliconcraft db migrate --path <file>`. In a flow, set `out` to a new path. Severity: error.",
     },
     CodeInfo {
         code: CODE_UNKNOWN,
         summary: "diagnostic code is unknown",
-        explanation: "A key of `diag.policy`, or the code given to `sc explain`, is not a registered diagnostic code. This is usually a typo. The codes reference page lists every code. Severity: error.",
+        explanation: "A key of `diag.policy`, or the code given to `siliconcraft explain`, is not a registered diagnostic code. This is usually a typo. The codes reference page lists every code. Severity: error.",
     },
     CodeInfo {
         code: HERMETIC_OPT_OUT,
@@ -1045,42 +1045,42 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_TERMINAL,
         summary: "an interactive command needs a terminal",
-        explanation: "`sc watch`, `sc run` without a flow and `sc run -i` draw on the terminal and read keys, so standard input and standard output must both be a terminal. The command was started with one of them redirected, for example in a pipe or a CI job. Run it in an interactive terminal. Instead of `sc watch`, read `events.jsonl` of the run directory; instead of an interactive `sc run`, run the commands with `sc <command>` or a flow file with `sc run FLOW`, which prints plain lines without a terminal. Severity: error.",
+        explanation: "`siliconcraft watch`, `siliconcraft run` without a flow and `siliconcraft run -i` draw on the terminal and read keys, so standard input and standard output must both be a terminal. The command was started with one of them redirected, for example in a pipe or a CI job. Run it in an interactive terminal. Instead of `siliconcraft watch`, read `events.jsonl` of the run directory; instead of an interactive `siliconcraft run`, run the commands with `siliconcraft <command>` or a flow file with `siliconcraft run FLOW`, which prints plain lines without a terminal. Severity: error.",
     },
     CodeInfo {
         code: SHELL_LINE,
-        summary: "a line of sc run cannot be run",
-        explanation: "The line typed in an interactive `sc run` is not a built-in or a registry command with valid options: a name is unknown (a command, or the topic of `help`), a quote is not closed, an option is unknown, missing or has a value of the wrong type, or the line uses an option of `sc` that belongs to the whole run (`--set`, `--hermetic`, `--run-dir`, `--sarif`, `--trace`); give those to `sc run` itself, or use `set NAME=VALUE` for a knob. The message says which, and `help <command>` shows the options. The session is unchanged. Severity: error.",
+        summary: "a line of siliconcraft run cannot be run",
+        explanation: "The line typed in an interactive `siliconcraft run` is not a built-in or a registry command with valid options: a name is unknown (a command, or the topic of `help`), a quote is not closed, an option is unknown, missing or has a value of the wrong type, or the line uses an option of `siliconcraft` that belongs to the whole run (`--set`, `--hermetic`, `--run-dir`, `--sarif`, `--trace`); give those to `siliconcraft run` itself, or use `set NAME=VALUE` for a knob. The message says which, and `help <command>` shows the options. The session is unchanged. Severity: error.",
     },
     CodeInfo {
         code: SHELL_NOTHING_TO_UNDO,
-        summary: "sc run has no line to undo",
-        explanation: "`undo` in an interactive `sc run` takes back the last step of the session, and no step is left. Lines that failed are not kept in the flow of the session, so they cannot be undone. Severity: error.",
+        summary: "siliconcraft run has no line to undo",
+        explanation: "`undo` in an interactive `siliconcraft run` takes back the last step of the session, and no step is left. Lines that failed are not kept in the flow of the session, so they cannot be undone. Severity: error.",
     },
     CodeInfo {
         code: SHELL_NOTHING_TO_REDO,
-        summary: "sc run has no line to redo",
-        explanation: "`redo` in an interactive `sc run` puts back the step that `undo` took back last. Nothing was undone, or a new line ran after the `undo` and cleared what could be redone. Severity: error.",
+        summary: "siliconcraft run has no line to redo",
+        explanation: "`redo` in an interactive `siliconcraft run` puts back the step that `undo` took back last. Nothing was undone, or a new line ran after the `undo` and cleared what could be redone. Severity: error.",
     },
     CodeInfo {
         code: SHELL_SAVE_EXISTS,
-        summary: "sc run save would overwrite a file",
-        explanation: "`save <file>` in an interactive `sc run` writes the steps of the session as a flow file and does not replace a file that exists. Give another name or remove the file. Severity: error.",
+        summary: "siliconcraft run save would overwrite a file",
+        explanation: "`save <file>` in an interactive `siliconcraft run` writes the steps of the session as a flow file and does not replace a file that exists. Give another name or remove the file. Severity: error.",
     },
     CodeInfo {
         code: SHELL_KNOB_NOT_SET,
-        summary: "sc run unset names a knob that is not set",
-        explanation: "`unset <name>` in an interactive `sc run` drops a knob that `set` gave in this session. The knob was not set, or was unset before. `knobs` marks the knobs that are set. Severity: error.",
+        summary: "siliconcraft run unset names a knob that is not set",
+        explanation: "`unset <name>` in an interactive `siliconcraft run` drops a knob that `set` gave in this session. The knob was not set, or was unset before. `knobs` marks the knobs that are set. Severity: error.",
     },
     CodeInfo {
         code: SHELL_NOTHING_TO_SAVE,
-        summary: "sc run save has no line to write",
-        explanation: "`save <file>` in an interactive `sc run` writes the steps of the session as a flow file, and the session has no step (none has run, or all were undone). A flow file with no step is not written. Severity: error.",
+        summary: "siliconcraft run save has no line to write",
+        explanation: "`save <file>` in an interactive `siliconcraft run` writes the steps of the session as a flow file, and the session has no step (none has run, or all were undone). A flow file with no step is not written. Severity: error.",
     },
     CodeInfo {
         code: HELP_TOPIC_UNKNOWN,
         summary: "unknown help topic",
-        explanation: "`sc help` or `help` in an interactive `sc run` was given words that name no command, no group of commands, no built-in and no knob. A command is written `place.legalize` or `place legalize`, and a knob as `knob run.seed`; a knob has no topic of its own without the word `knob`. `sc help` lists the commands and `sc help knob` the knobs. Severity: error.",
+        explanation: "`siliconcraft help` or `help` in an interactive `siliconcraft run` was given words that name no command, no group of commands, no built-in and no knob. A command is written `place.legalize` or `place legalize`, and a knob as `knob run.seed`; a knob has no topic of its own without the word `knob`. `siliconcraft help` lists the commands and `siliconcraft help knob` the knobs. Severity: error.",
     },
     CodeInfo {
         code: BAD_TRACE_FILTER,
@@ -1095,27 +1095,27 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TRACE_NO_RUN_DIR,
         summary: "--trace without a run directory",
-        explanation: "`--trace FILTER` was given, and the trace is written to `trace.log` of the run directory, but this run writes none: `sc <command>` writes a run directory only with `--run-dir`. Give `--run-dir`, or leave out `--trace`. `SC_LOG` alone is read only by a run that has a run directory, so it never raises this. Severity: error.",
+        explanation: "`--trace FILTER` was given, and the trace is written to `trace.log` of the run directory, but this run writes none: `siliconcraft <command>` writes a run directory only with `--run-dir`. Give `--run-dir`, or leave out `--trace`. `SC_LOG` alone is read only by a run that has a run directory, so it never raises this. Severity: error.",
     },
     CodeInfo {
         code: NO_SCROLL_REGIONS,
         summary: "the terminal does not support scroll regions",
-        explanation: "An interactive `sc run` keeps its input and live area at the bottom of the screen and writes finished lines into the scrollback above it with a scroll region, and the terminal did not honour one (the check sets a region and asks for the cursor position). Use a terminal or multiplexer that supports scroll regions, or run a flow file with `sc run FLOW`, which prints plain lines on such a terminal. Severity: error.",
+        explanation: "An interactive `siliconcraft run` keeps its input and live area at the bottom of the screen and writes finished lines into the scrollback above it with a scroll region, and the terminal did not honour one (the check sets a region and asks for the cursor position). Use a terminal or multiplexer that supports scroll regions, or run a flow file with `siliconcraft run FLOW`, which prints plain lines on such a terminal. Severity: error.",
     },
     CodeInfo {
         code: FLOW_EMPTY,
         summary: "the flow file has no step",
-        explanation: "`sc run FLOW` runs the steps of a flow file, and the file has no `[[step]]` table, so there is nothing to run. Nothing is written, not even a run directory. Add a step, or run `sc run` without a flow for an interactive session. Severity: error.",
+        explanation: "`siliconcraft run FLOW` runs the steps of a flow file, and the file has no `[[step]]` table, so there is nothing to run. Nothing is written, not even a run directory. Add a step, or run `siliconcraft run` without a flow for an interactive session. Severity: error.",
     },
     CodeInfo {
         code: SAVE_HERMETIC,
         summary: "save under --hermetic does not record the mode",
-        explanation: "`save FILE` in an interactive `sc run` started with `--hermetic` wrote the flow, and a flow file has no place for hermetic mode, so a replay of the file checks the determinism opt-outs, Python hooks and the build id only if it is run with `--hermetic` again. The knobs of `--set` are in the file. Severity: note.",
+        explanation: "`save FILE` in an interactive `siliconcraft run` started with `--hermetic` wrote the flow, and a flow file has no place for hermetic mode, so a replay of the file checks the determinism opt-outs, Python hooks and the build id only if it is run with `--hermetic` again. The knobs of `--set` are in the file. Severity: note.",
     },
     CodeInfo {
         code: SESSION_PANICKED,
-        summary: "the session of sc run panicked",
-        explanation: "The thread that runs the session of `sc run` panicked outside a command: while it opened the run directory, wrote to a sink or rewrote `config.lock`. A command that panics is `KRN0004` instead and the session goes on. The message holds the text of the panic; the run ends with exit code 101 and the files of the run directory may be incomplete. This is a bug: report it with the message. Severity: error.",
+        summary: "the session of siliconcraft run panicked",
+        explanation: "The thread that runs the session of `siliconcraft run` panicked outside a command: while it opened the run directory, wrote to a sink or rewrote `config.lock`. A command that panics is `KRN0004` instead and the session goes on. The message holds the text of the panic; the run ends with exit code 101 and the files of the run directory may be incomplete. This is a bug: report it with the message. Severity: error.",
     },
     CodeInfo {
         code: PHASES_NOT_WRITTEN,
@@ -1130,7 +1130,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SERVE_RUN_DIR,
         summary: "the run directory of the server cannot be trusted",
-        explanation: "`sc serve --run DIR` and the client that reads `DIR/session.json` accept only a directory that is not a symbolic link, is owned by the user and is not writable by anyone else, and whose identity does not change while the server runs. The message says which check failed. Create the directory with mode 0700 as the user who runs the server. Severity: error.",
+        explanation: "`siliconcraft serve --run DIR` and the client that reads `DIR/session.json` accept only a directory that is not a symbolic link, is owned by the user and is not writable by anyone else, and whose identity does not change while the server runs. The message says which check failed. Create the directory with mode 0700 as the user who runs the server. Severity: error.",
     },
     CodeInfo {
         code: SERVE_BUSY,
@@ -1160,7 +1160,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SERVE_REBUILD,
         summary: "a live rebuild of the tile pyramid failed",
-        explanation: "`sc serve --live` accepted a command and the pyramid of the new state could not be built, stored or published (a build error, a full disk, or a panic of the builder thread). The server goes on with the view it had; `GET /v1/status` shows the code, the message and the epoch of the view that stayed in `build_error` until a later rebuild succeeds. The message names the cause. Severity: error.",
+        explanation: "`siliconcraft serve --live` accepted a command and the pyramid of the new state could not be built, stored or published (a build error, a full disk, or a panic of the builder thread). The server goes on with the view it had; `GET /v1/status` shows the code, the message and the epoch of the view that stayed in `build_error` until a later rebuild succeeds. The message names the cause. Severity: error.",
     },
     CodeInfo {
         code: UNKNOWN_SCENARIO,
@@ -1205,32 +1205,32 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SERVED_TIMING_NO_CLOCK,
         summary: "the served design cannot be timed: no clock",
-        explanation: "The timing routes of `sc serve` build one timer per content id. The checkpoint has no timing constraints, or its constraints define no clock, so no endpoint has a capture clock and there is nothing to report. The state of the timer is `unavailable` with this code and the message says which of the two it is. Read an SDC file that defines a clock (`io.read_sdc`) before the checkpoint is written. Severity: error.",
+        explanation: "The timing routes of `siliconcraft serve` build one timer per content id. The checkpoint has no timing constraints, or its constraints define no clock, so no endpoint has a capture clock and there is nothing to report. The state of the timer is `unavailable` with this code and the message says which of the two it is. Read an SDC file that defines a clock (`io.read_sdc`) before the checkpoint is written. Severity: error.",
     },
     CodeInfo {
         code: SERVED_ROUTE_NONE,
         summary: "the served design has no global route",
-        explanation: "The route map of `sc serve` draws the demand and the capacity of the routing grid of the stored global route (`route.global`, or `io.read_guides` for a route of another tool). The checkpoint has none, so there is nothing to show. The state of the route map is `unavailable` with this code. Run `route.global` before the checkpoint is written. Severity: error.",
+        explanation: "The route map of `siliconcraft serve` draws the demand and the capacity of the routing grid of the stored global route (`route.global`, or `io.read_guides` for a route of another tool). The checkpoint has none, so there is nothing to show. The state of the route map is `unavailable` with this code. Run `route.global` before the checkpoint is written. Severity: error.",
     },
     CodeInfo {
         code: SERVED_ROUTE_STALE,
         summary: "the capacity of the served design is not the one its route was planned on",
-        explanation: "The route map of `sc serve` makes the capacity of the routing grid again from the design with the inputs `route.global` recorded in the route, and compares it with what the router planned on. It checks the columns, rows and layers of the grid and a digest of the free tracks of every GCell on every layer. Either differs, so the design changed after the route (a cell or macro moved, a blockage or special wiring changed, cells were added) and the demand cannot be shown against that capacity. Run `route.global` again on the design. Severity: error.",
+        explanation: "The route map of `siliconcraft serve` makes the capacity of the routing grid again from the design with the inputs `route.global` recorded in the route, and compares it with what the router planned on. It checks the columns, rows and layers of the grid and a digest of the free tracks of every GCell on every layer. Either differs, so the design changed after the route (a cell or macro moved, a blockage or special wiring changed, cells were added) and the demand cannot be shown against that capacity. Run `route.global` again on the design. Severity: error.",
     },
     CodeInfo {
         code: SERVE_START,
         summary: "the server cannot start a thread or catch signals",
-        explanation: "`sc serve` could not start one of its threads (the session worker, the pyramid builder or the signal watcher) or register the handlers for SIGINT and SIGTERM, so it stops before it serves. The message holds the operating system error. Severity: error.",
+        explanation: "`siliconcraft serve` could not start one of its threads (the session worker, the pyramid builder or the signal watcher) or register the handlers for SIGINT and SIGTERM, so it stops before it serves. The message holds the operating system error. Severity: error.",
     },
     CodeInfo {
         code: SERVE_KNOB_UNREAD,
-        summary: "a --set knob of sc serve is read by nothing the view runs",
-        explanation: "`sc serve --set` gives one set of knob values to the timer of the view and to every command of the view that the server may run. The knob exists, but no servable command lists it (or its namespace) in its knobs and the timer does not read it, so it changes nothing that the view answers. The message names the knob. With `--live` the knob still reaches the commands of the session. Severity: note.",
+        summary: "a --set knob of siliconcraft serve is read by nothing the view runs",
+        explanation: "`siliconcraft serve --set` gives one set of knob values to the timer of the view and to every command of the view that the server may run. The knob exists, but no servable command lists it (or its namespace) in its knobs and the timer does not read it, so it changes nothing that the view answers. The message names the knob. With `--live` the knob still reaches the commands of the session. Severity: note.",
     },
     CodeInfo {
         code: SERVE_PYRAMID,
         summary: "the tile pyramid of the checkpoint cannot be built or stored",
-        explanation: "`sc serve` builds the pyramid of the checkpoint into `DIR/tiles/` when no sidecar of the same checkpoint and builder version exists, and the build, the write or the rename failed. The message names the file and the error. Severity: error.",
+        explanation: "`siliconcraft serve` builds the pyramid of the checkpoint into `DIR/tiles/` when no sidecar of the same checkpoint and builder version exists, and the build, the write or the rename failed. The message names the file and the error. Severity: error.",
     },
     CodeInfo {
         code: SERVE_PYRAMID_REBUILT,
@@ -1325,7 +1325,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SCRIPT_UNKNOWN_PARAM,
         summary: "a script call passes an unknown parameter",
-        explanation: "A flow script passed a parameter that the command does not have. The call table entry of a command lists its parameters and `label`; `sc help <command>` shows them. The position names the call in the script. Severity: error.",
+        explanation: "A flow script passed a parameter that the command does not have. The call table entry of a command lists its parameters and `label`; `siliconcraft help <command>` shows them. The position names the call in the script. Severity: error.",
     },
     CodeInfo {
         code: SCRIPT_PARAM_TYPE,
@@ -1355,7 +1355,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SCRIPT_KNOB_UNKNOWN,
         summary: "a script reads a knob that is not registered",
-        explanation: "A flow script read a knob with `knob` that the registry does not have. `sc help knob` lists the knobs. Severity: error.",
+        explanation: "A flow script read a knob with `knob` that the registry does not have. `siliconcraft help knob` lists the knobs. Severity: error.",
     },
     CodeInfo {
         code: SCRIPT_SOURCE_OUTSIDE,

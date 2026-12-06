@@ -1,4 +1,4 @@
-//! `sc lib build` on the sky130 high-density library (needs `SC_SKY130_HD`).
+//! `siliconcraft lib build` on the sky130 high-density library (needs `SC_SKY130_HD`).
 #![allow(
     clippy::unwrap_used,
     clippy::manual_assert_eq,
@@ -32,7 +32,7 @@ impl Buf {
     }
 }
 
-/// Runs `sc lib build` on sky130 into `out` and returns the printed result.
+/// Runs `siliconcraft lib build` on sky130 into `out` and returns the printed result.
 fn build(out: &Path, id: &BuildId) -> (serde_json::Value, String) {
     let dir = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(dir.join("cells"))
@@ -43,7 +43,7 @@ fn build(out: &Path, id: &BuildId) -> (serde_json::Value, String) {
         .collect();
     cells.sort();
     let mut args: Vec<String> = vec![
-        "sc".into(),
+        "siliconcraft".into(),
         "lib".into(),
         "build".into(),
         "--liberty".into(),

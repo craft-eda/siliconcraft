@@ -2,14 +2,14 @@
 //! designs with `OpenSTA` and `OpenROAD` (the M1a gate of the timer).
 //!
 //! For each design of `bench/designs.toml` (the netlist from `bench ref-synth --design`), the
-//! release `sc` runs `bench/flows/timing-correlate.toml` in `out/timing/<name>/`: it times the
+//! release `siliconcraft` runs `bench/flows/timing-correlate.toml` in `out/timing/<name>/`: it times the
 //! netlist before placement, places it, writes the Verilog, the DEF and the SPEF of its wire
 //! model, and times it after placement in the `correlate` and the `estimate` delay mode. Then:
 //!
-//! 1. Before placement: `OpenSTA` with our Verilog and the SDC, no parasitics, against `sc` in
+//! 1. Before placement: `OpenSTA` with our Verilog and the SDC, no parasitics, against `siliconcraft` in
 //!    `correlate` mode with lumped loads and no wires. Every correlation endpoint must agree
 //!    within the stored limit.
-//! 2. SPEF: `OpenSTA` with our Verilog, our SPEF and the SDC, against `sc` after placement.
+//! 2. SPEF: `OpenSTA` with our Verilog, our SPEF and the SDC, against `siliconcraft` after placement.
 //!    Spearman's rho of the endpoint slacks must be at least 0.9 in `correlate` mode (the timing
 //!    engine design, section 11); the median absolute error is reported, and the same numbers
 //!    for `estimate` mode. The stage delays of the worst paths are compared by the wire length
@@ -21,15 +21,15 @@
 //!    capacitance and the largest Elmore delay to a sink (median and 99th percentile of the
 //!    relative error, the 20 worst nets by absolute and by relative difference).
 //!
-//! In every comparison the endpoints must match: each correlation endpoint of `sc` needs a
-//! slack in the reference, `sc` must have the stored number of them, and an endpoint only the
-//! reference times must be listed in the limits with the kind `sc` gives it (`reference_only`),
-//! so a change that makes `sc` stop timing an endpoint fails.
+//! In every comparison the endpoints must match: each correlation endpoint of `siliconcraft` needs a
+//! slack in the reference, `siliconcraft` must have the stored number of them, and an endpoint only the
+//! reference times must be listed in the limits with the kind `siliconcraft` gives it (`reference_only`),
+//! so a change that makes `siliconcraft` stop timing an endpoint fails.
 //!
 //! The limits are in `bench/reference/timing.toml`: the rank correlations of `correlate` mode
 //! are the gate's 0.9, those of `estimate` mode and the error limits are `proposed` values
 //! next to a measured run; a result beyond a limit fails. `--set NAME=VALUE` passes a knob to
-//! every step of `sc` for a measurement; the limits are then not checked. Every tool runs as a
+//! every step of `siliconcraft` for a measurement; the limits are then not checked. Every tool runs as a
 //! separate process. Not part of CI.
 
 pub mod bench;
@@ -114,7 +114,7 @@ pub fn run_rtl_trace(
     rtl_trace::run(&t, &design)
 }
 
-/// The flow `sc` runs.
+/// The flow `siliconcraft` runs.
 const FLOW: &str = "bench/flows/timing-correlate.toml";
 
 /// The stored limits.
@@ -133,9 +133,9 @@ const WORST_NETS: usize = 20;
 #[serde(deny_unknown_fields)]
 pub struct Limits {
     pub name: String,
-    /// The number of correlation endpoints of `sc`.
+    /// The number of correlation endpoints of `siliconcraft`.
     pub endpoints: usize,
-    /// The endpoints that the references time and `sc` does not correlate, with the kind `sc`
+    /// The endpoints that the references time and `siliconcraft` does not correlate, with the kind `siliconcraft`
     /// gives them.
     #[serde(default)]
     pub reference_only: Vec<RefOnly>,
@@ -157,7 +157,7 @@ pub struct Limits {
 }
 
 /// The limits of one corner of a run with corners: the largest endpoint difference in ps of
-/// the pre-placement setup and hold slacks between `sc` and `OpenSTA`, both read at that corner.
+/// the pre-placement setup and hold slacks between `siliconcraft` and `OpenSTA`, both read at that corner.
 /// They are the 1 ps of `pre_max_abs_ps`. A run checks each corner against its own limits.
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields)]
@@ -166,12 +166,12 @@ pub struct CornerLimits {
     pub hold_max_abs_ps: f64,
 }
 
-/// An endpoint that a reference times and `sc` leaves out of the correlation.
+/// An endpoint that a reference times and `siliconcraft` leaves out of the correlation.
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct RefOnly {
     pub endpoint: String,
-    /// The capture kind `sc` gives it (`clock_gate`, `latch`).
+    /// The capture kind `siliconcraft` gives it (`clock_gate`, `latch`).
     pub kind: String,
 }
 
@@ -212,7 +212,7 @@ struct LimitsFile {
 /// The tools of a run.
 struct Tools {
     root: PathBuf,
-    /// Knobs for every step of `sc`, as `NAME=VALUE`.
+    /// Knobs for every step of `siliconcraft`, as `NAME=VALUE`.
     set: Vec<String>,
     sc: PathBuf,
     sclib: PathBuf,
@@ -223,7 +223,7 @@ struct Tools {
     hd: PathBuf,
 }
 
-/// A corner of a run: its name, its Liberty file and the library `sc` reads for it.
+/// A corner of a run: its name, its Liberty file and the library `siliconcraft` reads for it.
 #[derive(Debug, Clone)]
 struct CornerLib {
     name: String,
@@ -259,7 +259,7 @@ fn corner_files(
 
 /// The flow of a run with corners, from the text of the flow of one corner: `lib.load` also
 /// loads each corner (`in/<name>.sclib`), and `timing.scenarios` right after the constraints
-/// declares one scenario per corner (mode `default`, setup and hold), so `sc` and `OpenSTA`
+/// declares one scenario per corner (mode `default`, setup and hold), so `siliconcraft` and `OpenSTA`
 /// time the same corners. Only the steps before placement stay: the Steiner wire model does not
 /// work with a scenario in a corner other than the first (`TIM0805`). The step `pre` becomes one
 /// step `pre_<corner>` per corner, which reports the scenario of that corner.
@@ -409,7 +409,7 @@ fn knobs_of_skipped_steps(text: &str, skipped: &[String], set: &[String]) -> Res
         .collect())
 }
 
-/// The differences of one side (setup or hold) of one corner between `sc` and `OpenSTA`, in ps.
+/// The differences of one side (setup or hold) of one corner between `siliconcraft` and `OpenSTA`, in ps.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Side {
     pub max_abs_ps: f64,
@@ -432,7 +432,7 @@ pub struct CornerResult {
 #[derive(Debug, Default)]
 pub struct Results {
     pub endpoints: usize,
-    /// The endpoints `sc` times and does not correlate, with their kind.
+    /// The endpoints `siliconcraft` times and does not correlate, with their kind.
     pub other: BTreeMap<String, String>,
     /// Per reference run, the endpoints only it times.
     pub reference_only: Vec<(String, Vec<String>)>,
@@ -456,7 +456,7 @@ pub struct Results {
 
 /// The endpoint checks of `r` against `l`, as failure lines: the count of correlation
 /// endpoints, and in each reference run the endpoints only the reference times, which must be
-/// exactly the listed ones, each with the kind `sc` gives it.
+/// exactly the listed ones, each with the kind `siliconcraft` gives it.
 pub fn check_endpoints(r: &Results, l: &Limits) -> Vec<String> {
     let mut bad = Vec::new();
     if r.endpoints != l.endpoints {
@@ -620,7 +620,7 @@ fn run_tcl(bin: &Path, dir: &Path, tag: &str, text: &str) -> Result<String> {
     Ok(text)
 }
 
-/// Runs the flow of `sc` in `work`.
+/// Runs the flow of `siliconcraft` in `work`.
 fn run_sc(t: &Tools, work: &Path, flow: &Path) -> Result<()> {
     run_sc_in(t, work, flow, "run", "sc.log")
 }
@@ -788,7 +788,7 @@ fn nets(ours: &[Net], theirs: &[Net], pin_cap: &BTreeMap<String, f64>, r: &mut R
     }
 }
 
-/// Makes the folder of a design (`out/timing/<name>/`), links its inputs, runs the flow of `sc`
+/// Makes the folder of a design (`out/timing/<name>/`), links its inputs, runs the flow of `siliconcraft`
 /// there and returns the folder and the SDC file. A run with corners runs the flow of
 /// [`corner_flow`].
 fn prepare(t: &Tools, d: &Pinned) -> Result<(PathBuf, PathBuf)> {
@@ -890,9 +890,9 @@ fn side_of(sc: &BTreeMap<String, f64>, sta: &BTreeMap<String, f64>) -> (Side, Ma
     (side, m)
 }
 
-/// The correlation of one design in a run with corners: before placement, `sc` against
+/// The correlation of one design in a run with corners: before placement, `siliconcraft` against
 /// `OpenSTA` with every corner library read, setup and hold of each corner by name (the
-/// scenario of `sc` and `report_checks -corner` of `OpenSTA`). The placed flow is not run: the
+/// scenario of `siliconcraft` and `report_checks -corner` of `OpenSTA`). The placed flow is not run: the
 /// Steiner wire model does not work with a scenario in a corner other than the first (`TIM0805`).
 fn design_corners(t: &Tools, d: &Pinned) -> Result<Results> {
     let (work, _) = prepare(t, d)?;
@@ -1294,7 +1294,7 @@ fn estimate_paths(
     }
 }
 
-/// The corners `names` ask for, each with its Liberty file and the library `sc` reads for it.
+/// The corners `names` ask for, each with its Liberty file and the library `siliconcraft` reads for it.
 ///
 /// # Errors
 /// An unknown or repeated corner name, or a library that cannot be built.
@@ -1330,7 +1330,7 @@ fn build_corners(root: &Path, hd: &Path, sc: &Path, names: &[String]) -> Result<
         .collect()
 }
 
-/// The tools of a run: the release build of `sc`, the library it reads, the reference tools and
+/// The tools of a run: the release build of `siliconcraft`, the library it reads, the reference tools and
 /// the corners.
 ///
 /// # Errors
@@ -1577,8 +1577,8 @@ mod tests {
         }
     }
 
-    /// `sc` must keep timing every endpoint it timed: one fewer correlation endpoint, an
-    /// endpoint only a reference times, a listed endpoint that `sc` now gives another kind, and
+    /// `siliconcraft` must keep timing every endpoint it timed: one fewer correlation endpoint, an
+    /// endpoint only a reference times, a listed endpoint that `siliconcraft` now gives another kind, and
     /// a listed endpoint the reference no longer times apart all fail, each by name.
     #[test]
     fn endpoints_sc_stops_timing_fail() {

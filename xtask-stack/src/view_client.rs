@@ -1,7 +1,7 @@
 //! `cargo xtask view-bench --client`: the tile viewer of the workstation on the whole die of a
 //! served design with every group on (memory, frame time, the way back to a sharp view after a
 //! pan and a zoom, the adapter). It runs the ignored measurement of `sc-ui`
-//! (`tiles::render::measure_the_whole_die_with_every_group`) against a running `sc serve` and
+//! (`tiles::render::measure_the_whole_die_with_every_group`) against a running `siliconcraft serve` and
 //! prints the JSON line of each run, with the load average before it. The test needs a wgpu
 //! adapter: lavapipe (`SC_LVP_ICD` of the dev shell) when `VK_ICD_FILENAMES` is not set.
 
@@ -15,13 +15,13 @@ use crate::cmd;
 pub const TEST: &str = "tiles::render::measure_the_whole_die_with_every_group";
 
 /// The address the measurement connects to: `url` as given, else the session socket of the run
-/// directory of `sc serve --run`.
+/// directory of `siliconcraft serve --run`.
 pub fn target(run_dir: Option<&Path>, url: Option<&str>) -> Result<String> {
     match (run_dir, url) {
         (_, Some(u)) => Ok(u.to_owned()),
         (Some(d), None) => Ok(format!("unix:{}", d.join("session.sock").display())),
         (None, None) => {
-            bail!("name the run directory of `sc serve` (--run) or its address (--url)")
+            bail!("name the run directory of `siliconcraft serve` (--run) or its address (--url)")
         }
     }
 }

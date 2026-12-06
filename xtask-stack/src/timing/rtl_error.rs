@@ -17,7 +17,7 @@
 //!   simulation), per class of flop.
 //! - **replay.** `power.replay` of the same trace, then `power.report`.
 //!
-//! The three runs and the replay are steps of one `sc` flow (the flow of `--power` and these
+//! The three runs and the replay are steps of one `siliconcraft` flow (the flow of `--power` and these
 //! steps), so the power model is the same in all of them. Each net the replay simulates is
 //! compared by its density ratio and its probability difference, by role (port, flop output,
 //! derived) and, for derived nets, by the logic depth from the nearest given net (the least

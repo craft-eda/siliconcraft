@@ -617,7 +617,7 @@ fn a_busy_server_is_asked_again_after_a_backoff() {
     assert!(d.tick(2.1).iter().any(|a| matches!(a, Ask::Page { .. })));
 }
 
-// The files of `testdata/` are replies of a served view (`sc serve ibex-routed-cur.sckpt`, release
+// The files of `testdata/` are replies of a served view (`siliconcraft serve ibex-routed-cur.sckpt`, release
 // build of this branch, made on 2026-11-12 from the routed Ibex of the flow): `ibex-check.json` is
 // `route.check` with `{"scope": "all", "require": "report"}`, `ibex-page-met2.json` the first page
 // of `design.find` with `{"kind": "marker", "under": "drc:all", "layer": "met2", "limit": 50,

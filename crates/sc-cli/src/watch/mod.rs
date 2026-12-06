@@ -1,7 +1,7 @@
-//! `sc watch <run>`: the terminal view of a run directory, drawn from `events.jsonl` and
+//! `siliconcraft watch <run>`: the terminal view of a run directory, drawn from `events.jsonl` and
 //! `stream.jsonl`.
 //!
-//! It draws what `sc run` draws (live area, status line, history in the scrollback) with no
+//! It draws what `siliconcraft run` draws (live area, status line, history in the scrollback) with no
 //! composer. It is display only: both files are opened read-only on every poll and nothing
 //! is written into the run directory, so the engine never waits for it. `events.jsonl` is
 //! the record and is complete without `stream.jsonl`; a missing or damaged live file only
@@ -240,7 +240,7 @@ pub fn watch(reg: &Registry, run: &Path, interactive: bool) -> Result<i32, Diagn
     if !interactive {
         return Err(Diagnostic::new(
             NO_TERMINAL,
-            "`sc watch` needs a terminal on standard input and output",
+            "`siliconcraft watch` needs a terminal on standard input and output",
         ));
     }
     if !run.is_dir() {

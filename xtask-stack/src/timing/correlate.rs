@@ -1,8 +1,8 @@
-//! The endpoint side of the correlation: the late slacks of `sc` (from `paths.json` of
+//! The endpoint side of the correlation: the late slacks of `siliconcraft` (from `paths.json` of
 //! `timing.report`) and of `OpenSTA` and `OpenROAD` (from their Tcl output), and the scripts
 //! that make the tools print them.
 //!
-//! A correlation endpoint is the data pin of a flip-flop or an output port that `sc` times; the
+//! A correlation endpoint is the data pin of a flip-flop or an output port that `siliconcraft` times; the
 //! slack is the late (setup) slack, the worst of rise and fall. `timing.report` with one path
 //! per endpoint gives the worst path of every timed endpoint. `OpenSTA` prints
 //! `get_property <pin> slack_max` (the worst of rise and fall) for every pin of
@@ -54,7 +54,7 @@ pub struct Point {
     pub at: f64,
 }
 
-/// The endpoints of one `sc` report.
+/// The endpoints of one `siliconcraft` report.
 #[derive(Debug, Default)]
 pub struct ScEndpoints {
     /// Late slack in ps of each correlation endpoint.
@@ -225,7 +225,7 @@ pub struct Script<'a> {
     pub pin_caps: bool,
     /// Write the worst late path of every endpoint as JSON (`OpenSTA`).
     pub paths_json: Option<&'a Path>,
-    /// Report the power (`OpenSTA`): set the activity of the inputs to the defaults of `sc`
+    /// Report the power (`OpenSTA`): set the activity of the inputs to the defaults of `siliconcraft`
     /// ([`INPUT_ACTIVITY`], [`INPUT_DUTY`]), run `power_pre`, and print `report_power`, which
     /// `parse_tool` reads into [`ToolOut::power`], then run `power_post`.
     pub power: bool,
@@ -566,7 +566,7 @@ mod tests {
         assert!(sta_slacks("{}").is_err());
     }
 
-    /// The power script sets the input activity of `sc`, the constant inputs and prints
+    /// The power script sets the input activity of `siliconcraft`, the constant inputs and prints
     /// `report_power` after the endpoints, and `parse_tool` reads its rows as nW.
     #[test]
     fn the_power_script_and_its_table_are_read() {

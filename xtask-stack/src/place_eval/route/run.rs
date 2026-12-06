@@ -510,7 +510,7 @@ pub(crate) fn level_flow(
     Ok(t)
 }
 
-/// One `sc` run of a level in `dir`; returns its cost.
+/// One `siliconcraft` run of a level in `dir`; returns its cost.
 fn run_sc(
     exe: &Path,
     sc: &Path,

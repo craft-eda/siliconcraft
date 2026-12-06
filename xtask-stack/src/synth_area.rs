@@ -2,7 +2,7 @@
 //! sign-off of the external checker.
 //!
 //! The flow is `bench/flows/synth-area.toml` behind the three steps that this module writes from
-//! the frontend entry of the design (`lib.load`, `read`, `elaborate`). The release `sc`
+//! the frontend entry of the design (`lib.load`, `read`, `elaborate`). The release `siliconcraft`
 //! runs it twice in separate folders; the two netlists must be byte-identical. The netlist is
 //! then checked against the RTL by the sign-off (`bench sec`, rIC3), and the area, the cells, the
 //! flops and the timing counts are printed next to the row of the reference synthesis. The exit
@@ -431,7 +431,7 @@ struct Run {
     place: Option<(bool, f64, String)>,
 }
 
-/// One `sc run` in `work` with `extra` arguments; the output and the exit status.
+/// One `siliconcraft run` in `work` with `extra` arguments; the output and the exit status.
 pub(crate) fn sc_leg(
     sc: &Path,
     dont_use: &[String],
@@ -456,7 +456,7 @@ pub(crate) fn sc_leg(
     Ok((log, out.status.success()))
 }
 
-/// Our flow for the fuzzer: the release `sc`, the library it loads and the `dont_use` list.
+/// Our flow for the fuzzer: the release `siliconcraft`, the library it loads and the `dont_use` list.
 pub(crate) struct Ours {
     pub sc: PathBuf,
     pub sclib: PathBuf,
@@ -464,7 +464,7 @@ pub(crate) struct Ours {
 }
 
 impl Ours {
-    /// The tools of the flow: the release `sc` and a library built now, with the `dont_use` list of
+    /// The tools of the flow: the release `siliconcraft` and a library built now, with the `dont_use` list of
     /// the library entry of `bench/reference/synth.toml`.
     pub(crate) fn new(root: &Path, cfg: &Config, library: &str) -> Result<Ours> {
         let hd = std::env::var_os("SC_SKY130_HD")

@@ -19,7 +19,7 @@ fn no_repaint() -> Repaint {
 
 /// A fake `ssh`: it appends its pid and arguments to `log`. As a forward (`-N`) it links the
 /// local socket of `-L local:remote` to the remote one, as the real forward would connect them;
-/// as a remote start it prints the JSON line of `sc serve` for `socket`; then it waits.
+/// as a remote start it prints the JSON line of `siliconcraft serve` for `socket`; then it waits.
 /// With `fail_forward` the forward exits at once.
 fn fake_ssh(dir: &Path, log: &Path, socket: &Path, fail_forward: bool) -> PathBuf {
     let script = dir.join("ssh");
@@ -153,7 +153,7 @@ fn remote_open_can_start_the_server_and_stops_both_processes() {
         host: "nas".into(),
         run_dir: run.display().to_string(),
         start: Some(RemoteStart {
-            sc: "/opt/sc/bin/sc".into(),
+            sc: "/opt/sc/bin/siliconcraft".into(),
             checkpoint: "/data/it's here.sckpt".into(),
             live_work: Some("/data/work 1".into()),
         }),
@@ -164,7 +164,9 @@ fn remote_open_can_start_the_server_and_stops_both_processes() {
     // The start: `--`, host, then one command line with every part quoted for the remote shell.
     let start = &lines[0].1;
     assert!(
-        start.starts_with("-- nas '/opt/sc/bin/sc' serve '/data/it'\\''s here.sckpt' --run '"),
+        start.starts_with(
+            "-- nas '/opt/sc/bin/siliconcraft' serve '/data/it'\\''s here.sckpt' --run '"
+        ),
         "{start}"
     );
     assert!(
@@ -193,7 +195,7 @@ fn remote_open_terminates_ssh_options_before_a_dash_host() {
         host: "-oProxyCommand=bad".into(),
         run_dir: run.display().to_string(),
         start: Some(RemoteStart {
-            sc: "/opt/sc/bin/sc".into(),
+            sc: "/opt/sc/bin/siliconcraft".into(),
             checkpoint: "/data/a.sckpt".into(),
             live_work: None,
         }),
@@ -234,7 +236,7 @@ fn a_failed_forward_leaves_nothing_running() {
         host: "nas".into(),
         run_dir: run.display().to_string(),
         start: Some(RemoteStart {
-            sc: "sc".into(),
+            sc: "siliconcraft".into(),
             checkpoint: "c.sckpt".into(),
             live_work: None,
         }),
@@ -280,7 +282,7 @@ fn a_cancelled_open_leaves_nothing_running() {
         host: "h".into(),
         run_dir: "/r".into(),
         start: Some(RemoteStart {
-            sc: "sc".into(),
+            sc: "siliconcraft".into(),
             checkpoint: "c".into(),
             live_work: None,
         }),
@@ -305,7 +307,7 @@ fn a_cancelled_open_leaves_nothing_running() {
 #[test]
 fn a_local_open_that_fails_reports_what_the_server_said() {
     let dir = tempfile::tempdir().unwrap();
-    let script = dir.path().join("sc");
+    let script = dir.path().join("siliconcraft");
     std::fs::write(
         &script,
         "#!/bin/sh\necho 'APP1401 the run directory is wrong' >&2\nexit 1\n",
@@ -506,7 +508,7 @@ fn net_highlight_overlay_from_net_endpoint() {
     );
 }
 
-/// A fake `sc` that notes its pid and then neither prints nor exits.
+/// A fake `siliconcraft` that notes its pid and then neither prints nor exits.
 fn silent_sc(dir: &Path, pidfile: &Path) -> PathBuf {
     let script = dir.join("sc-silent");
     std::fs::write(
@@ -748,7 +750,7 @@ fn closing_the_session_ends_the_input_of_a_remote_server_before_any_signal() {
         host: "nas".into(),
         run_dir: run.display().to_string(),
         start: Some(RemoteStart {
-            sc: "sc".into(),
+            sc: "siliconcraft".into(),
             checkpoint: "/data/c.sckpt".into(),
             live_work: None,
         }),

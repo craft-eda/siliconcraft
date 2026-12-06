@@ -1,4 +1,4 @@
-//! The stage delays of the worst path of every endpoint, `sc` against `OpenSTA`, bucketed by
+//! The stage delays of the worst path of every endpoint, `siliconcraft` against `OpenSTA`, bucketed by
 //! the wire length of the stage's net: how the driver model (`timing.net_model`) errs as nets
 //! get longer.
 //!
@@ -50,7 +50,7 @@ fn stages_of(endpoint: &str, pins: &[(String, String, f64)], out: &mut Stages) {
     }
 }
 
-/// The stages of `sc`'s paths: pin points in order, the net of an output pin from the net
+/// The stages of `siliconcraft`'s paths: pin points in order, the net of an output pin from the net
 /// point after it.
 pub fn sc_stages(paths: &BTreeMap<String, Vec<Point>>) -> Stages {
     let mut out = Stages::new();

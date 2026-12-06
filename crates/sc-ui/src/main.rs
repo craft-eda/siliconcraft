@@ -130,7 +130,7 @@ fn parse() -> Result<Args, String> {
     }
     if let Some(checkpoint) = local {
         spec = Some(OpenSpec::Local(LocalSpec {
-            sc: std::env::var_os("SC_BIN").map_or_else(|| "sc".into(), Into::into),
+            sc: std::env::var_os("SC_BIN").map_or_else(|| "siliconcraft".into(), Into::into),
             checkpoint: checkpoint.into(),
             live,
         }));
@@ -141,7 +141,7 @@ fn parse() -> Result<Args, String> {
             host,
             run_dir,
             start: start.map(|checkpoint| RemoteStart {
-                sc: std::env::var("SC_REMOTE_BIN").unwrap_or_else(|_| "sc".into()),
+                sc: std::env::var("SC_REMOTE_BIN").unwrap_or_else(|_| "siliconcraft".into()),
                 checkpoint,
                 live_work,
             }),

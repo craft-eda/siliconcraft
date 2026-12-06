@@ -5,9 +5,9 @@
 //! time, peak memory): once reading the library and the DEF only (the baseline), once reading
 //! and global routing. The route's memory is the peak of the second run less the first.
 //!
-//! - `sc`: `lib.load`, `io.read_placed_def`, `route.global` on the routing grid of the kit
+//! - `siliconcraft`: `lib.load`, `io.read_placed_def`, `route.global` on the routing grid of the kit
 //!   (`place_eval::route_grid`, with its map and net files) and `io.write_guides`. Knobs from
-//!   `--set` go to `sc` as they are.
+//!   `--set` go to `siliconcraft` as they are.
 //! - `OpenROAD`: the platform LEF and Liberty files, the DEF and the SDC, then the global
 //!   routing script of `bench place-eval` (the platform setup of `fastroute.tcl`, which derates
 //!   every layer, the per-net length files and the per-`GCell` map).
@@ -58,7 +58,7 @@ pub(crate) struct Options {
     pub threads: Option<u32>,
     pub timeout_s: Option<u64>,
     pub mem_cap_gib: Option<u64>,
-    /// `NAME=VALUE` knobs for `sc`.
+    /// `NAME=VALUE` knobs for `siliconcraft`.
     pub sets: Vec<String>,
     /// Skip `OpenROAD`.
     pub ours_only: bool,
@@ -272,7 +272,7 @@ fn flow(
     Ok(t)
 }
 
-/// The command line of one `sc` run. The benchmarks run the self-checks of our own work
+/// The command line of one `siliconcraft` run. The benchmarks run the self-checks of our own work
 /// (`run.self_check`, off in production) unless a `--set` names the knob.
 fn sc_argv(sc: &Path, file: &Path, name: &str, threads: u32, sets: &[String]) -> Vec<String> {
     let mut argv = vec![
@@ -297,7 +297,7 @@ fn sc_argv(sc: &Path, file: &Path, name: &str, threads: u32, sets: &[String]) ->
     argv
 }
 
-/// Runs `sc` on `flow` in `work/<name>`; the measurement.
+/// Runs `siliconcraft` on `flow` in `work/<name>`; the measurement.
 #[allow(
     clippy::too_many_arguments,
     reason = "the inputs of one run, passed down from `run`"
@@ -466,7 +466,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let threads = o.threads.unwrap_or_else(crate::pulp::physical_cores);
     let sc = crate::ref_designs::sc_binary(root)?;
     let mut kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
-    // The views of the macros join the kit: their libraries for `sc`, their LEF and Liberty
+    // The views of the macros join the kit: their libraries for `siliconcraft`, their LEF and Liberty
     // files for `OpenROAD`.
     let mut macro_lefs = Vec::new();
     if let Some(dir) = &o.macros {
@@ -688,7 +688,10 @@ mod tests {
 
     #[test]
     fn the_run_sets_the_self_check_unless_a_set_names_it() {
-        let (sc, f) = (std::path::Path::new("sc"), std::path::Path::new("f.toml"));
+        let (sc, f) = (
+            std::path::Path::new("siliconcraft"),
+            std::path::Path::new("f.toml"),
+        );
         let argv = sc_argv(sc, f, "ours", 4, &[]);
         let at = argv.iter().position(|a| a == "run.self_check=true");
         assert!(at.is_some_and(|i| argv[i - 1] == "--set"), "{argv:?}");

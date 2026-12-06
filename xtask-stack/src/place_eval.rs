@@ -1,7 +1,7 @@
 //! `cargo xtask bench place-eval`: one scorer for placed designs, ours and the reference flow's
-//! alike, built on `sc` itself, with `OpenROAD` as an agreement check.
+//! alike, built on `siliconcraft` itself, with `OpenROAD` as an agreement check.
 //!
-//! For each placed DEF the release `sc` runs one flow under the hidden `bench corpus measure`
+//! For each placed DEF the release `siliconcraft` runs one flow under the hidden `bench corpus measure`
 //! (wall time, CPU time and peak memory of the scoring): `io.read_placed_def` builds the
 //! netlist, die, rows, pins and placement from the file (and requires every instance placed),
 //! `io.read_sdc` reads the constraints, `place.check` measures the half-perimeter wirelength,
@@ -50,7 +50,7 @@ const DEFAULT_MEM_CAP_GIB: u64 = 8;
 
 /// The folder of the timing report, in the working folder of a placement.
 const REPORT_DIR: &str = "out/timing";
-/// The DEF that `sc` writes back, in the working folder of a placement.
+/// The DEF that `siliconcraft` writes back, in the working folder of a placement.
 const SCORED_DEF: &str = "out/scored.def";
 /// The tile map of `place.congestion`, in the working folder of a placement.
 const CONGESTION_MAP: &str = "out/congestion.tsv";
@@ -138,7 +138,7 @@ pub(crate) fn route_grid(kit: Kit) -> Option<RouteGrid> {
         .flatten()
 }
 
-/// The run folder of `sc`, in the working folder of a placement.
+/// The run folder of `siliconcraft`, in the working folder of a placement.
 pub(crate) const RUN_DIR: &str = "run";
 
 /// The command line of `bench place-eval`.
@@ -1483,7 +1483,7 @@ fn compare(sc: &Score, or: &OpenroadScore) -> Vec<Agreement> {
         .collect()
 }
 
-/// The wire demand and routing overflow of `sc` on the routing grid of the kit, from the
+/// The wire demand and routing overflow of `siliconcraft` on the routing grid of the kit, from the
 /// metrics of `place.rudy` and `place.congestion`: RUDY density (um of wire per square um, peak
 /// and densest 1 percent of the tiles), demand and free track length in um, the overflow in um
 /// and tiles, and the peak and highest 1 percent of the utilisation.
@@ -1613,7 +1613,7 @@ pub(crate) fn step_times(live: &str) -> Vec<(String, f64)> {
     out
 }
 
-/// What `sc` measured on a placement.
+/// What `siliconcraft` measured on a placement.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Score {
     pub hpwl_dbu: f64,
@@ -1958,7 +1958,7 @@ fn sc_argv(sc: &Path, flow_file: &Path, threads: u32) -> Vec<String> {
     ]
 }
 
-/// Scores one placement with `sc`, in `work`.
+/// Scores one placement with `siliconcraft`, in `work`.
 #[allow(
     clippy::too_many_arguments,
     reason = "the inputs of one scoring run, passed down from `run`"
@@ -2175,7 +2175,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
 
     let sc = crate::ref_designs::sc_binary(root)?;
     let mut kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
-    // The views of the macros join the kit: their libraries for `sc`, their LEF and Liberty
+    // The views of the macros join the kit: their libraries for `siliconcraft`, their LEF and Liberty
     // files for `OpenROAD`, their areas for the counts.
     let mut macro_lefs = Vec::new();
     if let Some(dir) = &o.macros {
@@ -2400,7 +2400,7 @@ mod tests {
     #[test]
     fn the_scoring_run_sets_the_self_check() {
         let argv = sc_argv(
-            std::path::Path::new("sc"),
+            std::path::Path::new("siliconcraft"),
             std::path::Path::new("flow.toml"),
             4,
         );

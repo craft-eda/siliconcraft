@@ -1,4 +1,4 @@
-//! What the interactive `sc run` knows about the registry: command ids, their params, and the knobs.
+//! What the interactive `siliconcraft run` knows about the registry: command ids, their params, and the knobs.
 //!
 //! It is read once from the registry and the clap command tree of [`crate::args`], so a
 //! command added to the registry is in the session with no change here. No terminal code.
@@ -179,12 +179,12 @@ impl Catalog {
         }
     }
 
-    /// The help text of command `id`, the same as `sc help <id>`, without escapes.
+    /// The help text of command `id`, the same as `siliconcraft help <id>`, without escapes.
     pub(crate) fn help(&self, id: &str) -> Option<String> {
         sc_app::help::command(&self.reg, id, Self::format(false))
     }
 
-    /// The help of a topic, written as in `sc help`: a command (`db.stats` or `db stats`),
+    /// The help of a topic, written as in `siliconcraft help`: a command (`db.stats` or `db stats`),
     /// `knob NAME`, `knob` alone (the knobs), or a group of commands (`place`). With `styled`
     /// the text has escapes for bold titles and coloured names.
     pub(crate) fn topic_help(&self, words: &[String], styled: bool) -> Option<String> {
@@ -209,7 +209,7 @@ impl Catalog {
         }
     }
 
-    /// The help text of knob `name`, the same as `sc help knob <name>`.
+    /// The help text of knob `name`, the same as `siliconcraft help knob <name>`.
     pub(crate) fn knob_help(&self, name: &str, styled: bool) -> Option<String> {
         sc_app::help::knob(&self.reg, name, Self::format(styled))
     }

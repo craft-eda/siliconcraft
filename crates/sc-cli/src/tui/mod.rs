@@ -1,4 +1,4 @@
-//! The terminal UI: `sc run` and the inline terminal that `sc watch` shares.
+//! The terminal UI: `siliconcraft run` and the inline terminal that `siliconcraft watch` shares.
 //!
 //! A pinned area at the bottom of the screen (the viewport: live view, input) is redrawn in
 //! place, and finished lines are written into the real scrollback above it. The terminal

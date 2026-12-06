@@ -31,7 +31,7 @@ fn form(ui: &mut egui::Ui, f: &mut OpenForm) {
         .show(ui, |ui| match f.mode {
             0 => {
                 text_row(ui, "Checkpoint", &mut f.checkpoint, "/path/to/design.sckpt");
-                text_row(ui, "sc program", &mut f.sc, "sc");
+                text_row(ui, "siliconcraft program", &mut f.sc, "siliconcraft");
                 ui.label("");
                 ui.checkbox(&mut f.live, "Run commands (--live)");
                 ui.end_row();
@@ -48,7 +48,12 @@ fn form(ui: &mut egui::Ui, f: &mut OpenForm) {
                 ui.checkbox(&mut f.start_remote, "Start the server on the host");
                 ui.end_row();
                 if f.start_remote {
-                    text_row(ui, "sc on the host", &mut f.remote_sc, "sc");
+                    text_row(
+                        ui,
+                        "siliconcraft on the host",
+                        &mut f.remote_sc,
+                        "siliconcraft",
+                    );
                     text_row(
                         ui,
                         "Checkpoint on the host",

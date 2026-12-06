@@ -201,8 +201,8 @@ fn param_arg(p: &Param, io: Option<&str>) -> Arg {
 /// The shared root settings and global options, without process commands or a version.
 #[must_use]
 pub fn command_root() -> Command {
-    Command::new("sc")
-        .bin_name("sc")
+    Command::new("siliconcraft")
+        .bin_name("siliconcraft")
         .disable_help_subcommand(true)
         .about("SiliconCraft")
         .subcommand_required(true)

@@ -527,7 +527,7 @@ pub fn stationarity(sim: &Sim, class: &[usize]) {
 /// left against the simulated density of the net is the formula alone (the transitions of
 /// several inputs of one cycle merged into one change, and inputs that are not independent),
 /// not the error of the inputs. Printed: the nets, the mean sum, the mean simulated density,
-/// the mean of the formula on the simulated inputs, the mean propagated density of `sc`, and
+/// the mean of the formula on the simulated inputs, the mean propagated density of `siliconcraft`, and
 /// the ratios of the last two to the first. The probability is the same: the formula on the
 /// simulated input probabilities against the simulated probability.
 #[allow(
@@ -661,7 +661,7 @@ pub struct Skips {
     pub no_cone: Vec<String>,
     /// The flop has no output net.
     pub no_output: Vec<String>,
-    /// The output, a leaf or the clock of the flop is no net of the netlist, or `sc` has no
+    /// The output, a leaf or the clock of the flop is no net of the netlist, or `siliconcraft` has no
     /// value for the output or a leaf.
     pub net_missing: Vec<String>,
     /// The rule is undefined: `a + b = 0`, a state that no leaf value changes.
@@ -688,7 +688,7 @@ impl Evaluated {
     }
 }
 
-/// The flops of `class` on which the rule of `sc` can be evaluated with the simulated
+/// The flops of `class` on which the rule of `siliconcraft` can be evaluated with the simulated
 /// probabilities and densities of the leaves and the simulated clock of the flop (a gated clock
 /// pulses only in some cycles), and why it cannot be on the others.
 #[must_use]
@@ -767,16 +767,16 @@ fn first_names(v: &[String]) -> String {
     v.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
 }
 
-/// For each class of flops, the register rule of `sc` evaluated on the **simulated**
+/// For each class of flops, the register rule of `siliconcraft` evaluated on the **simulated**
 /// probabilities and densities of the leaves of the next-state function, against the simulated
-/// register output and the propagated value of `sc` (mean per flop, in toggles per cycle and
+/// register output and the propagated value of `siliconcraft` (mean per flop, in toggles per cycle and
 /// probability).
 ///
-/// The rule of `sc` is the change probability with the state of the previous capture
+/// The rule of `siliconcraft` is the change probability with the state of the previous capture
 /// ([`OursRule`]); the closed form for leaves drawn afresh at each capture is printed beside it.
 /// The table says, per class, in how many flops the rule is below the closed form, and the mean
 /// of both. It also says why each flop that is not evaluated is left out. What is
-/// left between the propagated value and the rule is the error of the leaves that `sc`
+/// left between the propagated value and the rule is the error of the leaves that `siliconcraft`
 /// propagated. The per-flop values are written to `tsv` when it is given.
 ///
 /// The leaf rates of the same flops follow: how fast their leaves change in the simulation
@@ -1305,7 +1305,7 @@ mod tests {
         assert_eq!(skips.net_missing, ["m"]);
         assert_eq!(skips.no_cone, ["c"]);
         assert_eq!(skips.no_output, ["o"]);
-        // `sc` without a value for the output of a flop leaves it out as a net without a value.
+        // `siliconcraft` without a value for the output of a flop leaves it out as a net without a value.
         let mut od = some.clone();
         od[3] = None;
         let (ev, skips) = evaluate_class(&sim, &nets, &flops, Class::Plain, &od, &some);

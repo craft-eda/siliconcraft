@@ -143,8 +143,8 @@ pub struct Resolution {
     global: KnobValues,
 }
 
-/// The `--set` values checked against the knobs of the registry, by name: what `sc run` and
-/// `sc serve` both do with them.
+/// The `--set` values checked against the knobs of the registry, by name: what `siliconcraft run` and
+/// `siliconcraft serve` both do with them.
 ///
 /// # Errors
 /// `APP0201` for a name that is no knob, and `API0004` if a value does not fit its knob.

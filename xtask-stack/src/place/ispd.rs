@@ -1,7 +1,7 @@
 //! `cargo xtask bench ispd2005 --place [names]`: the placement flow on the ISPD 2005 benchmarks.
 //!
 //! Per benchmark, the runner links the benchmark files as `in/design.*` in a fresh folder and
-//! runs the steps of `bench/flows/ispd2005.toml` with the release `sc` binary, one `sc run`
+//! runs the steps of `bench/flows/ispd2005.toml` with the release `siliconcraft` binary, one `siliconcraft run`
 //! per step (`--from S --to S`, resuming from the run of the step before), so it can time each
 //! step and read its peak memory. Then it runs the contest scripts `hpwl.pl` and `legal2.pl` on
 //! the written `out/design.pl`, checks that every written node is `N` and that our HPWL equals
@@ -196,7 +196,7 @@ fn steps(root: &Path) -> Result<Vec<String>> {
     Ok(f.steps.into_iter().map(|s| s.path).collect())
 }
 
-/// The release `sc` binary, built now.
+/// The release `siliconcraft` binary, built now.
 fn sc_binary(root: &Path) -> Result<PathBuf> {
     crate::ref_designs::sc_binary(root)
 }
@@ -215,7 +215,7 @@ struct Took {
     peak_kib: Option<u64>,
 }
 
-/// One `sc run` in the folder `work`.
+/// One `siliconcraft run` in the folder `work`.
 struct Exec<'a> {
     sc: &'a Path,
     flow: &'a Path,
@@ -230,7 +230,7 @@ struct Exec<'a> {
     set: &'a [String],
 }
 
-/// Runs one `sc run` and returns its wall time and peak memory. The output goes to
+/// Runs one `siliconcraft run` and returns its wall time and peak memory. The output goes to
 /// `<tag>.log`.
 #[allow(
     clippy::disallowed_methods,

@@ -62,8 +62,8 @@ pub(super) fn builtins(styled: bool) -> String {
     }
     t.push('\n');
     let more = "Any registry command runs as `db.stats` or `db stats`, with the options of \
-                `sc <command>`. Tab completes. `help <command>` shows the full help of a \
-                command and `help knob <name>` that of a knob, as `sc help` does.";
+                `siliconcraft <command>`. Tab completes. `help <command>` shows the full help of a \
+                command and `help knob <name>` that of a knob, as `siliconcraft help` does.";
     t.push_str(&row("", 0, more, w, styled));
     t
 }

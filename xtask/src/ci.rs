@@ -319,7 +319,7 @@ fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Res
 /// crate itself changed. One table serves both, so they cannot drift.
 ///
 /// `sc-app`: without default features, and the profiling feature `tracy` (builds the Tracy C++
-/// client). `sc-cli`: without the default terminal UI (`sc run FLOW` then prints plain lines),
+/// client). `sc-cli`: without the default terminal UI (`siliconcraft run FLOW` then prints plain lines),
 /// `tracy`, and `highlight` (syntax colours of RTL snippets, a C grammar), which is off in the
 /// scoped run, so every feature is tested in both states. The scoped clippy run lints their code
 /// with `--all-features`.

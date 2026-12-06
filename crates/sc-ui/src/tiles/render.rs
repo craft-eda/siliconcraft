@@ -1176,7 +1176,7 @@ fn settle_view(
 /// and back and after a zoom in of one level and out, with the share of the view each level
 /// draws in the first frame after them. A measurement, not a check: it runs only
 /// when asked for by name, against the server named in `SC_TILE_BENCH_URL` (`http://host:port`
-/// of `sc serve`), and prints one JSON line. `SC_TILE_BENCH_FRAMES` frames are timed (60 when
+/// of `siliconcraft serve`), and prints one JSON line. `SC_TILE_BENCH_FRAMES` frames are timed (60 when
 /// not set); `SC_TILE_BENCH_CAP` sets the cap of the cache in bytes (the cap of the machine when
 /// not set), so a client can be held at the level of another.
 #[test]

@@ -2,7 +2,7 @@
 //!
 //! `OpenROAD` (`SC_OPENROAD`, run as a process only) places and routes a generated sky130
 //! netlist (`netlist()`: 16 flops in a ring of `xor` gates, fixed by `FLOPS`, so the netlist
-//! is always the same) and writes the routed DEF. `sc` then reads that DEF into a database
+//! is always the same) and writes the routed DEF. `siliconcraft` then reads that DEF into a database
 //! with the sky130 libraries, writes it as DEF 5.8, reads that back and writes it again.
 //! The checks (`check`):
 //!
@@ -116,7 +116,7 @@ pub struct Report {
     pub vias: u32,
     pub via_defs: u32,
     pub gcell_lines: u32,
-    /// The DEF 5.8 text that `sc` wrote.
+    /// The DEF 5.8 text that `siliconcraft` wrote.
     pub written: String,
     /// The same with the vias of special wiring as path points.
     pub written_path: String,

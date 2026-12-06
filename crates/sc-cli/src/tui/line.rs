@@ -16,7 +16,7 @@ pub(crate) fn parse(cat: &Catalog, text: &str) -> Result<Line, LineError> {
                 |error| {
                     LineError(error.0.replace(
                         "does not apply in the shell",
-                        "belongs to the whole run; give it to `sc run`",
+                        "belongs to the whole run; give it to `siliconcraft run`",
                     ))
                 },
             )
@@ -145,7 +145,7 @@ pub(crate) mod tests {
         ] {
             let args: Vec<String> = lex(text).words.into_iter().map(|w| w.text).collect();
             let command_line = [
-                vec!["sc".into(), "test".into(), "describe".into()],
+                vec!["siliconcraft".into(), "test".into(), "describe".into()],
                 args.clone(),
             ]
             .concat();
@@ -200,7 +200,7 @@ pub(crate) mod tests {
         ] {
             let args: Vec<String> = lex(text).words.into_iter().map(|w| w.text).collect();
             let command_line = [
-                vec!["sc".into(), "test".into(), "describe".into()],
+                vec!["siliconcraft".into(), "test".into(), "describe".into()],
                 args.clone(),
             ]
             .concat();
@@ -242,14 +242,14 @@ pub(crate) mod tests {
                     .0
                     .replace(
                         "does not apply in the shell",
-                        "belongs to the whole run; give it to `sc run`",
+                        "belongs to the whole run; give it to `siliconcraft run`",
                     ),
                 shell.0
             );
             assert!(
                 shell
                     .0
-                    .ends_with("belongs to the whole run; give it to `sc run`"),
+                    .ends_with("belongs to the whole run; give it to `siliconcraft run`"),
                 "{}",
                 shell.0
             );
@@ -287,7 +287,7 @@ pub(crate) mod tests {
         assert_eq!(parse(&c, "exit").unwrap(), Line::Quit);
         assert_eq!(msg("undo now"), "`undo` takes no argument");
         assert_eq!(msg("save"), "`save` takes one file name");
-        // The topic words are those of `sc help`.
+        // The topic words are those of `siliconcraft help`.
         assert_eq!(
             parse(&c, "help knob run.seed").unwrap(),
             Line::Help(vec!["knob".into(), "run.seed".into()])
@@ -378,15 +378,15 @@ pub(crate) mod tests {
     fn global_options_are_refused() {
         assert_eq!(
             msg("db.stats --trace debug"),
-            "`--trace` belongs to the whole run; give it to `sc run`"
+            "`--trace` belongs to the whole run; give it to `siliconcraft run`"
         );
         assert_eq!(
             msg("db.stats --sarif report.json"),
-            "`--sarif` belongs to the whole run; give it to `sc run`"
+            "`--sarif` belongs to the whole run; give it to `siliconcraft run`"
         );
         assert_eq!(
             msg("db.stats --sarif report.json --set run.seed=1 --hermetic --run-dir x"),
-            "`--run-dir` belongs to the whole run; give it to `sc run`"
+            "`--run-dir` belongs to the whole run; give it to `siliconcraft run`"
         );
         for color in ["auto", "always", "never"] {
             assert_eq!(
@@ -399,15 +399,15 @@ pub(crate) mod tests {
         }
         assert_eq!(
             msg("db.stats --set run.seed=1"),
-            "`--set` belongs to the whole run; give it to `sc run`"
+            "`--set` belongs to the whole run; give it to `siliconcraft run`"
         );
         assert_eq!(
             msg("db.stats --hermetic"),
-            "`--hermetic` belongs to the whole run; give it to `sc run`"
+            "`--hermetic` belongs to the whole run; give it to `siliconcraft run`"
         );
         assert_eq!(
             msg("db.stats --run-dir x"),
-            "`--run-dir` belongs to the whole run; give it to `sc run`"
+            "`--run-dir` belongs to the whole run; give it to `siliconcraft run`"
         );
     }
 

@@ -3,7 +3,7 @@
 //!
 //! For each pre-CTS placed DEF:
 //!
-//! 1. `sc` (release) reads the DEF and the SDC (`sc-read`, the cost of reading), then reads
+//! 1. `siliconcraft` (release) reads the DEF and the SDC (`sc-read`, the cost of reading), then reads
 //!    them again and runs `place.legalize scope = illegal` (it provides `legal`; on a legal
 //!    placement it moves nothing), `cts.check`, `cts.build`, `cts.refine` (left out with
 //!    `--no-refine`) and `io.write_def` (`sc-cts`).
@@ -16,7 +16,7 @@
 //!    arrival and slew of every edge-triggered register clock pin, rise and fall (latency,
 //!    global skew, sink slew), `report_clock_skew` (the worst skew of a timed pair, setup and
 //!    hold), the setup and hold worst slack and `check_placement`.
-//! 4. `sc` adopts both trees (`cts.adopt`, `cts.report`): buffers, inverters, their area and
+//! 4. `siliconcraft` adopts both trees (`cts.adopt`, `cts.report`): buffers, inverters, their area and
 //!    the clock wire as Steiner trees over each net (one measure for both trees), and checks the
 //!    placement (`place.check require = report`). Our timer times both trees too
 //!    (`timing.clock_latency` with propagated clocks on the Steiner wire model): latency,
@@ -326,7 +326,7 @@ pub(crate) fn adopt_flow(knobs: &str, read: &str) -> Result<String> {
     .join("\n"))
 }
 
-/// Runs `sc run <flow>` in `work` under `measure`; returns the cost and the log text.
+/// Runs `siliconcraft run <flow>` in `work` under `measure`; returns the cost and the log text.
 #[allow(clippy::too_many_arguments, reason = "the inputs of one run")]
 pub(crate) fn run_sc(
     exe: &Path,
@@ -358,7 +358,7 @@ pub(crate) fn run_sc(
     let text = std::fs::read_to_string(&log).unwrap_or_default();
     if m.exit_code != Some(0) {
         bail!(
-            "sc run {name} failed ({m:?}); log {}:\n{}",
+            "siliconcraft run {name} failed ({m:?}); log {}:\n{}",
             log.display(),
             crate::ref_pnr::tail(&log, 40)
         );
@@ -832,7 +832,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         .with_context(|| format!("kit `{kit_name}` has no clock tree data (`cts_cells`)"))?;
     let sc = crate::ref_designs::sc_binary(root)?;
     let mut kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
-    // The views of the macros join the kit: their libraries for `sc`, their LEF and Liberty
+    // The views of the macros join the kit: their libraries for `siliconcraft`, their LEF and Liberty
     // files for `OpenROAD`.
     let mut macro_lefs = Vec::new();
     if let Some(dir) = &o.macros {

@@ -1,4 +1,4 @@
-//! The printed output of a flow step (`sc run --print-output`) and the size of its checkpoint,
+//! The printed output of a flow step (`siliconcraft run --print-output`) and the size of its checkpoint,
 //! as the corpus rows keep them.
 
 use std::path::Path;

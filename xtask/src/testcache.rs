@@ -936,8 +936,11 @@ mod tests {
         w("crates/a/src/lib.rs", "// ../..\n");
         w("bench/other.toml", "view one");
         w("bench/flows/other.toml", "flow one");
-        w("crates/cc/tests/view.rs", "env!(\"CARGO_BIN_EXE_sc\");\n");
-        w("out/sc", "first executable");
+        w(
+            "crates/cc/tests/view.rs",
+            "env!(\"CARGO_BIN_EXE_siliconcraft\");\n",
+        );
+        w("out/siliconcraft", "first executable");
         let dg = |p: &str| Fixtures::new(d.path(), &ws).digest(p, &d.path().join("out"));
         let original = dg("a");
         w("bench/other.toml", "view two");
@@ -946,7 +949,7 @@ mod tests {
         w("bench/flows/other.toml", "flow two");
         assert_ne!(after_view, dg("a"));
         let companion = dg("cc");
-        w("out/sc", "second executable");
+        w("out/siliconcraft", "second executable");
         assert_ne!(companion, dg("cc"));
     }
 
@@ -964,7 +967,7 @@ mod tests {
             fx.references("xtask-stack", true).root,
             "view benchmarks must include root fixtures in their key"
         );
-        assert!(fx.references("sc-cli", true).bins.contains("sc"));
+        assert!(fx.references("sc-cli", true).bins.contains("siliconcraft"));
         assert!(
             fx.references("sc-frontend", true)
                 .bins

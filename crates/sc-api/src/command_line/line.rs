@@ -34,7 +34,7 @@ pub const BUILTINS: &[(&str, &str, &str)] = &[
     (
         "save",
         "save FILE",
-        "write the steps as a flow file for `sc run`",
+        "write the steps as a flow file for `siliconcraft run`",
     ),
     ("explain", "explain CODE", "explain a diagnostic code"),
     ("quit", "quit", "end the session"),
@@ -78,7 +78,7 @@ fn err<T>(msg: impl Into<String>) -> Result<T, LineError> {
     Err(LineError(msg.into()))
 }
 
-/// The options of `sc` that make no sense on a line: the shell owns the run.
+/// The options of `siliconcraft` that make no sense on a line: the shell owns the run.
 const GLOBAL: [&str; 5] = ["run_dir", "hermetic", "set", "sarif", "trace"];
 
 /// The first phase: an owned built-in action, or a selected ID and lexical arguments.
@@ -175,7 +175,7 @@ pub fn parse_registry_line(
     args: &[String],
     full_help: Option<&str>,
 ) -> Result<Line, LineError> {
-    let mut command_line = vec!["sc".to_owned()];
+    let mut command_line = vec!["siliconcraft".to_owned()];
     command_line.extend(id.split('.').map(str::to_owned));
     command_line.extend_from_slice(args);
     let matches = match root.clone().try_get_matches_from(command_line) {

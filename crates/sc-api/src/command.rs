@@ -30,10 +30,10 @@ pub enum Stability {
 /// How an example is run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExampleKind {
-    /// The arguments of one `sc` command line, after `sc`, for example
+    /// The arguments of one `siliconcraft` command line, after `siliconcraft`, for example
     /// `db stats`. `$HD` stands for the directory of the sky130 files (`SC_SKY130_HD`).
     Command(&'static str),
-    /// The body of a flow file (`[[step]]` tables), run with `sc run`. A design lives
+    /// The body of a flow file (`[[step]]` tables), run with `siliconcraft run`. A design lives
     /// in one process, so a command that needs a design is shown in a flow.
     Flow(&'static str),
 }
@@ -65,7 +65,7 @@ pub struct Example {
 }
 
 impl Example {
-    /// An example that is one command line (the arguments after `sc`).
+    /// An example that is one command line (the arguments after `siliconcraft`).
     #[must_use]
     pub const fn command(title: &'static str, args: &'static str) -> Self {
         Self {

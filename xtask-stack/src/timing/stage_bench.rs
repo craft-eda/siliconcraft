@@ -6,7 +6,7 @@
 //! - the judge: `OpenROAD` on the DEF with the platform RC and `estimate_parasitics -placement`
 //!   (the front judge's timer), and `OpenROAD` on the same DEF with our SPEF (`io.write_spef`),
 //!   so the delay calculation and the wire trees are split;
-//! - the timer of `sc` on the same DEF (`correlate`, the Steiner wire, the effective
+//! - the timer of `siliconcraft` on the same DEF (`correlate`, the Steiner wire, the effective
 //!   capacitance), and each caller's view of the same stage: `StageCalc` (the stage of the
 //!   repair and `rebuffer`) and the one-stage tree of `sc_buffer::tree::evaluate`.
 //!

@@ -1,7 +1,7 @@
 //! The technology kits of `bench corpus synth`: sky130 HD and ASAP7.
 //!
 //! A kit is the Liberty files, the compiled library built from all of them with the LEF files
-//! of the kit (`sc lib build`, one library in `out/designs/`), the `dont_use` list of
+//! of the kit (`siliconcraft lib build`, one library in `out/designs/`), the `dont_use` list of
 //! `bench/reference/synth.toml`, the result targets and the time unit of the Liberty files.
 
 use std::collections::BTreeMap;
@@ -843,7 +843,7 @@ pub(crate) fn entry(text: &str, name: &str) -> Result<KitEntry> {
         .with_context(|| format!("{CONFIG}: kit `{name}`"))
 }
 
-/// Builds the compiled libraries of `kit` with `sc` and returns its files.
+/// Builds the compiled libraries of `kit` with `siliconcraft` and returns its files.
 pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
     let text = std::fs::read_to_string(root.join(CONFIG)).with_context(|| CONFIG.to_owned())?;
     match kit {
@@ -984,7 +984,7 @@ fn reference(
     })
 }
 
-/// The `sc lib build` arguments of the wire RC of `kit`, for a library that joins the kit library:
+/// The `siliconcraft lib build` arguments of the wire RC of `kit`, for a library that joins the kit library:
 /// the libraries of a set have equal layers.
 pub(crate) fn rc_args(text: &str, kit: Kit) -> Result<Vec<String>> {
     let mut args = Vec::new();
@@ -1043,7 +1043,7 @@ pub(crate) fn tech_rc(text: &str, kit: Kit) -> Result<sc_libbuild::TechRc> {
     Ok(rc)
 }
 
-/// `sc lib build` of the Liberty files of a kit (the first as `--liberty`, the others as
+/// `siliconcraft lib build` of the Liberty files of a kit (the first as `--liberty`, the others as
 /// `--extra-liberty`, one library) with its LEF files into `out/designs/<name>.sclib`.
 fn build_kit(
     root: &Path,
@@ -1108,7 +1108,7 @@ mod tests {
     }
 
     /// The in-process builds (the stub views and the I/O cells of rtl-bench) get the same wire
-    /// RC as the `sc lib build` of the kit library: every via row, and the layer rows on ASAP7.
+    /// RC as the `siliconcraft lib build` of the kit library: every via row, and the layer rows on ASAP7.
     #[test]
     fn an_in_process_build_gets_the_wire_rc_of_the_kit_library() {
         let text = std::fs::read_to_string(crate::workspace_root().join(CONFIG)).unwrap();

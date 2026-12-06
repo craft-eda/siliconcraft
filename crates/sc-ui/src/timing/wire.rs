@@ -1,4 +1,4 @@
-//! The wire types of the timing answers of `sc serve` and the calls that fetch them. The state is
+//! The wire types of the timing answers of `siliconcraft serve` and the calls that fetch them. The state is
 //! the timing route of the lifecycle; the figures and the paths are what the commands
 //! `timing.summary` and `timing.paths` answer on the command route, read into the types the panels
 //! use. Blocking: they run on the job threads of the session, never on the UI thread.

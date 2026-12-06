@@ -949,7 +949,7 @@ impl Connected {
 pub struct OpenForm {
     /// 0 local, 1 remote, 2 socket.
     pub mode: usize,
-    /// The `sc` program (local).
+    /// The `siliconcraft` program (local).
     pub sc: String,
     /// The checkpoint.
     pub checkpoint: String,
@@ -961,7 +961,7 @@ pub struct OpenForm {
     pub run_dir: String,
     /// Start the server on the host.
     pub start_remote: bool,
-    /// The `sc` program on the host.
+    /// The `siliconcraft` program on the host.
     pub remote_sc: String,
     /// The session directory on the host.
     pub remote_work: String,
@@ -979,14 +979,14 @@ impl Default for OpenForm {
             host: String::new(),
             run_dir: String::new(),
             start_remote: false,
-            remote_sc: "sc".into(),
+            remote_sc: "siliconcraft".into(),
             remote_work: String::new(),
             socket: String::new(),
         }
     }
 }
 
-/// The `sc` next to this program, or the one on the path.
+/// The `siliconcraft` next to this program, or the one on the path.
 #[must_use]
 pub fn default_sc() -> PathBuf {
     if let Some(p) = std::env::var_os("SC_BIN") {
@@ -994,9 +994,9 @@ pub fn default_sc() -> PathBuf {
     }
     std::env::current_exe()
         .ok()
-        .and_then(|e| e.parent().map(|d| d.join("sc")))
+        .and_then(|e| e.parent().map(|d| d.join("siliconcraft")))
         .filter(|p| p.exists())
-        .unwrap_or_else(|| PathBuf::from("sc"))
+        .unwrap_or_else(|| PathBuf::from("siliconcraft"))
 }
 
 impl OpenForm {

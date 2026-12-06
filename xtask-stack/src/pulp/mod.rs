@@ -106,7 +106,7 @@ pub enum Action {
         #[arg(long, conflicts_with = "corpus")]
         all_corpora: bool,
     },
-    /// Elaborate the variants of the manifest and write a result file (tracking only). `sc`
+    /// Elaborate the variants of the manifest and write a result file (tracking only). `siliconcraft`
     /// runs `read` and `elaborate` with the pinned slang worker (`nix develop
     /// .#synth`); `yosys` runs the package's own `make elaborate` with `SC_YOSYS` (`nix develop
     /// .#ref`) in a writable copy of the package under `out/corpus/`.
@@ -151,7 +151,7 @@ pub enum Action {
     },
     /// Take the variants through our synthesis flow with the sky130 HD library (`lib.load`,
     /// `read`, `elaborate`, `lower`, `dce`, `logic_opt`, `clock_gating`, `map`,
-    /// `ties`, `synth.check`, `io.write_verilog`), one `sc run` per step, and
+    /// `ties`, `synth.check`, `io.write_verilog`), one `siliconcraft run` per step, and
     /// write a result file (tracking only). Needs `nix develop .#synth`.
     Synth {
         /// The corpus. With `rtl-bench` the libraries and macro views come from its manifest as
@@ -221,7 +221,7 @@ pub enum Action {
         /// placement), `off` neither (the baseline of the cost of the copies).
         #[arg(long, value_enum, default_value_t = synth::DEFAULT_BUFFERING)]
         buffering: synth::Buffering,
-        /// `run.threads` of every `sc run` of the flow. Default: the physical cores of the host
+        /// `run.threads` of every `siliconcraft run` of the flow. Default: the physical cores of the host
         /// (the distinct core ids of `/sys/devices/system/cpu`; the logical count when the
         /// topology cannot be read). The sweep file records it. A `--set run.threads=N` is
         /// refused: use this option.
@@ -568,7 +568,7 @@ pub enum Action {
         #[arg(long)]
         lef: Vec<PathBuf>,
     },
-    /// Profiles one variant with Tracy: the steps of `synth` up to `--to`, each with the `sc`
+    /// Profiles one variant with Tracy: the steps of `synth` up to `--to`, each with the `siliconcraft`
     /// built with the `tracy` feature (in `target/tracy`) and a `tracy-capture` of the
     /// 0.14.1 tools (`SC_TRACY_TOOLS`, `nix develop .#synth`). Writes `<step>.tracy`, the CSV
     /// exports and the logs to the folder it prints, and prints the top zones by total and by

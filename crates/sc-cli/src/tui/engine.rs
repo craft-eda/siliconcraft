@@ -1,7 +1,7 @@
-//! The state of an interactive `sc run` and the execution of one line. No terminal code.
+//! The state of an interactive `siliconcraft run` and the execution of one line. No terminal code.
 //!
 //! The session is a run like any other: [`Engine::open`] claims the run directory and opens
-//! its sinks with `open_execution_live`, runs the flow of `sc run -i FLOW` if there is one,
+//! its sinks with `open_execution_live`, runs the flow of `siliconcraft run -i FLOW` if there is one,
 //! and every typed line that runs a registry command becomes one step of the run's flow
 //! (`s1`, `s2`, ...), run alone with `--from` and `--to` set to it through the same session,
 //! checks, hashes and sinks. So a typed line is in `events.jsonl` and its checkpoint is in the
@@ -75,7 +75,7 @@ pub(crate) struct Engine {
     run: Option<OpenRun>,
     /// The run directory, if the run has one, for `config.lock`.
     root: Option<PathBuf>,
-    /// The knobs table of the flow given to `sc run -i`.
+    /// The knobs table of the flow given to `siliconcraft run -i`.
     flow_knobs: toml::Table,
     /// The steps of the session in run order.
     steps: Vec<Entry>,
@@ -435,7 +435,7 @@ impl Engine {
                     out.diag(Diagnostic::new(
                         SAVE_HERMETIC,
                         format!(
-                            "`{file}` holds no hermetic mode; run it with `sc run --hermetic` \
+                            "`{file}` holds no hermetic mode; run it with `siliconcraft run --hermetic` \
                              to check it the same way"
                         ),
                     ));
@@ -1005,7 +1005,7 @@ mod tests {
             build(),
             Ok(Workers::default()),
             false,
-            ["sc", "--run-dir", &run_dir, "run", &file]
+            ["siliconcraft", "--run-dir", &run_dir, "run", &file]
                 .map(Into::into)
                 .into(),
             Box::new(o.clone()),
@@ -1154,7 +1154,7 @@ mod tests {
             build(),
             Ok(Workers::default()),
             false,
-            ["sc", "--run-dir", &run_dir, "run", &file]
+            ["siliconcraft", "--run-dir", &run_dir, "run", &file]
                 .map(Into::into)
                 .into(),
             Box::new(o.clone()),
@@ -1239,7 +1239,7 @@ mod tests {
         assert!(out.contains("legalize"), "{out}");
         let (out, _) = r.run("help knob");
         assert!(out.contains("run.seed"), "{out}");
-        // A knob is not a topic without `knob`, as in `sc help`.
+        // A knob is not a topic without `knob`, as in `siliconcraft help`.
         let (_, err) = r.run("help run.seed");
         assert!(err.contains("APP0414"), "{err}");
         let (_, err) = r.run("help knob no.such");

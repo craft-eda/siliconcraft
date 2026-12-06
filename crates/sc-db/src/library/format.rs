@@ -145,7 +145,7 @@ pub const CODES: &[CodeInfo] = &[
         summary: ".sclib library layout differs from this tool",
         explanation: "The body matches its hash, so the file is intact, but it does not decode \
                       as the library layout this tool reads: a tool with another layout wrote \
-                      it. Rebuild the library with `sc lib build`. Severity: error.",
+                      it. Rebuild the library with `siliconcraft lib build`. Severity: error.",
     },
 ];
 
@@ -182,7 +182,7 @@ pub enum LibraryError {
     /// The body matches its hash but does not decode as this tool's library layout.
     #[error(
         "the library layout of this file differs from the one this sc reads; rebuild it with \
-         `sc lib build`"
+         `siliconcraft lib build`"
     )]
     Layout,
     /// The body is not the canonical encoding of the library it holds.
@@ -2006,7 +2006,7 @@ mod tests {
         assert_eq!(
             e.to_string(),
             "the library layout of this file differs from the one this sc reads; rebuild it \
-             with `sc lib build`"
+             with `siliconcraft lib build`"
         );
     }
 

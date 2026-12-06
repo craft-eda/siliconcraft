@@ -1,4 +1,4 @@
-//! The JSON client of `sc serve`: status, inspection and control. Blocking; it runs on worker
+//! The JSON client of `siliconcraft serve`: status, inspection and control. Blocking; it runs on worker
 //! threads, never on the UI thread.
 
 use std::path::Path;

@@ -51,7 +51,7 @@ pub enum Suite {
         /// `SC_ISPD2005_SCRIPTS` (run inside `nix develop .#bench`).
         #[arg(long, value_name = "BENCHMARK", conflicts_with_all = ["load", "only"])]
         contest_check: Option<String>,
-        /// Run the placement flow `bench/flows/ispd2005.toml` with the release `sc` binary on these
+        /// Run the placement flow `bench/flows/ispd2005.toml` with the release `siliconcraft` binary on these
         /// benchmarks (all when none is named), then `hpwl.pl` and `legal2.pl` on the written
         /// `.pl`. Prints the HPWL (the script and ours), its ratio to the reference table, the
         /// legality, the global placement iterations, overflow, backtracks and work units, and
@@ -62,7 +62,7 @@ pub enum Suite {
         place: Option<Vec<String>>,
         /// Run the determinism gate on this benchmark: the placement flow at 1 and 16 threads and
         /// resumed from each step that stores a checkpoint, with equal checkpoint hashes per step
-        /// and the same written `.pl`. Builds the release `sc`.
+        /// and the same written `.pl`. Builds the release `siliconcraft`.
         #[arg(long, value_name = "BENCHMARK", conflicts_with_all = ["load", "only", "contest_check", "place", "place_sweep"])]
         place_determinism: Option<String>,
         /// Measure the `place.dp` defaults: the flow up to legalisation on these benchmarks (all
@@ -105,7 +105,7 @@ pub enum Suite {
     /// sky130 design twice and reports cell count and area. The netlists must be identical.
     /// Needs `SC_YOSYS` (run inside `nix develop .#ref`). With `--design` it instead synthesises
     /// the pinned gate-level designs (`ibex-small`, `cdc-fifo-gray`) into `out/designs/<name>/`,
-    /// checks sequential equivalence and reports the timing of `OpenSTA` and of `sc`.
+    /// checks sequential equivalence and reports the timing of `OpenSTA` and of `siliconcraft`.
     RefSynth {
         /// A pinned design of `bench/reference/synth.toml`; repeatable.
         #[arg(long = "design", value_name = "NAME")]
@@ -166,7 +166,7 @@ pub enum Suite {
     /// requires every capacitance, resistor and connection to come back equal. Needs
     /// `SC_OPENSTA` (run inside `nix develop .#ref`).
     SpefRoundtrip,
-    /// `OpenROAD` places and routes a small generated sky130 netlist; `sc` reads the routed
+    /// `OpenROAD` places and routes a small generated sky130 netlist; `siliconcraft` reads the routed
     /// DEF, writes it, reads it back and requires equal content, a fixed point and the same
     /// `NETS` section as `OpenROAD` wrote. Needs `SC_OPENROAD` (run inside `nix develop .#ref`).
     DefRoundtrip {
@@ -225,7 +225,7 @@ pub enum Suite {
         #[arg(long)]
         route: bool,
     },
-    /// Score placed DEFs with `sc`: wirelength, setup timing and design rule violations with
+    /// Score placed DEFs with `siliconcraft`: wirelength, setup timing and design rule violations with
     /// ideal clocks and the placement wire estimate of the timer, cells, buffers and area, and
     /// the time and peak memory of the scoring. Writes one result row per placement.
     /// `--check-openroad` makes `OpenROAD` score the same DEFs and fails beyond the tolerance
@@ -246,7 +246,7 @@ pub enum Suite {
         /// The result file. Default: `target/bench/place-eval/<UTC time>-place-eval-<kit>.json`.
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
-        /// `run.threads` of `sc`. Default: the physical cores of the host.
+        /// `run.threads` of `siliconcraft`. Default: the physical cores of the host.
         #[arg(long, value_name = "N")]
         threads: Option<u32>,
         /// Wall time limit of each scoring run, in seconds. Default 1800.
@@ -298,7 +298,7 @@ pub enum Suite {
         /// The result file. Default: `target/bench/route-eval/<UTC time>-route-eval-<kit>.json`.
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
-        /// `run.threads` of `sc`. Default: the physical cores of the host.
+        /// `run.threads` of `siliconcraft`. Default: the physical cores of the host.
         #[arg(long, value_name = "N")]
         threads: Option<u32>,
         /// Wall time limit of each run, in seconds. Default 1800.
@@ -307,7 +307,7 @@ pub enum Suite {
         /// Memory cap of each run, in GiB. Default 16.
         #[arg(long, value_name = "GIB")]
         mem_cap_gib: Option<u64>,
-        /// A knob for `sc`, `NAME=VALUE`; repeatable.
+        /// A knob for `siliconcraft`, `NAME=VALUE`; repeatable.
         #[arg(long, value_name = "NAME=VALUE")]
         set: Vec<String>,
         /// Run our router only.
@@ -340,13 +340,13 @@ pub enum Suite {
         /// The technology kit of the placements.
         #[arg(long, value_enum)]
         kit: crate::pulp::kit::Kit,
-        /// `run.threads` of `sc` and the thread count of `OpenROAD`.
+        /// `run.threads` of `siliconcraft` and the thread count of `OpenROAD`.
         #[arg(long, value_name = "N")]
         threads: u32,
-        /// Further thread counts of `sc`, whose DEF must be the same; repeatable.
+        /// Further thread counts of `siliconcraft`, whose DEF must be the same; repeatable.
         #[arg(long = "thread-count", value_name = "N")]
         thread_counts: Vec<u32>,
-        /// A knob for `sc`, `NAME=VALUE`; repeatable.
+        /// A knob for `siliconcraft`, `NAME=VALUE`; repeatable.
         #[arg(long, value_name = "NAME=VALUE")]
         set: Vec<String>,
         /// Run our router only.
@@ -410,8 +410,8 @@ pub enum Suite {
         /// libraries are built with `--sc` into `out/designs/`.
         #[arg(long = "sclib", value_name = "FILE")]
         sclibs: Vec<PathBuf>,
-        /// The `sc` binary that builds the libraries when no `--sclib` is given. Default:
-        /// `target/release/sc`.
+        /// The `siliconcraft` binary that builds the libraries when no `--sclib` is given. Default:
+        /// `target/release/siliconcraft`.
         #[arg(long, value_name = "FILE")]
         sc: Option<PathBuf>,
         /// The sample size.
@@ -634,10 +634,10 @@ pub enum Suite {
     /// `OpenROAD` routes a small generated ASAP7 netlist and replaces the committed fixture
     /// `bench/reference/routed-def/asap7-routed.def`. Needs `nix develop .#ref`.
     DrcAsap7Fixture,
-    /// Our clock tree against the reference tool's on the same pre-CTS placed DEFs: `sc` runs
+    /// Our clock tree against the reference tool's on the same pre-CTS placed DEFs: `siliconcraft` runs
     /// `cts.check` and `cts.build`, `OpenROAD` runs its clock tree synthesis with the same
     /// buffers (sky130) or the buffers it infers (ASAP7, as the pinned flow scripts); `OpenSTA` inside `OpenROAD` times both trees in propagated mode (latency, global
-    /// and pair skew, worst slacks), `sc` adopts both (buffers, area, clock wire), both check
+    /// and pair skew, worst slacks), `siliconcraft` adopts both (buffers, area, clock wire), both check
     /// the placement, and each run is measured (wall, CPU, peak memory). Writes one row per
     /// placement (needs `nix develop .#ref`).
     CtsCompare {
@@ -653,7 +653,7 @@ pub enum Suite {
         /// The result file. Default: `target/bench/cts-compare/<UTC time>-cts-compare-<kit>.json`.
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
-        /// `run.threads` of `sc` and the threads of `OpenROAD`. Default: the physical cores.
+        /// `run.threads` of `siliconcraft` and the threads of `OpenROAD`. Default: the physical cores.
         #[arg(long, value_name = "N")]
         threads: Option<u32>,
         /// Wall time limit of each run, in seconds. Default 1800.
@@ -692,7 +692,7 @@ pub enum Suite {
         /// The technology kit (the clock tree data of `bench/reference/synth.toml`).
         #[arg(long, value_enum, default_value = "sky130")]
         kit: crate::pulp::kit::Kit,
-        /// `run.threads` of `sc`. Default: the physical cores.
+        /// `run.threads` of `siliconcraft`. Default: the physical cores.
         #[arg(long, value_name = "N")]
         threads: Option<u32>,
         /// A knob (`NAME=VALUE`) after those of the kit; repeatable.
@@ -714,7 +714,7 @@ pub enum Suite {
         #[arg(long, value_name = "GIB")]
         mem_cap_gib: Option<u64>,
     },
-    /// The timing correlation of the pinned designs (the M1a gate): `sc` places each design
+    /// The timing correlation of the pinned designs (the M1a gate): `siliconcraft` places each design
     /// and writes its SPEF; `OpenSTA` times our Verilog before placement and with our SPEF, and
     /// `OpenROAD` estimates its own parasitics from the placed DEF. Prints the endpoint slack
     /// agreement before placement, Spearman's rho and the median error after placement, and
@@ -725,13 +725,13 @@ pub enum Suite {
         /// A pinned design of `bench/designs.toml`; repeatable. All when none is given.
         #[arg(long = "design", value_name = "NAME")]
         designs: Vec<String>,
-        /// A knob for every step of `sc` (`sc run --set`); repeatable. With a knob set
+        /// A knob for every step of `siliconcraft` (`siliconcraft run --set`); repeatable. With a knob set
         /// the numbers are printed and the limits are not checked.
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
         /// A corner of the sky130 library (`corners` of `library.sky130_hd` in
         /// `bench/reference/synth.toml`, for example `ss` or `ff`); repeatable. With corners
-        /// `sc` declares one scenario per corner and `OpenSTA` reads each corner library; the
+        /// `siliconcraft` declares one scenario per corner and `OpenSTA` reads each corner library; the
         /// setup and hold slacks before placement are checked per corner against the limits
         /// of `bench/reference/timing.toml`.
         #[arg(long = "corner", value_name = "NAME")]
@@ -743,8 +743,8 @@ pub enum Suite {
         #[arg(long, value_enum, default_value = "estimated")]
         parasitics: ParasiticsKind,
         /// Correlate the power instead of the timing: the routed reference run of
-        /// `ibex.minimal` (the one of `--parasitics extracted`) with `power.report` of `sc`
-        /// against `report_power` of `OpenSTA`, both with the input defaults of `sc` and the
+        /// `ibex.minimal` (the one of `--parasitics extracted`) with `power.report` of `siliconcraft`
+        /// against `report_power` of `OpenSTA`, both with the input defaults of `siliconcraft` and the
         /// test enable of the clock gates at 0; the relative difference of the leakage,
         /// internal and switching power of each group and of the total against the limits of
         /// `bench/reference/timing.toml`. One corner (`tt`).
@@ -752,7 +752,7 @@ pub enum Suite {
         power: bool,
         /// With `--power`: also simulate the netlist with random inputs (`iverilog` and the
         /// functional cell models, zero delay; needs `nix develop .#ref`) and compare the
-        /// counted activity of every net with the propagated activity of `sc` and of
+        /// counted activity of every net with the propagated activity of `siliconcraft` and of
         /// `OpenSTA`, per class of nets, and the power recomputed with the simulated activity
         /// against the propagated one.
         #[arg(long)]
@@ -792,7 +792,7 @@ pub enum Suite {
         /// `bench/results/timing-predict/`. Needs `nix develop .#ref`.
         #[arg(long, conflicts_with_all = ["stages", "power", "simulate", "rtl_trace", "set", "corners", "parasitics"])]
         predict: bool,
-        /// The timer of `sc` against the judge on the final netlist of one `bench corpus pnr
+        /// The timer of `siliconcraft` against the judge on the final netlist of one `bench corpus pnr
         /// --front-at` run (`src/timing/placed.rs`): `DIR` is its folder
         /// (`<sweep>/<variant>/front-at-<ps>`). The checkpoint of `front_grt` is read by
         /// `timing.report` (`correlate`, Steiner wires, the kit RC of the run) and `OpenROAD`

@@ -45,7 +45,7 @@ pub(crate) struct Options {
     pub threads: u32,
     /// Further thread counts of our side, for the digest.
     pub thread_counts: Vec<u32>,
-    /// `NAME=VALUE` knobs for `sc`.
+    /// `NAME=VALUE` knobs for `siliconcraft`.
     pub sets: Vec<String>,
     /// Skip `OpenROAD`.
     pub ours_only: bool,

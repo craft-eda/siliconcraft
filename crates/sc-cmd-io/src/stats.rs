@@ -54,7 +54,7 @@ impl Command<Ctx> for StatsCmd {
         .with_description(
             "Counts the live modules, instances, nets and pins of the design and gives the step epoch of the latest snapshot. Deleted rows are not counted.\n\n\
             Use it to check what a read or a transformation did. It reads the design and changes nothing.\n\n\
-            A single `sc db stats` starts with an empty design and prints zeros. Run it as a step of a flow to count a design that earlier steps built.",
+            A single `siliconcraft db stats` starts with an empty design and prints zeros. Run it as a step of a flow to count a design that earlier steps built.",
         )
         .with_examples(const { &[
             Example::flow(

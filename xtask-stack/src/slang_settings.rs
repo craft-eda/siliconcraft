@@ -543,7 +543,7 @@ mod tests {
         default_nix: &str,
     ) -> Result<(), String> {
         // The build fails when `astjson.o` has an undefined symbol of the worker (namespace
-        // `sc`): this is the check that a macro or a helper cannot get around.
+        // `siliconcraft`): this is the check that a macro or a helper cannot get around.
         for part in [
             "nm -C --undefined-only astjson.o",
             "grep -E ' sc::'",

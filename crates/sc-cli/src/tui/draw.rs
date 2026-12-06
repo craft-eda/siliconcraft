@@ -242,7 +242,7 @@ pub fn history_lines_with(
             threads,
         } => vec![Line::styled(
             format!(
-                "sc {} \u{b7} {} \u{b7} {threads} threads",
+                "siliconcraft {} \u{b7} {} \u{b7} {threads} threads",
                 clean(build),
                 clean(run_dir)
             ),
@@ -786,7 +786,10 @@ mod tests {
             },
             80,
         );
-        assert_eq!(row_text(&header[0]), "sc b1 \u{b7} /r \u{b7} 4 threads");
+        assert_eq!(
+            row_text(&header[0]),
+            "siliconcraft b1 \u{b7} /r \u{b7} 4 threads"
+        );
         let typed = history_lines(&HistoryItem::Typed("db.stats".into()), 80);
         assert_eq!(row_text(&typed[0]), "\u{203a} db.stats");
     }

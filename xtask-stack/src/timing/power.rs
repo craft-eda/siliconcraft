@@ -1,18 +1,18 @@
-//! The power correlation (`bench timing-correlate --power`): the power of `sc` on the routed
+//! The power correlation (`bench timing-correlate --power`): the power of `siliconcraft` on the routed
 //! reference run of `ibex.minimal` against `report_power` of `OpenSTA` on the same netlist and
 //! constraints.
 //!
-//! `sc` runs `bench/flows/timing-correlate-extracted.toml` with two more steps written here. It
+//! `siliconcraft` runs `bench/flows/timing-correlate-extracted.toml` with two more steps written here. It
 //! reads the netlist and the routed DEF, stores its extracted networks (`route.extract`,
 //! `timing.wire = none`) and runs `power.report` three times, and `OpenSTA` reads the same
 //! netlist and constraints with our SPEF and reports the same three runs:
 //!
-//! - **uniform** (gate): every net takes one density and one duty, with no propagation. `sc`
+//! - **uniform** (gate): every net takes one density and one duty, with no propagation. `siliconcraft`
 //!   takes the `uniform` argument of `power.report`, `OpenSTA` `set_power_activity -global`.
 //!   This checks the power of the cells (library tables, slews, loads, conditions, groups)
 //!   alone.
 //! - **registers** (gate): the output of every flop takes one density and one duty, the inputs
-//!   take the input defaults and the rest is propagated. `sc` gives the nets in `activity`,
+//!   take the input defaults and the rest is propagated. `siliconcraft` gives the nets in `activity`,
 //!   `OpenSTA` `set_power_activity -pins`. This adds the propagation through the combinational
 //!   cells.
 //! - **default** (report only): the input defaults of both tools, everything propagated. This is
@@ -23,7 +23,7 @@
 //! The groups are the five of `OpenSTA`: `Sequential`, `Combinational`, `Clock`, `Macro` and
 //! `Pad`; the power of each is leakage, internal and switching. The test enable of the clock
 //! gate is named in one place, the constraints of the reference run
-//! (`set_case_analysis 0`), which `sc` reads as a constant; `OpenSTA` ignores the test pin in its
+//! (`set_case_analysis 0`), which `siliconcraft` reads as a constant; `OpenSTA` ignores the test pin in its
 //! clock gate rule.
 //!
 //! The limits (`[[power]]` of `bench/reference/timing.toml`) are on the relative difference
@@ -67,7 +67,7 @@ const REGISTER_RULE_TSV: &str = "out/register_rule.tsv";
 /// How far a register output may be from its own tool's rule, as a ratio.
 const RULE_TOLERANCE: f64 = 0.05;
 
-/// The groups: the key of the metrics of `sc` and of the limits, and the row `OpenSTA` prints,
+/// The groups: the key of the metrics of `siliconcraft` and of the limits, and the row `OpenSTA` prints,
 /// in report order.
 pub(super) const GROUPS: [(&str, &str); 5] = [
     ("clock_network", "Clock"),
@@ -100,7 +100,7 @@ struct GroupLimits {
 struct RunLimits {
     /// The total power, at most.
     total_rel: f64,
-    /// The uniform run only: the combinational switching of `sc` minus that of the reference
+    /// The uniform run only: the combinational switching of `siliconcraft` minus that of the reference
     /// tool without its tie cells, relative to the reference tool, at most.
     #[serde(default)]
     tie_rest_rel: Option<f64>,
@@ -132,7 +132,7 @@ struct LimitsFile {
     power: Vec<Limits>,
 }
 
-/// The power of `sc` by group (`total` too): internal, switching, leakage and total in nW, in
+/// The power of `siliconcraft` by group (`total` too): internal, switching, leakage and total in nW, in
 /// the order of the rows of `OpenSTA`, from the `n`-th `power.report` of the run (0 is the
 /// default run).
 fn ours(work: &Path, n: usize) -> Result<BTreeMap<String, [f64; 4]>> {
@@ -248,14 +248,14 @@ fn check(diff: &[(String, String, f64)], l: &RunLimits) -> Vec<String> {
 /// The activity of one net: density in toggles per ns, probability.
 type Act = (f64, f64);
 
-/// The nets of a `nets_out` file of `sc`: activity and source by net name.
+/// The nets of a `nets_out` file of `siliconcraft`: activity and source by net name.
 #[derive(Debug, Default)]
 pub(super) struct Nets {
     pub(super) acts: BTreeMap<String, Act>,
     pub(super) source: BTreeMap<String, String>,
 }
 
-/// Reads a `nets_out` file of `sc`.
+/// Reads a `nets_out` file of `siliconcraft`.
 pub(super) fn read_nets(path: &Path) -> Result<Nets> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
@@ -923,12 +923,12 @@ struct Acc {
     low_sta: f64,
 }
 
-/// How the densities of the nets that `sc` propagated differ from the reference tool's, in the
+/// How the densities of the nets that `siliconcraft` propagated differ from the reference tool's, in the
 /// registers run (the registers are fixed, so the difference comes from the propagation
 /// through the cells). The reference tool limits the density of a net to one over the average
 /// of the minimum rise and fall slew at its driver (`Power.cc`, 740 to 744), and gives the
 /// output of a tie cell the input default, so the nets are split into four sets, in this
-/// order: the constants of `sc` (source `constant`), the nets at the cap, the nets in the fan-out
+/// order: the constants of `siliconcraft` (source `constant`), the nets at the cap, the nets in the fan-out
 /// of a net at the cap (through the cells and the next-state functions), and the rest.
 #[allow(
     clippy::too_many_lines,

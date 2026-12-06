@@ -1814,7 +1814,7 @@ mod tests {
         full.textures_delta.clear();
     }
 
-    // The files of `testdata/` are replies of `cts.report` of a served view (`sc serve <checkpoint>
+    // The files of `testdata/` are replies of `cts.report` of a served view (`siliconcraft serve <checkpoint>
     // --run <dir> --set timing.clocks=propagated`, release build of this branch), the network of
     // the clock (`tree` = the root tree, `network: true`), made on 2026-11-12 from the checkpoints
     // `ibex-cts-main.sckpt` (1 969 sinks, 328 buffers, one gate) and `cva6-cts-main.sckpt`

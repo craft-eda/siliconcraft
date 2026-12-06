@@ -1,7 +1,7 @@
 //! `cargo xtask view-bench`: the viewer gate of the tile pyramid design (`bench/view.toml`).
 //!
-//! For each design it builds the pyramid (`sc tiles build`: G1 time and peak memory, G2 size,
-//! G6 tile bytes), serves the checkpoint (`sc serve`) and replays the route of `tile-route` over
+//! For each design it builds the pyramid (`siliconcraft tiles build`: G1 time and peak memory, G2 size,
+//! G6 tile bytes), serves the checkpoint (`siliconcraft serve`) and replays the route of `tile-route` over
 //! an injected link (G3 first picture, G5 pans and zooms). Thresholds are data in
 //! `bench/view.toml`; a gate that is missed fails the command with the design, the gate, the
 //! value and the limit. G4 (cached frame time) needs a GPU and is the workstation's.
@@ -33,7 +33,7 @@ pub struct Options {
     /// is given.
     #[arg(long = "design", value_name = "ID")]
     designs: Vec<String>,
-    /// The `sc` program. The release build of this workspace when not given.
+    /// The `siliconcraft` program. The release build of this workspace when not given.
     #[arg(long, value_name = "FILE")]
     sc: Option<PathBuf>,
     /// The `tile-route` program. Built from this workspace when not given.
@@ -62,12 +62,12 @@ pub struct Options {
 #[derive(Args, Debug)]
 pub struct ClientMode {
     /// Measure the tile viewer of the workstation instead of the gates: run the ignored
-    /// measurement of `sc-ui` against a running `sc serve` (`--run` or `--url`) and print its
+    /// measurement of `sc-ui` against a running `siliconcraft serve` (`--run` or `--url`) and print its
     /// JSON line per run (memory, frame time, the way back to a sharp view, the adapter). No
     /// design is built and no gate is checked.
     #[arg(long, conflicts_with_all = ["designs", "sc", "route_bin", "out", "all_groups", "strict"])]
     client: bool,
-    /// With `--client`: the run directory of `sc serve --run`, whose session socket is measured.
+    /// With `--client`: the run directory of `siliconcraft serve --run`, whose session socket is measured.
     #[arg(long = "run", value_name = "DIR", requires = "client")]
     run_dir: Option<PathBuf>,
     /// With `--client`: the address of the server instead (`http://host:port` or `unix:/path`).
@@ -114,7 +114,7 @@ struct Route {
     conns: u32,
     screen: String,
     timeout_s: u64,
-    /// How long `sc serve` may take to print its ready line (load and pyramid build).
+    /// How long `siliconcraft serve` may take to print its ready line (load and pyramid build).
     ready_timeout_s: u64,
 }
 
@@ -639,7 +639,11 @@ fn measure(
             .args(["--threads", &threads.to_string(), "--color", "never"]),
     )?;
     if !built.status.success() {
-        bail!("{}: `sc tiles build` failed:\n{}", d.id, text(&built));
+        bail!(
+            "{}: `siliconcraft tiles build` failed:\n{}",
+            d.id,
+            text(&built)
+        );
     }
     let report: Value = serde_json::from_slice(&built.stdout)
         .with_context(|| format!("{}: the build report is not JSON", d.id))?;
@@ -662,7 +666,7 @@ fn measure(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .context("cannot start `sc serve`")?;
+        .context("cannot start `siliconcraft serve`")?;
     let ready_s = d.ready_timeout_s.unwrap_or(cfg.route.ready_timeout_s);
     let routed = serve_and_route(
         &mut server,
@@ -711,7 +715,7 @@ fn stop(server: &mut std::process::Child) {
     let _ = server.wait();
 }
 
-/// Waits for the one JSON line of `sc serve`, then runs `tile-route` against its socket.
+/// Waits for the one JSON line of `siliconcraft serve`, then runs `tile-route` against its socket.
 fn serve_and_route(
     server: &mut std::process::Child,
     route_bin: &Path,

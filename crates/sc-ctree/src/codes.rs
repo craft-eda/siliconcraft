@@ -200,7 +200,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: IDEAL_CLOCKS,
         summary: "the clocks of a tree are ideal at its sinks",
-        explanation: "A clock of the tree is not propagated at its sinks (the constraints do not set it propagated and `timing.clocks` is not `propagated`), so the latency of its sinks is the latency of the constraints, the same for every sink, and the histogram of arrivals is left out. Set the clock propagated (`set_propagated_clock`, or `timing.clocks = propagated`; `sc serve --set timing.clocks=propagated` for a served view) to see the delays of the network. Severity: note.",
+        explanation: "A clock of the tree is not propagated at its sinks (the constraints do not set it propagated and `timing.clocks` is not `propagated`), so the latency of its sinks is the latency of the constraints, the same for every sink, and the histogram of arrivals is left out. Set the clock propagated (`set_propagated_clock`, or `timing.clocks = propagated`; `siliconcraft serve --set timing.clocks=propagated` for a served view) to see the delays of the network. Severity: note.",
     },
     CodeInfo {
         code: BAD_GROUP,

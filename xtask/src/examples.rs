@@ -16,7 +16,7 @@
 //!
 //! Pages run in sidebar order (`sidebar.order`, then file name) in the same folder `out/`. That
 //! folder belongs to one run: it is the `out/` of a private working directory
-//! (`target/xtask-work/<name>-<pid>/`, see [`Work`]) that holds a link to `target/debug/sc`, so
+//! (`target/xtask-work/<name>-<pid>/`, see [`Work`]) that holds a link to `target/debug/siliconcraft`, so
 //! two runs in one checkout, or a clean of the checkout's own `out/`, cannot remove the files
 //! of this run. Absolute paths in the output show as `<root>`. A page that uses files of another says so in its front
 //! matter with `requires: <page>`; that page must come earlier, and `--only <page>` runs the
@@ -24,7 +24,7 @@
 //!
 //! Accident guard. This is not a security boundary; the pages are trusted, reviewed code. It
 //! only stops a typo from running something else. Every logical line (a line with its `\`
-//! continuations joined) of a `run` block must start with `target/debug/sc `, `mkdir -p out`,
+//! continuations joined) of a `run` block must start with `target/debug/siliconcraft `, `mkdir -p out`,
 //! `ls out`, or `NAME=$VAR` with `VAR` in [`VARS`]. The characters `;` `|` `&&`, a backtick
 //! and `$(` are rejected, and a redirection may only name `out/...` (or be `2>&1`). A block
 //! that runs longer than [`TIMEOUT`] is killed and fails.
@@ -37,11 +37,11 @@
 //! - The value of `"input_hash"` becomes `"<hash>"`: it covers the tool build id, which
 //!   changes with every commit.
 //!
-//! The build id of `sc` must be known (`cargo xtask` builds it with the commit); output with
+//! The build id of `siliconcraft` must be known (`cargo xtask` builds it with the commit); output with
 //! `note[APP0302]` fails the check instead of being filtered.
 //!
 //! The locale is `C`, so `ls` sorts the same everywhere. The check needs `SC_SKY130_HD` (set
-//! by `nix develop`) and builds `sc` first.
+//! by `nix develop`) and builds `siliconcraft` first.
 
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -328,14 +328,14 @@ pub fn guard(script: &str) -> Result<()> {
                 && name.chars().all(|c| c.is_ascii_uppercase() || c == '_')
                 && value.strip_prefix('$').is_some_and(|v| VARS.contains(&v))
         });
-        let start = line.starts_with("target/debug/sc ")
+        let start = line.starts_with("target/debug/siliconcraft ")
             || line == "mkdir -p out"
             || line == "ls out"
             || line.starts_with("ls out/")
             || line.starts_with("ls out ");
         if !(assign || start) {
             bail!(
-                "`{line}`: an example line must start with `target/debug/sc `, `mkdir -p out`, \
+                "`{line}`: an example line must start with `target/debug/siliconcraft `, `mkdir -p out`, \
                  `ls out` or NAME=$VAR with VAR one of {VARS:?}"
             );
         }
@@ -421,7 +421,7 @@ pub fn shown(output: &str) -> &str {
 }
 
 /// A private working directory of one run: `<root>/target/xtask-work/<name>-<pid>/`. It holds
-/// `out/` (made by the run), `target/debug/sc` (a link to the built binary) and links to the other entries of the checkout. [`Work::finish`]
+/// `out/` (made by the run), `target/debug/siliconcraft` (a link to the built binary) and links to the other entries of the checkout. [`Work::finish`]
 /// removes it after a good run; after a failed one it stays and its path is in the error.
 pub struct Work {
     dir: PathBuf,
@@ -438,9 +438,9 @@ impl Work {
         }
         let bin = dir.join("target").join("debug");
         std::fs::create_dir_all(&bin)?;
-        let built = root.join("target").join("debug").join("sc");
+        let built = root.join("target").join("debug").join("siliconcraft");
         if built.exists() {
-            std::os::unix::fs::symlink(built.canonicalize()?, bin.join("sc"))
+            std::os::unix::fs::symlink(built.canonicalize()?, bin.join("siliconcraft"))
                 .context("cannot link the built sc")?;
         }
         // The repository files the examples read (`crates/...`, `data/...`) are linked.
@@ -591,15 +591,15 @@ fn page(root: &Path, path: &Path, bless: bool) -> Result<(usize, Vec<String>)> {
 
 /// Checks the examples of the guide pages (all, or `only` and what it requires), or rewrites
 /// their output blocks with `bless`.
-/// The pages call `target/debug/sc`. When `CARGO_TARGET_DIR` puts the build elsewhere (the CI
+/// The pages call `target/debug/siliconcraft`. When `CARGO_TARGET_DIR` puts the build elsewhere (the CI
 /// runner keeps it outside the checkout), that path becomes a link to the built binary.
 pub fn link_binary(root: &Path) -> Result<()> {
     let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") else {
         return Ok(());
     };
-    let built = root.join(dir).join("debug").join("sc");
+    let built = root.join(dir).join("debug").join("siliconcraft");
     let bin_dir = root.join("target").join("debug");
-    let page = bin_dir.join("sc");
+    let page = bin_dir.join("siliconcraft");
     if built == page {
         return Ok(());
     }
@@ -744,10 +744,10 @@ mod tests {
 
     #[test]
     fn guard_accepts_the_example_shapes() {
-        guard("HD=$SC_SKY130_HD\ntarget/debug/sc lib build \\\n  --out out/hd.sclib 2>out/log")
+        guard("HD=$SC_SKY130_HD\ntarget/debug/siliconcraft lib build \\\n  --out out/hd.sclib 2>out/log")
             .unwrap();
         guard("mkdir -p out\n\nls out out/run1").unwrap();
-        guard("target/debug/sc run out/f.toml > out/x 2>&1").unwrap();
+        guard("target/debug/siliconcraft run out/f.toml > out/x 2>&1").unwrap();
     }
 
     #[test]
@@ -755,14 +755,14 @@ mod tests {
         let bad = [
             "echo hi",
             "rm -rf out",
-            "target/debug/sc a; echo",
-            "target/debug/sc a | cat",
-            "target/debug/sc a && b",
-            "target/debug/sc `x`",
-            "target/debug/sc $(x)",
-            "target/debug/sc a > /etc/x",
-            "target/debug/sc a >../x",
-            "target/debug/sc a < out/x",
+            "target/debug/siliconcraft a; echo",
+            "target/debug/siliconcraft a | cat",
+            "target/debug/siliconcraft a && b",
+            "target/debug/siliconcraft `x`",
+            "target/debug/siliconcraft $(x)",
+            "target/debug/siliconcraft a > /etc/x",
+            "target/debug/siliconcraft a >../x",
+            "target/debug/siliconcraft a < out/x",
             "X=$HOME",
             "x=$SC_SKY130_HD",
             "ls /",
@@ -990,7 +990,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let bin = root.path().join("target/debug");
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("sc"), "").unwrap();
+        std::fs::write(bin.join("siliconcraft"), "").unwrap();
         let a = Work::new(root.path(), "a").unwrap();
         let first = format!(
             "{SETUP}{}",
@@ -1012,7 +1012,7 @@ mod tests {
         let (_d2, p2) = fixture(&second);
         let (_, f) = page(a.dir(), &p2, false).unwrap();
         assert!(f.is_empty(), "the file of run a is gone: {f:?}");
-        assert!(a.dir().join("target/debug/sc").exists());
+        assert!(a.dir().join("target/debug/siliconcraft").exists());
         let dir = a.dir().to_path_buf();
         a.finish().unwrap();
         assert!(!dir.exists());

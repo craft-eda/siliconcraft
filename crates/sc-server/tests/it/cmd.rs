@@ -266,7 +266,7 @@ fn knob_sensitive() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// A knob given to the server (`sc serve --set`) reaches the timer and the commands of its view:
+/// A knob given to the server (`siliconcraft serve --set`) reaches the timer and the commands of its view:
 /// they answer what a session with the same knob answers, as JSON text, and the state of the
 /// timer names the knobs it was built with.
 #[test]

@@ -44,7 +44,7 @@ fn node_command(name: &str, prefix: &str, node: Node) -> Command {
     }
 }
 
-/// `sc run`: a flow file in batch, or the interactive session.
+/// `siliconcraft run`: a flow file in batch, or the interactive session.
 fn run_command() -> Command {
     let flow = Arg::new("flow")
         .value_name("FLOW")
@@ -56,7 +56,7 @@ fn run_command() -> Command {
         .about("Run a flow file, or work interactively")
         .long_about(
             "Run a flow file and exit with its status: with a terminal the run is drawn live, \
-             without one the result lines are printed as plain text. Without a flow, `sc run` \
+             without one the result lines are printed as plain text. Without a flow, `siliconcraft run` \
              starts an interactive session: each line is a registry command with its options, \
              run as the next step of the run's flow; `undo`, `redo` and `save FILE` are built \
              in. `-i FLOW` runs the flow and then stays at the prompt. Every mode writes a run \
@@ -112,15 +112,15 @@ fn run_command() -> Command {
     c
 }
 
-/// `sc help`, the full text of a command or a knob.
+/// `siliconcraft help`, the full text of a command or a knob.
 fn help_command() -> Command {
     Command::new("help")
         .about("Show the full help of a command or a knob")
         .long_about(
-            "Show the help of a command (`sc help place.legalize` or `sc help place legalize`), \
-             of a knob (`sc help knob place.global.max_iters`) or of a pass \
-             (`sc help pass clock_gate`). Without a topic it lists the commands; `sc help \
-             knob` lists the knobs and `sc help pass` the passes. The text is the same as `sc <command> \
+            "Show the help of a command (`siliconcraft help place.legalize` or `siliconcraft help place legalize`), \
+             of a knob (`siliconcraft help knob place.global.max_iters`) or of a pass \
+             (`siliconcraft help pass clock_gate`). Without a topic it lists the commands; `siliconcraft help \
+             knob` lists the knobs and `siliconcraft help pass` the passes. The text is the same as `siliconcraft <command> \
              --help` and the generated command reference.",
         )
         .arg(
@@ -131,7 +131,7 @@ fn help_command() -> Command {
         )
 }
 
-/// The `sc` command tree: the built-ins `run`, `help`, `explain`, `tiles` and (with the `tui`
+/// The `siliconcraft` command tree: the built-ins `run`, `help`, `explain`, `tiles` and (with the `tui`
 /// feature) `watch`, and one subcommand per registry command.
 #[must_use]
 #[allow(

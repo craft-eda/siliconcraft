@@ -1,4 +1,4 @@
-//! `sc serve` as a process: it prints where it serves, answers, and stops on SIGTERM.
+//! `siliconcraft serve` as a process: it prints where it serves, answers, and stops on SIGTERM.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -11,7 +11,7 @@ fn sc_serve_serves_a_checkpoint_and_stops_on_sigterm() {
     let dir = tempfile::tempdir().unwrap();
     let checkpoint = sc_server::testing::write_checkpoint(dir.path());
     let run = sc_server::testing::run_dir(dir.path(), "run");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sc"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
         .args(["serve", "--run"])
         .arg(&run)
         .arg(&checkpoint)
@@ -61,7 +61,7 @@ fn sc_serve_serves_a_checkpoint_and_stops_on_sigterm() {
             break s;
         }
         waited += 1;
-        assert!(waited < 200, "sc serve did not stop on SIGTERM");
+        assert!(waited < 200, "siliconcraft serve did not stop on SIGTERM");
         std::thread::sleep(Duration::from_millis(50));
     };
     assert_eq!(exit.code(), Some(0));
@@ -71,7 +71,7 @@ fn sc_serve_serves_a_checkpoint_and_stops_on_sigterm() {
     // A directory that others can write is refused with APP1401 and exit code 1.
     let open = sc_server::testing::run_dir(dir.path(), "open");
     std::fs::set_permissions(&open, std::os::unix::fs::PermissionsExt::from_mode(0o777)).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_sc"))
+    let out = Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
         .args(["serve", "--run"])
         .arg(&open)
         .arg(&checkpoint)
@@ -91,7 +91,7 @@ fn sc_serve_live_runs_a_registry_command_and_refuses_an_existing_work_directory(
     let checkpoint = sc_server::testing::write_checkpoint(dir.path());
     let run = sc_server::testing::run_dir(dir.path(), "run");
     let work = dir.path().join("work");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sc"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
         .args(["serve", "--live", "--run"])
         .arg(&run)
         .arg("--work")
@@ -151,7 +151,7 @@ fn sc_serve_live_runs_a_registry_command_and_refuses_an_existing_work_directory(
 
     // The work directory exists now: a second live server refuses it (APP0501) and exits 1.
     let run2 = sc_server::testing::run_dir(dir.path(), "run2");
-    let out = Command::new(env!("CARGO_BIN_EXE_sc"))
+    let out = Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
         .args(["serve", "--live", "--run"])
         .arg(&run2)
         .arg("--work")
@@ -165,7 +165,7 @@ fn sc_serve_live_runs_a_registry_command_and_refuses_an_existing_work_directory(
     assert_eq!(out.status.code(), Some(1), "{err}");
     // `--live` needs `--work` and the other way round (a usage error, exit code 2).
     for args in [vec!["--live"], vec!["--work", "x"]] {
-        let out = Command::new(env!("CARGO_BIN_EXE_sc"))
+        let out = Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
             .arg("serve")
             .arg("--run")
             .arg(&run2)
@@ -188,7 +188,7 @@ fn sc_serve_stops_when_its_standard_input_ends() {
     let dir = tempfile::tempdir().unwrap();
     let checkpoint = sc_server::testing::write_checkpoint(dir.path());
     let run = sc_server::testing::run_dir(dir.path(), "run");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sc"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
         .args(["serve", "--run"])
         .arg(&run)
         .arg(&checkpoint)
@@ -221,7 +221,7 @@ fn sc_serve_stops_when_its_standard_input_ends() {
         waited += 1;
         assert!(
             waited < 200,
-            "sc serve did not stop at the end of its input"
+            "siliconcraft serve did not stop at the end of its input"
         );
         std::thread::sleep(Duration::from_millis(50));
     };
@@ -234,7 +234,7 @@ fn without_the_flag_a_closed_input_does_not_stop_the_server() {
     let dir = tempfile::tempdir().unwrap();
     let checkpoint = sc_server::testing::write_checkpoint(dir.path());
     let run = sc_server::testing::run_dir(dir.path(), "run");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sc"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
         .args(["serve", "--run"])
         .arg(&run)
         .arg(&checkpoint)
@@ -265,7 +265,7 @@ fn sc_serve_live_says_how_many_commands_its_history_keeps() {
         let dir = tempfile::tempdir().unwrap();
         let checkpoint = sc_server::testing::write_checkpoint(dir.path());
         let run = sc_server::testing::run_dir(dir.path(), "run");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_sc"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
             .args(["serve", "--live", "--run"])
             .arg(&run)
             .arg("--work")
@@ -297,8 +297,8 @@ fn sc_serve_live_says_how_many_commands_its_history_keeps() {
     }
 }
 
-/// A knob of `sc serve --set` is checked as `sc run --set` checks it: an unknown one and a value
-/// that does not fit are errors at start, with the codes of `sc run`, and the server does not start.
+/// A knob of `siliconcraft serve --set` is checked as `siliconcraft run --set` checks it: an unknown one and a value
+/// that does not fit are errors at start, with the codes of `siliconcraft run`, and the server does not start.
 #[test]
 fn sc_serve_refuses_an_unknown_knob_and_a_bad_value_at_start() {
     let dir = tempfile::tempdir().unwrap();
@@ -311,7 +311,7 @@ fn sc_serve_refuses_an_unknown_knob_and_a_bad_value_at_start() {
     .enumerate()
     {
         let run = sc_server::testing::run_dir(dir.path(), &format!("refused{n}"));
-        let out = Command::new(env!("CARGO_BIN_EXE_sc"))
+        let out = Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
             .args(["serve", "--run"])
             .arg(&run)
             .arg(&checkpoint)
@@ -340,7 +340,7 @@ fn sc_serve_says_a_knob_that_nothing_of_the_view_reads() {
     let dir = tempfile::tempdir().unwrap();
     let checkpoint = sc_server::testing::write_checkpoint(dir.path());
     let run = sc_server::testing::run_dir(dir.path(), "run");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sc"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
         .args(["serve", "--run"])
         .arg(&run)
         .arg(&checkpoint)

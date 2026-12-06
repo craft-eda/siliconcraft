@@ -18,7 +18,7 @@
 //! each plain and after recipe B (`&fraig -x; &dc2` of the `yosys-abc` next to `SC_YOSYS`, run as
 //! a process on the AIGER file of the AIG, never linked); recipe B on the inlined AIG is a real
 //! flat optimisation. The nets and pins of the final netlist (flattened, read back with
-//! `io.read_verilog`) are the routing volume; the pins are the pin rows of the `sc` database,
+//! `io.read_verilog`) are the routing volume; the pins are the pin rows of the `siliconcraft` database,
 //! comparable only between the two sides of this tool.
 //!
 //! The flow is the one of `bench corpus pnr` (`pulp::pnr::run`), which gives it the
@@ -69,7 +69,7 @@ pub(crate) struct Limit {
 }
 
 /// `yosys-abc` on one AIG. Source of the three limits: the largest run of each class on
-/// `ibex.minimal` (printed as `seen` by every run) was abc 1.3 s and 36 MiB, `sc run` reading
+/// `ibex.minimal` (printed as `seen` by every run) was abc 1.3 s and 36 MiB, `siliconcraft run` reading
 /// the netlist 0.3 s and 63 MiB, Yosys on `aig.ys` 10.7 s and 187 MiB (Yosys 0.70, `--threads 8`,
 /// load about 100); the limits are about 100 times those times and 64 times those sizes
 /// (rounded), because `cv32e40p.default` has 1.5 times the logic and the recipe on its inlined
@@ -78,7 +78,7 @@ const ABC_LIMIT: Limit = Limit {
     timeout_s: 120,
     mem_gib: 4,
 };
-/// `sc run` that reads a netlist and flattens it. Source: as [`ABC_LIMIT`].
+/// `siliconcraft run` that reads a netlist and flattens it. Source: as [`ABC_LIMIT`].
 const READ_LIMIT: Limit = Limit {
     timeout_s: 60,
     mem_gib: 4,
@@ -418,7 +418,7 @@ pub(crate) struct Volume {
     pub pins: u64,
 }
 
-/// Reads `netlist` with `sc` (`lib.load`, `io.read_verilog`, `design.flatten`) in `dir` and counts
+/// Reads `netlist` with `siliconcraft` (`lib.load`, `io.read_verilog`, `design.flatten`) in `dir` and counts
 /// the live instances, nets and pins of the flat design.
 fn netlist_volume(
     runner: &Runner,
@@ -482,7 +482,7 @@ fn netlist_volume(
     })
 }
 
-/// The checkpoint file of `step` in the folder of one `sc run`.
+/// The checkpoint file of `step` in the folder of one `siliconcraft run`.
 fn find_checkpoint(run: &Path, step: &str) -> Option<PathBuf> {
     Some(run.join("checkpoints").join(format!("{step}.sckpt"))).filter(|p| p.is_file())
 }

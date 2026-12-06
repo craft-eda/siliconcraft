@@ -644,7 +644,7 @@ fn tail(lines: &Mutex<Vec<String>>) -> String {
     l.join("\n")
 }
 
-/// Starts `cmd` and waits for the first line of its output: the JSON of `sc serve` that names
+/// Starts `cmd` and waits for the first line of its output: the JSON of `siliconcraft serve` that names
 /// the socket. A process that ends first is an error with what it wrote to its error stream.
 fn start_server(
     cmd: &mut Command,
@@ -747,7 +747,7 @@ fn start_server(
 /// Where and how to start a server on this machine.
 #[derive(Clone, Debug)]
 pub struct LocalSpec {
-    /// The `sc` program.
+    /// The `siliconcraft` program.
     pub sc: PathBuf,
     /// The checkpoint.
     pub checkpoint: PathBuf,
@@ -771,7 +771,7 @@ pub struct RemoteSpec {
 /// How to start the server on the host.
 #[derive(Clone, Debug)]
 pub struct RemoteStart {
-    /// The `sc` program on the host.
+    /// The `siliconcraft` program on the host.
     pub sc: String,
     /// The checkpoint on the host.
     pub checkpoint: String,
@@ -802,7 +802,7 @@ fn wait_for_socket(path: &Path, owned: &mut Owned, cancel: &AtomicBool) -> Resul
 }
 
 impl Session {
-    /// Starts `sc serve` on this machine for a checkpoint and connects to it.
+    /// Starts `siliconcraft serve` on this machine for a checkpoint and connects to it.
     ///
     /// # Errors
     /// Why the server did not start or answer; nothing is left running.
@@ -832,7 +832,7 @@ impl Session {
         Session::connect(&ready.socket, owned, repaint, label)
     }
 
-    /// Opens a server on another machine: an optional `ssh host sc serve ...` and the
+    /// Opens a server on another machine: an optional `ssh host siliconcraft serve ...` and the
     /// `ssh -N -L` forward of its socket.
     ///
     /// # Errors

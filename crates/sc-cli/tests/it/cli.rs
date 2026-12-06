@@ -1,4 +1,4 @@
-//! End-to-end tests of the `sc` command line, through `sc_cli::run`.
+//! End-to-end tests of the `siliconcraft` command line, through `sc_cli::run`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::path::Path;
@@ -267,7 +267,7 @@ fn explain_unknown() {
     assert!(err.contains("APP0401"), "{err}");
 }
 
-/// The test harness has no terminal, so `sc watch` refuses with `APP0405` before it touches
+/// The test harness has no terminal, so `siliconcraft watch` refuses with `APP0405` before it touches
 /// the run directory.
 #[cfg(feature = "tui")]
 #[test]
@@ -280,7 +280,7 @@ fn watch_without_terminal_is_app0405() {
     assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
 }
 
-/// The test harness has no terminal, so `sc run` without a flow and `sc run -i` refuse with
+/// The test harness has no terminal, so `siliconcraft run` without a flow and `siliconcraft run -i` refuse with
 /// `APP0405`, before they claim a run directory. The run options are accepted (no
 /// `APP0413`, which is retired).
 #[cfg(feature = "tui")]
@@ -319,7 +319,7 @@ fn flow_run_and_shell_subcommands_are_gone() {
     }
 }
 
-/// Without the terminal UI `sc run` needs a flow.
+/// Without the terminal UI `siliconcraft run` needs a flow.
 #[cfg(not(feature = "tui"))]
 #[test]
 fn run_without_the_terminal_ui_needs_a_flow() {
@@ -327,14 +327,14 @@ fn run_without_the_terminal_ui_needs_a_flow() {
     assert_eq!(code, 2, "{err}");
 }
 
-/// `SC_LOG` alone is read only by a run with a run directory: `sc db stats` without one
+/// `SC_LOG` alone is read only by a run with a run directory: `siliconcraft db stats` without one
 /// ignores it, also a malformed one, and writes no trace; with `--run-dir` a malformed one
 /// is `APP0415` and a good one writes `trace.log`.
 #[test]
 fn sc_log_without_a_run_directory_is_ignored() {
     let d = tempfile::tempdir().unwrap();
     let sc = |log: &str, args: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_sc"))
+        std::process::Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
             .args(args)
             .current_dir(d.path())
             .env("SC_LOG", log)
@@ -362,7 +362,7 @@ fn sc_log_without_a_run_directory_is_ignored() {
     assert!(Path::new(run).join("trace.log").is_file());
 }
 
-/// `sc run FLOW` with a flow file that has no step is `APP0419`, before a run directory is
+/// `siliconcraft run FLOW` with a flow file that has no step is `APP0419`, before a run directory is
 /// claimed.
 #[test]
 fn a_flow_without_steps_is_app0419() {
@@ -378,7 +378,7 @@ fn a_flow_without_steps_is_app0419() {
     );
     assert!(!run.exists());
     // The real binary without `--run-dir` would number one under `./.sc/runs`: none is made.
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_sc"))
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
         .args(["run", "empty.toml"])
         .current_dir(d.path())
         .stdin(std::process::Stdio::null())
@@ -389,7 +389,7 @@ fn a_flow_without_steps_is_app0419() {
     assert!(!d.path().join(".sc").exists());
 }
 
-/// `sc run` with a `.tcl` script and a run option of TOML flows is `APP1302`. No run
+/// `siliconcraft run` with a `.tcl` script and a run option of TOML flows is `APP1302`. No run
 /// directory is claimed.
 #[test]
 fn a_flow_script_with_a_flow_option_is_app1302() {
@@ -408,7 +408,7 @@ fn a_flow_script_with_a_flow_option_is_app1302() {
     assert!(!Path::new(run).exists());
 }
 
-/// `sc run flow.tcl` runs the script: the steps of its calls, `puts`
+/// `siliconcraft run flow.tcl` runs the script: the steps of its calls, `puts`
 /// in the run log, `script.json` with the front end. The exit status comes from the error
 /// that ended the script, not from a failed call it caught.
 #[test]
@@ -442,7 +442,7 @@ fn sc_run_runs_a_tcl_flow_script() {
     assert!(err.contains("APP1318") && err.contains("`open`"), "{err}");
 }
 
-/// `--trace` with `sc <command>` needs `--run-dir`; a bad filter is `APP0415` first.
+/// `--trace` with `siliconcraft <command>` needs `--run-dir`; a bad filter is `APP0415` first.
 #[test]
 fn trace_needs_a_run_dir_and_a_good_filter() {
     let (code, _, err) = go(&["--trace", "x=debug", "db", "stats"]);
@@ -468,7 +468,7 @@ fn run_flow_writes_the_run_directory() {
     let d = tempfile::tempdir().unwrap();
     write(d.path(), "f.toml", TWO_STATS);
     let sc = || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_sc"))
+        std::process::Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
             .args(["run", "f.toml"])
             .current_dir(d.path())
             .stdin(std::process::Stdio::null())
@@ -862,18 +862,18 @@ fn sarif_file_is_written() {
 fn version_flag() {
     let (code, out, _) = go(&["--version"]);
     assert_eq!(code, 0);
-    assert_eq!(out.trim(), "sc 0.0.0+0123456789ab");
+    assert_eq!(out.trim(), "siliconcraft 0.0.0+0123456789ab");
 }
 
 #[test]
 fn binary_prints_version() {
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_sc"))
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
         .arg("--version")
         .output()
         .unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.starts_with("sc 0.0.0+"), "{text}");
+    assert!(text.starts_with("siliconcraft 0.0.0+"), "{text}");
 }
 
 #[test]
@@ -1210,14 +1210,14 @@ fn root_process_and_help_contract_survives() {
     // The leased view relay is gone; `serve` is the HTTP service and needs `--run`.
     assert_eq!(
         root.clone()
-            .try_get_matches_from(["sc", "rpc-proxy", "x"])
+            .try_get_matches_from(["siliconcraft", "rpc-proxy", "x"])
             .unwrap_err()
             .kind(),
         ErrorKind::InvalidSubcommand
     );
     assert_eq!(
         root.clone()
-            .try_get_matches_from(["sc", "serve", "x"])
+            .try_get_matches_from(["siliconcraft", "serve", "x"])
             .unwrap_err()
             .kind(),
         ErrorKind::MissingRequiredArgument
@@ -1392,7 +1392,7 @@ fn a_run_writes_phases_json_unless_no_phases_is_given() {
     let d = tempfile::tempdir().unwrap();
     let flow = write(d.path(), "f.toml", TWO_STATS);
     let sc = |run: &str, extra: &[&str]| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_sc"))
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
             .args(["run", &flow, "--color", "never", "--run-dir", run])
             .args(extra)
             .current_dir(d.path())
@@ -1435,7 +1435,9 @@ fn run_rtl_flow(sv: &str) -> (i32, String, std::path::PathBuf) {
         ),
     );
     let (err, build) = (Buf::default(), known());
-    let args = ["sc", "run", flow.as_str()].map(Into::into).to_vec();
+    let args = ["siliconcraft", "run", flow.as_str()]
+        .map(Into::into)
+        .to_vec();
     let code = sc_cli::run(
         registry(&build),
         build,

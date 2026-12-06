@@ -1,19 +1,19 @@
 //! The examples of the command help (`CommandMeta::examples`).
 //!
 //! `cargo xtask help-examples [--bless]` runs every example of every registry command and
-//! compares its output with `crates/sc-app/help/examples.json`, the file that `sc help` and the
+//! compares its output with `crates/sc-app/help/examples.json`, the file that `siliconcraft help` and the
 //! reference pages print. The output is never typed: `--bless` writes it. A recorded output
 //! has the same filter as the guide examples (`examples::normalise`).
 //!
 //! Each example runs from a private working directory of the run (`examples::Work`, below
-//! `target/xtask-work/`, with a link to `target/debug/sc`; `out/` in the text below is its own),
-//! with the built `sc`, with
+//! `target/xtask-work/`, with a link to `target/debug/siliconcraft`; `out/` in the text below is its own),
+//! with the built `siliconcraft`, with
 //! standard output and standard error merged:
 //!
-//! - A command example (`Example::command`) is `sc <args>`. The line `HD=$SC_SKY130_HD` comes
+//! - A command example (`Example::command`) is `siliconcraft <args>`. The line `HD=$SC_SKY130_HD` comes
 //!   first, so `$HD` is the sky130 directory.
 //! - A flow example (`Example::flow`) is written to `out/help/<id>-<n>.toml` and run as
-//!   `sc --set run.self_check=true run FILE --print-output --run-dir out/help/<id>-<n>`: the
+//!   `siliconcraft --set run.self_check=true run FILE --print-output --run-dir out/help/<id>-<n>`: the
 //!   examples run with the self-checks on, as the tests and the benchmarks do.
 //!
 //! Before the examples, a setup makes the files they share in `out/help/`: the compiled sky130
@@ -218,13 +218,16 @@ fn stem(id: &str, n: usize) -> String {
 /// The shell script of one example, and the flow file to write first, if any.
 fn script(id: &str, n: usize, kind: ExampleKind) -> (String, Option<(String, String)>) {
     match kind {
-        ExampleKind::Command(args) => (format!("HD=$SC_SKY130_HD\ntarget/debug/sc {args}"), None),
+        ExampleKind::Command(args) => (
+            format!("HD=$SC_SKY130_HD\ntarget/debug/siliconcraft {args}"),
+            None,
+        ),
         ExampleKind::Flow(body) => {
             let name = stem(id, n);
             let file = format!("{DIR}/{name}.toml");
             (
                 format!(
-                    "target/debug/sc --set run.self_check=true run {file} --print-output --run-dir {DIR}/{name}"
+                    "target/debug/siliconcraft --set run.self_check=true run {file} --print-output --run-dir {DIR}/{name}"
                 ),
                 Some((file, format!("{}\n", body.trim_end()))),
             )
@@ -262,7 +265,7 @@ fn setup(root: &Path) -> Result<()> {
     run_one(
         root,
         "setup: lib.build",
-        "HD=$SC_SKY130_HD\ntarget/debug/sc lib build --liberty $HD/sky130_fd_sc_hd__tt_025C_1v80.lib \
+        "HD=$SC_SKY130_HD\ntarget/debug/siliconcraft lib build --liberty $HD/sky130_fd_sc_hd__tt_025C_1v80.lib \
          --tech-lef $HD/sky130_fd_sc_hd__nom.tlef --cell-lefs $HD/cells/*.lef \
          --out out/help/hd.sclib 2>out/help/setup-lib-build.log",
     )?;
@@ -271,7 +274,7 @@ fn setup(root: &Path) -> Result<()> {
         root,
         "setup: lib.build of the I/O cells",
         "IO=$SC_IHP_IO\n\
-         target/debug/sc lib build --liberty $IO/sg13g2_io_typ_1p2V_3p3V_25C.lib \
+         target/debug/siliconcraft lib build --liberty $IO/sg13g2_io_typ_1p2V_3p3V_25C.lib \
          --tech-lef $IO/sg13g2_tech.lef --cell-lefs $IO/sg13g2_io.lef $IO/bondpad_70x70.lef \
          --out out/help/io.sclib 2>out/help/setup-io-build.log",
     )?;
@@ -298,7 +301,7 @@ fn setup(root: &Path) -> Result<()> {
     run_one(
         root,
         "setup: base flow",
-        "target/debug/sc run out/help/base.toml --run-dir out/help/base",
+        "target/debug/siliconcraft run out/help/base.toml --run-dir out/help/base",
     )?;
     Ok(())
 }
@@ -477,7 +480,7 @@ mod tests {
             ExampleKind::Command("lib build --out out/x"),
         );
         assert!(flow.is_none());
-        assert!(s.starts_with("HD=$SC_SKY130_HD\ntarget/debug/sc lib build"));
+        assert!(s.starts_with("HD=$SC_SKY130_HD\ntarget/debug/siliconcraft lib build"));
         examples::guard(&s).unwrap();
     }
 
@@ -489,7 +492,7 @@ mod tests {
         assert_eq!(text, "[[step]]\n");
         assert_eq!(
             s,
-            "target/debug/sc --set run.self_check=true run out/help/place.legalize-2.toml \
+            "target/debug/siliconcraft --set run.self_check=true run out/help/place.legalize-2.toml \
              --print-output --run-dir out/help/place.legalize-2"
         );
         examples::guard(&s).unwrap();

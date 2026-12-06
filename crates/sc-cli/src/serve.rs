@@ -1,4 +1,4 @@
-//! `sc serve`: the HTTP service of one checkpoint. All logic is in `sc-server`.
+//! `siliconcraft serve`: the HTTP service of one checkpoint. All logic is in `sc-server`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -30,7 +30,7 @@ pub(super) fn serve(
         Err(d) => return io.fail(d),
     };
     let hermetic = args.get_flag("hermetic");
-    // The `--set` values are checked as `sc run` checks them: an unknown knob or a bad value is an
+    // The `--set` values are checked as `siliconcraft run` checks them: an unknown knob or a bad value is an
     // error here, not a value that is ignored.
     let set = match crate::run::sets(args) {
         Ok(s) => s,

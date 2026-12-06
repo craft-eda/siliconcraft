@@ -1834,7 +1834,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: QUERY_IDEAL_CLOCK,
         summary: "the clock of the pins asked for is ideal",
-        explanation: "`timing.clock_latency` found a clock that is not propagated at a pin asked for: its latency is the latency of the constraints, the same for every pin, and `network` has no entry for a pin that no propagated clock reaches. Set the clock propagated (`set_propagated_clock`, or `timing.clocks = propagated`; `sc serve --set timing.clocks=propagated` for a served view). Severity: note.",
+        explanation: "`timing.clock_latency` found a clock that is not propagated at a pin asked for: its latency is the latency of the constraints, the same for every pin, and `network` has no entry for a pin that no propagated clock reaches. Set the clock propagated (`set_propagated_clock`, or `timing.clocks = propagated`; `siliconcraft serve --set timing.clocks=propagated` for a served view). Severity: note.",
     },
     CodeInfo {
         code: QUERY_WALK_LIMIT,

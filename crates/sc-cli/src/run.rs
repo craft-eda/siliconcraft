@@ -1,9 +1,9 @@
-//! `sc run`, the entry point for flows and the interactive session, and the plain run that
-//! `sc <command>` shares.
+//! `siliconcraft run`, the entry point for flows and the interactive session, and the plain run that
+//! `siliconcraft <command>` shares.
 //!
-//! - `sc run FLOW` runs the flow and exits with its status. With a terminal (and the `tui`
+//! - `siliconcraft run FLOW` runs the flow and exits with its status. With a terminal (and the `tui`
 //!   feature) the run is drawn live; otherwise its result lines are printed as plain text.
-//! - `sc run` (no flow) is the interactive session; `sc run -i FLOW` runs the flow first.
+//! - `siliconcraft run` (no flow) is the interactive session; `siliconcraft run -i FLOW` runs the flow first.
 //!   Both need a terminal (`APP0405`).
 //!
 //! Every mode writes a run directory: `--run-dir`, else the next number under
@@ -29,7 +29,7 @@ use crate::plain::PlainOut;
 use crate::view::View;
 use crate::{Host, Io, text};
 
-/// The folder under the working directory where `sc run` numbers its run directories.
+/// The folder under the working directory where `siliconcraft run` numbers its run directories.
 pub const RUNS: &str = ".sc/runs";
 
 /// Claims the next free run directory under `base`: one past the highest three-digit (or
@@ -209,11 +209,11 @@ fn script_option(m: &ArgMatches, interactive: bool) -> Option<Diagnostic> {
     interactive.then(|| sc_app::script::flow_option("-i"))
 }
 
-/// `sc run SCRIPT`: a run option of TOML flows is `APP1302`; else the script runs.
+/// `siliconcraft run SCRIPT`: a run option of TOML flows is `APP1302`; else the script runs.
 #[allow(
     clippy::too_many_arguments,
     clippy::needless_pass_by_value,
-    reason = "the parts of `sc run`, as for a flow"
+    reason = "the parts of `siliconcraft run`, as for a flow"
 )]
 fn run_script(
     reg: Registry,
@@ -243,7 +243,7 @@ fn run_script(
 #[allow(
     clippy::too_many_arguments,
     clippy::needless_pass_by_value,
-    reason = "the parts of `sc run`, as for a flow"
+    reason = "the parts of `siliconcraft run`, as for a flow"
 )]
 fn run_tcl(
     reg: Registry,
@@ -409,7 +409,7 @@ pub(crate) fn sets(m: &ArgMatches) -> Result<Vec<(String, sc_api::knob::KnobValu
         .collect()
 }
 
-/// `sc run`.
+/// `siliconcraft run`.
 pub(crate) fn run(
     reg: Registry,
     build: BuildId,
@@ -436,8 +436,8 @@ pub(crate) fn run(
     if interactive && !host.interactive {
         return io.fail(Diagnostic::new(
             NO_TERMINAL,
-            "`sc run` without a flow and `sc run -i` need a terminal on standard input and \
-             output; `sc run FLOW` runs a flow without one",
+            "`siliconcraft run` without a flow and `siliconcraft run -i` need a terminal on standard input and \
+             output; `siliconcraft run FLOW` runs a flow without one",
         ));
     }
     let workers = match workers {
@@ -479,7 +479,7 @@ pub(crate) fn run(
         return io.fail(Diagnostic::new(
             FLOW_EMPTY,
             format!(
-                "the flow file `{}` has no step, so `sc run` has nothing to run; `sc run` \
+                "the flow file `{}` has no step, so `siliconcraft run` has nothing to run; `siliconcraft run` \
                  without a flow starts an interactive session",
                 file.as_deref().unwrap_or_default()
             ),
@@ -576,8 +576,8 @@ fn start(
     if interactive && !drawn {
         return io.fail(Diagnostic::new(
             sc_app::codes::NO_SCROLL_REGIONS,
-            "the terminal does not support scroll regions, so an interactive `sc run` cannot \
-             draw; `sc run FLOW` prints plain lines on it",
+            "the terminal does not support scroll regions, so an interactive `siliconcraft run` cannot \
+             draw; `siliconcraft run FLOW` prints plain lines on it",
         ));
     }
     let build = inv.opts.build.clone();

@@ -1,5 +1,5 @@
 //! The phases of a flow step as the corpus rows keep them: `phases.json` of the step's run
-//! directory (`sc run`; page `design/platform/phase-recording`).
+//! directory (`siliconcraft run`; page `design/platform/phase-recording`).
 
 use std::path::Path;
 

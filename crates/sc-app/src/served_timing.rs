@@ -10,7 +10,7 @@
 //! Knobs: the checkpoint records no timing knobs, so a view has the defaults, `timing.wire =
 //! steiner` when every instance is placed (the model needs a place for every pin, a partly placed
 //! design would be `TIM0401`) and `none` otherwise (the timer has no routed parasitics), and the
-//! values of `sc serve --set` on top. [`knobs_for`] gives them, so a command run with them times
+//! values of `siliconcraft serve --set` on top. [`knobs_for`] gives them, so a command run with them times
 //! what the timer timed.
 //!
 //! Sharing: the requests of a view use the timer one at a time. [`TimerModel::lease`] takes it
@@ -40,7 +40,7 @@ pub struct TimerModel {
     /// The timer, or `None` while a [`TimerLease`] holds it.
     timer: Mutex<Option<Timer>>,
     wire_model: String,
-    /// The knobs the timer was built with: the defaults for the checkpoint, and the `sc serve --set` values on
+    /// The knobs the timer was built with: the defaults for the checkpoint, and the `siliconcraft serve --set` values on
     /// top. The commands of the view run with the same values, so they cannot disagree with the timer.
     knobs: KnobValues,
     /// The output of `timing.summary`, made once after the update: the timer never changes after
@@ -113,7 +113,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The knob values of a served view: the defaults of the timing knobs, the wire model that fits
-/// the placement, and the `sc serve --set` values `set` on top (the checkpoint records none). The
+/// the placement, and the `siliconcraft serve --set` values `set` on top (the checkpoint records none). The
 /// served timer is built with them and a command on the view runs with them, so a command times
 /// what the timer times, whether or not the timer is built yet.
 #[must_use]
@@ -127,7 +127,7 @@ pub fn knobs_for(snap: &Snapshot, set: &KnobValues) -> KnobValues {
 
 /// The names among `names` that nothing a view answers reads: no servable command of `reg` lists
 /// them (or their namespace) in its knobs, and the timer does not read them (the timing, wire and
-/// fanout knobs). Such a knob is accepted by `sc serve --set` and changes nothing.
+/// fanout knobs). Such a knob is accepted by `siliconcraft serve --set` and changes nothing.
 #[must_use]
 pub fn unread_knobs<'a>(reg: &Registry, names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let metas: Vec<_> = reg

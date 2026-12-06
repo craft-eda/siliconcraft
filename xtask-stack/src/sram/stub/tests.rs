@@ -345,7 +345,7 @@ fn a_through_arc_that_does_not_fit_is_an_error_with_its_message() {
 }
 
 /// The library of a stub view gives the supply voltage (`nom_voltage`) with its unit, so that
-/// `power.report` finds it in the library `sc` builds (`PWR0017` otherwise).
+/// `power.report` finds it in the library `siliconcraft` builds (`PWR0017` otherwise).
 #[test]
 fn the_library_gives_the_supply_voltage_with_its_unit() {
     let v = make(&spec(), &ports()).unwrap();

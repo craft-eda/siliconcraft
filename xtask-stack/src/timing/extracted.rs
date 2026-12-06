@@ -6,9 +6,9 @@
 //! Per net the total capacitance (ground and coupling, as the extraction folds coupling into
 //! ground) and the total resistance are compared by name; the report gives the distribution of
 //! the relative error, the worst nets with their wire length and layers (from the DEF that
-//! `sc` wrote with the wires it read), the nets of one side only, the nets with a pin on no
+//! `siliconcraft` wrote with the wires it read), the nets of one side only, the nets with a pin on no
 //! node, and the relative error by the layer with most wire and by length. Endpoint slacks of
-//! `sc` (stored networks only, `timing.wire = none`) are compared with `OpenSTA` reading the
+//! `siliconcraft` (stored networks only, `timing.wire = none`) are compared with `OpenSTA` reading the
 //! reference SPEF, and `OpenSTA` reading our SPEF is compared with both, to tell the timer
 //! from the extraction.
 
@@ -46,7 +46,7 @@ struct Limits {
     r_median_rel: f64,
     /// The 99th percentile of the same, at most.
     r_p99_rel: f64,
-    /// The median absolute difference of the endpoint slacks in ps, `sc` against `OpenSTA`
+    /// The median absolute difference of the endpoint slacks in ps, `siliconcraft` against `OpenSTA`
     /// with the reference SPEF, at most.
     slack_median_abs_ps: f64,
     /// The largest absolute difference of the same, at most.
@@ -185,7 +185,7 @@ impl Wire {
     }
 }
 
-/// The wire of every routed net of a DEF that `sc` wrote: each path starts on its own layer.
+/// The wire of every routed net of a DEF that `siliconcraft` wrote: each path starts on its own layer.
 fn wires(file: &Path) -> Result<BTreeMap<String, Wire>> {
     use sc_def::model::{Wire as W, WireItem};
     let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
@@ -342,7 +342,7 @@ fn unpack(root: &Path, dir: &Path) -> Result<()> {
 }
 
 /// The work folder of the routed reference run with its inputs, and the folder of the reference
-/// files unpacked; runs the flow of `sc` in it.
+/// files unpacked; runs the flow of `siliconcraft` in it.
 pub(super) fn setup(t: &Tools, names: &[String], what: &str) -> Result<(PathBuf, PathBuf)> {
     setup_with(t, names, what, |_, _| Ok(t.root.join(FLOW)))
 }

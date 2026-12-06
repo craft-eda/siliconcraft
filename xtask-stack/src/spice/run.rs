@@ -1902,8 +1902,8 @@ pub fn prepare_case(
     })
 }
 
-/// The compiled libraries of the kit: those given, or built with the `sc` binary `sc`
-/// (default `target/release/sc`) into `out/designs/`.
+/// The compiled libraries of the kit: those given, or built with the `siliconcraft` binary `siliconcraft`
+/// (default `target/release/siliconcraft`) into `out/designs/`.
 ///
 /// # Errors
 /// The build fails.
@@ -1915,7 +1915,7 @@ pub fn libs(root: &Path, pdk: Kind, given: &[PathBuf], sc: Option<&Path>) -> Res
         Kind::Sky130 => crate::pulp::kit::Kit::Sky130,
         Kind::Asap7 => crate::pulp::kit::Kit::Asap7,
     };
-    let sc = sc.map_or_else(|| root.join("target/release/sc"), Path::to_owned);
+    let sc = sc.map_or_else(|| root.join("target/release/siliconcraft"), Path::to_owned);
     Ok(crate::pulp::kit::prepare(root, kit, &sc)?.sclibs)
 }
 
