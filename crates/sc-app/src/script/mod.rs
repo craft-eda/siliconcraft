@@ -443,11 +443,7 @@ impl ScriptRun {
                     inputs: Vec::new(),
                 },
             },
-            report: RunReport {
-                steps: Vec::new(),
-                outputs: Vec::new(),
-                ok: true,
-            },
+            report: RunReport::started(),
             cancel,
             recorded: Vec::new(),
         };

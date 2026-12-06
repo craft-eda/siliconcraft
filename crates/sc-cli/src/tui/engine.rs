@@ -530,7 +530,8 @@ impl Engine {
         let result = self.session.run_in_prepared(run, &flow, &checked, &opts);
         self.cancel.clear();
         match result {
-            Ok(report) if report.ok => {
+            // A step that kept its state on a cancel is stored: it stays in the session.
+            Ok(report) if report.ok || report.cancelled => {
                 self.undone.clear();
                 if let Err(d) = self.write_lock(&flow) {
                     out.diag(d);

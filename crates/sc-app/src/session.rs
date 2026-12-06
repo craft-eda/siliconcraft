@@ -59,8 +59,24 @@ pub struct RunReport {
     pub steps: Vec<(String, StepStatus)>,
     /// The output of each step command that ran to the end, by step path.
     pub outputs: Vec<(String, Value)>,
-    /// True if every step that started ended `Ok` or `Disabled`.
+    /// True if every step that started ended `Ok` or `Disabled` and the run was not cancelled.
     pub ok: bool,
+    /// True if the run ended after a step that ended well while a cancel was asked for: that
+    /// step is stored and no later step ran. `ok` is false then.
+    pub cancelled: bool,
+}
+
+impl RunReport {
+    /// The report of a run that has started no step yet.
+    #[must_use]
+    pub fn started() -> RunReport {
+        RunReport {
+            steps: Vec::new(),
+            outputs: Vec::new(),
+            ok: true,
+            cancelled: false,
+        }
+    }
 }
 
 /// Lets another thread cancel the command that a session is running.
@@ -922,11 +938,7 @@ impl Session {
             check_resume_facts(p, flow, j, l.facts)?;
         }
         let cx = RunCx::new(p.res.global(), opts.hermetic)?;
-        let mut report = RunReport {
-            steps: Vec::new(),
-            outputs: Vec::new(),
-            ok: true,
-        };
+        let mut report = RunReport::started();
         let mut last = None;
         for (k, &i) in p.steps.iter().enumerate() {
             let live = self.live_for(flow, i);
@@ -966,6 +978,14 @@ impl Session {
             }
             if out.status == StepStatus::Failed {
                 report.ok = false;
+                break;
+            }
+            // A step that ends well while a cancel was asked for (it kept what it reached, like
+            // `route.detailed`, or it never checked its job) is stored, and the run ends after
+            // it as cancelled: no later step runs on a result that was cut short.
+            if self.cancel.as_ref().is_some_and(CancelHandle::requested) {
+                report.ok = false;
+                report.cancelled = true;
                 break;
             }
             last = Some(i);

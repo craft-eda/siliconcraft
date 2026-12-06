@@ -215,6 +215,25 @@ impl Command<Ctx> for Noop {
     }
 }
 
+/// Waits for the cancel of its job and ends well, as a step that keeps what it reached does.
+struct Hold;
+
+impl Command<Ctx> for Hold {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.hold", &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        while !ctx.env.job.is_cancelled() {
+            std::thread::yield_now();
+        }
+        Ok(())
+    }
+}
+
 /// Sends a row that did not fit its kind (`bad = true`), the way `Live` does in release builds.
 struct Bad;
 
@@ -444,6 +463,7 @@ fn registry() -> Arc<sc_app::Registry> {
         r.add(Box::new(TwoLoops));
         r.add(Box::new(Nested));
         r.add(Box::new(Noop));
+        r.add(Box::new(Hold));
         r.add(Box::new(Count));
         r.add(Box::new(Tasks));
         r.add(Box::new(Rogue));
@@ -503,6 +523,45 @@ fn stream_events_follow_the_step_order() {
             "end s2",
         ]
     );
+}
+
+#[test]
+fn a_step_that_ends_well_on_a_cancel_is_stored_and_ends_the_run() {
+    let cancel = CancelHandle::default();
+    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+        .unwrap()
+        .with_cancel(cancel.clone());
+    // The cancel is asked for before the run: the job of the first step is cancelled as soon
+    // as it exists, and the step ends well on it.
+    cancel.request();
+    let r = s
+        .run_flow(
+            &flow(&flow_of(&[("s1", "t.hold", ""), ("s2", "t.noop", "")])),
+            &opts(),
+            &mut [Box::new(MemorySink::default())],
+        )
+        .unwrap();
+    assert_eq!(
+        r.steps,
+        [("s1".to_owned(), sc_api::event::StepStatus::Ok)],
+        "the step after it does not run"
+    );
+    assert!(r.cancelled);
+    assert!(!r.ok);
+    // Without a cancel the same flow runs both steps (the hold step needs one to end, so a
+    // flow of the other step alone stands for it).
+    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+        .unwrap()
+        .with_cancel(CancelHandle::default());
+    let r = s
+        .run_flow(
+            &flow(&flow_of(&[("s1", "t.noop", ""), ("s2", "t.noop", "")])),
+            &opts(),
+            &mut [Box::new(MemorySink::default())],
+        )
+        .unwrap();
+    assert_eq!(r.steps.len(), 2);
+    assert!(r.ok && !r.cancelled);
 }
 
 #[test]
