@@ -1,41 +1,67 @@
 # SiliconCraft
 
-A modern place-and-route tool, written in Rust. It starts at physical-aware synthesis and grows
-into full place-and-route.
+> [!WARNING]
+> **Status: early development.** SiliconCraft changes fast. Commands, flows, file formats and
+> results change without notice, and nothing is stable. Do not use it for production tapeouts.
 
-- **Open.** Every step is a command in a TOML flow. Add an algorithm as a new step, replace
-  one, or reorder the flow. Algorithms and defaults come from published sources, cited in the
-  docs.
-- **Physical-aware synthesis.** Synthesis sees placement, wires and timing. A trial placement,
-  wire estimates and an incremental timer drive buffering and sizing while the netlist is
-  still being built.
-- **Built for speed and scale.** The target is designs of millions of gates. A pass costs time
-  and memory in proportion to the work it does, not to the design. The incremental timer
-  updates after an edit in microseconds instead of retiming the design.
-- **Parallel by default.** Algorithms run on all cores, and the output is identical at any
-  thread count.
-- **Every parameter is a knob.** Each knob is typed and documented, with its default and its
-  source. Set it in the flow, per step, or on the command line, and compare runs.
-- **Proven correct.** Every netlist is checked equivalent to its RTL. External SAT solvers
-  decide the claims, and independent proof checkers verify every proof.
-- **Modern data formats.** No more grepping logs. Diagnostics carry stable codes, severities and
-  object locations, metrics are written as Parquet, and every step writes a checkpoint you can
-  reopen and compare. Runs are deterministic.
-- **Ask the design anything.** Query the design from the CLI, from flows and from the GUI
-  through one engine. A lookup by name is one step in an index of every module, instance, net,
-  pin and port name; a search by SDC pattern or by typing a few characters, fzf-style, walks that
-  index in parallel under a work budget.
-- **Real-world inputs.** Liberty, LEF, DEF, SDC, Verilog and SystemVerilog files are read
-  unmodified. Every construct of a format's reference is classified as supported, ignored with
-  a note, or an error, and that coverage is checked in CI.
-- **Modular front ends.** One library behind a CLI, a terminal UI that watches a live run, and
-  a native desktop GUI that attaches to running headless sessions or opens their checkpoints.
-- **Modular architecture.** Crates by area, with their layering checked in CI.
-- **Ready for accelerators.** Each compute kernel picks its backend by a knob. The CPU backend
-  ships today.
+**From RTL to layout, proven correct, on every core.**
 
-Documentation: `docs/site` (build with `cargo xtask docs`). Contributing rules: `AGENTS.md`.
+SiliconCraft is an open-source chip implementation tool written in Rust. It turns your RTL into a
+placed, routed and timed layout, and proves every step right.
+
+- **Stop hoping your netlist is right. Know it.** Every netlist is proven equivalent to your RTL.
+  Independent solvers decide, and independent checkers verify every proof. No sampling, no
+  "looks fine".
+- **Timing closes where it's decided.** Synthesis already sees placement, wires and timing, so
+  your netlist is built for the layout it ends up in instead of being patched afterwards.
+- **Fast enough to try things.** Built for designs of millions of gates. Every step uses every
+  core, and the timer updates after an edit in microseconds. Ask "what if" and get an answer
+  before your coffee is cold.
+- **Same input, same result. Every time.** On a laptop or a 128-core server, with 1 thread or 100.
+  Bisect a regression, reproduce a bug, trust a comparison.
+- **Nothing is a black box.** Every algorithm comes from a published paper, cited in the docs.
+  Every setting is documented with its default and where that default comes from. Disagree?
+  Change it.
+- **See why, not just what.** Every message has a code and points to the object. Search the
+  whole design in milliseconds, see a failing path on the layout, and attach the GUI to a job
+  that's still running.
+- **Your files, as they are.** Liberty, LEF, DEF, SDC, Verilog and SystemVerilog, read without
+  edits. Anything the tool ignores, it tells you.
+
+## Build
+
+There are no packaged releases yet. Build from source with [Nix](https://nixos.org/download/),
+which brings every tool the build needs:
+
+```sh
+git clone https://github.com/craft-eda/siliconcraft
+cd siliconcraft
+nix develop
+cargo build --release -p sc-cli
+```
+
+Then follow [Getting started](https://docs.craft-eda.org/guide/getting-started/): compile a
+library, run a flow, look at the result.
+
+## Documentation
+
+- [Guide](https://docs.craft-eda.org/guide/getting-started/): how to run each step.
+- [Reference](https://docs.craft-eda.org/reference/): every command, setting, diagnostic and format.
+- [Overview](https://docs.craft-eda.org/overview/) and the design pages: why it works the way it
+  does, with sources.
+
+## Contributing
+
+Issues and pull requests are welcome. The rules for code, tests and docs are in
+[AGENTS.md](AGENTS.md) and on the [Contributing](https://docs.craft-eda.org/contributing/) pages.
+
+## Acknowledgements
+
+SiliconCraft builds on published research, cited on every design page, and is checked against
+open tools: OpenROAD, OpenSTA, Yosys, ABC, slang, CaDiCaL, certifaiger and others
+(see [THIRD_PARTY.md](THIRD_PARTY.md)).
 
 ## Licence
 
-Apache-2.0. See `LICENSE` and `NOTICE`; third-party code and data keep their own licences (`THIRD-PARTY-NOTICES`, `THIRD_PARTY.md`).
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE); third-party code and data keep their
+own licences ([THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES), [THIRD_PARTY.md](THIRD_PARTY.md)).
