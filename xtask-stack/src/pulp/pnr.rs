@@ -2678,6 +2678,17 @@ fn step_argv(sc: &Path, flow: &Path, steps: &[&str], i: usize, sets: &[String]) 
     a
 }
 
+/// The folder of the frozen checkpoints of a variant (below it the folder of the run's tag): where
+/// the constraint file of the flow of an arm sits. None outside an arm.
+fn arm_files_dir(env: &Env, id: &str) -> Option<PathBuf> {
+    let root = env.o.arm.freeze.as_ref().or(env.o.arm.from.as_ref())?;
+    let mut d = root.join(id);
+    if let Some(t) = env.tag {
+        d.push(t);
+    }
+    Some(d)
+}
+
 /// Refuses the combinations of the arm options that have no meaning.
 ///
 /// # Errors
@@ -3024,8 +3035,26 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         &env.buffering_kit.sdc_units(env.o.kit),
         sdc_period_ps,
     )?;
-    let sdc = work.join(KEPT_SDC);
-    std::fs::write(&sdc, text)?;
+    std::fs::write(work.join(KEPT_SDC), &text)?;
+    // The flow file names the constraint file by its path, and the hash of a step holds the
+    // parameters, so the file of an arm of the search measurement sits where the frozen
+    // checkpoint was made, whatever the folder of the run is.
+    let sdc = match arm_files_dir(env, &v.id) {
+        Some(dir) => {
+            std::fs::create_dir_all(&dir)?;
+            let sdc = dir.join(KEPT_SDC);
+            match std::fs::read_to_string(&sdc) {
+                Ok(old) if old == text => {}
+                Ok(_) if env.o.arm.from.is_some() => bail!(
+                    "{} differs from the constraint text of this run: the arms must read one constraint file",
+                    sdc.display()
+                ),
+                _ => std::fs::write(&sdc, &text)?,
+            }
+            sdc
+        }
+        None => work.join(KEPT_SDC),
+    };
     let mut fp = variant_floorplan(env, v)?;
     let mut sclibs = env.sclibs.to_vec();
     let mut black_boxes = None;

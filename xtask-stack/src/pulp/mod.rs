@@ -841,8 +841,14 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 front_at: front_at.clone(),
                 arm: pnr::Arm {
                     sc: sc.clone(),
-                    freeze: freeze_search.clone(),
-                    from: search_from.clone(),
+                    freeze: freeze_search
+                        .as_ref()
+                        .map(|p| std::path::absolute(p))
+                        .transpose()?,
+                    from: search_from
+                        .as_ref()
+                        .map(|p| std::path::absolute(p))
+                        .transpose()?,
                     targets: target_set.clone(),
                 },
                 margin: if *all_out {
