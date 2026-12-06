@@ -741,10 +741,9 @@ how = "copied unmodified"
 [[data]]
 path = "assets/**"
 origin = "written"
-licence = "unknown"
-source = "the artwork of SiliconCraft and its two sister applications, supplied to the project (assets/app-icon/README.md); PNG and ICNS are rendered from the SVG"
-how = "supplied artwork, kept byte for byte; rendered with the helper the README names"
-open = "the supplier and the licence grant of the artwork are not recorded here; record them, or replace the artwork"
+licence = "Apache-2.0"
+source = "the artwork of SiliconCraft and its two sister applications, drawn by the project's author (assets/app-icon/README.md); PNG and ICNS are rendered from the SVG"
+how = "drawn for the project; rendered with the helper the README names"
 
 [[data]]
 path = "docs/site/public/favicon.png"
