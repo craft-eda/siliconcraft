@@ -8,8 +8,8 @@
 //! by the stage estimate (minimum padding, Shenoy, Brayton and Sangiovanni-Vincentelli
 //! `shenoy93` in `docs/references.toml`: the least delay that satisfies the short path constraint, so the
 //! least area and the least harm to the long paths); when the sink pin is already driven by a
-//! buffer this command inserted, that buffer is sized to a slower cell instead of a second one
-//! chained; when no buffer meets the slew and capacitance limits (the limits of `opt.buffer`: the
+//! buffer this command inserted, that buffer is sized to a slower cell when one fits (else a
+//! second buffer is chained); when no buffer meets the slew and capacitance limits (the limits of `opt.buffer`: the
 //! output of the buffer and its sink within `opt.buffer.limit_share` of them, and the load on the
 //! driver above it) the launch register is sized down. The moves are one transaction (`sc_opt`
 //! edit and `verify` with `run.self_check` on, new buffers marked `InstOrigin::Hold`, placed at the midpoint of the driver
@@ -267,6 +267,7 @@ pub struct PlanFaults {
     largest: bool,
     driver_placed: bool,
     no_room: bool,
+    no_swap: bool,
 }
 
 impl PlanFaults {
@@ -277,6 +278,7 @@ impl PlanFaults {
             largest: crate::hooks::armed(crate::hooks::HoldFault::LargestBuffer),
             driver_placed: crate::hooks::armed(crate::hooks::HoldFault::DriverPlaced),
             no_room: crate::hooks::armed(crate::hooks::HoldFault::NoSetupRoom),
+            no_swap: crate::hooks::armed(crate::hooks::HoldFault::NoSwap),
         }
     }
 }
@@ -480,6 +482,7 @@ impl Planner<'_> {
         if let Some((dp, dl)) = drv_leaf {
             let binst = self.leaf_inst(dp);
             if d.insts.origin_of(binst) == InstOrigin::Hold
+                && !self.faults.no_swap
                 && n >= 4
                 && let Some(cur) = self.bufs.iter().find(|b| b.cell == dl.cell)
                 && let Some((e, c)) = self.swap(path, &pv, cur, binst, sink, sink_at, deficit)
@@ -1332,6 +1335,9 @@ pub fn body(
     let stop_code: &'static str;
     let mut area_run = 0.0_f64;
     let round_late = crate::hooks::armed(crate::hooks::HoldFault::RoundLimitLate);
+    let keep_without_gain = crate::hooks::armed(crate::hooks::HoldFault::KeepWithoutGain);
+    let no_hold_guard = crate::hooks::armed(crate::hooks::HoldFault::NoHoldGuard);
+    let no_retry = crate::hooks::armed(crate::hooks::HoldFault::NoHarmRetry);
     let mut round = 0_u32;
     loop {
         round += 1;
@@ -1549,7 +1555,11 @@ pub fn body(
             drop(update);
             let (f1, _) = read_figures(tr1, 0.0)?;
             let (hold_now, setup_now) = (violators(tr1, El::Early), violators(tr1, El::Late));
-            let hold_harm_now = hold_harm(&hold0, &hold_now, ripple);
+            let hold_harm_now = if no_hold_guard {
+                HoldHarm::default()
+            } else {
+                hold_harm(&hold0, &hold_now, ripple)
+            };
             let setup_harm = hold_harm(&setup0, &setup_now, ripple);
             let hn = hold_now.len() as u64;
             let bins1 = bins_of(tr1, El::Early);
@@ -1557,7 +1567,7 @@ pub fn body(
             drop(sync);
             timers.record(cx.env, "opt.repair_timing.sync", round);
             if (hold_harm_now.endpoints == 0 && setup_harm.endpoints == 0)
-                || retries >= HARM_RETRIES
+                || retries >= if no_retry { 0 } else { HARM_RETRIES }
             {
                 break (made, f1, hold_harm_now, setup_harm, hn, bins1);
             }
@@ -1660,7 +1670,7 @@ pub fn body(
         }
         ro.moves = moves.len() as u64;
         ro.after = f1.out();
-        let gain = hold_better(&f1, &f0);
+        let gain = keep_without_gain || hold_better(&f1, &f0);
         if gain && hold_harm_now.endpoints == 0 && setup_harm.endpoints == 0 {
             ro.kept = true;
             "keep".clone_into(&mut ro.verdict);

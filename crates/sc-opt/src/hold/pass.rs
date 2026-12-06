@@ -48,9 +48,9 @@ impl RepairHold {
         "kernel.backend.sta",
     ])
     .with_codes(&[
-        "OPT0003", "OPT0004", "OPT0044", "OPT0052", "OPT0053", "OPT0057", "OPT0061", "OPT0062",
+        "OPT0002", "OPT0003", "OPT0004", "OPT0044", "OPT0052", "OPT0053", "OPT0057", "OPT0061", "OPT0062",
         "OPT0063", "OPT0064", "OPT0065", "OPT0066", "OPT0067", "OPT0068", "OPT0070", "OPT0090",
-        "OPT0091", "APP1426", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002", "KRN0003",
+        "OPT0091", "APP1426", "TIM0108", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002", "KRN0003",
     ])
     .with_phases(&["repair"])
     .with_facts(

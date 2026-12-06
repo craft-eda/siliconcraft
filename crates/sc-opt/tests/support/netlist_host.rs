@@ -125,6 +125,10 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "hold.zero_rounds_ok" => HoldFault::ZeroRoundsOk.into(),
         "hold.negative_ripple_ok" => HoldFault::NegativeRippleOk.into(),
         "hold.round_limit_late" => HoldFault::RoundLimitLate.into(),
+        "hold.keep_without_gain" => HoldFault::KeepWithoutGain.into(),
+        "hold.no_hold_guard" => HoldFault::NoHoldGuard.into(),
+        "hold.no_harm_retry" => HoldFault::NoHarmRetry.into(),
+        "hold.no_swap" => HoldFault::NoSwap.into(),
         _ => return Err(bad_request(format!("no fault `{name}`"))),
     })
 }

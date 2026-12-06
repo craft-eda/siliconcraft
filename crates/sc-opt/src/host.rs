@@ -55,11 +55,10 @@ const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
 
 /// The options of `repair_hold` and the knobs they set, besides `legalize` and `max_rounds` (the
 /// most rounds, 0 is `OPT0067`; not given: `opt.repair_timing.hold_rounds`): `ripple_ps`
-/// (`opt.repair_timing.ripple_ps`), `max_move_um` (`opt.repair_timing.max_move_um`), `wire` and
+/// (`opt.repair_timing.ripple_ps`), `wire` and
 /// `delay_calc` (`timing.wire`, `timing.delay_calc`) and `limit_share` (`opt.buffer.limit_share`).
 const REPAIR_HOLD_OPTIONS: &[(&str, &str)] = &[
     ("ripple_ps", "opt.repair_timing.ripple_ps"),
-    ("max_move_um", "opt.repair_timing.max_move_um"),
     ("wire", "timing.wire"),
     ("delay_calc", "timing.delay_calc"),
     ("limit_share", "opt.buffer.limit_share"),
@@ -281,7 +280,7 @@ fn repair_hold_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Dia
             return true;
         }
         match v {
-            KnobValue::Int(n) if *n >= 0 => max_rounds = u32::try_from(*n).ok(),
+            KnobValue::Int(n) if u32::try_from(*n).is_ok() => max_rounds = u32::try_from(*n).ok(),
             _ => {
                 bad = Some(option_error(
                     p.column,

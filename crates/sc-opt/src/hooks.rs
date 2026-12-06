@@ -159,6 +159,17 @@ pub enum HoldFault {
     NegativeRippleOk,
     /// The rounds stop one round after `max_rounds` (`hold.round_limit_late`).
     RoundLimitLate,
+    /// A round is kept whether or not the hold figures got strictly better
+    /// (`hold.keep_without_gain`).
+    KeepWithoutGain,
+    /// A round that leaves a hold endpoint below zero and below its slack at the start is kept
+    /// (`hold.no_hold_guard`).
+    NoHoldGuard,
+    /// A round that harmed an endpoint is not made again with fewer moves (`hold.no_harm_retry`).
+    NoHarmRetry,
+    /// A buffer of this run on the sink pin is never sized to a slower cell
+    /// (`hold.no_swap`).
+    NoSwap,
 }
 
 /// A fault of the order of the phases of the command `optimize`, which is no pass.
@@ -393,6 +404,10 @@ pub const MUTATION_NAMES: &[&str] = &[
     "hold.zero_rounds_ok",
     "hold.negative_ripple_ok",
     "hold.round_limit_late",
+    "hold.keep_without_gain",
+    "hold.no_hold_guard",
+    "hold.no_harm_retry",
+    "hold.no_swap",
 ];
 
 #[cfg(all(test, feature = "testing"))]
@@ -494,7 +509,7 @@ impl PhaseFault {
 
 #[cfg(feature = "testing")]
 impl HoldFault {
-    /// The number of variants: the last one plus one. A variant added after `RoundLimitLate`
+    /// The number of variants: the last one plus one. A variant added after `NoSwap`
     /// changes this line.
-    const COUNT: u8 = HoldFault::RoundLimitLate as u8 + 1;
+    const COUNT: u8 = HoldFault::NoSwap as u8 + 1;
 }
