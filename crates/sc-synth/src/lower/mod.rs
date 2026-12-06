@@ -101,10 +101,13 @@ pub struct LowerOpts {
     /// flow).
     #[doc(hidden)]
     pub cast_fault: casts::CastFault,
-    /// The golden side of `synth.check` runs `csa_merge` (`synth.word.csa_merge.trees` of the
-    /// flow, and the pass in the pipeline of the netlist side); off, it lowers the ops as they
-    /// are. Default on; the lowering itself never reads it.
+    /// The golden side of `synth.check` runs `csa_merge` when the stage `lower` of the netlist
+    /// side did (`Tops::csa`: the pass was in its pipeline and `synth.word.csa_merge.trees` was
+    /// on); off, it lowers the ops as they are. The lowering itself never reads it.
     pub csa_trees: bool,
+    /// The pattern set `exact_extensions` of that run (`Tops::csa`). The lowering itself never
+    /// reads it.
+    pub csa_exact: bool,
     /// A fault of `csa_merge` on the golden side of `synth.check`, for the tests that must fail
     /// (`None` in every flow; the lowering itself never reads it).
     #[doc(hidden)]
@@ -130,6 +133,7 @@ impl Default for LowerOpts {
             scan_fault: scan::ScanFault::None,
             cast_fault: casts::CastFault::None,
             csa_trees: true,
+            csa_exact: true,
             csa_fault: None,
             undef_consts: std::sync::Arc::default(),
         }
@@ -155,6 +159,7 @@ impl LowerOpts {
             scan_fault: scan::ScanFault::None,
             cast_fault: casts::CastFault::None,
             csa_trees: true,
+            csa_exact: true,
             csa_fault: None,
             undef_consts: std::sync::Arc::default(),
         }

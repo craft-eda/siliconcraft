@@ -2206,3 +2206,103 @@ fn the_same_csa_merge_fault_on_both_sides_is_chk0001() {
     .unwrap_err();
     assert_eq!(errs[0].code().as_str(), "CHK0001", "{:?}", errs[0]);
 }
+
+/// `zext(a + b + 2) + c + d` with `a` and `b` of 3 bits and the sum at 4 bits: the integer value
+/// reaches 16, so the extension is not exact and stays an operand. A join on a bound that is one
+/// too large is the netlist side of a wrong merge.
+fn reaching_sum() -> WordIr {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 3);
+    let b = input(&mut ir, m, "b", 3);
+    let c = input(&mut ir, m, "c", 8);
+    let d = input(&mut ir, m, "d", 8);
+    let ext = |ir: &mut WordIr, x: ValueId, w: u32| {
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Ext {
+                    kind: OpKind::Zext,
+                    a: x,
+                    width: w,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        ir.op_results(op).next().map(ValueId::new).unwrap()
+    };
+    let (za, zb) = (ext(&mut ir, a, 4), ext(&mut ir, b, 4));
+    let two = {
+        let bits = sc_word::Bits::from_u64(4, 2).unwrap();
+        let op = ir.add_op(m, OpSpec::Const(&bits), None, None).unwrap();
+        ir.op_results(op).next().map(ValueId::new).unwrap()
+    };
+    let s = nary(&mut ir, m, OpKind::Add, &[za, zb]);
+    let s = nary(&mut ir, m, OpKind::Add, &[s, two]);
+    let z = ext(&mut ir, s, 8);
+    let t = nary(&mut ir, m, OpKind::Add, &[z, c]);
+    let y = nary(&mut ir, m, OpKind::Add, &[t, d]);
+    output(&mut ir, m, "y", y);
+    ir
+}
+
+/// An extension that the pass joins on an exact bound passes the check: the golden side proves
+/// the joined root with its own bound. A join on a bound one too large, made on the netlist side
+/// only, is `CHK0001`: the golden side does not take the join (its bound refuses it), so it
+/// keeps the extension an operand and the two functions differ at `a = b = 7`.
+#[test]
+fn a_wrong_join_on_the_netlist_side_is_chk0001() {
+    let ir = reaching_sum();
+    let good = sc_synth::csa_merge(&ir, &sc_synth::CsaCfg::default())
+        .unwrap()
+        .0;
+    let db = mapped(&good);
+    check(&ir, &db.snapshot().design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    let (bad, ev) = sc_synth::csa_merge(
+        &ir,
+        &sc_synth::CsaCfg {
+            fault: Some(sc_synth::CsaFault::BoundOffByOne),
+            ..sc_synth::CsaCfg::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(ev.joined, 1);
+    let db = mapped(&bad);
+    let errs = check(&ir, &db.snapshot().design, 200_000).unwrap_err();
+    assert_eq!(errs[0].code().as_str(), "CHK0001", "{:?}", errs[0]);
+}
+
+/// The same wrong join on both sides: the golden side runs the pass with the fault, its walk
+/// does not prove the joined root (its bound is its own), the root is excluded and rebuilt from
+/// the snapshot, so the check still says `CHK0001`.
+#[test]
+fn the_same_wrong_join_on_both_sides_is_chk0001() {
+    let ir = reaching_sum();
+    let fault = Some(sc_synth::CsaFault::BoundOffByOne);
+    let bad = sc_synth::csa_merge(
+        &ir,
+        &sc_synth::CsaCfg {
+            fault,
+            ..sc_synth::CsaCfg::default()
+        },
+    )
+    .unwrap()
+    .0;
+    let db = mapped(&bad);
+    let snap = db.snapshot();
+    let mut golden_opts = LowerOpts::from(DatapathKnobs::default());
+    golden_opts.csa_fault = fault;
+    let errs = check_golden_with(
+        &ir.golden(),
+        &snap.design,
+        (libs(), match_lib()),
+        golden_opts,
+        None,
+        &opts(200_000),
+        &Job::default(),
+        &|_, _| {},
+    )
+    .unwrap_err();
+    assert_eq!(errs[0].code().as_str(), "CHK0001", "{:?}", errs[0]);
+}

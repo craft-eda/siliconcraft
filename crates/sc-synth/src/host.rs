@@ -623,16 +623,19 @@ fn extract_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass,
 fn csa_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
     let mut p = CsaMerge::from_knobs(&host_env("csa_merge").knobs)?;
     for (k, v) in &spec.options {
-        if k != "trees" {
-            return Err(err(
-                SYN1504,
-                format!(
-                    "column {}: `csa_merge` has no option `{k}`; the option is trees",
-                    spec.column
-                ),
-            ));
+        match k.as_str() {
+            "trees" => p.cfg.off = !bool_option(spec, k, v)?,
+            "exact_extensions" => p.cfg.exact = bool_option(spec, k, v)?,
+            _ => {
+                return Err(err(
+                    SYN1504,
+                    format!(
+                        "column {}: `csa_merge` has no option `{k}`; the options are trees and exact_extensions",
+                        spec.column
+                    ),
+                ));
+            }
         }
-        p.cfg.off = !bool_option(spec, k, v)?;
     }
     if let Some(Mutation::CsaMerge(f)) = mutation {
         p.cfg.fault = Some(f);

@@ -28,6 +28,11 @@ pub static TOPS: ExtensionDef = ExtensionDef {
             doc: "What the stage `lower` copied: one row (no row in a design that holds none), 1 for `hier.mode = flat` (every instance into the top) and 2 for `shared` (every instance but those of the boundaries). `synth.check` and the golden side read it to make the same copy.",
         },
         SectionDoc {
+            name: "tops.csa",
+            kind: ElemKind::U32,
+            doc: "What the stage `lower` did with the pass `csa_merge`: one row (no row in a design that holds none), 0 when the pass was not in the pipeline of the stage; else 1 plus 2 when the pattern set `trees` was on plus 4 when `exact_extensions` was on. `synth.check` and the stage `dce` read it to run the same merge on the golden side.",
+        },
+        SectionDoc {
             name: "tops.module",
             kind: ElemKind::U32,
             doc: "The Word IR module of each top; strictly ascending.",
@@ -42,6 +47,52 @@ pub struct Tops {
     module: Column<u32>,
     applied: Column<u32>,
     copied: Column<u32>,
+    csa: Column<u32>,
+}
+
+/// What the stage `lower` did with the pass `csa_merge` (see [`Tops::csa`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct CsaRecord {
+    /// The pass was in the pipeline of the stage `lower`.
+    pub ran: bool,
+    /// The pattern set `trees` was on.
+    pub trees: bool,
+    /// The pattern set `exact_extensions` was on.
+    pub exact_extensions: bool,
+}
+
+impl CsaRecord {
+    /// The pass was not in the pipeline.
+    pub const NOT_RUN: CsaRecord = CsaRecord {
+        ran: false,
+        trees: false,
+        exact_extensions: false,
+    };
+
+    fn code(self) -> u32 {
+        if !self.ran {
+            return 0;
+        }
+        1 + 2 * u32::from(self.trees) + 4 * u32::from(self.exact_extensions)
+    }
+
+    fn of_code(c: u32) -> Option<CsaRecord> {
+        match c {
+            0 => Some(CsaRecord::NOT_RUN),
+            1..=7 => Some(CsaRecord {
+                ran: true,
+                trees: c & 2 != 0,
+                exact_extensions: c & 4 != 0,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Whether the golden side merges the addend trees (the pass ran with `trees` on).
+    #[must_use]
+    pub fn merges(self) -> bool {
+        self.ran && self.trees
+    }
 }
 
 /// What the stage `lower` copied (see [`Tops::copied`]).
@@ -76,6 +127,7 @@ impl Tops {
         sorted.dedup();
         let mut s = self.clone();
         s.copied = Column::default();
+        s.csa = Column::default();
         s.applied = Column::default();
         for m in sorted {
             s.applied.push(m);
@@ -93,6 +145,21 @@ impl Tops {
             CopyMode::Shared => 2,
         });
         s
+    }
+
+    /// `self` with the record of what the stage `lower` did with the pass `csa_merge`.
+    #[must_use]
+    pub fn with_csa(&self, rec: CsaRecord) -> Tops {
+        let mut s = self.clone();
+        s.csa = Column::default();
+        s.csa.push(rec.code());
+        s
+    }
+
+    /// What the stage `lower` did with the pass `csa_merge`, `None` when no record is held.
+    #[must_use]
+    pub fn csa(&self) -> Option<CsaRecord> {
+        self.csa.iter().next().and_then(|c| CsaRecord::of_code(*c))
     }
 
     /// What the stage `lower` copied, `None` when no record is held.
@@ -123,7 +190,11 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         module: r.column("tops.module", Some::<u32>)?,
         applied: r.column("tops.applied", Some::<u32>)?,
         copied: r.column("tops.copied", Some::<u32>)?,
+        csa: r.column("tops.csa", Some::<u32>)?,
     };
+    if s.csa.len() > 1 || s.csa.iter().any(|&v| CsaRecord::of_code(v).is_none()) {
+        return Err(r.malformed("tops.csa", "no row, or one row from 0 to 7"));
+    }
     if s.copied.len() > 1 || s.copied.iter().any(|&v| v != 1 && v != 2) {
         return Err(r.malformed("tops.copied", "no row, or one row that is 1 or 2"));
     }
@@ -145,6 +216,7 @@ impl Extension for Tops {
         Ok(vec![
             RawSection::pod("tops.applied", ElemKind::U32, &self.applied),
             RawSection::pod("tops.copied", ElemKind::U32, &self.copied),
+            RawSection::pod("tops.csa", ElemKind::U32, &self.csa),
             RawSection::pod("tops.module", ElemKind::U32, &self.module),
         ])
     }
@@ -157,6 +229,8 @@ impl Extension for Tops {
                 && self.applied.iter().eq(o.applied.iter())
                 && self.copied.len() == o.copied.len()
                 && self.copied.iter().eq(o.copied.iter())
+                && self.csa.len() == o.csa.len()
+                && self.csa.iter().eq(o.csa.iter())
         })
     }
 

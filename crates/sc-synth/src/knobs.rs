@@ -354,10 +354,15 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of the pass `csa_merge`.
     pub struct CsaMergeKnobs in "synth.word.csa_merge" {
-        /// The pattern set `trees`: every sum of three terms or more, or of a product and
-        /// another term, becomes one `macc`. Off, the pass changes nothing and the lowering
+        /// The pattern set `trees`: every sum of three terms or more, or with a
+        /// product, becomes one `macc`. Off, the pass changes nothing and the lowering
         /// keeps the fixed expansion of each `add` and `mul`.
         trees: bool = true, any, proposed, experimental, semantic;
+        /// The pattern set `exact_extensions`: the zero or sign extension of a narrower sum or
+        /// product joins the outer `macc` when the integer value of the narrower value provably
+        /// fits its width, so the truncation at that width does nothing. Off, such a value stays
+        /// one operand.
+        exact_extensions: bool = true, any, proposed, experimental, semantic;
     }
 }
 

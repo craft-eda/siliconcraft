@@ -25,17 +25,21 @@ use super::remove_unread::hold_inputs;
 use super::rtl::contract;
 use sc_kernel::fail;
 
-/// Whether the netlist side merged addend trees: the pass is in the pipeline of the stage
-/// `lower` and the knob `synth.word.csa_merge.trees` is on.
-pub(super) fn csa_on(ctx: &mut Ctx) -> Result<bool, Diagnostic> {
-    let plan = ctx
-        .env
-        .pipeline_plan_or(crate::pipelines::LOWER.default_plan());
-    if !plan.has(sc_synth::CsaMerge::META.name) {
-        return Ok(false);
-    }
-    let knobs = ctx.env.pass_knobs_of(&plan, sc_synth::CsaMerge::META.name);
-    Ok(!sc_synth::CsaMerge::from_knobs(&knobs)?.cfg.off)
+/// What the stage `lower` of the netlist side did with the pass `csa_merge` (`Tops::csa`): the
+/// golden side runs the same merge with the same pattern sets. A design with no record was not
+/// lowered by the stage: nothing was merged.
+pub(super) fn csa_record(design: &sc_db::Design) -> sc_synth::CsaRecord {
+    design
+        .ext::<sc_synth::Tops>(&sc_synth::TOPS)
+        .and_then(sc_synth::Tops::csa)
+        .unwrap_or(sc_synth::CsaRecord::NOT_RUN)
+}
+
+/// Sets the options of the merge on the golden side from the record of the stage `lower`.
+pub(super) fn csa_opts(design: &sc_db::Design, o: &mut sc_synth::lower::LowerOpts) {
+    let rec = csa_record(design);
+    o.csa_trees = rec.merges();
+    o.csa_exact = rec.exact_extensions;
 }
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
@@ -340,7 +344,7 @@ command = "synth.check"
                     &lib,
                     sc_synth::lower::prove::TreeProof::from_knobs(&sat, &check),
                 );
-                o.csa_trees = csa_on(ctx)?;
+                csa_opts(design, &mut o);
                 o
             },
             subject,

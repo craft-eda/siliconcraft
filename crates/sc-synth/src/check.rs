@@ -457,6 +457,7 @@ fn lower_proved(
             plain_limit: Some(crate::csa_merge::GOLDEN_PLAIN_LIMIT),
             fault: opts.csa_fault,
             off: !opts.csa_trees,
+            exact: opts.csa_exact,
         };
         let (merged, ev) = crate::csa_merge::csa_merge(snapshot, &cfg).map_err(|d| vec![d])?;
         let macc = crate::lower::prove::prove_macc(snapshot, &merged, &ev.roots);

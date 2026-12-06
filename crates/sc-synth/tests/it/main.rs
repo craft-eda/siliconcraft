@@ -19,6 +19,7 @@ mod clock_gating_share;
 mod common;
 mod cover;
 mod cover_optimal;
+mod csa_exact;
 mod cuts;
 mod datapath;
 mod dce;

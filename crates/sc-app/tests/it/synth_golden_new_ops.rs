@@ -305,3 +305,84 @@ fn a_read_that_gives_zero_past_the_end_needs_the_record_of_the_high_free_value()
     set_records(&mut c, &[row(high, UndefValue::OtherArm)]);
     differs(&check(&reg, &mut c).unwrap_err());
 }
+
+const SUM3: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"a\" : i8
+  %1 = input \"b\" : i8
+  %2 = input \"c\" : i8
+  %3 = add %0, %1 : i8
+  %4 = add %3, %2 : i8
+  output \"o\" %4
+}
+";
+
+/// The golden side reads what the stage `lower` did with `csa_merge` (`Tops::csa`), not the
+/// default plan: after a run with the pattern set `trees` off, or with the pass left out of the
+/// pipeline, `synth.check` merges nothing (`macc_proved_walk` is 0) and still proves the netlist;
+/// after the default run it proves one merged root.
+#[test]
+fn the_golden_side_reads_what_the_stage_lower_did_with_csa_merge() {
+    let reg = registry();
+    let walked = |c: &mut Ctx| {
+        check(&reg, c).unwrap_or_else(|e| panic!("{e:?}"));
+        let (_, metrics) = c.env.events.take_sorted();
+        metrics
+            .iter()
+            .find(|m| m.name == "synth.check.macc_proved_walk")
+            .map(|m| m.value)
+            .unwrap()
+    };
+    let record = |c: &Ctx| {
+        c.db.snapshot()
+            .design
+            .ext::<Tops>(&sc_synth::TOPS)
+            .unwrap()
+            .csa()
+    };
+    let mut c = design(&reg, SUM3, SUM3);
+    flow(&reg, &mut c);
+    assert_eq!(
+        record(&c),
+        Some(sc_synth::CsaRecord {
+            ran: true,
+            trees: true,
+            exact_extensions: true
+        })
+    );
+    assert!((walked(&mut c) - 1.0).abs() < f64::EPSILON);
+
+    let mut c = design(&reg, SUM3, SUM3);
+    c.env
+        .knobs
+        .insert("synth.word.csa_merge.trees".into(), KnobValue::Bool(false));
+    flow(&reg, &mut c);
+    assert_eq!(
+        record(&c),
+        Some(sc_synth::CsaRecord {
+            ran: true,
+            trees: false,
+            exact_extensions: true
+        })
+    );
+    assert!(walked(&mut c).abs() < f64::EPSILON);
+
+    let mut c = design(&reg, SUM3, SUM3);
+    c.env.pipeline = Some(Arc::new(sc_api::pipeline::PipelinePlan::of_names(&[
+        "memory_map",
+        "sroa",
+        "expand_array_get",
+        "expand_shiftx",
+        "lower",
+        "seq_constprop",
+        "scorr",
+        "dce",
+        "logic_opt",
+        "clock_gating",
+        "datapath",
+        "techmap",
+    ])));
+    flow(&reg, &mut c);
+    assert_eq!(record(&c), Some(sc_synth::CsaRecord::NOT_RUN));
+    assert!(walked(&mut c).abs() < f64::EPSILON);
+}

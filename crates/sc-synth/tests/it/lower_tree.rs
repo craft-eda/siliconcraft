@@ -1469,7 +1469,7 @@ mod golden_csa {
         let (m, roots) = merged_with(&ir, None);
         assert_eq!(roots.len(), 1);
         let p = prove_macc(&ir, &m, &roots);
-        assert_eq!((p.walked, 0, p.unproved.len()), (1, 0, 0), "{p:?}");
+        assert_eq!((p.walked, p.unproved.len()), (1, 0), "{p:?}");
         sc_synth::csa_merge::check_edits(&ir, &m, &roots, &p.reached).unwrap();
         // Each op kind of the tree is reached by the walk (the root's own ops).
         assert!(p.reached.len() >= 8, "{:?}", p.reached);
@@ -1740,4 +1740,266 @@ fn the_golden_side_merges_nothing_when_the_flow_does_not() {
     let (on, off) = (run(true), run(false));
     assert_eq!((on.trees.proved, on.trees.macc_proved_walk), (1, 1));
     assert_eq!((off.trees.proved, off.trees.macc_proved_walk), (0, 0));
+}
+
+// ---- exact extensions on the golden side --------------------------------------------------------
+
+/// A joined extension is proved by the walk with the bound of the golden side, which is written
+/// apart from the pass: a join on a wrong bound is not proved, whoever made it.
+mod golden_exact {
+    use super::*;
+    use sc_synth::lower::prove::prove_macc;
+    use sc_synth::{CsaCfg, CsaFault, csa_merge};
+
+    /// `(zext(a) * zext(b) << 2) + c + zext(ci)`, a 4 by 4 product at 8 bits in a 10 bit sum.
+    fn fma(ir: &mut WordIr, m: WModuleId, i: &[ValueId]) -> ValueId {
+        let za = ext(ir, m, OpKind::Zext, i[0], 8);
+        let zb = ext(ir, m, OpKind::Zext, i[1], 8);
+        let p = nary(ir, m, OpKind::Mul, &[za, zb]);
+        let zp = ext(ir, m, OpKind::Zext, p, 10);
+        let sh = shl_const(ir, m, zp, 10, 2);
+        let s = nary(ir, m, OpKind::Add, &[sh, i[2]]);
+        let ci = ext(ir, m, OpKind::Zext, i[3], 10);
+        nary(ir, m, OpKind::Add, &[s, ci])
+    }
+
+    /// `zext(a + b + 2) + c + d` with `a` and `b` of 3 bits at 4 bits: the value reaches 16.
+    fn reaching(ir: &mut WordIr, m: WModuleId, i: &[ValueId]) -> ValueId {
+        let za = ext(ir, m, OpKind::Zext, i[0], 4);
+        let zb = ext(ir, m, OpKind::Zext, i[1], 4);
+        let two = konst(ir, m, 4, 2);
+        let s = nary(ir, m, OpKind::Add, &[za, zb]);
+        let s = nary(ir, m, OpKind::Add, &[s, two]);
+        let z = ext(ir, m, OpKind::Zext, s, 8);
+        let t = nary(ir, m, OpKind::Add, &[z, i[2]]);
+        nary(ir, m, OpKind::Add, &[t, i[3]])
+    }
+
+    /// `sext(sext(a) + sext(b) + 15) + c`: the constant is -1 read signed.
+    fn signed(ir: &mut WordIr, m: WModuleId, i: &[ValueId]) -> ValueId {
+        let sa = ext(ir, m, OpKind::Sext, i[0], 4);
+        let sb = ext(ir, m, OpKind::Sext, i[1], 4);
+        let k = konst(ir, m, 4, 0xf);
+        let s = nary(ir, m, OpKind::Add, &[sa, sb]);
+        let s = nary(ir, m, OpKind::Add, &[s, k]);
+        let z = ext(ir, m, OpKind::Sext, s, 8);
+        nary(ir, m, OpKind::Add, &[z, i[2]])
+    }
+
+    /// `zext(a - b) + c + d` with `a` and `b` of 4 bits at 8 bits: the value is negative.
+    fn difference(ir: &mut WordIr, m: WModuleId, i: &[ValueId]) -> ValueId {
+        let za = ext(ir, m, OpKind::Zext, i[0], 8);
+        let zb = ext(ir, m, OpKind::Zext, i[1], 8);
+        let s = nary(ir, m, OpKind::Sub, &[za, zb]);
+        let z = ext(ir, m, OpKind::Zext, s, 10);
+        let t = nary(ir, m, OpKind::Add, &[z, i[2]]);
+        nary(ir, m, OpKind::Add, &[t, i[3]])
+    }
+
+    /// `zext(zext(b0 + b1 + b2) + zext(t)) + c` with the inner sums at 2 and 4 bits: both fit.
+    fn nested(ir: &mut WordIr, m: WModuleId, i: &[ValueId]) -> ValueId {
+        let z: Vec<ValueId> = i[..3]
+            .iter()
+            .map(|v| ext(ir, m, OpKind::Zext, *v, 2))
+            .collect();
+        let s = nary(ir, m, OpKind::Add, &z);
+        let zs = ext(ir, m, OpKind::Zext, s, 4);
+        let zt = ext(ir, m, OpKind::Zext, i[3], 4);
+        let x = nary(ir, m, OpKind::Add, &[zs, zt]);
+        let zx = ext(ir, m, OpKind::Zext, x, 8);
+        nary(ir, m, OpKind::Add, &[zx, i[4]])
+    }
+
+    /// Nested extension sums are one root, joined by the pass and proved by the walk with the
+    /// same normal form on both sides.
+    #[test]
+    fn nested_extension_sums_are_one_proved_root() {
+        let ir = build_ir(&[1, 1, 1, 2, 8], &nested).0;
+        let (m, ev) = csa_merge(&ir, &CsaCfg::default()).unwrap();
+        assert_eq!((ev.roots.len(), ev.joined), (1, 2));
+        let p = prove_macc(&ir, &m, &ev.roots);
+        assert_eq!((p.walked, p.unproved.len()), (1, 0), "{p:?}");
+        sc_synth::csa_merge::check_edits(&ir, &m, &ev.roots, &p.reached).unwrap();
+    }
+
+    /// An extension of a wide sum that does not fit costs the walk its bound only: it is proved
+    /// as one variable, as before the bound existed.
+    #[test]
+    fn a_wide_sum_that_does_not_fit_is_one_variable_and_cheap() {
+        let widths = [8u32; 70];
+        let (ir, ..) = build_ir(&widths, &|ir, m, i| {
+            let s = nary(ir, m, OpKind::Add, &i[..35]);
+            let t = nary(ir, m, OpKind::Add, &i[35..]);
+            let p = nary(ir, m, OpKind::Mul, &[s, t]);
+            let z = ext(ir, m, OpKind::Zext, p, 40);
+            let c = ext(ir, m, OpKind::Zext, i[0], 40);
+            let d = ext(ir, m, OpKind::Zext, i[1], 40);
+            nary(ir, m, OpKind::Add, &[z, c, d])
+        });
+        let (m, ev) = csa_merge(&ir, &CsaCfg::default()).unwrap();
+        let p = prove_macc(&ir, &m, &ev.roots);
+        assert_eq!(p.unproved.len(), 0, "{p:?}");
+    }
+
+    /// `zext(neg(zext(a))) + c + d` with `a` of 3 bits: the value is negative.
+    fn negated(ir: &mut WordIr, m: WModuleId, i: &[ValueId]) -> ValueId {
+        let za = ext(ir, m, OpKind::Zext, i[0], 4);
+        let n = nary(ir, m, OpKind::Neg, &[za]);
+        let z = ext(ir, m, OpKind::Zext, n, 8);
+        let t = nary(ir, m, OpKind::Add, &[z, i[1]]);
+        nary(ir, m, OpKind::Add, &[t, i[2]])
+    }
+
+    /// `zext(zext(a) << 2) + c + d` with `a` of 4 bits at 5 bits: the shift overflows.
+    fn shifted(ir: &mut WordIr, m: WModuleId, i: &[ValueId]) -> ValueId {
+        let za = ext(ir, m, OpKind::Zext, i[0], 5);
+        let s = shl_const(ir, m, za, 5, 2);
+        let z = ext(ir, m, OpKind::Zext, s, 8);
+        let t = nary(ir, m, OpKind::Add, &[z, i[1]]);
+        nary(ir, m, OpKind::Add, &[t, i[2]])
+    }
+
+    /// `sext(a * -1) + c + d` with `a` of 3 bits: the product reaches 4, above its range.
+    fn product(ir: &mut WordIr, m: WModuleId, i: &[ValueId]) -> ValueId {
+        let k = konst(ir, m, 3, 7);
+        let p = nary(ir, m, OpKind::Mul, &[i[0], k]);
+        let z = ext(ir, m, OpKind::Sext, p, 8);
+        let t = nary(ir, m, OpKind::Add, &[z, i[1]]);
+        nary(ir, m, OpKind::Add, &[t, i[2]])
+    }
+
+    fn cases() -> Vec<(&'static str, WordIr, CsaFault)> {
+        vec![
+            (
+                "negated",
+                build_ir(&[3, 8, 8], &negated).0,
+                CsaFault::NegIntervalNotSwapped,
+            ),
+            (
+                "shifted",
+                build_ir(&[4, 8, 8], &shifted).0,
+                CsaFault::ShlIntervalUnscaled,
+            ),
+            (
+                "product",
+                build_ir(&[3, 8, 8], &product).0,
+                CsaFault::ProductCornersUnsorted,
+            ),
+            (
+                "reaching",
+                build_ir(&[3, 3, 8, 8], &reaching).0,
+                CsaFault::BoundOffByOne,
+            ),
+            (
+                "signed",
+                build_ir(&[2, 2, 8], &signed).0,
+                CsaFault::ConstOtherExtension,
+            ),
+            (
+                "difference",
+                build_ir(&[4, 4, 10, 10], &difference).0,
+                CsaFault::LowerBoundIgnored,
+            ),
+        ]
+    }
+
+    /// The joined roots of the clean pass are proved by the walk alone, and the ops the join
+    /// killed are ops that the walk reached.
+    #[test]
+    fn a_joined_extension_is_proved_by_the_walk() {
+        let mut cases = cases();
+        cases.retain(|c| c.0 == "reaching" || c.0 == "signed");
+        cases.push(("fma", build_ir(&[4, 4, 10, 1], &fma).0, CsaFault::SignFlip));
+        let want = [("reaching", 0), ("signed", 1), ("fma", 1)];
+        for ((name, ir, _), (_, joined)) in cases.iter().zip(want) {
+            let (m, ev) = csa_merge(ir, &CsaCfg::default()).unwrap();
+            assert_eq!(ev.joined, joined, "{name}");
+            let p = prove_macc(ir, &m, &ev.roots);
+            assert_eq!(
+                (p.walked, p.unproved.len()),
+                (ev.roots.len() as u64, 0),
+                "{name}: {p:?}"
+            );
+            sc_synth::csa_merge::check_edits(ir, &m, &ev.roots, &p.reached).unwrap();
+        }
+    }
+
+    /// Each fault of the bound makes a join that the walk does not prove (it never refutes), so
+    /// the root is excluded and rebuilt from the snapshot.
+    #[test]
+    fn a_join_on_a_wrong_bound_is_not_proved() {
+        for (name, ir, fault) in cases() {
+            let cfg = CsaCfg {
+                fault: Some(fault),
+                ..CsaCfg::default()
+            };
+            let (m, ev) = csa_merge(&ir, &cfg).unwrap();
+            assert_eq!(ev.joined, 1, "{name}: {fault:?} must join");
+            let p = prove_macc(&ir, &m, &ev.roots);
+            assert_eq!(
+                (p.walked, p.unproved.len()),
+                (0, 1),
+                "{name}: {fault:?}: {p:?}"
+            );
+        }
+    }
+
+    /// Through the golden side: the clean merge is proved, the faulted one is excluded.
+    #[test]
+    fn the_golden_side_counts_the_joined_roots() {
+        let design = Db::new().snapshot().design;
+        let run = |ir: &WordIr, fault: Option<CsaFault>| {
+            let mut opts = LowerOpts::for_golden(
+                sc_synth::DatapathKnobs::default(),
+                false,
+                match_lib(),
+                TreeProof::default(),
+            );
+            opts.csa_fault = fault;
+            sc_synth::golden_bit(
+                ir,
+                &design,
+                (sky130(), match_lib()),
+                &opts,
+                (sc_synth::GoldMode::Held, sc_synth::golden_word::Undef::Fill),
+                &Job::default(),
+                None,
+            )
+            .unwrap_or_else(|d| panic!("{d:#?}"))
+        };
+        let ir = build_ir(&[4, 4, 10, 1], &fma).0;
+        let g = run(&ir, None);
+        assert_eq!((g.trees.macc_proved_walk, g.trees.macc_excluded), (1, 0));
+        let (_, ir, fault) =
+            cases().remove(cases().iter().position(|c| c.0 == "reaching").unwrap());
+        let g = run(&ir, Some(fault));
+        assert_eq!((g.trees.macc_proved_walk, g.trees.macc_excluded), (0, 1));
+    }
+}
+
+/// The golden side lowers a `macc` of plain terms with `log_trees` as a counter tree with its
+/// log, so the tree is proved (a `macc` that came from `csa_merge` is the only plain tree the
+/// golden side meets). Without the log the tree would be unproved and shared with the netlist.
+#[test]
+fn a_plain_macc_is_logged_for_its_tree_proof() {
+    use sc_synth::lower::prove::{Verdict, prove_tree};
+    let (ir, ..) = build_ir(&[8, 8, 8], &|ir, m, i| nary(ir, m, OpKind::Add, i));
+    let m = merged(&ir);
+    let opts = LowerOpts {
+        tree_proof: Some(TreeProof::default()),
+        ..LowerOpts::default()
+    };
+    let l = lower(&m, sky130(), match_lib(), &opts).unwrap();
+    assert_eq!(l.tree_log.len(), 1);
+    let v = prove_tree(
+        &m,
+        &l.bit,
+        &l.tree_log[0],
+        TreeProof::default(),
+        &Job::default(),
+    );
+    assert_eq!(v, Verdict::Proved);
+    // Without `log_trees` nothing is logged.
+    let l = lower(&m, sky130(), match_lib(), &LowerOpts::default()).unwrap();
+    assert!(l.tree_log.is_empty());
 }

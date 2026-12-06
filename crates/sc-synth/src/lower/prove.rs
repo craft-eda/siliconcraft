@@ -694,9 +694,341 @@ struct SnapWalk<'a> {
     stop: &'a BTreeSet<u32>,
     steps: usize,
     inner: BTreeSet<OpId>,
+    /// Whether the ops that the walk expands are kept in `inner` (the walk of the ops of the
+    /// root; the reading of the terms keeps none).
+    record: bool,
+    /// The bounds of the values read with an extension (`bound`), kept for the walk.
+    bounds: HashMap<(u32, u8), Bound>,
+    /// The work left to the bound of the current extension, and the steps of its polynomial.
+    budget: usize,
+    psteps: usize,
+}
+
+/// The two ranges of an op combined by `f`, `None` when either has no bound.
+fn combine(
+    a: Option<(i128, i128)>,
+    b: Option<(i128, i128)>,
+    f: impl Fn((i128, i128), (i128, i128)) -> Option<(i128, i128)>,
+) -> Option<(i128, i128)> {
+    f(a?, b?)
+}
+
+/// The value of an extension of a narrower value as a polynomial, and the ops of the snapshot
+/// that it reads through (expanded, or looked through).
+struct ExtPoly {
+    poly: Poly,
+    ops: Vec<OpId>,
+}
+
+/// What the bound says of a value read with an extension: its integer range (`None`: no bound;
+/// the range of its width when it is not exact), whether its integer value provably lies in the
+/// range of its width (then its polynomial is the expansion of its ops), and the ops the bound
+/// visited below it (the work, charged again when the entry is read from the memo).
+#[derive(Clone, Copy)]
+struct Bound {
+    iv: Option<(i128, i128)>,
+    exact: bool,
+    cost: usize,
+}
+
+/// The widest narrower value that the exactness bound of the golden side reads (`i128` holds
+/// `2^126`; every sum and product is checked).
+const MAX_EXACT: u32 = 126;
+
+/// The integer range of the values of width `n` read with the extension code `e` (1: zero, 2:
+/// sign).
+fn range_of(n: u32, e: u8) -> Option<(i128, i128)> {
+    if n == 0 || n > MAX_EXACT {
+        return None;
+    }
+    Some(if e == 2 {
+        (-(1i128 << (n - 1)), (1i128 << (n - 1)) - 1)
+    } else {
+        (0, (1i128 << n) - 1)
+    })
 }
 
 impl SnapWalk<'_> {
+    /// The constant `op` of width `n` read with the extension code `e`, as an integer.
+    fn const_value(&self, op: OpId, n: u32, e: u8) -> Option<i128> {
+        let mut v: u128 = 0;
+        for (i, x) in self.word.const_bits(op).words().iter().enumerate() {
+            if i < 4 {
+                v |= u128::from(*x) << (32 * i);
+            } else if *x != 0 {
+                return None;
+            }
+        }
+        let v = i128::try_from(v).ok()?;
+        Some(if e == 2 && n > 0 && (v >> (n - 1)) & 1 == 1 {
+            v - (1i128 << n)
+        } else {
+            v
+        })
+    }
+
+    /// The value `v` read with the extension code `e` looked through its chain of extensions:
+    /// a zero extension of a narrower value read with either extension is that value read as
+    /// zero extended (its top bit is 0), a sign extension read as sign extended is that value
+    /// read so. Gives the value and extension at the end of the chain and the ops passed.
+    fn look(&self, v: ValueId, e: u8) -> (ValueId, u8, Vec<OpId>) {
+        let (mut cur, mut e, mut ops) = (v, e, Vec::new());
+        loop {
+            let op = self.word.value_op(cur);
+            let args = self.word.op_args(op);
+            let kind = self.word.op_kind(op);
+            if !(matches!(kind, OpKind::Zext | OpKind::Sext) && args.len() == 1) {
+                break;
+            }
+            let e2 = if kind == OpKind::Zext { 1 } else { 2 };
+            if self.word.value_width(args[0]) >= self.word.value_width(cur) || !(e2 == 1 || e == 2)
+            {
+                break;
+            }
+            ops.push(op);
+            cur = args[0];
+            e = e2;
+        }
+        (cur, e, ops)
+    }
+
+    /// The bound of the value `v` read with the extension `e`, first: the signed interval of the
+    /// integer value of its tree (leaves read with the extension, constants by value, the four
+    /// corners of a product, every sum and product checked in `i128`), and whether it lies in
+    /// the range of the width of `v`, so that the truncation at that width does nothing. It
+    /// builds no polynomial. The entries are kept, shared values cost once in the memo and are
+    /// charged each time they are read, so the budget follows the work of the cone and not the
+    /// order of the calls; `Err` when the budget of the call is spent.
+    fn bound(&mut self, v: ValueId, e: u8) -> Result<Bound, ()> {
+        if let Some(b) = self.bounds.get(&(v.raw(), e)) {
+            let b = *b;
+            self.budget = self.budget.checked_sub(b.cost).ok_or(())?;
+            return Ok(b);
+        }
+        self.budget = self.budget.checked_sub(1).ok_or(())?;
+        let n = self.word.value_width(v);
+        let full = range_of(n, e);
+        let op = self.word.value_op(v);
+        let args = self.word.op_args(op);
+        let before = self.budget;
+        let leaf = Bound {
+            iv: full,
+            exact: false,
+            cost: 1,
+        };
+        let (iv, exact) = match self.word.op_kind(op) {
+            OpKind::Const => match self.const_value(op, n, e) {
+                Some(c) => (Some((c, c)), true),
+                None => (full, false),
+            },
+            kind @ (OpKind::Zext | OpKind::Sext) if args.len() == 1 => {
+                let e2 = if kind == OpKind::Zext { 1 } else { 2 };
+                if self.word.value_width(args[0]) < n && (e2 == 1 || e == 2) {
+                    let c = self.bound(args[0], e2)?;
+                    (c.iv, c.exact)
+                } else {
+                    return Ok(self.keep(v, e, leaf));
+                }
+            }
+            OpKind::Add => {
+                let mut iv = Some((0i128, 0i128));
+                for a in &args {
+                    let c = self.bound(*a, e)?;
+                    iv = combine(iv, c.iv, |(l, h), (cl, ch)| {
+                        l.checked_add(cl).zip(h.checked_add(ch))
+                    });
+                }
+                (iv, true)
+            }
+            OpKind::Sub if args.len() == 2 => {
+                let (a, b) = (self.bound(args[0], e)?, self.bound(args[1], e)?);
+                let iv = combine(a.iv, b.iv, |(l0, h0), (l1, h1)| {
+                    l0.checked_sub(h1).zip(h0.checked_sub(l1))
+                });
+                (iv, true)
+            }
+            OpKind::Neg if args.len() == 1 => {
+                let c = self.bound(args[0], e)?;
+                let iv = c.iv.and_then(|(l, h)| h.checked_neg().zip(l.checked_neg()));
+                (iv, true)
+            }
+            OpKind::Shl => {
+                let Some(k) = self.const_amount(args.get(1)).filter(|k| *k < n) else {
+                    return Ok(self.keep(v, e, leaf));
+                };
+                let c = self.bound(args[0], e)?;
+                let f = 1i128 << k;
+                let iv =
+                    c.iv.and_then(|(l, h)| l.checked_mul(f).zip(h.checked_mul(f)));
+                (iv, true)
+            }
+            OpKind::Mul if args.len() == 2 => {
+                let (a, b) = (self.bound(args[0], e)?, self.bound(args[1], e)?);
+                let iv = combine(a.iv, b.iv, |(l0, h0), (l1, h1)| {
+                    let m = [
+                        l0.checked_mul(l1)?,
+                        l0.checked_mul(h1)?,
+                        h0.checked_mul(l1)?,
+                        h0.checked_mul(h1)?,
+                    ];
+                    Some((*m.iter().min()?, *m.iter().max()?))
+                });
+                (iv, true)
+            }
+            _ => return Ok(self.keep(v, e, leaf)),
+        };
+        let cost = 1 + before.saturating_sub(self.budget);
+        let is_ext = matches!(self.word.op_kind(op), OpKind::Zext | OpKind::Sext);
+        Ok(self.settle((v, e), full, (iv, exact, is_ext), cost))
+    }
+
+    /// The entry of a value from the range of its tree: an extension is the value of its
+    /// operand (looked through), any other op is exact when its range lies in the range of its
+    /// width, else it is one variable with the range of its width.
+    fn settle(
+        &mut self,
+        (v, e): (ValueId, u8),
+        full: Option<(i128, i128)>,
+        (iv, exact, is_ext): (Option<(i128, i128)>, bool, bool),
+        cost: usize,
+    ) -> Bound {
+        let inside = match (iv, full) {
+            (Some((l, h)), Some((fl, fh))) => l >= fl && h <= fh,
+            _ => false,
+        };
+        let b = if is_ext {
+            Bound { iv, exact, cost }
+        } else if inside && exact {
+            Bound {
+                iv,
+                exact: true,
+                cost,
+            }
+        } else {
+            Bound {
+                iv: full,
+                exact: false,
+                cost,
+            }
+        };
+        self.keep(v, e, b)
+    }
+
+    fn keep(&mut self, v: ValueId, e: u8, b: Bound) -> Bound {
+        self.bounds.insert((v.raw(), e), b);
+        b
+    }
+
+    /// The polynomial of the value `v` read with `e`, when `bound` says it is exact; else one
+    /// variable at the end of its chain of extensions. The ops it passes are added to `ops`.
+    fn build(&mut self, v: ValueId, e: u8, ops: &mut Vec<OpId>) -> Result<Poly, String> {
+        self.psteps += 1;
+        if self.psteps > MAX_STEPS {
+            return Err("the walk is longer than its bound".into());
+        }
+        let b = self.bounds.get(&(v.raw(), e)).copied();
+        let (cur, e2, through) = self.look(v, e);
+        ops.extend(through);
+        if !b.is_some_and(|b| b.exact) {
+            return Ok(Self::var(cur, e2));
+        }
+        if cur != v {
+            return self.build(cur, e2, ops);
+        }
+        let (n, mask) = (self.word.value_width(v), self.mask);
+        let op = self.word.value_op(v);
+        let args = self.word.op_args(op);
+        let mut p = Poly::new();
+        match self.word.op_kind(op) {
+            OpKind::Const => {
+                let c = self.const_value(op, n, e).unwrap_or(0);
+                p.insert(Vec::new(), c.cast_unsigned() & mask);
+            }
+            OpKind::Add => {
+                for a in &args {
+                    for (k, x) in self.build(*a, e, ops)? {
+                        add_mono(&mut p, k, x, mask);
+                    }
+                }
+            }
+            OpKind::Sub => {
+                p = self.build(args[0], e, ops)?;
+                for (k, x) in self.build(args[1], e, ops)? {
+                    add_mono(&mut p, k, x.wrapping_neg() & mask, mask);
+                }
+            }
+            OpKind::Neg => {
+                for (k, x) in self.build(args[0], e, ops)? {
+                    add_mono(&mut p, k, x.wrapping_neg() & mask, mask);
+                }
+            }
+            OpKind::Shl => {
+                let k = self.const_amount(args.get(1)).unwrap_or(0);
+                for (k2, x) in self.build(args[0], e, ops)? {
+                    add_mono(&mut p, k2, x.wrapping_shl(k) & mask, mask);
+                }
+            }
+            OpKind::Mul => {
+                let (pa, pb) = (self.build(args[0], e, ops)?, self.build(args[1], e, ops)?);
+                if pa.len().saturating_mul(pb.len()) > MAX_MONOS {
+                    return Err("a product with too many monomials".into());
+                }
+                for (va, ca) in &pa {
+                    for (vb, cb) in &pb {
+                        let mut vars = va.clone();
+                        vars.extend(vb.iter().copied());
+                        vars.sort_unstable();
+                        add_mono(&mut p, vars, ca.wrapping_mul(*cb) & mask, mask);
+                    }
+                }
+            }
+            _ => return Ok(Self::var(v, e)),
+        }
+        if p.len() > MAX_MONOS {
+            return Err("a sum with too many monomials".into());
+        }
+        ops.push(op);
+        Ok(p)
+    }
+
+    /// The extension `e` of the narrower value `v`, as a polynomial over the operands, modulo
+    /// `2^w`. The bound comes first and builds nothing; the polynomial is built only for a
+    /// value inside its bound. A spent budget (or too many monomials) gives the one variable of
+    /// the value, the form of an extension that is not exact, so the walk never fails here and
+    /// its cost follows the work of the cone.
+    fn ext_poly(&mut self, v: ValueId, e: u8) -> ExtPoly {
+        self.budget = MAX_STEPS;
+        let fallback = |this: &Self| {
+            let (cur, e2, ops) = this.look(v, e);
+            ExtPoly {
+                poly: Self::var(cur, e2),
+                ops,
+            }
+        };
+        if self.bound(v, e).is_err() {
+            return fallback(self);
+        }
+        self.psteps = 0;
+        let mut ops = Vec::new();
+        match self.build(v, e, &mut ops) {
+            Ok(poly) => ExtPoly { poly, ops },
+            Err(_) => fallback(self),
+        }
+    }
+
+    /// The amount of a `shl` whose amount operand `a` is a constant below `2^32`.
+    fn const_amount(&self, a: Option<&ValueId>) -> Option<u32> {
+        let amount = self.word.value_op(*a?);
+        if self.word.op_kind(amount) != OpKind::Const {
+            return None;
+        }
+        match self.word.const_bits(amount).words() {
+            [] => Some(0),
+            [x, rest @ ..] if rest.iter().all(|r| *r == 0) => Some(*x),
+            _ => None,
+        }
+    }
+
     fn var(v: ValueId, e: u8) -> Poly {
         let mut p = Poly::new();
         p.insert(vec![(v.raw(), e)], 1);
@@ -764,7 +1096,11 @@ impl SnapWalk<'_> {
                     return Err("an extension that is no extension".into());
                 }
                 let e = if kind == OpKind::Zext { 1 } else { 2 };
-                Self::var(args[0], e)
+                let x = self.ext_poly(args[0], e);
+                if self.record {
+                    self.inner.extend(x.ops.iter().copied());
+                }
+                x.poly
             }
             OpKind::Mul if args.len() == 2 => {
                 let (pa, pb) = (self.poly(args[0], false)?, self.poly(args[1], false)?);
@@ -785,7 +1121,9 @@ impl SnapWalk<'_> {
             // Not an op the pass reads: a variable that the `macc` must name itself.
             _ => return Ok(Self::var(v, 0)),
         };
-        self.inner.insert(op);
+        if self.record {
+            self.inner.insert(op);
+        }
         if out.len() > MAX_MONOS {
             return Err("a sum with too many monomials".into());
         }
@@ -793,20 +1131,55 @@ impl SnapWalk<'_> {
     }
 }
 
-/// The polynomial of the terms of a `macc`, exact modulo `2^w`.
-fn terms_poly(word: &WordIr, op: OpId, w: u32, mask: u128) -> Result<Poly, String> {
+/// The polynomial of the terms of a `macc`, exact modulo `2^w`. The operands of a term with an
+/// extension are read from the snapshot with `walk`, so an extension of a narrower value that
+/// is exact is its expansion, as in the walk of the ops: the two sides have one form.
+fn terms_poly(
+    walk: &mut SnapWalk<'_>,
+    merged: &WordIr,
+    op: OpId,
+    (w, mask): (u32, u128),
+) -> Result<Poly, String> {
     let mut p = Poly::new();
-    for t in word.macc_terms_checked(op)? {
+    for t in merged.macc_terms_checked(op)? {
         if t.shift >= w {
             continue;
         }
         let c: u128 = if t.sub { u128::MAX } else { 1 };
-        let mut vars = vec![(t.a.raw(), ext_code(t.ext))];
-        if let Some(b) = t.b {
-            vars.push((b.raw(), ext_code(t.ext)));
+        let coef = c.wrapping_shl(t.shift) & mask;
+        if t.ext == sc_word::Ext::None {
+            let mut vars = vec![(t.a.raw(), 0)];
+            if let Some(b) = t.b {
+                vars.push((b.raw(), 0));
+            }
+            vars.sort_unstable();
+            add_mono(&mut p, vars, coef, mask);
+            continue;
         }
-        vars.sort_unstable();
-        add_mono(&mut p, vars, c.wrapping_shl(t.shift) & mask, mask);
+        let e = ext_code(t.ext);
+        let pa = walk.ext_poly(t.a, e).poly;
+        let q = match t.b {
+            None => pa,
+            Some(b) => {
+                let pb = walk.ext_poly(b, e).poly;
+                if pa.len().saturating_mul(pb.len()) > MAX_MONOS {
+                    return Err("a product with too many monomials".into());
+                }
+                let mut q = Poly::new();
+                for (va, ca) in &pa {
+                    for (vb, cb) in &pb {
+                        let mut vars = va.clone();
+                        vars.extend(vb.iter().copied());
+                        vars.sort_unstable();
+                        add_mono(&mut q, vars, ca.wrapping_mul(*cb) & mask, mask);
+                    }
+                }
+                q
+            }
+        };
+        for (vars, x) in q {
+            add_mono(&mut p, vars, x.wrapping_mul(coef) & mask, mask);
+        }
     }
     Ok(p)
 }
@@ -841,9 +1214,25 @@ fn prove_root(snapshot: &WordIr, merged: &WordIr, root: OpId) -> Result<BTreeSet
         stop: &stop,
         steps: 0,
         inner: BTreeSet::new(),
+        record: true,
+        bounds: HashMap::new(),
+        budget: 0,
+        psteps: 0,
     };
     let mut want = walk.poly(res, true)?;
-    let mut have = terms_poly(merged, root, w, mask)?;
+    let mut reader = SnapWalk {
+        word: snapshot,
+        w,
+        mask,
+        stop: &stop,
+        steps: 0,
+        inner: BTreeSet::new(),
+        record: false,
+        bounds: HashMap::new(),
+        budget: 0,
+        psteps: 0,
+    };
+    let mut have = terms_poly(&mut reader, merged, root, (w, mask))?;
     want.retain(|_, c| *c != 0);
     have.retain(|_, c| *c != 0);
     if want != have {
