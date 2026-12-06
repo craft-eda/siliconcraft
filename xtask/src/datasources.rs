@@ -12,8 +12,7 @@
 //!
 //! `cargo xtask data-sources` runs the check and prints the counts by licence and the open rows.
 //! Patterns: `{a,b}` is an alternative, `*` and `?` stay inside one path segment, a segment `**` matches any number of
-//! segments. The matcher is here because the rules are short and no glob crate is in the lock
-//! file yet.
+//! segments. The matcher is ours: see `xtask/AGENTS.md` for why.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -30,10 +29,11 @@ pub const FILE: &str = "data-sources.toml";
 /// lock files are not data. `.json` and `.tsv` are data when they are test inputs, golden
 /// outputs, inventories or results.
 pub const DATA_EXTENSIONS: &[&str] = &[
-    "lib", "lef", "tlef", "def", "spef", "gds", "lyt", "v", "sv", "svh", "vhd", "ads", "aig",
-    "aag", "blif", "dat", "sdc", "upf", "saif", "stil", "vcd", "fst", "zst", "gz", "sdf", "scl",
-    "wts", "nodes", "nets", "pl", "aux", "sw", "sb", "sn", "word", "json", "tsv", "ttf", "otf",
-    "woff", "woff2", "png", "icns", "ico", "svg",
+    "lib", "lef", "tlef", "def", "spef", "gds", "lyt", "v", "sv", "svh", "vhd", "ads", "adb",
+    "aig", "aag", "blif", "dat", "sdc", "upf", "saif", "stil", "vcd", "fst", "zst", "gz", "sdf",
+    "scl", "wts", "nodes", "nets", "pl", "aux", "sw", "sb", "sn", "word", "json", "tsv", "ttf",
+    "otf", "txt", "stdout", "stderr", "exit", "rules", "dict", "woff", "woff2", "png", "icns",
+    "ico", "svg",
 ];
 
 /// Configuration that has a data extension: folders of tool settings and the manifests of the
@@ -56,6 +56,7 @@ pub const ALLOWED: &[&str] = &[
     "BSL-1.0",
     "OFL-1.1",
     "SHL-0.51",
+    "Ubuntu-font-1.0",
 ];
 
 /// How a file was made.
@@ -116,8 +117,9 @@ pub fn is_data(path: &str) -> bool {
     if NOT_DATA_NAMES.contains(&name) || NOT_DATA_PREFIXES.iter().any(|p| path.starts_with(p)) {
         return false;
     }
-    name.rsplit_once('.')
-        .is_some_and(|(stem, ext)| !stem.is_empty() && DATA_EXTENSIONS.contains(&ext))
+    name.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty() && DATA_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
+    })
 }
 
 fn seg_match(pat: &[u8], s: &[u8]) -> bool {
@@ -258,6 +260,17 @@ pub fn check_rows(rows: &[Row], files: &[String]) -> Report {
         }
     }
     for (i, row) in rows.iter().enumerate() {
+        for e in &row.except {
+            if !files
+                .iter()
+                .any(|f| glob_match(&row.path, f) && glob_match(e, f))
+            {
+                r.problems.push(format!(
+                    "row `{}`: `except` entry `{e}` excludes no file; remove or fix it",
+                    row.path
+                ));
+            }
+        }
         if hits[i] == 0 {
             r.problems.push(format!(
                 "row `{}` matches no tracked file; remove or fix it",
@@ -371,6 +384,10 @@ mod tests {
         assert!(glob_match("a/*.{lef,tlef}", "a/x.tlef"));
         assert!(glob_match("a/*.{lef,tlef}", "a/x.lef"));
         assert!(!glob_match("a/*.{lef,tlef}", "a/x.lib"));
+        assert!(glob_match("{a,b}/x.v", "b/x.v"));
+        assert!(glob_match("**/x.v", "x.v"));
+        assert!(glob_match("**/x.v", "p/q/x.v"));
+        assert!(!glob_match("a/{x.v", "a/x.v"));
         assert!(!glob_match("a/x.sv", "a/x.svh"));
     }
 
@@ -378,6 +395,8 @@ mod tests {
     fn data_extensions_need_a_stem() {
         assert!(is_data("a/b/x.lib"));
         assert!(is_data("x.json"));
+        assert!(is_data("a/X.LIB"));
+        assert!(is_data("a/report.txt"));
         assert!(!is_data("a/x.rs"));
         assert!(!is_data("a/.lib"));
         assert!(!is_data("a/Cargo.toml"));
@@ -457,6 +476,15 @@ mod tests {
         assert!(r.problems.is_empty(), "{:?}", r.problems);
         assert_eq!(r.by_licence.get("MIT"), Some(&1));
         assert_eq!(r.by_licence.get("Apache-2.0"), Some(&1));
+    }
+
+    #[test]
+    fn an_except_that_excludes_nothing_fails() {
+        let mut a = row("a/**", "MIT");
+        a.except = vec!["a/misspelt/**".into()];
+        let r = check_rows(&[a], &files(&["a/x.v"]));
+        assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+        assert!(r.problems[0].contains("`except` entry `a/misspelt/**` excludes no file"));
     }
 
     #[test]
