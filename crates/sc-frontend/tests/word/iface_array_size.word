@@ -1,0 +1,13 @@
+sc.word 1
+module "iface_array_size_mux" {
+  %0 = input "s[0].d" : i8 loc "iface_array_size.sv" 136..137
+  %1 = input "s[1].d" : i8 loc "iface_array_size.sv" 136..137
+  %2 = xor %0, %1 : i8 loc "iface_array_size.sv" 336..353
+  output "y" %2 loc "iface_array_size.sv" 318..319
+}
+module "iface_array_size" {
+  %0 = input "a" : i8 loc "iface_array_size.sv" 415..416
+  %1 = input "b" : i8 loc "iface_array_size.sv" 441..442
+  %2 = inst "iface_array_size_mux" "u_mux" (%0, %1) : i8 loc "iface_array_size.sv" 603..641
+  output "y" %2 loc "iface_array_size.sv" 467..468
+}

@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 208] = [
+const RECORDED: [&str; 209] = [
     "array_reg_2d",
     "array_reg_async",
     "array_reg_case",
@@ -89,6 +89,7 @@ const RECORDED: [&str; 208] = [
     "iface_alias_pattern",
     "iface_array",
     "iface_array2d",
+    "iface_array_size",
     "iface_basic",
     "iface_desc",
     "iface_escape",
@@ -236,7 +237,7 @@ const RECORDED: [&str; 208] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 74] = [
+const NO_GOLDEN: [(&str, &str); 73] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
@@ -250,8 +251,7 @@ const NO_GOLDEN: [(&str, &str); 74] = [
     ("hier_ref_down", "exchange:HierarchicalReference"),
     ("hier_ref_up", "exchange:HierarchicalReference"),
     ("hier_ref_write", "exchange:HierarchicalReference"),
-    ("iface_alias", "exchange:InterfacePortAlias"),
-    ("iface_alias_pattern", "exchange:InterfacePortAlias"),
+    ("iface_alias_pattern", "RTL0202"),
     ("iface_func", "RTL0302"),
     ("iface_generic", "exchange:GenericInterfacePort"),
     ("iface_in_iface", "exchange:InterfaceInInterface"),

@@ -4,7 +4,7 @@
 # source of its `sv-lang` package and reuses its dependency handling. The build takes about
 # three minutes.
 { sv-lang, fetchFromGitHub }:
-sv-lang.overrideAttrs (_: {
+sv-lang.overrideAttrs (old: {
   version = "12.1";
   src = fetchFromGitHub {
     owner = "MikePopoloski";
@@ -12,4 +12,5 @@ sv-lang.overrideAttrs (_: {
     rev = "42710c788ce76cd08ce2080773e0b8286c428a05";
     hash = "sha256-8WffLY3IhsCkiYUMfe2aZy1zzOqEBHX4MTMai2dZFI0=";
   };
+  patches = (old.patches or [ ]) ++ [ ./slang-instance-array-query.patch ];
 })
