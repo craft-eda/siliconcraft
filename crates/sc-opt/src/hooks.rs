@@ -179,19 +179,37 @@ impl From<PhaseFault> for Fault {
     }
 }
 
+/// The bits of the faults. Each enum has its own range, which starts where the one before it
+/// ends: a base is the base before it plus the number of variants of that enum (`COUNT`, the last
+/// variant plus one), so a new enum is added at the end of the table and no number is written by
+/// hand. The ranges together must fit the 64 bits of the armed set.
+#[cfg(feature = "testing")]
+mod bits {
+    use super::{DrvFault, EditFault, EngineFault, PhaseFault, RemoveFault, TreesFault};
+
+    pub(super) const EDIT: u8 = 0;
+    pub(super) const ENGINE: u8 = EDIT + EditFault::COUNT;
+    pub(super) const DRV: u8 = ENGINE + EngineFault::COUNT;
+    pub(super) const TREES: u8 = DRV + DrvFault::COUNT;
+    pub(super) const REMOVE: u8 = TREES + TreesFault::COUNT;
+    pub(super) const PHASE: u8 = REMOVE + RemoveFault::COUNT;
+    /// One past the last bit in use.
+    pub(super) const END: u8 = PHASE + PhaseFault::COUNT;
+
+    const _: () = assert!(END <= 64, "the faults need more than 64 bits");
+}
+
 #[cfg(feature = "testing")]
 impl Fault {
     const fn bit(self) -> u64 {
-        // One bit for each variant of the enums, in the order of their declaration: `Edit` 0,
-        // `Engine` 1 to 5, `Drv` 6 to 19, `Trees` 20 to 26, `Remove` 27 to 32, `Phase` 33.
         1_u64
             << match self {
-                Fault::Edit(f) => f as u8,
-                Fault::Engine(f) => 1 + f as u8,
-                Fault::Drv(f) => 6 + f as u8,
-                Fault::Trees(f) => 20 + f as u8,
-                Fault::Remove(f) => 27 + f as u8,
-                Fault::Phase(f) => 33 + f as u8,
+                Fault::Edit(f) => bits::EDIT + f as u8,
+                Fault::Engine(f) => bits::ENGINE + f as u8,
+                Fault::Drv(f) => bits::DRV + f as u8,
+                Fault::Trees(f) => bits::TREES + f as u8,
+                Fault::Remove(f) => bits::REMOVE + f as u8,
+                Fault::Phase(f) => bits::PHASE + f as u8,
             }
     }
 }
@@ -339,4 +357,46 @@ mod bit_tests {
             assert!(a.bit() <= b.bit());
         }
     }
+}
+
+#[cfg(feature = "testing")]
+impl EditFault {
+    /// The number of variants: the last one plus one. A variant added after `SkipLastMove` changes
+    /// this line.
+    const COUNT: u8 = EditFault::SkipLastMove as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl EngineFault {
+    /// The number of variants: the last one plus one. A variant added after `NeverBetter` changes
+    /// this line.
+    const COUNT: u8 = EngineFault::NeverBetter as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl DrvFault {
+    /// The number of variants: the last one plus one. A variant added after `NoDedupe` changes
+    /// this line.
+    const COUNT: u8 = DrvFault::NoDedupe as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl TreesFault {
+    /// The number of variants: the last one plus one. A variant added after `ModeDrcRuns` changes
+    /// this line.
+    const COUNT: u8 = TreesFault::ModeDrcRuns as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl RemoveFault {
+    /// The number of variants: the last one plus one. A variant added after `NotPlainGoes` changes
+    /// this line.
+    const COUNT: u8 = RemoveFault::NotPlainGoes as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl PhaseFault {
+    /// The number of variants: the last one plus one. A variant added after `ReversePhases` changes
+    /// this line.
+    const COUNT: u8 = PhaseFault::ReversePhases as u8 + 1;
 }
