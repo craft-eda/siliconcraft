@@ -31,23 +31,25 @@ module "seq_names" {
   %28 = mux %1, %26, %27 : i16 loc "seq_names.sv" 484..845
   %29 = reg "qm[3:2][7:0]" %0, %28 : i16 loc "seq_names.sv" 484..845
   %30 = concat %29, %25 : i32 loc "seq_names.sv" 484..845
-  %31 = concat %2, %2 : i16 loc "seq_names.sv" 484..845
-  %32 = reg "mem[1:0][7:0]" %0, %31 : i16 loc "seq_names.sv" 484..845
-  %33 = concat %2, %2 : i16 loc "seq_names.sv" 484..845
-  %34 = concat %41, %40 : i16 loc "seq_names.sv" 484..845
-  %35 = mux %1, %33, %34 : i16 loc "seq_names.sv" 484..845
-  %36 = reg "mem[3:2][7:0]" %0, %35 : i16 loc "seq_names.sv" 484..845
-  %37 = concat %36, %32 : i32 loc "seq_names.sv" 484..845
-  %38 = extract %37, 0 : i8 loc "seq_names.sv" 484..845
-  %39 = extract %37, 8 : i8 loc "seq_names.sv" 484..845
-  %40 = extract %37, 16 : i8 loc "seq_names.sv" 484..845
-  %41 = extract %37, 24 : i8 loc "seq_names.sv" 484..845
+  %31 = concat %43, %42, %41, %40 : i32 loc "seq_names.sv" 484..845
+  %32 = extract %31, 16 : i8 loc "seq_names.sv" 484..845
+  %33 = mux %1, %2, %32 : i8 loc "seq_names.sv" 484..845
+  %34 = extract %31, 24 : i8 loc "seq_names.sv" 484..845
+  %35 = mux %1, %2, %34 : i8 loc "seq_names.sv" 484..845
+  %36 = concat %35, %33, %2, %2 : i32 loc "seq_names.sv" 484..845
+  %37 = bitcast %36 : !array<4 x i8> loc "seq_names.sv" 484..845
+  %38 = reg "mem[3:0][7:0]" %0, %37 : !array<4 x i8> loc "seq_names.sv" 484..845
+  %39 = bitcast %38 : i32 loc "seq_names.sv" 484..845
+  %40 = extract %39, 0 : i8 loc "seq_names.sv" 484..845
+  %41 = extract %39, 8 : i8 loc "seq_names.sv" 484..845
+  %42 = extract %39, 16 : i8 loc "seq_names.sv" 484..845
+  %43 = extract %39, 24 : i8 loc "seq_names.sv" 484..845
   output "q" %13 loc "seq_names.sv" 342..343
   output "qa" %18 loc "seq_names.sv" 373..375
   output "qb" %23 loc "seq_names.sv" 405..407
   output "qm" %30 loc "seq_names.sv" 437..439
-  output "mem[0]" %38 loc "seq_names.sv" 469..478
-  output "mem[1]" %39 loc "seq_names.sv" 469..478
-  output "mem[2]" %40 loc "seq_names.sv" 469..478
-  output "mem[3]" %41 loc "seq_names.sv" 469..478
+  output "mem[0]" %40 loc "seq_names.sv" 469..478
+  output "mem[1]" %41 loc "seq_names.sv" 469..478
+  output "mem[2]" %42 loc "seq_names.sv" 469..478
+  output "mem[3]" %43 loc "seq_names.sv" 469..478
 }

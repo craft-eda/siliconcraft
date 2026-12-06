@@ -30,10 +30,9 @@ use sc_api::diag::Diagnostic;
 use sc_word::{OpKind, OpSpec, Pred, ValueId};
 
 use super::expr::{
-    and_all, concat, extract, icmp, int_const, konst, mux, nary, resize_at, width as value_width,
+    concat, extract, icmp, int_const, konst, mux, nary, resize_at, width as value_width,
 };
 use super::name::Layouts;
-use super::select_build::{Select, build};
 use super::{Cx, location};
 use crate::codes::{RTL0212, RTL0222, RTL0250};
 use crate::exchange::model::{Exchange, FieldInit, Module, Span, Type};
@@ -247,11 +246,8 @@ pub(super) fn position(cx: &mut Cx<'_>, g: &Geom, idx: (ValueId, bool), span: &S
     }
 }
 
-/// The condition that a computed index is in the dimension, or `None` when its type cannot hold
-/// a value outside.
-fn in_window(cx: &mut Cx<'_>, g: &Geom, idx: (ValueId, bool), span: &Span) -> R<Option<ValueId>> {
-    let (v, signed) = idx;
-    let ws = value_width(cx, v);
+/// Whether an index of `ws` bits can lie below the lowest and above the highest index of `g`.
+fn window_needs(g: &Geom, ws: u32, signed: bool) -> (bool, bool) {
     let (lo_b, hi_b) = g.bounds();
     let (imin, imax) = if ws > 100 {
         (i128::MIN, i128::MAX)
@@ -260,49 +256,7 @@ fn in_window(cx: &mut Cx<'_>, g: &Geom, idx: (ValueId, bool), span: &Span) -> R<
     } else {
         (0, (1i128 << ws) - 1)
     };
-    let (need_lo, need_hi) = (imin < lo_b, imax > hi_b);
-    if !need_lo && !need_hi {
-        return Ok(None);
-    }
-    // The bounds are 32-bit numbers, so 34 signed bits hold them and the extended index.
-    let wc = (ws + 1).max(34);
-    let x = resize_at(cx, v, wc, signed, span)?;
-    let mut conds = Vec::new();
-    if need_lo {
-        let k = int_const(cx, wc, lo_b, span)?;
-        conds.push(icmp(cx, Pred::Sge, x, k, span)?);
-    }
-    if need_hi {
-        let k = int_const(cx, wc, hi_b, span)?;
-        conds.push(icmp(cx, Pred::Sle, x, k, span)?);
-    }
-    Ok(Some(and_all(cx, &conds, span)?))
-}
-
-/// The low `bits` bits of the element position of a computed index: `index - left` for an
-/// ascending dimension and `left - index` for a descending one, in `bits` bits, modular. The
-/// read and the write of an array build it with this one function, so equal indices give equal
-/// gates and the decode is shared.
-///
-/// # Errors
-/// The errors of the ops.
-pub(super) fn low_position(
-    cx: &mut Cx<'_>,
-    idx: (ValueId, bool),
-    (left, ascending): (i32, bool),
-    bits: u32,
-    span: &Span,
-) -> R<ValueId> {
-    let k = resize_at(cx, idx.0, bits, idx.1, span)?;
-    if left == 0 && ascending {
-        return Ok(k);
-    }
-    let l = int_const(cx, bits, i128::from(left), span)?;
-    if ascending {
-        nary(cx, OpKind::Sub, &[k, l], span)
-    } else {
-        nary(cx, OpKind::Sub, &[l, k], span)
-    }
+    (imin < lo_b, imax > hi_b)
 }
 
 /// The number of bits that a position needs: the width of `count - 1`, at least 0.
@@ -344,40 +298,102 @@ pub(super) fn read_element(
     if n.saturating_mul(u64::from(ew)) != u64::from(value_width(cx, base)) {
         return Err(too_big(cx, span));
     }
+    let count = u32::try_from(n).map_err(|_| too_big(cx, span))?;
+    let ty = sc_word::Ty::array(count, ew).ok_or_else(|| too_big(cx, span))?;
+    let arr = super::expr::array_of(cx, base, ty, span)?;
+    let pos = position(cx, g, (v, signed), span)?;
+    // An index at or above the number of elements, or a negative one (a huge unsigned
+    // position), reads `undef`: the op says so. A four-state element has no other value there.
+    let got = super::expr::emit(cx, OpSpec::ArrayGet { a: arr, i: pos }, span)?;
+    // The index may be outside the dimension unless its type cannot hold such a value and the
+    // number of elements is a power of two.
     let levels = level_count(n);
-    // The elements, in position order.
-    let mut entries: Vec<ValueId> = Vec::new();
-    for p in 0..n {
-        let low = u32::try_from(p * u64::from(ew)).map_err(|_| too_big(cx, span))?;
-        entries.push(extract(cx, base, low, ew, span)?);
+    let (below, above) = window_needs(g, value_width(cx, v), signed);
+    let may_miss = below || above || n != (1u64 << levels);
+    if all_undef(&default_segments(cx.ex, cx.layouts, g.elem_ty)) {
+        if may_miss {
+            cx.x_reads += 1;
+        }
+        return Ok(got);
     }
-    let window = in_window(cx, g, (v, signed), span)?;
-    // The arm of an invalid index: the window takes it, and the tree takes it at the leaves
-    // that no element fills.
-    let dflt = if window.is_some() || n < (1u64 << levels) {
-        Some(default_value(cx, g.elem_ty, span)?)
-    } else {
-        None
-    };
-    let picked = if levels > 0 {
-        // The low bits of the position are exact inside the dimension, whatever the index
-        // is outside it: the arithmetic is modular.
-        let pos = low_position(cx, (v, signed), (g.left, g.left <= g.right), levels, span)?;
-        let wp = levels;
-        let sel = Select {
-            entries: &entries,
-            pos,
-            width: wp,
-            default: dflt,
-        };
-        build(cx, &sel, ew, &|cx| too_big(cx, span), span)?
-    } else {
-        entries[0]
-    };
-    match (window, dflt) {
-        (Some(inwin), Some(d)) => mux(cx, inwin, picked, d, span),
-        _ => Ok(picked),
+    // Two-state leaves read 0 and a member with an initial assignment reads that value (Table
+    // 7-1, 7.2.2): the guard of the read.
+    if !may_miss {
+        return Ok(got);
     }
+    let w = value_width(cx, pos);
+    let last = int_const(cx, w, i128::from(n), span)?;
+    let inside = icmp(cx, Pred::Ult, pos, last, span)?;
+    let d = default_value(cx, g.elem_ty, span)?;
+    mux(cx, inside, got, d, span)
+}
+
+/// The array whose bits `v` is: `v` is the integer form of the array (`bitcast`), or the
+/// `concat` of `extract`s of that integer form that cover it in order, which is how a read of a
+/// variable joins the pieces of its drivers.
+fn whole_array(cx: &Cx<'_>, v: ValueId) -> Option<ValueId> {
+    if let Some(a) = super::expr::array_source(cx, v) {
+        return Some(a);
+    }
+    let op = cx.ir.value_op(v);
+    if cx.ir.op_kind(op) != sc_word::OpKind::Concat {
+        return None;
+    }
+    let mut whole = None;
+    let mut next = 0;
+    // The operands are the most significant first.
+    for a in cx.ir.op_args(op).iter().rev() {
+        let e = cx.ir.value_op(*a);
+        if cx.ir.op_kind(e) != sc_word::OpKind::Extract {
+            return None;
+        }
+        let src = cx.ir.op_args(e)[0];
+        if whole.is_some_and(|w| w != src) || cx.ir.op_attr(e)[0] != next {
+            return None;
+        }
+        whole = Some(src);
+        next += cx.ir.value_width(*a);
+        if next > cx.ir.value_width(src) {
+            return None;
+        }
+    }
+    let src = whole?;
+    if next != cx.ir.value_width(src) {
+        return None;
+    }
+    super::expr::array_source(cx, src)
+}
+
+/// The reads and writes of an array of a register go through a cast of the flat variable to the
+/// array type (`expr::array_of`). Once the registers drive their variables, such a cast of a
+/// flat value that is the integer form of an array of the same type (the output of a register
+/// of array type, or the pieces of it joined) is that array: the same bits in the type they had.
+/// The cost is the number of casts and the pieces they join, not the size of the module.
+///
+/// # Errors
+/// The errors of the edits of the Word IR, which do not occur for the casts made here.
+pub(super) fn cancel_casts(cx: &mut Cx<'_>) -> R<bool> {
+    let casts = std::mem::take(&mut cx.array_casts);
+    let mut any = false;
+    for c in casts {
+        let op = cx.ir.value_op(c);
+        if !cx.ir.is_alive(op) {
+            continue;
+        }
+        let arg = cx.ir.op_args(op)[0];
+        if let Some(src) = whole_array(cx, arg)
+            && cx.ir.value_ty(src) == cx.ir.value_ty(c)
+        {
+            cx.ir.replace_uses(c, src)?;
+            any = true;
+        }
+    }
+    Ok(any)
+}
+
+/// Whether every part of the value of an invalid index is an `undef` run.
+fn all_undef(segs: &[Seg<'_>]) -> bool {
+    segs.iter().all(|s| matches!(s, Seg::Run(_, true)))
 }
 
 /// Warns when a constant table (the `pattern` of an unpacked parameter) of type `ty` is read

@@ -1,0 +1,25 @@
+sc.word 1
+module "array_reg_sync" {
+  %0 = input "clk" : i1 loc "array_reg_sync.sv" 92..95
+  %1 = input "rst_n" : i1 loc "array_reg_sync.sv" 120..125
+  %2 = input "we" : i1 loc "array_reg_sync.sv" 150..152
+  %3 = input "waddr" : i2 loc "array_reg_sync.sv" 177..182
+  %4 = input "raddr" : i2 loc "array_reg_sync.sv" 207..212
+  %5 = input "wdata" : i8 loc "array_reg_sync.sv" 237..242
+  %6 = zext %4 : i34 loc "array_reg_sync.sv" 436..446
+  %7 = array_get %20, %6 : i8 loc "array_reg_sync.sv" 436..446
+  %8 = not %1 : i1 loc "array_reg_sync.sv" 343..349
+  %9 = const 0x0 : i8 loc "array_reg_sync.sv" 369..371
+  %10 = const 0x0 : i8 loc "array_reg_sync.sv" 369..371
+  %11 = const 0x0 : i8 loc "array_reg_sync.sv" 369..371
+  %12 = const 0x0 : i8 loc "array_reg_sync.sv" 369..371
+  %13 = concat %12, %11, %10, %9 : i32 loc "array_reg_sync.sv" 358..372
+  %14 = zext %3 : i34 loc "array_reg_sync.sv" 391..401
+  %15 = array_inject %20, %14, %5 : !array<4 x i8> loc "array_reg_sync.sv" 391..410
+  %16 = or %8, %2 : i1 loc "array_reg_sync.sv" 339..411
+  %17 = bitcast %13 : !array<4 x i8> loc "array_reg_sync.sv" 339..411
+  %18 = mux %8, %17, %15 : !array<4 x i8> loc "array_reg_sync.sv" 339..411
+  %19 = mux %16, %18, %20 : !array<4 x i8> loc "array_reg_sync.sv" 304..417
+  %20 = reg "mem[3:0][7:0]" %0, %19 : !array<4 x i8> loc "array_reg_sync.sv" 304..417
+  output "rdata" %7 loc "array_reg_sync.sv" 267..272
+}

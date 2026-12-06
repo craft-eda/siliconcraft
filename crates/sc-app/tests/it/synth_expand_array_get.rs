@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use sc_api::knob::KnobValues;
 use sc_app::Registry;
+use sc_bit::{BIT, BitIr, NodeKind};
 use sc_cmd_base::BuildId;
 use sc_db::Db;
 use sc_kernel::Ctx;
@@ -58,7 +59,7 @@ fn reader(n: u32, w: u32, iw: u32) -> WordIr {
     ir
 }
 
-fn ctx(reg: &Registry, word: WordIr) -> Ctx {
+pub(crate) fn ctx(reg: &Registry, word: WordIr) -> Ctx {
     let mut c = Ctx::new(Db::new());
     let mut knobs = KnobValues::new();
     for k in reg.knobs() {
@@ -160,6 +161,32 @@ fn the_stage_lower_splits_an_array_register_before_it_expands_the_read() {
                 .value_ty(ValueId::new(word.op_results(*o).start))
                 .is_array()
     }));
+}
+
+/// After the split each row is a register of its own that holds unless its row is written: the
+/// stage takes the enable of each row (`ff_extract` after `sroa`), so every flop of the Bit IR
+/// carries an enable and the two bits of a row share it. With the pass left out of the
+/// pipeline the enables stay in the data (the hold multiplexers of the rows).
+#[test]
+fn the_stage_lower_gives_each_row_after_the_split_the_enable_of_its_write() {
+    let reg = registry();
+    let mut c = ctx(&reg, array_register());
+    crate::synth_check::stage(&reg, &mut c, "lower", json!({})).unwrap();
+    let d = c.db.snapshot().design;
+    let bit = d.ext::<BitIr>(&BIT).unwrap();
+    let top = bit.modules()[0];
+    let mut enables = Vec::new();
+    for n in bit.nodes_of(top) {
+        if bit.node_kind(n) != NodeKind::Dff {
+            continue;
+        }
+        let info = bit.seq_info(bit.seq_of(n).unwrap());
+        enables.push(info.en.expect("every row register has an enable"));
+    }
+    assert_eq!(enables.len(), 8);
+    enables.sort();
+    enables.dedup();
+    assert_eq!(enables.len(), 4, "one enable for each row: {enables:?}");
 }
 
 #[test]

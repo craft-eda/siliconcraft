@@ -100,6 +100,7 @@ mod scoped_round_digest;
 mod script;
 mod sink_rtl;
 mod stream;
+mod synth_array_reg;
 mod synth_check;
 mod synth_clock_gate;
 mod synth_datapath;

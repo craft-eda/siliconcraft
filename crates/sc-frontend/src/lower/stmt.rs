@@ -676,6 +676,8 @@ pub(crate) struct Exec<'e> {
     limit: u64,
     /// The run is a continuous context: it may write local variables only.
     value_mode: bool,
+    /// Whether the procedure is clocked: bits that it does not write hold their value.
+    pub(crate) clocked: bool,
     out: Option<ValueId>,
 }
 
@@ -706,6 +708,7 @@ impl<'e> Exec<'e> {
             calls: 0,
             limit,
             value_mode,
+            clocked: false,
             out: None,
         }
     }
@@ -1317,15 +1320,13 @@ impl<'e> Exec<'e> {
         }
     }
 
-    /// A write of an element of an unpacked array with computed indices. For each combination of
-    /// element numbers, the element at that place takes the value on the paths where every
-    /// computed position is that number; a position outside its dimension equals no number, so
-    /// the write does nothing (IEEE 1800-2023 7.4.5). A position that is a constant after all
-    /// is folded.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one write per combination of elements"
-    )]
+    /// A write of an element of an array with computed positions. The array, or each array of a
+    /// nest of them, is the value of its bits as an array type; the element at the position is
+    /// replaced by `array_inject`, and a position outside the dimension changes nothing (IEEE
+    /// 1800-2023 7.4.5). A position that is a constant after all is folded into the offset. The
+    /// bits that the write does not cover are those of the old value of the array: the value
+    /// of the variable where the procedure assigned it, else the register or latch that holds it.
+    #[allow(clippy::too_many_lines, reason = "one pass down the levels and one up")]
     fn write_elem(
         &mut self,
         cx: &mut Cx<'_>,
@@ -1335,28 +1336,204 @@ impl<'e> Exec<'e> {
         nonblocking: bool,
         span: &Span,
     ) -> R<()> {
-        let mut base = u64::from(lo);
-        let mut open: Vec<&Level> = Vec::new();
+        // A level with a computed position: where its array starts in its container (the
+        // variable, or the element of the level before), its geometry and its position.
+        struct Open {
+            off: u64,
+            count: u32,
+            stride: u32,
+            pos: ValueId,
+        }
+        let too_big =
+            |cx: &Cx<'_>| error(cx, RTL0237, span, "an element is outside the Word IR value");
+        let mut rel = 0u64;
+        let mut sum_at = 0u64;
+        let mut open: Vec<Open> = Vec::new();
         for l in levels {
-            match const_cone(cx, l.pos) {
-                Some((pw, raw)) => {
-                    let p = sx(raw, pw);
-                    if p < 0 || p >= i128::from(l.count) {
-                        self.outside_writes.push((var, *span));
-                        return Ok(());
-                    }
-                    base += u64::try_from(p).unwrap_or(0) * u64::from(l.stride);
+            sum_at += l.at;
+            if let Some((pw, raw)) = const_cone(cx, l.pos) {
+                let p = sx(raw, pw);
+                if p < 0 || p >= i128::from(l.count) {
+                    self.outside_writes.push((var, *span));
+                    return Ok(());
                 }
-                None => open.push(l),
+                rel += l.at + u64::try_from(p).unwrap_or(0) * u64::from(l.stride);
+            } else {
+                open.push(Open {
+                    off: rel + l.at,
+                    count: l.count,
+                    stride: l.stride,
+                    pos: l.pos,
+                });
+                rel = 0;
             }
         }
-        let combos: u64 = open
+        // The offset of the element in its innermost container.
+        let inner = rel + u64::from(lo).saturating_sub(sum_at);
+        let guard = self.st.live;
+        if open.is_empty() {
+            let at = u32::try_from(inner).map_err(|_| too_big(cx))?;
+            match bit {
+                None => {
+                    let map = if nonblocking {
+                        &mut self.st.nba
+                    } else {
+                        &mut self.st.cur
+                    };
+                    write_map(cx, map, var, (at, at + width), value, guard, span)?;
+                    if !nonblocking {
+                        self.st.ctl.remove(var);
+                    }
+                    return Ok(());
+                }
+                Some(b) => {
+                    let ow = value_width(cx, b.offset);
+                    let abs = if at == 0 {
+                        b.offset
+                    } else {
+                        let c = const_value(cx, ow, u128::from(at), span)?;
+                        emit_op(
+                            cx,
+                            OpSpec::Nary {
+                                kind: OpKind::Add,
+                                args: &[b.offset, c],
+                            },
+                            span,
+                        )?
+                    };
+                    return self.write_dynamic(
+                        cx,
+                        (var, (at, at + b.region)),
+                        (abs, width, &b.extents),
+                        value,
+                        (nonblocking, Cond::Always),
+                        span,
+                    );
+                }
+            }
+        }
+        let bits_of = |cx: &Cx<'_>, o: &Open| {
+            u32::try_from(u64::from(o.count) * u64::from(o.stride)).map_err(|_| too_big(cx))
+        };
+        let region_lo = u32::try_from(open[0].off).map_err(|_| too_big(cx))?;
+        let region_bits = bits_of(cx, &open[0])?;
+        let old = self.old_region(cx, (var, region_lo, region_bits), nonblocking, span)?;
+        // Down: the old row of each level.
+        let mut conts = vec![old];
+        let mut arrs: Vec<(ValueId, u32, u32)> = Vec::with_capacity(open.len());
+        for (j, o) in open.iter().enumerate() {
+            let off = if j == 0 {
+                0
+            } else {
+                u32::try_from(o.off).map_err(|_| too_big(cx))?
+            };
+            let n_bits = bits_of(cx, o)?;
+            let part = extract_value(cx, conts[j], off, n_bits, span)?;
+            let ty = sc_word::Ty::array(o.count, o.stride).ok_or_else(|| too_big(cx))?;
+            let arr = super::expr::array_of(cx, part, ty, span)?;
+            let row = emit_op(cx, OpSpec::ArrayGet { a: arr, i: o.pos }, span)?;
+            arrs.push((arr, off, n_bits));
+            conts.push(row);
+        }
+        let inner = u32::try_from(inner).map_err(|_| too_big(cx))?;
+        let mut cur = Self::modified(
+            cx,
+            (var, conts[open.len()]),
+            (inner, width),
+            bit,
+            value,
+            span,
+        )?;
+        // Up: the new row goes into its array, and the array into its container.
+        for j in (0..open.len()).rev() {
+            let (arr, off, n_bits) = arrs[j];
+            let put = emit_op(
+                cx,
+                OpSpec::ArrayInject {
+                    a: arr,
+                    i: open[j].pos,
+                    v: cur,
+                },
+                span,
+            )?;
+            let flat = super::expr::flat_view(cx, put, span)?;
+            cur = splice(cx, conts[j], (off, n_bits), flat, span)?;
+        }
+        if !self.clocked
+            && !nonblocking
+            && !self.assigned(cx, var, (region_lo, region_lo + region_bits))
+        {
+            // A combinational procedure that has not assigned the array before: the elements
+            // that the write does not reach keep their value, each in a latch of its own that
+            // the paths where its position is hit enable (IEEE 1800-2023 9.2.2.2.2).
+            let reach = bit.map_or(width, |b| b.region);
+            let places: Vec<Place> = open.iter().map(|o| (o.pos, o.count, o.stride)).collect();
+            let offs: Vec<u64> = open.iter().map(|o| o.off).collect();
+            return self.write_latch_rows(
+                cx,
+                (var, region_lo, cur),
+                (&places, &offs, u64::from(inner)),
+                reach,
+                span,
+            );
+        }
+        let map = if nonblocking {
+            &mut self.st.nba
+        } else {
+            &mut self.st.cur
+        };
+        write_map(
+            cx,
+            map,
+            var,
+            (region_lo, region_lo + region_bits),
+            cur,
+            guard,
+            span,
+        )?;
+        if !nonblocking {
+            self.st.ctl.remove(var);
+        }
+        Ok(())
+    }
+
+    /// Whether the procedure has assigned bits `[lo, hi)` of `var` on every live path.
+    fn assigned(&self, cx: &Cx<'_>, var: u32, (lo, hi): (u32, u32)) -> bool {
+        let mut at = lo;
+        for sg in self.st.cur.overlap(var, lo, hi) {
+            let whole = match sg.asg {
+                Cond::Always => true,
+                Cond::Val(c) => implied(cx, c, self.st.live),
+                Cond::Never => false,
+            };
+            if sg.lo > at || !whole {
+                return false;
+            }
+            at = sg.hi.max(at);
+        }
+        at >= hi
+    }
+
+    /// This is the meaning of the source, not a choice of form (IEEE 1800-2023 9.2.2.2): bits that a
+    /// combinational procedure does not assign on a path keep their value, and an array has no latch
+    /// of array type, so the paths that name no element cannot be one enable.
+    ///
+    /// The write of a combinational procedure to an array that it has not assigned: `cur` is the
+    /// new value of the array from bit `lo`, and each element that a combination of the
+    /// positions names is written on the paths where every position is its number. A position
+    /// outside its dimension equals no number, so nothing is written.
+    fn write_latch_rows(
+        &mut self,
+        cx: &mut Cx<'_>,
+        (var, lo, cur): (u32, u32, ValueId),
+        (places, offs, inner): (&[Place], &[u64], u64),
+        reach: u32,
+        span: &Span,
+    ) -> R<()> {
+        let combos: u64 = places
             .iter()
-            .fold(1u64, |p, l| p.saturating_mul(u64::from(l.count)));
-        // Per combination: the bits written, or for a select with a computed start the bits
-        // of the element times the bits of the select; and one compare per level.
-        let inner = bit.map_or(u64::from(width), |b| u64::from(b.region) * u64::from(width));
-        let ops = combos.saturating_mul(inner + u64::try_from(open.len()).unwrap_or(0));
+            .fold(1u64, |p, l| p.saturating_mul(u64::from(l.1)));
+        let ops = combos.saturating_mul(u64::from(reach));
         if ops > MAX_DYNAMIC_OPS {
             return Err(error(
                 cx,
@@ -1368,124 +1545,195 @@ impl<'e> Exec<'e> {
                 ),
             ));
         }
-        // Where the position of each level equals each element number. The position has at
-        // least 34 bits and the element numbers fit the low `bits` of them, so the compare is
-        // the low bits against the number, built from the index as a read builds them (one
-        // decode shared by all elements and by the reads of the same index), and one test that
-        // the high bits of the exact position are 0, which also rejects a negative position
-        // and one past the last element.
-        let mut eq: Vec<Vec<ValueId>> = Vec::with_capacity(open.len());
-        for l in &open {
-            let pw = value_width(cx, l.pos);
-            let bits = super::array::level_count(u64::from(l.count));
-            let mut v = Vec::with_capacity(l.count as usize);
-            if bits == 0 || bits >= pw {
-                for k in 0..l.count {
-                    let c = const_value(cx, pw, u128::from(k), span)?;
-                    v.push(emit_op(
-                        cx,
-                        OpSpec::Icmp {
-                            pred: sc_word::Pred::Eq,
-                            a: l.pos,
-                            b: c,
-                        },
-                        span,
-                    )?);
-                }
-            } else {
-                let high = extract_value(cx, l.pos, bits, pw - bits, span)?;
-                let zero = const_value(cx, pw - bits, 0, span)?;
-                let inside = emit_op(
+        let mut eq: Vec<Vec<ValueId>> = Vec::with_capacity(places.len());
+        for (pos, count, _) in places {
+            let pw = value_width(cx, *pos);
+            let mut v = Vec::with_capacity(*count as usize);
+            for k in 0..*count {
+                let c = const_value(cx, pw, u128::from(k), span)?;
+                v.push(emit_op(
                     cx,
                     OpSpec::Icmp {
                         pred: sc_word::Pred::Eq,
-                        a: high,
-                        b: zero,
+                        a: *pos,
+                        b: c,
                     },
                     span,
-                )?;
-                let (idx, signed, left, asc) = l.index;
-                let low = super::array::low_position(cx, (idx, signed), (left, asc), bits, span)?;
-                for k in 0..l.count {
-                    let c = const_value(cx, bits, u128::from(k), span)?;
-                    let hit = emit_op(
-                        cx,
-                        OpSpec::Icmp {
-                            pred: sc_word::Pred::Eq,
-                            a: low,
-                            b: c,
-                        },
-                        span,
-                    )?;
-                    v.push(emit_op(
-                        cx,
-                        OpSpec::Nary {
-                            kind: OpKind::And,
-                            args: &[hit, inside],
-                        },
-                        span,
-                    )?);
-                }
+                )?);
             }
             eq.push(v);
         }
-        let mut at = vec![0u32; open.len()];
+        let mut at = vec![0u32; places.len()];
         for _ in 0..combos {
             let mut hit = Cond::Always;
-            let mut off = base;
-            for (n, l) in open.iter().enumerate() {
+            let mut abs = inner;
+            for (n, (_, _, stride)) in places.iter().enumerate() {
                 hit = hit.and(Cond::Val(eq[n][at[n] as usize]), cx, span)?;
-                off += u64::from(at[n]) * u64::from(l.stride);
+                abs += offs[n] + u64::from(at[n]) * u64::from(*stride);
             }
-            let lo = u32::try_from(off)
+            let a = u32::try_from(abs)
                 .map_err(|_| error(cx, RTL0237, span, "an element is outside the Word IR value"))?;
-            if let Some(b) = bit {
-                // The offset is from the start of the element; the write wants it from bit 0
-                // of the variable.
-                let ow = value_width(cx, b.offset);
-                let abs = if lo == 0 {
-                    b.offset
-                } else {
-                    let c = const_value(cx, ow, u128::from(lo), span)?;
-                    emit_op(
-                        cx,
-                        OpSpec::Nary {
-                            kind: OpKind::Add,
-                            args: &[b.offset, c],
-                        },
-                        span,
-                    )?
-                };
-                self.write_dynamic(
-                    cx,
-                    (var, (lo, lo + b.region)),
-                    (abs, width, &b.extents),
-                    value,
-                    (nonblocking, hit),
-                    span,
-                )?;
-            } else {
-                let map = if nonblocking {
-                    &mut self.st.nba
-                } else {
-                    &mut self.st.cur
-                };
-                let guard = self.st.live.and(hit, cx, span)?;
-                write_map(cx, map, var, (lo, lo + width), value, guard, span)?;
-            }
-            // The next combination, the last level fastest.
+            let part = extract_value(cx, cur, a - lo, reach, span)?;
+            let guard = self.st.live.and(hit, cx, span)?;
+            write_map(cx, &mut self.st.cur, var, (a, a + reach), part, guard, span)?;
             for n in (0..at.len()).rev() {
                 at[n] += 1;
-                if at[n] < open[n].count {
+                if at[n] < places[n].1 {
                     break;
                 }
                 at[n] = 0;
             }
         }
-        if !nonblocking {
-            self.st.ctl.remove(var);
-        }
+        self.st.ctl.remove(var);
         Ok(())
+    }
+
+    /// The value of bits `[lo, lo + w)` of `var` as this procedure sees it for a write: where a
+    /// nonblocking write assigned them, that value, else the blocking value or the register.
+    fn old_region(
+        &mut self,
+        cx: &mut Cx<'_>,
+        (var, lo, w): (u32, u32, u32),
+        nonblocking: bool,
+        span: &Span,
+    ) -> R<ValueId> {
+        let cur = {
+            let mut env = self.env();
+            env.read(cx, var, lo, w, span)?
+        };
+        if !nonblocking {
+            return Ok(cur);
+        }
+        let segs = self.st.nba.overlap(var, lo, lo + w);
+        if segs.is_empty() {
+            return Ok(cur);
+        }
+        let mut parts: Vec<ValueId> = Vec::new();
+        let mut pos = lo;
+        let piece = |cx: &mut Cx<'_>, a: u32, b: u32| extract_value(cx, cur, a - lo, b - a, span);
+        for sg in &segs {
+            let (a, b) = (sg.lo.max(lo), sg.hi.min(lo + w));
+            if pos < a {
+                parts.push(piece(cx, pos, a)?);
+            }
+            let new = extract_value(cx, sg.value, a - sg.lo, b - a, span)?;
+            parts.push(match sg.asg {
+                Cond::Always => new,
+                Cond::Never => piece(cx, a, b)?,
+                Cond::Val(c) => {
+                    let o = piece(cx, a, b)?;
+                    emit_op(
+                        cx,
+                        OpSpec::Mux {
+                            sel: c,
+                            t: new,
+                            f: o,
+                        },
+                        span,
+                    )?
+                }
+            });
+            pos = b;
+        }
+        if pos < lo + w {
+            parts.push(piece(cx, pos, lo + w)?);
+        }
+        parts.reverse();
+        match parts.as_slice() {
+            [one] => Ok(*one),
+            _ => emit_op(
+                cx,
+                OpSpec::Nary {
+                    kind: OpKind::Concat,
+                    args: &parts,
+                },
+                span,
+            ),
+        }
+    }
+
+    /// The row `old` with the element at `(at, width)` replaced by `value`, or, with a select
+    /// of a computed start inside the element, with the bits of that window replaced where the
+    /// offset reaches them.
+    fn modified(
+        cx: &mut Cx<'_>,
+        (var, old): (u32, ValueId),
+        (at, width): (u32, u32),
+        bit: Option<&BitSel>,
+        value: ValueId,
+        span: &Span,
+    ) -> R<ValueId> {
+        let Some(b) = bit else {
+            return splice(cx, old, (at, width), value, span);
+        };
+        let total = b.region;
+        let ow = value_width(cx, b.offset);
+        let abs = if at == 0 {
+            b.offset
+        } else {
+            let c = const_value(cx, ow, u128::from(at), span)?;
+            emit_op(
+                cx,
+                OpSpec::Nary {
+                    kind: OpKind::Add,
+                    args: &[b.offset, c],
+                },
+                span,
+            )?
+        };
+        let (rlo, rhi) = (at, at + total);
+        let first_p = i128::from(rlo) + 1 - i128::from(width);
+        let n_pos = total + width - 1;
+        let rows = reachable(cx, abs, (first_p, i128::from(rhi) - 1), n_pos);
+        let cands_per_bit = rows.as_ref().map_or(u64::from(width), |r| {
+            u64::try_from(r.len())
+                .unwrap_or(u64::MAX)
+                .min(u64::from(width))
+        });
+        let ops = u64::from(total) * cands_per_bit;
+        if ops > MAX_DYNAMIC_OPS {
+            return Err(error(
+                cx,
+                RTL0237,
+                span,
+                format!(
+                    "a write to `{}` with a computed index needs {ops} ops, above the limit of {MAX_DYNAMIC_OPS}",
+                    var_at(cx, var)?.name
+                ),
+            ));
+        }
+        let eq = candidates(cx, (abs, ow), rows.as_deref(), (first_p, n_pos), span)?;
+        let plan = bit_plan(cx, &eq, (width, total), &b.extents, value, span)?;
+        let mut parts: Vec<ValueId> = Vec::with_capacity(plan.len());
+        for (k, (val, hit)) in (0u32..).zip(&plan) {
+            let o = extract_value(cx, old, at + k, 1, span)?;
+            parts.push(match hit {
+                Cond::Always => *val,
+                Cond::Never => o,
+                Cond::Val(h) => emit_op(
+                    cx,
+                    OpSpec::Mux {
+                        sel: *h,
+                        t: *val,
+                        f: o,
+                    },
+                    span,
+                )?,
+            });
+        }
+        parts.reverse();
+        let window = match parts.as_slice() {
+            [one] => *one,
+            _ => emit_op(
+                cx,
+                OpSpec::Nary {
+                    kind: OpKind::Concat,
+                    args: &parts,
+                },
+                span,
+            )?,
+        };
+        splice(cx, old, (at, total), window, span)
     }
 
     /// A write of `width` bits at a computed offset: bit `b` of the variable takes bit `b - p`
@@ -1542,63 +1790,7 @@ impl<'e> Exec<'e> {
                 span,
             );
         }
-        let mut vbit: Vec<ValueId> = Vec::with_capacity(width as usize);
-        for j in 0..width {
-            vbit.push(extract_value(cx, value, j, 1, span)?);
-        }
-        // Where bit `j` of the value is inside every value that the window is clipped at.
-        let inside = window_inside(cx, extents, width, span)?;
-        let mut per_bit: Vec<(ValueId, Cond)> = Vec::with_capacity(total as usize);
-        for b in 0..total {
-            // Bit `j` of the value goes to bit `b` when the offset is `b - j`; an offset that
-            // cannot be reached is no candidate.
-            let cands: Vec<(u32, ValueId)> = (0..width)
-                .map(|j| b + width - 1 - j)
-                .filter_map(|k| eq[k as usize].map(|e| (k, e)))
-                .collect();
-            let at = |k: u32| (b + width - 1 - k) as usize;
-            let Some(&(k0, _)) = cands.last() else {
-                per_bit.push((vbit[0], Cond::Never));
-                continue;
-            };
-            let mut val = vbit[at(k0)];
-            for (k, e) in cands.iter().rev().skip(1) {
-                val = emit_op(
-                    cx,
-                    OpSpec::Mux {
-                        sel: *e,
-                        t: vbit[at(*k)],
-                        f: val,
-                    },
-                    span,
-                )?;
-            }
-            let hit = if inside.is_empty() {
-                if let [(_, one)] = cands.as_slice() {
-                    Cond::Val(*one)
-                } else {
-                    let terms: Vec<ValueId> = cands.iter().map(|(_, e)| *e).collect();
-                    Cond::Val(emit_op(
-                        cx,
-                        OpSpec::Nary {
-                            kind: OpKind::Or,
-                            args: &terms,
-                        },
-                        span,
-                    )?)
-                }
-            } else {
-                // The offset is one of the candidates, and bit `j` counts only where it is
-                // inside; the candidates are exclusive, so the terms are `or`ed.
-                let mut hit = Cond::Never;
-                for (k, e) in &cands {
-                    let term = Cond::Val(*e).and(inside[at(*k)], cx, span)?;
-                    hit = hit.or(term, cx, span)?;
-                }
-                hit
-            };
-            per_bit.push((val, hit));
-        }
+        let per_bit = bit_plan(cx, &eq, (width, total), extents, value, span)?;
         let guard = self.st.live.and(extra, cx, span)?;
         let map = if nonblocking {
             &mut self.st.nba
@@ -2751,6 +2943,115 @@ fn chain(cx: &Cx<'_>, s: u32) -> R<Chain> {
 
 /// Writes bit by bit: bit `b` of `var` takes `bits[b].0` on the paths where `base` and
 /// `bits[b].1` hold. One pass over the segments that the variable has.
+/// The value and the paths of each bit of the region of `total` bits that a write of `width` bits
+/// at a computed offset covers (`eq` holds the compare of the offset with each candidate, `None`
+/// for a candidate that cannot be reached): bit `b` takes bit `b - p` of the value where the
+/// offset is `p`, and bit `j` of the value only where it is inside every extent.
+///
+/// # Errors
+/// The errors of the ops.
+fn bit_plan(
+    cx: &mut Cx<'_>,
+    eq: &[Option<ValueId>],
+    (width, total): (u32, u32),
+    extents: &[Extent],
+    value: ValueId,
+    span: &Span,
+) -> R<Vec<(ValueId, Cond)>> {
+    let mut vbit: Vec<ValueId> = Vec::with_capacity(width as usize);
+    for j in 0..width {
+        vbit.push(extract_value(cx, value, j, 1, span)?);
+    }
+    // Where bit `j` of the value is inside every value that the window is clipped at.
+    let inside = window_inside(cx, extents, width, span)?;
+    let mut per_bit: Vec<(ValueId, Cond)> = Vec::with_capacity(total as usize);
+    for b in 0..total {
+        // Bit `j` of the value goes to bit `b` when the offset is `b - j`; an offset that
+        // cannot be reached is no candidate.
+        let cands: Vec<(u32, ValueId)> = (0..width)
+            .map(|j| b + width - 1 - j)
+            .filter_map(|k| eq[k as usize].map(|e| (k, e)))
+            .collect();
+        let at = |k: u32| (b + width - 1 - k) as usize;
+        let Some(&(k0, _)) = cands.last() else {
+            per_bit.push((vbit[0], Cond::Never));
+            continue;
+        };
+        let mut val = vbit[at(k0)];
+        for (k, e) in cands.iter().rev().skip(1) {
+            val = emit_op(
+                cx,
+                OpSpec::Mux {
+                    sel: *e,
+                    t: vbit[at(*k)],
+                    f: val,
+                },
+                span,
+            )?;
+        }
+        let hit = if inside.is_empty() {
+            if let [(_, one)] = cands.as_slice() {
+                Cond::Val(*one)
+            } else {
+                let terms: Vec<ValueId> = cands.iter().map(|(_, e)| *e).collect();
+                Cond::Val(emit_op(
+                    cx,
+                    OpSpec::Nary {
+                        kind: OpKind::Or,
+                        args: &terms,
+                    },
+                    span,
+                )?)
+            }
+        } else {
+            // The offset is one of the candidates, and bit `j` counts only where it is
+            // inside; the candidates are exclusive, so the terms are `or`ed.
+            let mut hit = Cond::Never;
+            for (k, e) in &cands {
+                let term = Cond::Val(*e).and(inside[at(*k)], cx, span)?;
+                hit = hit.or(term, cx, span)?;
+            }
+            hit
+        };
+        per_bit.push((val, hit));
+    }
+    Ok(per_bit)
+}
+
+/// A level of an element write with a computed position: the position, the number of elements and
+/// the bits of one.
+type Place = (ValueId, u32, u32);
+
+/// `old` with bits `[at, at + len)` replaced by `new`.
+fn splice(
+    cx: &mut Cx<'_>,
+    old: ValueId,
+    (at, len): (u32, u32),
+    new: ValueId,
+    span: &Span,
+) -> R<ValueId> {
+    let w = value_width(cx, old);
+    let mut parts: Vec<ValueId> = Vec::with_capacity(3);
+    if at + len < w {
+        parts.push(extract_value(cx, old, at + len, w - at - len, span)?);
+    }
+    parts.push(new);
+    if at > 0 {
+        parts.push(extract_value(cx, old, 0, at, span)?);
+    }
+    match parts.as_slice() {
+        [one] => Ok(*one),
+        _ => emit_op(
+            cx,
+            OpSpec::Nary {
+                kind: OpKind::Concat,
+                args: &parts,
+            },
+            span,
+        ),
+    }
+}
+
 fn write_bits(
     cx: &mut Cx<'_>,
     map: &mut super::state::VarMap,

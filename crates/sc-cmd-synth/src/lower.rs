@@ -12,7 +12,7 @@ use sc_api::knob::Knobs;
 use sc_bit::{BitIr, NodeKind};
 use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
 use sc_kernel::{Ctx, TaskKey};
-use sc_pass::{run_pass, run_transition};
+use sc_pass::{run_pass, run_pass_at, run_transition};
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0001, SYN0109, SYN0110};
 use sc_synth::inline::KernelPar;
@@ -22,9 +22,10 @@ use sc_synth::shared::{
 };
 use sc_synth::{
     ClockGateKnobs, CsaMerge, CsaRefinement, DatapathKnobs, DontUse, ExpandArrayGet,
-    ExpandRefinement, ExpandShiftx, HierKnobs, Lower, LowerOpts, LowerRefinement, MatchLib,
-    MemoryMap, MemoryMapRefinement, Sroa, SroaRefinement, TOPS, Tops, WordPassKnobs, WordSubject,
-    blocks_in, check_propagation, propagate_port_constants, tops_in, word_ids_of,
+    ExpandRefinement, ExpandShiftx, FfExtract, HierKnobs, Lower, LowerOpts, LowerRefinement,
+    MatchLib, MemoryMap, MemoryMapRefinement, Sroa, SroaRefinement, TOPS, Tops, WordPassKnobs,
+    WordRefinement, WordSubject, blocks_in, check_propagation, has_unknown,
+    propagate_port_constants, registers_of, tops_in, word_ids_of,
 };
 use sc_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use schemars::JsonSchema;
@@ -375,6 +376,8 @@ impl Command<Ctx> for LowerCmd {
             "SYN0120", "SYN0121", "SYN0122", "SYN0123", "SYN0124", "SYN0125", "SYN0126", "SYN0127", "SYN0128",
             "SYN0129", "SYN0130", "SYN0134", "SYN0135", "SYN0136",
             "WRD0140",
+            "SYN0003", "SYN0004",
+            "SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119", "SYN0137",
             "SYN1701", "SYN1702", "SYN1703", "SYN1704", "SYN1705", "SYN1706", "SYN1707", "SYN1708", "SYN1709", "SYN1710", "SYN1711", "SYN1712", "SYN1713", "SYN1723",
             "SYN0303", "SYN0304", "SYN1002", "SYN1003", "SYN1004", "SYN1005", "SYN1006", "SYN1007",
             "SYN1008", "SYN1009", "SYN1011", "SYN1012", "SYN1013",
@@ -383,7 +386,7 @@ impl Command<Ctx> for LowerCmd {
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["lower", "commit"])
-        .with_optional_phases(&["memory_map", "sroa", "expand_array_get", "expand_shiftx", "csa_merge", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "inline_plan", "inline_build", "inline_verify", "scans"])
+        .with_optional_phases(&["memory_map", "sroa", "ff_extract", "expand_array_get", "expand_shiftx", "csa_merge", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "inline_plan", "inline_build", "inline_verify", "scans"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -487,6 +490,49 @@ impl Command<Ctx> for LowerCmd {
                     "synth.sroa.row_check.undecided",
                     f64::from(check.take_undecided()),
                 );
+                expanded = Some(subject.ir);
+            }
+        }
+        // The registers of the rows (`sroa`) hold through the write of their row: the controls
+        // of each row are taken here, as `elaborate` takes them for a register of one word. The
+        // pass is repeatable: each entry of the pipeline runs at its own occurrence, after
+        // `sroa` whatever place the text of the pipeline gives it (as every pass of the stage
+        // runs in the order of `PIPELINES`). It takes only the registers that the Word IR of
+        // the design did not have (the others were seen by `elaborate`), and is not run when
+        // there are none.
+        let known = std::sync::Arc::new(if plan.has(FfExtract::META.name) {
+            registers_of(word)
+        } else {
+            sc_synth::Known::new()
+        });
+        for i in 0..plan.passes.len() {
+            if plan.passes[i].name != FfExtract::META.name {
+                continue;
+            }
+            if !has_unknown(expanded.as_ref().unwrap_or(word), &known) {
+                continue;
+            }
+            let (_, occurrence) = ctx.env.pass_knobs_at(&plan, i);
+            let mut controls = FfExtract {
+                known: Some(known.clone()),
+                ..FfExtract::default()
+            };
+            let mut subject = WordSubject {
+                ir: expanded.as_ref().unwrap_or(word).clone(),
+                regions: design.dp_regions.clone(),
+                onehot_conflicts: 0,
+            };
+            let ran = run_pass_at(
+                &mut ctx.env,
+                occurrence,
+                &mut controls,
+                &mut subject,
+                &WordRefinement,
+            )?;
+            for d in std::mem::take(&mut controls.notes) {
+                ctx.env.emit(d);
+            }
+            if !ran.skipped {
                 expanded = Some(subject.ir);
             }
         }

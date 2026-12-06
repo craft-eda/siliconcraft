@@ -24,8 +24,9 @@ use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass};
 use sc_synth::lower::check::self_check;
 use sc_synth::{
-    ControlCounts, ControlFault, DontUse, FfExtract, LowerOpts, Lowered, MatchLib, ProofBudget,
-    WordRefinement, WordSubject, ff_extract, lower, take_controls_with,
+    ControlCounts, ControlFault, DontUse, FfExtract, Known, LowerOpts, Lowered, MatchLib,
+    ProofBudget, WordRefinement, WordSubject, ff_extract, has_unknown, lower, registers_of,
+    take_controls_among, take_controls_with,
 };
 
 use crate::common;
@@ -312,6 +313,39 @@ fn a_hold_in_either_phase_is_the_enable() {
         assert_eq!(flop(&l, off, k).en, Some(lit(&l, c).not()));
         assert_eq!(flop(&l, on, k).data, l.map.get(x).unwrap()[k]);
     }
+}
+
+/// A second run of the pass (the stage `lower` after `sroa`) takes the registers that the first
+/// run did not see and leaves the others as they are: a register that kept its multiplexers as
+/// data would otherwise raise its note again.
+#[test]
+fn registers_that_an_earlier_run_saw_are_left_as_they_are() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let (c, x) = (input(&mut ir, m, "c", 1), input(&mut ir, m, "x", 2));
+    let seen = fed_reg(&mut ir, m, "seen[1:0]", clk, 2, None, None, |ir, q| {
+        mux(ir, m, c, x, q)
+    });
+    let made = fed_reg(&mut ir, m, "made[1:0]", clk, 2, None, None, |ir, q| {
+        mux(ir, m, c, x, q)
+    });
+    output(&mut ir, m, "seen", seen);
+    output(&mut ir, m, "made", made);
+    let known: Known = [("top".to_owned(), "seen[1:0]".to_owned())].into();
+    assert!(has_unknown(&ir, &known));
+    assert!(!has_unknown(&ir, &registers_of(&ir)));
+    let t = take_controls_among(
+        &ir,
+        ProofBudget::DEFAULT,
+        &Job::default(),
+        ControlFault::None,
+        Some(&known),
+    )
+    .unwrap();
+    assert_eq!(t.counts.registers, 1);
+    assert_eq!(shape(&t.ir, seen).en, None);
+    assert_eq!(shape(&t.ir, made).en, Some(c));
 }
 
 #[test]

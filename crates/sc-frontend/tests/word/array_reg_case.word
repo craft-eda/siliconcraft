@@ -1,0 +1,31 @@
+sc.word 1
+module "array_reg_case" {
+  %0 = input "clk" : i1 loc "array_reg_case.sv" 136..139
+  %1 = input "sel" : i2 loc "array_reg_case.sv" 164..167
+  %2 = input "addr_a" : i2 loc "array_reg_case.sv" 192..198
+  %3 = input "addr_b" : i2 loc "array_reg_case.sv" 223..229
+  %4 = input "raddr" : i2 loc "array_reg_case.sv" 254..259
+  %5 = input "data_a" : i8 loc "array_reg_case.sv" 284..290
+  %6 = input "data_b" : i8 loc "array_reg_case.sv" 315..321
+  %7 = zext %4 : i34 loc "array_reg_case.sv" 558..568
+  %8 = array_get %26, %7 : i8 loc "array_reg_case.sv" 558..568
+  %9 = const 0x1 : i2 loc "array_reg_case.sv" 418..533
+  %10 = icmp eq %1, %9 : i1 loc "array_reg_case.sv" 418..533
+  %11 = const 0x2 : i2 loc "array_reg_case.sv" 418..533
+  %12 = icmp eq %1, %11 : i1 loc "array_reg_case.sv" 418..533
+  %13 = zext %2 : i34 loc "array_reg_case.sv" 444..455
+  %14 = array_inject %26, %13, %5 : !array<4 x i8> loc "array_reg_case.sv" 444..465
+  %15 = bitcast %14 : i32 loc "array_reg_case.sv" 444..465
+  %16 = zext %3 : i34 loc "array_reg_case.sv" 482..493
+  %17 = array_inject %26, %16, %6 : !array<4 x i8> loc "array_reg_case.sv" 482..503
+  %18 = bitcast %17 : i32 loc "array_reg_case.sv" 482..503
+  %19 = or %10, %12 : i1 loc "array_reg_case.sv" 418..533
+  %20 = not %19 : i1 loc "array_reg_case.sv" 418..533
+  %21 = concat %20, %12, %10 : i3 loc "array_reg_case.sv" 418..533
+  %22 = or %10, %12 : i1 loc "array_reg_case.sv" 418..533
+  %23 = onehot_mux %21, %15, %18, %15 : i32 loc "array_reg_case.sv" 418..533
+  %24 = bitcast %23 : !array<4 x i8> loc "array_reg_case.sv" 383..539
+  %25 = mux %22, %24, %26 : !array<4 x i8> loc "array_reg_case.sv" 383..539
+  %26 = reg "mem[3:0][7:0]" %0, %25 : !array<4 x i8> loc "array_reg_case.sv" 383..539
+  output "rdata" %8 loc "array_reg_case.sv" 346..351
+}

@@ -21,7 +21,6 @@ use std::fmt::Write;
 
 use sc_api::diag::Diagnostic;
 use sc_word::fold::{Decided, Operand, decide_operands, fold_constants};
-use sc_word::select_form::tree_is_smaller;
 use sc_word::{Bits, OpId, OpKind, OpSpec, Pred, SrcSpan, ValueId};
 
 use super::array::{self, Geom, Index};
@@ -304,10 +303,101 @@ fn emit_sp(cx: &mut Cx<'_>, spec: OpSpec<'_>, sp: Option<SrcSpan<'_>>) -> R<Valu
         Some(Folded::Value(v)) => Ok(v),
         Some(Folded::Bits(bits)) => emit_sp(cx, OpSpec::Const(&bits), sp),
         None => {
+            // A `mux` of which an arm is the integer form of an array is the integer form of the
+            // `mux` of the arrays: the same bits, and the array keeps its type through the
+            // merge of paths.
+            if let OpSpec::Mux { sel, t, f } = &spec
+                && width(cx, *sel) == 1
+                && width(cx, *t) == width(cx, *f)
+                && let Some(arr) = array_source(cx, *t).or_else(|| array_source(cx, *f))
+            {
+                let ty = cx.ir.value_ty(arr);
+                let ta = array_of_sp(cx, *t, ty, sp)?;
+                let fa = array_of_sp(cx, *f, ty, sp)?;
+                let m = emit_sp(
+                    cx,
+                    OpSpec::Mux {
+                        sel: *sel,
+                        t: ta,
+                        f: fa,
+                    },
+                    sp,
+                )?;
+                return flat_view_sp(cx, m, sp);
+            }
             let op = cx.ir.add_op(cx.m, spec, None, sp)?;
             Ok(ValueId::new(cx.ir.op_results(op).start))
         }
     }
+}
+
+/// The array that `v` is the integer form of: `v` is a `bitcast` of an array value.
+pub(super) fn array_source(cx: &Cx<'_>, v: ValueId) -> Option<ValueId> {
+    let op = cx.ir.value_op(v);
+    if cx.ir.op_kind(op) != OpKind::Bitcast {
+        return None;
+    }
+    let src = cx.ir.op_args(op)[0];
+    cx.ir.value_ty(src).is_array().then_some(src)
+}
+
+/// The integer form of the array value `a`, its elements in order with the first one lowest. An
+/// array that is itself the cast of an integer is that integer.
+fn flat_view_sp(cx: &mut Cx<'_>, a: ValueId, sp: Option<SrcSpan<'_>>) -> R<ValueId> {
+    let op = cx.ir.value_op(a);
+    if cx.ir.op_kind(op) == OpKind::Bitcast {
+        let src = cx.ir.op_args(op)[0];
+        if !cx.ir.value_ty(src).is_array() {
+            return Ok(src);
+        }
+    }
+    let w = width(cx, a);
+    emit_sp(
+        cx,
+        OpSpec::Bitcast {
+            a,
+            to: sc_word::Ty::Int(w),
+        },
+        sp,
+    )
+}
+
+/// The value `v` of integer type as the array of type `ty`: the array that `v` is the integer
+/// form of, a constant array for a constant, else one `bitcast` (recorded, `array::cancel_casts`).
+fn array_of_sp(
+    cx: &mut Cx<'_>,
+    v: ValueId,
+    ty: sc_word::Ty,
+    sp: Option<SrcSpan<'_>>,
+) -> R<ValueId> {
+    if let Some(src) = array_source(cx, v)
+        && cx.ir.value_ty(src) == ty
+    {
+        return Ok(src);
+    }
+    let sc_word::Ty::Array { elem, .. } = ty else {
+        return emit_sp(cx, OpSpec::Bitcast { a: v, to: ty }, sp);
+    };
+    let op = cx.ir.value_op(v);
+    if cx.ir.op_kind(op) == OpKind::Const && !cx.ir.value_ty(v).is_array() {
+        let bits = cx.ir.const_bits(op);
+        return emit_sp(cx, OpSpec::ConstArray { bits: &bits, elem }, sp);
+    }
+    let a = emit_sp(cx, OpSpec::Bitcast { a: v, to: ty }, sp)?;
+    cx.array_casts.push(a);
+    Ok(a)
+}
+
+/// [`array_of_sp`] with the source place of a span of the exchange.
+pub(super) fn array_of(cx: &mut Cx<'_>, v: ValueId, ty: sc_word::Ty, span: &Span) -> R<ValueId> {
+    let ex = cx.ex;
+    array_of_sp(cx, v, ty, Some(src(ex, span)))
+}
+
+/// [`flat_view_sp`] with the source place of a span of the exchange.
+pub(super) fn flat_view(cx: &mut Cx<'_>, a: ValueId, span: &Span) -> R<ValueId> {
+    let ex = cx.ex;
+    flat_view_sp(cx, a, Some(src(ex, span)))
 }
 
 /// What an op with a deciding constant operand is built as.
@@ -1455,11 +1545,6 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
     );
     let n1 = i128::from(s.n) - 1;
     let (lo_w, hi_w) = (lo_b - n1 - s.delta, hi_b - s.delta);
-    if s.elem == 1
-        && let Some(v) = start_tree(cx, s, (st, st_ty.signed), padded, (lo_w, hi_w), (n_w, t))?
-    {
-        return Ok(v);
-    }
     let need = 128 - lo_w.unsigned_abs().max(hi_w.unsigned_abs()).leading_zeros() + 2;
     let wc = (ws + 1).max(need);
     let s_ext = resize_at(cx, st, wc, st_ty.signed, span)?;
@@ -1471,12 +1556,13 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
     let k = int_const(cx, wc, hi_w, span)?;
     conds.push(icmp(cx, Pred::Sle, s_ext, k, span)?);
     let inwin = and_all(cx, &conds, span)?;
-    // The offset in elements is modular arithmetic in `wp` bits, exact inside the window.
-    let wp = bit_len(u64::from(b_w) + 2 * n_bits + 2) + 2;
-    let modk = |k: i128| k.rem_euclid(1i128 << wp);
+    // The offset in elements is exact in `wp` bits, so a start outside the window gives an
+    // offset at or above the number of elements (a negative one is a huge unsigned number):
+    // the select reads past the value and the op gives `undef` there.
+    let wp = bit_len(u64::from(b_w) + 2 * n_bits + 2).max(wc) + 2 + bit_len(u64::from(s.elem));
     let t_s = resize_at(cx, st, wp, st_ty.signed, span)?;
     let off = if s.left >= s.right {
-        let k = modk(s.delta - i128::from(s.right) + n1);
+        let k = s.delta - i128::from(s.right) + n1;
         if k == 0 {
             t_s
         } else {
@@ -1484,129 +1570,57 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
             nary(cx, OpKind::Add, &[t_s, kc], span)?
         }
     } else {
-        let kc = int_const(cx, wp, modk(i128::from(s.right) - s.delta), span)?;
+        let kc = int_const(cx, wp, i128::from(s.right) - s.delta, span)?;
         nary(cx, OpKind::Sub, &[kc, t_s], span)?
     };
-    if s.elem > 1 {
-        // Elements wider than a bit: one candidate per start position, chosen by a balanced
-        // `mux` tree on the bits of the offset. A bit of the result then reads the same bit
-        // of each element, so the fields of a struct element stay apart for the cycle check,
-        // which a shift by a computed amount would join.
-        let pw = width(cx, padded);
-        // The padded value holds at least one start position, or the select is out of range.
-        let e_max = pw.checked_sub(n_w).ok_or_else(|| range_err(cx, span))? / s.elem;
-        let mut level = Vec::new();
-        for e in 0..=e_max {
-            level.push(extract(cx, padded, e * s.elem, n_w, span)?);
+    // A select of one element of a packed array: the array of its elements and the element
+    // `off`; the index is at or above the number of elements outside the window, and the read
+    // is `undef` there (the guard below is for two-state types).
+    if s.elem > 1 && s.n == 1 {
+        let count = b_w / s.elem;
+        let ty = sc_word::Ty::array(count, s.elem).ok_or_else(|| range_err(cx, span))?;
+        if count * s.elem != b_w {
+            return Err(range_err(cx, span));
         }
-        let mut b = 0;
-        while level.len() > 1 {
-            let bit = extract(cx, off, b, 1, span)?;
-            let mut next = Vec::with_capacity(level.len().div_ceil(2));
-            for pair in level.chunks(2) {
-                next.push(match pair {
-                    [lo, hi] => mux(cx, bit, *hi, *lo, span)?,
-                    [only] => *only,
-                    _ => return Err(range_err(cx, span)),
-                });
-            }
-            level = next;
-            b += 1;
-        }
-        let picked = level[0];
-        let out_of_window = unknown(cx, t, n_w, span)?;
-        return mux(cx, inwin, picked, out_of_window, span);
+        let arr = array_of(cx, base, ty, span)?;
+        let picked = emit(cx, OpSpec::ArrayGet { a: arr, i: off }, span)?;
+        return guarded(cx, t, inwin, picked, n_w, span);
     }
-    let amt = off;
-    // Inside the window the amount is below the width of the padded value, so its high bits
-    // are dropped; outside the window the result is the pad anyway.
-    let aw = bit_len(u64::from(width(cx, padded))).max(1);
-    let amt = if aw < wp {
-        extract(cx, amt, 0, aw, span)?
+    // Any other select with a computed start: the bits of the padded value from the start.
+    let start = if s.elem > 1 {
+        let k = int_const(cx, wp, i128::from(s.elem), span)?;
+        nary(cx, OpKind::Mul, &[off, k], span)?
     } else {
-        amt
+        off
     };
-    let shifted = shift(cx, OpKind::ShrU, padded, amt, span)?;
-    let picked = extract(cx, shifted, 0, n_w, span)?;
-    let out_of_window = unknown(cx, t, n_w, span)?;
-    mux(cx, inwin, picked, out_of_window, span)
+    let picked = emit(
+        cx,
+        OpSpec::Shiftx {
+            a: padded,
+            start,
+            width: n_w,
+        },
+        span,
+    )?;
+    guarded(cx, t, inwin, picked, n_w, span)
 }
 
-/// A select of single bits with a computed start `st` as a balanced `mux` tree on the bits of
-/// the value `x` below the affine form `c * x + d` of the start ([`sc_word::affine::affine`]): one leaf
-/// per value of `x`, the bits of the padded base at that start when the start is in the window
-/// `[lo_w, hi_w]` of valid starts, else the out-of-range value. `None` when `x` is wider than
-/// `sc_word::select_form::TREE_BITS` or the tree (leaves times bits) costs no less than the shift (bits of the
-/// padded value times the bits of the amount, `sc_word::select_form::tree_is_smaller`); the
-/// select is then a shift.
-///
-/// `v[8*i +: 8]` of a 256-bit `v` with a 5-bit `i` is 31 muxes of 8 bits, not a shift of 263
-/// bits by 9.
-///
-/// # Errors
-/// `RTL0116` for a start whose bits are outside the padded value, which the window excludes.
-fn start_tree(
+/// `picked` where the start is in the window; a two-state type reads 0 outside it (IEEE 1800-2023
+/// 11.5.1), a four-state one `undef`, which the op already gives.
+fn guarded(
     cx: &mut Cx<'_>,
-    s: &Sel<'_>,
-    (st, signed): (ValueId, bool),
-    padded: ValueId,
-    (lo_w, hi_w): (i128, i128),
-    (n_w, t): (u32, Ty),
-) -> R<Option<ValueId>> {
-    let span = s.span;
-    let f = sc_word::affine::affine(cx.ir, st, signed);
-    let xw = width(cx, f.x);
-    let pw = width(cx, padded);
-    if f.c == 0 || !tree_is_smaller(xw, n_w, pw) {
-        return Ok(None);
+    t: Ty,
+    inwin: ValueId,
+    picked: ValueId,
+    w: u32,
+    span: &Span,
+) -> R<ValueId> {
+    if t.four {
+        cx.x_reads += 1;
+        return Ok(picked);
     }
-    let leaves = 1u64 << xw;
-    let n1 = i128::from(s.n) - 1;
-    let right = i128::from(s.right);
-    // The out-of-range value, made once and only when a leaf needs it.
-    let mut out: Option<ValueId> = None;
-    let mut level = Vec::with_capacity(usize::try_from(leaves).unwrap_or(0));
-    for u in 0..leaves {
-        let xv = f.x_of_bits(cx.ir, u128::from(u));
-        let sv = f.c.checked_mul(xv).and_then(|m| m.checked_add(f.d));
-        let leaf = match sv {
-            Some(sv) if (lo_w..=hi_w).contains(&sv) => {
-                // The bit offset of the first selected bit in the padded value, as the shift
-                // amount of the shift form.
-                let off = if s.left >= s.right {
-                    sv + s.delta - right + n1
-                } else {
-                    right - s.delta - sv
-                };
-                let off = u32::try_from(off)
-                    .ok()
-                    .filter(|o| u64::from(*o) + u64::from(n_w) <= u64::from(pw))
-                    .ok_or_else(|| range_err(cx, span))?;
-                extract(cx, padded, off, n_w, span)?
-            }
-            _ => match out {
-                Some(v) => v,
-                None => *out.insert(unknown(cx, t, n_w, span)?),
-            },
-        };
-        level.push(leaf);
-    }
-    let mut b = 0;
-    while level.len() > 1 {
-        let bit = extract(cx, f.x, b, 1, span)?;
-        let mut next = Vec::with_capacity(level.len().div_ceil(2));
-        for pair in level.chunks(2) {
-            next.push(match pair {
-                [lo, hi] if lo == hi => *lo,
-                [lo, hi] => mux(cx, bit, *hi, *lo, span)?,
-                [only] => *only,
-                _ => return Err(range_err(cx, span)),
-            });
-        }
-        level = next;
-        b += 1;
-    }
-    Ok(Some(level[0]))
+    let zero = int_const(cx, w, 0, span)?;
+    mux(cx, inwin, picked, zero, span)
 }
 
 pub(super) fn and_all(cx: &mut Cx<'_>, conds: &[ValueId], span: &Span) -> R<ValueId> {
@@ -1995,7 +2009,7 @@ pub(crate) fn expr(cx: &mut Cx<'_>, rd: &mut dyn Reads, e: u32) -> R<ValueId> {
     while let Some(step) = steps.pop() {
         match step {
             Step::Enter(i) => {
-                let before = cx.ir.op_count();
+                let before = (cx.ir.op_count(), cx.x_reads);
                 match plan(cx, rd, i)? {
                     Plan::Leaf(v) => {
                         vals.push(v);
@@ -2020,7 +2034,7 @@ pub(crate) fn expr(cx: &mut Cx<'_>, rd: &mut dyn Reads, e: u32) -> R<ValueId> {
                     .ok_or_else(|| Diagnostic::new(RTL0252, "the operand stack is short"))?;
                 let args = vals.split_off(at);
                 let arg_x = maybe_x.split_off(at);
-                let before = cx.ir.op_count();
+                let before = (cx.ir.op_count(), cx.x_reads);
                 let mut zero_div = false;
                 let v = build(cx, i, &args, arg_x.iter().any(|x| *x), &mut zero_div)?;
                 vals.push(v);
@@ -2032,9 +2046,12 @@ pub(crate) fn expr(cx: &mut Cx<'_>, rd: &mut dyn Reads, e: u32) -> R<ValueId> {
         .ok_or_else(|| Diagnostic::new(RTL0252, "the expression gave no value"))
 }
 
-/// Whether an op that `build` or `plan` made, from op `before` on, is an `undef`.
-fn made_undef(cx: &Cx<'_>, before: u32) -> bool {
-    (before..cx.ir.op_count()).any(|o| cx.ir.op_kind(sc_word::OpId::new(o)) == OpKind::Undef)
+/// Whether an op that `build` or `plan` made, from op `before` on, is an `undef`, or a read of
+/// a four-state value that may be out of range was built.
+fn made_undef(cx: &Cx<'_>, before: (u32, u32)) -> bool {
+    cx.x_reads != before.1
+        || (before.0..cx.ir.op_count())
+            .any(|o| cx.ir.op_kind(sc_word::OpId::new(o)) == OpKind::Undef)
 }
 
 /// The error of a construct record that an `unsupported` expression points to.
@@ -3209,6 +3226,10 @@ pub(crate) struct Level {
     pub count: u32,
     /// The bits of one element.
     pub stride: u32,
+    /// The constant bit offset of the array from the start of the container of this level: the
+    /// variable for the first level, else the element of the level before it, whose own
+    /// constant selects are all in `at` of the later levels.
+    pub at: u64,
     /// The index, whether it is signed, the left bound and whether the dimension ascends, from
     /// which the low bits of the position are built as a read builds them
     /// (`array::low_position`).
@@ -3302,6 +3323,7 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
     let mut skip = 0u32;
     let mut lo: u64 = 0;
     let mut levels: Vec<Level> = Vec::new();
+    let mut pushed_at = 0u64;
     let mut outside = false;
     // The selects from the first computed one inside the element up to the left side, and the
     // bits of the value that the first one selects from.
@@ -3343,8 +3365,10 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
                             pos,
                             count: u32::try_from(g.count()).map_err(|_| range_err(cx, span))?,
                             stride: g.ew,
+                            at: lo - pushed_at,
                             index: (idx, t.signed, g.left, g.left <= g.right),
                         });
+                        pushed_at = lo;
                     }
                     (Start::Dyn(_), None) => {
                         region = flat_info(cx, expr_ty(node(cx, s.base)?), span)?.width;

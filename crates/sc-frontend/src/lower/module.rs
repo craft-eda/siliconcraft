@@ -535,6 +535,8 @@ impl Run<'_> {
             known_expr: std::collections::BTreeMap::new(),
             roots: std::collections::BTreeMap::new(),
             kept: std::collections::BTreeSet::new(),
+            x_reads: 0,
+            array_casts: Vec::new(),
         };
         let (plan, wire_errs) = wires::scan(&cx, &calls, &leaves);
         if !wire_errs.is_empty() {
@@ -632,9 +634,14 @@ impl Run<'_> {
                 Ok(refolded) => {
                     // An op built as its value leaves the operand that decided it unread.
                     let folded = refolded || const_merged || cx.fold.folded() > folded_before;
-                    if let Err(e) = split_cycles(&mut cx) {
-                        errs.push(e);
-                    } else if (folded || !md.procs.is_empty() || !md.subs.is_empty())
+                    let cancelled = super::array::cancel_casts(&mut cx)
+                        .and_then(|c| split_cycles(&mut cx).map(|()| c));
+                    if let Err(e) = &cancelled {
+                        errs.push(e.clone());
+                    } else if (folded
+                        || cancelled.unwrap_or(false)
+                        || !md.procs.is_empty()
+                        || !md.subs.is_empty())
                         && let Err(e) = remove_dead_ops(&mut cx)
                     {
                         errs.push(e);

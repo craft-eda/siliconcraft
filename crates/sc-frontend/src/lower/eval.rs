@@ -29,8 +29,6 @@ use crate::fold::Fold;
 pub(crate) const OPTS: LowerOptions = LowerOptions {
     array_warn_bits: 4096,
     unroll_limit: 65536,
-    array_marks: false,
-    array_min_rows: 16,
 };
 
 /// One read of a variable that the lowering made.
@@ -168,6 +166,8 @@ pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>
             known_expr: std::collections::BTreeMap::new(),
             roots: std::collections::BTreeMap::new(),
             kept: std::collections::BTreeSet::new(),
+            x_reads: 0,
+            array_casts: Vec::new(),
         };
         let v = expr(&mut cx, &mut inputs, a.rhs).map_err(|d| vec![d])?;
         ir.add_op(

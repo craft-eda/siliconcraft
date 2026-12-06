@@ -12,7 +12,7 @@ use sc_frontend::lower::{BlackBox, LowerOptions, lower_black_boxes};
 use sc_frontend::rtl::{RTL, Rtl};
 use sc_frontend::slang;
 use sc_kernel::Ctx;
-use sc_pass::run_pass;
+use sc_pass::{run_pass, run_pass_at};
 use sc_synth::{
     Canonicalize, FfExtract, Gvn, ResourceShare, WidthReduce, WordPassKnobs, WordRefinement,
     WordSubject,
@@ -293,11 +293,18 @@ fn finish(
         default.push(ResourceShare::META.name);
     }
     let plan = ctx.env.pipeline_plan(&default);
-    for named in &plan.passes {
+    for (at, named) in plan.passes.iter().enumerate() {
         match named.name.as_str() {
             n if n == FfExtract::META.name => {
                 let mut pass = FfExtract::default();
-                if let Err(e) = run_pass(&mut ctx.env, &mut pass, &mut subject, &WordRefinement) {
+                let occurrence = plan.occurrence(at);
+                if let Err(e) = run_pass_at(
+                    &mut ctx.env,
+                    occurrence,
+                    &mut pass,
+                    &mut subject,
+                    &WordRefinement,
+                ) {
                     diags.push(e);
                     return Err(fail(ctx, diags, "taking the register controls"));
                 }

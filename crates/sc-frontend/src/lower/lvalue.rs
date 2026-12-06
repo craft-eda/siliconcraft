@@ -345,6 +345,8 @@ mod tests {
             known_expr: std::collections::BTreeMap::new(),
             roots: std::collections::BTreeMap::new(),
             kept: std::collections::BTreeSet::new(),
+            x_reads: 0,
+            array_casts: Vec::new(),
         };
         let parts = targets(&mut cx, &mut Index(i), e)?;
         for (k, (t, _)) in parts.iter().enumerate() {

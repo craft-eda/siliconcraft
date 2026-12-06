@@ -1,0 +1,22 @@
+sc.word 1
+module "array_reg_flat_read" {
+  %0 = input "clk" : i1 loc "array_reg_flat_read.sv" 186..189
+  %1 = input "we" : i1 loc "array_reg_flat_read.sv" 215..217
+  %2 = input "waddr" : i2 loc "array_reg_flat_read.sv" 243..248
+  %3 = input "raddr" : i2 loc "array_reg_flat_read.sv" 274..279
+  %4 = input "wdata" : i8 loc "array_reg_flat_read.sv" 305..310
+  %5 = zext %3 : i34 loc "array_reg_flat_read.sv" 491..501
+  %6 = array_get %11, %5 : i8 loc "array_reg_flat_read.sv" 491..501
+  %7 = concat %16, %15, %14, %13 : i32 loc "array_reg_flat_read.sv" 520..552
+  %8 = zext %2 : i34 loc "array_reg_flat_read.sv" 446..456
+  %9 = array_inject %11, %8, %4 : !array<4 x i8> loc "array_reg_flat_read.sv" 446..465
+  %10 = mux %1, %9, %11 : !array<4 x i8> loc "array_reg_flat_read.sv" 403..472
+  %11 = reg "mem[3:0][7:0]" %0, %10 : !array<4 x i8> loc "array_reg_flat_read.sv" 403..472
+  %12 = bitcast %11 : i32 loc "array_reg_flat_read.sv" 403..472
+  %13 = extract %12, 0 : i8 loc "array_reg_flat_read.sv" 403..472
+  %14 = extract %12, 8 : i8 loc "array_reg_flat_read.sv" 403..472
+  %15 = extract %12, 16 : i8 loc "array_reg_flat_read.sv" 403..472
+  %16 = extract %12, 24 : i8 loc "array_reg_flat_read.sv" 403..472
+  output "rdata" %6 loc "array_reg_flat_read.sv" 336..341
+  output "flat" %7 loc "array_reg_flat_read.sv" 367..371
+}

@@ -1,0 +1,129 @@
+//! A register of array type that the frontend makes from `SystemVerilog`, through the stage
+//! `lower`: `sroa` splits it into one register per row, the pass `ff_extract` takes the hold of
+//! each row as its enable, and the Bit IR has one flop per bit with the write enable of its row
+//! (needs `SC_SKY130_HD`). The frontend part starts from the exchange that the worker recorded
+//! for the `SystemVerilog` case, so the lowering of the frontend runs.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test code: the fixtures are valid"
+)]
+
+use sc_bit::{BIT, BitIr, NodeKind};
+use sc_db::Design;
+use sc_frontend::exchange::read;
+use sc_frontend::lower::{LowerOptions, anchor_undefs, lower};
+use sc_word::WordIr;
+use serde_json::json;
+
+/// The Word IR that `elaborate` makes of the recorded case: the lowering of the frontend, the
+/// anchors, and the first run of `ff_extract`.
+fn elaborated(case: &str) -> WordIr {
+    let path = format!(
+        "{}/../sc-frontend/tests/exchange/{case}.json",
+        crate::manifest_dir()
+    );
+    let ex = read(&std::fs::read(&path).unwrap()).unwrap();
+    let mut ir = lower(&ex, &LowerOptions::defaults(), None).unwrap().ir;
+    anchor_undefs(&mut ir);
+    sc_synth::ff_extract(&ir).unwrap().0
+}
+
+/// The stage `lower` on the case: the design after it.
+fn lowered(case: &str) -> Design {
+    let reg = crate::synth_check::registry();
+    let mut c = crate::synth_expand_array_get::ctx(&reg, elaborated(case));
+    crate::synth_check::stage(&reg, &mut c, "lower", json!({})).unwrap();
+    c.db.snapshot().design
+}
+
+/// The flops of the top: the number, the number of different enables, whether every flop has an
+/// enable, and how many have an asynchronous reset.
+fn flops(d: &Design) -> (usize, usize, bool, usize) {
+    let bit = d.ext::<BitIr>(&BIT).unwrap();
+    let top = bit.modules()[0];
+    let mut enables = Vec::new();
+    let (mut n, mut all, mut asyncs) = (0, true, 0);
+    for node in bit.nodes_of(top) {
+        if bit.node_kind(node) != NodeKind::Dff {
+            continue;
+        }
+        let info = bit.seq_info(bit.seq_of(node).unwrap());
+        n += 1;
+        all &= info.en.is_some();
+        asyncs += usize::from(info.async_ctrl.is_some());
+        enables.extend(info.en);
+    }
+    enables.sort();
+    enables.dedup();
+    (n, enables.len(), all, asyncs)
+}
+
+/// A register file of four rows of eight bits: every flop carries the write enable of its row
+/// (`we` and the row address), the eight bits of a row share it, and no hold stays in the data.
+#[test]
+fn the_rows_of_a_register_file_carry_their_write_enable() {
+    let d = lowered("array_reg_file");
+    assert_eq!(flops(&d), (32, 4, true, 0));
+}
+
+/// With an asynchronous reset the rows carry the enable and the reset.
+#[test]
+fn the_rows_of_a_register_file_with_an_async_reset_carry_enable_and_reset() {
+    let d = lowered("array_reg_async");
+    assert_eq!(flops(&d), (32, 4, true, 32));
+}
+
+/// A `case` with two write arms and a default that holds: no row keeps a hold multiplexer in
+/// its data for the paths of no arm, so every flop carries an enable, the hit of the `case`. The
+/// enable is the same for every row: `ff_extract` takes the hold that the register itself makes
+/// (`mux(hit, arms, q)`), not the hold inside each arm (`mux(addr == k, data, q_k)`).
+#[test]
+fn the_rows_written_by_a_case_carry_the_enable_of_the_case() {
+    let d = lowered("array_reg_case");
+    assert_eq!(flops(&d), (32, 1, true, 0));
+}
+
+/// The second `ff_extract` of the stage takes the registers that `sroa` made and leaves the
+/// registers of the Word IR of the design alone (`elaborate` has seen them): a flat register
+/// that holds through a multiplexer keeps its hold in the data, and every row of the array gets
+/// the enable of its write.
+#[test]
+fn the_stage_lower_takes_the_controls_of_the_rows_only() {
+    let text = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"we\" : i1
+  %2 = input \"a\" : i2
+  %3 = input \"d\" : i2
+  %4 = reg \"m[0:3][1:0]\" %0, %6 : !array<4 x i2>
+  %5 = input \"ra\" : i2
+  %6 = array_inject %4, %2, %3 : !array<4 x i2>
+  %7 = array_get %4, %5 : i2 anchor 0
+  %8 = reg \"f[1:0]\" %0, %9 : i2
+  %9 = mux %1, %3, %8 : i2
+  output \"o\" %7
+  output \"f\" %8
+}
+";
+    let word = sc_synth::host::WordText::read(text, "case").unwrap().ir;
+    let reg = crate::synth_check::registry();
+    let mut c = crate::synth_expand_array_get::ctx(&reg, word);
+    crate::synth_check::stage(&reg, &mut c, "lower", json!({})).unwrap();
+    let d = c.db.snapshot().design;
+    let bit = d.ext::<BitIr>(&BIT).unwrap();
+    let top = bit.modules()[0];
+    let mut with = 0;
+    let mut without = 0;
+    for n in bit.nodes_of(top) {
+        if bit.node_kind(n) == NodeKind::Dff {
+            if bit.seq_info(bit.seq_of(n).unwrap()).en.is_some() {
+                with += 1;
+            } else {
+                without += 1;
+            }
+        }
+    }
+    // The eight bits of the four rows carry their enable; the two bits of `f` do not.
+    assert_eq!((with, without), (8, 2));
+}

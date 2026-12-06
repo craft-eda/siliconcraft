@@ -577,12 +577,8 @@ fn four_way(kind: CaseKind, check: Check, default: bool) -> Exchange {
 
 #[test]
 fn a_unique_case_is_no_array_read_whatever_the_marks_say() {
-    // `frontend.array_marks` marks the decoded read of an array only: a unique case becomes
-    // the same `onehot_mux`, which lowering must not open an array region for.
-    let opts = crate::lower::LowerOptions {
-        array_marks: true,
-        ..crate::lower::eval::OPTS
-    };
+    // A unique case is the `onehot_mux` of its hits, which is no array read.
+    let opts = crate::lower::eval::OPTS;
     let ex = four_way(CaseKind::Case, Check::Unique, false);
     let l = crate::lower::lower(&ex, &opts, None).unwrap();
     let reads: Vec<_> =
@@ -1567,8 +1563,6 @@ fn limit(n: u64) -> LowerOptions {
     LowerOptions {
         array_warn_bits: 4096,
         unroll_limit: n,
-        array_marks: false,
-        array_min_rows: 16,
     }
 }
 

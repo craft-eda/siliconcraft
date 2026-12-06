@@ -55,7 +55,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, Job};
 use sc_sat::{BatSolver, Budget, Lit, SatResult, SatSolver};
-use sc_word::{OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
+use sc_word::{OpId, OpKind, OpSpec, Reset, ResetKind, StrId, ValueId, WModuleId, WordIr};
 
 use crate::codes::{SYN0114, SYN0115, SYN0116};
 
@@ -66,6 +66,9 @@ mod split_check;
 use crate::word::WordSubject;
 use sc_api::fact::Fact;
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+
+/// Registers as `(module name, register name)`.
+pub type Known = BTreeSet<(String, String)>;
 
 /// What [`ff_extract`] did, counted in registers (Word IR ops) and bits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -513,6 +516,62 @@ pub fn take_controls_faulted(
     job: &Job,
     fault: ControlFault,
 ) -> Result<Taken, Diagnostic> {
+    take_controls_among(word, budget, job, fault, None)
+}
+
+/// The registers of `word` as `(module, register name)`: what an earlier run of the pass has
+/// seen (`FfExtract::known`).
+#[must_use]
+pub fn registers_of(word: &WordIr) -> Known {
+    let mut out = Known::new();
+    for m in word.modules() {
+        if word.is_library(m) {
+            continue;
+        }
+        for op in word.ops_of(m) {
+            if word.op_kind(op) == OpKind::Reg {
+                out.insert((
+                    word.module_name(m).to_owned(),
+                    reg_name(word, op).to_owned(),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Whether `word` has a register that `known` does not name.
+#[must_use]
+pub fn has_unknown(word: &WordIr, known: &Known) -> bool {
+    word.modules().into_iter().any(|m| {
+        !word.is_library(m)
+            && word.ops_of(m).into_iter().any(|op| {
+                word.op_kind(op) == OpKind::Reg
+                    && !known.contains(&(
+                        word.module_name(m).to_owned(),
+                        reg_name(word, op).to_owned(),
+                    ))
+            })
+    })
+}
+
+/// The name of register `op`.
+fn reg_name(word: &WordIr, op: OpId) -> &str {
+    word.str(StrId::new(word.op_attr(op)[1]))
+}
+
+/// [`take_controls_faulted`] on the registers that `known` does not name (all of them with
+/// `None`): the registers that an earlier run took the controls of are left as they are.
+///
+/// # Errors
+/// As [`take_controls_with`].
+pub fn take_controls_among(
+    word: &WordIr,
+    budget: ProofBudget,
+    job: &Job,
+    fault: ControlFault,
+    known: Option<&Known>,
+) -> Result<Taken, Diagnostic> {
     let mut counts = ControlCounts::default();
     let mut notes = Vec::new();
     // A hold entry of a `onehot_mux` becomes the hold arm of a `mux`. The checks below read
@@ -550,10 +609,16 @@ pub fn take_controls_faulted(
         // The exact check below compares against the input and reads such an arm as the
         // register on both sides.
         counts.hold_arms += arms::normalise_module(&mut ir, m, &idx)?;
+        let module_name = word.module_name(m);
         let regs: Vec<OpId> = word
             .ops_of(m)
             .into_iter()
             .filter(|o| word.op_kind(*o) == OpKind::Reg)
+            .filter(|o| {
+                known.is_none_or(|k| {
+                    !k.contains(&(module_name.to_owned(), reg_name(word, *o).to_owned()))
+                })
+            })
             .collect();
         let mut bypassed = Vec::new();
         for op in regs {
@@ -1246,6 +1311,10 @@ pub struct FfExtract {
     pub notes: Vec<Diagnostic>,
     /// A fault of the pass, for the tests.
     pub fault: ControlFault,
+    /// The registers that an earlier run of the pass has seen: the pass leaves them as they are
+    /// (the stage `lower` runs it again for the registers that `sroa` made, and a register that
+    /// kept its multiplexers as data in `elaborate` would raise its note a second time).
+    pub known: Option<std::sync::Arc<Known>>,
 }
 
 impl FfExtract {
@@ -1259,6 +1328,7 @@ impl FfExtract {
     .with_knobs(&["synth", "run.self_check"])
     .with_codes(&["SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119", "SYN0137"])
     .with_facts(&[Fact::Word], &[], &[])
+    .with_repeatable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",
@@ -1274,7 +1344,13 @@ impl Pass<WordSubject> for FfExtract {
     }
 
     fn run(&mut self, subject: &mut WordSubject, env: &mut Env) -> Result<(), Diagnostic> {
-        let t = take_controls_faulted(&subject.ir, self.budget, &env.job, self.fault)?;
+        let t = take_controls_among(
+            &subject.ir,
+            self.budget,
+            &env.job,
+            self.fault,
+            self.known.as_deref(),
+        )?;
         subject.ir = t.ir;
         self.counts = t.counts;
         self.notes = t.notes;

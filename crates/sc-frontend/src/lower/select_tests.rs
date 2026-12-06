@@ -1507,29 +1507,22 @@ fn op_kinds(l: &Lowered) -> BTreeMap<String, usize> {
 }
 
 #[test]
-fn a_computed_element_write_of_a_packed_array_costs_the_rows_times_the_bits() {
-    // `mem[ks] = d` with `logic [7:0][11:0] mem`: one compare of the position per row and one
-    // guarded write of the 12 bits per row, as for an unpacked array, not every bit of the
-    // value at every bit offset of the variable (8 x 12 x 12 muxes, 8 x 12 + 11 compares).
+fn a_computed_element_write_of_a_packed_array_is_one_inject_of_the_array() {
+    // `mem[ks] = d` with `logic [7:0][11:0] mem`: the bits of the array as an array of 8 rows,
+    // the old row, and one `array_inject` of the new row. No compare of the position and no
+    // guarded write per row: the form is the choice of the passes.
     use Kind::Idx;
     let (rows, w) = (8u32, 12u32);
     let layers = vec![layer(Idx(Ix::Ks), (7, 0), w, w)];
     let l = lowered(&layered(rows * w, &layers, true));
     let kinds = op_kinds(&l);
-    let icmp = kinds.get("Icmp").copied().unwrap_or(0);
-    let mux = kinds.get("Mux").copied().unwrap_or(0);
+    assert_eq!(kinds.get("ArrayInject").copied(), Some(1), "{kinds:?}");
+    // The old row is not read: the write replaces the whole row, and the read that nothing uses goes.
+    assert_eq!(kinds.get("ArrayGet").copied(), None, "{kinds:?}");
+    assert_eq!(kinds.get("Icmp"), None, "{kinds:?}");
+    assert_eq!(kinds.get("Mux"), None, "{kinds:?}");
     let total: usize = kinds.values().sum();
-    // One compare of the low bits of the position per row and one shared test of its high bits.
-    assert_eq!(
-        icmp,
-        rows as usize + 1,
-        "one compare per row and one test of the high bits: {kinds:?}"
-    );
-    assert_eq!(mux, rows as usize, "one mux per row: {kinds:?}");
-    assert!(
-        total <= 8 * (rows * w) as usize,
-        "{total} ops above the order of rows x bits: {kinds:?}"
-    );
+    assert!(total <= 24, "{total} ops: {kinds:?}");
 }
 
 // ----- starts that are affine in a value -----
@@ -1961,12 +1954,13 @@ fn a_strided_part_write_costs_one_row_per_start() {
 }
 
 #[test]
-fn a_strided_part_read_is_a_mux_tree_on_the_index() {
-    // `y = v[8*i +: 8]`: a tree of 15 muxes of 8 bits on the bits of `i`, not a shift of the
-    // 135 bits of the padded value.
+fn a_strided_part_read_is_one_shiftx() {
+    // `y = v[8*i +: 8]`: the bits of the padded value from the start, one `shiftx`; the choice
+    // between a tree on `i` and a shift is the pass `expand_shiftx`.
     let kinds = op_kinds(&lowered(&affine_ex(&STRIDED, false)));
     assert_eq!(kinds.get("ShrU"), None, "no shift: {kinds:?}");
-    assert_eq!(kinds.get("Mux").copied(), Some(15), "{kinds:?}");
+    assert_eq!(kinds.get("Mux"), None, "no tree: {kinds:?}");
+    assert_eq!(kinds.get("Shiftx").copied(), Some(1), "{kinds:?}");
 }
 
 /// The conditional operator on unpacked arrays (IEEE 1800-2023 11.4.11) selects the whole

@@ -40,7 +40,6 @@ mod lvalue;
 mod module;
 mod name;
 mod proc;
-pub(super) mod select_build;
 #[cfg(test)]
 mod select_tests;
 mod seqname;
@@ -60,12 +59,6 @@ pub struct LowerOptions {
     /// The most loop iterations, and the most subroutine calls, that one procedure unrolls
     /// (`frontend.unroll_limit`).
     pub unroll_limit: u64,
-    /// The decoded read of an array is an `onehot_mux` over its row hits instead of an OR of
-    /// ANDs, so that synthesis can mark it (`frontend.array_marks`).
-    pub array_marks: bool,
-    /// The fewest rows of an array read that `array_marks` marks (`frontend.array_min_rows`). A
-    /// read below it keeps its OR of ANDs. The stage `lower` marks every marked read as a region.
-    pub array_min_rows: u64,
 }
 
 /// A module definition of the RTL that stands for a library cell: each module of definition
@@ -140,6 +133,15 @@ pub(crate) struct Cx<'a> {
     /// The variables whose register or latch got the keep flag (`proc::mark_keep`), for the
     /// note on a `keep` that no register holds.
     pub kept: std::collections::BTreeSet<u32>,
+    /// The reads built so far whose value is `undef` for an index that may be out of range
+    /// (a four-state element or select, IEEE 1800-2023 Table 7-1): the `undef` is in the op
+    /// (`array_get`, `shiftx`), so `expr` counts them to note an unknown value that reaches a
+    /// two-state conversion (`RTL0225`).
+    pub x_reads: u32,
+    /// The `bitcast`s to an array type that the lowering made of a flat value (a read of an
+    /// element, a write of an element). Once the registers are known, those whose operand is
+    /// the flat form of an array of that type are the array itself (`array::cancel_casts`).
+    pub array_casts: Vec<ValueId>,
 }
 
 /// How the lowering of an expression reads a variable.
@@ -461,8 +463,9 @@ pub fn lower_counted(
     }
 }
 
-/// Gives every `undef` op an anchor: its number among the `undef` ops of its module, in creation
-/// order, so the number is unique in the module and does not depend on a thread count. The
+/// Gives every op that makes a free value an anchor: an `undef`, an `array_get` (an index past the
+/// end) and a `shiftx` (bits past the end). The anchor is the number of the op among these ops of
+/// its module, in creation order, so the number is unique in the module and does not depend on a thread count. The
 /// command `elaborate` calls it on the result of the lowering before the passes and the frozen
 /// copy of the Word IR, so the working and the frozen value hold equal anchors. The lowering
 /// itself leaves the IR unanchored. The scan is one read of the kind of each op, small against the
@@ -471,8 +474,10 @@ pub fn anchor_undefs(ir: &mut WordIr) {
     for m in ir.modules() {
         let mut next = 0u32;
         for op in ir.ops_of(m) {
-            if ir.op_kind(op) == OpKind::Undef
-                && ir.set_op_anchor(op, Some(Anchor::source(next))).is_ok()
+            if matches!(
+                ir.op_kind(op),
+                OpKind::Undef | OpKind::ArrayGet | OpKind::Shiftx
+            ) && ir.set_op_anchor(op, Some(Anchor::source(next))).is_ok()
             {
                 next += 1;
             }
@@ -508,8 +513,6 @@ mod tests {
     const OPTS: LowerOptions = LowerOptions {
         array_warn_bits: 4096,
         unroll_limit: 65536,
-        array_marks: false,
-        array_min_rows: 16,
     };
 
     fn with_construct(context: &str, name: &str) -> Exchange {

@@ -1,0 +1,23 @@
+sc.word 1
+module "array_reg_2d" {
+  %0 = input "clk" : i1 loc "array_reg_2d.sv" 130..133
+  %1 = input "we" : i1 loc "array_reg_2d.sv" 158..160
+  %2 = input "row" : i1 loc "array_reg_2d.sv" 185..188
+  %3 = input "col" : i2 loc "array_reg_2d.sv" 213..216
+  %4 = input "wdata" : i4 loc "array_reg_2d.sv" 241..246
+  %5 = zext %2 : i34 loc "array_reg_2d.sv" 406..415
+  %6 = array_get %18, %5 : i12 loc "array_reg_2d.sv" 406..415
+  %7 = bitcast %6 : !array<3 x i4> loc "array_reg_2d.sv" 406..420
+  %8 = zext %3 : i34 loc "array_reg_2d.sv" 406..420
+  %9 = array_get %7, %8 : i4 loc "array_reg_2d.sv" 406..420
+  %10 = zext %2 : i34 loc "array_reg_2d.sv" 357..366
+  %11 = zext %3 : i34 loc "array_reg_2d.sv" 357..371
+  %12 = array_get %18, %10 : i12 loc "array_reg_2d.sv" 357..380
+  %13 = bitcast %12 : !array<3 x i4> loc "array_reg_2d.sv" 357..380
+  %14 = array_inject %13, %11, %4 : !array<3 x i4> loc "array_reg_2d.sv" 357..380
+  %15 = bitcast %14 : i12 loc "array_reg_2d.sv" 357..380
+  %16 = array_inject %18, %10, %15 : !array<2 x i12> loc "array_reg_2d.sv" 357..380
+  %17 = mux %1, %16, %18 : !array<2 x i12> loc "array_reg_2d.sv" 314..387
+  %18 = reg "grid[1:0][2:0][3:0]" %0, %17 : !array<2 x i12> loc "array_reg_2d.sv" 314..387
+  output "rdata" %9 loc "array_reg_2d.sv" 271..276
+}

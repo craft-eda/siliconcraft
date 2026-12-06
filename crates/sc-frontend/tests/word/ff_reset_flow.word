@@ -21,13 +21,15 @@ module "ff_reset_flow" {
   %18 = extract %16, 4 : i4 loc "ff_reset_flow.sv" 456..851
   %19 = extract %16, 8 : i4 loc "ff_reset_flow.sv" 456..851
   %20 = concat %2, %2, %2, %2 : i16 loc "ff_reset_flow.sv" 456..851
-  %21 = const 0x3210 : i16 loc "ff_reset_flow.sv" 456..851
-  %22 = reg "n[3:0][3:0]" %0, %20 rst async %8, %21 : i16 loc "ff_reset_flow.sv" 456..851
-  %23 = extract %22, 12 : i4 loc "ff_reset_flow.sv" 456..851
+  %21 = bitcast %20 : !array<4 x i4> loc "ff_reset_flow.sv" 456..851
+  %22 = const 0x3210 : !array<4 x i4> loc "ff_reset_flow.sv" 456..851
+  %23 = reg "n[3:0][3:0]" %0, %21 rst async %8, %22 : !array<4 x i4> loc "ff_reset_flow.sv" 456..851
+  %24 = bitcast %23 : i16 loc "ff_reset_flow.sv" 456..851
+  %25 = extract %24, 12 : i4 loc "ff_reset_flow.sv" 456..851
   output "t" %9 loc "ff_reset_flow.sv" 260..261
   output "q" %10 loc "ff_reset_flow.sv" 286..287
   output "m0" %17 loc "ff_reset_flow.sv" 312..314
   output "m1" %18 loc "ff_reset_flow.sv" 339..341
   output "m2" %19 loc "ff_reset_flow.sv" 366..368
-  output "n_o" %23 loc "ff_reset_flow.sv" 393..396
+  output "n_o" %25 loc "ff_reset_flow.sv" 393..396
 }

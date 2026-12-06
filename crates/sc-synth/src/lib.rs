@@ -101,9 +101,9 @@ pub use expand_array_get::{
 };
 pub use expand_shiftx::{ExpandShiftx, ShiftxCfg, ShiftxFault};
 pub use ff_extract::{
-    Carriers, ControlCounts, ControlFault, ENUMERATE_SELECTS, FfExtract, FlopKind, Limit,
-    ProofBudget, Taken, Unproven, ff_extract, holds::verify_holds, take_controls_faulted,
-    take_controls_with, verify_controls,
+    Carriers, ControlCounts, ControlFault, ENUMERATE_SELECTS, FfExtract, FlopKind, Known, Limit,
+    ProofBudget, Taken, Unproven, ff_extract, has_unknown, holds::verify_holds, registers_of,
+    take_controls_among, take_controls_faulted, take_controls_with, verify_controls,
 };
 pub use gvn::{Gvn, NumberingCounts, gvn};
 pub use insert_ties::{InsertTies, TieFault, TieKnobs, TiesReport};

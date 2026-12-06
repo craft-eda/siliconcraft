@@ -72,3 +72,49 @@ fn a_killed_undef_op_takes_no_number_and_the_golden_copy_holds_the_anchors() {
     assert_eq!(golden.op_anchor(ops[2]), Some(Anchor::source(1)));
     assert!(golden.content_eq(&ir.golden()));
 }
+
+#[test]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "values and ops of a small module: x, c, u, g, s and the module m"
+)]
+fn array_get_and_shiftx_ops_share_the_numbering_of_the_undef_ops() {
+    // An index past the end and bits past the end are free values, which the passes
+    // `expand_array_get` and `expand_shiftx` name by the anchor of the op that makes them
+    // (`SYN1707` without one).
+    let mut ir = WordIr::new();
+    let m = ir.add_module("a").unwrap();
+    let add = |ir: &mut WordIr, spec: OpSpec<'_>| {
+        let op = ir.add_op(m, spec, None, None).unwrap();
+        (op, sc_word::ValueId::new(ir.op_results(op).start))
+    };
+    let (_, x) = add(
+        &mut ir,
+        OpSpec::Input {
+            name: "x",
+            width: 2,
+        },
+    );
+    let (u, _) = add(&mut ir, OpSpec::Undef { width: 2 });
+    let (_, c) = add(&mut ir, OpSpec::Const(&sc_word::Bits::zero(4)));
+    let ty = sc_word::Ty::array(2, 2).unwrap();
+    let (_, arr) = add(&mut ir, OpSpec::Bitcast { a: c, to: ty });
+    let (g, _) = add(&mut ir, OpSpec::ArrayGet { a: arr, i: x });
+    let (s, _) = add(
+        &mut ir,
+        OpSpec::Shiftx {
+            a: x,
+            start: x,
+            width: 1,
+        },
+    );
+    anchor_undefs(&mut ir);
+    assert_eq!(ir.op_anchor(u), Some(Anchor::source(0)));
+    assert_eq!(ir.op_anchor(g), Some(Anchor::source(1)));
+    assert_eq!(ir.op_anchor(s), Some(Anchor::source(2)));
+    // The bitcast and the others carry none.
+    let anchored = (0..ir.op_count())
+        .filter(|o| ir.op_anchor(OpId::new(*o)).is_some())
+        .count();
+    assert_eq!(anchored, 3);
+}

@@ -18,7 +18,7 @@ use sc_word::{OpKind, VerifyOptions};
 
 use crate::codes::{RTL0212, RTL0222, RTL0240, RTL0244, RTL0250};
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
-use crate::exchange::model::{Edge, Exchange, Expr, PartDir, Stmt, VarKind};
+use crate::exchange::model::{ConvKind, Edge, Exchange, Expr, PartDir, Stmt, VarKind};
 use crate::lower::eval::{Built, Dc, OPTS, Storage, eval, eval_state};
 use crate::lower::{LowerOptions, Lowered, lower};
 
@@ -88,6 +88,19 @@ fn regs(l: &Lowered) -> Vec<u32> {
         .filter(|o| l.ir.op_kind(*o) == OpKind::Reg)
         .map(sc_word::OpId::raw)
         .collect()
+}
+
+/// The rows `rows` of `w` bits as the value of the one register that holds the array, row 0 in
+/// the lowest bits.
+fn pack(rows: &[u128], w: u32) -> u128 {
+    rows.iter().enumerate().fold(0, |acc, (k, v)| {
+        acc | (v << (u32::try_from(k).unwrap() * w))
+    })
+}
+
+/// Row `k` of `w` bits of the register `id` in `state`.
+fn row_of(state: &Storage, id: u32, k: usize, w: u32) -> u128 {
+    (state[&id] >> (u32::try_from(k).unwrap() * w)) & ((1u128 << w) - 1)
 }
 
 fn of<'d>(diags: &'d [Diagnostic], code: &sc_api::diag::Code) -> Vec<&'d Diagnostic> {
@@ -223,7 +236,7 @@ fn dynamic_read(four: bool, bounds: (i32, i32), idx: (u32, bool)) -> Exchange {
 }
 
 #[test]
-fn array_read_dynamic_is_decoded() {
+fn array_read_dynamic_is_one_array_get() {
     // (bounds, index width, signed): an index that always hits, one that sticks out above, one
     // that sticks out on both sides, and an offset dimension.
     let cases = [
@@ -239,8 +252,8 @@ fn array_read_dynamic_is_decoded() {
             let ex = dynamic_read(four, bounds, (iw, signed));
             let l = lowered(&ex);
             let b = built(&l);
-            // Eight bits over four elements: 8 * 2 = 16 ANDs saved against 4 * 1 of decode.
-            assert!(b.count(OpKind::Or) >= 1, "the decoded form of 4 elements");
+            assert_eq!(b.count(OpKind::ArrayGet), 1, "one read of the array");
+            assert_eq!(b.count(OpKind::Or), 0, "no decoded form");
             assert!(b.count(OpKind::Mux) <= 1, "no select tree");
             assert_eq!(
                 b.count(OpKind::ShrU) + b.count(OpKind::Shl) + b.count(OpKind::ShrS),
@@ -276,8 +289,8 @@ fn array_read_dynamic_is_decoded() {
                 }
             }
             assert_eq!(saw_invalid, (iw, signed) != (2, false), "{bounds:?}");
-            let undefs = b.count(OpKind::Undef);
-            assert_eq!(undefs > 0, four && saw_invalid, "{bounds:?} four={four}");
+            // The `undef` of a four-state read outside the dimension is the one of the op.
+            assert_eq!(b.count(OpKind::Undef), 0, "{bounds:?} four={four}");
         }
     }
 }
@@ -767,18 +780,16 @@ fn array_write_dynamic_per_element() {
     let l = lowered(&register_file(2));
     assert_eq!(l.diags, Vec::new());
     let r = regs(&l);
-    assert_eq!(r.len(), 4, "one register per element");
+    assert_eq!(r.len(), 1, "one register for the array");
     for id in &r {
         let w = l.ir.value_width(sc_word::ValueId::new(
             l.ir.op_results(sc_word::OpId::new(*id)).start,
         ));
-        assert_eq!(w, 8);
+        assert_eq!(w, 32);
     }
     let old: Vec<u128> = vec![0x11, 0x22, 0x33, 0x44];
     let mut state = Storage::new();
-    for (id, v) in r.iter().zip(&old) {
-        state.insert(*id, *v);
-    }
+    state.insert(r[0], pack(&old, 8));
     for we in 0..2u128 {
         for wa in 0..4u128 {
             for wd in [0u128, 0xa5, 0xff] {
@@ -791,13 +802,17 @@ fn array_write_dynamic_per_element() {
                     ];
                     let (out, next) = run_state(&l, &ins, &state);
                     assert_eq!(out["q"], old[ra], "the read port shows the state");
-                    for (k, id) in r.iter().enumerate() {
+                    for (k, _) in old.iter().enumerate() {
                         let want = if we == 1 && wa == k as u128 {
                             wd
                         } else {
                             old[k]
                         };
-                        assert_eq!(next[id], want, "we={we} wa={wa} wd={wd:#x} element {k}");
+                        assert_eq!(
+                            row_of(&next, r[0], k, 8),
+                            want,
+                            "we={we} wa={wa} wd={wd:#x} element {k}"
+                        );
                     }
                 }
             }
@@ -810,26 +825,25 @@ fn array_invalid_write_no_effect() {
     // A 3-bit index over 4 elements: the indices 4 to 7 write nothing (IEEE 1800-2023 7.4.5).
     let l = lowered(&register_file(3));
     let r = regs(&l);
-    assert_eq!(r.len(), 4);
+    assert_eq!(r.len(), 1);
     let old: Vec<u128> = vec![0x11, 0x22, 0x33, 0x44];
     let mut state = Storage::new();
-    for (id, v) in r.iter().zip(&old) {
-        state.insert(*id, *v);
-    }
+    state.insert(r[0], pack(&old, 8));
     for wa in 0..8u128 {
         let ins = [inp("we", 1), inp("wa", wa), inp("wd", 0xee)];
         let (_, next) = run_state(&l, &ins, &state);
-        for (k, id) in r.iter().enumerate() {
+        for (k, _) in old.iter().enumerate() {
             let want = if wa == k as u128 { 0xee } else { old[k] };
-            assert_eq!(next[id], want, "wa={wa} element {k}");
+            assert_eq!(row_of(&next, r[0], k, 8), want, "wa={wa} element {k}");
         }
     }
 }
 
 #[test]
-fn the_write_decode_compares_the_low_bits_and_tests_the_high_bits_once() {
-    // A 32-bit write index over 4 elements: the position has 34 bits. Each element is hit by
-    // a 2-bit compare of the low bits and one shared test that the other 32 bits are 0.
+fn a_wide_write_index_makes_no_compare_for_the_write() {
+    // A 32-bit write index over 4 elements: the position has 34 bits. The write is one
+    // `array_inject`, which ignores a position outside the dimension, so it has no compare; the
+    // read has the one guard `position < 4`.
     let l = lowered(&register_file(32));
     assert_eq!(l.diags, Vec::new());
     let mut widths: Vec<u32> = Vec::new();
@@ -840,24 +854,20 @@ fn the_write_decode_compares_the_low_bits_and_tests_the_high_bits_once() {
             widths.push(l.ir.value_width(a));
         }
     }
-    // The read side compares its own 2 low bits and has one range compare of the window; the
-    // write side has one test of the high bits. Before, each of the 4 elements had a wide one.
     let wide = widths.iter().filter(|w| **w > 2).count();
-    assert_eq!(wide, 2, "{widths:?}");
+    assert_eq!(wide, 1, "{widths:?}");
     let r = regs(&l);
     let old: Vec<u128> = vec![0x11, 0x22, 0x33, 0x44];
     let mut state = Storage::new();
-    for (id, v) in r.iter().zip(&old) {
-        state.insert(*id, *v);
-    }
+    state.insert(r[0], pack(&old, 8));
     // An index in range, and indices whose low two bits name an element but whose high bits
     // are set write nothing.
     for wa in [0u128, 1, 2, 3, 4, 7, 0x1_0000, 0x8000_0001, 0xffff_ffff] {
         let ins = [inp("we", 1), inp("wa", wa), inp("wd", 0xee)];
         let (_, next) = run_state(&l, &ins, &state);
-        for (k, id) in r.iter().enumerate() {
+        for (k, _) in old.iter().enumerate() {
             let want = if wa == k as u128 { 0xee } else { old[k] };
-            assert_eq!(next[id], want, "wa={wa:#x} element {k}");
+            assert_eq!(row_of(&next, r[0], k, 8), want, "wa={wa:#x} element {k}");
         }
     }
 }
@@ -869,7 +879,7 @@ fn the_write_decode_compares_the_low_bits_and_tests_the_high_bits_once() {
     clippy::cast_sign_loss,
     reason = "test indices are small"
 )]
-fn the_write_decode_of_an_array_not_declared_from_zero_is_the_decode_of_its_read() {
+fn the_write_position_of_an_array_not_declared_from_zero_names_its_element() {
     // `mem [3:0]`, `mem [5:2]` (descending, left not 0) and `mem [2:5]` (ascending, left not 0):
     // the low bits of the write position are built from the index as the read builds them, so
     // there are two subtractions of the low width (read and write) and none other, and every
@@ -883,20 +893,10 @@ fn the_write_decode_of_an_array_not_declared_from_zero_is_the_decode_of_its_read
     ] {
         let l = lowered(&register_file_in(iw, bounds));
         assert_eq!(l.diags, Vec::new(), "{bounds:?}");
-        let low_subs = (0..l.ir.op_count())
-            .map(sc_word::OpId::new)
-            .filter(|o| l.ir.op_kind(*o) == sc_word::OpKind::Sub)
-            .filter(|o| {
-                l.ir.value_width(sc_word::ValueId::new(l.ir.op_results(*o).start)) == 2
-            })
-            .count();
-        assert_eq!(low_subs, 2, "{bounds:?} iw={iw}");
         let r = regs(&l);
         let old: Vec<u128> = vec![0x11, 0x22, 0x33, 0x44];
         let mut state = Storage::new();
-        for (id, v) in r.iter().zip(&old) {
-            state.insert(*id, *v);
-        }
+        state.insert(r[0], pack(&old, 8));
         let probe: Vec<u128> = if iw == 3 {
             (0..8).collect()
         } else {
@@ -906,7 +906,7 @@ fn the_write_decode_of_an_array_not_declared_from_zero_is_the_decode_of_its_read
             for ra in 0..4u128 {
                 let ins = [inp("we", 1), inp("wa", wa), inp("wd", 0xee), inp("ra", ra)];
                 let (out, next) = run_state(&l, &ins, &state);
-                for (p, id) in r.iter().enumerate() {
+                for (p, _) in old.iter().enumerate() {
                     // The element at position p has the index left - p (descending) or
                     // left + p (ascending).
                     let index = if bounds.0 >= bounds.1 {
@@ -915,7 +915,11 @@ fn the_write_decode_of_an_array_not_declared_from_zero_is_the_decode_of_its_read
                         i128::from(bounds.0) + p as i128
                     };
                     let want = if wa as i128 == index { 0xee } else { old[p] };
-                    assert_eq!(next[id], want, "{bounds:?} wa={wa:#x} position {p}");
+                    assert_eq!(
+                        row_of(&next, r[0], p, 8),
+                        want,
+                        "{bounds:?} wa={wa:#x} position {p}"
+                    );
                 }
                 let rpos = if bounds.0 >= bounds.1 {
                     i128::from(bounds.0) - ra as i128
@@ -954,18 +958,16 @@ fn a_signed_write_index_with_a_negative_value_writes_nothing() {
     m.done();
     let l = lowered(&b.finish(&[0]));
     let r = regs(&l);
-    assert_eq!(r.len(), 6);
+    assert_eq!(r.len(), 1);
     let old: Vec<u128> = vec![1, 2, 3, 4, 5, 6];
     let mut state = Storage::new();
-    for (id, v) in r.iter().zip(&old) {
-        state.insert(*id, *v);
-    }
+    state.insert(r[0], pack(&old, 8));
     for wa in 0..32u128 {
         let ins = [inp("wa", wa), inp("wd", 0xee)];
         let (_, next) = run_state(&l, &ins, &state);
-        for (k, id) in r.iter().enumerate() {
+        for (k, _) in old.iter().enumerate() {
             let want = if wa == k as u128 { 0xee } else { old[k] };
-            assert_eq!(next[id], want, "wa={wa} element {k}");
+            assert_eq!(row_of(&next, r[0], k, 8), want, "wa={wa} element {k}");
         }
     }
 }
@@ -1060,20 +1062,19 @@ fn array_write_two_dimensions_dynamic() {
     m.done();
     let l = lowered(&b.finish(&[0]));
     let r = regs(&l);
-    assert_eq!(r.len(), 6);
+    assert_eq!(r.len(), 1);
     let mut state = Storage::new();
-    for (k, id) in r.iter().enumerate() {
-        state.insert(*id, 0x10 + k as u128);
-    }
+    let old: Vec<u128> = (0..6).map(|k| 0x10 + k).collect();
+    state.insert(r[0], pack(&old, 8));
     for i in 0..2u128 {
         for j in 0..4u128 {
             let ins = [inp("i", i), inp("j", j), inp("wd", 0xcd)];
             let (out, next) = run_state(&l, &ins, &state);
             assert_eq!(out["q"], 0x11);
-            for (k, id) in r.iter().enumerate() {
+            for (k, _) in old.iter().enumerate() {
                 let hit = j < 3 && (i * 3 + j) as usize == k;
                 let want = if hit { 0xcd } else { 0x10 + k as u128 };
-                assert_eq!(next[id], want, "i={i} j={j} element {k}");
+                assert_eq!(row_of(&next, r[0], k, 8), want, "i={i} j={j} element {k}");
             }
         }
     }
@@ -1084,8 +1085,6 @@ fn array_size_warning_rtl0212() {
     let opts = LowerOptions {
         array_warn_bits: 64,
         unroll_limit: 65536,
-        array_marks: false,
-        array_min_rows: 16,
     };
     let module = |n: i32| {
         let mut b = ExBuilder::new();
@@ -1501,18 +1500,25 @@ fn struct_array_dynamic_field_write() {
     let l = lowered(&b.finish(&[0]));
     // The leaves s[0].a, s[0].b, s[1].a, s[1].b: the a leaves hold, a b leaf loads on its index.
     let r = regs(&l);
-    assert_eq!(r.len(), 4);
+    assert_eq!(r.len(), 1);
     let mut state = Storage::new();
-    for (k, id) in r.iter().enumerate() {
-        state.insert(*id, 1 + k as u128);
-    }
+    // The leaves s[0].a, s[0].b, s[1].a, s[1].b of 4, 8, 4 and 8 bits are the 24 bits of the one
+    // register, the first leaf lowest.
+    let leaves = [(0u32, 4u32), (4, 8), (12, 4), (16, 8)];
+    let old: Vec<u128> = (0..4).map(|k| 1 + k).collect();
+    state.insert(
+        r[0],
+        old.iter()
+            .zip(&leaves)
+            .fold(0, |acc, (v, (at, _))| acc | (v << at)),
+    );
     for iv in 0..2u128 {
         let (_, next) = run_state(&l, &[inp("i", iv), inp("wd", 0x77)], &state);
-        for (k, id) in r.iter().enumerate() {
+        for (k, (at, w)) in leaves.iter().enumerate() {
             let hit = k == 1 + 2 * iv as usize;
             assert_eq!(
-                next[id],
-                if hit { 0x77 } else { 1 + k as u128 },
+                (next[&r[0]] >> at) & ((1u128 << w) - 1),
+                if hit { 0x77 } else { old[k] },
                 "i={iv} leaf {k}"
             );
         }
@@ -1754,17 +1760,19 @@ fn computed_writes_to_two_rows_do_not_conflict() {
     }
     m.done();
     let l = lowered(&b.finish(&[0]));
+    // Each process drives the three elements of its row as one register.
     let r = regs(&l);
-    assert_eq!(r.len(), 6);
+    assert_eq!(r.len(), 2);
     let mut state = Storage::new();
-    for (k, id) in r.iter().enumerate() {
-        state.insert(*id, 0x10 + k as u128);
+    let old: Vec<u128> = (0..6).map(|k| 0x10 + k).collect();
+    for g in 0..2 {
+        state.insert(r[g], pack(&old[3 * g..3 * g + 3], 8));
     }
     for iv in 0..4u128 {
         for jv in 0..4u128 {
             let ins = [inp("i", iv), inp("j", jv), inp("x", 0xaa), inp("y", 0xbb)];
             let (_, next) = run_state(&l, &ins, &state);
-            for (k, id) in r.iter().enumerate() {
+            for (k, _) in old.iter().enumerate() {
                 // The first process drives row 1, so its registers come first.
                 let (row, col) = (1 - k / 3, (k % 3) as u128);
                 let want = if row == 1 && iv == col {
@@ -1774,7 +1782,11 @@ fn computed_writes_to_two_rows_do_not_conflict() {
                 } else {
                     0x10 + k as u128
                 };
-                assert_eq!(next[id], want, "i={iv} j={jv} element {k}");
+                assert_eq!(
+                    row_of(&next, r[k / 3], k % 3, 8),
+                    want,
+                    "i={iv} j={jv} element {k}"
+                );
             }
         }
     }
@@ -1804,6 +1816,22 @@ fn computed_write_alone_still_latches() {
     assert_eq!(w.len(), 1, "{:#?}", l.diags);
     assert!(w[0].message.contains("`mem`"), "{}", w[0].message);
     assert_eq!(built(&l).count(OpKind::Latch), 2);
+    // The latch of an element opens where the index names it: row 0 reads `d` for `i = 0` and
+    // keeps its value for `i = 1`.
+    let latches: Vec<u32> =
+        l.ir.ops_of(l.tops[0])
+            .into_iter()
+            .filter(|o| l.ir.op_kind(*o) == OpKind::Latch)
+            .map(sc_word::OpId::raw)
+            .collect();
+    let mut state = Storage::new();
+    for id in &latches {
+        state.insert(*id, 0x11);
+    }
+    for (iv, want) in [(0u128, 0xaa), (1, 0x11)] {
+        let (out, _) = run_state(&l, &[inp("i", iv), inp("d", 0xaa)], &state);
+        assert_eq!(out["q"], want, "i={iv}");
+    }
 }
 
 #[test]
@@ -1866,21 +1894,18 @@ fn bit_with_a_computed_index_inside_an_element_with_a_computed_index() {
         m.proc_ff(Edge::Pos, rclk, body);
         m.done();
         let l = lowered(&b.finish(&[0]));
-        // Each bit of an element has its own select, so each is a register: bit `b` of
-        // element `e` is register `4 * e + b`.
+        // The array is one register of 8 bits: element `e` is bits `4 * e` to `4 * e + 3`.
         let r = regs(&l);
-        assert_eq!(r.len(), 8);
+        assert_eq!(r.len(), 1);
         let old = [0b0101u128, 0b1010];
         let mut state = Storage::new();
-        for (k, id) in r.iter().enumerate() {
-            state.insert(*id, (old[k / 4] >> (k % 4)) & 1);
-        }
+        state.insert(r[0], pack(&old, 4));
         for iv in 0..2u128 {
             for jv in 0..8u128 {
                 for dv in 0..4u128 {
                     let ins = [inp("i", iv), inp("j", jv), inp("d", dv)];
                     let (_, next) = run_state(&l, &ins, &state);
-                    for e in 0..2usize {
+                    for (e, _) in old.iter().enumerate() {
                         let mut want = old[e];
                         if e as u128 == iv {
                             let n = if part { 2 } else { 1 };
@@ -1893,7 +1918,7 @@ fn bit_with_a_computed_index_inside_an_element_with_a_computed_index() {
                                 }
                             }
                         }
-                        let got: u128 = (0..4).map(|b| next[&r[4 * e + b]] << b).sum();
+                        let got = row_of(&next, r[0], e, 4);
                         assert_eq!(got, want, "part={part} i={iv} j={jv} d={dv} element {e}");
                     }
                 }
@@ -1947,11 +1972,11 @@ fn async_reset_of_an_array_with_a_constant_pattern() {
     let l = lowered(&b.finish(&[0]));
     assert_eq!(l.diags, Vec::new());
     let r = regs(&l);
-    assert_eq!(r.len(), 4);
+    assert_eq!(r.len(), 1);
     let mut state = Storage::new();
-    for (k, id) in r.iter().enumerate() {
-        state.insert(*id, 0x20 + k as u128);
-    }
+    let old: Vec<u128> = (0..4).map(|k| 0x20 + k).collect();
+    state.insert(r[0], pack(&old, 8));
+
     // Reset is asynchronous: the output shows 0 at once and the edge keeps 0.
     let (out, next) = run_state(
         &l,
@@ -1959,7 +1984,7 @@ fn async_reset_of_an_array_with_a_constant_pattern() {
         &state,
     );
     assert_eq!(out["q"], 0);
-    assert!(r.iter().all(|id| next[id] == 0));
+    assert_eq!(next[&r[0]], 0);
     for wa in 0..4u128 {
         let (out, next) = run_state(
             &l,
@@ -1967,13 +1992,13 @@ fn async_reset_of_an_array_with_a_constant_pattern() {
             &state,
         );
         assert_eq!(out["q"], 0x21);
-        for (k, id) in r.iter().enumerate() {
+        for (k, _) in old.iter().enumerate() {
             let want = if wa as usize == k {
                 0x55
             } else {
                 0x20 + k as u128
             };
-            assert_eq!(next[id], want, "wa={wa} element {k}");
+            assert_eq!(row_of(&next, r[0], k, 8), want, "wa={wa} element {k}");
         }
     }
 }
@@ -2251,13 +2276,13 @@ fn rom_read(vals: &[u8], bounds: (i32, i32), four: bool, idx: Option<(u32, bool)
 }
 
 #[test]
-fn constant_table_read_with_a_computed_index_is_decoded() {
+fn constant_table_read_with_a_computed_index_is_one_array_get() {
     let vals = [0x11u8, 0xa2, 0x33, 0xc4, 0x55];
     for four in [false, true] {
         for bounds in [(0, 4), (4, 0), (2, 6)] {
             let l = lowered(&rom_read(&vals, bounds, four, Some((3, false))));
             let b = built(&l);
-            assert!(b.count(OpKind::Or) >= 1, "the decoded form over 5 elements");
+            assert_eq!(b.count(OpKind::ArrayGet), 1, "one read of the table");
             let ks = indices(bounds.0, bounds.1);
             for raw in 0..8i32 {
                 for dc in [Dc::Zero, Dc::Ones] {
@@ -2291,8 +2316,6 @@ fn constant_table_size_warning_rtl0250() {
     let opts = LowerOptions {
         array_warn_bits: 32,
         unroll_limit: 65536,
-        array_marks: false,
-        array_min_rows: 16,
     };
     // 5 x 8 = 40 bits with a computed index.
     let ex = rom_read(&[1, 2, 3, 4, 5], (0, 4), false, Some((3, false)));
@@ -2309,8 +2332,6 @@ fn constant_table_size_warning_rtl0250() {
     let at = LowerOptions {
         array_warn_bits: 40,
         unroll_limit: 65536,
-        array_marks: false,
-        array_min_rows: 16,
     };
     let l = lowered_with(&ex, &at);
     assert!(of(&l.diags, &RTL0250).is_empty(), "{:#?}", l.diags);
@@ -2389,8 +2410,6 @@ fn constant_struct_table_with_an_array_member_warns() {
     let opts = LowerOptions {
         array_warn_bits: 16,
         unroll_limit: 65536,
-        array_marks: false,
-        array_min_rows: 16,
     };
     let mut b = ExBuilder::new();
     let t8 = b.bits(8, false, false);
@@ -2524,26 +2543,23 @@ fn select_above_a_computed_part_in_an_element_clips_at_the_part_and_the_element(
             assert!(r.is_empty(), "{r:?}");
             continue;
         }
-        // Each bit of an element has its own select: bit `b` of element `e` is register
-        // `4 * e + b`.
-        assert_eq!(r.len(), 8, "c={c}");
+        // The array is one register of 8 bits: element `e` is bits `4 * e` to `4 * e + 3`.
+        assert_eq!(r.len(), 1, "c={c}");
         let old = [0b0101u128, 0b1010];
         let mut state = Storage::new();
-        for (k, id) in r.iter().enumerate() {
-            state.insert(*id, (old[k / 4] >> (k % 4)) & 1);
-        }
+        state.insert(r[0], pack(&old, 4));
         for iv in 0..2u128 {
             for jv in 0..8u128 {
                 for dv in 0..2u128 {
                     let ins = [inp("i", iv), inp("j", jv), inp("d", dv)];
                     let (_, next) = run_state(&l, &ins, &state);
-                    for e in 0..2usize {
+                    for (e, _) in old.iter().enumerate() {
                         let mut want = old[e];
                         let idx = jv + u128::from(c.unsigned_abs());
                         if e as u128 == iv && idx < 4 {
                             want = (want & !(1 << idx)) | (dv << idx);
                         }
-                        let got: u128 = (0..4).map(|b| next[&r[4 * e + b]] << b).sum();
+                        let got = row_of(&next, r[0], e, 4);
                         assert_eq!(got, want, "c={c} i={iv} j={jv} d={dv} element {e}");
                     }
                 }
@@ -2825,7 +2841,7 @@ fn the_decoded_read_is_taken_where_it_has_fewer_ands() {
 /// Reads of `n` elements of 8 bits by an index of one bit more than the position needs, so that
 /// invalid indices exist, for every value of the index, both state kinds.
 #[test]
-fn a_decoded_read_is_right_for_every_index_at_any_count() {
+fn a_read_is_right_for_every_index_at_any_count() {
     for n in [3i32, 4, 5, 8, 24, 31, 32] {
         let l = 32 - u32::try_from(n - 1).unwrap().leading_zeros();
         let iw = l + 1;
@@ -2833,7 +2849,7 @@ fn a_decoded_read_is_right_for_every_index_at_any_count() {
             let ex = dynamic_read(four, (0, n - 1), (iw, false));
             let l = lowered(&ex);
             let b = built(&l);
-            assert!(b.count(OpKind::Or) >= 1, "n = {n}: decoded at 8 bits");
+            assert_eq!(b.count(OpKind::ArrayGet), 1, "n = {n}");
             let ins: Vec<(String, u128)> = (0..n).map(|k| (format!("a[{k}]"), data(k))).collect();
             for raw in 0..(1u128 << iw) {
                 let mut with_i = ins.clone();
@@ -2852,15 +2868,49 @@ fn a_decoded_read_is_right_for_every_index_at_any_count() {
     }
 }
 
-/// With `array_marks` the decoded read is one `onehot_mux` over the hits of its rows, marked as
-/// the read of an array, with the same value for every index, in both state kinds and with
-/// both choices for the free bits.
+/// `assign y = a[i]` with `a` an input array of four-state elements and `y` two-state: the value
+/// of an index outside the dimension is `undef` and reaches a two-state conversion, which the
+/// frontend notes (`RTL0225`) at the read with the count. An index that cannot be outside
+/// (2 bits over 4 elements) gives no note.
 #[test]
-fn a_marked_decoded_read_is_one_onehot_op_and_is_right_for_every_index() {
-    let opts = LowerOptions {
-        array_marks: true,
-        ..LowerOptions::defaults()
-    };
+fn a_four_state_read_that_may_miss_notes_the_two_state_conversion() {
+    for (iw, notes) in [(3u32, 1usize), (2, 0)] {
+        let mut b = ExBuilder::new();
+        let (t4, t2s) = (b.bits(8, false, true), b.bits(8, false, false));
+        let at = b.array(t4, 0, 3);
+        let ti = b.bits(iw, false, false);
+        let mut m = b.module("t");
+        let a = m.input("a", at);
+        let i = m.input("i", ti);
+        let y = m.output("y", t2s);
+        let ri = m.refv(i);
+        let e = elem(&mut m, a, ri, (0, 3), 8, t4);
+        let c = m.expr(Expr::Conv {
+            kind: ConvKind::Keep,
+            a: e,
+            ty: t2s,
+            span: span(),
+        });
+        let l = m.refv(y);
+        m.assign(l, c);
+        m.done();
+        let l = lowered(&b.finish(&[0]));
+        let n: Vec<_> = l
+            .diags
+            .iter()
+            .filter(|d| d.code().as_str() == "RTL0225")
+            .collect();
+        assert_eq!(n.len(), notes, "iw={iw} {:#?}", l.diags);
+    }
+}
+
+/// A read with a computed index is the bitcast of the array and one `array_get`, with no form
+/// chosen by the frontend, and is right for every index, in both state kinds and with both
+/// choices for the free bits. A two-state element reads 0 outside the dimension (IEEE 1800-2023
+/// Table 7-1) through the guard of the frontend; a four-state one reads the `undef` of the op.
+#[test]
+fn a_read_is_one_array_get_and_is_right_for_every_index() {
+    let opts = LowerOptions::defaults();
     for n in [16i32, 24] {
         let l = 32 - u32::try_from(n - 1).unwrap().leading_zeros();
         let iw = l + 1;
@@ -2868,37 +2918,16 @@ fn a_marked_decoded_read_is_one_onehot_op_and_is_right_for_every_index() {
             let ex = dynamic_read(four, (0, n - 1), (iw, false));
             let low = lower(&ex, &opts, None).unwrap_or_else(|d| panic!("{d:#?}"));
             let b = built(&low);
-            assert_eq!(b.count(OpKind::OnehotMux), 1, "n = {n}");
+            assert_eq!(b.count(OpKind::ArrayGet), 1, "n = {n}");
+            assert_eq!(b.count(OpKind::Bitcast), 1, "n = {n}");
+            assert_eq!(b.count(OpKind::OnehotMux), 0, "n = {n}");
             assert_eq!(b.count(OpKind::Or), 0, "n = {n}");
-            let op = low
-                .ir
-                .ops_of(low.tops[0])
-                .into_iter()
-                .find(|o| low.ir.op_kind(*o) == OpKind::OnehotMux)
-                .unwrap();
-            assert!(low.ir.is_array_read(op));
-            // The decoded hits of every value of the position are proved one-hot (n = 16, a
-            // position of 4 bits); with positions left over the verifier assumes the select
-            // one-hot and says so, once.
-            let r = sc_word::verify(
-                &low.ir,
-                &Design::new().dp_regions,
-                &VerifyOptions::structural(0),
+            // The guard of a two-state element is one mux; a four-state element has none.
+            assert_eq!(
+                b.count(OpKind::Mux),
+                usize::from(!four),
+                "n = {n} four = {four}"
             );
-            let notes: Vec<_> = r
-                .diags
-                .iter()
-                .filter(|d| d.code().as_str() == "WRD0110")
-                .collect();
-            assert_eq!(notes.len(), usize::from(n != 16), "{:?}", r.diags);
-            for note in &notes {
-                assert!(
-                    note.message.starts_with("the select of wop#")
-                        && note.message.ends_with(" is assumed one-hot"),
-                    "{}",
-                    note.message
-                );
-            }
             let ins: Vec<(String, u128)> = (0..n).map(|k| (format!("a[{k}]"), data(k))).collect();
             for raw in 0..(1u128 << iw) {
                 let mut with_i = ins.clone();
@@ -2917,55 +2946,6 @@ fn a_marked_decoded_read_is_one_onehot_op_and_is_right_for_every_index() {
             }
         }
     }
-}
-
-/// A read below `array_min_rows` keeps its old form exactly: the same Word IR as with the marks
-/// off, and no `onehot_mux`. At the threshold it is marked.
-#[test]
-fn a_read_below_the_row_threshold_is_not_marked_and_keeps_its_form() {
-    let on = |min: u64| LowerOptions {
-        array_marks: true,
-        array_min_rows: min,
-        ..LowerOptions::defaults()
-    };
-    let off = LowerOptions {
-        array_marks: false,
-        ..LowerOptions::defaults()
-    };
-    let text = |l: &Lowered| sc_word::print(&l.ir, &Design::new());
-    for n in [15i32, 16, 24] {
-        let l = 32 - u32::try_from(n - 1).unwrap().leading_zeros();
-        let ex = dynamic_read(false, (0, n - 1), (l + 1, false));
-        let plain = lower(&ex, &off, None).unwrap_or_else(|d| panic!("{d:#?}"));
-        for (min, marked) in [(16u64, n >= 16), (24, n >= 24), (2, true)] {
-            let low = lower(&ex, &on(min), None).unwrap_or_else(|d| panic!("{d:#?}"));
-            let ones = built(&low).count(OpKind::OnehotMux);
-            assert_eq!(ones, usize::from(marked), "n = {n} min = {min}");
-            if !marked {
-                assert_eq!(text(&low), text(&plain), "n = {n} min = {min}");
-            }
-        }
-    }
-}
-
-/// A read of a constant table is not the read of an array: no mark, the OR of ANDs.
-#[test]
-fn a_constant_table_is_not_marked_as_an_array_read() {
-    let opts = LowerOptions {
-        array_marks: true,
-        ..LowerOptions::defaults()
-    };
-    let vals: Vec<u8> = (0..20).map(|k| 0x10 + k).collect();
-    let ex = rom_read(&vals, (0, 19), false, Some((5, false)));
-    let low = lower(&ex, &opts, None).unwrap_or_else(|d| panic!("{d:#?}"));
-    let b = built(&low);
-    assert_eq!(
-        b.count(OpKind::OnehotMux),
-        0,
-        "{}",
-        sc_word::print(&low.ir, &Design::new())
-    );
-    assert!(b.count(OpKind::Or) >= 1);
 }
 
 #[test]
@@ -3045,8 +3025,8 @@ fn a_decoded_read_of_a_struct_element_and_of_a_row_is_right() {
 }
 
 #[test]
-fn a_narrow_element_keeps_the_mux_tree() {
-    // One-bit elements over four: 1 * 2 > 4 is false, so the tree stays.
+fn a_one_bit_element_read_is_one_array_get() {
+    // The form is the choice of the passes, whatever the width of the element.
     let mut b = ExBuilder::new();
     let te = b.bits(1, false, false);
     let at = b.array(te, 0, 3);
@@ -3062,6 +3042,6 @@ fn a_narrow_element_keeps_the_mux_tree() {
     m.done();
     let l = lowered(&b.finish(&[0]));
     let bl = built(&l);
-    assert!(bl.count(OpKind::Mux) >= 3);
+    assert_eq!(bl.count(OpKind::ArrayGet), 1);
     assert_eq!(bl.count(OpKind::Or), 0);
 }

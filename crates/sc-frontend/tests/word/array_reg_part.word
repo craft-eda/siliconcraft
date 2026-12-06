@@ -1,0 +1,19 @@
+sc.word 1
+module "array_reg_part" {
+  %0 = input "clk" : i1 loc "array_reg_part.sv" 198..201
+  %1 = input "we" : i1 loc "array_reg_part.sv" 226..228
+  %2 = input "waddr" : i2 loc "array_reg_part.sv" 253..258
+  %3 = input "raddr" : i2 loc "array_reg_part.sv" 283..288
+  %4 = input "wdata" : i4 loc "array_reg_part.sv" 313..318
+  %5 = zext %3 : i34 loc "array_reg_part.sv" 473..483
+  %6 = array_get %14, %5 : i8 loc "array_reg_part.sv" 473..483
+  %7 = extract %6, 0 : i4 loc "array_reg_part.sv" 473..488
+  %8 = zext %2 : i34 loc "array_reg_part.sv" 423..433
+  %9 = array_get %14, %8 : i8 loc "array_reg_part.sv" 423..447
+  %10 = extract %9, 4 : i4 loc "array_reg_part.sv" 423..447
+  %11 = concat %10, %4 : i8 loc "array_reg_part.sv" 423..447
+  %12 = array_inject %14, %8, %11 : !array<4 x i8> loc "array_reg_part.sv" 423..447
+  %13 = mux %1, %12, %14 : !array<4 x i8> loc "array_reg_part.sv" 380..454
+  %14 = reg "mem[3:0][7:0]" %0, %13 : !array<4 x i8> loc "array_reg_part.sv" 380..454
+  output "rdata" %7 loc "array_reg_part.sv" 343..348
+}

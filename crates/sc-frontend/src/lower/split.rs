@@ -3,7 +3,8 @@
 //! A vector form such as `assign c[8:1] = g | (p & c[7:0]);` reads bits of `c` that its own
 //! `or` writes, so the word-level graph has a cycle, although each bit of `c` depends on the
 //! bit below it only. [`split_cycles`] finds the strongly connected sets of the bitwise ops
-//! (`and`, `or`, `xor`, `not`, `mux`, `onehot_mux` (per bit over its data operands, with every bit of its select), `extract`, `concat`, `replicate`, `zext`, `sext`, and a shift
+//! (`and`, `or`, `xor`, `not`, `mux`, `onehot_mux` (per bit over its data operands, with every bit of its select), `extract`, `concat`, `replicate`, `zext`, `sext`, `bitcast`,
+//! `array_get` (bit `j` is the `array_get` of the array of the bits `j` of the elements, with every bit of the index) and a shift
 //! by a constant) of a module
 //! and rewrites each set bit by bit: a bit of a bitwise op is a one-bit op of the same bits of
 //! its operands, and a bit of an `extract`, `concat`, `replicate`, extension or shift by a constant is the
@@ -50,7 +51,9 @@ fn bitwise(ir: &WordIr, op: OpId) -> bool {
         | OpKind::Concat
         | OpKind::Replicate
         | OpKind::Zext
-        | OpKind::Sext => true,
+        | OpKind::Sext
+        | OpKind::Bitcast
+        | OpKind::ArrayGet => true,
         // A shift by a constant selects bits.
         OpKind::Shl | OpKind::ShrU | OpKind::ShrS => ir
             .op_args(op)
@@ -335,14 +338,29 @@ impl BitOps {
                     }
                     if !in_set.contains(&op.raw()) {
                         // A value that is not in the set is a boundary: its bit is an extract.
-                        let b = if cx.ir.value_width(v) == 1 {
+                        let b = if cx.ir.value_width(v) == 1 && !cx.ir.value_ty(v).is_array() {
                             v
                         } else {
                             let sp = span_of(cx, op);
+                            // An array is read through its bits as an integer.
+                            let a = if cx.ir.value_ty(v).is_array() {
+                                let flat = make(
+                                    cx,
+                                    OpSpec::Bitcast {
+                                        a: v,
+                                        to: sc_word::Ty::Int(cx.ir.value_width(v)),
+                                    },
+                                    &sp,
+                                )?;
+                                self.made(cx, flat);
+                                flat
+                            } else {
+                                v
+                            };
                             let b = make(
                                 cx,
                                 OpSpec::Extract {
-                                    a: v,
+                                    a,
                                     low: j,
                                     width: 1,
                                 },
@@ -407,6 +425,17 @@ impl BitOps {
                                 shifted(cx.ir.op_kind(op), shift_amount(cx.ir, op), w, j)
                             {
                                 steps.push(Step::Enter(args[0], src));
+                            }
+                        }
+                        OpKind::Bitcast => steps.push(Step::Enter(args[0], j)),
+                        OpKind::ArrayGet => {
+                            // Bit `j` of every element, and every bit of the index.
+                            let ew = cx.ir.value_width(v);
+                            for k in 0..wa(cx, 0) / ew {
+                                steps.push(Step::Enter(args[0], k * ew + j));
+                            }
+                            for b in 0..wa(cx, 1) {
+                                steps.push(Step::Enter(args[1], b));
                             }
                         }
                         _ => steps.extend(args.iter().map(|a| Step::Enter(*a, j))),
@@ -485,7 +514,7 @@ impl BitOps {
                             self.made(cx, z);
                             Some(z)
                         }
-                        OpKind::Zext => at(self, args[0], j),
+                        OpKind::Zext | OpKind::Bitcast => at(self, args[0], j),
                         OpKind::Shl | OpKind::ShrU | OpKind::ShrS => {
                             let w = cx.ir.value_width(args[0]);
                             if let Some(src) = shifted(kind, shift_amount(cx.ir, op), w, j) {
@@ -498,6 +527,40 @@ impl BitOps {
                             }
                         }
                         OpKind::Sext => at(self, args[0], j.min(cx.ir.value_width(args[0]) - 1)),
+                        OpKind::ArrayGet => {
+                            let ew = cx.ir.value_width(v);
+                            let n = cx.ir.value_width(args[0]) / ew;
+                            let elems: Option<Vec<ValueId>> =
+                                (0..n).map(|k| at(self, args[0], k * ew + j)).collect();
+                            let idx: Option<Vec<ValueId>> = (0..cx.ir.value_width(args[1]))
+                                .rev()
+                                .map(|b| at(self, args[1], b))
+                                .collect();
+                            match (elems, idx) {
+                                (Some(elems), Some(idx)) => {
+                                    let arr = make(cx, OpSpec::ArrayCreate { args: &elems }, &sp)?;
+                                    self.made(cx, arr);
+                                    let i = if let [one] = idx.as_slice() {
+                                        *one
+                                    } else {
+                                        let c = make(
+                                            cx,
+                                            OpSpec::Nary {
+                                                kind: OpKind::Concat,
+                                                args: &idx,
+                                            },
+                                            &sp,
+                                        )?;
+                                        self.made(cx, c);
+                                        c
+                                    };
+                                    let g = make(cx, OpSpec::ArrayGet { a: arr, i }, &sp)?;
+                                    self.made(cx, g);
+                                    Some(g)
+                                }
+                                _ => None,
+                            }
+                        }
                         OpKind::OnehotMux => {
                             let w0 = cx.ir.value_width(args[0]);
                             let sel_bits: Option<Vec<ValueId>> =

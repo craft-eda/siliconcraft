@@ -22,7 +22,14 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 201] = [
+const RECORDED: [&str; 208] = [
+    "array_reg_2d",
+    "array_reg_async",
+    "array_reg_case",
+    "array_reg_file",
+    "array_reg_flat_read",
+    "array_reg_part",
+    "array_reg_sync",
     "arrays",
     "case_full_four_state",
     "case_hold_field",
@@ -531,12 +538,204 @@ fn recorded_cases_lower_to_golden() {
             .filter(|(c, _)| *c == name)
             .map(|(_, code)| *code)
             .collect();
-        assert_eq!(
-            lowered_text(&recorded(name), &allowed),
-            golden(&path),
-            "{name}"
-        );
+        let text = lowered_text(&recorded(name), &allowed);
+        if std::env::var_os("SC_BLESS").is_some() {
+            std::fs::write(&path, &text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            continue;
+        }
+        assert_eq!(text, golden(&path), "{name}");
     }
+}
+
+/// The lines of the text that define a register: `(id, op text, type)`.
+fn regs_of(text: &str) -> Vec<(String, String, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let (id, rest) = l.trim().split_once(" = ")?;
+            let (op, tail) = rest.split_once(" : ")?;
+            op.starts_with("reg ").then(|| {
+                let ty = tail.split(" loc ").next().unwrap_or("");
+                (id.to_owned(), op.to_owned(), ty.to_owned())
+            })
+        })
+        .collect()
+}
+
+/// The one register of a case, its id, the id of its data and its type; the register is of the
+/// array type `ty` and the text has no cast of an array to its flat form that feeds a register.
+fn the_array_register(case: &str, ty: &str) -> (String, String, String) {
+    let text = lowered_text(&recorded(case), &[]);
+    let regs = regs_of(&text);
+    assert_eq!(regs.len(), 1, "{case}: {regs:#?}\n{text}");
+    let (q, op, rty) = &regs[0];
+    assert_eq!(rty, ty, "{case}: the register is not of array type\n{text}");
+    // `reg "name" %clk, %data [rst async %sig, %value]`
+    let data = op
+        .split_once(", ")
+        .and_then(|(_, r)| r.split(' ').next())
+        .unwrap_or_else(|| panic!("{op}"))
+        .to_owned();
+    (text, q.clone(), data)
+}
+
+/// The operands of `mux %c, %t, %f` as `(c, t, f)`.
+fn mux_of(text: &str, id: &str) -> (String, String, String) {
+    let d = defn(text, id);
+    let args = d
+        .strip_prefix("mux ")
+        .unwrap_or_else(|| panic!("{id} is `{d}`, not a mux"));
+    let v: Vec<&str> = args.split(", ").collect();
+    assert_eq!(v.len(), 3, "{d}");
+    (v[0].to_owned(), v[1].to_owned(), v[2].to_owned())
+}
+
+/// Every `array_inject` of the text writes into the array `q` itself, and the hold of the
+/// register is `q`: `mux(we, inject, q)`.
+fn assert_hold_of_a_write(text: &str, q: &str, data: &str) -> String {
+    let (_, written, held) = mux_of(text, data);
+    assert_eq!(held, *q, "the hold is not the register\n{text}");
+    assert!(
+        defn(text, &written).starts_with(&format!("array_inject {q}, ")),
+        "{}\n{text}",
+        defn(text, &written)
+    );
+    written
+}
+
+/// No cast of an array to its flat form and back: the reads go to the register itself.
+fn assert_no_casts(text: &str) {
+    assert!(
+        !text.lines().any(|l| l.contains(" = bitcast ")),
+        "a cast is left:\n{text}"
+    );
+}
+
+/// An unpacked array that a clocked block writes by a computed index is one register of array
+/// type that holds through its own output (`mux(we, array_inject(q, i, d), q)`), and the read
+/// is `array_get` of the register.
+#[test]
+fn a_register_file_is_one_register_of_array_type_that_holds_as_itself() {
+    let (text, q, data) = the_array_register("array_reg_file", "!array<4 x i8>");
+    assert!(text.contains("reg \"mem[3:0][7:0]\" "), "{text}");
+    assert_hold_of_a_write(&text, &q, &data);
+    assert!(
+        text.lines()
+            .any(|l| l.contains(&format!("= array_get {q}, "))),
+        "the read does not go to the register\n{text}"
+    );
+    assert_no_casts(&text);
+}
+
+/// An asynchronous reset of the whole array is an array constant, and the hold is the register.
+#[test]
+fn an_async_reset_of_an_array_is_a_constant_of_array_type() {
+    let (text, q, data) = the_array_register("array_reg_async", "!array<4 x i8>");
+    let op = regs_of(&text).remove(0).1;
+    let Some((_, value)) = op
+        .split_once(" rst async ")
+        .and_then(|(_, r)| r.split_once(", "))
+    else {
+        panic!("no async reset in `{op}`");
+    };
+    let value = value.to_owned();
+    let line = text
+        .lines()
+        .find(|l| l.trim().starts_with(&format!("{value} = const ")))
+        .unwrap_or_else(|| panic!("the reset value {value} is not a constant\n{text}"));
+    assert!(line.contains(" : !array<4 x i8>"), "{line}");
+    assert_hold_of_a_write(&text, &q, &data);
+    assert_no_casts(&text);
+}
+
+/// A synchronous reset is a branch of the data; the register still holds as itself.
+#[test]
+fn a_sync_reset_of_an_array_register_keeps_the_array_type_and_the_hold() {
+    let (text, q, data) = the_array_register("array_reg_sync", "!array<4 x i8>");
+    assert!(!text.contains(" rst "), "{text}");
+    let (_, inner, held) = mux_of(&text, &data);
+    assert_eq!(held, q, "{text}");
+    // The branch of the reset and the write are one `mux` of arrays.
+    let (_, reset, write) = mux_of(&text, &inner);
+    for v in [&reset, &write] {
+        let line = text
+            .lines()
+            .find(|l| l.trim().starts_with(&format!("{v} = ")))
+            .unwrap_or_else(|| panic!("{v}"));
+        assert!(line.contains(" : !array<4 x i8>"), "{line}");
+    }
+    assert!(
+        defn(&text, &write).starts_with(&format!("array_inject {q}, ")),
+        "{text}"
+    );
+}
+
+/// A `case` with two write arms and a default that holds: both writes are injects into the
+/// register, and the paths of no arm keep the register.
+#[test]
+fn a_case_with_two_writes_and_a_default_hold_writes_into_the_register() {
+    let (text, q, data) = the_array_register("array_reg_case", "!array<4 x i8>");
+    let (_, picked, held) = mux_of(&text, &data);
+    assert_eq!(held, q, "{text}");
+    // The arms are merged in one `onehot_mux` of the integer forms of the arrays.
+    let merged = defn(&text, &picked);
+    let src = merged
+        .strip_prefix("bitcast ")
+        .unwrap_or_else(|| panic!("{merged}"));
+    assert!(defn(&text, src).starts_with("onehot_mux "), "{text}");
+    let injects = text
+        .lines()
+        .filter(|l| l.contains(&format!("= array_inject {q}, ")))
+        .count();
+    assert_eq!(injects, 2, "{text}");
+}
+
+/// An array that is also read as one flat vector stays an array register: the flat reader reads
+/// a cast of the register, and the hold is still the register.
+#[test]
+fn an_array_that_is_also_read_flat_is_still_an_array_register() {
+    let (text, q, data) = the_array_register("array_reg_flat_read", "!array<4 x i8>");
+    assert_hold_of_a_write(&text, &q, &data);
+    assert!(
+        text.lines()
+            .any(|l| l.contains(&format!("= bitcast {q} : i32"))),
+        "the flat reader does not read the cast of the register\n{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|l| l.contains(&format!("= array_get {q}, "))),
+        "{text}"
+    );
+}
+
+/// A two-dimensional array is one register of the rows; a write reads the row, replaces the
+/// element and injects the row.
+#[test]
+fn a_two_dimensional_array_is_one_register_of_rows() {
+    let (text, q, data) = the_array_register("array_reg_2d", "!array<2 x i12>");
+    assert!(text.contains("reg \"grid[1:0][2:0][3:0]\" "), "{text}");
+    assert_hold_of_a_write(&text, &q, &data);
+    assert!(
+        text.lines()
+            .any(|l| l.contains(&format!("= array_get {q}, "))),
+        "the row is not read from the register\n{text}"
+    );
+}
+
+/// A write of some bits of one element reads the element, replaces the bits and injects the
+/// element; the hold is the register.
+#[test]
+fn a_write_of_some_bits_of_an_element_is_an_inject_of_the_element() {
+    let (text, q, data) = the_array_register("array_reg_part", "!array<4 x i8>");
+    let written = assert_hold_of_a_write(&text, &q, &data);
+    assert!(
+        text.lines()
+            .any(|l| l.contains(&format!("= array_get {q}, "))),
+        "the old element is not read from the register\n{text}"
+    );
+    // The new element is the written bits and the old upper bits.
+    let inject = defn(&text, &written);
+    let v = inject.rsplit(", ").next().unwrap_or("");
+    assert!(defn(&text, v).starts_with("concat "), "{inject}\n{text}");
 }
 
 #[test]
@@ -876,15 +1075,11 @@ fn peaks_record_the_largest_unroll() {
     // A limit of exactly the peak still lowers; one below it is RTL0209.
     let at = LowerOptions {
         unroll_limit: l.peaks.iterations.max(l.peaks.calls),
-        array_marks: false,
-        array_min_rows: 16,
         ..LowerOptions::defaults()
     };
     assert!(lower(&recorded("loops"), &at, None).is_ok());
     let below = LowerOptions {
         unroll_limit: l.peaks.iterations - 1,
-        array_marks: false,
-        array_min_rows: 16,
         ..LowerOptions::defaults()
     };
     let errs = lower(&recorded("loops"), &below, None).unwrap_err();

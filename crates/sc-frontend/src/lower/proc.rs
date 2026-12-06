@@ -32,9 +32,9 @@ use sc_word::fold::{Decided, Operand, decide_operands, fold_constants};
 use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId, ValueRank};
 
 use super::driver::{DriverKind, Drivers};
-use super::expr::expr;
 use super::expr::support::{expr_kids, expr_node, kval, static_hit, static_range_hit, value_width};
 use super::expr::unknown_cond;
+use super::expr::{array_of, expr, flat_view};
 use super::lvalue::{Written, written};
 use super::name::Layouts;
 use super::state::{Cond, Seg, VarMap};
@@ -45,8 +45,8 @@ use crate::codes::{
     RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0252, RTL0258, RTL0260, RTL0262, WIDTH_RULE,
 };
 use crate::exchange::model::{
-    BinOp, CaseItem, CaseKind, Edge, Event, Expr, Proc, ProcKind, Span, Stmt, Timing, UnaryOp,
-    VarKind,
+    BinOp, CaseItem, CaseKind, Edge, Event, Expr, Proc, ProcKind, Span, Stmt, Timing, Type,
+    UnaryOp, VarKind,
 };
 
 type R<T> = Result<T, Diagnostic>;
@@ -910,6 +910,51 @@ pub(super) fn note_unheld_keeps(cx: &mut Cx<'_>) {
     }
 }
 
+/// The array type of the register of `var` for the bits `[lo, hi)` that a procedure drives: the
+/// variable is an unpacked array (its first dimension), and the procedure drives all of it.
+/// A part of an array, or a struct with an array in it, is a register of integer type.
+fn array_reg_type(
+    cx: &Cx<'_>,
+    d: &mut Drivers<'_>,
+    var: u32,
+    (lo, hi): (u32, u32),
+) -> R<Option<sc_word::Ty>> {
+    let Some(v) = cx.md.vars.get(var as usize) else {
+        return Ok(None);
+    };
+    let Some(Type::Array { elem, left, right }) = cx.ex.types.get(v.ty as usize) else {
+        return Ok(None);
+    };
+    if lo != 0 || hi != d.width(cx, var)? {
+        return Ok(None);
+    }
+    let count = (i64::from(*left) - i64::from(*right)).unsigned_abs() + 1;
+    let row = cx.layouts.storage(*elem).unwrap_or(0);
+    Ok(u32::try_from(count)
+        .ok()
+        .zip(u32::try_from(row).ok())
+        .and_then(|(n, w)| sc_word::Ty::array(n, w))
+        .filter(|t| matches!(t, sc_word::Ty::Array { len, elem } if u64::from(*len) * u64::from(*elem) == u64::from(hi))))
+}
+
+/// `sel ? t : f` over the bits of a register. The register of an array is merged as arrays: the
+/// register output and the data it takes are values of its array type, so the hold is the
+/// register itself.
+fn hold_mux(
+    cx: &mut Cx<'_>,
+    array_ty: Option<sc_word::Ty>,
+    (sel, t, f): (ValueId, ValueId, ValueId),
+    span: &Span,
+) -> R<ValueId> {
+    let Some(ty) = array_ty else {
+        return op(cx, OpSpec::Mux { sel, t, f }, span);
+    };
+    let ta = array_of(cx, t, ty, span)?;
+    let fa = array_of(cx, f, ty, span)?;
+    let m = op(cx, OpSpec::Mux { sel, t: ta, f: fa }, span)?;
+    flat_view(cx, m, span)
+}
+
 fn cut(cx: &mut Cx<'_>, s: &Seg, a: u32, b: u32, span: &Span) -> R<ValueId> {
     crate::lower::expr::support::extract_value(cx, s.value, a - s.lo, b - a, span)
 }
@@ -1526,6 +1571,7 @@ fn ff(
     let mut reset_bits: BTreeMap<ValueId, Bits> = BTreeMap::new();
     if let Some(rs) = reset_stmt {
         let mut ex = Exec::new(&mut *d, layouts, limit, false);
+        ex.clocked = true;
         ex.run(cx, rs)?;
         let done = ex.finish();
         cx.fold.peak_run(done.iters, done.calls);
@@ -1575,6 +1621,7 @@ fn ff(
     let next_state = match other {
         Some(o) => {
             let mut ex = Exec::new(&mut *d, layouts, limit, false);
+            ex.clocked = true;
             ex.run(cx, o)?;
             let done = ex.finish();
             cx.fold.peak_run(done.iters, done.calls);
@@ -1641,16 +1688,24 @@ fn ff(
                 .and_then(|x| x.2);
             parts.push((a, b, r.filter(|_| rst.is_some()), n));
         }
+        // The registers of an unpacked array that the procedure drives whole, all with or all
+        // without the reset, are one register of array type: the elements are not registers of
+        // their own. Its type is the array of the elements of the declared top dimension.
+        let array_ty = array_reg_type(cx, d, var, (lo, hi))?
+            .filter(|_| parts.iter().all(|p| p.2.is_some() == parts[0].2.is_some()));
         // Neighbours with the same kind of register are one register: both reset or both not,
         // and the next state assigned on the same paths.
         let mut groups: Vec<Vec<Stretch>> = Vec::new();
         for p in parts {
-            let same = groups.last().and_then(|g| g.last()).is_some_and(|q| {
-                q.2.is_some() == p.2.is_some() && q.3.map(|s| s.asg) == p.3.map(|s| s.asg)
-            });
+            let same = array_ty.is_some()
+                || groups.last().and_then(|g| g.last()).is_some_and(|q| {
+                    q.2.is_some() == p.2.is_some() && q.3.map(|s| s.asg) == p.3.map(|s| s.asg)
+                });
             if same {
                 if let Some(g) = groups.last_mut() {
                     g.push(p);
+                } else {
+                    groups.push(vec![p]);
                 }
             } else {
                 groups.push(vec![p]);
@@ -1670,7 +1725,44 @@ fn ff(
                     Ok(v)
                 }
             };
+            let uniform = g
+                .iter()
+                .all(|p| p.3.map(|s| s.asg) == g[0].3.map(|s| s.asg));
             let next = match g[0].3 {
+                _ if !uniform => {
+                    // The stretches of one array register hold on the paths where they are not
+                    // assigned, each by its own condition.
+                    let o = old(cx, d)?;
+                    let mut vals = Vec::with_capacity(g.len());
+                    for (a, b, _, n) in &g {
+                        let held = crate::lower::expr::support::extract_value(
+                            cx,
+                            o,
+                            a - ga,
+                            b - a,
+                            &span,
+                        )?;
+                        vals.push(match n {
+                            None => held,
+                            Some(sg) => {
+                                let v = cut(cx, sg, *a, *b, &span)?;
+                                match sg.asg {
+                                    Cond::Val(c) => op(
+                                        cx,
+                                        OpSpec::Mux {
+                                            sel: c,
+                                            t: v,
+                                            f: held,
+                                        },
+                                        &span,
+                                    )?,
+                                    _ => v,
+                                }
+                            }
+                        });
+                    }
+                    concat(cx, &vals, &span)?
+                }
                 None => old(cx, d)?,
                 Some(first) => {
                     let mut vals = Vec::with_capacity(g.len());
@@ -1683,7 +1775,7 @@ fn ff(
                     match first.asg {
                         Cond::Val(c) => {
                             let o = old(cx, d)?;
-                            op(cx, OpSpec::Mux { sel: c, t: v, f: o }, &span)?
+                            hold_mux(cx, array_ty, (c, v, o), &span)?
                         }
                         _ => v,
                     }
@@ -1737,21 +1829,26 @@ fn ff(
                     let held = if next == o {
                         o
                     } else {
-                        op(
-                            cx,
-                            OpSpec::Mux {
-                                sel: r,
-                                t: o,
-                                f: next,
-                            },
-                            &span,
-                        )?
+                        hold_mux(cx, array_ty, (r, o, next), &span)?
                     };
                     (held, None)
                 }
                 (None, _) => (next, None),
             };
             let name = seq_name(cx, d, var, ga, gb)?;
+            let (din, reset) = match array_ty {
+                Some(ty) => (
+                    array_of(cx, din, ty, &span)?,
+                    match reset {
+                        Some(r) => Some(Reset {
+                            value: array_of(cx, r.value, ty, &span)?,
+                            ..r
+                        }),
+                        None => None,
+                    },
+                ),
+                None => (din, reset),
+            };
             let q = op(
                 cx,
                 OpSpec::Reg {
@@ -1764,7 +1861,12 @@ fn ff(
                 &span,
             )?;
             mark_keep(cx, var, q)?;
-            outs.push(q);
+            // A reader of the variable reads its bits: the integer form of the array.
+            outs.push(if array_ty.is_some() {
+                flat_view(cx, q, &span)?
+            } else {
+                q
+            });
         }
         let whole = concat(cx, &outs, &span)?;
         d.drive(cx, var, lo, hi - lo, whole, &span)?;
@@ -1812,6 +1914,10 @@ fn pure_op(kind: OpKind) -> bool {
             | OpKind::Sext
             | OpKind::Mux
             | OpKind::OnehotMux
+            | OpKind::Bitcast
+            | OpKind::ArrayGet
+            | OpKind::ArrayInject
+            | OpKind::ArrayCreate
     )
 }
 

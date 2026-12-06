@@ -27,9 +27,9 @@ module "unpacked_array_slice" {
   %24 = and %0, %1 : i8 loc "unpacked_array_slice.sv" 1349..1356
   %25 = concat %24, %0, %1 : i24 loc "unpacked_array_slice.sv" 1339..1357
   %26 = concat %25, %23 : i48 loc "unpacked_array_slice.sv" 1373..1377
-  %27 = extract %26, 0 : i24 loc "unpacked_array_slice.sv" 1373..1383
-  %28 = extract %26, 24 : i24 loc "unpacked_array_slice.sv" 1373..1383
-  %29 = mux %2, %28, %27 : i24 loc "unpacked_array_slice.sv" 1373..1383
+  %27 = bitcast %26 : !array<2 x i24> loc "unpacked_array_slice.sv" 1373..1383
+  %28 = zext %2 : i34 loc "unpacked_array_slice.sv" 1373..1383
+  %29 = array_get %27, %28 : i24 loc "unpacked_array_slice.sv" 1373..1383
   %30 = extract %29, 8 : i16 loc "unpacked_array_slice.sv" 1373..1388
   %31 = extract %30, 0 : i8 loc "unpacked_array_slice.sv" 1404..1410
   %32 = extract %30, 8 : i8 loc "unpacked_array_slice.sv" 1426..1432

@@ -1380,7 +1380,9 @@ fn out_of_range_read_by_type() {
         },
     );
     let b4 = lower_ok(&four);
-    assert_eq!(b4.count(OpKind::Undef), 1, "{}", b4.text());
+    // The bits past the value are the free bits of the `shiftx` itself: no `undef` op.
+    assert_eq!(b4.count(OpKind::Undef), 0, "{}", b4.text());
+    assert_eq!(b4.count(OpKind::Shiftx), 1, "{}", b4.text());
     for a in 0..16u128 {
         for i in -6i128..=9 {
             let iv = (i as u128) & 0xffff_ffff;
@@ -1982,6 +1984,8 @@ fn resize_and_truth_carry_the_span_of_their_operand() {
         known_expr: std::collections::BTreeMap::new(),
         roots: std::collections::BTreeMap::new(),
         kept: std::collections::BTreeSet::new(),
+        x_reads: 0,
+        array_casts: Vec::new(),
     };
     let wide = resize(&mut cx, a, 8, true);
     let narrow = resize(&mut cx, a, 2, false);
@@ -2035,6 +2039,8 @@ fn const_slice_reads_bits_of_a_constant_through_slices_extensions_and_concats() 
         known_expr: std::collections::BTreeMap::new(),
         roots: std::collections::BTreeMap::new(),
         kept: std::collections::BTreeSet::new(),
+        x_reads: 0,
+        array_casts: Vec::new(),
     };
     let add = |cx: &mut Cx<'_>, spec: OpSpec<'_>| -> ValueId {
         let op = cx.ir.add_op(cx.m, spec, None, None).unwrap();
@@ -2451,6 +2457,8 @@ fn a_reorder_of_a_known_value_is_a_known_value() {
             known_expr: std::collections::BTreeMap::new(),
             roots: std::collections::BTreeMap::new(),
             kept: std::collections::BTreeSet::new(),
+            x_reads: 0,
+            array_casts: Vec::new(),
         };
         let k = super::super::expr::support::kval(&cx, idx.get())
             .unwrap()
@@ -2515,6 +2523,8 @@ fn composed_offsets_do_not_wrap_at_the_widest_terms() {
             known_expr: std::collections::BTreeMap::new(),
             roots: std::collections::BTreeMap::new(),
             kept: std::collections::BTreeSet::new(),
+            x_reads: 0,
+            array_casts: Vec::new(),
         };
         let step = |off| Step { off, len: 8 };
         let steps = [

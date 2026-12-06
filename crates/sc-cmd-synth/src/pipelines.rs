@@ -49,6 +49,7 @@ pub(crate) const LOWER: HostedPipeline = HostedPipeline {
     passes: &[
         MemoryMap::META,
         Sroa::META,
+        FfExtract::META,
         ExpandArrayGet::META,
         ExpandShiftx::META,
         CsaMerge::META,

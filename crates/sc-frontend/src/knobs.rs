@@ -56,8 +56,6 @@ impl LowerOptions {
         Ok(LowerOptions {
             array_warn_bits: nonneg("array_warn_bits", k.array_warn_bits)?,
             unroll_limit: nonneg("unroll_limit", k.unroll_limit)?,
-            array_marks: k.array_marks,
-            array_min_rows: nonneg("array_min_rows", k.array_min_rows)?,
         })
     }
 }

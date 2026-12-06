@@ -1,0 +1,15 @@
+sc.word 1
+module "array_reg_file" {
+  %0 = input "clk" : i1 loc "array_reg_file.sv" 191..194
+  %1 = input "we" : i1 loc "array_reg_file.sv" 219..221
+  %2 = input "waddr" : i2 loc "array_reg_file.sv" 246..251
+  %3 = input "raddr" : i2 loc "array_reg_file.sv" 276..281
+  %4 = input "wdata" : i8 loc "array_reg_file.sv" 306..311
+  %5 = zext %3 : i34 loc "array_reg_file.sv" 461..471
+  %6 = array_get %10, %5 : i8 loc "array_reg_file.sv" 461..471
+  %7 = zext %2 : i34 loc "array_reg_file.sv" 416..426
+  %8 = array_inject %10, %7, %4 : !array<4 x i8> loc "array_reg_file.sv" 416..435
+  %9 = mux %1, %8, %10 : !array<4 x i8> loc "array_reg_file.sv" 373..442
+  %10 = reg "mem[3:0][7:0]" %0, %9 : !array<4 x i8> loc "array_reg_file.sv" 373..442
+  output "rdata" %6 loc "array_reg_file.sv" 336..341
+}

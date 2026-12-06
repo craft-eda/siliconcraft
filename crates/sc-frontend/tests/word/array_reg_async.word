@@ -1,0 +1,18 @@
+sc.word 1
+module "array_reg_async" {
+  %0 = input "clk" : i1 loc "array_reg_async.sv" 133..136
+  %1 = input "rst_n" : i1 loc "array_reg_async.sv" 161..166
+  %2 = input "we" : i1 loc "array_reg_async.sv" 191..193
+  %3 = input "waddr" : i2 loc "array_reg_async.sv" 218..223
+  %4 = input "raddr" : i2 loc "array_reg_async.sv" 248..253
+  %5 = input "wdata" : i8 loc "array_reg_async.sv" 278..283
+  %6 = zext %4 : i34 loc "array_reg_async.sv" 494..504
+  %7 = array_get %13, %6 : i8 loc "array_reg_async.sv" 494..504
+  %8 = zext %3 : i34 loc "array_reg_async.sv" 449..459
+  %9 = array_inject %13, %8, %5 : !array<4 x i8> loc "array_reg_async.sv" 449..468
+  %10 = not %1 : i1 loc "array_reg_async.sv" 345..475
+  %11 = mux %2, %9, %13 : !array<4 x i8> loc "array_reg_async.sv" 345..475
+  %12 = const 0x0 : !array<4 x i8> loc "array_reg_async.sv" 345..475
+  %13 = reg "mem[3:0][7:0]" %0, %11 rst async %10, %12 : !array<4 x i8> loc "array_reg_async.sv" 345..475
+  output "rdata" %7 loc "array_reg_async.sv" 308..313
+}

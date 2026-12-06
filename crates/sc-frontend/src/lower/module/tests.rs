@@ -14,7 +14,7 @@ use sc_db::Design;
 use sc_word::{OpKind, Report, VerifyOptions};
 
 use super::super::eval::{Built, Dc, OPTS, eval};
-use super::super::{BlackBox, LowerOptions, Lowered, lower, lower_black_boxes};
+use super::super::{BlackBox, Lowered, lower, lower_black_boxes};
 use crate::codes::{
     RTL0202, RTL0203, RTL0216, RTL0217, RTL0222, RTL0225, RTL0226, RTL0227, RTL0229, RTL0230,
     RTL0232, RTL0233, RTL0253, RTL0254, RTL0266, RTL0267, RTL0269, RTL0270, RTL0271, WIDTH_RULE,
@@ -2548,30 +2548,26 @@ fn array_read_in_a_width_cycle() -> Exchange {
 }
 
 #[test]
-fn a_marked_array_read_in_a_width_cycle_is_split_like_the_or_of_ands() {
+fn an_array_read_in_a_width_cycle_is_split() {
+    // `lower::split` cuts `array_get` and `bitcast` bit by bit: bit `j` of the read is the
+    // read of the array of the bits `j` of the rows. Without it the cycle is `WRD0104`.
     let ex = array_read_in_a_width_cycle();
-    for marks in [false, true] {
-        let opts = LowerOptions {
-            array_marks: marks,
-            ..OPTS
-        };
-        let l = lower(&ex, &opts, None).unwrap_or_else(|d| panic!("{d:#?}"));
-        assert_eq!(cycle_diags(&l), Vec::<String>::new(), "{}", text(&l));
-        let b = built(&l);
-        assert_eq!(b.count(OpKind::OnehotMux) > 0, marks, "{}", text(&l));
-        let src: Vec<(String, u128)> = (0..16)
-            .map(|k: u32| (format!("src[{k}]"), 0x10 + u128::from(k)))
-            .collect();
-        for i in 0..16u128 {
-            for din in 0..2u128 {
-                let mut ins = src.clone();
-                ins.push(("din".to_owned(), din));
-                ins.push(("i".to_owned(), i));
-                let ins: Vec<(&str, u128)> = ins.iter().map(|(n, v)| (n.as_str(), *v)).collect();
-                // Row 0 reads its own output: every bit of y is `din`.
-                let want = if i == 0 { 0xff * din } else { 0x10 + i };
-                assert_eq!(run(&l, &ins)["y"], want, "marks {marks} i {i} din {din}");
-            }
+    let l = lower(&ex, &OPTS, None).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(cycle_diags(&l), Vec::<String>::new(), "{}", text(&l));
+    assert!(built(&l).count(OpKind::ArrayGet) >= 8, "{}", text(&l));
+    let src: Vec<(String, u128)> = (0..16)
+        .map(|k: u32| (format!("src[{k}]"), 0x10 + u128::from(k)))
+        .collect();
+    for i in 0..16u128 {
+        for din in 0..2u128 {
+            let mut ins = src.clone();
+            ins.push(("din".to_owned(), din));
+            ins.push(("i".to_owned(), i));
+            let ins: Vec<(&str, u128)> = ins.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+            // Row 0 reads its own output shifted: bit 0 is `din`, bit `b` is bit `b - 1` of `y`
+            // (a bit loop of none, so every bit settles in 8 steps).
+            let want = if i == 0 { 0xff * din } else { 0x10 + i };
+            assert_eq!(run(&l, &ins)["y"], want, "i {i} din {din}");
         }
     }
 }

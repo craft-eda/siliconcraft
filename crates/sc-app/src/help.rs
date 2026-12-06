@@ -1044,12 +1044,17 @@ pub fn pass(reg: &Registry, name: &str, fmt: Format) -> Option<String> {
     pass_page(reg, name).map(|p| render(&p, fmt))
 }
 
-/// The ids of every pass that a command runs, in the order of the commands.
+/// The ids of every pass that a command runs, in the order of the commands. A pass that two
+/// pipelines run (or that one runs twice) is named once.
 #[must_use]
 pub fn pass_names() -> Vec<&'static str> {
-    crate::passes::pipelines()
-        .flat_map(|p| p.passes.iter().map(|m| m.name))
-        .collect()
+    let mut names: Vec<&'static str> = Vec::new();
+    for name in crate::passes::pipelines().flat_map(|p| p.passes.iter().map(|m| m.name)) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 /// The list of passes with their summaries and the command that runs each.
