@@ -128,3 +128,37 @@ module \"top\" {
     // The eight bits of the four rows carry their enable; the two bits of `f` do not.
     assert_eq!((with, without), (8, 2));
 }
+
+/// A packed FIFO as `fifo_v3` makes it (`logic [DEPTH-1:0][W-1:0] mem_q`): one flat register with
+/// an enable and an asynchronous reset, read as an array and written through `array_inject` under
+/// the enable. The pass `retype_array_reg` gives it the array type before `sroa`, so each of the
+/// four rows holds through its own write, and every flop has an enable that is its row's (four
+/// different ones; the flat register had the one of the register).
+#[test]
+fn a_packed_fifo_gets_one_enable_for_each_row() {
+    let text = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"rst_n\" : i1
+  %2 = input \"push\" : i1
+  %3 = input \"wa\" : i2
+  %4 = input \"wd\" : i4
+  %5 = input \"ra\" : i2
+  %6 = not %1 : i1
+  %7 = const 0x0 : i16
+  %8 = reg \"mem_q[15:0]\" %0, %13 en %2 rst async %6, %7 : i16
+  %9 = bitcast %8 : !array<4 x i4>
+  %10 = array_get %9, %5 : i4 anchor 0
+  %11 = array_inject %9, %3, %4 : !array<4 x i4>
+  %12 = mux %2, %11, %9 : !array<4 x i4>
+  %13 = bitcast %12 : i16
+  output \"rd\" %10
+}
+";
+    let word = sc_synth::host::WordText::read(text, "case").unwrap().ir;
+    let reg = crate::synth_check::registry();
+    let mut c = crate::synth_expand_array_get::ctx(&reg, word);
+    crate::synth_check::stage(&reg, &mut c, "lower", json!({})).unwrap();
+    let d = c.db.snapshot().design;
+    assert_eq!(flops(&d), (16, 4, true, 16));
+}

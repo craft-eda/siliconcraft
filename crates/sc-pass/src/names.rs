@@ -18,6 +18,7 @@ pub const PASS_NAMES: &[&str] = &[
     "prefix_recognize",
     // The array ops: memories into registers of array type, those into element registers, then the reads.
     "memory_map",
+    "retype_array_reg",
     "sroa",
     "expand_array_get",
     "expand_shiftx",

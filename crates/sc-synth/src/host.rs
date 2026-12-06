@@ -76,8 +76,9 @@ use crate::techmap::{Techmap, TechmapRefinement};
 use crate::word::{WordRefinement, WordSubject};
 use crate::{
     Canonicalize, CsaFault, CsaMerge, CsaRefinement, ExpandArrayGet, ExpandFault, ExpandRefinement,
-    ExpandShiftx, Gvn, MemoryMap, MemoryMapFault, MemoryMapRefinement, ResourceShare, ShareFault,
-    ShiftxFault, Sroa, SroaFault, SroaRefinement, WidthReduce,
+    ExpandShiftx, Gvn, MemoryMap, MemoryMapFault, MemoryMapRefinement, ResourceShare,
+    RetypeArrayReg, RetypeFault, RetypeRefinement, ShareFault, ShiftxFault, Sroa, SroaFault,
+    SroaRefinement, WidthReduce,
 };
 
 /// A test-only fault of a pass, by name.
@@ -113,6 +114,8 @@ pub enum Mutation {
     CsaMerge(CsaFault),
     /// A fault of `sroa`.
     Sroa(SroaFault),
+    /// A fault of `retype_array_reg`.
+    RetypeArrayReg(RetypeFault),
     /// A fault of `memory_map`.
     MemoryMap(MemoryMapFault),
 }
@@ -203,6 +206,7 @@ impl Mutation {
             "expand_shiftx" => ShiftxFault::parse(rest).map(Mutation::ExpandShiftx),
             "csa_merge" => CsaFault::parse(rest).map(Mutation::CsaMerge),
             "sroa" => SroaFault::parse(rest).map(Mutation::Sroa),
+            "retype_array_reg" => RetypeFault::parse(rest).map(Mutation::RetypeArrayReg),
             "memory_map" => MemoryMapFault::parse(rest).map(Mutation::MemoryMap),
             "insert_ties" => match rest {
                 "wrong_value" => Some(Mutation::Ties(TieFault::WrongValue)),
@@ -269,6 +273,7 @@ impl Mutation {
             Mutation::ExpandShiftx(f) => format!("expand_shiftx.{}", f.name()),
             Mutation::CsaMerge(f) => format!("csa_merge.{}", f.name()),
             Mutation::Sroa(f) => format!("sroa.{}", f.name()),
+            Mutation::RetypeArrayReg(f) => format!("retype_array_reg.{}", f.name()),
             Mutation::MemoryMap(f) => format!("memory_map.{}", f.name()),
         }
     }
@@ -294,6 +299,11 @@ impl Mutation {
         v.extend(ShiftxFault::ALL.iter().map(|f| Mutation::ExpandShiftx(*f)));
         v.extend(CsaFault::ALL.iter().map(|f| Mutation::CsaMerge(*f)));
         v.extend(SroaFault::ALL.iter().map(|f| Mutation::Sroa(*f)));
+        v.extend(
+            RetypeFault::ALL
+                .iter()
+                .map(|f| Mutation::RetypeArrayReg(*f)),
+        );
         v.extend(MemoryMapFault::ALL.iter().map(|f| Mutation::MemoryMap(*f)));
         v.push(Mutation::Dce(DceFault::ReadRegister));
         v.push(Mutation::Dce(DceFault::IgnoreKeep));
@@ -527,6 +537,7 @@ enum WordPass {
     ResourceShare(ResourceShare),
     MemoryMap(MemoryMap),
     Sroa(Sroa),
+    RetypeArrayReg(RetypeArrayReg),
     ExpandArrayGet(ExpandArrayGet),
     ExpandShiftx(ExpandShiftx),
     CsaMerge(CsaMerge),
@@ -543,6 +554,7 @@ pub const WORD_PASSES: &[PassMeta] = &[
     Gvn::META,
     ResourceShare::META,
     MemoryMap::META,
+    RetypeArrayReg::META,
     Sroa::META,
     ExpandArrayGet::META,
     ExpandShiftx::META,
@@ -653,6 +665,16 @@ fn memory_map_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPa
     Ok(WordPass::MemoryMap(p))
 }
 
+/// The pass `retype_array_reg` of a pipeline text.
+fn retype_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
+    let mut p = RetypeArrayReg::default();
+    no_options(spec)?;
+    if let Some(Mutation::RetypeArrayReg(f)) = mutation {
+        p.fault = Some(f);
+    }
+    Ok(WordPass::RetypeArrayReg(p))
+}
+
 /// The pass `sroa` of a pipeline text.
 fn sroa_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
     let mut p = Sroa::from_knobs(&host_env("sroa").knobs)?;
@@ -725,6 +747,7 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
         }
         n if n == MemoryMap::META.name => memory_map_pass(spec, mutation),
         n if n == Sroa::META.name => sroa_pass(spec, mutation),
+        n if n == RetypeArrayReg::META.name => retype_pass(spec, mutation),
         n if n == ExpandArrayGet::META.name => expand_pass(spec, mutation),
         n if n == ExpandShiftx::META.name => extract_pass(spec, mutation),
         n if n == CsaMerge::META.name => csa_pass(spec, mutation),
@@ -850,6 +873,7 @@ fn word_segment(
                 }
                 ran?
             }
+            WordPass::RetypeArrayReg(p) => run_pass(env, p, subject, &RetypeRefinement)?,
             WordPass::Sroa(p) => {
                 p.cfg.evidence = true;
                 let check = SroaRefinement::default();

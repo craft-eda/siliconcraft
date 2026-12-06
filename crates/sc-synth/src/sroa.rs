@@ -277,7 +277,8 @@ pub struct Uses {
 }
 
 impl Uses {
-    fn of(ir: &WordIr, ops: &[OpId]) -> Uses {
+    /// The counts of the values that `ops` (the ops of one module) make.
+    pub(crate) fn of(ir: &WordIr, ops: &[OpId]) -> Uses {
         let rank = ValueRank::of_results(ir, ops);
         let mut count = vec![0u32; rank.len()];
         for op in ops {
@@ -290,8 +291,18 @@ impl Uses {
         Uses { rank, count }
     }
 
+    /// The dense index of the value `v` among the values counted, none for another value.
+    pub(crate) fn index(&self, v: ValueId) -> Option<usize> {
+        self.rank.rank(v.raw()).map(|r| r as usize)
+    }
+
+    /// The number of values counted.
+    pub(crate) fn len(&self) -> usize {
+        self.count.len()
+    }
+
     /// The number of operand slots that read `v`.
-    fn of_value(&self, v: ValueId) -> u32 {
+    pub(crate) fn of_value(&self, v: ValueId) -> u32 {
         self.rank
             .rank(v.raw())
             .map_or(0, |r| self.count[r as usize])

@@ -219,7 +219,7 @@ struct Side {
     mems: BTreeMap<Key, (OpId, Vec<OpId>)>,
 }
 
-fn side(ir: &WordIr, m: WModuleId) -> Side {
+fn side(ir: &WordIr, m: WModuleId, rename: &BTreeMap<String, String>) -> Side {
     let mut free = BTreeMap::new();
     let mut cuts = BTreeMap::new();
     let mut regs = BTreeMap::new();
@@ -249,7 +249,8 @@ fn side(ir: &WordIr, m: WModuleId) -> Side {
                     *o += 1;
                     format!("#{}", *o - 1)
                 } else {
-                    ir.str(StrId::new(ir.op_attr(op)[1])).to_owned()
+                    let n = ir.str(StrId::new(ir.op_attr(op)[1]));
+                    rename.get(n).map_or_else(|| n.to_owned(), Clone::clone)
                 };
                 for (i, r) in (0u32..).zip(ir.op_results(op)) {
                     let v = ValueId::new(r);
@@ -377,10 +378,6 @@ fn lookup(vals: &[(ValueId, Val)], v: ValueId) -> Option<&Val> {
 impl Check<WordSubject> for WordRefinement {
     type Evidence = ();
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "pairing, then values, then the next state of the registers"
-    )]
     fn check(
         &self,
         before: &WordSubject,
@@ -389,6 +386,29 @@ impl Check<WordSubject> for WordRefinement {
         env: &Env,
         patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic> {
+        refine(before, after, &BTreeMap::new(), env, patterns)
+    }
+}
+
+/// The renames of registers that a pass made: for each module (by name), the name of a register
+/// before the pass and its name after it. The register of the module before is paired under its
+/// new name.
+pub type Renames = BTreeMap<String, BTreeMap<String, String>>;
+
+/// [`WordRefinement`] for a pass that renames registers (`renames`).
+#[allow(
+    clippy::too_many_lines,
+    reason = "pairing, then values, then the next state of the registers"
+)]
+pub(crate) fn refine(
+    before: &WordSubject,
+    after: &WordSubject,
+    renames: &Renames,
+    env: &Env,
+    patterns: u32,
+) -> Result<Vec<Mismatch>, Diagnostic> {
+    {
+        let none = BTreeMap::new();
         let (b, a) = (&before.ir, &after.ir);
         let live = |ir: &WordIr| -> Vec<WModuleId> {
             ir.modules()
@@ -409,7 +429,10 @@ impl Check<WordSubject> for WordRefinement {
             let Some(ma) = after_modules.iter().find(|m| a.module_name(**m) == name) else {
                 return Err(unpaired(name, "the module is missing"));
             };
-            let (sb, sa) = (side(b, mb), side(a, *ma));
+            let (sb, sa) = (
+                side(b, mb, renames.get(name).unwrap_or(&none)),
+                side(a, *ma, &none),
+            );
             for (k, (_, wb)) in &sb.free {
                 match sa.free.get(k) {
                     None => return Err(unpaired(name, &format!("{} is missing", k.describe()))),

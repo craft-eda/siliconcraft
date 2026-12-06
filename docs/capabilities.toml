@@ -572,6 +572,15 @@ note = "The pass `memory_map` (stage `lower`) makes each memory op of the Word I
 
 [[capability]]
 guide = "synthesis/elaboration#decoders-and-array-reads"
+name = "Packed array register to array type"
+need = "Give a flat register that is read and written by whole elements of one grid the array type, so each element gets its own write enable"
+reference = "LLVM SROA"
+status = "done"
+issues = [1786]
+note = "The pass `retype_array_reg` (stage `lower`, before `sroa`) makes a flat register an array register when every reader is a whole element and its data is a write on the same grid; any other register stays flat."
+
+[[capability]]
+guide = "synthesis/elaboration#decoders-and-array-reads"
 name = "Shift with free fill at a computed start"
 need = "Read a range of bits of a value at a start that is a signal (a part select), as a tree of selects over the bits below an affine start or as a shift, by the smaller one, with the free bits of a start past the value named by records"
 reference = "none"

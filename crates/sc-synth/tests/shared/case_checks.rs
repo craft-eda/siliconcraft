@@ -93,6 +93,25 @@ pub fn word_same_function(before: &WordIr, after: &WordIr) -> Res<()> {
     if opaque(before) || opaque(after) {
         return Ok(());
     }
+    // The oracle models a register of array type element by element (the names of `sroa`) and a
+    // flat register whole, so it cannot pair a register with the array register that
+    // `retype_array_reg` made of it, which has the list of the names of its elements as its name.
+    // The self-check of that pass (`RetypeRefinement`, which pairs them under the new names) runs
+    // in every case and is the function check.
+    let retyped = |ir: &WordIr| {
+        ir.modules().into_iter().any(|m| {
+            ir.ops_of(m).into_iter().any(|o| {
+                ir.op_kind(o) == OpKind::Reg
+                    && ir
+                        .value_ty(sc_word::ValueId::new(ir.op_results(o).start))
+                        .is_array()
+                    && ir.str(sc_word::StrId::new(ir.op_attr(o)[1])).contains(',')
+            })
+        })
+    };
+    if retyped(after) && !retyped(before) {
+        return Ok(());
+    }
     let has_memory =
         !word_oracle::memories(before).is_empty() || !word_oracle::memories(after).is_empty();
     if free_bits(before, after) <= 20 {

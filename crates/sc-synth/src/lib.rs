@@ -64,6 +64,7 @@ pub mod prefix_profile;
 pub mod prefix_scan;
 pub mod progress;
 pub mod resource_share;
+pub mod retype_array_reg;
 pub mod rewrite;
 pub mod row_check;
 pub mod scan_pass;
@@ -148,6 +149,7 @@ pub use memory_map::{MemoryMap, MemoryMapCfg, MemoryMapCounts, MemoryMapEvidence
 pub use netlist::{NetlistRefinement, NetlistSubject, netlist_codes, with_subject};
 pub use progress::{CheckProgress, LiveProgress};
 pub use resource_share::{ExclusiveCounts, ResourceShare, ShareFault, ShareOpts, resource_share};
+pub use retype_array_reg::{RetypeArrayReg, RetypeCounts, RetypeFault, RetypeRefinement};
 pub use row_check::{MemoryMapRefinement, RowHooks, SroaRefinement};
 pub use scan_pass::{Scan, ScanPorts, ScanSelect};
 pub use scorr::base::GoldBase;

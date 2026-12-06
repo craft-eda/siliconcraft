@@ -214,6 +214,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "memory_map",
     },
     FaultEnum {
+        name: "RetypeFault",
+        file: "crates/sc-synth/src/retype_array_reg.rs",
+        group: "retype_array_reg",
+        prefix: "",
+        pass: "retype_array_reg",
+    },
+    FaultEnum {
         name: "SroaFault",
         file: "crates/sc-synth/src/sroa.rs",
         group: "sroa",

@@ -313,6 +313,11 @@ sc_api::knobs! {
         /// the pass narrows only the dividends of guarded divisions. The pass is in the
         /// default pipeline either way.
         width_reduce: bool = true, any, proposed, experimental, semantic;
+        /// Run the pass `retype_array_reg`: a flat register that is read and written by whole
+        /// elements of one grid becomes a register of array type before `sroa`, so its rows
+        /// split and each row gets its own write enable. Off, the pass is not in the default
+        /// pipeline, and a pipeline that names it is `APP0120`.
+        retype_array_reg: bool = true, any, proposed, experimental, semantic;
         /// Run the pass `resource_share`: operators that are never observed together become
         /// one operator on selected operands, where the estimated area falls. Off, the pass is
         /// not in the default pipeline, and a pipeline that names it is `APP0120`.

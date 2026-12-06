@@ -23,9 +23,9 @@ use sc_synth::shared::{
 use sc_synth::{
     ClockGateKnobs, CsaMerge, CsaRecord, CsaRefinement, DatapathKnobs, DontUse, ExpandArrayGet,
     ExpandRefinement, ExpandShiftx, FfExtract, HierKnobs, Lower, LowerOpts, LowerRefinement,
-    MatchLib, MemoryMap, MemoryMapRefinement, Sroa, SroaRefinement, TOPS, Tops, WordPassKnobs,
-    WordRefinement, WordSubject, blocks_in, check_propagation, has_unknown,
-    propagate_port_constants, registers_of, tops_in, word_ids_of,
+    MatchLib, MemoryMap, MemoryMapRefinement, RetypeArrayReg, RetypeRefinement, Sroa,
+    SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject, blocks_in,
+    check_propagation, has_unknown, propagate_port_constants, registers_of, tops_in, word_ids_of,
 };
 use sc_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use schemars::JsonSchema;
@@ -386,7 +386,7 @@ impl Command<Ctx> for LowerCmd {
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["lower", "commit"])
-        .with_optional_phases(&["memory_map", "sroa", "ff_extract", "expand_array_get", "expand_shiftx", "csa_merge", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "inline_plan", "inline_build", "inline_verify", "scans"])
+        .with_optional_phases(&["memory_map", "retype_array_reg", "sroa", "ff_extract", "expand_array_get", "expand_shiftx", "csa_merge", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "inline_plan", "inline_build", "inline_verify", "scans"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -442,9 +442,13 @@ impl Command<Ctx> for LowerCmd {
         // skipped when the Word IR holds no `memory`, `sroa` is skipped when the Word IR
         // holds no value of array type, `expand_array_get` when it holds no `array_get`), and the
         // records of the expansion go to the extension with the Bit IR.
-        let plan = ctx
+        let mut plan = ctx
             .env
             .pipeline_plan_or(crate::pipelines::LOWER.default_plan());
+        // A pass with a switch (`synth.word.*`) is in the default list only while its knob is on.
+        if !WordPassKnobs::from_values(&ctx.env.knobs)?.retype_array_reg {
+            plan.passes.retain(|p| p.name != RetypeArrayReg::META.name);
+        }
         let mut records: Vec<UndefRecord> = Vec::new();
         let mut expanded: Option<WordIr> = None;
         if plan.has(MemoryMap::META.name) {
@@ -467,6 +471,18 @@ impl Command<Ctx> for LowerCmd {
                     "synth.memory_map.row_check.undecided",
                     f64::from(check.take_undecided()),
                 );
+                expanded = Some(subject.ir);
+            }
+        }
+        if plan.has(RetypeArrayReg::META.name) {
+            let mut retype = RetypeArrayReg::default();
+            let mut subject = WordSubject {
+                ir: expanded.as_ref().unwrap_or(word).clone(),
+                regions: design.dp_regions.clone(),
+                onehot_conflicts: 0,
+            };
+            let ran = run_pass(&mut ctx.env, &mut retype, &mut subject, &RetypeRefinement)?;
+            if !ran.skipped {
                 expanded = Some(subject.ir);
             }
         }
