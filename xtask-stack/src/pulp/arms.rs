@@ -15,9 +15,10 @@
 //! - The deciding metric of a design is the worst slack when either arm misses the target, else
 //!   power, and when power is within its band, area. The design is worse when the candidate is
 //!   outside the band on its deciding metric in the wrong direction.
-//! - The candidate wins when no design is worse and the summed normalised gain of the worst slack
-//!   exceeds the summed normalised band. The sums run over the designs where either arm misses
-//!   the target: a design that both arms meet has no worst slack to gain.
+//! - The candidate wins when no design is worse, every design has a result and either the summed
+//!   normalised gain of the worst slack exceeds the summed normalised band (the sums run over
+//!   the designs where either arm misses the target), or, when no design misses in either arm,
+//!   at least one design is better beyond its band on its deciding metric (power, then area).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -247,10 +248,18 @@ pub(crate) fn verdict(lines: &[Line], missing: &[String]) -> Verdict {
             }
         }
     }
+    // When some design misses in either arm the worst slack decides; when none does, one design
+    // better beyond its band on power (then area) is the win.
+    let any_miss = lines.iter().any(|l| l.base.misses() || l.cand.misses());
+    let won = if any_miss {
+        gain > band_sum + 1e-12
+    } else {
+        lines.iter().any(|l| l.stand == Stand::Better)
+    };
     Verdict {
         gain,
         band: band_sum,
-        accept: failures.is_empty() && gain > band_sum + 1e-12,
+        accept: failures.is_empty() && won,
         failures,
     }
 }
@@ -558,6 +567,28 @@ mod tests {
         let v = verdict(&good, &["x at 1 ps: candidate: no row".to_owned()]);
         assert!(!v.accept);
         assert_eq!(v.failures, ["x at 1 ps: candidate: no row"]);
+    }
+
+    #[test]
+    fn when_every_design_meets_a_power_or_area_gain_beyond_the_band_wins() {
+        let met = |p: f64, a: f64| line(pt(0.0, 1.0, 1000.0), pt(0.0, p, a), FLOORS);
+        // Power 5 % lower on one design, the other tied: accepted.
+        let v = verdict(&[met(0.95, 1000.0), met(1.0, 1000.0)], &[]);
+        assert!(v.accept, "{v:?}");
+        // Area alone, power within its band.
+        assert!(verdict(&[met(1.0, 950.0)], &[]).accept);
+        // Everything tied: no win.
+        assert!(!verdict(&[met(1.0, 1000.0)], &[]).accept);
+        // A gain on one design and a loss on another: rejected.
+        assert!(!verdict(&[met(0.95, 1000.0), met(1.05, 1000.0)], &[]).accept);
+        // A missing result rejects.
+        assert!(
+            !verdict(
+                &[met(0.95, 1000.0)],
+                &["x at 1 ps: candidate: no row".to_owned()]
+            )
+            .accept
+        );
     }
 
     #[test]
