@@ -12,7 +12,7 @@ import { math } from "./src/plugins/math.ts";
 import { guideSidebar } from "./src/lib/guide-tree.ts";
 
 export default defineConfig({
-  site: "https://siliconcraft.doc.zaruba.email",
+  site: "https://docs.craft-eda.org",
   redirects: {
     "/": "/overview/",
     "/guide/querying-the-design/": "/guide/working/querying-the-design/",
