@@ -130,3 +130,82 @@ fn last_detailed_row_is_the_output(access_points: bool) {
     assert_eq!(last[9], out["vias"].as_f64().unwrap(), "{out}");
     assert_eq!(stops[0], out["stop"]["rule"].as_str().unwrap());
 }
+
+/// The design after `route.global`, with the access points of row 0 fixed (so the repair runs
+/// after row 0) and `iterations` given when it is `Some`.
+fn globally_routed(reg: &sc_app::Registry, iterations: Option<i64>) -> sc_kernel::Ctx {
+    let mut ctx = placed();
+    ctx.env.knobs.insert(
+        "route.detailed.access_points".to_owned(),
+        sc_api::knob::KnobValue::Bool(false),
+    );
+    if let Some(n) = iterations {
+        ctx.env.knobs.insert(
+            "route.detailed.iterations".to_owned(),
+            sc_api::knob::KnobValue::Int(n),
+        );
+        ctx.env.knobs.mark_given("route.detailed.iterations");
+    }
+    let _ = run(
+        reg,
+        "route.global",
+        &mut ctx,
+        json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
+    )
+    .unwrap();
+    let _ = ctx.env.events.take_sorted();
+    ctx
+}
+
+#[test]
+fn a_cancel_after_row_0_stores_and_reports_the_state_of_a_run_that_ends_at_row_0() {
+    let reg = standard();
+    // The run whose last row is row 0.
+    let mut limit = globally_routed(&reg, Some(0));
+    let (at_limit, _) = run_with(&reg, &mut limit, "route.detailed", json!({}));
+    // The whole table, cancelled when the row of iteration 0 arrives.
+    let mut ctx = globally_routed(&reg, None);
+    let log = Arc::new(StreamLog::default());
+    ctx.env.live = live_to(&reg, "s", "route.detailed", &log);
+    log.cancel_on_first_row(ctx.env.job.clone());
+    let out = {
+        let _s = ctx.env.live.step_span().entered();
+        run(&reg, "route.detailed", &mut ctx, json!({})).unwrap()
+    };
+    // The job of the step is the cancelled one again, so the session ends the run after it.
+    assert!(ctx.env.job.is_cancelled());
+    assert_eq!(out["stop"]["rule"], "cancelled", "{out}");
+    assert_eq!(out["stop"]["iteration"], 0, "{out}");
+    for f in ["violations", "wires", "vias", "wire_dbu", "opens"] {
+        assert_eq!(out[f], at_limit[f], "{f}: {out} {at_limit}");
+    }
+    let (rows, stops, _) = loop_of(&log, route_detailed_iter().name);
+    assert_eq!(stops, ["cancelled"]);
+    assert_eq!(
+        rows.last().unwrap().1[1],
+        out["violations"].as_f64().unwrap()
+    );
+    let (diags, metrics) = ctx.env.events.take_sorted();
+    let warned: Vec<&sc_api::diag::Diagnostic> = diags
+        .iter()
+        .map(|d| &d.2)
+        .filter(|d| d.code().as_str() == "RTE0051")
+        .collect();
+    assert_eq!(warned.len(), 1, "{diags:?}");
+    assert_eq!(warned[0].severity(), sc_api::diag::Severity::Warning);
+    let kept = at_limit["violations_per_pass"]["1"].as_u64().unwrap();
+    assert_eq!(
+        warned[0].message,
+        format!(
+            "detailed route stopped at iteration 0 by a cancel; the best state (iteration 0, {kept} violations) is kept"
+        )
+    );
+    // The stop of the limit is not raised for a cancel, and the step does not fail.
+    assert!(diags.iter().all(|d| d.2.code().as_str() != "RTE0041"));
+    assert!(diags.iter().all(|d| d.2.code().as_str() != "KRN0003"));
+    // The metrics of the end are written as at the limit.
+    assert!(
+        metrics.iter().any(|m| m.name == "route.detailed.violations"
+            && Some(m.value) == out["violations"].as_f64())
+    );
+}

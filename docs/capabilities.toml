@@ -1601,7 +1601,7 @@ need = "DRC-clean routed shapes"
 reference = "drt"
 status = "in-progress"
 issues = [84, 1252]
-note = "`route.detailed` routes clips of GCells in parallel with rip-up and reroute from the pin access points, following the reference router. The repair holds the shape store of the rule checker, edited in place, and builds the local engine of a clip or check window inside its task; it holds no engine of every shape."
+note = "`route.detailed` routes clips of GCells in parallel with rip-up and reroute from the pin access points, following the reference router. The repair holds the shape store of the rule checker, edited in place, and builds the local engine of a clip or check window inside its task; it holds no engine of every shape. A cancel (SIGINT or SIGTERM of `sc run`) after the first iteration stops the repair at its next check and stores and reports its best state, as the last row does, and the run ends there as cancelled."
 
 [[capability]]
 guide = "routing/detailed-routing#pin-access"

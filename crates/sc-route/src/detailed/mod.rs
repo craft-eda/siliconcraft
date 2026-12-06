@@ -396,9 +396,13 @@ pub(crate) fn kit_of<'a>(
 /// of the polygons around it, built in its task from the shape store; no engine of every shape is
 /// built, the repair edits the store.
 ///
+/// A cancel of `job` after the first iteration of the repair ended returns the best state of the
+/// iterations that ended, with the stop [`repair::RepairStop::Cancelled`]; what follows the
+/// repair here checks no job.
+///
 /// # Errors
-/// `KRN0003` when `job` is cancelled, `RTE0020` or `RTE0021` for a library without what the search
-/// needs.
+/// `KRN0003` when `job` is cancelled before the first iteration of the repair ended, `RTE0020` or
+/// `RTE0021` for a library without what the search needs.
 pub fn route(
     input: &DetailedInput,
     store: Store,

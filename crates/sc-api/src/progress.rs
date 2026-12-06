@@ -655,8 +655,13 @@ const ROUTE_DETAILED_ITER: Kind = Kind {
             class: StopClass::GaveUp,
         },
         Stop {
+            code: "cancelled",
+            text: "cancelled; the best state of the iterations that ended is kept",
+            class: StopClass::GaveUp,
+        },
+        Stop {
             code: "failed",
-            text: "the run failed or was cancelled",
+            text: "the run failed or was cancelled before its first iteration ended",
             class: StopClass::Failed,
         },
     ],

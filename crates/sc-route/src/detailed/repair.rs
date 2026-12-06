@@ -44,7 +44,11 @@
 //!    violations.
 //!
 //! **Stop.** No violation left, or the last row of the table (`iterations`, at most row 64). The
-//! state with the fewest violations is kept and restored at the end.
+//! state with the fewest violations is kept and restored at the end. A cancel of the job stops
+//! the repair at its next check (before each clip, plan, claim and check window of a colour):
+//! the iteration it stops is dropped and the end is that of the last row, with the state of the
+//! fewest violations of the iterations that ended (`RepairStop::Cancelled`). A cancel before the
+//! first iteration ended has no state to keep and stays `KRN0003`.
 //!
 //! **Costs.** The search of a clip has the cost form of the reference: a step costs its length
 //! times one plus the multiples of the row for the flags it meets, `drc_cost` for the metal of
@@ -201,6 +205,9 @@ pub enum RepairStop {
     /// The last row of the table that runs (`iterations`) is done.
     #[default]
     Iterations,
+    /// The job was cancelled after the first iteration ended: the iteration it stopped is
+    /// dropped and the best state of the iterations that ended is kept.
+    Cancelled,
 }
 
 impl RepairStop {
@@ -210,6 +217,7 @@ impl RepairStop {
         match self {
             Self::Clean => "clean",
             Self::Iterations => "iterations",
+            Self::Cancelled => "cancelled",
         }
     }
 }
@@ -3673,8 +3681,12 @@ impl Repair<'_> {
     /// and the report. With `repair_access` the vias of the pins that have a set of points are in
     /// `routes` and not in `fixed`.
     ///
+    /// A cancel after the first iteration ended is no error: the report stops with
+    /// [`RepairStop::Cancelled`] and the best state is returned.
+    ///
     /// # Errors
-    /// `KRN0003` when `job` is cancelled; the errors of the engine build.
+    /// `KRN0003` when `job` is cancelled before the first iteration ended; the errors of the
+    /// engine build.
     #[allow(
         clippy::too_many_arguments,
         reason = "the inputs of the repair, its two callbacks and the saved rows"
@@ -3945,560 +3957,589 @@ impl Repair<'_> {
         report.row_ctr.resize(rows_done, Counters::default());
         let last = o.iterations.min(strategy::ROWS as u32 - 1);
         let first_k = if fresh0 { 0 } else { done + 1 };
-        for k in first_k..=last {
-            let Some(row) = strategy::row_of(k) else {
-                break;
-            };
-            #[allow(
-                clippy::disallowed_methods,
-                reason = "the wall time of an iteration goes to a metric and never to a result"
-            )]
-            let started = std::time::Instant::now();
-            let viols: &[Violation] = &cur.list;
-            let first_row = k == 0;
-            if viols.is_empty() && !first_row {
-                report.stop = RepairStop::Clean;
-                break;
-            }
-            // The clips without a marker run in the first row only.
-            let every = k == 0;
-            // The markers: the violations now, read again at the start of each colour.
-            let flow = flow_state.next(viols.len(), row);
-            let size = growth.size(row);
-            let row_owned = Row { size, ..*row };
-            let row = &row_owned;
-            let small = matches!(flow, Flow::Guides | Flow::Stubborn);
-            let markers = MarkerIndex::new(
-                kit,
-                &sc_kernel::map_range(viols.len(), |i| (viols[i].layer, viols[i].rect)),
-            );
-            let (mut wins, ids, rows, colours) = match flow {
-                Flow::Skip => (Vec::new(), Vec::new(), Vec::new(), 0),
-                Flow::Optimization => {
-                    growth.start();
-                    let wins =
-                        phases.serial("clips", || clip_windows(kit, row, viols, &markers, every));
-                    let colours = wins.iter().map(|w| w.colour + 1).max().unwrap_or(0);
-                    let n = wins.len();
-                    (wins, (0..n).collect(), vec![*row; n], colours)
+        // The counters of the iterations that ended: a cancel takes back what the iteration it
+        // stopped had merged.
+        let mut search_done = report.search.clone();
+        // The rows run in a closure so that a cancel (`KRN0003` from any check of the job inside
+        // an iteration) leaves the loop at once and the state of the last iteration that ended
+        // is still at hand. Every check of the job is a safe point: the best state is a copy of
+        // its own (`take_best`) that only the serial end of an iteration writes, so what a
+        // stopped iteration left in the store is never read.
+        let rows_run = (|| -> Result<(), Diagnostic> {
+            for k in first_k..=last {
+                search_done.clone_from(&report.search);
+                let Some(row) = strategy::row_of(k) else {
+                    break;
+                };
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "the wall time of an iteration goes to a metric and never to a result"
+                )]
+                let started = std::time::Instant::now();
+                let viols: &[Violation] = &cur.list;
+                let first_row = k == 0;
+                if viols.is_empty() && !first_row {
+                    report.stop = RepairStop::Clean;
+                    break;
                 }
-                Flow::Guides | Flow::Stubborn => phases.serial("clips", || {
-                    small_flow_windows(
-                        kit,
-                        input,
-                        self.guides,
-                        &store,
-                        row,
-                        flow,
-                        viols,
-                        &markers,
-                        &index_of,
-                    )
-                }),
-            };
-            let (clip_map, row0_members, ta_metal) = if first_row {
-                let m = initdr::ClipMap::new(&wins);
-                let mem = initdr::members(self.guides, &m, wins.len());
-                (m, mem, Some(initdr::TaMetal::new(kit, self.ta)))
-            } else {
-                (initdr::ClipMap::new(&[]), Vec::new(), None)
-            };
-            let mut changed_by_flow = false;
-            let (mut busy_it, mut pops_it) = (0u64, 0u64);
-            let mut row_ctr = Counters::default();
-            let mut stat = RepairIter {
-                windows: wins.len() as u64,
-                colours: u64::from(colours),
-                mode: Some(row.mode),
-                flow: flow.name(),
-                ..RepairIter::default()
-            };
-            job.charge(wins.len() as u64)?;
-            let mut dirty: Vec<Rect> = Vec::new();
-            let mut of_colour: Vec<Vec<u32>> = vec![Vec::new(); colours as usize];
-            for (w, win) in wins.iter().enumerate() {
-                of_colour[win.colour as usize].push(w as u32);
-            }
-            for mine in of_colour {
-                if mine.is_empty() {
-                    continue;
-                }
-                // The markers of the clips of a colour are the violations as the colours before
-                // it left them (the reference reads the markers of a worker when the worker
-                // starts, after the batches before it were written back).
-                let viols: Vec<Violation> = cur.list.clone();
+                // The clips without a marker run in the first row only.
+                let every = k == 0;
+                // The markers: the violations now, read again at the start of each colour.
+                let flow = flow_state.next(viols.len(), row);
+                let size = growth.size(row);
+                let row_owned = Row { size, ..*row };
+                let row = &row_owned;
+                let small = matches!(flow, Flow::Guides | Flow::Stubborn);
                 let markers = MarkerIndex::new(
                     kit,
                     &sc_kernel::map_range(viols.len(), |i| (viols[i].layer, viols[i].rect)),
                 );
-                for &w in &mine {
-                    let win = &mut wins[w as usize];
-                    win.viols = markers
-                        .of(nx, win.lo, win.hi)
-                        .into_iter()
-                        .filter(|&m| touches(win.rect, viols[m as usize].rect))
-                        .collect();
-                }
-                let pins = Pins {
-                    base: input,
-                    sets: self.sets,
-                    cur: &cur_terms,
-                    on,
-                };
-                // The nets with metal in each window, and the one window that takes each: a net
-                // is ripped in one window of a colour, because two windows would each count on
-                // the kept metal that the other one lost to join its terminals.
-                let wanted: Vec<Vec<Wanted>> = if first_row {
-                    // Row 0 has no metal to find the members by; `initdr` gives them.
-                    vec![Vec::new(); mine.len()]
-                } else {
-                    let e: &Store = engine;
-                    let st: &[NetGeom] = &store;
-                    phases.map("claim", &mine, |_, &w| {
-                        job.check()?;
-                        let w = &wins[w as usize];
-                        // Only a net that has a plan here can claim: `ripped_of` also names the
-                        // owners of violations that have no metal in the clip.
-                        let mut v = ripped_of(kit, e, w, &viols, &index_of, row.mode);
-                        v.retain(|x| meets(&st[x.0 as usize], w.rect));
-                        Ok(v)
-                    })?
-                };
-                if flow == Flow::Optimization && flows::CONGESTION_ITERATIONS.contains(&k) {
-                    // A clip is congested when the nets that cross both of its edges take a
-                    // share of the tracks of a layer.
-                    let (st, want): (&[NetGeom], &[Vec<Wanted>]) = (&store, &wanted);
-                    let below = routing_below(kit);
-                    let flags = phases.map("congest", &mine, |i, &w| {
-                        let rect = wins[w as usize].rect;
-                        let mut c = Vec::new();
-                        for x in &want[i] {
-                            crossings_of(kit, &st[x.0 as usize], x.0, rect, &mut c);
-                        }
-                        Ok(flows::congested(&c, &tracks_in(kit, rect), below))
-                    })?;
-                    for f in flags {
-                        growth.note(f);
+                let (mut wins, ids, rows, colours) = match flow {
+                    Flow::Skip => (Vec::new(), Vec::new(), Vec::new(), 0),
+                    Flow::Optimization => {
+                        growth.start();
+                        let wins = phases
+                            .serial("clips", || clip_windows(kit, row, viols, &markers, every));
+                        let colours = wins.iter().map(|w| w.colour + 1).max().unwrap_or(0);
+                        let n = wins.len();
+                        (wins, (0..n).collect(), vec![*row; n], colours)
                     }
+                    Flow::Guides | Flow::Stubborn => phases.serial("clips", || {
+                        small_flow_windows(
+                            kit,
+                            input,
+                            self.guides,
+                            &store,
+                            row,
+                            flow,
+                            viols,
+                            &markers,
+                            &index_of,
+                        )
+                    }),
+                };
+                let (clip_map, row0_members, ta_metal) = if first_row {
+                    let m = initdr::ClipMap::new(&wins);
+                    let mem = initdr::members(self.guides, &m, wins.len());
+                    (m, mem, Some(initdr::TaMetal::new(kit, self.ta)))
+                } else {
+                    (initdr::ClipMap::new(&[]), Vec::new(), None)
+                };
+                let mut changed_by_flow = false;
+                let (mut busy_it, mut pops_it) = (0u64, 0u64);
+                let mut row_ctr = Counters::default();
+                let mut stat = RepairIter {
+                    windows: wins.len() as u64,
+                    colours: u64::from(colours),
+                    mode: Some(row.mode),
+                    flow: flow.name(),
+                    ..RepairIter::default()
+                };
+                job.charge(wins.len() as u64)?;
+                let mut dirty: Vec<Rect> = Vec::new();
+                let mut of_colour: Vec<Vec<u32>> = vec![Vec::new(); colours as usize];
+                for (w, win) in wins.iter().enumerate() {
+                    of_colour[win.colour as usize].push(w as u32);
                 }
-                // The wires that a clip of the colour meets only in part are cut at the edges of the
-                // clips, so that every wire is inside or outside each clip: the sub-nets of two
-                // clips of one colour then never share a wire.
-                if !first_row {
-                    let mut nets: Vec<u32> = wanted.iter().flatten().map(|x| x.0).collect();
-                    nets.sort_unstable();
-                    nets.dedup();
-                    let cut: Vec<Rect> = mine.iter().map(|&w| wins[w as usize].rect).collect();
-                    phases.serial("cut", || {
-                        cut_wires(kit, input, engine, &mut store, &nets, &cut);
+                for mine in of_colour {
+                    if mine.is_empty() {
+                        continue;
+                    }
+                    // The markers of the clips of a colour are the violations as the colours before
+                    // it left them (the reference reads the markers of a worker when the worker
+                    // starts, after the batches before it were written back).
+                    let viols: Vec<Violation> = cur.list.clone();
+                    let markers = MarkerIndex::new(
+                        kit,
+                        &sc_kernel::map_range(viols.len(), |i| (viols[i].layer, viols[i].rect)),
+                    );
+                    for &w in &mine {
+                        let win = &mut wins[w as usize];
+                        win.viols = markers
+                            .of(nx, win.lo, win.hi)
+                            .into_iter()
+                            .filter(|&m| touches(win.rect, viols[m as usize].rect))
+                            .collect();
+                    }
+                    let pins = Pins {
+                        base: input,
+                        sets: self.sets,
+                        cur: &cur_terms,
+                        on,
+                    };
+                    // The nets with metal in each window, and the one window that takes each: a net
+                    // is ripped in one window of a colour, because two windows would each count on
+                    // the kept metal that the other one lost to join its terminals.
+                    let wanted: Vec<Vec<Wanted>> = if first_row {
+                        // Row 0 has no metal to find the members by; `initdr` gives them.
+                        vec![Vec::new(); mine.len()]
+                    } else {
+                        let e: &Store = engine;
+                        let st: &[NetGeom] = &store;
+                        phases.map("claim", &mine, |_, &w| {
+                            job.check()?;
+                            let w = &wins[w as usize];
+                            // Only a net that has a plan here can claim: `ripped_of` also names the
+                            // owners of violations that have no metal in the clip.
+                            let mut v = ripped_of(kit, e, w, &viols, &index_of, row.mode);
+                            v.retain(|x| meets(&st[x.0 as usize], w.rect));
+                            Ok(v)
+                        })?
+                    };
+                    if flow == Flow::Optimization && flows::CONGESTION_ITERATIONS.contains(&k) {
+                        // A clip is congested when the nets that cross both of its edges take a
+                        // share of the tracks of a layer.
+                        let (st, want): (&[NetGeom], &[Vec<Wanted>]) = (&store, &wanted);
+                        let below = routing_below(kit);
+                        let flags = phases.map("congest", &mine, |i, &w| {
+                            let rect = wins[w as usize].rect;
+                            let mut c = Vec::new();
+                            for x in &want[i] {
+                                crossings_of(kit, &st[x.0 as usize], x.0, rect, &mut c);
+                            }
+                            Ok(flows::congested(&c, &tracks_in(kit, rect), below))
+                        })?;
+                        for f in flags {
+                            growth.note(f);
+                        }
+                    }
+                    // The wires that a clip of the colour meets only in part are cut at the edges of the
+                    // clips, so that every wire is inside or outside each clip: the sub-nets of two
+                    // clips of one colour then never share a wire.
+                    if !first_row {
+                        let mut nets: Vec<u32> = wanted.iter().flatten().map(|x| x.0).collect();
+                        nets.sort_unstable();
+                        nets.dedup();
+                        let cut: Vec<Rect> = mine.iter().map(|&w| wins[w as usize].rect).collect();
+                        phases.serial("cut", || {
+                            cut_wires(kit, input, engine, &mut store, &nets, &cut);
+                        });
+                    }
+                    // The plans of the nets with metal in the clips, in parallel.
+                    let mut plans: Vec<Vec<RipPlan>> = if first_row {
+                        let st: &[NetGeom] = &store;
+                        let mem = &row0_members;
+                        let metal = ta_metal.as_ref();
+                        phases.map("rip", &mine, |_, &w| {
+                            job.check()?;
+                            let win = &wins[w as usize];
+                            let edge = metal.map_or_else(Vec::new, |m| m.edge_points(kit, win));
+                            Ok(mem[w as usize]
+                                .iter()
+                                .flat_map(|&n| {
+                                    row0_plans(
+                                        kit,
+                                        input,
+                                        &pins,
+                                        self.guides,
+                                        &edge,
+                                        &st[n as usize],
+                                        n,
+                                        win,
+                                    )
+                                })
+                                .collect())
+                        })?
+                    } else {
+                        let (st, want): (&[NetGeom], &[Vec<Wanted>]) = (&store, &wanted);
+                        phases.map("rip", &mine, |i, &w| {
+                            job.check()?;
+                            let w = &wins[w as usize];
+                            let mut v: Vec<RipPlan> = want[i]
+                                .iter()
+                                .flat_map(|&(n, _, empty)| {
+                                    plans_of(kit, input, &pins, &st[n as usize], n, w.rect)
+                                        .into_iter()
+                                        .map(move |p| RipPlan {
+                                            empty,
+                                            defer: !empty || small,
+                                            ..p
+                                        })
+                                })
+                                .collect();
+                            let hp = |p: &RipPlan| {
+                                let xs = p.terms.iter().map(|t| t.1.x);
+                                let ys = p.terms.iter().map(|t| t.1.y);
+                                let span = |it: &mut dyn Iterator<Item = i32>| {
+                                    let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+                                    for x in it {
+                                        lo = lo.min(x);
+                                        hi = hi.max(x);
+                                    }
+                                    if lo > hi {
+                                        0
+                                    } else {
+                                        i64::from(hi) - i64::from(lo)
+                                    }
+                                };
+                                span(&mut xs.into_iter()) + span(&mut ys.into_iter())
+                            };
+                            // As in the first pass: what only passes through first, then small
+                            // nets first.
+                            v.sort_by_key(|p| {
+                                (p.terms.iter().any(|t| t.2.is_some()), hp(p), p.net)
+                            });
+                            Ok(v)
+                        })?
+                    };
+                    // The rip-up: one edit for the colour, the windows in order. A net that keeps
+                    // its metal is not ripped until a route of it is written back.
+                    let rects: Vec<Rect> = mine.iter().map(|&w| wins[w as usize].rect).collect();
+                    phases.serial("edit", || {
+                        rip_edit(
+                            kit,
+                            input,
+                            engine,
+                            &mut store,
+                            (&mut wire_dbu, &mut n_vias),
+                            (&mut changed, &mut dirty),
+                            &mut plans,
+                            &rects,
+                            &|_, _, p| !p.defer,
+                        );
                     });
-                }
-                // The plans of the nets with metal in the clips, in parallel.
-                let mut plans: Vec<Vec<RipPlan>> = if first_row {
-                    let st: &[NetGeom] = &store;
-                    let mem = &row0_members;
-                    let metal = ta_metal.as_ref();
-                    phases.map("rip", &mine, |_, &w| {
-                        job.check()?;
-                        let win = &wins[w as usize];
-                        let edge = metal.map_or_else(Vec::new, |m| m.edge_points(kit, win));
-                        Ok(mem[w as usize]
-                            .iter()
-                            .flat_map(|&n| {
-                                row0_plans(
+                    // The routes, in parallel.
+                    let outs: Vec<Window> = {
+                        let e: &Store = engine;
+                        let pl = &plans;
+                        // The costly windows (by the terminals of their plans) start first, so no
+                        // large one is left for the end; the results go back to their slots.
+                        let idx: Vec<usize> = (0..mine.len()).collect();
+                        // A clip routes every net of its queue among the metal of all the others, so
+                        // its work grows with the nets times their terminals; the search window is
+                        // sized by its terminals.
+                        let cost = |i: usize| {
+                            let t = pl[i].iter().map(|p| p.terms.len()).sum::<usize>();
+                            t * pl[i].len().max(1)
+                        };
+                        // One shared queue in the order of falling cost (`map_costed`), not a split
+                        // of the sorted list: the leaf of a split that holds the costliest clips
+                        // would run them one after the other on one thread.
+                        let got = phases.map_costed(
+                            "repair",
+                            &idx,
+                            |k| cost(idx[k]) as u64,
+                            |_, &i| {
+                                job.check()?;
+                                let w = &wins[mine[i] as usize];
+                                let wr = &rows[mine[i] as usize];
+                                Ok(route_plans(
                                     kit,
                                     input,
                                     &pins,
                                     self.guides,
-                                    &edge,
-                                    &st[n as usize],
-                                    n,
-                                    win,
+                                    prices_of(o, wr),
+                                    e,
+                                    w,
+                                    &pl[i],
+                                    wr,
+                                    every,
+                                    ta_metal.as_ref().map(|metal| initdr::Row0 {
+                                        metal,
+                                        map: &clip_map,
+                                        me: mine[i] as usize,
+                                    }),
+                                ))
+                            },
+                        )?;
+                        let mut slots: Vec<Option<Window>> =
+                            (0..mine.len()).map(|_| None).collect();
+                        for (&i, r) in idx.iter().zip(got) {
+                            slots[i] = Some(r);
+                        }
+                        slots.into_iter().flatten().collect()
+                    };
+                    let mut outs = outs;
+                    if small {
+                        // Per worker the clip with the fewest violations at its end is the one that
+                        // is written back (when it is no worse than at its start); the others were
+                        // tries.
+                        let ran: Vec<usize> =
+                            (0..mine.len()).filter(|&i| outs[i].5.init > 0).collect();
+                        let results: Vec<(usize, usize)> = ran
+                            .iter()
+                            .map(|&i| (ids[mine[i] as usize], outs[i].5.after))
+                            .collect();
+                        let keep: Vec<usize> = flows::best_per_id(&results)
+                            .into_iter()
+                            .map(|(_, r)| ran[r])
+                            .collect();
+                        for (i, out) in outs.iter_mut().enumerate() {
+                            if keep.contains(&i) {
+                                changed_by_flow |= !out.2 && out.5.after != out.5.init;
+                            } else {
+                                out.0 = vec![None; out.0.len()];
+                                out.2 = false;
+                            }
+                        }
+                    }
+                    // The members that kept their metal and were routed again lose the old one now.
+                    phases.serial("edit", || {
+                        rip_edit(
+                            kit,
+                            input,
+                            engine,
+                            &mut store,
+                            (&mut wire_dbu, &mut n_vias),
+                            (&mut changed, &mut dirty),
+                            &mut plans,
+                            &rects,
+                            &|wi, k, p| p.defer && outs[wi].0[k].is_some(),
+                        );
+                    });
+                    // The new metal: one edit for the colour, the windows in order.
+                    phases.serial("edit", || {
+                        let per_window = EDIT_PER_WINDOW.load(Ordering::Relaxed);
+                        let mut new_ids: Vec<u32> = Vec::new();
+                        let mut add: Vec<Shape> = Vec::new();
+                        let mut what: Vec<Landed> = Vec::new();
+                        for (wi, (ps, (routed, _, kept, failed, most, clip))) in
+                            plans.iter().zip(&outs).enumerate()
+                        {
+                            if let Some(c) = &clip.ctr {
+                                busy_it += c.busy_ns;
+                                pops_it += c.pops;
+                                let mut c = (**c).clone();
+                                if *kept {
+                                    let r = wins[mine[wi] as usize].rect;
+                                    let key = (r.lo.x, r.lo.y, r.hi.x, r.hi.y);
+                                    if refused_seen.insert(key, clip.sig) == Some(clip.sig) {
+                                        c.refused_same = 1;
+                                        c.refused_same_busy_ns = c.busy_ns;
+                                    }
+                                }
+                                report.search.merge(&c);
+                                row_ctr.merge(&c);
+                            }
+                            if !ps.is_empty() {
+                                stat.clips_run += 1;
+                            }
+                            if *kept {
+                                stat.refused += 1;
+                                stat.refused_work += clip.searched;
+                            }
+                            stat.failed_searches += failed;
+                            stat.most_tries = stat.most_tries.max(*most);
+                            for (p, r) in ps.iter().zip(routed) {
+                                if p.terms.is_empty()
+                                    && p.inside.is_empty()
+                                    && p.inside_vias.is_empty()
+                                {
+                                    continue;
+                                }
+                                if p.defer && r.is_none() {
+                                    // It kept its metal in the engine and nothing named it.
+                                    continue;
+                                }
+                                stat.ripped += 1;
+                                let (wires, vias, at) = if let Some((w, v, a)) = r {
+                                    (w.clone(), v.clone(), a.clone())
+                                } else {
+                                    (p.inside.clone(), p.inside_vias.clone(), p.access.clone())
+                                };
+                                let id = input.nets[p.net as usize].id;
+                                for w in &wires {
+                                    add.push(wire_shape(kit, w, id));
+                                }
+                                for v in &vias {
+                                    via_shapes(input, v, id, &mut add);
+                                }
+                                what.push((p.net, wires, vias, at));
+                            }
+                            if per_window {
+                                let (ids, d) = engine.edit_rects(&[], &add);
+                                new_ids.extend(ids);
+                                dirty.extend(d);
+                                add.clear();
+                            }
+                        }
+                        // One edit for the colour, the new shapes numbered in window order.
+                        let (ids, d) = engine.edit_rects(&[], &add);
+                        new_ids.extend(ids);
+                        dirty.extend(d);
+                        let mut it = new_ids.into_iter();
+                        for (net, wires, vias, at) in what {
+                            // The pins that went to another point.
+                            for (pin, t) in at {
+                                let now =
+                                    terminals_now(&cur_terms, input, net as usize)[pin as usize];
+                                if now != t {
+                                    if cur_terms[net as usize].is_empty() {
+                                        cur_terms[net as usize]
+                                            .clone_from(&input.nets[net as usize].terminals);
+                                    }
+                                    cur_terms[net as usize][pin as usize] = t;
+                                    stat.moved += 1;
+                                }
+                            }
+                            let g = &mut store[net as usize];
+                            for w in wires {
+                                if let Some(s) = it.next() {
+                                    wire_dbu.touch(net);
+                                    g.wires.push((w, s));
+                                }
+                            }
+                            for v in vias {
+                                let n = input.vias[v.via as usize].pieces.len();
+                                let first = it.next();
+                                for _ in 1..n {
+                                    it.next();
+                                }
+                                if let Some(s) = first {
+                                    n_vias.add(&v);
+                                    g.vias.push((v, s));
+                                }
+                            }
+                        }
+                    });
+                    // The removed shapes and polygons stay in the engine until it is built again: once
+                    // they are as many as the live ones, build it from the live shapes and renumber.
+                    if engine.wants_rebuild() {
+                        let map = phases.serial("rebuild", || engine.rebuild())?;
+                        for g in &mut store {
+                            for w in &mut g.wires {
+                                w.1 = map[w.1 as usize];
+                            }
+                            for v in &mut g.vias {
+                                v.1 = map[v.1 as usize];
+                            }
+                        }
+                    }
+                    // The regions whose shapes changed, checked again.
+                    let reach = halo + 2;
+                    let again: Vec<u32> = tile_index.touched(&tiles, &dirty, reach);
+                    dirty.clear();
+                    let fresh = {
+                        let e: &Store = engine;
+                        phases.map("check", &again, |_, &t| {
+                            job.check()?;
+                            Ok(e.check_window(tiles[t as usize])?.violations)
+                        })?
+                    };
+                    // Only the lists of the regions checked again change: the violation list takes
+                    // their old lists out and their new lists in.
+                    cur.replace(
+                        again.iter().flat_map(|&t| by_tile[t as usize].iter()),
+                        fresh.iter().flatten(),
+                    );
+                    for (t, v) in again.into_iter().zip(fresh) {
+                        by_tile[t as usize] = v;
+                    }
+                }
+                changed.sort_unstable();
+                changed.dedup();
+                wire_dbu.flush(&store);
+                let mut it = count(cur.per_rule, k, wire_dbu.total(), n_vias.total());
+                it.mode = stat.mode;
+                it.flow = stat.flow;
+                if small {
+                    flow_state.set_effective(changed_by_flow);
+                }
+                it.windows = stat.windows;
+                it.colours = stat.colours;
+                it.ripped = stat.ripped;
+                it.refused_work = stat.refused_work;
+                it.failed_searches = stat.failed_searches;
+                it.clips_run = stat.clips_run;
+                it.refused = stat.refused;
+                it.most_tries = stat.most_tries;
+                it.moved = stat.moved;
+                let total = it.violations;
+                send_row(env, o.iterations, &it, &wire_dbu.by);
+                report.iterations.push(it);
+                report.pops.push(pops_it);
+                report.busy_ns.push(busy_it);
+                report.row_ctr.push(row_ctr);
+                report.stop_iteration = k;
+                if let Some(it) = report.iterations.last() {
+                    on_iter(&IterDone {
+                        iter: it,
+                        row: k,
+                        wire_by: &wire_dbu.by,
+                        vias_by: &n_vias.by,
+                        clip_size: size,
+                        pops: pops_it,
+                        busy_ns: busy_it,
+                        wall_ns: u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
+                        ctr: &report.row_ctr[k as usize],
+                    });
+                }
+                if total < best.0 {
+                    best = (total, k);
+                    phases.serial("best", || {
+                        take_best(
+                            &mut changed,
+                            &store,
+                            &cur_terms,
+                            &mut best_routes,
+                            &mut best_terms,
+                        );
+                    });
+                }
+                if let Some(save) = carry.save.as_mut() {
+                    let mut by_id: Vec<(u32, u32, Saved)> = Vec::new();
+                    for (n, g) in store.iter().enumerate() {
+                        by_id.extend(g.wires.iter().map(|(w, id)| {
+                            let p = Saved::Wire((w.layer, (w.a.x, w.a.y), (w.b.x, w.b.y)));
+                            (*id, n as u32, p)
+                        }));
+                        by_id.extend(
+                            g.vias.iter().map(|(v, id)| {
+                                (*id, n as u32, Saved::Via((v.via, (v.at.x, v.at.y))))
+                            }),
+                        );
+                    }
+                    by_id.sort_unstable_by_key(|x| x.0);
+                    let terms = |l: &[Vec<Terminal>]| -> Vec<Vec<saved::T>> {
+                        l.iter()
+                            .map(|ts| ts.iter().map(saved::term_of).collect())
+                            .collect()
+                    };
+                    let carried = Carried {
+                        row: k,
+                        nets: input.nets.len() as u32,
+                        fixed: fixed_len,
+                        history: report.iterations.iter().map(|i| i.violations).collect(),
+                        tiles: tiles.iter().map(saved::rect_of).collect(),
+                        metal: by_id.into_iter().map(|x| (x.1, x.2)).collect(),
+                        terms: terms(&cur_terms),
+                        best,
+                        best_routes: best_routes
+                            .iter()
+                            .map(|r| {
+                                (
+                                    r.wires
+                                        .iter()
+                                        .map(|w| (w.layer, (w.a.x, w.a.y), (w.b.x, w.b.y)))
+                                        .collect(),
+                                    r.vias.iter().map(|v| (v.via, (v.at.x, v.at.y))).collect(),
                                 )
                             })
-                            .collect())
-                    })?
-                } else {
-                    let (st, want): (&[NetGeom], &[Vec<Wanted>]) = (&store, &wanted);
-                    phases.map("rip", &mine, |i, &w| {
-                        job.check()?;
-                        let w = &wins[w as usize];
-                        let mut v: Vec<RipPlan> = want[i]
-                            .iter()
-                            .flat_map(|&(n, _, empty)| {
-                                plans_of(kit, input, &pins, &st[n as usize], n, w.rect)
-                                    .into_iter()
-                                    .map(move |p| RipPlan {
-                                        empty,
-                                        defer: !empty || small,
-                                        ..p
-                                    })
-                            })
-                            .collect();
-                        let hp = |p: &RipPlan| {
-                            let xs = p.terms.iter().map(|t| t.1.x);
-                            let ys = p.terms.iter().map(|t| t.1.y);
-                            let span = |it: &mut dyn Iterator<Item = i32>| {
-                                let (mut lo, mut hi) = (i32::MAX, i32::MIN);
-                                for x in it {
-                                    lo = lo.min(x);
-                                    hi = hi.max(x);
-                                }
-                                if lo > hi {
-                                    0
-                                } else {
-                                    i64::from(hi) - i64::from(lo)
-                                }
-                            };
-                            span(&mut xs.into_iter()) + span(&mut ys.into_iter())
-                        };
-                        // As in the first pass: what only passes through first, then small
-                        // nets first.
-                        v.sort_by_key(|p| (p.terms.iter().any(|t| t.2.is_some()), hp(p), p.net));
-                        Ok(v)
-                    })?
-                };
-                // The rip-up: one edit for the colour, the windows in order. A net that keeps
-                // its metal is not ripped until a route of it is written back.
-                let rects: Vec<Rect> = mine.iter().map(|&w| wins[w as usize].rect).collect();
-                phases.serial("edit", || {
-                    rip_edit(
-                        kit,
-                        input,
-                        engine,
-                        &mut store,
-                        (&mut wire_dbu, &mut n_vias),
-                        (&mut changed, &mut dirty),
-                        &mut plans,
-                        &rects,
-                        &|_, _, p| !p.defer,
-                    );
-                });
-                // The routes, in parallel.
-                let outs: Vec<Window> = {
-                    let e: &Store = engine;
-                    let pl = &plans;
-                    // The costly windows (by the terminals of their plans) start first, so no
-                    // large one is left for the end; the results go back to their slots.
-                    let idx: Vec<usize> = (0..mine.len()).collect();
-                    // A clip routes every net of its queue among the metal of all the others, so
-                    // its work grows with the nets times their terminals; the search window is
-                    // sized by its terminals.
-                    let cost = |i: usize| {
-                        let t = pl[i].iter().map(|p| p.terms.len()).sum::<usize>();
-                        t * pl[i].len().max(1)
+                            .collect(),
+                        best_terms: terms(&best_terms),
+                        changed: changed.clone(),
+                        refused: refused_seen.iter().map(|(k, v)| (*k, *v)).collect(),
+                        flow: flow_state.parts(),
+                        growth: growth.parts(),
                     };
-                    // One shared queue in the order of falling cost (`map_costed`), not a split
-                    // of the sorted list: the leaf of a split that holds the costliest clips
-                    // would run them one after the other on one thread.
-                    let got = phases.map_costed(
-                        "repair",
-                        &idx,
-                        |k| cost(idx[k]) as u64,
-                        |_, &i| {
-                            job.check()?;
-                            let w = &wins[mine[i] as usize];
-                            let wr = &rows[mine[i] as usize];
-                            Ok(route_plans(
-                                kit,
-                                input,
-                                &pins,
-                                self.guides,
-                                prices_of(o, wr),
-                                e,
-                                w,
-                                &pl[i],
-                                wr,
-                                every,
-                                ta_metal.as_ref().map(|metal| initdr::Row0 {
-                                    metal,
-                                    map: &clip_map,
-                                    me: mine[i] as usize,
-                                }),
-                            ))
-                        },
-                    )?;
-                    let mut slots: Vec<Option<Window>> = (0..mine.len()).map(|_| None).collect();
-                    for (&i, r) in idx.iter().zip(got) {
-                        slots[i] = Some(r);
-                    }
-                    slots.into_iter().flatten().collect()
-                };
-                let mut outs = outs;
-                if small {
-                    // Per worker the clip with the fewest violations at its end is the one that
-                    // is written back (when it is no worse than at its start); the others were
-                    // tries.
-                    let ran: Vec<usize> = (0..mine.len()).filter(|&i| outs[i].5.init > 0).collect();
-                    let results: Vec<(usize, usize)> = ran
-                        .iter()
-                        .map(|&i| (ids[mine[i] as usize], outs[i].5.after))
-                        .collect();
-                    let keep: Vec<usize> = flows::best_per_id(&results)
-                        .into_iter()
-                        .map(|(_, r)| ran[r])
-                        .collect();
-                    for (i, out) in outs.iter_mut().enumerate() {
-                        if keep.contains(&i) {
-                            changed_by_flow |= !out.2 && out.5.after != out.5.init;
-                        } else {
-                            out.0 = vec![None; out.0.len()];
-                            out.2 = false;
-                        }
-                    }
+                    save(&carried)?;
                 }
-                // The members that kept their metal and were routed again lose the old one now.
-                phases.serial("edit", || {
-                    rip_edit(
-                        kit,
-                        input,
-                        engine,
-                        &mut store,
-                        (&mut wire_dbu, &mut n_vias),
-                        (&mut changed, &mut dirty),
-                        &mut plans,
-                        &rects,
-                        &|wi, k, p| p.defer && outs[wi].0[k].is_some(),
-                    );
-                });
-                // The new metal: one edit for the colour, the windows in order.
-                phases.serial("edit", || {
-                    let per_window = EDIT_PER_WINDOW.load(Ordering::Relaxed);
-                    let mut new_ids: Vec<u32> = Vec::new();
-                    let mut add: Vec<Shape> = Vec::new();
-                    let mut what: Vec<Landed> = Vec::new();
-                    for (wi, (ps, (routed, _, kept, failed, most, clip))) in
-                        plans.iter().zip(&outs).enumerate()
-                    {
-                        if let Some(c) = &clip.ctr {
-                            busy_it += c.busy_ns;
-                            pops_it += c.pops;
-                            let mut c = (**c).clone();
-                            if *kept {
-                                let r = wins[mine[wi] as usize].rect;
-                                let key = (r.lo.x, r.lo.y, r.hi.x, r.hi.y);
-                                if refused_seen.insert(key, clip.sig) == Some(clip.sig) {
-                                    c.refused_same = 1;
-                                    c.refused_same_busy_ns = c.busy_ns;
-                                }
-                            }
-                            report.search.merge(&c);
-                            row_ctr.merge(&c);
-                        }
-                        if !ps.is_empty() {
-                            stat.clips_run += 1;
-                        }
-                        if *kept {
-                            stat.refused += 1;
-                            stat.refused_work += clip.searched;
-                        }
-                        stat.failed_searches += failed;
-                        stat.most_tries = stat.most_tries.max(*most);
-                        for (p, r) in ps.iter().zip(routed) {
-                            if p.terms.is_empty() && p.inside.is_empty() && p.inside_vias.is_empty()
-                            {
-                                continue;
-                            }
-                            if p.defer && r.is_none() {
-                                // It kept its metal in the engine and nothing named it.
-                                continue;
-                            }
-                            stat.ripped += 1;
-                            let (wires, vias, at) = if let Some((w, v, a)) = r {
-                                (w.clone(), v.clone(), a.clone())
-                            } else {
-                                (p.inside.clone(), p.inside_vias.clone(), p.access.clone())
-                            };
-                            let id = input.nets[p.net as usize].id;
-                            for w in &wires {
-                                add.push(wire_shape(kit, w, id));
-                            }
-                            for v in &vias {
-                                via_shapes(input, v, id, &mut add);
-                            }
-                            what.push((p.net, wires, vias, at));
-                        }
-                        if per_window {
-                            let (ids, d) = engine.edit_rects(&[], &add);
-                            new_ids.extend(ids);
-                            dirty.extend(d);
-                            add.clear();
-                        }
-                    }
-                    // One edit for the colour, the new shapes numbered in window order.
-                    let (ids, d) = engine.edit_rects(&[], &add);
-                    new_ids.extend(ids);
-                    dirty.extend(d);
-                    let mut it = new_ids.into_iter();
-                    for (net, wires, vias, at) in what {
-                        // The pins that went to another point.
-                        for (pin, t) in at {
-                            let now = terminals_now(&cur_terms, input, net as usize)[pin as usize];
-                            if now != t {
-                                if cur_terms[net as usize].is_empty() {
-                                    cur_terms[net as usize]
-                                        .clone_from(&input.nets[net as usize].terminals);
-                                }
-                                cur_terms[net as usize][pin as usize] = t;
-                                stat.moved += 1;
-                            }
-                        }
-                        let g = &mut store[net as usize];
-                        for w in wires {
-                            if let Some(s) = it.next() {
-                                wire_dbu.touch(net);
-                                g.wires.push((w, s));
-                            }
-                        }
-                        for v in vias {
-                            let n = input.vias[v.via as usize].pieces.len();
-                            let first = it.next();
-                            for _ in 1..n {
-                                it.next();
-                            }
-                            if let Some(s) = first {
-                                n_vias.add(&v);
-                                g.vias.push((v, s));
-                            }
-                        }
-                    }
-                });
-                // The removed shapes and polygons stay in the engine until it is built again: once
-                // they are as many as the live ones, build it from the live shapes and renumber.
-                if engine.wants_rebuild() {
-                    let map = phases.serial("rebuild", || engine.rebuild())?;
-                    for g in &mut store {
-                        for w in &mut g.wires {
-                            w.1 = map[w.1 as usize];
-                        }
-                        for v in &mut g.vias {
-                            v.1 = map[v.1 as usize];
-                        }
-                    }
-                }
-                // The regions whose shapes changed, checked again.
-                let reach = halo + 2;
-                let again: Vec<u32> = tile_index.touched(&tiles, &dirty, reach);
-                dirty.clear();
-                let fresh = {
-                    let e: &Store = engine;
-                    phases.map("check", &again, |_, &t| {
-                        job.check()?;
-                        Ok(e.check_window(tiles[t as usize])?.violations)
-                    })?
-                };
-                // Only the lists of the regions checked again change: the violation list takes
-                // their old lists out and their new lists in.
-                cur.replace(
-                    again.iter().flat_map(|&t| by_tile[t as usize].iter()),
-                    fresh.iter().flatten(),
-                );
-                for (t, v) in again.into_iter().zip(fresh) {
-                    by_tile[t as usize] = v;
+                if total == 0 {
+                    report.stop = RepairStop::Clean;
+                    break;
                 }
             }
-            changed.sort_unstable();
-            changed.dedup();
-            wire_dbu.flush(&store);
-            let mut it = count(cur.per_rule, k, wire_dbu.total(), n_vias.total());
-            it.mode = stat.mode;
-            it.flow = stat.flow;
-            if small {
-                flow_state.set_effective(changed_by_flow);
+            Ok(())
+        })();
+        if let Err(d) = rows_run {
+            // A cancel after the first iteration ended keeps the best state, as the limit of the
+            // iterations does; before it there is no state to keep.
+            let cancel = d.code().as_str() == sc_kernel::codes::CANCELLED.as_str();
+            if !cancel || best.0 == u64::MAX {
+                return Err(d);
             }
-            it.windows = stat.windows;
-            it.colours = stat.colours;
-            it.ripped = stat.ripped;
-            it.refused_work = stat.refused_work;
-            it.failed_searches = stat.failed_searches;
-            it.clips_run = stat.clips_run;
-            it.refused = stat.refused;
-            it.most_tries = stat.most_tries;
-            it.moved = stat.moved;
-            let total = it.violations;
-            send_row(env, o.iterations, &it, &wire_dbu.by);
-            report.iterations.push(it);
-            report.pops.push(pops_it);
-            report.busy_ns.push(busy_it);
-            report.row_ctr.push(row_ctr);
-            report.stop_iteration = k;
-            if let Some(it) = report.iterations.last() {
-                on_iter(&IterDone {
-                    iter: it,
-                    row: k,
-                    wire_by: &wire_dbu.by,
-                    vias_by: &n_vias.by,
-                    clip_size: size,
-                    pops: pops_it,
-                    busy_ns: busy_it,
-                    wall_ns: u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
-                    ctr: &report.row_ctr[k as usize],
-                });
-            }
-            if total < best.0 {
-                best = (total, k);
-                phases.serial("best", || {
-                    take_best(
-                        &mut changed,
-                        &store,
-                        &cur_terms,
-                        &mut best_routes,
-                        &mut best_terms,
-                    );
-                });
-            }
-            if let Some(save) = carry.save.as_mut() {
-                let mut by_id: Vec<(u32, u32, Saved)> = Vec::new();
-                for (n, g) in store.iter().enumerate() {
-                    by_id.extend(g.wires.iter().map(|(w, id)| {
-                        let p = Saved::Wire((w.layer, (w.a.x, w.a.y), (w.b.x, w.b.y)));
-                        (*id, n as u32, p)
-                    }));
-                    by_id.extend(
-                        g.vias
-                            .iter()
-                            .map(|(v, id)| (*id, n as u32, Saved::Via((v.via, (v.at.x, v.at.y))))),
-                    );
-                }
-                by_id.sort_unstable_by_key(|x| x.0);
-                let terms = |l: &[Vec<Terminal>]| -> Vec<Vec<saved::T>> {
-                    l.iter()
-                        .map(|ts| ts.iter().map(saved::term_of).collect())
-                        .collect()
-                };
-                let carried = Carried {
-                    row: k,
-                    nets: input.nets.len() as u32,
-                    fixed: fixed_len,
-                    history: report.iterations.iter().map(|i| i.violations).collect(),
-                    tiles: tiles.iter().map(saved::rect_of).collect(),
-                    metal: by_id.into_iter().map(|x| (x.1, x.2)).collect(),
-                    terms: terms(&cur_terms),
-                    best,
-                    best_routes: best_routes
-                        .iter()
-                        .map(|r| {
-                            (
-                                r.wires
-                                    .iter()
-                                    .map(|w| (w.layer, (w.a.x, w.a.y), (w.b.x, w.b.y)))
-                                    .collect(),
-                                r.vias.iter().map(|v| (v.via, (v.at.x, v.at.y))).collect(),
-                            )
-                        })
-                        .collect(),
-                    best_terms: terms(&best_terms),
-                    changed: changed.clone(),
-                    refused: refused_seen.iter().map(|(k, v)| (*k, *v)).collect(),
-                    flow: flow_state.parts(),
-                    growth: growth.parts(),
-                };
-                save(&carried)?;
-            }
-            if total == 0 {
-                report.stop = RepairStop::Clean;
-                break;
-            }
+            report.search = search_done;
+            report.stop = RepairStop::Cancelled;
         }
         report.best = best.1;
         // The state kept is not that of the last row: one more row of its figures at the

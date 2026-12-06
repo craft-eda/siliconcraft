@@ -2451,3 +2451,104 @@ fn the_search_ignores_the_minimum_area_and_the_patch_comes_after_it() {
         );
     }
 }
+
+/// The repair of `o`, cancelled from the callback of the end of iteration `after` (row 0 is
+/// iteration 0), at `threads` threads.
+fn cancelled_after(
+    i: &DetailedInput,
+    e: &Store,
+    o: &DetailedOptions,
+    after: u32,
+    threads: usize,
+) -> Result<DetailedResult, sc_api::diag::Diagnostic> {
+    sc_kernel::run_at(threads, || {
+        let job = Job::default();
+        route_with(
+            i,
+            e.clone(),
+            o,
+            &job,
+            &Live::none(),
+            &crate::common::units(3),
+            &mut |d| {
+                if d.row == after {
+                    job.cancel();
+                }
+            },
+        )
+    })
+    .unwrap()
+}
+
+/// What a stopped repair must give as the run that ends at the same row by its limit gives it:
+/// the routes, the opens, the iteration kept, the last iteration and the counts of every
+/// iteration.
+fn kept(r: &DetailedResult) -> (Vec<RoutedNet>, Vec<u32>, u32, u32, Vec<RepairIter>) {
+    (
+        r.routes.clone(),
+        r.opens.clone(),
+        r.repair.best,
+        r.repair.stop_iteration,
+        r.repair.iterations.clone(),
+    )
+}
+
+#[test]
+fn a_cancel_after_an_iteration_keeps_the_state_of_the_run_that_ends_there_by_its_limit() {
+    let (i, t) = scatter();
+    let e = store_of(t, Vec::new());
+    let (bi, be) = scatter_blocked();
+    for (i, e, o) in [(&i, &e, cheap(8)), (&bi, &be, repairing(true, 6))] {
+        // Rows the whole run goes past: a cancel after the last row, or after a row that ends
+        // clean, is no stop of its own.
+        let full = pass(i, e, &o).repair.stop_iteration;
+        let rows: Vec<u32> = [1u32, 3].into_iter().filter(|&k| k < full).collect();
+        assert!(!rows.is_empty(), "the run ends at row {full}");
+        for k in rows {
+            let limit = pass(i, e, &DetailedOptions { iterations: k, ..o });
+            assert_eq!(limit.repair.stop, RepairStop::Iterations);
+            for threads in [1, 8] {
+                let stopped = cancelled_after(i, e, &o, k, threads).unwrap();
+                assert_eq!(stopped.repair.stop, RepairStop::Cancelled, "row {k}");
+                assert_eq!(stopped.repair.stop.name(), "cancelled");
+                assert_eq!(kept(&stopped), kept(&limit), "row {k} at {threads} threads");
+                // The iteration the cancel stopped leaves nothing in the counters (the times
+                // come from a clock).
+                let untimed = |r: &DetailedResult| sc_route::detailed::counters::Counters {
+                    busy_ns: 0,
+                    search_ns: 0,
+                    marks_ns: 0,
+                    check_ns: 0,
+                    refused_busy_ns: 0,
+                    refused_same_busy_ns: 0,
+                    ..r.repair.search.clone()
+                };
+                assert_eq!(untimed(&stopped), untimed(&limit), "row {k}");
+                assert_eq!(moved_pins(&stopped), moved_pins(&limit), "row {k}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cancel_before_the_first_iteration_ended_keeps_nothing_and_is_the_cancel() {
+    let (i, t) = scatter();
+    let e = store_of(t, Vec::new());
+    let r = cancelled_after(&i, &e, &cheap(8), u32::MAX, 1);
+    assert!(r.is_ok());
+    let job = Job::default();
+    job.cancel();
+    let r = route(
+        &i,
+        e,
+        &cheap(8),
+        &job,
+        &Live::none(),
+        &crate::common::units(3),
+    );
+    let Err(d) = r else {
+        panic!("a cancel before row 0 ended is an error");
+    };
+    assert_eq!(d.code().as_str(), "KRN0003");
+    assert_eq!(d.message, "job cancelled");
+}

@@ -23,7 +23,7 @@ use sc_format::IO0002;
 use sc_kernel::Ctx;
 use sc_route::access::{AccessOptions, AccessResult, NO_VIA, Selection, analyse};
 use sc_route::codes::{NO_GUIDES, NO_TRACKS, OPEN_NETS, WIRED_ALREADY};
-use sc_route::codes::{REPAIR_STOP, SAVED_ROWS};
+use sc_route::codes::{REPAIR_CANCELLED, REPAIR_STOP, SAVED_ROWS};
 use sc_route::detailed::repair::{IterDone, RepairReport, RepairStop};
 use sc_route::detailed::strategy::RipUp;
 use sc_route::detailed::{
@@ -147,8 +147,9 @@ fn last_row_of(level: Effort, k: &RouteDetailedKnobs, v: &KnobValues) -> u32 {
 /// Why the repair stopped.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct StopOut {
-    /// The rule: `clean` or `iterations` (the last row of the table that
-    /// runs is done).
+    /// The rule: `clean`, `iterations` (the last row of the table that
+    /// runs is done) or `cancelled` (a cancel stopped it; the best state of the iterations that
+    /// ended is kept).
     pub rule: String,
     /// The last iteration that ran; 0 is row 0, the first routes.
     pub iteration: u32,
@@ -841,7 +842,7 @@ impl Command<Ctx> for RouteDetailedCmd {
         .with_phases(PHASES)
         .with_optional_phases(OPTIONAL_PHASES)
         .with_description(
-            "Routes every net with a pin between its access points (from the analysis of `route.pin_access`, run here) along its stored global route, and stores the wires and vias as regular wiring. The layers and the grid are those of `route.global`. Row 0 of the table makes the first routes: the design is cut into clips of GCells, and each clip routes every net inside it from nothing, one at a time, on one graph of all its tracks, with a price for what would short or come too close to another owner, for wire outside the guide and for a segment below the minimum area. The clips of one colour run in parallel, one colour after the other, and the output is the same at any thread count. The repair runs the rows of the table, one per iteration, up to the last row set by `route.detailed.iterations`: each row gives the side and the offset of the clips of a grid, the nets a clip rips up first (the owners of a violation, the nets near one, or every net), the most times a net is routed in a clip and the costs of the search; a clip with a violation near it routes its nets one at a time among the others, keeps every reroute and its final state when it holds no more violations than at its start, else its old metal. The state with the fewest violations is stored. `sc-drc` counts what is left. The knob `run.effort` (`low`, `normal` or `high`; `normal` by default) sets the last row: `low` ends after row 16, the others run all rows; `route.detailed.iterations`, when given a value (a flow table, a step table or `--set`), wins over the level. The note `RTE0041` names the rule that stopped the repair and the output field `stop` carries it.\n\n\
+            "Routes every net with a pin between its access points (from the analysis of `route.pin_access`, run here) along its stored global route, and stores the wires and vias as regular wiring. The layers and the grid are those of `route.global`. Row 0 of the table makes the first routes: the design is cut into clips of GCells, and each clip routes every net inside it from nothing, one at a time, on one graph of all its tracks, with a price for what would short or come too close to another owner, for wire outside the guide and for a segment below the minimum area. The clips of one colour run in parallel, one colour after the other, and the output is the same at any thread count. The repair runs the rows of the table, one per iteration, up to the last row set by `route.detailed.iterations`: each row gives the side and the offset of the clips of a grid, the nets a clip rips up first (the owners of a violation, the nets near one, or every net), the most times a net is routed in a clip and the costs of the search; a clip with a violation near it routes its nets one at a time among the others, keeps every reroute and its final state when it holds no more violations than at its start, else its old metal. The state with the fewest violations is stored. `sc-drc` counts what is left. The knob `run.effort` (`low`, `normal` or `high`; `normal` by default) sets the last row: `low` ends after row 16, the others run all rows; `route.detailed.iterations`, when given a value (a flow table, a step table or `--set`), wins over the level. The note `RTE0041` names the rule that stopped the repair and the output field `stop` carries it. A cancel (SIGINT or SIGTERM of `sc run`) after the first iteration ended stops the repair at its next check and ends it as at its last row: the state with the fewest violations of the iterations that ended is stored, checked and reported, the warning `RTE0051` says so, `stop` is `cancelled`, and the run ends after this step as cancelled.\n\n\
             With no stored global route the step fails with `RTE0022`. A design with regular wiring is `RTE0025`; a pair of layers without a via `RTE0020`, layers in one direction `RTE0021`, a layer without tracks `RTE0024`. Nets left open give the warning `RTE0023`. The metrics, each under `route.detailed.`, are the fields of the output.",
         )
         .with_examples(const { &[Example::flow(
@@ -871,7 +872,7 @@ params = { }
         .with_diagnostics(&[
             "GRD0001", "GRD0002", "GRD0014", "GRD0017", "RTE0012", "RTE0013", "RTE0014",
             "RTE0015", "RTE0016", "RTE0017", "RTE0018", "RTE0020", "RTE0021",
-            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "RTE0043", "RTE0044", "PLC0001", "IO0002", "KRN0002", "KRN0003",
+            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "RTE0043", "RTE0044", "RTE0051", "PLC0001", "IO0002", "KRN0002", "KRN0003",
             "DRC0020", "DRC0090", "DRC0101", "DRC0102", "DRC0103", "DRC0104", "DRC0105", "DRC0106",
         ])
         .with_summary(&[
@@ -1035,7 +1036,27 @@ params = { }
             ctx.env.emit(n.clone());
         }
         let stop = stop_of(&r.repair);
-        if r.repair.stop != RepairStop::Clean {
+        // A repair stopped by a cancel ends as at its last row: the routes it kept are stored,
+        // checked and reported on a job that no cancel reaches (the work left is the commit and
+        // one check, bounded by the design), and the job of the step goes back before it ends,
+        // so the session sees the cancel and ends the run after this step.
+        let cancelled = (r.repair.stop == RepairStop::Cancelled)
+            .then(|| std::mem::replace(&mut ctx.env.job, sc_kernel::Job::new(None)));
+        if cancelled.is_some() {
+            let kept = r.repair.best;
+            let violations = r
+                .repair
+                .iterations
+                .get(kept as usize)
+                .map_or(0, |i| i.violations);
+            ctx.env.emit(Diagnostic::new(
+                REPAIR_CANCELLED,
+                format!(
+                    "detailed route stopped at iteration {} by a cancel; the best state (iteration {kept}, {violations} violations) is kept",
+                    stop.iteration
+                ),
+            ));
+        } else if r.repair.stop != RepairStop::Clean {
             ctx.env.emit(Diagnostic::new(
                 REPAIR_STOP,
                 format!(
@@ -1191,7 +1212,7 @@ params = { }
                 );
             }
         }
-        Ok(RouteDetailedOut {
+        let out = RouteDetailedOut {
             nets: input.nets.len() as u64,
             wires: n_wires,
             vias: n_vias,
@@ -1204,7 +1225,11 @@ params = { }
             per_layer,
             rules,
             stop,
-        })
+        };
+        if let Some(job) = cancelled {
+            ctx.env.job = job;
+        }
+        Ok(out)
     }
 }
 

@@ -644,20 +644,32 @@ fn the_end_row_keeps_the_nets_the_last_round_rerouted() {
 }
 
 #[test]
-fn detailed_route_without_a_repair_sends_no_row_and_one_that_fails_stops_with_failed() {
+fn detailed_route_without_a_repair_sends_no_row_and_a_cancel_stops_with_cancelled() {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
     let (r, s) = run_detailed((&i, &t, &[]), &e, &scattered(0), None, true);
     assert_eq!(r.unwrap().repair.stop, RepairStop::Iterations);
     assert_eq!(s.rows.len(), 1, "{:?}", s.order);
     assert_eq!(s.rows[0].0, 0);
-    // A cancel after row `k` ends the loop with `failed`, after the rows so far.
+    // A cancel after row `k` ends the loop as its last row does, with `cancelled`, after the
+    // rows so far (and the row of the kept state when its figures differ); a run that does not
+    // end the loop stops with `failed`.
     for k in 0..3_u32 {
         let (r, s) = run_detailed((&i, &t, &[]), &e, &scattered(8), Some(k), true);
-        assert!(r.is_err(), "cancel after row {k}");
-        assert_eq!(s.rows.len(), k as usize + 1, "{:?}", s.order);
-        assert_eq!(s.stops, ["failed"], "cancel after row {k}");
+        let rep = r.unwrap().repair;
+        assert_eq!(rep.stop, RepairStop::Cancelled, "cancel after row {k}");
+        assert_eq!(rep.stop_iteration, k);
+        assert_eq!(
+            s.rows.iter().map(|r| r.0).max(),
+            Some(u64::from(k)),
+            "{:?}",
+            s.order
+        );
+        assert!(s.rows.len() > k as usize, "{:?}", s.order);
+        assert_eq!(s.stops, ["cancelled"], "cancel after row {k}");
         assert!(matches!(s.order.last(), Some(Logged::Stop(_))));
+        let (_, s) = run_detailed((&i, &t, &[]), &e, &scattered(8), Some(k), false);
+        assert_eq!(s.stops, ["failed"], "cancel after row {k}");
     }
 }
 
