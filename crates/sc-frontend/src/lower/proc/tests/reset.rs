@@ -623,3 +623,269 @@ fn async_reset_value_of_a_variable_that_a_procedure_drives_is_rtl0206() {
     let d = one_error(&ex);
     assert_eq!(d.code(), RTL0206);
 }
+
+#[test]
+fn async_reset_on_one_bit_struct_member_and_same_struct_clock() {
+    // always_ff @(posedge hwif.clk or negedge hwif.rst_n) if (~hwif.rst_n) q <= 4'h9; else q <= d;
+    let build = |negate: bool, rst_width: u32| -> Exchange {
+        let mut b = ExBuilder::new();
+        let t1 = b.bits(1, false, false);
+        let t4 = b.bits(4, false, false);
+        let tr = b.bits(rst_width, false, false);
+        let th = b.bits(8, false, false);
+        let mut m = b.module("t");
+        let hwif = m.input("hwif", th);
+        let d = m.input("d", t4);
+        let q = m.output("q", t4);
+        let h0 = rd(&mut m, hwif);
+        let clk = m.expr(Expr::Member {
+            base: h0,
+            lo: 0,
+            width: 1,
+            ty: t1,
+            span: span(),
+        });
+        let h1 = rd(&mut m, hwif);
+        let rst_ev = m.expr(Expr::Member {
+            base: h1,
+            lo: 3,
+            width: rst_width,
+            ty: tr,
+            span: span(),
+        });
+        let h2 = rd(&mut m, hwif);
+        let rst_use = m.expr(Expr::Member {
+            base: h2,
+            lo: 3,
+            width: rst_width,
+            ty: tr,
+            span: span(),
+        });
+        let cond = if negate {
+            m.unary(UnaryOp::Not, rst_use)
+        } else {
+            rst_use
+        };
+        let k9 = kw(&mut m, 4, "9");
+        let r_stmt = nba(&mut m, q, k9);
+        let rd_d = rd(&mut m, d);
+        let n_stmt = nba(&mut m, q, rd_d);
+        let body = m.stmt_if(cond, r_stmt, Some(n_stmt));
+        m.proc_events(
+            ProcKind::AlwaysFf,
+            &[(Edge::Pos, clk), (Edge::Neg, rst_ev)],
+            body,
+        );
+        m.done();
+        b.finish(&[0])
+    };
+    let l = lowered(&build(true, 1));
+    assert_clean(&l);
+    assert!(text(&l).contains("rst async"), "{}", text(&l));
+    let r = only_reg(&l);
+    // bit 3 of hwif is rst_n: 0 resets to 9, 1 loads d.
+    let (out0, _) = run_state(
+        &l,
+        &[("hwif", 0x00), ("d", 0x3)],
+        &Storage::from([(r, 0x5)]),
+    );
+    assert_eq!(out0["q"], 0x9);
+    let (out1, next1) = run_state(
+        &l,
+        &[("hwif", 0x08), ("d", 0x3)],
+        &Storage::from([(r, 0x5)]),
+    );
+    assert_eq!(out1["q"], 0x5);
+    assert_eq!(next1[&r], 0x3);
+    // Polarity mismatch on struct member is still RTL0220.
+    assert_eq!(one_error(&build(false, 1)).code(), RTL0220);
+    // Multi-bit struct member as async reset is still RTL0220.
+    assert_eq!(one_error(&build(true, 2)).code(), RTL0220);
+}
+
+#[test]
+fn uniform_constant_input_port_propagates_to_async_reset() {
+    // leaf: always_ff @(posedge clk or negedge rst_n) if (!rst_n) q <= boot; else q <= d;
+    // top instantiates leaf with constant slice(s).
+    let build = |boots: &[&str]| -> Exchange {
+        let mut b = ExBuilder::new();
+        let t1 = b.bits(1, false, false);
+        let t4 = b.bits(4, false, false);
+        let mut leaf = b.module("leaf");
+        let l_clk = leaf.input("clk", t1);
+        let l_rst = leaf.input("rst_n", t1);
+        let l_boot = leaf.input("boot", t4);
+        let l_d = leaf.input("d", t4);
+        let l_q = leaf.output("q", t4);
+        let c = not_of(&mut leaf, l_rst);
+        let rb = rd(&mut leaf, l_boot);
+        let r = nba(&mut leaf, l_q, rb);
+        let rd_d = rd(&mut leaf, l_d);
+        let n = nba(&mut leaf, l_q, rd_d);
+        let body = leaf.stmt_if(c, r, Some(n));
+        let (ck, rn) = (rd(&mut leaf, l_clk), rd(&mut leaf, l_rst));
+        leaf.proc_events(
+            ProcKind::AlwaysFf,
+            &[(Edge::Pos, ck), (Edge::Neg, rn)],
+            body,
+        );
+        leaf.done();
+
+        let mut top = b.module("top");
+        let clk = top.input("clk", t1);
+        let rst = top.input("rst_n", t1);
+        let d = top.input("d", t4);
+        for (idx, val) in boots.iter().enumerate() {
+            let q = top.output(&format!("q{idx}"), t4);
+            let b_const = kw(&mut top, 4, val);
+            let b_slice = top.expr(Expr::Range {
+                base: b_const,
+                msb: 3,
+                lsb: 0,
+                left: 3,
+                right: 0,
+                elem: 1,
+                ty: t4,
+                span: span(),
+            });
+            let (c1, c2, c3, c4) = (
+                rd(&mut top, clk),
+                rd(&mut top, rst),
+                rd(&mut top, d),
+                rd(&mut top, q),
+            );
+            top.inst(
+                &format!("u{idx}"),
+                0,
+                &[Some(c1), Some(c2), Some(b_slice), Some(c3), Some(c4)],
+            );
+        }
+        top.done();
+        b.finish(&[1])
+    };
+    // Single instance with constant 0xa folds cleanly.
+    let l = lowered(&build(&["a"]));
+    assert_clean(&l);
+    assert!(text(&l).contains("rst async"), "{}", text(&l));
+    // Two instances with the SAME constant 0xa also fold cleanly.
+    let l2 = lowered(&build(&["a", "a"]));
+    assert_clean(&l2);
+    // Two instances with DIFFERENT constants fail with RTL0206.
+    let errs = lower(&build(&["a", "b"]), &OPTS, None).unwrap_err();
+    assert!(errs.iter().any(|d| d.code() == RTL0206), "{errs:#?}");
+}
+
+#[test]
+fn dual_write_port_sync_unpacked_array_merges_plain_always_blocks() {
+    // Two plain `always @(posedge clk)` blocks writing two ports of `reg [3:0] mem [0:3]`.
+    let build = |kind: ProcKind, same_clk: bool| -> Exchange {
+        let mut b = ExBuilder::new();
+        let t1 = b.bits(1, false, false);
+        let t2 = b.bits(2, false, false);
+        let t4 = b.bits(4, false, false);
+        let tarr = b.array(t4, 0, 3);
+        let mut m = b.module("t");
+        let clk0 = m.input("clk0", t1);
+        let clk1 = m.input("clk1", t1);
+        let en0 = m.input("en0", t1);
+        let en1 = m.input("en1", t1);
+        let a0 = m.input("a0", t2);
+        let a1 = m.input("a1", t2);
+        let d0 = m.input("d0", t4);
+        let d1 = m.input("d1", t4);
+        let ra = m.input("ra", t2);
+        let q = m.output("q", t4);
+        let mem = m.var("mem", VarKind::Variable, tarr);
+        let mk_write = |m: &mut ModBuilder<'_>, en: u32, addr: u32, data: u32| -> u32 {
+            let b_mem = rd(m, mem);
+            let idx = rd(m, addr);
+            let lhs = m.expr(Expr::Index {
+                base: b_mem,
+                index: idx,
+                left: 0,
+                right: 3,
+                elem: 4,
+                ty: t4,
+                span: span(),
+            });
+            let dv = rd(m, data);
+            let w = m.stmt_assign(lhs, dv, true);
+            let c = rd(m, en);
+            m.stmt_if(c, w, None)
+        };
+        let b0 = mk_write(&mut m, en0, a0, d0);
+        let ev0 = rd(&mut m, clk0);
+        m.proc_events(kind, &[(Edge::Pos, ev0)], b0);
+        let b1 = mk_write(&mut m, en1, a1, d1);
+        let ev1 = rd(&mut m, if same_clk { clk0 } else { clk1 });
+        m.proc_events(kind, &[(Edge::Pos, ev1)], b1);
+        let r_mem = rd(&mut m, mem);
+        let r_idx = rd(&mut m, ra);
+        let read_elem = m.expr(Expr::Index {
+            base: r_mem,
+            index: r_idx,
+            left: 0,
+            right: 3,
+            elem: 4,
+            ty: t4,
+            span: span(),
+        });
+        let lq = rd(&mut m, q);
+        m.assign(lq, read_elem);
+        m.done();
+        b.finish(&[0])
+    };
+    let l = lowered(&build(ProcKind::Always, true));
+    assert_clean(&l);
+    let regs = storage(&l, OpKind::Reg);
+    assert_eq!(regs.len(), 4);
+    let init: Storage = regs.iter().map(|&r| (r, 0)).collect();
+    // Write index 1 = 0x5 and index 2 = 0xa simultaneously in one cycle.
+    let (_, next) = run_state(
+        &l,
+        &[
+            ("en0", 1),
+            ("a0", 1),
+            ("d0", 0x5),
+            ("en1", 1),
+            ("a1", 2),
+            ("d1", 0xa),
+            ("ra", 0),
+        ],
+        &init,
+    );
+    assert_eq!(
+        run_state(&l, &[("en0", 0), ("en1", 0), ("ra", 1)], &next).0["q"],
+        0x5
+    );
+    assert_eq!(
+        run_state(&l, &[("en0", 0), ("en1", 0), ("ra", 2)], &next).0["q"],
+        0xa
+    );
+    // Collision on index 1: later block in source order (d1 = 0xc) wins.
+    let (_, next_col) = run_state(
+        &l,
+        &[
+            ("en0", 1),
+            ("a0", 1),
+            ("d0", 0x3),
+            ("en1", 1),
+            ("a1", 1),
+            ("d1", 0xc),
+            ("ra", 1),
+        ],
+        &next,
+    );
+    assert_eq!(
+        run_state(&l, &[("en0", 0), ("en1", 0), ("ra", 1)], &next_col).0["q"],
+        0xc
+    );
+    assert_eq!(
+        run_state(&l, &[("en0", 0), ("en1", 0), ("ra", 2)], &next_col).0["q"],
+        0xa
+    );
+    // Different clocks stay RTL0202.
+    assert_eq!(one_error(&build(ProcKind::Always, false)).code(), RTL0202);
+    // `always_ff` forbids multiple processes writing one variable (IEEE 1800-2023 9.2.2.4): RTL0202.
+    assert_eq!(one_error(&build(ProcKind::AlwaysFf, true)).code(), RTL0202);
+}

@@ -2871,7 +2871,8 @@ impl<'e> Exec<'e> {
         }
     }
 
-    /// The unpacked dimensions that a `foreach` iterates, and the number of iterations.
+    /// The dimensions that a `foreach` iterates (unpacked outermost first, then packed outermost
+    /// first, IEEE 1800-2023 12.7.3), and the number of iterations.
     fn foreach_dims(
         cx: &Cx<'_>,
         array: u32,
@@ -2884,13 +2885,18 @@ impl<'e> Exec<'e> {
             dims.push((*left, *right));
             t = *elem;
         }
+        if let Some(Type::Bits { packed, .. }) = cx.ex.types.get(t as usize) {
+            for &[left, right] in packed {
+                dims.push((left, right));
+            }
+        }
         if dims.is_empty() || vars > dims.len() {
             return Err(error(
                 cx,
                 RTL0236,
                 span,
                 format!(
-                    "this `foreach` has {vars} loop variables and its array has {} unpacked dimensions",
+                    "this `foreach` has {vars} loop variables and its array has {} dimensions",
                     dims.len()
                 ),
             ));

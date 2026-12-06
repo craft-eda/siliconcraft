@@ -169,7 +169,7 @@ pub const RTL0233: Code = Code::note("RTL0233");
 pub const RTL0234: Code = Code::error("RTL0234");
 /// A local variable is read before it is assigned.
 pub const RTL0235: Code = Code::warning("RTL0235");
-/// A `foreach` does not iterate an unpacked array.
+/// A `foreach` names more loop variables than the array has unpacked and packed dimensions.
 pub const RTL0236: Code = Code::error("RTL0236");
 /// A write with a computed index needs more ops than the limit.
 pub const RTL0237: Code = Code::error("RTL0237");
@@ -250,6 +250,8 @@ pub const RTL0274: Code = Code::error("RTL0274");
 pub const RTL0275: Code = Code::error("RTL0275");
 /// The attribute `keep` is on a signal that no register or latch holds.
 pub const RTL0276: Code = Code::note("RTL0276");
+/// Continuous assignments drive the same bits of a `wire` or `tri` net with the same defined constant.
+pub const RTL0277: Code = Code::note("RTL0277");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -292,7 +294,7 @@ pub const HIER_REF: Code = Code::error("RTL0416");
 pub const IFACE_NO_MODPORT: Code = Code::error("RTL0417");
 /// An interface port is generic.
 pub const IFACE_GENERIC: Code = Code::error("RTL0418");
-/// Two interface ports of one module reach the same signal of an interface instance.
+/// One interface port reaches the same signal of an interface instance twice.
 pub const IFACE_ALIAS: Code = Code::error("RTL0419");
 /// An interface has an interface port.
 pub const IFACE_OF_IFACE: Code = Code::error("RTL0420");
@@ -848,8 +850,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: RTL0236,
-        summary: "foreach does not iterate an unpacked array",
-        explanation: "A `foreach` names an array that has no unpacked dimension for each loop variable: the exchange carries packed dimensions as one vector, so their bounds are not known. The message names the number of variables and of dimensions. Use a `for` loop over the packed bits. Severity: error.",
+        summary: "foreach has more loop variables than array dimensions",
+        explanation: "A `foreach` names more loop variables than the array has unpacked and declared packed dimensions (IEEE 1800-2023 12.7.3), or targets a type with no declared bounds. The message names the number of variables and of dimensions. Use a `for` loop or match the loop variables to the declared dimensions. Severity: error.",
     },
     CodeInfo {
         code: RTL0237,
@@ -1022,6 +1024,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A variable or net is declared with the attribute `keep` (`(* keep *)`, `keep = 1` or `keep = \"true\"`), and no register or latch of the lowered module holds it: it is an input, a combinational signal or a net, so there is no state to keep and the attribute has no effect. Only a register or latch gets the keep flag. The message names the signal and the location is its declaration. Move the attribute to the register, or remove it. Severity: note.",
     },
     CodeInfo {
+        code: RTL0277,
+        summary: "identical constant net drivers resolved",
+        explanation: "Two or more continuous assignments drive the same bits of one `wire` or `tri` net with the same defined constant. Under IEEE 1800-2023 Table 28-8, equal 0 or 1 drivers resolve to that value, so they are merged into one driver of the constant. Every driver must write the same range of the net with the same defined constant: a constant with an x or z bit, another constant, a non-constant value, a partial overlap, or a `uwire` net are `RTL0202`. The message names the net, the bits and every driver with its location. Severity: note.",
+    },
+    CodeInfo {
         code: RTL0301,
         summary: "construct ignored",
         explanation: "The RTL uses a construct that has no effect on the synthesised logic, such as an `initial` block, a delay or a display task. The construct is skipped. There is one note per construct and context, with the number of uses and the first location. Severity: note.",
@@ -1137,8 +1144,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: IFACE_ALIAS,
-        summary: "two interface ports reach one signal",
-        explanation: "Two interface ports of one module are connected to the same interface instance, so a signal of the instance would be two ports of the module. The frontend gives each signal of an interface instance one port. The message names the second port. Connect the instance to one port of the module, or give the second port a different instance. Severity: error.",
+        summary: "one interface port reaches a signal twice",
+        explanation: "One interface port (such as an array of interface ports) reaches the same signal of an interface instance more than once, so one signal would map to two ports under the same port symbol. Distinct interface ports of one module may connect to the same interface instance. The message names the port. Connect each element of the port to a distinct interface instance. Severity: error.",
     },
     CodeInfo {
         code: IFACE_OF_IFACE,
@@ -1403,6 +1410,7 @@ mod tests {
             (RTL0274, "error"),
             (RTL0275, "error"),
             (RTL0276, "note"),
+            (RTL0277, "note"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),
