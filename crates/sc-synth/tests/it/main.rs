@@ -74,6 +74,7 @@ mod retype_array_reg;
 mod reuse;
 mod rewrite_bit;
 mod rewrite_bit_graph;
+mod rewrite_host;
 mod scan_check;
 mod scan_map;
 mod scope;

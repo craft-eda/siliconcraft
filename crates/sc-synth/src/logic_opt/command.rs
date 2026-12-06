@@ -42,14 +42,16 @@ use sc_kernel::{Env, Job};
 use sc_logic::dar::{Dc2Params, dc2_in};
 use sc_logic::frozen::{ACTIVE_EDIT, ACTIVE_SWEEP, EDIT, SWEEP};
 use sc_logic::recipe::{RECIPE_A_COMMANDS, ScriptError, command_in, fraig_script_in};
-use sc_logic::{BitNet, Faults, KernelPar, Storage, SweepError};
+use sc_logic::rwr::RewriteParams;
+use sc_logic::{BitNet, Edit, Faults, KernelPar, Storage, SweepError};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass_at};
 
 use crate::arith::{ModulePrune, prune_module, prune_notes_of};
 use crate::codes::{SYN0924, SYN0925};
 use crate::dce::BitSubject;
 use crate::matchlib::MatchLib;
-use crate::rewrite::{CompactionRefinement, Renumbering};
+use crate::rewrite::{BitCfg, BitFaults, BitTarget, CompactionRefinement, Renumbering, RewriteGen};
+use sc_pass::rewrite::{RoundCfg, run_round};
 
 /// A command of the script: its name in a pipeline text and its port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,17 +185,31 @@ impl ScriptCommand {
 pub enum StepFault {
     /// The check pairs the leaves by their raw ids and not through the map.
     PairById,
+    /// The host does not look for a leaf that an earlier splice of the wave freed.
+    SkipLeafAlive,
+    /// The host does not price a decision again at its splice.
+    SkipReprice,
+    /// The host applies the decisions of a wave in the order they finish.
+    CompletionOrder,
 }
 
 impl StepFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [StepFault; 1] = [StepFault::PairById];
+    pub const ALL: [StepFault; 4] = [
+        StepFault::PairById,
+        StepFault::SkipLeafAlive,
+        StepFault::SkipReprice,
+        StepFault::CompletionOrder,
+    ];
 
     /// The name of the fault as the `MUTATE:` line of a case writes it after `logic_command.`.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             StepFault::PairById => "pair_by_id",
+            StepFault::SkipLeafAlive => "skip_leaf_alive",
+            StepFault::SkipReprice => "skip_reprice",
+            StepFault::CompletionOrder => "completion_order",
         }
     }
 
@@ -230,6 +246,10 @@ pub struct StepFaults {
     /// The gates of the regions that have roles all get the class of the array regions, so every
     /// command leaves them alone.
     pub arith_as_edit: bool,
+    /// The faults of the splice of the driver host (`rewrite`).
+    pub host: BitFaults,
+    /// The driver host applies a wave in the order its decisions finish.
+    pub completion_order: bool,
 }
 
 impl From<StepFault> for StepFaults {
@@ -237,6 +257,24 @@ impl From<StepFault> for StepFaults {
         match f {
             StepFault::PairById => StepFaults {
                 pair_by_id: true,
+                ..StepFaults::default()
+            },
+            StepFault::SkipLeafAlive => StepFaults {
+                host: BitFaults {
+                    skip_leaf_alive: true,
+                    ..BitFaults::default()
+                },
+                ..StepFaults::default()
+            },
+            StepFault::SkipReprice => StepFaults {
+                host: BitFaults {
+                    skip_reprice: true,
+                    ..BitFaults::default()
+                },
+                ..StepFaults::default()
+            },
+            StepFault::CompletionOrder => StepFaults {
+                completion_order: true,
                 ..StepFaults::default()
             },
         }
@@ -259,6 +297,16 @@ pub struct StepReport {
     pub rows_moved: u64,
     /// Roles that the commit dropped (a chain that ended at a gate that did not survive).
     pub roles_dropped: u64,
+    /// The roots the driver host made a window for (0 for a command that does not run on it).
+    pub windows: u64,
+    /// The replacements the host proposed.
+    pub proposed: u64,
+    /// The replacements the host applied.
+    pub spliced: u64,
+    /// The decisions that lost a claim and were made again in a later wave.
+    pub conflicts: u64,
+    /// The decisions dropped for a loop.
+    pub cycles: u64,
 }
 
 /// The frozen class of each region of module `m` that has roles, as (region tag, class) ascending
@@ -293,6 +341,9 @@ pub struct LogicCommand {
     /// The library whose cells the four-way multiplexer shapes are kept for
     /// (`logic_opt.keep_mux`): with it the shapes of each module are frozen; none: not.
     keep_mux: Option<std::sync::Arc<MatchLib>>,
+    /// Whether `rewrite` runs the serial loop of the port and not the driver host.
+    #[cfg(feature = "testing")]
+    serial: bool,
 }
 
 impl LogicCommand {
@@ -304,7 +355,80 @@ impl LogicCommand {
             faults: StepFaults::default(),
             report: StepReport::default(),
             keep_mux: None,
+            #[cfg(feature = "testing")]
+            serial: false,
         }
+    }
+
+    /// The pass whose `rewrite` and `rewrite -z` run the serial loop of the port (ABC's visit
+    /// order, its incremental cut store): the reference of the parity rows and of the tests of
+    /// the host. Not a knob: a constructor of the tests.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn serial(command: ScriptCommand) -> LogicCommand {
+        LogicCommand {
+            serial: true,
+            ..LogicCommand::new(command)
+        }
+    }
+
+    /// The options of the port when the command runs on the driver host, none for a command
+    /// that does not (or for the serial reference).
+    fn hosted(&self) -> Option<RewriteParams> {
+        #[cfg(feature = "testing")]
+        if self.serial {
+            return None;
+        }
+        match self.command {
+            ScriptCommand::Rewrite => Some(RewriteParams::default()),
+            ScriptCommand::RewriteZ => Some(RewriteParams {
+                use_zeros: true,
+                ..RewriteParams::default()
+            }),
+            _ => None,
+        }
+    }
+
+    /// Runs `rewrite` on the whole stored body of the module through the driver: one round
+    /// from every gate, waves of roots in id order, the replacements applied in the order the
+    /// driver resolves them. Gives back the session, checked for loops.
+    fn run_host<'a>(
+        &mut self,
+        net: sc_logic::BitNet<&'a mut sc_bit::BitIr>,
+        module: sc_bit::BModuleId,
+        opened: sc_logic::OpenReport,
+        params: RewriteParams,
+        env: &Env,
+    ) -> Result<sc_logic::BitNet<&'a mut sc_bit::BitIr>, Diagnostic> {
+        let first = |mut f: Vec<Diagnostic>| f.swap_remove(0);
+        // `Abc_AigCleanup`, the first step of the command: the gates nothing reads go with their
+        // cones (what a role holds stays). Serial: one scan of the ids with one load each, and
+        // the deletions are the size of the dead cones.
+        let mut net = net;
+        Edit::cleanup(&mut net);
+        let mut target = BitTarget::from_net(net, module, BitCfg::default(), opened)
+            .without_cuts()
+            .with_cut_bank()
+            .map_err(first)?
+            .with_faults(self.faults.host);
+        let mut generator = RewriteGen::new(params);
+        generator.completion_order = self.faults.completion_order;
+        let cfg = RoundCfg::default();
+        // The fault `completion_order` runs the waves on the calling thread, where the order the
+        // decisions finish is the order of the wave, so a case is the same at any thread count.
+        let out = if self.faults.completion_order {
+            sc_kernel::serial(|| run_round(&mut target, &generator, &env.live, None, &cfg))
+        } else {
+            run_round(&mut target, &generator, &env.live, None, &cfg)
+        }
+        .map_err(first)?;
+        let rep = &mut self.report;
+        rep.windows += out.windows as u64;
+        rep.proposed += out.proposed as u64;
+        rep.spliced += out.spliced as u64;
+        rep.conflicts += out.conflicts as u64;
+        rep.cycles += out.cycles as u64;
+        target.into_checked_net().map_err(first)
     }
 
     /// The pass with the four-way multiplexer shapes of `lib` frozen (`logic_opt.keep_mux`).
@@ -441,10 +565,15 @@ impl Pass<BitSubject> for LogicCommand {
         for m in subject.ir.modules() {
             env.job.check()?;
             let name = subject.ir.module_name(m).to_owned();
-            let (mut net, _open) =
+            let (mut net, open) =
                 BitNet::open_with(&mut subject.ir, m, &KernelPar, self.faults.session)?;
             self.freeze(&mut net)?;
-            self.run_command(&mut net, &name, &env.job)?;
+            let net = if let Some(params) = self.hosted() {
+                self.run_host(net, m, open, params, env)?
+            } else {
+                self.run_command(&mut net, &name, &env.job)?;
+                net
+            };
             let no_hook = self.faults.no_hook;
             let (_, done, (map, prune)) = net.commit_compact_hooked(&KernelPar, |ir, m| {
                 Ok(if no_hook {
@@ -498,8 +627,43 @@ pub fn run_script_into(
     faults: StepFaults,
     out: &mut ScriptReport,
 ) -> Result<(), Diagnostic> {
+    run_script_with(env, subject, commands, faults, out, LogicCommand::new)
+}
+
+/// [`run_script_into`] with the serial loop of the port for `rewrite` (the reference of the
+/// tests of the driver host).
+///
+/// # Errors
+/// As [`run_script_into`].
+#[cfg(feature = "testing")]
+pub fn run_script_serial(
+    env: &mut Env,
+    subject: &mut BitSubject,
+    commands: &[ScriptCommand],
+    faults: StepFaults,
+) -> Result<ScriptReport, Diagnostic> {
+    let mut out = ScriptReport::default();
+    run_script_with(
+        env,
+        subject,
+        commands,
+        faults,
+        &mut out,
+        LogicCommand::serial,
+    )?;
+    Ok(out)
+}
+
+fn run_script_with(
+    env: &mut Env,
+    subject: &mut BitSubject,
+    commands: &[ScriptCommand],
+    faults: StepFaults,
+    out: &mut ScriptReport,
+    make: fn(ScriptCommand) -> LogicCommand,
+) -> Result<(), Diagnostic> {
     for (k, &c) in commands.iter().enumerate() {
-        let mut pass = LogicCommand::new(c);
+        let mut pass = make(c);
         pass.faults = faults;
         let check = pass.check();
         run_pass_at(

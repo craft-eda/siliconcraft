@@ -271,10 +271,20 @@ impl CutStore {
     /// # Panics
     /// When `node` is not a gate of `g`.
     pub fn compute<G: Network>(&mut self, g: &G, node: u32) -> &[Cut] {
-        let Some((kind, f)) = g.cut_gate(node) else {
+        let Some((set, hits)) = self.compute_set(g, node) else {
             // Not a gate: the cuts it has, if any, stay as they are.
             return self.get(node).unwrap_or_default();
         };
+        self.limit_hits += hits;
+        self.put(node, set)
+    }
+
+    /// The set of cuts of the gate `node` from the sets of its fanins that this store holds, and
+    /// the number of times the limit was hit, without storing it: the read-only half of
+    /// [`CutStore::compute`], so the sets of the nodes of one level can be made in parallel and
+    /// stored afterwards with [`CutStore::store`]. `None` when `node` is not a gate.
+    pub fn compute_set<G: Network>(&self, g: &G, node: u32) -> Option<(Vec<Cut>, u64)> {
+        let (kind, f) = g.cut_gate(node)?;
         // One tag compare for each fanin: a fanin of another tag is a leaf, its trivial cut only
         // (built when it is picked, so nothing extra runs without tags).
         let tag = g.cut_tag(node);
@@ -283,22 +293,24 @@ impl CutStore {
             cross[0] || self.get(f[0].node()).is_some(),
             cross[1] || self.get(f[1].node()).is_some(),
         );
-        let (set, hits) = {
-            let pick = |i: usize| -> Cow<'_, [Cut]> {
-                if cross[i] {
-                    Cow::Owned(vec![Cut::new(&[f[i].node()], 0b10)])
-                } else {
-                    Cow::Borrowed(self.get(f[i].node()).unwrap_or_default())
-                }
-            };
-            let (l0, l1) = (pick(0), pick(1));
-            match self.params.order {
-                CutOrder::Abc => self.compute_abc(node, kind, f, &l0, &l1, have.0 && have.1),
-                CutOrder::Mockturtle => (self.compute_mt(node, kind, f, &l0, &l1), 0),
+        let pick = |i: usize| -> Cow<'_, [Cut]> {
+            if cross[i] {
+                Cow::Owned(vec![Cut::new(&[f[i].node()], 0b10)])
+            } else {
+                Cow::Borrowed(self.get(f[i].node()).unwrap_or_default())
             }
         };
+        let (l0, l1) = (pick(0), pick(1));
+        Some(match self.params.order {
+            CutOrder::Abc => self.compute_abc(node, kind, f, &l0, &l1, have.0 && have.1),
+            CutOrder::Mockturtle => (self.compute_mt(node, kind, f, &l0, &l1), 0),
+        })
+    }
+
+    /// Stores a set made by [`CutStore::compute_set`] and counts its limit hits.
+    pub fn store(&mut self, node: u32, set: Vec<Cut>, hits: u64) {
         self.limit_hits += hits;
-        self.put(node, set)
+        self.put(node, set);
     }
 
     /// Computes the cuts of `node` and of every fanin below it that has none, fanin 0 first

@@ -1,0 +1,216 @@
+//! `rewrite` on the whole stored body through the rewrite driver (`LogicCommand` for `rewrite` and
+//! `rewrite -z`, `RewriteGen` on `BitTarget`): the function is kept, the result is the same at
+//! any thread count, a decision that loses a claim is made again in a later wave, and the
+//! revalidation of the splice (each step) keeps a stale decision out.
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    clippy::cast_possible_truncation,
+    reason = "tests; literals read best as a, b, m"
+)]
+
+use sc_api::live::Live;
+use sc_bit::{BModuleId, BitIr, Lit, NodeKind};
+use sc_check::{ConeSim, Patterns};
+use sc_core::id::DpRegionId;
+use sc_db::{Db, Role};
+use sc_logic::rwr::RewriteParams;
+use sc_pass::Pass;
+use sc_pass::rewrite::{RoundCfg, RoundOut, run_round};
+use sc_synth::rewrite::{BitCfg, BitTarget, RewriteGen};
+use sc_synth::{LogicCommand, ScriptCommand, StepFaults, StepReport, run_script_serial};
+
+use super::logic_command::{env, live_gates, random_module, run_one, subject};
+
+/// The truth table of every output port `o*` over every input assignment (at most 16 inputs), in
+/// the order of the input nodes.
+pub(crate) fn truth(ir: &BitIr, m: BModuleId) -> Vec<Vec<u64>> {
+    let inputs: Vec<_> = ir
+        .nodes_of(m)
+        .into_iter()
+        .filter(|&n| ir.node_kind(n) == NodeKind::Input)
+        .collect();
+    assert!(inputs.len() <= 16);
+    let lits: Vec<Lit> = ir
+        .ports_of(m)
+        .into_iter()
+        .map(|p| ir.port_info(p))
+        .filter(|i| ir.str(i.name).starts_with('o'))
+        .map(|i| Lit::from_raw(i.driver))
+        .collect();
+    let sim = ConeSim::new(ir, m, &lits).unwrap();
+    let words = (1u32 << inputs.len()).div_ceil(64).max(1);
+    let mut rows = Vec::new();
+    for leaf in sim.leaves() {
+        let k = inputs.iter().position(|n| n == leaf).unwrap();
+        for w in 0..words {
+            let mut x = 0u64;
+            for j in 0..64u32 {
+                let p = u64::from(w) * 64 + u64::from(j);
+                x |= (p >> k & 1) << j;
+            }
+            rows.push(x);
+        }
+    }
+    let values = sim.run(&Patterns::from_rows(words, rows).unwrap()).unwrap();
+    let live = inputs.len() as u32;
+    lits.iter()
+        .map(|&l| {
+            (0..words)
+                .map(|w| {
+                    let v = values.word(l, w).unwrap();
+                    if live >= 6 {
+                        v
+                    } else {
+                        v & ((1u64 << (1u32 << live)) - 1)
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn text(ir: &BitIr) -> String {
+    sc_bit::text::print(ir, &Db::new().snapshot().design)
+}
+
+fn run_host(ir: &BitIr, command: ScriptCommand) -> (BitIr, StepReport) {
+    let mut s = subject(ir.clone(), 0);
+    let mut pass = LogicCommand::new(command);
+    pass.run(&mut s, &mut env()).unwrap();
+    (s.ir, pass.report)
+}
+
+#[test]
+fn the_host_keeps_the_function_and_rewrites() {
+    let mut total = 0;
+    for seed in 1..=16u64 {
+        let (ir, m, _) = random_module(seed, 10, 200, 8);
+        let want = truth(&ir, m);
+        for command in [ScriptCommand::Rewrite, ScriptCommand::RewriteZ] {
+            let (after, rep) = run_host(&ir, command);
+            assert_eq!(truth(&after, m), want, "seed {seed}, {}", command.name());
+            total += rep.spliced;
+        }
+    }
+    assert!(total > 0, "the host replaced nothing on any module");
+}
+
+#[test]
+fn the_host_runs_the_same_function_as_the_serial_loop_and_reports_both_sizes() {
+    let (ir, m, _) = random_module(5, 10, 300, 8);
+    let want = truth(&ir, m);
+    let mut s = subject(ir.clone(), 0);
+    run_script_serial(
+        &mut env(),
+        &mut s,
+        &[ScriptCommand::Rewrite],
+        StepFaults::default(),
+    )
+    .unwrap();
+    assert_eq!(truth(&s.ir, m), want);
+    let (host, rep) = run_host(&ir, ScriptCommand::Rewrite);
+    assert_eq!(truth(&host, m), want);
+    eprintln!(
+        "gates in {} serial {} host {} (spliced {}, conflicts {})",
+        live_gates(&ir, m),
+        live_gates(&s.ir, m),
+        live_gates(&host, m),
+        rep.spliced,
+        rep.conflicts
+    );
+}
+
+#[test]
+fn the_result_is_the_same_text_at_1_8_and_16_threads() {
+    for seed in [2u64, 7, 11] {
+        // more roots than one wave (256), so there are several waves and retried decisions
+        let (ir, _, _) = random_module(seed, 12, 900, 8);
+        let at = |threads: usize| {
+            sc_kernel::run_at(threads, || {
+                let (after, rep) = run_host(&ir, ScriptCommand::Rewrite);
+                (text(&after), rep.spliced, rep.conflicts)
+            })
+            .unwrap()
+        };
+        let one = at(1);
+        assert!(one.1 > 0, "seed {seed}: nothing replaced");
+        for t in [8, 16] {
+            assert_eq!(at(t), one, "seed {seed}, {t} threads");
+        }
+    }
+}
+
+/// One round of the host on the module with waves of `wave` roots, committed.
+fn round(ir: &mut BitIr, m: BModuleId, wave: usize) -> RoundOut<u32> {
+    let mut t = BitTarget::open(ir, m, BitCfg::default(), &[])
+        .unwrap()
+        .without_cuts()
+        .with_cut_bank()
+        .unwrap();
+    let g = RewriteGen::new(RewriteParams::default());
+    let o = run_round(
+        &mut t,
+        &g,
+        &Live::none(),
+        None,
+        &RoundCfg { claim_wave: wave },
+    )
+    .unwrap();
+    t.finish().unwrap();
+    o
+}
+
+/// Decisions of one wave that meet (one frees or reads what the other frees) are not applied
+/// together: the one with the lower gain is made again in a later wave on the session the first
+/// left. On these modules the order of the gains is the order of the ids, so the result is the
+/// serial apply, which a wave of one root gives.
+#[test]
+fn decisions_that_meet_in_a_wave_apply_over_two_waves_like_a_serial_apply() {
+    for seed in [3u64, 5, 7, 11, 18, 22, 31, 34, 36] {
+        let (ir, m, _) = random_module(seed, 8, 60, 4);
+        let (mut wide, mut one) = (ir.clone(), ir.clone());
+        let w = round(&mut wide, m, 256);
+        let s = round(&mut one, m, 1);
+        assert!(w.conflicts > 0, "seed {seed}: no decisions met");
+        assert_eq!(s.conflicts, 0, "seed {seed}: a wave of one root has none");
+        assert_eq!(w.spliced, s.spliced, "seed {seed}: both decisions apply");
+        assert_eq!(text(&wide), text(&one), "seed {seed}: not the serial apply");
+        assert_eq!(truth(&wide, m), truth(&ir, m), "seed {seed}: function");
+    }
+}
+
+/// The five gates of the case `a_wave_applies_by_gain_and_not_by_completion` (one gate after
+/// `rewrite`) in region 0, which has an array read on a gate of its own (`w`).
+fn array_region() -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let r = Some(DpRegionId::new(0));
+    let i: Vec<Lit> = (0..6).map(|k| ir.add_input(m, "i", k).unwrap()).collect();
+    let g7 = ir.and(m, i[0], i[1], r).unwrap();
+    let g8 = ir.and(m, i[3], i[4], r).unwrap();
+    let g9 = ir.and(m, g7, g8, r).unwrap();
+    let g10 = ir.and(m, i[4], g9.not(), r).unwrap();
+    let g11 = ir.and(m, i[1].not(), g10.not(), r).unwrap();
+    let w = ir.and(m, i[2], i[5], r).unwrap();
+    ir.add_output(m, "o0", 0, g11).unwrap();
+    ir.add_output(m, "o1", 0, w).unwrap();
+    ir.set_arith_ports(m, DpRegionId::new(0), vec![(Role::RData(0), w)]);
+    (ir, m)
+}
+
+#[test]
+fn a_frozen_region_is_left_alone_by_the_host_and_rewritten_without_the_guards() {
+    let (ir, m) = array_region();
+    let run = |faults: StepFaults| run_one(ir.clone(), ScriptCommand::Rewrite, faults, None);
+    assert_eq!(live_gates(&run(StepFaults::default()).ir, m), 6);
+    // thawed: the same gates are rewritten, so the guard is what keeps them
+    let thaw = StepFaults {
+        thaw: true,
+        ..StepFaults::default()
+    };
+    assert_eq!(live_gates(&run(thaw).ir, m), 2);
+    // the layers of the guard (the rule of the port that skips a frozen root, the barrier of the
+    // cuts, the walks of the MFFC, the rules of the merges) each have a fault and a test in
+    // `sc-logic` `tests/it/frozen.rs`; the host adds no layer of its own that a result shows
+}

@@ -50,6 +50,7 @@ mod resub;
 mod rewrite_scale;
 mod rewrite_session;
 mod rwr;
+mod rwr_bank;
 mod script_parity;
 mod script_session;
 mod session_inputs;

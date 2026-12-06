@@ -29,6 +29,7 @@
 mod bit;
 mod bit_check;
 mod bit_loops;
+mod bit_rwr;
 mod driver;
 mod generator;
 mod hooks;
@@ -38,10 +39,11 @@ mod state;
 mod word;
 
 pub use bit::{
-    BitCfg, BitFold, BitGraph, BitRepl, BitSpliced, BitTarget, BitWindow, FoldReport, GraphPrice,
-    fold_constants, price_graph,
+    BitCfg, BitFaults, BitFold, BitGraph, BitRepl, BitSpliced, BitTarget, BitWindow, FoldReport,
+    GraphPrice, fold_constants, price_graph,
 };
 pub use bit_check::{CompactionRefinement, Renumbering, RewriteRefinement};
+pub use bit_rwr::RewriteGen;
 pub use driver::{
     Ended, Flow, Next, RoundEdit, RoundError, RoundHooks, Rounds, Verdict, area_delta, run_rounds,
 };

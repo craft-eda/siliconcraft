@@ -26,10 +26,10 @@ use sc_synth::arith::{
 };
 use sc_synth::{
     BitSubject, LogicCommand, ScriptCommand, ScriptReport, StepFault, StepFaults, run_script,
-    run_script_into,
+    run_script_into, run_script_serial,
 };
 
-fn env() -> Env {
+pub(crate) fn env() -> Env {
     let mut env = Env::default();
     for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
@@ -49,7 +49,7 @@ fn regions(n: u32) -> DpRegionTable {
     db.snapshot().design.dp_regions.clone()
 }
 
-fn subject(ir: BitIr, n_regions: u32) -> BitSubject {
+pub(crate) fn subject(ir: BitIr, n_regions: u32) -> BitSubject {
     BitSubject {
         ir,
         regions: regions(n_regions),
@@ -61,7 +61,12 @@ fn subject(ir: BitIr, n_regions: u32) -> BitSubject {
 
 /// A seeded module of `inputs` inputs and `gates` gates with equal gates and shared cones, so
 /// that every command has something to change.
-fn random_module(seed: u64, inputs: u32, gates: u32, outs: u32) -> (BitIr, BModuleId, Vec<Lit>) {
+pub(crate) fn random_module(
+    seed: u64,
+    inputs: u32,
+    gates: u32,
+    outs: u32,
+) -> (BitIr, BModuleId, Vec<Lit>) {
     let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut next = move || {
         x ^= x << 13;
@@ -112,7 +117,7 @@ fn the_chain_of_passes_gives_the_network_of_one_session() {
         let script = ScriptCommand::script(2, 3000).unwrap();
         // the chain: one pass for each command, a commit and a compaction after each
         let mut s = subject(ir.clone(), 0);
-        let rep = run_script(&mut env(), &mut s, &script, StepFaults::default()).unwrap();
+        let rep = run_script_serial(&mut env(), &mut s, &script, StepFaults::default()).unwrap();
         assert_eq!(rep.steps.len(), script.len());
         assert!(
             rep.steps.iter().all(|r| r.modules == 1),
@@ -678,7 +683,7 @@ fn the_result_is_the_same_text_at_any_thread_count() {
 
 // ---- frozen nodes: the guards on the whole body that replace the exclusions of the jobs ----
 
-fn live_gates(ir: &BitIr, m: BModuleId) -> usize {
+pub(crate) fn live_gates(ir: &BitIr, m: BModuleId) -> usize {
     ir.nodes_of(m)
         .iter()
         .filter(|n| {
@@ -692,7 +697,7 @@ fn live_gates(ir: &BitIr, m: BModuleId) -> usize {
 }
 
 /// Runs one command on the module, with the faults and the library of the multiplexer shapes.
-fn run_one(
+pub(crate) fn run_one(
     ir: BitIr,
     command: ScriptCommand,
     faults: StepFaults,

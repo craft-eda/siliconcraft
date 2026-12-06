@@ -68,8 +68,11 @@ use sc_kernel::try_map;
 use sc_logic::cut::{Cut, CutOrder, CutParams, CutStore};
 use sc_logic::dec;
 use sc_logic::factor::DecGraph;
+use sc_logic::rwr::{Candidate, CutBank};
 use sc_logic::window::{MffcScratch, mffc_cone};
-use sc_logic::{BitNet, Edit, Fanouts, KernelPar, LocalLit, Network, OpenReport, Reader, Storage};
+use sc_logic::{
+    AigOps, BitNet, Edit, Fanouts, KernelPar, LocalLit, Network, OpenReport, Reader, Storage,
+};
 use sc_pass::rewrite::{
     Edits, Fail, Footprint, Gain, Generator, Layout, Priority, RoundCfg, Seeding, Step, Target,
     drive, run_round,
@@ -131,6 +134,14 @@ pub enum BitRepl {
     /// A decomposition graph over `leaves` (and its complement), which takes the place of the
     /// root.
     Graph(BitGraph),
+    /// The subgraph of the library of `rewrite` that `sc_logic::rwr::evaluate_bounded` chose, over the
+    /// leaves of its cut, with the root and its MFFC above the leaves as the generator read them.
+    Rwr {
+        /// The decision of the port.
+        cand: Candidate,
+        /// The root and its MFFC above the leaves, ascending, as the decision priced it.
+        writes: Vec<u32>,
+    },
 }
 
 /// A decomposition graph over nodes of the session, priced when it was made.
@@ -220,6 +231,7 @@ impl BitRepl {
                 .map(|l| l.node())
                 .filter(|&n| n != 0)
                 .collect(),
+            BitRepl::Rwr { cand, .. } => cand.support().into_iter().filter(|&n| n != 0).collect(),
         }
     }
 
@@ -231,6 +243,7 @@ impl BitRepl {
         match self {
             BitRepl::Lit { lit, .. } => vec![lit.node()],
             BitRepl::Graph(g) => g.leaves.iter().map(|l| l.node()).collect(),
+            BitRepl::Rwr { cand, .. } => cand.support(),
         }
     }
 
@@ -239,8 +252,8 @@ impl BitRepl {
     #[must_use]
     pub fn writes_of_repl(&self) -> &[u32] {
         match self {
-            BitRepl::Lit { writes, .. } => writes,
             BitRepl::Graph(g) => &g.writes,
+            BitRepl::Lit { writes, .. } | BitRepl::Rwr { writes, .. } => writes,
         }
     }
 }
@@ -263,12 +276,29 @@ pub struct BitSpliced {
     pub gain: i64,
 }
 
+/// The test-only faults of the splice of the Bit target, all off by default. Each skips one step
+/// of the revalidation, so a test can show that the step is what keeps a stale decision out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BitFaults {
+    /// Step 2 is skipped: a leaf that an earlier splice freed is not noticed.
+    pub skip_leaf_alive: bool,
+    /// Step 4 is skipped: a replacement of the library is not priced again at the splice.
+    pub skip_reprice: bool,
+}
+
 /// One module of a [`BitIr`] as the target of a round: a session on the stored body.
 pub struct BitTarget<'a> {
     net: BitNet<&'a mut BitIr>,
     module: BModuleId,
     cfg: BitCfg,
     opened: OpenReport,
+    /// Whether a window holds the cuts of its root (a generator that makes its own cuts, as the
+    /// `rewrite` port does, takes none).
+    cuts: bool,
+    /// The cut sets of every gate, for a generator that decides over them
+    /// ([`BitTarget::with_cut_bank`]); kept up to date by the splices.
+    bank: Option<CutBank>,
+    faults: BitFaults,
 }
 
 /// The refusal of a kept module.
@@ -298,12 +328,73 @@ impl<'a> BitTarget<'a> {
     ) -> Result<BitTarget<'a>, Fail> {
         refuse_kept(ir, module, kept)?;
         let (net, opened) = BitNet::open(ir, module, &KernelPar).map_err(|d| vec![d])?;
-        Ok(BitTarget {
+        Ok(BitTarget::from_net(net, module, cfg, opened))
+    }
+
+    /// The target over a session that is open already (a pass that freezes nodes first).
+    #[must_use]
+    pub fn from_net(
+        net: BitNet<&'a mut BitIr>,
+        module: BModuleId,
+        cfg: BitCfg,
+        opened: OpenReport,
+    ) -> BitTarget<'a> {
+        BitTarget {
             net,
             module,
             cfg,
             opened,
-        })
+            cuts: true,
+            bank: None,
+            faults: BitFaults::default(),
+        }
+    }
+
+    /// The target whose windows hold no cuts: the generator makes its own over the session.
+    #[must_use]
+    pub fn without_cuts(mut self) -> BitTarget<'a> {
+        self.cuts = false;
+        self
+    }
+
+    /// The target with the cut sets of every gate of the session made once, in parallel by
+    /// level ([`CutBank::fill`]), and kept up to date by each splice with the rule of the serial
+    /// loop: the sets of the nodes the edit took out of the table are dropped and the nodes it
+    /// made get theirs, in work the size of the edit.
+    ///
+    /// # Errors
+    /// The error of the parallel fill.
+    pub fn with_cut_bank(mut self) -> Result<BitTarget<'a>, Fail> {
+        self.bank = Some(CutBank::fill(&self.net).map_err(|d| vec![d])?);
+        Ok(self)
+    }
+
+    /// The cut sets of the session, when [`BitTarget::with_cut_bank`] made them.
+    #[must_use]
+    pub fn cut_bank(&self) -> Option<&CutBank> {
+        self.bank.as_ref()
+    }
+
+    /// The target with test-only faults.
+    #[must_use]
+    pub fn with_faults(mut self, faults: BitFaults) -> BitTarget<'a> {
+        self.faults = faults;
+        self
+    }
+
+    /// Checks the loops the edits may have made (see [`BitTarget::finish`]) and gives back the
+    /// session, for a caller that commits it itself (with a compaction).
+    ///
+    /// # Errors
+    /// The `BIT0103` diagnostics of a loop, with nothing written.
+    pub fn into_checked_net(self) -> Result<BitNet<&'a mut BitIr>, Fail> {
+        let touched = self.net.body().touched_since(0);
+        let loops = loops_from(&self.net, self.module, &touched);
+        if loops.is_empty() {
+            Ok(self.net)
+        } else {
+            Err(loops)
+        }
     }
 
     /// The session.
@@ -361,7 +452,7 @@ impl<'a> BitTarget<'a> {
     /// Whether `n` is a live AND gate that a role does not hold: a root of a rewrite.
     #[must_use]
     pub fn is_site(&self, n: u32) -> bool {
-        n != 0 && self.net.cut_gate(n).is_some() && !self.net.pinned(n)
+        n != 0 && self.net.cut_gate(n).is_some() && !self.net.pinned(n) && !self.net.frozen(n)
     }
 
     /// The reads of `n`: its readers, gates and slots, and one for a role that holds it.
@@ -412,7 +503,7 @@ impl<'a> BitTarget<'a> {
             let Some(g) = net.gate_of(n) else { continue };
             for l in g.fanins {
                 let f = l.node();
-                if f == 0 || net.gate_of(f).is_none() || net.pinned(f) {
+                if f == 0 || net.gate_of(f).is_none() || net.pinned(f) || net.frozen(f) {
                     continue;
                 }
                 let c = local.entry(f).or_insert_with(|| self.refs(f));
@@ -480,7 +571,7 @@ impl<'a> BitTarget<'a> {
     /// of the cut of a constant are not asked: the function of the root over them is constant
     /// whatever they became, because a replacement keeps the function of what it replaces.
     fn splice_check_alive(&self, r: &BitRepl) -> bool {
-        r.reads_of_root().into_iter().all(|n| self.is_alive(n))
+        self.faults.skip_leaf_alive || r.reads_of_root().into_iter().all(|n| self.is_alive(n))
     }
 
     /// Revalidation step 4: the price of a graph on the session as it is, `None` when it no
@@ -573,7 +664,11 @@ impl Target for BitTarget<'_> {
             }
             Ok(Some(BitWindow {
                 root,
-                cuts: window_cuts(&this.net, root, this.cfg),
+                cuts: if this.cuts {
+                    window_cuts(&this.net, root, this.cfg)
+                } else {
+                    Vec::new()
+                },
             }))
         })
         .map_err(|d| vec![d])
@@ -624,6 +719,27 @@ impl Target for BitTarget<'_> {
                 let new: Vec<u32> = (before..self.net.num_ids()).collect();
                 (p.writes.clone(), p.gain(), lit, new)
             }
+            BitRepl::Rwr { cand, .. } => {
+                let mut scratch = MffcScratch::new();
+                // step 4: priced again on the session as it is (the level rule, the root rule)
+                let gain = if self.faults.skip_reprice {
+                    cand.gain
+                } else {
+                    match cand.price(&self.net, &mut scratch) {
+                        Some(g) if cand.accepts(g) => g,
+                        _ => return Ok(None),
+                    }
+                };
+                if self.net.num_fanouts(w.root) == 0 {
+                    return Ok(None);
+                }
+                let mut mffc = mffc_cone(&self.net, &mut scratch, w.root, &cand.support());
+                mffc.sort_unstable();
+                let before = self.net.num_ids();
+                let lit = cand.build(&mut self.net);
+                let new: Vec<u32> = (before..self.net.num_ids()).collect();
+                (mffc, gain, lit, new)
+            }
         };
         let mut rewired = self.gate_readers(w.root);
         let fell = self.fell(&mffc);
@@ -631,6 +747,11 @@ impl Target for BitTarget<'_> {
             self.net.delete_node(w.root);
         } else {
             self.net.replace(w.root, lit, true);
+        }
+        if let Some(bank) = &mut self.bank {
+            let gone = self.net.take_unhashed();
+            let made = new.first().copied().unwrap_or(0)..new.last().map_or(0, |l| l + 1);
+            bank.after_edit(&self.net, &gone, made);
         }
         rewired.extend(self.net.body().touched_since(mark));
         rewired.sort_unstable();

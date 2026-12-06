@@ -433,6 +433,20 @@ pub struct RewriteStats {
     pub cut_bytes: sc_bit::Bytes,
 }
 
+/// The level a replacement may not put the root above, when the levels are kept
+/// (`RewriteParams::update_level`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LevelBound {
+    /// The required level of the root (`Abc_ObjRequiredLevel`): needs the reverse levels of the
+    /// network (`start_reverse_levels` of `Edit`). The rule of the serial loop and of ABC.
+    Required,
+    /// The level of the root as it is: no gate of the graph is above it, so a replacement never
+    /// makes the root later. Stricter than [`LevelBound::Required`] (the required level is at
+    /// least the level of the root) and needs no reverse levels, so a decision reads the
+    /// session as it is. The rule of the driver host.
+    Root,
+}
+
 /// The replacement [`evaluate`] chose for a root: the library subgraph, over which leaves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
@@ -445,6 +459,8 @@ pub struct Candidate {
     compl: bool,
     class: u8,
     update_level: bool,
+    use_zeros: bool,
+    bound: LevelBound,
 }
 
 impl Candidate {
@@ -452,6 +468,27 @@ impl Candidate {
     #[must_use]
     pub fn support(&self) -> Vec<u32> {
         self.leaves.iter().map(|l| l.node()).collect()
+    }
+
+    /// Whether a gain of `gain` nodes is taken: positive, or zero with `use_zeros`.
+    #[must_use]
+    pub fn accepts(&self, gain: i64) -> bool {
+        gain > 0 || (gain == 0 && self.use_zeros)
+    }
+
+    /// Builds the subgraph over the leaves of the candidate (hashed, so a gate that exists is
+    /// reused) and gives the literal that takes the place of the root. The first half of
+    /// [`apply`]; the caller replaces the root.
+    pub fn build<S: Storage>(&self, aig: &mut S) -> LocalLit {
+        let g = &Library::get().subgraphs(self.class)[self.graph];
+        let prov = aig.prov(self.root);
+        dec::build(aig, g, &self.leaves, self.compl, prov)
+    }
+
+    /// Whether the replacement keeps the levels (`replace` updates them).
+    #[must_use]
+    pub fn update_level(&self) -> bool {
+        self.update_level
     }
 }
 
@@ -485,6 +522,18 @@ impl Scratch {
         }
     }
 
+    /// The cut sets of `node` as the serial loop makes them: at the first visit, and kept after it.
+    pub fn cut_set<S: Storage>(&mut self, aig: &S, node: u32) -> Option<&[crate::cut::Cut]> {
+        self.cuts.compute_recursive_in(aig, node);
+        self.cuts.get(node)
+    }
+
+    /// The bytes of the cut sets the walks of this scratch made (for the measurements).
+    #[must_use]
+    pub fn cut_bytes(&self) -> sc_bit::Bytes {
+        self.cuts.footprint()
+    }
+
     /// The counts so far (`considered`, `cuts_bad`, `cuts_good` come from the evaluations).
     #[must_use]
     pub fn stats(&self) -> RewriteStats {
@@ -505,19 +554,155 @@ pub fn evaluate<S: Storage>(
     params: RewriteParams,
     scratch: &mut Scratch,
 ) -> Option<Candidate> {
-    if !aig.is_and(root) || aig.num_fanouts(root) > 1000 || dec::skips_root(aig, root) {
+    evaluate_bounded(aig, root, params, LevelBound::Required, scratch)
+}
+
+/// [`evaluate`] with the level rule `bound` (the serial loop uses [`LevelBound::Required`]).
+pub fn evaluate_bounded<S: Storage>(
+    aig: &S,
+    root: u32,
+    params: RewriteParams,
+    bound: LevelBound,
+    scratch: &mut Scratch,
+) -> Option<Candidate> {
+    if !is_root(aig, root) {
         return None;
     }
+    // ABC's lazy cuts: made at the first visit, kept for the roots after it
+    scratch.cuts.compute_recursive_in(aig, root);
+    let Scratch { cuts, mffc, stats } = scratch;
+    decide(aig, root, params, bound, cuts, mffc, stats)
+}
+
+/// Whether `root` is a root of the loop: a live AND node, with at most 1000 readers
+/// (`Abc_NodeRewrite`), that no guard skips.
+fn is_root<S: Storage>(aig: &S, root: u32) -> bool {
+    aig.is_and(root) && aig.num_fanouts(root) <= 1000 && !dec::skips_root(aig, root)
+}
+
+/// The cut sets of every node of a body, made once and read by every root: ABC's store of the
+/// cut manager of `rewrite` (`Abc_NtkStartCutManForRewrite`, `src/base/abci/abcRewrite.c` lines
+/// 219 and 220: 4 leaves, 250 cuts kept at a node), shared by the roots of a walk. The serial
+/// loop makes the sets of a node at its first visit ([`Scratch`]); the bank makes them all
+/// before the walk, in parallel by level ([`CutBank::fill`]), and is read-only while the
+/// decisions of a wave are made ([`evaluate_in`]).
+///
+/// After an edit the bank follows the rule of the serial loop and nothing more: the sets of the
+/// nodes the edit took out of the table of gates are dropped ([`CutBank::after_edit`], the loop
+/// forgets the nodes of `take_unhashed` after each `apply`, `Abc_AigAndDelete`), the nodes it
+/// made get their sets (the same call, the lazy computation of the first visit), and the
+/// sets of the other nodes stay as they are: a cut whose leaf died is skipped when it is used
+/// (`cuts_bad` of [`evaluate`]), never recomputed. The work of an update is the size of the edit.
+pub struct CutBank {
+    cuts: CutStore,
+}
+
+impl CutBank {
+    /// The sets of every gate of `aig`: the inputs and the XOR rows of a session get the cut of
+    /// themselves, then the gates of each level are made in parallel from the sets of the levels
+    /// below (a gate reads only fanins of a lower level) and stored in id order, so the bank does
+    /// not depend on the thread count. Memory: one set for each gate (the work of the walk, as in
+    /// the serial loop, which makes a set for each root it visits) and, while a level is made, the
+    /// sets of that level.
+    ///
+    /// # Errors
+    /// The error of the parallel map (none is raised by the cut computation itself).
+    pub fn fill<S: Storage + Sync>(aig: &S) -> Result<CutBank, sc_api::diag::Diagnostic> {
+        let mut cuts = CutStore::new(CutParams::abc_rewrite());
+        let mut by_level: Vec<Vec<u32>> = Vec::new();
+        for id in 0..aig.num_ids() {
+            if aig.cut_gate(id).is_some() {
+                if aig.is_live(id) {
+                    let l = aig.level(id) as usize;
+                    if by_level.len() <= l {
+                        by_level.resize_with(l + 1, Vec::new);
+                    }
+                    by_level[l].push(id);
+                }
+            } else if matches!(aig.obj(id), crate::storage::Obj::Input) {
+                cuts.set_input(id);
+            }
+        }
+        for ids in by_level {
+            let made = sc_kernel::try_map(&ids, |_, &n| Ok(cuts.compute_set(aig, n)))?;
+            for (&n, set) in ids.iter().zip(made) {
+                if let Some((set, hits)) = set {
+                    cuts.store(n, set, hits);
+                }
+            }
+        }
+        Ok(CutBank { cuts })
+    }
+
+    /// Follows an edit: `gone` are the nodes it took out of the table of gates (the nodes of
+    /// `take_unhashed`) and `made` the ids of the nodes it made. The sets of `gone` are dropped
+    /// (the serial loop forgets them, `Abc_AigAndDelete`) and the ones that are still live gates
+    /// (a reader that got new operands) and the nodes made get theirs again, which the serial loop
+    /// does at the next visit (`Abc_NodeGetCutsRecursive`); the sets of every other node stay, and
+    /// a cut whose leaf died is skipped when it is used. The work is the size of the edit.
+    pub fn after_edit<S: Storage>(&mut self, aig: &S, gone: &[u32], made: std::ops::Range<u32>) {
+        for &n in gone {
+            self.cuts.forget(n);
+        }
+        for &n in gone.iter().chain(made.collect::<Vec<_>>().iter()) {
+            if aig.is_live(n) {
+                self.cuts.compute_recursive_in(aig, n);
+            }
+        }
+    }
+
+    /// The sets of `node`, `None` when it has none.
+    #[must_use]
+    pub fn get(&self, node: u32) -> Option<&[crate::cut::Cut]> {
+        self.cuts.get(node)
+    }
+
+    /// The bytes of the sets.
+    #[must_use]
+    pub fn footprint(&self) -> sc_bit::Bytes {
+        self.cuts.footprint()
+    }
+}
+
+/// [`evaluate_bounded`] over the sets of a [`CutBank`]: the same decision (one copy of
+/// `Rwr_NodeRewrite`), reading the bank and the network only, so any number of roots can be
+/// decided at once. `mffc` is the scratch of the caller's thread.
+pub fn evaluate_in<S: Storage>(
+    aig: &S,
+    root: u32,
+    params: RewriteParams,
+    bound: LevelBound,
+    bank: &CutBank,
+    mffc: &mut MffcScratch,
+) -> Option<Candidate> {
+    if !is_root(aig, root) {
+        return None;
+    }
+    decide(
+        aig,
+        root,
+        params,
+        bound,
+        &bank.cuts,
+        mffc,
+        &mut RewriteStats::default(),
+    )
+}
+
+/// `Rwr_NodeRewrite` over the cut sets in `cuts`: the one copy of the decision.
+fn decide<S: Storage>(
+    aig: &S,
+    root: u32,
+    params: RewriteParams,
+    bound: LevelBound,
+    cuts: &CutStore,
+    mffc: &mut MffcScratch,
+    stats: &mut RewriteStats,
+) -> Option<Candidate> {
     let lib = Library::get();
-    let st = scratch;
-    st.stats.considered += 1;
-    let required = if params.update_level {
-        aig.required_level(root)
-    } else {
-        i64::MAX
-    };
-    st.cuts.compute_recursive_in(aig, root);
-    let list = st.cuts.get(root).unwrap_or_default();
+    stats.considered += 1;
+    let required = level_limit(aig, root, params.update_level, bound);
+    let list = cuts.get(root).unwrap_or_default();
     let mut best: Option<Candidate> = None;
     let mut gain_best = -1i64;
     for cut in list.iter().skip(1) {
@@ -539,10 +724,10 @@ pub fn evaluate<S: Storage>(
             leaves[i] = LocalLit::new(id, phase & (1 << i) != 0);
         }
         if bad {
-            st.stats.cuts_bad += 1;
+            stats.cuts_bad += 1;
             continue;
         }
-        st.stats.cuts_good += 1;
+        stats.cuts_good += 1;
         let single = leaves
             .iter()
             .filter(|l| aig.num_fanouts(l.node()) == 1)
@@ -551,14 +736,13 @@ pub fn evaluate<S: Storage>(
             continue;
         }
         let ids: Vec<u32> = leaves.iter().map(|l| l.node()).collect();
-        let saved = i64::from(st.mffc.label(aig, root, &ids));
+        let saved = i64::from(mffc.label(aig, root, &ids));
         // `Rwr_CutEvaluate`
         let class = npn.class(t);
         let mut gain_cur = -1i64;
         let mut graph_best: Option<usize> = None;
         for (gi, g) in lib.subgraphs(class).iter().enumerate() {
-            let Some(added) = dec::count_new(aig, &st.mffc, root, g, &leaves, saved, required)
-            else {
+            let Some(added) = dec::count_new(aig, mffc, root, g, &leaves, saved, required) else {
                 continue;
             };
             if gain_cur < saved - added {
@@ -576,40 +760,57 @@ pub fn evaluate<S: Storage>(
                 compl: phase & 16 != 0,
                 class,
                 update_level: params.update_level,
+                use_zeros: params.use_zeros,
+                bound,
             });
         }
     }
     best.filter(|b| b.gain > 0 || (b.gain == 0 && params.use_zeros))
 }
 
+/// The level the graph of a replacement of `root` may not be above.
+fn level_limit<S: Storage>(aig: &S, root: u32, update_level: bool, bound: LevelBound) -> i64 {
+    if !update_level {
+        return i64::MAX;
+    }
+    match bound {
+        LevelBound::Required => aig.required_level(root),
+        LevelBound::Root => i64::from(aig.level(root)),
+    }
+}
+
 /// The gain of `cand` on the network as it is now, or `None` when the root or a leaf is no longer
 /// alive or the subgraph no longer fits (a gate would be the root, or would be above the required
 /// level). The MFFC and the pricing are measured again; nothing is written to the network.
 pub fn revalidate<S: Storage>(aig: &S, cand: &Candidate, scratch: &mut Scratch) -> Option<i64> {
-    if !aig.is_live(cand.root) || !aig.is_and(cand.root) {
+    if !cand.alive(aig) {
         return None;
     }
-    if cand.leaves.iter().any(|l| !aig.is_live(l.node())) {
-        return None;
+    cand.price(aig, &mut scratch.mffc)
+}
+
+impl Candidate {
+    /// Whether the root is a live AND node and every leaf is alive: the first step of
+    /// [`revalidate`], for a caller that asks the two steps one by one.
+    #[must_use]
+    pub fn alive<S: Storage>(&self, aig: &S) -> bool {
+        aig.is_live(self.root)
+            && aig.is_and(self.root)
+            && self.leaves.iter().all(|l| aig.is_live(l.node()))
     }
-    let required = if cand.update_level {
-        aig.required_level(cand.root)
-    } else {
-        i64::MAX
-    };
-    let ids: Vec<u32> = cand.leaves.iter().map(|l| l.node()).collect();
-    let saved = i64::from(scratch.mffc.label(aig, cand.root, &ids));
-    let g = &Library::get().subgraphs(cand.class)[cand.graph];
-    let added = dec::count_new(
-        aig,
-        &scratch.mffc,
-        cand.root,
-        g,
-        &cand.leaves,
-        saved,
-        required,
-    )?;
-    Some(saved - added)
+
+    /// The gain of the candidate on the network as it is now: the MFFC and the pricing measured
+    /// again. `None` when the subgraph no longer fits (a gate would be the root, or would be above
+    /// the level bound). The root and the leaves must be alive ([`Candidate::alive`]); nothing is
+    /// written to the network.
+    pub fn price<S: Storage>(&self, aig: &S, mffc: &mut MffcScratch) -> Option<i64> {
+        let required = level_limit(aig, self.root, self.update_level, self.bound);
+        let ids: Vec<u32> = self.leaves.iter().map(|l| l.node()).collect();
+        let saved = i64::from(mffc.label(aig, self.root, &ids));
+        let g = &Library::get().subgraphs(self.class)[self.graph];
+        let added = dec::count_new(aig, mffc, self.root, g, &self.leaves, saved, required)?;
+        Some(saved - added)
+    }
 }
 
 /// Builds the subgraph of the candidate over its leaves and replaces the root by it (the fanouts
@@ -617,9 +818,7 @@ pub fn revalidate<S: Storage>(aig: &S, cand: &Candidate, scratch: &mut Scratch) 
 /// `Dec_GraphUpdateNetwork`, nothing else: the caller forgets the cuts of the nodes
 /// `take_unhashed` returns.
 pub fn apply<S: Storage>(aig: &mut S, cand: &Candidate) {
-    let g = &Library::get().subgraphs(cand.class)[cand.graph];
-    let prov = aig.prov(cand.root);
-    let new = dec::build(aig, g, &cand.leaves, cand.compl, prov);
+    let new = cand.build(aig);
     aig.replace(cand.root, new, cand.update_level);
 }
 

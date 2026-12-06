@@ -1,0 +1,36 @@
+# RUN: bit(logic_command{command="rewrite"})
+# MUTATE: logic_command.skip_reprice
+sc.bit 1
+module "top" {
+  %1 = input "i0" 0
+  %2 = input "i1" 0
+  %3 = input "i2" 0
+  %4 = input "i3" 0
+  %5 = input "i4" 0
+  %6 = and %1, %5
+  %7 = and %2, %6
+  %8 = and %1, ~%3
+  %9 = and ~%7, %8
+  %10 = and %6, %9
+  %11 = and ~%3, ~%7
+  %12 = and ~%6, %10
+  %13 = and ~%1, %11
+  output "o0" 0 %13
+  output "o1" 0 %12
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "i0" 0
+# CHECK-NEXT:   %2 = input "i1" 0
+# CHECK-NEXT:   %3 = input "i2" 0
+# CHECK-NEXT:   %4 = input "i3" 0
+# CHECK-NEXT:   %5 = input "i4" 0
+# CHECK-NEXT:   %6 = and %1, %5
+# CHECK-NEXT:   %7 = and %2, %6
+# CHECK-NEXT:   %8 = and ~%3, ~%7
+# CHECK-NEXT:   %9 = and ~%6, %11
+# CHECK-NEXT:   %10 = and ~%1, %8
+# CHECK-NEXT:   %11 = and %6, %8
+# CHECK-NEXT:   output "o0" 0 %10
+# CHECK-NEXT:   output "o1" 0 %9
+# CHECK-NEXT: }

@@ -40,7 +40,7 @@ use sc_db::Db;
 use sc_kernel::Env;
 use sc_logic::recipe::command_in;
 use sc_logic::{BitNet, KernelPar};
-use sc_synth::{BitSubject, ScriptCommand, run_script};
+use sc_synth::{BitSubject, ScriptCommand, run_script, run_script_serial};
 
 fn status_kb(field: &str) -> u64 {
     std::fs::read_to_string("/proc/self/status")
@@ -172,7 +172,12 @@ fn logic_command_peak() {
         let start_kb = status_kb("VmRSS");
         let (t0, c0) = (Instant::now(), cpu_s());
         let rep_out = sc_kernel::run_at(threads, || {
-            run_script(&mut env, &mut s, &[cmd], sc_synth::StepFaults::default()).unwrap()
+            let f = sc_synth::StepFaults::default();
+            if env_n("SC_CMD_SERIAL", 0) == 1 {
+                run_script_serial(&mut env, &mut s, &[cmd], f).unwrap()
+            } else {
+                run_script(&mut env, &mut s, &[cmd], f).unwrap()
+            }
         })
         .unwrap();
         let (wall, cpu) = (t0.elapsed().as_secs_f64(), cpu_s() - c0);
@@ -243,4 +248,152 @@ fn logic_command_parts() {
         );
     })
     .unwrap();
+}
+
+/// The threads of this process that are running now, not counting the calling one.
+fn running_threads() -> usize {
+    let Ok(dir) = std::fs::read_dir("/proc/self/task") else {
+        return 0;
+    };
+    let own = std::fs::read_to_string("/proc/thread-self/stat").unwrap_or_default();
+    let own_tid = own.split_whitespace().next().unwrap_or("").to_owned();
+    dir.filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy() != own_tid)
+        .filter(|e| {
+            std::fs::read_to_string(e.path().join("stat"))
+                .ok()
+                .and_then(|s| s.rsplit(')').next().map(str::to_owned))
+                .is_some_and(|rest| rest.trim_start().starts_with('R'))
+        })
+        .count()
+}
+
+/// The gates (AND and XOR rows) and the depth of the largest module.
+fn gates_levels(ir: &mut BitIr) -> (usize, u32, String) {
+    use sc_logic::Network;
+    let mut best = (0usize, 0u32, String::new());
+    for m in ir.modules() {
+        let name = ir.module_name(m).to_owned();
+        let (net, _) = BitNet::open_scratch_with(
+            &mut *ir,
+            m,
+            &sc_bit::flat::Serial,
+            sc_logic::Faults::default(),
+        )
+        .unwrap();
+        let gates = (1..net.num_ids())
+            .filter(|&n| net.gate_of(n).is_some())
+            .count();
+        if gates >= best.0 {
+            best = (gates, sc_logic::depth(&net), name);
+        }
+    }
+    best
+}
+
+/// `rewrite` on a Bit IR text (`SC_CMD_BIT`), by the driver host (`SC_MODE=host`, default) or the
+/// serial loop (`serial`), with the self-check off: gates and levels before and after, wall, CPU,
+/// peak, the parallel efficiency and the share of the wall time in which at most one thread runs
+/// (sampled every 2 ms from `/proc/self/task`). `SC_MODE=identity` runs the host at 1, 8 and 16
+/// threads and compares the printed bodies.
+#[test]
+#[ignore = "a measurement"]
+fn rewrite_host_measure() {
+    let path = std::env::var("SC_CMD_BIT").expect("SC_CMD_BIT");
+    let cmd_name = std::env::var("SC_CMD").unwrap_or_else(|_| "rewrite".to_owned());
+    let cmd = ScriptCommand::parse(&cmd_name, None).unwrap();
+    let mode = std::env::var("SC_MODE").unwrap_or_else(|_| "host".to_owned());
+    let threads = env_n("SC_CMD_THREADS", 1);
+    let text = std::fs::read_to_string(path).unwrap();
+    let parsed = sc_synth::host::BitText::read(&text, "bit").unwrap();
+    let design = parsed.db().snapshot().design.clone();
+    let regions = design.dp_regions.clone();
+    let subject = |ir: BitIr| BitSubject {
+        ir,
+        regions: regions.clone(),
+        libs: None,
+        tops: Vec::new(),
+        kept: Vec::new(),
+    };
+    let run = |ir: BitIr, serial: bool, t: usize| {
+        let mut s = subject(ir);
+        let mut env = env(false);
+        let f = sc_synth::StepFaults::default();
+        let rep = sc_kernel::run_at(t, || {
+            if serial {
+                run_script_serial(&mut env, &mut s, &[cmd], f).unwrap()
+            } else {
+                run_script(&mut env, &mut s, &[cmd], f).unwrap()
+            }
+        })
+        .unwrap();
+        (s.ir, rep)
+    };
+    if mode == "identity" {
+        let mut first = None;
+        for t in [1, 8, 16] {
+            let (ir, rep) = run(parsed.ir.clone(), false, t);
+            let printed = sc_bit::text::print(&ir, &design);
+            eprintln!(
+                "IDENT threads={t} bytes={} spliced={} conflicts={}",
+                printed.len(),
+                rep.steps[0].spliced,
+                rep.steps[0].conflicts
+            );
+            match &first {
+                None => first = Some(printed),
+                Some(f) => assert!(
+                    *f == printed,
+                    "the body at {t} threads differs from the one at 1"
+                ),
+            }
+        }
+        return;
+    }
+    let mut ir = parsed.ir.clone();
+    let (g0, d0, name) = gates_levels(&mut ir);
+    reset_peak();
+    let start_kb = status_kb("VmRSS");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (low, all) = (
+        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+    );
+    let sampler = {
+        let (stop, low, all) = (stop.clone(), low.clone(), all.clone());
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let r = running_threads();
+                all.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if r <= 1 {
+                    low.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        })
+    };
+    let (t0, c0) = (Instant::now(), cpu_s());
+    let (mut after, rep) = run(parsed.ir.clone(), mode == "serial", threads);
+    let (wall, cpu) = (t0.elapsed().as_secs_f64(), cpu_s() - c0);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    sampler.join().unwrap();
+    let peak_kb = status_kb("VmHWM").saturating_sub(start_kb);
+    let (g1, d1, _) = gates_levels(&mut after);
+    let (low, all) = (
+        low.load(std::sync::atomic::Ordering::Relaxed),
+        all.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    let r = &rep.steps[0];
+    eprintln!(
+        "RESULT mode={mode} cmd={cmd_name} module={name} threads={threads} gates {g0}->{g1} levels {d0}->{d1} wall_s={wall:.2} cpu_s={cpu:.2} eff={:.2} one_thread_share={:.2} peak_above_start_kb={peak_kb} windows={} proposed={} spliced={} conflicts={} load={}",
+        cpu / (wall * threads as f64),
+        low as f64 / all.max(1) as f64,
+        r.windows,
+        r.proposed,
+        r.spliced,
+        r.conflicts,
+        std::fs::read_to_string("/proc/loadavg")
+            .unwrap_or_default()
+            .trim()
+    );
 }

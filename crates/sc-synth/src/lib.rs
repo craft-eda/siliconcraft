@@ -113,6 +113,8 @@ pub use knobs::{
     ExpandShiftxKnobs, HierKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs,
     WireTrialKnobs, WordPassKnobs, dev_knob_defs, self_check_on,
 };
+#[cfg(feature = "testing")]
+pub use logic_opt::command::run_script_serial;
 pub use logic_opt::command::{
     LogicCommand, ScriptCommand, ScriptReport, StepFault, StepFaults, StepReport, run_script,
     run_script_into,
