@@ -1,4 +1,4 @@
-subject = "feat(flow): the corpus flow runs the phase hold of optimize for timing_hold"
+subject = "feat(opt): optimize runs the hold phase and opt.repair_timing is deleted"
 date = "2026-12-06"
 text = "The step list of the corpus flow changes one command and no step id. timing_hold runs optimize with the phase hold (stage post_cts, legalize_changed) instead of opt.repair_timing in its hold mode. ibex.minimal sky130 to detailed route before and after: every key of the step outputs of timing_hold and of the later steps is equal, so no result changes. The phases of the step are under hold."
 stages = ["cts"]
