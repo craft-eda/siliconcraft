@@ -960,3 +960,30 @@ fn a_full_adder_with_two_loaded_outputs_is_buffered_on_both_outputs_and_timed() 
     assert_eq!(out_pins, 2);
     assert!(new_buffers(&c, "top") >= 2);
 }
+
+/// The options of the entry of `buffer_trial` in the pipeline of the step reach the stage and win
+/// over the knobs of the step for that pass: with a threshold above every net no net is selected,
+/// and the knobs of the step are untouched afterwards.
+#[test]
+fn an_option_of_the_pipeline_entry_reaches_the_stage_buffer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(dir.path(), &upward(3000), 1000, "");
+    c.env.pipeline = Some(std::sync::Arc::new(sc_api::pipeline::PipelinePlan {
+        passes: vec![sc_api::pipeline::PassPlan {
+            name: "buffer_trial".to_owned(),
+            options: vec![("timing.hfn.threshold".to_owned(), KnobValue::Int(100_000))],
+            defaults: Vec::new(),
+        }],
+    }));
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
+    assert_eq!(out["nets_selected"], 0, "{out}");
+    assert_eq!(
+        c.env.knobs.get("timing.hfn.threshold"),
+        Some(&KnobValue::Int(1000))
+    );
+    // The same design with no option selects the net.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(dir.path(), &upward(3000), 1000, "");
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
+    assert_eq!(out["nets_selected"], 1, "{out}");
+}
