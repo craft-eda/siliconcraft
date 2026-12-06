@@ -675,3 +675,162 @@ fn the_result_is_the_same_text_at_any_thread_count() {
         }
     }
 }
+
+// ---- frozen nodes: the guards on the whole body that replace the exclusions of the jobs ----
+
+fn live_gates(ir: &BitIr, m: BModuleId) -> usize {
+    ir.nodes_of(m)
+        .iter()
+        .filter(|n| {
+            ir.is_alive(**n)
+                && matches!(
+                    ir.node_kind(**n),
+                    sc_bit::NodeKind::And | sc_bit::NodeKind::Xor
+                )
+        })
+        .count()
+}
+
+/// Runs one command on the module, with the faults and the library of the multiplexer shapes.
+fn run_one(
+    ir: BitIr,
+    command: ScriptCommand,
+    faults: StepFaults,
+    keep_mux: Option<std::sync::Arc<sc_synth::MatchLib>>,
+) -> BitSubject {
+    use sc_pass::Pass;
+    let mut s = subject(ir, 1);
+    let mut pass = LogicCommand::new(command);
+    pass.faults = faults;
+    if let Some(lib) = keep_mux {
+        pass = pass.with_keep_mux(lib);
+    }
+    pass.run(&mut s, &mut env()).unwrap();
+    s
+}
+
+/// `y = (x & z) & (x & c)`, `x = a & b`, `z = c & d`, every gate in region 0, which has the role
+/// `role` on `y`: five gates, three after `refactor`.
+fn redundant_region(role: Role) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let r = Some(DpRegionId::new(0));
+    let ins: Vec<Lit> = (0..4).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
+    let x = ir.and(m, ins[0], ins[1], r).unwrap();
+    let z = ir.and(m, ins[2], ins[3], r).unwrap();
+    let u = ir.and(m, x, ins[2], r).unwrap();
+    let v = ir.and(m, x, z, r).unwrap();
+    let y = ir.and(m, v, u, r).unwrap();
+    ir.add_output(m, "o", 0, y).unwrap();
+    ir.set_arith_ports(m, DpRegionId::new(0), vec![(role, y)]);
+    (ir, m)
+}
+
+#[test]
+fn the_gates_of_an_array_read_are_frozen_for_every_command() {
+    let (ir, m) = redundant_region(Role::RData(0));
+    let s = run_one(
+        ir.clone(),
+        ScriptCommand::Refactor,
+        StepFaults::default(),
+        None,
+    );
+    assert_eq!(live_gates(&s.ir, m), 5, "the array read is not optimised");
+    // the same gates unfrozen are optimised (the fault turns the guards off)
+    let faults = StepFaults {
+        thaw: true,
+        ..StepFaults::default()
+    };
+    let s = run_one(ir, ScriptCommand::Refactor, faults, None);
+    assert_eq!(
+        live_gates(&s.ir, m),
+        3,
+        "without the guard the region is optimised"
+    );
+}
+
+#[test]
+fn the_fault_that_gives_marked_regions_the_array_class_freezes_them_for_refactor() {
+    let (ir, m) = redundant_region(Role::Sum(0));
+    let faults = StepFaults {
+        arith_as_edit: true,
+        ..StepFaults::default()
+    };
+    let s = run_one(ir, ScriptCommand::Refactor, faults, None);
+    assert_eq!(
+        live_gates(&s.ir, m),
+        5,
+        "the marked region is frozen for refactor"
+    );
+}
+
+#[test]
+fn the_gates_of_an_arithmetic_region_still_run_the_current_script() {
+    let (ir, m) = redundant_region(Role::Sum(0));
+    let s = run_one(ir, ScriptCommand::Refactor, StepFaults::default(), None);
+    assert_eq!(
+        live_gates(&s.ir, m),
+        3,
+        "marked arithmetic is optimised by refactor"
+    );
+}
+
+/// `p = (a & b) & c` and `q = a & (b & c)`, equal, four gates in region 0 with the role `Sum(0)`
+/// on `p`.
+fn equal_pair_region() -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let r = Some(DpRegionId::new(0));
+    let ins: Vec<Lit> = (0..3).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
+    let ab = ir.and(m, ins[0], ins[1], r).unwrap();
+    let p = ir.and(m, ab, ins[2], r).unwrap();
+    let bc = ir.and(m, ins[1], ins[2], r).unwrap();
+    let q = ir.and(m, ins[0], bc, r).unwrap();
+    ir.add_output(m, "p", 0, p).unwrap();
+    ir.add_output(m, "q", 1, q).unwrap();
+    ir.set_arith_ports(m, DpRegionId::new(0), vec![(Role::Sum(0), p)]);
+    (ir, m)
+}
+
+#[test]
+fn the_gates_of_an_arithmetic_region_are_frozen_for_the_sweep_only() {
+    let (ir, m) = equal_pair_region();
+    let sweep = ScriptCommand::Fraig { conflicts: 1000 };
+    let s = run_one(ir.clone(), sweep, StepFaults::default(), None);
+    assert_eq!(
+        live_gates(&s.ir, m),
+        4,
+        "the sweep leaves the marked region"
+    );
+    let faults = StepFaults {
+        thaw: true,
+        ..StepFaults::default()
+    };
+    let s = run_one(ir, sweep, faults, None);
+    assert_eq!(
+        live_gates(&s.ir, m),
+        2,
+        "without the guard the sweep merges the pair"
+    );
+}
+
+#[test]
+fn a_four_way_multiplexer_shape_is_frozen_when_keep_mux_gives_the_library() {
+    let lib = std::sync::Arc::new(super::logic_opt::match_lib().clone());
+    let (ir, m, _, _) = super::logic_opt::mux4_design();
+    let text = |ir: &BitIr| format!("{:?}", module_to_aig(ir, m).unwrap());
+    let before = text(&ir);
+    let kept = run_one(
+        ir.clone(),
+        ScriptCommand::Balance,
+        StepFaults::default(),
+        Some(lib),
+    );
+    let free = run_one(ir, ScriptCommand::Balance, StepFaults::default(), None);
+    assert_eq!(text(&kept.ir), before, "the shape is kept");
+    assert_ne!(
+        text(&free.ir),
+        before,
+        "the same shape is rebuilt without the library"
+    );
+}

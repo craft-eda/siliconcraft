@@ -247,7 +247,12 @@ impl<S: Storage> Fr<'_, S> {
     /// `try_node`: `false` when `root` was replaced (stop looking).
     fn try_node(&mut self, root: u32, n: u32) -> Result<bool, SweepError> {
         // a node of another region is not a replacement, and a row made by an edit has no values
-        if n >= self.limit || (n != 0 && self.a.tag(n) != self.a.tag(root)) {
+        // (a frozen node is neither replaced nor a replacement: `crate::frozen`)
+        if n >= self.limit
+            || (n != 0 && self.a.tag(n) != self.a.tag(root))
+            || (!self.a.aux().faults.frozen_functional_merge
+                && (self.a.frozen(root) || self.a.frozen(n)))
+        {
             return Ok(true);
         }
         self.fresh();

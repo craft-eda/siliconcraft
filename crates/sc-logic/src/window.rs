@@ -106,8 +106,10 @@ impl MffcScratch {
             let n = fin.node();
             *self.delta.entry(n) -= 1;
             // a pinned node stays whatever its references: it is not freed with the cone
+            // and a frozen node is never part of a cone that a replacement frees
             if self.refs(aig, n) == 0
                 && (aig.aux().faults.pins_not_counted || !crate::algo::is_pinned(aig, n))
+                && (aig.aux().faults.frozen_in_mffc || !aig.frozen(n))
             {
                 count += self.deref_label(aig, n);
             }

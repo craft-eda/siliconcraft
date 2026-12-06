@@ -236,6 +236,7 @@ impl<B: BorrowMut<BitIr>> BitNet<B> {
         let prov = Prov {
             tag: key.tag(),
             origin: self.body.origin(id),
+            ..Prov::default()
         };
         let row = Storage::push_gate(self, Kind::Xor, ops, prov);
         if row == 0 {

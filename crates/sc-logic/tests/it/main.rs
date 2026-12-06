@@ -26,6 +26,7 @@ mod dar_session;
 mod evaluate;
 mod factor;
 mod fraig_session;
+mod frozen;
 mod isop;
 mod mockturtle;
 mod net;

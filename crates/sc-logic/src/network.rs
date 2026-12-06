@@ -141,6 +141,12 @@ pub trait Network {
     fn cut_tag(&self, node: u32) -> u32 {
         self.gate_of(node).map_or(0, |g| g.tag)
     }
+
+    /// Whether the cuts stop at `node` whatever its region: it is a leaf of every cut of its
+    /// readers and is not expanded ([`crate::frozen`]). Default: no node is a barrier.
+    fn cut_barrier(&self, _node: u32) -> bool {
+        false
+    }
 }
 
 /// A network that finds the node of a gate that exists.

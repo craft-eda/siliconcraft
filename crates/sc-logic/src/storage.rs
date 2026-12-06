@@ -20,6 +20,7 @@
 //! [`crate::algo`]), `YosysHQ/abc` at `6c5104934c90eb3cdef9ea063318f7588908a185` and
 //! `berkeley-abc/abc` at `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`.
 
+use crate::frozen::Frozen;
 use crate::net::Kind;
 use crate::network::{Fanouts, Hashed, LocalLit, OutSlot, Reader};
 use crate::strash::StrashKey;
@@ -69,6 +70,9 @@ pub struct Prov {
     pub tag: u32,
     /// What the node stands for in the network it was made from (a row of the Bit IR); 0 for none.
     pub origin: u32,
+    /// The frozen classes of the node this one stands for ([`crate::frozen`]): a gate made with
+    /// them is made fresh (no fold, no lookup), is not put in the table, and is frozen itself.
+    pub frozen: u8,
 }
 
 /// Faults for the tests of the invariants of the edits: a test turns one on and sees its checks
@@ -184,6 +188,43 @@ pub struct Faults {
     pub aig_of_swaps_operands: bool,
     /// [`crate::plain::aig_of`] makes every gate without looking for an equal one.
     pub aig_of_no_rehash: bool,
+    /// [`crate::dec::skips_root`] does not skip a frozen node: the root loops visit it.
+    pub frozen_root_visited: bool,
+    /// The cuts of a session go through a frozen node ([`crate::network::Network::cut_barrier`]
+    /// says no).
+    pub frozen_cut_through: bool,
+    /// The supergates of `balance` and of `dc2` go through a frozen node (it is no boundary).
+    pub frozen_supergate_through: bool,
+    /// The walks of the MFFC count a frozen node that its root alone reads.
+    pub frozen_in_mffc: bool,
+    /// [`crate::dec::may_take_over`] lets a frozen node take over a root.
+    pub frozen_taken_over: bool,
+    /// A frozen gate keeps its entry in the table of gates (freezing and the renumbering do not take
+    /// it out), so hashed creation finds it and merges into it.
+    pub frozen_strash_merge: bool,
+    /// The cascade of `replace` merges a reader into a frozen gate, and a frozen reader into
+    /// another gate.
+    pub frozen_cascade_merge: bool,
+    /// A rebuild (`balance`, `aig_dup_dfs`, the copies of `dc2`) makes the image of a frozen gate
+    /// like any other: folded, looked up and put in the table.
+    pub frozen_rebuild_merge: bool,
+    /// The copy of a sweep gives a frozen gate its region tag, so it is in the classes of the
+    /// simulation and the sweep may merge it.
+    pub frozen_sweep_merge: bool,
+    /// [`Aux::permute`] does not move the frozen set with the nodes: it is empty after it.
+    pub frozen_not_moved: bool,
+    /// The cuts of `dc2` (`dar_cut.rs`) go through a frozen node.
+    pub frozen_dar_cut_through: bool,
+    /// The supergates of `dc2` (`dar_balance.rs`) go through a frozen node: it is no boundary.
+    pub frozen_dar_boundary_through: bool,
+    /// The walks of `Aig_NodeMffcLabel` and `Aig_NodeMffcSupp` (`aigpkg.rs`) go through a frozen
+    /// node.
+    pub frozen_mffc_label_through: bool,
+    /// The simulation of a sweep keeps a frozen node in the classes (the copy gives it a tag of
+    /// its own, but the node is a member), so a frozen lowest member blocks its class.
+    pub frozen_in_classes: bool,
+    /// `functional_reduction_in` replaces a frozen node, or by a frozen node.
+    pub frozen_functional_merge: bool,
 }
 
 /// The state the algorithms keep for each node and between calls: levels, reverse levels, the
@@ -227,6 +268,8 @@ pub struct Aux {
     /// is the number of ids at the place the object sat, so [`Storage::abc_id`] counts it like an
     /// output slot. Empty after [`Aux::permute`] (`Abc_NtkReassignIds` closes the gaps).
     pub(crate) ghosts: Vec<u32>,
+    /// The frozen nodes ([`crate::frozen`]); they follow the nodes through [`Aux::permute`].
+    pub frozen: Frozen,
     /// The faults of the tests (see [`Faults`]); kept by [`Aux::permute`].
     pub faults: Faults,
 }
@@ -256,6 +299,7 @@ impl Default for Aux {
             topo: true,
             reverse_fallbacks: 0,
             ghosts: Vec::new(),
+            frozen: Frozen::default(),
             faults: Faults::default(),
         }
     }
@@ -279,7 +323,8 @@ impl Aux {
             + Bytes::of_vec(&self.stack_new)
             + Bytes::of_vec(&self.bufs)
             + Bytes::of_vec(&self.unhashed)
-            + Bytes::of_vec(&self.ghosts);
+            + Bytes::of_vec(&self.ghosts)
+            + self.frozen.footprint();
         for v in self.levels_a.iter().chain(&self.levels_b) {
             b += Bytes::of_vec(v);
         }
@@ -384,6 +429,11 @@ impl Aux {
         fresh.level_max = self.level_max;
         fresh.reverse_fallbacks = self.reverse_fallbacks;
         fresh.faults = self.faults;
+        if self.faults.frozen_not_moved {
+            fresh.frozen.set_active(self.frozen.active());
+        } else {
+            fresh.frozen = self.frozen.moved(new_of, bound);
+        }
         // the storage checks its new ids and sets the flag
         fresh.topo = false;
         *self = fresh;
@@ -528,6 +578,13 @@ pub trait Storage: Fanouts + Hashed {
     #[inline]
     fn pinned(&self, _id: u32) -> bool {
         false
+    }
+
+    /// Whether `id` is frozen for the running command ([`crate::frozen`]): never a root, a leaf of
+    /// the cuts and supergates, never merged. One load; false when nothing is frozen.
+    #[inline]
+    fn frozen(&self, id: u32) -> bool {
+        self.aux().frozen.is(id)
     }
 
     /// Whether the AND nodes `lo..hi` (clipped to the ids) have only operands that are not gates

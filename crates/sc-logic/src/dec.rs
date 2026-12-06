@@ -11,15 +11,17 @@ use crate::network::LocalLit;
 use crate::storage::{Prov, Storage, is_input_node};
 use crate::window::MffcScratch;
 
-/// Whether the root loops of the node ports pass over `id`: a node that nothing reads and a role
-/// holds. A replacement would only delete the cone it reads and move the role (`replace` has no
+/// Whether the root loops of the node ports pass over `id`: a frozen node ([`crate::frozen`]: it
+/// is never a root), or a node that nothing reads and a role holds. A replacement would only delete the cone it reads and move the role (`replace` has no
 /// reader to change), so the node is no root. Without roles (`IncAig`) it is never true.
 #[must_use]
 pub fn skips_root<S: Storage>(aig: &S, id: u32) -> bool {
-    aig.num_fanouts(id) == 0 && aig.pinned(id) && !aig.aux().faults.visit_unread_roots
+    (aig.num_fanouts(id) == 0 && aig.pinned(id) && !aig.aux().faults.visit_unread_roots)
+        || (aig.frozen(id) && !aig.aux().faults.frozen_root_visited)
 }
 
-/// Whether `node` may take the place of `root`: a root that holds a role is not replaced by a
+/// Whether `node` may take the place of `root`: no frozen node takes over (the root would merge
+/// into it); a root that holds a role is not replaced by a
 /// node outside its region tag (the role would move into another region). The constant and the
 /// inputs are in no region, so they may take over. Without roles (`IncAig`) it is always true.
 ///
@@ -28,11 +30,14 @@ pub fn skips_root<S: Storage>(aig: &S, id: u32) -> bool {
 /// another region; that follows from the function and is not refused.
 #[must_use]
 pub fn may_take_over<S: Storage>(aig: &S, root: u32, node: u32) -> bool {
-    node == 0
-        || is_input_node(aig, node)
-        || !aig.pinned(root)
-        || aig.tag(node) == aig.tag(root)
-        || aig.aux().faults.pinned_root_across_tags
+    if node == 0 || is_input_node(aig, node) {
+        return true;
+    }
+    // a root is never merged into a frozen node ([`crate::frozen`])
+    if aig.frozen(node) && !aig.aux().faults.frozen_taken_over {
+        return false;
+    }
+    !aig.pinned(root) || aig.tag(node) == aig.tag(root) || aig.aux().faults.pinned_root_across_tags
 }
 
 /// The shape of a decomposition graph. Nodes are numbered leaves first (`0..num_leaves`), then

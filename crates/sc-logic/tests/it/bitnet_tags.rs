@@ -161,7 +161,11 @@ fn build_prov(f: Faults) -> Result<(), String> {
     let mut c = case();
     let (mut net, _) = BitNet::open_with(&mut c.ir, c.m, &Serial, f).unwrap();
     let leaves = [net.input(0), net.input(1)];
-    let want = Prov { tag: T2, origin: 7 };
+    let want = Prov {
+        tag: T2,
+        origin: 7,
+        frozen: 0,
+    };
     let new = dec::build(&mut net, &And2, &leaves, false, want);
     ensure(
         net.prov(new.node()) == want,
@@ -197,7 +201,17 @@ fn build_reuse(f: Faults) -> Result<(), String> {
     let mut c = case();
     let (mut net, _) = BitNet::open_with(&mut c.ir, c.m, &Serial, f).unwrap();
     let leaves = [net.input(0), net.input(1)];
-    let new = dec::build(&mut net, &And2, &leaves, false, Prov { tag: T1, origin: 7 });
+    let new = dec::build(
+        &mut net,
+        &And2,
+        &leaves,
+        false,
+        Prov {
+            tag: T1,
+            origin: 7,
+            frozen: 0,
+        },
+    );
     ensure(
         new.node() == id(c.g1),
         "the equal gate of the root's own tag is reused",

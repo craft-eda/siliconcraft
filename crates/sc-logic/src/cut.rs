@@ -278,7 +278,7 @@ impl CutStore {
         // One tag compare for each fanin: a fanin of another tag is a leaf, its trivial cut only
         // (built when it is picked, so nothing extra runs without tags).
         let tag = g.cut_tag(node);
-        let cross = f.map(|l| g.cut_tag(l.node()) != tag);
+        let cross = f.map(|l| g.cut_tag(l.node()) != tag || g.cut_barrier(l.node()));
         let have = (
             cross[0] || self.get(f[0].node()).is_some(),
             cross[1] || self.get(f[1].node()).is_some(),
@@ -560,7 +560,7 @@ fn leaf_cost<S: Storage>(
         // an input (or the constant) cannot be expanded
         return 999;
     };
-    if g.cut_tag(node) != root_tag {
+    if g.cut_tag(node) != root_tag || g.cut_barrier(node) {
         // a node of another region is a leaf of the cut
         return 999;
     }

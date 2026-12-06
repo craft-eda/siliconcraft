@@ -40,6 +40,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::DpRegionId;
 use sc_kernel::{Env, Job};
 use sc_logic::dar::{Dc2Params, dc2_in};
+use sc_logic::frozen::{ACTIVE_EDIT, ACTIVE_SWEEP, EDIT, SWEEP};
 use sc_logic::recipe::{RECIPE_A_COMMANDS, ScriptError, command_in, fraig_script_in};
 use sc_logic::{BitNet, Faults, KernelPar, Storage, SweepError};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass_at};
@@ -47,6 +48,7 @@ use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass_at};
 use crate::arith::{ModulePrune, prune_module, prune_notes_of};
 use crate::codes::{SYN0924, SYN0925};
 use crate::dce::BitSubject;
+use crate::matchlib::MatchLib;
 use crate::rewrite::{CompactionRefinement, Renumbering};
 
 /// A command of the script: its name in a pipeline text and its port.
@@ -223,6 +225,11 @@ pub struct StepFaults {
     pub bad_resub: bool,
     /// The faults of the session (`sc_logic::Faults`), on from the open of each module.
     pub session: Faults,
+    /// No node is frozen (the guards of `sc_logic::frozen` are off).
+    pub thaw: bool,
+    /// The gates of the regions that have roles all get the class of the array regions, so every
+    /// command leaves them alone.
+    pub arith_as_edit: bool,
 }
 
 impl From<StepFault> for StepFaults {
@@ -254,6 +261,26 @@ pub struct StepReport {
     pub roles_dropped: u64,
 }
 
+/// The frozen class of each region of module `m` that has roles, as (region tag, class) ascending
+/// by tag: a region with an `RData` role (the read of an array) is [`EDIT`], any other [`SWEEP`]
+/// (`arith_as_edit`, a test fault, makes them all [`EDIT`]). The cost follows the regions of the
+/// module.
+fn mark_classes(ir: &sc_bit::BitIr, m: sc_bit::BModuleId, arith_as_edit: bool) -> Vec<(u32, u8)> {
+    let mut v: Vec<(u32, u8)> = ir
+        .arith_regions_of(m)
+        .filter(|(_, ports)| !ports.is_empty())
+        .map(|(r, ports)| {
+            let array = ports.iter().any(|p| matches!(p.0, sc_db::Role::RData(_)));
+            (
+                sc_bit::hash::tag_of(Some(r)),
+                if array || arith_as_edit { EDIT } else { SWEEP },
+            )
+        })
+        .collect();
+    v.sort_unstable();
+    v
+}
+
 /// One command of the script on the stored body of every module, with a compaction at the end.
 #[derive(Debug)]
 pub struct LogicCommand {
@@ -263,6 +290,9 @@ pub struct LogicCommand {
     pub faults: StepFaults,
     /// What the last run did.
     pub report: StepReport,
+    /// The library whose cells the four-way multiplexer shapes are kept for
+    /// (`logic_opt.keep_mux`): with it the shapes of each module are frozen; none: not.
+    keep_mux: Option<std::sync::Arc<MatchLib>>,
 }
 
 impl LogicCommand {
@@ -273,7 +303,51 @@ impl LogicCommand {
             command,
             faults: StepFaults::default(),
             report: StepReport::default(),
+            keep_mux: None,
         }
+    }
+
+    /// The pass with the four-way multiplexer shapes of `lib` frozen (`logic_opt.keep_mux`).
+    #[must_use]
+    pub fn with_keep_mux(mut self, lib: std::sync::Arc<MatchLib>) -> LogicCommand {
+        self.keep_mux = Some(lib);
+        self
+    }
+
+    /// Freezes the nodes of the session that the command must leave alone (`sc_logic::frozen`).
+    /// The gates of an array region (a region with an `RData` role) and, with a library for
+    /// `keep_mux`, the four-way multiplexer shapes are frozen for every command; the gates of the
+    /// other regions with roles only for the sweep and `dc2`, because a marked region runs the
+    /// current script (`balance`, `rewrite`, `refactor`, `resub`) and no sweep and no `dc2`. The
+    /// classes the command honours are set first: only a node frozen for the command leaves the
+    /// table of gates. The set is made again from the rows after each open, never carried over by
+    /// raw id.
+    ///
+    /// Limit of the chain of commands: the next open of a module merges the duplicates that the
+    /// guards of the command before left in it (a frozen reader that read a key which another gate
+    /// held), and `freeze` makes the set again from the roles and marks, which the commit and the
+    /// compaction keep. `logic_opt.keep_mux` is not read by `LogicCommand`: the shapes are frozen
+    /// only when the caller gives the library to [`LogicCommand::with_keep_mux`].
+    fn freeze<B>(&self, net: &mut BitNet<B>) -> Result<(), Diagnostic>
+    where
+        B: std::borrow::BorrowMut<sc_bit::BitIr> + Sync,
+    {
+        net.set_frozen_active(match self.command {
+            ScriptCommand::Fraig { .. } | ScriptCommand::Dc2 => ACTIVE_SWEEP,
+            _ => ACTIVE_EDIT,
+        });
+        if !self.faults.thaw {
+            let classes = mark_classes(
+                net.body().ir(),
+                net.body().module(),
+                self.faults.arith_as_edit,
+            );
+            net.freeze_marks(&KernelPar, &classes);
+            if let Some(lib) = &self.keep_mux {
+                net.freeze_mux(&|tt| !lib.matches(tt, 6).is_empty())?;
+            }
+        }
+        Ok(())
     }
 
     /// The description of the pass.
@@ -369,6 +443,7 @@ impl Pass<BitSubject> for LogicCommand {
             let name = subject.ir.module_name(m).to_owned();
             let (mut net, _open) =
                 BitNet::open_with(&mut subject.ir, m, &KernelPar, self.faults.session)?;
+            self.freeze(&mut net)?;
             self.run_command(&mut net, &name, &env.job)?;
             let no_hook = self.faults.no_hook;
             let (_, done, (map, prune)) = net.commit_compact_hooked(&KernelPar, |ir, m| {

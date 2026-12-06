@@ -79,6 +79,32 @@ pub(crate) fn note_operands<S: Storage + ?Sized>(s: &mut S, id: u32, f: [LocalLi
     }
 }
 
+/// The trivial cases of `Abc_AigAndLookup` (`a & a`, `a & !a`, a constant operand): the value of
+/// `a & b` when it is a literal, with no table.
+fn and_trivial(a: LocalLit, b: LocalLit) -> Option<LocalLit> {
+    if a == b {
+        return Some(a);
+    }
+    if a == b.not() {
+        return Some(LocalLit::FALSE);
+    }
+    if a.node() == 0 {
+        return Some(if a == LocalLit::TRUE {
+            b
+        } else {
+            LocalLit::FALSE
+        });
+    }
+    if b.node() == 0 {
+        return Some(if b == LocalLit::TRUE {
+            a
+        } else {
+            LocalLit::FALSE
+        });
+    }
+    None
+}
+
 /// Takes `id` out of the hash table.
 ///
 /// Only the entry of `id` goes: a gate that is not in the table (a duplicate that a session on the
@@ -113,31 +139,16 @@ pub trait AigOps: Storage {
     }
 
     /// `Abc_AigAndLookup` in `tag`: the node of `a & b` if it exists, with the trivial cases
-    /// first. Nothing is found when a fanin has no fanouts.
+    /// first. Nothing is found when a fanin has no fanouts. A frozen gate holds no entry of the table
+    /// ([`crate::frozen`]), so it is never found.
     fn and_lookup_in(&self, a: LocalLit, b: LocalLit, tag: u32) -> Option<LocalLit> {
-        if a == b {
-            return Some(a);
-        }
-        if a == b.not() {
-            return Some(LocalLit::FALSE);
-        }
-        if a.node() == 0 {
-            return Some(if a == LocalLit::TRUE {
-                b
-            } else {
-                LocalLit::FALSE
-            });
-        }
-        if b.node() == 0 {
-            return Some(if b == LocalLit::TRUE {
-                a
-            } else {
-                LocalLit::FALSE
-            });
+        if let Some(l) = and_trivial(a, b) {
+            return Some(l);
         }
         if self.num_fanouts(a.node()) == 0 || self.num_fanouts(b.node()) == 0 {
             return None;
         }
+        // a frozen gate holds no entry, so no gate is found that is frozen
         self.hash_lookup(&StrashKey::and(a, b, tag))
     }
 
@@ -146,9 +157,17 @@ pub trait AigOps: Storage {
         self.and_lookup_in(a, b, 0)
     }
 
-    /// `Abc_AigAnd` for a gate of `prov`: lookup in its tag, else create.
+    /// `Abc_AigAnd` for a gate of `prov`: lookup in its tag, else create. A gate made for a frozen
+    /// node (`prov.frozen` honoured by the running command) takes the trivial folds only, is
+    /// made fresh and is not put in the table, so nothing merges into it; it is frozen itself.
     fn and_prov(&mut self, a: LocalLit, b: LocalLit, prov: Prov) -> LocalLit {
-        if let Some(l) = self.and_lookup_in(a, b, prov.tag) {
+        let fresh = self.makes_frozen(prov);
+        let found = if fresh {
+            and_trivial(a, b)
+        } else {
+            self.and_lookup_in(a, b, prov.tag)
+        };
+        if let Some(l) = found {
             return l;
         }
         let (p0, p1) = sorted(a, b);
@@ -157,10 +176,19 @@ pub trait AigOps: Storage {
         self.aux_mut().level[id as usize] = level;
         self.fanout_push(p0.node(), Reader::Gate(id));
         self.fanout_push(p1.node(), Reader::Gate(id));
-        self.hash_insert(&StrashKey::and(p0, p1, prov.tag), id);
+        if !fresh {
+            self.hash_insert(&StrashKey::and(p0, p1, prov.tag), id);
+        }
+        self.aux_mut().frozen.set(id, prov.frozen);
         let p = self.phase_real(p0) & self.phase_real(p1);
         self.aux_mut().phase[id as usize] = p;
         LocalLit::new(id, false)
+    }
+
+    /// Whether a gate made for `prov` is a frozen gate that the table must not hold.
+    #[inline]
+    fn makes_frozen(&self, prov: Prov) -> bool {
+        prov.frozen & self.aux().frozen.active() != 0 && !self.aux().faults.frozen_rebuild_merge
     }
 
     /// `a ^ b` for a gate of `prov`, as [`AigOps::and_prov`] makes an AND: the folds of
@@ -172,7 +200,8 @@ pub trait AigOps: Storage {
             Fold::Lit(l) => return l,
             Fold::Gate { key, flip } => (key, flip),
         };
-        if let Some(l) = self.hash_lookup(&key) {
+        let fresh = self.makes_frozen(prov);
+        if !fresh && let Some(l) = self.hash_lookup(&key) {
             return l.not_if(flip);
         }
         let ops = key.fanins();
@@ -182,7 +211,10 @@ pub trait AigOps: Storage {
         self.aux_mut().level[id as usize] = level;
         self.fanout_push(p0.node(), Reader::Gate(id));
         self.fanout_push(p1.node(), Reader::Gate(id));
-        self.hash_insert(&key, id);
+        if !fresh {
+            self.hash_insert(&key, id);
+        }
+        self.aux_mut().frozen.set(id, prov.frozen);
         let ph = self.phase_real(p0) ^ self.phase_real(p1);
         self.aux_mut().phase[id as usize] = ph;
         LocalLit::new(id, flip)
@@ -697,6 +729,17 @@ pub(crate) fn is_pinned<S: Storage + ?Sized>(s: &S, id: u32) -> bool {
     !s.aux().faults.ignore_pins && s.pinned(id)
 }
 
+/// The gate that the reader `fo`, which now reads `a` and `b`, is replaced by in the cascade of
+/// `replace`: the literal that a fold gives, or the gate of the table. A frozen reader is not
+/// merged into another gate (a frozen gate holds no entry, so no reader is merged into it): the
+/// reader stays a gate of its own, outside the table. A fold that the function gives (`a & a`, a
+/// constant) stays: it is no merge of two gates.
+fn cascade_hit<S: Edit + ?Sized>(s: &S, fo: u32, a: LocalLit, b: LocalLit) -> Option<LocalLit> {
+    let merges =
+        s.aux().faults.frozen_cascade_merge || !s.frozen(fo) || and_trivial(a, b).is_some();
+    s.and_lookup_in(a, b, s.tag(fo)).filter(|_| merges)
+}
+
 fn replace_int<S: Edit + ?Sized>(s: &mut S, old: u32, new: LocalLit, update_level: bool) {
     // the packed entries are copied as they are stored: the lists change while the cascade runs
     s.note_replace(old, new);
@@ -751,7 +794,8 @@ fn replace_int<S: Edit + ?Sized>(s: &mut S, old: u32, new: LocalLit, update_leve
             let i = usize::from(f[1].node() == old);
             (new.not_if(f[i].is_compl()), f[i ^ 1])
         };
-        if let Some(found) = s.and_lookup_in(fanin1, fanin2, s.tag(fo)) {
+        let found = cascade_hit(s, fo, fanin1, fanin2);
+        if let Some(found) = found {
             let aux = s.aux_mut();
             aux.stack_old.push(fo);
             aux.stack_new.push(found);
@@ -782,7 +826,10 @@ fn replace_int<S: Edit + ?Sized>(s: &mut S, old: u32, new: LocalLit, update_leve
         let lv = 1 + s.level(p0.node()).max(s.level(p1.node()));
         s.aux_mut().level[fo as usize] = lv;
         let key = key_of(s, fo, [p0, p1]);
-        s.hash_insert(&key, fo);
+        // a frozen gate holds no entry
+        if !s.frozen(fo) {
+            s.hash_insert(&key, fo);
+        }
         if update_level {
             let reverse = s.aux().reverse;
             let aux = s.aux_mut();

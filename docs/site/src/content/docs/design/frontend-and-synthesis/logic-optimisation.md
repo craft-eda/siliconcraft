@@ -376,6 +376,23 @@ The shapes come back on all four designs (`ibex.minimal` 586 against 597 in the 
 
 **Revisit when** a shape with a shared interior is common in a design (duplicate the interior or cover with cost), or the delay map loses critical path delay with the shapes kept: then a shape is kept only where the slack of its root allows it, or the delay cover prices the cell by its arrival.
 
+## Frozen nodes on the whole body
+
+A command on the stored body has no jobs to leave gates out of, so the same rules are guards on nodes. The frozen set of a session (`Aux::frozen` of `sc-logic`, one byte for each node of the session) is made after each open from the region marks of the module (`BitNet::freeze_marks`, which takes the class of each region from its caller, in parallel by blocks of ids) and the four-way multiplexer shapes (`BitNet::freeze_mux`, with `logic_opt.keep_mux`); it follows the nodes through every renumbering of the session and is never carried across a commit or a reopen by raw id. The scan of the shapes is one function (`sc_logic::frozen::mux_shapes`) that the job path (`logic_opt/keep.rs`) and the session both call.
+
+A node has a class. The gates of an array region (a region with an `RData` role) and of a multiplexer shape have the class `EDIT`, which every command honours. The gates of any other region with roles have the class `SWEEP`, which only the sweep and `dc2` honour, because the job of a marked region runs the current script (`balance`, `rewrite`, `refactor`, `resub`) and no sweep and no `dc2`. `LogicCommand` gives each region its class (`RData` role: `EDIT`, else `SWEEP`). The command sets the classes it honours before it freezes.
+
+A frozen node is
+- never a root: `rewrite`, `refactor`, `resub` and the rewriting, refactoring and balancing of `dc2` skip it (`dec::skips_root`), and `balance` copies it over the images of its operands and never rebuilds it as the root of a supergate;
+- a leaf of every cut and of every supergate: the cut enumeration, the reconvergence-driven cut and the cuts of `dc2` stop at it (`Network::cut_barrier`), a supergate ends at it, and the walks of the maximum fanout-free cone do not count it;
+- never merged. One rule holds the table of gates: a frozen gate holds no entry, so hashed creation never finds it, no reader is merged into it, and the cascade of `replace` leaves a frozen reader as a gate of its own, outside the table (also an XOR row, whose fresh row for a complement is frozen too); the renumbering of the session takes the entries out again. No root is replaced by a frozen node (`dec::may_take_over`). Every rebuild (`balance`, `aig_dup_dfs` for `dc2`, `fraig`, `par_fraig`) makes the image of a frozen gate fresh, with no fold and no lookup, and frozen again. The sweeps leave a frozen gate out of the classes of the simulation (it has a region of its own in their copy), so it blocks no class and no proof is asked of it. `functional_reduction` neither replaces a frozen node nor replaces by one.
+
+The limit of the guards: a fold that the function gives inside the cascade (an operand that becomes equal to the other one, or a constant) still replaces a frozen reader by a literal; it is no merge of two gates and the guard cannot refuse it. The structural hash pass on the stored body (`strash`) has no session state and does not read the set.
+
+Limit of the chain of commands: the next open of a module merges the duplicates that the guards of the command before left in it (a frozen reader that read a key which another gate held), and `LogicCommand` makes the set again from the roles and the marks, which the commit and the compaction keep. The knob `logic_opt.keep_mux` is not read by `LogicCommand`: the shapes are frozen only when the caller gives the library to `with_keep_mux`.
+
+The commands on the whole body (`LogicCommand`) honour the classes. The jobs cut by the exclusions above, and a job runs on a scratch session with nothing frozen. Each guard has a positive and a negative test and a fault of the session that turns it off (`sc-logic` `tests/it/frozen.rs`); the commands that freeze their session are tested in `sc-synth` `tests/it/logic_command.rs`.
+
 ## Sweeping and the gap to the whole design
 
 `ibex.minimal` (sky130), ANDs of the flow's own result counted by `cargo xtask bench aig-stats` (an XOR as three ANDs): with the current script 25,774; with both scripts in one worker run per job, 24,910 (24,921 summed per module); with the sweeping script run on the whole inlined design after recipe A, 23,787. The reference flow's AIG has 23,371.

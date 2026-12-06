@@ -92,6 +92,7 @@ impl<S: Storage> Bal<'_, S> {
     fn boundary(&self, root: u32, n: u32) -> bool {
         self.s.tag(n) != self.s.tag(root)
             || (is_pinned(&*self.s, n) && !self.s.aux().faults.balance_pins_not_boundary)
+            || (self.s.frozen(n) && !self.s.aux().faults.frozen_dar_boundary_through)
     }
 
     fn level_of(&self, l: LocalLit) -> u32 {
@@ -208,7 +209,14 @@ impl<S: Storage> Bal<'_, S> {
                 next: 0,
             });
         }
-        let mut sup = self.cone(id);
+        // a frozen node is copied over the images of its operands, not rebuilt as a supergate
+        let mut sup = if self.s.frozen(id) && !self.s.aux().faults.frozen_supergate_through {
+            self.s
+                .and_fanins(id)
+                .map_or_else(|| self.cone(id), |f| f.to_vec())
+        } else {
+            self.cone(id)
+        };
         uniqify(&mut sup);
         if sup.is_empty() {
             let c = LocalLit::FALSE;
@@ -353,4 +361,72 @@ pub(crate) fn balance_in<S: Storage>(s: &mut S, update_level: bool) {
         b.memo
     };
     s.finish_rebuild_outputs(first, &image, &pins, &marks, false);
+}
+
+#[cfg(test)]
+mod frozen_tests {
+    use super::*;
+    use crate::bitnet::BitNet;
+    use crate::frozen::{ACTIVE_EDIT, EDIT};
+    use crate::storage::Faults;
+    use sc_bit::BitIr;
+    use sc_bit::flat::Serial;
+
+    /// `y = (((a & b) & c) & d) & e` with `x3 = ((a & b) & c) & d`: the balancing of the package
+    /// makes a balanced tree; with `x3` frozen the supergate of `y` ends at it and a frozen copy of
+    /// `x3` stays: a gate over a gate and `d` itself.
+    fn copy_kept(freeze_x3: bool, f: Faults) -> bool {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("m");
+        let ins: Vec<_> = (0..5).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
+        let x1 = ir.and(m, ins[0], ins[1], None).unwrap();
+        let x2 = ir.and(m, x1, ins[2], None).unwrap();
+        let x3 = ir.and(m, x2, ins[3], None).unwrap();
+        let y = ir.and(m, x3, ins[4], None).unwrap();
+        ir.add_output(m, "o", 0, y).unwrap();
+        let (mut net, _) = BitNet::open_with(&mut ir, m, &Serial, f).unwrap();
+        if freeze_x3 {
+            net.set_frozen_active(ACTIVE_EDIT);
+            net.freeze(x3.node().raw(), EDIT);
+        }
+        balance_in(&mut net, true);
+        let d = ins[3].node().raw();
+        let top = net.output(0).node();
+        let g = net.gate_of(top).unwrap();
+        g.fanins.iter().any(|l| {
+            net.frozen(l.node())
+                && net.gate_of(l.node()).is_some_and(|h| {
+                    h.fanins.iter().any(|k| k.node() == d)
+                        && h.fanins.iter().any(|k| net.gate_of(k.node()).is_some())
+                })
+        })
+    }
+
+    #[test]
+    fn the_supergate_of_dc2_ends_at_a_frozen_node_and_the_node_is_copied() {
+        assert!(copy_kept(true, Faults::default()));
+    }
+
+    #[test]
+    fn an_unfrozen_chain_is_balanced_by_the_package() {
+        assert!(!copy_kept(false, Faults::default()));
+    }
+
+    #[test]
+    fn the_fault_that_collects_through_a_frozen_boundary_fails_the_positive_case() {
+        let f = Faults {
+            frozen_dar_boundary_through: true,
+            ..Faults::default()
+        };
+        assert!(!copy_kept(true, f));
+    }
+
+    #[test]
+    fn the_fault_that_rebuilds_a_frozen_root_as_a_supergate_fails_the_positive_case() {
+        let f = Faults {
+            frozen_supergate_through: true,
+            ..Faults::default()
+        };
+        assert!(!copy_kept(true, f));
+    }
 }

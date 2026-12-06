@@ -589,10 +589,17 @@ impl Snapshot {
             );
             snap_of[id as usize] = 1 + n_in + u32::try_from(gates.len()).unwrap_or(u32::MAX);
             ids.push(id);
+            // a frozen gate has a region of its own in the copy: no class of the simulation holds
+            // it with another node, so no sweep merges it
+            let tag = if s.frozen(id) && !s.aux().faults.frozen_sweep_merge {
+                crate::frozen::tag_of_frozen(id)
+            } else {
+                g.tag
+            };
             gates.push(Gate {
                 kind: g.kind,
                 fanins,
-                tag: g.tag,
+                tag,
             });
         }
         Snapshot {
@@ -617,10 +624,19 @@ impl<S: Storage> Target for InPlace<'_, S> {
     fn make(&mut self, kind: Kind, a: LocalLit, b: LocalLit, tag: u32, old: u32) -> LocalLit {
         let prov = if self.s.aux().faults.rebuild_tag_lost {
             Prov::default()
+        } else if tag & crate::frozen::FROZEN_TAG != 0 {
+            // the copy gave a frozen gate a tag of its own: it is made again in its own region,
+            // frozen, and fresh
+            let at = self.snap.ids[old as usize];
+            Prov {
+                frozen: self.s.aux().frozen.class(at),
+                ..self.s.prov(at)
+            }
         } else {
             Prov {
                 tag,
                 origin: self.s.prov(self.snap.ids[old as usize]).origin,
+                frozen: 0,
             }
         };
         match kind {

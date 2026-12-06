@@ -376,7 +376,9 @@ impl Cuts {
         let tag = aig.cut_tag(id);
         let across = aig.aux().faults.dar_cuts_across_tags;
         let fanin_set = |n: u32| -> Set {
-            if !across && aig.cut_tag(n) != tag {
+            if (!across && aig.cut_tag(n) != tag)
+                || (aig.cut_barrier(n) && !aig.aux().faults.frozen_dar_cut_through)
+            {
                 return unit_set(aig, n);
             }
             self.get(n).copied().unwrap_or([Cut::default(); SLOTS])
@@ -437,5 +439,57 @@ impl Cuts {
                 _ => self.prepare(aig, n),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod frozen_tests {
+    use super::*;
+    use crate::bitnet::BitNet;
+    use crate::frozen::{ACTIVE_EDIT, EDIT};
+    use crate::storage::Faults;
+    use sc_bit::BitIr;
+    use sc_bit::flat::Serial;
+
+    /// `y = x & c` with `x = a & b`: the cuts of `y` reach `a` and `b` unless `x` is frozen.
+    fn reaches_through(freeze_x: bool, f: Faults) -> bool {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("m");
+        let ins: Vec<_> = (0..3).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
+        let x = ir.and(m, ins[0], ins[1], None).unwrap();
+        let y = ir.and(m, x, ins[2], None).unwrap();
+        ir.add_output(m, "o", 0, y).unwrap();
+        let (mut net, _) = BitNet::open_with(&mut ir, m, &Serial, f).unwrap();
+        if freeze_x {
+            net.set_frozen_active(ACTIVE_EDIT);
+            net.freeze(x.node().raw(), EDIT);
+        }
+        let mut cuts = Cuts::default();
+        cuts.restart(&net);
+        cuts.compute_rec(&net, y.node().raw());
+        let a = ins[0].node().raw();
+        cuts.get(y.node().raw())
+            .unwrap()
+            .iter()
+            .any(|c| c.used && c.leaves[..usize::from(c.n)].contains(&a))
+    }
+
+    #[test]
+    fn a_frozen_node_is_a_leaf_of_the_cuts_of_dc2() {
+        assert!(!reaches_through(true, Faults::default()));
+    }
+
+    #[test]
+    fn an_unfrozen_node_is_inside_the_cuts_of_dc2() {
+        assert!(reaches_through(false, Faults::default()));
+    }
+
+    #[test]
+    fn the_fault_that_cuts_dc2_through_a_frozen_node_fails_the_positive_case() {
+        let f = Faults {
+            frozen_dar_cut_through: true,
+            ..Faults::default()
+        };
+        assert!(reaches_through(true, f));
     }
 }

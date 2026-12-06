@@ -41,6 +41,7 @@ pub mod factor;
 #[cfg(any(test, feature = "testing"))]
 pub mod fixtures;
 pub mod fraig;
+pub mod frozen;
 pub mod functional_reduction;
 #[cfg(any(test, feature = "testing"))]
 pub mod inc;

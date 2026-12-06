@@ -63,6 +63,9 @@ trait Rebuild {
     fn prov(&self, node: u32) -> Prov;
     /// A node that a supergate does not go through: a role holds it.
     fn is_boundary(&self, node: u32) -> bool;
+    /// Whether the gate `node` is frozen ([`crate::frozen`]): a supergate stops at it, and it is
+    /// copied over the images of its operands, never as the root of a supergate of its own.
+    fn is_frozen(&self, node: u32) -> bool;
     fn outputs(&self) -> Vec<LocalLit>;
     /// The readers of each node: gate operands and outputs, one per edge.
     fn reads(&self) -> Vec<u32>;
@@ -126,6 +129,9 @@ impl<S: Storage> Rebuild for InPlace<'_, S> {
     }
     fn is_boundary(&self, node: u32) -> bool {
         !self.s.aux().faults.balance_pins_not_boundary && crate::algo::is_pinned(self.s, node)
+    }
+    fn is_frozen(&self, node: u32) -> bool {
+        !self.s.aux().faults.frozen_supergate_through && self.s.frozen(node)
     }
     fn outputs(&self) -> Vec<LocalLit> {
         self.outs.clone()
@@ -366,7 +372,7 @@ impl<'a, N: Rebuild> Run<'a, N> {
             node: n,
             kind: g.kind,
             prov: self.net.prov(n),
-            frozen: g.kind == Kind::Xor,
+            frozen: g.kind == Kind::Xor || self.net.is_frozen(n),
             leaves: g.fanins.to_vec(),
             next: 0,
         };
@@ -406,6 +412,7 @@ impl<'a, N: Rebuild> Run<'a, N> {
                     || !self.is_gate_of(f.node(), Kind::And, tag)
                     || self.reads[n] > 1
                     || self.net.is_boundary(f.node())
+                    || self.net.is_frozen(f.node())
                     || leaves.len() > MAX_AND_LEAVES);
             if is_leaf {
                 leaves.push(f);

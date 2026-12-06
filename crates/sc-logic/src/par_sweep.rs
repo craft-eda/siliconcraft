@@ -397,6 +397,7 @@ fn par_classes(
     };
     let (n, n_in) = (x.num_nodes(), x.num_inputs());
     let mut m = Man::new(x, fp)?;
+    m.frozen_in_classes = faults.frozen_in_classes;
     m.simulation_stage();
     let phase: Vec<bool> = (0..n).map(|i| m.phase(i)).collect();
     let count = |f: &dyn Fn(u32) -> bool| {

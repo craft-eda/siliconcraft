@@ -1421,7 +1421,7 @@ fn mux2(ir: &mut BitIr, m: BModuleId, s: Lit, a: Lit, b: Lit) -> Lit {
 
 /// A four-way multiplexer of `d0..d3` (each the AND of two inputs) with the selects `s0` and
 /// `s1`, the nodes of its nine gates and the data literals.
-fn mux4_design() -> (BitIr, BModuleId, Vec<u32>, Vec<Lit>) {
+pub(crate) fn mux4_design() -> (BitIr, BModuleId, Vec<u32>, Vec<Lit>) {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let s0 = ir.add_input(m, "s0", 0).unwrap();

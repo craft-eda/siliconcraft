@@ -133,6 +133,8 @@ pub(crate) struct Man<'a> {
     pub(crate) pos_read: usize,
     pub(crate) pos_write: usize,
     pub(crate) stats: SweepStats,
+    /// The fault of the tests: a frozen node stays in the classes.
+    pub(crate) frozen_in_classes: bool,
 }
 
 impl<'a> Man<'a> {
@@ -160,6 +162,7 @@ impl<'a> Man<'a> {
             pos_read: 0,
             pos_write: 0,
             stats: SweepStats::default(),
+            frozen_in_classes: false,
         })
     }
 }
@@ -246,7 +249,16 @@ impl Man<'_> {
     fn init_classes(&mut self) {
         self.sim.eval();
         self.dirty = false;
-        let all: Vec<u32> = (0..self.n).collect();
+        // a frozen node is in no class: it has a tag of its own in the copy (`FROZEN_TAG`)
+        let all: Vec<u32> = (0..self.n)
+            .filter(|&i| {
+                self.frozen_in_classes
+                    || self
+                        .x
+                        .gate(i)
+                        .is_none_or(|g| g.tag & crate::frozen::FROZEN_TAG == 0)
+            })
+            .collect();
         self.refine_members(&all);
     }
 
@@ -866,7 +878,8 @@ fn sweep_into<T: Target>(
         ..*p
     };
     let (n, n_in) = (x.num_nodes(), x.num_inputs());
-    let man = Man::new(x, p)?;
+    let mut man = Man::new(x, p)?;
+    man.frozen_in_classes = faults.frozen_in_classes;
     let mut s = Sweeper {
         m: man,
         nw,

@@ -32,6 +32,7 @@ use crate::storage::{Aux, Faults, Obj, Prov, Special, Storage};
 use crate::strash::{Fold, StrashKey, fold_xor};
 
 mod fold;
+mod freeze;
 
 /// What [`BitNet::open`] did to the duplicates it found.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -505,6 +506,12 @@ impl<B: BorrowMut<BitIr>> Network for BitNet<B> {
     }
 
     #[inline]
+    fn cut_barrier(&self, node: u32) -> bool {
+        // a frozen node is a leaf of every cut
+        self.aux.frozen.is(node) && !self.aux.faults.frozen_cut_through
+    }
+
+    #[inline]
     fn num_outputs(&self) -> u32 {
         self.body.num_slots()
     }
@@ -592,6 +599,7 @@ impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
         Prov {
             tag: self.body.tag(id),
             origin: self.body.origin(id),
+            frozen: self.aux.frozen.class(id),
         }
     }
 
@@ -683,7 +691,12 @@ impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
         let faults = self.aux.faults;
         // `old` is not a hit: it is being replaced, so the function of its key is not the one of
         // the new gate
-        if let Some(h) = self.body.table_get(&k).filter(|&h| h != old) {
+        // a frozen reader is not merged into another gate (no gate is merged into a frozen one: it
+        // holds no entry): it stays, or its fresh row stays, outside the table
+        let class = self.aux.frozen.class(fo);
+        let frozen_fo = !faults.frozen_cascade_merge && self.aux.frozen.is(fo);
+        let held = self.body.table_get(&k).filter(|&h| h != old && !frozen_fo);
+        if let Some(h) = held {
             debug_assert!(self.is_live(h), "the table holds a dead row");
             let c = flip && !faults.xor_hit_flip_lost;
             return Some((fo, LocalLit::new(h, c)));
@@ -695,6 +708,7 @@ impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
             let prov = Prov {
                 tag,
                 origin: self.body.origin(fo),
+                frozen: if frozen_fo { class } else { 0 },
             };
             let row = self.push_gate(Kind::Xor, ops, prov);
             if row == 0 {
@@ -704,7 +718,11 @@ impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
             for l in ops {
                 self.body.reader_push(l.node(), pack_gate(row));
             }
-            self.body.table_insert(k, row);
+            if prov.frozen == 0 {
+                self.body.table_insert(k, row);
+            } else {
+                self.aux.frozen.set(row, prov.frozen);
+            }
             let [p0, p1] = ops;
             let level = 1 + self.level(p0.node()).max(self.level(p1.node()));
             let phase = self.phase_real(p0) ^ self.phase_real(p1);
@@ -725,13 +743,17 @@ impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
         for l in ops {
             self.body.reader_push(l.node(), pack_gate(fo));
         }
-        self.body.table_insert(k, fo);
+        if !frozen_fo {
+            self.body.table_insert(k, fo);
+        }
         None
     }
 
     fn permute(&mut self, new_of: &[u32], bound: u32) {
         self.body.permute(new_of, bound);
         self.aux.permute(new_of, bound);
+        // the renumbering builds the table from every gate: a frozen gate holds no entry
+        self.unhash_frozen();
         self.aux.topo = self.topological_in(0, bound);
     }
 

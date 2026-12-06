@@ -333,7 +333,10 @@ fn connect<S: Storage + ?Sized>(s: &mut S, id: u32, f0: LocalLit, f1: Option<Loc
         aux.level[id as usize] = lv;
         aux.phase[id as usize] = ph;
         let key = StrashKey::and(f0, f1, s.tag(id));
-        s.hash_insert(&key, id);
+        // a frozen gate holds no entry
+        if !s.frozen(id) {
+            s.hash_insert(&key, id);
+        }
     } else {
         s.set_state(id, Special::Buf(f0));
         let (lv, ph) = (level_new(s, id), s.phase_real(f0));
@@ -351,8 +354,11 @@ fn disconnect<S: Storage + ?Sized>(s: &mut S, id: u32) {
             for fin in f {
                 s.fanout_remove(fin.node(), Reader::Gate(id));
             }
+            // only the entry of the gate itself (a frozen gate holds none)
             let key = StrashKey::and(f[0], f[1], s.tag(id));
-            s.hash_remove(&key);
+            if s.hash_lookup(&key).is_some_and(|l| l.node() == id) {
+                s.hash_remove(&key);
+            }
             s.set_state(id, Special::Float { buf: false });
         }
         Obj::Buf(l) => {
@@ -537,7 +543,9 @@ fn dup_cone<S: Storage>(s: &mut S, image: &mut [Option<LocalLit>], root: u32) {
 /// never leave the region.)
 fn mffc_stops<S: Storage + ?Sized>(s: &S, n: u32, tag: u32) -> bool {
     let f = s.aux().faults;
-    (!f.mffc_through_pins && is_pinned(s, n)) || (!f.mffc_across_tags && s.tag(n) != tag)
+    (!f.mffc_through_pins && is_pinned(s, n))
+        || (!f.mffc_across_tags && s.tag(n) != tag)
+        || (!f.frozen_mffc_label_through && s.frozen(n))
 }
 
 /// `Aig_NodeDeref_rec`: removes the references of the cone of `id` down to the nodes that keep
