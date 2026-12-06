@@ -710,7 +710,7 @@ mod tests {
         cand.insert(key("c", 100), Ok(pt(-5.0, 1.0, 1000.0)));
         cand.insert(key("d", 100), Ok(pt(-5.0, 1.0, 1000.0)));
         let (lines, missing, refused) = compare(&base, &cand, None);
-        assert!(refused.is_empty());
+        assert_eq!(refused, Vec::<String>::new());
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].design, "a at 100 ps");
         assert_eq!(
@@ -751,7 +751,7 @@ mod tests {
                 (|i: &mut ArmId| i.threads = "8".into()) as fn(&mut ArmId),
             ),
             ("frozen checkpoint SHA-256", |i| {
-                i.freeze_sha256 = "bb".into()
+                i.freeze_sha256 = "bb".into();
             }),
             ("freeze stamp", |i| i.stamp = "{other}".into()),
             ("freeze folder", |i| i.freeze_dir = "/g/ibex".into()),

@@ -3185,6 +3185,32 @@ fn flow_steps_text(
     Ok((super::scan::note(fp.scan, lifted) + &back, dont_use, split))
 }
 
+/// Prints the stamp of the freeze folder `dir` and checks that its checkpoint is the one the stamp
+/// names.
+///
+/// # Errors
+/// No stamp, or a checkpoint with another SHA-256.
+fn check_freeze_stamp(dir: &Path, id: &str) -> Result<()> {
+    let (stamp, st) = read_stamp(dir)?;
+    let step = st
+        .get("step")
+        .and_then(serde_json::Value::as_str)
+        .context("the freeze stamp has no step")?;
+    let sha = frozen_sha(dir, step)?;
+    if st
+        .get("checkpoint_sha256")
+        .and_then(serde_json::Value::as_str)
+        != Some(sha.as_str())
+    {
+        bail!(
+            "the checkpoint of `{step}` in {} is not the one the stamp names",
+            dir.display()
+        );
+    }
+    println!("{id}: search from the checkpoint frozen as {stamp}");
+    Ok(())
+}
+
 /// Builds the flow file and the knobs of a variant, shared by both thread runs.
 ///
 /// `sdc_period_ps` is the clock period the copy of the constraint file takes, when it differs
@@ -3239,24 +3265,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     let from = env.o.arm.from.is_some();
     let sdc = place_sdc(files.as_deref(), from, &text, &work)?;
     if let (true, Some(dir)) = (from, &files) {
-        // The stamp says what froze the checkpoint; the checkpoint must be the one it names.
-        let (stamp, st) = read_stamp(dir)?;
-        let step = st
-            .get("step")
-            .and_then(serde_json::Value::as_str)
-            .context("the freeze stamp has no step")?;
-        let sha = frozen_sha(dir, step)?;
-        if st
-            .get("checkpoint_sha256")
-            .and_then(serde_json::Value::as_str)
-            != Some(sha.as_str())
-        {
-            bail!(
-                "the checkpoint of `{step}` in {} is not the one the stamp names",
-                dir.display()
-            );
-        }
-        println!("{}: search from the checkpoint frozen as {stamp}", v.id);
+        check_freeze_stamp(dir, &v.id)?;
     }
     let mut fp = variant_floorplan(env, v)?;
     let mut sclibs = env.sclibs.to_vec();
@@ -4692,6 +4701,24 @@ mod tests {
             e.contains("`trees_verilog`") && e.contains("rebuffer_final"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn a_freeze_folder_whose_checkpoint_is_not_the_stamped_one_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let ck = t.path().join("run-trees_verilog/checkpoints");
+        std::fs::create_dir_all(&ck).unwrap();
+        std::fs::write(ck.join("trees_verilog.sckpt"), b"design").unwrap();
+        let stamp = |sha: &str| {
+            serde_json::json!({"step": "trees_verilog", "checkpoint_sha256": sha}).to_string()
+        };
+        // No stamp: not a freeze folder.
+        assert!(check_freeze_stamp(t.path(), "v").is_err());
+        std::fs::write(t.path().join(FREEZE_STAMP), stamp(&sha256_hex(b"design"))).unwrap();
+        assert!(check_freeze_stamp(t.path(), "v").is_ok());
+        std::fs::write(t.path().join(FREEZE_STAMP), stamp(&sha256_hex(b"other"))).unwrap();
+        let e = check_freeze_stamp(t.path(), "v").unwrap_err().to_string();
+        assert!(e.contains("not the one the stamp names"), "{e}");
     }
 
     #[test]
