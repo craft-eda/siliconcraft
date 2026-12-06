@@ -54,6 +54,42 @@ use clap::{Subcommand, ValueEnum};
 pub use elaborate::Tool;
 pub use set::Corpus;
 
+/// The options of `bench corpus pnr` that make an arm of the search measurement.
+#[derive(clap::Args)]
+pub struct ArmArgs {
+    /// With `--front-at`: also run each variant at the targets of these sets, one period per
+    /// variant from its `sky130_period_ps`: `period` (the period itself) and `tight` (0.9
+    /// times it, rounded up to whole ps). Alone it replaces the list of `--front-at`.
+    #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        value_name = "SET[,SET...]",
+        conflicts_with_all = ["front", "min_search", "period_ps"]
+    )]
+    target_set: Vec<pnr::TargetSet>,
+    /// The folder of the logs and run folders of the sweep (default: a folder named by the
+    /// start time under `out/corpus/`); its `rows.jsonl` is an arm of `bench corpus
+    /// pnr-arms`.
+    #[arg(long, value_name = "DIR")]
+    run_dir: Option<std::path::PathBuf>,
+    /// The `sc` binary of the run, for every step, instead of the one the workspace builds.
+    /// With `--search-from`, the binary of the arm.
+    #[arg(long, value_name = "FILE")]
+    sc: Option<std::path::PathBuf>,
+    /// Freeze the search of the timing optimisation: run each point of `--front-at` up to the
+    /// input of its first setup repair step, copy that step's run folder (the checkpoint) to
+    /// `DIR/<variant>/front-at-<ps>/` and stop. Run it once per base build; no judge runs.
+    /// A measurement: `--record` is refused.
+    #[arg(long, value_name = "DIR")]
+    freeze_search: Option<std::path::PathBuf>,
+    /// Run each point of `--front-at` from the checkpoint that `--freeze-search` wrote in
+    /// `DIR`, through the first setup repair step to the measuring point, and judge it. The
+    /// arms differ in `--sc` or in `--set` only. A measurement: `--record` is refused.
+    #[arg(long, value_name = "DIR", conflicts_with = "freeze_search")]
+    search_from: Option<std::path::PathBuf>,
+}
+
 /// The actions of `bench corpus`.
 #[derive(Subcommand)]
 pub enum Action {
@@ -364,37 +400,8 @@ pub enum Action {
             conflicts_with_all = ["front", "min_search", "period_ps"]
         )]
         front_at: Vec<u64>,
-        /// With `--front-at`: also run each variant at the targets of these sets, one period per
-        /// variant from its `sky130_period_ps`: `period` (the period itself) and `tight` (0.9
-        /// times it, rounded up to whole ps). Alone it replaces the list of `--front-at`.
-        #[arg(
-            long,
-            value_enum,
-            value_delimiter = ',',
-            value_name = "SET[,SET...]",
-            conflicts_with_all = ["front", "min_search", "period_ps"]
-        )]
-        target_set: Vec<pnr::TargetSet>,
-        /// The folder of the logs and run folders of the sweep (default: a folder named by the
-        /// start time under `out/corpus/`); its `rows.jsonl` is an arm of `bench corpus
-        /// pnr-arms`.
-        #[arg(long, value_name = "DIR")]
-        run_dir: Option<std::path::PathBuf>,
-        /// The `sc` binary of the run, for every step, instead of the one the workspace builds.
-        /// With `--search-from`, the binary of the arm.
-        #[arg(long, value_name = "FILE")]
-        sc: Option<std::path::PathBuf>,
-        /// Freeze the search of the timing optimisation: run each point of `--front-at` up to the
-        /// input of its first setup repair step, copy that step's run folder (the checkpoint) to
-        /// `DIR/<variant>/front-at-<ps>/` and stop. Run it once per base build; no judge runs.
-        /// A measurement: `--record` is refused.
-        #[arg(long, value_name = "DIR")]
-        freeze_search: Option<std::path::PathBuf>,
-        /// Run each point of `--front-at` from the checkpoint that `--freeze-search` wrote in
-        /// `DIR`, through the first setup repair step to the measuring point, and judge it. The
-        /// arms differ in `--sc` or in `--set` only. A measurement: `--record` is refused.
-        #[arg(long, value_name = "DIR", conflicts_with = "freeze_search")]
-        search_from: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        arm: Box<ArmArgs>,
         /// The all-out point of `--front-at`: repair every timing step to a setup margin of 4.5
         /// percent of the period (`opt.repair_timing.setup_margin`, `pnr::ALL_OUT_PERMILLE`)
         /// while the period and the constraints stay the listed ones, so the flow trades area
@@ -799,11 +806,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             flow,
             front,
             front_at,
-            target_set,
-            run_dir,
-            sc,
-            freeze_search,
-            search_from,
+            arm,
             all_out,
             keep_steps,
             stop_after,
@@ -814,6 +817,13 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             explain,
             rtl_trace,
         } => {
+            let ArmArgs {
+                target_set,
+                run_dir,
+                sc,
+                freeze_search,
+                search_from,
+            } = &**arm;
             let mut options = pnr::Options {
                 corpus: *corpus,
                 variants: nightly::pnr_variants(root, variants, *nightly)?,
@@ -843,12 +853,9 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                     sc: sc.clone(),
                     freeze: freeze_search
                         .as_ref()
-                        .map(|p| std::path::absolute(p))
+                        .map(std::path::absolute)
                         .transpose()?,
-                    from: search_from
-                        .as_ref()
-                        .map(|p| std::path::absolute(p))
-                        .transpose()?,
+                    from: search_from.as_ref().map(std::path::absolute).transpose()?,
                     targets: target_set.clone(),
                 },
                 margin: if *all_out {
@@ -858,10 +865,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 },
                 flow: *flow,
                 keep_steps: checked_keep_steps(keep_steps)?,
-                logs: run_dir
-                    .as_ref()
-                    .map(|p| std::path::absolute(p))
-                    .transpose()?,
+                logs: run_dir.as_ref().map(std::path::absolute).transpose()?,
                 period_ps: *period_ps,
                 macro_def: macro_def
                     .as_ref()

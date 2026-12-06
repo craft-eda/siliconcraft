@@ -257,7 +257,9 @@ pub(super) fn judge_value(
             o["note"] = serde_json::json!("no constrained endpoint: the achieved period is absent");
         }
     }
-    if let Some(f) = front::setup_figures(period_ps as f64, &judged.paths) {
+    #[allow(clippy::cast_precision_loss, reason = "a period in ps")]
+    let figures = front::setup_figures(period_ps as f64, &judged.paths);
+    if let Some(f) = figures {
         o["wns_ps"] = serde_json::json!(f.wns_ps);
         o["tns_ps"] = serde_json::json!(f.tns_ps);
         o["violators"] = serde_json::json!(f.violators);

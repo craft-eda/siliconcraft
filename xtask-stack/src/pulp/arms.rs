@@ -49,6 +49,9 @@ pub(crate) struct Point {
     pub wall_s: f64,
 }
 
+/// The figures of one arm by design and target, or why a row has none.
+pub(crate) type ArmRows = BTreeMap<(String, u64), Result<Point, String>>;
+
 /// A figure the row of a judged run has to carry.
 fn figure(f: &serde_json::Value, key: &str) -> Result<f64> {
     f.get(key)
@@ -257,7 +260,7 @@ pub(crate) fn verdict(lines: &[Line], missing: &[String]) -> Verdict {
 ///
 /// # Errors
 /// The file cannot be read or holds a line that is no row.
-pub(crate) fn read_arm(dir: &Path) -> Result<BTreeMap<(String, u64), Result<Point, String>>> {
+pub(crate) fn read_arm(dir: &Path) -> Result<ArmRows> {
     let file = if dir.is_dir() {
         dir.join("rows.jsonl")
     } else {
@@ -291,9 +294,9 @@ pub(crate) fn read_arm(dir: &Path) -> Result<BTreeMap<(String, u64), Result<Poin
 
 /// The compared designs of the arms, and the reasons for the designs that cannot be compared.
 pub(crate) fn compare(
-    base: &BTreeMap<(String, u64), Result<Point, String>>,
-    cand: &BTreeMap<(String, u64), Result<Point, String>>,
-    null: Option<&BTreeMap<(String, u64), Result<Point, String>>>,
+    base: &ArmRows,
+    cand: &ArmRows,
+    null: Option<&ArmRows>,
 ) -> (Vec<Line>, Vec<String>) {
     let mut lines = Vec::new();
     let mut missing = Vec::new();
