@@ -103,7 +103,7 @@ The ISPD 2005 nets of 12 pins and more at the stand-in placement of the second i
 - **Steinerisation degree.** The largest tree degree of a node is 3 to 6 on the random nets at every `alpha` and 4 or 5 on the ISPD nets at `alpha` 0 and 0.45; at `alpha = 1` it reaches 10 to 20. A driver below a row of sinks is a graph neighbour of every sink: at `alpha` 0 and 0.45 the tree still has degree 3 (0.026 s for 20000 pins), but at `alpha = 1` ties hang every sink from the driver, degree 9907 for 20000 pins, and the Steinerisation at that node takes 2.7 s, growing with the square of the degree.
 - **Timing.** `cargo xtask bench corpus synth --dry --threads 8`, main (`70fc6c373`) and the graph back to back, load average 10 to 17. The slacks are those of the written netlist at the period of the variant (`timing.wire = none`), so the trees act only through the buffers of the stage `buffer`, which times its trial placement on them:
 
-| Variant | Kit | Mode | WNS main | WNS graph | TNS main | TNS graph | Buffers main / graph | The stage `buffer` CPU main / graph |
+| Variant | Kit | Mode | WNS main | WNS graph | TNS main | TNS graph | Buffers main / graph | Stage `buffer` CPU main / graph |
 |---|---|---|---|---|---|---|---|---|
 | `cva6.default` | sky130 | estimate | -22.985 ns | -22.985 ns | -190508 ns | -190877 ns | 5504 / 5512 | 327 / 345 s |
 | `cva6.default` | sky130 | correlate | -295.460 ns | -295.460 ns | -3359950 ns | -3360239 ns | | |

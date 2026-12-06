@@ -670,8 +670,9 @@ impl BufferingKit {
         wire: crate::place_eval::WireRc,
         place_density: Option<f64>,
     ) -> Result<BufferingKit> {
-        let miss =
-            |what: &str| anyhow::anyhow!("{CONFIG}: kit `{kit}` has no {what} for `opt.buffer`");
+        let miss = |what: &str| {
+            anyhow::anyhow!("{CONFIG}: kit `{kit}` has no {what} for the stage `buffer`")
+        };
         if buffers.is_empty() {
             return Err(miss("`buffers`"));
         }

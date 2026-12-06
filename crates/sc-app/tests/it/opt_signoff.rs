@@ -1,4 +1,4 @@
-//! the stage `buffer` with `def_out` on a hand-made hierarchical sky130 netlist with escaped instance
+//! The stage `buffer` with `def_out` on a hand-made hierarchical sky130 netlist with escaped instance
 //! names (needs `SC_SKY130_HD`): the file holds every cell of the design after the command at
 //! its trial place, named by its instance path as the hierarchical Verilog gives it, reads back
 //! through our DEF reader, and the run is the run without the file.

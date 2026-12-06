@@ -4,8 +4,9 @@
 //! passes of `sc-synth`. `pass.run` calls it for a netlist text whose pipeline names one of them.
 //!
 //! The environment is the hosted one of `sc-synth` (`sc_synth::host::host_env`, self-checks on)
-//! with the defaults of the knobs the passes read (`opt`, the stage `buffer`, `opt.repair_design`,
-//! `timing`, `wire`, `timing.hfn`, and for the trial placement `place.global` and `place.mlg`). The options of a pass are the knobs of its group.
+//! with the defaults of the knobs the passes read (`opt`, `opt.buffer`, `opt.repair_design`,
+//! `timing`, `wire`, `timing.hfn`, and for the trial placement `synth.wire`, `place.global` and
+//! `place.mlg`). The options of a pass are the knobs of its group.
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobDef, KnobValue, Knobs as _};
@@ -75,30 +76,6 @@ const BUFFER_TREES_OPTIONS: &[(&str, &str)] = &[
     ("threshold", "timing.hfn.threshold"),
     ("max_fanout", "opt.max_fanout"),
     ("mode", "opt.buffer.mode"),
-];
-
-/// The options of `logical_trees` and the knobs they set, besides `select` (`"stage"`, the
-/// default, or `"threshold"`): `threshold` (`timing.hfn.threshold`) and `max_fanout`
-/// (`opt.max_fanout`). The pass reads neither `opt.buffer.mode` nor `opt.buffer.topology`.
-const LOGICAL_TREES_OPTIONS: &[(&str, &str)] = &[
-    ("threshold", "timing.hfn.threshold"),
-    ("max_fanout", "opt.max_fanout"),
-];
-
-/// The options of `buffer_trial` and the knobs they set: `threshold` (`timing.hfn.threshold`),
-/// `max_fanout` (`opt.max_fanout`), `mode` (`opt.buffer.mode`), `topology`
-/// (`opt.buffer.topology`), `rounds` (`opt.buffer.rounds`, the repair rounds at most) and the die
-/// of the trial placement: `site`, `io_layers_horizontal` and `io_layers_vertical`
-/// (`synth.wire.*`, no default).
-const BUFFER_TRIAL_OPTIONS: &[(&str, &str)] = &[
-    ("threshold", "timing.hfn.threshold"),
-    ("max_fanout", "opt.max_fanout"),
-    ("mode", "opt.buffer.mode"),
-    ("topology", "opt.buffer.topology"),
-    ("rounds", "opt.buffer.rounds"),
-    ("site", "synth.wire.site"),
-    ("io_layers_horizontal", "synth.wire.io_layers_horizontal"),
-    ("io_layers_vertical", "synth.wire.io_layers_vertical"),
 ];
 
 /// The options of `rebuffer` and the knobs they set: `margin_ps` (`opt.rebuffer.margin_ps`),
@@ -369,7 +346,7 @@ fn buffer_trees_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Di
 
 /// The call of `logical_trees`: its `select` and the knobs of its other options.
 fn logical_trees_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Diagnostic> {
-    let (select, knobs) = select_call(p, "logical_trees", LOGICAL_TREES_OPTIONS, defs)?;
+    let (select, knobs) = select_call(p, "logical_trees", LogicalTrees::META.options, defs)?;
     Ok(Call::LogicalTrees(select, knobs))
 }
 
@@ -463,7 +440,7 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
                 calls.push(logical_trees_call(p, defs)?);
             }
             Item::Pass(p) if p.name == BufferTrial::META.name => {
-                let (_, knobs) = read_options(p, "buffer_trial", BUFFER_TRIAL_OPTIONS, defs)?;
+                let (_, knobs) = read_options(p, "buffer_trial", BufferTrial::META.options, defs)?;
                 calls.push(Call::BufferTrial(knobs));
             }
             Item::Pass(p) if p.name == BufferTrees::META.name => {

@@ -1,11 +1,11 @@
 //! The buffering of a design: trees for the high-fanout nets, the repair of the design rules, the
-//! removal of inserted buffer trees and the recovery after the repair. The commands the stage `buffer`,
-//! `opt.repair_design` and the pass `logical_trees` (`sc-cmd-timing`) and the passes `buffer_trees`
-//! and `remove_buffers` (`passes.rs`) run the same body.
+//! removal of inserted buffer trees and the recovery after the repair. The passes `buffer_trial`,
+//! `logical_trees`, `buffer_trees` and `remove_buffers` (`passes.rs`) and the command
+//! `opt.repair_design` (`sc-cmd-timing`) run the same body.
 //!
-//! `buffer.rs` is the body (one function for the trial placement of the stage `buffer`, the committed
-//! placement of `opt.repair_design` and `buffer_trees`, and no placement of
-//! the pass `logical_trees`), `source.rs` reads a flat net from the timer and the hierarchy index into
+//! `buffer.rs` is the body (one function for the trial placement of the pass `buffer_trial`, the
+//! committed placement of `opt.repair_design` and `buffer_trees`, and no placement of the pass
+//! `logical_trees`), `source.rs` reads a flat net from the timer and the hierarchy index into
 //! the input of the tree builder, `drc_view.rs` is the design-rule check of a design with the one
 //! estimator and timer of the run, `repair.rs` the repair rounds, `buffer_rows.rs` the rows of the
 //! buffering, `remove.rs` the removal of inserted buffer trees, `recover.rs` the recovery of

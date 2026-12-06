@@ -16,7 +16,7 @@ Both come from checkpoints of the corpus place-and-route flow ([corpus placement
 | `trial` | `ties`: the unbuffered netlist, the input of the stage `buffer` | the trial placement of the stage `buffer` | the reference entry point: the trees of the stage `buffer`, and as a second column its repair rounds |
 | `committed` | `global`: global placement of the netlist with its trees taken out (`remove_buffers`) | the committed placement | the same entry point, new buffers placed where the trees put them |
 
-The reference entry point (`sc_cmd_timing::reference::measure`, hidden) loads the checkpoint into a database of its own and never takes the caller's: a dropped transaction still moves the high-water marks and keeps its names. It reads every net of the unbuffered design through a timer without the model and with each variant of the model, runs the stage `buffer` internals on that database, builds a timer on the result and reads the same original driver and sink pins. The database is dropped on return. It is not a `BufferedModel`: the trait has no net key.
+The reference entry point (`sc_cmd_timing::reference::measure`, hidden) loads the checkpoint into a database of its own and never takes the caller's: a dropped transaction still moves the high-water marks and keeps its names. It reads every net of the unbuffered design through a timer without the model and with each variant of the model, runs the internals of the stage `buffer` on that database, builds a timer on the result and reads the same original driver and sink pins. The database is dropped on return. It is not a `BufferedModel`: the trait has no net key.
 
 ## What is read
 

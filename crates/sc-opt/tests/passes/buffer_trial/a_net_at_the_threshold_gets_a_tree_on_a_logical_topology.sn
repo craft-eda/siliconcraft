@@ -1,4 +1,4 @@
-# RUN: netlist(buffer_trial{threshold=60,topology="logical"})
+# RUN: netlist(buffer_trial{threshold=60,topology="logical",site=["unithd"],io_layers_horizontal=["met3"],io_layers_vertical=["met2"]})
 # MUTATE: trial.logical_placed
 sc.netlist 1
 liberty ../../libs/sky130.lib

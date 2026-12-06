@@ -1,4 +1,4 @@
-//! the stage `buffer` on hand-made hierarchical sky130 netlists (needs `SC_SKY130_HD`): the upward
+//! The stage `buffer` on hand-made hierarchical sky130 netlists (needs `SC_SKY130_HD`): the upward
 //! case with 3000 sinks in the parent, a driver in the top over two children, the skip notes,
 //! the failed run and the result at 1, 8 and 16 threads.
 #![allow(

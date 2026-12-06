@@ -175,11 +175,13 @@ pub enum HoldFault {
 /// A fault of the logical trees (pass `logical_trees`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogicalFault {
-    /// The pass takes its sinks at their places and runs the trial placement, not every sink at
-    /// its driver (`logical.sinks_placed`).
+    /// The pass takes its sinks at their committed places, not every sink at its driver
+    /// (`logical.sinks_placed`).
     SinksPlaced,
     /// A new buffer is not marked as inserted by a design-rule step, so `remove_buffers` keeps it
-    /// (`logical.buffers_unmarked`).
+    /// (`logical.buffers_unmarked`). The fault is read by `apply_placed`, which every pass that
+    /// inserts buffers shares, so it applies to each of them while it is armed; the case shows it
+    /// on `logical_trees`.
     BuffersUnmarked,
     /// Without the option `select` the nets at the threshold get a tree, not the nets one stage
     /// cannot carry (`logical.default_threshold`).

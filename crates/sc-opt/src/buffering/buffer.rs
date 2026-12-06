@@ -1,6 +1,6 @@
-//! the stage `buffer`: buffer trees for the high-fanout nets of a design, on a trial placement.
+//! The stage `buffer`: buffer trees for the high-fanout nets of a design, on a trial placement.
 //!
-//! The command runs the trial placement itself, times the design on it, reads the nets at
+//! The pass `buffer_trial` runs the trial placement itself, times the design on it, reads the nets at
 //! `timing.hfn.threshold` terminals, builds a tree for each in parallel (`crate::build_net`)
 //! and commits all trees in one transaction, in net ID order, after the independent
 //! self-check. The design rules that are left are then repaired in rounds (`repair.rs`).
@@ -222,12 +222,12 @@ fn overlay(
     Ok(Some(t.overlay))
 }
 
-/// The stage `buffer` with a new estimator and a new timer for the trees and for every repair round
-/// in place of the one synced timer of the command: the reference of the tests that the synced
+/// The pass `buffer_trial` with a new estimator and a new timer for the trees and for every repair
+/// round in place of the one synced timer of the run: the reference of the tests that the synced
 /// timer gives the same result.
 ///
 /// # Errors
-/// As the command.
+/// As the pass.
 #[doc(hidden)]
 pub fn run_timer_per_round(ctx: &mut Cx<'_>) -> Result<BufferOut, Diagnostic> {
     run(ctx, true, false, None)
@@ -463,7 +463,11 @@ fn run_body(
     // The trial placement.
     let ov = match ex.overlay_in.take() {
         Some(o) => Some(o),
-        None => overlay(ctx, &snap, !logical && !committed)?,
+        None => overlay(
+            ctx,
+            &snap,
+            !logical && !committed && !armed(LogicalFault::SinksPlaced),
+        )?,
     };
     let tk2 = tk.for_drc(!logical);
     let fallback = (ok.max_fanout > 0).then(|| {

@@ -51,7 +51,7 @@ pub struct RepairSetup {
 }
 
 impl RepairSetup {
-    /// The pass for the committed design of `cx` from the knobs `opt`, the stage `buffer`,
+    /// The pass for the committed design of `cx` from the knobs `opt`, `opt.buffer`,
     /// `opt.repair_timing` and `synth.dont_use`: the sizes, the buffers a split may insert, the
     /// margin, the rules of the design-rule reads and the guard of the buffer removal (the clock
     /// network and the objects the constraints name stay, as for `remove_buffers` with every

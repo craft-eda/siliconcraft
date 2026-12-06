@@ -450,17 +450,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TRIAL_DEF_LOGICAL,
         summary: "trial placement file without a trial placement",
-        explanation: "The stage `buffer` was given `def_out` with `opt.buffer.topology = logical`, which runs no trial placement, so there is no placement to write. The command does nothing. Severity: error.",
+        explanation: "The stage `buffer` was given `def_out` with `opt.buffer.topology = logical`, which runs no trial placement, so there is no placement to write. The stage does nothing. Severity: error.",
     },
     CodeInfo {
         code: TRIAL_DEF_PLACED,
         summary: "trial placement file on a design with a floorplan",
-        explanation: "The stage `buffer` was given `def_out` on a design that already has a die, rows, tracks, I/O pins, blockages, regions, routing or a placed instance. The file holds the trial floorplan and placement only and would mix with them. The message names the first one found. The command does nothing. Severity: error.",
+        explanation: "The stage `buffer` was given `def_out` on a design that already has a die, rows, tracks, I/O pins, blockages, regions, routing or a placed instance. The file holds the trial floorplan and placement only and would mix with them. The message names the first one found. The stage does nothing. Severity: error.",
     },
     CodeInfo {
         code: TRIAL_DEF_UNPLACED,
         summary: "cell without a trial place",
-        explanation: "A cell of the flat design that the trial placement file of the stage `buffer` (`def_out`) writes has no place in the trial placement. The message names the cell. The command takes its changes back. Severity: error.",
+        explanation: "A cell of the flat design that the trial placement file of the stage `buffer` (`def_out`) writes has no place in the trial placement. The message names the cell. The stage takes its changes back. Severity: error.",
     },
     CodeInfo {
         code: NO_COMMITTED_PLACEMENT,

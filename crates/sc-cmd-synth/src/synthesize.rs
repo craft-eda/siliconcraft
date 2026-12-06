@@ -180,8 +180,16 @@ pub(crate) struct SynthesizeParams {
     /// for each port created). Given with `scan` off: `APP1463`.
     #[serde(default)]
     pub scan_ports: ScanPorts,
-    /// A DEF file for the trial placement the `buffer` stage ends on, as `def_out` of
-    /// The stage `buffer`. Not given: no file. Given with a window that runs no `buffer` stage:
+    /// A DEF file for the trial placement the stage `buffer` ends on, written as DEF 5.8: the flat
+    /// design (every module instance expanded, cells named by the path of instance names joined
+    /// with `/` and the local name) with the trial die, rows and I/O pins and every cell, the new
+    /// buffers included, `PLACED` at its trial position. The positions are not legal and not on
+    /// the rows or sites. The routing tracks are those of `floorplan.init` without track rules
+    /// on the trial die (note `FLP0045`). It needs `opt.buffer.topology = placed` (`OPT0036`)
+    /// and a design without a floorplan or placement (`OPT0037`); a cell without a trial place
+    /// (`OPT0038`) or a design the DEF writer refuses takes the changes of the stage back. The
+    /// file changes nothing else: the design, the result and the metrics are those of the run
+    /// without it. Not given: no file. Given with a window that runs no `buffer` stage:
     /// `APP1464`.
     #[serde(default)]
     pub def_out: Option<String>,
@@ -228,6 +236,21 @@ pub(crate) struct Synthesis {
     /// `buffer`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub buffer: Option<BufferOut>,
+}
+
+/// Runs `f` with the knob values of the pass `pass` in `plan` (its options win over the knobs of
+/// the step for this pass only); the knobs of the step are put back when `f` ends.
+fn with_pass_knobs<T>(
+    ctx: &mut Ctx,
+    plan: &sc_api::pipeline::PipelinePlan,
+    pass: &str,
+    f: impl FnOnce(&mut Ctx) -> Result<T, Diagnostic>,
+) -> Result<T, Diagnostic> {
+    let values = ctx.env.pass_knobs_of(plan, pass);
+    let saved = std::mem::replace(&mut ctx.env.knobs, values);
+    let r = f(ctx);
+    ctx.env.knobs = saved;
+    r
 }
 
 /// Runs one stage and stores its output.
@@ -286,33 +309,41 @@ fn run_stage(
         }
         StageName::LogicalTrees => {
             // The pipeline of the step may leave the pass out; the stage did not run then.
-            if !ctx
+            let plan = ctx
                 .env
-                .pipeline_plan_or(crate::pipelines::LOGICAL_TREES.default_plan())
-                .has(sc_opt::buffering::LogicalTrees::META.name)
-            {
+                .pipeline_plan_or(crate::pipelines::LOGICAL_TREES.default_plan());
+            if !plan.has(sc_opt::buffering::LogicalTrees::META.name) {
                 ctx.env.emit(Diagnostic::new(
                     crate::codes::SYNTHESIZE_LOGICAL_TREES_LEFT_OUT,
                     "the pipeline of the step leaves out the pass `logical_trees`: the stage `logical_trees` did not run",
                 ));
                 return Ok(());
             }
-            out.logical_trees = Some(sc_cmd_timing::run_logical_trees(ctx)?);
+            out.logical_trees = Some(with_pass_knobs(
+                ctx,
+                &plan,
+                sc_opt::buffering::LogicalTrees::META.name,
+                sc_cmd_timing::run_logical_trees,
+            )?);
         }
         StageName::Buffer => {
             // The pipeline of the step may leave the pass out; the stage did not run then.
-            if !ctx
+            let plan = ctx
                 .env
-                .pipeline_plan_or(crate::pipelines::BUFFER.default_plan())
-                .has(sc_opt::buffering::BufferTrial::META.name)
-            {
+                .pipeline_plan_or(crate::pipelines::BUFFER.default_plan());
+            if !plan.has(sc_opt::buffering::BufferTrial::META.name) {
                 ctx.env.emit(Diagnostic::new(
                     crate::codes::SYNTHESIZE_BUFFER_LEFT_OUT,
                     "the pipeline of the step leaves out the pass `buffer_trial`: the stage `buffer` did not run",
                 ));
                 return Ok(());
             }
-            out.buffer = Some(sc_cmd_timing::run_buffer_trial(ctx, def_out)?);
+            out.buffer = Some(with_pass_knobs(
+                ctx,
+                &plan,
+                sc_opt::buffering::BufferTrial::META.name,
+                |c| sc_cmd_timing::run_buffer_trial(c, def_out),
+            )?);
         }
     }
     out.stages.push(stage.name().to_owned());

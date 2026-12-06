@@ -69,6 +69,10 @@ impl LogicalTrees {
         "wire",
         "kernel.backend.sta",
     ])
+    .with_options(&[
+        ("threshold", "timing.hfn.threshold"),
+        ("max_fanout", "opt.max_fanout"),
+    ])
     .with_codes(&[
         "OPT0090", "OPT0091", "APP1426", "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005",
         "OPT0010", "OPT0011", "OPT0012", "OPT0013", "OPT0015", "OPT0016", "OPT0017", "OPT0018",
@@ -159,6 +163,16 @@ impl BufferTrial {
         "place.mlg",
         "kernel.backend.place",
         "kernel.backend.sta",
+    ])
+    .with_options(&[
+        ("threshold", "timing.hfn.threshold"),
+        ("max_fanout", "opt.max_fanout"),
+        ("mode", "opt.buffer.mode"),
+        ("topology", "opt.buffer.topology"),
+        ("rounds", "opt.buffer.rounds"),
+        ("site", "synth.wire.site"),
+        ("io_layers_horizontal", "synth.wire.io_layers_horizontal"),
+        ("io_layers_vertical", "synth.wire.io_layers_vertical"),
     ])
     .with_codes(&[
         "OPT0090", "OPT0091", "APP1426", "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005",

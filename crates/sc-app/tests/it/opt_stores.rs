@@ -1,4 +1,4 @@
-//! the stage `buffer` on one placement, one estimator and one timer for the command (needs
+//! The stage `buffer` on one placement, one estimator and one timer for the command (needs
 //! `SC_SKY130_HD`): on a uniquified hierarchical design with a punched port, with and without a
 //! case analysis, the result equals the reference that builds a new timer for every round
 //! (`sc_cmd_timing::run_timer_per_round`), with `timing.check_full` too; the timer rebuilds only

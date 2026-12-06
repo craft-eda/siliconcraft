@@ -2686,7 +2686,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     if o.signoff && (o.record || o.buffering != Buffering::Full) {
         bail!(
-            "--signoff needs --buffering full and no --record: `opt.buffer` writes the trial \
+            "--signoff needs --buffering full and no --record: the stage `buffer` writes the trial \
              placement to `signoff/design.def`, and the other modes have none"
         );
     }
