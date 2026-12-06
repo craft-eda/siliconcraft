@@ -1,7 +1,7 @@
 //! `rewrite` of ABC on the whole stored body, through the rewrite driver.
 //!
 //! [`RewriteGen`] is the generator of [`BitTarget`] that calls the read-only decision of the
-//! port, [`sc_logic::rwr::evaluate_bounded`], the same function the serial loop of the port calls
+//! port, [`sc_logic::rwr::evaluate_in`], the same function the serial loop of the port calls
 //! for each root. There is no second copy of the cut enumeration, the MFFC walk, the gain rule or
 //! the subgraph choice: `rewrite` here only chooses the node a decision is asked for, in which
 //! wave, and what is applied.
@@ -16,12 +16,18 @@
 //! of nodes the edit took out of the table are dropped, the nodes it made get theirs
 //! ([`BitTarget::with_cut_bank`]), and a cut whose leaf died is skipped when it is used.
 //!
+//! **Level rule.** The rule is ABC's: a replacement may not put the root above its required level
+//! (`Abc_ObjRequiredLevel`). The session starts its reverse levels before the round
+//! (`start_reverse_levels`, one serial pass over the levels) and every `replace` of the serial
+//! splice step updates levels and reverse levels (`update_level`), in the order the driver
+//! resolves the claims, so the required times are current for every wave, depend on the edits and
+//! their order only, and are read-only while a wave is decided. The cost of keeping them is the
+//! `replace` update, the size of the edit.
+//!
 //! **Named departures from the serial loop** (design page "Bit optimisation"):
 //!
 //! - the sets of a node are made before the walk, from the body as it starts, and not at the first
 //!   visit of a root above it, so a set does not show the edits the walk made before that visit;
-//! - the level rule is the level of the root, not its required level ([`LevelBound::Root`]): a
-//!   session keeps no reverse levels;
 //! - the order of the edits: ABC visits the nodes in id order and each decision sees the edits of
 //!   the nodes before it. Here the decisions of a wave see the session as the wave starts, the
 //!   edits of a wave go in the order gain descending and then root id, a decision whose
@@ -38,11 +44,11 @@
 //! holds after its walk) and, per thread at work, one MFFC scratch sized by the cone it walks,
 //! and the replacements of one wave.
 
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use sc_api::diag::Diagnostic;
 use sc_logic::Fanouts;
-use sc_logic::rwr::{self, LevelBound, RewriteParams};
+use sc_logic::rwr::{self, RewriteParams};
 use sc_logic::window::{MffcScratch, mffc_cone};
 use sc_pass::rewrite::{Fail, Footprint, Gain, Generator, Layout, Priority, Seeding};
 
@@ -57,6 +63,7 @@ pub struct RewriteGen {
     /// applied in the order the threads finished and not in the order the driver resolves.
     pub completion_order: bool,
     done: AtomicI64,
+    cuts_bad: AtomicU64,
 }
 
 impl RewriteGen {
@@ -67,7 +74,16 @@ impl RewriteGen {
             params,
             completion_order: false,
             done: AtomicI64::new(0),
+            cuts_bad: AtomicU64::new(0),
         }
+    }
+}
+
+impl RewriteGen {
+    /// The cuts the decisions skipped because a leaf was no longer alive.
+    #[must_use]
+    pub fn cuts_bad(&self) -> u64 {
+        self.cuts_bad.load(Ordering::Relaxed)
     }
 }
 
@@ -105,7 +121,10 @@ impl<'a> Generator<BitTarget<'a>> for RewriteGen {
             ));
         };
         let mut mffc = MffcScratch::new();
-        let found = rwr::evaluate_in(net, w.root, self.params, LevelBound::Root, bank, &mut mffc);
+        let mut stats = rwr::RewriteStats::default();
+        let found = rwr::evaluate_in_counted(net, w.root, self.params, bank, &mut mffc, &mut stats);
+        self.cuts_bad
+            .fetch_add(u64::from(stats.cuts_bad), Ordering::Relaxed);
         let rank = self
             .completion_order
             .then(|| self.done.fetch_add(1, Ordering::SeqCst));

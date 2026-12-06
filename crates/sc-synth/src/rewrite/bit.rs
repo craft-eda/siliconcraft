@@ -134,7 +134,7 @@ pub enum BitRepl {
     /// A decomposition graph over `leaves` (and its complement), which takes the place of the
     /// root.
     Graph(BitGraph),
-    /// The subgraph of the library of `rewrite` that `sc_logic::rwr::evaluate_bounded` chose, over the
+    /// The subgraph of the library of `rewrite` that `sc_logic::rwr::evaluate_in` chose, over the
     /// leaves of its cut, with the root and its MFFC above the leaves as the generator read them.
     Rwr {
         /// The decision of the port.
@@ -298,6 +298,10 @@ pub struct BitTarget<'a> {
     /// The cut sets of every gate, for a generator that decides over them
     /// ([`BitTarget::with_cut_bank`]); kept up to date by the splices.
     bank: Option<CutBank>,
+    /// What the splices of the wave left for the store: the nodes out of the table and the gates
+    /// whose operands they set or that they made ([`CutBank::refresh`], before the next wave).
+    pending_gone: Vec<u32>,
+    pending_frontier: Vec<u32>,
     faults: BitFaults,
 }
 
@@ -346,6 +350,8 @@ impl<'a> BitTarget<'a> {
             opened,
             cuts: true,
             bank: None,
+            pending_gone: Vec::new(),
+            pending_frontier: Vec::new(),
             faults: BitFaults::default(),
         }
     }
@@ -657,6 +663,15 @@ impl Target for BitTarget<'_> {
     type Spliced = BitSpliced;
 
     fn prepare(&mut self, _first: usize, sites: &[u32]) -> Result<Vec<Option<BitWindow>>, Fail> {
+        // the sets the edits of the wave made stale, made again before the decisions of this one
+        if let Some(bank) = &mut self.bank
+            && !(self.pending_gone.is_empty() && self.pending_frontier.is_empty())
+        {
+            bank.refresh(&self.net, &self.pending_gone, &self.pending_frontier)
+                .map_err(|d| vec![d])?;
+            self.pending_gone.clear();
+            self.pending_frontier.clear();
+        }
         let this = &*self;
         try_map(sites, |_, &root| {
             if !this.is_site(root) {
@@ -748,14 +763,14 @@ impl Target for BitTarget<'_> {
         } else {
             self.net.replace(w.root, lit, true);
         }
-        if let Some(bank) = &mut self.bank {
-            let gone = self.net.take_unhashed();
-            let made = new.first().copied().unwrap_or(0)..new.last().map_or(0, |l| l + 1);
-            bank.after_edit(&self.net, &gone, made);
-        }
         rewired.extend(self.net.body().touched_since(mark));
         rewired.sort_unstable();
         rewired.dedup();
+        if self.bank.is_some() {
+            self.pending_gone.extend(self.net.take_unhashed());
+            self.pending_frontier.extend(rewired.iter().copied());
+            self.pending_frontier.extend(new.iter().copied());
+        }
         Ok(Some(BitSpliced {
             root: w.root,
             rewired,

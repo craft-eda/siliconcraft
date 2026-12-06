@@ -43,7 +43,7 @@ use sc_logic::dar::{Dc2Params, dc2_in};
 use sc_logic::frozen::{ACTIVE_EDIT, ACTIVE_SWEEP, EDIT, SWEEP};
 use sc_logic::recipe::{RECIPE_A_COMMANDS, ScriptError, command_in, fraig_script_in};
 use sc_logic::rwr::RewriteParams;
-use sc_logic::{BitNet, Edit, Faults, KernelPar, Storage, SweepError};
+use sc_logic::{AigOps, BitNet, Edit, Faults, KernelPar, Storage, SweepError};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass_at};
 
 use crate::arith::{ModulePrune, prune_module, prune_notes_of};
@@ -307,6 +307,8 @@ pub struct StepReport {
     pub conflicts: u64,
     /// The decisions dropped for a loop.
     pub cycles: u64,
+    /// The cuts the host's decisions skipped for a leaf that was no longer alive.
+    pub cuts_bad: u64,
 }
 
 /// The frozen class of each region of module `m` that has roles, as (region tag, class) ascending
@@ -406,6 +408,8 @@ impl LogicCommand {
         // the deletions are the size of the dead cones.
         let mut net = net;
         Edit::cleanup(&mut net);
+        // ABC's level rule: the reverse levels, kept current by every `replace` of the splice
+        net.start_reverse_levels();
         let mut target = BitTarget::from_net(net, module, BitCfg::default(), opened)
             .without_cuts()
             .with_cut_bank()
@@ -428,6 +432,7 @@ impl LogicCommand {
         rep.spliced += out.spliced as u64;
         rep.conflicts += out.conflicts as u64;
         rep.cycles += out.cycles as u64;
+        rep.cuts_bad += generator.cuts_bad();
         target.into_checked_net().map_err(first)
     }
 

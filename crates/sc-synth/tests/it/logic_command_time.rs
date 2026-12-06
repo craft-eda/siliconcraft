@@ -35,6 +35,13 @@
 
 use std::time::Instant;
 
+#[allow(
+    clippy::duplicate_mod,
+    reason = "the function check of the case runner, shared by path"
+)]
+#[path = "../shared/case_checks.rs"]
+mod case_checks;
+
 use sc_bit::{BModuleId, BitIr, Lit};
 use sc_db::Db;
 use sc_kernel::Env;
@@ -298,6 +305,7 @@ fn gates_levels(ir: &mut BitIr) -> (usize, u32, String) {
 /// threads and compares the printed bodies.
 #[test]
 #[ignore = "a measurement"]
+#[allow(clippy::too_many_lines, reason = "one measurement with its modes")]
 fn rewrite_host_measure() {
     let path = std::env::var("SC_CMD_BIT").expect("SC_CMD_BIT");
     let cmd_name = std::env::var("SC_CMD").unwrap_or_else(|_| "rewrite".to_owned());
@@ -318,7 +326,9 @@ fn rewrite_host_measure() {
     let run = |ir: BitIr, serial: bool, t: usize| {
         let mut s = subject(ir);
         let mut env = env(false);
-        let f = sc_synth::StepFaults::default();
+        let f = sc_synth::StepFaults {
+            ..sc_synth::StepFaults::default()
+        };
         let rep = sc_kernel::run_at(t, || {
             if serial {
                 run_script_serial(&mut env, &mut s, &[cmd], f).unwrap()
@@ -329,6 +339,37 @@ fn rewrite_host_measure() {
         .unwrap();
         (s.ir, rep)
     };
+    if mode == "serial_stats" {
+        let mut ir = parsed.ir.clone();
+        let (_, _, name) = gates_levels(&mut ir);
+        let m = ir
+            .modules()
+            .into_iter()
+            .find(|&m| ir.module_name(m) == name)
+            .unwrap();
+        let (mut net, _) = BitNet::open_scratch_with(
+            &mut ir,
+            m,
+            &sc_bit::flat::Serial,
+            sc_logic::Faults::default(),
+        )
+        .unwrap();
+        let st = sc_logic::rwr::rewrite_in(&mut net, sc_logic::rwr::RewriteParams::default());
+        eprintln!("SERIALSTATS {st:?}");
+        return;
+    }
+    if mode == "check" {
+        let (after, rep) = run(parsed.ir.clone(), false, threads);
+        let t0 = Instant::now();
+        let res = case_checks::bit_same_function(&parsed.ir, &after, false);
+        eprintln!(
+            "CHECK spliced={} result={res:?} wall_s={:.1}",
+            rep.steps[0].spliced,
+            t0.elapsed().as_secs_f64()
+        );
+        assert!(res.is_ok());
+        return;
+    }
     if mode == "identity" {
         let mut first = None;
         for t in [1, 8, 16] {
@@ -385,13 +426,14 @@ fn rewrite_host_measure() {
     );
     let r = &rep.steps[0];
     eprintln!(
-        "RESULT mode={mode} cmd={cmd_name} module={name} threads={threads} gates {g0}->{g1} levels {d0}->{d1} wall_s={wall:.2} cpu_s={cpu:.2} eff={:.2} one_thread_share={:.2} peak_above_start_kb={peak_kb} windows={} proposed={} spliced={} conflicts={} load={}",
+        "RESULT mode={mode} cmd={cmd_name} module={name} threads={threads} gates {g0}->{g1} levels {d0}->{d1} wall_s={wall:.2} cpu_s={cpu:.2} eff={:.2} one_thread_share={:.2} peak_above_start_kb={peak_kb} windows={} proposed={} spliced={} conflicts={} cuts_bad={} load={}",
         cpu / (wall * threads as f64),
         low as f64 / all.max(1) as f64,
         r.windows,
         r.proposed,
         r.spliced,
         r.conflicts,
+        r.cuts_bad,
         std::fs::read_to_string("/proc/loadavg")
             .unwrap_or_default()
             .trim()

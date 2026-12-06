@@ -14,6 +14,7 @@ use sc_bit::{BModuleId, BitIr, Lit, NodeKind};
 use sc_check::{ConeSim, Patterns};
 use sc_core::id::DpRegionId;
 use sc_db::{Db, Role};
+use sc_logic::AigOps as _;
 use sc_logic::rwr::RewriteParams;
 use sc_pass::Pass;
 use sc_pass::rewrite::{RoundCfg, RoundOut, run_round};
@@ -143,11 +144,9 @@ fn the_result_is_the_same_text_at_1_8_and_16_threads() {
 
 /// One round of the host on the module with waves of `wave` roots, committed.
 fn round(ir: &mut BitIr, m: BModuleId, wave: usize) -> RoundOut<u32> {
-    let mut t = BitTarget::open(ir, m, BitCfg::default(), &[])
-        .unwrap()
-        .without_cuts()
-        .with_cut_bank()
-        .unwrap();
+    let mut t = BitTarget::open(ir, m, BitCfg::default(), &[]).unwrap();
+    t.net_mut().start_reverse_levels();
+    let mut t = t.without_cuts().with_cut_bank().unwrap();
     let g = RewriteGen::new(RewriteParams::default());
     let o = run_round(
         &mut t,
@@ -167,7 +166,7 @@ fn round(ir: &mut BitIr, m: BModuleId, wave: usize) -> RoundOut<u32> {
 /// serial apply, which a wave of one root gives.
 #[test]
 fn decisions_that_meet_in_a_wave_apply_over_two_waves_like_a_serial_apply() {
-    for seed in [3u64, 5, 7, 11, 18, 22, 31, 34, 36] {
+    for seed in [5u64, 7, 11, 18, 22, 31, 34, 36, 45] {
         let (ir, m, _) = random_module(seed, 8, 60, 4);
         let (mut wide, mut one) = (ir.clone(), ir.clone());
         let w = round(&mut wide, m, 256);
