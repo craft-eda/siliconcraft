@@ -262,6 +262,10 @@ struct Planner<'a> {
 }
 
 /// The test faults the planning reads.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch for each test fault of the planning"
+)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PlanFaults {
     largest: bool,
