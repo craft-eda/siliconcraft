@@ -6,7 +6,7 @@
 //! terminal of the dynamic program: the input of its buffer, with the required time that the
 //! stage model gives it. This is the isolation of the critical sinks of \[@alpert07\]: the
 //! non-critical load leaves the driver and the critical branch behind one short buffer tree. The
-//! clusters are those of `opt.buffer` ([`Cx::order`], [`Cx::cut`], [`pick`]), so a cluster
+//! clusters are those of the stage `buffer` ([`Cx::order`], [`Cx::cut`], [`pick`]), so a cluster
 //! respects the limits of its buffer. A solution of the reduced problem is expanded to the real
 //! leaves ([`expand`]) and judged like any other tree by [`sc_buffer::tree::evaluate`].
 //!

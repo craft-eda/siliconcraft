@@ -123,6 +123,20 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "buffer_trees",
     },
     FaultEnum {
+        name: "LogicalFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "logical",
+        prefix: "",
+        pass: "logical_trees",
+    },
+    FaultEnum {
+        name: "TrialFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "trial",
+        prefix: "",
+        pass: "buffer_trial",
+    },
+    FaultEnum {
         name: "RemoveFault",
         file: "crates/sc-opt/src/hooks.rs",
         group: "remove",

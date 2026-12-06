@@ -40,14 +40,25 @@ fn command_ir(host: &[&'static PassMeta]) -> IrKind {
 }
 
 /// Whether the default pipeline of `command` for `params` leaves out the pass `name`: the pass
-/// `scan` of `synthesize` runs only with the param `scan` on.
+/// `scan` of `synthesize` runs only with the param `scan` on, `logical_trees` with `buffering` `logical`
+/// and `buffer_trial` with `buffering` `full` (the default).
 fn left_out_by_default(command: &str, name: &str, params: &serde_json::Value) -> bool {
-    command == "synthesize"
-        && name == "scan"
-        && !params
+    if command != "synthesize" {
+        return false;
+    }
+    let buffering = params
+        .get("buffering")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("full");
+    match name {
+        "scan" => !params
             .get("scan")
             .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
+            .unwrap_or(false),
+        "logical_trees" => buffering != "logical",
+        "buffer_trial" => buffering != "full",
+        _ => false,
+    }
 }
 
 /// The canonical text of the default pipeline of `command` for the `params` of its step: the

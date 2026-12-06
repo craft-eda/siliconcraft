@@ -8,7 +8,7 @@ use sc_io::def;
 
 /// Writes the flat `design` as DEF to the file `out` with the supply nets of the power grid,
 /// and returns the notes of the writer. The one DEF file write of the commands: `io.write_def`
-/// and the trial placement file of `opt.buffer`.
+/// and the trial placement file of the stage `buffer`.
 ///
 /// # Errors
 /// The errors of `sc_floorplan::pdn::supply::def_supply_pins`, `sc_floorplan::ring::ring_net_conns`

@@ -380,16 +380,24 @@ fn the_default_text_names_every_pass_in_order() {
     assert_eq!(
         default_text("synthesize", &json!({})).as_deref(),
         Some(
-            "word(memory_map,retype_array_reg,sroa,ff_extract,expand_array_get,expand_shiftx,csa_merge,lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),netlist(uniquify,remap_timing,insert_ties)"
+            "word(memory_map,retype_array_reg,sroa,ff_extract,expand_array_get,expand_shiftx,csa_merge,lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),netlist(uniquify,remap_timing,insert_ties,buffer_trial)"
         )
     );
     // The pass `scan` is in the default text with `scan` on only.
     assert_eq!(
         default_text("synthesize", &json!({"scan": true})).as_deref(),
         Some(
-            "word(memory_map,retype_array_reg,sroa,ff_extract,expand_array_get,expand_shiftx,csa_merge,lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),netlist(uniquify,scan,remap_timing,insert_ties)"
+            "word(memory_map,retype_array_reg,sroa,ff_extract,expand_array_get,expand_shiftx,csa_merge,lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),netlist(uniquify,scan,remap_timing,insert_ties,buffer_trial)"
         )
     );
+    // The tail follows `buffering`: `logical_trees` with `logical`, neither with `off`.
+    let tail = |buffering: &str| {
+        let text = default_text("synthesize", &json!({ "buffering": buffering })).unwrap();
+        text.rsplit_once("insert_ties").unwrap().1.to_owned()
+    };
+    assert_eq!(tail("full"), ",buffer_trial)");
+    assert_eq!(tail("logical"), ",logical_trees)");
+    assert_eq!(tail("off"), ")");
     assert_eq!(default_text("db.stats", &json!({})), None);
 }
 
@@ -506,7 +514,7 @@ fn the_lock_and_the_record_name_a_pipeline_only_when_it_is_not_the_default() {
     let named = Flow::parse(
         &step_text(
             "synthesize",
-            "word(memory_map,retype_array_reg,sroa,ff_extract,expand_array_get,expand_shiftx,csa_merge,lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),netlist(uniquify,remap_timing,insert_ties)",
+            "word(memory_map,retype_array_reg,sroa,ff_extract,expand_array_get,expand_shiftx,csa_merge,lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),netlist(uniquify,remap_timing,insert_ties,buffer_trial)",
         ),
         "f",
         &reg,

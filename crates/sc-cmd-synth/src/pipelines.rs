@@ -6,7 +6,8 @@
 use sc_api::command::Command as _;
 use sc_pass::HostedPipeline;
 
-use sc_cmd_timing::RemapTimingCmd;
+use sc_cmd_timing::{BufferCmd, LogicalTreesCmd, RemapTimingCmd};
+use sc_opt::buffering::{BufferTrial, LogicalTrees};
 use sc_opt::remap::RemapTiming;
 
 use crate::clock_gate::ClockGateCmd;
@@ -150,6 +151,26 @@ pub(crate) const TIES: HostedPipeline = HostedPipeline {
     defaults: &[],
 };
 
+/// The default pipeline of the stage `logical_trees` of `synthesize`.
+pub(crate) const LOGICAL_TREES: HostedPipeline = HostedPipeline {
+    command: "synthesize",
+    stage: "logical_trees",
+    meta: Some(|| LogicalTreesCmd.meta()),
+    passes: &[LogicalTrees::META],
+    subject: netlist_codes,
+    defaults: &[],
+};
+
+/// The default pipeline of the stage `buffer` of `synthesize`.
+pub(crate) const BUFFER: HostedPipeline = HostedPipeline {
+    command: "synthesize",
+    stage: "buffer",
+    meta: Some(|| BufferCmd.meta()),
+    passes: &[BufferTrial::META],
+    subject: netlist_codes,
+    defaults: &[],
+};
+
 /// The default pipeline of every command of this crate that runs passes.
 pub static PIPELINES: &[HostedPipeline] = &[
     ELABORATE,
@@ -163,4 +184,6 @@ pub static PIPELINES: &[HostedPipeline] = &[
     SCAN,
     REMAP,
     TIES,
+    LOGICAL_TREES,
+    BUFFER,
 ];

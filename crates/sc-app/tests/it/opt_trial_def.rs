@@ -1,4 +1,4 @@
-//! The trial placement file of `opt.buffer` (`def_out`), `sc_cmd_timing::write_trial_def`.
+//! The trial placement file of the stage `buffer` (`def_out`), `sc_cmd_timing::write_trial_def`.
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 

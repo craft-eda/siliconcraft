@@ -214,7 +214,7 @@ pub fn same_structure(
 
 /// The nets of `e` that copy `c` has by name (and bit), each with its net in `c`, in the order
 /// of `e`; a net that `c` lacks is left out. A copy that a later step changed apart from its
-/// origin (`opt.buffer`) keeps most names, and a name that now carries another signal only
+/// origin (the stage `buffer`) keeps most names, and a name that now carries another signal only
 /// makes a wrong guess. For hints, never for edits.
 #[must_use]
 pub fn copy_nets_by_name(

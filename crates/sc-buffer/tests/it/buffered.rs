@@ -1064,7 +1064,7 @@ fn the_cluster_tree_has_the_level_cut_of_opt_buffer() {
         assert_eq!(cx.cut(&lv.terms, &order).unwrap(), lv.clusters, "level {i}");
         let next = &levels[i + 1].terms;
         assert_eq!(next.len(), lv.clusters.len());
-        // Each cluster's buffer is `opt.buffer`'s choice, and its input the next terminal.
+        // Each cluster's buffer is the stage `buffer`'s choice, and its input the next terminal.
         for (j, c) in lv.clusters.iter().enumerate() {
             if c.len() == 1 {
                 assert_eq!(lv.buffer[j], None);

@@ -359,7 +359,7 @@ pub fn join_endpoints(a: &Read, b: &Read) -> EndpointJoin {
 pub struct Selection {
     /// Nets the model takes.
     pub model: usize,
-    /// Nets `opt.buffer` built a tree for.
+    /// Nets the stage `buffer` built a tree for.
     pub tree: usize,
     /// Both.
     pub both: usize,
@@ -528,7 +528,7 @@ pub fn long_two_pin(obs: &[Obs]) -> LongTwoPin {
 pub struct VariantReport {
     /// The name.
     pub name: String,
-    /// Sinks of the nets both the model and `opt.buffer` take.
+    /// Sinks of the nets both the model and the stage `buffer` take.
     pub matched_sinks: usize,
     /// Delay error by path length.
     pub delay_by_length: Vec<BinRow>,
@@ -564,7 +564,7 @@ pub struct VariantReport {
     pub real_slacks: Slacks,
     /// The same on the unbuffered design without the model.
     pub unbuffered_slacks: Slacks,
-    /// The hop error on nets the model takes and `opt.buffer` built no tree for.
+    /// The hop error on nets the model takes and the stage `buffer` built no tree for.
     pub selected_without_tree: BinRow,
     /// The hop error of the unselected model on nets that got a tree: what the selection rule
     /// leaves out.

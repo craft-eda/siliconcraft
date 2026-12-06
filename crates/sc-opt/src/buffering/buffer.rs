@@ -1,4 +1,4 @@
-//! `opt.buffer`: buffer trees for the high-fanout nets of a design, on a trial placement.
+//! the stage `buffer`: buffer trees for the high-fanout nets of a design, on a trial placement.
 //!
 //! The command runs the trial placement itself, times the design on it, reads the nets at
 //! `timing.hfn.threshold` terminals, builds a tree for each in parallel (`crate::build_net`)
@@ -11,7 +11,7 @@
 //! commit), the trial placement, the segments of the selected nets, and per thread the arrays of the net it works on (see
 //! `crate::run`). The plans of all nets are held until the commit.
 
-use crate::hooks::{TreesFault, armed};
+use crate::hooks::{LogicalFault, TreesFault, TrialFault, armed};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::codes::{
@@ -79,7 +79,7 @@ pub struct Skipped {
     pub shape: u64,
 }
 
-/// The output of `opt.buffer`.
+/// The output of the stage `buffer`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct BufferOut {
     /// The nets at the threshold.
@@ -222,7 +222,7 @@ fn overlay(
     Ok(Some(t.overlay))
 }
 
-/// `opt.buffer` with a new estimator and a new timer for the trees and for every repair round
+/// The stage `buffer` with a new estimator and a new timer for the trees and for every repair round
 /// in place of the one synced timer of the command: the reference of the tests that the synced
 /// timer gives the same result.
 ///
@@ -252,9 +252,9 @@ pub struct Extra<'a> {
     pub legalize_changed: bool,
     /// The entry is `buffer_trees`: only the name in the notes of the command changes.
     pub trees_only: bool,
-    /// How the nets that get a tree are chosen (`buffer_trees`, `opt.logical_trees`).
+    /// How the nets that get a tree are chosen (`buffer_trees`, the pass `logical_trees`).
     pub select: Select,
-    /// The entry is `opt.logical_trees`: every sink at its driver, no placement, whatever
+    /// The entry is the pass `logical_trees`: every sink at its driver, no placement, whatever
     /// `opt.buffer.topology` says. Only with `trees_only` and not `committed`.
     pub logical: bool,
 }
@@ -312,7 +312,7 @@ pub fn run(
         committed,
         def_out,
         &mut Extra {
-            repair: true,
+            repair: !armed(TrialFault::NoRepair),
             overlay_out: None,
             overlay_in: None,
             legalize_changed: false,
@@ -373,8 +373,8 @@ fn run_body(
         legalized: None,
         netlist: None,
     };
-    // `opt.logical_trees` reads neither the mode nor the topology.
-    let drc_mode = bk.mode == "drc" && !ex.logical;
+    // The pass `logical_trees` reads neither the mode nor the topology.
+    let drc_mode = bk.mode == "drc" && !ex.logical && !armed(TrialFault::ModeDrcBuilds);
     if drc_mode && ex.trees_only && !armed(TreesFault::ModeDrcRuns) {
         return Err(Diagnostic::new(
             crate::codes::TREES_MODE_DRC,
@@ -403,7 +403,9 @@ fn run_body(
             ),
         ));
     }
-    let logical = !committed && (ex.logical || bk.topology == "logical");
+    let logical = !committed
+        && ((ex.logical && !armed(LogicalFault::SinksPlaced))
+            || (bk.topology == "logical" && !armed(TrialFault::LogicalPlaced)));
     if ex.logical {
         let mut set: Vec<String> = Vec::new();
         if bk.topology != "placed" {
@@ -415,12 +417,12 @@ fn run_body(
         if !set.is_empty() {
             ctx.env.emit(Diagnostic::new(
                 crate::codes::LOGICAL_IGNORES,
-                format!("`opt.logical_trees` does not read {}", set.join(" and ")),
+                format!("`logical_trees` does not read {}", set.join(" and ")),
             ));
         }
         ctx.env.emit(Diagnostic::new(
             LOGICAL,
-            "`opt.logical_trees`: every sink is taken at its driver and loads are the sum of the \
+            "`logical_trees`: every sink is taken at its driver and loads are the sum of the \
              pin capacitances",
         ));
     } else if logical {
@@ -886,7 +888,7 @@ struct TreeIn<'a> {
     logical: bool,
     libs: &'a LibSet,
     ids: &'a [LibCellId],
-    /// The entry is `buffer_trees` or `opt.logical_trees`.
+    /// The entry is `buffer_trees` or the pass `logical_trees`.
     trees_only: bool,
     /// Which nets get a tree.
     select: Select,

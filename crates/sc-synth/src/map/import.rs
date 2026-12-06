@@ -440,7 +440,7 @@ struct Imp<'a> {
     tris: BTreeMap<u32, Option<TriShape>>,
     ports: BTreeMap<u32, Arc<Vec<PortRow>>>,
     /// Per module: the output ports that only copy another output port (a punched port of
-    /// `opt.buffer`), as `(port, bit)` of the copy and of the port it copies. They are not
+    /// The stage `buffer`), as `(port, bit)` of the copy and of the port it copies. They are not
     /// ports of the Bit IR module; an instance pin of one reads what the copied pin reads.
     aliases: BTreeMap<u32, Vec<(PortKey, PortKey)>>,
     /// The copy links of the design, to find the hints of a copy by its origin.
@@ -808,7 +808,7 @@ impl Imp<'_> {
 
     /// Takes the output ports out of `rows` that the Bit IR lacks and that copy an output port
     /// it has: the net of the port and the net of that port start from the same net through
-    /// buffers only (a port that `opt.buffer` punched; never a port the Bit IR has). Anything else stays, and the comparison of the ports reports it.
+    /// buffers only (a port that the stage `buffer` punched; never a port the Bit IR has). Anything else stays, and the comparison of the ports reports it.
     fn take_aliases(&mut self, dm: ModuleId, rows: &mut Vec<(usize, PortRow)>) {
         // Only a module that has an instance: the interface of the top is the design's.
         if self.d.top == Some(dm) {
@@ -2947,7 +2947,7 @@ fn instance_outputs(ir: &BitIr, m: BModuleId) -> BTreeMap<String, Vec<(u32, Lit)
 /// under both): on both sides, the nodes of the later pins of a group are replaced by the node
 /// of the first.
 ///
-/// A module-level check takes an instance output as a free input. A port that `opt.buffer`
+/// A module-level check takes an instance output as a free input. A port that the stage `buffer`
 /// punched stands for several ports of the module that carry one signal, and the netlist
 /// reads one new pin where the Word IR reads one pin for each. The ports share a literal in
 /// the Word IR, or only in the netlist when the optimiser merged the logic of ports that the

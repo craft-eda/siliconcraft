@@ -17,6 +17,12 @@ pub const SYNTHESIZE_DEF_WITHOUT_BUFFER: Code = Code::error("APP1464");
 /// The stage `remap` of `synthesize` did not run because the pipeline of the step leaves out the
 /// pass `remap_timing`.
 pub const SYNTHESIZE_REMAP_LEFT_OUT: Code = Code::note("APP1452");
+/// The stage `logical_trees` of `synthesize` did not run because the pipeline of the step leaves
+/// out the pass `logical_trees`.
+pub const SYNTHESIZE_LOGICAL_TREES_LEFT_OUT: Code = Code::note("APP1467");
+/// The stage `buffer` of `synthesize` did not run because the pipeline of the step leaves out the
+/// pass `buffer_trial`.
+pub const SYNTHESIZE_BUFFER_LEFT_OUT: Code = Code::note("APP1468");
 /// Tie cells were added to a placed design and are unplaced.
 pub const TIE_UNPLACED: Code = Code::note("APP0904");
 
@@ -56,6 +62,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYNTHESIZE_REMAP_LEFT_OUT,
         summary: "the pipeline of `synthesize` leaves out the pass `remap_timing`, so the stage `remap` did not run",
         explanation: "The stage `remap` of `synthesize` runs the pass `remap_timing`. The `pipeline` of the step names the netlist passes but not `remap_timing`, so the stage ran nothing and the output has no `remap` entry. Name the pass in the pipeline to run it, or turn `opt.remap_timing.enabled` off to have it report that it is off. The design is as it was. Severity: note.",
+    },
+    CodeInfo {
+        code: SYNTHESIZE_LOGICAL_TREES_LEFT_OUT,
+        summary: "the pipeline of `synthesize` leaves out the pass `logical_trees`, so the stage `logical_trees` did not run",
+        explanation: "The stage `logical_trees` of `synthesize` (with `buffering` `logical`) runs the pass `logical_trees`. The `pipeline` of the step names the netlist passes but not `logical_trees`, so the stage ran nothing and the output has no `logical_trees` entry. Name the pass in the pipeline to run it. The design is as it was. Severity: note.",
+    },
+    CodeInfo {
+        code: SYNTHESIZE_BUFFER_LEFT_OUT,
+        summary: "the pipeline of `synthesize` leaves out the pass `buffer_trial`, so the stage `buffer` did not run",
+        explanation: "The stage `buffer` of `synthesize` (with `buffering` `full`) runs the pass `buffer_trial`. The `pipeline` of the step names the netlist passes but not `buffer_trial`, so the stage ran nothing and the output has no `buffer` entry. Name the pass in the pipeline to run it. The design is as it was. Severity: note.",
     },
     CodeInfo {
         code: TIE_UNPLACED,

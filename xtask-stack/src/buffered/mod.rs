@@ -1,13 +1,13 @@
 //! `cargo xtask bench buffered-model --design <variant> [--kit sky130] [--set NAME=VALUE]`: the
 //! buffered-net model of the timer (`timing.buffered`) against the real buffer trees of
-//! `opt.buffer`, on a corpus design.
+//! the stage `buffer`, on a corpus design.
 //!
 //! Two measurement points, each from a checkpoint of the corpus place-and-route flow
 //! (`bench corpus pnr`, run here up to the step that is needed, with its `stop_after` option):
 //!
 //! - `trial`: the checkpoint of `ties`, the unbuffered netlist (the step before `drc_before`),
-//!   at `opt.buffer`'s trial placement. The real side is the reference entry point (`sc_cmd_timing::reference`): the trees of
-//!   `opt.buffer` and, as a second column, its repair rounds, built in a database of its own and
+//!   at the stage `buffer`'s trial placement. The real side is the reference entry point (`sc_cmd_timing::reference`): the trees of
+//!   the stage `buffer` and, as a second column, its repair rounds, built in a database of its own and
 //!   read.
 //! - `committed`: the checkpoint of `global`, after global placement of the netlist with its
 //!   trees stripped (the pass `remove_buffers`), at the committed placement. The real side is the
@@ -99,7 +99,7 @@ fn mean_abs_pct(obs: &[&Obs]) -> Option<f64> {
 }
 
 /// Their points next to ours for the same classes. Theirs are against van Ginneken under Elmore
-/// delay with one ideal buffer; ours are against `opt.buffer`'s trees under the timer.
+/// delay with one ideal buffer; ours are against the stage `buffer`'s trees under the timer.
 #[must_use]
 pub fn alpert(obs: &[Obs]) -> Vec<AlpertRow> {
     let class = |f: &dyn Fn(&Obs) -> bool| obs.iter().filter(|o| f(o)).collect::<Vec<_>>();
@@ -141,7 +141,7 @@ pub struct PointReport {
     pub spacing_um: Option<f64>,
     /// The steady slew of the best cell.
     pub steady_slew_ps: Option<f64>,
-    /// Buffers `opt.buffer` committed in the reference run (trees alone).
+    /// Buffers the stage `buffer` committed in the reference run (trees alone).
     pub tree_buffers: u64,
     /// Nets with a real tree, trees alone.
     pub nets_with_tree: usize,

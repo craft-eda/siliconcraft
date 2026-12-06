@@ -1,4 +1,4 @@
-//! The logical repair of design-rule violations after the trees of `opt.buffer`.
+//! The logical repair of design-rule violations after the trees of the stage `buffer`.
 //!
 //! Rounds, at most `opt.buffer.rounds`. Each round syncs the timer of the command with the
 //! commit of the round before and the buffers placed since (`drc_view::Timers`), checks the
@@ -18,10 +18,10 @@
 //! upsize puts the violation on the input net), or at the round limit (`OPT0009`).
 //!
 //! Memory: the timer and the estimator of the command, one hierarchy index for the
-//! command (patched by each commit, `HierState`), and per thread the arrays of the net it works on (as in `opt.buffer`); the proposals of a round are
+//! command (patched by each commit, `HierState`), and per thread the arrays of the net it works on (as in the stage `buffer`); the proposals of a round are
 //! held until its commit, and the commit uses a dense index of the claimed resources.
 
-use crate::hooks::{TreesFault, armed};
+use crate::hooks::{LogicalFault, TreesFault, armed};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::codes::{
@@ -191,7 +191,11 @@ pub fn apply_placed(
         names,
         plans,
         resizes,
-        sc_db::InstOrigin::Repair,
+        if armed(LogicalFault::BuffersUnmarked) {
+            sc_db::InstOrigin::Netlist
+        } else {
+            sc_db::InstOrigin::Repair
+        },
         marks,
     )?;
     if place {

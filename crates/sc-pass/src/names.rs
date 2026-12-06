@@ -52,6 +52,8 @@ pub const PASS_NAMES: &[&str] = &[
     // The netlist, placed.
     "repair_design",
     "repair_setup",
+    "logical_trees",
+    "buffer_trial",
     "buffer_trees",
     "remove_buffers",
     "rebuffer",

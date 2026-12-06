@@ -1,5 +1,5 @@
 //! Netlist edits of the design-rule stage: module segments of a flat net, the buffer and resize
-//! edit API and the independent self-check of an edit (`opt.buffer`).
+//! edit API and the independent self-check of an edit (the stage `buffer`).
 //!
 //! - `segment`: [`Hier`] and the [`Segments`] of a flat net.
 //! - `plan`: [`BufferPlan`] and [`ResizePlan`].

@@ -175,7 +175,7 @@ pub const REMAP_NO_SLACK: Code = Code::note("OPT0086");
 pub const REMAP_RECOVER_UNDO_FAILED: Code = Code::error("OPT0087");
 /// Nets that need more than one stage of the largest allowed buffer (`select = stage`).
 pub const STAGE_NETS: Code = Code::note("OPT0088");
-/// `opt.logical_trees` does not read `opt.buffer.topology` and `opt.buffer.mode`.
+/// The pass `logical_trees` does not read `opt.buffer.topology` and `opt.buffer.mode`.
 pub const LOGICAL_IGNORES: Code = Code::note("OPT0089");
 /// A `set_dont_touch` object stopped a fix of a step.
 pub const DONT_TOUCH_BLOCKED: Code = Code::note("OPT0090");
@@ -262,7 +262,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_BUFFER,
         summary: "no usable buffer",
-        explanation: "The list of buffers that `opt.buffer` may insert is empty after the \
+        explanation: "The list of buffers that the stage `buffer` may insert is empty after the \
                       filters. With `opt.buffers` empty the list is every buffer of the \
                       library set (found by function); a cell is left out when its Liberty \
                       `dont_use` flag is set, a pattern of `synth.dont_use` matches it, or it \
@@ -289,7 +289,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SELF_CHECK,
         summary: "buffer or resize edit failed its self-check",
-        explanation: "The edit that `opt.buffer` made does not pass the independent check of \
+        explanation: "The edit that the stage `buffer` made does not pass the independent check of \
                       the edit: an operation of a kind the edit may not use (`connect_port`, a \
                       deletion, a constant, a bulk transaction), a new instance that is not a \
                       buffer or is in another module than its nets, a pin or a net that is no \
@@ -350,12 +350,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BUFFERED,
         summary: "net buffered",
-        explanation: "`opt.buffer` built a buffer tree for the net. The message names the net, the number of buffers, the number of levels and the load left on the driver. The notes are in the diagnostics file in net order; the console shows the count. Severity: note.",
+        explanation: "The stage `buffer` built a buffer tree for the net. The message names the net, the number of buffers, the number of levels and the load left on the driver. The notes are in the diagnostics file in net order; the console shows the count. Severity: note.",
     },
     CodeInfo {
         code: SKIP_CLOCK,
         summary: "clock net skipped",
-        explanation: "The net is driven from the clock network, which `opt.buffer` does not change. The message gives the count. Severity: note.",
+        explanation: "The net is driven from the clock network, which the stage `buffer` does not change. The message gives the count. Severity: note.",
     },
     CodeInfo {
         code: SKIP_IDEAL,
@@ -435,7 +435,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: LEFT_GAIN,
         summary: "drivers left above the gain range of their fit",
-        explanation: "After the repair the total load of these drivers of data nets (the pin capacitances and the wire, the larger edge, as the design-rule check reads it; on a net with the strip bound of its wire, `TIM0419`, that upper bound), divided by the input capacitance of one of their cell arcs, lies above the largest gain the delay fit of that arc was sampled at. A timer in estimate mode clamps a query above that gain, so it gives the arc a delay and slew below what the tables give. The design-rule check and the repair of `opt.buffer` read the tables and are not affected. With `timing.net_model = ceff` the fit is queried at the effective capacitance, which is at most the total, so estimate mode does not clamp every driver counted here. The message gives the count of such drivers (also the metric `opt.buffer.repair.total.gain_overloads`) and names the ten with the largest gain over the top of the range (net order on a tie): driver, cell, net, arc input pin, load, input capacitance, gain and top of the range. Severity: warning.",
+        explanation: "After the repair the total load of these drivers of data nets (the pin capacitances and the wire, the larger edge, as the design-rule check reads it; on a net with the strip bound of its wire, `TIM0419`, that upper bound), divided by the input capacitance of one of their cell arcs, lies above the largest gain the delay fit of that arc was sampled at. A timer in estimate mode clamps a query above that gain, so it gives the arc a delay and slew below what the tables give. The design-rule check and the repair of the stage `buffer` read the tables and are not affected. With `timing.net_model = ceff` the fit is queried at the effective capacitance, which is at most the total, so estimate mode does not clamp every driver counted here. The message gives the count of such drivers (also the metric `opt.buffer.repair.total.gain_overloads`) and names the ten with the largest gain over the top of the range (net order on a tie): driver, cell, net, arc input pin, load, input capacitance, gain and top of the range. Severity: warning.",
     },
     CodeInfo {
         code: LEFT_NO_MOVE,
@@ -450,17 +450,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TRIAL_DEF_LOGICAL,
         summary: "trial placement file without a trial placement",
-        explanation: "`opt.buffer` was given `def_out` with `opt.buffer.topology = logical`, which runs no trial placement, so there is no placement to write. The command does nothing. Severity: error.",
+        explanation: "The stage `buffer` was given `def_out` with `opt.buffer.topology = logical`, which runs no trial placement, so there is no placement to write. The command does nothing. Severity: error.",
     },
     CodeInfo {
         code: TRIAL_DEF_PLACED,
         summary: "trial placement file on a design with a floorplan",
-        explanation: "`opt.buffer` was given `def_out` on a design that already has a die, rows, tracks, I/O pins, blockages, regions, routing or a placed instance. The file holds the trial floorplan and placement only and would mix with them. The message names the first one found. The command does nothing. Severity: error.",
+        explanation: "The stage `buffer` was given `def_out` on a design that already has a die, rows, tracks, I/O pins, blockages, regions, routing or a placed instance. The file holds the trial floorplan and placement only and would mix with them. The message names the first one found. The command does nothing. Severity: error.",
     },
     CodeInfo {
         code: TRIAL_DEF_UNPLACED,
         summary: "cell without a trial place",
-        explanation: "A cell of the flat design that the trial placement file of `opt.buffer` (`def_out`) writes has no place in the trial placement. The message names the cell. The command takes its changes back. Severity: error.",
+        explanation: "A cell of the flat design that the trial placement file of the stage `buffer` (`def_out`) writes has no place in the trial placement. The message names the cell. The command takes its changes back. Severity: error.",
     },
     CodeInfo {
         code: NO_COMMITTED_PLACEMENT,
@@ -480,7 +480,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: KEPT_TREES,
         summary: "inserted buffer trees kept",
-        explanation: "A removal of inserted buffers (`remove_buffers`, and `opt.buffer` and `opt.repair_design` before they build trees again) keeps a tree of them as it is: a buffer of the tree is no buffer by function or has a connected pin besides its input and output, a net it drives carries a port, routing or a constant, or has a pin that drives or is bidirectional, a buffer of the tree is fixed, or the buffers drive each other in a loop. One note per reason gives the count of trees and names the first. Severity: note.",
+        explanation: "A removal of inserted buffers (`remove_buffers`, and the stage `buffer` and `opt.repair_design` before they build trees again) keeps a tree of them as it is: a buffer of the tree is no buffer by function or has a connected pin besides its input and output, a net it drives carries a port, routing or a constant, or has a pin that drives or is bidirectional, a buffer of the tree is fixed, or the buffers drive each other in a loop. One note per reason gives the count of trees and names the first. Severity: note.",
     },
     CodeInfo {
         code: REMOVAL_CHECK,
@@ -654,8 +654,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: LOGICAL_IGNORES,
-        summary: "opt.logical_trees does not read buffer topology and mode",
-        explanation: "`opt.logical_trees` builds its trees with every sink at its driver and builds one for each net its `select` rule chooses, so it reads neither `opt.buffer.topology` nor `opt.buffer.mode`. The note names the knobs that were set to another value than their default and are ignored. Severity: note.",
+        summary: "logical_trees does not read buffer topology and mode",
+        explanation: "The pass `logical_trees` builds its trees with every sink at its driver and builds one for each net its `select` rule chooses, so it reads neither `opt.buffer.topology` nor `opt.buffer.mode`. The note names the knobs that were set to another value than their default and are ignored. Severity: note.",
     },
     CodeInfo {
         code: NEGATIVE_RIPPLE,

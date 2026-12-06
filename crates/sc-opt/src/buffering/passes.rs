@@ -1,4 +1,9 @@
-//! The passes `buffer_trees` and `remove_buffers` on a netlist, on the contract of `sc-pass`.
+//! The passes `logical_trees`, `buffer_trial`, `buffer_trees`, `remove_buffers` and `rebuffer` on a
+//! netlist, on the contract of `sc-pass`.
+//!
+//! `logical_trees` builds the trees of the nets chosen by `select` before any placement, every
+//! sink at its driver. `buffer_trial` builds the trees of the nets at the threshold on a trial
+//! placement of its own and repairs the design rules there, committing the netlist only.
 //!
 //! `buffer_trees` builds the buffer trees of the nets chosen by `select` on the committed
 //! placement and nothing else (the body of `buffer.rs` with `Extra { repair: false,
@@ -14,9 +19,187 @@ use sc_kernel::{Cx, Env};
 use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::NetlistSubject;
 
-use super::buffer::{BufferOut, Extra, Select, require_committed, run_with};
+use crate::hooks::{LogicalFault, armed};
+
+use super::buffer::{
+    BufferOut, Extra, Select, TrialDefWriter, require_committed, run as run_trial, run_with,
+};
 use super::rebuffer::{RebufferOut, run as run_rebuffer};
 use super::remove::{RemovalOut, ScopeParam, run_removal};
+
+/// The pass that builds the buffer trees of the nets chosen by `select` before any placement:
+/// every sink is taken at its driver and loads are the sum of the pin capacitances.
+#[derive(Debug)]
+pub struct LogicalTrees {
+    /// Which nets get a tree (`stage` by default).
+    pub select: Select,
+    /// What the last run did.
+    pub out: Option<BufferOut>,
+}
+
+impl Default for LogicalTrees {
+    fn default() -> Self {
+        LogicalTrees {
+            select: if armed(LogicalFault::DefaultThreshold) {
+                Select::Threshold
+            } else {
+                Select::Stage
+            },
+            out: None,
+        }
+    }
+}
+
+impl LogicalTrees {
+    /// The description of the pass. Its check is exempt: every edit adds buffers and moves pins,
+    /// and `run.self_check` runs the independent check of the edit (`OPT0004`).
+    pub const META: PassMeta = PassMeta::new(
+        "logical_trees",
+        "Build the buffer trees of the nets one stage of the largest buffer cannot carry, before placement",
+        IrKind::Netlist,
+    )
+    .with_parts(&[Fact::Netlist], &[Fact::Netlist])
+    .with_knobs(&[
+        "opt",
+        "opt.buffer",
+        "synth",
+        "run.self_check",
+        "map",
+        "timing",
+        "wire",
+        "kernel.backend.sta",
+    ])
+    .with_codes(&[
+        "OPT0090", "OPT0091", "APP1426", "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005",
+        "OPT0010", "OPT0011", "OPT0012", "OPT0013", "OPT0015", "OPT0016", "OPT0017", "OPT0018",
+        "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028", "OPT0031", "OPT0032", "OPT0039",
+        "OPT0040", "OPT0088", "OPT0089", "KRN0002", "KRN0003",
+    ])
+    .with_phases(&["build", "verify", "commit"])
+    .with_facts(
+        &[Fact::Library, Fact::Netlist, Fact::Constraints],
+        &[],
+        &[Fact::Placed, Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
+    )
+    .with_check(CheckKind::Exempt {
+        reason: "every edit adds buffers and moves pins, and run.self_check checks each edit independently",
+    });
+}
+
+impl Pass<NetlistSubject> for LogicalTrees {
+    type Evidence = ();
+
+    fn meta(&self) -> PassMeta {
+        Self::META
+    }
+
+    fn run(&mut self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
+        self.out = None;
+        let mut cx = Cx {
+            db: subject.db_mut(),
+            env,
+        };
+        sc_timing::ctx::note_first_scenario_in(&mut cx, "logical_trees");
+        let out = run_with(
+            &mut cx,
+            false,
+            &mut Extra {
+                repair: false,
+                overlay_out: None,
+                overlay_in: None,
+                legalize_changed: false,
+                trees_only: true,
+                select: self.select,
+                logical: true,
+            },
+        )?;
+        self.out = Some(out);
+        Ok(())
+    }
+}
+
+/// The pass that builds the buffer trees of the nets at the threshold on a trial placement of
+/// its own and repairs the design rules on it. Nothing of the placement is committed.
+#[derive(Default)]
+pub struct BufferTrial {
+    /// The file the trial placement is written to, and the writer of it (the DEF writer is in a
+    /// command crate). The stage `buffer` of `synthesize` sets it; the pass has no option for it.
+    pub def_out: Option<(String, TrialDefWriter<'static>)>,
+    /// What the last run did.
+    pub out: Option<BufferOut>,
+}
+
+impl std::fmt::Debug for BufferTrial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BufferTrial")
+            .field("def_out", &self.def_out.as_ref().map(|(p, _)| p))
+            .field("out", &self.out)
+            .finish()
+    }
+}
+
+impl BufferTrial {
+    /// The description of the pass. Its check is exempt: every edit adds buffers, moves pins and
+    /// resizes drivers, and `run.self_check` runs the independent check of each edit (`OPT0004`).
+    pub const META: PassMeta = PassMeta::new(
+        "buffer_trial",
+        "Build buffer trees for the high-fanout nets on a trial placement and repair the design rules there",
+        IrKind::Netlist,
+    )
+    .with_parts(&[Fact::Netlist], &[Fact::Netlist])
+    .with_knobs(&[
+        "opt",
+        "opt.buffer",
+        "synth",
+        "run.self_check",
+        "map",
+        "timing",
+        "wire",
+        "place.global",
+        "place.mlg",
+        "kernel.backend.place",
+        "kernel.backend.sta",
+    ])
+    .with_codes(&[
+        "OPT0090", "OPT0091", "APP1426", "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005",
+        "OPT0006", "OPT0007", "OPT0008", "OPT0009", "OPT0019", "OPT0010", "OPT0011", "OPT0012",
+        "OPT0013", "OPT0014", "OPT0015", "OPT0016", "OPT0017", "OPT0018", "OPT0020", "OPT0021",
+        "OPT0022", "OPT0023", "OPT0024", "OPT0028", "OPT0029", "OPT0030", "OPT0031", "OPT0032",
+        "OPT0033", "OPT0034", "OPT0035", "OPT0036", "OPT0037", "OPT0038", "OPT0039", "OPT0040",
+        "OPT0045", "DEF0201", "DEF0202", "DEF0203", "DEF0205", "DEF0206", "DEF0207", "DEF0208",
+        "DEF0210", "DEF0211", "DEF0212", "FLP0010", "FLP0040", "FLP0045", "FLP0047", "FLP0048",
+        "IO0002", "TIM0419", "FLP0044", "KRN0002", "KRN0003",
+    ])
+    .with_phases(&["build", "verify", "commit", "repair"])
+    .with_facts(
+        &[Fact::Library, Fact::Netlist, Fact::Constraints],
+        &[],
+        &[Fact::Placed, Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
+    )
+    .with_check(CheckKind::Exempt {
+        reason: "every edit adds buffers, moves pins and resizes drivers, and run.self_check checks each edit independently",
+    });
+}
+
+impl Pass<NetlistSubject> for BufferTrial {
+    type Evidence = ();
+
+    fn meta(&self) -> PassMeta {
+        Self::META
+    }
+
+    fn run(&mut self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
+        self.out = None;
+        let mut cx = Cx {
+            db: subject.db_mut(),
+            env,
+        };
+        sc_timing::ctx::note_first_scenario_in(&mut cx, "buffer_trial");
+        let def = self.def_out.as_ref().map(|(f, w)| (f.as_str(), *w));
+        self.out = Some(run_trial(&mut cx, false, false, def)?);
+        Ok(())
+    }
+}
 
 /// The pass that builds the buffer trees of the high-fanout nets of a placed netlist.
 #[derive(Debug, Default)]

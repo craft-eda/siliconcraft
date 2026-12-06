@@ -1,4 +1,4 @@
-//! `opt.buffer` on hand-made hierarchical sky130 netlists (needs `SC_SKY130_HD`): the upward
+//! the stage `buffer` on hand-made hierarchical sky130 netlists (needs `SC_SKY130_HD`): the upward
 //! case with 3000 sinks in the parent, a driver in the top over two children, the skip notes,
 //! the failed run and the result at 1, 8 and 16 threads.
 #![allow(
@@ -131,7 +131,7 @@ fn upward_net_with_3000_sinks_in_the_parent_is_clean_after() {
         "set_max_capacitance 0.03 [get_pins c1/d/X]\n",
     );
     let before = c.db.snapshot();
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["nets_buffered"], 1, "{out}");
     assert_eq!(out["nets_selected"], 1, "{out}");
     assert!(
@@ -167,7 +167,7 @@ fn a_driver_in_the_top_over_two_children_makes_subtrees_without_new_ports() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup(dir.path(), &downward(1500), 1000);
     let before = c.db.snapshot();
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["nets_buffered"], 1, "{out}");
     assert_eq!(out["drc_after"]["capacitance"], 0, "{out}");
     let after = c.db.snapshot();
@@ -182,7 +182,7 @@ fn a_net_below_the_threshold_is_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup(dir.path(), &upward(30), 1000);
     let before = c.db.snapshot();
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["nets_selected"], 0, "{out}");
     let after = c.db.snapshot();
     assert_eq!(before.epoch, after.epoch);
@@ -196,7 +196,7 @@ fn logical_topology_is_noted_and_builds_trees() {
         "opt.buffer.topology".into(),
         KnobValue::Str("logical".into()),
     );
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["nets_buffered"], 1, "{out}");
     let cs = codes(&mut c);
     assert!(cs.contains(&"OPT0015".to_owned()), "{cs:?}");
@@ -211,7 +211,7 @@ fn an_empty_buffer_list_is_opt0001_and_leaves_the_epoch() {
         KnobValue::List(vec!["sky130_fd_sc_hd__*".into()]),
     );
     let before = c.db.snapshot().epoch;
-    let e: Diagnostic = call(&reg, &mut c, "opt.buffer", json!({})).unwrap_err();
+    let e: Diagnostic = call(&reg, &mut c, "buffer", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0001", "{}", e.message);
     assert_eq!(c.db.snapshot().epoch, before);
 }
@@ -225,7 +225,7 @@ fn a_failed_trial_leaves_the_epoch() {
         KnobValue::List(Vec::new()),
     );
     let before = c.db.snapshot().epoch;
-    let e = call(&reg, &mut c, "opt.buffer", json!({})).unwrap_err();
+    let e = call(&reg, &mut c, "buffer", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "PIN0005", "{}", e.message);
     assert_eq!(c.db.snapshot().epoch, before);
 }
@@ -241,7 +241,7 @@ fn a_design_that_is_not_uniquified_is_opt0003() {
     let s = dir.path().join("d.sdc");
     std::fs::write(&s, SDC).unwrap();
     call(&reg, &mut c, "io.read_sdc", json!({"files": [s]})).unwrap();
-    let e = call(&reg, &mut c, "opt.buffer", json!({})).unwrap_err();
+    let e = call(&reg, &mut c, "buffer", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0003", "{}", e.message);
 }
 
@@ -252,7 +252,7 @@ fn at_threads(dir: &Path, threads: usize) -> (String, Vec<u8>, Value) {
         "run.threads".into(),
         KnobValue::Int(i64::try_from(threads).unwrap()),
     );
-    let out = sc_kernel::run_at(threads, || call(&reg, &mut c, "opt.buffer", json!({})))
+    let out = sc_kernel::run_at(threads, || call(&reg, &mut c, "buffer", json!({})))
         .unwrap()
         .unwrap();
     let v = dir.join("out.v");
@@ -318,7 +318,7 @@ fn clock_and_constant_nets_are_skipped_with_their_notes() {
         json!({"from": "ties", "to": "ties"}),
     )
     .unwrap();
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["skipped"]["clock"], 1, "{out}");
     assert!(out["skipped"]["constant"].as_u64().unwrap() >= 4, "{out}");
     assert_eq!(out["skipped"]["shape"], 0, "{out}");
@@ -400,7 +400,7 @@ fn generated_nets_of_1000_10000_and_40000_sinks_meet_the_design_rules() {
         for mixed in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let (reg, mut c) = setup(dir.path(), &generated(n, mixed), 1000);
-            let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+            let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
             assert_eq!(out["nets_buffered"], 1, "{n} {mixed}: {out}");
             assert!(
                 out["drc_before"]["capacitance"].as_u64().unwrap() >= 1,
@@ -435,7 +435,7 @@ fn at_threads_with(
     for (k, v) in knobs {
         c.env.knobs.insert((*k).to_owned(), v.clone());
     }
-    let out = sc_kernel::run_at(threads, || call(&reg, &mut c, "opt.buffer", json!({})))
+    let out = sc_kernel::run_at(threads, || call(&reg, &mut c, "buffer", json!({})))
         .unwrap()
         .unwrap();
     let v = dir.join("out.v");
@@ -500,7 +500,7 @@ fn the_vg_builder_meets_the_limits_on_a_moderate_net() {
     c.env
         .knobs
         .insert("opt.buffer.builder".into(), KnobValue::Str("vg".into()));
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["nets_buffered"], 1, "{out}");
     assert!(out["vg_work"].as_u64().unwrap() > 0, "{out}");
     assert!(
@@ -530,7 +530,7 @@ fn the_vg_builder_meets_the_limits_on_a_moderate_net() {
     c.env
         .knobs
         .insert("opt.buffer.dp_sinks".into(), KnobValue::Int(50));
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["vg_work"], 0, "{out}");
     let cs = codes(&mut c);
     assert!(cs.contains(&"OPT0017".to_owned()), "{cs:?}");
@@ -584,14 +584,14 @@ fn many_fixed_ports_get_one_punched_port_and_meet_the_limits() {
     c.env
         .knobs
         .insert("opt.buffer.punch".into(), KnobValue::Bool(false));
-    let off = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let off = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(off["nets_buffered"], 1, "{off}");
     assert!(codes(&mut c).contains(&"OPT0024".to_owned()));
     // With it the net is buffered, the limits are met and a port was added to `child`.
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup(dir.path(), &many_ports(80, 100), 1000);
     let ports_before = c.db.snapshot().design.ports.len();
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["nets_buffered"], 1, "{out}");
     assert_eq!(out["drc_after"]["capacitance"], 0, "{out}");
     assert_eq!(out["drc_after"]["transition"], 0, "{out}");
@@ -615,7 +615,7 @@ fn many_at_threads(dir: &Path, threads: usize) -> (String, Vec<u8>) {
         "run.threads".into(),
         KnobValue::Int(i64::try_from(threads).unwrap()),
     );
-    sc_kernel::run_at(threads, || call(&reg, &mut c, "opt.buffer", json!({})))
+    sc_kernel::run_at(threads, || call(&reg, &mut c, "buffer", json!({})))
         .unwrap()
         .unwrap();
     let v = written(&reg, &mut c, &dir.join("out.v"));
@@ -762,7 +762,7 @@ fn same_signal_golden(ports: usize) -> sc_word::WordIr {
 }
 
 /// Two or more output ports of a module carry one signal and their loads join on one new port:
-/// `opt.buffer` punches, and `synth.check` still passes, because the instance pins of ports
+/// The stage `buffer` punches, and `synth.check` still passes, because the instance pins of ports
 /// that carry one signal are one signal in both circuits.
 #[test]
 fn a_punch_over_ports_that_carry_one_signal_passes_synth_check() {
@@ -772,7 +772,7 @@ fn a_punch_over_ports_that_carry_one_signal_passes_synth_check() {
     let mut t = c.db.begin();
     t.set_extension(std::sync::Arc::new(golden)).unwrap();
     let _ = t.commit("golden");
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["nets_buffered"], 1, "{out}");
     assert!(codes(&mut c).contains(&"OPT0032".to_owned()));
     let checked = super::synth_check::proved(
@@ -811,14 +811,14 @@ fn ports_with_nothing_behind_them_are_not_punched() {
     let verilog = format!("{child}{top}{inst}endmodule\n");
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &verilog, 1, &loads);
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["nets_buffered"], 0, "{out}");
     let cs = codes(&mut c);
     assert!(cs.contains(&"OPT0024".to_owned()), "{cs:?}");
     assert!(!cs.contains(&"OPT0032".to_owned()), "{cs:?}");
 }
 
-/// `opt.buffer` never reads the buffered-net model: the netlist, the checkpoint and the output are
+/// The stage `buffer` never reads the buffered-net model: the netlist, the checkpoint and the output are
 /// equal with `timing.buffered` on and off.
 #[test]
 fn opt_buffer_is_equal_with_the_buffered_model_on_and_off() {
@@ -830,7 +830,7 @@ fn opt_buffer_is_equal_with_the_buffered_model_on_and_off() {
                 .knobs
                 .insert("timing.buffered".to_owned(), KnobValue::Str("on".into()));
         }
-        let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+        let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
         let v = dir.path().join("out.v");
         call(
             &reg,
@@ -900,7 +900,7 @@ fn timing_report_with_the_model_gives_its_note_and_counts_hold_as_not_timed() {
     }
 }
 
-/// A full adder (`fa_1`, two outputs) with 3000 inverters on each output: `opt.buffer` makes a
+/// A full adder (`fa_1`, two outputs) with 3000 inverters on each output: the stage `buffer` makes a
 /// tree on both outputs, rooted at the pins SUM and COUT, and the timer times the arcs of both
 /// outputs, so the design rules are clean afterwards.
 #[test]
@@ -926,7 +926,7 @@ fn a_full_adder_with_two_loaded_outputs_is_buffered_on_both_outputs_and_timed() 
             .sum()
     };
     assert!(violations(&drc_before) >= 2, "{drc_before}");
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["nets_selected"], 2, "{out}");
     assert_eq!(out["nets_buffered"], 2, "{out}");
     for k in ["capacitance", "transition", "fanout"] {

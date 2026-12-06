@@ -20,8 +20,8 @@ use sc_libbuild::netlist_text::NetlistText;
 use sc_lit::{Case, Failure, Outcome};
 use sc_opt::RepairDesign;
 use sc_opt::hooks::{
-    DrvFault, EditFault, EngineFault, Fault, HoldFault, RebufferFault, RemapFault, RemoveFault,
-    TreesFault, arm, arm_remap,
+    DrvFault, EditFault, EngineFault, Fault, HoldFault, LogicalFault, RebufferFault, RemapFault, RemoveFault,
+    TreesFault, TrialFault, arm, arm_remap,
 };
 use sc_pass::{NoCheck, run_pass};
 
@@ -128,6 +128,12 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "hold.no_hold_guard" => HoldFault::NoHoldGuard.into(),
         "hold.no_harm_retry" => HoldFault::NoHarmRetry.into(),
         "hold.no_swap" => HoldFault::NoSwap.into(),
+        "logical.sinks_placed" => LogicalFault::SinksPlaced.into(),
+        "logical.buffers_unmarked" => LogicalFault::BuffersUnmarked.into(),
+        "logical.default_threshold" => LogicalFault::DefaultThreshold.into(),
+        "trial.mode_drc_builds" => TrialFault::ModeDrcBuilds.into(),
+        "trial.logical_placed" => TrialFault::LogicalPlaced.into(),
+        "trial.no_repair" => TrialFault::NoRepair.into(),
         _ => return Err(bad_request(format!("no fault `{name}`"))),
     })
 }

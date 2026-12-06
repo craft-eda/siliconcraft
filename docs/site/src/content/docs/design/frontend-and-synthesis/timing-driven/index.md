@@ -17,7 +17,7 @@ Each stage ends with a gate on the [verification](/design/frontend-and-synthesis
 | S0 Timing for synthesis | The timer view `sc_timing::Timing` in the gain regime; boundary times of a region; slack per net and per instance; the `timing.drc` query; SDC design-rule limits supported |
 | W Wire model | The `WireModel` interface; `none`, Liberty wire-load models, calibrated tables and the trial placement; refresh after large changes; the correlation harness against placed and routed timing; a default per technology |
 | S1 Delay-oriented mapping | Delay per match at a target gain on a recorded library view; one structural load model with the fanout term; delay-ranked cuts; the delay-optimal pass; area recovery under required times; the critical-set selector; scope and splice with a map record; shared modules mapped once; register builds by arrival; K covers per node; the `area_delay` objective |
-| S2 Buffering and sizing | The crate `sc-opt`; `opt.buffer` (built: clustered buffer trees for the nets at the high-fanout threshold, per module segment, on a trial placement) and `opt.size`; the move interface with rollback; a report of drivers it cannot fix |
+| S2 Buffering and sizing | The crate `sc-opt`; the stage `buffer` (built: clustered buffer trees for the nets at the high-fanout threshold, per module segment, on a trial placement) and `opt.size`; the move interface with rollback; a report of drivers it cannot fix |
 | S3 Logic optimisation by slack | Cone replacement moves; a recipe per job by slack class as the first move policy |
 | S4 Datapath by slack | `datapath` stage (built: the adder architecture chosen before the map from the times of a trial map); region boundaries as cut points; reselection as a swap move per region |
 
@@ -30,7 +30,7 @@ flowchart TD
   prov -->|"slack classes"| lo["Logic moves: ReplaceCone"]
   prov -->|"boundary times"| md["map scope=critical"]
   lo --> md
-  md --> buf["opt.buffer"]
+  md --> buf["buffer stage"]
   buf --> size["opt.size"]
   size --> ma["map scope=noncritical"]
   ma --> ver["Verdict: OpenSTA after OpenROAD place and route"]
@@ -60,7 +60,7 @@ No maintained Rust crate does technology mapping, fanout optimisation or gate si
 | `map` stage (`delay`, `area_delay`, or a `map.scope`) | mutation, cancellable | same; uses `netlist` when it holds | netlist | placed, legal, parasitics |
 | `logic_opt` stage (slack mode) | mutation, cancellable | bit; checks `netlist` and `constraints` at start | | netlist |
 | `datapath` stage | mutation, cancellable | bit, library, constraints | datapath | netlist |
-| `opt.buffer` | mutation, cancellable | library, netlist, constraints | | placed, legal, parasitics |
+| The stage `buffer` | mutation, cancellable | library, netlist, constraints | | placed, legal, parasitics |
 | `opt.size` | mutation, cancellable | library, netlist, constraints | | placed, legal, parasitics |
 | `timing.drc` | query | library, netlist | | |
 
@@ -77,8 +77,8 @@ datapath               (adder architecture from the times of a trial map)
 map                    (first netlist; the timer view reads it)
 logic_opt              (slack mode: cone replacement moves)
 map    scope=critical
-uniquify              (before opt.buffer)
-opt.buffer                   (trial placement inside; wire model refreshed after it)
+uniquify              (before the stage buffer)
+buffer                                 (trial placement inside; wire model refreshed after it)
 opt.size
 map    scope=noncritical
 ties
@@ -119,4 +119,4 @@ Every decision has its evidence and its revisit condition here or on the page in
 
 - Clock nets belong to clock tree synthesis; synthesis leaves them alone.
 - One scenario, as the timer.
-- Lagrangian sizing, cloning and retiming belong to optimisation after placement. The trial placement of the wire model gives wire delay; `opt.buffer` also reads its positions to cluster sinks, and no other move does.
+- Lagrangian sizing, cloning and retiming belong to optimisation after placement. The trial placement of the wire model gives wire delay; the stage `buffer` also reads its positions to cluster sinks, and no other move does.

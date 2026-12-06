@@ -1070,7 +1070,7 @@ fn unread_registers_are_dropped_in_every_module() {
     assert_eq!((c.registers, c.unread), (0, 2));
 }
 
-// ---- punched ports (`opt.buffer`) -------------------------------------------------------------
+// ---- punched ports (the stage `buffer`) -------------------------------------------------------------
 
 #[derive(Clone, Copy)]
 enum How {

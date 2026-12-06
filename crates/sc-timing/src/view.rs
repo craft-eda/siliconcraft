@@ -580,7 +580,7 @@ impl Timing {
     /// the gain state is built again.
     ///
     /// A netlist with no position is read here too, with the tables of the command and no wire:
-    /// the rules read of `opt.logical_trees`, `opt.buffer` with `topology = logical` and
+    /// the rules read of the pass `logical_trees`, the stage `buffer` with `topology = logical` and
     /// `synthesize` with `buffering = logical`, never the gain state, which treats a net above
     /// the gain target as an ideal tree and so hides the overloaded nets that a rule check must
     /// see. This is the one exception to the choice of the regime by the state; it goes when

@@ -801,10 +801,10 @@ fn stage_is_the_same_at_1_and_8_threads() {
     assert_eq!(a, b);
 }
 
-// `opt.logical_trees`: the trees before any placement.
+// The pass `logical_trees`: the trees before any placement.
 
 fn logical(reg: &sc_app::Registry, c: &mut Ctx, threads: usize) -> Value {
-    run(reg, c, "opt.logical_trees", threads)
+    run(reg, c, "logical_trees", threads)
 }
 
 #[test]

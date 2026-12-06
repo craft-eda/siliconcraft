@@ -9,7 +9,7 @@
 //! `shenoy93` in `docs/references.toml`: the least delay that satisfies the short path constraint, so the
 //! least area and the least harm to the long paths); when the sink pin is already driven by a
 //! buffer this command inserted, that buffer is sized to a slower cell when one fits (else a
-//! second buffer is chained); when no buffer meets the slew and capacitance limits (the limits of `opt.buffer`: the
+//! second buffer is chained); when no buffer meets the slew and capacitance limits (the limits of the stage `buffer`: the
 //! output of the buffer and its sink within `opt.buffer.limit_share` of them, and the load on the
 //! driver above it) the launch register is sized down. The moves are one transaction (`sc_opt`
 //! edit and `verify` with `run.self_check` on, new buffers marked `InstOrigin::Hold`, placed at the midpoint of the driver

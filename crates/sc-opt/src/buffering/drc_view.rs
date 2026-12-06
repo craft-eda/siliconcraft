@@ -2,7 +2,7 @@
 //! high-fanout nets off, so every net has its wire and its real load, and the counts of
 //! `Timer::design_rules` per class.
 //!
-//! `opt.buffer` leases one parasitics estimator and one timer for the whole command from the
+//! the stage `buffer` leases one parasitics estimator and one timer for the whole command from the
 //! analysis manager (`sc_timing::Timing`): the first call builds the timer, every later call syncs it with the
 //! commits and the moves since (`Timer::sync`, which syncs the estimator). The repair queries
 //! read the timer only through [`Ready`], which runs the forward pass to the end and holds the

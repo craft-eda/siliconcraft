@@ -39,7 +39,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(RepairTimingCmd));
 }
 
-/// The parameters of `opt.repair_timing`. The knobs `opt`, `opt.buffer`, `opt.repair_timing`
+/// The parameters of `opt.repair_timing`. The knobs `opt`, the stage `buffer`, `opt.repair_timing`
 /// and `timing` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

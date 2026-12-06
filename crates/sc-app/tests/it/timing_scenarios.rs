@@ -584,7 +584,6 @@ fn single_scenario_steps_note_the_scenario_they_use_once() {
     let _ = codes_of(&mut ctx);
     // The step may fail on its facts or its inputs; the note comes first, once.
     for id in [
-        "opt.buffer",
         "opt.repair_design",
         "optimize",
         "opt.repair_timing",
@@ -603,6 +602,25 @@ fn single_scenario_steps_note_the_scenario_they_use_once() {
             notes[0]
         );
     }
+    // The stage `buffer` of `synthesize` runs the pass `buffer_trial`, which names itself.
+    for k in reg.knobs() {
+        if ctx.env.knobs.get(&k.name).is_none() {
+            ctx.env.knobs.insert(k.name.clone(), k.default.clone());
+        }
+    }
+    let _ = run(
+        &reg,
+        "synthesize",
+        &mut ctx,
+        json!({"from": "buffer", "to": "buffer"}),
+    );
+    let notes = note_messages(&mut ctx);
+    assert_eq!(notes.len(), 1, "buffer: {notes:?}");
+    assert!(
+        notes[0].contains("buffer_trial") && notes[0].contains("`tt_all`"),
+        "buffer: {}",
+        notes[0]
+    );
 }
 
 fn io_latency_session(mode: Option<&str>) -> (sc_app::Registry, Ctx) {

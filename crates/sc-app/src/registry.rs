@@ -211,7 +211,7 @@ impl Default for Registry {
 /// Prefixes of metric names whose values depend on whether the step before kept an analysis
 /// value for this step (a value of an analysis that crosses steps, `Analysis::CROSSES_STEPS`), so
 /// they differ between a straight run and a resumed one. They are `analysis.` (what the manager
-/// reports of itself) and the counts of the timer of `opt.buffer` and `opt.repair_timing`
+/// reports of itself) and the counts of the timer of the stage `buffer` and `opt.repair_timing`
 /// (`sc_timing::Timing`, the one value that crosses steps): its work per round and the work
 /// of its syncs. The other counters that commands write (`<command>.repair.hier.*`, of
 /// `sc_opt::HierState`) come from values that do not cross steps and are not in the list. The
@@ -1037,7 +1037,7 @@ mod tests {
         assert_eq!(reg.owner("synthesize"), Some("sc-cmd-synth"));
         assert_eq!(reg.owner("no.such_command"), None);
         assert_eq!(reg.owner("pass.run"), Some("sc-cmd-pass"));
-        assert_eq!(reg.owner("opt.buffer"), Some("sc-cmd-timing"));
+        assert_eq!(reg.owner("opt.repair_design"), Some("sc-cmd-timing"));
         assert_eq!(reg.owner("io.read_verilog"), Some("sc-cmd-io"));
         assert_eq!(reg.owner("design.flatten"), Some("sc-cmd-io"));
         for cmd in reg.commands() {

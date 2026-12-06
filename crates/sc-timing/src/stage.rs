@@ -813,7 +813,7 @@ impl<'a> StageCalc<'a> {
     }
 
     /// This calculation with the terminal bound of the estimator of the timer it models
-    /// (`Estimator::bounded`, from `timing.hfn.threshold` in `opt.buffer`): a stage of that many
+    /// (`Estimator::bounded`, from `timing.hfn.threshold` in the stage `buffer`): a stage of that many
     /// sinks or more has the strip bound of its wire (`para::bounded_wire`) instead of the Steiner
     /// tree, the wire rule the timer applies to such a net. [`Timer::stage_calc`] sets it from
     /// the estimator the timer last read; `None` builds a tree for every stage.

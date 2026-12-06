@@ -1,11 +1,11 @@
 //! The buffering of a design: trees for the high-fanout nets, the repair of the design rules, the
-//! removal of inserted buffer trees and the recovery after the repair. The commands `opt.buffer`,
-//! `opt.repair_design` and `opt.logical_trees` (`sc-cmd-timing`) and the passes `buffer_trees`
+//! removal of inserted buffer trees and the recovery after the repair. The commands the stage `buffer`,
+//! `opt.repair_design` and the pass `logical_trees` (`sc-cmd-timing`) and the passes `buffer_trees`
 //! and `remove_buffers` (`passes.rs`) run the same body.
 //!
-//! `buffer.rs` is the body (one function for the trial placement of `opt.buffer`, the committed
+//! `buffer.rs` is the body (one function for the trial placement of the stage `buffer`, the committed
 //! placement of `opt.repair_design` and `buffer_trees`, and no placement of
-//! `opt.logical_trees`), `source.rs` reads a flat net from the timer and the hierarchy index into
+//! the pass `logical_trees`), `source.rs` reads a flat net from the timer and the hierarchy index into
 //! the input of the tree builder, `drc_view.rs` is the design-rule check of a design with the one
 //! estimator and timer of the run, `repair.rs` the repair rounds, `buffer_rows.rs` the rows of the
 //! buffering, `remove.rs` the removal of inserted buffer trees, `recover.rs` the recovery of
@@ -35,7 +35,7 @@ pub use buffer::{
     run_with, undo_commits,
 };
 pub use drc_view::DrcCounts;
-pub use passes::{BufferTrees, Rebuffer, RemoveBuffers};
+pub use passes::{BufferTrees, BufferTrial, LogicalTrees, Rebuffer, RemoveBuffers};
 pub use place_changed::{ChangedPlaced, place_cells, place_changed_cells, stats};
 pub use recover::RecoveryOut;
 pub use remove::{RemovalOut, ScopeParam, run_removal};

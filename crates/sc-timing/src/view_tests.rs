@@ -761,7 +761,7 @@ fn a_gain_value_is_not_reused_across_a_step() {
     );
 }
 
-/// A rules read of a netlist with no position (`opt.logical_trees`) is of the placed setup: the
+/// A rules read of a netlist with no position (the pass `logical_trees`) is of the placed setup: the
 /// delays come from the tables, never from the gain model, which times a net above the gain
 /// target as an ideal tree and so hides the overload the check looks for. `u3` drives the 20 fF
 /// of `y`: the worst slack is 734 ps in the gain model (see the head of the file) and 769.5 ps

@@ -1,11 +1,11 @@
-//! The commands of the optimisation stage: `optimize`, `opt.buffer`, `opt.logical_trees`,
-//! `opt.repair_design`, `opt.rebuffer` and `opt.repair_timing` (the hold mode), and the body of
-//! the stage `remap` of `synthesize`.
+//! The commands of the optimisation stage: `optimize`, `opt.repair_design`, `opt.rebuffer` and
+//! `opt.repair_timing` (the hold mode), and the bodies of the stages `remap`, `logical_trees` and
+//! `buffer` of `synthesize`.
 //!
-//! `buffer.rs` holds the buffering commands (parameters and metadata; the body is
-//! `sc_opt::buffering`: a trial placement for `opt.buffer`, the committed placement for
-//! `opt.repair_design`), `optimize.rs` the order of the passes of a flow stage, `rebuffer.rs`
-//! `opt.rebuffer`, `timing_repair.rs` `opt.repair_timing` and `remap_timing.rs` the shell of the
+//! `buffer.rs` holds `opt.repair_design` and the shells of the stages `buffer` and
+//! `logical_trees` (parameters and metadata; the body is `sc_opt::buffering`: the passes
+//! `buffer_trial` and `logical_trees`, the committed placement for `opt.repair_design`),
+//! `optimize.rs` the order of the passes of a flow stage, `rebuffer.rs` `opt.rebuffer`, `timing_repair.rs` `opt.repair_timing` and `remap_timing.rs` the shell of the
 //! pass `remap_timing`. [`register`] adds the commands and the knobs of the crate to a registry.
 
 mod buffer;
@@ -24,7 +24,10 @@ mod trial_def;
 #[doc(hidden)]
 pub mod testing;
 
-pub use buffer::{BufferCmd, BufferParams, LogicalTreesCmd, LogicalTreesParams};
+pub use buffer::{
+    BufferCmd, BufferParams, LogicalTreesCmd, LogicalTreesParams, run_buffer_trial,
+    run_logical_trees,
+};
 pub use remap_timing::{RemapTimingCmd, RemapTimingParams, run_pass_on as run_remap_timing};
 pub use sc_opt::buffering::BufferOut;
 pub use sc_opt::buffering::{

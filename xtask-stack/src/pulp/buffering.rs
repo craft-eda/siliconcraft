@@ -1,11 +1,11 @@
 //! The buffering columns of a synthesis row: the design-rule violations before and after
-//! `opt.buffer` in both wire views, the buffers and their area, and the size of the netlist
+//! the stage `buffer` in both wire views, the buffers and their area, and the size of the netlist
 //! that the stage `uniquify` makes.
 //!
 //! The view without wires is the output of `timing.drc` (`timing.wire = none`) before and after
-//! the buffers. The view with the trial wires is the pair of counts that `opt.buffer` reports on
+//! the buffers. The view with the trial wires is the pair of counts that the stage `buffer` reports on
 //! its own trial placement (the view the repair works on; owner decision N7). Times and memory
-//! of `opt.buffer` and `uniquify` are the rows of their steps.
+//! of the stage `buffer` and `uniquify` are the rows of their steps.
 
 use std::collections::BTreeMap;
 
@@ -28,7 +28,7 @@ pub(crate) struct DrcViews {
     /// `timing.drc` with `timing.wire = none`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_wire: Option<Violations>,
-    /// The trial placement of `opt.buffer`.
+    /// The trial placement of the stage `buffer`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial: Option<Violations>,
 }
@@ -58,7 +58,7 @@ pub(crate) struct BufferingRow {
     pub nets_given_up: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_levels: Option<u64>,
-    /// The `OPT` diagnostics of `opt.buffer` by code, counted in its log.
+    /// The `OPT` diagnostics of the stage `buffer` by code, counted in its log.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub codes: BTreeMap<String, u64>,
     /// Bytes and modules of the written netlist (the cost of the copies of the stage `uniquify`).
@@ -107,7 +107,7 @@ pub(crate) fn drc_counts(text: &str) -> Result<Violations> {
     })
 }
 
-/// The trial counts of one side of the output of `opt.buffer` (`null`: no wire model).
+/// The trial counts of one side of the output of the stage `buffer` (`null`: no wire model).
 fn trial(v: &serde_json::Value, side: &str) -> Result<Option<Violations>> {
     match v.get(side) {
         None | Some(serde_json::Value::Null) => Ok(None),
@@ -296,7 +296,7 @@ mod tests {
 
     #[test]
     fn equal_sides_are_read_as_equal() {
-        // The output of `opt.buffer` on ibex.minimal: its tree went on a net with no violation,
+        // The output of the stage `buffer` on ibex.minimal: its tree went on a net with no violation,
         // so the trial counts do not move (the buffered net had none of the counted violations).
         let side = r#"{"transition":1327,"capacitance":420,"fanout":0}"#;
         let b = BUFFER

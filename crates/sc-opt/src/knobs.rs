@@ -3,7 +3,7 @@
 sc_api::knobs! {
     /// Knobs of the design-rule stage.
     pub struct OptKnobs in "opt" {
-        /// The buffers `opt.buffer` may insert, as library cell names. Empty takes every
+        /// The buffers the stage `buffer` may insert, as library cell names. Empty takes every
         /// buffer of the library set (by function) that Liberty `dont_use`, `synth.dont_use`
         /// and the special-purpose flags do not exclude. An entry that is no cell is
         /// `OPT0002`, one that is no buffer `OPT0020`, and an empty result `OPT0001`.
@@ -22,7 +22,7 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
-    /// Knobs of `opt.buffer`.
+    /// Knobs of the stage `buffer`.
     pub struct OptBufferKnobs in "opt.buffer" {
         /// Which nets get a tree: `drc` the nets that break a design rule, `threshold` the
         /// nets at `timing.hfn.threshold`, `full` both with critical sinks near the root.
@@ -65,7 +65,7 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
-    /// Knobs of `opt.rebuffer` (those of the trees are `opt.buffer`).
+    /// Knobs of `opt.rebuffer` (those of the trees are the stage `buffer`).
     pub struct OptRebufferKnobs in "opt.rebuffer" {
         /// The required time in ps that the area recovery of `opt.rebuffer` does not give back:
         /// the relaxation of the floor is reduced by it (never below 0), so a larger value keeps

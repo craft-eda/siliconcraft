@@ -146,7 +146,7 @@ pub struct RepairDesign {
 
 impl RepairDesign {
     /// The pass for the knobs of `db`'s run: the buffers of `opt.buffers`, the margins of
-    /// `opt.buffer` (the margins of every limit the timer reads), the fanout limit of
+    /// The stage `buffer` (the margins of every limit the timer reads), the fanout limit of
     /// `opt.max_fanout` (the backstop without it) and `opt.repair_design.max_wire_length_um`.
     ///
     /// # Errors

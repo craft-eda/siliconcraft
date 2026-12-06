@@ -37,7 +37,7 @@ sc_api::knobs! {
         /// Whether the timer times nets as an optimal buffering would leave them: `on` selects,
         /// through the buffered-net model, the nets an optimal buffering would buffer and gives
         /// them the delay and load of the model; hold is then not timed. Read where the timer is
-        /// built (`sc-app`); the design-rule check and `opt.buffer` always build with it off.
+        /// built (`sc-app`); the design-rule check and the stage `buffer` always build with it off.
         /// `off` until the model has been measured on a flow.
         buffered: String = "off", one_of("off", "on"), proposed, experimental, semantic;
         /// How the wire of a selected net reaches the buffered-net model: `tree` its Steiner
@@ -45,7 +45,7 @@ sc_api::knobs! {
         /// no tree), for frequent weight updates. Proposed until the harness has decided.
         buffered_wire: String = "tree", one_of("tree", "bound"), proposed, experimental, semantic;
         /// What the buffered-net model is made of: the repeater chain with the side-branch rule,
-        /// with the gain depth, with both, or the levels of the clustering of `opt.buffer`, each
+        /// with the gain depth, with both, or the levels of the clustering of the stage `buffer`, each
         /// timed with the chain. Proposed until the harness has decided.
         buffered_variant: String = "chain_branch", one_of("chain_branch", "chain_gain", "all", "cluster_tree"), proposed, experimental, semantic;
         /// The cost of a side branch on the path of a sink: `free` decouples it at no cost,
@@ -151,7 +151,7 @@ sc_api::knobs! {
     /// Knobs of the timing of high-fanout nets before buffering.
     pub struct HfnKnobs in "timing.hfn" {
         /// The number of load terminals (sink pins and output ports) from which a net is a
-        /// high-fanout net: `opt.buffer` builds a tree for it and its estimator gives it the
+        /// high-fanout net: the stage `buffer` builds a tree for it and its estimator gives it the
         /// strip bound of its wire. The value is the owner's choice, not a measurement.
         threshold: i64 = 1000, range(2, i64::MAX), proposed, experimental, semantic;
     }

@@ -1019,7 +1019,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WIRE_BOUND,
         summary: "high-fanout nets with a strip bound of their wire instead of a Steiner tree",
-        explanation: "The parasitics estimator was made with a terminal bound (`opt.buffer` makes its estimator with `timing.hfn.threshold`), and these nets have at least that many load terminals. Each one has no Steiner tree: its wire is the strip tree over the bounding box of its pins (lines along the direction that gives the shorter tree, a trunk at the driver and a stub from each sink across to the nearest line), whose length bounds that of a minimum rectilinear Steiner tree from above, priced at the larger unit RC of the two directions. The driver sees the wire and pin capacitance lumped, and every sink the Elmore bound of the longest path of that tree times the whole capacitance. The cost is linear in the pins. The message gives the count and names the first nets. Severity: note.",
+        explanation: "The parasitics estimator was made with a terminal bound (the stage `buffer` makes its estimator with `timing.hfn.threshold`), and these nets have at least that many load terminals. Each one has no Steiner tree: its wire is the strip tree over the bounding box of its pins (lines along the direction that gives the shorter tree, a trunk at the driver and a stub from each sink across to the nearest line), whose length bounds that of a minimum rectilinear Steiner tree from above, priced at the larger unit RC of the two directions. The driver sees the wire and pin capacitance lumped, and every sink the Elmore bound of the longest path of that tree times the whole capacitance. The cost is linear in the pins. The message gives the count and names the first nets. Severity: note.",
     },
     CodeInfo {
         code: STORED_RC_UNUSABLE,
@@ -1632,7 +1632,7 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`Timer::drc_ready` refuses a timer built with the buffered-net model \
                       (`timing.buffered = on`): the design-rule check exists to check real nets, \
                       and such a timer gives the nets the model selects the load and slew of \
-                      buffers that do not exist. `timing.drc` and `opt.buffer` always build with \
+                      buffers that do not exist. `timing.drc` and the stage `buffer` always build with \
                       the model off. Severity: error.",
     },
     CodeInfo {

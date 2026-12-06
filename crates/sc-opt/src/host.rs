@@ -4,8 +4,8 @@
 //! passes of `sc-synth`. `pass.run` calls it for a netlist text whose pipeline names one of them.
 //!
 //! The environment is the hosted one of `sc-synth` (`sc_synth::host::host_env`, self-checks on)
-//! with the defaults of the knobs the passes read (`opt`, `opt.buffer`, `opt.repair_design`,
-//! `timing`, `wire`, `timing.hfn`). The options of a pass are the knobs of its group.
+//! with the defaults of the knobs the passes read (`opt`, the stage `buffer`, `opt.repair_design`,
+//! `timing`, `wire`, `timing.hfn`, and for the trial placement `place.global` and `place.mlg`). The options of a pass are the knobs of its group.
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobDef, KnobValue, Knobs as _};
@@ -15,7 +15,9 @@ use sc_synth::codes::{SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1507};
 use sc_synth::netlist::with_subject;
 
 use crate::RepairDesign;
-use crate::buffering::{BufferTrees, Rebuffer, RemoveBuffers, ScopeParam, Select};
+use crate::buffering::{
+    BufferTrees, BufferTrial, LogicalTrees, Rebuffer, RemoveBuffers, ScopeParam, Select,
+};
 use crate::engine::RepairSetup;
 use crate::hold::{HoldParams, RepairHold};
 use crate::remap::RemapTiming;
@@ -25,6 +27,8 @@ pub const NETLIST_PASSES: &[PassMeta] = &[
     RepairDesign::META,
     RemapTiming::META,
     RepairSetup::META,
+    LogicalTrees::META,
+    BufferTrial::META,
     BufferTrees::META,
     RemoveBuffers::META,
     Rebuffer::META,
@@ -73,6 +77,30 @@ const BUFFER_TREES_OPTIONS: &[(&str, &str)] = &[
     ("mode", "opt.buffer.mode"),
 ];
 
+/// The options of `logical_trees` and the knobs they set, besides `select` (`"stage"`, the
+/// default, or `"threshold"`): `threshold` (`timing.hfn.threshold`) and `max_fanout`
+/// (`opt.max_fanout`). The pass reads neither `opt.buffer.mode` nor `opt.buffer.topology`.
+const LOGICAL_TREES_OPTIONS: &[(&str, &str)] = &[
+    ("threshold", "timing.hfn.threshold"),
+    ("max_fanout", "opt.max_fanout"),
+];
+
+/// The options of `buffer_trial` and the knobs they set: `threshold` (`timing.hfn.threshold`),
+/// `max_fanout` (`opt.max_fanout`), `mode` (`opt.buffer.mode`), `topology`
+/// (`opt.buffer.topology`), `rounds` (`opt.buffer.rounds`, the repair rounds at most) and the die
+/// of the trial placement: `site`, `io_layers_horizontal` and `io_layers_vertical`
+/// (`synth.wire.*`, no default).
+const BUFFER_TRIAL_OPTIONS: &[(&str, &str)] = &[
+    ("threshold", "timing.hfn.threshold"),
+    ("max_fanout", "opt.max_fanout"),
+    ("mode", "opt.buffer.mode"),
+    ("topology", "opt.buffer.topology"),
+    ("rounds", "opt.buffer.rounds"),
+    ("site", "synth.wire.site"),
+    ("io_layers_horizontal", "synth.wire.io_layers_horizontal"),
+    ("io_layers_vertical", "synth.wire.io_layers_vertical"),
+];
+
 /// The options of `rebuffer` and the knobs they set: `margin_ps` (`opt.rebuffer.margin_ps`),
 /// `isolate` (`opt.rebuffer.isolate`), `dp_sinks` (`opt.buffer.dp_sinks`), `wire` and
 /// `delay_calc` (`timing.wire`, `timing.delay_calc`).
@@ -96,7 +124,11 @@ fn knob_defs() -> Vec<KnobDef> {
     k.extend(sc_timing::TimingKnobs::defs());
     k.extend(sc_timing::WireKnobs::defs());
     k.extend(sc_timing::HfnKnobs::defs());
+    k.extend(sc_synth::WireTrialKnobs::defs());
+    k.extend(sc_place::knobs::PlaceGlobalKnobs::defs());
+    k.extend(sc_place::knobs::PlaceMlgKnobs::defs());
     k.push(sc_kernel::backend_knob("sta"));
+    k.push(sc_kernel::backend_knob("place"));
     k
 }
 
@@ -175,7 +207,7 @@ fn parse_netlist_pipeline(pipeline: &str) -> Result<Pipeline, Diagnostic> {
         return Err(Diagnostic::new(
             SYN1503,
             format!(
-                "pipeline `{pipeline}` names no pass; the passes are repair_design, repair_setup, repair_hold, remap_timing, buffer_trees, remove_buffers and rebuffer"
+                "pipeline `{pipeline}` names no pass; the passes are repair_design, repair_setup, repair_hold, remap_timing, logical_trees, buffer_trial, buffer_trees, remove_buffers and rebuffer"
             ),
         ));
     }
@@ -208,6 +240,22 @@ fn run_call(
                 RepairSetup::from_knobs(&mut cx, *legalize, "optimize")?
             };
             run_pass(env, &mut pass, subject, &NoCheck)?;
+        }
+        Call::LogicalTrees(select, knobs) => {
+            for (k, v) in knobs {
+                env.knobs.insert(k.clone(), v.clone());
+            }
+            let mut pass = LogicalTrees::default();
+            if let Some(select) = select {
+                pass.select = *select;
+            }
+            run_pass(env, &mut pass, subject, &NoCheck)?;
+        }
+        Call::BufferTrial(knobs) => {
+            for (k, v) in knobs {
+                env.knobs.insert(k.clone(), v.clone());
+            }
+            run_pass(env, &mut BufferTrial::default(), subject, &NoCheck)?;
         }
         Call::BufferTrees(select, knobs) => {
             for (k, v) in knobs {
@@ -259,6 +307,10 @@ enum Call {
     RepairSetup(bool, Vec<(String, KnobValue)>),
     /// `remap_timing`: no option.
     RemapTiming,
+    /// `logical_trees`: the rule that chooses the nets (none given: the default of the pass) and the knobs of its options.
+    LogicalTrees(Option<Select>, Vec<(String, KnobValue)>),
+    /// `buffer_trial`: the knobs of its options.
+    BufferTrial(Vec<(String, KnobValue)>),
     /// `buffer_trees`: the rule that chooses the nets and the knobs of its options.
     BufferTrees(Select, Vec<(String, KnobValue)>),
     /// `remove_buffers`: the buffers it takes out.
@@ -308,20 +360,44 @@ fn repair_hold_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Dia
 
 /// The call of `buffer_trees`: its `select` and the knobs of its other options.
 fn buffer_trees_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Diagnostic> {
+    let (select, knobs) = select_call(p, "buffer_trees", BUFFER_TREES_OPTIONS, defs)?;
+    Ok(Call::BufferTrees(
+        select.unwrap_or(Select::Threshold),
+        knobs,
+    ))
+}
+
+/// The call of `logical_trees`: its `select` and the knobs of its other options.
+fn logical_trees_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Diagnostic> {
+    let (select, knobs) = select_call(p, "logical_trees", LOGICAL_TREES_OPTIONS, defs)?;
+    Ok(Call::LogicalTrees(select, knobs))
+}
+
+/// The `select` of a call (none when not given) and the knobs of its other options.
+type SelectCall = (Option<Select>, Vec<(String, KnobValue)>);
+
+/// The `select` of a call of the pass `pass` (`None` when not given) and the knobs of its other
+/// options, which are `table`.
+fn select_call(
+    p: &sc_pass::PassSpec,
+    pass: &str,
+    table: &[(&str, &str)],
+    defs: &[KnobDef],
+) -> Result<SelectCall, Diagnostic> {
     let mut bad_select: Option<Diagnostic> = None;
-    let mut select = Select::Threshold;
+    let mut select = None;
     let mut rest = p.clone();
     rest.options.retain(|(k, v)| {
         if k != "select" {
             return true;
         }
         select = match v {
-            KnobValue::Str(s) if s == "threshold" => Select::Threshold,
-            KnobValue::Str(s) if s == "stage" => Select::Stage,
+            KnobValue::Str(s) if s == "threshold" => Some(Select::Threshold),
+            KnobValue::Str(s) if s == "stage" => Some(Select::Stage),
             _ => {
                 bad_select = Some(option_error(
                     p.column,
-                    "buffer_trees",
+                    pass,
                     "select",
                     "\"threshold\" or \"stage\"",
                     v,
@@ -334,8 +410,8 @@ fn buffer_trees_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Di
     if let Some(e) = bad_select.take() {
         return Err(e);
     }
-    let (_, knobs) = read_options(&rest, "buffer_trees", BUFFER_TREES_OPTIONS, defs)?;
-    Ok(Call::BufferTrees(select, knobs))
+    let (_, knobs) = read_options(&rest, pass, table, defs)?;
+    Ok((select, knobs))
 }
 
 /// The call of `remove_buffers`: its `scope`.
@@ -383,6 +459,13 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
                     read_options(p, "repair_setup", REPAIR_SETUP_OPTIONS, defs)?;
                 calls.push(Call::RepairSetup(legalize, knobs));
             }
+            Item::Pass(p) if p.name == LogicalTrees::META.name => {
+                calls.push(logical_trees_call(p, defs)?);
+            }
+            Item::Pass(p) if p.name == BufferTrial::META.name => {
+                let (_, knobs) = read_options(p, "buffer_trial", BUFFER_TRIAL_OPTIONS, defs)?;
+                calls.push(Call::BufferTrial(knobs));
+            }
             Item::Pass(p) if p.name == BufferTrees::META.name => {
                 calls.push(buffer_trees_call(p, defs)?);
             }
@@ -412,7 +495,7 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
                 return Err(Diagnostic::new(
                     SYN1503,
                     format!(
-                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the passes are repair_design, repair_setup, repair_hold, remap_timing, buffer_trees, remove_buffers and rebuffer",
+                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the passes are repair_design, repair_setup, repair_hold, remap_timing, logical_trees, buffer_trial, buffer_trees, remove_buffers and rebuffer",
                         p.column, p.name
                     ),
                 ));

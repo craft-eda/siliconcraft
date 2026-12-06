@@ -1,4 +1,4 @@
-//! The buffers `opt.buffer` may insert.
+//! The buffers the stage `buffer` may insert.
 
 use sc_api::diag::Diagnostic;
 use sc_buffer::BufferCell;

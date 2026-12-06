@@ -148,6 +148,9 @@ pub(crate) fn call(
     match id {
         "buffer_trees" => pass_phase(reg, c, "trees", "trees_select", "select", &params),
         "remove_buffers" => pass_phase(reg, c, "unbuffer", "unbuffer_scope", "scope", &params),
+        // The stages `buffer` and `logical_trees` of `synthesize`, each as a window of its own.
+        "buffer" => stage(reg, c, "buffer", params),
+        "logical_trees" => stage(reg, c, "logical_trees", json!({"buffering": "logical"})),
         _ => reg.command(id).unwrap().run_json(c, params),
     }
 }

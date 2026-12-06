@@ -59,7 +59,7 @@ The adapter instantiates the pad cells through modules it declares without a bod
 
 Earl Grey on sky130 with full buffering goes through every step of the synthesis flow with the adapter: 1165205 cells, 147139 flops, 10.01 mm2 (the netlist keeps 68 GPIO pad instances and 2 analog pad instances). The timer reports the 68 bidirectional pad pins (`TIM0114`) and reads the Liberty arcs of the pad cell in place of the arcs of the stub. In the constraint check `TIM0103` is absent and `TIM0505` is at 263 endpoints. The run took 2512 s wall and 3931 s CPU (the buffer step 2348 s CPU), peak 11.9 GiB (the buffer step), on a shared host.
 
-The trial placement of `opt.buffer` has no pad ring and places the pads as movable objects (page [Slack and wire models](/design/frontend-and-synthesis/timing-driven/slack-and-wire-models/)), so their pins have a location for the wire model.
+The trial placement of the stage `buffer` has no pad ring and places the pads as movable objects (page [Slack and wire models](/design/frontend-and-synthesis/timing-driven/slack-and-wire-models/)), so their pins have a location for the wire model.
 
 ## Evidence
 

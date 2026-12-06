@@ -144,9 +144,9 @@ pub(crate) fn equiv_row(text: &str) -> Result<EquivRow> {
 /// What the flow does between the technology map and the check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Buffering {
-    /// `uniquify`, `timing.drc`, `opt.buffer` and `timing.drc` again.
+    /// `uniquify`, `timing.drc`, the stage `buffer` and `timing.drc` again.
     Full,
-    /// The logical mode: the stage `uniquify`, the timing remap and `opt.logical_trees`, the
+    /// The logical mode: the stage `uniquify`, the timing remap and the pass `logical_trees`, the
     /// buffer trees of the nets that one stage of the largest buffer cannot carry, before any
     /// placement. No trial placement and no design-rule step.
     Logical,
@@ -183,7 +183,7 @@ pub(crate) const TREES_LOGICAL: &str = "trees_logical";
 /// The steps after the front steps (`load`, `read`, `elaborate`): path, command, and the modes
 /// that run it. `drc_before` and `drc_after` count the violations of the design rules without
 /// wires (`timing.wire = none`) and with the Liberty tables (`timing.delay_calc = correlate`,
-/// [`DRC_KNOBS`]); the count on the trial placement is in the output of `opt.buffer`.
+/// [`DRC_KNOBS`]); the count on the trial placement is in the output of the stage `buffer`.
 /// `trees_logical` builds the trees of the mode `Logical` with the same timer knobs.
 const BACK_STEPS: [(&str, &str, &[Buffering]); 16] = [
     ("lower", "synthesize:lower", ALL),
@@ -354,10 +354,10 @@ pub(crate) struct Options {
     /// manifest: a measurement, refused with `--record`.
     pub period_ps: Option<u64>,
     /// Keep the sign-off files of each variant (`SIGNOFF_DIR`): the trial placement of
-    /// `opt.buffer` as DEF, the netlist and the constraint file the flow read.
+    /// The stage `buffer` as DEF, the netlist and the constraint file the flow read.
     pub signoff: bool,
     /// Keep the written netlist and the constraint file in `signoff/` without the trial
-    /// placement (`bench synth-compare` in a mode with no `opt.buffer`). Not with `signoff`.
+    /// placement (`bench synth-compare` in a mode with no the stage `buffer`). Not with `signoff`.
     pub keep_netlist: bool,
     /// Sample windows of the logic and find their exact optimum (`--windows`).
     pub windows: Option<super::windows::WindowsRun>,
@@ -835,7 +835,7 @@ fn step_status(m: &Measured, log: &str) -> Status {
 }
 
 /// The folder of a variant that holds its sign-off files (`--signoff`): `design.def` (the trial
-/// placement `opt.buffer` ends on), `netlist.v` (the netlist of the flow) and `design.sdc` (the
+/// placement the stage `buffer` ends on), `netlist.v` (the netlist of the flow) and `design.sdc` (the
 /// constraint file the flow read). `clean` keeps it.
 pub(crate) const SIGNOFF_DIR: &str = "signoff";
 
@@ -923,7 +923,7 @@ fn back_steps(
 }
 
 /// The `[[step]]` texts after the front steps; `cons` are the constraint files of the variant
-/// (the stage `map` requires the fact `constraints`). With `signoff`, `opt.buffer` writes its trial
+/// (the stage `map` requires the fact `constraints`). With `signoff`, the stage `buffer` writes its trial
 /// placement to `SIGNOFF_DIR/design.def`. With `scan` (the file of the shift mode) the steps of
 /// the scan variant are in the list.
 fn back_steps_with(
@@ -962,7 +962,7 @@ fn back_steps_with(
             text += DRC_KNOBS;
         }
         if command == "timing.drc" || command == "synthesize:logical_trees" {
-            // Every design-rule column reads the Liberty tables, as `opt.buffer` does: estimate
+            // Every design-rule column reads the Liberty tables, as the stage `buffer` does: estimate
             // mode clamps the slew of a driver above the range of its fit.
             text += DRC_KNOBS;
         }
@@ -2177,7 +2177,7 @@ fn flow_libs(env: &Env, id: &str, work: &Path) -> Result<FlowLibs> {
 
 /// Whether a flow in `mode` takes the views of the memory macros of variant `id`: buffering in
 /// full on a variant that has views (`bench/corpus/pulp-macros.toml`), so that `elaborate`
-/// makes each black box an instance of its view and `opt.buffer` and its trial placement go
+/// makes each black box an instance of its view and the stage `buffer` and its trial placement go
 /// around the memories. The other modes keep the flow of their baselines.
 fn takes_views(mode: Buffering, data: &super::macros::MacroData, id: &str) -> bool {
     mode == Buffering::Full && data.has_views(id)
@@ -3828,7 +3828,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
 
     #[test]
     fn signoff_is_refused_with_the_logical_buffering() {
-        // `opt.buffer` writes `signoff/design.def`; the logical mode has no such step.
+        // The stage `buffer` writes `signoff/design.def`; the logical mode has no such step.
         let tmp = tempfile::tempdir().unwrap();
         let o = Options {
             corpus: Corpus::Pulp,
@@ -5022,7 +5022,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let at = |k: &str| v.iter().position(|s| *s == k).unwrap();
         assert_eq!(at(TREES_LOGICAL), at("ties") + 1, "{v:?}");
         assert_eq!(at("check"), at(TREES_LOGICAL) + 1, "{v:?}");
-        // The design-rule steps and the trial placement of `opt.buffer` are the full mode's.
+        // The design-rule steps and the trial placement of the stage `buffer` are the full mode's.
         for gone in ["drc_before", "buffer", "drc_after"] {
             assert!(!v.contains(&gone), "{gone} in {v:?}");
         }

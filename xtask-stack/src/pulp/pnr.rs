@@ -104,7 +104,7 @@ pub(crate) enum Flow {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum BufferOrder {
-    /// In synthesis: `opt.buffer` on its trial placement (the full buffering mode), then the
+    /// In synthesis: the stage `buffer` on its trial placement (the full buffering mode), then the
     /// placement steps.
     #[default]
     Synthesis,
@@ -347,7 +347,7 @@ const DRC_NO_WIRE_KNOBS: &str =
 /// assignment design page).
 /// `split_ties` runs before the first global placement: each load of a shared tie cell gets a tie
 /// cell of its own, and the placer puts each next to its load.
-/// The buffers of `opt.buffer` stay through global placement: without them the placer pulls the sinks
+/// The buffers of the stage `buffer` stay through global placement: without them the placer pulls the sinks
 /// of the large nets together and the repair then adds them all back (measured on the sizing and
 /// buffering design page). The design rules are repaired on the second placement
 /// (`opt.repair_design`, which takes out the inserted trees that violate), legalisation places the
@@ -5368,7 +5368,7 @@ mod tests {
         .unwrap();
         let v = variant("v", 10, "S", &[], &["pnr"]);
         let sets = set_args(&v, &[], &kit, &BTreeMap::new()).unwrap();
-        // The trial placement of `opt.buffer` takes the density of the global placements.
+        // The trial placement of the stage `buffer` takes the density of the global placements.
         assert!(
             sets.contains(&"place.global.target_density=0.6".to_owned()),
             "{sets:?}"
@@ -7051,7 +7051,7 @@ mod tests {
         )
         .unwrap();
         let at = |c: &str| text.find(&format!("command = \"{c}\"")).unwrap();
-        // The buffers of `opt.buffer` stay through global placement.
+        // The buffers of the stage `buffer` stay through global placement.
         assert!(!text.contains("path = \"unbuffer\""), "{text}");
         assert!(at("floorplan.tapcells") < at("place.global"), "{text}");
         assert!(at("place.global") < at("opt.repair_design"), "{text}");

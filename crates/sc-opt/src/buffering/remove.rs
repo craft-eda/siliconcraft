@@ -1,4 +1,4 @@
-//! `remove_buffers`, and the removal of inserted buffer trees that `opt.buffer` and
+//! `remove_buffers`, and the removal of inserted buffer trees that the stage `buffer` and
 //! `opt.repair_design` run before they build trees again.
 //!
 //! The marked instances come from one pass over the instance table in fixed blocks in

@@ -177,7 +177,7 @@ fn variant_of(v: &str) -> Variant {
 }
 
 /// The record of each cell of `ids` the stage calculation sees as a buffer, with the Liberty
-/// limits of its pins (the limits of a net, SDC included, are `opt.buffer`'s; the harness reports
+/// limits of its pins (the limits of a net, SDC included, are the stage `buffer`'s; the harness reports
 /// where the two disagree). A cell without a buffer arc or an area is left out, with a note.
 #[must_use]
 pub fn buffer_cells(

@@ -835,7 +835,7 @@ pub enum Suite {
         clock_tree: Vec<String>,
     },
     /// The buffered-net model of the timer (`timing.buffered`) against the real buffer trees of
-    /// `opt.buffer` on corpus designs (sky130): the signed per-sink delay and slew error
+    /// The stage `buffer` on corpus designs (sky130): the signed per-sink delay and slew error
     /// binned by length, fanout, driver slew and drive class, the worst, second- and third-worst
     /// sink per net, buffers and area, the jump at the selection switch, the variants side by
     /// side, the ranking of the nets by slack, the selection against the nets that got a tree,
@@ -848,11 +848,11 @@ pub enum Suite {
         /// The technology kit.
         #[arg(long, value_enum, default_value = "sky130")]
         kit: crate::pulp::kit::Kit,
-        /// A knob for the timers and `opt.buffer` (`NAME=VALUE`); repeatable. With a knob set
+        /// A knob for the timers and the stage `buffer` (`NAME=VALUE`); repeatable. With a knob set
         /// the limits are not checked.
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
-        /// A measurement point: `trial` (the unbuffered netlist at `opt.buffer`'s trial
+        /// A measurement point: `trial` (the unbuffered netlist at the stage `buffer`'s trial
         /// placement) or `committed` (after global placement, trees stripped); repeatable.
         /// Both when none is given.
         #[arg(long = "point", value_name = "POINT")]

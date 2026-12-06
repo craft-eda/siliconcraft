@@ -12,7 +12,7 @@
 //!
 //! The check never reads the buffered-net model: it exists to check real nets, so a query goes
 //! through [`DrcReady`], which [`Timer::drc_ready`] refuses (`TIM0721`) on a timer with the model,
-//! and `timing.drc` and `opt.buffer` build with the model off. Nets of ideal networks (`set_ideal_network`) are
+//! and `timing.drc` and the stage `buffer` build with the model off. Nets of ideal networks (`set_ideal_network`) are
 //! skipped and counted, and so are the nets of the ideal clock network (`DrcNets::All`) and constant nets (a tied net or a tie cell output does not
 //! switch and has no slew). The result is in net order, the driver first, then the sinks in
 //! the order of the graph; it holds the violations only and its size is that of the violations.

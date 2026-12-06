@@ -172,6 +172,32 @@ pub enum HoldFault {
     NoSwap,
 }
 
+/// A fault of the logical trees (pass `logical_trees`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogicalFault {
+    /// The pass takes its sinks at their places and runs the trial placement, not every sink at
+    /// its driver (`logical.sinks_placed`).
+    SinksPlaced,
+    /// A new buffer is not marked as inserted by a design-rule step, so `remove_buffers` keeps it
+    /// (`logical.buffers_unmarked`).
+    BuffersUnmarked,
+    /// Without the option `select` the nets at the threshold get a tree, not the nets one stage
+    /// cannot carry (`logical.default_threshold`).
+    DefaultThreshold,
+}
+
+/// A fault of the buffering on a trial placement (pass `buffer_trial`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrialFault {
+    /// `opt.buffer.mode = drc` builds the trees of the nets at the threshold all the same
+    /// (`trial.mode_drc_builds`).
+    ModeDrcBuilds,
+    /// `opt.buffer.topology = logical` runs the trial placement (`trial.logical_placed`).
+    LogicalPlaced,
+    /// The repair rounds do not run (`trial.no_repair`).
+    NoRepair,
+}
+
 /// A fault of the order of the phases of the command `optimize`, which is no pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhaseFault {
@@ -206,6 +232,10 @@ pub enum Fault {
     Rebuffer(RebufferFault),
     /// A fault of the hold repair.
     Hold(HoldFault),
+    /// A fault of the pass `logical_trees`.
+    Logical(LogicalFault),
+    /// A fault of the pass `buffer_trial`.
+    Trial(TrialFault),
 }
 
 impl From<EditFault> for Fault {
@@ -243,6 +273,16 @@ impl From<HoldFault> for Fault {
         Fault::Hold(f)
     }
 }
+impl From<LogicalFault> for Fault {
+    fn from(f: LogicalFault) -> Fault {
+        Fault::Logical(f)
+    }
+}
+impl From<TrialFault> for Fault {
+    fn from(f: TrialFault) -> Fault {
+        Fault::Trial(f)
+    }
+}
 impl From<PhaseFault> for Fault {
     fn from(f: PhaseFault) -> Fault {
         Fault::Phase(f)
@@ -256,8 +296,8 @@ impl From<PhaseFault> for Fault {
 #[cfg(feature = "testing")]
 mod bits {
     use super::{
-        DrvFault, EditFault, EngineFault, HoldFault, PhaseFault, RebufferFault, RemoveFault,
-        TreesFault,
+        DrvFault, EditFault, EngineFault, HoldFault, LogicalFault, PhaseFault, RebufferFault, RemoveFault,
+        TreesFault, TrialFault,
     };
 
     pub(super) const EDIT: u8 = 0;
@@ -268,9 +308,12 @@ mod bits {
     pub(super) const PHASE: u8 = REMOVE + RemoveFault::COUNT;
 
     pub(super) const REBUFFER: u8 = PHASE + PhaseFault::COUNT;
+    
     pub(super) const HOLD: u8 = REBUFFER + RebufferFault::COUNT;
+    pub(super) const LOGICAL: u8 = HOLD + HoldFault::COUNT;
+    pub(super) const TRIAL: u8 = LOGICAL + LogicalFault::COUNT;
     /// One past the last bit in use.
-    pub(super) const END: u8 = HOLD + HoldFault::COUNT;
+    pub(super) const END: u8 = TRIAL + TrialFault::COUNT;
 
     const _: () = assert!(END <= 64, "the faults need more than 64 bits");
 }
@@ -288,6 +331,8 @@ impl Fault {
                 Fault::Phase(f) => bits::PHASE + f as u8,
                 Fault::Rebuffer(f) => bits::REBUFFER + f as u8,
                 Fault::Hold(f) => bits::HOLD + f as u8,
+                Fault::Logical(f) => bits::LOGICAL + f as u8,
+                Fault::Trial(f) => bits::TRIAL + f as u8,
             }
     }
 }
@@ -409,6 +454,12 @@ pub const MUTATION_NAMES: &[&str] = &[
     "hold.no_hold_guard",
     "hold.no_harm_retry",
     "hold.no_swap",
+    "logical.sinks_placed",
+    "logical.buffers_unmarked",
+    "logical.default_threshold",
+    "trial.mode_drc_builds",
+    "trial.logical_placed",
+    "trial.no_repair",
 ];
 
 #[cfg(all(test, feature = "testing"))]
@@ -447,6 +498,14 @@ mod bit_tests {
             (
                 Fault::Hold(HoldFault::LargestBuffer),
                 Fault::Hold(HoldFault::NoSwap),
+            ),
+            (
+                Fault::Logical(LogicalFault::SinksPlaced),
+                Fault::Logical(LogicalFault::DefaultThreshold),
+            ),
+            (
+                Fault::Trial(TrialFault::ModeDrcBuilds),
+                Fault::Trial(TrialFault::NoRepair),
             ),
         ];
         for w in groups.windows(2) {
@@ -517,4 +576,18 @@ impl HoldFault {
     /// The number of variants: the last one plus one. A variant added after `NoSwap`
     /// changes this line.
     const COUNT: u8 = HoldFault::NoSwap as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl LogicalFault {
+    /// The number of variants: the last one plus one. A variant added after `DefaultThreshold`
+    /// changes this line.
+    const COUNT: u8 = LogicalFault::DefaultThreshold as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl TrialFault {
+    /// The number of variants: the last one plus one. A variant added after `NoRepair` changes
+    /// this line.
+    const COUNT: u8 = TrialFault::NoRepair as u8 + 1;
 }

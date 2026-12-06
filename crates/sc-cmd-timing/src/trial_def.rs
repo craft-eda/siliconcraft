@@ -1,4 +1,4 @@
-//! The trial placement of `opt.buffer` as a DEF file (`def_out`): the writer. The checks of the
+//! The trial placement of the stage `buffer` as a DEF file (`def_out`): the writer. The checks of the
 //! design before the run (`OPT0037`) are `sc_opt::buffering::trial_def`; the run calls the writer
 //! as a function it is given, because the DEF writer is in a command crate.
 //!

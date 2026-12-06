@@ -1,14 +1,17 @@
 //! `synthesize`: the Word IR to a mapped, tied and buffered netlist, one default pipeline.
 //!
 //! The command is a table of stages and nothing else. A stage is a step (a function that reads
-//! the design and commits it: `logical_trees`, `buffer`) or a body that runs hosted
+//! the design and commits it) or a body that runs hosted
 //! passes through `sc_pass`: `dce` (`seq_constprop`, `scorr`, `dce`), `logic_opt`,
-//! `clock_gating`, `datapath`, `uniquify`, `scan`, `remap` and `ties` through `sc_pass::run_pass`, and
+//! `clock_gating`, `datapath`, `uniquify`, `scan`, `remap`, `ties`, `logical_trees` and `buffer`
+//! through `sc_pass::run_pass`, and
 //! `lower` and `map` through `sc_pass::run_transition`, because they change the IR (Word to
 //! Bit, Bit to netlist). The hosted passes are declared in `pipelines.rs`, and a `pipeline`
 //! key of the step names them as one text with a segment for each IR:
 //! `word(lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),
-//! netlist(uniquify,remap_timing,insert_ties)` (the pass `scan` is in the text only with `scan` on). A
+//! netlist(uniquify,remap_timing,insert_ties,buffer_trial)` (the pass `scan` is in the text only
+//! with `scan` on, `logical_trees` only with `buffering = logical` and `buffer_trial` only with
+//! `buffering = full`). A
 //! pass that the text leaves out does not run, except `lower` and `techmap`, which change the
 //! IR and which the text must name. What a stage does besides its passes (the merge and the
 //! copy of the instances after `lower`, the output counts) edits the design and is the body of
@@ -35,9 +38,7 @@ use super::remove_unread::{RemoveUnreadCmd, RemoveUnreadParams, UnreadRemoval};
 use super::tie::{InsertTiesCmd, InsertTiesParams, TiesInserted};
 use crate::dft::insert::{Inserted, ScanCmd};
 use crate::uniquify::{DesignUniquified, DesignUniquifyParams, UniquifyCmd};
-use sc_cmd_timing::{
-    BufferCmd, BufferOut, BufferParams, LogicalTreesCmd, LogicalTreesParams, RemapTimingCmd,
-};
+use sc_cmd_timing::{BufferCmd, BufferOut, LogicalTreesCmd, RemapTimingCmd};
 use sc_opt::remap::RemapTimingOut;
 use sc_synth::ScanPorts;
 
@@ -53,7 +54,7 @@ pub(crate) enum Buffering {
     Off,
     /// The timing remap, tie cells and the logical buffer trees, before any placement.
     Logical,
-    /// The timing remap, tie cells and `opt.buffer` on a trial placement.
+    /// The timing remap, tie cells and the stage `buffer` on a trial placement.
     #[default]
     Full,
 }
@@ -180,7 +181,7 @@ pub(crate) struct SynthesizeParams {
     #[serde(default)]
     pub scan_ports: ScanPorts,
     /// A DEF file for the trial placement the `buffer` stage ends on, as `def_out` of
-    /// `opt.buffer`. Not given: no file. Given with a window that runs no `buffer` stage:
+    /// The stage `buffer`. Not given: no file. Given with a window that runs no `buffer` stage:
     /// `APP1464`.
     #[serde(default)]
     pub def_out: Option<String>,
@@ -284,15 +285,34 @@ fn run_stage(
             out.ties = Some(InsertTiesCmd.run(ctx, InsertTiesParams::default())?);
         }
         StageName::LogicalTrees => {
-            out.logical_trees = Some(LogicalTreesCmd.run(ctx, LogicalTreesParams::default())?);
+            // The pipeline of the step may leave the pass out; the stage did not run then.
+            if !ctx
+                .env
+                .pipeline_plan_or(crate::pipelines::LOGICAL_TREES.default_plan())
+                .has(sc_opt::buffering::LogicalTrees::META.name)
+            {
+                ctx.env.emit(Diagnostic::new(
+                    crate::codes::SYNTHESIZE_LOGICAL_TREES_LEFT_OUT,
+                    "the pipeline of the step leaves out the pass `logical_trees`: the stage `logical_trees` did not run",
+                ));
+                return Ok(());
+            }
+            out.logical_trees = Some(sc_cmd_timing::run_logical_trees(ctx)?);
         }
         StageName::Buffer => {
-            out.buffer = Some(BufferCmd.run(
-                ctx,
-                BufferParams {
-                    def_out: def_out.map(str::to_owned),
-                },
-            )?);
+            // The pipeline of the step may leave the pass out; the stage did not run then.
+            if !ctx
+                .env
+                .pipeline_plan_or(crate::pipelines::BUFFER.default_plan())
+                .has(sc_opt::buffering::BufferTrial::META.name)
+            {
+                ctx.env.emit(Diagnostic::new(
+                    crate::codes::SYNTHESIZE_BUFFER_LEFT_OUT,
+                    "the pipeline of the step leaves out the pass `buffer_trial`: the stage `buffer` did not run",
+                ));
+                return Ok(());
+            }
+            out.buffer = Some(sc_cmd_timing::run_buffer_trial(ctx, def_out)?);
         }
     }
     out.stages.push(stage.name().to_owned());

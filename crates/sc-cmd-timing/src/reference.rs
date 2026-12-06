@@ -4,7 +4,7 @@
 //! `Db` of its own (the caller passes a path, never a database: a dropped transaction still
 //! moves the high-water marks and keeps its names), reads every net of the unbuffered design
 //! through the timer, once without the buffered-net model and once for each variant of the
-//! model, then runs the `opt.buffer` internals on that `Db` (its trial placement, trees,
+//! model, then runs the stage `buffer` internals on that `Db` (its trial placement, trees,
 //! commit, the placement of the new buffers in the overlay and, with `repair`, the repair
 //! rounds and, on the committed placement, the recovery), builds a timer on the result and
 //! reads the same original driver and sink pins. The `Db` is dropped on return.
@@ -36,7 +36,7 @@ use sc_opt::trial::trial_placement;
 /// Where the placement comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Point {
-    /// The unbuffered netlist at the trial placement of `opt.buffer`.
+    /// The unbuffered netlist at the trial placement of the stage `buffer`.
     Trial,
     /// The committed placement of the checkpoint (global placement done, trees stripped).
     Committed,
@@ -126,7 +126,7 @@ pub struct Measurement {
     pub trees: Read,
     /// The real trees and the repair rounds, when asked.
     pub repaired: Option<Read>,
-    /// The buffers `opt.buffer` committed in the reference run, trees alone.
+    /// The buffers the stage `buffer` committed in the reference run, trees alone.
     pub tree_buffers: u64,
     /// The `OPT` diagnostics of the reference run, trees alone, counted by code (`OPT0024` nets
     /// with fixed loads over their limit, `OPT0032` punched ports, and the rest).
@@ -554,7 +554,7 @@ pub struct Checkpoint<'a> {
 /// Measures the model against the real trees on the checkpoint `src`.
 ///
 /// `sets` are the knobs of the run (`NAME=VALUE`: the delay mode, the wire RC, the buffer list,
-/// whatever `opt.buffer` reads); each variant adds its own on top of `timing.buffered = on`.
+/// whatever the stage `buffer` reads); each variant adds its own on top of `timing.buffered = on`.
 /// `scratch` is a folder for the copy of the checkpoint. `now` gives seconds from any origin.
 ///
 /// # Errors

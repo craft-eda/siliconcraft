@@ -15,7 +15,7 @@ params = { files = ["in/design.sdc"] }
 
 # The synthesis pipeline in two parts, so that the design rules are counted before the
 # buffer trees: lower, sweep, logic optimization, clock gating, datapath, map, one copy of
-# every non-MIB module (`opt.buffer` refuses a shared module) and tie cells (`to = "ties"`);
+# every non-MIB module (the stage `buffer` refuses a shared module) and tie cells (`to = "ties"`);
 # then the buffer trees of the high-fanout nets on a trial placement (`from = "buffer"`). The
 # timing remap is off: the flow measures area, and no step has a delay target. `opt.buffers`,
 # `synth.wire.site`, `synth.wire.io_layers_horizontal`, `synth.wire.io_layers_vertical` and the

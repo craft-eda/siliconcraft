@@ -6,7 +6,7 @@
 //!   drive class, each number from [`StageModel::stage_detail`](crate::StageModel::stage_detail).
 //! - `eval`: [`BufferedModel::net`] on a net: the per-sink rule along its Steiner tree, the gain
 //!   depth at each tree node, the buffers and their area per tree edge, the selection.
-//! - `ctree`: the cluster-tree variant on the clustering of `opt.buffer` ([`crate::cluster::Cx`]).
+//! - `ctree`: the cluster-tree variant on the clustering of the stage `buffer` ([`crate::cluster::Cx`]).
 //!
 //! Sources. The delay of an optimally buffered line is linear in its length \[@otten98, p. 123\];
 //! with one ideal buffer (zero intrinsic delay, step input) the spacing is
@@ -174,7 +174,7 @@ pub enum Variant {
     ChainGain,
     /// The chain, the branch rule and the gain depth.
     All,
-    /// The levels of `opt.buffer`'s clustering, each timed with the chain.
+    /// The levels of the stage `buffer`'s clustering, each timed with the chain.
     ClusterTree,
 }
 

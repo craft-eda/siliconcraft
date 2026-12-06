@@ -1,4 +1,4 @@
-//! `opt.buffer` on one placement, one estimator and one timer for the command (needs
+//! the stage `buffer` on one placement, one estimator and one timer for the command (needs
 //! `SC_SKY130_HD`): on a uniquified hierarchical design with a punched port, with and without a
 //! case analysis, the result equals the reference that builds a new timer for every round
 //! (`sc_cmd_timing::run_timer_per_round`), with `timing.check_full` too; the timer rebuilds only
@@ -90,7 +90,7 @@ struct Run {
     ckpt: Vec<u8>,
 }
 
-/// Runs `opt.buffer` (or the reference with a timer per round) on `design` in `dir` with
+/// Runs the stage `buffer` (or the reference with a timer per round) on `design` in `dir` with
 /// `threads` threads, with the case analysis when `case`.
 fn run(dir: &Path, case: bool, per_round: bool, threads: usize, check_full: bool) -> Run {
     let (reg, mut c) = setup_with(dir, &design(), 1000, &sdc(case));
@@ -108,7 +108,7 @@ fn run(dir: &Path, case: bool, per_round: bool, threads: usize, check_full: bool
             sc_cmd_timing::run_timer_per_round(&mut c.cx())
                 .map(|o| serde_json::to_value(o).unwrap())
         } else {
-            call(&reg, &mut c, "opt.buffer", json!({}))
+            call(&reg, &mut c, "buffer", json!({}))
         }
     })
     .unwrap()
@@ -141,11 +141,12 @@ fn run(dir: &Path, case: bool, per_round: bool, threads: usize, check_full: bool
 }
 
 /// The metrics without the counts of the timer and of the hierarchy index, which differ by
-/// design.
+/// design, and the counts of the runner of the pass (the reference has no runner).
 fn results(m: &[Metric]) -> Vec<(Option<u32>, String, u64)> {
     m.iter()
         .filter(|m| {
-            !m.name.starts_with("opt.buffer.repair.timer.")
+            !m.name.starts_with("synth.buffer_trial.")
+                && !m.name.starts_with("opt.buffer.repair.timer.")
                 && !m.name.starts_with("opt.buffer.repair.hier.")
         })
         .map(|m| (m.iter, m.name.clone(), m.value.to_bits()))
@@ -177,10 +178,19 @@ fn counts(m: &[Metric], group: &str, name: &str) -> Vec<u64> {
 fn assert_same(a: &Run, b: &Run, what: &str) {
     assert_eq!(a.out, b.out, "the output differs ({what})");
     assert_eq!(a.diags, b.diags, "the diagnostics differ ({what})");
-    assert_eq!(
-        results(&a.metrics),
-        results(&b.metrics),
-        "the metrics differ ({what})"
+    let (ra, rb) = (results(&a.metrics), results(&b.metrics));
+    let only = |x: &[(Option<u32>, String, u64)], y: &[(Option<u32>, String, u64)]| {
+        x.iter()
+            .filter(|m| !y.contains(m))
+            .take(8)
+            .map(|m| m.1.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        ra == rb,
+        "the metrics differ ({what}): only left {:?}, only right {:?}",
+        only(&ra, &rb),
+        only(&rb, &ra)
     );
     assert!(a.verilog == b.verilog, "the Verilog differs ({what})");
     assert!(a.ckpt == b.ckpt, "the checkpoint differs ({what})");

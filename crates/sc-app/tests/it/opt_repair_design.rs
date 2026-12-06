@@ -1,5 +1,5 @@
 //! `remove_buffers` and `opt.repair_design` on a placed sky130 netlist (needs
-//! `SC_SKY130_HD`): the buffers of `opt.buffer` come out again and the netlist is the one
+//! `SC_SKY130_HD`): the buffers of the stage `buffer` come out again and the netlist is the one
 //! before them; the repair on the placement places every new buffer; a second repair on its own
 //! output changes nothing; a buffer that is not needed is taken out by the recovery; the result
 //! is the same at 1 and 8 threads.
@@ -112,7 +112,7 @@ fn the_buffers_of_opt_buffer_come_out_again() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), 1);
     let before = c.db.snapshot().design;
-    let out = run(&reg, &mut c, "opt.buffer", 1);
+    let out = run(&reg, &mut c, "buffer", 1);
     assert!(out["buffers"].as_u64().unwrap() > 0, "{out}");
     let mid = c.db.snapshot().design;
     assert_eq!(marked(&mid).len() as u64, out["buffers"].as_u64().unwrap());
@@ -139,7 +139,7 @@ fn the_buffers_of_opt_buffer_come_out_again() {
     assert!(codes.contains(&"OPT0041".to_owned()), "{codes:?}");
 }
 
-/// The flow `opt.buffer`, `remove_buffers`, placement, `opt.repair_design` at
+/// The flow the stage `buffer`, `remove_buffers`, placement, `opt.repair_design` at
 /// `threads`, with `k` marked as inserted. Returns the context and the output of the repair.
 fn flow(dir: &Path, threads: usize) -> (std::sync::Arc<sc_app::Registry>, Ctx, Value) {
     flow_with(dir, threads, false)
@@ -152,7 +152,7 @@ fn flow_with(
     per_round: bool,
 ) -> (std::sync::Arc<sc_app::Registry>, Ctx, Value) {
     let (reg, mut c) = start(dir, i64::try_from(threads).unwrap());
-    run(&reg, &mut c, "opt.buffer", threads);
+    run(&reg, &mut c, "buffer", threads);
     run(&reg, &mut c, "remove_buffers", threads);
     let k = inst(&c.db.snapshot().design, "k");
     let mut t = c.db.begin();
@@ -480,7 +480,7 @@ fn a_cap_margin_overfixes_and_the_check_reads_the_limit_as_it_is() {
 fn a_failure_after_a_commit_takes_the_commits_back() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), 1);
-    run(&reg, &mut c, "opt.buffer", 1);
+    run(&reg, &mut c, "buffer", 1);
     run(&reg, &mut c, "remove_buffers", 1);
     let k = inst(&c.db.snapshot().design, "k");
     let mut t = c.db.begin();
@@ -782,7 +782,7 @@ fn a_repair_leases_one_timer_and_one_index_and_keeps_both_after_it() {
 fn a_stopped_repair_drops_its_leases() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), 1);
-    run(&reg, &mut c, "opt.buffer", 1);
+    run(&reg, &mut c, "buffer", 1);
     run(&reg, &mut c, "remove_buffers", 1);
     place(&reg, &mut c);
     let log = std::sync::Arc::new(crate::common::StreamLog::default());

@@ -96,11 +96,16 @@ fn every_mutation_without_the_flag_refuses() {
         }
     }
     // The stages of `synthesize` are no commands any more, so the count is lower than it was.
-    assert!(refused >= 41, "{refused}");
+    assert!(refused >= 39, "{refused}");
     for id in ["io.read_upf", "design.flatten", "floorplan.pdn"] {
         assert!(kept.contains(&id), "{id}");
     }
-    for id in ["place.global", "opt.buffer", "synthesize", "cts.build"] {
+    for id in [
+        "place.global",
+        "opt.repair_design",
+        "synthesize",
+        "cts.build",
+    ] {
         assert!(!kept.contains(&id), "{id}");
     }
 }
@@ -130,7 +135,7 @@ fn a_single_domain_record_naming_only_top_ports_passes() {
     let reg = registry();
     for id in [
         "place.global",
-        "opt.buffer",
+        "opt.repair_design",
         "synthesize",
         "io.read_verilog",
     ] {

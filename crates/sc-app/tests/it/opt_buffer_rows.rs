@@ -34,7 +34,12 @@ fn field(k: &Kind, name: &str) -> usize {
 /// Runs `id` with a live handle; returns the output and the log.
 fn run_rows(reg: &Arc<sc_app::Registry>, c: &mut Ctx, id: &str) -> (Value, Arc<StreamLog>) {
     let log = Arc::new(StreamLog::default());
-    c.env.live = crate::common::live_to(reg, "s", id, &log);
+    c.env.live = crate::common::live_to(
+        reg,
+        "s",
+        if id == "buffer" { "synthesize" } else { id },
+        &log,
+    );
     let _s = c.env.live.step_span().entered();
     let out = call(reg, c, id, json!({})).unwrap();
     (out, log)
@@ -113,7 +118,7 @@ fn buffer_rows_match_their_kind() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &overloaded(), 1000, "");
     let area0 = area_of(&c, INV) + 20.0 * area_of(&c, "sky130_fd_sc_hd__inv_4");
-    let (out, log) = run_rows(&reg, &mut c, "opt.buffer");
+    let (out, log) = run_rows(&reg, &mut c, "buffer");
     let (rows, stops) = check(&log);
     assert_eq!(stops, ["clean"], "{out}");
     assert_eq!(rows.len(), 2, "{rows:?}");
@@ -155,7 +160,7 @@ fn buffer_rows_match_their_kind() {
         1000,
         "set_max_capacitance 0.0055 [get_pins p/Y]\n",
     );
-    let (out, log) = run_rows(&reg, &mut c, "opt.buffer");
+    let (out, log) = run_rows(&reg, &mut c, "buffer");
     let (rows, stops) = check(&log);
     assert_eq!(stops, ["clean"], "{out}");
     let iters: Vec<u32> = rows.iter().map(|r| r.0).collect();
@@ -184,7 +189,7 @@ fn buffer_rows_match_their_kind() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &v, 1000, sdc);
     knob(&mut c, "opt.buffer.rounds", KnobValue::Int(40));
-    let (out, log) = run_rows(&reg, &mut c, "opt.buffer");
+    let (out, log) = run_rows(&reg, &mut c, "buffer");
     let (rows, stops) = check(&log);
     assert_eq!(stops, ["no_move"], "{out}");
     assert_eq!(
@@ -200,7 +205,7 @@ fn buffer_rows_match_their_kind() {
     let (v, sdc) = hopeless();
     let (reg, mut c) = setup_with(dir.path(), &v, 1000, sdc);
     knob(&mut c, "opt.buffer.rounds", KnobValue::Int(1));
-    let (out, log) = run_rows(&reg, &mut c, "opt.buffer");
+    let (out, log) = run_rows(&reg, &mut c, "buffer");
     let (rows, stops) = check(&log);
     assert_eq!(stops, ["limit"], "{out}");
     assert_eq!(rows.len(), 2, "{rows:?}");
@@ -224,7 +229,7 @@ fn the_tree_phase_is_its_own_row_after_the_figures_as_found() {
     // 20 sinks on `w`: at the threshold of 10.
     let (reg, mut c) = setup_with(dir.path(), &overloaded(), 10, "");
     let area0 = total_area(&c);
-    let (out, log) = run_rows(&reg, &mut c, "opt.buffer");
+    let (out, log) = run_rows(&reg, &mut c, "buffer");
     let (rows, stops) = check(&log);
     assert_eq!(stops, ["clean"], "{out}");
     assert!(out["nets_buffered"].as_u64().unwrap() >= 1, "{out}");
@@ -267,7 +272,7 @@ fn a_port_buffer_is_a_port_move() {
         1000,
         &format!("set_driving_cell -lib_cell {NOR4} -from_pin A -pin Y [get_ports rst]\n"),
     );
-    let (out, log) = run_rows(&reg, &mut c, "opt.buffer");
+    let (out, log) = run_rows(&reg, &mut c, "buffer");
     let (rows, stops) = check(&log);
     assert_eq!(stops, ["clean"], "{out}");
     let r = rows.iter().find(|r| r.1[port] > 0.0).expect("a port row");
@@ -290,7 +295,7 @@ fn the_end_row_has_the_area_after_the_recovery() {
     );
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = design::start(dir.path(), 1);
-    call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    call(&reg, &mut c, "buffer", json!({})).unwrap();
     call(&reg, &mut c, "remove_buffers", json!({})).unwrap();
     let kk = design::inst(&c.db.snapshot().design, "k");
     let mut t = c.db.begin();
@@ -344,9 +349,9 @@ fn a_run_that_fails_in_the_loop_stops_with_failed() {
     // does not count, but the meter sees a cancel).
     let log = Arc::new(StreamLog::default());
     log.cancel_on_first_row(c.env.job.clone());
-    c.env.live = crate::common::live_to(&reg, "s", "opt.buffer", &log);
+    c.env.live = crate::common::live_to(&reg, "s", "synthesize", &log);
     let _s = c.env.live.step_span().entered();
-    let e = call(&reg, &mut c, "opt.buffer", json!({})).unwrap_err();
+    let e = call(&reg, &mut c, "buffer", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "KRN0003", "{}", e.message);
     let (rows, stops, _) = log.loop_events(buffer_iter().name);
     assert_eq!(stops, ["failed"], "{rows:?}");

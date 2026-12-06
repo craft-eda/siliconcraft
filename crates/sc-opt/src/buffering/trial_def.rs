@@ -1,4 +1,4 @@
-//! The trial placement of `opt.buffer` as a DEF file (`def_out`): the placement the design rules
+//! The trial placement of the stage `buffer` as a DEF file (`def_out`): the placement the design rules
 //! of the command were last checked on, for a timer outside the tool.
 //!
 //! The overlay lives beside a hierarchical design and the DEF writer takes a flat one, so the file

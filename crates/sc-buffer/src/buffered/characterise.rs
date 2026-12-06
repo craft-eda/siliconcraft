@@ -996,7 +996,7 @@ fn hash_f(h: &mut StableHasher, v: &[f64]) {
 }
 
 impl Characterised {
-    /// Characterises the repeater cells `cells` (the list `opt.buffer` builds with, its limits
+    /// Characterises the repeater cells `cells` (the list the stage `buffer` builds with, its limits
     /// resolved) on each layer group's stage model `groups` (index = group; today one, the
     /// signal unit RC). A cell that does not settle, has no arc or meets no limit is left out
     /// ([`Characterised::dropped`]); a group with no cell left is never selected.

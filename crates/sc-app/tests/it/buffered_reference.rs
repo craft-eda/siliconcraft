@@ -6,7 +6,7 @@
 //!   committed `opt.repair_design` of the same checkpoint, bit for bit in every hop, slew,
 //!   slack, tree count, buffer count and area.
 //! - On the trial placement a net of 300 sinks gets a tree and the small nets do not; the tree
-//!   count, the buffers and their area equal what `opt.buffer` commits; the whole measurement is
+//!   count, the buffers and their area equal what the stage `buffer` commits; the whole measurement is
 //!   the same at 1 and 4 threads; the small nets read the same with and without the trees.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
@@ -225,7 +225,7 @@ fn the_reference_builds_the_trees_the_command_commits_and_reads_them() {
     );
 
     // The command on the same design commits the same trees.
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     let trees: Vec<usize> = (0..m.nets.len())
         .filter(|&i| m.trees.nets[i].flag)
         .collect();

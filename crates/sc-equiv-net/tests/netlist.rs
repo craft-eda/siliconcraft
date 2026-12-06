@@ -484,7 +484,7 @@ fn supply_nets_are_constants() {
 
 // ---- hierarchy ----
 
-/// A port that `opt.buffer` punched: an inner module has one more output port, a buffer copy
+/// A port that the stage `buffer` punched: an inner module has one more output port, a buffer copy
 /// of another, and its instance reads it. The mapping takes it as plain wiring.
 #[test]
 fn an_extra_output_port_of_an_inner_module_is_wiring() {

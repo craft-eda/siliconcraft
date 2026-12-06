@@ -1,10 +1,10 @@
-//! The cluster-tree variant (ours, no source): the levels of `opt.buffer`'s clustering
+//! The cluster-tree variant (ours, no source): the levels of the stage `buffer`'s clustering
 //! ([`Cx::order`] and [`Cx::cut`], no clusterer of its own), each level's stages timed from the
 //! characterised numbers.
 //!
 //! A level is cut while its terminals do not fit one stage of the largest cell at the driver,
 //! and stops when every cluster holds one terminal; each cluster's buffer is the one
-//! `choose::pick` gives it, as `opt.buffer`'s level step. The cut sees
+//! `choose::pick` gives it, as the stage `buffer`'s level step. The cut sees
 //! the characterised stage ([`TableStage`]: the cell's linear fits in the load, the wire's
 //! capacitance per unit length over the Steiner tree of the stage, no wire delay) instead of a
 //! stage model call per candidate. A sink's hop is the top leg from the driver (the class
@@ -245,7 +245,7 @@ impl Characterised {
                     next.push(terms[*one].clone());
                     buffer.push(None);
                 } else {
-                    // The buffer of the cluster as `opt.buffer`'s level step picks it.
+                    // The buffer of the cluster as the stage `buffer`'s level step picks it.
                     let at = centroid(c.iter().map(|&i| terms[i].at));
                     let mut sinks = Vec::with_capacity(c.len());
                     for &i in c {
@@ -282,7 +282,7 @@ impl Characterised {
     }
 
     /// Whether `terms` fit one stage of the largest cell at `entry`: the pin load, the fanout,
-    /// the load with the wire and the slew, as `opt.buffer`'s top stage.
+    /// the load with the wire and the slew, as the stage `buffer`'s top stage.
     fn top_fits(cx: &Cx<'_>, entry: Point, terms: &[Term]) -> Result<bool, Diagnostic> {
         let cap: f64 = terms.iter().map(|t| t.cap_ff).sum();
         let fo: f64 = terms.iter().map(|t| t.fanout).sum();

@@ -134,7 +134,7 @@ pub(crate) fn timer(db: &Db) -> Timer {
 }
 
 /// [`timer`] with an estimator that gives a net of `bound` sinks or more the strip bound of its
-/// wire (`Estimator::bounded`), as `opt.buffer` judges.
+/// wire (`Estimator::bounded`), as the stage `buffer` judges.
 pub(crate) fn timer_bounded(db: &Db, bound: Option<u32>) -> Timer {
     let k = TimingKnobs {
         delay_calc: "correlate".to_owned(),

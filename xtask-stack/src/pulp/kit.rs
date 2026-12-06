@@ -113,10 +113,10 @@ pub(crate) struct KitEntry {
     pub tech_lef: String,
     pub cell_lefs: Vec<String>,
     pub dont_use: Vec<String>,
-    /// The buffers of `opt.buffer` (`opt.buffers`).
+    /// The buffers of the stage `buffer` (`opt.buffers`).
     #[serde(default)]
     pub buffers: Vec<String>,
-    /// The row site of the trial placement of `opt.buffer` (`synth.wire.site`).
+    /// The row site of the trial placement of the stage `buffer` (`synth.wire.site`).
     #[serde(default)]
     pub site: Option<String>,
     /// The I/O pin layers of the left and right edges of that trial placement
@@ -1400,7 +1400,7 @@ mod tests {
             c.sets().unwrap().last().unwrap(),
             "place.global.target_density=0.7"
         );
-        // `opt.buffer` takes the `set_wire_rc` estimate of the same file, as the sign-off timers do.
+        // The stage `buffer` takes the `set_wire_rc` estimate of the same file, as the sign-off timers do.
         let sets = c.sets().unwrap();
         assert_eq!(
             &sets[8..16],

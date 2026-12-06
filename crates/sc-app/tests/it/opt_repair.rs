@@ -1,4 +1,4 @@
-//! The repair rounds of `opt.buffer` on hand-made sky130 netlists (needs `SC_SKY130_HD`):
+//! The repair rounds of the stage `buffer` on hand-made sky130 netlists (needs `SC_SKY130_HD`):
 //! upsizes before buffers, the input net that needs a second round, the stop rules and their
 //! codes, limits on sink pins, the fanout limit and its fallback, and the result at 1, 8 and
 //! 16 threads.
@@ -76,7 +76,7 @@ fn diag(ds: &[Diagnostic], code: &str) -> Vec<String> {
 fn an_overloaded_inv_1_is_upsized_not_buffered() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &overloaded(), 1000, "");
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["nets_selected"], 0, "{out}");
     let r = &out["repair"];
     assert_eq!(r["stop"], "clean", "{out}");
@@ -105,7 +105,7 @@ fn a_capacitance_fix_that_fixes_the_transition_takes_one_round() {
         1000,
         "set_max_transition 0.1 [current_design]\n",
     );
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     let r = &out["repair"];
     assert_eq!(r["rounds"].as_array().unwrap().len(), 1, "{out}");
     let first = &r["rounds"][0]["violations"];
@@ -131,7 +131,7 @@ fn an_upsize_that_breaks_the_input_net_is_fixed_in_round_two() {
         1000,
         "set_max_capacitance 0.0055 [get_pins p/Y]\n",
     );
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     let r = &out["repair"];
     let rounds = r["rounds"].as_array().unwrap();
     assert_eq!(rounds.len(), 2, "{out}");
@@ -183,7 +183,7 @@ fn a_case_that_cannot_be_fixed_stops_when_no_move_is_left_not_at_the_limit() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &v, 1000, sdc);
     knob(&mut c, "opt.buffer.rounds", KnobValue::Int(40));
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     let r = &out["repair"];
     assert_eq!(r["stop"], "no_move", "{out}");
     let n = r["rounds"].as_array().unwrap().len();
@@ -215,7 +215,7 @@ fn a_round_limit_of_one_gives_opt0009_and_the_violations_that_are_left() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &v, 1000, sdc);
     knob(&mut c, "opt.buffer.rounds", KnobValue::Int(1));
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["repair"]["stop"], "round_limit", "{out}");
     let ds = emitted(&mut c);
     let limit = diag(&ds, "OPT0009");
@@ -272,7 +272,7 @@ fn set_max_capacitance_on_a_sink_pin_is_honoured() {
         1000,
         "set_max_capacitance 0.01 [get_pins s0/A]\n",
     );
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["drc_trees"]["capacitance"], 1, "{out}");
     assert_eq!(out["drc_after"]["capacitance"], 0, "{out}");
     assert!(out["repair"]["buffers"].as_u64().unwrap() >= 1, "{out}");
@@ -296,7 +296,7 @@ fn the_fanout_limit_is_set_max_fanout() {
         1000,
         "set_max_fanout 4 [current_design]\n",
     );
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["drc_trees"]["fanout"], 1, "{out}");
     assert_eq!(out["drc_after"]["fanout"], 0, "{out}");
     assert!(out["repair"]["buffers"].as_u64().unwrap() >= 1, "{out}");
@@ -307,7 +307,7 @@ fn without_set_max_fanout_the_fanout_limit_is_opt_max_fanout() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &ten(), 1000, "");
     knob(&mut c, "opt.max_fanout", KnobValue::Int(4));
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["drc_trees"]["fanout"], 1, "{out}");
     assert_eq!(out["drc_after"]["fanout"], 0, "{out}");
     assert!(out["repair"]["buffers"].as_u64().unwrap() >= 1, "{out}");
@@ -318,7 +318,7 @@ fn with_no_fanout_limit_at_all_nothing_is_a_fanout_violation() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &ten(), 1000, "");
     let before = c.db.snapshot().epoch;
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["drc_trees"]["fanout"], 0, "{out}");
     assert_eq!(out["repair"]["stop"], "clean", "{out}");
     assert_eq!(c.db.snapshot().epoch, before);
@@ -329,7 +329,7 @@ fn mode_drc_repairs_without_the_trees_of_the_threshold() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &overloaded(), 2, "");
     knob(&mut c, "opt.buffer.mode", KnobValue::Str("drc".into()));
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["nets_buffered"], 0, "{out}");
     assert!(out["repair"]["upsized"].as_u64().unwrap() >= 1, "{out}");
     assert_eq!(out["drc_after"]["capacitance"], 0, "{out}");
@@ -371,7 +371,7 @@ fn at_threads(dir: &Path, threads: usize) -> (String, Vec<u8>, Value) {
         "run.threads",
         KnobValue::Int(i64::try_from(threads).unwrap()),
     );
-    let out = sc_kernel::run_at(threads, || call(&reg, &mut c, "opt.buffer", json!({})))
+    let out = sc_kernel::run_at(threads, || call(&reg, &mut c, "buffer", json!({})))
         .unwrap()
         .unwrap();
     let v = dir.join("out.v");
@@ -423,10 +423,10 @@ fn a_failure_after_a_commit_takes_the_commits_back() {
     let (reg, mut c) = setup_with(dir.path(), &v, 1000, sdc);
     let log = std::sync::Arc::new(crate::common::StreamLog::default());
     log.cancel_on_first_row(c.env.job.clone());
-    c.env.live = crate::common::live_to(&reg, "s", "opt.buffer", &log);
+    c.env.live = crate::common::live_to(&reg, "s", "synthesize", &log);
     let _s = c.env.live.step_span().entered();
     let before = c.db.snapshot().epoch;
-    let e = call(&reg, &mut c, "opt.buffer", json!({})).unwrap_err();
+    let e = call(&reg, &mut c, "buffer", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "KRN0003", "{}", e.message);
     // Commits were made and taken back: the cells are the ones of the input.
     assert_ne!(c.db.snapshot().epoch, before, "no round committed");
@@ -435,14 +435,14 @@ fn a_failure_after_a_commit_takes_the_commits_back() {
     assert_eq!(new_buffers(&c, "top"), 0);
 }
 
-/// Runs `opt.buffer` on `overloaded()` with a live handle that has the phases of the command
+/// Runs the stage `buffer` on `overloaded()` with a live handle that has the phases of the command
 /// and returns the opened phase paths (`a/b`) and the counts `(unit, done, total)`.
 fn live_of(threshold: i64) -> (Vec<String>, Vec<(String, u64, u64)>) {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &overloaded(), threshold, "");
     let log = std::sync::Arc::new(crate::common::StreamLog::default());
-    c.env.live = crate::common::live_to(&reg, "s", "opt.buffer", &log);
-    call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    c.env.live = crate::common::live_to(&reg, "s", "synthesize", &log);
+    call(&reg, &mut c, "buffer", json!({})).unwrap();
     (log.phases("s"), log.counts())
 }
 
@@ -505,7 +505,7 @@ fn a_driver_left_above_its_gain_range_is_opt0033() {
     );
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &v, 1000, "");
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["repair"]["stop"], "clean", "{out}");
     assert_eq!(out["repair"]["gain_overloads"], 1, "{out}");
     assert_eq!(cell_of(&c, "d"), INV, "{out}");
@@ -543,7 +543,7 @@ fn a_port_with_a_driving_cell_and_a_load_above_its_limit_is_buffered_clean() {
         1000,
         &format!("set_driving_cell -lib_cell {NOR4} -from_pin A -pin Y [get_ports rst]\n"),
     );
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert!(
         out["drc_trees"]["capacitance"].as_u64().unwrap() >= 1,
         "{out}"
@@ -623,7 +623,7 @@ fn a_feedthrough_over_one_stage_keeps_its_load_and_the_sinks_get_a_tree() {
              set_load 0.1 [get_ports o]\n"
         ),
     );
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["drc_after"]["capacitance"], 0, "{out}");
     assert_eq!(out["repair"]["stop"], "clean", "{out}");
     assert_eq!(
@@ -657,7 +657,7 @@ fn an_output_port_bound_to_the_input_port_stays_on_its_net_and_the_sinks_get_a_t
              set_load 0.06 [get_ports q]\n"
         ),
     );
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert_eq!(out["drc_after"]["capacitance"], 0, "{out}");
     assert_eq!(out["repair"]["stop"], "clean", "{out}");
     // The buffers of the sinks and `q` stay on the net of the port, whatever the tree needs.
@@ -684,7 +684,7 @@ fn slew_at_d(v: &str, sdc: &str, mode: &str) -> f64 {
 }
 
 /// `inv_1` `d`, its input on port `port`, drives 6 sinks of `inv_4` (56 fF), far above the
-/// gain range of its fit, under `sdc`, with `timing.delay_calc = estimate` set: `opt.buffer`
+/// gain range of its fit, under `sdc`, with `timing.delay_calc = estimate` set: the stage `buffer`
 /// ignores the knob. Its check sees the slew, one upsize in one round repairs it, the check of
 /// `timing.drc` in table mode then finds no transition violation, and the cell is returned.
 fn repair_above_the_fit(port: &str, sdc: &str) -> String {
@@ -699,7 +699,7 @@ fn repair_above_the_fit(port: &str, sdc: &str) -> String {
         "timing.delay_calc",
         KnobValue::Str("estimate".into()),
     );
-    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    let out = call(&reg, &mut c, "buffer", json!({})).unwrap();
     assert!(
         out["drc_trees"]["transition"].as_u64().unwrap() >= 1,
         "{out}"
@@ -722,7 +722,7 @@ fn repair_above_the_fit(port: &str, sdc: &str) -> String {
 }
 
 /// The slew of `d` above the fit range: estimate mode clamps the gain and so the slew (111 ps
-/// at any load), the Liberty tables give about 470 ps. The check of `opt.buffer` reads the
+/// at any load), the Liberty tables give about 470 ps. The check of the stage `buffer` reads the
 /// tables, as sign-off does, and its upsize estimate reads the slew the timer has at `d/A`
 /// (20 ps, `set_input_transition`): the smallest larger cell that passes, `clkinv_2`. With the
 /// Liberty limit of `d/A` (1.5 ns) as the input slew it takes `clkinv_8`.

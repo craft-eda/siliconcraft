@@ -1,4 +1,4 @@
-//! `opt.buffer` with `def_out` on a hand-made hierarchical sky130 netlist with escaped instance
+//! the stage `buffer` with `def_out` on a hand-made hierarchical sky130 netlist with escaped instance
 //! names (needs `SC_SKY130_HD`): the file holds every cell of the design after the command at
 //! its trial place, named by its instance path as the hierarchical Verilog gives it, reads back
 //! through our DEF reader, and the run is the run without the file.
@@ -51,7 +51,7 @@ struct Run {
 fn run(dir: &Path, def_out: Option<&Path>) -> Run {
     let (reg, mut c) = setup_with(dir, &design(1500), 1000, "");
     let params = def_out.map_or(json!({}), |p| json!({"def_out": p.display().to_string()}));
-    let out = call(&reg, &mut c, "opt.buffer", params)
+    let out = call(&reg, &mut c, "buffer", params)
         .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
     let (diags, metrics) = c.env.events.take_sorted();
     let diags = diags
@@ -290,7 +290,7 @@ fn the_trial_placement_file_needs_the_trial_and_an_unplaced_design() {
         KnobValue::Str("logical".into()),
     );
     let epoch = c.db.snapshot().epoch;
-    let e = call(&reg, &mut c, "opt.buffer", params.clone()).unwrap_err();
+    let e = call(&reg, &mut c, "buffer", params.clone()).unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0036");
     assert!(e.message.contains("logical"), "{}", e.message);
     assert_eq!(c.db.snapshot().epoch, epoch);
@@ -306,7 +306,7 @@ fn the_trial_placement_file_needs_the_trial_and_an_unplaced_design() {
     let _ = t.commit("die");
     let epoch = c.db.snapshot().epoch;
     let _ = emitted(&mut c);
-    let e = call(&reg, &mut c, "opt.buffer", params).unwrap_err();
+    let e = call(&reg, &mut c, "buffer", params).unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0037");
     assert!(e.message.contains("a die"), "{}", e.message);
     assert_eq!(c.db.snapshot().epoch, epoch);
@@ -322,7 +322,7 @@ fn a_file_that_cannot_be_written_takes_the_buffers_back() {
     let e = call(
         &reg,
         &mut c,
-        "opt.buffer",
+        "buffer",
         json!({"def_out": def.display().to_string()}),
     )
     .unwrap_err();
