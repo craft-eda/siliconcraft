@@ -75,13 +75,14 @@ fn the_rows_of_a_register_file_with_an_async_reset_carry_enable_and_reset() {
 }
 
 /// A `case` with two write arms and a default that holds: no row keeps a hold multiplexer in
-/// its data for the paths of no arm, so every flop carries an enable, the hit of the `case`. The
-/// enable is the same for every row: `ff_extract` takes the hold that the register itself makes
-/// (`mux(hit, arms, q)`), not the hold inside each arm (`mux(addr == k, data, q_k)`).
+/// its data, and every row carries the enable of its own write (the hit of the `case` and no path
+/// that writes another row), so the four rows are four different enables. The rows read the paths
+/// of the `case` through one wide `onehot_mux`, and `ff_extract` takes the hold of the row inside
+/// each entry (`mux(addr == k, data, q_k)`), not only the hold that the register itself makes.
 #[test]
-fn the_rows_written_by_a_case_carry_the_enable_of_the_case() {
+fn the_rows_written_by_a_case_carry_the_enable_of_their_write() {
     let d = lowered("array_reg_case");
-    assert_eq!(flops(&d), (32, 1, true, 0));
+    assert_eq!(flops(&d), (32, 4, true, 0));
 }
 
 /// The second `ff_extract` of the stage takes the registers that `sroa` made and leaves the

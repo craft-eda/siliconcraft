@@ -28,7 +28,7 @@ module "top" {
 # CHECK-NEXT:   %3 = input "d" : i4
 # CHECK-NEXT:   %4 = input "be" : i2
 # CHECK-NEXT:   %5 = input "ra" : i1
-# CHECK-NEXT:   output "q4" %37
+# CHECK-NEXT:   output "q4" %35
 # CHECK-NEXT:   %6 = extract %4, 0 : i1
 # CHECK-NEXT:   %7 = extract %4, 1 : i1
 # CHECK-NEXT:   %8 = and %1, %6 : i1
@@ -37,8 +37,8 @@ module "top" {
 # CHECK-NEXT:   %11 = const 0xc : i4
 # CHECK-NEXT:   %12 = extract %3, 0 : i2
 # CHECK-NEXT:   %13 = extract %3, 2 : i2
-# CHECK-NEXT:   %14 = reg "m4[0][3:0]" %0, %34 : i4
-# CHECK-NEXT:   %15 = reg "m4[1][3:0]" %0, %35 : i4
+# CHECK-NEXT:   %14 = reg "m4[0][3:0]" %0, %45 en %52 : i4
+# CHECK-NEXT:   %15 = reg "m4[1][3:0]" %0, %49 en %55 : i4
 # CHECK-NEXT:   %16 = extract %14, 2 : i2
 # CHECK-NEXT:   %17 = concat %16, %12 : i4
 # CHECK-NEXT:   %18 = const 0x0 : i1
@@ -57,8 +57,26 @@ module "top" {
 # CHECK-NEXT:   %31 = extract %27, 0 : i2
 # CHECK-NEXT:   %32 = concat %13, %31 : i4
 # CHECK-NEXT:   %33 = mux %24, %32, %27 : i4
-# CHECK-NEXT:   %34 = mux %9, %30, %26 : i4
-# CHECK-NEXT:   %35 = mux %9, %33, %27 : i4
-# CHECK-NEXT:   %36 = array_create %14, %15 : !array<2 x i4>
-# CHECK-NEXT:   %37 = array_get %36, %5 : i4 anchor 0
+# CHECK-NEXT:   %34 = array_create %14, %15 : !array<2 x i4>
+# CHECK-NEXT:   %35 = array_get %34, %5 : i4 anchor 0
+# CHECK-NEXT:   %36 = not %9 : i1
+# CHECK-NEXT:   %37 = not %8 : i1
+# CHECK-NEXT:   %38 = and %36, %37 : i1
+# CHECK-NEXT:   %39 = not %9 : i1
+# CHECK-NEXT:   %40 = not %8 : i1
+# CHECK-NEXT:   %41 = and %39, %40 : i1
+# CHECK-NEXT:   %42 = not %9 : i1
+# CHECK-NEXT:   %43 = not %19 : i1
+# CHECK-NEXT:   %44 = and %42, %43 : i1
+# CHECK-NEXT:   %45 = mux %9, %30, %17 : i4
+# CHECK-NEXT:   %46 = not %9 : i1
+# CHECK-NEXT:   %47 = not %24 : i1
+# CHECK-NEXT:   %48 = and %46, %47 : i1
+# CHECK-NEXT:   %49 = mux %9, %33, %22 : i4
+# CHECK-NEXT:   %50 = not %38 : i1
+# CHECK-NEXT:   %51 = not %44 : i1
+# CHECK-NEXT:   %52 = and %50, %51 : i1
+# CHECK-NEXT:   %53 = not %41 : i1
+# CHECK-NEXT:   %54 = not %48 : i1
+# CHECK-NEXT:   %55 = and %53, %54 : i1
 # CHECK-NEXT: }

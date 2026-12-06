@@ -444,6 +444,12 @@ pub enum ControlFault {
     OnehotInPlace,
     /// The `or` of the bits of several `q` entries leaves out its last bit.
     OnehotDropHoldBit,
+    /// An entry `mux(c, x, q)` of a `onehot_mux` is not taken as a hold entry.
+    OnehotNoCondEntry,
+    /// The condition of an entry `mux(c, x, q)` is taken with the other polarity.
+    OnehotCondFlip,
+    /// The walk to the `onehot_mux` does not go through an `extract` of the row.
+    OnehotNoWindow,
     /// A hold taken as the enable of a register loads when its select is 0.
     EnablePolarity,
     /// A reset branch taken as the synchronous reset is active when its select is 0.
@@ -464,7 +470,7 @@ pub enum ControlFault {
 
 impl ControlFault {
     /// Every fault but `None`, in a fixed order.
-    pub const ALL: [ControlFault; 15] = [
+    pub const ALL: [ControlFault; 18] = [
         ControlFault::OnehotUnproved,
         ControlFault::OnehotNoAssumptions,
         ControlFault::OnehotTotal,
@@ -472,6 +478,9 @@ impl ControlFault {
         ControlFault::OnehotFlipReset,
         ControlFault::OnehotInPlace,
         ControlFault::OnehotDropHoldBit,
+        ControlFault::OnehotNoCondEntry,
+        ControlFault::OnehotCondFlip,
+        ControlFault::OnehotNoWindow,
         ControlFault::EnablePolarity,
         ControlFault::ResetPolarity,
         ControlFault::ResetOverEnable,
@@ -494,6 +503,9 @@ impl ControlFault {
             ControlFault::OnehotFlipReset => "onehot_flip_reset",
             ControlFault::OnehotInPlace => "onehot_in_place",
             ControlFault::OnehotDropHoldBit => "onehot_drop_hold_bit",
+            ControlFault::OnehotNoCondEntry => "onehot_no_cond_entry",
+            ControlFault::OnehotCondFlip => "onehot_cond_flip",
+            ControlFault::OnehotNoWindow => "onehot_no_window",
             ControlFault::EnablePolarity => "enable_polarity",
             ControlFault::ResetPolarity => "reset_polarity",
             ControlFault::ResetOverEnable => "reset_over_enable",

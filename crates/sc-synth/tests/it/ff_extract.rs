@@ -926,9 +926,12 @@ fn random_chains_of_holds_and_branches_keep_the_next_state() {
         // The check of the holds compares the next state run by run and so covers the
         // controls as well; the check of the controls alone cannot follow a removed hold.
         assert_eq!(exact_holds(&ir, &out).unwrap(), 0, "seed {seed}");
-        if c.folded == 0 {
+        // A split of a `mux` of two holds changes the data, which the check of the controls
+        // alone does not follow either; the check of the holds above covers it.
+        if c.folded == 0 && c.onehot_holds == 0 {
             both_methods_agree(&ir, &out, q);
         }
+        total.onehot_holds += c.onehot_holds;
         total.folded += c.folded;
         total.registers += c.registers;
         total.holds += c.holds;
@@ -939,6 +942,7 @@ fn random_chains_of_holds_and_branches_keep_the_next_state() {
     assert!(total.resets > 20, "{total:?}");
     assert!(total.resets_under_enable > 20, "{total:?}");
     assert!(total.folded > 0, "{total:?}");
+    assert!(total.onehot_holds > 0, "{total:?}");
 }
 
 #[test]

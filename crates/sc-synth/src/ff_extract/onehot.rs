@@ -44,6 +44,25 @@
 //! residual select keeps its decode: the dropped bit is joined to another positive bit of it, so
 //! it stays total whenever the select was), and edits the parent in place.
 //!
+//! Conditional hold entries. A register file written from a `case` is one array register, and
+//! after `sroa` each row reads the one wide `onehot_mux` of the paths through an `extract`; the
+//! entry of path `k` is a `concat` of the rows, and the part of the row is `mux(c, x, q)`: the
+//! path writes the row when `c` and keeps it otherwise. The walk goes through the `extract` and
+//! reads the part of the row of each entry (a part of a `concat` that the window of the `extract`
+//! covers exactly). An entry that is `mux(c, x, q)` (or with the arms swapped) holds when its
+//! select bit is set and `c` takes the arm `q`; with an exclusive select that makes it the same
+//! split as an entry that is `q`: the hold bit gets `and(sel[k], hold condition)`, and the entry
+//! stays in the rest with the value `x`, which is the value of the entry wherever the bit is
+//! clear and `sel[k]` is set. The same argument as above gives the equality, `undef` included.
+//! The bit of the row is then the flat `or` of its paths, so each row has the enable of its write.
+//!
+//! Two arms of a `mux`. After `canonicalize` has joined the equal entries, the two paths of a
+//! `case` are `mux(c, a, b)`, not a `onehot_mux`. When no arm is `q` but an arm (or its part in
+//! the window) holds, the `mux` is the same split with the select `(c, !c)`, which is exclusive
+//! and total: the hold bit is the `or` of `c` (or `!c`) and the condition of each arm that holds,
+//! and the rest is `mux(c, x_a, x_b)`. It is an equality everywhere, so a shared multiplexer needs
+//! no copy.
+//!
 //! The run-time check (`verify_splits` of `split_check.rs`) compares the module before and after
 //! exactly, two-valued under one completion of every free value: the outputs, the operands of
 //! the other sinks and the next state of each register, on the same patterns.
@@ -67,16 +86,106 @@ use super::{ControlFault, Step, step};
 /// The most multiplexers of the data of one register that the walk goes through.
 const MAX_DEPTH: usize = 256;
 
-/// A `onehot_mux` that holds `q` as the entries `ks`, reached from the data of a register
-/// through the multiplexers of `chain`.
+/// An entry of a `onehot_mux` that keeps the register.
+struct Held {
+    /// The index of the entry.
+    k: usize,
+    /// `None` when the entry is `q`; else the entry is `mux(c, ..)` with the arm `q` taken when
+    /// `c` is this value.
+    cond: Option<(ValueId, bool)>,
+    /// The value of the entry where it does not hold (`cond` is set).
+    other: Option<ValueId>,
+}
+
+/// A `onehot_mux` that holds `q` as the entries `held`, reached from the data of a register
+/// through the multiplexers of `chain` and, when set, the `extract` of `window`.
 struct Hold {
     /// The value the register reads as its data when the walk is made.
     top: ValueId,
     /// The multiplexers from the register down: each with the operand that leads on.
     chain: Vec<(OpId, u32)>,
     onehot: OpId,
-    /// Every entry of the `onehot_mux` that is `q`, ascending.
-    ks: Vec<usize>,
+    /// The `extract` between the last multiplexer and the `onehot_mux`: the op, its lowest bit
+    /// and its width.
+    window: Option<(OpId, u32, u32)>,
+    /// Every entry of the `onehot_mux` that keeps the register, ascending.
+    held: Vec<Held>,
+}
+
+impl Hold {
+    /// The entries that are `q` itself: they leave the `onehot_mux`.
+    fn pure(&self) -> impl Iterator<Item = usize> + '_ {
+        self.held.iter().filter(|h| h.cond.is_none()).map(|h| h.k)
+    }
+}
+
+/// The part of `v` at bits `low..low + width` when it is `v` itself or one part of a `concat`
+/// that the window covers exactly.
+fn part(ir: &WordIr, v: ValueId, low: u32, width: u32) -> Option<ValueId> {
+    if low == 0 && ir.value_width(v) == width {
+        return Some(v);
+    }
+    let op = ir.value_op(v);
+    if ir.op_kind(op) != OpKind::Concat {
+        return None;
+    }
+    let mut at = 0;
+    for p in ir.op_args(op).iter().rev() {
+        let w = ir.value_width(*p);
+        if at == low && w == width {
+            return Some(*p);
+        }
+        at += w;
+    }
+    None
+}
+
+/// The entries of `onehot` (operands after the select) that keep `q` in the window.
+fn held_entries(
+    ir: &WordIr,
+    args: &[ValueId],
+    q: ValueId,
+    window: Option<(OpId, u32, u32)>,
+    fault: ControlFault,
+) -> Vec<Held> {
+    let mut held = Vec::new();
+    for (k, a) in args[1..].iter().enumerate() {
+        let entry = match window {
+            None => Some(*a),
+            Some((_, low, width)) => part(ir, *a, low, width),
+        };
+        let Some(entry) = entry else { continue };
+        if entry == q {
+            held.push(Held {
+                k,
+                cond: None,
+                other: None,
+            });
+            continue;
+        }
+        let op = ir.value_op(entry);
+        if fault == ControlFault::OnehotNoCondEntry || ir.op_kind(op) != OpKind::Mux {
+            continue;
+        }
+        let arms = ir.op_args(op);
+        let (cond, on_true, on_false) = (arms[0], arms[1], arms[2]);
+        if on_true == on_false {
+            continue;
+        }
+        let (when, other) = if on_false == q {
+            (false, on_true)
+        } else if on_true == q {
+            (true, on_false)
+        } else {
+            continue;
+        };
+        held.push(Held {
+            k,
+            cond: Some((cond, when != (fault == ControlFault::OnehotCondFlip))),
+            other: Some(other),
+        });
+    }
+    held
 }
 
 /// The first `onehot_mux` on the peeled data of register `op` that holds its output, if the
@@ -86,6 +195,7 @@ fn find(ir: &WordIr, op: OpId, q: ValueId, fault: ControlFault) -> Option<Hold> 
     let top = ir.op_args(op)[1];
     let mut d = top;
     let mut chain = Vec::new();
+    let mut window = None;
     // What holds wherever the value of the data is read: the enable of the register, and the
     // select of each multiplexer on the path with the value that takes the arm on the path.
     let mut path: Vec<(ValueId, bool)> = Vec::new();
@@ -95,15 +205,21 @@ fn find(ir: &WordIr, op: OpId, q: ValueId, fault: ControlFault) -> Option<Hold> 
     for _ in 0..MAX_DEPTH {
         let o = ir.value_op(d);
         match ir.op_kind(o) {
+            OpKind::Extract
+                if window.is_none()
+                    && fault != ControlFault::OnehotNoWindow
+                    && matches!(
+                        ir.op_kind(ir.value_op(ir.op_args(o)[0])),
+                        OpKind::OnehotMux | OpKind::Mux
+                    ) =>
+            {
+                window = Some((o, ir.op_attr(o)[0], ir.value_width(d)));
+                d = ir.op_args(o)[0];
+            }
             OpKind::OnehotMux => {
                 let args = ir.op_args(o);
-                let mut ks: Vec<usize> = args[1..]
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, a)| **a == q)
-                    .map(|(i, _)| i)
-                    .collect();
-                if ks.is_empty() {
+                let mut held = held_entries(ir, &args, q, window, fault);
+                if held.is_empty() {
                     return None;
                 }
                 let assumed: &[(ValueId, bool)] = if fault == ControlFault::OnehotNoAssumptions {
@@ -116,21 +232,41 @@ fn find(ir: &WordIr, op: OpId, q: ValueId, fault: ControlFault) -> Option<Hold> 
                 let total = decode.total || fault == ControlFault::OnehotTotal;
                 // Every entry is `q`: the last stays as the one residual entry, which is exact
                 // where the select is total.
-                if ks.len() == args.len() - 1 {
-                    ks.pop();
+                if held.len() == args.len() - 1 && held.iter().all(|h| h.cond.is_none()) {
+                    held.pop();
                 }
-                let rest = args.len() - 1 - ks.len();
-                let ok = !ks.is_empty() && proved && (rest > 1 || total);
+                let pure = held.iter().filter(|h| h.cond.is_none()).count();
+                let rest = args.len() - 1 - pure;
+                let ok = !held.is_empty() && proved && (rest > 1 || total);
                 return ok.then_some(Hold {
                     top,
                     chain,
                     onehot: o,
-                    ks,
+                    window,
+                    held,
                 });
             }
             OpKind::Mux => {
                 let args = ir.op_args(o);
-                let next = match step(ir, d, q)? {
+                let Some(st) = step(ir, d, q) else {
+                    // No arm is `q` (or only a part of the row is): two arms that may each hold
+                    // are the two entries of a select `(c, !c)`, exclusive and total.
+                    if window.is_none() && args[1] == args[2] {
+                        return None;
+                    }
+                    let mut held = held_entries(ir, &args, q, window, fault);
+                    if held.len() == 2 && held.iter().all(|h| h.cond.is_none()) {
+                        held.pop();
+                    }
+                    return (!held.is_empty()).then_some(Hold {
+                        top,
+                        chain,
+                        onehot: o,
+                        window,
+                        held,
+                    });
+                };
+                let next = match st {
                     Step::Hold(sel, take, x) => {
                         path.push((sel, take != (fault == ControlFault::OnehotFlipHold)));
                         x
@@ -202,6 +338,24 @@ fn add(
     Ok(ValueId::new(ir.op_results(op).start))
 }
 
+/// The module that the split builds ops in.
+struct Cx<'a> {
+    ir: &'a mut WordIr,
+    reads: &'a mut Option<Reads>,
+    m: WModuleId,
+    region: Option<sc_core::id::DpRegionId>,
+}
+
+impl Cx<'_> {
+    fn add(&mut self, spec: OpSpec<'_>) -> Result<ValueId, Diagnostic> {
+        add(self.ir, self.reads, self.m, spec, self.region)
+    }
+
+    fn nary(&mut self, kind: OpKind, args: &[ValueId]) -> Result<ValueId, Diagnostic> {
+        self.add(OpSpec::Nary { kind, args })
+    }
+}
+
 /// Splits the `q` entries off the `onehot_mux` of `hold` and returns the value that takes the
 /// place of the `onehot_mux`: `mux(bit, q, rest)`.
 fn split(
@@ -215,31 +369,50 @@ fn split(
     let args = ir.op_args(hold.onehot);
     let n = args.len() - 1;
     let region = ir.op_dp_region(hold.onehot);
-    let parts = ir.op_args(ir.value_op(args[0]));
-    // The bit of entry `k` is operand `n - 1 - k` of the `concat`; the bits of the `q` entries
-    // are one flat `or` (see the module doc).
-    let ats: Vec<usize> = hold.ks.iter().rev().map(|k| n - 1 - k).collect();
-    let bit = if let [one] = ats[..] {
-        parts[one]
-    } else {
-        let mut bits: Vec<ValueId> = ats.iter().map(|at| parts[*at]).collect();
-        if fault == ControlFault::OnehotDropHoldBit {
-            bits.pop();
-        }
-        if let [one] = bits[..] {
-            one
+    let is_mux = ir.op_kind(hold.onehot) == OpKind::Mux;
+    let mut cx = Cx {
+        ir,
+        reads,
+        m,
+        region,
+    };
+    // The select bits of the entries, as the operands of the `concat` of a `onehot_mux`
+    // (entry `k` is operand `n - 1 - k`); a `mux` has the select `(!c, c)` for `(f, t)`.
+    let parts = if is_mux {
+        let not_c = if hold.held.iter().any(|h| h.k == 1) {
+            cx.nary(OpKind::Not, &[args[0]])?
         } else {
-            add(
-                ir,
-                reads,
-                m,
-                OpSpec::Nary {
-                    kind: OpKind::Or,
-                    args: &bits,
-                },
-                region,
-            )?
+            args[0]
+        };
+        vec![not_c, args[0]]
+    } else {
+        cx.ir.op_args(cx.ir.value_op(args[0]))
+    };
+    // The bit of entry `k` is operand `n - 1 - k` of the `concat`. A hold bit is the select bit
+    // of an entry that is `q`, or the select bit and the condition that the entry takes `q`
+    // (see the module doc); the bits are one flat `or`.
+    let mut bits: Vec<ValueId> = Vec::new();
+    let mut ats: Vec<usize> = Vec::new();
+    for h in hold.held.iter().rev() {
+        let at = n - 1 - h.k;
+        match h.cond {
+            None => {
+                ats.push(at);
+                bits.push(parts[at]);
+            }
+            Some((c, when)) => {
+                let c = if when { c } else { cx.nary(OpKind::Not, &[c])? };
+                bits.push(cx.nary(OpKind::And, &[parts[at], c])?);
+            }
         }
+    }
+    if fault == ControlFault::OnehotDropHoldBit && bits.len() > 1 {
+        bits.pop();
+    }
+    let bit = if let [one] = bits[..] {
+        one
+    } else {
+        cx.nary(OpKind::Or, &bits)?
     };
     let mut rest_sel: Vec<ValueId> = parts
         .iter()
@@ -247,74 +420,74 @@ fn split(
         .filter(|(i, _)| !ats.contains(i))
         .map(|(_, p)| *p)
         .collect();
-    let rest_data: Vec<ValueId> = args[1..]
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| !hold.ks.contains(i))
-        .map(|(_, d)| *d)
-        .collect();
+    let mut rest_data: Vec<ValueId> = Vec::new();
+    for (k, d) in args[1..].iter().enumerate() {
+        if hold.held.iter().any(|h| h.k == k && h.cond.is_none()) {
+            continue;
+        }
+        let d = if let Some(o) = hold.held.iter().find(|h| h.k == k).and_then(|h| h.other) {
+            o
+        } else if let Some((_, low, width)) = hold.window {
+            match part(cx.ir, *d, low, width) {
+                Some(p) => p,
+                None => cx.add(OpSpec::Extract { a: *d, low, width })?,
+            }
+        } else {
+            *d
+        };
+        rest_data.push(d);
+    }
     let rest = if let [one] = rest_data[..] {
         one
+    } else if is_mux {
+        cx.add(OpSpec::Mux {
+            sel: args[0],
+            t: rest_data[0],
+            f: rest_data[1],
+        })?
     } else {
-        // The residual select: where the bit is clear it is the select without the bit. Where
-        // the bit is set its value is not read (the outer multiplexer takes `q`), so the bit is
-        // joined to another positive part, which gives the decode back the cubes of the entry
-        // and keeps the select total when the whole one was.
-        let positive = |v: ValueId| ir.op_kind(ir.value_op(v)) != OpKind::Not;
-        let whole = select_decode_under(ir, args[0], &[]);
-        if whole.exclusive
-            && whole.total
-            && positive(bit)
-            && let Some(j) = rest_sel.iter().position(|p| positive(*p))
-        {
-            rest_sel[j] = add(
-                ir,
-                reads,
-                m,
-                OpSpec::Nary {
-                    kind: OpKind::Or,
-                    args: &[rest_sel[j], bit],
-                },
-                region,
-            )?;
-        }
-        let sel = add(
-            ir,
-            reads,
-            m,
-            OpSpec::Nary {
-                kind: OpKind::Concat,
-                args: &rest_sel,
-            },
-            region,
-        )?;
-        let rest = add(
-            ir,
-            reads,
-            m,
-            OpSpec::OnehotMux {
-                sel,
-                data: &rest_data,
-            },
-            region,
-        )?;
-        // The residual select is still the read of the array that the whole one was.
-        if ir.is_array_read(hold.onehot) {
-            ir.set_array_read(ir.value_op(rest))?;
-        }
-        rest
+        rest_onehot(&mut cx, hold, bit, &mut rest_sel, &rest_data)?
     };
-    add(
-        ir,
-        reads,
-        m,
-        OpSpec::Mux {
-            sel: bit,
-            t: q,
-            f: rest,
-        },
-        region,
-    )
+    cx.add(OpSpec::Mux {
+        sel: bit,
+        t: q,
+        f: rest,
+    })
+}
+
+/// The `onehot_mux` of the entries that stay, on the select without the bits of the `q` entries.
+fn rest_onehot(
+    cx: &mut Cx<'_>,
+    hold: &Hold,
+    bit: ValueId,
+    rest_sel: &mut [ValueId],
+    rest_data: &[ValueId],
+) -> Result<ValueId, Diagnostic> {
+    let whole_sel = cx.ir.op_args(hold.onehot)[0];
+    // The residual select: where the bit is clear it is the select without the bit. Where
+    // the bit is set its value is not read (the outer multiplexer takes `q`), so the bit is
+    // joined to another positive part, which gives the decode back the cubes of the entry
+    // and keeps the select total when the whole one was.
+    let positive = |ir: &WordIr, v: ValueId| ir.op_kind(ir.value_op(v)) != OpKind::Not;
+    let whole = select_decode_under(cx.ir, whole_sel, &[]);
+    if whole.exclusive
+        && whole.total
+        && positive(cx.ir, bit)
+        && let Some(j) = rest_sel.iter().position(|p| positive(cx.ir, *p))
+    {
+        rest_sel[j] = cx.nary(OpKind::Or, &[rest_sel[j], bit])?;
+    }
+    let sel = cx.nary(OpKind::Concat, rest_sel)?;
+    let rest = cx.add(OpSpec::OnehotMux {
+        sel,
+        data: rest_data,
+    })?;
+    // The residual select is still the read of the array that the whole one was.
+    if cx.ir.is_array_read(hold.onehot) {
+        let op = cx.ir.value_op(rest);
+        cx.ir.set_array_read(op)?;
+    }
+    Ok(rest)
 }
 
 #[allow(
@@ -343,16 +516,46 @@ fn apply(
         }
         want = ir.op_args(*o)[*at as usize];
     }
+    if let Some((ext, _, _)) = hold.window {
+        if ir.value_op(want) != ext {
+            return Ok(false);
+        }
+        want = ir.op_args(ext)[0];
+    }
     if ir.value_op(want) != hold.onehot {
         return Ok(false);
     }
-    let single = ir.op_args(hold.onehot).len() - 1 - hold.ks.len() == 1;
+    let single = ir.op_kind(hold.onehot) == OpKind::OnehotMux
+        && ir.op_args(hold.onehot).len() - 1 - hold.pure().count() == 1;
     let sel = ir.value_op(ir.op_args(hold.onehot)[0]);
     if single && reads.is_none() {
         *reads = Some(Reads::of(ir, m));
     }
     let value = split(ir, reads, m, hold, q, fault)?;
-    dead.extend([hold.onehot, sel]);
+    dead.extend(hold.window.map(|w| w.0));
+    // The entries and the multiplexers of their rows are read by no one once every row has its
+    // own copy; `kill_unread_among` keeps what another row still reads.
+    let combinational =
+        |ir: &WordIr, o: OpId| matches!(ir.op_kind(o), OpKind::Mux | OpKind::Concat);
+    for a in &ir.op_args(hold.onehot)[1..] {
+        let entry = ir.value_op(*a);
+        if combinational(ir, entry) {
+            dead.push(entry);
+        }
+        if ir.op_kind(entry) == OpKind::Concat {
+            dead.extend(
+                ir.op_args(entry)
+                    .iter()
+                    .map(|p| ir.value_op(*p))
+                    .filter(|o| combinational(ir, *o)),
+            );
+        }
+    }
+    dead.push(hold.onehot);
+    // The select of a `onehot_mux` is its `concat`; that of a `mux` is a value of the module.
+    if ir.op_kind(hold.onehot) == OpKind::OnehotMux {
+        dead.push(sel);
+    }
     // The split of the last two entries holds under the conditions of the path only: a
     // multiplexer of the path that something else reads stays as it is.
     let shared = single
