@@ -654,14 +654,123 @@ type Var = (u32, u8);
 /// a term is part of its coefficient (`c * 2^shift`), so two forms of one sum have equal keys and
 /// coefficients when the ops compute the same function of the operands, and a monomial that
 /// vanishes modulo `2^w` is left out. `w` is at most 128, so a coefficient is a `u128`.
-type Poly = BTreeMap<Vec<Var>, u128>;
+type Poly = BTreeMap<Vec<Var>, Co>;
 
 /// The most monomials of one form and the most ops one walk visits.
 const MAX_MONOS: usize = 1 << 12;
 const MAX_STEPS: usize = 1 << 16;
 
-/// The widest root the walk reads (the coefficients are `u128`).
-const MAX_WALK_WIDTH: u32 = 128;
+/// The widest root the walk reads (the coefficients are `Co`, `LIMBS` words). `csa_merge` rewrites
+/// no root with a product that is wider, on either side, so the two sides agree on which roots
+/// are `macc`.
+pub const MAX_WALK_WIDTH: u32 = 256;
+const _: () = assert!(LIMBS * 64 == 256);
+
+/// The words of a coefficient.
+const LIMBS: usize = 4;
+
+/// A coefficient: an unsigned integer of `64 * LIMBS` bits, little endian, with the wrapping
+/// operations of the machine integers (the walk masks the result to `w` bits).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Co([u64; LIMBS]);
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::needless_range_loop,
+    reason = "limb arithmetic: the casts take the low word of a wider product, the loops index two arrays"
+)]
+impl Co {
+    const ZERO: Co = Co([0; LIMBS]);
+    const ONE: Co = Co([1, 0, 0, 0]);
+    const MAX: Co = Co([u64::MAX; LIMBS]);
+
+    /// The two's complement of `x`, sign extended over every word.
+    fn from_i128(x: i128) -> Co {
+        let u = x.cast_unsigned();
+        let fill = if x < 0 { u64::MAX } else { 0 };
+        let mut w = [fill; LIMBS];
+        w[0] = u as u64;
+        w[1] = (u >> 64) as u64;
+        Co(w)
+    }
+
+    /// The `w` low bits set (all of them at `w` of `64 * LIMBS` or more).
+    fn low_bits(w: u32) -> Co {
+        let mut out = [0u64; LIMBS];
+        for (i, o) in out.iter_mut().enumerate() {
+            let lo = 64 * i as u32;
+            *o = if w >= lo + 64 {
+                u64::MAX
+            } else if w > lo {
+                (1u64 << (w - lo)) - 1
+            } else {
+                0
+            };
+        }
+        Co(out)
+    }
+
+    fn wrapping_add(self, o: Co) -> Co {
+        let (mut out, mut carry) = ([0u64; LIMBS], false);
+        for i in 0..LIMBS {
+            let (s, c1) = self.0[i].overflowing_add(o.0[i]);
+            let (s, c2) = s.overflowing_add(u64::from(carry));
+            out[i] = s;
+            carry = c1 || c2;
+        }
+        Co(out)
+    }
+
+    fn wrapping_neg(self) -> Co {
+        let mut inv = self;
+        for x in &mut inv.0 {
+            *x = !*x;
+        }
+        inv.wrapping_add(Co::ONE)
+    }
+
+    fn wrapping_shl(self, k: u32) -> Co {
+        let k = k as usize;
+        if k >= 64 * LIMBS {
+            return Co::ZERO;
+        }
+        let (words, bits) = (k / 64, k % 64);
+        let mut out = [0u64; LIMBS];
+        for i in words..LIMBS {
+            out[i] = self.0[i - words] << bits;
+            if bits > 0 && i > words {
+                out[i] |= self.0[i - words - 1] >> (64 - bits);
+            }
+        }
+        Co(out)
+    }
+
+    fn wrapping_mul(self, o: Co) -> Co {
+        let mut out = [0u64; LIMBS];
+        for i in 0..LIMBS {
+            let mut carry = 0u128;
+            for j in 0..LIMBS - i {
+                let cur =
+                    u128::from(out[i + j]) + u128::from(self.0[i]) * u128::from(o.0[j]) + carry;
+                out[i + j] = cur as u64;
+                carry = cur >> 64;
+            }
+        }
+        Co(out)
+    }
+}
+
+impl std::ops::BitAnd for Co {
+    type Output = Co;
+
+    fn bitand(self, o: Co) -> Co {
+        let mut out = self.0;
+        for (x, y) in out.iter_mut().zip(o.0) {
+            *x &= y;
+        }
+        Co(out)
+    }
+}
 
 fn ext_code(e: sc_word::Ext) -> u8 {
     match e {
@@ -672,16 +781,12 @@ fn ext_code(e: sc_word::Ext) -> u8 {
 }
 
 /// The mask of the `w` low bits.
-fn mask_of(w: u32) -> u128 {
-    if w >= 128 {
-        u128::MAX
-    } else {
-        (1u128 << w) - 1
-    }
+fn mask_of(w: u32) -> Co {
+    Co::low_bits(w)
 }
 
-fn add_mono(p: &mut Poly, key: Vec<Var>, c: u128, mask: u128) {
-    let e = p.entry(key).or_insert(0);
+fn add_mono(p: &mut Poly, key: Vec<Var>, c: Co, mask: Co) {
+    let e = p.entry(key).or_insert(Co::ZERO);
     *e = e.wrapping_add(c) & mask;
 }
 
@@ -690,7 +795,7 @@ fn add_mono(p: &mut Poly, key: Vec<Var>, c: u128, mask: u128) {
 struct SnapWalk<'a> {
     word: &'a WordIr,
     w: u32,
-    mask: u128,
+    mask: Co,
     stop: &'a BTreeSet<u32>,
     steps: usize,
     inner: BTreeSet<OpId>,
@@ -942,7 +1047,7 @@ impl SnapWalk<'_> {
         match self.word.op_kind(op) {
             OpKind::Const => {
                 let c = self.const_value(op, n, e).unwrap_or(0);
-                p.insert(Vec::new(), c.cast_unsigned() & mask);
+                p.insert(Vec::new(), Co::from_i128(c) & mask);
             }
             OpKind::Add => {
                 for a in &args {
@@ -1031,7 +1136,7 @@ impl SnapWalk<'_> {
 
     fn var(v: ValueId, e: u8) -> Poly {
         let mut p = Poly::new();
-        p.insert(vec![(v.raw(), e)], 1);
+        p.insert(vec![(v.raw(), e)], Co::ONE);
         p
     }
 
@@ -1138,14 +1243,14 @@ fn terms_poly(
     walk: &mut SnapWalk<'_>,
     merged: &WordIr,
     op: OpId,
-    (w, mask): (u32, u128),
+    (w, mask): (u32, Co),
 ) -> Result<Poly, String> {
     let mut p = Poly::new();
     for t in merged.macc_terms_checked(op)? {
         if t.shift >= w {
             continue;
         }
-        let c: u128 = if t.sub { u128::MAX } else { 1 };
+        let c: Co = if t.sub { Co::MAX } else { Co::ONE };
         let coef = c.wrapping_shl(t.shift) & mask;
         if t.ext == sc_word::Ext::None {
             let mut vars = vec![(t.a.raw(), 0)];
@@ -1233,8 +1338,8 @@ fn prove_root(snapshot: &WordIr, merged: &WordIr, root: OpId) -> Result<BTreeSet
         psteps: 0,
     };
     let mut have = terms_poly(&mut reader, merged, root, (w, mask))?;
-    want.retain(|_, c| *c != 0);
-    have.retain(|_, c| *c != 0);
+    want.retain(|_, c| *c != Co::ZERO);
+    have.retain(|_, c| *c != Co::ZERO);
     if want != have {
         return Err("the sum of the ops is not the sum of the terms".into());
     }

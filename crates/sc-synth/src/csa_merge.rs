@@ -848,6 +848,13 @@ impl Walk<'_> {
             *wide += 1;
             return None;
         }
+        // The walk of the golden side reads roots up to `MAX_WALK_WIDTH` bits and never merges a
+        // product root it cannot prove, so neither side rewrites one (else the netlist would hold
+        // a multiplier in one counter tree where the golden side holds a separate multiplier).
+        if product && w > crate::lower::prove::MAX_WALK_WIDTH {
+            *wide += 1;
+            return None;
+        }
         if cfg.fault == Some(CsaFault::SignFlip) {
             for t in terms.iter_mut().skip(1) {
                 t.sub = !t.sub;

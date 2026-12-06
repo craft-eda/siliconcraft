@@ -1594,6 +1594,62 @@ mod golden_csa {
         .unwrap_or_else(|d| panic!("{d:#?}"))
     }
 
+    /// `zext(zext(a) * zext(b)) + c` at 150 bits: the sum of a product wider than 128 bits.
+    fn wide_fma() -> WordIr {
+        let f: Build<'_> = &|ir, m, i| {
+            let za = ext(ir, m, OpKind::Zext, i[0], 80);
+            let zb = ext(ir, m, OpKind::Zext, i[1], 80);
+            let p = nary(ir, m, OpKind::Mul, &[za, zb]);
+            let zp = ext(ir, m, OpKind::Zext, p, 150);
+            nary(ir, m, OpKind::Add, &[zp, i[2]])
+        };
+        build_ir(&[40, 40, 150], f).0
+    }
+
+    /// A root with a product wider than 128 bits is proved by the walk (the coefficients are
+    /// wider than a machine word), so the golden side merges it as the netlist side does; it
+    /// is not excluded and lowered as a separate multiplier that the counter tree of the
+    /// netlist cannot be matched with.
+    #[test]
+    fn a_product_root_wider_than_128_bits_is_proved_and_merged_on_both_sides() {
+        let ir = wide_fma();
+        let (m, roots) = merged_with(&ir, None);
+        assert_eq!(roots.len(), 1, "the netlist side merges the root");
+        let p = prove_macc(&ir, &m, &roots);
+        assert_eq!((p.walked, p.unproved.len()), (1, 0), "{p:?}");
+        let g = golden_with(&ir, None);
+        assert_eq!(g.trees.macc_proved_walk, 1);
+        assert_eq!(g.trees.macc_excluded, 0, "{:?}", g.notes);
+        assert!(g.notes.is_empty(), "{:?}", g.notes);
+    }
+
+    /// A wrong term is still not proved at that width: the comparison of the wide
+    /// coefficients is exact.
+    #[test]
+    fn a_wrong_wide_macc_is_not_proved() {
+        let ir = wide_fma();
+        let (m, roots) = merged_with(&ir, Some(CsaFault::SignFlip));
+        let p = prove_macc(&ir, &m, &roots);
+        assert_eq!(p.walked, 0, "{p:?}");
+    }
+
+    /// A root with a product wider than the walk reads is rewritten by neither side.
+    #[test]
+    fn a_product_root_wider_than_the_walk_is_no_macc_on_either_side() {
+        let f: Build<'_> = &|ir, m, i| {
+            let za = ext(ir, m, OpKind::Zext, i[0], 80);
+            let zb = ext(ir, m, OpKind::Zext, i[1], 80);
+            let p = nary(ir, m, OpKind::Mul, &[za, zb]);
+            let zp = ext(ir, m, OpKind::Zext, p, 300);
+            nary(ir, m, OpKind::Add, &[zp, i[2]])
+        };
+        let ir = build_ir(&[40, 40, 300], f).0;
+        let (_, roots) = merged_with(&ir, None);
+        assert!(roots.is_empty(), "{roots:?}");
+        let g = golden_with(&ir, None);
+        assert_eq!((g.trees.macc_proved_walk, g.trees.macc_excluded), (0, 1));
+    }
+
     /// A fault of `csa_merge` applied on the golden side too is not trusted: the root is
     /// excluded (`SYN1722`, counted as `macc_excluded`), rebuilt from the snapshot, and the
     /// golden Bit IR is the one of the ops as they were; the netlist side with the same fault
