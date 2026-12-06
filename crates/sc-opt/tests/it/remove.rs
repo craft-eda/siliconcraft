@@ -497,7 +497,7 @@ fn a_dissolved_region_with_an_extension_tag_passes_the_check() {
     );
 }
 
-/// The members of `opt.rebuffer` (`tree_members`) are chosen by the same rules as the planner's:
+/// The members of `rebuffer` (`tree_members`) are chosen by the same rules as the planner's:
 /// for every keep case, the planner on exactly the members keeps nothing.
 #[test]
 fn the_tree_rules_and_the_planner_agree() {

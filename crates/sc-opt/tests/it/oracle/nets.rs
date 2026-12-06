@@ -273,7 +273,7 @@ fn recover_on_random_nets_against_the_least_width() {
     );
 }
 
-/// The planner of `opt.rebuffer` on a net with the old tree `old` (`None`: no buffer), the
+/// The planner of `rebuffer` on a net with the old tree `old` (`None`: no buffer), the
 /// driver cell `drv`, the slack of the old tree `slack_old` and the buffers `bufs`.
 pub fn plan_with_old(
     m: &Sky,

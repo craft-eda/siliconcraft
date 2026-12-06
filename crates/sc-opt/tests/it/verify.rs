@@ -453,7 +453,7 @@ fn a_three_state_cell_is_no_buffer() {
 }
 
 /// `Txn::connect` logs a `Connect` even when the net does not change; the check accepts the pin
-/// (its old net is its new net), so the build of `opt.rebuffer` may log one without a failure.
+/// (its old net is its new net), so the build of `rebuffer` may log one without a failure.
 #[test]
 fn a_no_op_connect_is_accepted_by_verify() {
     let mut f = flat();

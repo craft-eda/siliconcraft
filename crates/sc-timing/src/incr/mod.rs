@@ -598,7 +598,7 @@ impl Timer {
     /// are those of an earlier state (the slew change below the stage does not reach them), the
     /// borrow of latches and the check of the tag IDs are not run, and a required time reads the
     /// stored delays. This is a departure from the bit-for-bit rule of the incremental update for
-    /// a caller that edits from the last level to the first (`opt.rebuffer`): the values it reads
+    /// a caller that edits from the last level to the first (`rebuffer`): the values it reads
     /// are the same where nothing downstream of the edit has changed. [`Timer::forward_ready`]
     /// and the readiness of the design-rule check leave the frontier pending until
     /// [`Timer::end_partial`]. A stale timer is updated in full.

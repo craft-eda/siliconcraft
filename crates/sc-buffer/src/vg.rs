@@ -743,7 +743,7 @@ pub struct Vg<'a> {
     /// The input slew in ps at which the stage of a buffer is timed. `None`: the transition
     /// limit of its input pin ([`Vg::in_slew`]), the assumption of the cluster builder. A caller
     /// that wants the delay of a buffer at the slew a real stage gives it (the timing pass of
-    /// `opt.rebuffer`: the target slew of the buffer list) sets it.
+    /// `rebuffer`: the target slew of the buffer list) sets it.
     pub in_slew_ps: Option<f64>,
 }
 

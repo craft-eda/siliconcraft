@@ -188,7 +188,7 @@ fn sky130_one_edge_arcs_have_a_fit_for_their_edge() {
     }
 }
 
-/// The recovery pass of `opt.rebuffer` drops a solution when the least delay of a stage, over no
+/// The recovery pass of `rebuffer` drops a solution when the least delay of a stage, over no
 /// load, takes it under its floor, which holds only when the delay of a stage does not fall as its
 /// load grows. On the sky130 buffers of the corpus flow (`buf_1` to `buf_16`), at the input slews
 /// from 5 ps to 1.5 ns and the loads from 0 to 300 fF, over both edges, the estimate of a stage

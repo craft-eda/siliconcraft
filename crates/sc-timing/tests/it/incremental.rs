@@ -3360,7 +3360,7 @@ mod timing {
         }
     }
 
-    /// The partial mode of `opt.rebuffer` (`bring_partial`, no `end_partial` in production)
+    /// The partial mode of `rebuffer` (`bring_partial`, no `end_partial` in production)
     /// does not cross a step: the request that serves the value ends it and the value is the
     /// fresh one.
     #[test]

@@ -205,23 +205,23 @@ pub const SKIP_BUFFER_AREA: Code = Code::note("OPT0030");
 /// number of placement sites.
 pub const SKIP_BUFFER_SITES: Code = Code::note("OPT0096");
 
-/// `opt.rebuffer` finished: the counts of roots rebuffered, kept and skipped.
+/// `rebuffer` finished: the counts of roots rebuffered, kept and skipped.
 pub const REBUFFER_DONE: Code = Code::note("OPT0097");
-/// `opt.rebuffer` skipped a root that is an input port with no driving cell.
+/// `rebuffer` skipped a root that is an input port with no driving cell.
 pub const REBUFFER_PORT_NO_DRIVE: Code = Code::note("OPT0098");
-/// `opt.rebuffer` skipped a root whose net drives an output port.
+/// `rebuffer` skipped a root whose net drives an output port.
 pub const REBUFFER_OUT_PORT: Code = Code::note("OPT0099");
-/// The tree rules of `opt.rebuffer` and the removal planner disagree.
+/// The tree rules of `rebuffer` and the removal planner disagree.
 pub const REBUFFER_DISAGREE: Code = Code::error("OPT0100");
-/// A net left out of `opt.rebuffer`: more than one segment, or a segment with a pin of a lower
+/// A net left out of `rebuffer`: more than one segment, or a segment with a pin of a lower
 /// module.
 pub const SKIP_SEGMENTS: Code = Code::note("OPT0104");
-/// A net left out of `opt.rebuffer`: an input or bidirectional port beside its driver, or an
+/// A net left out of `rebuffer`: an input or bidirectional port beside its driver, or an
 /// entry that is neither a driver pin nor an input port.
 pub const SKIP_PORT_ENTRY: Code = Code::note("OPT0105");
-/// A net left out of `opt.rebuffer`: the timer has no vertex for a pin or port of it.
+/// A net left out of `rebuffer`: the timer has no vertex for a pin or port of it.
 pub const SKIP_NO_VERTEX: Code = Code::note("OPT0106");
-/// A root left out of `opt.rebuffer`: a buffer of its tree has no width in whole sites.
+/// A root left out of `rebuffer`: a buffer of its tree has no width in whole sites.
 pub const REBUFFER_NO_SITES: Code = Code::note("OPT0107");
 
 /// The design-rule repair stopped on a segment where repeaters made no progress.
@@ -549,22 +549,22 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SKIP_SEGMENTS,
-        summary: "net skipped by opt.rebuffer: several segments or a pin of a lower module",
-        explanation: "`opt.rebuffer` builds the tree of a net that lies in one module. A net with more than one module segment, or a segment with a pin of an instance of a lower module, is left as it is. The message gives the count. Severity: note.",
+        summary: "net skipped by rebuffer: several segments or a pin of a lower module",
+        explanation: "`rebuffer` builds the tree of a net that lies in one module. A net with more than one module segment, or a segment with a pin of an instance of a lower module, is left as it is. The message gives the count. Severity: note.",
     },
     CodeInfo {
         code: SKIP_PORT_ENTRY,
-        summary: "net skipped by opt.rebuffer: a port beside the driver or no usable entry",
-        explanation: "`opt.rebuffer` takes as the root of a net its driver pin or a top-level input port. A net with an input or bidirectional port beside its driver, or whose entry is neither, is left as it is. The message gives the count. Severity: note.",
+        summary: "net skipped by rebuffer: a port beside the driver or no usable entry",
+        explanation: "`rebuffer` takes as the root of a net its driver pin or a top-level input port. A net with an input or bidirectional port beside its driver, or whose entry is neither, is left as it is. The message gives the count. Severity: note.",
     },
     CodeInfo {
         code: SKIP_NO_VERTEX,
-        summary: "net skipped by opt.rebuffer: the timer has no vertex for a pin or port",
-        explanation: "`opt.rebuffer` reads the places and capacitances of the pins of a net from the timer. A net with a pin or port that the timer has no vertex for is left as it is. The message gives the count. Severity: note.",
+        summary: "net skipped by rebuffer: the timer has no vertex for a pin or port",
+        explanation: "`rebuffer` reads the places and capacitances of the pins of a net from the timer. A net with a pin or port that the timer has no vertex for is left as it is. The message gives the count. Severity: note.",
     },
     CodeInfo {
         code: REBUFFER_NO_SITES,
-        summary: "root skipped by opt.rebuffer: a buffer of no width in whole sites",
+        summary: "root skipped by rebuffer: a buffer of no width in whole sites",
         explanation: "The width of the tree is the sum of the widths of its buffers in placement sites, and the old tree is judged by it. A buffer of the old tree whose cell has no site, a site of no width, or a width that is not a whole number of site widths has no such cost, so the root is left as it is; no width is rounded. The message gives the count and names the first cell. Severity: note.",
     },
     CodeInfo {
@@ -735,22 +735,22 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: REBUFFER_DONE,
         summary: "roots rebuffered, kept and skipped",
-        explanation: "`opt.rebuffer` took the buffers out of every net and built a new buffer tree for the best required time at the driver, then recovered area within a floor. The message gives the number of roots rebuffered (a new tree), kept (the old tree won), trees above `opt.buffer.dp_sinks` and how many of those were rebuffered, and the number of nets left out for other reasons (each reason has a note of its own), the buffers out and in, and names the ten largest gains in the slack frame. Severity: note.",
+        explanation: "`rebuffer` took the buffers out of every net and built a new buffer tree for the best required time at the driver, then recovered area within a floor. The message gives the number of roots rebuffered (a new tree), kept (the old tree won), trees above `opt.buffer.dp_sinks` and how many of those were rebuffered, and the number of nets left out for other reasons (each reason has a note of its own), the buffers out and in, and names the ten largest gains in the slack frame. Severity: note.",
     },
     CodeInfo {
         code: REBUFFER_PORT_NO_DRIVE,
         summary: "input port without a driving cell",
-        explanation: "`opt.rebuffer` rebuffers the net of a top-level input port with the limits of its driving cell (`set_driving_cell`). A port without one gives the dynamic program no driver cell, so the net is left as it is. The message gives the count and names the first port. Port buffers are not part of this command. Severity: note.",
+        explanation: "`rebuffer` rebuffers the net of a top-level input port with the limits of its driving cell (`set_driving_cell`). A port without one gives the dynamic program no driver cell, so the net is left as it is. The message gives the count and names the first port. Port buffers are not part of this command. Severity: note.",
     },
     CodeInfo {
         code: REBUFFER_OUT_PORT,
         summary: "net drives an output port",
-        explanation: "`opt.rebuffer` leaves the net of a root as it is when that net carries an output port of the top module: the port has no required time in the model of the tree, so no tree is judged for it. A buffer whose output net carries an output port is no member of the tree above it (the removal rules keep it): it is a leaf there and the root of its own, which this note counts. The message gives the count and names the first net. Severity: note.",
+        explanation: "`rebuffer` leaves the net of a root as it is when that net carries an output port of the top module: the port has no required time in the model of the tree, so no tree is judged for it. A buffer whose output net carries an output port is no member of the tree above it (the removal rules keep it): it is a leaf there and the root of its own, which this note counts. The message gives the count and names the first net. Severity: note.",
     },
     CodeInfo {
         code: REBUFFER_DISAGREE,
         summary: "rebuffer tree and removal planner disagree",
-        explanation: "`opt.rebuffer` filters the buffers of a tree by the rules of the removal of every buffer, and then asks the removal planner for the strip of exactly those buffers. The planner kept the tree or a buffer of it, so the two rule sets differ. The message names the root and the reason the planner gave. The command takes back all its commits. Severity: error.",
+        explanation: "`rebuffer` filters the buffers of a tree by the rules of the removal of every buffer, and then asks the removal planner for the strip of exactly those buffers. The planner kept the tree or a buffer of it, so the two rule sets differ. The message names the root and the reason the planner gave. The command takes back all its commits. Severity: error.",
     },
     CodeInfo {
         code: BUFFERED_CELL_DROPPED,

@@ -1,4 +1,4 @@
-//! `opt.rebuffer`: takes the buffers out of every net on the committed placement and builds a
+//! `rebuffer`: takes the buffers out of every net on the committed placement and builds a
 //! timing-driven buffer tree for each, level by level.
 //!
 //! The roots are the drivers of the nets that are no tree net (the output of a buffer that the
@@ -155,7 +155,7 @@ pub struct AboveRow {
     pub slack_ps: Option<f64>,
 }
 
-/// The output of `opt.rebuffer`.
+/// The output of `rebuffer`.
 #[derive(Clone, Debug, Default, Serialize, JsonSchema)]
 pub struct RebufferOut {
     /// The roots looked at (the trees of the levels).
@@ -684,8 +684,8 @@ struct Planned {
 
 /// Rebuffers every net on the committed placement (the body of the pass `rebuffer`).
 ///
-/// `name` is how the run names itself in its notes: `opt.rebuffer` for the command, `rebuffer`
-/// for the pass.
+/// `name` is how the run names itself in its notes: `optimize` for the phase of that command,
+/// `rebuffer` for `pass.run`.
 ///
 /// # Errors
 /// The codes of the pass; a failed run takes back every commit it made.
@@ -1250,7 +1250,7 @@ fn body(
                 return Err(e);
             }
             let delta = HierDelta::of(&snap.design, txn.design(), txn.ops());
-            let change = txn.commit("opt.rebuffer strip");
+            let change = txn.commit("rebuffer strip");
             *commits += 1;
             hs.commit = Some((snap.epoch, change.epoch, delta));
             row.buffers_out = strip_plan.buffers() as u64;
@@ -1306,7 +1306,7 @@ fn body(
                 return Err(e);
             }
             let delta = HierDelta::of(&snap1.design, txn.design(), txn.ops());
-            let change = txn.commit("opt.rebuffer build");
+            let change = txn.commit("rebuffer build");
             *commits += 1;
             hs.commit = Some((snap1.epoch, change.epoch, delta));
             row.buffers_in = applied.buffers.len() as u64;
@@ -1353,7 +1353,7 @@ fn body(
             drop(txn);
             return Err(e.into());
         }
-        let _ = txn.commit("opt.rebuffer nets");
+        let _ = txn.commit("rebuffer nets");
         *commits += 1;
     }
     // The summary.
@@ -1659,7 +1659,7 @@ fn record(ctx: &mut Cx<'_>, o: &RebufferOut) {
     for (name, v) in rows {
         ctx.env
             .events
-            .metric(None, &format!("opt.rebuffer.{name}"), v);
+            .metric(None, &format!("optimize.rebuffer.{name}"), v);
     }
     for (k, l) in o.levels.iter().enumerate() {
         let round = u32::try_from(k).unwrap_or(u32::MAX);
@@ -1672,7 +1672,7 @@ fn record(ctx: &mut Cx<'_>, o: &RebufferOut) {
         ] {
             ctx.env
                 .events
-                .metric(Some(round), &format!("opt.rebuffer.{name}"), v);
+                .metric(Some(round), &format!("optimize.rebuffer.{name}"), v);
         }
     }
 }

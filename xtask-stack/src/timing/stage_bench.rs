@@ -8,7 +8,7 @@
 //!   so the delay calculation and the wire trees are split;
 //! - the timer of `sc` on the same DEF (`correlate`, the Steiner wire, the effective
 //!   capacitance), and each caller's view of the same stage: `StageCalc` (the stage of the
-//!   repair and `opt.rebuffer`) and the one-stage tree of `sc_buffer::tree::evaluate`.
+//!   repair and `rebuffer`) and the one-stage tree of `sc_buffer::tree::evaluate`.
 //!
 //! Per net, edge and term (the driver delay and slew, the wire delay and slew at each sink,
 //! the slew at the driver input, the delay from the driver input to the most critical sink),

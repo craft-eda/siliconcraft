@@ -1,0 +1,4 @@
+subject = "feat(flow): the corpus flow runs the phase rebuffer of optimize"
+date = "2026-12-06"
+text = "The step list of the corpus flow changes one command and no step id. rebuffer_coarse and rebuffer_final run optimize with the phase rebuffer instead of opt.rebuffer. ibex.minimal sky130 to detailed route in the placed buffer order before and after: cells, HPWL, overflow and every key of the step outputs (the rebuffer figures, setup, hold, route, detailed, antenna) are equal, so no result changes. The event metrics of the rebuffer carry the prefix optimize.rebuffer instead of opt.rebuffer."
+stages = ["placement"]

@@ -1,4 +1,4 @@
-//! `opt.rebuffer` on small placed sky130 designs (needs `SC_SKY130_HD`): a weak driver with a far
+//! The phase `rebuffer` of `optimize` on small placed sky130 designs (needs `SC_SKY130_HD`): a weak driver with a far
 //! critical sink, the keep rule, the skips and their codes, the checks of the two transactions
 //! against wrong edits, the restore of the epoch after an error, and the same result at 1 and 8
 //! threads.
@@ -130,8 +130,17 @@ fn text(d: &Design) -> std::collections::BTreeMap<String, Vec<String>> {
     )
 }
 
+/// Runs the phase `rebuffer` of `optimize` alone and returns what the pass reports.
+fn call_rebuffer(reg: &sc_app::Registry, c: &mut Ctx) -> Result<Value, sc_api::diag::Diagnostic> {
+    let mut out = reg
+        .command("optimize")
+        .unwrap()
+        .run_json(c, json!({"phases": ["rebuffer"]}))?;
+    Ok(out["phases"][0]["rebuffer"].take())
+}
+
 fn rebuffer(reg: &sc_app::Registry, c: &mut Ctx, threads: usize) -> Value {
-    sc_kernel::run_at(threads, || call(reg, c, "opt.rebuffer", json!({})))
+    sc_kernel::run_at(threads, || call_rebuffer(reg, c))
         .unwrap()
         .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
 }
@@ -314,7 +323,7 @@ fn rebuffer_is_the_same_at_1_and_8_threads() {
     assert_eq!(runs[0], runs[1]);
 }
 
-/// One run of `opt.rebuffer`: its output, its `OPT` notes and the design. `stripped` runs on a
+/// One run of the phase `rebuffer`: its output, its `OPT` notes and the design. `stripped` runs on a
 /// design with netlist buffers (the strip and the build transaction), else on two chains of
 /// drivers with far sinks (the build transaction alone).
 fn rebuffer_run(self_check: bool, stripped: bool) -> (Value, Vec<(String, String)>, Vec<String>) {
@@ -369,7 +378,7 @@ fn a_driver_with_no_place_is_an_error_not_a_silent_skip() {
     .unwrap();
     let _ = t.commit("unplace the driver");
     let epoch = c.db.snapshot().epoch;
-    let e = sc_kernel::run_at(1, || call(&reg, &mut c, "opt.rebuffer", json!({})))
+    let e = sc_kernel::run_at(1, || call_rebuffer(&reg, &mut c))
         .unwrap()
         .unwrap_err();
     assert_eq!(e.code().as_str(), "TIM0401", "{}", e.message);
@@ -687,7 +696,7 @@ fn an_error_in_a_later_level_restores_the_epoch() {
     let e0 = c.db.snapshot().epoch;
     let e = sc_kernel::run_at(1, || {
         let _armed = sc_opt::hooks::arm(sc_opt::hooks::RebufferFault::FailAfterSecondLevel);
-        call(&reg, &mut c, "opt.rebuffer", json!({}))
+        call_rebuffer(&reg, &mut c)
     })
     .unwrap()
     .unwrap_err();
@@ -1081,7 +1090,7 @@ fn design_text(c: &Ctx) -> Vec<String> {
     text
 }
 
-/// `opt.rebuffer` leaves its timer in the partial mode (`bring_partial`, no end in production):
+/// The phase `rebuffer` leaves its timer in the partial mode (`bring_partial`, no end in production):
 /// the command after it, on the kept timer, gives what it gives on a timer built for it.
 #[test]
 fn a_repair_after_a_rebuffer_on_the_kept_timer_equals_one_on_a_new_timer() {

@@ -176,7 +176,11 @@ fn flow(dir: &Path) -> String {
             "place.global",
             &serde_json::json!({"init": "center"}),
         ),
-        step("rebuffer", "opt.rebuffer", &serde_json::json!({})),
+        step(
+            "rebuffer",
+            "optimize",
+            &serde_json::json!({"phases": ["rebuffer"]}),
+        ),
         step("repair", "opt.repair_design", &serde_json::json!({})),
     ] {
         text.push_str(&s);
@@ -254,7 +258,8 @@ fn a_resumed_two_step_repair_flow_equals_the_straight_one() {
     });
     // The rebuffer step made edits, so the timer the second step reads was synced over them.
     let edits = serde_json::from_str::<serde_json::Value>(&output(&straight, "rebuffer")).unwrap();
-    assert!(edits["buffers_in"].as_u64().unwrap() > 0, "{edits}");
+    let report = &edits["phases"][0]["rebuffer"];
+    assert!(report["buffers_in"].as_u64().unwrap() > 0, "{edits}");
     // The straight run reused the timer, the resumed run built one: the meter says so.
     assert_eq!(ss.metric("repair", "analysis.timing.reused"), Some(1.0));
     assert_eq!(rs.metric("repair", "analysis.timing.reused"), Some(0.0));

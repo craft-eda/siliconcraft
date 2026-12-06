@@ -352,8 +352,8 @@ impl Pass<NetlistSubject> for RemoveBuffers {
 /// timing-driven buffer tree for each, level by level.
 #[derive(Debug)]
 pub struct Rebuffer {
-    /// How a run names itself in its notes: `rebuffer` (the default) for `pass.run`, `opt.rebuffer`
-    /// for the command.
+    /// How a run names itself in its notes: `rebuffer` (the default) for `pass.run`, `optimize`
+    /// for its phase `rebuffer`.
     pub label: &'static str,
     /// What the last run did.
     pub out: Option<RebufferOut>,

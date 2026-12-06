@@ -604,7 +604,7 @@ fn exclusion(
 /// The buffers of `set` that a removal of every buffer takes out as members of a tree: those the
 /// removal planner ([`group_with`] under [`Scope::All`]) puts in a tree, by the same two rules, the
 /// per-buffer rule of [`Scope::All`] and the per-net rule of its exclusion. Ascending. `routed` is
-/// [`routed_nets`]. The caller of `opt.rebuffer` walks its trees by this set.
+/// [`routed_nets`]. The caller of `rebuffer` walks its trees by this set.
 #[must_use]
 pub fn tree_members(
     hier: &Hier<'_>,

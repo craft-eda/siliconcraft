@@ -1,4 +1,4 @@
-//! The plan of `opt.rebuffer` for one root: its old tree of buffers is judged, a new tree for the
+//! The plan of `rebuffer` for one root: its old tree of buffers is judged, a new tree for the
 //! best required time at the driver is built by the dynamic program, and a third one that gives
 //! some of that required time back for less buffer area. One of the three is kept.
 //!

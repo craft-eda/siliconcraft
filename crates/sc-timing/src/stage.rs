@@ -790,7 +790,7 @@ impl<'a> StageCalc<'a> {
     }
 
     /// This calculation with the ranking rule of [`sc_buffer::StageModel::stage_detail_on`]:
-    /// the stages on a shared wire (the dynamic program of `opt.rebuffer` ranks its solutions by
+    /// the stages on a shared wire (the dynamic program of `rebuffer` ranks its solutions by
     /// them) take the driver at the total load of the wire and the closed-form sink rule, not the
     /// effective capacitance and the waveform of the timer; the result is a ranking, and what is
     /// kept is judged by [`StageCalc::stage_detail`]. Without this call (the default) no stage

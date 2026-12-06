@@ -1,4 +1,4 @@
-//! The keep rule and the relaxation of `opt.rebuffer`, on hand numbers.
+//! The keep rule and the relaxation of `rebuffer`, on hand numbers.
 #![allow(
     clippy::unwrap_used,
     clippy::cast_possible_wrap,

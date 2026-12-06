@@ -318,12 +318,12 @@ const PLACED_TREE_STEPS: [(&str, &str); 4] = [
     ("trees_verilog", "io.write_verilog"),
 ];
 
-/// The steps the order `placed` has for the timing rebuffer (`opt.rebuffer`): the first after
+/// The steps the order `placed` has for the timing rebuffer (the phase `rebuffer` of `optimize`): the first after
 /// `trees_verilog` (the coarse placement, before the second global placement), the second after
 /// `repair` and before `timing_gp`. Both read the timer ([`TIMED_STEPS`]).
 const REBUFFER_STEPS: [(&str, &str); 2] = [
-    ("rebuffer_coarse", "opt.rebuffer"),
-    ("rebuffer_final", "opt.rebuffer"),
+    ("rebuffer_coarse", "optimize"),
+    ("rebuffer_final", "optimize"),
 ];
 
 /// The step knobs of `drc_coarse`, besides the timer knobs: rules only, no recovery.
@@ -422,8 +422,8 @@ fn command_of_step(step: &str) -> &'static str {
     }
 }
 
-/// The steps that run the phase `trees` or `unbuffer` of `optimize`.
-const OPTIMIZE_PHASE_STEPS: [&str; 2] = ["unbuffer", "trees"];
+/// The steps that run the phase `trees`, `unbuffer` or `rebuffer` of `optimize`.
+const OPTIMIZE_PHASE_STEPS: [&str; 4] = ["unbuffer", "trees", "rebuffer_coarse", "rebuffer_final"];
 
 /// The steps that run the phase `setup` of `optimize`.
 const SETUP_STEPS: [&str; 3] = ["timing_gp", "timing_legal", "timing_cts"];
@@ -2401,6 +2401,9 @@ fn back_steps_with(
             }
             "optimize" if path == "unbuffer" => {
                 serde_json::json!({"phases": ["unbuffer"], "unbuffer_scope": "all"})
+            }
+            "optimize" if path == "rebuffer_coarse" || path == "rebuffer_final" => {
+                serde_json::json!({"phases": ["rebuffer"]})
             }
             // The setup repair of a flow stage: only the phase `setup`, the design rules have
             // their own steps.
@@ -8549,7 +8552,8 @@ mod tests {
                 .iter()
                 .find(|s| s["path"].as_str() == Some(n))
                 .unwrap_or_else(|| panic!("{n}: {text}"));
-            assert_eq!(s["command"].as_str(), Some("opt.rebuffer"));
+            assert_eq!(s["command"].as_str(), Some("optimize"));
+            assert_eq!(s["params"]["phases"][0].as_str(), Some("rebuffer"));
             assert_eq!(s["knobs"]["timing.wire"].as_str(), Some("steiner"));
         }
     }
@@ -8562,6 +8566,8 @@ mod tests {
             "timing_cts",
             "trees",
             "unbuffer",
+            "rebuffer_coarse",
+            "rebuffer_final",
         ] {
             assert_eq!(command_of_step(step), "optimize", "{step}");
         }

@@ -172,7 +172,7 @@ const DRIVER: DriverIn = DriverIn {
     max_fanout: f64::INFINITY,
 };
 
-/// The tree of stages of a solution, as `opt.rebuffer` lowers it.
+/// The tree of stages of a solution, as `rebuffer` lowers it.
 fn tree_of(sol: &Solution, terms: &[Term], bufs: &[BufferCell], entry: Point) -> StageTree {
     let mut root_sinks = Vec::new();
     let mut stages: Vec<BufStage> = Vec::new();

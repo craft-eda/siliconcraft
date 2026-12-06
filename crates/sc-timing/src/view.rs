@@ -478,7 +478,7 @@ impl sc_kernel::Analysis for Timing {
     /// A gain value is served and synced inside the step that built it and built again after
     /// it (`cross_step`): its notes are those of the env of the step that made it. A placed value is served as it is when it was given back at the epoch of the
     /// database, last read at the committed placement, and is not in the partial mode of
-    /// `opt.rebuffer`, which leaves part of the forward frontier pending.
+    /// `rebuffer`, which leaves part of the forward frontier pending.
     fn current(&self, snap: &Snapshot) -> bool {
         match &self.state {
             State::Empty => self.epoch == snap.epoch,
