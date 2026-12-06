@@ -434,7 +434,7 @@ impl Command<Ctx> for OptimizeCmd {
             `recovery` has no pass yet, so no preset names it; when `phases` names it, the command says so with `OPT0131` and goes on with the other phases. The output has one entry per phase, with the figures of the pass that ran. Each phase opens its own phase of the live view (`unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`, `hold`), with the `repair` phase of its pass inside the phases that have one. A failed or cancelled run takes back the commits of every phase, so the design is as it was before the command.",
         )
         .with_examples(EXAMPLES)
-        .with_see_also(&["opt.buffer", "place.legalize", "timing.report"])
+        .with_see_also(&["place.legalize", "timing.report"])
         .with_analyses(&["timing"])
         .with_diagnostics(&[
             "OPT0003", "OPT0004", "OPT0025", "OPT0026", "OPT0027", "OPT0044", "OPT0090",
