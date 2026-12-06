@@ -78,10 +78,6 @@ use crate::word::WordSubject;
 /// The ops of one chunk that the pass reads together.
 pub const CHUNK: usize = 1 << 10;
 
-/// The widest plain root that the golden side takes (the proof of a counter tree reads sums of
-/// at most this many bits).
-pub const GOLDEN_PLAIN_LIMIT: u32 = 127;
-
 /// A test-only fault of the pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CsaFault {
@@ -161,8 +157,6 @@ pub struct CsaCfg {
     /// Roots that stay as they are (the exclusion set of the golden side: the roots that could
     /// not be proved).
     pub exclude: BTreeSet<OpId>,
-    /// A root without a product wider than this is not rewritten (the golden side).
-    pub plain_limit: Option<u32>,
 }
 
 impl Default for CsaCfg {
@@ -172,7 +166,6 @@ impl Default for CsaCfg {
             exact: true,
             fault: None,
             exclude: BTreeSet::new(),
-            plain_limit: None,
         }
     }
 }
@@ -182,7 +175,8 @@ impl Default for CsaCfg {
 pub struct CsaEvidence {
     /// The roots it rewrote, in module order and then op order.
     pub roots: Vec<OpId>,
-    /// The roots without a product that `plain_limit` kept out.
+    /// The roots wider than the proof walk reads (`prove::walk_reads`), plain or with a product,
+    /// that were left as the ops they are.
     pub wide: u64,
     /// The ops it killed.
     pub killed: u64,
@@ -844,14 +838,12 @@ impl Walk<'_> {
         if terms.len() < 3 && !product {
             return None;
         }
-        if !product && cfg.plain_limit.is_some_and(|l| w > l) {
-            *wide += 1;
-            return None;
-        }
-        // The walk of the golden side reads roots up to `MAX_WALK_WIDTH` bits and never merges a
-        // product root it cannot prove, so neither side rewrites one (else the netlist would hold
-        // a multiplier in one counter tree where the golden side holds a separate multiplier).
-        if product && w > crate::lower::prove::MAX_WALK_WIDTH {
+        // The one rule of width, the same on the netlist side and the golden side (both run this
+        // function): a root is rewritten only when the proofs of the golden side read it
+        // (`prove_root` and `prove_tree` ask the same `walk_reads`). Else one side would hold a
+        // counter tree where the other holds the ops (a multiplier in one tree against a
+        // separate multiplier).
+        if !crate::lower::prove::walk_reads(w) {
             *wide += 1;
             return None;
         }

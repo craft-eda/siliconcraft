@@ -778,11 +778,10 @@ mod prove {
         }
     }
 
-    /// The Word IR as the golden side lowers it: merged, plain roots of at most 127 bits.
+    /// The Word IR as the golden side lowers it: merged, as the netlist side merges it (one width rule for both sides).
     fn golden_word(ir: &WordIr, exclude: &[OpId]) -> WordIr {
         let cfg = sc_synth::CsaCfg {
             exclude: exclude.iter().copied().collect(),
-            plain_limit: Some(127),
             ..sc_synth::CsaCfg::default()
         };
         sc_synth::csa_merge(ir, &cfg).unwrap().0
@@ -952,16 +951,19 @@ mod prove {
     }
 
     #[test]
-    fn a_tree_of_128_bits_is_not_planned_and_a_tree_with_a_product_is_out_of_scope() {
-        let (ir, ..) = build_ir(&[128; 3], &abc);
+    fn a_tree_of_257_bits_is_not_planned_and_a_tree_with_a_product_is_out_of_scope() {
+        let (ir, ..) = build_ir(&[257; 3], &abc);
         assert!(logged(&ir).tree_log.is_empty());
+        // 128 and 200 bits are planned and proved: one width rule for plain and product roots.
+        all_proved("128 bits", &build_ir(&[128; 3], &abc).0);
+        all_proved("200 bits", &build_ir(&[200; 3], &abc).0);
         // The proof itself still refuses a log of that width.
         let (ir8, l8) = one();
         let mut t = l8.tree_log[0].clone();
-        t.width = 128;
+        t.width = 257;
         let v = judged(&ir8, &l8, &t);
         assert!(
-            matches!(&v, Verdict::Unproved(m) if m.contains("128 is not in 1 to 127")),
+            matches!(&v, Verdict::Unproved(m) if m.contains("257 is not in 1 to 256")),
             "{v:?}"
         );
         let (ir, ..) = build_ir(&[8; 3], &|ir, m, i| {
@@ -1144,11 +1146,35 @@ mod prove {
         assert_eq!(ok.notes.len(), 0);
     }
 
-    /// A sum wider than 127 bits is never planned as a tree on the golden side: no second
-    /// lowering, no note, and the Bit IR is the chained adders.
+    /// A plain sum of 150 bits is one tree on the golden side as on the netlist side: proved,
+    /// not excluded, and not the chained adders.
     #[test]
-    fn a_sum_wider_than_127_bits_is_not_a_golden_tree() {
-        let (ir, ..) = build_ir(&[128; 3], &abc);
+    fn a_plain_sum_of_150_bits_is_a_proved_tree_on_the_golden_side() {
+        let (ir, ..) = build_ir(&[150; 3], &abc);
+        let g = golden_of(&ir, TreeProof::default());
+        assert_eq!(g.notes.len(), 0, "{:?}", g.notes);
+        assert_eq!(
+            (g.trees.proved, g.trees.macc_excluded),
+            (1, 0),
+            "{:?}",
+            g.trees
+        );
+        assert_ne!(g.bit.node_count(), chained_nodes(&ir));
+        let (m, roots) = {
+            let (m, ev) = sc_synth::csa_merge(&ir, &sc_synth::CsaCfg::default()).unwrap();
+            (m, ev.roots)
+        };
+        assert_eq!(roots.len(), 1, "the netlist side merges it too");
+        drop(m);
+    }
+
+    /// A sum wider than the proof walk (256 bits) is never planned as a tree, on either side: no
+    /// second lowering, no note, and the Bit IR is the chained adders.
+    #[test]
+    fn a_sum_wider_than_256_bits_is_not_a_tree_on_either_side() {
+        let (ir, ..) = build_ir(&[257; 3], &abc);
+        let (_, ev) = sc_synth::csa_merge(&ir, &sc_synth::CsaCfg::default()).unwrap();
+        assert_eq!(ev.roots, Vec::<OpId>::new());
         let g = golden_of(&ir, TreeProof::default());
         assert_eq!(g.notes.len(), 0, "{:?}", g.notes);
         assert_eq!(
@@ -1621,6 +1647,105 @@ mod golden_csa {
         assert_eq!(g.trees.macc_proved_walk, 1);
         assert_eq!(g.trees.macc_excluded, 0, "{:?}", g.notes);
         assert!(g.notes.is_empty(), "{:?}", g.notes);
+    }
+
+    /// `(a << 140) + (b << 130) + c` at 150 bits: the coefficients live above bit 64, so a
+    /// walk that drops a carry, a word of the sum or a cross-word shift cannot prove it, and one
+    /// that compares only the low word cannot refuse a term moved by one bit.
+    fn high_coefficients() -> WordIr {
+        let f: Build<'_> = &|ir, m, i| {
+            let x = shl_const(ir, m, i[0], 150, 140);
+            let y = shl_const(ir, m, i[1], 150, 130);
+            let s = nary(ir, m, OpKind::Add, &[x, y]);
+            nary(ir, m, OpKind::Add, &[s, i[2]])
+        };
+        build_ir(&[150; 3], f).0
+    }
+
+    #[test]
+    fn a_coefficient_that_differs_only_above_bit_64_is_proved_and_refused_exactly() {
+        let ir = high_coefficients();
+        let (m, roots) = merged_with(&ir, None);
+        assert_eq!(roots.len(), 1);
+        let p = prove_macc(&ir, &m, &roots);
+        assert_eq!((p.walked, p.unproved.len()), (1, 0), "{p:?}");
+        // The same terms with one shift moved by a bit (2^140 against 2^141, equal in the low
+        // 140 bits) are another sum.
+        for moved in [0, 1] {
+            let mut other = m.clone();
+            let mut terms = other.macc_terms(roots[0]);
+            let k = terms.iter().position(|t| t.shift >= 130).unwrap();
+            let k = if moved == 0 {
+                k
+            } else {
+                terms.iter().rposition(|t| t.shift >= 130).unwrap()
+            };
+            terms[k].shift += 1;
+            other
+                .rewrite_op(
+                    roots[0],
+                    OpSpec::Macc {
+                        terms: &terms,
+                        width: 150,
+                    },
+                )
+                .unwrap();
+            let p = prove_macc(&ir, &other, &roots);
+            assert_eq!((p.walked, p.unproved.len()), (0, 1), "{moved}: {p:?}");
+        }
+    }
+
+    /// The coefficients of the walk that cross a 64-bit word: `x << 63` twice against one term
+    /// of shift 64 (the carry of the sum of the two coefficients), and a chain `(x << 63) << 1`
+    /// against one term of shift 64 (the shift of a coefficient into the next word). The terms
+    /// are written by hand, so the two sides of the proof compute the coefficient in different
+    /// ways and the proof holds only if the carry and the shift across words are exact.
+    #[test]
+    fn coefficients_that_cross_a_word_are_exact_in_the_walk() {
+        use sc_word::{Ext, MaccTerm};
+        let term = |a: ValueId, shift: u32| MaccTerm {
+            sub: false,
+            a,
+            b: None,
+            ext: Ext::None,
+            shift,
+        };
+        let cases: [(&str, Build<'_>); 2] = [
+            ("carry", &|ir, m, i| {
+                let a = shl_const(ir, m, i[0], 150, 63);
+                let b = shl_const(ir, m, i[0], 150, 63);
+                let s = nary(ir, m, OpKind::Add, &[i[1], a]);
+                nary(ir, m, OpKind::Add, &[s, b])
+            }),
+            ("shift", &|ir, m, i| {
+                let a = shl_const(ir, m, i[0], 150, 63);
+                let b = shl_const(ir, m, a, 150, 1);
+                let s = nary(ir, m, OpKind::Add, &[i[1], i[2]]);
+                nary(ir, m, OpKind::Add, &[s, b])
+            }),
+        ];
+        for (name, f) in cases {
+            let (ir, ins, _) = build_ir(&[150; 3], f);
+            let (m, roots) = merged_with(&ir, None);
+            assert_eq!(roots.len(), 1, "{name}");
+            let mut other = m.clone();
+            let terms = if name == "carry" {
+                vec![term(ins[1], 0), term(ins[0], 64)]
+            } else {
+                vec![term(ins[1], 0), term(ins[2], 0), term(ins[0], 64)]
+            };
+            other
+                .rewrite_op(
+                    roots[0],
+                    OpSpec::Macc {
+                        terms: &terms,
+                        width: 150,
+                    },
+                )
+                .unwrap();
+            let p = prove_macc(&ir, &other, &roots);
+            assert_eq!((p.walked, p.unproved.len()), (1, 0), "{name}: {p:?}");
+        }
     }
 
     /// A wrong term is still not proved at that width: the comparison of the wide

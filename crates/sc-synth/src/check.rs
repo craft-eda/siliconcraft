@@ -454,7 +454,6 @@ fn lower_proved(
     loop {
         let cfg = crate::csa_merge::CsaCfg {
             exclude: exclude.clone(),
-            plain_limit: Some(crate::csa_merge::GOLDEN_PLAIN_LIMIT),
             fault: opts.csa_fault,
             off: !opts.csa_trees,
             exact: opts.csa_exact,
