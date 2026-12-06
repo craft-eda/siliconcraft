@@ -192,6 +192,8 @@ pub struct PhaseWork {
     pub rounds: u64,
     /// The nodes the searches took from their queues, retried routes included.
     pub pops: u64,
+    /// The part of `pops` taken by the searches of their estimates.
+    pub estimate_pops: u64,
     /// The sum over the barriers of the work of the longest chain of a unit.
     pub span: u64,
     /// The sum over the barriers of the larger of the largest unit and the work over 8 lanes.
@@ -1227,6 +1229,7 @@ impl PatternRouter {
                 )
             };
             out.stats.pops += s.pops;
+            out.stats.estimate_pops += s.estimate_pops;
             out.stats.saturated += s.saturated;
             out.net_pops.push((r.net, s.pops));
             if searched_here {
@@ -1664,9 +1667,11 @@ impl PatternRouter {
                         vias = vias.saturating_sub(o.vias_old) + o.vias_new;
                         pops += o.stats.pops;
                         work_of.pops += o.stats.pops;
+                        work_of.estimate_pops += o.stats.estimate_pops;
                         work_of.retried += o.retried;
                         work_of.wasted += o.wasted;
                         maze.pops += o.stats.pops;
+                        maze.estimate_pops += o.stats.estimate_pops;
                         maze.saturated += o.stats.saturated;
                     }
                     {

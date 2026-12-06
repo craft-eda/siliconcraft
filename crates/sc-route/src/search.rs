@@ -5,8 +5,10 @@
 //!
 //! A [`SearchGraph`] gives the nodes as a dense index, the edges of a node, a heuristic and the
 //! nodes where a search may stop; [`SearchWork`] holds the working memory and runs one search
-//! from any number of start nodes to the first stop it can prove least-cost. No graph is built
-//! here and no node is named: what a node means belongs to the graph.
+//! from any number of start nodes to the first stop it can prove least-cost, or a search that
+//! grows on demand and answers the least cost of the nodes asked for ([`SearchWork::begin`],
+//! [`SearchWork::settle`]). No graph is built here and no node is named: what a node means
+//! belongs to the graph.
 //!
 //! **Queue.** A ring of buckets over the keys from the current one, the size the graph names, at
 //! most [`RING_MAX`] by [`ring_for`], plus a heap for the keys beyond the ring, so the order stays
@@ -225,42 +227,31 @@ impl SearchWork {
 
     /// A search over `graph` with the start nodes `sources` (node and start cost), then the
     /// path from the returned node back with [`SearchWork::parent`].
-    #[inline(never)]
-    #[allow(
-        clippy::many_single_char_names,
-        reason = "the names of the paper: cost g, edge cost c, heuristic h, nodes e and u"
-    )]
     pub fn run<G: SearchGraph>(
         &mut self,
         graph: &G,
         sources: impl IntoIterator<Item = (u32, u64)>,
     ) -> Option<Found> {
-        let n = graph.nodes();
-        if self.recs.len() < n {
-            self.recs.resize(n, FRESH);
-        }
-        if self.epoch == EPOCH_MAX {
-            self.recs.iter_mut().for_each(|r| r.epoch = 0);
-            self.epoch = 0;
-        }
-        self.epoch += 1;
-        let epoch = self.epoch;
-        let closed = epoch | CLOSED;
-        self.queue.reset(graph.ring());
-        let mut pushes = 0u64;
-        for (v, c) in sources {
-            let r = &mut self.recs[v as usize];
-            if r.epoch == epoch && r.g <= c {
-                continue;
-            }
-            *r = Rec {
-                g: c,
-                parent: NONE,
-                epoch,
-            };
-            self.queue.push(c + graph.heuristic(v), v);
-            pushes += 1;
-        }
+        self.run_within(graph, sources, u64::MAX).flatten()
+    }
+
+    /// [`SearchWork::run`] that gives up after `limit` nodes taken from the queue: `None` when
+    /// it gave up, else what the search found.
+    #[inline(never)]
+    #[allow(
+        clippy::many_single_char_names,
+        clippy::option_option,
+        reason = "the names of the paper: cost g, edge cost c, heuristic h, nodes e and u; \
+                  given up and found nothing are two answers"
+    )]
+    pub fn run_within<G: SearchGraph>(
+        &mut self,
+        graph: &G,
+        sources: impl IntoIterator<Item = (u32, u64)>,
+        limit: u64,
+    ) -> Option<Option<Found>> {
+        let mut pushes = self.start(graph, sources);
+        let closed = self.epoch | CLOSED;
         let mut pops = 0u64;
         let mut found = None;
         while let Some((_, e)) = self.queue.pop() {
@@ -281,6 +272,11 @@ impl SearchWork {
             if r.epoch == closed {
                 continue;
             }
+            if pops == limit {
+                self.pops += pops;
+                self.pushes += pushes;
+                return None;
+            }
             r.epoch = closed;
             pops += 1;
             let g = r.g;
@@ -289,37 +285,127 @@ impl SearchWork {
                 self.queue.push(g + s, e | STOP);
                 pushes += 1;
             }
-            let (recs, queue) = (&mut self.recs, &mut self.queue);
-            graph.edges(e, &back[..nback], |u, c, h| {
-                debug_assert_eq!(h, graph.heuristic(u), "the heuristic handed with an edge");
-                // Consistent: `h(e) <= c + h(u)` on every edge.
-                debug_assert!(
-                    graph.heuristic(e) <= c.saturating_add(h),
-                    "the heuristic is not consistent on an edge: {} > {c} + {h}",
-                    graph.heuristic(e)
-                );
-                let r = &mut recs[u as usize];
-                if r.epoch == closed {
-                    return;
-                }
-                let ng = g + c;
-                let fresh = r.epoch != epoch || ng < r.g;
-                if fresh || (ng == r.g && e < r.parent) {
-                    *r = Rec {
-                        g: ng,
-                        parent: e,
-                        epoch,
-                    };
-                    if fresh {
-                        pushes += 1;
-                        queue.push(ng + h, u);
-                    }
-                }
-            });
+            pushes += self.expand(graph, e, g, &back[..nback]);
         }
         self.pops += pops;
         self.pushes += pushes;
-        found
+        Some(found)
+    }
+
+    /// Starts a search over `graph` from `sources` that grows on demand: nothing is taken from
+    /// the queue until [`SearchWork::settle`] asks for a node, and the graph's stops are not
+    /// looked at. With a consistent heuristic a node is final when it is taken from the queue,
+    /// whatever the heuristic aims at, so a search backward from the stops of another search
+    /// that aims at its start nodes gives that search the exact cost to go of each node it asks
+    /// for, and grows only as far as it asks (the reverse resumable A* of D. Silver,
+    /// "Cooperative Pathfinding", AIIDE 2005).
+    pub fn begin<G: SearchGraph>(
+        &mut self,
+        graph: &G,
+        sources: impl IntoIterator<Item = (u32, u64)>,
+    ) {
+        let pushes = self.start(graph, sources);
+        self.pushes += pushes;
+    }
+
+    /// The least cost from the sources of [`SearchWork::begin`] to `v`, growing that search until
+    /// `v` is taken from the queue; `None` when the queue empties first (no path). `graph` is the
+    /// graph of `begin`: the search is a pure function of it and the sources, whatever the order
+    /// of the calls.
+    pub fn settle<G: SearchGraph>(&mut self, graph: &G, v: u32) -> Option<u64> {
+        let closed = self.epoch | CLOSED;
+        loop {
+            let r = self.recs[v as usize];
+            if r.epoch == closed {
+                return Some(r.g);
+            }
+            let (_, e) = self.queue.pop()?;
+            let r = &mut self.recs[e as usize];
+            if r.epoch == closed {
+                continue;
+            }
+            r.epoch = closed;
+            let g = r.g;
+            self.pops += 1;
+            let (back, nback) = self.ancestors(graph, e);
+            let pushes = self.expand(graph, e, g, &back[..nback]);
+            self.pushes += pushes;
+        }
+    }
+
+    /// Makes the records ready for a search of `graph` and puts `sources` in the queue; the
+    /// pushes.
+    fn start<G: SearchGraph>(
+        &mut self,
+        graph: &G,
+        sources: impl IntoIterator<Item = (u32, u64)>,
+    ) -> u64 {
+        let n = graph.nodes();
+        if self.recs.len() < n {
+            self.recs.resize(n, FRESH);
+        }
+        if self.epoch == EPOCH_MAX {
+            self.recs.iter_mut().for_each(|r| r.epoch = 0);
+            self.epoch = 0;
+        }
+        self.epoch += 1;
+        let epoch = self.epoch;
+        self.queue.reset(graph.ring());
+        let mut pushes = 0u64;
+        for (v, c) in sources {
+            let r = &mut self.recs[v as usize];
+            if r.epoch == epoch && r.g <= c {
+                continue;
+            }
+            *r = Rec {
+                g: c,
+                parent: NONE,
+                epoch,
+            };
+            self.queue.push(c + graph.heuristic(v), v);
+            pushes += 1;
+        }
+        pushes
+    }
+
+    /// Relaxes the edges of `e`, just closed at cost `g`; the pushes.
+    #[inline]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the names of the paper: cost g, edge cost c, heuristic h, nodes e and u"
+    )]
+    fn expand<G: SearchGraph>(&mut self, graph: &G, e: u32, g: u64, back: &[u32]) -> u64 {
+        let epoch = self.epoch;
+        let closed = epoch | CLOSED;
+        let mut pushes = 0;
+        let (recs, queue) = (&mut self.recs, &mut self.queue);
+        graph.edges(e, back, |u, c, h| {
+            debug_assert_eq!(h, graph.heuristic(u), "the heuristic handed with an edge");
+            // Consistent: `h(e) <= c + h(u)` on every edge.
+            debug_assert!(
+                graph.heuristic(e) <= c.saturating_add(h),
+                "the heuristic is not consistent on an edge: {} > {c} + {h}",
+                graph.heuristic(e)
+            );
+            let r = &mut recs[u as usize];
+            if r.epoch == closed {
+                return;
+            }
+            let ng = g + c;
+            let fresh = r.epoch != epoch || ng < r.g;
+            if fresh || (ng == r.g && e < r.parent) {
+                *r = Rec {
+                    g: ng,
+                    parent: e,
+                    epoch,
+                };
+                if fresh {
+                    pushes += 1;
+                    queue.push(ng + h, u);
+                }
+            }
+        });
+        pushes
     }
 
     /// The ancestors of `v` on the best path found to it that `graph` reads, nearest first, and
@@ -496,6 +582,63 @@ mod tests {
                 .min()
                 .expect("a start");
             assert_eq!(cost + start, f.cost, "case {case}");
+        }
+    }
+
+    #[test]
+    fn a_search_within_a_limit_gives_up_at_it_and_finds_what_a_full_search_finds_below_it() {
+        // A chain of 10 nodes, stop at the end: 10 nodes are taken from the queue.
+        let g = List {
+            adj: (0..10)
+                .map(|v| if v < 9 { vec![(v + 1, 1)] } else { vec![] })
+                .collect(),
+            stops: vec![(9, 0)],
+            h: vec![0; 10],
+        };
+        let mut w = SearchWork::default();
+        assert_eq!(w.run_within(&g, [(0, 0)], 9), None);
+        assert_eq!(w.pops, 9);
+        let full = Some(Found { node: 9, cost: 9 });
+        assert_eq!(w.run_within(&g, [(0, 0)], 10), Some(full));
+        assert_eq!(w.run(&g, [(0, 0)]), full);
+    }
+
+    #[test]
+    fn a_search_grown_on_demand_settles_each_node_at_its_least_cost_in_any_order() {
+        let mut r = stream(13);
+        let mut w = SearchWork::default();
+        for case in 0..200 {
+            let n = usize::try_from(r(150)).unwrap() + 2;
+            let adj = random_adj(&mut r, n, if case % 2 == 0 { 64 } else { 100_000 });
+            let src: Vec<(u32, u64)> = (0..=r(3))
+                .map(|_| (u32::try_from(r(n as u64)).unwrap(), r(5)))
+                .collect();
+            let exact = bellman_ford(&adj, &src);
+            // A consistent heuristic: none, or the true distance to a node, with the largest
+            // finite one for the nodes that cannot reach it (their successors cannot either).
+            let aim = u32::try_from(r(n as u64)).unwrap();
+            let to_aim = bellman_ford(&reversed(&adj), &[(aim, 0)]);
+            let far = to_aim.iter().filter(|&&d| d != u64::MAX).max().copied();
+            let h: Vec<u64> = to_aim
+                .iter()
+                .map(|&d| match (case % 2, d) {
+                    (0, _) => 0,
+                    (_, u64::MAX) => far.unwrap_or(0),
+                    _ => d,
+                })
+                .collect();
+            let g = List {
+                adj,
+                stops: Vec::new(),
+                h,
+            };
+            w.begin(&g, src.iter().copied());
+            // The nodes asked for in a random order, some twice.
+            for _ in 0..2 * n {
+                let v = u32::try_from(r(n as u64)).unwrap();
+                let want = (exact[v as usize] != u64::MAX).then_some(exact[v as usize]);
+                assert_eq!(w.settle(&g, v), want, "case {case}, node {v}");
+            }
         }
     }
 

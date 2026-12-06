@@ -31,24 +31,32 @@
 //!
 //! **Heuristic.** The distance to the aimed pin `GCell`, as the sum of the cheapest step costs
 //! along each axis from prefix sums over the `GCell` centres ([`MazeUnits`]), never a constant
-//! pitch. Every step costs at least its cheapest form, so the heuristic is admissible and
-//! consistent and a two-pin search returns a least-cost path (tested against Dijkstra).
+//! pitch. A search that takes more nodes than its area has `GCell`s gives up and runs again with
+//! the larger of that distance and the least cost to the `GCell` of any stop on the plane of
+//! the area (`Plane`: one node per `GCell`, each edge the cheapest wire step between the two
+//! `GCell`s on any layer, vias free), from a search backward from the stops that grows only as
+//! far as the search asks ([`SearchWork::settle`]); it counts the overflowed edges a path must
+//! cross, which the distance prices as free, so the search does not flood the plateau of free
+//! steps below their price. Both are consistent, so the larger is; a two-pin search returns a
+//! least-cost path (tested against Dijkstra), and a search of many stops ends at the stop of
+//! least cost plus the larger of its stack and its distance to the aim, with either estimate.
+//! The backward search reads multipliers as the search does, and records them as read.
 //!
 //! **Ties.** Among equal costs a node keeps the parent with the smaller node index; the queue
 //! pops the last pushed node of a bucket first. The route is a pure function of the net, the
 //! box and the costs.
 //!
-//! **Memory.** Per node of the box 24 bytes (20 in the search, tree mark) plus 8 per `GCell` of the
-//! box for the pin marks, kept per task and reused by epoch counters, never cleared; the ring of
-//! the queue (at most 4096 buckets, a reset clears only the buckets it used) and the queue entries
-//! of the search.
+//! **Memory.** Per node of the box 24 bytes (20 in the search, tree mark) plus 28 per `GCell` of
+//! the box for the pin marks (8) and the backward search of the estimate (20), kept per task
+//! and reused by epoch counters, never cleared; the rings of the queues (at most 4096 buckets,
+//! a reset clears only the buckets it used) and the queue entries of the searches.
 
 #![allow(
     clippy::many_single_char_names,
     reason = "the notation of the search: nodes, layers, costs and the work"
 )]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -175,6 +183,8 @@ pub struct MazeUnits {
     below: [Vec<i64>; 2],
     above: [Vec<i64>; 2],
     max_unit: u32,
+    /// The horizontal layers, then the vertical ones.
+    axis_layers: [Vec<usize>; 2],
     /// The multiplier of every tile and layer under the demand now, when the units were made
     /// with [`MazeUnits::with_cache`].
     cache: Option<Arc<UnitCache>>,
@@ -186,11 +196,28 @@ const CACHE_GRAIN: usize = 1 << 14;
 /// The multiplier of each tile and layer, as `DpCtx::unit` gives it for the demand and history
 /// of the iteration: a search reads a multiplier several times per node it takes from the
 /// queue, and the demand changes only where a route is taken out or added, so the value is
-/// kept and made again there ([`MazeUnits::refresh`]). 4 bytes per tile and layer.
+/// kept and made again there ([`MazeUnits::refresh`]). With it the least multiplier of each tile
+/// over the horizontal layers and over the vertical layers, which the estimate reads for a step
+/// on the plane ([`Plane`]). 4 bytes per tile and layer and 8 per tile.
 #[derive(Debug)]
 struct UnitCache {
     tiles: usize,
     v: Vec<AtomicU32>,
+    /// Per tile the least of `v` over the horizontal layers, then per tile over the vertical
+    /// ones.
+    least: Vec<AtomicU32>,
+}
+
+impl UnitCache {
+    /// Makes the least multiplier of tile `t` over the layers `layers` (of axis `a`) again.
+    fn refresh_least(&self, a: usize, layers: &[usize], t: usize) {
+        let m = layers
+            .iter()
+            .map(|&l| self.v[l * self.tiles + t].load(Ordering::Relaxed))
+            .min()
+            .unwrap_or(u32::MAX);
+        self.least[a * self.tiles + t].store(m, Ordering::Relaxed);
+    }
 }
 
 /// The aim of the shift: an empty `GCell` step costs about this much.
@@ -200,6 +227,10 @@ const STEP_UNITS: u64 = 16;
 /// connected last; above it, at the first unconnected pin in column, row order (the cost of the
 /// choice is the square of the pins).
 const NEAREST_MAX: usize = 1024;
+
+/// A search with the distance to the aim alone gives up after this many times the nodes of a
+/// straight path to the aim on every layer, and runs again with the estimate of the plane.
+const PATH_BUDGET: usize = 4;
 
 /// The tree nodes that start a search are those whose heuristic is within this many cheapest
 /// steps of the least one.
@@ -269,6 +300,11 @@ impl MazeUnits {
             below,
             above,
             max_unit: cost.max_unit(),
+            axis_layers: [true, false].map(|hz| {
+                (0..grid.layers())
+                    .filter(|&l| grid.horizontal(l) == hz)
+                    .collect()
+            }),
             cache: None,
         }
     }
@@ -296,7 +332,21 @@ impl MazeUnits {
         for p in parts {
             v.extend(p.into_iter().map(AtomicU32::new));
         }
-        self.cache = Some(Arc::new(UnitCache { tiles: nt, v }));
+        let cache = UnitCache {
+            tiles: nt,
+            v,
+            least: (0..2 * nt).map(|_| AtomicU32::new(0)).collect(),
+        };
+        let blocks: Vec<usize> = (0..nt.div_ceil(CACHE_GRAIN)).collect();
+        try_map(&blocks, |_, &b| {
+            for t in b * CACHE_GRAIN..((b + 1) * CACHE_GRAIN).min(nt) {
+                for a in 0..2 {
+                    cache.refresh_least(a, &self.axis_layers[a], t);
+                }
+            }
+            Ok(())
+        })?;
+        self.cache = Some(Arc::new(cache));
         Ok(self)
     }
 
@@ -306,6 +356,8 @@ impl MazeUnits {
     pub fn refresh(&self, ctx: &DpCtx<'_>, l: usize, t: usize) {
         if let Some(c) = &self.cache {
             c.v[l * c.tiles + t].store(ctx.unit(l, t), Ordering::Relaxed);
+            let a = usize::from(!ctx.grid.horizontal(l));
+            c.refresh_least(a, &self.axis_layers[a], t);
         }
     }
 
@@ -354,8 +406,10 @@ impl MazeUnits {
 /// What one maze route cost.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MazeStats {
-    /// Nodes taken from the queue.
+    /// Nodes taken from the queues: of the searches and of the estimates they read.
     pub pops: u64,
+    /// The part of `pops` taken by the estimates (the searches backward on the plane).
+    pub estimate_pops: u64,
     /// Wire steps whose multiplier was held at the cost model's largest.
     pub saturated: u64,
 }
@@ -367,6 +421,10 @@ const NONE: u32 = u32::MAX;
 #[derive(Debug, Default)]
 pub struct MazeWork {
     search: SearchWork,
+    /// The search backward from the stops over the plane of a search area: the estimate.
+    plane: SearchWork,
+    /// The start cells of that search, as plane indexes.
+    plane_src: Vec<u32>,
     tree: Vec<u32>,
     /// Per `GCell` of the box: the epoch at which it is an unconnected pin, and its pin.
     target: Vec<u32>,
@@ -591,6 +649,10 @@ impl MazeWork {
     }
 }
 
+/// A step between neighbouring `GCell`s of a box: the column and row it reaches, those of the
+/// `GCell` that holds the edge it crosses, and its length.
+type Step = ((usize, usize), (usize, usize), u64);
+
 /// The nodes of a box as a graph of one search: `layer * cells + row * columns + column`.
 struct BoxGraph<'a> {
     ctx: &'a DpCtx<'a>,
@@ -602,6 +664,8 @@ struct BoxGraph<'a> {
     /// The area of this search in columns and rows of the box: low x, low y, high x, high y.
     lim: (usize, usize, usize, usize),
     aim: MazeBox,
+    /// The box of the start nodes, which the search backward on the plane aims at.
+    from: MazeBox,
     /// Per `GCell` of the box the epoch at which it is an unconnected pin.
     target: &'a [u32],
     epoch: u32,
@@ -616,6 +680,11 @@ struct BoxGraph<'a> {
     /// values.
     own_bits: &'a [u64],
     own_vals: &'a FxHashMap<u32, u32>,
+    /// The search backward from the stops over the plane of the area ([`Plane`]), grown as the
+    /// estimate of a `GCell` is asked for.
+    plane: RefCell<&'a mut SearchWork>,
+    /// Whether the estimate reads the plane; else it is the distance to the aim alone.
+    plane_on: Cell<bool>,
 }
 
 impl BoxGraph<'_> {
@@ -625,6 +694,7 @@ impl BoxGraph<'_> {
         (v % cells % bw, v % cells / bw, v / cells)
     }
 
+    /// The multiplier of tile `t` on layer `l`, node `node` of the box, marked as read.
     #[inline]
     fn unit(&self, l: usize, t: usize, node: usize) -> u64 {
         if let Some(w) = self.reads.get(node >> 6) {
@@ -645,10 +715,191 @@ impl BoxGraph<'_> {
                 None => self.ctx.unit(l, t),
             }
         };
-        if u >= self.units.max_unit {
+        u64::from(u)
+    }
+
+    /// A step along axis `a` (0: x) from column `x`, row `y` of the box one `GCell` down (`up`
+    /// false) or up, inside the area: the neighbour's column and row, the column and row of the
+    /// `GCell` that holds the edge it crosses (the one further along) and the length of the step.
+    #[inline]
+    fn step_at(&self, a: usize, (x, y): (usize, usize), up: bool) -> Option<Step> {
+        let (x0, y0) = self.origin;
+        let units = self.units;
+        let lim = self.lim;
+        let (pos, min, max) = if a == 0 {
+            (x, lim.0, lim.2)
+        } else {
+            (y, lim.1, lim.3)
+        };
+        if (!up && pos <= min) || (up && pos >= max) {
+            return None;
+        }
+        let (nx, ny) = match (a, up) {
+            (0, false) => (x - 1, y),
+            (0, true) => (x + 1, y),
+            (_, false) => (x, y - 1),
+            (_, true) => (x, y + 1),
+        };
+        let here = if a == 0 { x0 + x } else { y0 + y };
+        let there = if up { here + 1 } else { here - 1 };
+        let (da, db) = if up {
+            (units.above[a][here], units.below[a][there])
+        } else {
+            (units.below[a][here], units.above[a][there])
+        };
+        let held = if up { (nx, ny) } else { (x, y) };
+        let len = da.max(0).unsigned_abs() + db.max(0).unsigned_abs();
+        Some(((nx, ny), held, len))
+    }
+
+    /// The wire step on layer `l` from column `x`, row `y` of the box to its neighbour one
+    /// `GCell` down (`up` false) or up the layer's direction, inside the area: the neighbour's
+    /// column and row and the cost of the step. With `count` a step at the largest multiplier
+    /// counts as saturated.
+    #[inline]
+    fn wire_step(
+        &self,
+        l: usize,
+        at: (usize, usize),
+        up: bool,
+        count: bool,
+    ) -> Option<(usize, usize, u64)> {
+        let (bw, _, cells) = self.size;
+        let (x0, y0) = self.origin;
+        let grid = self.ctx.grid;
+        let a = usize::from(!grid.horizontal(l));
+        let ((nx, ny), (ex, ey), len) = self.step_at(a, at, up)?;
+        let m = self.unit(
+            l,
+            grid.tiles().index(x0 + ex, y0 + ey),
+            l * cells + ey * bw + ex,
+        );
+        if count && m >= u64::from(self.units.max_unit) {
             self.saturated.set(self.saturated.get() + 1);
         }
-        u64::from(u)
+        Some((nx, ny, (len * m) >> self.units.shift))
+    }
+
+    /// The cheapest wire step along axis `a` on any layer, as [`BoxGraph::wire_step`] gives
+    /// it on each: from the least multiplier of the tile in the cache when no layer of the axis
+    /// has a multiplier of its own there, else layer by layer. Every node it stands for is
+    /// marked as read.
+    #[inline]
+    fn plane_step(&self, a: usize, at: (usize, usize), up: bool) -> Option<(usize, usize, u64)> {
+        let layers = &self.units.axis_layers[a];
+        if layers.is_empty() {
+            return None;
+        }
+        let (bw, _, cells) = self.size;
+        let (x0, y0) = self.origin;
+        let ((nx, ny), (ex, ey), len) = self.step_at(a, at, up)?;
+        let t = self.ctx.grid.tiles().index(x0 + ex, y0 + ey);
+        let cell = ey * bw + ex;
+        let own = |node: usize| {
+            self.own_bits
+                .get(node >> 6)
+                .is_some_and(|w| w >> (node & 63) & 1 == 1)
+        };
+        let m = match &self.units.cache {
+            Some(c) if !layers.iter().any(|&l| own(l * cells + cell)) => {
+                for &l in layers {
+                    let node = l * cells + cell;
+                    if let Some(w) = self.reads.get(node >> 6) {
+                        w.set(w.get() | 1 << (node & 63));
+                    }
+                }
+                u64::from(c.least[a * c.tiles + t].load(Ordering::Relaxed))
+            }
+            _ => layers
+                .iter()
+                .map(|&l| self.unit(l, t, l * cells + cell))
+                .min()
+                .unwrap_or(u64::MAX),
+        };
+        Some((nx, ny, (len * m) >> self.units.shift))
+    }
+
+    /// The index on the plane of the area of column `x`, row `y` of the box.
+    #[inline]
+    fn plane_index(&self, x: usize, y: usize) -> u32 {
+        let w = self.lim.2 - self.lim.0 + 1;
+        u32::try_from((y - self.lim.1) * w + (x - self.lim.0)).unwrap_or(u32::MAX)
+    }
+
+    /// The estimate of the cost from column `x`, row `y` of the box to a stop: the larger of the
+    /// distance to the aim at the cheapest step and the least cost on the plane of the area to
+    /// the `GCell` of a stop.
+    #[inline]
+    fn h_at(&self, x: usize, y: usize) -> u64 {
+        let (x0, y0) = self.origin;
+        let near = self.units.h(x0 + x, y0 + y, self.aim);
+        if !self.plane_on.get() {
+            return near;
+        }
+        let i = self.plane_index(x, y);
+        let plane = self
+            .plane
+            .borrow_mut()
+            .settle(&Plane { g: self }, i)
+            .unwrap_or(0);
+        near.max(plane)
+    }
+}
+
+/// The plane of the search area of a [`BoxGraph`]: one node per `GCell` of the area and an edge
+/// between neighbours that costs the cheapest wire step between them on any layer; vias are
+/// free. Every path of the box maps onto a path of the plane that costs no more, so the least
+/// cost on the plane from a `GCell` to the `GCell` of a stop is a lower bound of the cost to a
+/// stop, and a consistent one: the distance in an abstraction of the graph (R. C. Holte et al.,
+/// "Hierarchical A*: Searching Abstraction Hierarchies Efficiently", AAAI 1996).
+struct Plane<'g, 'a> {
+    g: &'g BoxGraph<'a>,
+}
+
+impl Plane<'_, '_> {
+    /// The column and row of the box of plane node `p`.
+    #[inline]
+    fn cell(&self, p: u32) -> (usize, usize) {
+        let lim = self.g.lim;
+        let w = lim.2 - lim.0 + 1;
+        (lim.0 + p as usize % w, lim.1 + p as usize / w)
+    }
+}
+
+impl SearchGraph for Plane<'_, '_> {
+    fn nodes(&self) -> usize {
+        let lim = self.g.lim;
+        (lim.2 - lim.0 + 1) * (lim.3 - lim.1 + 1)
+    }
+
+    fn ring(&self) -> usize {
+        self.g.units.ring
+    }
+
+    /// The distance to the box of the start nodes of the search the plane serves, at the
+    /// cheapest step.
+    #[inline]
+    fn heuristic(&self, p: u32) -> u64 {
+        let (x, y) = self.cell(p);
+        let (x0, y0) = self.g.origin;
+        self.g.units.h(x0 + x, y0 + y, self.g.from)
+    }
+
+    fn stop(&self, _p: u32, _back: &[u32]) -> Option<u64> {
+        None
+    }
+
+    #[inline]
+    fn edges(&self, p: u32, _back: &[u32], mut f: impl FnMut(u32, u64, u64)) {
+        let at = self.cell(p);
+        for a in 0..2 {
+            for up in [false, true] {
+                if let Some((nx, ny, c)) = self.g.plane_step(a, at, up) {
+                    let q = self.g.plane_index(nx, ny);
+                    f(q, c, self.heuristic(q));
+                }
+            }
+        }
     }
 }
 
@@ -671,7 +922,7 @@ impl SearchGraph for BoxGraph<'_> {
     #[inline]
     fn heuristic(&self, v: u32) -> u64 {
         let (x, y, _) = self.cell_of(v as usize);
-        self.units.h(self.origin.0 + x, self.origin.1 + y, self.aim)
+        self.h_at(x, y)
     }
 
     #[inline]
@@ -689,53 +940,22 @@ impl SearchGraph for BoxGraph<'_> {
         let e = v as usize;
         let (x, y, l) = self.cell_of(e);
         let (bw, _, cells) = self.size;
-        let (x0, y0) = self.origin;
-        let units = self.units;
-        let grid = self.ctx.grid;
-        let tg = grid.tiles();
-        let tile = |x: usize, y: usize| tg.index(x0 + x, y0 + y);
-        let lim = self.lim;
-        let h = |x: usize, y: usize| units.h(x0 + x, y0 + y, self.aim);
         // Wire steps along the layer's direction.
-        let hz = grid.horizontal(l);
-        let (a, pos, min, max) = if hz {
-            (0, x, lim.0, lim.2)
-        } else {
-            (1, y, lim.1, lim.3)
-        };
-        let here = if hz { x0 + x } else { y0 + y };
-        let t0 = tile(x, y);
         for up in [false, true] {
-            if (!up && pos <= min) || (up && pos >= max) {
-                continue;
+            if let Some((nx, ny, c)) = self.wire_step(l, (x, y), up, true) {
+                let u = l * cells + ny * bw + nx;
+                f(u32::try_from(u).unwrap_or(0), c, self.h_at(nx, ny));
             }
-            let (nx, ny) = match (hz, up) {
-                (true, false) => (x - 1, y),
-                (true, true) => (x + 1, y),
-                (false, false) => (x, y - 1),
-                (false, true) => (x, y + 1),
-            };
-            let there = if up { here + 1 } else { here - 1 };
-            let (da, db) = if up {
-                (units.above[a][here], units.below[a][there])
-            } else {
-                (units.below[a][here], units.above[a][there])
-            };
-            let t1 = tile(nx, ny);
-            // The step crosses one edge, held by the `GCell` further along.
-            let te = if up { t1 } else { t0 };
-            let u = l * cells + ny * bw + nx;
-            let c = ((da.max(0).unsigned_abs() + db.max(0).unsigned_abs())
-                * self.unit(l, te, if up { u } else { e }))
-                >> units.shift;
-            f(u32::try_from(u).unwrap_or(0), c, h(nx, ny));
         }
         // Vias.
-        if l + 1 < self.layers {
-            f(u32::try_from(e + cells).unwrap_or(0), units.via, h(x, y));
-        }
-        if l > 0 {
-            f(u32::try_from(e - cells).unwrap_or(0), units.via, h(x, y));
+        if l + 1 < self.layers || l > 0 {
+            let h = self.h_at(x, y);
+            if l + 1 < self.layers {
+                f(u32::try_from(e + cells).unwrap_or(0), self.units.via, h);
+            }
+            if l > 0 {
+                f(u32::try_from(e - cells).unwrap_or(0), self.units.via, h);
+            }
         }
     }
 }
@@ -1005,12 +1225,26 @@ pub fn route_net_kept(
             }
         }
         first = false;
+        // The box of the start nodes, in columns and rows of the grid.
+        let from = {
+            let g = |v: usize| GIdx::try_from(v).unwrap_or(GIdx::MAX);
+            let mut b = (usize::MAX, usize::MAX, 0, 0);
+            for &(v, _) in &w.sources {
+                let (x, y, _) = cell_of(v as usize);
+                b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+            }
+            MazeBox {
+                lo: (g(x0 + b.0.min(b.2)), g(y0 + b.1.min(b.3))),
+                hi: (g(x0 + b.2), g(y0 + b.3)),
+            }
+        };
         let lim = (
             lim.0.saturating_sub(margin),
             lim.1.saturating_sub(margin),
             lim.2.saturating_add(margin).min(bw - 1),
             lim.3.saturating_add(margin).min(bh - 1),
         );
+        let plane_before = w.plane.pops;
         let graph = BoxGraph {
             ctx,
             units,
@@ -1019,6 +1253,7 @@ pub fn route_net_kept(
             layers: nl,
             lim,
             aim: tbox,
+            from,
             target: &w.target,
             epoch,
             ctag: if has_parts { &w.ctag } else { &[] },
@@ -1027,9 +1262,70 @@ pub fn route_net_kept(
             reads: &w.reads,
             own_bits: &w.own_bits,
             own_vals: &w.own_vals,
+            plane: RefCell::new(&mut w.plane),
+            plane_on: Cell::new(false),
         };
-        let found = w.search.run(&graph, w.sources.iter().copied());
+        // First with the distance to the aim alone, for at most `PATH_BUDGET` times the nodes
+        // of a straight path on every layer: a search that needs more floods a plateau of
+        // steps the distance prices too low, and the estimate of the plane costs less than the
+        // nodes it saves.
+        let gap = |lo: GIdx, hi: GIdx, a: GIdx, b: GIdx| {
+            usize::from(a.saturating_sub(hi).max(lo.saturating_sub(b)))
+        };
+        let straight = gap(from.lo.0, from.hi.0, tbox.lo.0, tbox.hi.0)
+            + gap(from.lo.1, from.hi.1, tbox.lo.1, tbox.hi.1)
+            + 1;
+        let budget = (PATH_BUDGET * straight * nl) as u64;
+        let mut found = w
+            .search
+            .run_within(&graph, w.sources.iter().copied(), budget);
+        if found.is_none() {
+            // The estimate searches backward from the `GCell`s of the stops in the area:
+            // the pins left and the nodes of the kept parts left.
+            let pw = lim.2 - lim.0 + 1;
+            let in_lim =
+                |x: usize, y: usize| (lim.0..=lim.2).contains(&x) && (lim.1..=lim.3).contains(&y);
+            w.plane_src.clear();
+            let first_x = w.pins.partition_point(|p| usize::from(p.0) < x0 + lim.0);
+            for &(i, j) in &w.pins[first_x..] {
+                let (x, y) = (usize::from(i) - x0, usize::from(j) - y0);
+                if x > lim.2 {
+                    break;
+                }
+                if in_lim(x, y) && w.target[y * bw + x] == epoch {
+                    w.plane_src
+                        .push(u32::try_from((y - lim.1) * pw + (x - lim.0)).unwrap_or(0));
+                }
+            }
+            for j in 0..w.part_box.len() {
+                if !w.part_left[j] {
+                    continue;
+                }
+                let lo = if j == 0 {
+                    0
+                } else {
+                    w.part_end[j - 1] as usize
+                };
+                for &v in &w.part_nodes[lo..w.part_end[j] as usize] {
+                    let (x, y, _) = cell_of(v as usize);
+                    if in_lim(x, y) {
+                        w.plane_src
+                            .push(u32::try_from((y - lim.1) * pw + (x - lim.0)).unwrap_or(0));
+                    }
+                }
+            }
+            graph.plane_on.set(true);
+            graph
+                .plane
+                .borrow_mut()
+                .begin(&Plane { g: &graph }, w.plane_src.iter().map(|&p| (p, 0)));
+            found = Some(w.search.run(&graph, w.sources.iter().copied()));
+        }
+        let found = found.flatten();
         stats.saturated += graph.saturated.get();
+        let plane_pops = w.plane.pops - plane_before;
+        stats.pops += plane_pops;
+        stats.estimate_pops += plane_pops;
         let Some(found) = found else {
             // Unreachable: every node of the box connects to every other.
             break;
@@ -1087,7 +1383,7 @@ pub fn route_net_kept(
         }
         w.path.push(NONE);
     }
-    stats.pops = w.search.pops - pops_before;
+    stats.pops += w.search.pops - pops_before;
     // The steps of the paths into runs and vias.
     let gidx = |v: usize| GIdx::try_from(v).unwrap_or(GIdx::MAX);
     for k in 1..w.path.len() {

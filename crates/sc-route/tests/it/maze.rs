@@ -969,8 +969,8 @@ fn random_pins(n: usize, seed: u64) -> Vec<(u16, u16)> {
 fn a_net_of_more_pins_than_the_nearest_pin_rule_takes_connects_them_all() {
     // 1500 pins (above the 1024 of the nearest pin rule, which aims at the first pin left in
     // column, row order) over many blocks of the tree index: every pin is on the route, and
-    // the route is the one the search made before the index and the cursor (a digest taken
-    // there), so a different aim or start set shows.
+    // the route is pinned by a digest (taken with the estimate of the plane, which changes
+    // ties), so a different aim or start set shows.
     let pins = random_pins(1500, 11);
     let (runs, vias, g) = many_pin_route(&pins, 3);
     let mut cells = pins.clone();
@@ -980,7 +980,7 @@ fn a_net_of_more_pins_than_the_nearest_pin_rule_takes_connects_them_all() {
     assert!(connects(&g, &runs, &vias, &cells));
     assert_eq!(
         digest(&runs, &vias),
-        3_560_708_639_565_220_444,
+        10_896_060_537_410_133_131,
         "{} runs, {} vias",
         runs.len(),
         vias.len()
@@ -1004,4 +1004,55 @@ fn a_net_of_forty_pins_over_many_blocks_has_the_route_of_the_scan_of_its_whole_t
         runs.len(),
         vias.len()
     );
+}
+
+#[test]
+fn the_estimate_counts_the_overflow_a_route_must_cross() {
+    // The cost of the refinement stage on 40 by 30 GCells and 3 layers, every layer of columns
+    // 19 and 20 full: a net from column 5 to column 34 must cross one overflowed edge, which
+    // costs 4096 free steps. The distance to the aim alone counts free steps only, so the search
+    // would take every node of its area below the price of the crossing; the estimate on the
+    // plane counts the crossing. The cost is that of an independent Dijkstra.
+    let g = grid(40, 30, 3, &[]);
+    let nt = g.tiles().len();
+    let demand = DemandMap::new(3, nt);
+    for l in 0..3 {
+        for y in 0..30 {
+            for x in [19, 20] {
+                demand.add(l, g.tiles().index(x, y), 1000);
+            }
+        }
+    }
+    let cost = sc_route::cost::RefineCost::new(&LogisticCost::new(0.0, 1.0, 20));
+    let c = DpCtx {
+        grid: &g,
+        cost: &cost,
+        demand: Some(&demand),
+        history: None,
+        pin_layer: -1,
+        z: false,
+    };
+    let u = MazeUnits::new(&g, &cost);
+    let (a, b) = ((5, 15), (34, 15));
+    let bx = MazeBox::around(&[a, b], 10, &g);
+    let (mut runs, mut vias) = (Vec::new(), Vec::new());
+    let stats = route_net(
+        &c,
+        &u,
+        (bx, 10),
+        &[a, b],
+        &mut MazeWork::default(),
+        &mut runs,
+        &mut vias,
+    );
+    let got = route_cost(&c, &u, &runs, &vias, [a, b]);
+    assert_eq!(got, dijkstra(&c, &u, bx, a, b));
+    assert!(got > 4096 * 16, "the route crosses the wall: {got}");
+    // The area is the whole grid, 1200 GCells on 3 layers. The search gives up after as many
+    // nodes as the area has GCells, then searches again with the estimate of the plane and takes
+    // little more than the path of about 30 steps; with the distance alone it takes another
+    // 1276 nodes. The plane takes at most its GCells.
+    let search = stats.pops - stats.estimate_pops;
+    assert!(search < 1200 + 200, "{stats:?}");
+    assert!(stats.estimate_pops <= 1200, "{stats:?}");
 }

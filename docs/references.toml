@@ -2132,6 +2132,20 @@ pages = "632-633"
 year = 1969
 doi = "10.1145/363269.363610"
 
+[holte96]
+authors = ["Robert C. Holte", "M. B. Perez", "R. M. Zimmer", "A. J. MacDonald"]
+title = "Hierarchical A*: Searching Abstraction Hierarchies Efficiently"
+venue = "Proceedings of the Thirteenth National Conference on Artificial Intelligence (AAAI-96)"
+pages = "530-535"
+year = 1996
+
+[silver05]
+authors = ["David Silver"]
+title = "Cooperative Pathfinding"
+venue = "Proceedings of the First Artificial Intelligence and Interactive Digital Entertainment Conference (AIIDE)"
+pages = "117-122"
+year = 2005
+
 [ousterhout84]
 authors = ["John K. Ousterhout"]
 title = "Corner Stitching: A Data-Structuring Technique for VLSI Layout Tools"

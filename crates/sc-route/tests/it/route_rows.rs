@@ -236,8 +236,8 @@ fn global_route_rows_match_their_kind() {
     // Tight cases that end on a bound, some on a state worse than the best.
     for (seed, nets) in [(3, 200), (5, 200), (7, 150), (9, 200), (11, 180)] {
         let (g, view) = hotspot_case(seed, nets);
-        for iterations in [2, 3, 5, 8, 12] {
-            let cfg = (iterations, 0.0, 3);
+        for (iterations, refine) in [2, 3, 5, 8, 12].into_iter().flat_map(|i| [(i, 3), (i, 6)]) {
+            let cfg = (iterations, 0.0, refine);
             let (r, s) = run_global(router_with(&g, WINDOW, cfg), &view, None);
             let rep = r.unwrap();
             repeated |= check_global(g.layers(), cfg, &rep, &s);
