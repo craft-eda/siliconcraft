@@ -192,6 +192,9 @@ fn execute(
             Some("engine.gasp_wns_only") => {
                 Some(sc_opt::hooks::arm(sc_opt::hooks::EngineFault::GaspWnsOnly))
             }
+            Some("hold.round_limit_late") => {
+                Some(sc_opt::hooks::arm(sc_opt::hooks::HoldFault::RoundLimitLate))
+            }
             Some("optimize.reverse_phases") => {
                 Some(sc_opt::hooks::arm(sc_opt::hooks::PhaseFault::ReversePhases))
             }
@@ -256,6 +259,16 @@ fn phase_lines(out: &serde_json::Value) -> String {
                 get(st, "stop"),
             );
         }
+        let hd = &ph["hold"];
+        if !hd.is_null() {
+            let _ = writeln!(
+                s,
+                "// hold kept_rounds={} buffers_inserted={} stop={}",
+                get(hd, "kept_rounds"),
+                get(&hd["hold"], "buffers_inserted"),
+                get(hd, "stop"),
+            );
+        }
     }
     s
 }
@@ -271,10 +284,11 @@ fn netlist_run(path: &Utf8Path, case: &Case, fault: Option<&str>) -> Result<Outc
                 | "engine.reverse_moves"
                 | "engine.gasp_wns_only"
                 | "optimize.reverse_phases"
+                | "hold.round_limit_late"
         )
     {
         return Err(bad_request(format!(
-            "no fault `{f}`; the faults are repair_design.skip_last_move, remap.corrupt_splices, engine.wns_only, engine.skip_restore, engine.reverse_moves, engine.gasp_wns_only and optimize.reverse_phases"
+            "no fault `{f}`; the faults are repair_design.skip_last_move, remap.corrupt_splices, engine.wns_only, engine.skip_restore, engine.reverse_moves, engine.gasp_wns_only, optimize.reverse_phases and hold.round_limit_late"
         )));
     }
     let base = path.parent().map_or_else(
