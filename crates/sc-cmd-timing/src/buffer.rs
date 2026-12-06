@@ -4,11 +4,11 @@
 //! `buffer_trees`. The stage shells are not registered commands; `run_buffer_trial` and
 //! `run_logical_trees` run their passes through the runner.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
-use sc_opt::buffering::{BufferOut, BufferTrial, Extra, LogicalTrees, Select, run_with};
+use sc_opt::buffering::{BufferOut, BufferTrial, LogicalTrees};
 use sc_pass::{NoCheck, Pass, run_pass};
 use sc_synth::NetlistSubject;
 use schemars::JsonSchema;

@@ -21,7 +21,14 @@ pub(crate) fn step_output(status: Status, log: &str) -> Option<Value> {
 pub(crate) const OPTIMIZE: &str = "optimize";
 
 /// The phases that the steps of the flow run, one phase each.
-const PHASES: [&str; 6] = ["setup", "trees", "unbuffer", "rebuffer", "hold", "design_rules"];
+const PHASES: [&str; 6] = [
+    "setup",
+    "trees",
+    "unbuffer",
+    "rebuffer",
+    "hold",
+    "design_rules",
+];
 
 /// The phase that the flow step `step` runs: `trees` and `unbuffer` are the steps of the same
 /// names, `rebuffer_coarse` and `rebuffer_final` run `rebuffer`, `timing_hold` is the hold repair,
