@@ -62,8 +62,11 @@ const METADATA_KEYS: [&str; 11] = [
 ];
 
 /// Files at the root that only the always-run checks read.
-const TEXT_ONLY: [&str; 11] = [
+const TEXT_ONLY: [&str; 14] = [
     CARGO_TOML_METADATA,
+    "LICENSE",
+    "NOTICE",
+    "README.md",
     "AGENTS.md",
     "CLAUDE.md",
     "GLOSSARY.md",
@@ -791,8 +794,13 @@ mod tests {
         let s = sel(&ws, &[".vale.ini"]);
         assert!(s.crates.is_empty() && s.docs && !s.guide && !s.help && !s.is_full());
         // A root text file runs nothing beyond the always-run checks.
-        let s = sel(&ws, &["GLOSSARY.md"]);
-        assert!(s.crates.is_empty() && !s.docs && !s.guide && !s.help && !s.is_full());
+        for f in ["GLOSSARY.md", "LICENSE", "NOTICE", "README.md"] {
+            let s = sel(&ws, &[f]);
+            assert!(
+                s.crates.is_empty() && !s.docs && !s.guide && !s.help && !s.is_full(),
+                "{f}"
+            );
+        }
     }
 
     #[test]
