@@ -1037,7 +1037,7 @@ mod tests {
         assert_eq!(reg.owner("synthesize"), Some("sc-cmd-synth"));
         assert_eq!(reg.owner("no.such_command"), None);
         assert_eq!(reg.owner("pass.run"), Some("sc-cmd-pass"));
-        assert_eq!(reg.owner("opt.repair_design"), Some("sc-cmd-timing"));
+        assert_eq!(reg.owner("optimize"), Some("sc-cmd-timing"));
         assert_eq!(reg.owner("io.read_verilog"), Some("sc-cmd-io"));
         assert_eq!(reg.owner("design.flatten"), Some("sc-cmd-io"));
         for cmd in reg.commands() {

@@ -102,7 +102,7 @@ fn every_mutation_without_the_flag_refuses() {
     }
     for id in [
         "place.global",
-        "opt.repair_design",
+        "optimize",
         "synthesize",
         "cts.build",
     ] {
@@ -135,7 +135,7 @@ fn a_single_domain_record_naming_only_top_ports_passes() {
     let reg = registry();
     for id in [
         "place.global",
-        "opt.repair_design",
+        "optimize",
         "synthesize",
         "io.read_verilog",
     ] {
