@@ -17,9 +17,11 @@
 //!   compare becomes unsigned: the sign is in the equal part).
 //! - `shift_amount`: an amount below `2^j` is `zext(extract(b, 0, j))`, so the lowering builds
 //!   fewer stages.
-//! - `div_dividend`, `guarded_dividend`: the dividend of a `divu` or `modu` is
-//!   `zext(extract(d, 0, k))` when its value range ends below `2^k`, by the facts or by the
-//!   guards around the result ([`crate::guards`]).
+//! - `div_dividend`, `guarded_dividend`: a `divu` or `modu` whose dividend ends below `2^k`
+//!   (its range, by the facts or by the guards around the result, [`crate::guards`]) is a
+//!   division of `k` bits: `big = or_r(b[k..])`, the quotient is `big ? 0 : zext(divu(a[..k],
+//!   b[..k]))` and the remainder `big ? zext(a[..k]) : zext(modu(a[..k], b[..k]))`; a dividend
+//!   of range 0 gives 0. A divisor of 0 stays free.
 //!
 //! Marks. An op with a datapath region tag and the read of an array are frozen in the graph, so
 //! they are never changed. A narrowed op keeps its kind, so an arithmetic op stays one, of the
@@ -455,19 +457,28 @@ impl FoldGraph {
         if k >= w {
             return None;
         }
-        // Already narrow: a zero extension of at most `k` bits.
-        if self.kind[d] == OpKind::Zext && self.width[self.args[d][0] as usize] <= k {
-            return None;
-        }
-        let nd = if k == 0 {
+        // The array is `k` bits wide. A divisor with a 1 at or above bit `k` is larger than the
+        // dividend: the quotient is 0 and the remainder the dividend. Any other divisor divides
+        // on its low `k` bits.
+        let res = if k == 0 {
             self.konst(Bits::zero(w))
         } else {
-            let s = self.extract_of(args[0], 0, k);
-            self.zext_to(s, w)
+            let x = self.extract_of(args[0], 0, k);
+            let b = self.extract_of(args[1], 0, k);
+            let inner = self.mk(Term::nary(kind, k, vec![x, b]), None);
+            let inner = self.zext_to(inner, w);
+            let hi = self.extract_of(args[1], k, w - k);
+            let big = self.mk(Term::nary(OpKind::OrR, 1, vec![hi]), None);
+            let on_big = if kind == OpKind::DivU {
+                self.konst(Bits::zero(w))
+            } else {
+                self.zext_to(x, w)
+            };
+            self.mk(Term::nary(OpKind::Mux, w, vec![big, on_big, inner]), None)
         };
         Self::fire(st, rule);
         st.divisions += 1;
         st.dividend_bits += u64::from(w - k);
-        Some(self.mk(Term::nary(kind, w, vec![nd, args[1]]), None))
+        Some(res)
     }
 }

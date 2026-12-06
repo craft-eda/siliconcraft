@@ -17,13 +17,18 @@ module "top" {
 # CHECK-NEXT: module "top" {
 # CHECK-NEXT:   %0 = input "b" : i2
 # CHECK-NEXT:   %1 = input "a" : i2
-# CHECK-NEXT:   output "o" %9
+# CHECK-NEXT:   output "o" %14
 # CHECK-NEXT:   %2 = zext %0 : i4
 # CHECK-NEXT:   %3 = const 0x1 : i4
 # CHECK-NEXT:   %4 = or %2, %3 : i4
-# CHECK-NEXT:   %5 = zext %1 : i4
-# CHECK-NEXT:   %6 = divu %5, %4 : i4
-# CHECK-NEXT:   %7 = extract %6, 0 : i2
-# CHECK-NEXT:   %8 = const 0x1 : i2
-# CHECK-NEXT:   %9 = icmp ult %8, %7 : i1
+# CHECK-NEXT:   %5 = extract %4, 0 : i2
+# CHECK-NEXT:   %6 = divu %1, %5 : i2
+# CHECK-NEXT:   %7 = zext %6 : i4
+# CHECK-NEXT:   %8 = extract %4, 2 : i2
+# CHECK-NEXT:   %9 = or_r %8 : i1
+# CHECK-NEXT:   %10 = const 0x0 : i4
+# CHECK-NEXT:   %11 = mux %9, %10, %7 : i4
+# CHECK-NEXT:   %12 = extract %11, 0 : i2
+# CHECK-NEXT:   %13 = const 0x1 : i2
+# CHECK-NEXT:   %14 = icmp ult %13, %12 : i1
 # CHECK-NEXT: }

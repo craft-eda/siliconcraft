@@ -71,6 +71,18 @@ pub enum FoldMutation {
     OnehotSameUnproved,
     /// `onehot_pair`: the arms of the `mux` swap.
     OnehotPairSwap,
+    /// `div_pow2_u`: the shift is one bit too many.
+    DivPow2UOff,
+    /// `mod_pow2_u`: one bit too many is kept.
+    ModPow2UOff,
+    /// `div_pow2_s`: the bias is dropped.
+    DivPow2SNoBias,
+    /// `div_pow2_s`: the shift is one bit too many.
+    DivPow2SOff,
+    /// `mod_pow2_s`: the bias is dropped.
+    ModPow2SNoBias,
+    /// `mod_pow2_s`: one bit too many is cleared.
+    ModPow2SOff,
     /// `undef_arm` stays on although `NoUndefArm` is set.
     UndefOn,
 }

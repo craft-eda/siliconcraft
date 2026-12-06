@@ -55,6 +55,7 @@ mod arms;
 mod array;
 mod build;
 mod compare;
+mod divide;
 mod narrowing;
 pub use arms::{ARM_CLONES, ARM_VISITS, FIELD_BITS, MODULE_CLONES};
 pub use array::{ArrayFolds, array_get_folds};
@@ -154,6 +155,10 @@ rules! {
     SubCompare => "sub_compare",
     AddEqCarryFree => "add_eq_carry_free",
     AddUltBorrow => "add_ult_borrow",
+    DivPow2U => "div_pow2_u",
+    ModPow2U => "mod_pow2_u",
+    DivPow2S => "div_pow2_s",
+    ModPow2S => "mod_pow2_s",
 }
 
 /// The number of rules.
@@ -1130,6 +1135,7 @@ impl FoldGraph {
             OpKind::Mux => self.fold_mux(t),
             OpKind::OnehotMux => self.fold_onehot(t),
             OpKind::Icmp => self.fold_icmp(t),
+            OpKind::DivU | OpKind::ModU | OpKind::DivS | OpKind::ModS => self.fold_div_pow2(t),
             _ => None,
         }
     }

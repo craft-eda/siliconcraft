@@ -25,6 +25,14 @@ pub enum ShiftArch {
     LogBarrel,
 }
 
+/// The divider of the lowering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DivArch {
+    /// The restoring array (Parhami, ch. 13 and 15): one subtract and one select for each
+    /// quotient bit. Signed division works on the absolute values.
+    Restoring,
+}
+
 /// The canonical architecture of each form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Canonical {
@@ -34,6 +42,8 @@ pub struct Canonical {
     pub tree: TreeArch,
     /// The shifter.
     pub shifter: ShiftArch,
+    /// The divider (`divu`, `divs`, `modu`, `mods`).
+    pub divider: DivArch,
 }
 
 /// The table.
@@ -41,6 +51,7 @@ pub const CANONICAL: Canonical = Canonical {
     adder: AdderArch::BrentKung,
     tree: TreeArch::Dadda,
     shifter: ShiftArch::LogBarrel,
+    divider: DivArch::Restoring,
 };
 
 impl AdderArch {

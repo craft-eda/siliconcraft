@@ -235,32 +235,20 @@ fn narrowed(ir: &WordIr) -> (WordIr, NarrowCounts) {
     (after, counts)
 }
 
-/// The dividend of `div` in `ir` as (zero extension source width), if it is
-/// `zext(extract(_, 0, k))`, or `Some(0)` for the constant 0.
+/// The width `k` of the division in `ir` when it is below 32, or `Some(0)` when the division is
+/// gone (a dividend of range 0).
 fn narrow_width(ir: &WordIr, _before: OpId) -> Option<u32> {
-    // The pass makes a new division op (the fixtures have one), so it is found by its kind.
-    let div = ir
-        .ops_of(ir.modules()[0])
-        .into_iter()
-        .find(|o| {
-            matches!(
-                ir.op_kind(*o),
-                OpKind::DivU | OpKind::ModU | OpKind::DivS | OpKind::ModS
-            )
-        })
-        .unwrap();
-    let d = ir.op_args(div)[0];
-    let op = ir.value_op(d);
-    match ir.op_kind(op) {
-        OpKind::Const => (ir.const_bits(op) == Bits::zero(ir.value_width(d))).then_some(0),
-        OpKind::Zext => {
-            let s = ir.op_args(op)[0];
-            let sop = ir.value_op(s);
-            (ir.op_kind(sop) == OpKind::Extract && ir.op_attr(sop)[0] == 0)
-                .then(|| ir.value_width(s))
-        }
-        _ => None,
-    }
+    // The pass makes a division of `k` bits (the fixtures have one), so it is found by its kind
+    // and its width; no division is left when the dividend is the constant 0.
+    let div = ir.ops_of(ir.modules()[0]).into_iter().find(|o| {
+        matches!(
+            ir.op_kind(*o),
+            OpKind::DivU | OpKind::ModU | OpKind::DivS | OpKind::ModS
+        )
+    });
+    let Some(div) = div else { return Some(0) };
+    let w = ir.value_width(ValueId::new(ir.op_results(div).start));
+    (w < 32).then_some(w)
 }
 
 // ---- which divisions narrow -------------------------------------------------------------------

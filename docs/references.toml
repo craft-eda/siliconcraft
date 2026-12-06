@@ -3720,7 +3720,7 @@ title = "Hacker's Delight"
 publisher = "Addison-Wesley"
 edition = "2nd edition"
 year = 2012
-note = "Not read; cited for flipping the sign bit to map signed order to unsigned order."
+note = "Not read; cited for flipping the sign bit to map signed order to unsigned order and for signed division by a power of two (ch. 10)."
 
 # Pass tests
 

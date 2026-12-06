@@ -802,33 +802,9 @@ fn div_by_zero_is_undef() {
 }
 
 #[test]
-fn pow2_divisor_is_extract() {
-    for width in [4u32, 8, 16] {
-        for k in 0..width {
-            let (ir, a, y) = div_const(width, OpKind::DivU, 1 << k);
-            let l = lowered(&ir);
-            assert_eq!(gates(&l.bit), (0, 0), "divu by 2^{k}");
-            let (ins, got) = (l.map.get(a).unwrap(), l.map.get(y).unwrap());
-            for (i, g) in got.iter().enumerate() {
-                let want = ins.get(i + k as usize).copied().unwrap_or(Lit::FALSE);
-                assert_eq!(*g, want, "width {width}: divu by 2^{k}, bit {i}");
-            }
-            let (ir, a, y) = div_const(width, OpKind::ModU, 1 << k);
-            let l = lowered(&ir);
-            assert_eq!(gates(&l.bit), (0, 0), "modu by 2^{k}");
-            let (ins, got) = (l.map.get(a).unwrap(), l.map.get(y).unwrap());
-            for (i, g) in got.iter().enumerate() {
-                let want = if i < k as usize { ins[i] } else { Lit::FALSE };
-                assert_eq!(*g, want, "width {width}: modu by 2^{k}, bit {i}");
-            }
-        }
-    }
-    // The signed forms are a bias and a shift: far smaller than the array, and exact.
-    let (ir, _, _) = div_const(16, OpKind::DivS, 8);
-    let (a, x) = gates(&lowered_plain(&ir).bit);
-    let (ir, _, _) = div_const(16, OpKind::DivS, 7);
-    let (b, y) = gates(&lowered_plain(&ir).bit);
-    assert!(10 * (a + x) < b + y, "{} against {}", a + x, b + y);
+fn pow2_divisor_is_exact() {
+    // The forms of a power of two are rules of `canonicalize` (cases `div_pow2_*`); the
+    // lowering alone divides by the restoring array and is exact.
     for kind in [OpKind::DivS, OpKind::ModS] {
         for k in 0..7u32 {
             let (ir, a, y) = div_const(8, kind, 1 << k);
@@ -913,7 +889,7 @@ fn exhaustive_8_bit_division() {
 }
 
 #[test]
-fn zero_extended_dividend_divides_on_its_own_bits() {
+fn zero_extended_dividend_divides_exactly() {
     // Every dividend of 1 to 7 bits zero-extended to 8 against every 8-bit divisor, so the
     // divisors above the dividend (quotient 0, remainder the dividend) are all there.
     for k in 1..8u32 {
@@ -924,24 +900,6 @@ fn zero_extended_dividend_divides_on_its_own_bits() {
         assert_eq!(skipped, 4 * 8 * (1 << k), "{what}");
         assert_eq!(compared, 4 * 8 * ((256 << k) - (1 << k)), "{what}");
     }
-    // The array has the bits of the dividend: a 32-bit remainder of an 8-bit dividend is about
-    // the size of an 8-bit remainder plus the OR of the 24 top divisor bits and 8 multiplexers.
-    let size = |pa| {
-        let (ir, _, _) = shaped(32, pa, Pat::Plain, &[OpKind::ModU]);
-        gates(&lowered_plain(&ir).bit)
-    };
-    let (narrow, nx) = size(Pat::Zext(8));
-    let (full, fx) = size(Pat::Plain);
-    let (ir, _, _) = shaped(8, Pat::Plain, Pat::Plain, &[OpKind::ModU]);
-    let (eight, ex) = gates(&lowered_plain(&ir).bit);
-    assert!(
-        narrow + nx <= eight + ex + 24 + 3 * 8,
-        "{narrow} + {nx} against {eight} + {ex}"
-    );
-    assert!(
-        10 * (narrow + nx) < full + fx,
-        "{narrow} + {nx} against {full} + {fx}"
-    );
 }
 
 // ---- sizes and depth --------------------------------------------------------------------------

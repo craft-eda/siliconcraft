@@ -149,6 +149,12 @@ const FOLD_MUTATIONS: &[(&str, FoldMutation)] = &[
     ("onehot_same_unproved", FoldMutation::OnehotSameUnproved),
     ("onehot_pair_swap", FoldMutation::OnehotPairSwap),
     ("undef_on", FoldMutation::UndefOn),
+    ("div_pow2_u_off", FoldMutation::DivPow2UOff),
+    ("mod_pow2_u_off", FoldMutation::ModPow2UOff),
+    ("div_pow2_s_no_bias", FoldMutation::DivPow2SNoBias),
+    ("div_pow2_s_off", FoldMutation::DivPow2SOff),
+    ("mod_pow2_s_no_bias", FoldMutation::ModPow2SNoBias),
+    ("mod_pow2_s_off", FoldMutation::ModPow2SOff),
 ];
 
 impl Mutation {
