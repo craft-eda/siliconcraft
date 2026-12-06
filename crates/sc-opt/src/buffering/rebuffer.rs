@@ -1373,7 +1373,7 @@ fn body(
     for n in blocked.diagnostics(name, &snap0.design, &snap0.design) {
         ctx.env.emit(n);
     }
-    record(ctx, &out);
+    record(ctx, name, &out);
     an.give_back(ctx.db, timers);
     an.give_back(ctx.db, hs);
     Ok(out)
@@ -1631,7 +1631,13 @@ fn end_notes(
 }
 
 #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
-fn record(ctx: &mut Cx<'_>, o: &RebufferOut) {
+fn record(ctx: &mut Cx<'_>, name: &str, o: &RebufferOut) {
+    // `rebuffer.<key>` for the pass, `<command>.rebuffer.<key>` when a command runs it.
+    let prefix = if name == "rebuffer" {
+        name.to_owned()
+    } else {
+        format!("{name}.rebuffer")
+    };
     let rows: [(&str, f64); 22] = [
         ("roots", o.roots as f64),
         ("rebuffered", o.rebuffered as f64),
@@ -1657,9 +1663,7 @@ fn record(ctx: &mut Cx<'_>, o: &RebufferOut) {
         ("over_cap_drivers", o.over_cap_drivers as f64),
     ];
     for (name, v) in rows {
-        ctx.env
-            .events
-            .metric(None, &format!("optimize.rebuffer.{name}"), v);
+        ctx.env.events.metric(None, &format!("{prefix}.{name}"), v);
     }
     for (k, l) in o.levels.iter().enumerate() {
         let round = u32::try_from(k).unwrap_or(u32::MAX);
@@ -1672,7 +1676,7 @@ fn record(ctx: &mut Cx<'_>, o: &RebufferOut) {
         ] {
             ctx.env
                 .events
-                .metric(Some(round), &format!("optimize.rebuffer.{name}"), v);
+                .metric(Some(round), &format!("{prefix}.{name}"), v);
         }
     }
 }

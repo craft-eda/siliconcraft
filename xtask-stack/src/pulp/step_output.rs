@@ -181,8 +181,12 @@ mod tests {
     }
 
     #[test]
-    fn the_output_of_a_trees_or_unbuffer_optimize_is_its_phase_report() {
-        for (phase, key) in [("trees", "buffers"), ("unbuffer", "trees")] {
+    fn the_output_of_a_trees_unbuffer_or_rebuffer_optimize_is_its_phase_report() {
+        for (phase, key) in [
+            ("trees", "buffers"),
+            ("unbuffer", "trees"),
+            ("rebuffer", "roots"),
+        ] {
             let one = json!({"stage": "placed", "phases": [
                 {"phase": phase, "ran": true, phase: {key: 3}}]});
             let log = format!("{}\n", serde_json::to_string_pretty(&one).unwrap());

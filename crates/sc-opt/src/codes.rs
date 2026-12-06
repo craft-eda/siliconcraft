@@ -793,7 +793,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PHASES_EMPTY,
         summary: "optimize has no phase to run",
-        explanation: "`optimize` was given `phases = []`, so it would change nothing. Leave `phases` out to run the preset of `stage`, or name at least one of `design_rules`, `setup`, `hold` and `recovery`. Severity: error.",
+        explanation: "`optimize` was given `phases = []`, so it would change nothing. Leave `phases` out to run the preset of `stage`, or name at least one of `unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`, `hold` and `recovery`. Severity: error.",
     },
 ];
 

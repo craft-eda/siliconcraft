@@ -1067,6 +1067,63 @@ fn without_the_isolation_a_large_net_keeps_its_tree() {
     );
 }
 
+/// The flow step `rebuffer` of `optimize` with the phase `rebuffer`, with the line `step_knobs`
+/// of its table and `set` as `--set` values, resolved: the knobs of the step as the runner gives them (`Resolution::for_step`) and
+/// the hashes of the flow.
+fn rebuffer_step(
+    reg: &sc_app::Registry,
+    step_knobs: &str,
+    set: &[(String, KnobValue)],
+) -> (sc_api::knob::KnobValues, sc_app::config::StepHashes) {
+    let text = format!(
+        "[[step]]\npath = \"rebuffer\"\ncommand = \"optimize\"\nparams = {{ phases = [\"rebuffer\"] }}\n{step_knobs}"
+    );
+    let flow = sc_app::flow::Flow::parse(&text, "f.toml", reg).unwrap();
+    let res = sc_app::resolve::resolve(reg, &flow, set).unwrap();
+    let hashes = sc_app::config::step_hashes(reg, &flow, &res, &[0]).unwrap();
+    (res.for_step(reg, &flow, 0), hashes)
+}
+
+#[test]
+fn a_knob_of_the_rebuffer_phase_reaches_the_step_and_its_hash() {
+    // `--set opt.rebuffer.isolate=false` on the flow step: the step reads the knob, its hash
+    // changes, and with the knobs the step gets the run gives the result of the test above.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = weak_placed(dir.path(), 120);
+    knob(&mut c, "opt.buffer.dp_sinks", KnobValue::Int(16));
+    let isolate_off = [("opt.rebuffer.isolate".to_owned(), KnobValue::Bool(false))];
+    let (default_knobs, default_hash) = rebuffer_step(&reg, "", &[]);
+    let (set_knobs, set_hash) = rebuffer_step(&reg, "", &isolate_off);
+    // The same knob in the table of the step: accepted, read and in the hash.
+    let (table_knobs, table_hash) =
+        rebuffer_step(&reg, "knobs = { \"opt.rebuffer.isolate\" = false }\n", &[]);
+    assert_eq!(
+        table_knobs.get("opt.rebuffer.isolate"),
+        set_knobs.get("opt.rebuffer.isolate")
+    );
+    assert_ne!(default_hash.hashes, table_hash.hashes);
+    assert_eq!(
+        default_knobs.get("opt.rebuffer.isolate"),
+        Some(&KnobValue::Bool(true))
+    );
+    assert_eq!(
+        set_knobs.get("opt.rebuffer.isolate"),
+        Some(&KnobValue::Bool(false)),
+        "the step does not read the knob of its own phase"
+    );
+    assert_ne!(
+        default_hash.hashes, set_hash.hashes,
+        "the knob is not in the hash of the step"
+    );
+    for (name, v) in set_knobs.iter() {
+        c.env.knobs.insert(name.clone(), v.clone());
+    }
+    let out = rebuffer(&reg, &mut c, 1);
+    assert_eq!(out["above_dp_sinks"], 1, "{out}");
+    assert_eq!(out["above_rebuffered"], 0, "{out}");
+    assert_eq!(out["buffers_in"], 0, "{out}");
+}
+
 /// What a run leaves of the design, as text.
 fn design_text(c: &Ctx) -> Vec<String> {
     let d = c.db.snapshot().design;
