@@ -8,10 +8,13 @@
 //! over the channel and gets lines back ([`EngineMsg`]). A line typed while a step runs is
 //! queued here and sent when the session is idle. The input thread polls crossterm every
 //! 50 ms and stops on a flag; it never blocks in a read. The terminal guard
-//! ([`super::Guard`]) turns SIGTERM and SIGHUP into flags the loop reads each turn; then,
-//! and on a panic of the main thread ([`install_panic_exit`]), the terminal is restored and
-//! the process exits at once, with no join, so a step that never checks its job cannot hold
-//! the process.
+//! ([`super::Guard`]) turns SIGTERM and SIGHUP into flags the loop reads each turn. A SIGTERM
+//! cancels the running step, as a SIGINT does, and the process exits with `128 + SIGTERM` once
+//! the session has ended the step (a step that keeps what it reached, like `route.detailed`,
+//! writes it); a second SIGTERM or a SIGINT while that cancel is pending leaves at once. On
+//! SIGHUP and on a panic of the main thread ([`install_panic_exit`]) the terminal is restored
+//! and the process exits at once, with no join, so a step that never checks its job cannot
+//! hold the process.
 //!
 //! Without a terminal the same loop runs with a surface that does not draw; it still
 //! samples the work of the running step into `stream.jsonl`.
@@ -68,6 +71,7 @@ const BATCH: usize = 2_000;
 const UI_CHANNEL: usize = 4_096;
 
 const SIGINT: i32 = 2;
+const SIGTERM: i32 = 15;
 
 /// A message to the main loop.
 pub(crate) enum UiMsg {
@@ -141,15 +145,21 @@ pub(crate) struct Ext {
 
 /// The signals the loop reads each turn: the flags of the terminal guard.
 pub(crate) trait Signals {
-    /// `128 + signal` once SIGTERM or SIGHUP arrived.
-    fn pending_exit(&self) -> Option<i32>;
+    /// `128 + SIGHUP` once SIGHUP arrived.
+    fn pending_hangup(&self) -> Option<i32>;
+    /// True once per SIGTERM.
+    fn take_terminate(&self) -> bool;
     /// True once per SIGINT.
     fn take_interrupt(&self) -> bool;
 }
 
 impl Signals for super::Guard {
-    fn pending_exit(&self) -> Option<i32> {
-        super::Guard::pending_exit(self)
+    fn pending_hangup(&self) -> Option<i32> {
+        super::Guard::pending_hangup(self)
+    }
+
+    fn take_terminate(&self) -> bool {
+        super::Guard::take_terminate(self)
     }
 
     fn take_interrupt(&self) -> bool {
@@ -161,8 +171,12 @@ impl Signals for super::Guard {
 pub(crate) struct NoSignals;
 
 impl Signals for NoSignals {
-    fn pending_exit(&self) -> Option<i32> {
+    fn pending_hangup(&self) -> Option<i32> {
         None
+    }
+
+    fn take_terminate(&self) -> bool {
+        false
     }
 
     fn take_interrupt(&self) -> bool {
@@ -207,6 +221,9 @@ pub(crate) struct App {
     pub busy: bool,
     /// A cancel was asked for the running step.
     pub cancelling: bool,
+    /// A SIGTERM arrived: the process leaves with `128 + SIGTERM` once the session ended the
+    /// running step.
+    pub terminating: bool,
     /// The run directory, for the context row.
     run_dir: String,
     pub trace: Option<TracePane>,
@@ -254,6 +271,7 @@ impl App {
             queue: VecDeque::new(),
             busy: true,
             cancelling: false,
+            terminating: false,
             run_dir: String::new(),
             trace,
             show_trace: false,
@@ -304,6 +322,18 @@ impl App {
             self.cancel.request();
             self.cancelling = true;
         }
+    }
+
+    /// A SIGTERM: the first cancels the running step and the loop leaves once the session ended
+    /// it; a second one while that cancel is pending, or one while the session is idle, leaves
+    /// at once.
+    fn terminate(&mut self) -> Option<Exit> {
+        if self.terminating || !self.busy {
+            return Some(Exit::Now(128 + SIGTERM));
+        }
+        self.terminating = true;
+        self.request_cancel();
+        None
     }
 
     /// A cancel asked for while one is pending leaves at once: the step does not check its
@@ -415,6 +445,9 @@ impl App {
             UiMsg::Idle => {
                 self.busy = false;
                 self.cancelling = false;
+                if self.terminating {
+                    return Some(Exit::Code(128 + SIGTERM));
+                }
                 if !self.quitting
                     && let Some(line) = self.queue.pop_front()
                 {
@@ -425,7 +458,11 @@ impl App {
                 if self.cancelling {
                     self.view.flush_held();
                 }
-                return Some(Exit::Code(code));
+                return Some(Exit::Code(if self.terminating {
+                    128 + SIGTERM
+                } else {
+                    code
+                }));
             }
         }
         None
@@ -1039,8 +1076,11 @@ fn input_thread(tx: &SyncSender<UiMsg>, stop: &AtomicBool) {
     }
 }
 
-/// The main loop. Returns how it ended. The signal flags are read each turn: SIGTERM and
-/// SIGHUP leave at once, SIGINT cancels the running step and a second one leaves.
+/// The main loop. Returns how it ended. The signal flags are read each turn: SIGHUP leaves at
+/// once; SIGINT cancels the running step and a second one leaves; SIGTERM cancels the running
+/// step and leaves with `128 + SIGTERM` when the session has ended it (at once when the
+/// session is idle), and a second SIGTERM or a SIGINT while that cancel is pending leaves at
+/// once.
 pub(crate) fn main_loop(
     app: &mut App,
     rx: &Receiver<UiMsg>,
@@ -1077,9 +1117,14 @@ fn turns(
 ) -> Exit {
     let mut clock = FrameClock::new();
     loop {
-        if let Some(code) = signals.pending_exit() {
+        if let Some(code) = signals.pending_hangup() {
             app.request_cancel();
             return Exit::Now(code);
+        }
+        if signals.take_terminate()
+            && let Some(exit) = app.terminate()
+        {
+            return exit;
         }
         if signals.take_interrupt()
             && let Some(exit) = app.cancel_or_leave()
@@ -2005,7 +2050,12 @@ mod tests {
     /// Runs the session in this process (the child): `t.wait` never ends, and `then` runs on
     /// the UI thread once it runs.
     fn child(then: Then) -> ! {
-        let release = Arc::new(AtomicBool::new(false));
+        child_with(&Arc::new(AtomicBool::new(false)), then)
+    }
+
+    /// [`child`] with the flag that ends `t.wait`.
+    fn child_with(release: &Arc<AtomicBool>, then: Then) -> ! {
+        let release = Arc::clone(release);
         let reg = registry(&release);
         let dir = tempfile::tempdir().unwrap();
         let mut guard = crate::tui::Guard::install(crate::tui::stdout_sink()).unwrap();
@@ -2019,7 +2069,7 @@ mod tests {
             then: Some(then),
             first: typed("t.wait"),
         };
-        let _ = run_app(
+        let (code, _, _) = run_app(
             request(&reg, &dir.path().join("run")),
             &mut surface,
             None,
@@ -2028,7 +2078,8 @@ mod tests {
             None,
             &guard,
         );
-        std::process::exit(7);
+        // An exit code of the loop that is no signal is 7 here, so a test tells it apart.
+        std::process::exit(if code > 128 { code } else { 7 });
     }
 
     /// Prints the moment the child triggers its exit, for the parent to time.
@@ -2105,18 +2156,66 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn sigterm_restores_and_exits_143() {
-        const NAME: &str = "tui::app::tests::sigterm_restores_and_exits_143";
+    fn a_second_sigterm_while_cancelling_restores_and_exits_143() {
+        const NAME: &str =
+            "tui::app::tests::a_second_sigterm_while_cancelling_restores_and_exits_143";
         if std::env::var_os("SC_APP_CHILD").is_some() {
-            child(Box::new(|_| {
-                mark();
-                signal_hook::low_level::raise(signal_hook::consts::SIGTERM).unwrap();
-                Some(Vec::new())
+            let mut sent = false;
+            child(Box::new(move |app| {
+                if !sent {
+                    signal_hook::low_level::raise(signal_hook::consts::SIGTERM).unwrap();
+                    sent = true;
+                    return None;
+                }
+                // The first SIGTERM cancels the step, which never checks its job; the second
+                // one leaves at once.
+                if app.terminating && app.cancelling {
+                    mark();
+                    signal_hook::low_level::raise(signal_hook::consts::SIGTERM).unwrap();
+                    return Some(Vec::new());
+                }
+                None
             }));
         }
         let (code, out, took) = parent(NAME);
         assert_eq!(code, Some(143), "{out}");
         assert_restored(&out);
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sigterm_cancels_the_step_and_exits_143_once_it_ended() {
+        const NAME: &str = "tui::app::tests::sigterm_cancels_the_step_and_exits_143_once_it_ended";
+        if std::env::var_os("SC_APP_CHILD").is_some() {
+            let release = Arc::new(AtomicBool::new(false));
+            let end = Arc::clone(&release);
+            let mut sent = false;
+            child_with(
+                &release,
+                Box::new(move |app| {
+                    if !sent {
+                        signal_hook::low_level::raise(signal_hook::consts::SIGTERM).unwrap();
+                        sent = true;
+                        return None;
+                    }
+                    // The process waits for the step: it ends here, as a step that keeps what
+                    // it reached ends on its cancel.
+                    if app.terminating && app.cancelling {
+                        mark();
+                        end.store(true, Ordering::SeqCst);
+                        return Some(Vec::new());
+                    }
+                    None
+                }),
+            );
+        }
+        let (code, out, took) = parent(NAME);
+        assert_eq!(code, Some(143), "{out}");
+        assert_restored(&out);
+        // The exit came once the step ended: the cancel was pending (the mark), and a step that
+        // is not released never ends (`a_second_sigterm_while_cancelling_restores_and_exits_143`).
+        assert!(out.contains("cancel requested for s1"), "{out}");
         assert!(took < Duration::from_secs(2), "{took:?}");
     }
 

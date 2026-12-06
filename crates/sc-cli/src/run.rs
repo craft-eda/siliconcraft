@@ -319,12 +319,21 @@ fn run_tcl(
         vec![Box::new(PlainOut::new(err, color, View::new(&view_reg)))
             as Box<dyn sc_app::sink::Sink>]
     };
+    let cancel = CancelHandle::default();
+    let signalled = if host.process {
+        match cancel_on_signals(&cancel) {
+            Ok(s) => Some(s),
+            Err(d) => return io.fail(d),
+        }
+    } else {
+        None
+    };
     let done = sc_tcl::execute(
         reg,
         inv,
         plain,
         Vec::new(),
-        CancelHandle::default(),
+        cancel,
         sc_tcl::TclLimits::default(),
     );
     if let Err(w) = sc_app::phases::write_run(run_dir.as_deref()) {
@@ -337,7 +346,58 @@ fn run_tcl(
     if claimed && let Some(d) = &run_dir {
         remove_if_empty(d);
     }
-    code
+    // A script ended by a signal exits with `128 + signal`, as a flow does.
+    match signalled.map(|s| s.load(std::sync::atomic::Ordering::SeqCst)) {
+        Some(sig) if sig > 0 => 128 + sig,
+        _ => code,
+    }
+}
+
+/// SIGINT and SIGTERM of a script run: the first cancels the running command (the script then
+/// stops with `APP1317`, and a step that keeps what it reached, like `route.detailed`, writes
+/// it first), the next one leaves at once with `128 + signal`. One small thread turns the flags
+/// into the cancel; it lives as long as the process. Returns the first signal (0 before one).
+///
+/// # Errors
+/// `IO0002` when a handler or the thread cannot start.
+fn cancel_on_signals(
+    cancel: &CancelHandle,
+) -> Result<Arc<std::sync::atomic::AtomicI32>, Diagnostic> {
+    use signal_hook::consts::{SIGINT, SIGTERM};
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+    let err = |e: std::io::Error| {
+        Diagnostic::new(
+            sc_format::IO0002,
+            format!("cannot install the signal handlers: {e}"),
+        )
+    };
+    let flags = [
+        (SIGINT, Arc::new(AtomicBool::new(false))),
+        (SIGTERM, Arc::new(AtomicBool::new(false))),
+    ];
+    for (sig, flag) in &flags {
+        signal_hook::flag::register(*sig, Arc::clone(flag)).map_err(err)?;
+    }
+    let first = Arc::new(AtomicI32::new(0));
+    let (seen, cancel) = (Arc::clone(&first), cancel.clone());
+    std::thread::Builder::new()
+        .name("sc-run-signals".into())
+        .spawn(move || {
+            loop {
+                for (sig, flag) in &flags {
+                    if flag.swap(false, Ordering::SeqCst) {
+                        if seen.load(Ordering::SeqCst) != 0 {
+                            std::process::exit(128 + sig);
+                        }
+                        seen.store(*sig, Ordering::SeqCst);
+                        cancel.request();
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        })
+        .map_err(err)?;
+    Ok(first)
 }
 
 /// The `--set` values of `m`.

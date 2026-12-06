@@ -12,8 +12,10 @@
 //!   UI's. The session catches the panic of a command and reports it as `KRN0004` with its
 //!   text, so nothing is lost.
 //! - SIGTERM and SIGHUP set flags that the loop reads each turn with
-//!   [`Guard::pending_exit`]. The loop then restores the terminal and ends the process with
-//!   the code `128 + signal`. With [`Guard::catch_interrupt`], SIGINT sets a flag that the
+//!   [`Guard::pending_exit`] (`sc watch`), or with [`Guard::pending_hangup`] and
+//!   [`Guard::take_terminate`] (`sc run`). The loop then restores the terminal and ends the
+//!   process with the code `128 + signal`; `sc run` first cancels the running step on a
+//!   SIGTERM and waits for it. With [`Guard::catch_interrupt`], SIGINT sets a flag that the
 //!   loop takes with [`Guard::take_interrupt`]. No thread is started and the handlers only
 //!   set a flag.
 //!
@@ -66,6 +68,9 @@ pub struct Guard {
     interrupt: Arc<AtomicBool>,
     #[cfg(unix)]
     term: Arc<AtomicBool>,
+    /// Set by each SIGTERM and taken by [`Guard::take_terminate`].
+    #[cfg(unix)]
+    term_once: Arc<AtomicBool>,
     #[cfg(unix)]
     hup: Arc<AtomicBool>,
     #[cfg(unix)]
@@ -102,9 +107,11 @@ impl Guard {
         {
             use signal_hook::consts::{SIGHUP, SIGTERM};
             let term = Arc::new(AtomicBool::new(false));
+            let term_once = Arc::new(AtomicBool::new(false));
             let hup = Arc::new(AtomicBool::new(false));
             let ids = vec![
                 signal_hook::flag::register(SIGTERM, Arc::clone(&term))?,
+                signal_hook::flag::register(SIGTERM, Arc::clone(&term_once))?,
                 signal_hook::flag::register(SIGHUP, Arc::clone(&hup))?,
             ];
             Ok(Guard {
@@ -113,6 +120,7 @@ impl Guard {
                 mode_restored,
                 interrupt: Arc::new(AtomicBool::new(false)),
                 term,
+                term_once,
                 hup,
                 ids,
             })
@@ -175,6 +183,28 @@ impl Guard {
             }
         }
         None
+    }
+
+    /// The exit code `128 + SIGHUP` if SIGHUP arrived: the terminal is gone.
+    #[must_use]
+    pub fn pending_hangup(&self) -> Option<i32> {
+        #[cfg(unix)]
+        if self.hup.load(Ordering::SeqCst) {
+            return Some(128 + signal_hook::consts::SIGHUP);
+        }
+        None
+    }
+
+    /// True once per SIGTERM that arrived since the last call (several in between count as
+    /// one). `sc run` cancels the running step on the first and leaves on the next.
+    #[must_use]
+    pub fn take_terminate(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.term_once.swap(false, Ordering::SeqCst)
+        }
+        #[cfg(not(unix))]
+        false
     }
 }
 
