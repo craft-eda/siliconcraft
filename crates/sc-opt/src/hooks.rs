@@ -183,15 +183,15 @@ impl From<PhaseFault> for Fault {
 impl Fault {
     const fn bit(self) -> u64 {
         // One bit for each variant of the enums, in the order of their declaration: `Edit` 0,
-        // `Engine` 1 to 4, `Drv` 5 to 18, `Trees` 19 to 24, `Remove` 25 to 30, `Phase` 31.
+        // `Engine` 1 to 5, `Drv` 6 to 19, `Trees` 20 to 26, `Remove` 27 to 32, `Phase` 33.
         1_u64
             << match self {
                 Fault::Edit(f) => f as u8,
                 Fault::Engine(f) => 1 + f as u8,
                 Fault::Drv(f) => 6 + f as u8,
-                Fault::Trees(f) => 19 + f as u8,
-                Fault::Remove(f) => 25 + f as u8,
-                Fault::Phase(f) => 31 + f as u8,
+                Fault::Trees(f) => 20 + f as u8,
+                Fault::Remove(f) => 27 + f as u8,
+                Fault::Phase(f) => 33 + f as u8,
             }
     }
 }
@@ -296,3 +296,47 @@ pub const MUTATION_NAMES: &[&str] = &[
     "remove.loop_is_root",
     "remove.not_plain_goes",
 ];
+
+#[cfg(all(test, feature = "testing"))]
+mod bit_tests {
+    use super::*;
+
+    /// The groups of the bit table do not overlap: the last bit of each enum is below the first
+    /// bit of the next, in the order the table gives them.
+    #[test]
+    fn the_bits_of_the_fault_enums_do_not_overlap() {
+        let edit = Fault::Edit(EditFault::SkipLastMove);
+        let phase = Fault::Phase(PhaseFault::ReversePhases);
+        let groups = [
+            (edit, edit),
+            (
+                Fault::Engine(EngineFault::WnsOnly),
+                Fault::Engine(EngineFault::NeverBetter),
+            ),
+            (
+                Fault::Drv(DrvFault::NoClamp),
+                Fault::Drv(DrvFault::NoDedupe),
+            ),
+            (
+                Fault::Trees(TreesFault::ThresholdExclusive),
+                Fault::Trees(TreesFault::ModeDrcRuns),
+            ),
+            (
+                Fault::Remove(RemoveFault::FixedGoes),
+                Fault::Remove(RemoveFault::NotPlainGoes),
+            ),
+            (phase, phase),
+        ];
+        for w in groups.windows(2) {
+            assert!(
+                w[0].1.bit() < w[1].0.bit(),
+                "{:?} then {:?}",
+                w[0].1,
+                w[1].0
+            );
+        }
+        for (a, b) in groups {
+            assert!(a.bit() <= b.bit());
+        }
+    }
+}
