@@ -394,8 +394,8 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
                 calls.push(repair_hold_call(p, defs)?);
             }
             Item::Pass(p) if p.name == RemoveBuffers::META.name => {
-            calls.push(remove_buffers_call(p)?);
-        }
+                calls.push(remove_buffers_call(p)?);
+            }
             Item::Pass(p) if p.name == RemapTiming::META.name => {
                 if let Some((k, _)) = p.options.first() {
                     return Err(Diagnostic::new(

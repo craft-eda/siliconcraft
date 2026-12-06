@@ -256,7 +256,8 @@ impl From<PhaseFault> for Fault {
 #[cfg(feature = "testing")]
 mod bits {
     use super::{
-        DrvFault, EditFault, EngineFault, HoldFault, PhaseFault, RebufferFault, RemoveFault, TreesFault,
+        DrvFault, EditFault, EngineFault, HoldFault, PhaseFault, RebufferFault, RemoveFault,
+        TreesFault,
     };
 
     pub(super) const EDIT: u8 = 0;
@@ -265,7 +266,7 @@ mod bits {
     pub(super) const TREES: u8 = DRV + DrvFault::COUNT;
     pub(super) const REMOVE: u8 = TREES + TreesFault::COUNT;
     pub(super) const PHASE: u8 = REMOVE + RemoveFault::COUNT;
-    
+
     pub(super) const REBUFFER: u8 = PHASE + PhaseFault::COUNT;
     pub(super) const HOLD: u8 = REBUFFER + RebufferFault::COUNT;
     /// One past the last bit in use.
@@ -442,6 +443,10 @@ mod bit_tests {
             (
                 Fault::Rebuffer(RebufferFault::FailAfterSecondLevel),
                 Fault::Rebuffer(RebufferFault::DpSinksExclusive),
+            ),
+            (
+                Fault::Hold(HoldFault::LargestBuffer),
+                Fault::Hold(HoldFault::NoSwap),
             ),
         ];
         for w in groups.windows(2) {

@@ -144,12 +144,12 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "repair_hold",
     },
     FaultEnum {
-    name: "ControlFault",
-    file: "crates/sc-synth/src/ff_extract.rs",
-    group: "ff_extract",
-    prefix: "",
-    pass: "ff_extract",
-},
+        name: "ControlFault",
+        file: "crates/sc-synth/src/ff_extract.rs",
+        group: "ff_extract",
+        prefix: "",
+        pass: "ff_extract",
+    },
     FaultEnum {
         name: "CastFault",
         file: "crates/sc-synth/src/lower/casts.rs",
