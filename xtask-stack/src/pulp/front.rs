@@ -1122,6 +1122,23 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_count_or_power_report_leaves_its_message_in_the_notes() {
+        let libs = LibCells::new();
+        let log = "SC_FRONT_DRV_ERR invalid command name \"sta::x\"\nSC_FRONT_POWER_BEGIN\n\
+                   SC_FRONT_POWER_ERR no liberty power\nSC_FRONT_POWER_END\n\
+                   SC_FRONT_PATHS_BEGIN\nSC_FRONT_PATHS_END\n";
+        let j = parse_judge_output(log, &libs).unwrap();
+        assert_eq!((j.drv, j.power_w), (None, None));
+        assert_eq!(
+            j.notes,
+            [
+                "the violation counts failed: invalid command name \"sta::x\"",
+                "report_power failed: no liberty power"
+            ]
+        );
+    }
+
+    #[test]
     fn full_cycle_paths_give_period_minus_worst_slack() {
         let x = achieved_period_ps(10000.0, &[p("a", 500.0, 10000.0), p("b", -300.0, 10000.0)]);
         assert_eq!(x, Some(10300.0));
