@@ -100,12 +100,7 @@ fn every_mutation_without_the_flag_refuses() {
     for id in ["io.read_upf", "design.flatten", "floorplan.pdn"] {
         assert!(kept.contains(&id), "{id}");
     }
-    for id in [
-        "place.global",
-        "optimize",
-        "synthesize",
-        "cts.build",
-    ] {
+    for id in ["place.global", "optimize", "synthesize", "cts.build"] {
         assert!(!kept.contains(&id), "{id}");
     }
 }
@@ -133,12 +128,7 @@ fn a_single_domain_record_naming_only_top_ports_passes() {
     assert!(ok);
     let d = design(&s);
     let reg = registry();
-    for id in [
-        "place.global",
-        "optimize",
-        "synthesize",
-        "io.read_verilog",
-    ] {
+    for id in ["place.global", "optimize", "synthesize", "io.read_verilog"] {
         refusal(&reg, &d, id).expect(id);
     }
 }
