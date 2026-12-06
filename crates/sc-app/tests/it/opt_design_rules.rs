@@ -19,7 +19,7 @@ use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
 use super::opt_buffer::{BUF, INV, setup_with};
-use super::synth_check::call;
+use super::synth_check::{call, emitted};
 
 const DFF: &str = "sky130_fd_sc_hd__dfxtp_1";
 
@@ -203,29 +203,36 @@ fn placed_start(
 }
 
 /// On a legal placement, `legalize_changed` puts the buffers the phase inserted and the cells it
-/// resized on free sites, the placement is legal after it and the output has the wirelength.
-/// Without it the new buffers stay where the trees put them and
+/// resized on free sites, the placement is legal after it and the output has the wirelength; the
+/// note `OPT0044` gives the moves. Without it the new buffers stay where the trees put them and
 /// the placement is not legal.
 #[test]
 fn legalize_changed_places_the_changed_cells() {
     let go = |changed: bool| {
         let dir = tempfile::tempdir().unwrap();
         let (reg, mut c) = placed_start(dir.path(), 1, true);
+        let _ = emitted(&mut c);
         let out = rules(&reg, &mut c, 1, json!({"legalize_changed": changed}));
+        let notes = emitted(&mut c);
         let check = call(&reg, &mut c, "place.check", json!({"require": "report"})).unwrap();
-        (out, check["violations"].clone())
+        (out, notes, check["violations"].clone())
     };
-    let (out, violations) = go(true);
+    let (out, notes, violations) = go(true);
     assert_ne!(out["buffers"], 0, "{out}");
     assert_eq!(violations, json!([]), "{out}");
     assert!(
         out["legalized"]["hpwl_dbu"].as_f64().unwrap() > 0.0,
         "{out}"
     );
-    let (out, violations) = go(false);
+    assert!(
+        notes.iter().any(|d| d.code().as_str() == "OPT0044"),
+        "{notes:?}"
+    );
+    let (out, notes, violations) = go(false);
     assert_ne!(out["buffers"], 0, "{out}");
     assert_ne!(violations, json!([]), "{out}");
     assert!(out.get("legalized").is_none(), "{out}");
+    assert!(!notes.iter().any(|d| d.code().as_str() == "OPT0044"));
 }
 
 /// The phase gives the same design and output at 1 and 8 threads.

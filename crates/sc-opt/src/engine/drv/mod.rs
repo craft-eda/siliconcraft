@@ -56,13 +56,14 @@ use super::family::Edit;
 use super::legacy::{pruned_buffers, with_ready};
 use super::moves::TARGET_LOAD_FACTOR;
 use super::read::Basis;
+use crate::buffering::place_changed::emit_moves;
 use crate::buffers::{Buf, buffer_set, usable_buffers};
 use crate::codes::{DRV_LIMIT_BELOW_BUFFER, DRV_NO_PROGRESS, DRV_SUMMARY};
 use crate::hier_state::HierState;
 use crate::hooks::{DrvFault, armed};
 use crate::knobs::{OptBufferKnobs, OptKnobs, OptRepairDesignKnobs};
 use crate::names::Names;
-use crate::pass_placer::PassPlacer;
+use crate::pass_placer::{Moved, PassPlacer};
 use crate::segment::HierDelta;
 use net::{Cx, DrvFaults, Facts, Params, Planned};
 
@@ -209,7 +210,7 @@ impl RepairDesign {
     )
     .with_knobs(&["opt", "timing", "wire", "run.self_check"])
     .with_codes(&[
-        "OPT0004", "OPT0025", "OPT0026", "OPT0027", "OPT0117", "OPT0119", "OPT0128", "OPT0129",
+        "OPT0004", "OPT0025", "OPT0026", "OPT0027", "OPT0044", "OPT0117", "OPT0119", "OPT0128", "OPT0129",
         "OPT0130",
     ])
     .with_phases(&["repair"])
@@ -273,6 +274,7 @@ struct Drv<'a> {
     check: bool,
     faults: DrvFaults,
     out: DrvOutcome,
+    moved: Vec<Moved>,
     hidden: BTreeSet<NetId>,
     names: Option<Names>,
     rows: (u32, u32),
@@ -345,6 +347,7 @@ impl<'a> Drv<'a> {
                 },
             },
             out: DrvOutcome::default(),
+            moved: Vec::new(),
             hidden: BTreeSet::new(),
             names: None,
             rows: (0, 0),
@@ -496,6 +499,16 @@ impl<'a> Drv<'a> {
         self.out.left_guard = self.left_guard.len() as u64;
         if let Some(pl) = self.placer.as_deref() {
             let wire = pl.finish(self.db, self.env)?;
+            let dbu = pl.dbu_per_um();
+            let moved = std::mem::take(&mut self.moved);
+            emit_moves(
+                &mut sc_kernel::Cx {
+                    db: &mut *self.db,
+                    env: &mut *self.env,
+                },
+                &moved,
+                dbu,
+            );
             self.env.events.metric(None, "place.hpwl.dbu", wire);
             self.out.hpwl_dbu = Some(wire);
         }
@@ -770,6 +783,7 @@ impl<'a> Drv<'a> {
             if r.did {
                 self.hier.advance(epoch0, self.db.snapshot().epoch);
             }
+            self.moved.extend(r.cells);
         }
         with_ready(&mut self.timing, self.db, self.env, self.pass.rules, |_| {
             Ok(())
