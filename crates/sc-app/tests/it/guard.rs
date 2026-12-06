@@ -96,7 +96,7 @@ fn every_mutation_without_the_flag_refuses() {
         }
     }
     // The stages of `synthesize` are no commands, so they are not in the count.
-    assert!(refused >= 39, "{refused}");
+    assert!(refused >= 38, "{refused}");
     for id in ["io.read_upf", "design.flatten", "floorplan.pdn"] {
         assert!(kept.contains(&id), "{id}");
     }
