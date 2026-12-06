@@ -114,8 +114,7 @@ pub(crate) struct OptimizeParams {
     /// `OPT0067`.
     #[serde(default)]
     pub hold_max_rounds: Option<u32>,
-    /// Place the cells each pass inserted or resized, as `legalize_changed` of
-    /// `opt.repair_design` does. In the phase `setup` the cells go to the nearest free sites
+    /// Place the cells each pass inserted or resized. In the phase `setup` the cells go to the nearest free sites
     /// with the window scope (the cells around them may move to make room, the repeaters and
     /// gates of a live clock tree are held; `OPT0119` once when the design is not legal at the
     /// start, and then no other cell moves), in a second commit of each pass, and the timer
@@ -162,6 +161,16 @@ pub(crate) struct DesignRulesOut {
     pub left_module: u64,
     /// The nets left for a marked object.
     pub left_guard: u64,
+    /// What the placement of the changed cells did (`legalize_changed`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legalized: Option<LegalizedOut>,
+}
+
+/// The placement of the cells the design-rule phase changed.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub(crate) struct LegalizedOut {
+    /// The half-perimeter wirelength after it, in database units.
+    pub hpwl_dbu: f64,
 }
 
 /// What one phase did.
@@ -223,6 +232,7 @@ fn design_rules_out(o: &DrvOutcome) -> DesignRulesOut {
         below: o.below,
         left_module: o.left_module,
         left_guard: o.left_guard,
+        legalized: o.hpwl_dbu.map(|hpwl_dbu| LegalizedOut { hpwl_dbu }),
     }
 }
 
@@ -424,7 +434,7 @@ impl Command<Ctx> for OptimizeCmd {
             `recovery` has no pass yet, so no preset names it; when `phases` names it, the command says so with `OPT0131` and goes on with the other phases. The output has one entry per phase, with the figures of the pass that ran. Each phase opens its own phase of the live view (`unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`, `hold`), with the `repair` phase of its pass inside the phases that have one. A failed or cancelled run takes back the commits of every phase, so the design is as it was before the command.",
         )
         .with_examples(EXAMPLES)
-        .with_see_also(&["opt.repair_design", "place.legalize", "timing.report"])
+        .with_see_also(&["opt.buffer", "place.legalize", "timing.report"])
         .with_analyses(&["timing"])
         .with_diagnostics(&[
             "OPT0003", "OPT0004", "OPT0025", "OPT0026", "OPT0027", "OPT0044", "OPT0090",

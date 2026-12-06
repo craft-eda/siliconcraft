@@ -1,7 +1,7 @@
 //! The phase `hold` of `optimize` on placed sky130 netlists (needs `SC_SKY130_HD`): a
 //! hold violation fixed by delay buffers with setup unchanged, a round that would break a setup
 //! endpoint undone, the limits of slew and capacitance, the removal of a surplus hold buffer,
-//! the mark that keeps `opt.repair_design` and `remove_buffers` from taking hold buffers out,
+//! the mark that keeps the phase `design_rules` and `remove_buffers` from taking hold buffers out,
 //! and 1 and 8 threads equal.
 #![allow(
     clippy::unwrap_used,
@@ -295,7 +295,7 @@ fn a_hold_buffer_that_is_needed_stays() {
     assert!(inst(&c.db.snapshot().design, "h").is_some());
 }
 
-/// The mark `Hold` keeps `remove_buffers` and `opt.repair_design` from taking a hold buffer
+/// The mark `Hold` keeps `remove_buffers` and the phase `design_rules` from taking a hold buffer
 /// out; the same buffer marked `Repair` is taken out by `remove_buffers`.
 #[test]
 fn design_rule_steps_leave_hold_buffers_in_place() {
@@ -311,7 +311,13 @@ fn design_rule_steps_leave_hold_buffers_in_place() {
         .map(|b| b["name"].as_str().unwrap().to_owned())
         .collect();
     let _ = emitted(&mut c);
-    call(&reg, &mut c, "opt.repair_design", json!({})).unwrap();
+    call(
+        &reg,
+        &mut c,
+        "optimize",
+        json!({"phases": ["design_rules"]}),
+    )
+    .unwrap();
     let snap = c.db.snapshot();
     for nm in &names {
         assert!(inst(&snap.design, nm).is_some(), "{nm} after repair_design");

@@ -17904,3 +17904,463 @@ label = "role nets: least slack the model gives"
 unit = "ps"
 digits = 1
 better = "none"
+
+[[metric]]
+key = "drc_coarse.start.slew"
+stage = "placement"
+label = "drc_coarse: start slew"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.start.cap"
+stage = "placement"
+label = "drc_coarse: start cap"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.start.fanout"
+stage = "placement"
+label = "drc_coarse: start fanout"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.end.slew"
+stage = "placement"
+label = "drc_coarse: end slew"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.end.cap"
+stage = "placement"
+label = "drc_coarse: end cap"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.end.fanout"
+stage = "placement"
+label = "drc_coarse: end fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_coarse.nets"
+stage = "placement"
+label = "drc_coarse: nets repaired"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.resizes"
+stage = "placement"
+label = "drc_coarse: resizes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.levels"
+stage = "placement"
+label = "drc_coarse: levels"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.syncs"
+stage = "placement"
+label = "drc_coarse: syncs"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.stalls"
+stage = "placement"
+label = "drc_coarse: stalls"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.below"
+stage = "placement"
+label = "drc_coarse: limits below the strongest buffer"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.left_module"
+stage = "placement"
+label = "drc_coarse: nets left for a module"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_coarse.left_guard"
+stage = "placement"
+label = "drc_coarse: nets left for a marked object"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.start.slew"
+stage = "placement"
+label = "repair: start slew"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.start.cap"
+stage = "placement"
+label = "repair: start cap"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.start.fanout"
+stage = "placement"
+label = "repair: start fanout"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.end.slew"
+stage = "placement"
+label = "repair: end slew"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.end.cap"
+stage = "placement"
+label = "repair: end cap"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.end.fanout"
+stage = "placement"
+label = "repair: end fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.nets"
+stage = "placement"
+label = "repair: nets repaired"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.resizes"
+stage = "placement"
+label = "repair: resizes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.levels"
+stage = "placement"
+label = "repair: levels"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.syncs"
+stage = "placement"
+label = "repair: syncs"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.stalls"
+stage = "placement"
+label = "repair: stalls"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.below"
+stage = "placement"
+label = "repair: limits below the strongest buffer"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.left_module"
+stage = "placement"
+label = "repair: nets left for a module"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.left_guard"
+stage = "placement"
+label = "repair: nets left for a marked object"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.start.slew"
+stage = "placement"
+label = "repair_legal: start slew"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.start.cap"
+stage = "placement"
+label = "repair_legal: start cap"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.start.fanout"
+stage = "placement"
+label = "repair_legal: start fanout"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.end.slew"
+stage = "placement"
+label = "repair_legal: end slew"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.end.cap"
+stage = "placement"
+label = "repair_legal: end cap"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.end.fanout"
+stage = "placement"
+label = "repair_legal: end fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.nets"
+stage = "placement"
+label = "repair_legal: nets repaired"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.resizes"
+stage = "placement"
+label = "repair_legal: resizes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.levels"
+stage = "placement"
+label = "repair_legal: levels"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.syncs"
+stage = "placement"
+label = "repair_legal: syncs"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.stalls"
+stage = "placement"
+label = "repair_legal: stalls"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.below"
+stage = "placement"
+label = "repair_legal: limits below the strongest buffer"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.left_module"
+stage = "placement"
+label = "repair_legal: nets left for a module"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.left_guard"
+stage = "placement"
+label = "repair_legal: nets left for a marked object"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.start.slew"
+stage = "cts"
+label = "repair_last: start slew"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.start.cap"
+stage = "cts"
+label = "repair_last: start cap"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.start.fanout"
+stage = "cts"
+label = "repair_last: start fanout"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.end.slew"
+stage = "cts"
+label = "repair_last: end slew"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.end.cap"
+stage = "cts"
+label = "repair_last: end cap"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.end.fanout"
+stage = "cts"
+label = "repair_last: end fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.nets"
+stage = "cts"
+label = "repair_last: nets repaired"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.resizes"
+stage = "cts"
+label = "repair_last: resizes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.levels"
+stage = "cts"
+label = "repair_last: levels"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.syncs"
+stage = "cts"
+label = "repair_last: syncs"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.stalls"
+stage = "cts"
+label = "repair_last: stalls"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.below"
+stage = "cts"
+label = "repair_last: limits below the strongest buffer"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.left_module"
+stage = "cts"
+label = "repair_last: nets left for a module"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.left_guard"
+stage = "cts"
+label = "repair_last: nets left for a marked object"
+unit = ""
+digits = 0
+better = "none"

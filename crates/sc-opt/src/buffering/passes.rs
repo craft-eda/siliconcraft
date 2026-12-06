@@ -283,7 +283,6 @@ impl Pass<NetlistSubject> for BufferTrees {
                 repair: false,
                 overlay_out: None,
                 overlay_in: None,
-                legalize_changed: false,
                 trees_only: true,
                 select: self.select,
                 logical: false,

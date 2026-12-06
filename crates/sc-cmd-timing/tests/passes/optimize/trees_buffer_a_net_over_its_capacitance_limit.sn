@@ -1,4 +1,4 @@
-# RUN: opt.repair_design
+# RUN: optimize {"phases": ["trees"], "trees_select": "stage"}
 # MUTATE: repair_design.skip_last_move
 sc.netlist 1
 liberty ../../libs/timing.lib
@@ -76,12 +76,12 @@ endmodule
 # CHECK-NEXT: place s5 26000 23500
 # CHECK-NEXT: place s6 32000 28000
 # CHECK-NEXT: place s7 38000 32500
-# CHECK-NEXT: place g0 23485 22445
-# CHECK-NEXT: place g1 29485 8945
-# CHECK-NEXT: place g2 29485 8945
-# CHECK-NEXT: place g3 35485 31445
-# CHECK-NEXT: place g4 27760 14615
-# CHECK-NEXT: place g5 31897 24200
+# CHECK-NEXT: place g0 22795 21085
+# CHECK-NEXT: place g1 28795 7585
+# CHECK-NEXT: place g2 28795 7585
+# CHECK-NEXT: place g3 34795 30085
+# CHECK-NEXT: place g4 27070 13255
+# CHECK-NEXT: place g5 31207 22840
 # CHECK-NEXT: module top (a, y0, y1, y2, y3, y4, y5, y6, y7);
 # CHECK-NEXT:   input a;
 # CHECK-NEXT:   output y0;
@@ -160,9 +160,10 @@ endmodule
 # CHECK-NEXT:     .X(sc_hfn5)
 # CHECK-NEXT:   );
 # CHECK-NEXT: endmodule
+# CHECK-NEXT: // phase trees ran=true
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
 # CHECK-NEXT: // diag TIM0210: 8 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1, y2, y3, y4, ...)
 # CHECK-NEXT: // diag TIM0501: 8 endpoints have no capture clock and are not timed; first: `y0`, `y1`, `y2`, `y3`, `y4`, `y5`, `y6`, `y7`
+# CHECK-NEXT: // diag OPT0088: 1 nets need more than one stage of `sky130_fd_sc_hd__buf_4`; the 1 of the largest load: `w`: 8 sinks, 19.120 fF, the pin load 19.12 fF is above the limit 9 fF
 # CHECK-NEXT: // diag OPT0005: net `w`: 6 buffers in 3 levels, 2.191 fF left on the driver
-# CHECK-NEXT: // diag TIM0711: 16 driver pins have no fanout limit: no `set_max_fanout` applies and neither the pin nor the library gives `max_fanout` or `default_max_fanout`; they are not checked for fanout

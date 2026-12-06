@@ -95,8 +95,8 @@ fn every_mutation_without_the_flag_refuses() {
             }
         }
     }
-    // Every mutation that keeps no power intent refuses; there are at least 37.
-    assert!(refused >= 37, "{refused}");
+    // Every mutation that keeps no power intent refuses; there are at least 36.
+    assert!(refused >= 36, "{refused}");
     for id in ["io.read_upf", "design.flatten", "floorplan.pdn"] {
         assert!(kept.contains(&id), "{id}");
     }

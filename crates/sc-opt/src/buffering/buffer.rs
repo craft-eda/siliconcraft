@@ -33,8 +33,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::drc_view::{DrcCounts, Ready};
-use super::place_changed::{ChangedPlaced, place_changed};
-use super::recover::{RecoverIn, RecoveryOut, recover};
 use super::remove::{Commit, RemovalOut, inserted, remove_trees};
 use super::repair::{Drv, RepairIn, RepairOut, RepairState, apply_placed, no_tree_why, repair};
 use super::source::{NetJob, Skip, Source};
@@ -108,19 +106,13 @@ pub struct BufferOut {
     pub drc_before: Option<DrcCounts>,
     /// The violations on the trial placement after the trees, before the repair.
     pub drc_trees: Option<DrcCounts>,
-    /// The violations on the end placement: after the repair, and after the recovery and the
-    /// legalisation when they changed the design.
+    /// The violations on the end placement, after the repair.
     pub drc_after: Option<DrcCounts>,
     /// The repair of the violations.
     pub repair: Option<RepairOut>,
     /// The inserted buffer trees taken out first because a net of theirs violates a design
     /// rule, `null` when the design has no inserted buffer.
     pub removal: Option<RemovalOut>,
-    /// The inserted buffers taken out after the repair (`opt.repair_design` only).
-    pub recovery: Option<RecoveryOut>,
-    /// The placement of the changed cells on free sites (`opt.repair_design` with
-    /// `legalize_changed` only).
-    pub legalized: Option<ChangedPlaced>,
     /// The statistics of the netlist after the command: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times; `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins. Absent for `opt.repair_design`. Absent when no library is loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub netlist: Option<NetlistStats>,
@@ -239,8 +231,7 @@ pub fn run_timer_per_round(ctx: &mut Cx<'_>) -> Result<BufferOut, Diagnostic> {
     reason = "one flag for each entry point that shares the command body"
 )]
 pub struct Extra<'a> {
-    /// Whether the repair rounds (and, on the committed placement, the recovery) run. Without
-    /// them only the trees are built and committed.
+    /// Whether the repair rounds run. Without them only the trees are built and committed.
     pub repair: bool,
     /// Where the placement the command ends on goes, with the new buffers placed on it: the
     /// trial overlay, `None` on the committed placement.
@@ -248,8 +239,6 @@ pub struct Extra<'a> {
     /// A trial placement made before, used instead of a new one (the command makes the same
     /// one: it is deterministic).
     pub overlay_in: Option<sc_db::PlacementOverlay>,
-    /// `legalize_changed` of `opt.repair_design`: the changed cells go on free sites at the end.
-    pub legalize_changed: bool,
     /// The entry is `buffer_trees`: only the name in the notes of the command changes.
     pub trees_only: bool,
     /// How the nets that get a tree are chosen (`buffer_trees`, the pass `logical_trees`).
@@ -287,19 +276,9 @@ pub fn undo_commits(ctx: &mut Cx<'_>, commits: u32, mut e: Diagnostic) -> Diagno
     e
 }
 
-/// `opt.repair_design` with a new estimator and timer for every round, as
-/// [`run_timer_per_round`].
-///
-/// # Errors
-/// As the command.
-#[doc(hidden)]
-pub fn repair_design_timer_per_round(ctx: &mut Cx<'_>) -> Result<BufferOut, Diagnostic> {
-    run(ctx, true, true, None)
-}
-
 /// The command; `per_round` is the reference path of [`run_timer_per_round`], `def_out` the
-/// trial placement file. `committed` is `opt.repair_design`: the committed placement instead
-/// of a trial, new cells placed where the trees put them, and the recovery after the repair.
+/// trial placement file. `committed` runs on the committed placement instead of a trial, new
+/// cells placed where the trees put them.
 pub fn run(
     ctx: &mut Cx<'_>,
     per_round: bool,
@@ -315,7 +294,6 @@ pub fn run(
             repair: !armed(TrialFault::NoRepair),
             overlay_out: None,
             overlay_in: None,
-            legalize_changed: false,
             trees_only: false,
             select: Select::Threshold,
             logical: false,
@@ -369,8 +347,6 @@ fn run_body(
         drc_after: None,
         repair: None,
         removal: None,
-        recovery: None,
-        legalized: None,
         netlist: None,
     };
     // The pass `logical_trees` reads neither the mode nor the topology.
@@ -397,7 +373,7 @@ fn run_body(
                 if ex.trees_only {
                     "buffer_trees"
                 } else {
-                    "opt.repair_design"
+                    "the committed placement"
                 },
                 bk.topology
             ),
@@ -612,56 +588,7 @@ fn run_body(
         }
     };
     let mut rows = std::mem::take(&mut st.rows);
-    // The recovery or the placement changed the design after the last check of the rounds.
-    let mut changed = false;
-    if committed && bk.recover {
-        let cin = RecoverIn {
-            cfg: &cfg,
-            fallback,
-            share: bk.limit_share,
-            gain: tin.knobs(None, false).gain,
-        };
-        match recover(ctx, &cin, &mut st) {
-            Ok(r) => {
-                changed |= r.removed > 0;
-                out.recovery = Some(r);
-                // The tries the recovery undid are no redo of this command.
-                ctx.db.discard_redo();
-            }
-            Err(e) => {
-                rows.fail(&ctx.env.live);
-                return Err(undo_commits(ctx, commits + st.commits, e));
-            }
-        }
-    }
-    if committed && ex.legalize_changed {
-        let _p = ctx.env.live.phase("legalize");
-        match place_changed(ctx, &st.changed, "opt.repair_design legalize_changed") {
-            Ok((placed, did)) => {
-                st.commits += u32::from(did);
-                changed |= did;
-                out.legalized = Some(placed);
-            }
-            Err(e) => {
-                rows.fail(&ctx.env.live);
-                return Err(undo_commits(ctx, commits + st.commits, e));
-            }
-        }
-    }
-    let all_commits = commits + st.commits;
-    // One check on the end placement when the design changed since the last one (once per
-    // command): the output, the end row and the result line show its violations.
-    let end_drc = if changed {
-        match end_check(ctx, &cfg, &mut st) {
-            Ok(c) => c,
-            Err(e) => {
-                rows.fail(&ctx.env.live);
-                return Err(undo_commits(ctx, all_commits, e));
-            }
-        }
-    } else {
-        rep.left
-    };
+    let end_drc = rep.left;
     let end = ctx.db.snapshot();
     st.hier.emit_blocked(ctx.env, tin.label, &end.design);
     if def_out.is_none()
@@ -691,23 +618,10 @@ fn run_body(
             }
         }
     }
-    // The cells the recovery took out changed the area: one more sum of the design.
-    let end_area = if out.recovery.as_ref().is_some_and(|r| r.removed > 0) {
-        match crate::area::design_area(&ctx.db.snapshot()) {
-            Ok(a) => Some(a),
-            Err(e) => {
-                rows.fail(&ctx.env.live);
-                return Err(undo_commits(ctx, all_commits, e));
-            }
-        }
-    } else {
-        None
-    };
     rows.finish(
         &ctx.env.live,
         rep.stop,
         end_drc.transition + end_drc.capacitance + end_drc.fanout,
-        end_area,
     );
     if drc_mode {
         out.drc_before = Some(rep.start);
@@ -720,20 +634,6 @@ fn run_body(
     }
     record(ctx, &out);
     Ok(out)
-}
-
-/// The design-rule counts of the design on its end placement, by the timer of the command.
-fn end_check(ctx: &mut Cx<'_>, cfg: &Rules, st: &mut RepairState) -> Result<DrcCounts, Diagnostic> {
-    let snap = ctx.db.snapshot();
-    let committed = sc_db::DesignPlacement::of(ctx.db.id(), &snap);
-    let at: &dyn sc_db::PlacementView = match &st.overlay {
-        Some(o) => o,
-        None => &committed,
-    };
-    // The notes of the timer were given with the first check of the command.
-    let (view, _) = st.timers.placed(ctx.db, at, *cfg, &ctx.env.job)?;
-    let rep = view.design_rules(DrcNets::All)?;
-    Ok(DrcCounts::of(&rep))
 }
 
 /// Takes out the inserted trees (`marked`, of the latest snapshot `snap`) with a design-rule

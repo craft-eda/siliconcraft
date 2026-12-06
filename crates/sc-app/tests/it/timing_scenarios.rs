@@ -584,7 +584,6 @@ fn single_scenario_steps_note_the_scenario_they_use_once() {
     let _ = codes_of(&mut ctx);
     // The step may fail on its facts or its inputs; the note comes first, once.
     for id in [
-        "opt.repair_design",
         "optimize",
         "cts.check",
         "cts.build",

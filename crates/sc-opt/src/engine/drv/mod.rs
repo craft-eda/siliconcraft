@@ -113,6 +113,10 @@ pub struct DrvOutcome {
     pub left_module: u64,
     /// The nets whose edit the guard of the marked objects left out.
     pub left_guard: u64,
+    /// The half-perimeter wirelength in database units after the cells the waves placed, from a
+    /// new model of the committed design (which also checks the placement against the kept
+    /// one); `None` when the pass did not place.
+    pub hpwl_dbu: Option<f64>,
     /// The first net left for loads in other modules.
     pub first_left_module: Option<NetId>,
     /// The first net left for a marked object.
@@ -490,6 +494,11 @@ impl<'a> Drv<'a> {
         self.out.nets = self.repaired.len() as u64;
         self.out.left_module = self.left_module.len() as u64;
         self.out.left_guard = self.left_guard.len() as u64;
+        if let Some(pl) = self.placer.as_deref() {
+            let wire = pl.finish(self.db, self.env)?;
+            self.env.events.metric(None, "place.hpwl.dbu", wire);
+            self.out.hpwl_dbu = Some(wire);
+        }
         self.report();
         let Drv {
             out,

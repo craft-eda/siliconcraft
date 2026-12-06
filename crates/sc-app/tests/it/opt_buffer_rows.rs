@@ -15,15 +15,13 @@ use std::sync::Arc;
 
 use sc_api::knob::KnobValue;
 use sc_api::progress::{Detail, Kind, StopClass, buffer_iter, check_row};
-use sc_db::InstOrigin;
 use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
-use super::opt_buffer::{BUF, INV, setup_with};
+use super::opt_buffer::{INV, setup_with};
 use super::opt_repair::{
     NOR4, area_of, cell_of, heavy, hopeless, knob, overloaded, port_overloaded,
 };
-use super::opt_repair_design as design;
 use super::synth_check::call;
 use crate::common::StreamLog;
 
@@ -281,56 +279,6 @@ fn a_port_buffer_is_a_port_move() {
     assert_eq!(r.1[bufs], out["repair"]["buffers"].as_f64().unwrap());
     assert_eq!(r.1[nets], 1.0);
     assert_eq!(r.1[dv], 0.0);
-}
-
-/// The recovery of `opt.repair_design` takes a buffer out after the last round: one more row
-/// with the iteration of the last round and the area without the buffer, then the stop.
-#[test]
-fn the_end_row_has_the_area_after_the_recovery() {
-    let k = buffer_iter();
-    let (nets, bufs, ar) = (
-        field(k, "nets_fixed"),
-        field(k, "buffers"),
-        field(k, "area"),
-    );
-    let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = design::start(dir.path(), 1);
-    call(&reg, &mut c, "buffer", json!({})).unwrap();
-    call(&reg, &mut c, "remove_buffers", json!({})).unwrap();
-    let kk = design::inst(&c.db.snapshot().design, "k");
-    let mut t = c.db.begin();
-    t.set_inst_origin(kk, InstOrigin::Repair).unwrap();
-    let _ = t.commit("mark k");
-    design::place(&reg, &mut c);
-    let (out, log) = run_rows(&reg, &mut c, "opt.repair_design");
-    assert_eq!(out["recovery"]["removed"], 1, "{out}");
-    let (rows, stops) = check(&log);
-    assert_eq!(stops, ["clean"], "{out}");
-    let n = rows.len();
-    assert!(n >= 2, "{rows:?}");
-    let (last, end) = (&rows[n - 2], &rows[n - 1]);
-    assert_eq!(last.0, end.0, "the end row repeats the last iteration");
-    assert_eq!(end.0 as usize, n - 2);
-    // The end row keeps the counts of the round it replaces.
-    assert_ne!(last.1[nets], 0.0, "the last round fixed nets: {rows:?}");
-    assert_eq!(end.1[nets], last.1[nets]);
-    assert_eq!(end.1[bufs], last.1[bufs]);
-    assert_eq!(end.1[4..], last.1[4..]);
-    let drop_by = last.1[ar] - end.1[ar];
-    assert!((drop_by - area_of(&c, BUF)).abs() < 1e-6, "{rows:?}");
-    // The last row of the loop has the violations of the output.
-    assert_eq!(end.1[field(k, "drv")], drv(&out["drc_after"]));
-    // The area of the end row is that of the design.
-    let snap = c.db.snapshot();
-    let libs = snap.design.libs.as_deref().unwrap();
-    let total: f64 = (0..snap.design.insts.len())
-        .filter(|&i| snap.design.insts.is_alive(sc_core::id::InstId::new(i)))
-        .map(|i| match *snap.design.insts.master.get(i) {
-            sc_db::MasterRef::LibCell(m) => libs.master(m).area_um2.unwrap_or(0.0),
-            sc_db::MasterRef::Module(_) => 0.0,
-        })
-        .sum();
-    assert!((end.1[ar] - total).abs() < 1e-6, "{} {total}", end.1[ar]);
 }
 
 /// A run that fails after its first row says `failed`.

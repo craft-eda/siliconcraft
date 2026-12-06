@@ -615,7 +615,7 @@ fn undo_of_a_buffer_removal_is_patched() {
     assert_fresh(&mut t, &db);
 }
 
-/// Removes the buffer `name` as the recovery of `opt.repair_design` does
+/// Removes the buffer `name` as the removal of a buffer does
 /// (`sc_opt::remove::apply`): the pins on its output net move to the net of its input, the
 /// buffer is deleted and its output net too. One commit.
 fn remove_buf_and_net(db: &mut Db, name: &str) {

@@ -1,8 +1,7 @@
 //! `buffer_trees` on a placed sky130 netlist (needs `SC_SKY130_HD`): trees only on the
 //! chosen nets, no resize, no repair round, each buffer inside the box of the pins of its net,
 //! the trees that stay on nets below the threshold, the refusals (a cell or an I/O pin without a
-//! place, the repair mode), the same result at 1 and 8 threads, and the output of
-//! `opt.repair_design` on the same design pinned.
+//! place, the repair mode) and the same result at 1 and 8 threads.
 #![allow(
     clippy::unwrap_used,
     clippy::too_many_lines,
@@ -408,13 +407,19 @@ fn a_marked_tree_whose_net_is_at_the_threshold_is_rebuilt() {
     assert!(!alive(&c.db.snapshot().design, "m"));
 }
 
-/// After `opt.repair_design`, `buffer_trees` loses none of its buffers.
+/// After the phase `design_rules` of `optimize`, `buffer_trees` loses none of its buffers.
 #[test]
 fn trees_after_a_repair_lose_no_buffer() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), 1);
     place(&reg, &mut c);
-    run(&reg, &mut c, "opt.repair_design", 1);
+    call(
+        &reg,
+        &mut c,
+        "optimize",
+        json!({"phases": ["design_rules"]}),
+    )
+    .unwrap();
     let before = marked(&c.db.snapshot().design);
     assert!(!before.is_empty());
     run(&reg, &mut c, "buffer_trees", 1);
@@ -444,33 +449,6 @@ fn the_trees_are_the_same_at_1_and_8_threads() {
     assert_eq!(oa["nets_buffered"], 4, "{oa}");
     assert_eq!(oa, ob);
     assert_eq!(ra, rb);
-}
-
-/// FNV-1a over the bytes: stable across Rust versions.
-fn fnv(s: &str) -> u64 {
-    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
-    })
-}
-
-/// `opt.repair_design` on a placed design: the number of buffers, nets and violations left, so a
-/// change of the shared code that alters the repair shows here. The positions are not pinned,
-/// so a change of the global placement does not fail it.
-#[test]
-fn opt_repair_design_on_the_same_design_is_unchanged() {
-    let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = start(dir.path(), 1);
-    place(&reg, &mut c);
-    let out = run(&reg, &mut c, "opt.repair_design", 1);
-    let keep = json!({
-        "nets_selected": out["nets_selected"], "nets_buffered": out["nets_buffered"],
-        "buffers": out["buffers"], "by_cell": out["by_cell"], "max_levels": out["max_levels"],
-        "drc_before": out["drc_before"], "drc_after": out["drc_after"],
-        "recovery": out["recovery"], "rounds": out["repair"]["rounds"].as_array().map(Vec::len),
-    });
-    let digest = fnv(&keep.to_string());
-    eprintln!("repair_design digest {digest:#x} {keep}");
-    assert_eq!(digest, 0x0d04_6fdb_d03e_3ffc, "{keep}");
 }
 
 /// The new buffers are placed but not on sites: `place.check` in report mode says so, and the

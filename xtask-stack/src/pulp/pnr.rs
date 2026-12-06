@@ -307,14 +307,14 @@ fn synth_step_paths(order: BufferOrder, scan: bool) -> Vec<&'static str> {
 /// The steps between the pins and the second global placement of the order `placed`: the
 /// logical trees of synthesis come out, the trees of the nets that one stage of the largest
 /// buffer cannot carry are built on the coarse placement (`select = "stage"`), the design rules
-/// are repaired once (mode `drc`, no recovery, no legalisation: judged by its rule counts), and
+/// are repaired once (the phase `design_rules`, no legalisation: judged by its rule counts), and
 /// the netlist is written (kept as `trees.v`). `trees` and `drc_coarse` read the timer
 /// ([`TIMED_STEPS`]); the marked buffers of `trees_logical` survive the steps before them (the
 /// flatten keeps the mark, and every checkpoint holds it).
 const PLACED_TREE_STEPS: [(&str, &str); 4] = [
     ("unbuffer", OPTIMIZE),
     ("trees", OPTIMIZE),
-    ("drc_coarse", "opt.repair_design"),
+    ("drc_coarse", OPTIMIZE),
     ("trees_verilog", "io.write_verilog"),
 ];
 
@@ -325,9 +325,6 @@ const REBUFFER_STEPS: [(&str, &str); 2] = [
     ("rebuffer_coarse", "optimize"),
     ("rebuffer_final", "optimize"),
 ];
-
-/// The step knobs of `drc_coarse`, besides the timer knobs: rules only, no recovery.
-const DRC_COARSE_KNOBS: &str = "\"opt.buffer.mode\" = \"drc\", \"opt.buffer.recover\" = false, ";
 
 /// The step knobs of `drc_before` and `drc_after`: the Liberty tables and no wires, the view of
 /// the `no_wire` columns.
@@ -350,13 +347,13 @@ const DRC_NO_WIRE_KNOBS: &str =
 /// The buffers of the stage `buffer` stay through global placement: without them the placer pulls the sinks
 /// of the large nets together and the repair then adds them all back (measured on the sizing and
 /// buffering design page). The design rules are repaired on the second placement
-/// (`opt.repair_design`, which takes out the inserted trees that violate), legalisation places the
+/// (the phase `design_rules` of `optimize`), legalisation places the
 /// new buffers, detailed placement shortens the wires, and the rules are repaired again on that
 /// placement (`repair_legal`: the moves of legalisation and of detailed placement break some
 /// stages again, and detailed placement does not see the rules), which puts the cells it inserted
 /// or resized on free sites and moves no other cell (`legalize_changed`; measured on the sizing
 /// and buffering design page). `legalize_new` (`scope = illegal`) gives the fact `legal` that
-/// `cts.build` requires: the contract of `opt.repair_design` is static and invalidates it, and
+/// `cts.build` requires: the contract of `optimize` is static and invalidates it, and
 /// on the placement `repair_legal` leaves it places nothing. The clock tree adds buffers, so the
 /// last repair comes after it ([`LAST_REPAIR_STEPS`]).
 const PLACE_STEPS: [(&str, &str); 13] = [
@@ -368,32 +365,23 @@ const PLACE_STEPS: [(&str, &str); 13] = [
     ("pins", "floorplan.place_pins"),
     ("global", "place.global"),
     ("pins_again", "floorplan.place_pins"),
-    ("repair", "opt.repair_design"),
+    ("repair", OPTIMIZE),
     ("legalize", "place.legalize"),
     ("detailed", "place.detailed"),
-    ("repair_legal", "opt.repair_design"),
+    ("repair_legal", OPTIMIZE),
     ("legalize_new", "place.legalize"),
 ];
 
 /// The last design-rule repair: after every step that moves cells (detailed placement and the
 /// clock tree), and before the timing repair of the clock tree, so that the timing repair is the
-/// last change of the netlist. `opt.repair_design` does not touch the nets of the clock network,
-/// and with `legalize_changed` only the cells it inserted or resized move, onto free sites; the
+/// last change of the netlist. The phase `design_rules` does not touch the nets of the clock
+/// network, and with `legalize_changed` only the cells it inserted or resized move, onto free sites; the
 /// clock tree and every other cell stay. One repair is enough: a second finds nothing to do
 /// (measured on the sizing and buffering design page).
-const LAST_REPAIR_STEPS: [(&str, &str); 1] = [("repair_last", "opt.repair_design")];
-
-/// The repairs of [`LAST_REPAIR_STEPS`].
-const LAST_REPAIRS: [&str; 1] = ["repair_last"];
+const LAST_REPAIR_STEPS: [(&str, &str); 1] = [("repair_last", OPTIMIZE)];
 
 /// The extraction rules of the sky130 kit, relative to the repository root.
 const RCX_RULES: &str = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules";
-
-/// The margin of the last repair, in percent of the transition and capacitance limits. It covers
-/// the spread between our timer and the sign-off timer near a limit: none missed above 1.05 of
-/// the limit once the tree differences are left out, and 1 / 0.95 is 1.053 (argued on the sizing
-/// and buffering design page). The default of the knobs stays 0.
-const LAST_REPAIR_MARGIN: f64 = 5.0;
 
 /// The timing repair steps: the setup repair (`optimize` with the phase `setup`, resize rounds)
 /// after the repair of the first placement (`timing_gp`, ideal clocks), after the repair of the
@@ -419,14 +407,21 @@ fn command_of_step(step: &str) -> &'static str {
     }
 }
 
-/// The steps that run the phase `trees`, `unbuffer`, `rebuffer` or `hold` of `optimize`.
-const OPTIMIZE_PHASE_STEPS: [&str; 5] = [
+/// The steps that run the phase `trees`, `unbuffer`, `rebuffer`, `hold` or `design_rules` of `optimize`.
+const OPTIMIZE_PHASE_STEPS: [&str; 9] = [
     "unbuffer",
     "trees",
     "rebuffer_coarse",
     "rebuffer_final",
     "timing_hold",
+    "drc_coarse",
+    "repair",
+    "repair_legal",
+    "repair_last",
 ];
+
+/// The steps that run the phase `design_rules` of `optimize`.
+const DESIGN_RULE_STEPS: [&str; 4] = ["drc_coarse", "repair", "repair_legal", "repair_last"];
 
 /// The steps that run the phase `setup` of `optimize`.
 const SETUP_STEPS: [&str; 3] = ["timing_gp", "timing_legal", "timing_cts"];
@@ -2405,6 +2400,13 @@ fn back_steps_with(
             "optimize" if path == "rebuffer_coarse" || path == "rebuffer_final" => {
                 serde_json::json!({"phases": ["rebuffer"]})
             }
+            // The design-rule repair: the phase `design_rules`, the pass `repair_design`. The
+            // repairs on a legal placement put only the cells they changed on free sites.
+            OPTIMIZE if DESIGN_RULE_STEPS.contains(&path) => serde_json::json!({
+                "stage": if path == "repair_last" { "post_cts" } else { "placed" },
+                "phases": ["design_rules"],
+                "legalize_changed": matches!(path, "repair_legal" | "repair_last"),
+            }),
             // The setup repair of a flow stage: only the phase `setup`, the design rules have
             // their own steps.
             OPTIMIZE => serde_json::json!({
@@ -2412,14 +2414,8 @@ fn back_steps_with(
                 "phases": ["setup"],
                 "legalize_changed": path != "timing_gp",
             }),
-            "opt.repair_design" if path == "drc_coarse" => {
-                serde_json::json!({"legalize_changed": false})
-            }
             "io.write_verilog" if path == "trees_verilog" => {
                 serde_json::json!({"out": "out/trees.v", "hierarchy": "stored"})
-            }
-            "opt.repair_design" if path != "repair" => {
-                serde_json::json!({"legalize_changed": true})
             }
             "place.legalize" if path == "legalize_new" => serde_json::json!({"scope": "illegal"}),
             "place.legalize" => serde_json::json!({"scope": "all"}),
@@ -2503,11 +2499,7 @@ fn back_steps_with(
             one += DRC_NO_WIRE_KNOBS;
         }
         if TIMED_STEPS.contains(&path) || is_rtl_power(path) {
-            // Recovery in the first repair only: the later ones add few buffers, and its tries
-            // are the larger part of their cost.
             let extra = match path {
-                "repair_legal" => "\"opt.buffer.recover\" = false, ".to_owned(),
-                "drc_coarse" => DRC_COARSE_KNOBS.to_owned(),
                 "timing_cts" | "timing_hold" | "io_latency" => {
                     "\"timing.clocks\" = \"propagated\", ".to_owned()
                 }
@@ -2518,11 +2510,6 @@ fn back_steps_with(
                 p if is_rtl_power(p) && cts.is_some() => {
                     "\"timing.clocks\" = \"propagated\", ".to_owned()
                 }
-                p if LAST_REPAIRS.contains(&p) => format!(
-                    "\"opt.buffer.cap_margin\" = {LAST_REPAIR_MARGIN:?}, \
-                     \"opt.buffer.recover\" = false, \
-                     \"opt.buffer.slew_margin\" = {LAST_REPAIR_MARGIN:?}, "
-                ),
                 _ => String::new(),
             };
             if knobs.is_empty() {
@@ -5470,12 +5457,7 @@ mod tests {
         match s.get("knobs").and_then(toml::Value::as_table) {
             None => true,
             Some(k) => {
-                matches!(
-                    s["path"].as_str(),
-                    Some("global_first" | "global" | "repair_legal")
-                ) || s["path"]
-                    .as_str()
-                    .is_some_and(|p| LAST_REPAIRS.contains(&p))
+                matches!(s["path"].as_str(), Some("global_first" | "global"))
                     || (s["command"].as_str() == Some("timing.drc")
                         && k.len() == 2
                         && k.get("timing.delay_calc").and_then(toml::Value::as_str)
@@ -7051,8 +7033,9 @@ mod tests {
         // The buffers of the stage `buffer` stay through global placement.
         assert!(!text.contains("path = \"unbuffer\""), "{text}");
         assert!(at("floorplan.tapcells") < at("place.global"), "{text}");
-        assert!(at("place.global") < at("opt.repair_design"), "{text}");
-        assert!(at("opt.repair_design") < at("place.legalize"), "{text}");
+        let repair = text.find("path = \"repair\"").unwrap();
+        assert!(at("place.global") < repair, "{text}");
+        assert!(repair < at("place.legalize"), "{text}");
         let drc = text.find("path = \"drc\"").unwrap();
         assert!(at("place.check") < drc, "{text}");
         assert!(drc < at("io.write_def"), "{text}");
@@ -7098,38 +7081,34 @@ mod tests {
                 .map(str::to_owned)
         };
         assert_eq!(legal("legalize").as_deref(), Some("all"));
-        // Only the last repair overfixes; the default of the knob stays 0.
-        let margin = |p: &str| {
+        // The repairs run the phase `design_rules` with the margins and the recovery of no knob.
+        let repair_step = |p: &str| {
             flow0["step"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .find(|s| s["path"].as_str() == Some(p))
-                .unwrap()["knobs"]
-                .get("opt.buffer.slew_margin")
-                .and_then(toml::Value::as_float)
+                .cloned()
         };
-        assert_eq!(margin("repair"), None);
-        assert_eq!(margin("repair_legal"), None);
-        assert_eq!(margin("repair_last"), Some(LAST_REPAIR_MARGIN));
-        for p in LAST_REPAIRS {
-            assert_eq!(margin(p), Some(LAST_REPAIR_MARGIN), "{p}");
+        // `drc_coarse` is a step of the placed order only.
+        for p in DESIGN_RULE_STEPS.iter().filter(|p| **p != "drc_coarse") {
+            let st = repair_step(p).unwrap_or_else(|| panic!("{p}: {text}"));
+            assert_eq!(st["command"].as_str(), Some(OPTIMIZE), "{p}");
+            assert_eq!(
+                st["params"]["phases"][0].as_str(),
+                Some("design_rules"),
+                "{p}"
+            );
+            let k = st["knobs"].as_table().unwrap();
+            assert!(
+                k.keys().all(|n| !n.starts_with("opt.buffer.")),
+                "{p}: {k:?}"
+            );
         }
-        // The recovery runs in the first repair only.
-        let recover = |p: &str| {
-            flow0["step"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|s| s["path"].as_str() == Some(p))
-                .unwrap()["knobs"]
-                .get("opt.buffer.recover")
-                .and_then(toml::Value::as_bool)
-        };
-        assert_eq!(recover("repair"), None);
-        for p in ["repair_legal", "repair_last"] {
-            assert_eq!(recover(p), Some(false), "{p}");
-        }
+        assert_eq!(
+            repair_step("repair_last").unwrap()["params"]["stage"].as_str(),
+            Some("post_cts")
+        );
         // The repairs on a legal placement put only the cells they changed on free sites.
         let changed = |p: &str| {
             flow0["step"]
@@ -7141,7 +7120,7 @@ mod tests {
                 .get("legalize_changed")
                 .and_then(toml::Value::as_bool)
         };
-        assert_eq!(changed("repair"), None);
+        assert_eq!(changed("repair"), Some(false));
         assert_eq!(legal("legalize_new").as_deref(), Some("illegal"));
         for p in ["repair_legal", "repair_last"] {
             assert_eq!(changed(p), Some(true), "{p}");
@@ -8563,10 +8542,14 @@ mod tests {
             "unbuffer",
             "rebuffer_coarse",
             "rebuffer_final",
+            "drc_coarse",
+            "repair",
+            "repair_legal",
+            "repair_last",
         ] {
             assert_eq!(command_of_step(step), "optimize", "{step}");
         }
-        assert_eq!(command_of_step("repair"), "");
+        assert_eq!(command_of_step("legalize"), "");
         let log = "{\n\"stage\": \"placed\", \"phases\": [{\"phase\": \"trees\", \"ran\": true, \"trees\": {\"buffers\": 4}}]\n}\n";
         let out = step_output_of(Status::Ok, log, command_of_step("trees")).unwrap();
         assert_eq!(out["buffers"], 4, "{out}");
@@ -8740,10 +8723,9 @@ mod tests {
             Some("correlate")
         );
         let drc = get("drc_coarse");
-        assert_eq!(drc["command"].as_str(), Some("opt.repair_design"));
+        assert_eq!(drc["command"].as_str(), Some("optimize"));
+        assert_eq!(drc["params"]["phases"][0].as_str(), Some("design_rules"));
         assert_eq!(drc["params"]["legalize_changed"].as_bool(), Some(false));
-        assert_eq!(drc["knobs"]["opt.buffer.mode"].as_str(), Some("drc"));
-        assert_eq!(drc["knobs"]["opt.buffer.recover"].as_bool(), Some(false));
         assert_eq!(drc["knobs"]["timing.wire"].as_str(), Some("steiner"));
         assert_eq!(
             drc["knobs"]["timing.delay_calc"].as_str(),
@@ -8752,10 +8734,10 @@ mod tests {
         let nl = get("trees_verilog");
         assert_eq!(nl["command"].as_str(), Some("io.write_verilog"));
         assert_eq!(nl["params"]["out"].as_str(), Some("out/trees.v"));
-        // The later repairs keep their params: `repair` is the one with the default.
+        // The later repairs keep their params: `repair` does not place the cells it changes.
         assert_eq!(
-            get("repair")["params"].as_table().map(toml::map::Map::len),
-            Some(0)
+            get("repair")["params"]["legalize_changed"].as_bool(),
+            Some(false)
         );
         // The default order has none of these steps, and its text is unchanged.
         let plain = back_steps_timed(
@@ -8796,9 +8778,8 @@ mod tests {
             "trees.nets_selected",
             "trees.buffers",
             "trees.drc_before.fanout",
-            "drc_coarse.drc_before.transition",
-            "drc_coarse.drc_after.capacitance",
-            "drc_coarse.removal.trees",
+            "drc_coarse.start.slew",
+            "drc_coarse.end.cap",
             "unbuffer.trees",
             "unbuffer.buffers",
         ] {

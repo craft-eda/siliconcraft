@@ -441,7 +441,6 @@ fn real_side(
             repair,
             overlay_out: Some(&mut end),
             overlay_in: overlay,
-            legalize_changed: false,
             trees_only: false,
             select: sc_opt::buffering::Select::Threshold,
             logical: false,

@@ -3,7 +3,7 @@
 //! checkpoint.
 //!
 //! - On the committed placement with the repair rounds it equals a timer on the design after a
-//!   committed `opt.repair_design` of the same checkpoint, bit for bit in every hop, slew,
+//!   committed run with the repair rounds of the same checkpoint, bit for bit in every hop, slew,
 //!   slack, tree count, buffer count and area.
 //! - On the trial placement a net of 300 sinks gets a tree and the small nets do not; the tree
 //!   count, the buffers and their area equal what the stage `buffer` commits; the whole measurement is
@@ -171,7 +171,7 @@ fn bits(m: &Measurement) -> String {
 #[test]
 fn the_reference_equals_a_committed_repair_of_the_same_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = setup(dir.path(), &flops(), true);
+    let (_reg, mut c) = setup(dir.path(), &flops(), true);
     let ck = checkpoint(dir.path(), &c);
     let scratch = dir.path().join("scratch");
     std::fs::create_dir_all(&scratch).unwrap();
@@ -182,7 +182,19 @@ fn the_reference_equals_a_committed_repair_of_the_same_checkpoint() {
     assert!(rep.nets.iter().any(|n| n.buffers > 0));
 
     // The command on the caller's database, and a timer on the result.
-    call(&reg, &mut c, "opt.repair_design", json!({})).unwrap();
+    sc_cmd_timing::run_with(
+        &mut c.cx(),
+        true,
+        &mut sc_cmd_timing::Extra {
+            repair: true,
+            overlay_out: None,
+            overlay_in: None,
+            trees_only: false,
+            select: sc_cmd_timing::Select::Threshold,
+            logical: false,
+        },
+    )
+    .unwrap();
     let snap = c.db.snapshot();
     let at = DesignPlacement::of(c.db.id(), &snap);
     let mut tk = TimingKnobs::from_values(&c.env.knobs).unwrap();

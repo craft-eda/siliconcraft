@@ -94,11 +94,11 @@ pub const REMOVAL_CHECK: Code = Code::error("OPT0040");
 pub const REMOVAL_CHECK_ALL: Code = Code::error("OPT0094");
 /// The design has no inserted buffer.
 pub const NO_INSERTED: Code = Code::note("OPT0041");
-/// `opt.repair_design` does not read `opt.buffer.topology`.
+/// `buffer_trees` does not read `opt.buffer.topology`.
 pub const TOPOLOGY_UNUSED: Code = Code::note("OPT0042");
-/// The recovery of `opt.repair_design` could not undo a try.
-pub const RECOVER_UNDO: Code = Code::error("OPT0043");
-/// How far the cells `opt.repair_design` inserted or resized moved to free sites.
+// `OPT0043` (the recovery of the old design-rule command could not undo a try) is retired and
+// never reused.
+/// How far the cells a pass inserted or resized moved to free sites.
 pub const CHANGED_MOVES: Code = Code::note("OPT0044");
 /// The load behind a pin that leads into a child module is too large for any buffer.
 pub const LARGE_EXPOSURE: Code = Code::warning("OPT0045");
@@ -528,19 +528,14 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The design has no instance marked as inserted by a repair step, so the removal has nothing to take out. A design read from a netlist file has no marks: its buffers count as netlist cells. Severity: note.",
     },
     CodeInfo {
-        code: RECOVER_UNDO,
-        summary: "recovery could not undo a try",
-        explanation: "The recovery of `opt.repair_design` takes inserted buffers out on trial and undoes the edit when a design rule or the slack gets worse; the undo of the database failed. The message gives the reason. The command takes back all its commits. Severity: error.",
-    },
-    CodeInfo {
         code: CHANGED_MOVES,
         summary: "moves of the changed cells to free sites",
-        explanation: "With `legalize_changed`, `opt.repair_design` puts the buffers it inserted and the cells it resized on the nearest free sites; the cells around them may move to make room, or none does when `OPT0056` says the placement fell back. The message gives how many of them moved, the median and the largest move and the cell that moved farthest. Severity: note.",
+        explanation: "With `legalize_changed`, a pass of `optimize` puts the buffers it inserted and the cells it resized on the nearest free sites; the cells around them may move to make room, or none does when `OPT0056` says the placement fell back. The message gives how many of them moved, the median and the largest move and the cell that moved farthest. Severity: note.",
     },
     CodeInfo {
         code: TOPOLOGY_UNUSED,
         summary: "opt.buffer.topology not used",
-        explanation: "`opt.repair_design` works on the committed placement and does not read `opt.buffer.topology`; the knob was set to another value than its default. Severity: note.",
+        explanation: "`buffer_trees` works on the committed placement and does not read `opt.buffer.topology`; the knob was set to another value than its default. Severity: note.",
     },
     CodeInfo {
         code: SKIP_SHAPE,
@@ -807,6 +802,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 102);
+        assert_eq!(CODES.len(), 101);
     }
 }

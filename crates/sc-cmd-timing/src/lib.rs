@@ -1,9 +1,8 @@
-//! The commands of the optimisation stage: `optimize` and `opt.repair_design`, and the bodies of
-//! the stages `remap`, `logical_trees` and `buffer` of `synthesize`.
+//! The commands of the optimisation stage: `optimize`, and the bodies of the stages `remap`,
+//! `logical_trees` and `buffer` of `synthesize`.
 //!
-//! `buffer.rs` holds `opt.repair_design` and the shells of the stages `buffer` and
-//! `logical_trees` (parameters and metadata; the body is `sc_opt::buffering`: the passes
-//! `buffer_trial` and `logical_trees`, the committed placement for `opt.repair_design`),
+//! `buffer.rs` holds the shells of the stages `buffer` and `logical_trees` (parameters and
+//! metadata; the body is `sc_opt::buffering`: the passes `buffer_trial` and `logical_trees`),
 //! `optimize.rs` the order of the passes of a flow stage,
 //! `timing_repair.rs` the report of the phase `setup` and `remap_timing.rs` the shell of the
 //! pass `remap_timing`. [`register`] adds the commands and the knobs of the crate to a registry.
@@ -30,18 +29,18 @@ pub use buffer::{
 pub use remap_timing::{RemapTimingCmd, RemapTimingParams, run_pass_on as run_remap_timing};
 pub use sc_opt::buffering::BufferOut;
 pub use sc_opt::buffering::{
-    ChangedPlaced, RecoveryOut, place_cells, place_changed_cells, stats, undo_commits,
-    verify_cells_edit, verify_edit, verify_of_edit,
+    ChangedPlaced, place_cells, place_changed_cells, stats, undo_commits, verify_cells_edit,
+    verify_edit, verify_of_edit,
 };
 pub use trial_def::write_trial_def;
 
+#[doc(hidden)]
+pub use sc_opt::buffering::run_timer_per_round;
 #[doc(hidden)]
 /// The buffering with the options of [`Extra`], the hidden entry of the reference readers of
 /// the benchmark harness (`xtask-stack`).
 #[doc(hidden)]
 pub use sc_opt::buffering::{Extra, Select, run_with};
-#[doc(hidden)]
-pub use sc_opt::buffering::{repair_design_timer_per_round, run_timer_per_round};
 
 /// What the harness readers (`predict`, `reference`, `regions`, `size_input`) need of the
 /// application: `load` gives a context of its own for a checkpoint file, a scratch folder and
@@ -76,7 +75,6 @@ pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add_knobs(sc_opt::OptRepairTimingKnobs::defs());
     reg.add_knobs(sc_opt::OptRemapTimingKnobs::defs());
     reg.add_knobs(sc_opt::OptRebufferKnobs::defs());
-    buffer::add(reg);
 
     optimize::add(reg);
 }

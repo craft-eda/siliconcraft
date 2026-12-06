@@ -1,0 +1,4 @@
+subject = "feat(opt): the design-rule steps run the phase design_rules of optimize and opt.repair_design is deleted"
+date = "2026-12-06"
+text = "The step list of the corpus flow changes one command and no step id. drc_coarse, repair, repair_legal and repair_last run optimize with the phase design_rules (the pass repair_design) instead of opt.repair_design. The step output is the report of the phase: start and end violations of slew, cap and fanout, nets, buffers, resizes, and the wirelength after the placement of the changed cells (legalized.hpwl_dbu); the removal of inserted trees, the threshold trees, the recovery and the repair rounds of the old command are gone, and the last repair has no margin. The design-rule counts, buffers and area after these steps change."
+stages = ["placement", "cts"]

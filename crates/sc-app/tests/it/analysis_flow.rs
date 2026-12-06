@@ -181,7 +181,11 @@ fn flow(dir: &Path) -> String {
             "optimize",
             &serde_json::json!({"phases": ["rebuffer"]}),
         ),
-        step("repair", "opt.repair_design", &serde_json::json!({})),
+        step(
+            "repair",
+            "optimize",
+            &serde_json::json!({"phases": ["design_rules"]}),
+        ),
     ] {
         text.push_str(&s);
     }
@@ -236,8 +240,7 @@ fn output(r: &RunReport, step: &str) -> String {
         .to_string()
 }
 
-/// The repair step after the rebuffer step reads a timer that the first step kept (straight) or
-/// builds one (resumed): the checkpoints, the outputs, the diagnostics and the metrics are the
+/// The repair step after the rebuffer step builds its own timer, straight or resumed: the checkpoints, the outputs, the diagnostics and the metrics are the
 /// same, the reports of the analysis manager aside.
 #[test]
 fn a_resumed_two_step_repair_flow_equals_the_straight_one() {
@@ -260,8 +263,8 @@ fn a_resumed_two_step_repair_flow_equals_the_straight_one() {
     let edits = serde_json::from_str::<serde_json::Value>(&output(&straight, "rebuffer")).unwrap();
     let report = &edits["phases"][0]["rebuffer"];
     assert!(report["buffers_in"].as_u64().unwrap() > 0, "{edits}");
-    // The straight run reused the timer, the resumed run built one: the meter says so.
-    assert_eq!(ss.metric("repair", "analysis.timing.reused"), Some(1.0));
+    // The phase reads the timer with a key of its own, so both runs build one for it.
+    assert_eq!(ss.metric("repair", "analysis.timing.reused"), Some(0.0));
     assert_eq!(rs.metric("repair", "analysis.timing.reused"), Some(0.0));
     assert_eq!(rs.metric("repair", "analysis.timing.builds"), Some(1.0));
     // The same checkpoint, output, diagnostics and metrics.

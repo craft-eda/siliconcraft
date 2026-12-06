@@ -43,7 +43,7 @@ pub enum InstOrigin {
     /// Part of the netlist as read or synthesised.
     #[default]
     Netlist,
-    /// Inserted by a design-rule repair step (the stage `buffer`, `opt.repair_design`), which may take
+    /// Inserted by a design-rule repair step (the stage `buffer`, the phase `design_rules` of `optimize`), which may take
     /// it out again.
     Repair,
     /// Inserted by the hold repair (the phase `hold` of `optimize`). The design-rule

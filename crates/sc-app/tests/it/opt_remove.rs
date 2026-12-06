@@ -30,7 +30,7 @@ use sc_opt::remove::{Guard, Named, Scope, verify};
 use serde_json::{Value, json};
 
 use super::opt_buffer::{BUF, setup_with};
-use super::opt_repair_design::inst;
+use super::opt_design_rules::inst;
 use super::synth_check::{call, ctx, emitted, registry};
 
 const DFF: &str = "sky130_fd_sc_hd__dfxtp_1";

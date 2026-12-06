@@ -222,13 +222,11 @@ impl Rows {
         }
     }
 
-    /// Says how the loop ended, after the recovery and the placement. `drv` and `end_area`
-    /// are the figures at the end (`end_area` `None`: no cell was taken out since the last
-    /// step). One more row of the last iteration comes first when they differ from the last
+    /// Says how the loop ended. `drv` is the figure at the end. One more row of the last iteration comes first when they differ from the last
     /// row; it keeps the counts of the step it replaces and has the figures of the end (no
     /// detail: the bars are those of the step).
-    pub fn finish(&mut self, live: &Live, stop: Stop, drv: u64, end_area: Option<f64>) {
-        let (end, code) = self.ending(stop, drv, end_area);
+    pub fn finish(&mut self, live: &Live, stop: Stop, drv: u64) {
+        let (end, code) = self.ending(stop, drv);
         if let (Some((iter, area)), Some(s)) = (end, self.shown) {
             let end = Self::step(iter, s.moves, s.buffers, Vec::new());
             self.put(live, &end, drv, s.fixed, area, false);
@@ -238,16 +236,11 @@ impl Rows {
 
     /// The end row (the iteration of the last row, and its area) when the end figures differ
     /// from the last row, and the stop code. A loop that ended clean whose end figures have
-    /// violations (the placement or the recovery after it left them) stops with
+    /// violations stops with
     /// `late_violations`: the stop follows the figures of the end row.
-    fn ending(
-        &self,
-        stop: Stop,
-        drv: u64,
-        end_area: Option<f64>,
-    ) -> (Option<(u32, f64)>, &'static str) {
+    fn ending(&self, stop: Stop, drv: u64) -> (Option<(u32, f64)>, &'static str) {
         let end = self.shown.and_then(|s| {
-            let area = end_area.unwrap_or(self.area0 + self.added);
+            let area = self.area0 + self.added;
             (s.drv != drv || (s.area - area).abs() > 1e-6).then_some((s.iter, area))
         });
         let code = match stop {
@@ -290,7 +283,7 @@ mod tests {
     #[test]
     fn violations_after_a_clean_loop_end_on_the_last_iteration_and_say_so() {
         let r = shown(0, 2);
-        let (end, code) = r.ending(Stop::Clean, 38, Some(100.0));
+        let (end, code) = r.ending(Stop::Clean, 38);
         assert_eq!(end, Some((2, 100.0)));
         assert_eq!(code, "late_violations");
     }
@@ -298,15 +291,13 @@ mod tests {
     #[test]
     fn a_clean_end_check_keeps_the_clean_stop() {
         let r = shown(0, 2);
-        assert_eq!(r.ending(Stop::Clean, 0, None), (None, "clean"));
-        let (end, code) = r.ending(Stop::Clean, 0, Some(90.0));
-        assert_eq!((end, code), (Some((2, 90.0)), "clean"));
+        assert_eq!(r.ending(Stop::Clean, 0), (None, "clean"));
     }
 
     #[test]
     fn the_other_stops_are_the_loops() {
         let r = shown(5, 1);
-        assert_eq!(r.ending(Stop::NoMove, 5, None).1, "no_move");
-        assert_eq!(r.ending(Stop::RoundLimit, 6, None).1, "limit");
+        assert_eq!(r.ending(Stop::NoMove, 5).1, "no_move");
+        assert_eq!(r.ending(Stop::RoundLimit, 6).1, "limit");
     }
 }

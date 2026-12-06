@@ -21,11 +21,12 @@ pub(crate) fn step_output(status: Status, log: &str) -> Option<Value> {
 pub(crate) const OPTIMIZE: &str = "optimize";
 
 /// The phases that the steps of the flow run, one phase each.
-const PHASES: [&str; 5] = ["setup", "trees", "unbuffer", "rebuffer", "hold"];
+const PHASES: [&str; 6] = ["setup", "trees", "unbuffer", "rebuffer", "hold", "design_rules"];
 
 /// The phase that the flow step `step` runs: `trees` and `unbuffer` are the steps of the same
 /// names, `rebuffer_coarse` and `rebuffer_final` run `rebuffer`, `timing_hold` is the hold repair,
-/// every other step of `optimize` is a setup repair.
+/// the four design-rule repairs run `design_rules`, every other step of `optimize` is a setup
+/// repair.
 #[cfg(test)]
 pub(crate) fn optimize_phase(step: &str) -> &'static str {
     match step {
@@ -33,12 +34,13 @@ pub(crate) fn optimize_phase(step: &str) -> &'static str {
         "unbuffer" => "unbuffer",
         "rebuffer_coarse" | "rebuffer_final" => "rebuffer",
         "timing_hold" => "hold",
+        "drc_coarse" | "repair" | "repair_legal" | "repair_last" => "design_rules",
         _ => "setup",
     }
 }
 
 /// [`step_output`] of a step that runs `command`. The output of `optimize` is the report of its
-/// one phase (`setup`, `trees`, `unbuffer`, `rebuffer` or `hold`), so a row keeps `trees.buffers` and not
+/// one phase (`setup`, `trees`, `unbuffer`, `rebuffer`, `hold` or `design_rules`), so a row keeps `trees.buffers` and not
 /// `trees.phases._.trees.buffers`; any other `optimize` output is a fault of the flow list and
 /// stops the harness with its reason.
 pub(crate) fn step_output_of(status: Status, log: &str, command: &str) -> Option<Value> {

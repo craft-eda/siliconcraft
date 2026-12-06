@@ -1163,7 +1163,13 @@ fn a_repair_after_a_rebuffer_on_the_kept_timer_equals_one_on_a_new_timer() {
         } else {
             c.env.analyses = sc_kernel::Analyses::new();
         }
-        let out = call(&reg, &mut c, "opt.repair_design", json!({})).unwrap();
+        let out = call(
+            &reg,
+            &mut c,
+            "optimize",
+            json!({"phases": ["design_rules"]}),
+        )
+        .unwrap();
         let stats = c
             .env
             .analyses
@@ -1176,7 +1182,12 @@ fn a_repair_after_a_rebuffer_on_the_kept_timer_equals_one_on_a_new_timer() {
     }
     assert_eq!(runs[0].0, runs[1].0);
     assert_eq!(runs[0].1, runs[1].1);
-    // The kept timer served the second command; the other run built a new one (the analyses
-    // were reset, so its count starts again at 1 for it).
-    assert_eq!(runs[0].2, 1, "the second command built a timer");
+    // The phase reads the timer with its own key (no strip bound), so it builds one in both
+    // runs; the kept run also counts the timer of the rebuffer.
+    assert_eq!(
+        runs[0].2,
+        runs[1].2 + 1,
+        "the kept run built {} timers",
+        runs[0].2
+    );
 }
