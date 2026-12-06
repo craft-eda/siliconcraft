@@ -114,6 +114,10 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "rebuffer.always_new" => RebufferFault::AlwaysNew.into(),
         "rebuffer.dont_touch_ignored" => RebufferFault::DontTouchIgnored.into(),
         "rebuffer.isolate_off" => RebufferFault::IsolateOff.into(),
+        "rebuffer.output_port_taken" => RebufferFault::OutputPortTaken.into(),
+        "rebuffer.port_no_drive_miscounted" => RebufferFault::PortNoDriveMiscounted.into(),
+        "rebuffer.clock_net_taken" => RebufferFault::ClockNetTaken.into(),
+        "rebuffer.dp_sinks_exclusive" => RebufferFault::DpSinksExclusive.into(),
         _ => return Err(bad_request(format!("no fault `{name}`"))),
     })
 }
@@ -128,12 +132,20 @@ fn execute(
 ) -> Result<Vec<Diagnostic>, Failure> {
     if run.trim_start().starts_with("netlist(") {
         // A pipeline, as `pass.run` runs it: `sc_opt::host::run_netlist` with the options of the
-        // pass in braces.
+        // pass in braces. A trailing ` threads=N` sets the size of the pool (default 1).
+        let (run, threads) = match run.trim().rsplit_once(" threads=") {
+            Some((r, n)) => (
+                r,
+                n.parse::<usize>()
+                    .map_err(|_| bad_request(format!("bad threads `{n}`")))?,
+            ),
+            None => (run.trim(), 1),
+        };
         let rc = text.wire_rc();
-        let r = sc_kernel::run_at(1, || {
+        let r = sc_kernel::run_at(threads, || {
             let _armed = fault.map(arm);
             let _remap = remap_fault.then(|| arm_remap(RemapFault::CorruptSplices));
-            sc_opt::host::run_netlist(text.db_mut(), run.trim(), rc)
+            sc_opt::host::run_netlist(text.db_mut(), run, rc)
         })
         .map_err(|d| failure(&d))?;
         return r.map_err(|d| failure(&d));
@@ -252,8 +264,23 @@ pub(crate) fn run_netlist(
 
 /// The printed text of a run on `text` at `threads` threads, for the identity test.
 pub(crate) fn print_at(run: &str, case_input: &str, path: &str, base: &std::path::Path) -> String {
+    print_with(run, case_input, path, base, None)
+}
+
+/// [`print_at`] with the fault named `fault` (a `MUTATE:` name) armed.
+pub(crate) fn print_with(
+    run: &str,
+    case_input: &str,
+    path: &str,
+    base: &std::path::Path,
+    fault: Option<&str>,
+) -> String {
     let mut text = NetlistText::read(case_input, path, base).unwrap();
-    let diags = execute(run, &mut text, None, false).unwrap();
+    let fault = fault.map(|f| fault_of(f).unwrap());
+    let diags = match execute(run, &mut text, fault, false) {
+        Ok(d) => d,
+        Err(f) => return format!("error {}: {}", f.code, f.message),
+    };
     let mut printed = text.print().unwrap();
     for d in &diags {
         let _ = writeln!(printed, "// diag {}: {}", d.code().as_str(), d.message);

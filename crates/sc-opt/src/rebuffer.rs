@@ -229,6 +229,8 @@ pub struct Case<'a> {
     /// Whether a root above `dp_sinks` leaves is planned by the isolation of its critical sinks
     /// (`opt.rebuffer.isolate`).
     pub isolate: bool,
+    /// The fault `rebuffer.always_new`, read once on the caller: the old tree never competes.
+    pub always_new: bool,
 }
 
 /// What the strip of a tree reads from the design.
@@ -316,6 +318,19 @@ pub fn reference<'a>(old: &'a TreeEval, best: &'a TreeEval) -> &'a TreeEval {
 /// exact.
 #[must_use]
 pub fn choose(old: &TreeEval, best: &TreeEval, rec: Option<&TreeEval>, relax: f64) -> Pick {
+    choose_with(old, best, rec, relax, false)
+}
+
+/// [`choose`], with the old tree left out of the competition when `drop_old` is set (the fault
+/// `rebuffer.always_new`).
+#[must_use]
+pub fn choose_with(
+    old: &TreeEval,
+    best: &TreeEval,
+    rec: Option<&TreeEval>,
+    relax: f64,
+    drop_old: bool,
+) -> Pick {
     let floor = reference(old, best).q_root - relax;
     let mut all = vec![(Pick::Old, old), (Pick::Best, best)];
     if let Some(r) = rec {
@@ -323,7 +338,7 @@ pub fn choose(old: &TreeEval, best: &TreeEval, rec: Option<&TreeEval>, relax: f6
     }
     let mut win: Option<(Pick, &TreeEval)> = None;
     for (p, e) in all {
-        if p == Pick::Old && crate::hooks::armed(crate::hooks::RebufferFault::AlwaysNew) {
+        if p == Pick::Old && drop_old {
             continue;
         }
         if e.q_root.total_cmp(&floor).is_lt() {
@@ -659,7 +674,7 @@ pub fn plan_net_with(
         None => None,
     };
     plan.rec = rec.as_ref().map(|r| r.1);
-    plan.pick = choose(&old, &best, plan.rec.as_ref(), plan.relax);
+    plan.pick = choose_with(&old, &best, plan.rec.as_ref(), plan.relax, case.always_new);
     plan.build = match (plan.pick, rec) {
         (Pick::Old, _) | (Pick::Rec, None) => BufferPlan::default(),
         (Pick::Best, _) => best_plan,

@@ -90,7 +90,7 @@ params = {}
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0010", "OPT0011", "OPT0012", "OPT0013",
             "OPT0021", "OPT0022", "OPT0023", "OPT0028", "OPT0029", "OPT0030", "OPT0116", "OPT0094",
             "OPT0096", "OPT0097", "OPT0098", "OPT0090", "OPT0099", "OPT0100", "OPT0104", "OPT0105",
-            "OPT0106", "OPT0107", "TIM0108", "KRN0002", "KRN0003",
+            "OPT0106", "OPT0107", "TIM0108", "TIM0401", "APP1426", "KRN0002", "KRN0003",
         ])
         .with_phases(&["read", "plan", "strip", "build", "sync"])
         .with_optional_phases(&["timing", "classify"])
@@ -104,7 +104,10 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, _p: RebufferParams) -> Result<RebufferOut, Diagnostic> {
-        let mut pass = Rebuffer::default();
+        let mut pass = Rebuffer {
+            label: "opt.rebuffer",
+            out: None,
+        };
         let env = &mut ctx.env;
         sc_synth::with_subject(&mut ctx.db, |s| run_pass(env, &mut pass, s, &NoCheck))?;
         Ok(pass.out.unwrap_or_default())

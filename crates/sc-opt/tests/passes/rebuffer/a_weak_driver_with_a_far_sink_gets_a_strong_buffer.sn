@@ -1,4 +1,6 @@
 # RUN: netlist(rebuffer{wire="steiner",delay_calc="correlate"})
+# MUTATE: rebuffer.port_no_drive_miscounted
+# MUTATE: rebuffer.clock_net_taken
 sc.netlist 1
 liberty ../../libs/sky130.lib
 tech_lef ../../libs/sky130.tlef

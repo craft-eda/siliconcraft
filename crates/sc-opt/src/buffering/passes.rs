@@ -153,10 +153,22 @@ impl Pass<NetlistSubject> for RemoveBuffers {
 
 /// The pass that takes the buffers out of every net on the committed placement and builds a
 /// timing-driven buffer tree for each, level by level.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Rebuffer {
+    /// How a run names itself in its notes: `rebuffer` (the default) for `pass.run`, `opt.rebuffer`
+    /// for the command.
+    pub label: &'static str,
     /// What the last run did.
     pub out: Option<RebufferOut>,
+}
+
+impl Default for Rebuffer {
+    fn default() -> Self {
+        Rebuffer {
+            label: "rebuffer",
+            out: None,
+        }
+    }
 }
 
 impl Rebuffer {
@@ -184,12 +196,14 @@ impl Rebuffer {
         ("margin_ps", "opt.rebuffer.margin_ps"),
         ("isolate", "opt.rebuffer.isolate"),
         ("dp_sinks", "opt.buffer.dp_sinks"),
+        ("wire", "timing.wire"),
+        ("delay_calc", "timing.delay_calc"),
     ])
     .with_codes(&[
         "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0010", "OPT0011", "OPT0012", "OPT0013",
         "OPT0021", "OPT0022", "OPT0023", "OPT0028", "OPT0029", "OPT0030", "OPT0116", "OPT0094",
         "OPT0096", "OPT0097", "OPT0098", "OPT0090", "OPT0099", "OPT0100", "OPT0104", "OPT0105",
-        "OPT0106", "OPT0107", "TIM0108", "KRN0002", "KRN0003",
+        "OPT0106", "OPT0107", "TIM0108", "TIM0401", "APP1426", "KRN0002", "KRN0003",
     ])
     .with_phases(&["read", "plan", "strip", "build", "sync"])
     .with_facts(
@@ -215,7 +229,7 @@ impl Pass<NetlistSubject> for Rebuffer {
             db: subject.db_mut(),
             env,
         };
-        self.out = Some(run_rebuffer(&mut cx)?);
+        self.out = Some(run_rebuffer(&mut cx, self.label)?);
         Ok(())
     }
 }

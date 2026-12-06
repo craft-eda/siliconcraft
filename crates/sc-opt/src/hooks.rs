@@ -218,7 +218,9 @@ impl From<PhaseFault> for Fault {
 /// hand. The ranges together must fit the 64 bits of the armed set.
 #[cfg(feature = "testing")]
 mod bits {
-    use super::{DrvFault, EditFault, EngineFault, PhaseFault, RebufferFault, RemoveFault, TreesFault};
+    use super::{
+        DrvFault, EditFault, EngineFault, PhaseFault, RebufferFault, RemoveFault, TreesFault,
+    };
 
     pub(super) const EDIT: u8 = 0;
     pub(super) const ENGINE: u8 = EDIT + EditFault::COUNT;
@@ -387,6 +389,10 @@ mod bit_tests {
                 Fault::Remove(RemoveFault::NotPlainGoes),
             ),
             (phase, phase),
+            (
+                Fault::Rebuffer(RebufferFault::FailAfterSecondLevel),
+                Fault::Rebuffer(RebufferFault::DpSinksExclusive),
+            ),
         ];
         for w in groups.windows(2) {
             assert!(

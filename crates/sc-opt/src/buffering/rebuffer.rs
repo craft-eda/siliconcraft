@@ -302,6 +302,36 @@ struct Env<'a> {
     members: &'a [InstId],
     at: &'a dyn PlacementView,
     libs: &'a LibSet,
+    faults: Faults,
+}
+
+/// The test faults of the pass, read once on the thread of the command: a worker thread of the
+/// maps never sees the faults armed on the caller.
+#[derive(Clone, Copy, Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag for each test fault"
+)]
+struct Faults {
+    dont_touch: bool,
+    out_port: bool,
+    no_drive: bool,
+    clock: bool,
+    dp_exclusive: bool,
+    always_new: bool,
+}
+
+impl Faults {
+    fn read() -> Faults {
+        Faults {
+            dont_touch: armed(RebufferFault::DontTouchIgnored),
+            out_port: armed(RebufferFault::OutputPortTaken),
+            no_drive: armed(RebufferFault::PortNoDriveMiscounted),
+            clock: armed(RebufferFault::ClockNetTaken),
+            dp_exclusive: armed(RebufferFault::DpSinksExclusive),
+            always_new: armed(RebufferFault::AlwaysNew),
+        }
+    }
 }
 
 const SC: Scenario = Scenario(0);
@@ -319,28 +349,30 @@ fn fail_why(d: Diagnostic) -> Why {
 fn prepare(env: &Env<'_>, flat: u32, inner: bool) -> Result<Prepared, Why> {
     let tm = env.tm;
     let d = env.source.design;
-    let job = env.source.classify(env.ix, flat).map_err(|k| match k {
-        Skip::DontTouch => Why::DontTouch(env.source.touched(flat)),
-        k => Why::Skip(k),
-    })?;
+    let job = env
+        .source
+        .classify_with(env.ix, flat, env.faults.clock)
+        .map_err(|k| match k {
+            Skip::DontTouch => Why::DontTouch(env.source.touched(flat)),
+            k => Why::Skip(k),
+        })?;
     let [seg] = job.segs.segs.as_slice() else {
         return Err(Why::Segments);
     };
     if !seg.pins.is_empty() {
         return Err(Why::Segments);
     }
-    if !seg.ports.is_empty() {
-        return Err(
-            if seg
-                .ports
-                .iter()
-                .any(|p| *d.ports.dir.get(p.port.raw()) == PortDir::Output)
-            {
-                Why::OutPort(seg.net)
-            } else {
-                Why::PortEntry
-            },
-        );
+    let has_out = seg
+        .ports
+        .iter()
+        .any(|p| *d.ports.dir.get(p.port.raw()) == PortDir::Output);
+    let taken = has_out && env.faults.out_port;
+    if !seg.ports.is_empty() && !taken {
+        return Err(if has_out {
+            Why::OutPort(seg.net)
+        } else {
+            Why::PortEntry
+        });
     }
     let inf = f64::INFINITY;
     let driver_in = |cell: LibCellId, out_pin: u16, pin: u32| DriverIn {
@@ -382,10 +414,14 @@ fn prepare(env: &Env<'_>, flat: u32, inner: bool) -> Result<Prepared, Why> {
             }
         }
         Entry::TopPort(port) => {
-            let (cell, out_pin) = tm
-                .timer()
-                .port_driving_cell(port)
-                .ok_or(Why::PortNoDrive(port))?;
+            let (cell, out_pin) =
+                tm.timer()
+                    .port_driving_cell(port)
+                    .ok_or(if env.faults.no_drive {
+                        Why::NoVertex
+                    } else {
+                        Why::PortNoDrive(port)
+                    })?;
             let at = tm
                 .top_port(port, env.at)
                 .and_then(|p| p.0)
@@ -420,7 +456,7 @@ fn prepare(env: &Env<'_>, flat: u32, inner: bool) -> Result<Prepared, Why> {
                     .map(|&n| (crate::Object::Net(n), crate::Fix::Buffer)),
             )
             .collect();
-        if !hits.is_empty() && !armed(RebufferFault::DontTouchIgnored) {
+        if !hits.is_empty() && !env.faults.dont_touch {
             return Err(Why::DontTouch(hits));
         }
     }
@@ -583,6 +619,7 @@ struct Setup {
     slew_ps: f64,
     margin_ps: f64,
     isolate: bool,
+    faults: Faults,
 }
 
 impl Setup {
@@ -647,18 +684,25 @@ struct Planned {
 
 /// Rebuffers every net on the committed placement (the body of the pass `rebuffer`).
 ///
+/// `name` is how the run names itself in its notes: `opt.rebuffer` for the command, `rebuffer`
+/// for the pass.
+///
 /// # Errors
 /// The codes of the pass; a failed run takes back every commit it made.
-pub fn run(ctx: &mut Cx<'_>) -> Result<RebufferOut, Diagnostic> {
-    sc_timing::ctx::note_first_scenario_in(ctx, "rebuffer");
+pub fn run(ctx: &mut Cx<'_>, name: &str) -> Result<RebufferOut, Diagnostic> {
+    sc_timing::ctx::note_first_scenario_in(ctx, name);
     let fail_after = armed(RebufferFault::FailAfterSecondLevel).then_some(2);
-    run_with(ctx, fail_after)
+    run_with(ctx, name, fail_after)
 }
 
-fn run_with(ctx: &mut Cx<'_>, fail_after: Option<u32>) -> Result<RebufferOut, Diagnostic> {
+fn run_with(
+    ctx: &mut Cx<'_>,
+    name: &str,
+    fail_after: Option<u32>,
+) -> Result<RebufferOut, Diagnostic> {
     let mut an = sc_kernel::take(ctx.env);
     let mut commits = 0_u32;
-    let r = match body(ctx, &mut an, &mut commits, fail_after) {
+    let r = match body(ctx, name, &mut an, &mut commits, fail_after) {
         Ok(o) => Ok(o),
         Err(e) => Err(crate::buffering::undo_commits(&mut *ctx, commits, e)),
     };
@@ -668,6 +712,7 @@ fn run_with(ctx: &mut Cx<'_>, fail_after: Option<u32>) -> Result<RebufferOut, Di
 #[allow(clippy::too_many_lines, reason = "the steps of the command in order")]
 fn body(
     ctx: &mut Cx<'_>,
+    name: &str,
     an: &mut sc_kernel::Analyses,
     commits: &mut u32,
     fail_after: Option<u32>,
@@ -843,6 +888,7 @@ fn body(
             slew_ps: target_slew(&model, &fast_cells)?,
             margin_ps: rk.margin_ps,
             isolate: rk.isolate && !armed(RebufferFault::IsolateOff),
+            faults: Faults::read(),
         };
         // The roots: every net of the graph that is no tree net.
         let _classify = ctx.env.live.phase("classify");
@@ -867,6 +913,7 @@ fn body(
             members: &members,
             at: &committed,
             libs,
+            faults: setup.faults,
         };
         let nets: Vec<u32> = (0..tmr.net_count()).collect();
         let seeds = try_map_costed(
@@ -1013,6 +1060,7 @@ fn body(
                 members: &members,
                 at: &committed,
                 libs,
+                faults: setup.faults,
             };
             try_map_costed(
                 &ids_of,
@@ -1106,6 +1154,7 @@ fn body(
                         in_slew_ps: Some(setup.slew_ps),
                         recover_margin_ps: setup.margin_ps,
                         isolate: setup.isolate,
+                        always_new: setup.faults.always_new,
                     };
                     let over_cap = p.root.port.is_none()
                         && model
@@ -1321,7 +1370,7 @@ fn body(
     out.model_diff_worst_ps = diffs.last().copied().unwrap_or(0.0);
     out.model_diff_median_ps = diffs.get(diffs.len() / 2).copied().unwrap_or(0.0);
     end_notes(ctx, &out, &first, dp_sinks);
-    for n in blocked.diagnostics("opt.rebuffer", &snap0.design, &snap0.design) {
+    for n in blocked.diagnostics(name, &snap0.design, &snap0.design) {
         ctx.env.emit(n);
     }
     record(ctx, &out);
@@ -1354,7 +1403,7 @@ fn seed(env: &Env<'_>, flat: u32, dp_sinks: u32, isolate: bool) -> Seed {
                 // A net nothing loads has no tree to build.
                 return Seed::None(None);
             }
-            if n <= dp_sinks as usize {
+            if n < dp_sinks as usize + usize::from(!env.faults.dp_exclusive) {
                 let Some(l) = level_of(env.tm.timer(), p.root.id) else {
                     return Seed::None(None);
                 };

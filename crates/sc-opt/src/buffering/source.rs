@@ -104,12 +104,23 @@ impl Source<'_> {
 
     /// Reads flat net `flat`, or says why it gets no tree.
     pub fn classify(&self, ix: &sc_timing::drc::DrcIndex<'_>, flat: u32) -> Result<NetJob, Skip> {
+        self.classify_with(ix, flat, false)
+    }
+
+    /// [`Source::classify`] that reads a net of the clock network like a data net when
+    /// `clock_as_data` is set (the fault `rebuffer.clock_net_taken`).
+    pub fn classify_with(
+        &self,
+        ix: &sc_timing::drc::DrcIndex<'_>,
+        flat: u32,
+        clock_as_data: bool,
+    ) -> Result<NetJob, Skip> {
         match self.timer.net_kind(flat) {
             NetKind::NoDriver => return Err(Skip::Shape),
             NetKind::Ideal => return Err(Skip::Ideal),
             NetKind::Constant => return Err(Skip::Constant),
-            NetKind::Clock => return Err(Skip::Clock),
-            NetKind::Data => {}
+            NetKind::Clock if !clock_as_data => return Err(Skip::Clock),
+            NetKind::Clock | NetKind::Data => {}
         }
         let root = *self.timer.design_nets(flat).first().ok_or(Skip::Shape)?;
         if !self.touched(flat).is_empty() {

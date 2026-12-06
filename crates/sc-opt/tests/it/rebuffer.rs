@@ -251,6 +251,7 @@ fn case<'a>(s: &'a Setup, model: &'a Lin, slack_old: f64) -> Case<'a> {
         in_slew_ps: Some(5.0),
         recover_margin_ps: 0.0,
         isolate: true,
+        always_new: false,
     }
 }
 
