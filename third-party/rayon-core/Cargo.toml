@@ -26,6 +26,7 @@ documentation = "https://docs.rs/rayon-core/"
 readme = "README.md"
 keywords = ["parallel", "thread", "concurrency", "join", "performance"]
 categories = ["concurrency"]
+publish = false
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/rayon-rs/rayon"
 

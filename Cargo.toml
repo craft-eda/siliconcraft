@@ -133,7 +133,9 @@ craft-window = { git = "https://github.com/storytold/craft-libs", rev = "60ede99
 
 [workspace.package]
 edition = "2024"
-license = "UNLICENSED"
+license = "Apache-2.0"
+repository = "https://github.com/craft-eda/siliconcraft"
+homepage = "https://docs.craft-eda.org"
 publish = false
 
 [workspace.lints.rust]

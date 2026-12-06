@@ -35,3 +35,7 @@ into full place-and-route.
   ships today.
 
 Documentation: `docs/site` (build with `cargo xtask docs`). Contributing rules: `AGENTS.md`.
+
+## Licence
+
+Apache-2.0. See `LICENSE` and `NOTICE`; third-party code and data keep their own licences (`THIRD-PARTY-NOTICES`, `THIRD_PARTY.md`).
