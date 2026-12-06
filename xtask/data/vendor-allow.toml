@@ -63,12 +63,12 @@ word = "synopsys"
 reason = "Test input with the pragma `// synopsys translate_off` that users write"
 
 [[allow]]
-path = "bench/corpus/*.toml"
+path = "bench/corpus/rtl-bench*.toml"
 word = "synopsys"
 reason = "A Tcl variable of an OpenTitan constraint file, kept under its own name, as the third-party file reads it"
 
 [[allow]]
-path = "bench/corpus/*.toml"
+path = "bench/corpus/rtl-bench*.toml"
 word = "dc_shell"
 reason = "The value that an OpenTitan constraint file tests for a program name; the file's own text"
 
@@ -78,17 +78,7 @@ word = "calibre"
 reason = "Test input that shows the vendor rule of the prose check firing"
 
 [[allow]]
-path = "crates/**"
-word = "cadence"
-reason = "The English word, as the update rate of a progress display (`Cadence`)"
-
-[[allow]]
 path = "xtask-stack/src/docs.rs"
-word = "cadence"
-reason = "The English word, as the update rate of a progress display"
-
-[[allow]]
-path = "docs/site/src/content/docs/**"
 word = "cadence"
 reason = "The English word, as the update rate of a progress display"
 
@@ -111,11 +101,6 @@ reason = "The fixture of the compat mode `vcs` of the third-party slang driver"
 path = "nix/asap7-spice.nix"
 word = "hspice"
 reason = "The upstream model folder `models/hspice` of the ASAP7 PDK, named as the third-party repository names it"
-
-[[allow]]
-path = "third-party/**"
-word = "vcs"
-reason = "Files of vendored upstream crates (`.cargo_vcs_info.json` written by cargo and its key `path_in_vcs`), read unmodified"
 
 [[allow]]
 path = "xtask-stack/src/pulp/rtl_bench.rs"
@@ -221,3 +206,78 @@ reason = "The compatibility mode `vcs` of the third-party slang driver (`--compa
 path = "bench/equiv/f0.toml"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "crates/sc-api/AGENTS.md"
+word = "cadence"
+reason = "The English word, as the update rate of a progress display (`Cadence`)"
+
+[[allow]]
+path = "crates/sc-api/src/live.rs"
+word = "cadence"
+reason = "The English word, as the update rate of a progress display (`Cadence`)"
+
+[[allow]]
+path = "crates/sc-api/src/progress.rs"
+word = "cadence"
+reason = "The English word, as the update rate of a progress display (`Cadence`)"
+
+[[allow]]
+path = "crates/sc-app/tests/it/place_global_rows.rs"
+word = "cadence"
+reason = "The English word, as the update rate of a progress display (`Cadence`)"
+
+[[allow]]
+path = "crates/sc-app/tests/it/stream.rs"
+word = "cadence"
+reason = "The English word, as the update rate of a progress display (`Cadence`)"
+
+[[allow]]
+path = "crates/sc-cli/AGENTS.md"
+word = "cadence"
+reason = "The English word, as the update rate of a progress display (`Cadence`)"
+
+[[allow]]
+path = "crates/sc-cli/src/endview.rs"
+word = "cadence"
+reason = "The English word, as the update rate of a progress display (`Cadence`)"
+
+[[allow]]
+path = "crates/sc-cli/src/loopview.rs"
+word = "cadence"
+reason = "The English word, as the update rate of a progress display (`Cadence`)"
+
+[[allow]]
+path = "crates/sc-cli/src/plain.rs"
+word = "cadence"
+reason = "The English word, as the update rate of a progress display (`Cadence`)"
+
+[[allow]]
+path = "crates/sc-cli/src/tui/runframe.rs"
+word = "cadence"
+reason = "The English word, as the update rate of a progress display (`Cadence`)"
+
+[[allow]]
+path = "crates/sc-cli/src/view.rs"
+word = "cadence"
+reason = "The English word, as the update rate of a progress display (`Cadence`)"
+
+[[allow]]
+path = "docs/site/src/content/docs/design/tools-and-ui/terminal-ui.mdx"
+word = "cadence"
+reason = "The English word, as the update rate of a progress display (`Cadence`)"
+
+[[allow]]
+path = "third-party/*/.cargo_vcs_info.json"
+word = "vcs"
+reason = "Names the file `.cargo_vcs_info.json` that cargo writes into a published crate, and its key `path_in_vcs`; vendored unmodified"
+
+[[allow]]
+path = "third-party/*/UPSTREAM.md"
+word = "vcs"
+reason = "Names the file `.cargo_vcs_info.json` that cargo writes into a published crate, and its key `path_in_vcs`; vendored unmodified"
+
+[[allow]]
+path = "xtask/data/vendor-allow.toml"
+word = "*"
+reason = "The allowlist names the words it allows"

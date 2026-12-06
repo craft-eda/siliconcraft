@@ -53,9 +53,14 @@ fn parse_words(rule: &str) -> Result<Vec<String>> {
         if line.trim_end() == "tokens:" {
             in_tokens = true;
         } else if in_tokens {
-            let Some(item) = line.trim_start().strip_prefix("- ") else {
+            let l = line.trim();
+            if l.is_empty() || l.starts_with('#') {
+                continue;
+            }
+            let Some(item) = l.strip_prefix("- ") else {
                 break;
             };
+            let item = item.split(" #").next().unwrap_or(item);
             let w = item.trim().trim_matches(|c| c == '"' || c == '\'');
             if !w.is_empty() {
                 words.push(w.to_owned());
@@ -72,7 +77,32 @@ fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric()
 }
 
-/// The hits of `words` in `text`, in line order.
+/// Whether `needle` (lower case, words split by one space) matches `lower` at `start`, where
+/// a space of the needle matches any run of whitespace. Returns the end of the match.
+fn match_at(lower: &str, start: usize, needle: &str) -> Option<usize> {
+    let bytes = lower.as_bytes();
+    let mut pos = start;
+    for (n, part) in needle.split(' ').enumerate() {
+        if n > 0 {
+            let skipped = bytes[pos..]
+                .iter()
+                .take_while(|b| b.is_ascii_whitespace())
+                .count();
+            if skipped == 0 {
+                return None;
+            }
+            pos += skipped;
+        }
+        if !lower[pos..].starts_with(part) {
+            return None;
+        }
+        pos += part.len();
+    }
+    Some(pos)
+}
+
+/// The hits of `words` in `text`, in line order. A space in a word matches any run of
+/// whitespace, a line break included; the hit is at the line of the first part.
 fn find(text: &str, words: &[String]) -> Vec<Hit> {
     let lower = text.to_ascii_lowercase();
     let bytes = lower.as_bytes();
@@ -88,14 +118,17 @@ fn find(text: &str, words: &[String]) -> Vec<Hit> {
     let mut hits = Vec::new();
     for word in words {
         let needle = word.to_ascii_lowercase();
+        let first = needle.split(' ').next().unwrap_or(&needle);
         let mut from = 0;
-        while let Some(i) = lower[from..].find(&needle) {
+        while let Some(i) = lower[from..].find(first) {
             let start = from + i;
-            let end = start + needle.len();
             from = start + 1;
             while !lower.is_char_boundary(from) {
                 from += 1;
             }
+            let Some(end) = match_at(&lower, start, &needle) else {
+                continue;
+            };
             let before = start > 0 && is_word_byte(bytes[start - 1]);
             let after = end < bytes.len() && is_word_byte(bytes[end]);
             if before || after {
@@ -136,8 +169,11 @@ fn glob(pat: &[u8], text: &[u8]) -> bool {
         Some(b'*') if pat.starts_with(b"**") => {
             let rest = &pat[2..];
             let rest_slash = rest.strip_prefix(b"/");
-            (0..=text.len())
-                .any(|i| glob(rest, &text[i..]) || rest_slash.is_some_and(|r| glob(r, &text[i..])))
+            (0..=text.len()).any(|i| {
+                glob(rest, &text[i..])
+                    || (i == 0 || text[i - 1] == b'/')
+                        && rest_slash.is_some_and(|r| glob(r, &text[i..]))
+            })
         }
         Some(b'*') => {
             let rest = &pat[1..];
@@ -246,7 +282,7 @@ mod tests {
     use super::*;
 
     fn words() -> Vec<String> {
-        vec!["Acme".into(), "Ver di".into(), "Verdi".into()]
+        vec!["Acme".into(), "Ver di".into(), "Zork".into()]
     }
 
     fn found(text: &str) -> Vec<(usize, String)> {
@@ -278,21 +314,23 @@ mod tests {
 
     #[test]
     fn a_word_inside_a_longer_word_does_not_hit() {
-        assert_eq!(found("the verdict, acmes, xacme, acme2"), []);
-        assert_eq!(found("verdict"), []);
+        assert_eq!(found("the zorkct, acmes, xacme, acme2"), []);
+        assert_eq!(found("zorkct"), []);
     }
 
     #[test]
     fn a_word_next_to_punctuation_hits() {
         assert_eq!(
-            found("(Verdi), `acme`; acme_x"),
-            [pair(1, "Acme"), pair(1, "Acme"), pair(1, "Verdi")]
+            found("(Zork), `acme`; acme_x"),
+            [pair(1, "Acme"), pair(1, "Acme"), pair(1, "Zork")]
         );
     }
 
     #[test]
     fn a_phrase_hits_as_one_word() {
         assert_eq!(found("run ver di now"), [pair(1, "Ver di")]);
+        assert_eq!(found("a\nver\n  di\n"), [pair(2, "Ver di")]);
+        assert_eq!(found("ver-di"), []);
     }
 
     #[test]
@@ -304,9 +342,9 @@ mod tests {
         assert_eq!(used, [true, false]);
         let hits = find("acme", &words());
         assert_eq!(unallowed("a/sub/x.sv", hits, &list, &mut used).len(), 1);
-        let hits = find("verdi", &words());
+        let hits = find("zork", &words());
         assert_eq!(unallowed("a/x.sv", hits, &list, &mut used).len(), 1);
-        let hits = find("verdi", &words());
+        let hits = find("zork", &words());
         assert_eq!(unallowed("b/c/d.txt", hits, &list, &mut used).len(), 0);
         assert_eq!(used, [true, true]);
     }
@@ -315,6 +353,7 @@ mod tests {
     fn globs() {
         assert!(glob(b"a/**/c.rs", b"a/c.rs"));
         assert!(glob(b"a/**/c.rs", b"a/b/d/c.rs"));
+        assert!(!glob(b"a/**/c.rs", b"a/xc.rs"));
         assert!(glob(b"a/*.rs", b"a/c.rs"));
         assert!(!glob(b"a/*.rs", b"a/b/c.rs"));
         assert!(glob(b"**", b"a/b"));
@@ -326,6 +365,8 @@ mod tests {
         let rule = "extends: existence\ntokens:\n  - Acme\n  - 'Two Words'\nother: 1\n";
         assert_eq!(parse_words(rule).unwrap(), ["Acme", "Two Words"]);
         assert!(parse_words("extends: existence\n").is_err());
+        let commented = "tokens:\n  - Acme\n  # note\n\n  - Two # why\nlevel: error\n";
+        assert_eq!(parse_words(commented).unwrap(), ["Acme", "Two"]);
     }
 
     #[test]
