@@ -2,7 +2,7 @@
 
 use sc_bit::Lit;
 use sc_db::{ArithKind, Role};
-use sc_word::{OpId, ValueId};
+use sc_word::OpId;
 
 use super::logic::Gate;
 use super::{Lowerer, ModState, R};
@@ -19,13 +19,9 @@ impl Lowerer<'_> {
         let (dt, df) = (md.dc.get(&args[1]), md.dc.get(&args[2]));
         let open = |m: Option<&Vec<bool>>, k: usize| m.is_some_and(|m| m[k]);
         let mut out = Vec::with_capacity(t.len());
-        let mut both = vec![false; t.len()];
         for k in 0..t.len() {
             out.push(match (open(dt, k), open(df, k)) {
-                (true, true) => {
-                    both[k] = true;
-                    Lit::FALSE
-                }
+                (true, true) => Lit::FALSE,
                 (true, false) => {
                     md.dc_arm_bits += 1;
                     f[k]
@@ -37,10 +33,8 @@ impl Lowerer<'_> {
                 (false, false) => self.mux(md.b, s, t[k], f[k], dp)?,
             });
         }
-        if both.iter().any(|b| *b) {
-            let res = ValueId::new(self.word.op_results(op).start);
-            md.dc.insert(res, both);
-        }
+        // The bits that both arms leave open stay open: the one rule of `dc::mask_of`.
+        self.record_dc(md, op);
         Ok(out)
     }
 

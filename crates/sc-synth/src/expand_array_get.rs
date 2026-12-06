@@ -198,6 +198,10 @@ pub struct Item {
     pub const_index: Option<u64>,
     /// Every element is a constant (a table).
     pub all_const: bool,
+    /// An element has bits that `lower` marks as don't-care (`lower::dc`), or the search for them
+    /// was over its budget: the decoded form would not read them as the tree of the golden side
+    /// does, so the read is the tree.
+    pub free: bool,
 }
 
 impl Item {
@@ -308,6 +312,8 @@ pub struct Done {
     pub check: Option<(Built, Built)>,
     /// The op took the tree form (a `shiftx`; an `array_get` counts in `decoded`).
     pub tree: bool,
+    /// The search for the free bits of the operand of a `shiftx` was over its budget.
+    pub free_over_budget: bool,
     /// What the ops are, for the message of the check (`array reads`, `extracts`).
     pub what: &'static str,
     /// The op as the Word IR defines it (the golden configuration with `evidence` only).
@@ -429,8 +435,8 @@ fn elements(b: &mut TermBuilder, item: &Item, n_eff: u32) -> Result<Vec<Node>, D
 }
 
 /// Whether the form of `item` is the decoded one under `cfg`.
-fn decoded_form(cfg: &ExpandCfg, n_eff: u32, w: u32) -> bool {
-    let rule = cfg.decoded && decoded_is_smaller(u64::from(n_eff), w);
+fn decoded_form(cfg: &ExpandCfg, n_eff: u32, w: u32, free: bool) -> bool {
+    let rule = cfg.decoded && !free && decoded_is_smaller(u64::from(n_eff), w);
     if cfg.fault == Some(ExpandFault::FlipForm) && n_eff >= 2 {
         !rule
     } else {
@@ -464,6 +470,7 @@ pub fn expand_item(cfg: &ExpandCfg, item: &Item) -> Result<Done, Diagnostic> {
             idx: (item.idx, item.iw),
             decoded,
             tree: false,
+            free_over_budget: false,
             check,
             what: "array reads",
             spec: None,
@@ -510,7 +517,7 @@ pub fn expand_item(cfg: &ExpandCfg, item: &Item) -> Result<Done, Diagnostic> {
         return Ok(make(built, Vec::new(), false, check));
     }
     let idx = b.leaf(item.idx, item.iw);
-    let decoded = decoded_form(cfg, n_eff, w);
+    let decoded = decoded_form(cfg, n_eff, w, item.free);
     let root = if decoded {
         decoded_root(&mut b, cfg, item, &elems, idx)?
     } else {
@@ -632,6 +639,9 @@ pub struct ExpandCounts {
     pub decoded: u32,
     /// The ops that took the tree form (`expand_shiftx`).
     pub trees: u32,
+    /// The ops whose search for the free bits of the operand was over its budget, so they are
+    /// the shift (`expand_shiftx`).
+    pub free_over_budget: u32,
     /// The records written.
     pub records: u32,
     /// The chunks of ops the round cut (each is one window of the driver).

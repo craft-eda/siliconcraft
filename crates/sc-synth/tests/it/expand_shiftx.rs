@@ -429,6 +429,98 @@ fn an_array_op_before_the_pass_is_wrd0140_and_the_pass_leaves_none_of_its_own() 
     assert!(d.message.contains("after expand:"), "{}", d.message);
 }
 
+/// `v[j +: 4]` of a four-state `v` as the frontend gives it: free pads of three bits on both sides
+/// of the operand and the start `j + 3`.
+const PADDED_SELECT: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"v\" : i8
+  %1 = input \"j\" : i3
+  %2 = undef : i3 anchor 1
+  %3 = undef : i3 anchor 2
+  %4 = concat %2, %0, %3 : i14
+  %5 = zext %1 : i5
+  %6 = const 0x3 : i5
+  %7 = add %5, %6 : i5
+  %8 = shiftx %4, %7 : i4 anchor 0
+  output \"z\" %8
+}
+";
+
+#[test]
+fn a_tree_over_an_operand_with_free_bits_reads_zero_there_and_stays_a_tree() {
+    // `lower` lets a `mux` take the other arm of a free value, a refinement that the shift of the
+    // golden side cannot make, so the tree reads 0 where the operand is free (the fill of
+    // `lower`). It is still the tree: selects on the bits of `j`, no shift, no read of a pad.
+    let t = run(PADDED_SELECT, "word(expand_shiftx)");
+    let out = sc_word::text::print(&t.ir, &sc_db::Design::default());
+    assert!(!out.contains("shru"), "{out}");
+    assert!(out.contains("mux"), "{out}");
+    // No leaf reads a bit of the pads (the bits 0 to 2 and 11 to 13 of the operand): every
+    // extract of the operand reads inside `v` (the bits 3 to 10), zeros stand at the pads.
+    let operand = out
+        .lines()
+        .find(|l| l.contains("= concat") && l.ends_with(": i14"))
+        .and_then(|l| l.trim().split(' ').next())
+        .unwrap()
+        .to_owned();
+    let reads: Vec<(u32, u32)> = out
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            let rest = l.split_once(&format!("= extract {operand}, "))?.1;
+            let (low, width) = rest.split_once(" : i")?;
+            Some((low.parse().unwrap(), width.parse().unwrap()))
+        })
+        .collect();
+    assert!(!reads.is_empty(), "{out}");
+    for (low, width) in &reads {
+        assert!(
+            *low >= 3 && low + width <= 11,
+            "a leaf reads the pad bits {low}..{}:\n{out}",
+            low + width
+        );
+    }
+    assert!(out.contains("const 0x0"), "{out}");
+    // The tree reads no pad of the shiftx, so there are no records.
+    assert_eq!(t.undef.rows(), vec![]);
+    // With the knob off the form is the shift.
+    let shift = run(PADDED_SELECT, "word(expand_shiftx{tree=false})");
+    assert!(
+        sc_word::text::print(&shift.ir, &sc_db::Design::default()).contains("shru"),
+        "the shift is the form with the knob off"
+    );
+}
+
+#[test]
+fn a_search_for_the_free_bits_over_its_budget_is_the_shift_and_a_metric() {
+    // The operand holds free bits, so the tree needs to know where; with no budget to find them
+    // the op is the shift (the form of the golden side), counted and reported as a metric.
+    let run_with = |budget: u64| {
+        let t = WordText::read(PADDED_SELECT, "case").unwrap();
+        let mut env = host_env("test");
+        let mut cfg = ExpandShiftx::from_knobs(&env.knobs).unwrap().cfg;
+        cfg.free_budget = budget;
+        let mut pass = ExpandShiftx::with(cfg);
+        let mut s = subject(&t);
+        pass.run(&mut s, &mut env).unwrap();
+        let out = sc_word::text::print(&s.ir, &t.db().snapshot().design);
+        let metrics = env.events.take_sorted().1;
+        let seen = metrics
+            .iter()
+            .find(|m| m.name == "synth.expand_shiftx.free_search_over_budget")
+            .map(|m| m.value);
+        (out, pass.counts.free_over_budget, seen)
+    };
+    let (out, over, metric) = run_with(3);
+    assert_eq!(over, 1);
+    assert_eq!(metric, Some(1.0));
+    assert!(out.contains("shru"), "{out}");
+    let (out, over, metric) = run_with(sc_synth::expand_shiftx::FREE_BUDGET);
+    assert_eq!(over, 0);
+    assert_eq!(metric, Some(0.0));
+    assert!(!out.contains("shru"), "{out}");
+}
+
 #[test]
 fn the_tree_knob_off_makes_the_shift_and_an_unknown_option_is_refused() {
     let mut t = WordText::read(&text(8, 3, 2), "case").unwrap();

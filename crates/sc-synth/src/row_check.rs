@@ -81,6 +81,9 @@ pub struct RowHooks {
     pub blind_replay: bool,
     /// The cost of a wave, in place of the default of 2^20 ops of copies.
     pub wave_cost: Option<u64>,
+    /// The clauses of a call are not hashed (every gate of the model is a variable), so a unit
+    /// that the hash decides by itself needs the search again.
+    pub no_hash: bool,
 }
 
 /// The self-check of [`crate::Sroa`].
@@ -439,7 +442,11 @@ impl<'a> Side<'a> {
                 };
                 let iw = src.value_width(src.op_args(op)[1]);
                 let get = self.add(OpSpec::ArrayGet { a: a[0], i: a[1] })?;
-                if iw >= 32 || u64::from(len) >= 1u64 << iw {
+                // An index of `iw` bits reaches `len` unless `len` is at least `2^iw`; a wider index
+                // always can (the count has at most 32 bits), so it is wrapped as well: the model
+                // gives each read a free value of its own past the end, and the two reads of the
+                // pair must share one.
+                if iw < 32 && u64::from(len) >= 1u64 << iw {
                     return Ok(get);
                 }
                 // An index past the end is a free value, the one input of the pair of reads.
@@ -998,6 +1005,7 @@ pub(crate) fn solve_bad(
     bads: &[ALit],
     budget: Budget,
     job: &Job,
+    hash: bool,
 ) -> Result<Answer, Diagnostic> {
     let mut s = BatSolver::new();
     let truth = Lit::pos(s.new_var());
@@ -1022,13 +1030,42 @@ pub(crate) fn solve_bad(
         let base = if l.var() == 0 { !truth } else { sat[&l.var()] };
         if l.is_negated() { !base } else { base }
     };
+    // The graph of the model holds every gate that was asked for (no hashing, no folding), so the
+    // two sides of a miter hold two copies of every shared tree. The clauses hash the gates: a
+    // gate on the same two literals is one variable, so equal trees over equal inputs are one
+    // and the solver proves only what differs.
+    let mut gates: BTreeMap<(Lit, Lit), Lit> = BTreeMap::new();
     for v in &cone {
-        let x = Lit::pos(s.new_var());
-        sat.insert(*v, x);
-        if let Some(ANode::And(a, b)) = aig.node(*v) {
-            let (la, lb) = (lit_of(&sat, a), lit_of(&sat, b));
+        let Some(ANode::And(a, b)) = aig.node(*v) else {
+            sat.insert(*v, Lit::pos(s.new_var()));
+            continue;
+        };
+        let (la, lb) = (lit_of(&sat, a), lit_of(&sat, b));
+        let (lo, hi) = if la <= lb { (la, lb) } else { (lb, la) };
+        let folded = if !hash {
+            None
+        } else if lo == hi {
+            Some(lo)
+        } else if lo == !hi || lo == !truth || hi == !truth {
+            Some(!truth)
+        } else if lo == truth {
+            Some(hi)
+        } else if hi == truth {
+            Some(lo)
+        } else {
+            gates.get(&(lo, hi)).copied()
+        };
+        let x = if let Some(x) = folded {
+            x
+        } else {
+            let x = Lit::pos(s.new_var());
             add_and(&mut s, x, la, lb);
-        }
+            if hash {
+                gates.insert((lo, hi), x);
+            }
+            x
+        };
+        sat.insert(*v, x);
     }
     let any: Vec<Lit> = bads.iter().map(|l| lit_of(&sat, *l)).collect();
     s.add_clause(&any);
@@ -1384,7 +1421,7 @@ fn check_unit(
     if bads.is_empty() {
         return Ok(Verdict::default());
     }
-    let answer = solve_bad(&built.aig, &built.names, bads, budget, job)?;
+    let answer = solve_bad(&built.aig, &built.names, bads, budget, job, !hooks.no_hash)?;
     unit_verdict(built, web_name, i, answer, hooks)
 }
 

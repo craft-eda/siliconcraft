@@ -42,18 +42,16 @@ impl Lowerer<'_> {
         let arg = self.word.op_args(op)[0];
         let mut lits = self.operand(md, arg)?;
         let res = ValueId::new(self.word.op_results(op).start);
-        let open = md.dc.get(&arg).cloned();
         let fault = self.cast_fault;
         if kind == OpKind::Bitcast {
             if fault == CastFault::BitcastSwapsLowBits && lits.len() >= 2 {
                 lits.swap(0, 1);
             }
-            if let Some(m) = open
-                && fault != CastFault::BitcastClosesOpenBits
-            {
-                md.dc.insert(res, m);
+            // A `bitcast` keeps the open bits of its operand (`dc::mask_of`).
+            if fault != CastFault::BitcastClosesOpenBits {
+                self.record_dc(md, op);
             }
-        } else if let Some(m) = open
+        } else if let Some(m) = md.dc.get(&arg).cloned()
             && fault == CastFault::FreezeKeepsOpenBits
         {
             md.dc.insert(res, m);

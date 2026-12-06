@@ -26,6 +26,7 @@ mod builders;
 pub mod casts;
 pub mod check;
 mod cmp;
+pub(crate) mod dc;
 pub use cmp::DecoderFault;
 mod div;
 mod hier;

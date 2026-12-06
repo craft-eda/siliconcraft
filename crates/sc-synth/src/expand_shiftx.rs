@@ -21,6 +21,13 @@
 //! stay where the form has them. Every op the pass makes carries the region tag of the op and the
 //! anchor of its free values, `(anchor of the op, Pad(d))`.
 //!
+//! The operand has free bits of its own where `lower` marks them as don't-care (the one rule of
+//! `lower::dc`, found by `free_runs`). The shift reads them as the fill of `lower`, which is 0. A
+//! tree that read them would let a `mux` of `lower` take their other arm, which the shift of the
+//! golden side cannot, so the tree reads 0 there (`cleaned`) and needs no record. A search over
+//! `ShiftxCfg::free_budget` leaves the op as the shift and counts it in the metric
+//! `synth.expand_shiftx.free_search_over_budget`.
+//!
 //! The terms are built with the constructor of the fold graph with `NoUndefArm`, in parallel by
 //! chunks of ops costed by the terms they build ([`op_cost`]: about `2^xw * n` for a tree, a
 //! constant for a shift; [`CHUNK`] units a chunk), and interned against the module in the serial
@@ -60,6 +67,10 @@ use crate::word::WordSubject;
 /// The cost of one chunk of ops, in terms built ([`op_cost`]).
 pub const CHUNK: u64 = 1 << 10;
 
+/// The work that the search for the free bits of an operand may do (`ShiftxCfg::free_budget`): one unit
+/// for each op it visits and for each bit of a mask it builds or reads.
+pub const FREE_BUDGET: u64 = 1 << 22;
+
 /// The cost of the terms of a shift, and the least cost of any op.
 pub const SHIFT_COST: u64 = 32;
 
@@ -77,6 +88,9 @@ pub enum ShiftxFault {
     FlipForm,
     /// The leaves of a tree read the affine offset one too high.
     WrongOffset,
+    /// The tree reads the free bits of its operand (the cleaning of the tree side is skipped;
+    /// the mechanical side of the check still reads them as 0).
+    SkipClean,
 }
 
 impl ShiftxFault {
@@ -86,6 +100,7 @@ impl ShiftxFault {
         ShiftxFault::DropTag,
         ShiftxFault::FlipForm,
         ShiftxFault::WrongOffset,
+        ShiftxFault::SkipClean,
     ];
 
     /// The name after `expand_shiftx.` in a `MUTATE:` line.
@@ -96,6 +111,7 @@ impl ShiftxFault {
             ShiftxFault::DropTag => "drop_tag",
             ShiftxFault::FlipForm => "flip_form",
             ShiftxFault::WrongOffset => "wrong_offset",
+            ShiftxFault::SkipClean => "skip_clean",
         }
     }
 
@@ -118,12 +134,23 @@ pub struct ShiftxCfg {
     pub evidence: bool,
     /// The cost of one chunk of ops ([`CHUNK`]; a test makes it smaller to get many chunks).
     pub chunk: u64,
+    /// The work that the search for the free bits of an operand may do ([`FREE_BUDGET`]; a test
+    /// makes it smaller). Over it, the op is the shift.
+    pub free_budget: u64,
     /// The golden side of `synth.check`: every op is its mechanical form (the shift, a constant
     /// start folded), no tree, no record.
     pub golden: bool,
 }
 
 impl ShiftxCfg {
+    /// The budget of the search for the free bits of an operand, `None` when no op takes the tree
+    /// (the golden side and the knob off) and the search is not made.
+    #[must_use]
+    pub fn free_search(&self) -> Option<u64> {
+        (!self.golden && (self.tree || self.fault == Some(ShiftxFault::FlipForm)))
+            .then_some(self.free_budget)
+    }
+
     /// The configuration of the golden side.
     #[must_use]
     pub fn for_golden() -> ShiftxCfg {
@@ -132,6 +159,7 @@ impl ShiftxCfg {
             fault: None,
             evidence: true,
             chunk: CHUNK,
+            free_budget: FREE_BUDGET,
             golden: true,
         }
     }
@@ -267,6 +295,33 @@ pub struct ShiftxItem {
     pub const_start: Option<u64>,
     /// The affine form of the start, when a tree can read it.
     pub plan: Option<TreePlan>,
+    /// The runs `(low bit, width)` of the operand that `lower` reads as don't-care (`free_runs`).
+    /// A tree reads 0 there, as the shift does when `lower` fills the free value.
+    pub free: Vec<(u32, u32)>,
+    /// The search for `free` was over its budget, so the form is the shift.
+    pub free_over_budget: bool,
+}
+
+/// The operand with its free runs replaced by 0: what the tree reads. The shift of the golden side
+/// reads the free bits as the fill of `lower`, which is 0.
+fn cleaned(b: &mut TermBuilder, a: Node, free: &[(u32, u32)], wa: u32) -> Node {
+    if free.is_empty() {
+        return a;
+    }
+    let mut parts: Vec<Node> = Vec::new();
+    let mut top = wa;
+    for &(lo, len) in free.iter().rev() {
+        let end = lo + len;
+        if top > end {
+            parts.push(b.extract(a, end, top - end));
+        }
+        parts.push(b.konst(Bits::zero(len)));
+        top = lo;
+    }
+    if top > 0 {
+        parts.push(b.extract(a, 0, top));
+    }
+    b.nary(OpKind::Concat, wa, &parts)
 }
 
 /// The bits of the amount of the shift: the start is at most `wa - 1` where it is in range.
@@ -369,7 +424,12 @@ fn const_u64(ir: &WordIr, v: ValueId) -> Option<u64> {
 ///
 /// # Errors
 /// `SYN1707` for an op without an anchor.
-pub fn read_item(ir: &WordIr, module: WModuleId, op: OpId) -> Result<ShiftxItem, Diagnostic> {
+pub fn read_item(
+    ir: &WordIr,
+    module: WModuleId,
+    op: OpId,
+    free_budget: Option<u64>,
+) -> Result<ShiftxItem, Diagnostic> {
     let args = ir.op_args(op);
     let (a, start) = (args[0], args[1]);
     let result = ValueId::new(ir.op_results(op).start);
@@ -383,7 +443,12 @@ pub fn read_item(ir: &WordIr, module: WModuleId, op: OpId) -> Result<ShiftxItem,
         ));
     };
     let const_start = const_u64(ir, start);
-    let plan = if const_start.is_some() {
+    // A tree needs the free bits of the operand: when they cannot be found, the shift is the form.
+    let free = match free_budget {
+        Some(budget) if const_start.is_none() => crate::lower::dc::free_runs(ir, a, budget),
+        _ => Some(Vec::new()),
+    };
+    let plan = if const_start.is_some() || free.is_none() || free_budget.is_none() {
         None
     } else {
         plan_head(ir, start).and_then(|(x, xw, c, d)| {
@@ -403,6 +468,8 @@ pub fn read_item(ir: &WordIr, module: WModuleId, op: OpId) -> Result<ShiftxItem,
         anchor,
         const_start,
         plan,
+        free_over_budget: free.is_none(),
+        free: free.unwrap_or_default(),
     })
 }
 
@@ -418,9 +485,20 @@ struct TreeUse {
     clippy::many_single_char_names,
     reason = "a is the operand, x the value below the start, s a start, b the builder"
 )]
-fn tree(b: &mut TermBuilder, item: &ShiftxItem, plan: &TreePlan, offset: i128) -> (Node, TreeUse) {
+fn tree(
+    b: &mut TermBuilder,
+    item: &ShiftxItem,
+    plan: &TreePlan,
+    offset: i128,
+    clean: bool,
+) -> (Node, TreeUse) {
     let (wa, n) = (item.wa, item.n);
     let a = b.leaf(item.a, wa);
+    let a = if clean {
+        cleaned(b, a, &item.free, wa)
+    } else {
+        a
+    };
     let x = b.leaf(plan.x, plan.xw);
     let mut used = TreeUse::default();
     let zeros = |b: &mut TermBuilder, w: u32| b.konst(Bits::zero(w));
@@ -501,6 +579,13 @@ fn mechanical(
 ) -> Result<Built, Diagnostic> {
     let mut m = TermBuilder::new(fold_opts());
     let a = m.leaf(item.a, item.wa);
+    // The tree reads 0 where `lower` reads a free bit of the operand; the form it is compared with
+    // reads the same.
+    let a = if tree.is_some() {
+        cleaned(&mut m, a, &item.free, item.wa)
+    } else {
+        a
+    };
     let start = match (item.const_start, tree) {
         (Some(c), _) => m.konst(Bits::from_u64(item.ws, c.min(max_of(item.ws)))?),
         (None, Some(plan)) => start_of_x(&mut m, plan),
@@ -565,6 +650,7 @@ pub fn expand_item(cfg: &ShiftxCfg, item: &ShiftxItem) -> Result<Done, Diagnosti
             idx: (item.start, item.ws),
             decoded: false,
             tree: false,
+            free_over_budget: false,
             check,
             what: "extracts",
             spec,
@@ -582,7 +668,13 @@ pub fn expand_item(cfg: &ShiftxCfg, item: &ShiftxItem) -> Result<Done, Diagnosti
         is_tree = true;
         used_plan = Some(plan);
         let offset = i128::from(cfg.fault == Some(ShiftxFault::WrongOffset));
-        let (root, used) = tree(&mut b, item, plan, offset);
+        let (root, used) = tree(
+            &mut b,
+            item,
+            plan,
+            offset,
+            cfg.fault != Some(ShiftxFault::SkipClean),
+        );
         let zero = Bits::zero(item.n);
         if used.partial {
             records.push((Leaf::Pad(0), UndefValue::Const(zero.clone())));
@@ -616,6 +708,7 @@ pub fn expand_item(cfg: &ShiftxCfg, item: &ShiftxItem) -> Result<Done, Diagnosti
         idx: (item.start, item.ws),
         decoded: false,
         tree: is_tree,
+        free_over_budget: item.free_over_budget,
         check,
         what: "extracts",
         spec: None,
@@ -635,7 +728,7 @@ impl ExpandRule for ShiftxGen {
     }
 
     fn expand(&self, ir: &WordIr, module: WModuleId, op: OpId) -> Result<Done, Diagnostic> {
-        let it = read_item(ir, module, op)?;
+        let it = read_item(ir, module, op, self.cfg.free_search())?;
         expand_item(&self.cfg, &it)
     }
 }
@@ -674,6 +767,7 @@ impl ExpandShiftx {
             fault: None,
             evidence: crate::knobs::self_check_on(knobs)?,
             chunk: CHUNK,
+            free_budget: FREE_BUDGET,
             golden: false,
         }))
     }
@@ -687,6 +781,7 @@ impl ExpandShiftx {
     .with_parts(&[Fact::Word], &[Fact::Word])
     .with_knobs(&["synth", "run.self_check"])
     .with_codes(&["SYN1704", "SYN1706", "SYN1707", "SYN1709", "WRD0140"])
+    .with_metrics(&["free_search_over_budget"])
     .with_phases(&["expand_shiftx"])
     .with_facts(&[Fact::Word], &[], &[])
     .with_input_kinds(&["shiftx"])
@@ -736,6 +831,11 @@ impl Pass<WordSubject> for ExpandShiftx {
         subject.ir = ir;
         self.counts = out.counts;
         self.records = out.records;
+        env.events.metric(
+            None,
+            "synth.expand_shiftx.free_search_over_budget",
+            f64::from(self.counts.free_over_budget),
+        );
         Ok(ExpandEvidence { items: out.items })
     }
 }

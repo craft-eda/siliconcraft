@@ -258,6 +258,19 @@ pub fn read_item(ir: &WordIr, module: WModuleId, op: OpId) -> Result<Item, Diagn
             ));
         }
     };
+    // Bits of an element that `lower` marks as don't-care: the decoded form reads them as 0, the
+    // tree of the golden side lets a select take the other arm (`lower::dc`).
+    let free = match &src {
+        Src::Elements(vs) => {
+            let each = crate::expand_shiftx::FREE_BUDGET / u64::from(len).max(1);
+            vs.iter().any(|v| {
+                crate::lower::dc::free_runs(ir, *v, each).is_none_or(|runs| !runs.is_empty())
+            })
+        }
+        Src::Const(_) => false,
+        Src::Int(x, _) => crate::lower::dc::free_runs(ir, *x, crate::expand_shiftx::FREE_BUDGET)
+            .is_none_or(|runs| !runs.is_empty()),
+    };
     let iw = ir.value_width(idx);
     let const_index = (ir.op_kind(ir.value_op(idx)) == OpKind::Const)
         .then(|| ir.const_bits(ir.value_op(idx)))
@@ -281,6 +294,7 @@ pub fn read_item(ir: &WordIr, module: WModuleId, op: OpId) -> Result<Item, Diagn
         anchor,
         const_index,
         all_const,
+        free,
     })
 }
 
@@ -346,6 +360,9 @@ impl Target for ExpandTarget {
             }
             if d.tree {
                 self.out.counts.trees += 1;
+            }
+            if d.free_over_budget {
+                self.out.counts.free_over_budget += 1;
             }
             for (leaf, value) in &d.records {
                 let anchor = d.anchor.with_leaf(*leaf);

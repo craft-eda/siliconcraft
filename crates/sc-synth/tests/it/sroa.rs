@@ -360,8 +360,11 @@ module \"top\" {
 
 #[test]
 fn a_starved_budget_is_syn1702_and_the_result_stays() {
+    // Without the hash of the clauses: with it the two sides of these units are the same gates
+    // and need no conflict (`tests/it/golden_word.rs`, the register file read).
     let check = SroaRefinement::with_hooks(RowHooks {
         conflicts: Some(0),
+        no_hash: true,
         ..RowHooks::default()
     });
     let s = run_with(&memory(4, 2, 2), None, &check).unwrap();

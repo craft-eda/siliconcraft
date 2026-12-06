@@ -12,6 +12,7 @@
     reason = "tests build valid designs"
 )]
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use sc_bit::{BitIr, name_key};
@@ -539,6 +540,188 @@ fn an_extract_at_a_computed_or_constant_start_matches() {
         )
     };
     assert!(!matches(&at("0x3"), &at("0x2"), Undef::Fill));
+}
+
+/// The part select `v[j +: 4]` of a four-state `v` as the frontend gives it: the operand has a
+/// free pad of three bits on each side and the start is `j + 3`, an affine form that the tree
+/// reads. The tree is chosen over the shift (`2^3 * 4 < 14 * 4`).
+const PADDED_SELECT: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"v\" : i8
+  %1 = input \"j\" : i3
+  %2 = undef : i3 anchor 1
+  %3 = undef : i3 anchor 2
+  %4 = concat %2, %0, %3 : i14
+  %5 = zext %1 : i5
+  %6 = const 0x3 : i5
+  %7 = add %5, %6 : i5
+  %8 = shiftx %4, %7 : i4 anchor 0
+  output \"z\" %8
+}
+";
+
+#[test]
+fn a_tree_over_an_operand_with_free_bits_reads_zero_where_the_shift_reads_the_fill() {
+    // `lower` lets a `mux` take the other arm of a free value, so a tree that read the free pad
+    // bits would differ from the shift of the golden side, which has no `mux` there; the tree
+    // reads 0 as the fill does, so the forms agree for every start.
+    let (w, rows) = working(PADDED_SELECT);
+    assert!(
+        rows.is_empty(),
+        "no free value of the form is refined: {rows:?}"
+    );
+    assert!(
+        same(&golden_bit(PADDED_SELECT, &rows, Undef::Fill).unwrap(), &w),
+        "the netlist side and the golden side differ"
+    );
+}
+
+/// The pads of the select reach the operand through a `mux` that has the free bits on both arms:
+/// `lower` keeps such a bit free (`dc::mask_of`), so the tree must read 0 there as well.
+const PADDED_SELECT_THROUGH_MUX: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"v\" : i8
+  %1 = input \"j\" : i3
+  %2 = input \"s\" : i1
+  %3 = input \"x\" : i1
+  %4 = input \"y\" : i1
+  %5 = undef : i2 anchor 1
+  %6 = undef : i2 anchor 2
+  %7 = concat %5, %3 : i3
+  %8 = concat %6, %4 : i3
+  %9 = mux %2, %7, %8 : i3
+  %10 = concat %9, %0, %9 : i14
+  %11 = zext %1 : i5
+  %12 = const 0x3 : i5
+  %13 = add %11, %12 : i5
+  %14 = shiftx %10, %13 : i4 anchor 0
+  output \"z\" %14
+}
+";
+
+/// The pads reach the operand through `bitcast`, which keeps the free bits of its operand.
+const PADDED_SELECT_THROUGH_BITCAST: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"v\" : i8
+  %1 = input \"j\" : i3
+  %2 = undef : i3 anchor 1
+  %3 = undef : i3 anchor 2
+  %4 = bitcast %2 : i3
+  %5 = bitcast %3 : i3
+  %6 = concat %4, %0, %5 : i14
+  %7 = zext %1 : i5
+  %8 = const 0x3 : i5
+  %9 = add %7, %8 : i5
+  %10 = shiftx %6, %9 : i4 anchor 0
+  output \"z\" %10
+}
+";
+
+#[test]
+fn a_tree_over_an_operand_whose_free_bits_come_through_a_mux_reads_zero_there() {
+    let (w, rows) = working(PADDED_SELECT_THROUGH_MUX);
+    assert!(rows.is_empty(), "{rows:?}");
+    assert!(
+        same(
+            &golden_bit(PADDED_SELECT_THROUGH_MUX, &rows, Undef::Fill).unwrap(),
+            &w
+        ),
+        "the netlist side and the golden side differ"
+    );
+}
+
+#[test]
+fn a_tree_over_an_operand_whose_free_bits_come_through_a_bitcast_reads_zero_there() {
+    let (w, rows) = working(PADDED_SELECT_THROUGH_BITCAST);
+    assert!(rows.is_empty(), "{rows:?}");
+    assert!(
+        same(
+            &golden_bit(PADDED_SELECT_THROUGH_BITCAST, &rows, Undef::Fill).unwrap(),
+            &w
+        ),
+        "the netlist side and the golden side differ"
+    );
+}
+
+/// A read of `n` entries of `w` bits at an index of `iw` bits; entry `k` is a free value
+/// (`k` is the free one).
+fn read_with_free_entry(n: u32, w: u32, iw: u32, k: u32) -> String {
+    let mut t = String::from("sc.word 1\nmodule \"top\" {\n");
+    let mut id = 0u32;
+    let mut entries = Vec::new();
+    for e in 0..n {
+        if e == k {
+            writeln!(t, "  %{id} = undef : i{w} anchor 1").unwrap();
+        } else {
+            writeln!(t, "  %{id} = input \"e{e}\" : i{w}").unwrap();
+        }
+        entries.push(format!("%{id}"));
+        id += 1;
+    }
+    writeln!(t, "  %{id} = input \"i\" : i{iw}").unwrap();
+    let idx = id;
+    id += 1;
+    writeln!(
+        t,
+        "  %{id} = array_create {} : !array<{n} x i{w}>",
+        entries.join(", ")
+    )
+    .unwrap();
+    writeln!(t, "  %{} = array_get %{id}, %{idx} : i{w} anchor 5", id + 1).unwrap();
+    writeln!(t, "  output \"o\" %{}\n}}", id + 1).unwrap();
+    t
+}
+
+#[test]
+fn a_read_with_a_free_entry_matches_in_both_forms() {
+    // The decoded form (an AND-OR of the selects) is the choice of the netlist side for wide
+    // reads; the golden side is the tree of selects, where `lower` lets a select take the other
+    // arm of a free entry. A read with a free entry is the tree on the netlist side too, so the
+    // two agree for every size.
+    let mut decoded = 0;
+    for (n, w) in [(3, 8), (5, 8), (8, 8), (13, 4), (24, 8), (33, 2)] {
+        let text = read_with_free_entry(n, w, 7, n / 2);
+        let (work, rows) = working(&text);
+        assert!(
+            same(&golden_bit(&text, &rows, Undef::Fill).unwrap(), &work),
+            "n={n} w={w}: the netlist side and the golden side differ"
+        );
+        // The same read with every entry defined takes the decoded form (its records name the
+        // pads), which is what the free entry keeps it from.
+        let (_, rows) = working(&read_with_free_entry(n, w, 7, n));
+        decoded += usize::from(rows.iter().any(|r| r.to_string().contains("pad")));
+    }
+    assert!(
+        decoded > 0,
+        "no read with defined entries took the decoded form"
+    );
+}
+
+/// The read of a register file: 32 entries of 32 bits at an index of 5 bits that the frontend
+/// widens to 34.
+const WIDE_FILE_READ: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"x\" : i1024
+  %1 = input \"i\" : i5
+  %2 = zext %1 : i34
+  %3 = bitcast %0 : !array<32 x i32>
+  %4 = array_get %3, %2 : i32 anchor 0
+  output \"o\" %4
+}
+";
+
+#[test]
+fn the_proof_of_a_read_of_a_register_file_is_decided_within_the_default_budget() {
+    // The model of an op holds every gate that was asked for, so the two sides of the miter hold
+    // two copies of the tree over the same inputs. The clauses of the solver hash the gates, so
+    // the copies are one and the solver proves only what differs; without it the 32 bits of the
+    // read use the whole budget and the proof stays open.
+    let ir = frozen(WIDE_FILE_READ);
+    let g = golden_word(&ir, &design(&[]), Undef::Fill, &Job::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(g.open, 0, "{:?}", g.notes);
+    assert!(g.notes.is_empty(), "{:?}", g.notes);
 }
 
 // ---- the checks of the passes on the golden side ---------------------------------------------

@@ -418,7 +418,7 @@ fn prove_item(it: &CheckItem, budget: Budget, job: &Job) -> Result<bool, Diagnos
     if bads.is_empty() {
         return Ok(true);
     }
-    match solve_bad(&aig, &names, &bads, budget, job)? {
+    match solve_bad(&aig, &names, &bads, budget, job, true)? {
         Answer::Proved => Ok(true),
         Answer::Open => Ok(false),
         Answer::Differs(assign) => Err(Diagnostic::new(
