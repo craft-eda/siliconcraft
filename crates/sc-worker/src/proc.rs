@@ -662,15 +662,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut p = start(dir.path(), "sleep 60 & sleep 60");
         let root = p.child.id().cast_signed();
-        // Wait until the shell has started its child.
-        while process_tree(root).len() < 2 {
-            assert!(!p.exited(), "the shell ended before it had a child");
+        // The shell starts its children one after the other, so a snapshot can fall between two
+        // starts. Compare the two views on a tree that two reads of the children agree on; a
+        // real difference between them stays and fails after the time limit.
+        let sorted = |mut v: Vec<i32>| {
+            v.sort_unstable();
+            v
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let (a, b) = loop {
+            assert!(!p.exited(), "the shell ended before its children were seen");
+            let a = sorted(process_tree(root));
+            let b = sorted(tree_by_scan(root));
+            let again = sorted(process_tree(root));
+            if a.len() >= 2 && a == again && a == b {
+                break (a, b);
+            }
+            if std::time::Instant::now() > deadline {
+                break (a, b);
+            }
             std::thread::sleep(Duration::from_millis(10));
-        }
-        let mut a = process_tree(root);
-        let mut b = tree_by_scan(root);
-        a.sort_unstable();
-        b.sort_unstable();
+        };
         assert!(a.len() >= 2, "{a:?}");
         assert_eq!(a, b);
         p.kill();
