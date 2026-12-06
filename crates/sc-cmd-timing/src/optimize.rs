@@ -270,6 +270,10 @@ impl Command<Ctx> for OptimizeCmd {
     type Params = OptimizeParams;
     type Output = OptimizeOut;
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the metadata and the help text of the command, in one table"
+    )]
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "optimize",
