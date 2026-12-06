@@ -450,6 +450,10 @@ pub enum ControlFault {
     OnehotCondFlip,
     /// The walk to the `onehot_mux` does not go through an `extract` of the row.
     OnehotNoWindow,
+    /// The entries that stay are counted as the entries that are not held at all.
+    OnehotRestHeld,
+    /// The residual select joins the bit of a conditional entry too.
+    OnehotJoinCond,
     /// A hold taken as the enable of a register loads when its select is 0.
     EnablePolarity,
     /// A reset branch taken as the synchronous reset is active when its select is 0.
@@ -470,7 +474,7 @@ pub enum ControlFault {
 
 impl ControlFault {
     /// Every fault but `None`, in a fixed order.
-    pub const ALL: [ControlFault; 18] = [
+    pub const ALL: [ControlFault; 20] = [
         ControlFault::OnehotUnproved,
         ControlFault::OnehotNoAssumptions,
         ControlFault::OnehotTotal,
@@ -481,6 +485,8 @@ impl ControlFault {
         ControlFault::OnehotNoCondEntry,
         ControlFault::OnehotCondFlip,
         ControlFault::OnehotNoWindow,
+        ControlFault::OnehotRestHeld,
+        ControlFault::OnehotJoinCond,
         ControlFault::EnablePolarity,
         ControlFault::ResetPolarity,
         ControlFault::ResetOverEnable,
@@ -506,6 +512,8 @@ impl ControlFault {
             ControlFault::OnehotNoCondEntry => "onehot_no_cond_entry",
             ControlFault::OnehotCondFlip => "onehot_cond_flip",
             ControlFault::OnehotNoWindow => "onehot_no_window",
+            ControlFault::OnehotRestHeld => "onehot_rest_held",
+            ControlFault::OnehotJoinCond => "onehot_join_cond",
             ControlFault::EnablePolarity => "enable_polarity",
             ControlFault::ResetPolarity => "reset_polarity",
             ControlFault::ResetOverEnable => "reset_over_enable",

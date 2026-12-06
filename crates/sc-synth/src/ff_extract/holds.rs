@@ -106,7 +106,12 @@ impl Concats {
 }
 
 /// The part of the `concat` `op` that holds bit `lo`: its first bit, its value and its width.
-fn part_at(ir: &WordIr, idx: &Concats, op: OpId, lo: u32) -> Option<(u32, ValueId, u32)> {
+pub(super) fn part_at(
+    ir: &WordIr,
+    idx: &Concats,
+    op: OpId,
+    lo: u32,
+) -> Option<(u32, ValueId, u32)> {
     if let Some(table) = idx.parts.get(&op) {
         let j = table
             .partition_point(|(start, _)| *start <= lo)
