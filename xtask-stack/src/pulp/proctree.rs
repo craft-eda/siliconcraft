@@ -5,7 +5,7 @@
 //! starts in its own process group. Every 100 ms the process reaps what has ended, scans
 //! `/proc` for its descendants (a descendant that starts its own group, like the slang
 //! worker, is still found by its parent) and sums their resident sets for the memory cap. At
-//! the time limit or above the cap it kills the command's group (only while the command is
+//! the time limit (after the grace below) or above the cap it kills the command's group (only while the command is
 //! not yet reaped, so the group id is still its own) and every descendant of the scan, then
 //! scans and kills again until no descendant is left. Descendants that are left when the
 //! command ends normally are killed and reaped the same way. Only pids of a fresh scan of
@@ -16,6 +16,13 @@
 //! subreaper). It is exact for each process and does not depend on the sampling. The sampled
 //! sum of the resident sets of the tree is kept next to it, since processes run at the same
 //! time.
+//!
+//! At the time limit or the CPU limit the command first gets SIGTERM, to it alone (`sc run`
+//! cancels its step, and a step that keeps what it reached, like the detailed route, writes
+//! it); its tree is killed as above when it has not ended after the grace of the limits
+//! ([`STOP_GRACE`] for `bench corpus measure`), or at once when the tree passes the memory cap
+//! meanwhile. The memory cap kills at once. `Measured::stop_s` is the time from the SIGTERM to
+//! the end.
 //!
 //! The rusage counts every child the calling process ever waited for, so each measurement
 //! runs in a fresh process: the hidden `bench corpus measure`, or one test process under
@@ -38,6 +45,11 @@ use std::os::unix::process::CommandExt as _;
 /// How long the harness keeps killing what is left after the measured process ended.
 const KILL_GRACE: Duration = Duration::from_secs(5);
 
+/// How long a command has, after the SIGTERM of a limit of time, to stop and write what it
+/// keeps before the tree is killed. `sc run` turns a SIGTERM into a cancel of its step; the
+/// detailed route then ends at its next check and stores, checks and writes its best state.
+pub(crate) const STOP_GRACE: Duration = Duration::from_secs(300);
+
 /// Why the harness killed the tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +68,9 @@ pub(crate) struct Limits {
     pub cpu: Option<Duration>,
     /// The cap on the sampled sum of the resident sets, in KiB.
     pub cap_kib: u64,
+    /// How long the command has after the SIGTERM of a limit of time before the tree is
+    /// killed ([`STOP_GRACE`]).
+    pub grace: Duration,
 }
 
 /// What one run of a process tree gave.
@@ -77,6 +92,10 @@ pub(crate) struct Measured {
     pub sampled_peak_kib: u64,
     /// Descendants still running after the command ended, which the harness killed.
     pub leftover: u64,
+    /// The seconds from the SIGTERM of a limit of time to the end of the command (it stopped
+    /// within the grace, or the SIGKILL at the end of it ended it); none without a SIGTERM.
+    #[serde(default)]
+    pub stop_s: Option<f64>,
 }
 
 /// `(pid, parent pid)` of every process.
@@ -179,6 +198,39 @@ pub(crate) fn ensure_supported() -> Result<()> {
     Ok(())
 }
 
+/// One turn of the stop of a tree that passed a limit (`why`): a limit of time asks the
+/// command to stop first (SIGTERM to the command only, once, so its workers stay until it has
+/// written what it keeps; `term_at` is when); the memory cap (`over_cap`, also during the
+/// grace) and the end of the `grace` kill the command's group and every process of `tree`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the grace is wall time of the measured process"
+)]
+fn stop(
+    main: u32,
+    tree: &[u32],
+    why: Killed,
+    over_cap: bool,
+    grace: Duration,
+    term_at: &mut Option<Instant>,
+) {
+    let stop_first = matches!(why, Killed::Timeout | Killed::CpuLimit);
+    if stop_first && term_at.is_none() {
+        let _ = kill(pid(main), Signal::SIGTERM);
+        *term_at = Some(Instant::now());
+    }
+    if !stop_first || over_cap || term_at.is_some_and(|t| t.elapsed() >= grace) {
+        // `main` is not reaped yet, so its group id is still its own.
+        let _ = killpg(pid(main), Signal::SIGKILL);
+        for p in tree {
+            let _ = kill(pid(*p), Signal::SIGKILL);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    } else {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Runs `cmd` as described in the module documentation, with its output in `log`.
 #[allow(
     clippy::disallowed_methods,
@@ -205,10 +257,14 @@ pub(crate) fn measure_tree(mut cmd: Command, log: &Path, lim: Limits) -> Result<
     let mut sampled = 0;
     let mut leftover = 0;
     let mut wall = None;
+    // When the harness sent SIGTERM at a limit of time.
+    let mut term_at: Option<Instant> = None;
+    let mut stop_s = None;
     loop {
         reap(main, &mut status);
         if status.is_some() && wall.is_none() {
             wall = Some(start.elapsed());
+            stop_s = term_at.map(|t| t.elapsed().as_secs_f64());
         }
         let tree = descendants(me, &processes());
         if status.is_some() {
@@ -243,13 +299,8 @@ pub(crate) fn measure_tree(mut cmd: Command, log: &Path, lim: Limits) -> Result<
                 killed = Some(Killed::MemoryCap);
             }
         }
-        if killed.is_some() {
-            // `main` is not reaped yet, so its group id is still its own.
-            let _ = killpg(pid(main), Signal::SIGKILL);
-            for p in &tree {
-                let _ = kill(pid(*p), Signal::SIGKILL);
-            }
-            std::thread::sleep(Duration::from_millis(10));
+        if let Some(why) = killed {
+            stop(main, &tree, why, rss > lim.cap_kib, lim.grace, &mut term_at);
         } else {
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -286,6 +337,7 @@ pub(crate) fn measure_tree(mut cmd: Command, log: &Path, lim: Limits) -> Result<
         cpu_s: secs(usage.user_time()) + secs(usage.system_time()),
         sampled_peak_kib: sampled,
         leftover,
+        stop_s,
     })
 }
 
@@ -332,6 +384,7 @@ mod tests {
             timeout: Duration::from_secs(secs),
             cpu: None,
             cap_kib,
+            grace: STOP_GRACE,
         }
     }
 
@@ -482,13 +535,63 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("pid");
         // `set -m` puts the background job in its own process group, like the slang worker.
-        let script = format!("set -m; sleep 60 & echo $! > {}; wait", f.display());
-        let m = measure_tree(sh(&script), &tmp.path().join("log"), lim(1, u64::MAX)).unwrap();
+        // The command ignores the SIGTERM of the limit, so the end of the grace kills it.
+        let script = format!(
+            "trap '' TERM; set -m; sleep 60 & echo $! > {}; wait",
+            f.display()
+        );
+        let limit = Limits {
+            grace: Duration::from_secs(1),
+            ..lim(1, u64::MAX)
+        };
+        let m = measure_tree(sh(&script), &tmp.path().join("log"), limit).unwrap();
         let g = read_pid(&f);
         assert_eq!(m.killed, Some(Killed::Timeout));
         assert_eq!(m.signal, Some(Signal::SIGKILL as i32));
+        assert!(m.stop_s.is_some_and(|s| s >= 1.0), "{m:?}");
         assert!(m.wall_s < 10.0, "{m:?}");
         assert!(!alive(g), "grandchild {g} survived");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_limit_of_time_sends_sigterm_first_and_the_command_ends_in_the_grace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("kept");
+        // The command writes what it keeps on SIGTERM and ends with its own code.
+        let script = format!(
+            "trap 'echo kept > {}; exit 5' TERM; while :; do sleep 0.05; done",
+            f.display()
+        );
+        let limit = Limits {
+            grace: Duration::from_secs(30),
+            ..lim(1, u64::MAX)
+        };
+        let m = measure_tree(sh(&script), &tmp.path().join("log"), limit).unwrap();
+        assert_eq!(m.killed, Some(Killed::Timeout));
+        assert_eq!((m.exit_code, m.signal), (Some(5), None), "{m:?}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "kept\n");
+        assert!(m.stop_s.is_some_and(|s| s < 10.0), "{m:?}");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_cpu_limit_sends_sigterm_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("kept");
+        let script = format!(
+            "trap 'echo kept > {}; exit 6' TERM; while :; do :; done",
+            f.display()
+        );
+        let limit = Limits {
+            cpu: Some(Duration::from_secs(1)),
+            grace: Duration::from_secs(30),
+            ..lim(60, u64::MAX)
+        };
+        let m = measure_tree(sh(&script), &tmp.path().join("log"), limit).unwrap();
+        assert_eq!(m.killed, Some(Killed::CpuLimit));
+        assert_eq!((m.exit_code, m.signal), (Some(6), None), "{m:?}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "kept\n");
     }
 
     #[test]
@@ -514,6 +617,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let m = measure_tree(sh("sleep 60"), &tmp.path().join("log"), lim(30, 0)).unwrap();
         assert_eq!(m.killed, Some(Killed::MemoryCap));
+        // The memory cap gives no grace.
+        assert_eq!((m.signal, m.stop_s), (Some(Signal::SIGKILL as i32), None));
         assert!(m.wall_s < 10.0, "{m:?}");
     }
 

@@ -534,14 +534,17 @@ pub enum Action {
         alloc: bool,
     },
     /// Runs a command as a measured process tree, for `elaborate`: writes the measurement as
-    /// JSON. Runs in its own process because the child rusage covers every child it reaped.
+    /// JSON. Runs in its own process because the child rusage covers every child it reaped. At
+    /// the time or CPU limit the command gets SIGTERM and the tree is killed after a grace of
+    /// 300 s; at the memory cap it is killed at once.
     #[command(hide = true)]
     Measure {
+        /// Stop the tree after this many seconds of wall time.
         #[arg(long)]
         timeout: u64,
         #[arg(long)]
         cap_kib: u64,
-        /// Kill the tree when its CPU time reaches this many seconds.
+        /// Stop the tree when its CPU time reaches this many seconds.
         #[arg(long)]
         cpu_limit: Option<u64>,
         #[arg(long)]
@@ -918,6 +921,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 timeout: std::time::Duration::from_secs(*timeout),
                 cpu: cpu_limit.map(std::time::Duration::from_secs),
                 cap_kib: *cap_kib,
+                grace: proctree::STOP_GRACE,
             },
         ),
     }

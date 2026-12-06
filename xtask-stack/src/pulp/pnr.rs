@@ -29,7 +29,9 @@
 //! `bench/results/corpus/pulp/<target>/` keeps tracking-only JSON like `synth` and `elaborate`.
 //! Unlike `synth`, which deletes every checkpoint of a variant because they are large, `pnr`
 //! keeps one: the run directory of the last step that finished (`place_check`, or an earlier
-//! step if the flow failed sooner), from the last run. Each step of this harness runs as its
+//! step if the flow failed sooner), from the last run, and the run directory of a step that a
+//! limit stopped after it stored its checkpoint (the detailed route keeps its best state on the
+//! SIGTERM of `measure`). Each step of this harness runs as its
 //! own `sc run` process with its own
 //! `--run-dir`, so even a query step (`synth.check`, `place.check`) writes a full, self-
 //! contained checkpoint rather than the small alias it would write as part of one multi-step
@@ -2968,6 +2970,10 @@ struct ThreadOutcome {
     outputs: BTreeMap<String, serde_json::Value>,
     /// The step of the deepest checkpoint this run wrote, when one step finished.
     last_ok: Option<String>,
+    /// The step that a limit of time stopped after it stored its checkpoint (`sc run` ends the
+    /// step on the SIGTERM of `measure`, and a step that keeps what it reached, like the
+    /// detailed route, stores it): its run folder is kept beside the one of `last_ok`.
+    stopped: Option<String>,
 }
 
 /// Reads the `overflow` or `hpwl_dbu` field of a step's kept output, when the step has one of
@@ -3098,6 +3104,7 @@ fn run_thread(
     let mut detailed = None;
     let mut antenna = None;
     let mut last_ok = None;
+    let mut stopped = None;
     let mut failure = None;
     let mut power_failed = false;
     for (i, step) in all.iter().enumerate() {
@@ -3320,6 +3327,11 @@ fn run_thread(
             phases: phases::read(&run_dir.join(format!("run-{step}"))),
             output_bytes: checkpoint_bytes(&run_dir.join(format!("run-{step}")), step),
         });
+        if status == Status::Timeout
+            && checkpoint_bytes(&run_dir.join(format!("run-{step}")), step).is_some()
+        {
+            stopped = Some((*step).to_owned());
+        }
         if status != Status::Ok {
             if is_measure_step(step) {
                 // A report of the finished design: its row says it failed, and the variant
@@ -3365,6 +3377,7 @@ fn run_thread(
         antenna,
         outputs,
         last_ok,
+        stopped,
     }
 }
 
@@ -3673,6 +3686,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     // the kept run when none of its steps finished.
     let mut keep: Vec<&str> = vec![kept_step.as_deref().unwrap_or("")];
     keep.extend(env.o.keep_steps.iter().map(String::as_str));
+    keep.extend(outcomes[kept].stopped.as_deref());
     // The kept checkpoint of the last step holds a replay annotation: keep the vectorless one.
     if env.o.rtl_trace.is_some() {
         keep.push(POWER_STEP.0);
@@ -7487,6 +7501,7 @@ mod tests {
             detailed: None,
             antenna: None,
             last_ok: None,
+            stopped: None,
         }
     }
 

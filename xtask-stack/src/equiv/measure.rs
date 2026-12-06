@@ -107,6 +107,7 @@ pub fn measure_worker(dir: &Path) -> Result<()> {
             timeout: Duration::from_secs(3600),
             cpu: None,
             cap_kib: 256 << 20,
+            grace: crate::pulp::proctree::STOP_GRACE,
         },
     )?;
     std::fs::write(dir.join("measured.json"), serde_json::to_string(&m)?)?;

@@ -3219,6 +3219,7 @@ mod tests {
             max_rss_kib: 1,
             sampled_peak_kib: 1,
             leftover: 0,
+            stop_s: None,
         };
         assert_eq!(step_status(&m(None, None, Some(0)), ""), Status::Ok);
         assert_eq!(step_status(&m(None, None, Some(1)), ""), Status::Error);
