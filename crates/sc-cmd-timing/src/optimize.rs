@@ -264,45 +264,11 @@ fn plan(p: &OptimizeParams) -> Result<Vec<Phase>, Diagnostic> {
     Ok(v)
 }
 
-struct OptimizeCmd;
-
-impl Command<Ctx> for OptimizeCmd {
-    type Params = OptimizeParams;
-    type Output = OptimizeOut;
-
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the metadata and the help text of the command, in one table"
-    )]
-    fn meta(&self) -> CommandMeta {
-        CommandMeta::new(
-            "optimize",
-            "Optimise the placed design for its flow stage: design rules, then setup, then hold and recovery, each its own pass",
-            CommandKind::Mutation,
-            Stability::Experimental,
-            &[
-                "opt",
-                "opt.buffer",
-                "opt.rebuffer",
-                "opt.repair_design",
-                "opt.repair_timing",
-                "synth",
-                "map",
-                "run.self_check",
-                "timing",
-                "wire",
-                "kernel.backend.sta",
-            ],
-            &[],
-        )
-        .with_description(
-            "The one optimisation command of the placed flow. It only picks, for a flow stage, which passes run and in which order; each phase is its own pass and its own result. The phases run in a fixed order: `unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`, `hold`, `recovery`. `stage` gives a preset of the phases that have a pass: every stage runs design rules and setup, and no preset names unbuffer, trees, rebuffer, hold or recovery; a flow names `unbuffer`, `trees` and `rebuffer` in `phases`. `phases` names the phases instead; an empty list is `OPT0132`.\n\n\
-            `unbuffer` runs the pass `remove_buffers` (`unbuffer_scope`: `marked`, the buffers a design-rule step inserted, or `all`, every plain buffer the guard leaves to the removal; its own independent check runs in every run). `trees` runs the pass `buffer_trees` on the committed placement (`trees_select`: `threshold`, the nets at `timing.hfn.threshold` load terminals, or `stage`, the nets one stage of the largest allowed buffer cannot carry): the trees and nothing else, no repair round and no resize; it needs a place for every cell (`OPT0071`) and for every connected port (`OPT0073`). `design_rules` runs the pass `repair_design`: the slew, capacitance, fanout and (with `opt.repair_design.max_wire_length_um`) length violations are repaired from the outputs to the inputs by fanout repeaters, driver resizes and buffers on the Steiner tree of each net, as the published resizer does. `rebuffer` runs the pass `rebuffer` on the committed placement, from the last level of the timing graph to the first: the buffers of each tree (the root net and the nets of the plain buffers that `remove_buffers` with scope `all` takes out below it) are taken out and the tree for the largest required time at the driver is built (the dynamic program of `opt.buffer.builder = vg` in mode `full`, over the Steiner tree of the driver and the leaves, with the delay-pruned buffer list), then a second tree that gives back part of that required time for less buffer width; the old, the best and the recovered tree are judged by the same model of a tree of stages and the one with the least width within the floor wins, so a tree that is already good stays as it is. The required time of a leaf is its late required time minus the late arrival at the root, per clock, edge and exception state. A tree with more than `opt.buffer.dp_sinks` leaves has its root planned with the sinks of least required time as terminals of their own and the other sinks in clusters (`opt.rebuffer.isolate`; off, the root keeps its tree). Clock nets, ideal nets, constant nets, nets with several drivers, a fixed or three-state driver and nets in a guarded module are left out and counted (`OPT0098`, `OPT0099`), and a tree with a buffer or net that `set_dont_touch` marks is left as it is (`OPT0090`). Each level is one barrier: its trees are planned in parallel, the old buffers are taken out in one transaction and the new trees built in a second, each checked with `run.self_check` on (`OPT0094`, `OPT0004`); new buffers are marked as inserted by a repair step and placed where the program puts them, not on a site. The result is the same at any thread count. `setup` runs the legacy setup search of the engine on the committed placement: the endpoints below the margin (`opt.repair_timing.setup_margin`) worst first, one edit per pass from the sequence unbuffer, Vt swap, size up, pin swap, buffer, clone and split, each pass kept when the worst slack, then the endpoint slack, rises, and a last gasp at the end. Both need a placed, uniquified design and constraints; the timer reads the knobs `timing.*` and `wire.*` as they are set.\n\n\
-            `hold` and `recovery` have no pass yet, so no preset names them; when `phases` names one, the command says so with `OPT0131` and goes on with the other phases. The output has one entry per phase, with the figures of the pass that ran. Each phase opens its own phase of the live view (`unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`), with the `repair` phase of its pass inside the phases that have one. A failed or cancelled run takes back the commits of every phase, so the design is as it was before the command.",
-        )
-        .with_examples(const { &[Example::flow(
-            "Repair the design rules and the setup slack of a small placed design",
-            r#"[knobs]
+/// The examples of the help: all phases of the preset, and the phase `rebuffer` alone.
+const EXAMPLES: &[Example] = &[
+    Example::flow(
+        "Repair the design rules and the setup slack of a small placed design",
+        r#"[knobs]
 "timing.wire" = "steiner"
 "timing.hfn.threshold" = 2
 
@@ -336,10 +302,10 @@ path = "optimize"
 command = "optimize"
 params = {}
 "#,
-        ),
-            Example::flow(
-            "Rebuffer every net of a small placed design for timing",
-            r#"[knobs]
+    ),
+    Example::flow(
+        "Rebuffer every net of a small placed design for timing",
+        r#"[knobs]
 "timing.wire" = "steiner"
 "timing.hfn.threshold" = 2
 
@@ -373,8 +339,42 @@ path = "rebuffer"
 command = "optimize"
 params = { phases = ["rebuffer"] }
 "#,
+    ),
+];
+
+struct OptimizeCmd;
+
+impl Command<Ctx> for OptimizeCmd {
+    type Params = OptimizeParams;
+    type Output = OptimizeOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "optimize",
+            "Optimise the placed design for its flow stage: design rules, then setup, then hold and recovery, each its own pass",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[
+                "opt",
+                "opt.buffer",
+                "opt.rebuffer",
+                "opt.repair_design",
+                "opt.repair_timing",
+                "synth",
+                "map",
+                "run.self_check",
+                "timing",
+                "wire",
+                "kernel.backend.sta",
+            ],
+            &[],
         )
-        ] })
+        .with_description(
+            "The one optimisation command of the placed flow. It only picks, for a flow stage, which passes run and in which order; each phase is its own pass and its own result. The phases run in a fixed order: `unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`, `hold`, `recovery`. `stage` gives a preset of the phases that have a pass: every stage runs design rules and setup, and no preset names unbuffer, trees, rebuffer, hold or recovery; a flow names `unbuffer`, `trees` and `rebuffer` in `phases`. `phases` names the phases instead; an empty list is `OPT0132`.\n\n\
+            `unbuffer` runs the pass `remove_buffers` (`unbuffer_scope`: `marked`, the buffers a design-rule step inserted, or `all`, every plain buffer the guard leaves to the removal; its own independent check runs in every run). `trees` runs the pass `buffer_trees` on the committed placement (`trees_select`: `threshold`, the nets at `timing.hfn.threshold` load terminals, or `stage`, the nets one stage of the largest allowed buffer cannot carry): the trees and nothing else, no repair round and no resize; it needs a place for every cell (`OPT0071`) and for every connected port (`OPT0073`). `design_rules` runs the pass `repair_design`: the slew, capacitance, fanout and (with `opt.repair_design.max_wire_length_um`) length violations are repaired from the outputs to the inputs by fanout repeaters, driver resizes and buffers on the Steiner tree of each net, as the published resizer does. `rebuffer` runs the pass `rebuffer` on the committed placement, from the last level of the timing graph to the first: the buffers of each tree (the root net and the nets of the plain buffers that `remove_buffers` with scope `all` takes out below it) are taken out and the tree for the largest required time at the driver is built (the dynamic program of `opt.buffer.builder = vg` in mode `full`, over the Steiner tree of the driver and the leaves, with the delay-pruned buffer list), then a second tree that gives back part of that required time for less buffer width; the old, the best and the recovered tree are judged by the same model of a tree of stages and the one with the least width within the floor wins, so a tree that is already good stays as it is. The required time of a leaf is its late required time minus the late arrival at the root, per clock, edge and exception state. A tree with more than `opt.buffer.dp_sinks` leaves has its root planned with the sinks of least required time as terminals of their own and the other sinks in clusters (`opt.rebuffer.isolate`; off, the root keeps its tree). Clock nets, ideal nets, constant nets, nets with several drivers, a fixed or three-state driver and nets in a guarded module are left out and counted (`OPT0098`, `OPT0099`), and a tree with a buffer or net that `set_dont_touch` marks is left as it is (`OPT0090`). Each level is one barrier: its trees are planned in parallel, the old buffers are taken out in one transaction and the new trees built in a second, each checked with `run.self_check` on (`OPT0094`, `OPT0004`); new buffers are marked as inserted by a repair step and placed where the program puts them, not on a site. The result is the same at any thread count. `setup` runs the legacy setup search of the engine on the committed placement: the endpoints below the margin (`opt.repair_timing.setup_margin`) worst first, one edit per pass from the sequence unbuffer, Vt swap, size up, pin swap, buffer, clone and split, each pass kept when the worst slack, then the endpoint slack, rises, and a last gasp at the end. Both need a placed, uniquified design and constraints; the timer reads the knobs `timing.*` and `wire.*` as they are set.\n\n\
+            `hold` and `recovery` have no pass yet, so no preset names them; when `phases` names one, the command says so with `OPT0131` and goes on with the other phases. The output has one entry per phase, with the figures of the pass that ran. Each phase opens its own phase of the live view (`unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`), with the `repair` phase of its pass inside the phases that have one. A failed or cancelled run takes back the commits of every phase, so the design is as it was before the command.",
+        )
+        .with_examples(EXAMPLES)
         .with_see_also(&["opt.repair_design", "opt.repair_timing", "place.legalize", "timing.report"])
         .with_analyses(&["timing"])
         .with_diagnostics(&[
