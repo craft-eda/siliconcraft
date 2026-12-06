@@ -34,9 +34,63 @@ pub(crate) const WNS_FLOOR_PS: f64 = 2.0;
 /// The smallest band of power and of area, as a share of the base value (0.2 %).
 pub(crate) const REL_FLOOR: f64 = 0.002;
 
+/// What an arm run records of its provenance (`outputs.arm` of the row). Two arms are compared only
+/// when everything but the binary and the `--set` list is equal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ArmId {
+    pub freeze_dir: String,
+    pub freeze_sha256: String,
+    pub threads: String,
+    pub stamp: String,
+    pub sc_sha256: String,
+    pub sets: String,
+}
+
+impl ArmId {
+    fn of(row: &Row) -> Result<ArmId> {
+        let a = row
+            .outputs
+            .get("arm")
+            .context("the row is no arm run (no `arm` record): run it with --search-from")?;
+        let s = |k: &str| -> Result<String> {
+            Ok(a.get(k)
+                .and_then(serde_json::Value::as_str)
+                .with_context(|| format!("the arm record has no `{k}`"))?
+                .to_owned())
+        };
+        Ok(ArmId {
+            freeze_dir: s("freeze_dir")?,
+            freeze_sha256: s("freeze_sha256")?,
+            threads: s("threads")?,
+            stamp: s("stamp")?,
+            sc_sha256: s("sc_sha256")?,
+            sets: s("sets")?,
+        })
+    }
+
+    /// The first field in which `self` and `other` differ, among those that must be equal (the
+    /// binary and the `--set` list may differ), with both values.
+    pub(crate) fn mismatch(&self, other: &ArmId) -> Option<String> {
+        [
+            ("freeze folder", &self.freeze_dir, &other.freeze_dir),
+            (
+                "frozen checkpoint SHA-256",
+                &self.freeze_sha256,
+                &other.freeze_sha256,
+            ),
+            ("thread count", &self.threads, &other.threads),
+            ("freeze stamp", &self.stamp, &other.stamp),
+        ]
+        .into_iter()
+        .find(|(_, a, b)| a != b)
+        .map(|(name, a, b)| format!("{name} differs: `{a}` and `{b}`"))
+    }
+}
+
 /// The judged figures of one design at one target in one arm.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Point {
+    pub id: ArmId,
     pub period_ps: u64,
     /// The worst slack in ps, at most 0 (clipped).
     pub wns_ps: f64,
@@ -86,7 +140,18 @@ impl Point {
             .get("front")
             .context("the row has no judged point")?;
         let run = row.runs.last().context("the row has no run")?;
+        let notes = f
+            .get("notes")
+            .map(|n| format!(" (notes of the judge: {n})"))
+            .unwrap_or_default();
+        let p = Point::figures(f, row, run.cpu_s, run.wall_s)
+            .map_err(|e| anyhow::anyhow!("{e:#}{notes}"))?;
+        require_positive(p, &notes)
+    }
+
+    fn figures(f: &serde_json::Value, row: &Row, cpu_s: f64, wall_s: f64) -> Result<Point> {
         Ok(Point {
+            id: ArmId::of(row)?,
             period_ps: count(f, "period_ps")?,
             wns_ps: figure(f, "wns_ps")?,
             tns_ps: figure(f, "tns_ps")?,
@@ -98,8 +163,8 @@ impl Point {
                 count(f, "cap_violations")?,
                 count(f, "fanout_violations")?,
             ],
-            cpu_s: run.cpu_s,
-            wall_s: run.wall_s,
+            cpu_s,
+            wall_s,
         })
     }
 
@@ -115,6 +180,22 @@ impl Point {
     }
 }
 
+/// `p` when its power and area are above 0. A figure of 0 has no relative band: it is an error,
+/// not an infinite band.
+///
+/// # Errors
+/// The power or the area is not above 0.
+fn require_positive(p: Point, notes: &str) -> Result<Point> {
+    for (name, x) in [("power", p.power_w), ("area", p.area_um2)] {
+        if x <= 0.0 {
+            bail!(
+                "the {name} of the judged point is {x}: a relative band needs a figure above 0{notes}"
+            );
+        }
+    }
+    Ok(p)
+}
+
 /// What the null arm moved on one design: the width of the noise.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Band {
@@ -125,11 +206,7 @@ pub(crate) struct Band {
 
 /// A relative change, the base value being the reference.
 fn relative(base: f64, other: f64) -> f64 {
-    if base == 0.0 {
-        if other == 0.0 { 0.0 } else { f64::INFINITY }
-    } else {
-        ((other - base) / base).abs()
-    }
+    ((other - base) / base).abs()
 }
 
 /// The band of a design: what the null arm moved against the base, at least the floors.
@@ -193,11 +270,7 @@ pub(crate) fn decide(base: &Point, cand: &Point, band: &Band) -> (Metric, Stand)
         (Metric::Power, base.power_w, cand.power_w, band.power_rel),
         (Metric::Area, base.area_um2, cand.area_um2, band.area_rel),
     ] {
-        let rel = if b == 0.0 {
-            if c == 0.0 { 0.0 } else { f64::INFINITY }
-        } else {
-            (c - b) / b
-        };
+        let rel = (c - b) / b;
         if rel > limit {
             return (metric, Stand::Worse);
         }
@@ -306,9 +379,10 @@ pub(crate) fn compare(
     base: &ArmRows,
     cand: &ArmRows,
     null: Option<&ArmRows>,
-) -> (Vec<Line>, Vec<String>) {
+) -> (Vec<Line>, Vec<String>, Vec<String>) {
     let mut lines = Vec::new();
     let mut missing = Vec::new();
+    let mut refused = Vec::new();
     for (key, b) in base {
         let name = format!("{} at {} ps", key.0, key.1);
         let c = cand.get(key);
@@ -334,6 +408,11 @@ pub(crate) fn compare(
             }
             None => None,
         };
+        for (arm, other) in [("candidate", Some(c)), ("null", n)] {
+            if let Some(why) = other.and_then(|o| b.id.mismatch(&o.id)) {
+                refused.push(format!("{name}: base and {arm}: {why}"));
+            }
+        }
         let band = band(b, n);
         let (metric, stand) = decide(b, c, &band);
         lines.push(Line {
@@ -348,7 +427,7 @@ pub(crate) fn compare(
     for key in cand.keys().filter(|k| !base.contains_key(*k)) {
         missing.push(format!("{} at {} ps: base: no row", key.0, key.1));
     }
-    (lines, missing)
+    (lines, missing, refused)
 }
 
 /// The table: one row per design and target, each figure as `base>candidate`.
@@ -431,7 +510,13 @@ pub(crate) fn table(lines: &[Line], v: &Verdict, with_null: bool) -> String {
 pub(crate) fn run(base: &Path, cand: &Path, null: Option<&Path>) -> Result<bool> {
     let (b, c) = (read_arm(base)?, read_arm(cand)?);
     let n = null.map(read_arm).transpose()?;
-    let (lines, missing) = compare(&b, &c, n.as_ref());
+    let (lines, missing, refused) = compare(&b, &c, n.as_ref());
+    if !refused.is_empty() {
+        bail!(
+            "the arms are not comparable (they may differ in the binary and the --set list only): {}",
+            refused.join("; ")
+        );
+    }
     if lines.is_empty() {
         bail!(
             "no design is in both arms with a result: {}",
@@ -447,8 +532,20 @@ pub(crate) fn run(base: &Path, cand: &Path, null: Option<&Path>) -> Result<bool>
 mod tests {
     use super::*;
 
+    fn arm_id() -> ArmId {
+        ArmId {
+            freeze_dir: "/f/ibex".into(),
+            freeze_sha256: "aa".into(),
+            threads: "4".into(),
+            stamp: "{stamp}".into(),
+            sc_sha256: "bin1".into(),
+            sets: String::new(),
+        }
+    }
+
     fn pt(wns: f64, power: f64, area: f64) -> Point {
         Point {
+            id: arm_id(),
             period_ps: 10_000,
             wns_ps: wns,
             tns_ps: wns * 3.0,
@@ -612,7 +709,8 @@ mod tests {
         cand.insert(key("a", 100), Ok(pt(-5.0, 1.0, 1000.0)));
         cand.insert(key("c", 100), Ok(pt(-5.0, 1.0, 1000.0)));
         cand.insert(key("d", 100), Ok(pt(-5.0, 1.0, 1000.0)));
-        let (lines, missing) = compare(&base, &cand, None);
+        let (lines, missing, refused) = compare(&base, &cand, None);
+        assert!(refused.is_empty());
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].design, "a at 100 ps");
         assert_eq!(
@@ -626,9 +724,66 @@ mod tests {
         // A null arm that moved the slack of `a` by 9 ps widens its band to 9 ps.
         let mut null = BTreeMap::new();
         null.insert(key("a", 100), Ok(pt(-19.0, 1.0, 1000.0)));
-        let (lines, _) = compare(&base, &cand, Some(&null));
+        let (lines, _, _) = compare(&base, &cand, Some(&null));
         assert!((lines[0].band.wns_ps - 9.0).abs() < 1e-9);
         assert_eq!(lines[0].stand, Stand::Tied);
+    }
+
+    #[test]
+    fn arms_that_differ_in_more_than_the_binary_and_the_sets_are_refused() {
+        let key = ("a".to_owned(), 100);
+        let rows = |p: Point| {
+            let mut m = ArmRows::new();
+            m.insert(key.clone(), Ok(p));
+            m
+        };
+        let base = rows(pt(-10.0, 1.0, 1000.0));
+        // Another binary and other sets are what an arm is for.
+        let mut c = pt(-5.0, 1.0, 1000.0);
+        c.id.sc_sha256 = "bin2".into();
+        c.id.sets = "opt.x=1".into();
+        let (_, _, refused) = compare(&base, &rows(c), None);
+        assert!(refused.is_empty(), "{refused:?}");
+        // Anything else is refused and the field is named.
+        for (field, edit) in [
+            (
+                "thread count",
+                (|i: &mut ArmId| i.threads = "8".into()) as fn(&mut ArmId),
+            ),
+            ("frozen checkpoint SHA-256", |i| {
+                i.freeze_sha256 = "bb".into()
+            }),
+            ("freeze stamp", |i| i.stamp = "{other}".into()),
+            ("freeze folder", |i| i.freeze_dir = "/g/ibex".into()),
+        ] {
+            let mut c = pt(-5.0, 1.0, 1000.0);
+            edit(&mut c.id);
+            let (_, _, refused) = compare(&base, &rows(c.clone()), None);
+            assert_eq!(refused.len(), 1, "{field}");
+            assert!(
+                refused[0].contains(field) && refused[0].contains("candidate"),
+                "{refused:?}"
+            );
+            // The null arm is held to the same.
+            let (_, _, refused) = compare(&base, &rows(pt(-5.0, 1.0, 1000.0)), Some(&rows(c)));
+            assert!(
+                refused[0].contains("null") && refused[0].contains(field),
+                "{refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_figure_of_zero_is_an_error_not_an_infinite_band() {
+        assert!(require_positive(pt(0.0, 1.0, 1000.0), "").is_ok());
+        let e = require_positive(pt(0.0, 0.0, 1000.0), " (n)")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("power") && e.ends_with("(n)"), "{e}");
+        let e = require_positive(pt(0.0, 1.0, 0.0), "")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("area"), "{e}");
     }
 
     #[test]

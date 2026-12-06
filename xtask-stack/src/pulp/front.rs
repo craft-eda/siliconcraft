@@ -326,7 +326,12 @@ pub(crate) struct Judged {
     pub drv: Option<[u64; 3]>,
     /// The total power in W of the judge's `report_power`; absent when it did not print it.
     pub power_w: Option<f64>,
+    /// The messages of the Tcl `catch` around the counts and the power report, in print order.
+    pub notes: Vec<String>,
 }
+
+/// What the power of the judge assumes: it is a stated default, not a measured activity.
+pub(crate) const POWER_ACTIVITY: &str = "report_power of the judge's timer on the placed DEF: no activity file and no set_power_activity, so the default input activity of the timer and its propagated activity, ideal clocks, placement parasitics";
 
 /// The files the judge reads.
 pub(crate) struct Judge {
@@ -345,6 +350,9 @@ const MARK_GENCLK: &str = "SC_FRONT_GENCLK ";
 const UNCLOCKED_TEXT: &str = "unclocked register/latch pin";
 /// The line the judge prints for the design-rule violation counts: slew, capacitance, fanout.
 const MARK_DRV: &str = "SC_FRONT_DRV ";
+/// The message of a failed count or power report.
+const MARK_DRV_ERR: &str = "SC_FRONT_DRV_ERR ";
+const MARK_POWER_ERR: &str = "SC_FRONT_POWER_ERR ";
 const MARK_POWER_BEGIN: &str = "SC_FRONT_POWER_BEGIN";
 const MARK_POWER_END: &str = "SC_FRONT_POWER_END";
 const MARK_BEGIN: &str = "SC_FRONT_PATHS_BEGIN";
@@ -393,9 +401,9 @@ impl Judge {
         // The violation counts and the power of the placed design, with the same parasitics.
         let _ = writeln!(
             t,
-            "catch {{ puts \"{MARK_DRV}[sta::max_slew_violation_count] [sta::max_capacitance_violation_count] [sta::max_fanout_violation_count]\" }}\n\
+            "if {{[catch {{ puts \"{MARK_DRV}[sta::max_slew_violation_count] [sta::max_capacitance_violation_count] [sta::max_fanout_violation_count]\" }} msg]}} {{ puts \"{MARK_DRV_ERR}$msg\" }}\n\
              puts \"{MARK_POWER_BEGIN}\"\n\
-             catch {{ report_power }}\n\
+             if {{[catch {{ report_power }} msg]}} {{ puts \"{MARK_POWER_ERR}$msg\" }}\n\
              puts \"{MARK_POWER_END}\""
         );
         let _ = writeln!(t, "puts \"{MARK_BEGIN}\"");
@@ -519,9 +527,14 @@ pub(crate) fn parse_judge_output(log: &str, libs: &LibCells) -> Result<Judged> {
         } else if l == MARK_POWER_END {
             power = false;
         } else if power {
-            if let Some(w) = total_power_w(l) {
+            if let Some(m) = l.strip_prefix(MARK_POWER_ERR) {
+                j.notes.push(format!("report_power failed: {}", m.trim()));
+            } else if let Some(w) = total_power_w(l) {
                 j.power_w = Some(w);
             }
+        } else if let Some(m) = l.strip_prefix(MARK_DRV_ERR) {
+            j.notes
+                .push(format!("the violation counts failed: {}", m.trim()));
         } else if let Some(r) = l.strip_prefix(MARK_DRV) {
             let n: Vec<u64> = r
                 .split_whitespace()

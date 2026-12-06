@@ -259,18 +259,33 @@ pub(super) fn judge_value(
     }
     #[allow(clippy::cast_precision_loss, reason = "a period in ps")]
     let figures = front::setup_figures(period_ps as f64, &judged.paths);
+    // A figure the judge could not give is named in `notes`, never left out without a word.
+    let mut notes = judged.notes.clone();
     if let Some(f) = figures {
         o["wns_ps"] = serde_json::json!(f.wns_ps);
         o["tns_ps"] = serde_json::json!(f.tns_ps);
         o["violators"] = serde_json::json!(f.violators);
+    } else {
+        notes.push(
+            "no constrained setup path: the worst slack, the total negative slack and the violators are absent"
+                .to_owned(),
+        );
     }
     if let Some([slew, cap, fanout]) = judged.drv {
         o["slew_violations"] = serde_json::json!(slew);
         o["cap_violations"] = serde_json::json!(cap);
         o["fanout_violations"] = serde_json::json!(fanout);
+    } else if !notes.iter().any(|n| n.starts_with("the violation counts")) {
+        notes.push("the judge printed no violation counts".to_owned());
     }
     if let Some(w) = judged.power_w {
         o["power_w"] = serde_json::json!(w);
+        o["power_activity"] = serde_json::json!(front::POWER_ACTIVITY);
+    } else if !notes.iter().any(|n| n.starts_with("report_power")) {
+        notes.push("the power report has no Total line".to_owned());
+    }
+    if !notes.is_empty() {
+        o["notes"] = serde_json::json!(notes);
     }
     if let Some(x) = overflow {
         o["overflow"] = serde_json::json!(x);
@@ -604,6 +619,9 @@ pub(super) fn run_item(env: &Env, item: &Item) -> Done {
                 .then(|| super::all_out_margin_ps(r.period.ps));
             if e.o.arm.freeze.is_none() {
                 judge_row(&e, v, &mut row, r.period.ps);
+            }
+            if let Some(a) = super::arm_record(&e, v) {
+                row.outputs.insert("arm".to_owned(), a);
             }
             Done {
                 rows: vec![row],

@@ -148,6 +148,20 @@ impl MacroData {
     /// Generates the views of the variant `id` on `kit` into `dir`, builds one library per
     /// view with `sc` and gives the param and files the flow needs.
     pub(crate) fn views(&self, id: &str, kit: Kit, sc: &Path, dir: &Path) -> Result<VariantViews> {
+        self.views_in(id, kit, Some(sc), dir)
+    }
+
+    /// The views of the variant `id` that an earlier [`MacroData::views`] wrote to `dir` (the
+    /// folder of a frozen checkpoint): nothing is written or built, so arms that read one
+    /// folder at the same time never meet in a file.
+    ///
+    /// # Errors
+    /// A view file of the variant is not in `dir`.
+    pub(crate) fn frozen_views(&self, id: &str, kit: Kit, dir: &Path) -> Result<VariantViews> {
+        self.views_in(id, kit, None, dir)
+    }
+
+    fn views_in(&self, id: &str, kit: Kit, sc: Option<&Path>, dir: &Path) -> Result<VariantViews> {
         let name = kit_name(kit);
         let v = self
             .variant
@@ -173,7 +187,9 @@ impl MacroData {
             std::fs::read_to_string(crate::workspace_root().join(crate::ref_synth::CONFIG))?;
         let rc = super::kit::rc_args(&config, kit)?;
         let tech = Tech::from_lef(&tlef, &profile)?;
-        std::fs::create_dir_all(dir)?;
+        if sc.is_some() {
+            std::fs::create_dir_all(dir)?;
+        }
         let mut files = BTreeMap::new();
         let mut sclibs = Vec::new();
         let mut summaries = Vec::new();
@@ -183,13 +199,26 @@ impl MacroData {
             if files.contains_key(&spec.name) {
                 continue;
             }
-            let views = generate(spec, &profile, &tech, false)
-                .with_context(|| format!("{id}: view `{}`", spec.name))?;
             let lef = dir.join(format!("{}.lef", spec.name));
             let lib = dir.join(format!("{}.lib", spec.name));
+            let sclib = dir.join(format!("{}.sclib", spec.name));
+            let Some(sc) = sc else {
+                for f in [&lef, &lib, &sclib] {
+                    if !f.is_file() {
+                        bail!(
+                            "{} is not in the freeze folder: freeze the variant again with --freeze-search",
+                            f.display()
+                        );
+                    }
+                }
+                sclibs.push(sclib);
+                files.insert(spec.name.clone(), (lef, lib));
+                continue;
+            };
+            let views = generate(spec, &profile, &tech, false)
+                .with_context(|| format!("{id}: view `{}`", spec.name))?;
             std::fs::write(&lef, &views.lef)?;
             std::fs::write(&lib, &views.lib)?;
-            let sclib = dir.join(format!("{}.sclib", spec.name));
             if sclib.exists() {
                 std::fs::remove_file(&sclib)?;
             }
