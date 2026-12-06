@@ -561,7 +561,10 @@ mod tests {
         let affected = Mode::Affected { base: None };
         let full = affected::full_selection(&ws, vec!["--full".into()]);
         assert!(view_bench_runs(&Mode::Full, &full));
-        assert!(!view_bench_runs(&affected, &full), "a full selection from a changed file");
+        assert!(
+            !view_bench_runs(&affected, &full),
+            "a full selection from a changed file"
+        );
         let mut viewer = affected::Selection::default();
         viewer.changed.insert("sc-server".into());
         assert!(view_bench_runs(&affected, &viewer));

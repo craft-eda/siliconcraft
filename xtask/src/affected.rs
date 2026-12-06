@@ -474,9 +474,7 @@ pub fn changed_files(base: &str) -> Result<Vec<String>> {
 pub fn metadata_only(old: &str, new: &str) -> bool {
     fn strip(text: &str) -> Option<toml::Table> {
         let mut t: toml::Table = text.parse().ok()?;
-        let tables = [
-            t.get_mut("package"),
-        ];
+        let tables = [t.get_mut("package")];
         for table in tables.into_iter().flatten() {
             if let Some(table) = table.as_table_mut() {
                 for k in METADATA_KEYS {
