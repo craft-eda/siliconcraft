@@ -22,3 +22,37 @@ tokens:
   - Calibre
   - Quantus
   - RedHawk
+  - VCS
+  - Verdi
+  - SpyGlass
+  - Synplify
+  - TetraMAX
+  - PrimePower
+  - PrimeSim
+  - PrimeECO
+  - PrimeClosure
+  - HSPICE
+  - Library Compiler
+  - IC Validator
+  - Custom Compiler
+  - Design Vision
+  - dc_shell
+  - pt_shell
+  - Zebu
+  - Questa
+  - ModelSim
+  - Tessent
+  - Aprisa
+  - Xpedition
+  - Veloce
+  - Solido
+  - Xcelium
+  - Protium
+  - JasperGold
+  - Cerebrus
+  - Sigrity
+  - PowerArtist
+  - Pegasus Verification
+  - Verilog-XL
+  - NC-Verilog
+  - Ansys

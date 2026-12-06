@@ -1,0 +1,223 @@
+# Vendor names that must stay in tracked files. Checked by `cargo xtask ci` (src/vendor.rs).
+# An entry has a path glob (`*` within a folder, `**` across folders), the word (`*` for all) and the reason.
+# An entry that allows nothing is an error.
+
+[[allow]]
+path = "crates/sc-frontend/tests/rtl/*.sv"
+word = "synopsys"
+reason = "RTL test inputs that use the de facto pragma `// synopsys translate_off` and `translate_on`, which the frontend must accept as users write it"
+
+[[allow]]
+path = "crates/sc-frontend/tests/exchange/*.json"
+word = "synopsys"
+reason = "Expected exchange files list the `--translate-off-format` values, which name the pragma keyword `synopsys`"
+
+[[allow]]
+path = "crates/sc-app/help/examples.json"
+word = "synopsys"
+reason = "Help examples print the `--translate-off-format` values, which name the pragma keyword `synopsys`"
+
+[[allow]]
+path = "crates/sc-frontend/src/codes.rs"
+word = "synopsys"
+reason = "Diagnostic RTL0414 names the pragma keyword `synopsys` that users write"
+
+[[allow]]
+path = "crates/sc-frontend/src/exchange/format.md"
+word = "synopsys"
+reason = "The exchange format reference lists the pragma keyword `synopsys` of `--translate-off-format`"
+
+[[allow]]
+path = "crates/sc-frontend/src/exchange/tests.rs"
+word = "synopsys"
+reason = "Test input with the pragma keyword `synopsys` that users write"
+
+[[allow]]
+path = "crates/sc-frontend/tests/it/slang.rs"
+word = "synopsys"
+reason = "Test input with the pragma keyword `synopsys` that users write"
+
+[[allow]]
+path = "crates/sc-slang/src/bundle.rs"
+word = "synopsys"
+reason = "The translate-off format value names the pragma keyword `synopsys`"
+
+[[allow]]
+path = "crates/sc-slang/src/knobs.rs"
+word = "synopsys"
+reason = "The knob `frontend.translate_off_format` lists the pragma keyword `synopsys`"
+
+[[allow]]
+path = "docs/site/src/content/docs/design/equivalence-check/slang-settings.md"
+word = "synopsys"
+reason = "Names the pragma keyword `synopsys` of the translate-off format"
+
+[[allow]]
+path = "docs/site/src/content/docs/design/frontend-and-synthesis/rtl-frontend.md"
+word = "synopsys"
+reason = "Names the pragma keyword `synopsys` of the translate-off format"
+
+[[allow]]
+path = "xtask-stack/src/frontend/ast.rs"
+word = "synopsys"
+reason = "Test input with the pragma `// synopsys translate_off` that users write"
+
+[[allow]]
+path = "bench/corpus/*.toml"
+word = "synopsys"
+reason = "A Tcl variable of an OpenTitan constraint file, kept under its own name, as the third-party file reads it"
+
+[[allow]]
+path = "bench/corpus/*.toml"
+word = "dc_shell"
+reason = "The value that an OpenTitan constraint file tests for a program name; the file's own text"
+
+[[allow]]
+path = "xtask-stack/src/prose.rs"
+word = "calibre"
+reason = "Test input that shows the vendor rule of the prose check firing"
+
+[[allow]]
+path = "crates/**"
+word = "cadence"
+reason = "The English word, as the update rate of a progress display (`Cadence`)"
+
+[[allow]]
+path = "xtask-stack/src/docs.rs"
+word = "cadence"
+reason = "The English word, as the update rate of a progress display"
+
+[[allow]]
+path = "docs/site/src/content/docs/**"
+word = "cadence"
+reason = "The English word, as the update rate of a progress display"
+
+[[allow]]
+path = "docs/vale/SC/Vendor.yml"
+word = "*"
+reason = "The word list itself"
+
+[[allow]]
+path = "crates/sc-frontend/tests/it/lower.rs"
+word = "vcs"
+reason = "Names the fixture of the compat mode `vcs` of the third-party slang driver"
+
+[[allow]]
+path = "crates/sc-frontend/tests/word/opt_enum_conv_vcs.word"
+word = "vcs"
+reason = "The fixture of the compat mode `vcs` of the third-party slang driver"
+
+[[allow]]
+path = "nix/asap7-spice.nix"
+word = "hspice"
+reason = "The upstream model folder `models/hspice` of the ASAP7 PDK, named as the third-party repository names it"
+
+[[allow]]
+path = "third-party/**"
+word = "vcs"
+reason = "Files of vendored upstream crates (`.cargo_vcs_info.json` written by cargo and its key `path_in_vcs`), read unmodified"
+
+[[allow]]
+path = "xtask-stack/src/pulp/rtl_bench.rs"
+word = "synopsys"
+reason = "The name of a Tcl variable that a third-party constraint file defines"
+
+[[allow]]
+path = "crates/sc-app/tests/it/frontend_commands.rs"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "crates/sc-cmd-synth/src/elaborate.rs"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "crates/sc-frontend/src/codes.rs"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "crates/sc-frontend/src/exchange/format.md"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "crates/sc-frontend/src/exchange/tests.rs"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "crates/sc-frontend/tests/it/fixtures.rs"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "crates/sc-frontend/tests/rtl/opt_enum_conv.sv"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "crates/sc-frontend/tests/rtl/opt_enum_conv_vcs.options.json"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "crates/sc-frontend/tests/rtl/opt_enum_conv_vcs.sv"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "crates/sc-frontend/tests/exchange/*.json"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "crates/sc-slang/src/bundle.rs"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "crates/sc-slang/src/knobs.rs"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "docs/site/src/content/docs/design/equivalence-check/slang-settings.md"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "docs/site/src/content/docs/design/frontend-and-synthesis/rtl-frontend.md"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "workers/AGENTS.md"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "workers/slang/src/*"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "xtask-stack/src/pulp/pnr/orfs.rs"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "xtask-stack/src/pulp/slang_args.rs"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "xtask-stack/src/slang_settings.rs"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "bench/equiv/f0.toml"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"

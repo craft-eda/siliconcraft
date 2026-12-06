@@ -678,7 +678,7 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
 mod tests {
     use super::*;
 
-    fn vcs(dir: &Path, args: &[&str]) {
+    fn run_git(dir: &Path, args: &[&str]) {
         let mut all = vec![
             "-c",
             "user.name=t",
@@ -712,12 +712,12 @@ mod tests {
     fn donor(root: &Path) -> PathBuf {
         let d = root.join("donor");
         fs::create_dir_all(&d).expect("mkdir");
-        vcs(&d, &["init", "-q", "-b", "main"]);
+        run_git(&d, &["init", "-q", "-b", "main"]);
         fs::write(d.join(".gitignore"), "/target\n").expect("write");
         fs::write(d.join("a"), "a\n").expect("write");
         fs::write(d.join("b"), "b\n").expect("write");
-        vcs(&d, &["add", "."]);
-        vcs(&d, &["commit", "-q", "-m", "init"]);
+        run_git(&d, &["add", "."]);
+        run_git(&d, &["commit", "-q", "-m", "init"]);
         fs::create_dir_all(d.join("target/debug")).expect("mkdir");
         fs::write(d.join("target/debug/artifact"), "built").expect("write");
         set_old(&d.join("a"));
@@ -783,8 +783,8 @@ mod tests {
         let json = format!(r#"{{"name":"t2","cwd":"{}"}}"#, repo.display());
         let path = create(&repo, &json).expect("create");
         fs::write(path.join("g"), "2\n").expect("write");
-        vcs(&path, &["add", "."]);
-        vcs(&path, &["commit", "-q", "-m", "work"]);
+        run_git(&path, &["add", "."]);
+        run_git(&path, &["commit", "-q", "-m", "work"]);
         remove(&format!(r#"{{"worktree_path":"{}"}}"#, path.display())).expect("remove");
         assert!(!path.exists());
         assert!(
@@ -806,8 +806,8 @@ mod tests {
         let json = format!(r#"{{"name":"t6","cwd":"{}"}}"#, repo.display());
         let path = create(&repo, &json).expect("create");
         fs::write(path.join(".gitignore"), "/target\n/.scratch/\n").expect("write");
-        vcs(&path, &["add", "."]);
-        vcs(&path, &["commit", "-q", "-m", "ignore scratch"]);
+        run_git(&path, &["add", "."]);
+        run_git(&path, &["commit", "-q", "-m", "ignore scratch"]);
         // A change to a tracked file.
         fs::write(path.join("a"), "edited\n").expect("write");
         let err = remove(&remove_json(&path)).expect_err("dirty");
@@ -815,7 +815,7 @@ mod tests {
             err.to_string().contains("uncommitted or untracked"),
             "{err}"
         );
-        vcs(&path, &["checkout", "--", "a"]);
+        run_git(&path, &["checkout", "--", "a"]);
         // An untracked file.
         fs::write(path.join("new"), "n\n").expect("write");
         assert!(remove(&remove_json(&path)).is_err());
@@ -984,7 +984,7 @@ mod tests {
         let w = worktree(tmp.path(), &d);
         // `b` differs from the donor commit, `a` is identical.
         fs::write(w.join("b"), "changed\n").expect("write");
-        vcs(&w, &["commit", "-q", "-am", "change b"]);
+        run_git(&w, &["commit", "-q", "-am", "change b"]);
         let out = clone_target(&w, Some(&d), &plain).expect("clone");
         assert!(matches!(out, Outcome::Cloned(_)));
         assert_eq!(
@@ -1009,7 +1009,7 @@ mod tests {
     /// Commits `f` with the content `text` at the committer and author time `time`.
     fn commit_at(dir: &Path, text: &str, time: i64) {
         fs::write(dir.join("f"), text).expect("write");
-        vcs(dir, &["add", "f"]);
+        run_git(dir, &["add", "f"]);
         let stamp = format!("{time} +0000");
         let out = Command::new("git")
             .arg("-C")
@@ -1043,7 +1043,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tmp");
         let origin = tmp.path().join("origin");
         fs::create_dir_all(&origin).expect("mkdir");
-        vcs(&origin, &["init", "-q", "-b", "main"]);
+        run_git(&origin, &["init", "-q", "-b", "main"]);
         let now = 2_000_000_000;
         let day = 24 * 3600;
         commit_at(&origin, "old", now - 4 * day);
@@ -1110,7 +1110,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tmp");
         let repo = tmp.path().join("repo");
         fs::create_dir_all(&repo).expect("mkdir");
-        vcs(&repo, &["init", "-q", "-b", "main"]);
+        run_git(&repo, &["init", "-q", "-b", "main"]);
         commit_at(&repo, "old", 1_000_000_000);
         git(tmp.path(), &["clone", "-q", "repo", "donor"]).expect("clone");
         let donor = tmp.path().join("donor");

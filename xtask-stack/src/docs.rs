@@ -342,7 +342,7 @@ fn check_unique(pages: &[(&str, String)]) -> Result<()> {
 }
 
 fn generate(root: &Path, cli: &Command) -> Result<()> {
-    let stamp = vcs_stamp(root);
+    let stamp = git_stamp(root);
     if let Some(s) = &stamp {
         eprintln!("docs: {}", s.text());
     } else {
@@ -479,7 +479,7 @@ fn stamp_json(stamp: Option<&Stamp>) -> Result<String> {
 }
 
 /// Runs the version control tool in `root`; `None` when it is missing or fails.
-fn vcs_out(root: &Path, args: &[&str]) -> Option<String> {
+fn git_out(root: &Path, args: &[&str]) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(args)
         .current_dir(root)
@@ -493,9 +493,9 @@ fn vcs_out(root: &Path, args: &[&str]) -> Option<String> {
     String::from_utf8(out.stdout).ok()
 }
 
-fn vcs_stamp(root: &Path) -> Option<Stamp> {
-    let commit = vcs_out(root, &["rev-parse", "HEAD"])?.trim().to_string();
-    let time = vcs_out(
+fn git_stamp(root: &Path) -> Option<Stamp> {
+    let commit = git_out(root, &["rev-parse", "HEAD"])?.trim().to_string();
+    let time = git_out(
         root,
         &[
             "show",
@@ -507,7 +507,7 @@ fn vcs_stamp(root: &Path) -> Option<Stamp> {
     )?
     .trim()
     .to_string();
-    let dirty = !vcs_out(root, &["status", "--porcelain"])?.trim().is_empty();
+    let dirty = !git_out(root, &["status", "--porcelain"])?.trim().is_empty();
     if commit.is_empty() || time.is_empty() {
         return None;
     }
@@ -1772,7 +1772,7 @@ mod tests {
     fn no_history_gives_no_stamp() {
         let dir = std::env::temp_dir().join(format!("sc-nohistory-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let got = vcs_stamp(&dir);
+        let got = git_stamp(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(got, None);
     }

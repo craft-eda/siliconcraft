@@ -33,6 +33,7 @@ mod stack;
 mod targetsize;
 mod testcache;
 mod trailers;
+mod vendor;
 mod worktree;
 
 /// The pinned version and checksum of the Actions runner (for the startup script of the VM).

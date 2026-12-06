@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use crate::affected::{self, Selection};
 use crate::citimes::{self, Kind};
 use crate::{
-    cache, cmd, conflict, examples, layers, lints, ratchet, stack, testcache, trailers,
+    cache, cmd, conflict, examples, layers, lints, ratchet, stack, testcache, trailers, vendor,
     workspace_root,
 };
 
@@ -90,7 +90,8 @@ fn skip(step: &str, why: &str) {
 fn repo_text_checks(root: &Path) -> Result<()> {
     conflict::check(root)?;
     crate::datasources::ci_check(root)?;
-    trailers::check(root)
+    trailers::check(root)?;
+    vendor::check(root)
 }
 
 /// The selection of this run, with the reasons printed.

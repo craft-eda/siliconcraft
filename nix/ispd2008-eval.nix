@@ -1,5 +1,5 @@
 # The ISPD 2008 global routing contest evaluation script `eval2008.pl` (maintained by Cliff
-# Sze, IBM; mostly by Philip Chong, Cadence), with its example files.
+# Sze, IBM; mostly by Philip Chong), with its example files.
 # Source page: https://www.ispd.cc/contests/08/ispd08rc.html (section "Evaluation Script",
 # file eval2008.zip), fetched 2026-11-09.
 # Terms: the page and the script state no licence or usage terms and publish no checksums; the
