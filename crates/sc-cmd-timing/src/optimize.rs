@@ -538,7 +538,6 @@ fn run_phases(
                 let _p = ctx.env.live.phase("setup");
                 let sp = RepairTimingParams {
                     legalize_changed: p.legalize_changed,
-                    ..RepairTimingParams::default()
                 };
                 o.setup = Some(crate::timing_repair::setup(ctx, &sp, "optimize")?);
             }
