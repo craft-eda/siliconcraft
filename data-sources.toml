@@ -174,11 +174,10 @@ how = "header, two rows, two track rows, two components, four pins and one net c
 
 [[data]]
 path = "crates/sc-io/testdata/def/scanchains_58.def"
-origin = "copied"
-licence = "unknown"
-source = "the SCANCHAINS examples 8-26 and 8-27 of the LEF/DEF 5.8 Language Reference (March 2020), with the changes named in the file header"
-how = "copied from the reference with changes; the reference is a published document whose redistribution terms are not recorded here"
-open = "licence of text copied from the LEF/DEF 5.8 Language Reference not checked; close it by rewriting the cases as hand-written scan chains with the same constructs, or by recording a licence that allows the copy"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the SCANCHAINS reader tests"
+how = "hand-written scan chains with every statement form the reader covers; own names"
 
 [[data]]
 path = "crates/sc-io/testdata/pinrules/*"
@@ -191,12 +190,11 @@ how = "hand-written pin rule files"
 # Contest and upstream files that need a decision
 
 [[data]]
-path = "crates/sc-io/testdata/lef/ispd19/*.lef"
-origin = "copied"
-licence = "unknown"
-source = "the .input.lef of the benchmarks ispd19_sample4 and ispd19_test4 of the ISPD 2019 Initial Detailed Routing Contest (https://www.ispd.cc/contests/19/), copied unmodified (sources.toml in the folder has the URLs and checksums)"
-how = "downloaded from the contest page"
-open = "the contest page states no licence; replace by a small synthetic LEF written here with the same constructs (LEF58_CORNERSPACING properties, cut enclosure and via rules, database unit 2000 and 1000), or fetch the files through nix like nix/ispd2005.nix, then delete the folder"
+path = "crates/sc-io/testdata/lef/synth/*.lef"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the technology LEF reader tests"
+how = "hand-written technology LEFs: database units 2000 and 1000, LEF58_CORNERSPACING, cut spacing, via rules with enclosures, TOPOFSTACKONLY vias"
 
 [[data]]
 path = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules"

@@ -1,4 +1,4 @@
-//! The `SCANCHAINS` section of the DEF reader: the reference examples, the construct table and
+//! The `SCANCHAINS` section of the DEF reader: the sample file, the construct table and
 //! the errors. The writer and its round trip are tested in `src/def/write.rs`, which has the
 //! design builders.
 #![allow(clippy::unwrap_used, reason = "test code")]
@@ -44,7 +44,7 @@ fn some(s: &str) -> Option<String> {
 }
 
 #[test]
-fn the_reference_example_reads() {
+fn the_sample_file_reads() {
     let (d, diags) = read_ok(sc_testdata::SCANCHAINS_58_DEF);
     assert!(
         diags.iter().all(|x| x.severity() != Severity::Error),
@@ -61,78 +61,71 @@ fn the_reference_example_reads() {
     let names: Vec<_> = chains.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(
         names,
-        [
-            "chain1_clock1",
-            "chain2_clock2",
-            "chain3_clock2",
-            "chain4_clock3",
-            "S1",
-            "SC"
-        ]
+        ["c_alpha", "c_beta", "c_gamma", "c_delta", "c_mix", "c_pins"]
     );
-    // Example 8-26: partitions, MAXBITS, START with and without a pin, BITS.
+    // Partitions, MAXBITS, START with and without a pin, BITS.
     let c1 = &chains[0];
-    assert_eq!(c1.partition, Some(("clock1".into(), None)));
-    assert_eq!(c1.start, ("block1/bsr_reg_0".into(), some("Q")));
+    assert_eq!(c1.partition, Some(("domain_a".into(), None)));
+    assert_eq!(c1.start, ("core/reg_a0".into(), some("Q")));
     assert_eq!(
         c1.floating[1],
-        item("block1/start_reset_dd_reg", Some("SD"), Some("QZ"), None)
+        item("core/reg_a2", Some("SD"), Some("QN"), None)
     );
-    assert_eq!(c1.stop, ("block1/start_reset_d_reg".into(), some("SD")));
+    assert_eq!(c1.stop, ("core/reg_a3".into(), some("SD")));
     assert!(c1.ordered.is_empty() && c1.common.is_none());
     let c2 = &chains[1];
-    assert_eq!(c2.partition, Some(("clock2".into(), Some(1000))));
-    assert_eq!(c2.start, ("block1/current_state_reg_0_QZ".into(), None));
+    assert_eq!(c2.partition, Some(("domain_b".into(), Some(800))));
+    assert_eq!(c2.start, ("core/state_q_0".into(), None));
     assert_eq!(
         c2.floating[2],
-        item("block1/port3_intfc", Some("SD"), Some("MSB"), Some(4))
+        item("core/shift8", Some("SD"), Some("MSB"), Some(8))
     );
     assert_eq!(c2.ordered.len(), 2);
     assert_eq!(
         c2.ordered[0],
         [
-            item("block1/mux1", Some("A"), Some("X"), Some(0)),
-            item("block1/ff1", Some("SD"), Some("Q"), None),
+            item("core/mx1", Some("A"), Some("X"), Some(0)),
+            item("core/ff1", Some("SD"), Some("Q"), None),
         ]
     );
-    assert_eq!(chains[2].partition, Some(("clock2".into(), Some(1200))));
+    assert_eq!(chains[2].partition, Some(("domain_b".into(), Some(1500))));
     let c4 = &chains[3];
     assert_eq!(
         c4.floating,
         [
-            item("block1/dp1_timers", None, None, None),
-            item("block1/bus8", None, None, Some(8)),
+            item("core/timer_bank", None, None, None),
+            item("core/bus16", None, None, Some(16)),
         ]
     );
     assert_eq!(c4.ordered[0].len(), 3);
-    // Example 8-27: START and STOP on components, one floating list, two ordered lists.
+    // Components: START and STOP on components, one floating list, two ordered lists.
     let s1 = &chains[4];
     assert_eq!(s1.partition, None);
-    assert_eq!(s1.start, ("SIPAD".into(), some("OUT")));
+    assert_eq!(s1.start, ("PAD_IN".into(), some("OUT")));
     assert_eq!(s1.floating.len(), 4);
     assert_eq!(s1.ordered.len(), 2);
-    assert_eq!(s1.ordered[1][1], item("B2", Some("SI"), Some("SO"), None));
-    assert_eq!(s1.stop, ("SOPAD".into(), some("IN")));
-    // The synthesis example: common pins, START on an I/O pin.
+    assert_eq!(s1.ordered[1][1], item("S2", Some("SI"), Some("SO"), None));
+    assert_eq!(s1.stop, ("PAD_OUT".into(), some("IN")));
+    // Common pins, START on an I/O pin.
     let sc = &chains[5];
     assert_eq!(sc.common, Some((some("SI"), some("SO"))));
     assert_eq!(sc.start, ("PIN".into(), some("scan_in")));
     assert_eq!(
         sc.floating,
         [
-            item("C1", None, None, None),
-            item("C2", None, None, None),
-            item("C3", None, None, None),
+            item("F1", None, None, None),
+            item("F2", None, None, None),
+            item("F3", None, None, None),
         ]
     );
     assert_eq!(
         sc.ordered,
         [[
-            item("C4", None, None, None),
-            item("B1", Some("A"), Some("Q"), None)
+            item("F4", None, None, None),
+            item("G1", Some("A"), Some("Q"), None)
         ]]
     );
-    assert_eq!(sc.stop, ("SOUT".into(), some("A")));
+    assert_eq!(sc.stop, ("SCAN_OUT".into(), some("A")));
 }
 
 #[test]
@@ -341,8 +334,8 @@ fn a_declared_count_that_differs_is_a_warning_and_does_not_size_anything() {
 }
 
 #[test]
-fn a_cut_reference_file_never_panics() {
-    // Every prefix of the reference file reads to a result and does not panic.
+fn a_cut_sample_file_never_panics() {
+    // Every prefix of the sample file reads to a result and does not panic.
     let src = sc_testdata::SCANCHAINS_58_DEF;
     for end in 0..=src.len() {
         let _ = def::read(&src.as_bytes()[..end], "t.def");
@@ -360,8 +353,8 @@ fn read_chains_have_the_names_of_their_entries() {
 }
 
 #[test]
-fn glued_parentheses_read_as_the_manual_writes_them() {
-    // The manual writes `(IN SI) (OUT SO)` in its synthesis example; the file keeps its text.
+fn glued_parentheses_read_as_spaced_ones() {
+    // A file may write `(IN SI) (OUT SO)`; the reader splits the parenthesis.
     let glued = chains(&file(
         "SCANCHAINS 1 ;\n - a + COMMONSCANPINS (IN SI) (OUT SO) + START PIN x + FLOATING C1 (IN D) (OUT Q) + STOP PIN y ;\nEND SCANCHAINS\n",
     ));

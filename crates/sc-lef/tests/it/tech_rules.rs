@@ -247,29 +247,29 @@ fn sky130_antenna_rules_are_read() {
     assert!(mcon.antenna[0].diff_area_ratio.is_some());
 }
 
-fn ispd19(name: &str) -> (Lef, Vec<Diagnostic>) {
+fn synth(name: &str) -> (Lef, Vec<Diagnostic>) {
     let path = std::path::Path::new(crate::manifest_dir())
-        .join("../sc-io/testdata/lef/ispd19")
+        .join("../sc-io/testdata/lef/synth")
         .join(format!("{name}.lef"));
     tech(&path)
 }
 
-/// The first technology of the ISPD 2019 contest (database unit 2000, `LEF58_CORNERSPACING`).
-fn ispd19_a() -> (Lef, Vec<Diagnostic>) {
-    ispd19("ispd19_sample4")
+/// The first synthetic technology (database unit 2000, `LEF58_CORNERSPACING`).
+fn synth_corner() -> (Lef, Vec<Diagnostic>) {
+    synth("corner_2000")
 }
 
-/// The second technology (database unit 1000, no `LEF58` properties).
-fn ispd19_b() -> (Lef, Vec<Diagnostic>) {
-    ispd19("ispd19_test4")
+/// The second synthetic technology (database unit 1000, no `LEF58` properties).
+fn synth_stack() -> (Lef, Vec<Diagnostic>) {
+    synth("stack_1000")
 }
 
 #[test]
-fn ispd19_tech_lefs_lose_no_rule() {
+fn synth_tech_lefs_lose_no_rule() {
     // Only statements that carry no rule of the reference checker are noted: the global
     // settings, the property declaration, the pin shape kind
     // and the obsolete via keyword.
-    let (_, diags) = ispd19_a();
+    let (_, diags) = synth_corner();
     assert!(
         diags.iter().all(|d| d.severity() != Severity::Error),
         "{diags:?}"
@@ -284,7 +284,7 @@ fn ispd19_tech_lefs_lose_no_rule() {
         ],
         "{diags:#?}"
     );
-    let (_, diags) = ispd19_b();
+    let (_, diags) = synth_stack();
     assert!(
         diags.iter().all(|d| d.severity() != Severity::Error),
         "{diags:?}"
@@ -302,8 +302,8 @@ fn ispd19_tech_lefs_lose_no_rule() {
 }
 
 #[test]
-fn ispd19_second_technology_reads_obsolete_via_keyword() {
-    let (lef, diags) = ispd19_b();
+fn synth_second_technology_reads_obsolete_via_keyword() {
+    let (lef, diags) = synth_stack();
     // Six vias carry the keyword, which stands alone without a `;`: each keeps its three layers.
     let note = diags
         .iter()
@@ -319,8 +319,8 @@ fn ispd19_second_technology_reads_obsolete_via_keyword() {
 }
 
 #[test]
-fn ispd19_first_technology_rules_are_read() {
-    let (lef, _) = ispd19_a();
+fn synth_first_technology_rules_are_read() {
+    let (lef, _) = synth_corner();
     // Metal2: two end-of-line spacings, the second with a parallel edge.
     let m2 = rules(&lef, "Metal2");
     let eols: Vec<_> = m2
@@ -370,6 +370,22 @@ fn ispd19_first_technology_rules_are_read() {
                 ..
             } if within == 0.2
         )));
+    // The generated via rules keep the enclosure of each metal layer and the cut spacing.
+    let vr = lef.via_rules.iter().find(|r| r.name == "M3_M2").unwrap();
+    assert!(vr.generate && vr.default);
+    let layers: Vec<_> = vr
+        .layers
+        .iter()
+        .map(|l| (l.name.as_str(), l.enclosure, l.spacing))
+        .collect();
+    assert_eq!(
+        layers,
+        [
+            ("Metal2", Some((0.005, 0.03)), None),
+            ("Via2", None, Some((0.11, 0.11))),
+            ("Metal3", Some((0.005, 0.03)), None),
+        ]
+    );
 }
 
 #[test]
