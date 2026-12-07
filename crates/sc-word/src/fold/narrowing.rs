@@ -70,6 +70,7 @@ narrow_rules! {
     ShiftAmount => "shift_amount", "A shift amount that is below `2^j` (mutation: `j - 1` bits).";
     DivDividend => "div_dividend", "A dividend below `2^k` by its facts (mutation: `k - 1`).";
     GuardedDividend => "guarded_dividend", "A dividend below `2^k` by the guards of the division (mutation: `k - 1`).";
+    DivBig => "div_big", "The select of a narrow division for a divisor above `k` bits (mutation: the select is dropped).";
 }
 
 /// What the narrowing may do.
@@ -88,7 +89,7 @@ pub struct NarrowOpts {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NarrowStats {
     /// How often each rule fired, by [`NarrowRule::ALL`] position.
-    pub fired: [u32; 10],
+    pub fired: [u32; NarrowRule::ALL.len()],
     /// Divisions whose dividend was narrowed.
     pub divisions: u32,
     /// The dividend bits that became constant 0, summed over those divisions.
@@ -439,10 +440,6 @@ impl FoldGraph {
         if !matches!(kind, OpKind::DivU | OpKind::ModU) {
             return None;
         }
-        let d = old[0] as usize;
-        if self.kind[d] == OpKind::Const || (self.konst[d] != NONE) {
-            return None;
-        }
         let by_facts = f.map_or(w, |f| f.of(old[0]).used_bits());
         let by_guard = if guard == NONE { w } else { guard };
         let mut k = by_facts.min(by_guard);
@@ -459,7 +456,9 @@ impl FoldGraph {
         }
         // The array is `k` bits wide. A divisor with a 1 at or above bit `k` is larger than the
         // dividend: the quotient is 0 and the remainder the dividend. Any other divisor divides
-        // on its low `k` bits.
+        // on its low `k` bits. A divisor of 0 is refined: `big` is 0 and the top bits are 0,
+        // where the old division left them free. A constant dividend narrows too: the result
+        // has no division of the full width, so it cannot fold back to itself.
         let res = if k == 0 {
             self.konst(Bits::zero(w))
         } else {
@@ -474,7 +473,12 @@ impl FoldGraph {
             } else {
                 self.zext_to(x, w)
             };
-            self.mk(Term::nary(OpKind::Mux, w, vec![big, on_big, inner]), None)
+            Self::fire(st, NarrowRule::DivBig);
+            if opts.mutant == Some(NarrowRule::DivBig) {
+                inner
+            } else {
+                self.mk(Term::nary(OpKind::Mux, w, vec![big, on_big, inner]), None)
+            }
         };
         Self::fire(st, rule);
         st.divisions += 1;

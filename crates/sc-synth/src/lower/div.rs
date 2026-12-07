@@ -6,8 +6,8 @@
 //! - A divisor `2^k` and a dividend with constant zero top bits are rules of the Word IR
 //!   (`canonicalize`: `div_pow2_u`, `mod_pow2_u`, `div_pow2_s`, `mod_pow2_s`; `width_reduce`:
 //!   `div_dividend`), not choices of this lowering.
-//! - Every other form is the restoring array divider (the `divider` entry of the architecture table) (Parhami, ch. 13 and 15): for
-//!   each quotient bit from the top, the partial remainder is shifted left, the next bit of the
+//! - Every other form is the restoring array divider (Parhami, ch. 13 and 15), the `divider`
+//!   entry of the architecture table: for each quotient bit from the top, the partial remainder is shifted left, the next bit of the
 //!   dividend enters, the divisor is subtracted, and the quotient bit is 1 when the difference
 //!   is not negative; then the remainder is the difference or the shifted value. Each step is
 //!   one adder of `width + 2` bits, whose top sum bit is the sign.
