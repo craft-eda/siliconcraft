@@ -36,11 +36,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Point, Rect};
 use sc_db::library::LayerKind;
+use sc_kernel::union_find::{find, union};
 use sc_kernel::{Job, map_range, sort_by_key, tree_reduce, try_map};
 
 use crate::check::{grow, owns};
@@ -151,39 +152,6 @@ pub struct Tiled {
     /// The shapes of all the local engines built: with `shapes`, the cost of the tiles over
     /// one engine.
     pub built: u64,
-}
-
-/// The union-find root of `i`, shortening the path on the way.
-fn find(p: &[AtomicU32], mut i: u32) -> u32 {
-    loop {
-        let q = p[i as usize].load(Ordering::Relaxed);
-        if q == i {
-            return i;
-        }
-        let g = p[q as usize].load(Ordering::Relaxed);
-        if g != q {
-            let _ = p[i as usize].compare_exchange_weak(q, g, Ordering::Relaxed, Ordering::Relaxed);
-        }
-        i = g;
-    }
-}
-
-/// Joins the sets of `a` and `b`, the larger root under the smaller: the root of a set is its
-/// least member whatever the order of the joins.
-fn union(p: &[AtomicU32], a: u32, b: u32) {
-    loop {
-        let (ra, rb) = (find(p, a), find(p, b));
-        if ra == rb {
-            return;
-        }
-        let (lo, hi) = (ra.min(rb), ra.max(rb));
-        if p[hi as usize]
-            .compare_exchange(hi, lo, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-        {
-            return;
-        }
-    }
 }
 
 impl Store {
