@@ -1,0 +1,67 @@
+---
+title: Install
+description: Install siliconcraft from a release or build it from source with Nix, on which platforms, and what still needs Nix.
+sidebar:
+  order: 0
+---
+
+import GuideSection from "../../../components/GuideSection.astro";
+
+There are two ways to get `siliconcraft`: the installer of a release, and a build from source with Nix. Both give the same command line. [Getting started](/guide/getting-started/) takes it from there.
+
+## Platforms
+
+| Platform | Release archive | Build from source |
+| --- | --- | --- |
+| Linux x86_64 (glibc) | yes | yes |
+| Linux aarch64 (glibc) | yes | yes |
+| macOS Apple silicon | yes | yes |
+| macOS Intel | no | not tested |
+| Windows | not supported | not supported |
+
+A release archive is built on a GitHub-hosted runner and links the system C library only. It needs no Nix, no Tcl and no other library. The Linux archives need the glibc of Ubuntu 22.04 (2.35) or newer.
+
+## Install a release
+
+The installer downloads the archive of the latest release for your platform, checks its checksum and puts `siliconcraft` into `$CARGO_HOME/bin` (`~/.cargo/bin` by default):
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://craft-eda.org/install.sh | sh
+siliconcraft --version
+```
+
+The archives (`sc-cli-<target>.tar.xz`) and their `.sha256` files are on the [releases page](https://github.com/craft-eda/siliconcraft/releases). Unpack one anywhere and run `siliconcraft` from it.
+
+## Build from source
+
+All tools come from the Nix flake, including the Rust compiler. The compiler version matters: `sc-db` accepts only the release it was audited with, and the flake and `rust-toolchain.toml` both pin it. Without Nix, `rustup` reads `rust-toolchain.toml` and installs that release.
+
+```sh
+git clone https://github.com/craft-eda/siliconcraft
+cd siliconcraft
+nix develop
+cargo build --release -p sc-cli
+```
+
+This builds `target/release/siliconcraft`. A clean build of the command line (`cargo build -p sc-cli` in the release profile, dependencies included) took 12.5 minutes on a 28 thread Linux host that was running other builds at a load average of about 100; an idle machine of that size is faster, and `time cargo build --release -p sc-cli` gives the figure for yours. The binary is 158 MB and the `target` directory 1.6 GB after the build. Allow 5 GB of free disk for the build, plus the Nix store.
+
+To run it without a checkout:
+
+```sh
+nix run github:craft-eda/siliconcraft -- --help
+```
+
+## What needs Nix today
+
+The installed command line is complete for everything that runs in its own process: reading and writing design and library files, the library build, timing, placement, routing and the flows. A few steps start an external tool, which a release does not carry:
+
+| Step | Needs |
+| --- | --- |
+| Reading SystemVerilog (`elaborate`) | the slang worker |
+| Reading VHDL (`elaborate`) | the GHDL worker |
+| The equivalence check | the slang worker, CaDiCaL, lrat-trim and certifaiger |
+| `logic_opt.engine` `worker` | the ABC worker |
+
+The `synth` shell of the flake provides them. Enter it with `nix develop .#synth` and the variables `SC_WORKERS` and `SC_EQUIV_TOOLS` point at the pinned tools; `siliconcraft` finds them there. A step that cannot find its tool fails with a diagnostic that names the variable.
+
+See [Worker processes](/design/platform/worker-processes/) for why the tools are pinned and run as separate processes.

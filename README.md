@@ -30,8 +30,15 @@ placed, routed and timed layout, and proves every step right.
 
 ## Build
 
-There are no packaged releases yet. Build from source with [Nix](https://nixos.org/download/),
-which brings every tool the build needs:
+Install a release (Linux x86_64 and aarch64, macOS Apple silicon; available from the first
+release):
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://craft-eda.org/install.sh | sh
+```
+
+Or build from source with [Nix](https://nixos.org/download/), which brings every tool the build
+needs:
 
 ```sh
 git clone https://github.com/craft-eda/siliconcraft
@@ -40,7 +47,8 @@ nix develop
 cargo build --release -p sc-cli
 ```
 
-This builds `target/release/siliconcraft`. Then follow
+This builds `target/release/siliconcraft`. The [install page](https://docs.craft-eda.org/guide/install/)
+has the platforms and what still needs Nix. Then follow
 [Getting started](https://docs.craft-eda.org/guide/getting-started/): compile a library, run a flow,
 look at the result.
 

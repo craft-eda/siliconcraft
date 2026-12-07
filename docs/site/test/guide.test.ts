@@ -349,7 +349,7 @@ function outline(text: string): { level: number; title: string; id: string; sect
 }
 
 /** Pages that had text before the outline, with more headings than an outline page. */
-const WRITTEN = ["getting-started", "concepts", "working/querying-the-design"];
+const WRITTEN = ["getting-started", "install", "concepts", "working/querying-the-design"];
 
 function guideFiles(): { path: string; file: string; chapter: string }[] {
   const out: { path: string; file: string; chapter: string }[] = [];
