@@ -193,6 +193,8 @@ pub struct Candidate {
     graph: DecGraph,
     leaves: Vec<LocalLit>,
     update_level: bool,
+    /// The fewest nodes the replacement must save (0 with `-z`).
+    min_saved: i64,
 }
 
 impl Candidate {
@@ -200,6 +202,81 @@ impl Candidate {
     #[must_use]
     pub fn support(&self) -> Vec<u32> {
         self.leaves.iter().map(|l| l.node()).collect()
+    }
+
+    /// Whether the cone is a constant: the replacement reads no leaf and frees the whole MFFC of
+    /// the root.
+    #[must_use]
+    pub fn is_const(&self) -> bool {
+        dec::DecShape::is_const(&self.graph)
+    }
+
+    /// Whether a gain of `gain` nodes is taken: the constant always, else at least `min_saved`.
+    #[must_use]
+    pub fn accepts(&self, gain: i64) -> bool {
+        self.is_const() || gain >= self.min_saved
+    }
+
+    /// Whether the root is a live AND node and every leaf is alive.
+    #[must_use]
+    pub fn alive<S: Storage>(&self, aig: &S) -> bool {
+        aig.is_live(self.root)
+            && aig.is_and(self.root)
+            && self.leaves.iter().all(|l| aig.is_live(l.node()))
+    }
+
+    /// The nodes of the cone between the root and the leaves, root included, the leaves left out
+    /// (what `cone_truth` reads). The walk costs the size of the cone, which the cut bounds.
+    #[must_use]
+    pub fn cone<S: Storage>(&self, aig: &S) -> Vec<u32> {
+        let mut seen: Vec<u32> = self.leaves.iter().map(|l| l.node()).collect();
+        let mut cone = Vec::new();
+        let mut stack = vec![self.root];
+        while let Some(n) = stack.pop() {
+            if seen.contains(&n) {
+                continue;
+            }
+            seen.push(n);
+            cone.push(n);
+            if let Some(f) = aig.and_fanins(n) {
+                stack.extend(f.iter().map(|l| l.node()));
+            }
+        }
+        cone.sort_unstable();
+        cone
+    }
+
+    /// The gain of the candidate on the network as it is now: the MFFC and the pricing measured
+    /// again, `None` when the graph no longer fits (a gate would be the root or above the level
+    /// bound). The root and the leaves must be alive ([`Candidate::alive`]); nothing is written.
+    pub fn price<S: Storage>(&self, aig: &S, scratch: &mut MffcScratch) -> Option<i64> {
+        if self.is_const() {
+            return Some(i64::from(scratch.label(aig, self.root, &[])));
+        }
+        let required = if self.update_level {
+            aig.required_level(self.root)
+        } else {
+            i64::MAX
+        };
+        let ids: Vec<u32> = self.leaves.iter().map(|l| l.node()).collect();
+        let saved = i64::from(scratch.label(aig, self.root, &ids));
+        let added = dec::count_new(
+            aig,
+            scratch,
+            self.root,
+            &self.graph,
+            &self.leaves,
+            saved,
+            required,
+        )?;
+        Some(saved - added)
+    }
+
+    /// Builds the graph over the leaves (hashed, so a gate that exists is reused) and gives the
+    /// literal that takes the place of the root. The first half of [`apply`].
+    pub fn build<S: Storage>(&self, aig: &mut S) -> LocalLit {
+        let prov = aig.prov(self.root);
+        dec::build(aig, &self.graph, &self.leaves, false, prov)
     }
 }
 
@@ -263,6 +340,7 @@ pub fn evaluate<S: Storage>(
             graph,
             leaves,
             update_level: params.update_level,
+            min_saved: 0,
         });
     }
     let graph = truth_to_graph(&t)?;
@@ -282,6 +360,7 @@ pub fn evaluate<S: Storage>(
         graph,
         leaves,
         update_level: params.update_level,
+        min_saved,
     })
 }
 
@@ -289,38 +368,15 @@ pub fn evaluate<S: Storage>(
 /// is no longer alive or the graph no longer fits. The MFFC and the pricing are measured again;
 /// nothing is written to the network.
 pub fn revalidate<S: Storage>(aig: &S, cand: &Candidate, scratch: &mut Scratch) -> Option<i64> {
-    if !aig.is_live(cand.root) || !aig.is_and(cand.root) {
+    if !cand.alive(aig) {
         return None;
     }
-    if cand.leaves.iter().any(|l| !aig.is_live(l.node())) {
-        return None;
-    }
-    if dec::DecShape::is_const(&cand.graph) {
-        return Some(i64::from(scratch.mffc.label(aig, cand.root, &[])));
-    }
-    let required = if cand.update_level {
-        aig.required_level(cand.root)
-    } else {
-        i64::MAX
-    };
-    let ids: Vec<u32> = cand.leaves.iter().map(|l| l.node()).collect();
-    let saved = i64::from(scratch.mffc.label(aig, cand.root, &ids));
-    let added = dec::count_new(
-        aig,
-        &scratch.mffc,
-        cand.root,
-        &cand.graph,
-        &cand.leaves,
-        saved,
-        required,
-    )?;
-    Some(saved - added)
+    cand.price(aig, &mut scratch.mffc)
 }
 
 /// Builds the graph over its leaves and replaces the root by it (`Dec_GraphUpdateNetwork`).
 pub fn apply<S: Storage>(aig: &mut S, cand: &Candidate) {
-    let prov = aig.prov(cand.root);
-    let new = dec::build(aig, &cand.graph, &cand.leaves, false, prov);
+    let new = cand.build(aig);
     aig.replace(cand.root, new, cand.update_level);
 }
 

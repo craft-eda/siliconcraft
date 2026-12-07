@@ -42,6 +42,7 @@ use sc_kernel::{Env, Job};
 use sc_logic::dar::{Dc2Params, dc2_in};
 use sc_logic::frozen::{ACTIVE_EDIT, ACTIVE_SWEEP, EDIT, SWEEP};
 use sc_logic::recipe::{RECIPE_A_COMMANDS, ScriptError, command_in, fraig_script_in};
+use sc_logic::refactor::RefactorParams;
 use sc_logic::rwr::RewriteParams;
 use sc_logic::{AigOps, BitNet, Edit, Faults, KernelPar, Storage, SweepError};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass_at};
@@ -50,7 +51,9 @@ use crate::arith::{ModulePrune, prune_module, prune_notes_of};
 use crate::codes::{SYN0924, SYN0925};
 use crate::dce::BitSubject;
 use crate::matchlib::MatchLib;
-use crate::rewrite::{BitCfg, BitFaults, BitTarget, CompactionRefinement, Renumbering, RewriteGen};
+use crate::rewrite::{
+    BitCfg, BitFaults, BitTarget, CompactionRefinement, RefactorGen, Renumbering, RewriteGen,
+};
 use sc_pass::rewrite::{RoundCfg, run_round};
 
 /// A command of the script: its name in a pipeline text and its port.
@@ -331,6 +334,13 @@ fn mark_classes(ir: &sc_bit::BitIr, m: sc_bit::BModuleId, arith_as_edit: bool) -
     v
 }
 
+/// The options of a command that runs on the driver host.
+#[derive(Clone, Copy, Debug)]
+enum Hosted {
+    Rewrite(RewriteParams),
+    Refactor(RefactorParams),
+}
+
 /// One command of the script on the stored body of every module, with a compaction at the end.
 #[derive(Debug)]
 pub struct LogicCommand {
@@ -376,30 +386,32 @@ impl LogicCommand {
 
     /// The options of the port when the command runs on the driver host, none for a command
     /// that does not (or for the serial reference).
-    fn hosted(&self) -> Option<RewriteParams> {
+    fn hosted(&self) -> Option<Hosted> {
         #[cfg(feature = "testing")]
         if self.serial {
             return None;
         }
         match self.command {
-            ScriptCommand::Rewrite => Some(RewriteParams::default()),
-            ScriptCommand::RewriteZ => Some(RewriteParams {
+            ScriptCommand::Rewrite => Some(Hosted::Rewrite(RewriteParams::default())),
+            ScriptCommand::RewriteZ => Some(Hosted::Rewrite(RewriteParams {
                 use_zeros: true,
                 ..RewriteParams::default()
-            }),
+            })),
+            ScriptCommand::Refactor => Some(Hosted::Refactor(RefactorParams::default())),
+            ScriptCommand::RefactorZ => Some(Hosted::Refactor(RefactorParams::zeros())),
             _ => None,
         }
     }
 
-    /// Runs `rewrite` on the whole stored body of the module through the driver: one round
-    /// from every gate, waves of roots in id order, the replacements applied in the order the
-    /// driver resolves them. Gives back the session, checked for loops.
+    /// Runs `rewrite` or `refactor` on the whole stored body of the module through the driver:
+    /// one round from every gate, waves of roots in id order, the replacements applied in the
+    /// order the driver resolves them. Gives back the session, checked for loops.
     fn run_host<'a>(
         &mut self,
         net: sc_logic::BitNet<&'a mut sc_bit::BitIr>,
         module: sc_bit::BModuleId,
         opened: sc_logic::OpenReport,
-        params: RewriteParams,
+        hosted: Hosted,
         env: &Env,
     ) -> Result<sc_logic::BitNet<&'a mut sc_bit::BitIr>, Diagnostic> {
         let first = |mut f: Vec<Diagnostic>| f.swap_remove(0);
@@ -410,30 +422,54 @@ impl LogicCommand {
         Edit::cleanup(&mut net);
         // ABC's level rule: the reverse levels, kept current by every `replace` of the splice
         net.start_reverse_levels();
-        let mut target = BitTarget::from_net(net, module, BitCfg::default(), opened)
-            .without_cuts()
-            .with_cut_bank()
-            .map_err(first)?
-            .with_faults(self.faults.host);
-        let mut generator = RewriteGen::new(params);
-        generator.completion_order = self.faults.completion_order;
-        let cfg = RoundCfg::default();
-        // The fault `completion_order` runs the waves on the calling thread, where the order the
-        // decisions finish is the order of the wave, so a case is the same at any thread count.
-        let out = if self.faults.completion_order {
-            sc_kernel::serial(|| run_round(&mut target, &generator, &env.live, None, &cfg))
-        } else {
-            run_round(&mut target, &generator, &env.live, None, &cfg)
+        let target = BitTarget::from_net(net, module, BitCfg::default(), opened).without_cuts();
+        // `refactor` makes the cut of each root in its decision and keeps no store of cuts
+        let mut target = match hosted {
+            Hosted::Rewrite(_) => target.with_cut_bank().map_err(first)?,
+            Hosted::Refactor(_) => target,
         }
-        .map_err(first)?;
+        .with_faults(self.faults.host);
+        let completion_order = self.faults.completion_order;
+        let out = match hosted {
+            Hosted::Rewrite(params) => {
+                let mut generator = RewriteGen::new(params);
+                generator.completion_order = completion_order;
+                let out = Self::round(&mut target, &generator, completion_order, env)?;
+                self.report.cuts_bad += generator.cuts_bad();
+                out
+            }
+            Hosted::Refactor(params) => {
+                let mut generator = RefactorGen::new(params);
+                generator.completion_order = completion_order;
+                Self::round(&mut target, &generator, completion_order, env)?
+            }
+        };
         let rep = &mut self.report;
         rep.windows += out.windows as u64;
         rep.proposed += out.proposed as u64;
         rep.spliced += out.spliced as u64;
         rep.conflicts += out.conflicts as u64;
         rep.cycles += out.cycles as u64;
-        rep.cuts_bad += generator.cuts_bad();
         target.into_checked_net().map_err(first)
+    }
+
+    /// One round of `generator` on `target`. The fault `completion_order` runs the waves on the
+    /// calling thread, where the order the decisions finish is the order of the wave, so a case is
+    /// the same at any thread count.
+    fn round<'a, G: sc_pass::rewrite::Generator<BitTarget<'a>>>(
+        target: &mut BitTarget<'a>,
+        generator: &G,
+        completion_order: bool,
+        env: &Env,
+    ) -> Result<sc_pass::rewrite::RoundOut<u32>, Diagnostic> {
+        let first = |mut f: Vec<Diagnostic>| f.swap_remove(0);
+        let cfg = RoundCfg::default();
+        if completion_order {
+            sc_kernel::serial(|| run_round(target, generator, &env.live, None, &cfg))
+        } else {
+            run_round(target, generator, &env.live, None, &cfg)
+        }
+        .map_err(first)
     }
 
     /// The pass with the four-way multiplexer shapes of `lib` frozen (`logic_opt.keep_mux`).
@@ -573,8 +609,8 @@ impl Pass<BitSubject> for LogicCommand {
             let (mut net, open) =
                 BitNet::open_with(&mut subject.ir, m, &KernelPar, self.faults.session)?;
             self.freeze(&mut net)?;
-            let net = if let Some(params) = self.hosted() {
-                self.run_host(net, m, open, params, env)?
+            let net = if let Some(hosted) = self.hosted() {
+                self.run_host(net, m, open, hosted, env)?
             } else {
                 self.run_command(&mut net, &name, &env.job)?;
                 net

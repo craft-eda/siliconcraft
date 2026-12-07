@@ -68,6 +68,7 @@ use sc_kernel::try_map;
 use sc_logic::cut::{Cut, CutOrder, CutParams, CutStore};
 use sc_logic::dec;
 use sc_logic::factor::DecGraph;
+use sc_logic::refactor;
 use sc_logic::rwr::{Candidate, CutBank};
 use sc_logic::window::{MffcScratch, mffc_cone};
 use sc_logic::{
@@ -140,6 +141,17 @@ pub enum BitRepl {
         /// The decision of the port.
         cand: Candidate,
         /// The root and its MFFC above the leaves, ascending, as the decision priced it.
+        writes: Vec<u32>,
+    },
+    /// The graph that `sc_logic::refactor::evaluate` chose, over the leaves of the reconvergence
+    /// driven cut of the root.
+    Refactor {
+        /// The decision of the port.
+        cand: refactor::Candidate,
+        /// The cone between the root and the leaves, root included, ascending: what the
+        /// decision read besides the leaves (empty for a constant, which reads nothing).
+        cone: Vec<u32>,
+        /// The root and its MFFC above the leaves (the whole MFFC for a constant), ascending.
         writes: Vec<u32>,
     },
 }
@@ -232,6 +244,16 @@ impl BitRepl {
                 .filter(|&n| n != 0)
                 .collect(),
             BitRepl::Rwr { cand, .. } => cand.support().into_iter().filter(|&n| n != 0).collect(),
+            BitRepl::Refactor { cand, cone, .. } => {
+                if cand.is_const() {
+                    return Vec::new();
+                }
+                let mut v: Vec<u32> = cand.support().into_iter().filter(|&n| n != 0).collect();
+                v.extend_from_slice(cone);
+                v.sort_unstable();
+                v.dedup();
+                v
+            }
         }
     }
 
@@ -244,6 +266,14 @@ impl BitRepl {
             BitRepl::Lit { lit, .. } => vec![lit.node()],
             BitRepl::Graph(g) => g.leaves.iter().map(|l| l.node()).collect(),
             BitRepl::Rwr { cand, .. } => cand.support(),
+            // a constant reads no leaf: it can neither close a loop nor lose a leaf
+            BitRepl::Refactor { cand, .. } => {
+                if cand.is_const() {
+                    Vec::new()
+                } else {
+                    cand.support()
+                }
+            }
         }
     }
 
@@ -253,7 +283,9 @@ impl BitRepl {
     pub fn writes_of_repl(&self) -> &[u32] {
         match self {
             BitRepl::Graph(g) => &g.writes,
-            BitRepl::Lit { writes, .. } | BitRepl::Rwr { writes, .. } => writes,
+            BitRepl::Lit { writes, .. }
+            | BitRepl::Rwr { writes, .. }
+            | BitRepl::Refactor { writes, .. } => writes,
         }
     }
 }
@@ -588,7 +620,7 @@ impl<'a> BitTarget<'a> {
 
     /// Revalidation step 1: the root is a live site (not freed by an earlier splice, no role).
     fn splice_check_root(&self, root: u32, r: &BitRepl) -> bool {
-        if matches!(r, BitRepl::Rwr { .. }) {
+        if matches!(r, BitRepl::Rwr { .. } | BitRepl::Refactor { .. }) {
             self.is_port_root(root)
         } else {
             self.is_site(root)
@@ -778,6 +810,31 @@ impl Target for BitTarget<'_> {
                     return Ok(None);
                 }
                 let mut mffc = mffc_cone(&self.net, &mut scratch, w.root, &cand.support());
+                mffc.sort_unstable();
+                let lit = cand.build(&mut self.net);
+                (mffc, gain, lit)
+            }
+            BitRepl::Refactor { cand, .. } => {
+                let mut scratch = MffcScratch::new();
+                // step 4: priced again on the session as it is (the level rule, the root rule)
+                let gain = if self.faults.skip_reprice {
+                    cand.gain
+                } else {
+                    match cand.price(&self.net, &mut scratch) {
+                        Some(g) if cand.accepts(g) => g,
+                        _ => return Ok(None),
+                    }
+                };
+                if self.net.num_fanouts(w.root) == 0 {
+                    return Ok(None);
+                }
+                // a constant frees the whole MFFC, a graph the MFFC above the leaves
+                let bound = if cand.is_const() {
+                    Vec::new()
+                } else {
+                    cand.support()
+                };
+                let mut mffc = mffc_cone(&self.net, &mut scratch, w.root, &bound);
                 mffc.sort_unstable();
                 let lit = cand.build(&mut self.net);
                 (mffc, gain, lit)

@@ -298,15 +298,17 @@ fn gates_levels(ir: &mut BitIr) -> (usize, u32, String) {
     best
 }
 
-/// `rewrite` on a Bit IR text (`SC_CMD_BIT`), by the driver host (`SC_MODE=host`, default) or the
+/// `rewrite` or `refactor` (`SC_CMD`, default `rewrite`; `rewrite -z` and `refactor -z` too) on a Bit
+/// IR text (`SC_CMD_BIT`), by the driver host (`SC_MODE=host`, default) or the
 /// serial loop (`serial`), with the self-check off: gates and levels before and after, wall, CPU,
 /// peak, the parallel efficiency and the share of the wall time in which at most one thread runs
 /// (sampled every 2 ms from `/proc/self/task`). `SC_MODE=identity` runs the host at 1, 8 and 16
-/// threads and compares the printed bodies.
+/// threads and compares the printed bodies; `SC_MODE=check` proves the result equal to the input
+/// with `sc-check` (`bit_same_function`). `SC_MODE=serial_stats` is for `rewrite` only.
 #[test]
 #[ignore = "a measurement"]
 #[allow(clippy::too_many_lines, reason = "one measurement with its modes")]
-fn rewrite_host_measure() {
+fn logic_host_measure() {
     let path = std::env::var("SC_CMD_BIT").expect("SC_CMD_BIT");
     let cmd_name = std::env::var("SC_CMD").unwrap_or_else(|_| "rewrite".to_owned());
     let cmd = ScriptCommand::parse(&cmd_name, None).unwrap();
@@ -356,6 +358,54 @@ fn rewrite_host_measure() {
         .unwrap();
         let st = sc_logic::rwr::rewrite_in(&mut net, sc_logic::rwr::RewriteParams::default());
         eprintln!("SERIALSTATS {st:?}");
+        return;
+    }
+    if mode == "wave" {
+        // `refactor` (`SC_CMD=refactor`, `refactor_z`) on the host with waves of `SC_WAVE` roots:
+        // the gates and levels after, to separate the cost of the order of a wave
+        use sc_logic::AigOps as _;
+        let wave = env_n("SC_WAVE", 256);
+        let mut ir = parsed.ir.clone();
+        let (g0, d0, name) = gates_levels(&mut ir);
+        let m = ir
+            .modules()
+            .into_iter()
+            .find(|&m| ir.module_name(m) == name)
+            .unwrap();
+        let params = if cmd == ScriptCommand::RefactorZ {
+            sc_logic::refactor::RefactorParams::zeros()
+        } else {
+            sc_logic::refactor::RefactorParams::default()
+        };
+        let o = sc_kernel::run_at(threads, || {
+            let mut t = sc_synth::rewrite::BitTarget::open(
+                &mut ir,
+                m,
+                sc_synth::rewrite::BitCfg::default(),
+                &[],
+            )
+            .unwrap();
+            sc_logic::Edit::cleanup(t.net_mut());
+            t.net_mut().start_reverse_levels();
+            let mut t = t.without_cuts();
+            let g = sc_synth::rewrite::RefactorGen::new(params);
+            let o = sc_pass::rewrite::run_round(
+                &mut t,
+                &g,
+                &sc_api::live::Live::none(),
+                None,
+                &sc_pass::rewrite::RoundCfg { claim_wave: wave },
+            )
+            .unwrap();
+            t.finish().unwrap();
+            o
+        })
+        .unwrap();
+        let (g1, d1, _) = gates_levels(&mut ir);
+        eprintln!(
+            "WAVE wave={wave} cmd={cmd_name} gates {g0}->{g1} levels {d0}->{d1} windows={} proposed={} spliced={} conflicts={}",
+            o.windows, o.proposed, o.spliced, o.conflicts
+        );
         return;
     }
     if mode == "check" {

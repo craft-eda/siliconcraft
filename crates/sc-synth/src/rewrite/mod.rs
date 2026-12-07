@@ -29,6 +29,7 @@
 mod bit;
 mod bit_check;
 mod bit_loops;
+mod bit_refactor;
 mod bit_rwr;
 mod driver;
 mod generator;
@@ -43,6 +44,7 @@ pub use bit::{
     GraphPrice, fold_constants, price_graph,
 };
 pub use bit_check::{CompactionRefinement, Renumbering, RewriteRefinement};
+pub use bit_refactor::RefactorGen;
 pub use bit_rwr::RewriteGen;
 pub use driver::{
     Ended, Flow, Next, RoundEdit, RoundError, RoundHooks, Rounds, Verdict, area_delta, run_rounds,
