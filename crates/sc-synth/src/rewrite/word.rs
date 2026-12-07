@@ -70,9 +70,6 @@ impl std::fmt::Debug for ExpandCost {
     }
 }
 
-/// The most ops below an expanded op that the splice offers to `kill_unread_among`.
-const KILL_CONE: usize = 64;
-
 /// A chunk of the ops of one module.
 #[derive(Clone, Debug)]
 struct Chunk {
@@ -114,6 +111,12 @@ pub struct ExpandTarget {
     tables: BTreeMap<u32, ModuleTable>,
     replace: BTreeMap<u32, (WModuleId, BTreeMap<ValueId, ValueId>)>,
     kill: BTreeMap<u32, Vec<OpId>>,
+    /// The ops of each module that the splice has offered to `kill_unread_among` in this round
+    /// (sized by the ops visited).
+    offered: BTreeMap<u32, BTreeSet<OpId>>,
+    /// A test-only fault: the walk below an expanded op stops after this many visits and no
+    /// op is remembered as offered.
+    walk_cap: Option<usize>,
     out: ExpandOut,
 }
 
@@ -133,8 +136,15 @@ impl ExpandTarget {
             tables: BTreeMap::new(),
             replace: BTreeMap::new(),
             kill: BTreeMap::new(),
+            offered: BTreeMap::new(),
+            walk_cap: None,
             out: ExpandOut::default(),
         }
+    }
+
+    /// Restore a cap on the walk below an expanded op (the fault `kill_walk_capped`).
+    pub fn cap_kill_walk(&mut self, cap: usize) {
+        self.walk_cap = Some(cap);
     }
 
     /// The ops to expand, cut into chunks by cost. One scan of each module, in parallel across
@@ -342,12 +352,20 @@ impl Target for ExpandTarget {
             // The ops below it (the array, the index or start and the chain that makes it) go
             // when nothing else reads them: only numbered, `const` and `undef` ops are offered,
             // so no port or state op is.
+            //
+            // One set of offered ops serves every splice of the module in the round, so each op
+            // is visited at most once and the walks together cost at most the module once, as
+            // `kill_unread_among` does. The ids hold until `end_round` reorders the module.
+            let offered = self.offered.entry(raw).or_default();
             let mut stack: Vec<ValueId> = self.ir.op_args(d.op);
             let mut seen = 0;
             while let Some(v) = stack.pop() {
                 let op = self.ir.value_op(v);
                 let kind = self.ir.op_kind(op);
-                if seen >= KILL_CONE || !(is_numbered(kind) || kind == OpKind::Undef) {
+                if self.walk_cap.is_some_and(|c| seen >= c)
+                    || !(is_numbered(kind) || kind == OpKind::Undef)
+                    || (self.walk_cap.is_none() && !offered.insert(op))
+                {
                     continue;
                 }
                 seen += 1;
@@ -411,6 +429,7 @@ impl Target for ExpandTarget {
         let fail = |d: Diagnostic| vec![d];
         let replace = std::mem::take(&mut self.replace);
         let mut kill = std::mem::take(&mut self.kill);
+        self.offered.clear();
         let mut grown: BTreeSet<u32> = BTreeSet::new();
         for (raw, (m, map)) in replace {
             self.ir

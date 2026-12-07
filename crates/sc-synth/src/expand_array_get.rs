@@ -86,6 +86,8 @@ pub enum ExpandFault {
     FlipForm,
     /// The two arms of every `mux` of the tree are swapped.
     SwapLeaves,
+    /// The walk below an expanded op that offers ops to be freed stops after 64 visits.
+    KillWalkCapped,
 }
 
 impl ExpandFault {
@@ -96,6 +98,7 @@ impl ExpandFault {
         ExpandFault::DropMark,
         ExpandFault::FlipForm,
         ExpandFault::SwapLeaves,
+        ExpandFault::KillWalkCapped,
     ];
 
     /// The name after `expand_array_get.` in a `MUTATE:` line.
@@ -107,6 +110,7 @@ impl ExpandFault {
             ExpandFault::DropMark => "drop_mark",
             ExpandFault::FlipForm => "flip_form",
             ExpandFault::SwapLeaves => "swap_leaves",
+            ExpandFault::KillWalkCapped => "kill_walk_capped",
         }
     }
 
@@ -740,6 +744,9 @@ impl Pass<WordSubject> for ExpandArrayGet {
             crate::rewrite::ExpandCost::new(|ir, op| u64::from(ir.value_width(ir.op_args(op)[0])));
         let mut target =
             ExpandTarget::new(subject.ir.clone(), self.cfg.chunk, OpKind::ArrayGet, cost);
+        if self.cfg.fault == Some(ExpandFault::KillWalkCapped) {
+            target.cap_kill_walk(64);
+        }
         let generator = RuleGen {
             rule: ExpandGen { cfg: self.cfg },
         };
