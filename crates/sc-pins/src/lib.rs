@@ -15,6 +15,7 @@
 pub mod assign;
 pub mod check;
 pub mod codes;
+pub mod cover;
 pub mod file;
 #[cfg(test)]
 mod fixture;
@@ -28,6 +29,7 @@ pub mod write;
 pub use assign::{Anchor, Assigned, Limit, Method, Outcome, Settings, Want, assign};
 pub use check::{Report, check, check_except};
 pub use codes::CODES;
+pub use cover::{Core, Cover, Covers};
 pub use io::{IoRules, SupplyRole};
 pub use ports::{Bound, Interval, PinAt, PortRules, bind};
 pub use record::{MadeKind, MadePad, PIN_RULES, PinRecord, RingPin, RingRun, record_of};

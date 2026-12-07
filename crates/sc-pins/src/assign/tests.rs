@@ -343,6 +343,47 @@ fn an_edge_interval_and_a_layer_rule_hold_against_the_cost() {
 }
 
 #[test]
+fn a_section_counts_only_the_slots_of_the_region_as_room() {
+    // Sections of 3 left-edge slots: {90, 80, 70}, {60, 50, 40}, {30, 20, 10}. Three ports must
+    // be on the left edge from 30 to 50 and want y = 45. The middle section is cheapest and has
+    // three slots, but only 50 and 40 are in the region: the third port goes to 30.
+    let text = "[[region]]\nports = [\"p0\", \"p1\", \"p2\"]\nedge = \"left\"\nfrom_um = 0.03\nto_um = 0.05\n";
+    let s = Settings {
+        method: Method::Assign,
+        section_slots: 3,
+    };
+    let wants = [at("p0", 0, 45), at("p1", 0, 45), at("p2", 0, 45)];
+    let v = run_with(text, &[], &wants, &s).unwrap().1;
+    let mut ys: Vec<i32> = v.iter().map(|p| p.1.y).collect();
+    ys.sort_unstable();
+    assert!(v.iter().all(|p| p.1.x == 0), "{v:?}");
+    assert_eq!(ys, [30, 40, 50]);
+}
+
+#[test]
+fn a_port_with_a_region_moves_a_free_port_to_another_section() {
+    // p0, p1 and p2 have no rule and fill the middle section {60, 50, 40}; p3 may only take 40.
+    // The section step moves one of them to the next section of the same cost, {90, 80, 70}, so
+    // every port gets a slot.
+    let text = "[[region]]\nports = [\"p3\"]\nedge = \"left\"\nfrom_um = 0.035\nto_um = 0.045\n";
+    let s = Settings {
+        method: Method::Assign,
+        section_slots: 3,
+    };
+    let wants = [
+        at("p0", 0, 50),
+        at("p1", 0, 50),
+        at("p2", 0, 50),
+        at("p3", 0, 50),
+    ];
+    let v = run_with(text, &[], &wants, &s).unwrap().1;
+    assert_eq!(point_of(&v, "p3"), pt(0, 40));
+    let mut ys: Vec<i32> = v.iter().map(|p| p.1.y).collect();
+    ys.sort_unstable();
+    assert_eq!(ys, [40, 50, 60, 70]);
+}
+
+#[test]
 fn a_move_limit_keeps_a_pin_near_where_it_was() {
     // p0 wants the top right; with a limit of 20 from (0, 30) it stays within 20 of it.
     let limited = Want {

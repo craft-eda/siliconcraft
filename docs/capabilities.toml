@@ -947,7 +947,7 @@ need = "Pin assignment from net connectivity"
 reference = "ppl (HPWL driven)"
 status = "done"
 issues = [213]
-note = "`floorplan.place_pins` assigns each port to its cheapest slot by HPWL, with groups and mirrored pairs as units and fixed pins kept; no timing weights."
+note = "`floorplan.place_pins` assigns each port to its cheapest slot by HPWL, with groups and mirrored pairs as units, edge intervals and layer rules held in every section and fixed pins kept; slots behind placed macros on the layers they occupy take no pin; no timing weights."
 
 [[capability]]
 guide = "placement/global-placement#the-placement-model"

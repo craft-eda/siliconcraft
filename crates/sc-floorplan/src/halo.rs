@@ -102,6 +102,92 @@ pub fn macro_halos(snap: &Snapshot, halo_um: f64) -> Result<HaloPlan, Diagnostic
     Ok(plan)
 }
 
+/// The covers of the placed macros (block instances) for the pin slots
+/// ([`sc_pins::Covers`]) of the pin boundary `boundary`: each macro's outline grown by its halo
+/// (the smallest hard placement blockage that holds the outline, or the outline without one),
+/// with the layers of its obstruction and pin shapes, against the core (the box of the rows)
+/// with the narrowest site width and the lowest site height of the rows. The macros are few;
+/// the work is the instances and blockages of the design once.
+#[must_use]
+pub fn pin_covers(d: &sc_db::Design, libs: &sc_db::LibSet, boundary: Rect) -> sc_pins::Covers {
+    let rows = crate::pdn::build::rows(d, libs);
+    let core = rows
+        .iter()
+        .map(|r| r.0)
+        .reduce(|a, b| a.union(&b))
+        .and_then(|rect| {
+            let sites = libs.sites();
+            let w = rows
+                .iter()
+                .filter_map(|r| sites.get(r.2))
+                .map(|s| i64::from(s.size.x))
+                .min()?;
+            let h = rows
+                .iter()
+                .filter_map(|r| sites.get(r.2))
+                .map(|s| i64::from(s.size.y))
+                .min()?;
+            Some(sc_pins::Core {
+                rect,
+                site_width: w,
+                site_height: h,
+            })
+        });
+    let halos: Vec<Rect> = (0..d.blockages.len())
+        .filter(|&b| {
+            *d.blockages.alive.get(b) && *d.blockages.kind.get(b) == BlockageKind::Placement
+        })
+        .map(|b| *d.blockages.rect.get(b))
+        .collect();
+    let holds = |o: &Rect, i: &Rect| {
+        o.lo.x <= i.lo.x && o.lo.y <= i.lo.y && o.hi.x >= i.hi.x && o.hi.y >= i.hi.y
+    };
+    let t = &d.insts;
+    let mut covers = Vec::new();
+    for i in 0..t.len() {
+        if !*t.alive.get(i) || *t.status.get(i) == PlaceStatus::Unplaced {
+            continue;
+        }
+        let MasterRef::LibCell(c) = *t.master.get(i) else {
+            continue;
+        };
+        let m = libs.master(c);
+        if m.class != MasterClass::Block {
+            continue;
+        }
+        let at = Point {
+            x: *t.x.get(i),
+            y: *t.y.get(i),
+        };
+        let body = Rect {
+            lo: Point { x: 0, y: 0 },
+            hi: m.size,
+        };
+        let Some(outline) = place_rect(body, m.size, *t.orient.get(i), at) else {
+            continue;
+        };
+        let rect = halos
+            .iter()
+            .filter(|h| holds(h, &outline))
+            .min_by_key(|h| (h.area(), h.lo.x, h.lo.y, h.hi.x, h.hi.y))
+            .copied()
+            .unwrap_or(outline);
+        let mut layers: Vec<_> = m
+            .obstructions
+            .iter()
+            .chain(m.pins.iter().flat_map(|p| &p.shapes))
+            .map(|s| s.layer)
+            .collect();
+        layers.sort_unstable();
+        layers.dedup();
+        covers.push(sc_pins::Cover {
+            rect,
+            layers: (!layers.is_empty()).then_some(layers),
+        });
+    }
+    sc_pins::Covers::new(boundary, core, &covers)
+}
+
 /// The halo of a macro of size `size` placed at `at` in `orient`: its outline grown by `h` DBU
 /// on every side, clipped to `die`.
 fn halo_rect(

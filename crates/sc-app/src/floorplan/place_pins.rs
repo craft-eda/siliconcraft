@@ -123,7 +123,7 @@ impl Command<Ctx> for PlacePinsCmd {
             &[],
         )
         .with_description(
-            "Places one pin on a free slot for every port of the top module without a fixed pin, by the current placement of the cells, and removes the pins that are not fixed. The slots are those of the stored pin geometry (`floorplan.init`): tracks of the pin layers on the edges of the pin boundary, at the minimum spacing and outside the corner keep-out, without the excluded intervals and the slots near fixed pins. The cost of a slot for a port is the half-perimeter of the box of its anchor and the slot: with `anchor = \"net\"` the HPWL of the port's net with the pin in that slot.\n\n\
+            "Places one pin on a free slot for every port of the top module without a fixed pin, by the current placement of the cells, and removes the pins that are not fixed. The slots are those of the stored pin geometry (`floorplan.init`): tracks of the pin layers on the edges of the pin boundary, at the minimum spacing and outside the corner keep-out, without the excluded intervals, the slots near fixed pins and the slots behind macros. A slot is behind a macro when a placed macro, grown by its halo, spans its position along the edge with less than one site between it and the core edge, and has obstruction or pin shapes on the slot's layer (note `PIN0074` with the count per edge); too few slots left in front of the macros is `PIN0075`. The cost of a slot for a port is the half-perimeter of the box of its anchor and the slot: with `anchor = \"net\"` the HPWL of the port's net with the pin in that slot.\n\n\
             Groups are placed first (a run of consecutive free slots on one edge, ordered groups in list order), then mirrored pairs (two slots across the boundary from each other), then the other ports by `method`: `assign` cuts the free slots of each edge into sections of at most `section_slots`, sends each port in port order to the section with the lowest cost at its middle that has room, and solves each section exactly by the Hungarian method, the sections in parallel; `nearest` gives each port in port order its cheapest free slot. Edge intervals and layer rules hold, and `max_move_um` keeps a pin near the pin it replaces. The order of a flow is place, place the pins, place again; a second run with `max_move_um` refines.\n\n\
             `anchor` is `net`, `centroid` (the mean point of the other pins of the net), `crossing` (where the line from the boundary centre through that point meets the boundary) or `registers` (the box of the registers the net reaches through combinational cells; a port that reaches none takes the box of its net, note `PIN0041`). A port whose net has no other placed pin takes the boundary centre (note `PIN0040`). A setting not given takes its default (note `PIN0037`); a value out of range is `PIN0039`. Too few free slots is `PIN0004`, a group, pair or port without a slot it may use `PIN0038`. A design without pin geometry is `PIN0015`. A port whose net reaches the outer pin of a signal pad (a pad port; its terminal is on its pad) gets no pin and keeps the pins it has; the step finds them from the netlist alone, so a pad cell with no outer pin that can be named is `FLP0082` and a pad with two ports or a port with two pads `FLP0083`. A failed run changes nothing.",
         )
@@ -159,7 +159,7 @@ params = { method = "assign", anchor = "net", section_slots = 200 }
             ),
         )]})
         .with_see_also(&["floorplan.init", "floorplan.pin_rules", "floorplan.pin_check", "place.global"])
-        .with_diagnostics(&["FLP0009", "FLP0010", "PIN0004", "PIN0007", "PIN0009", "PIN0013", "PIN0015", "PIN0021", "PIN0037", "PIN0038", "PIN0039", "PIN0040", "PIN0041", "FLP0082", "FLP0083", "PLC0001", "PLC0003"])
+        .with_diagnostics(&["FLP0009", "FLP0010", "PIN0004", "PIN0007", "PIN0009", "PIN0013", "PIN0015", "PIN0021", "PIN0037", "PIN0038", "PIN0074", "PIN0075", "PIN0039", "PIN0040", "PIN0041", "FLP0082", "FLP0083", "PLC0001", "PLC0003"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed],
@@ -327,7 +327,47 @@ params = { method = "assign", anchor = "net", section_slots = 200 }
             })
             .collect();
         let grid = geo.grid(boundary);
-        let free = bound.free_slots(&grid, &geo, &fixed);
+        // The slots behind macros take no pin.
+        let covers = sc_floorplan::halo::pin_covers(d, libs, boundary);
+        let mut behind = [0usize; 4];
+        let free: Vec<u64> = bound
+            .free_slots(&grid, &geo, &fixed)
+            .into_iter()
+            .filter(|&i| {
+                let Some(slot) = grid.get(i) else {
+                    return false;
+                };
+                let closed = covers.blocks(&slot);
+                if closed {
+                    behind[slot.edge as usize] += 1;
+                }
+                !closed
+            })
+            .collect();
+        let behind_all: usize = behind.iter().sum();
+        if behind_all > 0 {
+            notes.push(Diagnostic::new(
+                codes::BEHIND_MACROS,
+                format!(
+                    "{behind_all} free slots lie behind macros and take no pin (bottom {}, right {}, top {}, left {})",
+                    behind[0], behind[1], behind[2], behind[3]
+                ),
+            ));
+            if wants.len() > free.len() {
+                return Err(Diagnostic::new(
+                    codes::MACROS_SHORT,
+                    format!(
+                        "{} ports to place and {} free slots in front of the macros; {behind_all} free slots lie behind macros (bottom {}, right {}, top {}, left {}); move the macros off the edges or leave a row of cells between them and the core edge, add a pin layer that routes over the macros, or widen the boundary",
+                        wants.len(),
+                        free.len(),
+                        behind[0],
+                        behind[1],
+                        behind[2],
+                        behind[3]
+                    ),
+                ));
+            }
+        }
         let settings = Settings {
             method: match p.method {
                 MethodParam::Assign => Method::Assign,
@@ -337,7 +377,16 @@ params = { method = "assign", anchor = "net", section_slots = 200 }
         };
         let out = sc_pins::assign(
             &geo, &grid, &bound, &names, &fixed, &free, &wants, &settings,
-        )?;
+        )
+        .map_err(|mut e| {
+            if behind_all > 0 && *e.code() == codes::NO_SLOT {
+                let _ = write!(
+                    e.message,
+                    "; {behind_all} free slots lie behind macros and are not counted"
+                );
+            }
+            e
+        })?;
         let cost2: i64 = out.pins.iter().map(|a| a.cost).sum();
         drop(snap);
         let mut tx = ctx.db.begin();

@@ -152,6 +152,11 @@ pub const IO_PAD_CELL_MARKED: Code = Code::error("PIN0072");
 /// An `io_pad_cell` gives a pin the opposite supply use of its LEF.
 pub const IO_PAD_CELL_USE: Code = Code::error("PIN0073");
 
+/// Slots of the pin boundary lie behind macros and take no pin.
+pub const BEHIND_MACROS: Code = Code::note("PIN0074");
+/// The slots left in front of the macros are fewer than the ports to place.
+pub const MACROS_SHORT: Code = Code::error("PIN0075");
+
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -500,6 +505,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The entry of an `io_pad_cell` fills only what the library leaves open. A pin whose LEF `USE` is ground cannot be in `power_pins`, and one whose `USE` is power cannot be in `ground_pins`; a pin with no supply use takes the use of the entry. The message names the entry, the key, the pin and its LEF use. Severity: error.",
     },
     CodeInfo {
+        code: BEHIND_MACROS,
+        summary: "slots of the pin boundary lie behind macros and take no pin",
+        explanation: "`floorplan.place_pins` takes no slot whose way into the core a placed macro closes on the slot's layer: the macro, grown by its halo, spans the slot's position along the edge, and less than one site lies between it and the core edge on that side, so no cell fits between the macro and the pin. A layer on which the macro has no obstruction or pin shape routes over it, and its slots stay. The message gives the count of such slots per edge. Severity: note.",
+    },
+    CodeInfo {
+        code: MACROS_SHORT,
+        summary: "the slots left in front of the macros are fewer than the ports to place",
+        explanation: "`floorplan.place_pins` takes no slot behind a macro (see `PIN0074`). Without those slots the free slots of the boundary are fewer than the ports to place. The message gives the ports, the free slots in front of the macros and the slots behind them per edge. Move the macros off the edges (or leave a row of cells between them and the core edge), add a pin layer that routes over the macros, or widen the boundary. Severity: error.",
+    },
+    CodeInfo {
         code: IO_SNAPPED,
         summary: "absolute pad positions took the nearest step of the grid",
         explanation: "The `io` table has `snap = \"nearest\"`, and some `at_um` of an `io_pad` or `io_supply` is not a step of the position grid of its guide (counted from the inner edge of its start corner). Each takes the nearest step; a position half way between two steps takes the step with the higher coordinate of the die, as the reference rounds its `-location`. The stored rules hold the steps. The tie rule is that of the reference only where the length of the guide between its corners is a multiple of the grid (the reference counts in the coordinates of the die, ours count from the far end on the top and left guides). The message counts the positions and names the first. Without `snap` the same position is `PIN0060`. Severity: note.",
@@ -539,6 +554,7 @@ mod tests {
                 IO_GRID_FILLER,
                 IO_SNAPPED,
                 IO_CORNER_UNDECIDED,
+                BEHIND_MACROS,
             ]
             .contains(&c.code)
             {
@@ -550,6 +566,6 @@ mod tests {
             };
             assert!(c.explanation.ends_with(want), "{}", c.code.as_str());
         }
-        assert_eq!(CODES.len(), 72);
+        assert_eq!(CODES.len(), 74);
     }
 }

@@ -19,7 +19,11 @@
 //! 3. The other ports, by [`Method`]:
 //!    - [`Method::Assign`]: the free slots of each edge are cut into sections of at most
 //!      `section_slots` consecutive slots; each port, in port order, goes to the section with
-//!      the lowest cost that still has room (the greedy section step of the reference); then
+//!      the lowest cost that still has room for it (the greedy section step of the reference):
+//!      room is a matching of the section's ports to slots that each may use, grown by an
+//!      augmenting path (Kuhn 1955), so the slots outside a port's region or layers are no room
+//!      for it; when no section has room, an augmenting path over all sections moves ports
+//!      between sections, so the step fails only when no assignment exists; then
 //!      each section solves the assignment of its ports to its slots exactly, by the Hungarian
 //!      method (Kuhn 1955, Munkres 1957; `pathfinding::kuhn_munkres_min`). The sections are
 //!      independent and run in parallel. The point of the sections is the cost: `O(n^3)` per
@@ -37,7 +41,8 @@
 //!
 //! Serial parts: the groups and pairs are placed one after the other (each search over the
 //! slots is parallel); the section step is in port order over the sections of each port (ports
-//! times sections, with the costs computed in parallel before it); the nearest method is in port
+//! times sections, with the costs computed in parallel before it; an augmenting path inside a
+//! section costs that section, one over all sections only when no section has room); the nearest method is in port
 //! order with a search of `O(log slots)` per port. Every result is a function of the input
 //! alone, at any thread count.
 
@@ -601,21 +606,7 @@ fn place_sections(work: &mut Work<'_>, singles: &[usize], per: usize) -> Result<
             })
         })
         .collect();
-    // The greedy section step, in port order.
-    let mut room: Vec<usize> = sections.iter().map(Vec::len).collect();
-    let mut members: Vec<Vec<usize>> = vec![Vec::new(); sections.len()];
-    for (i, &p) in singles.iter().enumerate() {
-        let mut order: Vec<usize> = (0..sections.len()).collect();
-        order.sort_by_key(|&s| (costs[i][s], s));
-        let pick = order
-            .into_iter()
-            .find(|&s| room[s] > 0 && usable[i].as_ref().is_none_or(|u| u[s]));
-        let Some(s) = pick else {
-            return Err(no_free(w, p));
-        };
-        room[s] -= 1;
-        members[s].push(p);
-    }
+    let members = section_step(w, singles, &sections, &costs, &usable)?;
     // The exact assignment of each section, in parallel.
     let solved: Vec<Result<Vec<(usize, usize)>, Diagnostic>> = sections
         .par_iter()
@@ -650,6 +641,110 @@ fn place_sections(work: &mut Work<'_>, singles: &[usize], per: usize) -> Result<
         }
     }
     Ok(count)
+}
+
+/// The greedy section step, in port order: the ports of each section, given the cost of each
+/// single in each section (`costs`) and, for the ports with rules, whether a section has a slot
+/// they may use (`usable`). A port joins a section only when the ports of the section still
+/// have distinct slots there that they may use: a matching of the ports to the slots (`owner`,
+/// `slot_of`) is kept and grown by an augmenting path (Kuhn 1955) inside the section. When no
+/// section takes a port that way, an augmenting path over all sections may move ports of other
+/// sections, so the step fails only when no slot assignment exists.
+fn section_step(
+    w: &Work<'_>,
+    singles: &[usize],
+    sections: &[Vec<usize>],
+    costs: &[Vec<i64>],
+    usable: &[Option<Vec<bool>>],
+) -> Result<Vec<Vec<usize>>, Diagnostic> {
+    let mut section_of = vec![usize::MAX; w.slots.len()];
+    for (s, slots) in sections.iter().enumerate() {
+        for &k in slots {
+            section_of[k] = s;
+        }
+    }
+    let mut room: Vec<usize> = sections.iter().map(Vec::len).collect();
+    let mut owner: Vec<Option<usize>> = vec![None; w.slots.len()];
+    let mut slot_of: Vec<Option<usize>> = vec![None; w.wants.len()];
+    let mut row_of: Vec<Option<usize>> = vec![None; w.wants.len()];
+    for (i, &p) in singles.iter().enumerate() {
+        row_of[p] = Some(i);
+    }
+    for (i, &p) in singles.iter().enumerate() {
+        let mut order: Vec<usize> = (0..sections.len()).collect();
+        order.sort_by_key(|&s| (costs[i][s], s));
+        let mut took = order
+            .into_iter()
+            .filter(|&s| room[s] > 0 && usable[i].as_ref().is_none_or(|u| u[s]))
+            .find_map(|s| augment(w, p, |_| sections[s].clone(), &mut owner, &mut slot_of));
+        if took.is_none() {
+            // Each port on the path looks at the sections in the order of its own cost.
+            let by_cost = |q: usize| -> Vec<usize> {
+                let Some(r) = row_of[q] else {
+                    return Vec::new();
+                };
+                let mut order: Vec<usize> = (0..sections.len()).collect();
+                order.sort_by_key(|&s| (costs[r][s], s));
+                order
+                    .into_iter()
+                    .flat_map(|s| sections[s].iter().copied())
+                    .collect()
+            };
+            took = augment(w, p, by_cost, &mut owner, &mut slot_of);
+        }
+        let Some(k) = took else {
+            return Err(no_free(w, p));
+        };
+        room[section_of[k]] -= 1;
+    }
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); sections.len()];
+    for &p in singles {
+        if let Some(k) = slot_of[p] {
+            members[section_of[k]].push(p);
+        }
+    }
+    Ok(members)
+}
+
+/// Grows the matching of wants to free slots (`owner` of each slot, `slot_of` each want) by
+/// want `p` along an augmenting path (breadth first; each want looks at the slots of
+/// `candidates(want)` in that order, so the path is a function of the input). Returns the slot
+/// that was free and is taken now, or `None` when no path exists; the matching then stays as it
+/// was. Each want on the path moves to another slot it may use.
+fn augment(
+    w: &Work<'_>,
+    p: usize,
+    candidates: impl Fn(usize) -> Vec<usize>,
+    owner: &mut [Option<usize>],
+    slot_of: &mut [Option<usize>],
+) -> Option<usize> {
+    // The want each reached slot was reached from.
+    let mut from: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+    let mut queue = std::collections::VecDeque::from([p]);
+    while let Some(q) = queue.pop_front() {
+        for k in candidates(q) {
+            if from.contains_key(&k) || !w.allows(q, k) {
+                continue;
+            }
+            from.insert(k, q);
+            let Some(o) = owner[k] else {
+                // Flip the path back to `p`.
+                let mut at = k;
+                loop {
+                    let q = from[&at];
+                    let before = slot_of[q];
+                    owner[at] = Some(q);
+                    slot_of[q] = Some(at);
+                    match before {
+                        Some(b) if q != p => at = b,
+                        _ => return Some(k),
+                    }
+                }
+            };
+            queue.push_back(o);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
