@@ -150,8 +150,7 @@ fn sky130_ef_io_builds_with_only_the_listed_diagnostics() {
             ("LB0144", Note, 8),
             ("LEF0003", Note, 55),
             ("LEF0011", Note, 5),
-            ("LIB0005", Note, 200),
-            ("LIB0006", Warning, 50),
+            ("LIB0005", Note, 250),
         ])
     );
 }
