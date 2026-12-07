@@ -217,9 +217,8 @@ impl Default for Registry {
 /// `sc_opt::HierState`) come from values that do not cross steps and are not in the list. The
 /// identity check of `bench corpus identity` and the test of a resumed flow leave these metrics
 /// out, and no summary metric of a command may start with one (`APP0056`).
-pub const CROSS_STEP_METRIC_PREFIXES: [&str; 6] = [
+pub const CROSS_STEP_METRIC_PREFIXES: [&str; 5] = [
     "analysis.",
-    "opt.buffer.repair.timer.",
     "opt.repair_timing.timer.",
     "opt.repair_timing.sync.",
     "optimize.timer.",
@@ -1349,7 +1348,6 @@ mod tests {
         assert!(with(vec![ok]).is_ok());
         for name in [
             "analysis.timing.work",
-            "opt.buffer.repair.timer.rebuilds",
             "opt.repair_timing.timer.built",
             "opt.repair_timing.sync.rows",
         ] {

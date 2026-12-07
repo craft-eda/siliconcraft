@@ -3,11 +3,13 @@
 //! The pass `buffer_trial` runs the trial placement itself, times the design on it, reads the nets at
 //! `timing.hfn.threshold` terminals, builds a tree for each in parallel (`crate::build_net`)
 //! and commits all trees in one transaction, in net ID order, after the independent
-//! self-check. The design rules that are left are then repaired in rounds (`repair.rs`).
-//! Nothing is committed on any error.
+//! self-check. The design rules that are left are then repaired by the pass `repair_design` on the
+//! trial placement (`crate::RepairDesign` with `overlay`: the same pass as the phase `design_rules`
+//! of `optimize`, which reads the overlay in place of the committed placement and puts its new
+//! buffers on it). Nothing is committed on any error.
 //!
 //! Memory: the timer and the estimator of the command (`drc_view::Timers`, built once and synced
-//! by the repair rounds), the hierarchy index of the command (built once, patched by each
+//! by the trees), the hierarchy index of the command (built once, patched by each
 //! commit), the trial placement, the segments of the selected nets, and per thread the arrays of the net it works on (see
 //! `crate::run`). The plans of all nets are held until the commit.
 
@@ -18,7 +20,9 @@ use crate::codes::{
     BUFFERED, LOGICAL, MODE_DRC, SKIP_CLOCK, SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED, SKIP_IDEAL,
     SKIP_MULTI, SKIP_SHAPE, SKIP_TRISTATE, TRIAL_DEF_LOGICAL,
 };
-use crate::{Hier, HierDelta, Names, OptBufferKnobs, OptKnobs, build_net, usable_buffers};
+use crate::{
+    Hier, HierDelta, HierState, Names, OptBufferKnobs, OptKnobs, build_net, usable_buffers,
+};
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs as _;
 use sc_buffer::BuildKnobs;
@@ -32,11 +36,12 @@ use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::buffer_rows::{Rows, Stop};
 use super::drc_view::{DrcCounts, Ready};
 use super::remove::{Commit, RemovalOut, inserted, remove_trees};
-use super::repair::{Drv, RepairIn, RepairOut, RepairState, apply_placed, no_tree_why, repair};
 use super::source::{NetJob, Skip, Source};
 use super::trial_def;
+use crate::engine::drv::{Counts, DrvOutcome, RepairDesign};
 use sc_db::PlacementOverlay;
 
 /// The writer of the trial placement file of `def_out`: the database, the overlay and the path;
@@ -47,7 +52,6 @@ pub type TrialDefWriter<'a> =
 
 /// The trial placement file: its path and the writer.
 pub type DefOut<'a> = Option<(&'a str, TrialDefWriter<'a>)>;
-use crate::HierState;
 use crate::buffers::buffer_list;
 use crate::trial::trial_placement;
 use sc_kernel::fail_in;
@@ -55,6 +59,67 @@ use sc_synth::stats::{NetlistStats, netlist_stats};
 use sc_timing::drc::DrcNets;
 use sc_timing::stage::StageWire;
 use sc_timing::{Rules, Timing, TimingKey};
+
+/// The state of the command over its steps.
+struct TreeState {
+    /// The trial placement with the buffers placed, `None` for logical.
+    overlay: Option<PlacementOverlay>,
+    /// The estimator and the timer of the trees.
+    timers: sc_kernel::Lease<Timing>,
+    /// Whether new buffers are committed `Placed` at their places in the transaction that
+    /// makes them, instead of placed on the trial overlay after it.
+    place: bool,
+    /// The hierarchy index of the command.
+    hier: sc_kernel::Lease<HierState>,
+    /// The rows of the loop (`buffer.iter`).
+    rows: Rows,
+}
+
+/// `crate::apply` with every new buffer marked as inserted by a repair step and, with `place`,
+/// committed `Placed` at its place in the same transaction (a `Place` operation, which
+/// `crate::verify` allows). With `centre` the place of a tree is where the middle of the cell
+/// goes, so the lower-left corner is put half the cell size below and left of it. The caller
+/// drops the transaction on `Err`.
+#[allow(clippy::too_many_arguments, reason = "the edit and its marks")]
+pub fn apply_placed(
+    txn: &mut sc_db::Txn<'_>,
+    libs: &LibSet,
+    names: &mut Names,
+    plans: &[crate::BufferPlan],
+    resizes: &[crate::ResizePlan],
+    place: bool,
+    centre: bool,
+    marks: &sc_db::dont_touch::DontTouch,
+) -> Result<crate::Applied, Diagnostic> {
+    let applied = crate::apply(
+        txn,
+        libs,
+        names,
+        plans,
+        resizes,
+        if armed(LogicalFault::BuffersUnmarked) {
+            sc_db::InstOrigin::Netlist
+        } else {
+            sc_db::InstOrigin::Repair
+        },
+        marks,
+    )?;
+    if place {
+        for &(inst, at) in &applied.buffers {
+            let mut at = at;
+            if centre
+                && !armed(TreesFault::CornerPlaced)
+                && let sc_db::MasterRef::LibCell(c) = *txn.design().insts.master.get(inst.raw())
+            {
+                let size = libs.master(c).size;
+                at.x -= size.x / 2;
+                at.y -= size.y / 2;
+            }
+            txn.place(inst, at, Orient::N, sc_db::PlaceStatus::Placed)?;
+        }
+    }
+    Ok(applied)
+}
 
 /// The nets that were left out, by reason.
 #[derive(Debug, Default, Serialize, JsonSchema)]
@@ -75,6 +140,33 @@ pub struct Skipped {
     pub guarded: u64,
     /// Nets with no driver, a bidirectional terminal or outside the hierarchy (`OPT0028`).
     pub shape: u64,
+}
+
+/// What the repair of the design rules did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RepairOut {
+    /// Why the repair stopped.
+    pub stop: Stop,
+    /// The violations before the repair.
+    pub start: DrcCounts,
+    /// The violations after the repair.
+    pub left: DrcCounts,
+    /// The drivers that went to another cell.
+    pub upsized: u64,
+    /// The nets that got an edit.
+    pub nets: u64,
+    /// The buffers inserted.
+    pub buffers: u64,
+    /// The cell area the repair added, in um^2 (negative when the cells got smaller).
+    pub area_um2: f64,
+}
+
+fn counts_of(c: Counts) -> DrcCounts {
+    DrcCounts {
+        transition: c.slew,
+        capacitance: c.cap,
+        fanout: c.fanout,
+    }
 }
 
 /// The output of the stage `buffer`.
@@ -108,7 +200,7 @@ pub struct BufferOut {
     pub drc_trees: Option<DrcCounts>,
     /// The violations on the end placement, after the repair.
     pub drc_after: Option<DrcCounts>,
-    /// The repair of the violations.
+    /// The repair of the violations by the pass `repair_design`.
     pub repair: Option<RepairOut>,
     /// The inserted buffer trees taken out first because a net of theirs violates a design
     /// rule, `null` when the design has no inserted buffer.
@@ -276,6 +368,12 @@ pub fn undo_commits(ctx: &mut Cx<'_>, commits: u32, mut e: Diagnostic) -> Diagno
     e
 }
 
+/// Takes back the commits of the command since the journal had `start_len` entries.
+fn undo_since(ctx: &mut Cx<'_>, start_len: usize, e: Diagnostic) -> Diagnostic {
+    let n = ctx.db.history().len().saturating_sub(start_len);
+    undo_commits(ctx, u32::try_from(n).unwrap_or(u32::MAX), e)
+}
+
 /// The command; `per_round` is the reference path of [`run_timer_per_round`], `def_out` the
 /// trial placement file. `committed` runs on the committed placement instead of a trial, new
 /// cells placed where the trees put them.
@@ -301,6 +399,22 @@ pub fn run(
     )
 }
 
+/// The pass `repair_design` on the trial placement `overlay` (`None`: the committed one), with its
+/// own timer from the analyses of `ctx.env`: no strip bound, since every net of the design gets its
+/// Steiner tree there, so the timer of the trees is not reused.
+fn repair_pass(
+    ctx: &mut Cx<'_>,
+    overlay: Option<sc_db::PlacementOverlay>,
+) -> Result<(DrvOutcome, Option<sc_db::PlacementOverlay>), Diagnostic> {
+    use sc_pass::Pass as _;
+    let mut pass = RepairDesign::from_knobs(ctx.db, &ctx.env.knobs, false)?;
+    pass.label = "opt.buffer";
+    pass.overlay = overlay;
+    let env = &mut *ctx.env;
+    sc_synth::with_subject(ctx.db, |s| pass.run(s, env))?;
+    Ok((std::mem::take(&mut pass.out), pass.overlay.take()))
+}
+
 /// The command on the analyses of the session: the timer and the hierarchy index of the command
 /// are leased from them, and what a failed command leaves out is dropped.
 fn run_inner(
@@ -324,6 +438,7 @@ fn run_body(
     def_out: DefOut<'_>,
     ex: &mut Extra<'_>,
 ) -> Result<BufferOut, Diagnostic> {
+    let start_len = ctx.db.history().len();
     let ok = OptKnobs::from_values(&ctx.env.knobs)?;
     let bk = OptBufferKnobs::from_values(&ctx.env.knobs)?;
     let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
@@ -452,9 +567,15 @@ fn run_body(
         v
     });
     // The cell area before the first edit, for the rows.
-    let rows = if ex.repair {
-        let rounds = u32::try_from(bk.rounds).unwrap_or(u32::MAX);
-        super::buffer_rows::Rows::new(rounds, crate::area::design_area(&snap)?, !drc_mode)
+    let repair = ex.repair && !logical;
+    if ex.repair && logical {
+        ctx.env.emit(Diagnostic::new(
+            crate::codes::LOGICAL_NO_REPAIR,
+            "the topology is logical: the design has no placement, so the design rules are not repaired",
+        ));
+    }
+    let rows = if repair {
+        super::buffer_rows::Rows::new(crate::area::design_area(&snap)?, !drc_mode)
     } else {
         super::buffer_rows::Rows::default()
     };
@@ -474,16 +595,9 @@ fn run_body(
         },
     )?;
     let hier_state = an.lease::<HierState>(ctx.db, ctx.env, (), per_round)?;
-    let mut st = RepairState {
+    let mut st = TreeState {
         overlay: ov,
         timers,
-        buffered: BTreeSet::new(),
-        noted: BTreeSet::new(),
-        tree_why: BTreeMap::new(),
-        created: BTreeSet::new(),
-        changed: BTreeSet::new(),
-        port_buffered: BTreeSet::new(),
-        commits: 0,
         place: committed,
         hier: hier_state,
         rows,
@@ -508,23 +622,19 @@ fn run_body(
         },
     };
     // The inserted trees that violate a design rule go before any tree is built again.
-    let mut commits = 0_u32;
     let marked = inserted(&snap)?;
-    let mut violating = BTreeSet::new();
     if !marked.is_empty() {
-        let (rm, did, viol, first) = stale(ctx, &snap, &hier0, &marked, &cfg, &tin, &mut st)?;
-        commits += u32::from(did.is_some());
+        let (rm, did, first) = stale(ctx, &snap, &hier0, &marked, &cfg, &tin, &mut st)?;
         st.rows
             .before(first.transition + first.capacitance + first.fanout);
         if st.rows.is_on() && did.is_some() {
             // The cells of the trees taken out change the area: one more sum.
             match crate::area::design_area(&ctx.db.snapshot()) {
                 Ok(a) => st.rows.removal(rm.trees, a),
-                Err(e) => return Err(undo_commits(ctx, commits, e)),
+                Err(e) => return Err(undo_since(ctx, start_len, e)),
             }
         }
         out.removal = Some(rm);
-        violating = viol;
         st.hier.commit = did;
     }
     // The one index of the command from here on: patched by the commit of the removal, then by
@@ -533,30 +643,20 @@ fn run_body(
     let snap1 = ctx.db.snapshot();
     let hier = match st.hier.get(snap1.epoch, &snap1.design, libs) {
         Ok(h) => h,
-        Err(e) => return Err(undo_commits(ctx, commits, e)),
+        Err(e) => return Err(undo_since(ctx, start_len, e)),
     };
-    // The buffers inserted before that stay are buffers of this stage for the repair, but for
-    // those of a tree that could not be taken out and whose net violates: their net has no other
-    // way to a tree.
-    match inserted(&snap1) {
-        Ok(m) => st.created.extend(m.into_iter().filter(|&b| {
-            crate::edit::buffer_nets(&snap1.design, libs, b)
-                .is_none_or(|(_, z)| !violating.contains(&z))
-        })),
-        Err(e) => return Err(undo_commits(ctx, commits, e)),
-    }
     if !drc_mode {
         match trees(ctx, &snap1, &hier, &tin, &mut st, &mut out) {
-            Ok(did) => commits += u32::from(did),
+            Ok(_) => {}
             Err(e) => {
                 st.rows.fail(&ctx.env.live);
-                return Err(undo_commits(ctx, commits, e));
+                return Err(undo_since(ctx, start_len, e));
             }
         }
         st.rows.trees_done(out.buffers, out.buffer_area_um2);
     }
     st.hier.keep(hier, snap1.epoch);
-    if !ex.repair {
+    if !repair {
         if let Some(o) = ex.overlay_out.take() {
             *o = st.overlay.take();
         }
@@ -567,56 +667,80 @@ fn run_body(
         an.give_back(ctx.db, st.hier);
         return Ok(out);
     }
-    // The repair of the violations that are left.
-    let rin = RepairIn {
-        first_notes: drc_mode,
-        rounds: u32::try_from(bk.rounds).unwrap_or(u32::MAX),
-        fanout_fallback: fallback,
-        margin: cfg.margin,
-        ids: &ids,
-        dont_use: &dont_use,
-        logical,
-        bknobs: tin.knobs(None, false),
-        dp_step_um: bk.dp_step_um,
-    };
+    // The repair of the violations that are left: the pass `repair_design` on the trial
+    // placement. It leases its own timer, so the leases of the trees go back first and the
+    // analyses go into the environment while it runs.
+    let area_before = crate::area::design_area(&ctx.db.snapshot());
+    let mut rows = std::mem::take(&mut st.rows);
+    st.hier
+        .emit_blocked(ctx.env, tin.label, &ctx.db.snapshot().design);
+    let overlay = st.overlay.take();
+    an.give_back(ctx.db, st.timers);
+    an.give_back(ctx.db, st.hier);
+    ctx.env.analyses = std::mem::take(an);
+    let ran = area_before.and_then(|a| repair_pass(ctx, overlay).map(|r| (a, r)));
+    *an = std::mem::take(&mut ctx.env.analyses);
     // A failed run leaves the design as it was: the commits of this command are taken back.
-    let rep = match repair(ctx, &rin, &mut st) {
+    let (area0, (o, ov)) = match ran {
         Ok(r) => r,
         Err(e) => {
-            st.rows.fail(&ctx.env.live);
-            return Err(undo_commits(ctx, commits + st.commits, e));
+            rows.fail(&ctx.env.live);
+            return Err(undo_since(ctx, start_len, e));
         }
     };
-    let mut rows = std::mem::take(&mut st.rows);
-    let end_drc = rep.left;
-    let end = ctx.db.snapshot();
-    st.hier.emit_blocked(ctx.env, tin.label, &end.design);
+    let area1 = match crate::area::design_area(&ctx.db.snapshot()) {
+        Ok(a) => a,
+        Err(e) => {
+            rows.fail(&ctx.env.live);
+            return Err(undo_since(ctx, start_len, e));
+        }
+    };
+    let (start_drc, end_drc) = (counts_of(o.start), counts_of(o.end));
+    let total = |c: DrcCounts| c.transition + c.capacitance + c.fanout;
+    let rep = RepairOut {
+        stop: if total(end_drc) == 0 {
+            Stop::Clean
+        } else {
+            Stop::NoMove
+        },
+        start: start_drc,
+        left: end_drc,
+        upsized: o.resizes,
+        nets: o.nets,
+        buffers: o.buffers,
+        area_um2: area1 - area0,
+    };
+    if !rows.started() {
+        // `drc` mode: no tree phase, so the first check is the start.
+        rows.start(&ctx.env.live, total(start_drc));
+    }
+    if rows.waits() {
+        // The step of the trees gets the violations the repair started from.
+        rows.settle(&ctx.env.live, total(start_drc), &BTreeSet::new());
+    }
+    if o.buffers + o.resizes > 0 {
+        rows.kept([o.resizes, o.buffers, 0], o.buffers, area1 - area0);
+        rows.settle(&ctx.env.live, total(end_drc), &BTreeSet::new());
+    }
+    if let Some((path, write)) = def_out
+        && let Some(ov) = &ov
+    {
+        match write(ctx.db, ov, path) {
+            Ok(notes) => {
+                for n in notes {
+                    ctx.env.emit(n);
+                }
+            }
+            Err(e) => {
+                rows.fail(&ctx.env.live);
+                return Err(undo_since(ctx, start_len, e));
+            }
+        }
+    }
     if def_out.is_none()
         && let Some(o) = ex.overlay_out.take()
     {
-        *o = st.overlay.take();
-    }
-    // The command needs the timer and the index no more; they go before the flat copy of the
-    // trial placement file is made, so they are not held at once.
-    let st_commits = st.commits;
-    let ov = st.overlay.take();
-    an.give_back(ctx.db, st.timers);
-    an.give_back(ctx.db, st.hier);
-    if let Some((path, write)) = def_out {
-        let commits = commits + st_commits;
-        if let Some(ov) = ov {
-            match write(ctx.db, &ov, path) {
-                Ok(notes) => {
-                    for n in notes {
-                        ctx.env.emit(n);
-                    }
-                }
-                Err(e) => {
-                    rows.fail(&ctx.env.live);
-                    return Err(undo_commits(ctx, commits, e));
-                }
-            }
-        }
+        *o = ov;
     }
     rows.finish(
         &ctx.env.live,
@@ -647,16 +771,8 @@ fn stale(
     marked: &[sc_core::id::InstId],
     cfg: &Rules,
     rule: &TreeIn<'_>,
-    st: &mut RepairState,
-) -> Result<
-    (
-        RemovalOut,
-        Option<Commit>,
-        BTreeSet<sc_core::id::NetId>,
-        DrcCounts,
-    ),
-    Diagnostic,
-> {
+    st: &mut TreeState,
+) -> Result<(RemovalOut, Option<Commit>, DrcCounts), Diagnostic> {
     let committed = sc_db::DesignPlacement::of(ctx.db.id(), snap);
     let at: &dyn sc_db::PlacementView = match &st.overlay {
         Some(o) => o,
@@ -777,7 +893,7 @@ fn stale(
             )?
         }
     };
-    Ok((out, did, viol, first))
+    Ok((out, did, first))
 }
 
 /// The inputs of the trees that stay as they are over the command.
@@ -926,7 +1042,7 @@ fn trees(
     snap: &Snapshot,
     hier: &Hier<'_>,
     t: &TreeIn<'_>,
-    st: &mut RepairState,
+    st: &mut TreeState,
     out: &mut BufferOut,
 ) -> Result<bool, Diagnostic> {
     let design = &snap.design;
@@ -1062,27 +1178,15 @@ fn trees(
     drop(build);
     // Plans in net order, and the notes.
     let mut plans = Vec::new();
-    let mut buffered: Vec<Drv> = Vec::new();
-    let mut with_notes: Vec<Drv> = Vec::new();
     let mut touched: Vec<ModuleId> = Vec::new();
     for (job, b) in jobs.iter().zip(builds) {
         let name = tm.net_name(job.flat);
         out.vg_work += b.vg_work;
         out.vg_candidates += b.vg_candidates;
-        let had_notes = !b.notes.is_empty();
         for n in b.notes {
             ctx.env.emit(n);
         }
-        // A driver that was tried is not asked for another tree by the repair.
-        buffered.extend(Drv::of(job));
-        // Notes of a tree that was built (a punch, a fallback of the builder) do not say why
-        // the net is left; those of a net with no buffer do.
         if b.plan.buffers.is_empty() {
-            if had_notes {
-                with_notes.extend(Drv::of(job));
-            } else if let Some(k) = Drv::of(job) {
-                st.tree_why.insert(k, no_tree_why(b.root_load_ff));
-            }
             continue;
         }
         let mut plan = b.plan;
@@ -1147,18 +1251,12 @@ fn trees(
     }
     drop(commit_phase);
     drop(guard);
-    // The new buffers are placed at their centroids; the buffered drivers are not asked again.
+    // The new buffers are placed at their centroids.
     if let Some(o) = st.overlay.as_mut() {
         for &(inst, at) in &applied.buffers {
             o.place(inst, at, Orient::N);
         }
     }
-    // The repair rounds count the timer's work from here.
-    st.timers.settle_seen();
-    st.created.extend(applied.buffers.iter().map(|b| b.0));
-    st.changed.extend(applied.buffers.iter().map(|b| b.0));
-    st.buffered.extend(buffered);
-    st.noted.extend(with_notes);
     Ok(!plans.is_empty())
 }
 
@@ -1201,23 +1299,10 @@ fn record(ctx: &mut Cx<'_>, o: &BufferOut) {
     count(ctx, "opt.buffer.vg_candidates", o.vg_candidates);
     metric(ctx, "opt.buffer.root_load_ff", o.max_root_load_ff);
     if let Some(r) = &o.repair {
-        count(ctx, "opt.buffer.repair.total.rounds", r.rounds.len() as u64);
         count(ctx, "opt.buffer.repair.total.upsized", r.upsized);
-        count(
-            ctx,
-            "opt.buffer.repair.total.buffered_nets",
-            r.buffered_nets,
-        );
+        count(ctx, "opt.buffer.repair.total.nets", r.nets);
         count(ctx, "opt.buffer.repair.total.buffers", r.buffers);
-        metric(ctx, "opt.buffer.repair.total.area_um2", r.buffer_area_um2);
-        for (cell, n) in &r.by_cell {
-            count(ctx, &format!("opt.buffer.repair.cell.{cell}"), *n);
-        }
-        count(
-            ctx,
-            "opt.buffer.repair.total.gain_overloads",
-            r.gain_overloads,
-        );
+        metric(ctx, "opt.buffer.repair.total.area_um2", r.area_um2);
     }
     for (cell, n) in &o.by_cell {
         count(ctx, &format!("opt.buffer.cell.{cell}"), *n);

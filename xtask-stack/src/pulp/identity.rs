@@ -1142,7 +1142,6 @@ mod tests {
     fn exclusion_list_names_host_measurements_and_analysis_work_only() {
         for n in [
             "analysis.timer.work",
-            "opt.buffer.repair.timer.builds",
             "opt.repair_timing.timer.nets_rebuilt",
             "opt.repair_timing.sync.rebuilds",
             "route.detailed.repair.wall_ns",

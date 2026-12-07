@@ -1715,6 +1715,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "buffer.repair.nets"
+stage = "synth"
+label = "buffer: repair nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "buffer.repair.buffers"
 stage = "synth"
 label = "buffer: repair buffers"
@@ -1727,6 +1735,15 @@ change = { pct = 5 }
 key = "buffer.repair.buffer_area_um2"
 stage = "synth"
 label = "buffer: repair buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "buffer.repair.area_um2"
+stage = "synth"
+label = "buffer: repair area"
 unit = "um2"
 digits = 1
 better = "lower"
@@ -13491,9 +13508,26 @@ better = "lower"
 change = { pct = 0.5 }
 
 [[metric]]
+key = "trees_logical.repair.area_um2"
+stage = "synth"
+label = "trees_logical: repair area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
 key = "trees_logical.repair.buffered_nets"
 stage = "synth"
 label = "trees_logical: repair buffered nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees_logical.repair.nets"
+stage = "synth"
+label = "trees_logical: repair nets"
 unit = ""
 digits = 0
 better = "none"
@@ -14974,9 +15008,26 @@ better = "lower"
 change = { pct = 0.5 }
 
 [[metric]]
+key = "trees.repair.area_um2"
+stage = "placement"
+label = "trees: repair area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
 key = "trees.repair.buffered_nets"
 stage = "placement"
 label = "trees: repair buffered nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "trees.repair.nets"
+stage = "placement"
+label = "trees: repair nets"
 unit = ""
 digits = 0
 better = "none"

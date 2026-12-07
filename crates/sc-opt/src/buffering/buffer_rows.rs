@@ -4,11 +4,11 @@
 //! Iteration 0 is the design as the command found it: the violations of the first check and
 //! the cell area before the first edit. Iteration 1 is the stale trees taken out and the trees
 //! of the nets at the threshold (when the command has that phase or took trees out). The repair
-//! rounds follow. A step is shown after the next check, which gives the violations after it; the
-//! last round is shown after the final check. The moves, buffers and area come from the step
+//! as one row follows. A step is shown after the next check, which gives the violations after it; the
+//! last step is shown after the final check. The moves, buffers and area come from the step
 //! itself (the cell areas of the library), so a row costs no sweep of the design. The cell area
 //! of the design is summed once before the first edit, once more when stale trees were taken
-//! out, and once more at the end when the recovery took buffers out.
+//! out, and once more after the repair.
 //!
 //! `nets_fixed` is the number of nets of a step (those it resized, buffered or gave a tree)
 //! that the next check no longer lists: the sets are looked up by net, so the cost follows the
@@ -20,7 +20,18 @@ use sc_api::live::Live;
 use sc_api::progress::{Kind, buffer_iter};
 use sc_core::id::NetId;
 
-use super::repair::Stop;
+use schemars::JsonSchema;
+use serde::Serialize;
+
+/// Why the repair stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Stop {
+    /// Nothing violates.
+    Clean,
+    /// Violations are left and the repair has no move for them.
+    NoMove,
+}
 
 /// The kinds of move of a row: resize, buffer, port, tree, removed.
 const MOVES: usize = 5;
@@ -50,13 +61,12 @@ struct Shown {
 pub struct Rows {
     /// The command has rows (it repairs).
     on: bool,
-    /// The command builds the trees of the nets at the threshold before the rounds.
+    /// The command builds the trees of the nets at the threshold before the repair.
     tree_phase: bool,
-    rounds: u32,
     /// The iteration limit shown with a row; 0 until the first row is out.
     limit: u32,
-    /// The rows before the rounds that the iteration of the rounds is shifted by: 1 when the
-    /// stale removal or the tree phase made a move, else 0.
+    /// 1 when the stale removal or the tree phase has a row before the repair, else 0: the
+    /// iteration limit shown is the repair row and these.
     offset: u32,
     /// The cell area before the first edit in um^2.
     area0: f64,
@@ -81,14 +91,13 @@ fn n(v: u64) -> f64 {
 }
 
 impl Rows {
-    /// The rows of a command that repairs `rounds` rounds, on a design of `area0` um^2.
-    /// `tree_phase`: the command builds trees before the rounds.
+    /// The rows of a command that repairs, on a design of `area0` um^2. `tree_phase`: the command
+    /// builds trees before the repair.
     #[must_use]
-    pub fn new(rounds: u32, area0: f64, tree_phase: bool) -> Self {
+    pub fn new(area0: f64, tree_phase: bool) -> Self {
         Self {
             on: true,
             tree_phase,
-            rounds,
             area0,
             ..Self::default()
         }
@@ -170,8 +179,8 @@ impl Rows {
             self.trees_done(0, 0.0);
         }
         // Step 1 exists only when the stale removal or the tree phase made a move.
-        self.offset = u32::from(self.pending.is_some());
-        self.limit = self.rounds + self.offset;
+        self.offset = u32::from(self.pending.is_some() || self.tree_phase);
+        self.limit = 1 + self.offset;
         let zero = Self::step(0, [0; MOVES], 0, Vec::new());
         // The area before the first edit: the kept steps so far are not in it.
         let area = self.area0;
@@ -193,19 +202,13 @@ impl Rows {
         self.pending = Some(Self::step(1, moves, buffers, nets));
     }
 
-    /// Round `round` committed `moves` (resize, buffer, port), `buffers` buffers and `area` um^2
-    /// of cells (negative for smaller cells) on `nets`; its row waits for the check after it.
-    pub fn kept(
-        &mut self,
-        round: u32,
-        moves: [u64; 3],
-        buffers: u64,
-        area: f64,
-        nets: Vec<Vec<NetId>>,
-    ) {
+    /// The repair committed `moves` (resize, buffer, port), `buffers` buffers and `area` um^2 of
+    /// cells (negative for smaller cells); its row waits for the check after it.
+    pub fn kept(&mut self, moves: [u64; 3], buffers: u64, area: f64) {
         self.added += area;
         let all = [moves[0], moves[1], moves[2], 0, 0];
-        self.pending = Some(Self::step(round + self.offset, all, buffers, nets));
+        let iter = self.shown.map_or(1, |s| s.iter + 1);
+        self.pending = Some(Self::step(iter, all, buffers, Vec::new()));
     }
 
     /// The check after the last kept step gave `drv` violations, on the design nets `left`:
@@ -235,19 +238,15 @@ impl Rows {
     }
 
     /// The end row (the iteration of the last row, and its area) when the end figures differ
-    /// from the last row, and the stop code. A loop that ended clean whose end figures have
-    /// violations stops with
-    /// `late_violations`: the stop follows the figures of the end row.
+    /// from the last row, and the stop code.
     fn ending(&self, stop: Stop, drv: u64) -> (Option<(u32, f64)>, &'static str) {
         let end = self.shown.and_then(|s| {
             let area = self.area0 + self.added;
             (s.drv != drv || (s.area - area).abs() > 1e-6).then_some((s.iter, area))
         });
         let code = match stop {
-            Stop::Clean if drv > 0 => "late_violations",
             Stop::Clean => "clean",
             Stop::NoMove => "no_move",
-            Stop::RoundLimit => "limit",
         };
         (end, code)
     }
@@ -281,23 +280,14 @@ mod tests {
     }
 
     #[test]
-    fn violations_after_a_clean_loop_end_on_the_last_iteration_and_say_so() {
-        let r = shown(0, 2);
-        let (end, code) = r.ending(Stop::Clean, 38);
-        assert_eq!(end, Some((2, 100.0)));
-        assert_eq!(code, "late_violations");
-    }
-
-    #[test]
     fn a_clean_end_check_keeps_the_clean_stop() {
         let r = shown(0, 2);
         assert_eq!(r.ending(Stop::Clean, 0), (None, "clean"));
     }
 
     #[test]
-    fn the_other_stops_are_the_loops() {
+    fn the_stop_with_violations_left_is_no_move() {
         let r = shown(5, 1);
         assert_eq!(r.ending(Stop::NoMove, 5).1, "no_move");
-        assert_eq!(r.ending(Stop::RoundLimit, 6).1, "limit");
     }
 }

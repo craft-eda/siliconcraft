@@ -1,11 +1,12 @@
 //! The rows of the buffering loop (needs `SC_SKY130_HD`): `buffer.iter` has the design as found
-//! (iteration 0), one row for the stale trees and the tree phase, one row per repair round, the
+//! (iteration 0), one row for the stale trees and the tree phase, one row for the repair, the
 //! figures are those of the output, the moves are a group, and each way out of the loop has its
 //! own stop.
 #![allow(
     clippy::unwrap_used,
     clippy::too_many_lines,
     clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
     clippy::many_single_char_names,
     clippy::assert_is_empty,
     reason = "test code"
@@ -13,15 +14,12 @@
 
 use std::sync::Arc;
 
-use sc_api::knob::KnobValue;
 use sc_api::progress::{Detail, Kind, StopClass, buffer_iter, check_row};
 use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
 use super::opt_buffer::{INV, setup_with};
-use super::opt_repair::{
-    NOR4, area_of, cell_of, heavy, hopeless, knob, overloaded, port_overloaded,
-};
+use super::opt_repair::{area_of, cell_of, hopeless, overloaded, total};
 use super::synth_check::call;
 use crate::common::StreamLog;
 
@@ -87,13 +85,6 @@ fn total_area(c: &Ctx) -> f64 {
         .sum()
 }
 
-fn drv(v: &Value) -> f64 {
-    ["transition", "capacitance", "fanout"]
-        .iter()
-        .map(|c| v[c].as_f64().unwrap())
-        .sum()
-}
-
 #[test]
 fn buffer_rows_match_their_kind() {
     let k = buffer_iter();
@@ -111,8 +102,8 @@ fn buffer_rows_match_their_kind() {
     assert_eq!(k.fields[dv].label, "DRV");
     assert_eq!(k.stops[0].class, StopClass::Reached);
 
-    // One upsize fixes the net: the start row, round 1 (the tree phase has nothing to do and no row)
-    // and the stop `clean`.
+    // The repair makes its edits: the start row, one row of the repair (the tree phase has
+    // nothing to do and no row) and the stop `clean`.
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &overloaded(), 1000, "");
     let area0 = area_of(&c, INV) + 20.0 * area_of(&c, "sky130_fd_sc_hd__inv_4");
@@ -123,94 +114,37 @@ fn buffer_rows_match_their_kind() {
     let r = &out["repair"];
     // The baseline: iteration 0, the first check, no move.
     assert_eq!(rows[0].0, 0);
-    assert_eq!(rows[0].1[dv], drv(&r["start"]));
+    assert_eq!(rows[0].1[dv], total(&r["start"]) as f64);
     assert!(rows[0].1[dv] >= 1.0);
     assert!((rows[0].1[ar] - area0).abs() < 1e-6, "{rows:?} {area0}");
     for i in [nets, bufs, resize, buffer, port] {
         assert_eq!(rows[0].1[i], 0.0);
     }
-    // The tree phase has no net at the threshold: it has no row, round 1 is iteration 1 (the
-    // upsizes of the output, the violations left, the area of the new cell).
+    // The repair is iteration 1: its resizes and buffers, the violations left, the area.
     assert_eq!(rows[1].0, 1, "{rows:?}");
     assert_eq!(rows[1].1[field(k, "tree")], 0.0);
     assert_eq!(rows[1].1[resize], r["upsized"].as_f64().unwrap());
-    assert_eq!(rows[1].1[nets], rows[1].1[resize]);
-    assert_eq!(rows[1].1[buffer] + rows[1].1[port], 0.0);
-    assert_eq!(rows[1].1[bufs], 0.0);
-    assert_eq!(rows[1].1[dv], drv(&r["left"]));
+    assert_eq!(rows[1].1[bufs], r["buffers"].as_f64().unwrap());
+    assert_eq!(rows[1].1[dv], total(&r["left"]) as f64);
     assert_eq!(rows[1].1[dv], 0.0);
-    let now = cell_of(&c, "d");
-    let want = area0 + area_of(&c, &now) - area_of(&c, INV);
-    assert!((rows[1].1[ar] - want).abs() < 1e-6, "{rows:?} {want}");
-    // No row repeats the baseline as a zero row of moves.
-    assert!(rows[1].1[resize] > 0.0, "{rows:?}");
-
-    // A round with a tree: the nets and buffers of the output, in the group.
-    let v = format!(
-        "module top (input clk, input a);\n  wire n1, w, oe;\n  {INV} p (.A(a), .Y(n1));\n  \
-         {INV} d (.A(n1), .Y(w));\n  {INV} e (.A(n1), .Y(oe));\n{}endmodule\n",
-        heavy("w", "", 20)
-    );
-    let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = setup_with(
-        dir.path(),
-        &v,
-        1000,
-        "set_max_capacitance 0.0055 [get_pins p/Y]\n",
-    );
-    let (out, log) = run_rows(&reg, &mut c, "buffer");
-    let (rows, stops) = check(&log);
-    assert_eq!(stops, ["clean"], "{out}");
-    let iters: Vec<u32> = rows.iter().map(|r| r.0).collect();
-    assert_eq!(iters, [0, 1, 2], "{rows:?}");
-    assert_eq!(rows[1].1[resize], 1.0, "{rows:?}");
-    assert_eq!(rows[2].1[buffer], 1.0, "{rows:?}");
-    assert_eq!(
-        rows[2].1[bufs],
-        out["repair"]["rounds"][1]["buffers"].as_f64().unwrap()
-    );
-    assert!(rows[2].1[bufs] >= 1.0);
-    assert_eq!(rows[2].1[nets], 1.0);
-    // The resize made its net clean; the violation moved to the input net.
-    assert_eq!(rows[1].1[nets], 1.0);
-    assert_eq!(rows[1].1[dv], 1.0, "the violation moved to the input net");
-    assert_eq!(rows[2].1[dv], 0.0);
-    // The buffers add their area to the design.
-    let added = out["repair"]["buffer_area_um2"].as_f64().unwrap();
-    assert!(
-        added > 0.0 && rows[2].1[ar] > rows[1].1[ar] + added - 1e-6,
-        "{rows:?} {added}"
-    );
+    let _ = cell_of(&c, "d");
+    assert!((rows[1].1[ar] - total_area(&c)).abs() < 1e-6, "{rows:?}");
 
     // No move is left: the violations stay in the last row and the stop says so.
     let (v, sdc) = hopeless();
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &v, 1000, sdc);
-    knob(&mut c, "opt.buffer.rounds", KnobValue::Int(40));
     let (out, log) = run_rows(&reg, &mut c, "buffer");
     let (rows, stops) = check(&log);
     assert_eq!(stops, ["no_move"], "{out}");
     assert_eq!(
-        rows.len(),
-        out["repair"]["rounds"].as_array().unwrap().len() + 1,
-        "{rows:?}"
+        rows.last().unwrap().1[dv],
+        total(&out["repair"]["left"]) as f64
     );
-    assert_eq!(rows.last().unwrap().1[dv], drv(&out["repair"]["left"]));
     assert!(rows.last().unwrap().1[dv] >= 1.0);
-
-    // The round limit.
-    let dir = tempfile::tempdir().unwrap();
-    let (v, sdc) = hopeless();
-    let (reg, mut c) = setup_with(dir.path(), &v, 1000, sdc);
-    knob(&mut c, "opt.buffer.rounds", KnobValue::Int(1));
-    let (out, log) = run_rows(&reg, &mut c, "buffer");
-    let (rows, stops) = check(&log);
-    assert_eq!(stops, ["limit"], "{out}");
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    assert_eq!(rows[1].1[dv], drv(&out["repair"]["left"]));
 }
 
-/// A net at the tree threshold gets a tree before the rounds: iteration 0 has the figures of
+/// A net at the tree threshold gets a tree before the repair: iteration 0 has the figures of
 /// the design as found (the check before the trees, the area before the command), iteration 1
 /// the tree phase (its nets, buffers, violations and area), the last row the design after.
 #[test]
@@ -234,7 +168,7 @@ fn the_tree_phase_is_its_own_row_after_the_figures_as_found() {
     let iters: Vec<u32> = rows.iter().map(|r| r.0).collect();
     assert_eq!(iters[..2], [0, 1], "{rows:?}");
     // Row 0: the check before any edit, the area before any edit, no move.
-    assert_eq!(rows[0].1[dv], drv(&out["drc_before"]), "{rows:?}");
+    assert_eq!(rows[0].1[dv], total(&out["drc_before"]) as f64, "{rows:?}");
     assert!(rows[0].1[dv] >= 1.0, "{rows:?}");
     assert!((rows[0].1[ar] - area0).abs() < 1e-6, "{rows:?} {area0}");
     for i in [nets, bufs, tree, removed, buffer] {
@@ -244,7 +178,7 @@ fn the_tree_phase_is_its_own_row_after_the_figures_as_found() {
     assert_eq!(rows[1].1[tree], out["nets_buffered"].as_f64().unwrap());
     assert_eq!(rows[1].1[bufs], out["buffers"].as_f64().unwrap());
     assert_eq!(rows[1].1[removed], 0.0);
-    assert_eq!(rows[1].1[dv], drv(&out["drc_trees"]));
+    assert_eq!(rows[1].1[dv], total(&out["drc_trees"]) as f64);
     let added = out["buffer_area_um2"].as_f64().unwrap();
     assert!(added > 0.0);
     assert!((rows[1].1[ar] - area0 - added).abs() < 1e-6, "{rows:?}");
@@ -254,42 +188,14 @@ fn the_tree_phase_is_its_own_row_after_the_figures_as_found() {
     // The last row: the design after the command.
     let last = rows.last().unwrap();
     assert!((last.1[ar] - total_area(&c)).abs() < 1e-6, "{rows:?}");
-    assert_eq!(last.1[dv], drv(&out["drc_after"]));
-}
-
-/// An input port over its limit gets one buffer in a round: the move is `port`.
-#[test]
-fn a_port_buffer_is_a_port_move() {
-    let k = buffer_iter();
-    let (nets, bufs, dv) = (field(k, "nets_fixed"), field(k, "buffers"), field(k, "drv"));
-    let (buffer, port) = (field(k, "buffer"), field(k, "port"));
-    let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = setup_with(
-        dir.path(),
-        &port_overloaded(),
-        1000,
-        &format!("set_driving_cell -lib_cell {NOR4} -from_pin A -pin Y [get_ports rst]\n"),
-    );
-    let (out, log) = run_rows(&reg, &mut c, "buffer");
-    let (rows, stops) = check(&log);
-    assert_eq!(stops, ["clean"], "{out}");
-    let r = rows.iter().find(|r| r.1[port] > 0.0).expect("a port row");
-    assert_eq!(r.1[port], 1.0, "{rows:?}");
-    assert_eq!(r.1[buffer], 0.0);
-    assert_eq!(r.1[bufs], out["repair"]["buffers"].as_f64().unwrap());
-    assert_eq!(r.1[nets], 1.0);
-    assert_eq!(r.1[dv], 0.0);
+    assert_eq!(last.1[dv], total(&out["drc_after"]) as f64);
 }
 
 /// A run that fails after its first row says `failed`.
 #[test]
 fn a_run_that_fails_in_the_loop_stops_with_failed() {
-    let v = format!(
-        "module top (input clk, input a);\n  wire n1, w, oe;\n  {INV} p (.A(a), .Y(n1));\n  \
-         {INV} d (.A(n1), .Y(w));\n  {INV} e (.A(n1), .Y(oe));\n{}endmodule\n",
-        heavy("w", "", 20)
-    );
-    let sdc = "set_max_capacitance 0.0055 [get_pins p/Y]\n";
+    let v = overloaded();
+    let sdc = "";
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &v, 1000, sdc);
     // The run is cancelled when its first row arrives, so it stops in the loop, at the next

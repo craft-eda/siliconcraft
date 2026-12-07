@@ -7,7 +7,7 @@
 //! committed placement of `opt.repair_design` and `buffer_trees`, and no placement of the pass
 //! `logical_trees`), `source.rs` reads a flat net from the timer and the hierarchy index into
 //! the input of the tree builder, `drc_view.rs` is the design-rule check of a design with the one
-//! estimator and timer of the run, `repair.rs` the repair rounds, `buffer_rows.rs` the rows of the
+//! estimator and timer of the run, `buffer_rows.rs` the rows of the
 //! buffering, `remove.rs` the removal of inserted buffer trees, `recover.rs` the recovery of
 //! `opt.repair_design`, `place_changed.rs` the placement of the changed cells and `trial_def.rs`
 //! writes the trial placement a run ends on as DEF (`def_out`). The body takes the database and
@@ -25,16 +25,16 @@ pub mod passes;
 pub mod place_changed;
 pub mod rebuffer;
 pub mod remove;
-pub mod repair;
 pub mod source;
 pub mod trial_def;
 
-pub use buffer::{BufferOut, Extra, Select, Skipped, run_timer_per_round, run_with, undo_commits};
+pub use buffer::{
+    BufferOut, Extra, RepairOut, Select, Skipped, run_timer_per_round, run_with, undo_commits,
+};
 pub use drc_view::DrcCounts;
 pub use passes::{BufferTrees, BufferTrial, LogicalTrees, Rebuffer, RemoveBuffers};
 pub use place_changed::{ChangedPlaced, place_cells, place_changed_cells, stats};
 pub use remove::{RemovalOut, ScopeParam, run_removal};
-pub use repair::RepairOut;
 
 /// The independent check of an edit (`crate::verify`) before it commits: a self-check of our own
 /// work, so it runs only with `run.self_check` on. With the knob off it reads nothing and the

@@ -42,7 +42,7 @@ use sc_buffer::Sizes;
 use sc_core::id::{InstId, LibCellId, ModuleId, NetId};
 use sc_db::dont_touch::DontTouch;
 use sc_db::library::PinDirection;
-use sc_db::{Db, DesignPlacement, InstOrigin};
+use sc_db::{Db, DesignPlacement, InstOrigin, PlacementOverlay, PlacementView};
 use sc_kernel::{Analyses, Env, Lease, map_range, try_map_costed};
 use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::{DontUse, NetlistSubject};
@@ -53,7 +53,7 @@ use sc_timing::{Rules, Scenario, Timing, TimingKey};
 use super::apply::{Applied, ApplyCx, apply};
 use super::elmore::shape_factor;
 use super::family::Edit;
-use super::legacy::{pruned_buffers, with_ready};
+use super::legacy::{pruned_buffers, with_ready_at};
 use super::moves::TARGET_LOAD_FACTOR;
 use super::read::Basis;
 use crate::buffering::place_changed::emit_moves;
@@ -141,6 +141,10 @@ pub struct RepairDesign {
     pub max_wire_length_um: f64,
     /// Whether the new cells are placed in each wave.
     pub legalize: bool,
+    /// The trial placement the pass reads and puts its new buffers on, in place of the committed
+    /// placement (the stage `buffer` of `synthesize`: the design has no place). The pass takes it
+    /// out for its run and puts it back with the new buffers placed. Not with `legalize`.
+    pub overlay: Option<PlacementOverlay>,
     /// Test only: one net per wave, strictly in the order of the published repair.
     pub serial: bool,
     /// The label of the commits.
@@ -190,6 +194,7 @@ impl RepairDesign {
             backstop: ok.max_fanout <= 0,
             max_wire_length_um: rk.max_wire_length_um,
             legalize,
+            overlay: None,
             serial: false,
             label: "repair_design",
             out: DrvOutcome::default(),
@@ -239,6 +244,7 @@ type Done = (
     Lease<Timing>,
     Lease<HierState>,
     Option<Lease<PassPlacer>>,
+    Option<PlacementOverlay>,
 );
 
 /// The three sub-waves of a level.
@@ -270,6 +276,7 @@ struct Drv<'a> {
     timing: Lease<Timing>,
     hier: Lease<HierState>,
     placer: Option<Lease<PassPlacer>>,
+    overlay: Option<PlacementOverlay>,
     pass: &'a RepairDesign,
     check: bool,
     faults: DrvFaults,
@@ -303,8 +310,13 @@ impl<'a> Drv<'a> {
         an: &mut Analyses,
         env: &'a mut Env,
         pass: &'a RepairDesign,
+        overlay: Option<PlacementOverlay>,
         check: bool,
     ) -> Result<Self, Diagnostic> {
+        debug_assert!(
+            overlay.is_none() || !pass.legalize,
+            "the passer of the legaliser reads the committed placement"
+        );
         // The delays from the Liberty tables and a Steiner wire, whatever the knobs say: the
         // estimate mode clamps the slew of an overloaded driver, and with no wire a tree repair
         // has nothing to repair. No strip bound (`timing.hfn.threshold` is not read; a bound of
@@ -325,6 +337,7 @@ impl<'a> Drv<'a> {
             timing,
             hier,
             placer,
+            overlay,
             pass,
             check,
             faults: DrvFaults {
@@ -374,11 +387,15 @@ impl<'a> Drv<'a> {
                 "the design has no library set",
             ));
         };
-        let at = DesignPlacement::of(self.db.id(), &snap);
+        let committed = DesignPlacement::of(self.db.id(), &snap);
+        let at: &dyn PlacementView = match &self.overlay {
+            Some(o) => o,
+            None => &committed,
+        };
         let pass = self.pass;
         let faults = self.faults;
         let hier = &mut self.hier;
-        with_ready(&mut self.timing, self.db, self.env, pass.rules, |tr| {
+        with_ready_at(&mut self.timing, self.db, at, self.env, pass.rules, |tr| {
             let drc = tr.drc()?;
             let rep = drc.design_rules(DrcNets::All);
             let count = |c: DrcClass| rep.of(c).count() as u64;
@@ -429,7 +446,7 @@ impl<'a> Drv<'a> {
             {
                 // The nets the Steiner length of which is over the limit violate it, whatever
                 // else they do.
-                let basis = Basis::new(*tr, design, libs, &at, pass.rules.fanout_fallback)?;
+                let basis = Basis::new(*tr, design, libs, at, pass.rules.fanout_fallback)?;
                 let rd = basis.reader();
                 let long = map_range(tr.net_count() as usize, |f| {
                     u32::try_from(f).is_ok_and(|f| net::too_long(&rd, wire, f, max_length))
@@ -519,21 +536,35 @@ impl<'a> Drv<'a> {
             timing,
             hier,
             placer,
+            overlay,
             ..
         } = self;
-        Ok((out, timing, hier, placer))
+        Ok((out, timing, hier, placer, overlay))
     }
 
     fn count(&mut self) -> Result<Counts, Diagnostic> {
-        with_ready(&mut self.timing, self.db, self.env, self.pass.rules, |tr| {
-            let rep = tr.drc()?.design_rules(DrcNets::All);
-            let count = |c: DrcClass| rep.of(c).count() as u64;
-            Ok(Counts {
-                slew: count(DrcClass::Transition),
-                cap: count(DrcClass::Capacitance),
-                fanout: count(DrcClass::Fanout),
-            })
-        })
+        let snap = self.db.snapshot();
+        let committed = DesignPlacement::of(self.db.id(), &snap);
+        let at: &dyn PlacementView = match &self.overlay {
+            Some(o) => o,
+            None => &committed,
+        };
+        with_ready_at(
+            &mut self.timing,
+            self.db,
+            at,
+            self.env,
+            self.pass.rules,
+            |tr| {
+                let rep = tr.drc()?.design_rules(DrcNets::All);
+                let count = |c: DrcClass| rep.of(c).count() as u64;
+                Ok(Counts {
+                    slew: count(DrcClass::Transition),
+                    cap: count(DrcClass::Capacitance),
+                    fanout: count(DrcClass::Fanout),
+                })
+            },
+        )
     }
 
     fn level(
@@ -577,26 +608,37 @@ impl<'a> Drv<'a> {
         let Some(libs) = design.libs.as_deref() else {
             return Ok(Vec::new());
         };
-        let at = DesignPlacement::of(self.db.id(), &snap);
-        with_ready(&mut self.timing, self.db, self.env, self.pass.rules, |tr| {
-            let mut v = Vec::new();
-            for &i in insts {
-                for q in design.pins_of(i) {
-                    let Some(lp) = tr.leaf_pin(Scenario(0), q, &at) else {
-                        continue;
-                    };
-                    let out = libs
-                        .master(lp.cell)
-                        .pins
-                        .get(usize::from(lp.lib_pin))
-                        .is_some_and(|p| p.direction == PinDirection::Output);
-                    if out && let Some(n) = *design.pins.net.get(q.raw()) {
-                        v.push(n);
+        let committed = DesignPlacement::of(self.db.id(), &snap);
+        let at: &dyn PlacementView = match &self.overlay {
+            Some(o) => o,
+            None => &committed,
+        };
+        with_ready_at(
+            &mut self.timing,
+            self.db,
+            at,
+            self.env,
+            self.pass.rules,
+            |tr| {
+                let mut v = Vec::new();
+                for &i in insts {
+                    for q in design.pins_of(i) {
+                        let Some(lp) = tr.leaf_pin(Scenario(0), q, at) else {
+                            continue;
+                        };
+                        let out = libs
+                            .master(lp.cell)
+                            .pins
+                            .get(usize::from(lp.lib_pin))
+                            .is_some_and(|p| p.direction == PinDirection::Output);
+                        if out && let Some(n) = *design.pins.net.get(q.raw()) {
+                            v.push(n);
+                        }
                     }
                 }
-            }
-            Ok(v)
-        })
+                Ok(v)
+            },
+        )
     }
 
     /// Reads and plans the nets of one sub-wave in parallel, in net order.
@@ -606,7 +648,11 @@ impl<'a> Drv<'a> {
         let Some(libs) = design.libs.as_deref() else {
             return Ok(Vec::new());
         };
-        let at = DesignPlacement::of(self.db.id(), &snap);
+        let committed = DesignPlacement::of(self.db.id(), &snap);
+        let at: &dyn PlacementView = match &self.overlay {
+            Some(o) => o,
+            None => &committed,
+        };
         let hier = self.hier.get(snap.epoch, design, libs)?;
         let hier_ref = &hier;
         let (pass, bufs, tgt, hidden) = (self.pass, &self.bufs, self.tgt, &self.hidden);
@@ -615,8 +661,8 @@ impl<'a> Drv<'a> {
             return Ok(Vec::new());
         };
         let fallback = pass.rules.fanout_fallback;
-        let planned = with_ready(&mut self.timing, self.db, self.env, pass.rules, |tr| {
-            let basis = Basis::new(*tr, design, libs, &at, fallback)?;
+        let planned = with_ready_at(&mut self.timing, self.db, at, self.env, pass.rules, |tr| {
+            let basis = Basis::new(*tr, design, libs, at, fallback)?;
             let rd = basis.reader();
             let calc = basis.model()?;
             let cx = Cx {
@@ -736,7 +782,7 @@ impl<'a> Drv<'a> {
             marks: guard_marks,
             hier: &hier,
             origin: InstOrigin::Repair,
-            place: true,
+            place: self.overlay.is_none(),
             check: self.check,
             remove_guard: &crate::remove::Guard::default(),
         };
@@ -771,6 +817,7 @@ impl<'a> Drv<'a> {
         self.out.syncs += 1;
         let buffers: Vec<InstId> = applied.buffers.iter().map(|b| b.0).collect();
         let resized: Vec<InstId> = applied.resizes.iter().map(|r| r.inst).collect();
+        self.place_on_overlay(&applied);
         if let Some(pl) = self.placer.as_deref_mut() {
             pl.add(self.db, &buffers)?;
             let cells: Vec<InstId> = resized.iter().chain(&buffers).copied().collect();
@@ -786,10 +833,30 @@ impl<'a> Drv<'a> {
             }
             self.moved.extend(r.cells);
         }
-        with_ready(&mut self.timing, self.db, self.env, self.pass.rules, |_| {
-            Ok(())
-        })?;
+        let snap = self.db.snapshot();
+        let committed = DesignPlacement::of(self.db.id(), &snap);
+        let at: &dyn PlacementView = match &self.overlay {
+            Some(o) => o,
+            None => &committed,
+        };
+        with_ready_at(
+            &mut self.timing,
+            self.db,
+            at,
+            self.env,
+            self.pass.rules,
+            |_| Ok(()),
+        )?;
         Ok(Some(applied))
+    }
+
+    /// Puts the new buffers of a wave on the trial overlay, when the pass has one.
+    fn place_on_overlay(&mut self, applied: &Applied) {
+        if let Some(o) = self.overlay.as_mut() {
+            for &(inst, at) in &applied.buffers {
+                o.place(inst, at, sc_core::geom::Orient::N);
+            }
+        }
     }
 
     /// The notes of the run.
@@ -856,16 +923,18 @@ impl Pass<NetlistSubject> for RepairDesign {
             self.rules.fanout_fallback = None;
         }
         let check = sc_synth::self_check_on(&env.knobs)?;
+        let overlay = self.overlay.take();
         let mut an = sc_kernel::take(env);
         let r = {
             let this: &RepairDesign = self;
-            match Drv::new(subject.db_mut(), &mut an, env, this, check) {
+            match Drv::new(subject.db_mut(), &mut an, env, this, overlay, check) {
                 Ok(d) => d.run(),
                 Err(e) => Err(e),
             }
         };
         match r {
-            Ok((out, timing, hier, placer)) => {
+            Ok((out, timing, hier, placer, overlay)) => {
+                self.overlay = overlay;
                 an.give_back(subject.db_mut(), timing);
                 an.give_back(subject.db_mut(), hier);
                 if let Some(pl) = placer {

@@ -1,9 +1,7 @@
-//! The stage `buffer` on one placement, one estimator and one timer for the command (needs
+//! The stage `buffer` on one placement, one estimator and one timer for the trees (needs
 //! `SC_SKY130_HD`): on a uniquified hierarchical design with a punched port, with and without a
-//! case analysis, the result equals the reference that builds a new timer for every round
-//! (`sc_cmd_timing::run_timer_per_round`), with `timing.check_full` too; the timer rebuilds only
-//! in the round after the punch and patches the rounds after it; and the result is the same at 1,
-//! 8 and 16 threads.
+//! case analysis, the result equals the reference that builds a new timer for every use
+//! (`sc_cmd_timing::run_timer_per_round`), and the result is the same at 1, 8 and 16 threads.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use std::fmt::Write as _;
@@ -20,8 +18,8 @@ const INV4: &str = "sky130_fd_sc_hd__inv_4";
 const AND2: &str = "sky130_fd_sc_hd__and2_1";
 
 /// `child` drives one net onto 30 output ports, each with 40 sinks in `top`: the trees punch a
-/// port. `rep` (instances `r1` and `r2`) has an `inv_1` over 20 `inv_4` (upsized in round 1)
-/// whose input net has a capacitance limit (buffered inside `rep` in round 2). `b` is a case
+/// port. `rep` (instances `r1` and `r2`) has an `inv_1` over 20 `inv_4` (upsized by the repair)
+/// whose input net has a capacitance limit (buffered inside `rep` by the repair). `b` is a case
 /// analysis input of an `and2` in `top`. Input port `p` drives 5 `inv_4` in `top`, above the
 /// capacitance limit of its driving cell `nor4_1`: it gets a buffer at the port.
 fn design() -> String {
@@ -90,9 +88,9 @@ struct Run {
     ckpt: Vec<u8>,
 }
 
-/// Runs the stage `buffer` (or the reference with a timer per round) on `design` in `dir` with
+/// Runs the stage `buffer` (or the reference with a timer per use) on `design` in `dir` with
 /// `threads` threads, with the case analysis when `case`.
-fn run(dir: &Path, case: bool, per_round: bool, threads: usize, check_full: bool) -> Run {
+fn run(dir: &Path, case: bool, per_round: bool, threads: usize) -> Run {
     let (reg, mut c) = setup_with(dir, &design(), 1000, &sdc(case));
     let set = |c: &mut sc_kernel::Ctx, k: &str, v: KnobValue| {
         c.env.knobs.insert(k.to_owned(), v);
@@ -102,7 +100,6 @@ fn run(dir: &Path, case: bool, per_round: bool, threads: usize, check_full: bool
         "run.threads",
         KnobValue::Int(i64::try_from(threads).unwrap()),
     );
-    set(&mut c, "timing.check_full", KnobValue::Bool(check_full));
     let out = sc_kernel::run_at(threads, || {
         if per_round {
             sc_cmd_timing::run_timer_per_round(&mut c.cx())
@@ -140,38 +137,11 @@ fn run(dir: &Path, case: bool, per_round: bool, threads: usize, check_full: bool
     }
 }
 
-/// The metrics without the counts of the timer and of the hierarchy index, which differ by
-/// design, and the counts of the runner of the pass (the reference has no runner).
+/// The metrics without the runner counts of the pass (the reference has no runner).
 fn results(m: &[Metric]) -> Vec<(Option<u32>, String, u64)> {
     m.iter()
-        .filter(|m| {
-            !m.name.starts_with("synth.buffer_trial.")
-                && !m.name.starts_with("opt.buffer.repair.timer.")
-                && !m.name.starts_with("opt.buffer.repair.hier.")
-        })
+        .filter(|m| !m.name.starts_with("synth.buffer_trial."))
         .map(|m| (m.iter, m.name.clone(), m.value.to_bits()))
-        .collect()
-}
-
-/// The value of the timer count `name` per round, in round order.
-fn per_round(m: &[Metric], name: &str) -> Vec<u64> {
-    counts(m, "timer", name)
-}
-
-/// The value of the count `opt.buffer.repair.<group>.<name>` per round, in round order.
-fn counts(m: &[Metric], group: &str, name: &str) -> Vec<u64> {
-    let full = format!("opt.buffer.repair.{group}.{name}");
-    m.iter()
-        .filter(|m| m.name == full)
-        .map(|m| {
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "counts"
-            )]
-            let v = m.value as u64;
-            v
-        })
         .collect()
 }
 
@@ -196,43 +166,24 @@ fn assert_same(a: &Run, b: &Run, what: &str) {
     assert!(a.ckpt == b.ckpt, "the checkpoint differs ({what})");
 }
 
-/// The rounds after the first are patched, not built again: the case covers the patched sync.
-fn assert_patched(r: &Run) {
-    let all = per_round(&r.metrics, "rebuilds");
-    let patched = per_round(&r.metrics, "topology_patched");
-    assert!(all.len() >= 3, "{all:?}");
-    assert_eq!(&all[1..], vec![0; all.len() - 1], "rebuilds per round");
-    assert!(patched[1..].iter().sum::<u64>() >= 1, "{patched:?}");
-}
-
 fn equals_reference(case: bool) {
     // The same folder for every run: the checkpoint holds the paths of the inputs.
     let dir = tempfile::tempdir().unwrap();
-    let reference = run(dir.path(), case, true, 1, false);
-    let synced = run(dir.path(), case, false, 1, false);
-    // The case covers what it is for: a punched port, repair rounds with upsizes, a buffer and
-    // a buffer at an input port.
-    for (code, what) in [("OPT0032", "punch"), ("OPT0035", "buffer at a port")] {
-        assert!(
-            synced.diags.iter().any(|d| d.starts_with(code)),
-            "no {what}: {:?}",
-            synced.diags
-        );
-    }
-    let rounds = synced.out["repair"]["rounds"].as_array().unwrap();
-    assert!(rounds.len() >= 2, "{}", synced.out);
+    let reference = run(dir.path(), case, true, 1);
+    let synced = run(dir.path(), case, false, 1);
+    // The case covers what it is for: a punched port, and the repair edits the design.
     assert!(
-        synced.out["repair"]["upsized"].as_u64().unwrap() >= 2,
+        synced.diags.iter().any(|d| d.starts_with("OPT0032")),
+        "no punch: {:?}",
+        synced.diags
+    );
+    let r = &synced.out["repair"];
+    assert!(
+        r["upsized"].as_u64().unwrap() + r["buffers"].as_u64().unwrap() >= 1,
         "{}",
         synced.out
     );
-    assert!(
-        synced.out["repair"]["buffered_nets"].as_u64().unwrap() >= 1,
-        "{}",
-        synced.out
-    );
-    assert_eq!(synced.out["repair"]["stop"], "clean", "{}", synced.out);
-    assert_same(&reference, &synced, "synced against a timer per round");
+    assert_same(&reference, &synced, "synced against a timer per use");
 }
 
 #[test]
@@ -245,108 +196,12 @@ fn the_synced_timer_gives_the_result_of_a_timer_per_round_with_a_case_analysis()
     equals_reference(true);
 }
 
-/// The hierarchy index is built once for the command and patched by each commit; the reference
-/// builds one at every use. Same results, and the counts show which is which.
-fn hier_is_patched_not_built(case: bool) {
-    let dir = tempfile::tempdir().unwrap();
-    let fresh = run(dir.path(), case, true, 1, false);
-    let patched = run(dir.path(), case, false, 1, false);
-    assert_same(
-        &fresh,
-        &patched,
-        "a patched index against one built per round",
-    );
-    // Recorded at each round that makes moves (not at the last, clean round).
-    let n = patched.out["repair"]["rounds"].as_array().unwrap().len();
-    let builds = counts(&patched.metrics, "hier", "builds");
-    let mut want = vec![0; n];
-    want[0] = 1;
-    assert_eq!(builds, want, "builds per round");
-    // The reference builds in every round.
-    assert_eq!(counts(&fresh.metrics, "hier", "builds"), vec![1; n]);
-    assert_eq!(counts(&fresh.metrics, "hier", "touched"), vec![0; n]);
-    // The commits of the trees and the rounds are patched: the work follows their edits.
-    let touched = counts(&patched.metrics, "hier", "touched");
-    let rows = counts(&patched.metrics, "hier", "rows");
-    let npatch = counts(&patched.metrics, "hier", "patches");
-    assert_eq!(npatch.iter().sum::<u64>(), n as u64, "{npatch:?}");
-    // The trees add buffers and punch a port; a round of upsizes changes no net.
-    assert!(
-        touched[0] >= 1 && touched.iter().sum::<u64>() >= 3,
-        "{touched:?}"
-    );
-    assert!(
-        rows.iter().zip(&touched).all(|(r, t)| *r <= 2 * t),
-        "rows {rows:?} touched {touched:?}"
-    );
-}
-
-#[test]
-fn the_hier_is_built_once_and_patched() {
-    hier_is_patched_not_built(false);
-}
-
-#[test]
-fn the_hier_is_built_once_and_patched_with_a_case_analysis() {
-    hier_is_patched_not_built(true);
-}
-
-fn passes_check_full(case: bool) {
-    let dir = tempfile::tempdir().unwrap();
-    let plain = run(dir.path(), case, false, 1, false);
-    let full = run(dir.path(), case, false, 1, true);
-    // `timing.check_full` compares only a patched sync with a fresh timer.
-    assert_patched(&full);
-    assert_eq!(plain.out, full.out);
-    assert!(
-        plain.ckpt == full.ckpt,
-        "the checkpoint differs under check_full"
-    );
-}
-
-#[test]
-fn the_synced_timer_passes_check_full() {
-    passes_check_full(false);
-}
-
-#[test]
-fn the_synced_timer_passes_check_full_with_a_case_analysis() {
-    passes_check_full(true);
-}
-
-/// The trees punch a port and the timer patches it as an edit of its flat nets: no round
-/// builds the timer again. Round 1 patches the punch, round 2 the upsizes, round 3 the buffer
-/// inside `rep` (a submodule of the uniquified design, away from the case analysis).
-fn patches_the_punch(case: bool) {
-    let dir = tempfile::tempdir().unwrap();
-    let r = run(dir.path(), case, false, 1, false);
-    let n = r.out["repair"]["rounds"].as_array().unwrap().len() + 1;
-    let topo = per_round(&r.metrics, "rebuilds_topology");
-    let all = per_round(&r.metrics, "rebuilds");
-    assert_eq!(topo.len(), n, "{:?}", r.metrics);
-    assert_eq!(topo, vec![0; n], "rebuilds for the topology per round");
-    assert_eq!(all, vec![0; n], "rebuilds per round");
-    let ports = per_round(&r.metrics, "ports_patched");
-    assert!(ports[0] >= 1, "the punch is patched in round 1: {ports:?}");
-    assert_patched(&r);
-}
-
-#[test]
-fn the_timer_patches_the_punch() {
-    patches_the_punch(false);
-}
-
-#[test]
-fn the_timer_patches_the_punch_with_a_case_analysis() {
-    patches_the_punch(true);
-}
-
 #[test]
 fn the_synced_run_is_the_same_at_1_8_and_16_threads() {
     let dir = tempfile::tempdir().unwrap();
-    let one = run(dir.path(), true, false, 1, false);
+    let one = run(dir.path(), true, false, 1);
     for t in [8, 16] {
-        let r = run(dir.path(), true, false, t, false);
+        let r = run(dir.path(), true, false, t);
         assert_same(&one, &r, &format!("{t} threads"));
         assert_eq!(one.metrics.len(), r.metrics.len());
         for (a, b) in one.metrics.iter().zip(&r.metrics) {

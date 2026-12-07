@@ -1584,7 +1584,19 @@ pub(super) fn with_ready<T>(
 ) -> Result<T, Diagnostic> {
     let snap = db.snapshot();
     let at = DesignPlacement::of(db.id(), &snap);
-    let (view, notes) = timing.placed(db, &at, rules, &env.job)?;
+    with_ready_at(timing, db, &at, env, rules, f)
+}
+
+/// [`with_ready`] on the placement `at`: the committed one, or a trial overlay.
+pub(super) fn with_ready_at<T>(
+    timing: &mut Lease<Timing>,
+    db: &Db,
+    at: &dyn sc_db::PlacementView,
+    env: &mut Env,
+    rules: Rules,
+    f: impl FnOnce(&TimingReady<'_>) -> Result<T, Diagnostic>,
+) -> Result<T, Diagnostic> {
+    let (view, notes) = timing.placed(db, at, rules, &env.job)?;
     for n in notes {
         env.emit(n);
     }

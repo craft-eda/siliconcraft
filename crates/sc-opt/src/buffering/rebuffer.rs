@@ -69,9 +69,9 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::HierState;
+use crate::buffering::buffer::apply_placed;
 use crate::buffering::buffer::step_dbu;
 use crate::buffering::drc_view::Ready;
-use crate::buffering::repair::apply_placed;
 use crate::buffering::source::{Skip, Source};
 use crate::buffers::{Buf, buffer_list, cells_of, sites_of};
 use crate::hooks::{RebufferFault, armed};

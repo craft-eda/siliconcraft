@@ -23,16 +23,6 @@ pub const BAD_PLAN: Code = Code::error("OPT0025");
 pub const NOT_SCANNED: Code = Code::error("OPT0026");
 /// A plan puts a cell in as a buffer that is not one.
 pub const PLAN_NOT_A_BUFFER: Code = Code::error("OPT0027");
-/// A transition violation is left after the repair.
-pub const LEFT_TRANSITION: Code = Code::warning("OPT0006");
-/// A capacitance violation is left after the repair.
-pub const LEFT_CAPACITANCE: Code = Code::warning("OPT0007");
-/// A fanout violation is left after the repair.
-pub const LEFT_FANOUT: Code = Code::warning("OPT0008");
-/// The repair stopped at the round limit.
-pub const ROUND_LIMIT: Code = Code::warning("OPT0009");
-/// The repair stopped: a round made no change.
-pub const NO_MOVE: Code = Code::note("OPT0019");
 /// A net got a buffer tree.
 pub const BUFFERED: Code = Code::note("OPT0005");
 /// A net was skipped: it is driven from the clock network.
@@ -68,12 +58,6 @@ pub const SKIP_SHAPE: Code = Code::note("OPT0028");
 
 /// A port was punched: one new port takes the fixed port boundaries of a net.
 pub const PUNCHED: Code = Code::note("OPT0032");
-/// Drivers are left with a load above the gain range of their fit.
-pub const LEFT_GAIN: Code = Code::warning("OPT0033");
-/// A net left with a violation has no move left in the repair.
-pub const LEFT_NO_MOVE: Code = Code::note("OPT0034");
-/// An input port drives its net through a new buffer at the port.
-pub const PORT_BUFFER: Code = Code::note("OPT0035");
 /// The trial placement file is asked for with the logical topology.
 pub const TRIAL_DEF_LOGICAL: Code = Code::error("OPT0036");
 /// The trial placement file is asked for on a design with a floorplan or placement.
@@ -92,6 +76,10 @@ pub const KEPT_TREES: Code = Code::note("OPT0039");
 pub const REMOVAL_CHECK: Code = Code::error("OPT0040");
 /// The independent check of a removal of every buffer (`scope = "all"`) failed.
 pub const REMOVAL_CHECK_ALL: Code = Code::error("OPT0094");
+// `OPT0006` to `OPT0009`, `OPT0019` and `OPT0033` to `OPT0035` (the repair rounds of the stage
+// `buffer`: violations left, the round limit, a round with no move, drivers above the gain
+// range, a net with no move left, a buffer at an input port) are retired and never reused: the
+// stage repairs with the pass `repair_design`, which has the codes `OPT0128` to `OPT0130`.
 /// The design has no inserted buffer.
 pub const NO_INSERTED: Code = Code::note("OPT0041");
 /// `buffer_trees` does not read `opt.buffer.topology`.
@@ -236,6 +224,8 @@ pub const PHASE_NO_PASS: Code = Code::warning("OPT0131");
 pub const PHASES_EMPTY: Code = Code::error("OPT0132");
 /// `optimize` was given the parameter of a phase that does not run.
 pub const PHASE_PARAM_UNUSED: Code = Code::error("OPT0133");
+/// The stage `buffer` repairs on a trial placement and the topology is logical: there is none.
+pub const LOGICAL_NO_REPAIR: Code = Code::warning("OPT0134");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -323,31 +313,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A plan puts in as a buffer a cell that is not a buffer by function. This is a bug in the tool, not in the input. Severity: error.",
     },
     CodeInfo {
-        code: LEFT_TRANSITION,
-        summary: "transition violation left after the repair",
-        explanation: "A pin is above its transition limit after the repair stopped. The message names the pin, the driver, the net, the slew, the limit and where the limit comes from. The repair resizes a driver only to a strictly larger cell of its family and buffers a net once, so what is left needs a change that this stage does not make: a longer chain, a smaller sink load, a placement change or a looser limit. Severity: warning.",
-    },
-    CodeInfo {
-        code: LEFT_CAPACITANCE,
-        summary: "capacitance violation left after the repair",
-        explanation: "A net is above the capacitance limit of its driver after the repair stopped. The message names the driver, the net, the load, the limit and where the limit comes from. Severity: warning.",
-    },
-    CodeInfo {
-        code: LEFT_FANOUT,
-        summary: "fanout violation left after the repair",
-        explanation: "A net is above the fanout limit of its driver after the repair stopped. The message names the driver, the net, the fanout load, the limit and where the limit comes from (`opt.max_fanout` where neither the constraints nor the library give one). Severity: warning.",
-    },
-    CodeInfo {
-        code: ROUND_LIMIT,
-        summary: "repair stopped at the round limit",
-        explanation: "The repair ran `opt.buffer.rounds` rounds and design-rule violations are left. The message gives the limit and the violations left per class. Raise `opt.buffer.rounds` to let it continue. Severity: warning.",
-    },
-    CodeInfo {
-        code: NO_MOVE,
-        summary: "repair stopped: no move left",
-        explanation: "A round of the repair made no change: no violating net has a driver that can go to a strictly larger cell of its family or a net that was not buffered yet and that a tree improves. Every move is strictly monotone, so the moves run out. The message gives the violations left per class. Severity: note.",
-    },
-    CodeInfo {
         code: BUFFERED,
         summary: "net buffered",
         explanation: "The stage `buffer` built a buffer tree for the net. The message names the net, the number of buffers, the number of levels and the load left on the driver. The notes are in the diagnostics file in net order; the console shows the count. Severity: note.",
@@ -431,21 +396,6 @@ pub const CODES: &[CodeInfo] = &[
         code: PUNCHED,
         summary: "a port was punched",
         explanation: "The fixed port boundaries of a net were above one stage, so the stage added one output port to the module. The loads behind the ports that lead to segments of the parent module that could move (entered by a pin, no port on the net, no cycle) were joined on one new net of the parent module, which has its own tree, and a buffer in the module drives the new port from the net. The former ports keep their pins on nets that are left without a load. The message names the net, the module, the number of ports taken over, the load they put on the net and the loads behind them. Severity: note.",
-    },
-    CodeInfo {
-        code: LEFT_GAIN,
-        summary: "drivers left above the gain range of their fit",
-        explanation: "After the repair the total load of these drivers of data nets (the pin capacitances and the wire, the larger edge, as the design-rule check reads it; on a net with the strip bound of its wire, `TIM0419`, that upper bound), divided by the input capacitance of one of their cell arcs, lies above the largest gain the delay fit of that arc was sampled at. A timer in estimate mode clamps a query above that gain, so it gives the arc a delay and slew below what the tables give. The design-rule check and the repair of the stage `buffer` read the tables and are not affected. With `timing.net_model = ceff` the fit is queried at the effective capacitance, which is at most the total, so estimate mode does not clamp every driver counted here. The message gives the count of such drivers (also the metric `opt.buffer.repair.total.gain_overloads`) and names the ten with the largest gain over the top of the range (net order on a tie): driver, cell, net, arc input pin, load, input capacitance, gain and top of the range. Severity: warning.",
-    },
-    CodeInfo {
-        code: LEFT_NO_MOVE,
-        summary: "violating net with no move left",
-        explanation: "A net violates a design rule when the repair stops, and the repair has no move left for it. The message names the net, its driver, the violating classes and why: the timer gives the net no driver stage; or the driver is a port or has no cell, the cell has no larger one, or none of the strictly larger cells of its family meets the first violating limit by the stage estimate (the count of cells tried, and for the last the test it failed with its value and limit); and the net gets no tree because no buffer is allowed, the tree builder needs no buffer by its own stage estimate (the load left on the driver), the driver got a tree before, the driver is a buffer of this stage, or the port got its buffer (`OPT0035`) before. A net whose tree attempt gave up or built nothing with notes (`OPT0018`, `OPT0024` and the others of the trees) is named there, not here; a net with a move still to make at the round limit is covered by `OPT0009`; a net the repair does not take (a clock, ideal, constant or three-state net, a net with a fixed driver or several drivers, in a guarded module or without a usable shape) has only `OPT0006` to `OPT0008`. Severity: note.",
-    },
-    CodeInfo {
-        code: PORT_BUFFER,
-        summary: "buffer at an input port",
-        explanation: "The repair put one buffer at a top-level input port whose net violates a design rule and has no tree left to try: the port keeps the buffer input and what cannot move (other ports bound to the net, pins that close a cycle), and the pins of the top module on the net move to the buffer output. The buffer is the smallest of the buffer list whose stage meets its limits and whose input the drive of the port meets, else the largest. The message names the net, the port, the buffer cell, the pins that moved and the loads of the port and the buffer by the stage estimate. Severity: note.",
     },
     CodeInfo {
         code: TRIAL_DEF_LOGICAL,
@@ -776,6 +726,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`optimize` was given `unbuffer_scope` without the phase `unbuffer`, or `trees_select` without the phase `trees`, so the value would change nothing. The message names the parameter and its phase. Name the phase in `phases`, or leave the parameter out. Severity: error.",
     },
     CodeInfo {
+        code: LOGICAL_NO_REPAIR,
+        summary: "design rules not repaired on a logical topology",
+        explanation: "The stage `buffer` repairs the design rules that are left after its trees with the pass `repair_design` on the trial placement, and `opt.buffer.topology = logical` makes no trial placement, so the pass has no wire to read. The trees are built and the violations stay. Use `opt.buffer.topology = placed` to repair them. Severity: warning.",
+    },
+    CodeInfo {
         code: PHASES_EMPTY,
         summary: "optimize has no phase to run",
         explanation: "`optimize` was given `phases = []`, so it would change nothing. Leave `phases` out to run the preset of `stage`, or name at least one of `unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`, `hold` and `recovery`. Severity: error.",
@@ -802,6 +757,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 101);
+        assert_eq!(CODES.len(), 94);
     }
 }

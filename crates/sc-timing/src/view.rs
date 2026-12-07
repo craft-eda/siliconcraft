@@ -34,7 +34,7 @@ use sc_db::{Db, Design, DesignPlacement, MasterRef, PlacementView, PortDir, Snap
 use sc_kernel::{Env, Job, Refresh};
 
 use crate::codes::NET_NOT_TIMED;
-use crate::drc::{DrcGuard, DrcNets, DrcReport, LimitMargin};
+use crate::drc::{DrcNets, DrcReport, LimitMargin};
 use crate::graph::NONE;
 use crate::incr::IncrStats;
 use crate::para::ParaStats;
@@ -609,36 +609,6 @@ impl Timing {
         Ok((self.state.placed()?, notes))
     }
 
-    /// A repair round: the placed view as [`Timing::placed`] (phase `timing`), the design-rule
-    /// check (phase `rules`, the forward pass only), and what the timer and the estimator did
-    /// since the last record as the metrics `opt.buffer.repair.timer.*` of `round`
-    /// (deterministic counts, never time). Returns the guard for reading, the notes of a build
-    /// and the report.
-    ///
-    /// # Errors
-    /// As [`Timing::placed`] and `Timer::drc_ready`.
-    pub fn round(
-        &mut self,
-        env: &mut Env,
-        db: &Db,
-        at: &dyn PlacementView,
-        rules: Rules,
-        round: u32,
-    ) -> Result<(DrcGuard<'_>, Vec<Diagnostic>, DrcReport), Diagnostic> {
-        let timing = env.live.phase("timing");
-        let (p, notes) = self.placed(db, at, rules, &env.job)?;
-        drop(timing);
-        let rules_phase = env.live.phase("rules");
-        let guard = p.timer.drc_ready(Scenario(0))?;
-        let rep = guard.design_rules(DrcNets::All);
-        drop(rules_phase);
-        let now = (guard.incr_stats(), p.para.stats());
-        record_rows(env, "opt.buffer.repair.timer", round, &p.seen, &now);
-        p.seen = now;
-        // Every read of the round goes through `Ready`: the forward pass is up to date.
-        Ok((guard, notes, rep))
-    }
-
     /// Records the work of the timer and of the estimator since the last record as the
     /// metrics `prefix.*` of `round`. A value that was never read placed has done none.
     pub fn record(&mut self, env: &mut Env, prefix: &str, round: u32) {
@@ -646,13 +616,6 @@ impl Timing {
             let now = p.now();
             let was = std::mem::replace(&mut p.seen, now);
             record_rows(env, prefix, round, &was, &now);
-        }
-    }
-
-    /// Takes the statistics of now as the start of the next record, without recording.
-    pub fn settle_seen(&mut self) {
-        if let State::Placed(p) = &mut self.state {
-            p.seen = p.now();
         }
     }
 }

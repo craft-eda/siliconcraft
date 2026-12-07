@@ -382,9 +382,9 @@ const TIMING_REPAIR_HOLD_ITER: Kind = Kind {
 
 /// Buffering, one row per step of the design rules: iteration 0 is the design as the command
 /// found it, then the stale buffers taken out and the trees of the nets at the threshold (one
-/// row), then one row per repair round. A row has the nets whose move made them clean, the
-/// buffers inserted, the violations and the cell area after the step, then the nets moved by
-/// kind as a group (a driver to a larger cell, a tree on a net, one buffer at a port, a tree of
+/// row), then the repair (one row). A row has the nets whose move made them clean, the
+/// buffers inserted, the violations and the cell area after the step, then the moves by
+/// kind as a group (a driver to a larger cell, a buffer, one buffer at a port, a tree of
 /// the tree phase, a stale tree taken out).
 const BUFFER_ITER: Kind = Kind {
     name: "buffer.iter",
@@ -426,16 +426,6 @@ const BUFFER_ITER: Kind = Kind {
         Stop {
             code: "no_move",
             text: "no move is left for the violations that remain",
-            class: StopClass::GaveUp,
-        },
-        Stop {
-            code: "limit",
-            text: "round limit reached",
-            class: StopClass::GaveUp,
-        },
-        Stop {
-            code: "late_violations",
-            text: "violations are left after the placement or the recovery",
             class: StopClass::GaveUp,
         },
         Stop {

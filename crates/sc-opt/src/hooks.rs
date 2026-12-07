@@ -198,7 +198,7 @@ pub enum TrialFault {
     ModeDrcBuilds,
     /// `opt.buffer.topology = logical` runs the trial placement (`trial.logical_placed`).
     LogicalPlaced,
-    /// The repair rounds do not run (`trial.no_repair`).
+    /// The repair does not run (`trial.no_repair`).
     NoRepair,
 }
 

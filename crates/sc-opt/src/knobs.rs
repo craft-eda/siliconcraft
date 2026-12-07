@@ -40,8 +40,6 @@ sc_api::knobs! {
         /// Candidate positions are the critical length of the buffers over this number apart, at
         /// least `dp_step_um`; 0 uses `dp_step_um` alone.
         dp_segments: i64 = 16, range(0, 1000), proposed, experimental, semantic;
-        /// The most repair rounds.
-        rounds: i64 = 4, range(1, 1000), proposed, experimental, semantic;
         /// The percent by which the repair stays below a transition limit, so that it overfixes
         /// (`-slew_margin` of the reference repair command, default 0).
         slew_margin: f64 = 0.0, range(0.0, 99.0), proposed, experimental, semantic;
@@ -142,6 +140,6 @@ mod tests {
         let defs = OptBufferKnobs::defs();
         assert_eq!(defs[0].name, "opt.buffer.mode");
         assert_eq!(defs[0].default, KnobValue::Str("threshold".into()));
-        assert_eq!(defs.len(), 12);
+        assert_eq!(defs.len(), 11);
     }
 }
