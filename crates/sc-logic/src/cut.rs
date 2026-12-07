@@ -62,6 +62,18 @@ impl Cut {
         }
     }
 
+    /// The cut of an input or of a leaf: the node itself (`add_unit_cut`).
+    #[must_use]
+    pub fn unit(node: u32) -> Cut {
+        Cut::new(&[node], 0b10)
+    }
+
+    /// The empty cut of the constant in the mockturtle order (`add_zero_cut`).
+    #[must_use]
+    pub fn zero() -> Cut {
+        Cut::new(&[], 0)
+    }
+
     /// The leaves, sorted by node number.
     #[must_use]
     pub fn leaves(&self) -> &[u32] {
@@ -284,20 +296,32 @@ impl CutStore {
     /// [`CutStore::compute`], so the sets of the nodes of one level can be made in parallel and
     /// stored afterwards with [`CutStore::store`]. `None` when `node` is not a gate.
     pub fn compute_set<G: Network>(&self, g: &G, node: u32) -> Option<(Vec<Cut>, u64)> {
+        self.compute_set_by(g, node, |n| self.get(n))
+    }
+
+    /// [`CutStore::compute_set`] with the sets of the fanins read through `get` and not from this
+    /// store, so a caller that keeps the sets in a table of its own (written in parallel, one
+    /// slot for each node) makes them with the parameters of this store.
+    pub fn compute_set_by<'a, G: Network>(
+        &self,
+        g: &G,
+        node: u32,
+        get: impl Fn(u32) -> Option<&'a [Cut]>,
+    ) -> Option<(Vec<Cut>, u64)> {
         let (kind, f) = g.cut_gate(node)?;
         // One tag compare for each fanin: a fanin of another tag is a leaf, its trivial cut only
         // (built when it is picked, so nothing extra runs without tags).
         let tag = g.cut_tag(node);
         let cross = f.map(|l| g.cut_tag(l.node()) != tag || g.cut_barrier(l.node()));
         let have = (
-            cross[0] || self.get(f[0].node()).is_some(),
-            cross[1] || self.get(f[1].node()).is_some(),
+            cross[0] || get(f[0].node()).is_some(),
+            cross[1] || get(f[1].node()).is_some(),
         );
-        let pick = |i: usize| -> Cow<'_, [Cut]> {
+        let pick = |i: usize| -> Cow<'a, [Cut]> {
             if cross[i] {
                 Cow::Owned(vec![Cut::new(&[f[i].node()], 0b10)])
             } else {
-                Cow::Borrowed(self.get(f[i].node()).unwrap_or_default())
+                Cow::Borrowed(get(f[i].node()).unwrap_or_default())
             }
         };
         let (l0, l1) = (pick(0), pick(1));

@@ -19,8 +19,9 @@
 //!   node.
 //! - `include/mockturtle/algorithms/cut_enumeration.hpp` and `utils/cuts.hpp`: the cuts are
 //!   [`crate::cut::CutStore`] in [`crate::cut::CutOrder::Mockturtle`] (25 cuts, no truth table
-//!   minimisation, the defaults of `cut_enumeration_params`), at 6 leaves, as the example of
-//!   `balancing` and the `sop-balance` row of `nix/mockturtle-driver` set it. The ISOP is
+//!   minimisation, the defaults of `cut_enumeration_params`: 4 leaves, 25 cuts; `balancing_params`
+//!   does not change them, and the example of `balancing` uses 6 leaves, which `MtBalanceParams`
+//!   can ask for). The ISOP is
 //!   [`crate::isop::isop`] (kitty `isop.hpp`, the same recursion).
 //!
 //! The cost of a candidate (its level and its size) is computed from the arrival times and the
@@ -37,31 +38,43 @@
 //!   origin of their root, a frozen gate and a node a role holds are leaves of the cuts of their
 //!   readers; a frozen gate is copied over the images of its operands and is no root of a cut,
 //!   and a pinned node is a root and keeps its role (moved to its image).
-//! - A function that is the constant 0 over every cut of a node (no gate of a hashed network is
-//!   one) gives the node the constant 0 at level 0, where the source would keep an
-//!   uninitialised signal.
+//! - A node whose function is the constant 0 over every non-trivial cut (no gate of a hashed
+//!   network is one) becomes the constant 0 at level 0. In the source no candidate is accepted
+//!   for it, so `best` stays `{ {}, UINT32_MAX }`: the signal of node 0, which is the constant 0
+//!   too, at the arrival time `UINT32_MAX`, which every reader of the node would carry. A node
+//!   for which the rule of roles refuses every candidate (see below) is copied over the images
+//!   of its operands.
+//! - The rule of roles of `dec::may_take_over` applies to a candidate that is a bare leaf: a
+//!   pinned root does not take a leaf of another region tag, and no root takes a frozen leaf. The
+//!   candidate is skipped and the next cut is tried.
 //! - `only_on_critical_path` is not ported (its default is off); `progress` and `verbose` are
 //!   not.
 //!
 //! Parallel by level: the nodes of one level read only the results of lower levels, so the cuts
-//! and the candidates of a level are made in tasks of [`CHUNK`] nodes and written in node order
-//! ([`crate::cut::CutStore::compute_set`], read only). The serial parts are the scan of the ids
-//! that groups the gates by level and the commit of each level (one store of the sets and a
-//! plan per node, linear and cheap against a cut set), and the replay of the winners that the
-//! outputs reach through the hashed creation of the one body ([`Edit::begin_rebuild`]), which
-//! is inherently ordered: a gate takes the node of an equal gate made before it.
+//! and the candidates of a level are made in tasks of [`CHUNK`] nodes, and each task writes the
+//! slots of its own nodes (a `OnceLock` or an atomic for each node: no result is stored by a
+//! serial step, and the result does not depend on the order in which the tasks finish). The
+//! cuts are made by [`crate::cut::CutStore::compute_set_by`], read only. The levels that group
+//! the gates are computed here from the operands ([`crate::balance::levels`], one linear walk),
+//! never read from the session. The serial parts are that walk and the replay of the winners
+//! that the outputs reach through the hashed creation of the one body
+//! ([`Edit::begin_rebuild`]): the rebuild makes the nodes in order (a gate takes the node of an
+//! equal gate made before it), and it is linear in the result, one hashed gate for each gate.
 //!
-//! Memory: one cut set per node (at most 25 cuts of 56 bytes), the plan of each node (the
-//! gates of its winner and six leaves) and the arrays of the body (levels, plan index, images),
-//! plus for each thread one cache of covers by function and the heaps of one candidate, sized
-//! by a cut of 6 leaves.
+//! Memory: for each node one cut set (at most 25 cuts of 56 bytes), one plan (the gates of its
+//! winner and six leaves), a level and a slot of the image, plus for each task of [`CHUNK`]
+//! nodes one cache of covers by function and the heaps of one candidate, sized by a cut of at
+//! most 6 leaves.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use sc_api::diag::Diagnostic;
 
 use crate::algo::{AigOps, Edit};
 use crate::cut::{Cut, CutOrder, CutParams, CutStore};
+use crate::dec::may_take_over;
 use crate::isop::isop;
 use crate::net::{Gate, Kind};
 use crate::network::{LocalLit, Network};
@@ -86,10 +99,11 @@ pub struct MtBalanceParams {
 }
 
 impl Default for MtBalanceParams {
-    /// 6 leaves, as the example of `balancing`; 25 cuts, the default of `cut_enumeration_params`.
+    /// The defaults of `cut_enumeration_params`: 4 leaves and 25 cuts (`balancing_params` does not
+    /// change them; the example of `balancing` and the `sop-balance` driver use 6 leaves).
     fn default() -> MtBalanceParams {
         MtBalanceParams {
-            cut_size: 6,
+            cut_size: 4,
             cut_limit: 25,
         }
     }
@@ -235,9 +249,12 @@ impl Work {
     /// `kitty::isop( func )` of a table of `n` variables, kept by table.
     fn cover(&mut self, tt: u64, n: u8) -> &[u32] {
         self.covers.entry((tt, n)).or_insert_with(|| {
+            // the cover of a table of at most 6 variables is far inside the memory limit of the
+            // recursion (`KIT_ISOP_MEM_LIMIT`), which is the only way `isop` gives no cover
+            #[allow(clippy::expect_used, reason = "see the comment above")]
             isop(&Tt::from_u64(n, tt), false)
-                .map(|i| i.cubes)
-                .unwrap_or_default()
+                .expect("a table of 6 variables has a cover within the limit")
+                .cubes
         })
     }
 
@@ -337,76 +354,110 @@ impl<S: Storage> Network for Barriers<'_, S> {
 }
 
 /// How a node is made again.
-#[derive(Copy, Clone, Debug)]
-enum Plan {
-    /// A rebalanced AND gate: the winner of its cuts.
+enum NodePlan {
+    /// A rebalanced AND gate: the winner of its cuts, as the gates over its leaves.
     Cut {
         leaves: [u32; 6],
         len: u8,
-        start: u32,
-        count: u32,
+        ops: Box<[[Sig; 2]]>,
         out: Sig,
     },
-    /// An XOR row or a frozen gate: copied over the images of its operands.
+    /// An XOR row, a frozen gate, or a gate that no cut can rebuild (every candidate refused by
+    /// the rule of roles): copied over the images of its operands.
     Copy,
 }
 
-/// The result of one node of a task.
-struct Decided {
-    node: u32,
-    level: u32,
-    cuts: u32,
-    set: Option<(Vec<Cut>, u64)>,
-    plan: Option<(Plan, Vec<[Sig; 2]>)>,
+/// The results of the dynamic program, one slot for each node. A task writes the slots of its own
+/// nodes only (a `OnceLock` or an atomic, so no lock is held and no result is written twice), and
+/// a later level reads them after the join of the level before it.
+struct State {
+    sets: Vec<OnceLock<Vec<Cut>>>,
+    lvl: Vec<AtomicU32>,
+    plans: Vec<OnceLock<NodePlan>>,
 }
 
-/// One node of the dynamic program. Reads the levels of the lower levels and the cut sets of the
-/// fanins; writes nothing.
+impl State {
+    fn new(n: usize) -> State {
+        State {
+            sets: (0..n).map(|_| OnceLock::new()).collect(),
+            lvl: (0..n).map(|_| AtomicU32::new(0)).collect(),
+            plans: (0..n).map(|_| OnceLock::new()).collect(),
+        }
+    }
+    fn level(&self, node: u32) -> u32 {
+        self.lvl[node as usize].load(Ordering::Relaxed)
+    }
+    fn set_of(&self, node: u32) -> Option<&[Cut]> {
+        self.sets[node as usize].get().map(Vec::as_slice)
+    }
+}
+
+/// One node of the dynamic program: reads the levels and the cut sets of the lower levels and
+/// writes the slots `at` (the node itself, in order; the fault `mt_balance_results_unordered`
+/// names another). Returns the number of candidates made.
 fn decide<S: Storage>(
     net: &Barriers<'_, S>,
     cuts: &CutStore,
-    lvl: &[u32],
+    st: &State,
     work: &mut Work,
     node: u32,
-) -> Decided {
+    at: u32,
+) -> u32 {
     let s = net.s;
     let faults = s.aux().faults;
     let Some(g) = s.gate_of(node) else {
-        return Decided {
-            node,
-            level: 0,
-            cuts: 0,
-            set: None,
-            plan: None,
-        };
+        return 0;
     };
-    let operands = g.fanins.map(|l| lvl[l.node() as usize]);
-    let copied = 1 + operands[0].max(operands[1]);
-    if g.kind != Kind::And || s.frozen(node) {
-        return Decided {
-            node,
-            level: copied,
-            cuts: 0,
-            set: None,
-            plan: Some((Plan::Copy, Vec::new())),
-        };
+    let slot = at as usize;
+    let copied = 1 + g
+        .fanins
+        .iter()
+        .map(|l| st.level(l.node()))
+        .max()
+        .unwrap_or(0);
+    if g.kind != Kind::And {
+        st.lvl[slot].store(copied, Ordering::Relaxed);
+        let _ = st.plans[slot].set(NodePlan::Copy);
+        return 0;
     }
-    let set = cuts.compute_set(net, node);
+    let set = cuts.compute_set_by(net, node, |n| st.set_of(n));
+    if s.frozen(node) {
+        // copied, never a root; its cuts are made so that its readers see it as the cuts of a
+        // gate (they stop at it, as `cut_barrier` says)
+        st.lvl[slot].store(copied, Ordering::Relaxed);
+        let _ = st.plans[slot].set(NodePlan::Copy);
+        if let Some((list, _)) = set {
+            let _ = st.sets[slot].set(list);
+        }
+        return 0;
+    }
     let mut best: Option<(Cand, Vec<[Sig; 2]>, Cut)> = None;
-    let mut tried = 0u32;
+    let (mut tried, mut non_trivial, mut zero) = (0u32, 0u32, 0u32);
     if let Some((list, _)) = &set {
         for cut in list {
             let n = u8::try_from(cut.num_leaves()).unwrap_or(0);
+            if cut.num_leaves() == 1 {
+                continue;
+            }
+            non_trivial += 1;
             let mask = if n >= 6 {
                 u64::MAX
             } else {
                 (1u64 << (1u32 << n)) - 1
             };
-            if cut.num_leaves() == 1 || cut.truth() & mask == 0 {
+            if cut.truth() & mask == 0 {
+                zero += 1;
                 continue;
             }
-            let arrival: Vec<u32> = cut.leaves().iter().map(|&l| lvl[l as usize]).collect();
+            let arrival: Vec<u32> = cut.leaves().iter().map(|&l| st.level(l)).collect();
             let cand = work.candidate(cut.truth() & mask, n, &arrival);
+            // a root does not take a leaf that the rule of roles keeps from it (a pinned node
+            // takes no leaf of another region, nothing takes a frozen leaf): `dec::may_take_over`
+            if (1..=6).contains(&cand.out.id())
+                && !may_take_over(s, node, cut.leaves()[(cand.out.id() - 1) as usize])
+            {
+                continue;
+            }
             tried += 1;
             let wins = match &best {
                 None => true,
@@ -422,50 +473,50 @@ fn decide<S: Storage>(
             }
         }
     }
-    let (level, plan, ops) = match best {
+    let (level, plan) = match best {
         Some((cand, ops, cut)) => {
             let mut leaves = [0u32; 6];
             leaves[..cut.num_leaves()].copy_from_slice(cut.leaves());
             (
                 cand.level,
-                Plan::Cut {
+                NodePlan::Cut {
                     leaves,
                     len: u8::try_from(cut.num_leaves()).unwrap_or(0),
-                    start: 0,
-                    count: u32::try_from(ops.len()).unwrap_or(0),
+                    ops: ops.into_boxed_slice(),
                     out: cand.out,
                 },
-                ops,
             )
         }
-        // every cut is the constant 0, so the node is
-        None => (
+        // every non-trivial cut is the constant 0, so the node is
+        None if non_trivial > 0 && zero == non_trivial => (
             0,
-            Plan::Cut {
+            NodePlan::Cut {
                 leaves: [0; 6],
                 len: 0,
-                start: 0,
-                count: 0,
+                ops: Box::default(),
                 out: Sig::FALSE,
             },
-            Vec::new(),
         ),
+        // no candidate is allowed (the rule of roles), or the gate has no cut: copy it
+        None => (copied, NodePlan::Copy),
     };
-    Decided {
-        node,
-        level,
-        cuts: tried,
-        set,
-        plan: Some((plan, ops)),
+    st.lvl[slot].store(level, Ordering::Relaxed);
+    let _ = st.plans[slot].set(plan);
+    if let Some((list, _)) = set {
+        let _ = st.sets[slot].set(list);
     }
+    tried
 }
 
-/// The nodes of the body by level: the gates (AND and XOR) that are live, at their level.
+/// The nodes of the body by level: the gates (AND and XOR) that are live, grouped by the level
+/// that [`crate::balance::levels`] computes from the fanins (one linear walk; the levels of the
+/// session are not read, so the pass has no precondition on them).
 fn by_level<S: Storage>(s: &S) -> Vec<Vec<u32>> {
+    let gl = crate::balance::levels(s);
     let mut levels: Vec<Vec<u32>> = Vec::new();
     for id in 1..s.num_ids() {
         if s.gate_of(id).is_some() {
-            let l = s.level(id) as usize;
+            let l = gl[id as usize] as usize;
             if levels.len() <= l {
                 levels.resize_with(l + 1, Vec::new);
             }
@@ -503,30 +554,28 @@ pub fn mt_balance_in<S: Storage + Sync>(
         pins.clone()
     };
     barrier_pins.sort_unstable();
-    let n = s.num_ids() as usize;
     let mut stats = MtBalanceStats::default();
-    let mut lvl = vec![0u32; n];
-    let mut plan_of = vec![u32::MAX; n];
-    let mut plans: Vec<Plan> = Vec::new();
-    let mut arena: Vec<[Sig; 2]> = Vec::new();
+    let st = State::new(s.num_ids() as usize);
     {
         let groups = by_level(&*s);
         stats.levels = u32::try_from(groups.len()).unwrap_or(u32::MAX);
-        let mut store = CutStore::new(CutParams {
+        // holds the parameters of the cut computation; the sets are in `st`
+        let cuts = CutStore::new(CutParams {
             k: params.cut_size,
             limit: params.cut_limit,
             order: CutOrder::Mockturtle,
         });
-        store.set_constant(0);
-        for i in 0..Network::num_inputs(&*s) {
-            let node = s.input_node(i);
-            lvl[node as usize] = s.level(node);
-            store.set_input(node);
-        }
-        for id in 1..s.num_ids() {
-            // an XOR row is a leaf of the cuts of its readers
-            if matches!(s.obj(id), Obj::Input) {
-                store.set_input(id);
+        for id in 0..s.num_ids() {
+            match s.obj(id) {
+                // the constant has the empty cut; an input, and an XOR row, which is an input of
+                // the AND view, the cut of itself
+                Obj::Const => {
+                    let _ = st.sets[id as usize].set(vec![Cut::zero()]);
+                }
+                Obj::Input => {
+                    let _ = st.sets[id as usize].set(vec![Cut::unit(id)]);
+                }
+                _ => {}
             }
         }
         let net = Barriers {
@@ -537,52 +586,34 @@ pub fn mt_balance_in<S: Storage + Sync>(
             let chunks: Vec<&[u32]> = ids.chunks(CHUNK).collect();
             let done = sc_kernel::try_map(&chunks, |_, chunk| {
                 let mut work = Work::default();
-                Ok(chunk
-                    .iter()
-                    .map(|&node| decide(&net, &store, &lvl, &mut work, node))
-                    .collect::<Vec<Decided>>())
+                let mut tried = 0u64;
+                for (k, &node) in chunk.iter().enumerate() {
+                    // the fault stores the results of the chunk in the reverse order
+                    let at = if faults.mt_balance_results_unordered {
+                        chunk[chunk.len() - 1 - k]
+                    } else {
+                        node
+                    };
+                    tried += u64::from(decide(&net, &cuts, &st, &mut work, node, at));
+                }
+                Ok((chunk.len() as u64, tried))
             })?;
-            let mut results: Vec<Decided> = done.into_iter().flatten().collect();
-            if faults.mt_balance_results_unordered {
-                // the results of a level stored in the reverse order, under the nodes in order
-                let nodes: Vec<u32> = results.iter().map(|d| d.node).collect();
-                results.reverse();
-                for (d, node) in results.iter_mut().zip(nodes) {
-                    d.node = node;
-                }
-            }
-            for d in results {
-                stats.nodes += 1;
-                stats.cuts += u64::from(d.cuts);
-                lvl[d.node as usize] = d.level;
-                if let Some((set, hits)) = d.set {
-                    store.store(d.node, set, hits);
-                }
-                if let Some((mut plan, ops)) = d.plan {
-                    if let Plan::Cut { start, .. } = &mut plan {
-                        *start = u32::try_from(arena.len()).unwrap_or(u32::MAX);
-                    }
-                    arena.extend(ops);
-                    plan_of[d.node as usize] = u32::try_from(plans.len()).unwrap_or(u32::MAX);
-                    plans.push(plan);
-                }
+            for (nodes, tried) in done {
+                stats.nodes += nodes;
+                stats.cuts += tried;
             }
         }
     }
-    replay(s, &pins, &lvl, &plan_of, &plans, &arena);
+    replay(s, &pins, &st);
     Ok(stats)
 }
 
 /// The network made again from the outputs and then the pinned nodes in pin order: each node
-/// reached is made from the images of its leaves, in the order of a depth-first walk.
-fn replay<S: Storage>(
-    s: &mut S,
-    pins: &[u32],
-    _lvl: &[u32],
-    plan_of: &[u32],
-    plans: &[Plan],
-    arena: &[[Sig; 2]],
-) {
+/// reached is made from the images of its leaves, in the order of a depth-first walk. Serial,
+/// because the rebuild makes the nodes of the one body in order (a gate takes the node of an
+/// equal gate made before it); it makes one hashed gate for each gate of the result and reads
+/// each plan once, so it is linear in the result.
+fn replay<S: Storage>(s: &mut S, pins: &[u32], st: &State) {
     let faults = s.aux().faults;
     let outs: Vec<LocalLit> = (0..s.num_outputs()).map(|k| s.output(k)).collect();
     let n = s.num_ids() as usize;
@@ -604,10 +635,9 @@ fn replay<S: Storage>(
                 stack.pop();
                 continue;
             }
-            let pi = plan_of[node as usize];
-            let plan = (pi != u32::MAX).then(|| plans[pi as usize]);
+            let plan = st.plans[node as usize].get();
             let fanins = match plan {
-                Some(Plan::Cut { leaves, len, .. }) => leaves[..usize::from(len)].to_vec(),
+                Some(NodePlan::Cut { leaves, len, .. }) => leaves[..usize::from(*len)].to_vec(),
                 _ => s
                     .gate_of(node)
                     .map(|g| g.fanins.iter().map(|l| l.node()).collect())
@@ -630,14 +660,13 @@ fn replay<S: Storage>(
                 s.prov(node)
             };
             let lit = match plan {
-                Some(Plan::Cut {
+                Some(NodePlan::Cut {
                     leaves,
                     len,
-                    start,
-                    count,
+                    ops,
                     out,
                 }) => {
-                    let leaf: Vec<LocalLit> = leaves[..usize::from(len)]
+                    let leaf: Vec<LocalLit> = leaves[..usize::from(*len)]
                         .iter()
                         .map(|&l| image[l as usize].unwrap_or(LocalLit::FALSE))
                         .collect();
@@ -651,12 +680,11 @@ fn replay<S: Storage>(
                         };
                         base.not_if(sig.is_compl())
                     };
-                    for j in 0..count as usize {
-                        let [a, b] = arena[start as usize + j];
+                    for &[a, b] in ops {
                         let (a, b) = (resolve(a, &made), resolve(b, &made));
                         made.push(s.and_prov(a, b, prov));
                     }
-                    resolve(out, &made)
+                    resolve(*out, &made)
                 }
                 _ => match s.gate_of(node) {
                     Some(g) => {

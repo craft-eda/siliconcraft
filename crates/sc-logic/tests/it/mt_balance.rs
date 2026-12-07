@@ -8,12 +8,14 @@ use sc_bit::aiger::{aig_to_module, module_to_aig};
 use sc_bit::flat::Serial;
 use sc_bit::{BModuleId, BitIr, NodeKind};
 use sc_core::id::DpRegionId;
+use sc_db::Role;
 use sc_kernel::run_at;
+use sc_logic::frozen::{ACTIVE_EDIT, EDIT};
 use sc_logic::inc::IncAig;
 use sc_logic::mt_balance::{MtBalanceParams, mt_balance_in};
 use sc_logic::net::from_aig;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, run_in_session};
-use sc_logic::{BitNet, Faults, KernelPar, NetError};
+use sc_logic::{BitNet, Faults, KernelPar, NetError, Network, Storage};
 
 use super::balance_session::{ands, chain, in_cone};
 use super::rewrite_session::{depth_of, ensure, kept, net, roles_of};
@@ -69,8 +71,9 @@ fn the_fault_that_stores_the_results_of_a_level_out_of_order_is_not_the_output_o
         mt_balance_results_unordered: true,
         ..Faults::default()
     };
-    // the plans of the nodes of a level are swapped: the function or the network is wrong
-    assert!(grade(f).is_err());
+    // the plans of the nodes of a level are stored under the wrong nodes
+    let e = grade(f).unwrap_err();
+    assert!(e.contains("not the same network"), "{e}");
 }
 
 /// The levels of the network against the one the rows record: balancing with 6-leaf cuts of the
@@ -190,10 +193,10 @@ fn the_fault_rebuild_tag_lost_makes_the_gates_in_no_region() {
 /// An unread pinned node gets an image: the role names a live row.
 #[test]
 fn an_unread_pinned_node_gets_an_image_and_its_role_moves() {
-    for f in [Faults::default(), Faults::default()] {
+    {
         let c = chain(Some(0), true, false);
         let mut ir = c.ir.clone();
-        let done = mt(&mut ir, c.m, f);
+        let done = mt(&mut ir, c.m, Faults::default());
         assert_eq!(done.roles_dropped, 0);
         let roles = roles_of(&ir, c.m);
         assert_eq!(roles.len(), 1);
@@ -273,4 +276,129 @@ fn the_result_is_the_same_at_1_8_and_16_threads() {
     }
     assert!(!want.content_eq(&n.ir), "the run changed nothing");
     kept(&n.ir, &want, n.m).unwrap();
+}
+
+// ---- the rule of roles: a pinned node takes no leaf of another region ----
+
+/// `P = F & !(!F & !x)` in region 0, with `F = a & b` in region 1, and the role `Sum(0)` on `P`.
+/// The cut `{F, x}` of `P` has the function of the leaf `F`, so the best candidate is the bare
+/// leaf; the role would move into region 1. Returns the region of the node the role names after
+/// the command, and the module.
+fn pinned_across_regions(f: Faults) -> Result<(), String> {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let [a, b, x] = [0, 1, 2].map(|i| ir.add_input(m, "i", i).unwrap());
+    let (home, other) = (Some(DpRegionId::new(0)), Some(DpRegionId::new(1)));
+    let big_f = ir.and(m, a, b, other).unwrap();
+    let inner = ir.and(m, big_f.not(), x.not(), home).unwrap();
+    let p = ir.and(m, big_f, inner.not(), home).unwrap();
+    ir.add_output(m, "o", 0, p).unwrap();
+    ir.set_arith_ports(m, DpRegionId::new(0), vec![(Role::Sum(0), p)]);
+    let before = ir.clone();
+    let done = mt(&mut ir, m, f);
+    ensure(done.roles_dropped == 0, "no role is dropped")?;
+    let roles = roles_of(&ir, m);
+    ensure(roles.len() == 1, "the role stays")?;
+    ensure(
+        ir.node_dp_region(roles[0].2.node()) == home,
+        "the role is on a node of its own region",
+    )?;
+    kept(&before, &ir, m)
+}
+
+#[test]
+fn a_pinned_node_takes_no_leaf_of_another_region() {
+    pinned_across_regions(Faults::default()).unwrap();
+}
+
+#[test]
+fn the_fault_pinned_root_across_tags_moves_the_role_into_the_other_region() {
+    let f = Faults {
+        pinned_root_across_tags: true,
+        ..Faults::default()
+    };
+    assert_eq!(
+        pinned_across_regions(f),
+        Err("the role is on a node of its own region".to_owned())
+    );
+}
+
+// ---- a frozen gate is copied over the images of its operands ----
+
+/// `(((a & b) & c) & d) & e` with the third gate `(a & b & c) & d` frozen: it stays a gate over the
+/// images of its own operands, and it is a leaf of the cuts above it, so the output still reads it
+/// (cut through, the output would read the five inputs balanced, one level less, and the frozen
+/// gate would be gone).
+fn frozen_copy(f: Faults) -> Result<(), String> {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let ins: Vec<_> = (0..5).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
+    let g1 = ir.and(m, ins[0], ins[1], None).unwrap();
+    let g2 = ir.and(m, g1, ins[2], None).unwrap();
+    let g3 = ir.and(m, g2, ins[3], None).unwrap();
+    let g4 = ir.and(m, g3, ins[4], None).unwrap();
+    ir.add_output(m, "o", 0, g4).unwrap();
+    let before = ir.clone();
+    {
+        let (mut net, _) = BitNet::open_with(&mut ir, m, &Serial, f).unwrap();
+        net.set_frozen_active(ACTIVE_EDIT);
+        net.freeze(g3.node().raw(), EDIT);
+        mt_balance_in(&mut net, MtBalanceParams::default()).unwrap();
+        let live: Vec<u32> = (1..net.num_ids())
+            .filter(|&n| net.gate_of(n).is_some() && net.frozen(n))
+            .collect();
+        ensure(live.len() == 1, "the frozen gate is made again")?;
+        let g = net.gate_of(live[0]).unwrap();
+        let below: Vec<_> = g
+            .fanins
+            .iter()
+            .filter_map(|l| net.gate_of(l.node()))
+            .collect();
+        ensure(
+            below.len() == 1,
+            "it reads the gate of its first operands and an input",
+        )?;
+        net.commit().unwrap();
+    }
+    kept(&before, &ir, m)
+}
+
+#[test]
+fn a_frozen_gate_is_copied_over_the_images_of_its_operands() {
+    frozen_copy(Faults::default()).unwrap();
+}
+
+#[test]
+fn the_fault_frozen_cut_through_loses_the_frozen_gate() {
+    let f = Faults {
+        frozen_cut_through: true,
+        ..Faults::default()
+    };
+    assert_eq!(
+        frozen_copy(f),
+        Err("the frozen gate is made again".to_owned())
+    );
+}
+
+// ---- the levels of the session are not read ----
+
+/// The levels of the XOR rows are stale (a fault of the session): the pass groups the gates by the
+/// levels that it computes from the operands, so the function is kept.
+#[test]
+fn stale_levels_of_the_session_do_not_change_the_result() {
+    let f = Faults {
+        xor_levels_stale: true,
+        ..Faults::default()
+    };
+    for seed in 1..=60_u64 {
+        let n = net(seed * 6007, 6, 120, 6, false);
+        let (mut a, mut b) = (n.ir.clone(), n.ir.clone());
+        mt(&mut a, n.m, Faults::default());
+        mt(&mut b, n.m, f);
+        kept(&n.ir, &b, n.m).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        assert!(
+            a.content_eq(&b),
+            "seed {seed}: the result follows the levels of the session"
+        );
+    }
 }

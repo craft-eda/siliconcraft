@@ -4,7 +4,7 @@
 //
 // Passes (all parameters fixed here; every other parameter is the mockturtle default):
 //   balance               AIG balancing (`aig_balance`).
-//   sop-balance           SOP balancing with 6-input cuts (documentation parameters).
+//   sop-balance           SOP balancing with 4-input cuts (the defaults of `balancing_params`).
 //   xag-balance           `xag_balance` (minimize_levels, fast_mode) on the XAG of the input.
 //   cut-rewrite-xag-npn   `cut_rewriting` with `xag_npn_resynthesis`, 4-input cuts, no zero gain.
 //   rewrite-exact         `rewrite` with `exact_library` over the complete XAG NPN database,
@@ -91,7 +91,7 @@ int main( int argc, char** argv )
   {
     sop_rebalancing<aig_network> fn;
     balancing_params ps;
-    ps.cut_enumeration_ps.cut_size = 6u;
+    ps.cut_enumeration_ps.cut_size = 4u;
     out = cleanup_dangling( balancing( aig, { fn }, ps ) );
   }
   else if ( pass == "xag-balance" || pass == "cut-rewrite-xag-npn" || pass == "rewrite-exact" ||

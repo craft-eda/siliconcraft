@@ -13,6 +13,12 @@
 //! `reopen_chain_equals_one_session_on_every_recorded_row` of `sc-logic`) and not the same
 //! network node for node.
 //!
+//! **Which `balance`.** The command `balance` of this pass is the port of the cut-based balancing
+//! of mockturtle (`sc_logic::mt_balance`, on the whole body, by level in parallel). The scripts of
+//! the stage `logic_opt` (`command_in`, `RECIPE_A_COMMANDS`, `script_in`) still run the serial
+//! `balance` of ABC (`balance_in`), which is also what `LogicCommand::serial` runs under the
+//! feature `testing`.
+//!
 //! **The prune.** The compaction takes out the roles of outputs on a row that goes and refuses
 //! any other role on one. The pass hands `commit_compact_hooked` the hook [`prune_module`], which
 //! runs on the cloned value between the write of the session and the compaction: it takes out
@@ -28,8 +34,9 @@
 //!
 //! **Cost.** Flat is the only supported mode, so the stored body is one module and the pass is
 //! one session on it; the open, the commit and the compaction are parallel inside it
-//! (`KernelPar`) and the result is the same at any thread count. The command itself is an
-//! ordered walk over the ids and stays serial. A design with several modules (a hierarchical
+//! (`KernelPar`) and the result is the same at any thread count. `balance` is parallel by level
+//! (its replay is the serial part, see `sc_logic::mt_balance`); `rewrite`, `refactor` and `resub`
+//! run on the driver host and `fraig` and `dc2` are ordered walks that stay serial. A design with several modules (a hierarchical
 //! block, later) is done module after module: a stated departure from "parallel by default",
 //! whose cost grows with the module count; the memory is that of the largest module, never of
 //! the design. The parts of the peak (session arrays, the columns the commit writes, the copy the
@@ -390,8 +397,8 @@ pub struct LogicCommand {
     /// The library whose cells the four-way multiplexer shapes are kept for
     /// (`logic_opt.keep_mux`): with it the shapes of each module are frozen; none: not.
     keep_mux: Option<std::sync::Arc<MatchLib>>,
-    /// Whether `rewrite`, `refactor` and `resub` run the serial loop of the port and not the
-    /// driver host.
+    /// Whether `balance` runs the serial `balance_in` of ABC and `rewrite`, `refactor` and `resub`
+    /// the serial loop of the port, and not the port of mockturtle and the driver host.
     #[cfg(feature = "testing")]
     serial: bool,
 }
@@ -410,9 +417,10 @@ impl LogicCommand {
         }
     }
 
-    /// The pass whose `rewrite`, `refactor` and `resub` (and their `-z` forms) run the serial
-    /// loop of the port (ABC's visit order, its incremental cut store): the reference of the parity rows and of the tests of
-    /// the host. Not a knob: a constructor of the tests.
+    /// The pass whose `balance` runs ABC `balance_in`, and whose `rewrite`, `refactor` and
+    /// `resub` (and their `-z` forms) run the serial loop of the port (ABC's visit order, its
+    /// incremental cut store): the reference of the parity rows and of the tests of the host.
+    /// Not a knob: a constructor of the tests.
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn serial(command: ScriptCommand) -> LogicCommand {

@@ -425,6 +425,39 @@ fn logic_host_measure() {
         );
         return;
     }
+    if mode == "cut" {
+        // `balance` of mockturtle with `SC_MT_CUT` leaves (default 4) on the module of the text
+        let size = u8::try_from(env_n("SC_MT_CUT", 4)).unwrap();
+        let mut ir = parsed.ir.clone();
+        let (g0, d0, name) = gates_levels(&mut ir);
+        let m = ir
+            .modules()
+            .into_iter()
+            .find(|&m| ir.module_name(m) == name)
+            .unwrap();
+        let (t0, c0) = (Instant::now(), cpu_s());
+        let st = sc_kernel::run_at(threads, || {
+            let (mut net, _) = BitNet::open(&mut ir, m, &KernelPar).unwrap();
+            let st = sc_logic::mt_balance::mt_balance_in(
+                &mut net,
+                sc_logic::mt_balance::MtBalanceParams {
+                    cut_size: size,
+                    ..sc_logic::mt_balance::MtBalanceParams::default()
+                },
+            )
+            .unwrap();
+            net.commit_with(&KernelPar).unwrap();
+            st
+        })
+        .unwrap();
+        let (wall, cpu) = (t0.elapsed().as_secs_f64(), cpu_s() - c0);
+        let (g1, d1, _) = gates_levels(&mut ir);
+        eprintln!(
+            "CUT size={size} threads={threads} gates {g0}->{g1} levels {d0}->{d1} wall_s={wall:.2} cpu_s={cpu:.2} cuts_tried={} nodes={}",
+            st.cuts, st.nodes
+        );
+        return;
+    }
     if mode == "check" {
         let (after, rep) = run(parsed.ir.clone(), false, threads);
         let t0 = Instant::now();
