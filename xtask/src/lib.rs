@@ -262,7 +262,7 @@ pub enum Command {
     /// that run in CI when none is named; Ibex needs `nix develop .#synth`.
     #[command(disable_help_flag = true)]
     ViewBench(Forward),
-    /// The VM of the scheduled benchmark: create it, delete it, ask whether it was preempted.
+    /// The VMs of the gate and of the benchmark: create, delete, ask whether preempted, build the cache image.
     /// Runs in `xtask-cloud`; needs Google application default credentials.
     #[command(disable_help_flag = true)]
     Cloud(Forward),

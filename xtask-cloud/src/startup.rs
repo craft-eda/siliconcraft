@@ -1,6 +1,7 @@
-//! The startup script of the benchmark VM.
+//! The startup script of the VMs.
 //!
-//! It mounts the cache disk, binds `/nix` and the cache directories from it, installs nix once,
+//! It mounts the cache disk (when the profile has one; else `/mnt/cache` is a folder of the boot
+//! disk, warm when the boot disk comes from the cache image), binds `/nix` and the cache directories from it, installs nix once,
 //! installs the pinned Actions runner and runs it with the JIT config for one job. The VM shuts
 //! down at the end whatever happened. A shutdown from inside the guest only stops the VM: the
 //! `cleanup` job of the workflow deletes it, and the termination action `DELETE` (preemption,
@@ -28,19 +29,22 @@ pub const NIX_PROFILE: &str = "/nix/var/nix/profiles/per-user/runner/profile";
 
 /// The text of the startup script.
 #[must_use]
-pub fn startup_script() -> String {
+pub fn startup_script(cache_disk: bool) -> String {
+    let disk = if cache_disk {
+        format!(
+            "DEV={CACHE_DEVICE}\nif ! blkid \"$DEV\" >/dev/null 2>&1; then\n  mkfs.ext4 -F -m 0 \"$DEV\"\nfi\nmkdir -p /mnt/cache\nmountpoint -q /mnt/cache || mount -o discard,defaults \"$DEV\" /mnt/cache"
+        )
+    } else {
+        // No disk: the folder is on the boot disk, which may come from the cache image.
+        "mkdir -p /mnt/cache".to_owned()
+    };
     format!(
         r#"#!/bin/bash
 # Written by `cargo xtask cloud vm create`. The steps run in a second script so that a failed
 # step cannot stop the shutdown at the end.
 cat > /usr/local/bin/sc-bench-boot.sh <<'BOOT'
 set -euo pipefail
-DEV={CACHE_DEVICE}
-if ! blkid "$DEV" >/dev/null 2>&1; then
-  mkfs.ext4 -F -m 0 "$DEV"
-fi
-mkdir -p /mnt/cache
-mountpoint -q /mnt/cache || mount -o discard,defaults "$DEV" /mnt/cache
+{disk}
 mkdir -p /mnt/cache/nix /nix
 mountpoint -q /nix || mount --bind /mnt/cache/nix /nix
 id runner >/dev/null 2>&1 || useradd -m -u {RUNNER_UID} -s /bin/bash runner
@@ -59,6 +63,7 @@ if [ ! -e {NIX_MARKER} ] || [ ! -x {NIX_PROFILE}/bin/nix ]; then
 fi
 sudo -u runner -H bash -c 'mkdir -p ~/.config/nix && echo "experimental-features = nix-command flakes" > ~/.config/nix/nix.conf'
 RUNNER=actions-runner-linux-x64-{VERSION}.tar.gz
+rm -rf /opt/runner
 mkdir -p /opt/runner
 cd /opt/runner
 curl -fsSL -o "$RUNNER" "https://github.com/actions/runner/releases/download/v{VERSION}/$RUNNER"
@@ -88,7 +93,7 @@ mod tests {
 
     #[test]
     fn startup_script_pins_runner() {
-        let s = startup_script();
+        let s = startup_script(true);
         assert!(s.contains(&format!("actions-runner-linux-x64-{VERSION}.tar.gz")));
         assert!(s.contains(SHA256_LINUX_X64));
         assert!(s.contains("sha256sum -c"));
@@ -100,7 +105,7 @@ mod tests {
 
     #[test]
     fn the_disk_is_formatted_only_without_a_file_system() {
-        let s = startup_script();
+        let s = startup_script(true);
         let fmt = s.find("mkfs.ext4").unwrap();
         let guard = s.find("if ! blkid").unwrap();
         let mount = s.find("mount -o discard").unwrap();
@@ -109,7 +114,7 @@ mod tests {
 
     #[test]
     fn the_environment_is_on_the_cache_disk() {
-        let s = startup_script();
+        let s = startup_script(true);
         for line in [
             "CARGO_HOME=/mnt/cache/cargo-home",
             "SCCACHE_DIR=/mnt/cache/sccache",
@@ -137,7 +142,7 @@ mod tests {
 
     #[test]
     fn the_profile_is_set_up_before_the_install_on_every_boot() {
-        let s = startup_script();
+        let s = startup_script(true);
         let (guard, fi) = install_branch(&s);
         let mkdir = s
             .find("\nmkdir -p /nix/var/nix/profiles/per-user/runner\n")
@@ -179,7 +184,7 @@ mod tests {
 
     #[test]
     fn the_install_follows_the_marker_and_a_missing_nix() {
-        let s = startup_script();
+        let s = startup_script(true);
         let (guard, fi) = install_branch(&s);
         assert!(s[guard..].starts_with(&format!(
             "\nif [ ! -e {NIX_MARKER} ] || [ ! -x {NIX_PROFILE}/bin/nix ]; then\n"
@@ -192,13 +197,13 @@ mod tests {
 
     #[test]
     fn the_runner_finds_nix_through_its_path() {
-        let s = startup_script();
+        let s = startup_script(true);
         assert!(s.contains("PATH=\"/home/runner/.nix-profile/bin:"));
     }
 
     #[test]
     fn the_boot_script_stops_at_the_first_failed_step() {
-        let s = startup_script();
+        let s = startup_script(true);
         let start = s.find("<<'BOOT'\n").unwrap() + "<<'BOOT'\n".len();
         let end = s.find("\nBOOT\n").unwrap();
         assert!(s[start..end].starts_with("set -euo pipefail\n"));
@@ -206,8 +211,40 @@ mod tests {
     }
 
     #[test]
+    fn without_a_cache_disk_nothing_is_mounted_or_formatted() {
+        let s = startup_script(false);
+        for word in ["blkid", "mkfs", "mount -o", CACHE_DEVICE] {
+            assert!(!s.contains(word), "{word}");
+        }
+        assert!(s.contains("\nmkdir -p /mnt/cache\nmkdir -p /mnt/cache/nix /nix\n"));
+        assert!(s.contains("mount --bind /mnt/cache/nix /nix"));
+        for line in [
+            "CARGO_HOME=/mnt/cache/cargo-home",
+            "SCCACHE_DIR=/mnt/cache/sccache",
+        ] {
+            assert!(s.contains(line), "{line}");
+        }
+        assert!(s.trim_end().ends_with("shutdown -h now"));
+    }
+
+    #[test]
+    fn the_two_scripts_differ_only_in_the_disk_lines() {
+        let tail = |s: String| s[s.find("mkdir -p /mnt/cache/nix").unwrap()..].to_owned();
+        assert_eq!(tail(startup_script(true)), tail(startup_script(false)));
+    }
+
+    #[test]
+    fn the_runner_folder_of_an_image_is_replaced() {
+        let s = startup_script(false);
+        let rm = s.find("rm -rf /opt/runner\n").unwrap();
+        let mk = s.find("mkdir -p /opt/runner").unwrap();
+        let tar = s.find("tar xzf").unwrap();
+        assert!(rm < mk && mk < tar);
+    }
+
+    #[test]
     fn the_shutdown_does_not_depend_on_the_steps() {
-        let s = startup_script();
+        let s = startup_script(true);
         let tail = &s[s.find("\nBOOT\n").unwrap()..];
         assert!(tail.contains("|| echo"));
     }

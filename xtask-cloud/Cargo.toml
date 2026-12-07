@@ -8,7 +8,8 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# The `cargo xtask cloud` commands: the VM of the scheduled benchmark. The driver (`xtask`) runs
+# The `cargo xtask cloud` commands: the VMs of the gate and of the scheduled benchmark. The driver
+# (`xtask`) runs
 # this package on demand, so the HTTP and TLS stack below is built only for these commands.
 [dependencies]
 anyhow = "1.0.104"
@@ -17,6 +18,8 @@ google-cloud-auth = "1.18.0"
 google-cloud-compute-v1 = { version = "4.1.0", default-features = false, features = [
   "default-rustls-provider",
   "disks",
+  "global-operations",
+  "images",
   "instances",
   "zone-operations",
 ] }

@@ -9,38 +9,25 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use clap::ValueEnum;
 use google_cloud_auth::credentials::{Builder as Auth, Credentials};
-use google_cloud_compute_v1::client::{Disks, Instances, ZoneOperations};
+use google_cloud_compute_v1::client::{Disks, GlobalOperations, Images, Instances, ZoneOperations};
 use google_cloud_compute_v1::errors::OperationError;
 use google_cloud_compute_v1::model::{
-    AccessConfig, AttachedDisk, AttachedDiskInitializeParams, Instance, Metadata, NetworkInterface,
-    Operation, Scheduling, ServiceAccount, attached_disk, metadata::Items, operation, scheduling,
+    AccessConfig, AttachedDisk, AttachedDiskInitializeParams, Image, Instance, Metadata,
+    NetworkInterface, Operation, Scheduling, ServiceAccount, attached_disk, metadata::Items,
+    operation, scheduling,
 };
 
+use crate::profile::{
+    self, CACHE_DEVICE_NAME, CACHE_DISK, ImageRef, KEEP_IMAGES, Profile, Provisioning,
+};
 use crate::startup::startup_script;
-
-/// The machine type: 16 vCPU, 64 GB. N4D takes Hyperdisk only.
-pub const MACHINE_TYPE: &str = "n4d-standard-16";
-
-/// The longest run of a spot VM, in seconds.
-pub const MAX_RUN_SECONDS: i64 = 4 * 3600;
-
-/// The image family of the boot disk.
-pub const BOOT_IMAGE: &str = "projects/debian-cloud/global/images/family/debian-13";
-
-/// The persistent cache disk of the zone and its device name in the VM.
-pub const CACHE_DISK: &str = "sc-bench-cache";
-pub const CACHE_DEVICE_NAME: &str = "cache";
 
 /// The service account of the VM, without the project.
 pub const SERVICE_ACCOUNT: &str = "sc-ci-vm";
 
 /// The disk type of the boot disk, in the zone (N4D supports Hyperdisk only).
 const BOOT_DISK_TYPE: &str = "hyperdisk-balanced";
-
-/// The boot disk size in GB.
-const BOOT_DISK_GB: i64 = 50;
 
 /// How many times `create` and `delete` ask the API to wait for an operation. One wait call
 /// returns after at most about two minutes.
@@ -49,16 +36,10 @@ const MAX_WAITS: u32 = 10;
 /// The operation type of a preemption in the zone operations.
 const PREEMPTED_TYPE: &str = "compute.instances.preempted";
 
-/// The provisioning model of the VM.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum Provisioning {
-    Spot,
-    Standard,
-}
-
 /// What `create` needs.
 #[derive(Clone, Debug)]
 pub struct VmSpec {
+    pub profile: &'static Profile,
     pub project: String,
     pub zone: String,
     pub name: String,
@@ -70,10 +51,10 @@ pub struct VmSpec {
 }
 
 /// The termination action `DELETE` applies when Compute Engine stops the VM: a preemption or
-/// the end of [`MAX_RUN_SECONDS`]. A shutdown from inside the guest only stops the VM, which
-/// keeps the cache disk attached; the `cleanup` job deletes it, and `create` deletes a stopped
-/// benchmark VM that still holds the disk ([`stale_holders`]).
-fn scheduling(p: Provisioning) -> Scheduling {
+/// the end of the maximum run duration of the profile. A shutdown from inside the guest only
+/// stops the VM, which keeps an attached cache disk; the `cleanup` job deletes it, and `create`
+/// deletes a stopped benchmark VM that still holds the disk ([`stale_holders`]).
+fn scheduling(p: Provisioning, max_run_seconds: i64) -> Scheduling {
     let model = match p {
         Provisioning::Spot => scheduling::ProvisioningModel::Spot,
         Provisioning::Standard => scheduling::ProvisioningModel::Standard,
@@ -82,33 +63,39 @@ fn scheduling(p: Provisioning) -> Scheduling {
         .set_provisioning_model(model)
         .set_instance_termination_action(scheduling::InstanceTerminationAction::Delete)
         .set_max_run_duration(
-            google_cloud_compute_v1::model::Duration::new().set_seconds(MAX_RUN_SECONDS),
+            google_cloud_compute_v1::model::Duration::new().set_seconds(max_run_seconds),
         )
 }
 
 /// The request body of the insert.
 #[must_use]
-pub fn instance(s: &VmSpec) -> Instance {
+pub fn instance(s: &VmSpec, boot_image: &str) -> Instance {
     let zone = &s.zone;
+    let p = s.profile;
     let boot = AttachedDisk::new()
         .set_boot(true)
         .set_auto_delete(true)
         .set_initialize_params(
             AttachedDiskInitializeParams::new()
-                .set_source_image(BOOT_IMAGE)
+                .set_source_image(boot_image)
                 .set_disk_type(format!("zones/{zone}/diskTypes/{BOOT_DISK_TYPE}"))
-                .set_disk_size_gb(BOOT_DISK_GB),
+                .set_disk_size_gb(p.boot_disk_gb),
         );
-    let cache = AttachedDisk::new()
-        .set_source(format!("zones/{zone}/disks/{CACHE_DISK}"))
-        .set_device_name(CACHE_DEVICE_NAME)
-        .set_auto_delete(false)
-        .set_mode(attached_disk::Mode::ReadWrite);
+    let mut disks = vec![boot];
+    if p.cache_disk {
+        disks.push(
+            AttachedDisk::new()
+                .set_source(format!("zones/{zone}/disks/{CACHE_DISK}"))
+                .set_device_name(CACHE_DEVICE_NAME)
+                .set_auto_delete(false)
+                .set_mode(attached_disk::Mode::ReadWrite),
+        );
+    }
     Instance::new()
         .set_name(&s.name)
-        .set_machine_type(format!("zones/{zone}/machineTypes/{MACHINE_TYPE}"))
-        .set_scheduling(scheduling(s.provisioning))
-        .set_disks([boot, cache])
+        .set_machine_type(format!("zones/{zone}/machineTypes/{}", p.machine_type))
+        .set_scheduling(scheduling(s.provisioning, p.max_run_seconds))
+        .set_disks(disks)
         .set_network_interfaces([NetworkInterface::new()
             .set_network("global/networks/default")
             .set_access_configs([AccessConfig::new().set_name("External NAT")])])
@@ -116,11 +103,11 @@ pub fn instance(s: &VmSpec) -> Instance {
             Metadata::new().set_items([
                 Items::new()
                     .set_key("startup-script")
-                    .set_value(startup_script()),
+                    .set_value(startup_script(p.cache_disk)),
                 Items::new().set_key("jit-config").set_value(&s.jit_config),
             ]),
         )
-        .set_labels([("runner", s.label.as_str())])
+        .set_labels(p.labels(&s.label))
         .set_service_accounts([ServiceAccount::new()
             .set_email(format!(
                 "{SERVICE_ACCOUNT}@{}.iam.gserviceaccount.com",
@@ -191,16 +178,13 @@ pub fn is_preemption_of(op: &Operation, name: &str) -> bool {
         && op.target_link.as_deref().and_then(|l| l.rsplit('/').next()) == Some(name)
 }
 
-/// The name prefix of every benchmark VM.
-pub const VM_PREFIX: &str = "sc-bench-";
-
 /// The instances that hold the cache disk and that `create` deletes first, from the `users` of
 /// the disk (instance URLs). A benchmark VM holds it after a shutdown from inside the guest, which
 /// only stops the VM. An instance with another name fails: it is not ours to delete.
 ///
 /// # Errors
-/// An instance whose name does not start with [`VM_PREFIX`] holds the disk.
-pub fn stale_holders(users: &[String]) -> Result<Vec<String>> {
+/// An instance whose name does not start with `prefix` holds the disk.
+pub fn stale_holders(users: &[String], prefix: &str) -> Result<Vec<String>> {
     let names: Vec<&str> = users
         .iter()
         .map(|u| u.rsplit('/').next().unwrap_or(u))
@@ -208,7 +192,7 @@ pub fn stale_holders(users: &[String]) -> Result<Vec<String>> {
     let foreign: Vec<&str> = names
         .iter()
         .copied()
-        .filter(|n| !n.starts_with(VM_PREFIX))
+        .filter(|n| !n.starts_with(prefix))
         .collect();
     if !foreign.is_empty() {
         bail!(
@@ -240,10 +224,22 @@ struct Clients {
     instances: Instances,
     zones: ZoneOperations,
     disks: Disks,
+    images: Images,
+    globals: GlobalOperations,
 }
 
 async fn clients() -> Result<Clients> {
     let creds = credentials()?;
+    let images = Images::builder()
+        .with_credentials(creds.clone())
+        .build()
+        .await
+        .context("cannot create the images client")?;
+    let globals = GlobalOperations::builder()
+        .with_credentials(creds.clone())
+        .build()
+        .await
+        .context("cannot create the global operations client")?;
     let disks = Disks::builder()
         .with_credentials(creds.clone())
         .build()
@@ -263,7 +259,30 @@ async fn clients() -> Result<Clients> {
         instances,
         zones,
         disks,
+        images,
+        globals,
     })
+}
+
+/// Waits until a global operation is done.
+async fn finish_global(globals: &GlobalOperations, project: &str, mut op: Operation) -> Result<()> {
+    for _ in 0..MAX_WAITS {
+        if op.status == Some(operation::Status::Done) {
+            return op
+                .to_result()
+                .map(|_| ())
+                .map_err(|e| anyhow::anyhow!("{e}"));
+        }
+        let name = op.name.clone().context("an operation without a name")?;
+        op = globals
+            .wait()
+            .set_project(project)
+            .set_operation(name)
+            .send()
+            .await
+            .context("cannot wait for the operation")?;
+    }
+    bail!("the operation did not finish after {MAX_WAITS} waits")
 }
 
 /// Waits until the operation is done.
@@ -313,25 +332,68 @@ fn append_github_output(text: &str) -> Result<()> {
 /// Any failure other than a stockout.
 pub async fn create(spec: &VmSpec) -> Result<()> {
     let c = clients().await?;
-    let disk = c
-        .disks
-        .get()
+    spec.profile.check_name(&spec.name)?;
+    if spec.profile.cache_disk {
+        let disk = c
+            .disks
+            .get()
+            .set_project(&spec.project)
+            .set_zone(&spec.zone)
+            .set_disk(CACHE_DISK)
+            .send()
+            .await
+            .with_context(|| format!("cannot read the disk {CACHE_DISK}"))?;
+        for name in stale_holders(&disk.users, spec.profile.vm_prefix)? {
+            println!("deleting {name}, which still holds the disk {CACHE_DISK}");
+            delete_with(&c, &spec.project, &spec.zone, &name).await?;
+        }
+    }
+    let listed = c
+        .instances
+        .list()
         .set_project(&spec.project)
         .set_zone(&spec.zone)
-        .set_disk(CACHE_DISK)
+        .set_filter(spec.profile.list_filter())
         .send()
         .await
-        .with_context(|| format!("cannot read the disk {CACHE_DISK}"))?;
-    for name in stale_holders(&disk.users)? {
-        println!("deleting {name}, which still holds the disk {CACHE_DISK}");
-        delete_with(&c, &spec.project, &spec.zone, &name).await?;
+        .context("cannot list the instances")?;
+    let active: Vec<String> = listed
+        .items
+        .iter()
+        .filter(|i| profile::counts_toward_cap(i.status.as_ref()))
+        .filter_map(|i| i.name.clone())
+        .collect();
+    if let Err(full) = profile::check_cap(spec.profile, &active, &spec.name) {
+        eprintln!("{}", full.message(spec.profile));
+        return append_github_output(profile::cap_output());
+    }
+    let family_has_image = match spec.profile.boot {
+        profile::BootSource::ProjectFamily { family, .. } => {
+            match c
+                .images
+                .get_from_family()
+                .set_project(&spec.project)
+                .set_family(family)
+                .send()
+                .await
+            {
+                Ok(_) => true,
+                Err(e) if is_not_found(&e) => false,
+                Err(e) => return Err(e).context("cannot read the image family"),
+            }
+        }
+        profile::BootSource::Image(_) => true,
+    };
+    let (boot_image, note) = profile::boot_image(spec.profile, &spec.project, family_has_image);
+    if let Some(note) = note {
+        println!("note: {note}");
     }
     let (instances, zones) = (&c.instances, &c.zones);
     let op = instances
         .insert()
         .set_project(&spec.project)
         .set_zone(&spec.zone)
-        .set_body(instance(spec))
+        .set_body(instance(spec, &boot_image))
         .send()
         .await;
     let op = match op {
@@ -390,6 +452,84 @@ async fn delete_with(c: &Clients, project: &str, zone: &str, name: &str) -> Resu
     }
 }
 
+/// The request body of the image insert: the boot disk of the VM, which is named like it.
+#[must_use]
+pub fn image_body(zone: &str, vm: &str, family: &str) -> Image {
+    Image::new()
+        .set_name(profile::image_name(family, vm))
+        .set_family(family)
+        .set_source_disk(format!("zones/{zone}/disks/{vm}"))
+}
+
+/// Stops the VM, creates an image of the family of the profile from its boot disk and deletes
+/// all but the newest [`KEEP_IMAGES`] images of the family.
+///
+/// # Errors
+/// The profile has no image family, or a call fails.
+pub async fn image_create(profile: &Profile, project: &str, zone: &str, vm: &str) -> Result<()> {
+    let Some(family) = profile.image_family else {
+        bail!("the profile `{}` has no image family", profile.name);
+    };
+    profile.check_name(vm)?;
+    let c = clients().await?;
+    println!("stopping {vm}");
+    let op = c
+        .instances
+        .stop()
+        .set_project(project)
+        .set_zone(zone)
+        .set_instance(vm)
+        .send()
+        .await
+        .context("cannot stop the instance")?;
+    finish(&c.zones, project, zone, op)
+        .await?
+        .to_result()
+        .map_err(|e| anyhow::anyhow!("the stop failed: {e}"))?;
+    let name = profile::image_name(family, vm);
+    println!("creating the image {name}");
+    let op = c
+        .images
+        .insert()
+        .set_project(project)
+        .set_body(image_body(zone, vm, family))
+        .send()
+        .await
+        .context("cannot create the image")?;
+    finish_global(&c.globals, project, op).await?;
+    let list = c
+        .images
+        .list()
+        .set_project(project)
+        .set_filter(format!("family = \"{family}\""))
+        .send()
+        .await
+        .context("cannot list the images")?;
+    let refs: Vec<ImageRef> = list
+        .items
+        .iter()
+        .filter_map(|i| {
+            Some(ImageRef {
+                name: i.name.clone()?,
+                id: i.id?,
+            })
+        })
+        .collect();
+    for old in profile::images_to_delete(&refs, KEEP_IMAGES) {
+        println!("deleting the image {old}");
+        let op = c
+            .images
+            .delete()
+            .set_project(project)
+            .set_image(&old)
+            .send()
+            .await
+            .with_context(|| format!("cannot delete the image {old}"))?;
+        finish_global(&c.globals, project, op).await?;
+    }
+    Ok(())
+}
+
 /// Prints `preempted` when a preemption of the instance is on record, else `no`.
 ///
 /// # Errors
@@ -414,24 +554,36 @@ pub async fn preempted(project: &str, zone: &str, name: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn spec(p: Provisioning) -> VmSpec {
+    fn spec(profile: &str, p: Provisioning) -> VmSpec {
+        let profile = profile::find(profile).unwrap();
         VmSpec {
+            profile,
             project: "proj".into(),
-            zone: "us-central1-a".into(),
-            name: "sc-bench-1-1-1".into(),
-            label: "gce-spot-1".into(),
+            zone: "us-east1-b".into(),
+            name: format!("{}1-1-1", profile.vm_prefix),
+            label: "gce-x-1".into(),
             provisioning: p,
             jit_config: "JIT".into(),
         }
     }
 
+    fn keys(i: &Instance) -> Vec<&str> {
+        i.metadata
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .map(|x| x.key.as_deref().unwrap())
+            .collect()
+    }
+
     #[test]
-    fn spot_instance_fields() {
-        let i = instance(&spec(Provisioning::Spot));
+    fn the_bench_instance_is_todays_vm() {
+        let i = instance(&spec("bench", Provisioning::Spot), profile::DEBIAN);
         assert_eq!(i.name.as_deref(), Some("sc-bench-1-1-1"));
         assert_eq!(
             i.machine_type.as_deref(),
-            Some("zones/us-central1-a/machineTypes/n4d-standard-16")
+            Some("zones/us-east1-b/machineTypes/n4d-standard-16")
         );
         let s = i.scheduling.as_ref().unwrap();
         assert_eq!(
@@ -446,43 +598,25 @@ mod tests {
         assert_eq!(i.disks.len(), 2);
         let boot = &i.disks[0];
         assert_eq!(boot.boot, Some(true));
+        assert_eq!(boot.auto_delete, Some(true));
+        let init = boot.initialize_params.as_ref().unwrap();
+        assert_eq!(init.source_image.as_deref(), Some(profile::DEBIAN));
         assert_eq!(
-            boot.initialize_params
-                .as_ref()
-                .unwrap()
-                .source_image
-                .as_deref(),
-            Some("projects/debian-cloud/global/images/family/debian-13")
+            init.disk_type.as_deref(),
+            Some("zones/us-east1-b/diskTypes/hyperdisk-balanced")
         );
-        assert_eq!(
-            boot.initialize_params
-                .as_ref()
-                .unwrap()
-                .disk_type
-                .as_deref(),
-            Some("zones/us-central1-a/diskTypes/hyperdisk-balanced")
-        );
+        assert_eq!(init.disk_size_gb, Some(50));
         let cache = &i.disks[1];
         assert_eq!(
             cache.source.as_deref(),
-            Some("zones/us-central1-a/disks/sc-bench-cache")
+            Some("zones/us-east1-b/disks/sc-bench-cache")
         );
         assert_eq!(cache.device_name.as_deref(), Some("cache"));
         assert_eq!(cache.auto_delete, Some(false));
         assert_eq!(cache.mode, Some(attached_disk::Mode::ReadWrite));
-        let keys: Vec<_> = i
-            .metadata
-            .as_ref()
-            .unwrap()
-            .items
-            .iter()
-            .map(|x| x.key.as_deref().unwrap())
-            .collect();
-        assert_eq!(keys, ["startup-script", "jit-config"]);
-        assert_eq!(
-            i.labels.get("runner").map(String::as_str),
-            Some("gce-spot-1")
-        );
+        assert_eq!(keys(&i), ["startup-script", "jit-config"]);
+        assert_eq!(i.labels.get("runner").map(String::as_str), Some("gce-x-1"));
+        assert_eq!(i.labels.get("profile").map(String::as_str), Some("bench"));
         assert_eq!(
             i.service_accounts[0].email.as_deref(),
             Some("sc-ci-vm@proj.iam.gserviceaccount.com")
@@ -490,22 +624,57 @@ mod tests {
     }
 
     #[test]
+    fn the_ci_instance_has_no_cache_disk_and_boots_from_the_given_image() {
+        let img = "projects/proj/global/images/family/sc-ci-cache";
+        let i = instance(&spec("ci", Provisioning::Spot), img);
+        assert_eq!(
+            i.machine_type.as_deref(),
+            Some("zones/us-east1-b/machineTypes/n4d-standard-32")
+        );
+        assert_eq!(i.disks.len(), 1);
+        let boot = &i.disks[0];
+        assert_eq!(boot.auto_delete, Some(true));
+        let init = boot.initialize_params.as_ref().unwrap();
+        assert_eq!(init.source_image.as_deref(), Some(img));
+        assert_eq!(init.disk_size_gb, Some(200));
+        let s = i.scheduling.as_ref().unwrap();
+        assert_eq!(
+            s.instance_termination_action,
+            Some(scheduling::InstanceTerminationAction::Delete)
+        );
+        assert_eq!(s.max_run_duration.as_ref().unwrap().seconds, Some(5400));
+        assert_eq!(i.labels.get("profile").map(String::as_str), Some("ci"));
+        assert_eq!(keys(&i), ["startup-script", "jit-config"]);
+        let script = i.metadata.as_ref().unwrap().items[0]
+            .value
+            .as_deref()
+            .unwrap();
+        assert_eq!(script, startup_script(false));
+    }
+
+    #[test]
     fn standard_differs_only_in_the_provisioning_model() {
-        let spot = instance(&spec(Provisioning::Spot));
-        let std = instance(&spec(Provisioning::Standard));
+        let spot = instance(&spec("bench", Provisioning::Spot), profile::DEBIAN);
+        let std = instance(&spec("bench", Provisioning::Standard), profile::DEBIAN);
         let s = std.scheduling.clone().unwrap();
         assert_eq!(
             s.provisioning_model,
             Some(scheduling::ProvisioningModel::Standard)
         );
-        assert_eq!(
-            s.instance_termination_action,
-            Some(scheduling::InstanceTerminationAction::Delete)
-        );
-        assert_eq!(s.max_run_duration.as_ref().unwrap().seconds, Some(14400));
         let mut a = spot;
         a.scheduling.as_mut().unwrap().provisioning_model = s.provisioning_model;
         assert_eq!(a, std);
+    }
+
+    #[test]
+    fn the_image_body_names_the_boot_disk_of_the_vm() {
+        let b = image_body("us-east1-b", "sc-ci-n7-1", "sc-ci-cache");
+        assert_eq!(b.name.as_deref(), Some("sc-ci-cache-sc-ci-n7-1"));
+        assert_eq!(b.family.as_deref(), Some("sc-ci-cache"));
+        assert_eq!(
+            b.source_disk.as_deref(),
+            Some("zones/us-east1-b/disks/sc-ci-n7-1")
+        );
     }
 
     #[test]
@@ -571,29 +740,32 @@ mod tests {
 
     #[test]
     fn a_free_disk_needs_no_delete() {
-        assert_eq!(stale_holders(&[]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            stale_holders(&[], "sc-bench-").unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
     fn a_stopped_benchmark_vm_on_the_disk_is_deleted() {
         assert_eq!(
-            stale_holders(&urls(&["sc-bench-7-1-1"])).unwrap(),
+            stale_holders(&urls(&["sc-bench-7-1-1"]), "sc-bench-").unwrap(),
             ["sc-bench-7-1-1"]
         );
         assert_eq!(
-            stale_holders(&urls(&["sc-bench-7-1-1", "sc-bench-8-2-1"])).unwrap(),
+            stale_holders(&urls(&["sc-bench-7-1-1", "sc-bench-8-2-1"]), "sc-bench-").unwrap(),
             ["sc-bench-7-1-1", "sc-bench-8-2-1"]
         );
     }
 
     #[test]
     fn another_instance_on_the_disk_fails_and_is_named() {
-        let e = stale_holders(&urls(&["sc-bench-7-1-1", "dev-box"])).unwrap_err();
+        let e = stale_holders(&urls(&["sc-bench-7-1-1", "dev-box"]), "sc-bench-").unwrap_err();
         let msg = format!("{e:#}");
         assert!(msg.contains("dev-box"), "{msg}");
         assert!(msg.contains(CACHE_DISK), "{msg}");
         assert!(!msg.contains("sc-bench-7-1-1"), "{msg}");
-        let e = stale_holders(&urls(&["my-sc-bench-1"])).unwrap_err();
+        let e = stale_holders(&urls(&["my-sc-bench-1"]), "sc-bench-").unwrap_err();
         assert!(format!("{e:#}").contains("my-sc-bench-1"));
     }
 
