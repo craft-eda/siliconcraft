@@ -30,7 +30,9 @@ use crate::net::NetError;
 use crate::network::LocalLit;
 use crate::prelude::*;
 use crate::storage::Storage;
-use crate::window::{DivLimits, Divisors, Marks, MffcScratch, collect_divisors, mffc_cone};
+use crate::window::{
+    DivLimits, Divisors, Marks, MffcScratch, collect_divisors, cone_between, mffc_cone,
+};
 
 /// `ABC_RS_DIV1_MAX`: the size of the simulation store, so the most divisors.
 const DIV1_MAX: usize = 150;
@@ -660,6 +662,8 @@ pub struct Candidate {
     lits: Vec<LocalLit>,
     /// The leaves of the reconvergence-driven cut the MFFC was measured above.
     cut: Vec<u32>,
+    /// The MFFC above the cut that `evaluate` measured, root last.
+    mffc: Vec<u32>,
     /// The nodes the graph adds (the MFFC measured above the cut minus the gain).
     added: i64,
     /// The fewest nodes a replacement must save (`-M`).
@@ -676,16 +680,17 @@ impl Candidate {
         v
     }
 
+    /// The MFFC above the cut as `evaluate` measured it, root last: the nodes the replacement
+    /// frees (a constant frees the whole MFFC, which this is not).
+    #[must_use]
+    pub fn mffc(&self) -> &[u32] {
+        &self.mffc
+    }
+
     /// The leaves of the cut the MFFC was measured above.
     #[must_use]
     pub fn cut(&self) -> &[u32] {
         &self.cut
-    }
-
-    /// The divisors the graph reads, which may lie outside the cone of the root.
-    #[must_use]
-    pub fn divisors(&self) -> Vec<u32> {
-        self.lits.iter().map(|l| l.node()).collect()
     }
 
     /// Whether the graph is a constant.
@@ -694,31 +699,19 @@ impl Candidate {
         self.graph.konst
     }
 
-    /// Whether a gain of `gain` nodes is taken (`-M`; `-z` is 0).
+    /// Whether a gain of `gain` nodes is taken: at least `-M` and at least 1. With `-z` (`-M` 0)
+    /// the port still saves a node (every form it finds does, see the module doc), and a
+    /// repriced gain of 0 could rebuild the root itself.
     #[must_use]
     pub fn accepts(&self, gain: i64) -> bool {
-        gain >= self.min_saved
+        gain >= self.min_saved.max(1)
     }
 
     /// The nodes of the cone between the root and the leaves of its cut, root included, the
     /// leaves left out, ascending. The walk costs the size of the cone, which the cut bounds.
     #[must_use]
     pub fn cone<S: Storage>(&self, aig: &S) -> Vec<u32> {
-        let mut seen: Vec<u32> = self.cut.clone();
-        let mut cone = Vec::new();
-        let mut stack = vec![self.root];
-        while let Some(n) = stack.pop() {
-            if seen.contains(&n) {
-                continue;
-            }
-            seen.push(n);
-            cone.push(n);
-            if let Some(f) = aig.and_fanins(n) {
-                stack.extend(f.iter().map(|l| l.node()));
-            }
-        }
-        cone.sort_unstable();
-        cone
+        cone_between(aig, self.root, &self.cut)
     }
 
     /// Whether the root is a live AND node and every leaf of the cut and every divisor is alive.
@@ -758,7 +751,19 @@ impl Candidate {
         if self.lits.iter().any(|l| mffc.contains(&l.node())) {
             return None;
         }
-        if self.update_level && self.graph_level(aig) > aig.required_level(self.root) {
+        // a root that holds a role is not replaced by a divisor of another region (the role may
+        // have moved onto the root since the decision)
+        let (r, _) = self.graph.root();
+        if !self.graph.konst
+            && r < self.graph.leaves.len()
+            && !dec::may_take_over(aig, self.root, self.lits[r].node())
+        {
+            return None;
+        }
+        if self.update_level
+            && !aig.aux().faults.resub_level_unchecked
+            && self.graph_level(aig) > aig.required_level(self.root)
+        {
             return None;
         }
         Some(i64::try_from(mffc.len()).unwrap_or(i64::MAX) - self.added)
@@ -872,6 +877,7 @@ pub fn evaluate<S: Storage>(
         lits,
         cut: leaves,
         added: i64::try_from(mffc.len()).unwrap_or(i64::MAX) - gain,
+        mffc,
         min_saved: params.min_saved,
         update_level: params.update_level,
     })

@@ -36,7 +36,7 @@ use crate::prelude::*;
 use crate::sparse::IdMap;
 use crate::storage::Storage;
 use crate::tt::Tt;
-use crate::window::MffcScratch;
+use crate::window::{MffcScratch, cone_between};
 
 /// The most leaves of a cone the source accepts (`Abc_CommandRefactor`).
 pub const MAX_CONE_LEAVES: usize = 15;
@@ -258,21 +258,8 @@ impl Candidate {
     /// (what `cone_truth` reads). The walk costs the size of the cone, which the cut bounds.
     #[must_use]
     pub fn cone<S: Storage>(&self, aig: &S) -> Vec<u32> {
-        let mut seen: Vec<u32> = self.leaves.iter().map(|l| l.node()).collect();
-        let mut cone = Vec::new();
-        let mut stack = vec![self.root];
-        while let Some(n) = stack.pop() {
-            if seen.contains(&n) {
-                continue;
-            }
-            seen.push(n);
-            cone.push(n);
-            if let Some(f) = aig.and_fanins(n) {
-                stack.extend(f.iter().map(|l| l.node()));
-            }
-        }
-        cone.sort_unstable();
-        cone
+        let leaves: Vec<u32> = self.leaves.iter().map(|l| l.node()).collect();
+        cone_between(aig, self.root, &leaves)
     }
 
     /// The gain of the candidate on the network as it is now: the MFFC and the pricing measured

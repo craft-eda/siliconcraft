@@ -132,14 +132,13 @@ impl<'a> Generator<BitTarget<'a>> for ResubGen {
             let Some(cand) = found else {
                 return (None, rank, Vec::new(), Vec::new());
             };
-            // the MFFC above the cut for the claims (the whole one for a constant) and the cone
-            // it read: the walks that priced the decision, once more
-            let bound = if cand.is_const() {
-                Vec::new()
+            // the MFFC above the cut for the claims (carried by the candidate; the whole one for a
+            // constant, which the cut does not bound) and the cone it read
+            let mut writes = if cand.is_const() {
+                mffc_cone(net, mffc, w.root, &[])
             } else {
-                cand.cut().to_vec()
+                cand.mffc().to_vec()
             };
-            let mut writes = mffc_cone(net, mffc, w.root, &bound);
             writes.sort_unstable();
             let cone = cand.cone(net);
             (Some(cand), rank, writes, cone)

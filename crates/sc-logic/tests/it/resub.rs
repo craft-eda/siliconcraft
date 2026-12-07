@@ -531,3 +531,60 @@ fn a_replacement_that_saves_fewer_nodes_than_the_minimum_is_not_taken() {
     let (y, s) = run_stats(&x, 4, 1);
     assert_eq!((s.replaced, y.num_gates()), (1, x.num_gates() - 1));
 }
+
+/// The level rule of the price: a decision made with slack at the root is refused when a chain
+/// above the root has since used the slack (the required level of the root fell below the level
+/// of the graph). Only the level rule refuses it: with the fault the price is a gain.
+#[test]
+fn the_price_refuses_a_graph_that_a_chain_above_the_root_has_made_too_deep() {
+    use sc_logic::resub::{Scratch, evaluate};
+    use sc_logic::window::MffcScratch;
+    use sc_logic::{AigOps as _, Faults};
+    let net = random_net(15, 8, 45);
+    let mut base = net;
+    base.start_reverse_levels();
+    let root = 28;
+    let c = evaluate(&base, root, ResubParams::new(6, 2), &mut Scratch::new()).unwrap();
+    let before = c.price(&base, &mut MffcScratch::new());
+    assert_eq!(
+        before,
+        Some(c.gain),
+        "the price on the unchanged network is the gain"
+    );
+    let mut e = base.clone();
+    let mut top = LocalLit::new(root, false);
+    for k in 0..10u32 {
+        let i = e.input(k % 8);
+        top = e.and(top, i.not_if(k & 1 == 1));
+    }
+    e.add_output(top);
+    e.start_reverse_levels();
+    assert!(c.alive(&e));
+    assert_eq!(c.price(&e, &mut MffcScratch::new()), None);
+    e.aux_mut().faults = Faults {
+        resub_level_unchecked: true,
+        ..Faults::default()
+    };
+    assert_eq!(c.price(&e, &mut MffcScratch::new()), Some(c.gain));
+}
+
+/// A repriced gain of 0 is not taken, also with `-z`: the port saves at least one node whatever
+/// it finds, and a graph that saves none could rebuild the root itself.
+#[test]
+fn a_gain_of_zero_is_not_accepted_with_z() {
+    use sc_logic::resub::{Scratch, evaluate};
+    let mut found = 0;
+    for seed in 0..40u64 {
+        let net = random_net(seed, 8, 60);
+        let mut sc = Scratch::new();
+        for id in 0..net.num_ids() {
+            let Some(c) = evaluate(&net, id, ResubParams::new(6, 2).zeros(), &mut sc) else {
+                continue;
+            };
+            assert!(c.gain >= 1, "seed {seed} node {id}");
+            assert!(!c.accepts(0) && c.accepts(1));
+            found += 1;
+        }
+    }
+    assert!(found > 0);
+}

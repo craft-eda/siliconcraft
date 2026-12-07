@@ -169,3 +169,61 @@ fn a_frozen_region_is_left_alone_by_the_host_and_resubstituted_without_the_guard
     };
     assert!(live_gates(&run(thaw).ir, m) < 4, "thawed, nothing changed");
 }
+
+/// The fanout limit of the port (1000, `Abc_NtkResubstitute`) is asked again at the splice: a
+/// decision made on a root with 1000 readers is dropped when a reader has been added since.
+/// Only that check refuses it: with `skip_fanout_limit` the splice applies it.
+#[test]
+fn a_decision_on_a_root_that_got_more_than_1000_readers_is_dropped_at_its_splice() {
+    use sc_logic::resub::{ResubParams, Scratch, evaluate};
+    use sc_logic::{AigOps as _, Fanouts as _, LocalLit, Prov};
+    use sc_pass::rewrite::Target as _;
+    use sc_synth::rewrite::{BitRepl, BitWindow};
+    let build = || {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let b = ir.add_input(m, "b", 0).unwrap();
+        let c = ir.add_input(m, "c", 0).unwrap();
+        let x = ir.and(m, a, b, None).unwrap();
+        let xc = ir.and(m, x, c, None).unwrap();
+        let top = ir.and(m, x, xc, None).unwrap();
+        ir.add_output(m, "x", 0, x).unwrap();
+        for k in 0..1000 {
+            let e = ir.add_input(m, "e", k + 1).unwrap();
+            let g = ir.and(m, top, e, None).unwrap();
+            ir.add_output(m, "g", k, g).unwrap();
+        }
+        (ir, m, top)
+    };
+    let applied = |faults: BitFaults| {
+        let (mut ir, m, top) = build();
+        let mut t = BitTarget::open(&mut ir, m, BitCfg::default(), &[])
+            .unwrap()
+            .without_cuts()
+            .with_faults(faults);
+        t.net_mut().start_reverse_levels();
+        let root = top.node().raw();
+        assert_eq!(t.net().num_fanouts(root), 1000);
+        let cand = evaluate(t.net(), root, ResubParams::new(6, 2), &mut Scratch::new()).unwrap();
+        let cone = cand.cone(t.net());
+        let writes = cand.mffc().to_vec();
+        // one more reader of the root, as an earlier splice of the wave may add
+        let extra = LocalLit::new(root, false);
+        let other = LocalLit::new(1, false);
+        t.net_mut().and_prov(extra, other.not(), Prov::default());
+        assert_eq!(t.net().num_fanouts(root), 1001);
+        let w = BitWindow {
+            root,
+            cuts: Vec::new(),
+        };
+        t.splice(&w, BitRepl::Resub { cand, cone, writes })
+            .unwrap()
+            .is_some()
+    };
+    assert!(!applied(BitFaults::default()));
+    assert!(applied(BitFaults {
+        skip_fanout_limit: true,
+        ..BitFaults::default()
+    }));
+}

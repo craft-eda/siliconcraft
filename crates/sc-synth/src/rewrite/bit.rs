@@ -334,6 +334,10 @@ pub struct BitSpliced {
 /// The test-only faults of the splice of the Bit target, all off by default. Each skips one step
 /// of the revalidation, so a test can show that the step is what keeps a stale decision out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each fault is its own independent switch of the tests"
+)]
 pub struct BitFaults {
     /// Step 2 is skipped: a leaf that an earlier splice freed is not noticed.
     pub skip_leaf_alive: bool,
@@ -342,6 +346,9 @@ pub struct BitFaults {
     /// Step 2 is skipped for the divisors of a `resub` decision only (the leaves of its cut are
     /// still asked): a divisor outside the cone that an earlier splice freed is not noticed.
     pub skip_divisor_alive: bool,
+    /// The fanout limit of the port is not asked again at the splice of a `refactor` or `resub`
+    /// decision (a test builds it; the text of a case cannot hold 1000 readers).
+    pub skip_fanout_limit: bool,
 }
 
 /// One module of a [`BitIr`] as the target of a round: a session on the stored body.
@@ -699,7 +706,7 @@ impl<'a> BitTarget<'a> {
                 };
                 self.splice_priced(
                     root,
-                    resub::fanout_ok(&self.net, root),
+                    self.faults.skip_fanout_limit || resub::fanout_ok(&self.net, root),
                     (
                         cand.gain,
                         |net: &BitNet<&mut BitIr>, sc: &mut MffcScratch| cand.price(net, sc),
@@ -742,7 +749,7 @@ impl<'a> BitTarget<'a> {
                 };
                 self.splice_priced(
                     root,
-                    refactor::fanout_ok(&self.net, root),
+                    self.faults.skip_fanout_limit || refactor::fanout_ok(&self.net, root),
                     (
                         cand.gain,
                         |net: &BitNet<&mut BitIr>, sc: &mut MffcScratch| cand.price(net, sc),
@@ -913,7 +920,8 @@ impl Target for BitTarget<'_> {
     /// read.
     ///
     /// 1. the root is still a live site and no role holds it;
-    /// 2. every leaf of a graph is alive (and so is the node of a literal; a constant has none);
+    /// 2. every leaf of a graph, every divisor of a `resub` decision and the node of a literal is
+    ///    alive (a constant has none);
     /// 3. no loop: asked by the driver before the splice ([`Target::closes_cycle`]);
     /// 4. the gain of a graph is priced again on the session as it is, with the level rule, and
     ///    the site is dropped when it is no longer positive.

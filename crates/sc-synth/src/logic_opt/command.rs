@@ -367,7 +367,8 @@ pub struct LogicCommand {
     /// The library whose cells the four-way multiplexer shapes are kept for
     /// (`logic_opt.keep_mux`): with it the shapes of each module are frozen; none: not.
     keep_mux: Option<std::sync::Arc<MatchLib>>,
-    /// Whether `rewrite`, `refactor` and `resub` run the serial loop of the port and not the driver host.
+    /// Whether `rewrite`, `refactor` and `resub` run the serial loop of the port and not the
+    /// driver host.
     #[cfg(feature = "testing")]
     serial: bool,
 }
@@ -386,8 +387,8 @@ impl LogicCommand {
         }
     }
 
-    /// The pass whose `rewrite` and `rewrite -z` run the serial loop of the port (ABC's visit
-    /// order, its incremental cut store): the reference of the parity rows and of the tests of
+    /// The pass whose `rewrite`, `refactor` and `resub` (and their `-z` forms) run the serial
+    /// loop of the port (ABC's visit order, its incremental cut store): the reference of the parity rows and of the tests of
     /// the host. Not a knob: a constructor of the tests.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -422,7 +423,8 @@ impl LogicCommand {
         }
     }
 
-    /// Runs `rewrite`, `refactor` or `resub` on the whole stored body of the module through the driver:
+    /// Runs `rewrite`, `refactor` or `resub` on the whole stored body of the module through the
+    /// driver:
     /// one round from every gate, waves of roots in id order, the replacements applied in the
     /// order the driver resolves them. Gives back the session, checked for loops.
     fn run_host<'a>(

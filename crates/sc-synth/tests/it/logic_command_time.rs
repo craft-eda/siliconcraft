@@ -314,13 +314,15 @@ fn go<'a, G: sc_pass::rewrite::Generator<sc_synth::rewrite::BitTarget<'a>>>(
     .unwrap()
 }
 
-/// `rewrite`, `refactor` or `resub` (`SC_CMD`, default `rewrite`; `rewrite -z` and `refactor -z` too) on a Bit
+/// `rewrite`, `refactor` or `resub` (`SC_CMD`, default `rewrite`; `rewrite -z` and `refactor -z`
+/// too) on a Bit
 /// IR text (`SC_CMD_BIT`), by the driver host (`SC_MODE=host`, default) or the
 /// serial loop (`serial`), with the self-check off: gates and levels before and after, wall, CPU,
 /// peak, the parallel efficiency and the share of the wall time in which at most one thread runs
 /// (sampled every 2 ms from `/proc/self/task`). `SC_MODE=identity` runs the host at 1, 8 and 16
 /// threads and compares the printed bodies; `SC_MODE=check` proves the result equal to the input
-/// with `sc-check` (`bit_same_function`). `SC_MODE=wave` runs `refactor` or `resub` with waves of `SC_WAVE` roots. `SC_MODE=serial_stats` is for `rewrite` only.
+/// with `sc-check` (`bit_same_function`).
+/// `SC_MODE=wave` runs `refactor` or `resub` with waves of `SC_WAVE` roots. `SC_MODE=serial_stats` is for `rewrite` only.
 #[test]
 #[ignore = "a measurement"]
 #[allow(clippy::too_many_lines, reason = "one measurement with its modes")]

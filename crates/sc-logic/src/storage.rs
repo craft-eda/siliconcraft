@@ -132,6 +132,9 @@ pub struct Faults {
     pub root_not_refused: bool,
     /// [`crate::window::collect_divisors`] takes a fanout of another region tag as a divisor.
     pub divisor_across_tags: bool,
+    /// [`crate::resub::Candidate::price`] does not look at the level rule: the new root may be
+    /// above the required level of the root as it is when the decision is applied.
+    pub resub_level_unchecked: bool,
     /// A rebuild in place ([`crate::algo::Edit::finish_rebuild`]) leaves the role references on
     /// the old nodes, which die with the commit.
     pub rebuild_roles_not_moved: bool,

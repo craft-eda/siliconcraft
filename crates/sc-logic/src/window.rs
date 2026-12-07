@@ -46,6 +46,31 @@ impl Marks {
     }
 }
 
+/// The nodes of the cone between `root` and `leaves`, root included, the leaves left out,
+/// ascending (what a cone table reads). One sparse mark for the walk, so the cost is the size of
+/// the cone, which the cut bounds.
+#[must_use]
+pub fn cone_between<S: Storage>(aig: &S, root: u32, leaves: &[u32]) -> Vec<u32> {
+    let mut seen = Marks::new();
+    for &l in leaves {
+        seen.set(l);
+    }
+    let mut cone = Vec::new();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        if seen.is_set(n) {
+            continue;
+        }
+        seen.set(n);
+        cone.push(n);
+        if let Some(f) = aig.and_fanins(n) {
+            stack.extend(f.iter().map(|l| l.node()));
+        }
+    }
+    cone.sort_unstable();
+    cone
+}
+
 /// The state of the MFFC walks that ABC keeps in the network (the traversal id, the temporary
 /// reference changes): owned by the caller, so the walks read the network through `&S` and write
 /// nothing to it. The labels and the changes are sparse maps of the nodes one walk touches

@@ -439,3 +439,62 @@ fn the_fault_xor_levels_stale_fails_the_update() {
         assert_eq!(replaced(true, which), Err(w.to_owned()), "case {which}");
     }
 }
+
+// ---- resub: the price asks the rule of roles again ----
+
+/// `r = l & (l | x)` is equal to `l`, a node of another tag. A decision made while `r` holds no
+/// role takes `l`; if a role has moved onto `r` since (an earlier splice of the wave), the price
+/// refuses it, as the decision does.
+fn resub_across(f: Faults) -> Result<(), String> {
+    use sc_logic::resub::{ResubParams, Scratch, evaluate};
+    let build = |pinned: bool| {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("m");
+        let [a, b, x] = [0, 1, 2].map(|i| ir.add_input(m, "i", i).unwrap());
+        let (t, u) = (Some(DpRegionId::new(0)), Some(DpRegionId::new(1)));
+        let l = ir.and(m, a, b, u).unwrap();
+        let or = ir.and(m, l.not(), x.not(), t).unwrap().not();
+        let r = ir.and(m, l, or, t).unwrap();
+        ir.add_output(m, "o", 0, r).unwrap();
+        if pinned {
+            pin(&mut ir, m, r);
+        }
+        (ir, m, r)
+    };
+    let (mut ir, m, r) = build(false);
+    let (mut net, _) = BitNet::open_with(&mut ir, m, &Serial, f).unwrap();
+    net.start_reverse_levels();
+    let Some(c) = evaluate(&net, id(r), ResubParams::default(), &mut Scratch::new()) else {
+        return Err("no decision on the unpinned root".to_owned());
+    };
+    ensure(
+        c.price(&net, &mut MffcScratch::new()).is_some(),
+        "the price of the decision on the network it was made on",
+    )?;
+    let (mut ir2, m2, r2) = build(true);
+    let (mut net2, _) = BitNet::open_with(&mut ir2, m2, &Serial, f).unwrap();
+    net2.start_reverse_levels();
+    ensure(id(r) == id(r2), "the two modules number the nodes alike")?;
+    ensure(c.alive(&net2), "the decision is alive on the pinned module")?;
+    ensure(
+        c.price(&net2, &mut MffcScratch::new()).is_none(),
+        "a root that holds a role is not replaced by a divisor of another tag",
+    )
+}
+
+#[test]
+fn the_price_of_resub_does_not_move_a_role_across_regions() {
+    resub_across(Faults::default()).unwrap();
+}
+
+#[test]
+fn the_fault_pinned_root_across_tags_fails_the_price_of_resub() {
+    let f = Faults {
+        pinned_root_across_tags: true,
+        ..Faults::default()
+    };
+    assert_eq!(
+        resub_across(f),
+        Err("a root that holds a role is not replaced by a divisor of another tag".to_owned())
+    );
+}
