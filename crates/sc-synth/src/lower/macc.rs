@@ -5,8 +5,9 @@
 //! term becomes the addend of an addend tree (see [`tree`](super::tree)): a plain term is the
 //! bits of its operand at its shift (the sign bit of a `sext` operand weighs negative), a
 //! product term is the rows of the partial products of its two factors, extended to the width of
-//! the result first (Baugh-Wooley rows when both factors are sign extensions, canonical signed
-//! digits for a constant factor, else the unsigned array), a subtracted term is complemented
+//! the result first (Baugh-Wooley rows when both factors are stated sign extensions, canonical signed
+//! digits for a constant factor, else the unsigned array; the form is read from the `ext` of the
+//! term and the ops of the factors, see `ProductForm`), a subtracted term is complemented
 //! bits and a borrow in the constant row, and every constant joins that one row. The same
 //! builder (`tree_region`) lowers a planned tree of `add`, `sub`, `mul` ops, so the `Sum` region,
 //! its record of the addends and its roles are the ones such a tree has; the final adder of the
@@ -83,9 +84,11 @@ impl Lowerer<'_> {
                     shift,
                     leaf: Leaf::Product(op, t.a, vb),
                 });
+                let form = self.product_form((t.a, vb), t.ext, w);
                 operands.push(Operands::Product(
                     extended(a, w, t.ext),
                     extended(lb, w, t.ext),
+                    form,
                 ));
             } else {
                 tree.terms.push(Term {

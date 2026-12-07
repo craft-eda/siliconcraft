@@ -120,6 +120,7 @@ rules! {
     ExtractOfSext => "extract_of_sext",
     ConcatFlatten => "concat_flatten",
     ConcatAdjacent => "concat_adjacent",
+    ConcatSext => "concat_sext",
     ZextOfZext => "zext_of_zext",
     ReplicateOne => "replicate_one",
     MuxConstSelect => "mux_const_select",
@@ -1399,6 +1400,28 @@ impl FoldGraph {
                 Rule::ConcatFlatten,
                 Out::Term(Term::nary(OpKind::Concat, t.width, flat)),
             ));
+        }
+        // The top bit of a value repeated above it is the sign extension of the value, the way
+        // RTL writes `{{k{x[n-1]}}, x}`: `sext x`, which states the extension.
+        if let [hi, lo] = t.args[..] {
+            let bit = match self.as_op(hi, OpKind::Replicate) {
+                Some(r) => Some(r[0]),
+                None => (self.w(hi) == 1).then_some(hi),
+            };
+            let wl = self.w(lo);
+            let is_top = bit.is_some_and(|bit| {
+                self.w(bit) == 1
+                    && (bit == lo
+                        || self
+                            .as_op(bit, OpKind::Extract)
+                            .is_some_and(|a| a[0] == lo && self.attr[bit as usize][0] == wl - 1))
+            });
+            if is_top {
+                return Some((
+                    Rule::ConcatSext,
+                    Out::Term(Term::new(OpKind::Sext, [0, 0], t.width, vec![lo])),
+                ));
+            }
         }
         // Two neighbours that are adjacent extracts of one value: the upper one starts where the
         // lower one ends.

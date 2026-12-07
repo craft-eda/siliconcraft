@@ -25,7 +25,6 @@ use sc_bit::{BModuleId, Lit};
 use sc_core::id::DpRegionId;
 use sc_word::{OpId, OpKind};
 
-use super::mul::const_bits;
 use super::{Lowerer, ModState, R};
 use crate::arch::{CANONICAL, DivArch};
 
@@ -125,4 +124,20 @@ impl Lowerer<'_> {
             self.cond_neg(m, &r, sa, dp)
         }
     }
+}
+
+/// The value of `l` when every bit is a constant. A literal pattern that is left here: the
+/// constant zero divisor is turned into `undef` by #1699.
+fn const_bits(l: &[Lit]) -> Option<Vec<bool>> {
+    l.iter()
+        .map(|x| {
+            if *x == Lit::FALSE {
+                Some(false)
+            } else if *x == Lit::TRUE {
+                Some(true)
+            } else {
+                None
+            }
+        })
+        .collect()
 }

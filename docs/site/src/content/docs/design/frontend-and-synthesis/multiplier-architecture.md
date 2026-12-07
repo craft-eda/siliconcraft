@@ -15,16 +15,12 @@ The architecture only decides the structure, never the function: every architect
 
 `mul` has two operands `a` and `b` of width $w \ge 1$ and a result of width `w`, the low `w` bits of the product. Signed and unsigned products are the same function at this width. The operands are bit vectors, bit 0 first, after any sign or zero extension. A bit is a literal: the constant 0, the constant 1, or a signal (possibly complemented).
 
-Every test on this page ("a constant", "the same literal", "the complement") is a test on the literals each side has, never on their functions. The two sides reach the operator through different readings of the RTL (synthesis after its Word IR passes and structural hashing, gold from the RTL without folding), so an operand can be a constant or a repeated literal on one side only. The two sides then choose different forms or place different bits; the proof only gets slower.
+The form of a product is read from flags of the Word IR, never from the literals of the operands. A factor is stated as a constant when its op is a `const`; it is stated as a sign extension of its $n$ low bits, $n < w$, when it is a `sext` op of an $n$ bit value, or when it is a factor of a `macc` term whose extension is `sext` and it has $n$ bits. A lone `mul` reads the ops that define its operands; a `macc` term reads its `ext` and the ops of its factors. A sign extension that the RTL wrote as bits (`{{k{x[n-1]}}, x}`) is made a `sext` by the canonicalize rule `concat_sext`; a literal that is only constant or repeated after lowering states nothing, so it gets the unsigned form. The form is chosen in this order:
 
-The form is chosen from the literals of the operands, in this order:
-
-1. every bit of `b` is a constant: the constant form, with `x = a`, `c = b`;
-2. every bit of `a` is a constant: the constant form, with `x = b`, `c = a`;
-3. both operands are sign extensions: the Baugh-Wooley form;
-4. otherwise the unsigned form.
-
-`a` is a sign extension of its `n` low bits when its top bit `t` is not the constant 0, the top `r` bits are all `t` with $r \ge 2$, and $n = w - r + 1$. So $n < w$, and a constant 1 run counts. The constant 0 does not, so a zero extension is unsigned.
+1. `b` is a `const`: the constant form, with `x = a`, `c = b` (a narrower constant is extended by the extension of its term);
+2. `a` is a `const`: the constant form, with `x = b`, `c = a`;
+3. both factors are stated sign extensions: the Baugh-Wooley form on their $n$ and $k$ bits;
+4. otherwise the unsigned form (a zero extension is unsigned).
 
 ## Folding of a partial product
 

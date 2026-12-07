@@ -33,7 +33,7 @@ mod hier;
 mod logic;
 mod macc;
 mod mul;
-pub(crate) use mul::Matrix;
+pub(crate) use mul::{Matrix, ProductForm};
 pub mod prove;
 pub mod scan;
 mod select;

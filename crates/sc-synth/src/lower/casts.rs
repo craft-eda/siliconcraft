@@ -32,6 +32,10 @@ pub enum CastFault {
     MaccConstantDropped,
     /// The sign of every canonical signed digit of a product by a constant is flipped.
     MaccCsdSignFlipped,
+    /// A product reads a stated sign extension of a factor as no extension: the unsigned rows.
+    ProductExtIgnored,
+    /// A product reads a `word.const` factor as a variable: the unsigned rows.
+    ProductConstIgnored,
 }
 
 impl Lowerer<'_> {

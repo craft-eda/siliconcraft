@@ -199,6 +199,8 @@ impl Mutation {
                 "macc_shift_ignored" => Some(Mutation::Lower(CastFault::MaccShiftIgnored)),
                 "macc_constant_dropped" => Some(Mutation::Lower(CastFault::MaccConstantDropped)),
                 "macc_csd_sign_flipped" => Some(Mutation::Lower(CastFault::MaccCsdSignFlipped)),
+                "product_ext_ignored" => Some(Mutation::Lower(CastFault::ProductExtIgnored)),
+                "product_const_ignored" => Some(Mutation::Lower(CastFault::ProductConstIgnored)),
                 _ => None,
             },
             "gvn" => NumberFault::ALL
@@ -275,6 +277,10 @@ impl Mutation {
             Mutation::Lower(CastFault::MaccCsdSignFlipped) => {
                 "lower.macc_csd_sign_flipped".to_owned()
             }
+            Mutation::Lower(CastFault::ProductExtIgnored) => "lower.product_ext_ignored".to_owned(),
+            Mutation::Lower(CastFault::ProductConstIgnored) => {
+                "lower.product_const_ignored".to_owned()
+            }
             Mutation::Gvn(f) => format!("gvn.{}", f.name()),
             Mutation::FfExtract(f) => format!("ff_extract.{}", f.name()),
             Mutation::Strash(f) => format!("strash.{}", f.name()),
@@ -332,6 +338,8 @@ impl Mutation {
         v.push(Mutation::Lower(CastFault::MaccShiftIgnored));
         v.push(Mutation::Lower(CastFault::MaccConstantDropped));
         v.push(Mutation::Lower(CastFault::MaccCsdSignFlipped));
+        v.push(Mutation::Lower(CastFault::ProductExtIgnored));
+        v.push(Mutation::Lower(CastFault::ProductConstIgnored));
         v
     }
 }

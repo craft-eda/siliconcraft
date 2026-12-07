@@ -26,7 +26,7 @@ use sc_word::{OpId, ValueId};
 
 use super::arith::SumBuilt;
 use super::casts::CastFault;
-use super::mul::{Matrix, const_bits, csd, sign_width};
+use super::mul::{Matrix, ProductForm, csd};
 use super::{Lowerer, ModState, R};
 
 /// What one addend of a tree is.
@@ -56,8 +56,8 @@ pub(crate) struct Tree {
 pub(super) enum Operands {
     /// The literals of a plain operand.
     Plain(Vec<Lit>),
-    /// The literals of the two factors of a product.
-    Product(Vec<Lit>, Vec<Lit>),
+    /// The literals of the two factors of a product and its form, from the flags of the terms.
+    Product(Vec<Lit>, Vec<Lit>, ProductForm),
 }
 
 /// The matrix of a tree, the operand roles and the addends of its record.
@@ -65,25 +65,20 @@ type BuiltTree = (Matrix, Vec<(Role, Lit)>, Vec<Addend>);
 
 impl Lowerer<'_> {
     /// The rows of the partial products of `a * b` (both of the width of the matrix) at the
-    /// columns from `shift`, added or, with `neg`, subtracted. Both operands sign extensions:
-    /// the Baugh-Wooley array, where the sign bits weigh `-2^(n-1)` and `-2^(k-1)`; otherwise
+    /// columns from `shift`, added or, with `neg`, subtracted. Both operands stated sign
+    /// extensions (`form`): the Baugh-Wooley array, where the sign bits weigh `-2^(n-1)` and `-2^(k-1)`; otherwise
     /// the unsigned array. Returns the widths and signs the record keeps.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the module, matrix, factors, sign, shift and region of one product"
-    )]
     fn push_product(
         &mut self,
         m: BModuleId,
         mat: &mut Matrix,
-        a: &[Lit],
-        b: &[Lit],
-        neg: bool,
-        shift: usize,
+        (a, b): (&[Lit], &[Lit]),
+        form: &ProductForm,
+        (neg, shift): (bool, usize),
         dp: Option<DpRegionId>,
     ) -> R<(usize, usize, bool)> {
         let w = a.len();
-        if let (Some(n), Some(k)) = (sign_width(a), sign_width(b)) {
+        if let ProductForm::Signed { n, k } = *form {
             // Fault of the tests: the sign bits keep a positive weight.
             let positive_sign = self.cast_fault == CastFault::MaccBaughWooleySignPositive;
             for (i, x) in a.iter().enumerate().take(n) {
@@ -205,17 +200,17 @@ impl Lowerer<'_> {
                         constant: false,
                     });
                 }
-                (Leaf::Product(..), Operands::Product(la, lb)) => {
-                    let split = match (const_bits(la), const_bits(lb)) {
-                        (_, Some(c)) => Some((la, lb, c)),
-                        (Some(c), None) => Some((lb, la, c)),
+                (Leaf::Product(..), Operands::Product(la, lb, form)) => {
+                    let split = match form {
+                        ProductForm::Constant { b: true, bits } => Some((la, lb, bits)),
+                        ProductForm::Constant { bits, .. } => Some((lb, la, bits)),
                         _ => None,
                     };
                     if let Some((x, cl, c)) = split {
                         // A product by a constant: the shifted copies of the operand of the
                         // canonical signed digits of the constant are rows of this matrix.
                         let flip = self.cast_fault == CastFault::MaccCsdSignFlipped;
-                        for (d, negative) in csd(&c) {
+                        for (d, negative) in csd(c) {
                             for (i, l) in x.iter().enumerate() {
                                 mat.put(i + d + sh, *l, t.neg ^ negative ^ flip);
                             }
@@ -240,7 +235,8 @@ impl Lowerer<'_> {
                         });
                         continue;
                     }
-                    let (wa, wb, signed) = self.push_product(m, &mut mat, la, lb, t.neg, sh, dp)?;
+                    let (wa, wb, signed) =
+                        self.push_product(m, &mut mat, (la, lb), form, (t.neg, sh), dp)?;
                     for (i, x) in la.iter().take(wa).enumerate() {
                         roles.push((Role::FuseA(kk, u32::try_from(i).unwrap_or(u32::MAX)), *x));
                     }

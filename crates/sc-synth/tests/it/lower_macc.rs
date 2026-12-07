@@ -372,10 +372,13 @@ fn narrow_constant_sext(b: &mut B, w: u32, want_macc: bool) -> ValueId {
             ],
         );
     }
+    // A product reads a constant factor from its `const` op, so the sign extension of the
+    // constant is the constant `canonicalize` makes of it: all ones at one bit, else 1.
     let (ec, ex) = if e == Ext::None {
         (c, x)
     } else {
-        (b.ext(OpKind::Sext, c, w), b.ext(OpKind::Sext, x, w))
+        let ones = if n == 1 { u64::MAX >> (64 - w) } else { 1 };
+        (kc(b, w, ones), b.ext(OpKind::Sext, x, w))
     };
     let p = b.nary(OpKind::Mul, &[ec, ex]);
     b.nary(OpKind::Add, &[p, y])

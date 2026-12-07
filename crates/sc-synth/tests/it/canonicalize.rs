@@ -604,6 +604,43 @@ fn concat_adjacent_joins_extracts_of_one_value() {
 }
 
 #[test]
+fn concat_of_a_repeated_top_bit_is_a_sign_extension() {
+    let c = Case::pos(Rule::ConcatSext).from(2).left(&[OpKind::Sext]);
+    check(&c, &|b, o| {
+        let top = b.extract(o.a, o.w - 1, 1);
+        let fill = b.op(OpSpec::Replicate { a: top, count: 3 });
+        vec![b.n2(OpKind::Concat, fill, o.a)]
+    });
+    // One copy of the top bit.
+    let c = Case::pos(Rule::ConcatSext).from(2).left(&[OpKind::Sext]);
+    check(&c, &|b, o| {
+        let top = b.extract(o.a, o.w - 1, 1);
+        vec![b.n2(OpKind::Concat, top, o.a)]
+    });
+    // Another bit than the top one is not a sign.
+    let c = Case::neg(Rule::ConcatSext).from(2);
+    check(&c, &|b, o| {
+        let bit = b.extract(o.a, 0, 1);
+        let fill = b.op(OpSpec::Replicate { a: bit, count: 3 });
+        vec![b.n2(OpKind::Concat, fill, o.a)]
+    });
+    // The top bit of another value is not a sign.
+    let c = Case::neg(Rule::ConcatSext).from(2);
+    check(&c, &|b, o| {
+        let top = b.extract(o.b, o.w - 1, 1);
+        let fill = b.op(OpSpec::Replicate { a: top, count: 3 });
+        vec![b.n2(OpKind::Concat, fill, o.a)]
+    });
+    // The value first is a rotation, not an extension.
+    let c = Case::neg(Rule::ConcatSext).from(2);
+    check(&c, &|b, o| {
+        let top = b.extract(o.a, o.w - 1, 1);
+        let fill = b.op(OpSpec::Replicate { a: top, count: 3 });
+        vec![b.n2(OpKind::Concat, o.a, fill)]
+    });
+}
+
+#[test]
 fn zext_of_zext_is_one_zext() {
     let c = Case::pos(Rule::ZextOfZext).left(&[OpKind::Zext]);
     check(&c, &|b, o| {

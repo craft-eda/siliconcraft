@@ -15,11 +15,14 @@
 //!
 //! `mul` has three forms:
 //!
+//! The form of a product is read from flags of the Word terms ([`ProductForm`]), never from
+//! the literals: the extension of the factors (the `ext` of a `macc` term, or the `sext` and
+//! `zext` ops that define the factors of a lone `mul`) and whether a factor is a `word.const`.
+//!
 //! - an operand that is a constant: canonical signed digits (Reitwiesner 1960; Avizienis 1961), so
 //!   that a constant `c` is a sum of `+-(x << k)` with no two adjacent digits. A power of two is
 //!   a shift (Bernstein 1986). Two digits are one adder, more go to the counter tree;
-//! - both operands are sign extensions (`sext` patterns: the top bits are one literal that is
-//!   not 0): the Baugh-Wooley array (Baugh and Wooley 1973) on the `n` and `k` low bits, the sign
+//! - both operands are stated sign extensions of a narrower value: the Baugh-Wooley array (Baugh and Wooley 1973) on the `n` and `k` low bits, the sign
 //!   bits being the top bit of each. The sign bit rows are complemented and a constant makes up
 //!   the difference, so every row is added and none is subtracted. The product is `n + k` bits
 //!   wide and the bits above are copies of the top one, at most `width` columns being made;
@@ -34,7 +37,9 @@
 use sc_bit::{BModuleId, Lit};
 use sc_core::id::DpRegionId;
 use sc_db::{Addend, Ext, Role};
-use sc_word::OpId;
+use sc_word::{Ext as WExt, OpId, OpKind, ValueId};
+
+use super::casts::CastFault;
 
 use super::arith::SumBuilt;
 use super::{Lowerer, ModState, R};
@@ -149,30 +154,37 @@ pub(crate) fn csd(bits: &[bool]) -> Vec<(usize, bool)> {
     digits
 }
 
-/// The value of `l` when every bit is a constant.
-pub(crate) fn const_bits(l: &[Lit]) -> Option<Vec<bool>> {
-    l.iter()
-        .map(|x| {
-            if *x == Lit::FALSE {
-                Some(false)
-            } else if *x == Lit::TRUE {
-                Some(true)
-            } else {
-                None
-            }
-        })
-        .collect()
+/// The form of one product, read from the flags of its Word terms.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ProductForm {
+    /// One factor is a `word.const`: its value at the width of the product, least significant
+    /// bit first. `b` tells which factor it is (the second, else the first). Canonical signed
+    /// digits.
+    Constant {
+        /// The constant is the second factor.
+        b: bool,
+        /// The value.
+        bits: Vec<bool>,
+    },
+    /// Both factors are stated sign extensions, of `n` and `k` bits: Baugh-Wooley rows.
+    Signed {
+        /// The bits of the first factor.
+        n: usize,
+        /// The bits of the second factor.
+        k: usize,
+    },
+    /// Every other product: the unsigned AND rows.
+    Unsigned,
 }
 
-/// `n` when `a` is the sign extension of its low `n` bits, `n < a.len()`, with a sign that is
-/// not the constant 0.
-pub(crate) fn sign_width(a: &[Lit]) -> Option<usize> {
-    let top = *a.last()?;
-    if top == Lit::FALSE {
-        return None;
-    }
-    let run = a.iter().rev().take_while(|l| **l == top).count();
-    (run >= 2).then(|| a.len() - run + 1)
+/// What the Word IR states about one factor of a product.
+enum Factor {
+    /// A `word.const`: its value at the width of the product.
+    Const(Vec<bool>),
+    /// A sign extension of the low `n` bits.
+    Sign(usize),
+    /// Nothing: a zero extension or a full width value.
+    Other,
 }
 
 /// The index of a bit in a role: bit numbers are `u32`.
@@ -222,6 +234,61 @@ fn product_built(
 }
 
 impl Lowerer<'_> {
+    /// What the Word IR states about the factor `v` of a product of width `w`: a `word.const`
+    /// (the op), the extension of a factor narrower than `w` (`ext`, the extension of the
+    /// `macc` term), or the extension op that defines a factor of width `w` (`sext`, `zext`).
+    fn factor(&self, v: ValueId, ext: WExt, w: usize) -> Factor {
+        let op = self.word.value_op(v);
+        let width = self.word.value_width(v) as usize;
+        let kind = self.word.op_kind(op);
+        if kind == OpKind::Const && self.cast_fault != CastFault::ProductConstIgnored {
+            let c = self.word.const_bits(op);
+            let at = |i: usize| c.bit(bit(i));
+            let fill = ext == WExt::Sext && width > 0 && width < w && at(width - 1);
+            return Factor::Const(
+                (0..w)
+                    .map(|i| if i < width { at(i) } else { fill })
+                    .collect(),
+            );
+        }
+        let signed = if width < w {
+            ext == WExt::Sext
+        } else {
+            kind == OpKind::Sext
+        };
+        let n = if width < w {
+            width
+        } else {
+            self.word
+                .op_args(op)
+                .first()
+                .map_or(w, |x| self.word.value_width(*x) as usize)
+        };
+        // Fault of the tests: a sign extension is read as a zero extension.
+        if signed && n < w && self.cast_fault != CastFault::ProductExtIgnored {
+            Factor::Sign(n)
+        } else {
+            Factor::Other
+        }
+    }
+
+    /// The form of the product `a * b` of width `w`, from the flags of the terms: a constant
+    /// factor (the second first), else two sign extensions, else the unsigned rows. `ext` is the
+    /// extension of the `macc` term, [`WExt::None`] for a lone `mul`.
+    pub(crate) fn product_form(
+        &self,
+        (a, b): (ValueId, ValueId),
+        ext: WExt,
+        w: usize,
+    ) -> ProductForm {
+        match (self.factor(a, ext, w), self.factor(b, ext, w)) {
+            (_, Factor::Const(bits)) => ProductForm::Constant { b: true, bits },
+            (Factor::Const(bits), _) => ProductForm::Constant { b: false, bits },
+            (Factor::Sign(n), Factor::Sign(k)) => ProductForm::Signed { n, k },
+            _ => ProductForm::Unsigned,
+        }
+    }
+
     /// A full adder: the sum and the carry of `a + b + c`.
     pub(super) fn full_adder(
         &mut self,
@@ -342,28 +409,26 @@ impl Lowerer<'_> {
         let args = self.word.op_args(op);
         let a = self.operand(md, args[0])?;
         let b = self.operand(md, args[1])?;
-        self.mul_lits(md.b, &a, &b, dp)
+        let form = self.product_form((args[0], args[1]), WExt::None, a.len());
+        self.mul_lits(md.b, (&a, &b), &form, dp)
     }
 
-    /// The low `a.len()` bits of the product of two operands of equal width, in the form of
-    /// the architecture table: the constant form, the Baugh-Wooley rows of two sign extensions
-    /// or the unsigned AND rows, then the counter tree and the adder of the table.
+    /// The low `a.len()` bits of the product of two operands of equal width, in the `form` that
+    /// the flags of the terms gave: the constant form, the Baugh-Wooley rows of two sign
+    /// extensions or the unsigned AND rows, then the counter tree and the adder of the table.
     pub(crate) fn mul_lits(
         &mut self,
         m: BModuleId,
-        a: &[Lit],
-        b: &[Lit],
+        (a, b): (&[Lit], &[Lit]),
+        form: &ProductForm,
         dp: Option<DpRegionId>,
     ) -> R<Vec<Lit>> {
-        if let Some(c) = const_bits(b) {
-            return self.mul_const(m, a, &c, dp);
-        }
-        if let Some(c) = const_bits(a) {
-            return self.mul_const(m, b, &c, dp);
-        }
         let w = a.len();
-        if let (Some(n), Some(k)) = (sign_width(a), sign_width(b)) {
-            return self.mul_signed(m, a, b, (n, k), dp);
+        match form {
+            ProductForm::Constant { b: true, bits } => return self.mul_const(m, a, bits, dp),
+            ProductForm::Constant { bits, .. } => return self.mul_const(m, b, bits, dp),
+            ProductForm::Signed { n, k } => return self.mul_signed(m, a, b, (*n, *k), dp),
+            ProductForm::Unsigned => {}
         }
         self.in_sum_region(m, w, dp, |lw, tag| {
             let mut mat = Matrix::new(w);

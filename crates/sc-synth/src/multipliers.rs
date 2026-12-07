@@ -24,7 +24,7 @@ use sc_word::WordIr;
 
 use crate::adders::{WholeModule, latest_arrival, levels_and_fanout, patterns, simulate};
 use crate::codes::SYN0434;
-use crate::lower::{Lowerer, Matrix};
+use crate::lower::{Lowerer, Matrix, ProductForm};
 use crate::matchlib::MatchLib;
 use crate::{Fs, MapOpts, RegionRun, cover_region};
 
@@ -127,7 +127,14 @@ pub fn multiplier_module(
     let (outs, rows) = match form {
         MulForm::AndDadda => {
             let (ext_a, ext_b) = (extend(&opa, signed), extend(&opb, signed));
-            (lw.mul_lits(module, &ext_a, &ext_b, None)?, width)
+            // The bench states its own flags: both operands are `width` bit sign extensions, or
+            // not.
+            let form = if signed {
+                ProductForm::Signed { n: width, k: width }
+            } else {
+                ProductForm::Unsigned
+            };
+            (lw.mul_lits(module, (&ext_a, &ext_b), &form, None)?, width)
         }
         MulForm::Booth4 | MulForm::Booth8 => {
             let radix = if form == MulForm::Booth4 { 2 } else { 3 };
