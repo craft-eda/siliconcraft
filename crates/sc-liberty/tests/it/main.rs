@@ -1,5 +1,6 @@
 //! The integration tests of `sc-liberty`: one binary, one module per former test file.
 
+mod asap7_ccs;
 mod ccs;
 mod ecsm;
 mod include;

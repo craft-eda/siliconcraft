@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 0, see `xtask/layers.toml`. Owns the test data that tests of other crates share: the paths of the external kits (`sky130_hd`, `asap7`, `sky130_sram`, `sky130_io`, `openroad_pad_test`, `ihp_io`, read from the `SC_*` variables that `nix develop` sets), the three SRAM macro names, the Bookshelf fixture folder, and the fixtures of `crates/sc-io/testdata/` that tests include as text (`SKY130_SMALL_V`, `SKY130_FLAT_V`, `SKY130_SMALL_DEF`, `SKY130_FLAT_DEF`, `ORFS_PINS_DEF`, `LEF60`, `SKY130_60_DEF`, `SCANCHAINS_58_DEF`, and the KLayout technology files `SKY130HD_LYT` and `ASAP7_LYT`), and the two-domain power intent design of `data/upf/two_domain/` (`TWO_DOMAIN_TOP_V`, `TWO_DOMAIN_TOP_UPF`; its `README.md` says what it holds). `stage_nets` generates independent sky130 stage nets (a driver, its wire and 1 to 64 sinks, in plain data with the netlist, DEF and SDC as text) for the stage bench (`bench timing-correlate --stages`) and the stage-model tests of `sc-timing`; its numbers come from one `splitmix64`, so a seed gives the same nets everywhere, and nothing generated is stored.
+Layer 0, see `xtask/layers.toml`. Owns the test data that tests of other crates share: the paths of the external kits (`sky130_hd`, `asap7`, `asap7_ccs`, `sky130_sram`, `sky130_io`, `openroad_pad_test`, `ihp_io`, read from the `SC_*` variables that `nix develop` sets), the three SRAM macro names, the Bookshelf fixture folder, and the fixtures of `crates/sc-io/testdata/` that tests include as text (`SKY130_SMALL_V`, `SKY130_FLAT_V`, `SKY130_SMALL_DEF`, `SKY130_FLAT_DEF`, `ORFS_PINS_DEF`, `LEF60`, `SKY130_60_DEF`, `SCANCHAINS_58_DEF`, and the KLayout technology files `SKY130HD_LYT` and `ASAP7_LYT`), and the two-domain power intent design of `data/upf/two_domain/` (`TWO_DOMAIN_TOP_V`, `TWO_DOMAIN_TOP_UPF`; its `README.md` says what it holds). `stage_nets` generates independent sky130 stage nets (a driver, its wire and 1 to 64 sinks, in plain data with the netlist, DEF and SDC as text) for the stage bench (`bench timing-correlate --stages`) and the stage-model tests of `sc-timing`; its numbers come from one `splitmix64`, so a seed gives the same nets everywhere, and nothing generated is stored.
 
 - No dependencies and no codes. A crate takes it as a dev-dependency only, except `xtask-stack`, which takes it as a dependency for the stage bench. The equivalence group never reaches it.
 - The fixture files stay in `crates/sc-io/testdata/`, because help examples and the guide name those paths. This crate includes them with `include_str!("../../sc-io/testdata/...")`, so `cargo xtask` selects `sc-testdata` and its dependents when one changes, and the test cache counts them as fixtures.
@@ -10,7 +10,7 @@ Layer 0, see `xtask/layers.toml`. Owns the test data that tests of other crates 
 
 ## Invariants
 
-- A kit path function panics with the variable name when it is not set; it never falls back to a guess.
+- A kit path function panics with the variable name when it is not set; it never falls back to a guess. The one exception is `asap7_ccs`, which returns `None` (the 1 GB of unpacked CCS files is an optional kit) and whose caller skips with a printed reason.
 - `bookshelf_tiny` reads `CARGO_MANIFEST_DIR` at run time and names the folder as a sibling (`../sc-io/testdata/bookshelf/tiny`), so a cloned build does not name another worktree.
 
 ## Recurring mistakes

@@ -31,6 +31,15 @@ pub fn asap7() -> PathBuf {
     }
 }
 
+/// The directory of the ASAP7 TT current-source (CCS) Liberty files of the three Vt classes
+/// (`nix/asap7-ccs.nix`, `SC_ASAP7_CCS`): 15 files, named like their `_nldm_` twins in
+/// [`asap7`] with `_ccs_` in place of `_nldm_`. `None` when the variable is not set; the
+/// caller states the reason it skips.
+#[must_use]
+pub fn asap7_ccs() -> Option<PathBuf> {
+    std::env::var_os("SC_ASAP7_CCS").map(PathBuf::from)
+}
+
 /// The directory of the efabless sky130 SRAM macros (`nix/sky130-sram.nix`): `<macro>.lef`
 /// and `<macro>_TT_1p8V_25C.lib` for each of the three macros.
 ///
