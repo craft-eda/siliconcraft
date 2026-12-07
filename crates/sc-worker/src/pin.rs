@@ -157,7 +157,7 @@ impl Workers {
     }
 
     /// Finds the manifest. A set `SC_WORKERS` (`var`) always wins, also when it is empty or the
-    /// file is missing. Otherwise the first of `<dir of exe>/libexec/siliconcraft/workers.json`
+    /// file is missing. Otherwise, with symlinks of `exe` resolved, the first of `<dir of exe>/libexec/siliconcraft/workers.json`
     /// and `<dir of exe>/../libexec/siliconcraft/workers.json` that exists is loaded. With none
     /// the set is empty.
     ///
@@ -168,7 +168,10 @@ impl Workers {
         if let Some(p) = var {
             return Workers::from_manifest(Path::new(p));
         }
-        let dir = exe.and_then(Path::parent);
+        // `current_exe` is not resolved on every platform (macOS keeps a symlink the process was
+        // started through), so the manifest is looked for beside the real file.
+        let real = exe.and_then(|e| e.canonicalize().ok());
+        let dir = real.as_deref().or(exe).and_then(Path::parent);
         for rel in BUNDLED_MANIFEST {
             if let Some(m) = dir.map(|d| d.join(rel)).filter(|m| m.is_file()) {
                 return Workers::from_manifest(&m);

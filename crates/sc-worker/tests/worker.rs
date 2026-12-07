@@ -906,3 +906,29 @@ fn locate_prefers_the_manifest_beside_the_executable() {
     let w = Workers::locate(None, Some(&exe)).unwrap();
     assert_eq!(w.pin("test").unwrap().path, beside.join("beside"));
 }
+
+#[cfg(unix)]
+#[test]
+fn locate_resolves_a_symlinked_executable() {
+    // The installer links `bin/siliconcraft` to `share/current/siliconcraft`.
+    let d = tempfile::tempdir().unwrap();
+    let real = d.path().join("share/v1");
+    let libexec = real.join("libexec/siliconcraft");
+    std::fs::create_dir_all(&libexec).unwrap();
+    std::fs::write(
+        libexec.join("workers.json"),
+        manifest_text("linked-worker", "1", &"e".repeat(64)),
+    )
+    .unwrap();
+    std::fs::write(real.join("siliconcraft"), b"").unwrap();
+    std::os::unix::fs::symlink(&real, d.path().join("share/current")).unwrap();
+    std::fs::create_dir(d.path().join("bin")).unwrap();
+    let link = d.path().join("bin/siliconcraft");
+    std::os::unix::fs::symlink(d.path().join("share/current/siliconcraft"), &link).unwrap();
+    let w = Workers::locate(None, Some(&link)).unwrap();
+    let want = real
+        .canonicalize()
+        .unwrap()
+        .join("libexec/siliconcraft/linked-worker");
+    assert_eq!(w.pin("test").unwrap().path, want);
+}
