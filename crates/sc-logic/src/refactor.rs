@@ -47,6 +47,13 @@ const NODE_FANOUT_STOP: usize = 2;
 /// Nodes with more fanouts than this are not refactored.
 const FANOUT_LIMIT: usize = 1000;
 
+/// Whether `root` has few enough fanouts to be refactored (`Abc_NtkRefactor`: more than 1000 are
+/// skipped). The decision and the splice of the host both ask.
+#[must_use]
+pub fn fanout_ok<S: Storage>(aig: &S, root: u32) -> bool {
+    aig.num_fanouts(root) <= FANOUT_LIMIT
+}
+
 /// The options of [`refactor_in`] (the switches of the command).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RefactorParams {
@@ -72,6 +79,28 @@ impl Default for RefactorParams {
 }
 
 impl RefactorParams {
+    /// The options as `Abc_CommandRefactor` completes them: `-z` sets `-M` to 0 and `-M` of 0
+    /// sets `-z`. The one copy of the rule, used by the serial loop and the host.
+    ///
+    /// # Errors
+    /// `node_size_max` outside `2..=15`.
+    pub fn completed(self) -> Result<RefactorParams, NetError> {
+        if !(2..=MAX_CONE_LEAVES).contains(&self.node_size_max) {
+            return Err(NetError(format!(
+                "the cone size is {}: it must be 2 to {MAX_CONE_LEAVES}",
+                self.node_size_max
+            )));
+        }
+        let mut p = self;
+        if p.use_zeros {
+            p.min_saved = 0;
+        }
+        if p.min_saved == 0 {
+            p.use_zeros = true;
+        }
+        Ok(p)
+    }
+
     /// The command with `-z`.
     #[must_use]
     pub fn zeros() -> RefactorParams {
@@ -312,7 +341,7 @@ pub fn evaluate<S: Storage>(
     params: RefactorParams,
     scratch: &mut Scratch,
 ) -> Option<Candidate> {
-    if !aig.is_and(root) || aig.num_fanouts(root) > FANOUT_LIMIT || dec::skips_root(aig, root) {
+    if !aig.is_and(root) || !fanout_ok(aig, root) || dec::skips_root(aig, root) {
         return None;
     }
     scratch.considered += 1;
@@ -409,20 +438,7 @@ pub fn refactor_in<S: Storage>(
     aig: &mut S,
     params: RefactorParams,
 ) -> Result<RefactorStats, NetError> {
-    if !(2..=MAX_CONE_LEAVES).contains(&params.node_size_max) {
-        return Err(NetError(format!(
-            "the cone size is {}: it must be 2 to {MAX_CONE_LEAVES}",
-            params.node_size_max
-        )));
-    }
-    let mut params = params;
-    // `Abc_CommandRefactor`: -z sets M to 0 and M of 0 sets -z
-    if params.use_zeros {
-        params.min_saved = 0;
-    }
-    if params.min_saved == 0 {
-        params.use_zeros = true;
-    }
+    let params = params.completed()?;
     // `Abc_AigCleanup`, the first step of the command
     aig.cleanup();
     if params.update_level {

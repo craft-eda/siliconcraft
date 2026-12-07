@@ -439,7 +439,12 @@ impl LogicCommand {
                 out
             }
             Hosted::Refactor(params) => {
-                let mut generator = RefactorGen::new(params);
+                let mut generator = RefactorGen::new(params).map_err(|e| {
+                    Diagnostic::new(
+                        SYN0925,
+                        format!("the command `{}` failed: {e}", self.command.text()),
+                    )
+                })?;
                 generator.completion_order = completion_order;
                 Self::round(&mut target, &generator, completion_order, env)?
             }

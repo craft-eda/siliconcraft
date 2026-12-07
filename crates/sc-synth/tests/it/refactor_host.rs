@@ -106,7 +106,7 @@ fn round(ir: &mut BitIr, m: BModuleId, wave: usize, faults: BitFaults) -> RoundO
     let mut t = BitTarget::open(ir, m, BitCfg::default(), &[]).unwrap();
     t.net_mut().start_reverse_levels();
     let mut t = t.without_cuts().with_faults(faults);
-    let g = RefactorGen::new(RefactorParams::default());
+    let g = RefactorGen::new(RefactorParams::default()).unwrap();
     let o = run_round(
         &mut t,
         &g,
@@ -135,4 +135,39 @@ fn decisions_that_meet_in_a_wave_apply_over_two_waves_like_a_serial_apply() {
         assert_eq!(text(&wide), text(&one), "seed {seed}: not the serial apply");
         assert_eq!(truth(&wide, m), truth(&ir, m), "seed {seed}: function");
     }
+}
+
+/// The cone of `o0` is redundant (`(a & b) & (a & c)` over `a & b & c`), so `refactor` rewrites
+/// it; region 0 holds it and an array read on a gate of its own freezes the region.
+fn frozen_region() -> (BitIr, BModuleId) {
+    use sc_bit::Lit;
+    use sc_core::id::DpRegionId;
+    use sc_db::Role;
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let r = Some(DpRegionId::new(0));
+    let i: Vec<Lit> = (0..4).map(|k| ir.add_input(m, "i", k).unwrap()).collect();
+    let ab = ir.and(m, i[0], i[1], r).unwrap();
+    let ac = ir.and(m, i[0], i[2], r).unwrap();
+    let top = ir.and(m, ab, ac, r).unwrap();
+    let w = ir.and(m, i[2], i[3], r).unwrap();
+    ir.add_output(m, "o0", 0, top).unwrap();
+    ir.add_output(m, "o1", 0, w).unwrap();
+    ir.set_arith_ports(m, DpRegionId::new(0), vec![(Role::RData(0), w)]);
+    (ir, m)
+}
+
+#[test]
+fn a_frozen_region_is_left_alone_by_the_host_and_refactored_without_the_guards() {
+    use sc_synth::StepFaults;
+    let (ir, m) = frozen_region();
+    let run = |faults: StepFaults| {
+        super::logic_command::run_one(ir.clone(), ScriptCommand::Refactor, faults, None)
+    };
+    assert_eq!(live_gates(&run(StepFaults::default()).ir, m), 4);
+    let thaw = StepFaults {
+        thaw: true,
+        ..StepFaults::default()
+    };
+    assert!(live_gates(&run(thaw).ir, m) < 4, "thawed, nothing changed");
 }

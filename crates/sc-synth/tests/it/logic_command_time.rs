@@ -388,7 +388,7 @@ fn logic_host_measure() {
             sc_logic::Edit::cleanup(t.net_mut());
             t.net_mut().start_reverse_levels();
             let mut t = t.without_cuts();
-            let g = sc_synth::rewrite::RefactorGen::new(params);
+            let g = sc_synth::rewrite::RefactorGen::new(params).unwrap();
             let o = sc_pass::rewrite::run_round(
                 &mut t,
                 &g,

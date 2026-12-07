@@ -53,7 +53,8 @@ use super::bit::{BitRepl, BitTarget, BitWindow};
 thread_local! {
     /// The scratch of the decisions of the thread: the cone marks and the MFFC labels, sparse maps
     /// that a decision clears. Made once for a thread and reused by every decision on it, as the
-    /// serial loop reuses its one scratch, so a decision allocates nothing in the steady state.
+    /// serial loop reuses its one scratch (the maps keep their capacity; the lists of a decision
+    /// are allocated for each decision).
     /// The bound is one scratch for each thread at work, each as large as the largest cone it
     /// walked and never as large as the body.
     static SCRATCH: RefCell<(refactor::Scratch, MffcScratch)> =
@@ -72,22 +73,17 @@ pub struct RefactorGen {
 }
 
 impl RefactorGen {
-    /// The generator for the options `params`, completed as the command completes them (`-z` and
-    /// `-M 0` agree).
-    #[must_use]
-    pub fn new(params: RefactorParams) -> RefactorGen {
-        let mut params = params;
-        if params.use_zeros {
-            params.min_saved = 0;
-        }
-        if params.min_saved == 0 {
-            params.use_zeros = true;
-        }
-        RefactorGen {
-            params,
+    /// The generator for the options `params`, completed as the command completes them
+    /// ([`RefactorParams::completed`]).
+    ///
+    /// # Errors
+    /// `node_size_max` outside `2..=15`.
+    pub fn new(params: RefactorParams) -> Result<RefactorGen, sc_logic::net::NetError> {
+        Ok(RefactorGen {
+            params: params.completed()?,
             completion_order: false,
             done: AtomicI64::new(0),
-        }
+        })
     }
 }
 

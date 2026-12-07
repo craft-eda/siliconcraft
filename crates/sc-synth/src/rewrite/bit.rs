@@ -815,6 +815,10 @@ impl Target for BitTarget<'_> {
                 (mffc, gain, lit)
             }
             BitRepl::Refactor { cand, .. } => {
+                // the fanout limit of the port, as the decision asked
+                if !refactor::fanout_ok(&self.net, w.root) {
+                    return Ok(None);
+                }
                 let mut scratch = MffcScratch::new();
                 // step 4: priced again on the session as it is (the level rule, the root rule)
                 let gain = if self.faults.skip_reprice {
