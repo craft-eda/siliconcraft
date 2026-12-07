@@ -36,7 +36,9 @@
 //! one session on it; the open, the commit and the compaction are parallel inside it
 //! (`KernelPar`) and the result is the same at any thread count. `balance` is parallel by level
 //! (its replay is the serial part, see `sc_logic::mt_balance`); `rewrite`, `refactor` and `resub`
-//! run on the driver host and `fraig` and `dc2` are ordered walks that stay serial. A design with several modules (a hierarchical
+//! run on the driver host, `fraig` runs the parallel sweep and `dc2` runs per unit of region tag
+//! and connected component (`sc_logic::dc2_units`; the serial write back and the largest unit are
+//! its serial part). A design with several modules (a hierarchical
 //! block, later) is done module after module: a stated departure from "parallel by default",
 //! whose cost grows with the module count; the memory is that of the largest module, never of
 //! the design. The parts of the peak (session arrays, the columns the commit writes, the copy the
@@ -46,7 +48,10 @@
 use sc_api::diag::Diagnostic;
 use sc_core::id::DpRegionId;
 use sc_kernel::{Env, Job};
-use sc_logic::dar::{Dc2Params, dc2_in};
+use sc_logic::dar::Dc2Params;
+#[cfg(feature = "testing")]
+use sc_logic::dar::dc2_in;
+use sc_logic::dc2_units::{Dc2Error, Dc2Stats, par_dc2_in};
 use sc_logic::frozen::{ACTIVE_EDIT, ACTIVE_SWEEP, EDIT, SWEEP};
 use sc_logic::mt_balance::{MtBalanceParams, mt_balance_in};
 #[cfg(feature = "testing")]
@@ -216,11 +221,18 @@ pub enum StepFault {
     BalanceResultsUnordered,
     /// The first shard of each round of the parallel sweep runs with a budget of 0 conflicts.
     SweepBudgetDropped,
+    /// A unit of `dc2` may hold gates of several region tags.
+    Dc2UnitCrossesTag,
+    /// `dc2` writes the answers of its units back in the order the units finish (the small ones
+    /// first), not in unit order.
+    Dc2UnitsInCompletionOrder,
+    /// `dc2` drops a unit that an earlier write made stale, instead of running it again.
+    Dc2StaleUnitNotRetried,
 }
 
 impl StepFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [StepFault; 8] = [
+    pub const ALL: [StepFault; 11] = [
         StepFault::PairById,
         StepFault::SkipLeafAlive,
         StepFault::SkipDivisorAlive,
@@ -229,6 +241,9 @@ impl StepFault {
         StepFault::BalanceKeepsWorse,
         StepFault::BalanceResultsUnordered,
         StepFault::SweepBudgetDropped,
+        StepFault::Dc2UnitCrossesTag,
+        StepFault::Dc2UnitsInCompletionOrder,
+        StepFault::Dc2StaleUnitNotRetried,
     ];
 
     /// The name of the fault as the `MUTATE:` line of a case writes it after `logic_command.`.
@@ -243,6 +258,9 @@ impl StepFault {
             StepFault::BalanceKeepsWorse => "balance_keeps_worse",
             StepFault::BalanceResultsUnordered => "balance_results_unordered",
             StepFault::SweepBudgetDropped => "sweep_budget_dropped",
+            StepFault::Dc2UnitCrossesTag => "dc2_unit_crosses_tag",
+            StepFault::Dc2UnitsInCompletionOrder => "dc2_units_in_completion_order",
+            StepFault::Dc2StaleUnitNotRetried => "dc2_stale_unit_not_retried",
         }
     }
 
@@ -338,6 +356,27 @@ impl From<StepFault> for StepFaults {
                 },
                 ..StepFaults::default()
             },
+            StepFault::Dc2UnitCrossesTag => StepFaults {
+                session: Faults {
+                    dc2_unit_crosses_tag: true,
+                    ..Faults::default()
+                },
+                ..StepFaults::default()
+            },
+            StepFault::Dc2UnitsInCompletionOrder => StepFaults {
+                session: Faults {
+                    dc2_units_completion_order: true,
+                    ..Faults::default()
+                },
+                ..StepFaults::default()
+            },
+            StepFault::Dc2StaleUnitNotRetried => StepFaults {
+                session: Faults {
+                    dc2_stale_not_retried: true,
+                    ..Faults::default()
+                },
+                ..StepFaults::default()
+            },
         }
     }
 }
@@ -370,6 +409,14 @@ pub struct StepReport {
     pub cycles: u64,
     /// The cuts the host's decisions skipped for a leaf that was no longer alive.
     pub cuts_bad: u64,
+    /// The units of `dc2` (0 for another command).
+    pub units: u64,
+    /// The gates of the largest unit of `dc2`: the serial unit of the command.
+    pub largest_unit: u64,
+    /// The gates in all the units of `dc2`.
+    pub unit_gates: u64,
+    /// The units of `dc2` that an earlier write made stale and a later round ran again.
+    pub units_retried: u64,
 }
 
 /// The frozen class of each region of module `m` that has roles, as (region tag, class) ascending
@@ -670,7 +717,7 @@ impl LogicCommand {
         net: &mut S,
         module: &str,
         job: &Job,
-    ) -> Result<(), Diagnostic> {
+    ) -> Result<Option<Dc2Stats>, Diagnostic> {
         let text = if self.faults.bad_resub && self.command == ScriptCommand::Resub {
             "resub -K 3 -N 2"
         } else {
@@ -687,9 +734,9 @@ impl LogicCommand {
                 #[cfg(feature = "testing")]
                 if self.serial {
                     // the reference of the tests: `Abc_NtkBalance`, serial
-                    return command_in(net, text).map_err(|e| failed(&e));
+                    return command_in(net, text).map(|()| None).map_err(|e| failed(&e));
                 }
-                mt_balance_in(net, MtBalanceParams::default()).map(|_| ())
+                mt_balance_in(net, MtBalanceParams::default()).map(|_| None)
             }
             ScriptCommand::Fraig { conflicts } => {
                 // The parallel sweep; the serial reference only under `testing`.
@@ -703,17 +750,27 @@ impl LogicCommand {
                 };
                 #[cfg(not(feature = "testing"))]
                 let ran = par_fraig_script_in(net, conflicts, job).map(|_| ());
-                ran.map_err(|e| match e {
+                ran.map(|()| None).map_err(|e| match e {
                     ScriptError::Sweep(SweepError::Job(d)) => d,
                     ScriptError::Sweep(e) => failed(&e),
                     ScriptError::Commands(e) | ScriptError::Answer(e) => failed(&e),
                 })
             }
             ScriptCommand::Dc2 => {
-                dc2_in(net, Dc2Params::default());
-                Ok(())
+                // The units; the whole-session run only under `testing`.
+                #[cfg(feature = "testing")]
+                if self.serial {
+                    dc2_in(net, Dc2Params::default());
+                    return Ok(None);
+                }
+                par_dc2_in(net, Dc2Params::default(), job)
+                    .map(Some)
+                    .map_err(|e| match e {
+                        Dc2Error::Job(d) => d,
+                        e @ Dc2Error::Unit { .. } => failed(&e),
+                    })
             }
-            _ => command_in(net, text).map_err(|e| failed(&e)),
+            _ => command_in(net, text).map(|()| None).map_err(|e| failed(&e)),
         }
     }
 }
@@ -739,7 +796,13 @@ impl Pass<BitSubject> for LogicCommand {
             let net = if let Some(hosted) = self.hosted() {
                 self.run_host(net, m, open, hosted, &name, env)?
             } else {
-                self.run_command(&mut net, &name, &env.job)?;
+                if let Some(d) = self.run_command(&mut net, &name, &env.job)? {
+                    let r = &mut self.report;
+                    r.units += u64::from(d.units);
+                    r.unit_gates += d.gates;
+                    r.largest_unit = r.largest_unit.max(u64::from(d.largest));
+                    r.units_retried += u64::from(d.retried);
+                }
                 net
             };
             let no_hook = self.faults.no_hook;

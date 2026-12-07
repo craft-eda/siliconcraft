@@ -35,6 +35,7 @@ mod dar_cut;
 mod dar_data;
 pub mod dar_lib;
 mod dar_refactor;
+pub mod dc2_units;
 pub mod dec;
 pub mod exact;
 pub mod factor;

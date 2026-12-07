@@ -160,6 +160,23 @@ pub struct Faults {
     /// of every round a budget of 0 conflicts, not the budget of the command: a pair that needs
     /// a conflict is left open.
     pub par_sweep_first_shard_unbudgeted: bool,
+    /// `dc2` by units ([`crate::dc2_units`]) writes the answers back in the order the units finish
+    /// (the small ones first), not in unit order.
+    pub dc2_units_completion_order: bool,
+    /// A unit of `dc2` may hold gates of several region tags.
+    pub dc2_unit_crosses_tag: bool,
+    /// `dc2` by units does not ask [`crate::dec::may_take_over`] before it replaces an output of a
+    /// unit.
+    pub dc2_ignores_take_over: bool,
+    /// `dc2` by units drops a unit whose input or output an earlier write killed, instead of
+    /// running it again.
+    pub dc2_stale_not_retried: bool,
+    /// `dc2` by units does not read the new literal of an output again at its turn (through the
+    /// replacements of the write, and for being alive).
+    pub dc2_new_not_resolved: bool,
+    /// `dc2` by units has no guard against a loop: a forwarded output is written, and so is an
+    /// output whose new literal reads a changed output.
+    pub dc2_loop_guards_off: bool,
     /// The proofs of the parallel sweep read the network as it was, not reduced by the merges
     /// of the earlier rounds.
     pub par_sweep_plain_view: bool,
@@ -273,6 +290,11 @@ pub struct Aux {
     pub(crate) bufs: Vec<u32>,
     /// The nodes that left the hash table in `replace`, in order.
     pub(crate) unhashed: Vec<u32>,
+    /// Whether `replace` logs every replacement it makes, the cascade's included (the unit write
+    /// back of `dc2` reads it to forward the nodes that a merge killed).
+    pub(crate) log_replaced: bool,
+    /// The replacements logged while [`Aux::log_replaced`] is on: old node, new literal.
+    pub(crate) replaced: Vec<(u32, LocalLit)>,
     pub(crate) reverse: bool,
     pub(crate) level_max: u32,
     pub(crate) trav_id: u32,
@@ -311,6 +333,8 @@ impl Default for Aux {
             stack_new: Vec::new(),
             bufs: Vec::new(),
             unhashed: Vec::new(),
+            log_replaced: false,
+            replaced: Vec::new(),
             reverse: false,
             level_max: 0,
             trav_id: 0,

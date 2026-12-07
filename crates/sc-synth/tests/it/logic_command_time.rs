@@ -653,3 +653,179 @@ fn logic_sweep_peak() {
     );
     eprintln!("SWEEP {line}");
 }
+
+/// `&dc2` on the module of a stored Bit IR text (`SC_DC2_IN`, the first module): `SC_DC2_MODE` is
+/// `serial` (`dc2_in` on the whole session) or `units` (`par_dc2_in`), `SC_CMD_THREADS` threads.
+/// One process for each row. Prints the gates and the depth before and after, the units, the gates
+/// of the largest unit, the time of the largest unit, the CPU and wall time, the efficiency, the
+/// share of the sampled wall time in which one thread was busy, and the peak RSS.
+///
+/// `SC_DC2_IN=/build/ibexfull-sweep.sb SC_DC2_MODE=units SC_CMD_THREADS=16 cargo nextest run
+/// -p sc-synth --release --features testing --run-ignored only --no-capture logic_dc2_units`
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn logic_dc2_units() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let path = std::env::var("SC_DC2_IN").expect("SC_DC2_IN");
+    let mode = std::env::var("SC_DC2_MODE").unwrap_or_else(|_| "units".to_owned());
+    let threads = env_n("SC_CMD_THREADS", 1);
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut db = Db::new();
+    let mut txn = db.begin();
+    let mut ir = sc_bit::text::parse(&text, "in.sb", &mut txn).unwrap();
+    drop(txn);
+    let m = ir.modules()[0];
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let (mut net, _) = BitNet::open(&mut ir, m, &KernelPar).unwrap();
+    let before = net.num_ands();
+    let depth0 = sc_logic::depth(&net);
+    // the largest unit alone, serial: the serial share of the pass
+    let big_t = Instant::now();
+    let big_ands = sc_logic::dc2_units::run_largest_unit(&net, sc_logic::dar::Dc2Params::default())
+        .unwrap()
+        .ands
+        .len();
+    let big_s = big_t.elapsed().as_secs_f64();
+    let tasks = || {
+        let mut v: Vec<(String, u64)> = std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                let t = e.file_name().to_string_lossy().into_owned();
+                let ns = std::fs::read_to_string(format!("/proc/self/task/{t}/schedstat"))
+                    .ok()?
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()?;
+                Some((t, ns))
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let rss0 = status_kb("VmRSS");
+    reset_peak();
+    let cpu0 = cpu_s();
+    let stop = AtomicBool::new(false);
+    let t0 = Instant::now();
+    let (line, hist) = std::thread::scope(|sc| {
+        let sampler = sc.spawn(|| {
+            let mut hist = vec![0u32; 65];
+            let mut last = tasks();
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                let now = tasks();
+                let busy = now
+                    .iter()
+                    .filter(|(id, ns)| {
+                        last.iter()
+                            .find(|(i, _)| i == id)
+                            .is_some_and(|(_, o)| ns > o)
+                    })
+                    .count()
+                    .saturating_sub(1);
+                hist[busy.min(64)] += 1;
+                last = now;
+            }
+            hist
+        });
+        let line = sc_kernel::run_at(threads, || {
+            let job = sc_kernel::Job::default();
+            if mode == "serial" {
+                sc_logic::dar::dc2_in(&mut net, sc_logic::dar::Dc2Params::default());
+                String::new()
+            } else {
+                let st = sc_logic::dc2_units::par_dc2_in(
+                    &mut net,
+                    sc_logic::dar::Dc2Params::default(),
+                    &job,
+                )
+                .unwrap();
+                format!("{st:?}")
+            }
+        })
+        .unwrap();
+        stop.store(true, Ordering::Relaxed);
+        (line, sampler.join().unwrap())
+    });
+    let wall = t0.elapsed().as_secs_f64();
+    let cpu = cpu_s() - cpu0;
+    let active: u32 = hist[1..].iter().sum();
+    eprintln!(
+        "DC2 mode={mode} threads={threads} gates {before} -> {} levels {depth0} -> {} wall {wall:.2}s cpu {cpu:.2}s efficiency {:.2} one_thread_share {:.2} peak_above_start_mb {} load {}",
+        net.num_ands(),
+        sc_logic::depth(&net),
+        cpu / (wall * threads as f64),
+        f64::from(hist[1]) / f64::from(active.max(1)),
+        status_kb("VmHWM").saturating_sub(rss0) / 1024,
+        load.trim()
+    );
+    eprintln!("DC2 {line}");
+    eprintln!(
+        "DC2 largest unit alone: answer {big_ands} gates, {big_s:.2}s, share of this run's wall {:.2}",
+        big_s / wall
+    );
+}
+
+/// The function of the command `dc2` on the module of a stored Bit IR text (`SC_DC2_IN`): the
+/// command runs through the pass with the self-check on (`run.self_check`), `SC_CMD_THREADS`
+/// threads (default 8); the result is committed and compacted by the pass, opened again as a
+/// session (a loop is refused there, `BIT0103`) and proved equal to the input with `sc-check`
+/// (`bit_same_function`). Prints the verdict and the time of each step.
+///
+/// `SC_DC2_IN=/build/cva6-sweep.sb cargo nextest run -p sc-synth --release --features testing
+/// --run-ignored only --no-capture logic_dc2_check`
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn logic_dc2_check() {
+    let path = std::env::var("SC_DC2_IN").expect("SC_DC2_IN");
+    let threads = env_n("SC_CMD_THREADS", 8);
+    let text = std::fs::read_to_string(path).unwrap();
+    let parsed = sc_synth::host::BitText::read(&text, "bit").unwrap();
+    let design = parsed.db().snapshot().design.clone();
+    let mut s = BitSubject {
+        ir: parsed.ir.clone(),
+        regions: design.dp_regions.clone(),
+        libs: None,
+        tops: Vec::new(),
+        kept: Vec::new(),
+    };
+    let mut e = env(true);
+    let t0 = Instant::now();
+    let rep = sc_kernel::run_at(threads, || {
+        run_script(
+            &mut e,
+            &mut s,
+            &[ScriptCommand::Dc2],
+            sc_synth::StepFaults::default(),
+        )
+    })
+    .unwrap()
+    .unwrap();
+    let run_s = t0.elapsed().as_secs_f64();
+    let step = &rep.steps[0];
+    eprintln!(
+        "CHECKRUN threads={threads} self_check=on wall_s={run_s:.1} units={} unit_gates={} largest_unit={} retried={}",
+        step.units, step.unit_gates, step.largest_unit, step.units_retried
+    );
+    let t1 = Instant::now();
+    let mut after = s.ir.clone();
+    let mut reopened = Vec::new();
+    for m in after.modules() {
+        let r = BitNet::open(&mut after, m, &KernelPar).map(|_| ());
+        reopened.push(r.map_err(|d| format!("{}: {}", d.code().as_str(), d.message)));
+    }
+    eprintln!(
+        "REOPEN result={reopened:?} wall_s={:.1}",
+        t1.elapsed().as_secs_f64()
+    );
+    let t2 = Instant::now();
+    let res = case_checks::bit_same_function(&parsed.ir, &s.ir, false);
+    eprintln!(
+        "SCCHECK verdict={res:?} wall_s={:.1}",
+        t2.elapsed().as_secs_f64()
+    );
+    assert!(reopened.iter().all(Result::is_ok), "{reopened:?}");
+    assert!(res.is_ok(), "{res:?}");
+}

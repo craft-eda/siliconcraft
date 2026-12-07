@@ -1,0 +1,22 @@
+# RUN: bit(logic_command{command="dc2"})
+# MUTATE: logic_command.dc2_unit_crosses_tag
+sc.bit 1
+dp_region #0 "lo"
+dp_region #1 "hi"
+module "m" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = and %1, %2 #0
+  %4 = and %1, %3 #1
+  output "o" 0 %4
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: dp_region #0 "lo"
+# CHECK-NEXT: dp_region #1 "hi"
+# CHECK-NEXT: module "m" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "b" 0
+# CHECK-NEXT:   %3 = and %1, %2 #0
+# CHECK-NEXT:   %4 = and %1, %3 #1
+# CHECK-NEXT:   output "o" 0 %4
+# CHECK-NEXT: }

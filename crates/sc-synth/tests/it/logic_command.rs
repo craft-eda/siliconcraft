@@ -491,12 +491,21 @@ fn env_unchecked() -> Env {
 
 fn drops_over_seeds(faults: StepFaults) -> (u64, Vec<String>) {
     let (mut dropped, mut notes) = (0, Vec::new());
+    let mut failed: Vec<(u64, String)> = Vec::new();
     for seed in 1..=12u64 {
         let (ir, _) = with_roles(seed);
         let mut s = subject(ir, 1);
         let script = ScriptCommand::script(2, 3000).unwrap();
-        let mut rep = ScriptReport::default();
-        let _ = run_script_into(&mut env_unchecked(), &mut s, &script, faults, &mut rep);
+        // The serial script: `dc2` is the rebuild of the whole session there (by units it is no
+        // rebuild, so the faults of the rebuild do not reach the commit).
+        let rep = match run_script_serial(&mut env_unchecked(), &mut s, &script, faults) {
+            Ok(rep) => rep,
+            Err(e) => {
+                // a failing seed is collected and the test fails on it below
+                failed.push((seed, e.code().as_str().to_owned()));
+                continue;
+            }
+        };
         dropped += rep.steps.iter().map(|r| r.roles_dropped).sum::<u64>();
         notes.extend(
             rep.notes
@@ -505,6 +514,7 @@ fn drops_over_seeds(faults: StepFaults) -> (u64, Vec<String>) {
                 .map(|d| d.message.clone()),
         );
     }
+    assert!(failed.is_empty(), "a seed failed the script: {failed:?}");
     (dropped, notes)
 }
 
@@ -817,6 +827,79 @@ fn the_gates_of_an_arithmetic_region_are_frozen_for_the_sweep_only() {
         2,
         "without the guard the sweep merges the pair"
     );
+}
+
+/// `dc2` by units leaves the gates of an arithmetic region out of every unit (a frozen gate is a
+/// boundary); the fault `thaw` puts them in, and the equal pair is merged.
+#[test]
+fn a_dc2_unit_holds_no_gate_of_an_arithmetic_region() {
+    let (ir, m) = equal_pair_region();
+    let s = run_one(ir.clone(), ScriptCommand::Dc2, StepFaults::default(), None);
+    assert_eq!(live_gates(&s.ir, m), 4, "dc2 leaves the marked region");
+    let faults = StepFaults {
+        thaw: true,
+        ..StepFaults::default()
+    };
+    let s = run_one(ir, ScriptCommand::Dc2, faults, None);
+    assert!(
+        live_gates(&s.ir, m) < 4,
+        "without the guard a unit holds the region and dc2 merges the pair"
+    );
+}
+
+/// `F = a & b` is a gate of region 0 that holds the role `Sum(0)`, so it is frozen; `g = !F & c`
+/// and `o = F & !g` (which is `F`) are untagged, `o` is read by a port. `dc2` turns `o` into `F`
+/// only if a frozen node may take over: it may not (`dec::may_take_over`), so the three gates stay.
+#[test]
+fn dc2_does_not_let_a_frozen_gate_take_over_a_unit_output() {
+    let build = || {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let r = Some(DpRegionId::new(0));
+        let ins: Vec<Lit> = (0..3).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
+        let f = ir.and(m, ins[0], ins[1], r).unwrap();
+        let g = ir.and(m, f.not(), ins[2], None).unwrap();
+        let o = ir.and(m, f, g.not(), None).unwrap();
+        ir.add_output(m, "o", 0, o).unwrap();
+        ir.set_arith_ports(m, DpRegionId::new(0), vec![(Role::Sum(0), f)]);
+        (ir, m)
+    };
+    let (ir, m) = build();
+    let s = run_one(ir, ScriptCommand::Dc2, StepFaults::default(), None);
+    assert_eq!(
+        live_gates(&s.ir, m),
+        3,
+        "the frozen gate takes nothing over"
+    );
+    let (ir, m) = build();
+    let faults = StepFaults {
+        session: sc_logic::Faults {
+            dc2_ignores_take_over: true,
+            ..sc_logic::Faults::default()
+        },
+        ..StepFaults::default()
+    };
+    let s = run_one(ir, ScriptCommand::Dc2, faults, None);
+    assert!(
+        live_gates(&s.ir, m) < 3,
+        "without the check `o` becomes the frozen gate"
+    );
+}
+
+/// A gate that only a role holds (no reader) is not replaced: `Edit::replace` leaves a node
+/// without readers alone, so the cone stays with its role, on purpose.
+#[test]
+fn dc2_keeps_the_cone_of_a_gate_that_only_a_role_holds() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let ins: Vec<Lit> = (0..3).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
+    let x = ir.and(m, ins[0], ins[1], None).unwrap();
+    let y = ir.and(m, ins[0], ins[2], None).unwrap();
+    let z = ir.and(m, x, y, None).unwrap();
+    ir.add_output(m, "o", 0, ins[0]).unwrap();
+    ir.set_arith_ports(m, DpRegionId::new(0), vec![(Role::Sum(0), z)]);
+    let s = run_one(ir, ScriptCommand::Dc2, StepFaults::default(), None);
+    assert_eq!(live_gates(&s.ir, m), 3, "the cone of the pinned gate stays");
 }
 
 #[test]

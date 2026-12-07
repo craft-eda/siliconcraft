@@ -743,6 +743,9 @@ fn cascade_hit<S: Edit + ?Sized>(s: &S, fo: u32, a: LocalLit, b: LocalLit) -> Op
 fn replace_int<S: Edit + ?Sized>(s: &mut S, old: u32, new: LocalLit, update_level: bool) {
     // the packed entries are copied as they are stored: the lists change while the cascade runs
     s.note_replace(old, new);
+    if s.aux().log_replaced {
+        s.aux_mut().replaced.push((old, new));
+    }
     let readers: Vec<u32> = s.fanouts(old).packed().to_vec();
     for p in readers {
         let r = Reader::unpack(p);

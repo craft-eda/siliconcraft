@@ -1,0 +1,42 @@
+# RUN: bit(logic_command{command="dc2"})
+# MUTATE: logic_command.dc2_stale_unit_not_retried
+sc.bit 1
+dp_region #0 "a"
+dp_region #1 "b"
+dp_region #2 "r"
+module "m" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = input "c" 0
+  %4 = input "d" 0
+  %5 = input "e" 0
+  %6 = input "f" 0
+  %7 = input "g" 0
+  %8 = and %1, %2 #0
+  %9 = and %1, ~%2 #0
+  %10 = and %8, %9 #0
+  %11 = and %3, %4 #1
+  %12 = and %5, %11 #1
+  %13 = and %6, %11 #1
+  %14 = and %12, %13 #1
+  %15 = and %7, %11 #1
+  %16 = and %10, %15 #2
+  output "q" 0 %14
+  output "r" 0 %16
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: dp_region #0 "b"
+# CHECK-NEXT: module "m" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "b" 0
+# CHECK-NEXT:   %3 = input "c" 0
+# CHECK-NEXT:   %4 = input "d" 0
+# CHECK-NEXT:   %5 = input "e" 0
+# CHECK-NEXT:   %6 = input "f" 0
+# CHECK-NEXT:   %7 = input "g" 0
+# CHECK-NEXT:   %8 = and %3, %4 #0
+# CHECK-NEXT:   %9 = and %5, %6 #0
+# CHECK-NEXT:   %10 = and %8, %9 #0
+# CHECK-NEXT:   output "q" 0 %10
+# CHECK-NEXT:   output "r" 0 %0
+# CHECK-NEXT: }
