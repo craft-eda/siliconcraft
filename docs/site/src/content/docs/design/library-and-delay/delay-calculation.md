@@ -19,11 +19,21 @@ The timer reads cell delays from a packed library through one trait, `DelayCalc`
 - one `Vec<f64>` holds all table axes and values; a `TableRef` names the ranges of one table;
 - cells in `LibCellId` order, and the arcs of one cell in `.sclib` order, so an arc position never changes;
 - per pin: the input capacitance for a rising and a falling edge (the plain capacitance when the library gives no edge capacitance) and the thresholds, with the pin overrides applied;
-- per arc: pins, kind, unateness, whether it has a `when` condition, the delay, output slew and constraint tables by edge, an index into the list of fits, the plain capacitance of the `from` pin and the fixed delay of a unit-delay library.
+- per arc: pins, kind, unateness, whether it has a `when` condition, the delay, output slew and constraint tables by edge, an index into the list of fits, the driver waveform by output edge, the plain capacitance of the `from` pin and the fixed delay of a unit-delay library.
 
 Arcs that share one table record or one fit in the library share one packed copy. Each arc keeps the fit and the tables of its own library, so a set with two threshold-voltage libraries needs no global choice.
 
 `TIM0305` (error) is raised when a delay table has no transition table for the same edge; the reference requires them together [@liberty-rm, p. 329]. `TIM0306` (error) is raised when a table axis has a variable that its table kind does not allow [@liberty-rm, p. 67]: a delay or transition table takes the input transition and the output load, a constraint table the constrained and the related pin transition. Both name the cell, the arc and the table. A table that breaks the shape rules (axes finite and strictly increasing, `var_2` and `index_2` agreeing, the value count matching the axes, all values finite) is `TIM0001`, since a validated `LibSet` never has one. `TIM0304` (note) counts the arcs of each kind that the timer does not time: minimum pulse width and non-sequential checks. They stay in the arc list.
+
+### Driver waveform interface
+
+A driver is read through one record, `DriverWaves`, per arc and output edge. It stores, on a grid of input slew and load, the time at which the output has made each of a fixed set of fractions of the swing, and the current into the load at that time. The record also has the time at which the input crosses its threshold, per slew, the swing in volts and a tag for where the numbers come from (`Ccs` or `Fit`). The tag is read only for notes: a consumer cannot tell the sources apart. A reason (`WaveAbsent`) is kept for an edge whose waveform is not the first choice.
+
+The record is part of `Nldm`, so equal records share one copy as the tables do, and it is encoded in `.sclib` (`format.md`, "Driver waveforms"). The packed library copies each distinct record into the one data array; `ArcRec::wave` holds the ranges by output edge. Units are ps, fF, mA and V.
+
+`PackedLib::time_at` and `current_at` read the value of one level at an input slew and a load, bilinear in the two axes. The time at a fixed fraction of the swing is close to affine in the load, so the bilinear form is the one that follows the data. A grid point returns the stored value bit for bit. A slew or load outside its axis is an error (`WaveError`): the lookup never extrapolates and never clips, and the caller takes its own fallback. `reference_at` is linear in the slew.
+
+Memory: a record of S slews, L loads and K levels packs to `(2 S + L + K + 2 S L K)` values of 8 bytes. With 7 slews, 7 loads and 14 levels that is 1,407 values, 11,256 bytes. The total is that size times the number of distinct arc and edge records of the library, so it grows with the library and never with the design. The library build fills no waveform.
 
 ### Admitted packed construction
 

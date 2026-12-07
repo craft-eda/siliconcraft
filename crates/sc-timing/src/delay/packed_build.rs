@@ -13,7 +13,7 @@ use sc_db::accounting::{AccountingError, fresh_hash_map_layout, fresh_vec_layout
 use sc_db::library::{FittedDelay, Nldm};
 use sc_kernel::Job;
 
-use super::packed::{ArcRec, CellRec, PackedLib, PinRec, Six, UNTIMED};
+use super::packed::{ArcRec, CellRec, Packed, PackedLib, PinRec, UNTIMED};
 
 const CANCELLED_MESSAGE: &str = "job cancelled";
 
@@ -174,7 +174,7 @@ impl<'a> PackedBuildPlan<'a> {
         ]
         .into_iter()
         .try_fold(0, add)?;
-        let table_map = fresh_hash_map_layout::<*const Nldm, Six>(counts.arcs)?.size();
+        let table_map = fresh_hash_map_layout::<*const Nldm, Packed>(counts.arcs)?.size();
         let fit_map = fresh_hash_map_layout::<*const FittedDelay, u32>(counts.fits)?.size();
         let mut notes = fresh_vec_layout::<Diagnostic>(UNTIMED.len())?.size();
         for (kind, n) in UNTIMED.iter().zip(untimed) {

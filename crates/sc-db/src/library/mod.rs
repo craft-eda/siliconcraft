@@ -17,16 +17,16 @@ pub use io::{
     Polarity, Role,
 };
 pub use model::{
-    Aig, ArcKind, ClearPresetValue, ClockGate, DelayKind, DesignRules, Direction, Family, Fit,
-    FittedDelay, FnVar, Footprint, Foreign, Function, GateEdge, GateTest, InputDigest, InputRole,
-    InternalPowerArc, Layer, LayerKind, LeakageState, Library, Line, MAX_TREE_STAGES, Master,
-    MasterBus, MasterClass, MasterFrame, MasterLowPower, MasterPin, MinPeriod, MinPulseWidth, Nldm,
-    OperatingCondition, PgType, PinDirection, PinLowPower, PinPulse, PinRole, PinSupply,
-    PinThresholds, PinUse, RefSlew, RefSlewSource, RelatedPins, Repeater, RepeaterPins,
+    Aig, ArcKind, ClearPresetValue, ClockGate, DelayKind, DesignRules, Direction, DriverWaves,
+    Family, Fit, FittedDelay, FnVar, Footprint, Foreign, Function, GateEdge, GateTest, InputDigest,
+    InputRole, InternalPowerArc, Layer, LayerKind, LeakageState, Library, Line, MAX_TREE_STAGES,
+    Master, MasterBus, MasterClass, MasterFrame, MasterLowPower, MasterPin, MinPeriod,
+    MinPulseWidth, Nldm, OperatingCondition, PgType, PinDirection, PinLowPower, PinPulse, PinRole,
+    PinSupply, PinThresholds, PinUse, RefSlew, RefSlewSource, RelatedPins, Repeater, RepeaterPins,
     RetentionCondition, ScanRoles, ScanSource, SdfCond, SdfEdges, Sense, SeqKind, Sequential,
     Shape, Site, SiteClass, SlewFit, SourceUnits, SpecialRole, Symmetry, Table, TableVar,
-    Thresholds, TimingArc, WireLoad, WireLoadRange, WireLoadSelection, WireLoads,
-    ideal_tree_stages,
+    Thresholds, TimingArc, WaveAbsent, WaveSource, WireLoad, WireLoadRange, WireLoadSelection,
+    WireLoads, ideal_tree_stages,
 };
 pub use route::{
     CutSpacing, Enclosure, EnclosureSide, LayerRules, MAX_VIA_CUTS, MinEnclosedArea, MinStep,

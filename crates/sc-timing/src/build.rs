@@ -86,6 +86,31 @@ fn accumulate(slot: &mut u32, n: usize, name: &str) -> Result<(), Diagnostic> {
     Ok(())
 }
 
+/// Adds the packed size of a driver waveform: its axes, levels and reference as axis elements,
+/// its times and currents as value elements.
+fn wave_elements<E>(
+    c: &mut BuildCensus,
+    tables: &sc_db::library::Nldm,
+    visit: &mut impl FnMut(&'static str) -> Result<(), E>,
+    overflow: &impl Fn(&'static str) -> E,
+) -> Result<(), E> {
+    let add = |slot: &mut u32, n: usize, name: &'static str| -> Result<(), E> {
+        *slot = (*slot as usize)
+            .checked_add(n)
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| overflow(name))?;
+        Ok(())
+    };
+    for w in [&tables.rise_wave, &tables.fall_wave].into_iter().flatten() {
+        visit("census.wave")?;
+        let axes = w.slew.len() + w.load.len() + w.levels.len() + w.reference.len();
+        add(&mut c.table_axis_elements, axes, "table_axis_elements")?;
+        let values = w.time.len().saturating_add(w.current.len());
+        add(&mut c.table_value_elements, values, "table_value_elements")?;
+    }
+    Ok(())
+}
+
 /// Shared fixed-size library walk. The caller chooses allocation-free failures
 /// or rendered legacy diagnostics without changing the visits or counted input.
 pub(crate) fn inspect_libraries<E>(
@@ -176,6 +201,7 @@ pub(crate) fn inspect_libraries<E>(
                         &overflow,
                     )?;
                 }
+                wave_elements(&mut c, tables, &mut visit, &overflow)?;
             }
         }
     }

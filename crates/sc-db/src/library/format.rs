@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use super::intern::ArcInterner;
 use super::model::{
-    Aig, ClockGate, DelayKind, Fit, FnVar, Function, GateTest, InputRole, Library, Master,
-    MasterPin, Nldm, PgType, PinDirection, PinThresholds, ScanRoles, SeqKind, Sequential, Shape,
-    Table, Thresholds,
+    Aig, ClockGate, DelayKind, DriverWaves, Fit, FnVar, Function, GateTest, InputRole, Library,
+    Master, MasterPin, Nldm, PgType, PinDirection, PinThresholds, ScanRoles, SeqKind, Sequential,
+    Shape, Table, Thresholds, WaveSource,
 };
 
 /// The format version. The format is not stable and stays at 1.
@@ -459,6 +459,73 @@ fn check_nldm(n: &Nldm, field: Arguments<'_>) -> Result<(), LibraryError> {
         if let Some(t) = t {
             check_table(t, format_args!("{field}.{name}"))?;
         }
+    }
+    for (w, why, name) in [
+        (&n.rise_wave, &n.rise_wave_why, "rise_wave"),
+        (&n.fall_wave, &n.fall_wave_why, "fall_wave"),
+    ] {
+        if let Some(w) = w {
+            check_waves(w, format_args!("{field}.{name}"))?;
+        }
+        // A fitted waveform comes with the reason it is not the first choice.
+        if w.as_ref().is_some_and(|w| w.source == WaveSource::Fit) && why.is_none() {
+            return Err(invalid(format!(
+                "{field}.{name} is a fit and gives no reason"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn check_axis(a: &[f64], name: &str, field: Arguments<'_>) -> Result<(), LibraryError> {
+    if a.is_empty() {
+        return Err(invalid(format!("{field}.{name} is empty")));
+    }
+    for v in a {
+        num(*v, format_args!("{field}.{name}"))?;
+    }
+    if a.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(invalid(format!(
+            "{field}.{name} is not strictly increasing"
+        )));
+    }
+    Ok(())
+}
+
+fn check_waves(w: &DriverWaves, field: Arguments<'_>) -> Result<(), LibraryError> {
+    check_axis(&w.slew, "slew", field)?;
+    check_axis(&w.load, "load", field)?;
+    check_axis(&w.levels, "levels", field)?;
+    if w.levels.iter().any(|v| *v <= 0.0 || *v >= 1.0) {
+        return Err(invalid(format!("{field}.levels is not inside (0, 1)")));
+    }
+    for (a, name) in [
+        (&w.time, "time"),
+        (&w.current, "current"),
+        (&w.reference, "reference"),
+    ] {
+        for v in a {
+            num(*v, format_args!("{field}.{name}"))?;
+        }
+    }
+    num(w.swing, format_args!("{field}.swing"))?;
+    if w.swing <= 0.0 {
+        return Err(invalid(format!("{field}.swing is not positive")));
+    }
+    let want = w
+        .slew
+        .len()
+        .checked_mul(w.load.len())
+        .and_then(|n| n.checked_mul(w.levels.len()));
+    if want != Some(w.time.len()) || want != Some(w.current.len()) {
+        return Err(invalid(format!(
+            "{field}.time or .current has the wrong length"
+        )));
+    }
+    if w.reference.len() != w.slew.len() {
+        return Err(invalid(format!(
+            "{field}.reference has not one value per slew"
+        )));
     }
     Ok(())
 }
@@ -1832,6 +1899,117 @@ mod tests {
         assert_eq!(back, original);
         assert_eq!(hash, [7; 32]);
         assert_eq!(got_meta, meta());
+    }
+
+    fn waves() -> DriverWaves {
+        DriverWaves {
+            slew: vec![10.0, 20.0],
+            load: vec![1.0, 2.0, 4.0],
+            levels: vec![0.1, 0.5, 0.9],
+            time: (0..18).map(|i| f64::from(i) * 0.25 + 1.0).collect(),
+            current: (0..18).map(|i| 0.5 - f64::from(i) * 0.015_625).collect(),
+            reference: vec![0.0, 2.5],
+            swing: 0.75,
+            source: WaveSource::Ccs,
+        }
+    }
+
+    fn lib_with_waves() -> Library {
+        let mut l = lib();
+        let n = Arc::make_mut(&mut l.masters[0].arcs[0].tables);
+        n.rise_wave = Some(waves());
+        let mut fit = waves();
+        fit.source = WaveSource::Fit;
+        n.fall_wave = Some(fit);
+        n.fall_wave_why = Some(crate::library::WaveAbsent::NoCcs);
+        l
+    }
+
+    #[test]
+    fn driver_waves_round_trip_byte_identical() {
+        let original = lib_with_waves();
+        let first = encode(&original, [7; 32], &meta()).unwrap();
+        assert_eq!(first, encode(&original, [7; 32], &meta()).unwrap());
+        let (back, _, _) = decode(&first).unwrap();
+        assert_eq!(back, original);
+        assert_eq!(encode(&back, [7; 32], &meta()).unwrap(), first);
+        let n = &back.masters[0].arcs[0].tables;
+        assert_eq!(n.rise_wave.as_ref().unwrap().time, waves().time);
+        assert_eq!(n.fall_wave.as_ref().unwrap().source, WaveSource::Fit);
+        assert_eq!(n.fall_wave_why, Some(crate::library::WaveAbsent::NoCcs));
+        // The waveform is in the body: a library without it has other bytes.
+        assert_ne!(first, encode(&lib(), [7; 32], &meta()).unwrap());
+    }
+
+    #[test]
+    fn bad_driver_waves_are_refused_naming_the_field() {
+        type Edit = fn(&mut DriverWaves);
+        let cases: [(Edit, &str); 11] = [
+            (
+                |w| w.slew = vec![20.0, 10.0],
+                "rise_wave.slew is not strictly increasing",
+            ),
+            (|w| w.load.clear(), "rise_wave.load is empty"),
+            (
+                |w| w.levels = vec![0.1, 0.5, 1.0],
+                "rise_wave.levels is not inside (0, 1)",
+            ),
+            (
+                |w| w.levels = vec![0.0, 0.5, 0.9],
+                "rise_wave.levels is not inside (0, 1)",
+            ),
+            (
+                |w| {
+                    w.time.pop();
+                },
+                "wrong length",
+            ),
+            (|w| w.current.push(0.0), "wrong length"),
+            (
+                |w| {
+                    w.reference.pop();
+                },
+                "not one value per slew",
+            ),
+            (|w| w.swing = 0.0, "rise_wave.swing is not positive"),
+            (|w| w.time[3] = f64::NAN, "rise_wave.time"),
+            (|w| w.current[0] = -0.0, "rise_wave.current is -0.0"),
+            (|w| w.reference[0] = f64::INFINITY, "rise_wave.reference"),
+        ];
+        for (edit, want) in cases {
+            let mut l = lib_with_waves();
+            let n = Arc::make_mut(&mut l.masters[0].arcs[0].tables);
+            edit(n.rise_wave.as_mut().unwrap());
+            let e = l.validate().unwrap_err();
+            assert!(e.to_string().contains(want), "{want}: {e}");
+            assert!(encode(&l, [7; 32], &meta()).is_err(), "{want}");
+        }
+        // A fit without its reason.
+        let mut l = lib_with_waves();
+        Arc::make_mut(&mut l.masters[0].arcs[0].tables).fall_wave_why = None;
+        let e = l.validate().unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("fall_wave is a fit and gives no reason"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn normalise_zeros_makes_a_refused_record_valid() {
+        let mut w = waves();
+        w.current[0] = -0.0;
+        w.reference[0] = -0.0;
+        w.normalise_zeros();
+        assert!(w.current[0].is_sign_positive() && w.reference[0].is_sign_positive());
+        let mut l = lib_with_waves();
+        Arc::make_mut(&mut l.masters[0].arcs[0].tables).rise_wave = Some(w);
+        l.validate().unwrap();
+    }
+
+    #[test]
+    fn driver_waves_element_count_is_the_packed_size() {
+        assert_eq!(waves().elements(), 2 + 3 + 3 + 2 + 18 + 18);
     }
 
     #[test]
@@ -3610,7 +3788,7 @@ mod tests {
 
     /// The hashes changed with the supply pin (`pg_pin`) of the leakage states and of the
     /// internal power groups, and with `LeakageState` as a record of its own, and with the SDF
-    /// conditions of the arcs and the pulse and period groups of the pins. The format version
+    /// conditions of the arcs and the pulse and period groups of the pins, and with the driver waveforms of the arcs. The format version
     /// stays 1 before the first release candidate.
     #[test]
     fn golden_bytes() {
@@ -3618,11 +3796,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "c3116fbd34551c5d105c20f4a3ea191ef887ab8cae09ac1fff3e3fa595f8e3d3"
+            "bc7e6920fc694ee529de64841d96d4bbafc4d6499c92685884017575dac1d5d1"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "8f6bad0ff27d859ca81a27fb986525deda9224403fc00ba323ecb0d43f64f5f7"
+            "d7da6c27b4d33a860b8739897a26237917a99304f7dce69cd767d2f5db272146"
         );
     }
 

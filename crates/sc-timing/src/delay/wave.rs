@@ -1,0 +1,521 @@
+//! Driver waveforms in the packed library and their lookup.
+//!
+//! A [`WaveRef`] names the ranges of one `DriverWaves` record in [`PackedLib::data`]. The record
+//! is the one interface a driver is read through: the time at which the output has made a
+//! fraction of the swing, and the current into the load at that time, per input slew and load.
+//!
+//! The lookup is bilinear in (slew, load) on the value at one fixed level. The time of a level
+//! is near affine in the load, so the bilinear form is the right one. It never extrapolates: a
+//! slew or load outside its axis is an error and the caller takes its fallback.
+//!
+//! Memory: the packed size of a record is `DriverWaves::elements() * 8` bytes, that is
+//! `(S + L + K + S + 2 * S * L * K) * 8` for S slews, L loads and K levels. Equal records of one
+//! library share one packed copy (they share one `Nldm`), so the total is bounded by the number
+//! of distinct arc records of the library times that size: it grows with the library, never with
+//! the design. A stage reads its values by index and allocates nothing.
+
+use std::fmt;
+use std::ops::Range;
+
+use sc_db::library::WaveSource;
+
+use super::packed::PackedLib;
+
+/// A driver waveform in a [`PackedLib`]: where its axes and samples are in the data array.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaveRef {
+    /// The input slew axis, ps.
+    pub slew: Range<u32>,
+    /// The load axis, fF.
+    pub load: Range<u32>,
+    /// The levels, fractions of the swing.
+    pub levels: Range<u32>,
+    /// The reference time per slew, ps.
+    pub reference: Range<u32>,
+    /// The start of the `[slew][load][level]` times, ps.
+    pub t: u32,
+    /// The start of the `[slew][load][level]` currents, mA.
+    pub i: u32,
+    /// The swing, V.
+    pub swing: f64,
+    /// Where the numbers come from.
+    pub source: WaveSource,
+}
+
+/// Why a lookup gave no value. The lookup never extrapolates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WaveError {
+    /// The input slew is outside the slew axis `[lo, hi]` (or not a number).
+    Slew {
+        /// The slew asked for, ps.
+        value: f64,
+        /// The first axis point.
+        lo: f64,
+        /// The last axis point.
+        hi: f64,
+    },
+    /// The load is outside the load axis `[lo, hi]` (or not a number).
+    Load {
+        /// The load asked for, fF.
+        value: f64,
+        /// The first axis point.
+        lo: f64,
+        /// The last axis point.
+        hi: f64,
+    },
+    /// The level index is not one of the levels of the record.
+    Level {
+        /// The index asked for.
+        index: usize,
+        /// The number of levels.
+        count: usize,
+    },
+}
+
+impl fmt::Display for WaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Slew { value, lo, hi } => {
+                write!(
+                    f,
+                    "input slew {value} ps is outside the waveform axis [{lo}, {hi}]"
+                )
+            }
+            Self::Load { value, lo, hi } => {
+                write!(
+                    f,
+                    "load {value} fF is outside the waveform axis [{lo}, {hi}]"
+                )
+            }
+            Self::Level { index, count } => {
+                write!(
+                    f,
+                    "level {index} is not one of the {count} levels of the waveform"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for WaveError {}
+
+/// The interval of `axis` that holds `x`: the index `i` of its lower point and the fraction of
+/// the way to the next point. `x` equal to the last point gives the last interval at fraction 1,
+/// so a grid point returns its stored value exactly. A one-point axis holds only its own point
+/// (index 0, fraction 0). `None` when `x` is outside the axis or not a number.
+fn locate(axis: &[f64], x: f64) -> Option<(usize, f64)> {
+    let (&lo, &hi) = (axis.first()?, axis.last()?);
+    if !(x >= lo && x <= hi) {
+        return None;
+    }
+    if axis.len() == 1 {
+        return Some((0, 0.0));
+    }
+    // The last index whose point is at most `x`, kept below the last point.
+    let i = axis
+        .partition_point(|p| *p <= x)
+        .saturating_sub(1)
+        .min(axis.len() - 2);
+    let (a, b) = (axis[i], axis[i + 1]);
+    Some((i, (x - a) / (b - a)))
+}
+
+/// `a (1 - t) + b t`: `a` exactly at `t = 0` and `b` exactly at `t = 1`.
+fn mix(a: f64, b: f64, t: f64) -> f64 {
+    a * (1.0 - t) + b * t
+}
+
+impl PackedLib {
+    fn wave_axis(&self, r: &Range<u32>) -> &[f64] {
+        &self.data[r.start as usize..r.end as usize]
+    }
+
+    /// The slew axis of a waveform, ps.
+    #[must_use]
+    pub fn wave_slews(&self, w: &WaveRef) -> &[f64] {
+        self.wave_axis(&w.slew)
+    }
+
+    /// The load axis of a waveform, fF.
+    #[must_use]
+    pub fn wave_loads(&self, w: &WaveRef) -> &[f64] {
+        self.wave_axis(&w.load)
+    }
+
+    /// The levels of a waveform, fractions of the swing.
+    #[must_use]
+    pub fn wave_levels(&self, w: &WaveRef) -> &[f64] {
+        self.wave_axis(&w.levels)
+    }
+
+    /// The bilinear value of the `[slew][load][level]` array at `base` for level `k`.
+    fn wave_at(
+        &self,
+        w: &WaveRef,
+        base: u32,
+        slew: f64,
+        load: f64,
+        k: usize,
+    ) -> Result<f64, WaveError> {
+        let (slews, loads) = (self.wave_axis(&w.slew), self.wave_axis(&w.load));
+        let count = w.levels.len();
+        if k >= count {
+            return Err(WaveError::Level { index: k, count });
+        }
+        let edge = |axis: &[f64]| (axis[0], axis[axis.len() - 1]);
+        let (si, st) = locate(slews, slew).ok_or_else(|| {
+            let (lo, hi) = edge(slews);
+            WaveError::Slew {
+                value: slew,
+                lo,
+                hi,
+            }
+        })?;
+        let (li, lt) = locate(loads, load).ok_or_else(|| {
+            let (lo, hi) = edge(loads);
+            WaveError::Load {
+                value: load,
+                lo,
+                hi,
+            }
+        })?;
+        let at = |s: usize, l: usize| self.data[base as usize + (s * loads.len() + l) * count + k];
+        // The second point of an interval that has a fraction of 0 may not exist on a one-point
+        // axis; its weight is 0, so any in-range index does.
+        let (s1, l1) = ((si + 1).min(slews.len() - 1), (li + 1).min(loads.len() - 1));
+        let lower = mix(at(si, li), at(si, l1), lt);
+        let upper = mix(at(s1, li), at(s1, l1), lt);
+        Ok(mix(lower, upper, st))
+    }
+
+    /// The time in ps at which the output has made level `k` (an index into the levels of the
+    /// waveform), for an input slew in ps and a load in fF: bilinear in (slew, load).
+    ///
+    /// # Errors
+    /// [`WaveError`] when the slew or the load is outside its axis, or `k` is not a level. No
+    /// value is extrapolated.
+    pub fn time_at(&self, w: &WaveRef, slew: f64, load: f64, k: usize) -> Result<f64, WaveError> {
+        self.wave_at(w, w.t, slew, load, k)
+    }
+
+    /// The current in mA into the load at that time: bilinear like [`PackedLib::time_at`].
+    ///
+    /// # Errors
+    /// As [`PackedLib::time_at`].
+    pub fn current_at(
+        &self,
+        w: &WaveRef,
+        slew: f64,
+        load: f64,
+        k: usize,
+    ) -> Result<f64, WaveError> {
+        self.wave_at(w, w.i, slew, load, k)
+    }
+
+    /// The time in ps at which the input crosses its input threshold, for an input slew in ps:
+    /// linear in the slew.
+    ///
+    /// # Errors
+    /// [`WaveError::Slew`] when the slew is outside its axis.
+    pub fn reference_at(&self, w: &WaveRef, slew: f64) -> Result<f64, WaveError> {
+        let slews = self.wave_axis(&w.slew);
+        let (i, t) = locate(slews, slew).ok_or(WaveError::Slew {
+            value: slew,
+            lo: slews[0],
+            hi: slews[slews.len() - 1],
+        })?;
+        let r = self.wave_axis(&w.reference);
+        Ok(mix(r[i], r[(i + 1).min(r.len() - 1)], t))
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names in numeric tests"
+)]
+mod tests {
+    use std::sync::Arc;
+
+    use sc_db::library::{DriverWaves, Nldm, Sense, TableVar, WaveAbsent};
+
+    use super::*;
+    use crate::delay::testlib::*;
+
+    const SLEW: [f64; 3] = [10.0, 40.0, 100.0];
+    const LOAD: [f64; 4] = [1.0, 2.0, 5.0, 12.0];
+    const LEVELS: [f64; 3] = [0.1, 0.5, 0.9];
+
+    // An effective current source: to first order the output at level v is
+    // t(v) = To(s) + Rg (C + Co) L(v) with L(v) = -ln(1 - v / x), and the current into the load
+    // is C / (C + Co) x swing (x - v) / Rg. To and Rg are affine in the input slew, so the time
+    // is affine in the slew and in the load and bilinear interpolation reproduces it.
+    const X: f64 = 1.6;
+    const CO: f64 = 0.75;
+    const SWING: f64 = 0.7;
+    fn rg(s: f64) -> f64 {
+        2.0 + 0.01 * s
+    }
+    fn to(s: f64) -> f64 {
+        3.0 + 0.2 * s
+    }
+    fn ecs_time(s: f64, c: f64, v: f64) -> f64 {
+        to(s) + rg(s) * (c + CO) * -(1.0 - v / X).ln()
+    }
+    fn ecs_current(s: f64, c: f64, v: f64) -> f64 {
+        c / (c + CO) * X * SWING * (1.0 - v / X) / rg(s)
+    }
+
+    fn ecs() -> DriverWaves {
+        let mut time = Vec::new();
+        let mut current = Vec::new();
+        for s in SLEW {
+            for c in LOAD {
+                for v in LEVELS {
+                    time.push(ecs_time(s, c, v));
+                    current.push(ecs_current(s, c, v));
+                }
+            }
+        }
+        DriverWaves {
+            slew: SLEW.to_vec(),
+            load: LOAD.to_vec(),
+            levels: LEVELS.to_vec(),
+            time,
+            current,
+            reference: SLEW.iter().map(|s| 0.25 * s).collect(),
+            swing: SWING,
+            source: WaveSource::Ccs,
+        }
+    }
+
+    /// The packed library of one arc `A -> Y` that carries `rise` as its rising waveform.
+    fn packed(rise: DriverWaves) -> PackedLib {
+        let t = table(
+            TableVar::InputSlewPs,
+            &[10.0, 100.0],
+            TableVar::LoadFf,
+            &[1.0, 12.0],
+            &[1.0, 2.0, 3.0, 4.0],
+        );
+        let mut n = nldm(t.clone(), t);
+        n.rise_wave = Some(rise);
+        let lib = one(vec![master(
+            "INV",
+            a_y(1.0),
+            vec![arc(Sense::Negative, None, n, None)],
+        )]);
+        PackedLib::build(&lib).unwrap().0
+    }
+
+    fn rise_of(p: &PackedLib) -> WaveRef {
+        p.arcs[0].wave[0].clone().unwrap()
+    }
+
+    #[test]
+    fn grid_points_are_exact() {
+        let w = ecs();
+        let p = packed(w.clone());
+        let r = rise_of(&p);
+        for (si, s) in SLEW.iter().enumerate() {
+            for (li, c) in LOAD.iter().enumerate() {
+                for k in 0..LEVELS.len() {
+                    let at = (si * LOAD.len() + li) * LEVELS.len() + k;
+                    assert_eq!(
+                        p.time_at(&r, *s, *c, k).unwrap().to_bits(),
+                        w.time[at].to_bits()
+                    );
+                    assert_eq!(
+                        p.current_at(&r, *s, *c, k).unwrap().to_bits(),
+                        w.current[at].to_bits()
+                    );
+                }
+            }
+            assert_eq!(
+                p.reference_at(&r, *s).unwrap().to_bits(),
+                w.reference[si].to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn between_points_matches_the_closed_form_effective_current_source() {
+        let p = packed(ecs());
+        let r = rise_of(&p);
+        for s in [10.0, 12.5, 25.0, 40.0, 63.3, 99.0, 100.0] {
+            for c in [1.0, 1.5, 2.0, 3.7, 5.0, 8.1, 11.9, 12.0] {
+                for (k, v) in LEVELS.iter().enumerate() {
+                    let got = p.time_at(&r, s, c, k).unwrap();
+                    let want = ecs_time(s, c, *v);
+                    assert!(
+                        (got - want).abs() < 1e-3,
+                        "t({s},{c},{v}): {got} against {want}"
+                    );
+                }
+            }
+        }
+        // The current is `C / (C + Co)` in the load, which is not affine: the interpolation
+        // is between table points and follows the stored values at its corners.
+        let (got, lo, hi) = (
+            p.current_at(&r, 40.0, 3.5, 1).unwrap(),
+            p.current_at(&r, 40.0, 2.0, 1).unwrap(),
+            p.current_at(&r, 40.0, 5.0, 1).unwrap(),
+        );
+        assert!((got - f64::midpoint(lo, hi)).abs() < 1e-12);
+        assert!((p.reference_at(&r, 25.0).unwrap() - 6.25).abs() < 1e-12);
+    }
+
+    #[test]
+    fn outside_an_axis_is_an_error_and_never_a_value() {
+        let p = packed(ecs());
+        let r = rise_of(&p);
+        let e = p.time_at(&r, 9.999, 3.0, 0).unwrap_err();
+        assert_eq!(
+            e,
+            WaveError::Slew {
+                value: 9.999,
+                lo: 10.0,
+                hi: 100.0
+            }
+        );
+        assert!(
+            e.to_string()
+                .contains("input slew 9.999 ps is outside the waveform axis [10, 100]")
+        );
+        assert_eq!(
+            p.time_at(&r, 100.001, 3.0, 0).unwrap_err(),
+            WaveError::Slew {
+                value: 100.001,
+                lo: 10.0,
+                hi: 100.0
+            }
+        );
+        let e = p.current_at(&r, 50.0, 0.5, 0).unwrap_err();
+        assert_eq!(
+            e,
+            WaveError::Load {
+                value: 0.5,
+                lo: 1.0,
+                hi: 12.0
+            }
+        );
+        assert!(
+            e.to_string()
+                .contains("load 0.5 fF is outside the waveform axis [1, 12]")
+        );
+        assert_eq!(
+            p.time_at(&r, 50.0, 12.5, 0).unwrap_err(),
+            WaveError::Load {
+                value: 12.5,
+                lo: 1.0,
+                hi: 12.0
+            }
+        );
+        assert!(matches!(
+            p.time_at(&r, f64::NAN, 3.0, 0),
+            Err(WaveError::Slew { .. })
+        ));
+        assert!(matches!(
+            p.time_at(&r, 50.0, f64::NAN, 0),
+            Err(WaveError::Load { .. })
+        ));
+        assert!(matches!(
+            p.reference_at(&r, 5.0),
+            Err(WaveError::Slew { .. })
+        ));
+        assert_eq!(
+            p.time_at(&r, 50.0, 3.0, 3).unwrap_err(),
+            WaveError::Level { index: 3, count: 3 }
+        );
+    }
+
+    #[test]
+    fn the_axes_are_not_swapped() {
+        // Time rises with the load much more than with the slew, so a swapped lookup differs
+        // at a point whose slew and load are both inside both axes.
+        let p = packed(ecs());
+        let r = rise_of(&p);
+        let got = p.time_at(&r, 10.0, 5.0, 1).unwrap();
+        assert!((got - ecs_time(10.0, 5.0, 0.5)).abs() < 1e-3);
+        assert!((got - ecs_time(5.0, 10.0, 0.5)).abs() > 1.0);
+        assert_eq!(p.wave_slews(&r), SLEW);
+        assert_eq!(p.wave_loads(&r), LOAD);
+        assert_eq!(p.wave_levels(&r), LEVELS);
+    }
+
+    #[test]
+    fn a_one_point_axis_holds_only_its_point() {
+        let mut w = ecs();
+        w.slew = vec![40.0];
+        w.reference = vec![10.0];
+        w.time = w.time[LOAD.len() * LEVELS.len()..2 * LOAD.len() * LEVELS.len()].to_vec();
+        w.current = w.current[LOAD.len() * LEVELS.len()..2 * LOAD.len() * LEVELS.len()].to_vec();
+        let p = packed(w);
+        let r = rise_of(&p);
+        assert!((p.time_at(&r, 40.0, 3.5, 2).unwrap() - ecs_time(40.0, 3.5, 0.9)).abs() < 1e-3);
+        assert!(p.time_at(&r, 40.5, 3.5, 2).is_err());
+        assert_eq!(p.reference_at(&r, 40.0).unwrap(), 10.0);
+    }
+
+    #[test]
+    fn arcs_that_share_a_record_share_one_packed_copy() {
+        let t = table(
+            TableVar::InputSlewPs,
+            &[10.0, 100.0],
+            TableVar::LoadFf,
+            &[1.0, 12.0],
+            &[1.0, 2.0, 3.0, 4.0],
+        );
+        let mut n = nldm(t.clone(), t);
+        n.rise_wave = Some(ecs());
+        n.fall_wave = Some(ecs());
+        n.fall_wave_why = None;
+        let n = Arc::new(n);
+        let mut a = arc(Sense::Negative, None, Nldm::default(), None);
+        a.tables = Arc::clone(&n);
+        let mut b = a.clone();
+        b.tables = Arc::clone(&n);
+        let lib = one(vec![master("INV", a_y(1.0), vec![a, b])]);
+        let p = PackedLib::build(&lib).unwrap().0;
+        assert_eq!(p.arcs[0].wave, p.arcs[1].wave);
+        let tables_only = {
+            let mut m = (*n).clone();
+            m.rise_wave = None;
+            m.fall_wave = None;
+            let mut a = arc(Sense::Negative, None, Nldm::default(), None);
+            a.tables = Arc::new(m);
+            PackedLib::build(&one(vec![master("INV", a_y(1.0), vec![a])]))
+                .unwrap()
+                .0
+        };
+        // Two edges, one copy each, whatever the number of arcs that share the record.
+        assert_eq!(p.data.len() - tables_only.data.len(), 2 * ecs().elements());
+    }
+
+    #[test]
+    fn the_reason_and_the_source_are_packed() {
+        let mut fit = ecs();
+        fit.source = WaveSource::Fit;
+        let t = table(
+            TableVar::InputSlewPs,
+            &[10.0, 100.0],
+            TableVar::LoadFf,
+            &[1.0, 12.0],
+            &[1.0, 2.0, 3.0, 4.0],
+        );
+        let mut n = nldm(t.clone(), t);
+        n.fall_wave = Some(fit);
+        n.fall_wave_why = Some(WaveAbsent::CcsRail);
+        let lib = one(vec![master(
+            "INV",
+            a_y(1.0),
+            vec![arc(Sense::Negative, None, n, None)],
+        )]);
+        let p = PackedLib::build(&lib).unwrap().0;
+        let a = &p.arcs[0];
+        assert!(a.wave[0].is_none() && a.wave_why[0].is_none());
+        assert_eq!(a.wave[1].as_ref().unwrap().source, WaveSource::Fit);
+        assert_eq!(a.wave_why[1], Some(WaveAbsent::CcsRail));
+        assert_eq!(a.wave[1].as_ref().unwrap().swing, SWING);
+    }
+}

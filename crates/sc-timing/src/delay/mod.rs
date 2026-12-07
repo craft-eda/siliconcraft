@@ -17,6 +17,7 @@ pub mod load;
 pub mod nldm;
 pub mod packed;
 mod packed_build;
+pub mod wave;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

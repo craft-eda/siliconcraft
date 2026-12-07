@@ -353,7 +353,7 @@ fn retained_output_owns_no_library_arc_and_survives_input_drop() {
 #[test]
 fn bounded_writes_refuse_before_growth_and_fits_have_no_owned_backing() {
     assert!(!std::mem::needs_drop::<FittedDelay>());
-    assert!(!std::mem::needs_drop::<Six>());
+    assert!(!std::mem::needs_drop::<Packed>());
     let libs = fixture(1, true, 1, false);
     let job = Job::default();
     let mut bounds = PackedBuildPlan::inspect(&libs, &job).unwrap().bounds();
@@ -653,7 +653,7 @@ fn table_map_term_covers_isolated_reserve_with_no_other_slack() {
         bounds: Some(bounds),
     };
     let ((), maps) = sc_alloc_probe::measure_peak(|| {
-        let mut map = HashMap::<*const Nldm, Six>::new();
+        let mut map = HashMap::<*const Nldm, Packed>::new();
         allocation
             .map(&mut map, bounds.counts.arcs, "table_map")
             .ok()

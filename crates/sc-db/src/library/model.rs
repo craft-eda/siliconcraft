@@ -1286,6 +1286,104 @@ pub struct Nldm {
     pub rise_constraint: Option<Table>,
     /// Constraint for a falling constrained pin.
     pub fall_constraint: Option<Table>,
+    /// Driver waveform of a rising output. `None` when the arc has none.
+    pub rise_wave: Option<DriverWaves>,
+    /// Driver waveform of a falling output.
+    pub fall_wave: Option<DriverWaves>,
+    /// Why the rising output has no waveform of the first choice: the waveform of its edge is
+    /// then a fit (`rise_wave.source == Fit`), or absent.
+    pub rise_wave_why: Option<WaveAbsent>,
+    /// The same for the falling output.
+    pub fall_wave_why: Option<WaveAbsent>,
+}
+
+/// The output of one arc and output edge as a current into the load, sampled at fixed
+/// fractions of the swing, on a grid of input slew and load.
+///
+/// This is the one interface the timer reads a driver through; where the numbers come from is
+/// only the tag `source`. Units: ps, fF, mA (fF V / ps) and V. Both grids are strictly
+/// increasing. `time` and `current` are `[slew][load][level]`, row-major, so the entry of
+/// slew `i`, load `j` and level `k` is at `(i * load.len() + j) * levels.len() + k`.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct DriverWaves {
+    /// Input slew axis, ps, strictly increasing.
+    pub slew: Vec<f64>,
+    /// Load axis, fF, strictly increasing.
+    pub load: Vec<f64>,
+    /// Fractions of the swing the output has made, strictly increasing, all in (0, 1).
+    pub levels: Vec<f64>,
+    /// Time at which the output has made `levels[k]` of the swing, ps, on the time axis of the
+    /// vector of its own point.
+    pub time: Vec<f64>,
+    /// Current into the load at that time, mA.
+    pub current: Vec<f64>,
+    /// Per input slew: the time at which the input crosses its input threshold, ps.
+    pub reference: Vec<f64>,
+    /// The swing in V that the levels are fractions of.
+    pub swing: f64,
+    /// Where the numbers come from.
+    pub source: WaveSource,
+}
+
+/// Where the numbers of a [`DriverWaves`] come from.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaveSource {
+    /// Output current vectors of the library.
+    Ccs,
+    /// A current source fitted to the delay and slew tables.
+    Fit,
+}
+
+/// Why an arc and edge has no waveform of the first choice.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaveAbsent {
+    /// The library has no current vectors for the arc.
+    NoCcs,
+    /// A current vector does not reach 95 % of the swing.
+    CcsRail,
+    /// The reference times differ across the loads of one slew, or one is negative.
+    CcsReference,
+    /// The axes of the vectors differ from the axes of the delay table.
+    CcsAxes,
+    /// The fit has no solution for a grid point.
+    FitNoSolution,
+}
+
+impl DriverWaves {
+    /// Number of values stored: the axes, the reference and both sample arrays.
+    ///
+    /// This is the number of `f64` the timer packs for the record. It saturates, so a crafted
+    /// record cannot overflow it.
+    #[must_use]
+    pub fn elements(&self) -> usize {
+        self.slew
+            .len()
+            .saturating_add(self.load.len())
+            .saturating_add(self.levels.len())
+            .saturating_add(self.reference.len())
+            .saturating_add(self.time.len())
+            .saturating_add(self.current.len())
+    }
+
+    /// Writes every `-0.0` as `0.0`, the canonical form the file requires.
+    pub fn normalise_zeros(&mut self) {
+        for v in [
+            &mut self.slew,
+            &mut self.load,
+            &mut self.levels,
+            &mut self.time,
+            &mut self.current,
+            &mut self.reference,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(std::iter::once(&mut self.swing))
+        {
+            if *v == 0.0 {
+                *v = 0.0;
+            }
+        }
+    }
 }
 
 /// A lookup table with one or two axes, or a constant table with no axes.

@@ -222,6 +222,8 @@ mod tests {
             slew: [Some(t.clone()), Some(t)],
             constraint: [None, None],
             fit: None,
+            wave: [None, None],
+            wave_why: [None, None],
             from_cap_ff: 1.0,
             family_cap_ff: 1.0,
             unit_ps: None,

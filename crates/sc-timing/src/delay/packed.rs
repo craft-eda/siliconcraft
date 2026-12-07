@@ -16,14 +16,15 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::library::{
-    ArcKind, DelayKind, FittedDelay, Library, Line, Master, Nldm, PinThresholds, Sense, SeqKind,
-    Table, TableVar, Thresholds, TimingArc,
+    ArcKind, DelayKind, DriverWaves, FittedDelay, Library, Line, Master, Nldm, PinThresholds,
+    Sense, SeqKind, Table, TableVar, Thresholds, TimingArc, WaveAbsent,
 };
 use sc_kernel::Job;
 
 use super::packed_build::{
     Allocation, BuildFailure, Counts, PackedBuildBounds, PackedPlanError, formatted_len,
 };
+use super::wave::WaveRef;
 use crate::codes::{
     ARC_KIND_NOT_TIMED, CORNER_LAYOUT, INVARIANT, NO_FIT, TABLE_VAR_NOT_ALLOWED, TRANSITION_MISSING,
 };
@@ -232,6 +233,10 @@ pub struct ArcRec {
     pub constraint: [Option<TableRef>; 2],
     /// The index of the fit in [`PackedLib::fits`], if the arc has one.
     pub fit: Option<u32>,
+    /// The driver waveform by output edge (`rise_wave`, `fall_wave`), see `delay/wave.rs`.
+    pub wave: [Option<WaveRef>; 2],
+    /// Why the waveform of an output edge is not the first choice (`WaveAbsent`), by edge.
+    pub wave_why: [Option<WaveAbsent>; 2],
     /// `Master::gain_cap_ff` of the `from` pin: the `C_in` the gain `h = C_load / C_in` of the
     /// fit is defined with (the pin capacitance, or for an output pin the smallest positive
     /// input capacitance of the cell).
@@ -280,6 +285,9 @@ pub struct PackedLib {
 /// The six tables of an `Nldm` after packing: `cell_rise`, `cell_fall`, `rise_transition`,
 /// `fall_transition`, `rise_constraint`, `fall_constraint`.
 pub(super) type Six = [Option<TableRef>; 6];
+
+/// What the packer keeps per distinct `Nldm`: its six tables and its two waveforms.
+pub(super) type Packed = (Six, [Option<WaveRef>; 2]);
 
 /// The `when` condition of an arc as a key: no space next to an operator (`&`, `|`, `!`, `*`,
 /// `+`, `^`, `'`, parentheses), any other run of spaces one space. A space between two names
@@ -636,7 +644,7 @@ impl PackedLib {
         allocation.reserve(&mut p.arcs, counts.arcs, "arcs")?;
         allocation.reserve(&mut p.fits, counts.fits, "fits")?;
         allocation.reserve(&mut p.data, counts.data, "data")?;
-        let mut tables: HashMap<*const Nldm, Six> = HashMap::new();
+        let mut tables: HashMap<*const Nldm, Packed> = HashMap::new();
         let mut fits: HashMap<*const FittedDelay, u32> = HashMap::new();
         allocation.map(&mut tables, counts.arcs, "table_map")?;
         allocation.map(&mut fits, counts.fits, "fit_map")?;
@@ -709,20 +717,21 @@ impl PackedLib {
         m: &Master,
         arc: &TimingArc,
         delay: &DelayKind,
-        tables: &mut HashMap<*const Nldm, Six>,
+        tables: &mut HashMap<*const Nldm, Packed>,
         fits: &mut HashMap<*const FittedDelay, u32>,
         job: Option<&Job>,
         allocation: &Allocation,
     ) -> Result<ArcRec, BuildFailure> {
         let counts = allocation.bounds.map_or(Counts::default(), |b| b.counts);
         let key = std::sync::Arc::as_ptr(&arc.tables);
-        let six = if let Some(s) = tables.get(&key) {
+        let (six, wave) = if let Some(s) = tables.get(&key) {
             s.clone()
         } else {
             let s = self.pack_tables(m, arc, job, allocation)?;
+            let w = self.pack_waves(m, arc, job, allocation)?;
             allocation.room(tables.len(), 1, counts.arcs, "table_map")?;
-            tables.insert(key, s.clone());
-            s
+            tables.insert(key, (s.clone(), w.clone()));
+            (s, w)
         };
         let [cr, cf, sr, sf, kr, kf] = six;
         let from_cap_ff = m.gain_cap_ff(arc.from);
@@ -760,12 +769,94 @@ impl PackedLib {
             slew: [sr, sf],
             constraint: [kr, kf],
             fit,
+            wave,
+            wave_why: [arc.tables.rise_wave_why, arc.tables.fall_wave_why],
             from_cap_ff,
             family_cap_ff: from_cap_ff,
             unit_ps: match delay {
                 DelayKind::Unit { delay_ps } => Some(*delay_ps),
                 DelayKind::Liberty => None,
             },
+        })
+    }
+
+    /// Copies the two driver waveforms of the arc into the data array.
+    fn pack_waves(
+        &mut self,
+        m: &Master,
+        arc: &TimingArc,
+        job: Option<&Job>,
+        allocation: &Allocation,
+    ) -> Result<[Option<WaveRef>; 2], BuildFailure> {
+        let n = &*arc.tables;
+        let mut out = [None, None];
+        for (slot, (w, name)) in out
+            .iter_mut()
+            .zip([(&n.rise_wave, "rise_wave"), (&n.fall_wave, "fall_wave")])
+        {
+            allocation.checkpoint(job, "packed.wave")?;
+            if let Some(w) = w {
+                *slot = Some(self.pack_wave(w, m, name, job, allocation)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Copies one record. The values are checked by `Library::validate`; the shape that the
+    /// lookup indexes by is checked here, because a library built in memory skips `validate`.
+    fn pack_wave(
+        &mut self,
+        w: &DriverWaves,
+        m: &Master,
+        name: &str,
+        job: Option<&Job>,
+        allocation: &Allocation,
+    ) -> Result<WaveRef, BuildFailure> {
+        let samples = w
+            .slew
+            .len()
+            .checked_mul(w.load.len())
+            .and_then(|n| n.checked_mul(w.levels.len()));
+        let ok = !w.slew.is_empty()
+            && !w.load.is_empty()
+            && !w.levels.is_empty()
+            && samples == Some(w.time.len())
+            && samples == Some(w.current.len())
+            && w.reference.len() == w.slew.len()
+            && w.swing.is_finite()
+            && w.swing > 0.0;
+        if !ok {
+            return Err(allocation.failure(
+                INVARIANT,
+                format_args!(
+                    "cell {}: the driver waveform {name} has empty axes, a wrong number of values or a swing that is not positive",
+                    m.name
+                ),
+            ));
+        }
+        let limit = allocation.bounds.map_or(0, |b| b.counts.data);
+        let put = |this: &mut Self, v: &[f64]| -> Result<Range<u32>, BuildFailure> {
+            let s = to_u32(this.data.len())?;
+            allocation.room(this.data.len(), v.len(), limit, "data")?;
+            this.data.extend_from_slice(v);
+            allocation.checkpoint(job, "packed.copy.after")?;
+            Ok(s..to_u32(this.data.len())?)
+        };
+        let slew = put(self, &w.slew)?;
+        let load = put(self, &w.load)?;
+        let levels = put(self, &w.levels)?;
+        let reference = put(self, &w.reference)?;
+        let t = put(self, &w.time)?.start;
+        let i = put(self, &w.current)?.start;
+        Ok(WaveRef {
+            slew,
+            load,
+            levels,
+            reference,
+            t,
+            i,
+            swing: w.swing,
+            source: w.source,
         })
     }
 

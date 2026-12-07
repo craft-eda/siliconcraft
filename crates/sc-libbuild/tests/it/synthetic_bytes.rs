@@ -92,9 +92,9 @@ fn generated_design_has_fixed_sclib_bytes() {
     assert_eq!(
         (bytes.as_str(), digest.as_str(), b.bytes.len()),
         (
-            "dcc203c8bc843ed398b9e53da6e7ed71ac5d93ce60b48390f1166c052e6035c1",
-            "3c3f655a79ea080ab2bf8ad4323e691b467320a42c16443044408e3ea72e4fc4",
-            3_734_519
+            "151772628350ea34b07794b2e249fd67128cc6a4907978d96b623fa8e30e3b73",
+            "71d7a131a00e91ec71832d50ff058acd32a62213d396cf36986543dd6a27a4d8",
+            3_779_931
         )
     );
 }
@@ -260,9 +260,9 @@ fn liberty_library_has_fixed_sclib_bytes() {
     assert_eq!(
         (bytes.as_str(), digest.as_str(), b.bytes.len()),
         (
-            "d778b82537cb6596cc1ea6fd5de1bf09d27b082adedb1c04ab84005a47258f02",
-            "8789e549d0b0013c6e22dc4e29556ae955b48ebb2f61ce78cd0a6bdc2da710a3",
-            6039
+            "78f4c86fac68862ed5c1210dc5efb09fe7d8de2caa0ffaf5dd80e7ff37cb9c55",
+            "aecdfd3da5bee26924b5c71b90daadeacd3a3f562b666e7661483c16138dd974",
+            6063
         )
     );
 }

@@ -281,6 +281,25 @@ attribute it does not set; equal is refused) and that the derate, also one a pin
 derate out of range is `SCL0009`, an unordered pair of slew thresholds is `SCL0010` and a
 number that is not finite is `SCL0007`. A source unit must be positive.
 
+# Driver waveforms
+
+Each arc can carry a driver waveform per output edge (`Nldm.rise_wave`, `Nldm.fall_wave`, a
+`DriverWaves`): the output as a current into the load, sampled on a grid of input slew and load.
+It is the one record the timer reads a driver through. `source` (`Ccs` or `Fit`) only says where
+the numbers come from.
+
+- `slew` (ps) and `load` (fF) are strictly increasing axes. `levels` are strictly increasing
+  fractions of the swing, all inside (0, 1), one set per record. `swing` (V) is positive.
+- `time` (ps) and `current` (mA, into the load) have one value per slew, load and level, row-major
+  in that order. `time` is the time at which the output has made the level, on the time axis of the
+  vector of its own point. `reference` (ps) has one value per slew: the time at which the input
+  crosses its input threshold.
+- `rise_wave_why` and `fall_wave_why` (`WaveAbsent`) say why an edge has no waveform of the first
+  choice. A waveform whose source is `Fit` must have one.
+- `validate` checks that every number is finite and not `-0.0`, the axes and levels, the lengths
+  and the swing. `DriverWaves::normalise_zeros` writes the canonical zero for a builder.
+- The records are part of `Nldm`, so equal records share like the tables do.
+
 # Fitted delay model
 
 Each arc can carry a fit per output edge. The decision and its evidence are on the design page
