@@ -1,0 +1,21 @@
+name: Feature request
+description: Something SiliconCraft should do.
+labels: ["C-feature", "needs-triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do and why the tool does not do it today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What you would like. Link the published source (paper, standard) of an algorithm or default.
+  - type: textarea
+    id: other
+    attributes:
+      label: Other ways
+      description: What you do instead today, and how other tools handle it.

@@ -53,8 +53,11 @@ look at the result.
 
 ## Contributing
 
-Issues and pull requests are welcome. The rules for code, tests and docs are in
-[AGENTS.md](AGENTS.md) and on the [Contributing](https://docs.craft-eda.org/contributing/) pages.
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first; the rules
+for code, tests and docs are in [AGENTS.md](AGENTS.md). Commits need a sign-off
+(`git commit -s`). Questions go to [Discussions](https://github.com/craft-eda/siliconcraft/discussions)
+(see [SUPPORT.md](SUPPORT.md)); report security problems as described in [SECURITY.md](SECURITY.md).
+Everyone follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Acknowledgements
 

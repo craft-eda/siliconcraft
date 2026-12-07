@@ -1,0 +1,31 @@
+name: File not read
+description: A Liberty, LEF, DEF, SDC, Verilog or other file that is refused or read wrong.
+labels: ["C-bug", "A-io", "needs-triage"]
+body:
+  - type: input
+    id: format
+    attributes:
+      label: Format
+      description: The format and its version, for example LEF 5.8 or Liberty.
+    validations:
+      required: true
+  - type: textarea
+    id: construct
+    attributes:
+      label: The construct
+      description: The smallest part of the file that shows the problem, and the diagnostic it gives.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: Where the file comes from
+      description: The tool or library that wrote it, and whether it may be shared. Only attach files you may share.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `siliconcraft --version`.
+    validations:
+      required: true
