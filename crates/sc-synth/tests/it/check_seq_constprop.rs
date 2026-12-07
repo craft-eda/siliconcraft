@@ -489,16 +489,90 @@ fn mapped_legalized(ir: &WordIr) -> Db {
 }
 
 /// The golden side keeps the enable on the flop; the netlist side folded it into the data and
-/// found the register constant. The candidates of the golden side are read from one next state
-/// function, so it finds it too. Mutation: the candidates read apart (`set_candidates_apart`).
+/// found the register constant. The golden rounds read the next state as gates too, so they find
+/// it. Mutation: the rounds read the pins only (`EnableRead::Pins`).
 #[test]
 fn a_register_whose_data_is_the_complement_of_its_enable_is_a_candidate_on_the_golden_side() {
+    use sc_synth::seq_constprop::fixpoint::hooks::{EnableRead, arm};
     let ir = enable_complement_ir();
     let db = mapped_legalized(&ir);
     let c = check(&ir, &db, Some(&inputs()), &[]).unwrap_or_else(|d| panic!("{d:#?}"));
     assert_eq!(c.held, 1);
-    sc_synth::set_candidates_apart(true);
+    let _fault = arm(EnableRead::Pins);
     let errs = check(&ir, &db, Some(&inputs()), &[]).unwrap_err();
-    sc_synth::set_candidates_apart(false);
+    assert_eq!(codes(&errs), ["SYN0530"], "{errs:?}");
+}
+
+/// `always_ff @(posedge clk or posedge rst) if (rst) h <= 1; else if (e) h <= 1;` with the
+/// enable kept on the flop (gating on): `h` holds 1 whatever `e` is, which the multiplexer sees
+/// and the gates do not (`e` unknown, data and hold both 1). Mutation: the rounds read the gates
+/// only (`EnableRead::Gates`).
+#[test]
+fn a_register_that_holds_one_under_an_enable_is_a_candidate_on_the_golden_side() {
+    use sc_synth::seq_constprop::fixpoint::hooks::{EnableRead, arm};
+    let mut ir = WordIr::new();
+    let top = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, top, "clk");
+    let rst = input(&mut ir, top, "rst");
+    let e = input(&mut ir, top, "e");
+    let a = input(&mut ir, top, "a");
+    let one = konst(&mut ir, top, 1);
+    let reset = Reset {
+        kind: ResetKind::Async,
+        signal: rst,
+        value: one,
+    };
+    let op = ir
+        .add_op(
+            top,
+            OpSpec::Reg {
+                name: "h",
+                clk,
+                d: one,
+                en: Some(e),
+                reset: Some(reset),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let h = value(&ir, op);
+    let d = gate(&mut ir, top, OpKind::Xor, a, h);
+    let zero = konst(&mut ir, top, 0);
+    let q = ir
+        .add_op(
+            top,
+            OpSpec::Reg {
+                name: "q",
+                clk,
+                d,
+                en: None,
+                reset: Some(Reset {
+                    kind: ResetKind::Async,
+                    signal: rst,
+                    value: zero,
+                }),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let q = value(&ir, q);
+    ir.add_op(
+        top,
+        OpSpec::Output {
+            name: "o",
+            value: q,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    // The netlist keeps the enable: the stage `lower` and the hold constants, no folding.
+    let db = mapped_hold(&ir);
+    let c = check(&ir, &db, Some(&inputs()), &[]).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(c.held, 1);
+    let _fault = arm(EnableRead::Gates);
+    let errs = check(&ir, &db, Some(&inputs()), &[]).unwrap_err();
     assert_eq!(codes(&errs), ["SYN0530"], "{errs:?}");
 }

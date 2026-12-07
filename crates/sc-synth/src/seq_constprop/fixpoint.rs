@@ -192,8 +192,118 @@ fn reset_val(sr: SetReset) -> Val {
     Val::of(sr == SetReset::Set)
 }
 
+/// The next value of a flop with the enable `en`, the data `d` and the output `qlit` (value `q`):
+/// what the pins give, `mux(en, d, q)`, and what the same function gives as gates,
+/// `(en & d) | (!en & q)` with the folds of the structural hash (`x & !x` is 0, `x & x` is
+/// `x`). The two are not comparable: the multiplexer keeps a hold at 1 (`en` unknown, `d` and `q`
+/// both 1), the gates keep the correlation of the data with the enable (`d` is `!en`), which the
+/// netlist side has after `legalize_dff` folded the enable into the data. Both are exact, so a
+/// constant of either is the value. The test hook `EnableRead` turns one of them off.
+fn enable_next(v: &dyn Fn(Lit) -> Val, en: Lit, d: Lit, qlit: Lit, q: Val) -> Val {
+    let pins = Val::mux(v(en), v(d), q);
+    let and = |a: Lit, av: Val, b: Lit, bv: Val| {
+        if a == b.not() {
+            Val::Zero
+        } else if a == b {
+            av
+        } else {
+            av.and(bv)
+        }
+    };
+    let taken = and(en, v(en), d, v(d));
+    let kept = and(en.not(), v(en).flip(), qlit, q);
+    let gates = taken.flip().and(kept.flip()).flip();
+    let konst = |x: Val| matches!(x, Val::Zero | Val::One);
+    match hooks::enable_read() {
+        hooks::EnableRead::Pins => pins,
+        hooks::EnableRead::Gates => gates,
+        hooks::EnableRead::Both => {
+            if konst(pins) {
+                pins
+            } else if konst(gates) {
+                gates
+            } else {
+                pins
+            }
+        }
+    }
+}
+
+/// Test faults of the enable read: one half of the union off. Off in a normal build.
+pub mod hooks {
+    /// What the next state of a flop with an enable reads.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    pub enum EnableRead {
+        /// The multiplexer and the gates; a constant of either.
+        Both,
+        /// The multiplexer of the pins only (fault: the correlation is lost).
+        Pins,
+        /// The gates only (fault: a hold at 1 is lost).
+        Gates,
+    }
+
+    #[cfg(feature = "testing")]
+    mod armed {
+        use super::EnableRead;
+        use std::sync::atomic::{AtomicU8, Ordering};
+        use std::sync::{Mutex, MutexGuard};
+
+        static MODE: AtomicU8 = AtomicU8::new(0);
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+        /// The fault stays until the guard is dropped, also on a panic; one test holds it at a time.
+        pub struct Armed(
+            #[allow(dead_code, reason = "the guard holds the lock")] MutexGuard<'static, ()>,
+        );
+
+        impl Drop for Armed {
+            fn drop(&mut self) {
+                MODE.store(0, Ordering::SeqCst);
+            }
+        }
+
+        /// Arms `mode` for every thread until the guard is dropped.
+        #[must_use]
+        pub fn arm(mode: EnableRead) -> Armed {
+            let g = ONE_AT_A_TIME
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            MODE.store(
+                match mode {
+                    EnableRead::Both => 0,
+                    EnableRead::Pins => 1,
+                    EnableRead::Gates => 2,
+                },
+                Ordering::SeqCst,
+            );
+            Armed(g)
+        }
+
+        pub fn current() -> EnableRead {
+            match MODE.load(Ordering::SeqCst) {
+                1 => EnableRead::Pins,
+                2 => EnableRead::Gates,
+                _ => EnableRead::Both,
+            }
+        }
+    }
+
+    #[cfg(feature = "testing")]
+    pub use armed::{Armed, arm};
+
+    #[cfg(feature = "testing")]
+    pub(super) fn enable_read() -> EnableRead {
+        armed::current()
+    }
+
+    #[cfg(not(feature = "testing"))]
+    pub(super) fn enable_read() -> EnableRead {
+        EnableRead::Both
+    }
+}
+
 /// The next value of the candidate flop `n` as the registers see it, from the current state.
-fn next_state(ir: &BitIr, state: &[u8], idx: &ModIndex, n: NodeId, q: Val) -> Val {
+fn next_state(ir: &BitIr, state: &[u8], idx: &ModIndex, n: NodeId, q: Val, correlate: bool) -> Val {
     let Some(seq) = ir.seq_of(n) else {
         return Val::X;
     };
@@ -201,7 +311,11 @@ fn next_state(ir: &BitIr, state: &[u8], idx: &ModIndex, n: NodeId, q: Val) -> Va
     let v = |l: Lit| lit_val(state, idx, l);
     let mut nxt = v(info.data);
     if let Some(en) = info.en {
-        nxt = Val::mux(v(en), nxt, q);
+        nxt = if correlate {
+            enable_next(&v, en, info.data, Lit::new(n, false), q)
+        } else {
+            Val::mux(v(en), nxt, q)
+        };
     }
     if let Some((c, sr)) = info.sync_ctrl {
         nxt = Val::mux(v(c), reset_val(sr), nxt);
@@ -306,6 +420,8 @@ pub struct ModState {
     pub inbox: Vec<(u32, Val)>,
     out: ModuleHold,
     changes: Option<Vec<u8>>,
+    /// `Facts::correlate_enables`.
+    correlate: bool,
 }
 
 impl ModState {
@@ -337,6 +453,7 @@ impl ModState {
             inbox: Vec::new(),
             out,
             changes: count.then(|| vec![0u8; n]),
+            correlate: facts.correlate_enables(),
         };
         for i in 0..n {
             let is_gate = matches!(
@@ -425,7 +542,7 @@ impl ModState {
             let node = self.idx.nodes()[i];
             let new = if self.state[i] & CAND != 0 {
                 let q = Val::from_bits(self.state[i]);
-                next_state(ir, &self.state, &self.idx, node, q)
+                next_state(ir, &self.state, &self.idx, node, q, self.correlate)
             } else {
                 let [la, lb] = ir.fanins(node);
                 let (va, vb) = (self.lit(la), self.lit(lb));

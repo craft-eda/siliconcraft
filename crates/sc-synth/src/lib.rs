@@ -159,7 +159,7 @@ pub use scan_pass::{Scan, ScanPorts, ScanSelect};
 pub use scorr::base::GoldBase;
 pub use scorr::check::{Copies, Occurrences, Placement, add_copies, occurrences_of};
 pub use scorr::{ModuleSweep, Scorr, SeqRefinement};
-pub use seq_constprop::{Facts, HoldInputs, ProofSet, SeqConstprop, set_candidates_apart};
+pub use seq_constprop::{Facts, HoldInputs, ProofSet, SeqConstprop};
 pub use specialise::{
     EqPremise, Equated, Forced, ModuleConstants, Premise, Propagated, check_propagation,
     propagate_port_constants, propagate_port_constants_in, tops_in,

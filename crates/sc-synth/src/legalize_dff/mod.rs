@@ -22,22 +22,22 @@
 //! it into the data, as no flop carries a value.
 //!
 //! The gates the fold needs are made with the gate sink of the adders ([`BitSink`]): constants
-//! fold and equal gates are made once for each module, also when the lowering made the same gate
-//! (the table of a module with a fold starts from its gates, `gate_table`). The node numbers
-//! differ from the numbers of a lowering that built the folds itself; the counts of AND and XOR
-//! gates, and of flops by kind, are the ones of that lowering once `dce` has removed the control
-//! gates that no flop reads any more (a reset `a & en` that was folded).
+//! fold and equal gates are made once for each module among the gates of the pass. A gate that
+//! the lowering made for the same operands is not found (that would need a table of the gates of
+//! the module, the size of the design under `hier.mode = flat`); the structural hashing of the
+//! logic optimisation merges it. The node numbers differ from the numbers of a lowering that
+//! built the folds itself, and the counts of AND and XOR gates are those of the lowering once
+//! `dce` has removed the control gates that no flop reads any more (a reset `a & en` that was
+//! folded) and the logic optimisation has hashed again.
 //!
 //! Parallel: the flops are taken by element row in chunks of `CHUNK` rows (a flop is one
 //! bit, so a chunk is the same work whatever the module), `WAVE` chunks at a time. A chunk
 //! reads its rows and returns one plan for each flop that changes, in row order; the plans of a
 //! wave are applied in row order and the edits are written once at the end of the wave. The
 //! output is the same at any thread count. Memory: at most `WAVE * CHUNK` plans (a plan is
-//! about 100 bytes) plus the table of the gates of each module that has a fold (16 bytes for each
-//! gate, built in parallel when the module is first met, and kept while the pass runs). The serial
+//! about 100 bytes) plus the table of the gates the pass made (16 bytes each). The serial
 //! part is the apply: it builds the gates (rows are appended in order, which fixes their
-//! numbers) and costs in proportion to the flops that change, plus the gates of the modules that
-//! have a fold (the table, built in parallel), not to the design.
+//! numbers) and costs in proportion to the flops that change, not to the design.
 //!
 //! The check ([`LegalizeRefinement`]) takes each flop to its next-state function with no
 //! controls (`next = sync ? v : en ? d : q`) on both sides and compares them, and every flop
@@ -47,22 +47,22 @@ use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_bit::hash::{HashTable, Key, tag_of};
+use sc_bit::hash::HashTable;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SeqId, SeqInfo, SetReset};
 use sc_core::id::DpRegionId;
 use sc_kernel::{Env, try_map};
-use sc_logic::KernelPar;
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
 use crate::adders::BitSink;
-use crate::codes::SYN0130;
+use crate::codes::{SYN0001, SYN0130};
 use crate::dce::BitSubject;
 use crate::ff_extract::Carriers;
 use crate::prefix::GateSink;
 
 mod check;
 
-pub use check::{LegalizeRefinement, illegal_controls, unfolded, unfolded_enables};
+pub(crate) use check::next_state;
+pub use check::{LegalizeRefinement, illegal_controls, unfolded};
 
 /// The element rows of one chunk.
 const CHUNK: usize = 4096;
@@ -303,34 +303,6 @@ fn plan_chunk(
     out
 }
 
-/// The table of the gates that module `m` has, with the key and the region tag the lowering
-/// gives them, so the folds find the gate that the lowering made for the same operands. It is
-/// built once for each module that has a fold, in parallel, and its size is the gates of that
-/// module.
-fn gate_table(ir: &BitIr, m: BModuleId) -> HashTable {
-    let nodes = ir.nodes_of(m);
-    let (table, _dups) = HashTable::build(&KernelPar, nodes.len(), |i| {
-        let n = nodes[i];
-        if !ir.is_alive(n) {
-            return None;
-        }
-        let tag = tag_of(ir.node_dp_region(n));
-        let id = Lit::new(n, false).raw();
-        match ir.node_kind(n) {
-            NodeKind::And => {
-                let [a, b] = ir.fanins(n);
-                Some((Key::and(a.raw(), b.raw(), tag), id))
-            }
-            NodeKind::Xor => {
-                let [a, b] = ir.fanins(n);
-                Some((Key::xor(a.raw(), b.raw(), tag).0, id))
-            }
-            _ => None,
-        }
-    });
-    table
-}
-
 /// The edits one wave makes, written when the wave is applied.
 #[derive(Default)]
 struct Edits {
@@ -449,10 +421,7 @@ impl Pass<BitSubject> for LegalizeDff {
                     }
                 }
                 for fix in chunk.fixes {
-                    let table = match tables.remove(&fix.module.raw()) {
-                        Some(t) => t,
-                        None => gate_table(&subject.ir, fix.module),
-                    };
+                    let table = tables.remove(&fix.module.raw()).unwrap_or_default();
                     let mut sink = BitSink::with_table(&mut subject.ir, fix.module, fix.dp, table);
                     let made = fold(&mut sink, &fix, fault);
                     tables.insert(fix.module.raw(), sink.into_table());
@@ -460,7 +429,15 @@ impl Pass<BitSubject> for LegalizeDff {
                     self.report.enables += u64::from(fix.fold_en);
                     self.report.resets += u64::from(fix.fold_sync);
                     edits.data.push((fix.seq, d));
-                    let Some(clk) = fix.info.clk else { continue };
+                    let Some(clk) = fix.info.clk else {
+                        return Err(Diagnostic::new(
+                            SYN0001,
+                            format!(
+                                "legalize_dff: the flop {} has no clock",
+                                subject.ir.str(subject.ir.seq_name(fix.seq))
+                            ),
+                        ));
+                    };
                     edits.controls.push((fix.seq, clk, en));
                     if fix.fold_sync {
                         edits.sync.push((fix.seq, None));

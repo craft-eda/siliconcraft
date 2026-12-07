@@ -46,21 +46,6 @@ use super::prove::{Hyp, ProofSet, Prover};
 use super::rounds::{Options, rounds};
 use crate::codes::SYN0536;
 
-thread_local! {
-    static APART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Test fault of the hold step: the candidates are read from the golden side with the enable and
-/// the data of each flop apart, as before they were one function. Per thread; never set by a flow.
-#[doc(hidden)]
-pub fn set_candidates_apart(on: bool) {
-    APART.with(|a| a.set(on));
-}
-
-fn candidates_apart() -> bool {
-    APART.with(std::cell::Cell::get)
-}
-
 /// What the hold step of `synth.check` is given.
 #[derive(Copy, Clone, Debug)]
 pub struct HoldCheck<'a> {
@@ -128,17 +113,15 @@ pub(crate) fn hold_golden(
         return Err(loops);
     }
     let one = |d: Diagnostic| vec![d];
-    // The candidates are read from a copy with the enable of each flop in its data (one next
-    // state function, hashed as on the netlist side after `legalize_dff`); the claims are
-    // proved on `gold`, with its controls on the flops. The rounds read the enable and the data
-    // apart otherwise, and miss a register whose data is the complement of its enable.
-    let cand = if candidates_apart() {
-        gold.clone()
-    } else {
-        crate::legalize_dff::unfolded_enables(gold).map_err(one)?
+    // The golden side reads the enable of a flop as gates too (`correlate_enables`): the netlist
+    // side may have folded it into the data, where the structural hash shows what the pins hide.
+    let inputs = HoldInputs {
+        correlate_enables: true,
+        ..hc.inputs.clone()
     };
-    let cfacts = Facts::compute(&cand, hc.inputs, kept);
-    let first = rounds(&cand, &cfacts, Options::default()).map_err(one)?;
+    let inputs = &inputs;
+    let facts = Facts::compute(gold, inputs, kept);
+    let first = rounds(gold, &facts, Options::default()).map_err(one)?;
     let from_rounds: Vec<(BModuleId, NodeId, bool)> = first
         .claims
         .iter()
@@ -147,7 +130,7 @@ pub(crate) fn hold_golden(
         .collect();
     // The hint: lacking, passing the base; the value is the reset value.
     let (allowed, extras, forced) = {
-        let prover = Prover::new(gold, hc.inputs, (hc.tops, kept), opts);
+        let prover = Prover::new(gold, inputs, (hc.tops, kept), opts);
         let mut bad: BTreeMap<u32, Option<_>> = BTreeMap::new();
         let mut value_of = |m: BModuleId, n: NodeId| {
             let slot = bad.entry(m.raw()).or_default();
@@ -185,8 +168,8 @@ pub(crate) fn hold_golden(
         first
     } else {
         rounds(
-            &cand,
-            &cfacts,
+            gold,
+            &facts,
             Options {
                 forced_regs: &forced,
                 ..Options::default()
@@ -225,7 +208,7 @@ pub(crate) fn hold_golden(
         job,
         HoudiniIn {
             ir: gold,
-            inputs: hc.inputs,
+            inputs,
             tops: hc.tops,
             kept,
             opts,

@@ -18,6 +18,10 @@
 use sc_bit::{BInstId, BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
 
 /// The reset ports of the run and the clock port.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch for each reading of the step, set by the knobs or by the check"
+)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HoldInputs {
     /// The listed reset ports with their active level (`true` is high), sorted by name.
@@ -37,6 +41,10 @@ pub struct HoldInputs {
     /// relation is a dependent and not the hard error.
     #[doc(hidden)]
     pub incomplete_hold: bool,
+    /// The rounds also read the next state of a flop with an enable as the hashed gates of the
+    /// function (see `fixpoint::enable_next`). The golden side of `synth.check` sets it, as the
+    /// netlist side may have folded the enable into the data; the stage `dce` leaves it off.
+    pub correlate_enables: bool,
 }
 
 /// A reset fact: the node is 1 exactly when the port bit `reset` of the list is at its active
@@ -116,9 +124,17 @@ pub struct Facts {
     by_module: Vec<Vec<(NodeId, Fact)>>,
     /// Per module: whether it is kept.
     kept: Vec<bool>,
+    /// `HoldInputs::correlate_enables`.
+    correlate: bool,
 }
 
 impl Facts {
+    /// Whether the rounds read the enable of a flop as gates too.
+    #[must_use]
+    pub fn correlate_enables(&self) -> bool {
+        self.correlate
+    }
+
     /// The facts of the input bits of every module of `ir`, for the listed ports `inputs`;
     /// `kept` are the keep boundaries.
     #[must_use]
@@ -203,6 +219,7 @@ impl Facts {
         Facts {
             by_module,
             kept: is_kept,
+            correlate: inputs.correlate_enables,
         }
     }
 

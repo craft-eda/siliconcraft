@@ -820,7 +820,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0139,
         summary: "a flop keeps a control that no usable flop carries",
-        explanation: "After the pass `legalize_dff`, every enable and every constant synchronous control that is left on a flop is carried by a usable flop of the library (an enable pin together with the asynchronous controls of the flop, a synchronous reset for a 0 bit, a synchronous set for a 1 bit), or the enable stays for clock gating (`synth.clock_gating.enable`). The check of the pass found a flop that keeps another control, so the mapping would have to build it as logic after the logic optimisation. The message names the module and the flop. The fault is in the pass, not in the design. Severity: error.",
+        explanation: "After the pass `legalize_dff`, every enable and every constant synchronous control that is left on a flop is carried by a usable flop of the library (an enable pin together with the asynchronous controls of the flop, a synchronous reset for a 0 bit, a synchronous set for a 1 bit), or the enable stays for clock gating (`synth.clock_gating.enable`). The check of the pass found a flop that keeps another control. The message names the module, the flop and the control. The fault is in the pass, not in the design. A pipeline that leaves `legalize_dff` out raises nothing: the mapping builds a control that no flop carries as logic in front of the data pin (the ladder of the register builds), after the logic optimisation. Severity: error.",
     },
     CodeInfo {
         code: SYN0138,

@@ -32,7 +32,7 @@ use crate::codes::{
 };
 use crate::dce::BitSubject;
 pub use apply::HoldRefinement;
-pub use check::{Held, HoldCheck, set_candidates_apart};
+pub use check::{Held, HoldCheck};
 pub use facts::{ClockFact, Fact, Facts, HoldInputs, ResetFact};
 pub use fixpoint::{ModState, ModuleHold, Stats, Val};
 pub use prove::{Hyp, ProofSet};

@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_bit::hash::HashTable;
-use sc_bit::{BitIr, Lit, NodeKind, SeqId, SetReset};
+use sc_bit::{BitIr, Lit, NodeKind, SeqId, SeqInfo, SetReset};
 use sc_kernel::Env;
 use sc_pass::{Check, Mismatch};
 
@@ -25,28 +25,38 @@ use crate::ff_extract::Carriers;
 use crate::prefix::GateSink;
 use crate::rewrite::bit_check::simulate;
 
+/// The next state of the flop `info` as one literal on `sink`: `sync ? v : en ? d : q` (the
+/// enable only, without `with_sync`). The one fold of a flop into its data: the next-state
+/// oracle of the check of the pass and the cut of the import of the map are built from it.
+///
+/// # Errors
+/// The error of the sink.
+pub(crate) fn next_state<S: GateSink>(
+    sink: &mut S,
+    info: &SeqInfo,
+    with_sync: bool,
+) -> Result<Lit, S::Error> {
+    let mut d = info.data;
+    if let Some(en) = info.en {
+        d = sink.mux(en, d, Lit::new(info.node, false))?;
+    }
+    if let (true, Some((g, sr))) = (with_sync, info.sync_ctrl) {
+        let v = if sr == SetReset::Set {
+            Lit::TRUE
+        } else {
+            Lit::FALSE
+        };
+        d = sink.mux(g, v, d)?;
+    }
+    Ok(d)
+}
+
 /// A copy of `ir` in which no flop has an enable or a synchronous control: the controls are in
-/// the data (`sync ? v : en ? d : q`).
+/// the data (`sync ? v : en ? d : q`, `next_state`).
 ///
 /// # Errors
 /// The error of the Bit IR for a literal that is not valid or a full node table.
 pub fn unfolded(ir: &BitIr) -> Result<BitIr, Diagnostic> {
-    unfold(ir, true)
-}
-
-/// A copy of `ir` in which no flop has an enable (`en ? d : q` is its data) and the synchronous
-/// controls stay on the flop. The gates are hashed and fold constants and `x & !x`, so the next
-/// state of a flop is one function, as the netlist side has it after `legalize_dff`. The hold
-/// step of `synth.check` reads the candidates of its claims from this copy (the claims are
-/// proved on the original).
-///
-/// # Errors
-/// As [`unfolded`].
-pub fn unfolded_enables(ir: &BitIr) -> Result<BitIr, Diagnostic> {
-    unfold(ir, false)
-}
-
-fn unfold(ir: &BitIr, sync: bool) -> Result<BitIr, Diagnostic> {
     let mut out = ir.clone();
     let mut tables: BTreeMap<u32, HashTable> = BTreeMap::new();
     for row in 0..ir.seq_count() {
@@ -58,31 +68,18 @@ fn unfold(ir: &BitIr, sync: bool) -> Result<BitIr, Diagnostic> {
             continue;
         }
         let info = ir.seq_info(seq);
-        if info.en.is_none() && !(sync && info.sync_ctrl.is_some()) {
+        if info.en.is_none() && info.sync_ctrl.is_none() {
             continue;
         }
         let table = tables.remove(&m.raw()).unwrap_or_default();
         let mut sink = BitSink::with_table(&mut out, m, None, table);
-        let mut d = info.data;
-        if let Some(en) = info.en {
-            d = sink.mux(en, d, Lit::new(node, false))?;
-        }
-        if let (true, Some((g, sr))) = (sync, info.sync_ctrl) {
-            let v = if sr == SetReset::Set {
-                Lit::TRUE
-            } else {
-                Lit::FALSE
-            };
-            d = sink.mux(g, v, d)?;
-        }
+        let d = next_state(&mut sink, &info, true)?;
         tables.insert(m.raw(), sink.into_table());
         out.set_seq_data(seq, d)?;
         if let Some(clk) = info.clk {
             out.set_dff_controls(&[(seq, clk, None)])?;
         }
-        if sync {
-            out.set_dff_sync(&[(seq, None)])?;
-        }
+        out.set_dff_sync(&[(seq, None)])?;
     }
     Ok(out)
 }
@@ -146,16 +143,15 @@ impl Check<BitSubject> for LegalizeRefinement {
         env: &Env,
         patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic> {
-        let mut out: Vec<Mismatch> = illegal_controls(&after.ir, &self.carriers)
+        // A flop that keeps a control that no usable flop carries is a fault of the pass: the
+        // code `SYN0139`, not a difference of function.
+        if let Some(d) = illegal_controls(&after.ir, &self.carriers)
             .into_iter()
-            .map(|d| Mismatch {
-                unit: String::new(),
-                what: "legality".to_owned(),
-                pattern: 0,
-                before: String::new(),
-                after: d.message,
-            })
-            .collect();
+            .next()
+        {
+            return Err(d);
+        }
+        let mut out: Vec<Mismatch> = Vec::new();
         let mut b = before.clone();
         let mut a = after.clone();
         b.ir = unfolded(&before.ir)?;

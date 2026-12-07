@@ -2085,38 +2085,23 @@ fn unreadable(sc: &Scope, inst: &str, master: &Master, why: &str) -> Diagnostic 
 
 // ---- the self-check ----------------------------------------------------------------------------
 
-fn or_lit(ir: &mut BitIr, m: BModuleId, a: Lit, b: Lit) -> Res<Lit> {
-    Ok(ir.and(m, a.not(), b.not(), None)?.not())
-}
-
 /// The cut of module `m` with every flop compared by its next-state value: the data, enable and
 /// synchronous control fold into the data pin (a mapped flop has the multiplexer or not,
 /// whichever is cheaper), and a constant 0 asynchronous control is left out. A clock gate is already in its latch form (`expand_clock_gates`).
-/// The nodes of the fold are added to `ir`.
+/// The nodes of the fold are added to `ir`; the fold is `legalize_dff::next_state`.
 fn folded_cut(ir: &mut BitIr, m: BModuleId) -> Res<Cut> {
     let cut = comb_cut(ir, m);
     let mut outputs = Vec::with_capacity(cut.outputs.len());
+    let mut sink = crate::adders::BitSink::new(ir, m, None);
     for (p, l) in cut.outputs {
         let CutPoint::Seq { seq, pin } = p else {
             outputs.push((p, l));
             continue;
         };
-        let info = ir.seq_info(seq);
+        let info = sink.ir().seq_info(seq);
         match (info.kind, pin) {
             (sc_bit::NodeKind::Dff, SeqPin::D) => {
-                let mut x = info.data;
-                if let Some(e) = info.en {
-                    let q = Lit::new(info.node, false);
-                    let taken = ir.and(m, e, x, None)?;
-                    let kept = ir.and(m, e.not(), q, None)?;
-                    x = or_lit(ir, m, taken, kept)?;
-                }
-                if let Some((c, kind)) = info.sync_ctrl {
-                    x = match kind {
-                        SetReset::Reset => ir.and(m, x, c.not(), None)?,
-                        SetReset::Set => or_lit(ir, m, x, c)?,
-                    };
-                }
+                let x = crate::legalize_dff::next_state(&mut sink, &info, true)?;
                 outputs.push((p, x));
             }
             (sc_bit::NodeKind::Dff, SeqPin::En | SeqPin::Sync) => {}

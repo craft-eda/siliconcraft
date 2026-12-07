@@ -69,6 +69,12 @@ impl<'a> BitSink<'a> {
         }
     }
 
+    /// The Bit IR the sink builds on.
+    #[must_use]
+    pub fn ir(&self) -> &BitIr {
+        self.ir
+    }
+
     /// The table of the gates the sink knows.
     #[must_use]
     pub fn into_table(self) -> HashTable {

@@ -358,6 +358,7 @@ pub(super) fn hold_inputs(values: &sc_api::knob::KnobValues) -> Result<HoldInput
         reset_steps: u32::try_from(k.reset_steps).unwrap_or(u32::MAX),
         skip_hold: !SynthKnobs::from_values(values)?.seq_constprop,
         incomplete_hold: false,
+        correlate_enables: false,
     })
 }
 
