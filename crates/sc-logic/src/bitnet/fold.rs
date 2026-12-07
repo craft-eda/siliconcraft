@@ -70,7 +70,7 @@ fn resolved(rep: &[u32], l: u32) -> LocalLit {
     }
 }
 
-impl<B: BorrowMut<BitIr>> BitNet<B> {
+impl<B: BorrowMut<BitIr> + Sync> BitNet<B> {
     /// The folding pass (see the module doc), with the counts of the report.
     ///
     /// # Errors

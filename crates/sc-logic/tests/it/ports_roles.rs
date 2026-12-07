@@ -343,22 +343,12 @@ fn later_operand(f: Faults) -> Result<(), String> {
         "an XOR row that reads a later row makes the ids not topological",
     )?;
     net.start_reverse_levels();
-    ensure(
-        net.aux().reverse_fallbacks() == 1,
-        "the reverse levels take the reverse DFS",
-    )?;
-    // the reverse DFS lists a node after its readers: the order is a function of the readers
-    let order = net.dfs_reverse();
-    ensure(
-        order.contains(&id(x)) && order.contains(&id(g)),
-        "the reverse DFS walks through the XOR row",
-    )?;
     let lm = net.level(id(h));
     fresh(&net, lm)
 }
 
 #[test]
-fn an_xor_row_that_reads_a_later_row_takes_the_reverse_dfs() {
+fn an_xor_row_that_reads_a_later_row_has_the_levels_of_a_fresh_computation() {
     later_operand(Faults::default()).unwrap();
 }
 

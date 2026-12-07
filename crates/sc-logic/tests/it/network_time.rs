@@ -411,7 +411,6 @@ fn walk_rows<N: Storage>(base: &N, copy: &impl Fn(&N) -> N) {
                 .sum::<usize>()
         },
     );
-    op("levels", || copy(base), AigOps::compute_levels);
     op(
         "reverse_levels",
         || copy(base),

@@ -554,8 +554,8 @@ impl LogicCommand {
     ) -> Result<sc_logic::BitNet<&'a mut sc_bit::BitIr>, Diagnostic> {
         let first = |mut f: Vec<Diagnostic>| f.swap_remove(0);
         // `Abc_AigCleanup`, the first step of the command: the gates nothing reads go with their
-        // cones (what a role holds stays). Serial: one scan of the ids with one load each, and
-        // the deletions are the size of the dead cones.
+        // cones (what a role holds stays). The scan of the ids is parallel; the deletions are serial
+        // and the size of the dead cones.
         let mut net = net;
         Edit::cleanup(&mut net);
         // ABC's level rule: the reverse levels, kept current by every `replace` of the splice

@@ -17,7 +17,8 @@
 use rayon::prelude::*;
 
 use crate::levels::Levels;
-use crate::rows::{compact, cost_ranges_by, row_offsets};
+use crate::reduce::GRAIN;
+use crate::rows::{compact, cost_ranges_by, map_range, row_offsets, scatter};
 use crate::sort::sort_by_key;
 
 use crate::levels::INLINE_WAVE;
@@ -42,9 +43,18 @@ impl Waves {
     #[must_use]
     pub fn new(levels: &Levels) -> Waves {
         let level = &levels.level;
-        let mut order = compact(level.len(), |v| level[v] != u32::MAX);
-        // A stable sort by level keeps the vertex order inside a wave.
-        sort_by_key(&mut order, |&v| level[v as usize]);
+        let n = level.len();
+        let blocks = n.div_ceil(GRAIN);
+        let nw = levels.waves.len();
+        let order = if nw.saturating_mul(blocks) <= n.saturating_mul(2) {
+            Waves::place_by_counting(levels)
+        } else {
+            // very many waves: a table of waves for each block would be larger than the vertices
+            let mut order = compact(n, |v| level[v] != u32::MAX);
+            // A stable sort by level keeps the vertex order inside a wave.
+            sort_by_key(&mut order, |&v| level[v as usize]);
+            order
+        };
         let mut start = Vec::with_capacity(levels.waves.len() + 1);
         let mut at = 0_usize;
         start.push(at);
@@ -54,6 +64,59 @@ impl Waves {
         }
         debug_assert_eq!(at, order.len());
         Waves { order, start }
+    }
+
+    /// The vertices wave by wave, each wave in vertex order, by a stable counting placement: a
+    /// count of each wave in each block of [`GRAIN`] vertices, one pass over the blocks and waves
+    /// (at most twice the vertices, serial) for the first place of each block in each wave, then
+    /// each vertex takes the next place of its wave in its block. Every place has one writer, so
+    /// the order is the one of a stable sort by level, whatever the thread count.
+    fn place_by_counting(levels: &Levels) -> Vec<u32> {
+        let level = &levels.level;
+        let n = level.len();
+        let blocks = n.div_ceil(GRAIN);
+        let nw = levels.waves.len();
+        let block = |b: usize| b * GRAIN..((b + 1) * GRAIN).min(n);
+        let counts: Vec<Vec<u32>> = map_range(blocks, |b| {
+            let mut h = vec![0_u32; nw];
+            for v in block(b) {
+                if level[v] != u32::MAX {
+                    h[level[v] as usize] += 1;
+                }
+            }
+            h
+        });
+        let mut first = vec![0_u32; blocks * nw];
+        let mut next = vec![0_u32; nw];
+        let mut at = 0_u32;
+        for (w, size) in levels.waves.iter().enumerate() {
+            next[w] = at;
+            at += size;
+        }
+        for (b, h) in counts.iter().enumerate() {
+            for w in 0..nw {
+                first[b * nw + w] = next[w];
+                next[w] += h[w];
+            }
+        }
+        let places: Vec<Vec<u32>> = map_range(blocks, |b| {
+            let mut cur = first[b * nw..(b + 1) * nw].to_vec();
+            block(b)
+                .map(|v| {
+                    if level[v] == u32::MAX {
+                        u32::MAX
+                    } else {
+                        let p = cur[level[v] as usize];
+                        cur[level[v] as usize] += 1;
+                        p
+                    }
+                })
+                .collect()
+        });
+        scatter(at as usize, 0, n, |v| {
+            let p = places[v / GRAIN][v % GRAIN];
+            (p != u32::MAX).then(|| (p, u32::try_from(v).unwrap_or(u32::MAX)))
+        })
     }
 
     /// The number of waves.
@@ -176,6 +239,44 @@ mod tests {
     use crate::determinism_check;
     use crate::levels::levels;
     use crate::testing::splitmix64;
+
+    /// The counting placement lists the vertices as a stable sort by level does, for levels with
+    /// holes (`u32::MAX`), at any thread count, and the table of waves is not made when there are
+    /// more waves than half the vertices.
+    #[test]
+    fn the_counting_placement_is_the_stable_sort_by_level() {
+        for (n, nw) in [
+            (40_000_usize, 37_usize),
+            (9_000, 5),
+            (4_096, 1),
+            (100, 60),
+            (10_000, 7_000),
+        ] {
+            let mut s = n as u64;
+            let level: Vec<u32> = (0..n)
+                .map(|_| {
+                    let r = splitmix64(&mut s);
+                    if r.is_multiple_of(11) {
+                        u32::MAX
+                    } else {
+                        (r >> 8) as u32 % nw as u32
+                    }
+                })
+                .collect();
+            let mut waves = vec![0_u32; nw];
+            for &l in level.iter().filter(|&&l| l != u32::MAX) {
+                waves[l as usize] += 1;
+            }
+            let lv = Levels { level, waves };
+            let mut want: Vec<u32> = (0..n as u32)
+                .filter(|&v| lv.level[v as usize] != u32::MAX)
+                .collect();
+            want.sort_by_key(|&v| lv.level[v as usize]);
+            let got = determinism_check(|| Waves::place_by_counting(&lv));
+            assert_eq!(got, want, "n={n} waves={nw}");
+            assert_eq!(Waves::new(&lv).all(), want.as_slice(), "n={n} waves={nw}");
+        }
+    }
 
     /// A DAG whose arcs go forward by at most 40 vertices, and its predecessor lists.
     fn dag(n: usize, seed: u64) -> (sc_db::Csr<u32>, Vec<Vec<u32>>) {

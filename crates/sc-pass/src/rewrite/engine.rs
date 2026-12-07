@@ -67,8 +67,11 @@ pub fn run_round<T: Target + Sync, G: Generator<T>>(
     let mut seeds = g.seeds(target, dirty)?;
     let layout = g.layout();
     if layout == Layout::Claims {
-        // Priority first, then the site: the order of the claims.
-        seeds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        // Priority first, then the site: the order of the claims. A stable parallel sort of the
+        // kernel: the order does not depend on the thread count, and sites with the same priority
+        // and key keep the order the generator gave them. Memory: the merge buffer of the sort,
+        // one entry for each seed.
+        sc_kernel::sort_by(&mut seeds, |a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     }
     let per_wave = match layout {
         Layout::Disjoint => sc_kernel::threads().max(1) * WAVE_PER_THREAD,

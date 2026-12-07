@@ -90,7 +90,7 @@ impl<B: BorrowMut<BitIr> + Sync> BitNet<B> {
     }
 }
 
-impl<B: BorrowMut<BitIr>> BitNet<B> {
+impl<B: BorrowMut<BitIr> + Sync> BitNet<B> {
     /// Freezes the node `id` with `class` and, when the running command honours the class, takes
     /// its entry out of the table of gates (only its own entry: a gate that was merged into
     /// another one holds none).

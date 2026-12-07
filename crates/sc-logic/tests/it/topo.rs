@@ -1,5 +1,5 @@
 //! The `topo` flag of a network and the reverse levels of a body whose rows are not in
-//! topological order: the reverse levels of the reverse DFS of ABC equal those of the ordered
+//! topological order: the reverse levels by level equal those of the ordered
 //! network, the flag follows the edits, and the passes agree after a renumber.
 
 #![allow(
@@ -16,8 +16,6 @@ use sc_logic::refactor::{RefactorParams, refactor_net};
 use sc_logic::resub::{ResubParams, resub_net};
 use sc_logic::rwr::{RewriteParams, rewrite_net};
 use sc_logic::{BitNet, LocalLit, from_aig, parity};
-
-use super::network::observe;
 
 fn inputs() -> Vec<(String, sc_aiger::Aig)> {
     let mut v = parity::raw_inputs();
@@ -97,8 +95,6 @@ fn reverse_levels_of_reversed_rows_equal_those_of_the_ordered_network() {
         assert!(!rev.aux().topo(), "{name}: reversed rows are not");
         inc.start_reverse_levels();
         rev.start_reverse_levels();
-        assert_eq!(inc.aux().reverse_fallbacks(), 0, "{name}");
-        assert_eq!(rev.aux().reverse_fallbacks(), 1, "{name}");
         for id in 0..inc.num_ids() {
             assert_eq!(
                 rev.required_level(new_of[id as usize]),
@@ -133,7 +129,6 @@ fn a_session_on_reversed_rows_has_the_reverse_levels_of_incaig_and_renumber_sets
         );
         net.start_reverse_levels();
         inc.start_reverse_levels();
-        assert_eq!(net.aux().reverse_fallbacks(), 1, "{name}");
         for id in 0..inc.num_ids() {
             assert_eq!(
                 net.required_level(new_of[id as usize]),
@@ -174,11 +169,6 @@ fn a_session_on_reversed_rows_has_the_reverse_levels_of_incaig_and_renumber_sets
             "{name} after renumber"
         );
         net.start_reverse_levels();
-        assert_eq!(
-            net.aux().reverse_fallbacks(),
-            1,
-            "{name}: no second fallback"
-        );
     }
     assert!(n >= 10, "{n} inputs");
 }
@@ -202,67 +192,27 @@ fn simulate(inc: &IncAig) -> Vec<Vec<u64>> {
 }
 
 #[test]
-fn the_passes_give_the_same_network_on_the_reverse_dfs_and_on_the_linear_walk() {
+fn the_passes_keep_the_function_on_rows_that_are_not_in_topological_order() {
     let mut n = 0;
     for (name, aig) in inputs() {
         let Some(inc) = network(&aig) else {
             continue;
         };
         n += 1;
-        // the reversed rows, renumbered: topological again, in the order of their own walk
-        let mut rev = inc.clone();
-        rev.permute(&reversed(&inc), inc.num_ids());
-        let unnumbered = rev.clone();
-        rev.renumber();
-        assert!(rev.aux().topo(), "{name}");
-        // the same ids with the flag off take the reverse DFS: node for node the same answer
-        let mut forced = rev.clone();
-        forced.aux_mut().set_topo(false);
-        let (a, b) = (
-            rewrite_net(rev.clone(), RewriteParams::default()).0,
-            rewrite_net(forced.clone(), RewriteParams::default()).0,
-        );
-        assert_eq!(observe(&a), observe(&b), "{name}: rewrite");
-        assert_eq!(
-            (a.aux().reverse_fallbacks(), b.aux().reverse_fallbacks()),
-            (0, 1)
-        );
-        let (a, b) = (
-            refactor_net(rev.clone(), RefactorParams::default())
-                .unwrap()
-                .0,
-            refactor_net(forced.clone(), RefactorParams::default())
-                .unwrap()
-                .0,
-        );
-        assert_eq!(observe(&a), observe(&b), "{name}: refactor");
-        assert_eq!(
-            (a.aux().reverse_fallbacks(), b.aux().reverse_fallbacks()),
-            (0, 1)
-        );
+        // the reversed rows, not renumbered: the rows are not in topological order
+        let mut unnumbered = inc.clone();
+        unnumbered.permute(&reversed(&inc), inc.num_ids());
         let p = ResubParams::new(8, 1);
-        let (a, b) = (
-            resub_net(rev.clone(), p).unwrap().0,
-            resub_net(forced, p).unwrap().0,
-        );
-        assert_eq!(observe(&a), observe(&b), "{name}: resub");
-        assert_eq!(
-            (a.aux().reverse_fallbacks(), b.aux().reverse_fallbacks()),
-            (0, 1)
-        );
         // the rows as they are: the nodes are visited in another order on purpose, so the answer
-        // is compared by function, and the reverse levels came from the reverse DFS
+        // is compared by function
         let want = simulate(&inc);
         let r = rewrite_net(unnumbered.clone(), RewriteParams::default()).0;
-        assert_eq!(r.aux().reverse_fallbacks(), 1, "{name}");
         assert_eq!(simulate(&r), want, "{name}: rewrite by function");
         let r = refactor_net(unnumbered.clone(), RefactorParams::default())
             .unwrap()
             .0;
-        assert_eq!(r.aux().reverse_fallbacks(), 1, "{name}");
         assert_eq!(simulate(&r), want, "{name}: refactor by function");
         let r = resub_net(unnumbered, p).unwrap().0;
-        assert_eq!(r.aux().reverse_fallbacks(), 1, "{name}");
         assert_eq!(simulate(&r), want, "{name}: resub by function");
     }
     assert!(n >= 10, "{n} inputs");

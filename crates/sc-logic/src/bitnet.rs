@@ -82,7 +82,7 @@ impl BitNet<Box<BitIr>> {
     }
 }
 
-impl<B: BorrowMut<BitIr>> BitNet<B> {
+impl<B: BorrowMut<BitIr> + Sync> BitNet<B> {
     /// Opens a session on module `m`, makes the levels and merges the duplicate gates.
     ///
     /// # Errors
@@ -543,7 +543,7 @@ impl<B: BorrowMut<BitIr>> Hashed for BitNet<B> {
     }
 }
 
-impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
+impl<B: BorrowMut<BitIr> + Sync> Storage for BitNet<B> {
     #[inline]
     fn aux(&self) -> &Aux {
         &self.aux

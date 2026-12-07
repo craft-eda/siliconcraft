@@ -829,3 +829,73 @@ fn logic_dc2_check() {
     assert!(reopened.iter().all(Result::is_ok), "{reopened:?}");
     assert!(res.is_ok(), "{res:?}");
 }
+
+/// The time of the scans of a step on the largest module of a stored Bit IR text (`SC_CMD_BIT`):
+/// `cleanup`, `start_reverse_levels`, `aig_dup_dfs` (a rebuild in place, which ends in
+/// `commit_rebuild`) and `renumber` (the permute), each on a fresh session, at the threads of
+/// `SC_SCAN_THREADS` (default `1,8,16`), the median of `SC_SCAN_REPS` runs (default 5), wall
+/// time in milliseconds with the load average of the start.
+///
+/// `SC_CMD_BIT=/build/ibexfull-sweep.sb cargo nextest run -p sc-synth --release --run-ignored only
+/// --no-capture logic_scan_times`
+#[test]
+#[ignore = "a measurement"]
+fn logic_scan_times() {
+    use sc_logic::{AigOps, AigPackage, Edit};
+    let path = std::env::var("SC_CMD_BIT").expect("SC_CMD_BIT");
+    let text = std::fs::read_to_string(path).unwrap();
+    let parsed = sc_synth::host::BitText::read(&text, "bit").unwrap();
+    let mut ir = parsed.ir.clone();
+    let (gates, levels, name) = gates_levels(&mut ir);
+    let m = ir
+        .modules()
+        .into_iter()
+        .find(|&m| ir.module_name(m) == name)
+        .unwrap();
+    let reps = env_n("SC_SCAN_REPS", 5);
+    let threads: Vec<usize> = std::env::var("SC_SCAN_THREADS")
+        .unwrap_or_else(|_| "1,8,16".to_owned())
+        .split(',')
+        .filter_map(|t| t.parse().ok())
+        .collect();
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    for t in threads {
+        let mut rows: Vec<(&str, Vec<f64>)> =
+            ["cleanup", "reverse_levels", "aig_dup_dfs", "renumber"]
+                .into_iter()
+                .map(|n| (n, Vec::new()))
+                .collect();
+        for _ in 0..reps {
+            let mut copy = ir.clone();
+            copy.unshare();
+            sc_kernel::run_at(t, || {
+                let (mut net, _) = BitNet::open_scratch_with(
+                    &mut copy,
+                    m,
+                    &sc_bit::flat::Serial,
+                    sc_logic::Faults::default(),
+                )
+                .unwrap();
+                let mut time = |k: usize, f: &mut dyn FnMut(&mut BitNet<&mut BitIr>)| {
+                    let t0 = Instant::now();
+                    f(&mut net);
+                    rows[k].1.push(t0.elapsed().as_secs_f64() * 1e3);
+                };
+                time(0, &mut |n| n.cleanup());
+                time(1, &mut |n| n.start_reverse_levels());
+                time(2, &mut |n| n.aig_dup_dfs());
+                time(3, &mut |n| n.renumber());
+            })
+            .unwrap();
+        }
+        for (n, v) in &mut rows {
+            v.sort_by(f64::total_cmp);
+            eprintln!(
+                "SCAN {n} threads={t} gates={gates} levels={levels} median_ms={:.2} min_ms={:.2} load={}",
+                v[v.len() / 2],
+                v[0],
+                load.trim()
+            );
+        }
+    }
+}

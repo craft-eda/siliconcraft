@@ -47,7 +47,7 @@ pub(super) fn loops_from<S>(
     from: &[u32],
 ) -> Vec<Diagnostic>
 where
-    S: std::borrow::BorrowMut<sc_bit::BitIr>,
+    S: std::borrow::BorrowMut<sc_bit::BitIr> + Sync,
 {
     let row_of = |n: u32| net.body().row_of(n);
     let mut found = Vec::new();

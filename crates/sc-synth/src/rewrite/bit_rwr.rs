@@ -18,7 +18,7 @@
 //!
 //! **Level rule.** The rule is ABC's: a replacement may not put the root above its required level
 //! (`Abc_ObjRequiredLevel`). The session starts its reverse levels before the round
-//! (`start_reverse_levels`, one serial pass over the levels) and every `replace` of the serial
+//! (`start_reverse_levels`, by level in parallel) and every `replace` of the serial
 //! splice step updates levels and reverse levels (`update_level`), in the order the driver
 //! resolves the claims, so the required times are current for every wave, depend on the edits and
 //! their order only, and are read-only while a wave is decided. The cost of keeping them is the

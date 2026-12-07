@@ -294,91 +294,39 @@ pub trait AigOps: Storage {
             .unwrap_or(0)
     }
 
-    /// The nodes in the order of `Abc_NtkDfsReverse`: from each input in turn, the readers of a
-    /// node are visited in the order of its fanout list, and a node is listed after all of its
-    /// readers. The walk starts at the inputs, never at the constant, and does not enter an
-    /// output, so a node that no input reaches is not listed (ABC leaves its reverse level at 0).
-    /// A gate that is not an AND (an XOR row of a session) is walked through, so the nodes it
-    /// feeds are reached, and listed; the caller takes the gate rows.
+    /// `Abc_NtkStartReverseLevels` with no allowed increase: the levels from the inputs, the
+    /// reverse levels of all nodes and the fixed largest level (`Abc_NtkLevel`,
+    /// `Abc_NtkStartReverseLevels`).
     ///
-    /// Source: `Abc_NtkDfsReverse` and `Abc_NtkDfsReverse_rec`, `src/base/abc/abcDfs.c`, and
-    /// `Abc_NtkStartReverseLevels`, `src/base/abci/abcTiming.c`, `YosysHQ/abc` at
-    /// `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`. The walk is iterative (a deep network must
-    /// not overflow the stack).
-    fn dfs_reverse(&self) -> Vec<u32> {
-        let mut seen = vec![false; self.num_ids() as usize];
-        let mut out = Vec::new();
-        // (node, index of the next reader to visit)
-        let mut stack: Vec<(u32, usize)> = Vec::new();
-        for i in 0..self.num_inputs() {
-            let ci = self.input_node(i);
-            seen[ci as usize] = true;
-            stack.push((ci, 0));
-            while let Some(&(n, k)) = stack.last() {
-                if let Some(r) = self.fanouts(n).get(k) {
-                    if let Some(top) = stack.last_mut() {
-                        top.1 += 1;
-                    }
-                    if let Reader::Gate(g) = r
-                        && !seen[g as usize]
-                    {
-                        seen[g as usize] = true;
-                        stack.push((g, 0));
-                    }
-                } else {
-                    stack.pop();
-                    // the input itself is not listed
-                    if n != ci {
-                        out.push(n);
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    /// `Abc_NtkLevel`: the levels from the inputs, and the largest level at an output.
-    fn compute_levels(&mut self) -> u32 {
-        // the levels are made as the DFS lists each node: the fanins come first, so their levels
-        // are final; the array is taken out so the walk can borrow the network
-        let mut level = std::mem::take(&mut self.aux_mut().level);
-        self.dfs_each(|n, f| {
-            level[n as usize] = 1 + level[f[0].node() as usize].max(level[f[1].node() as usize]);
-        });
-        self.aux_mut().level = level;
-        (0..self.num_outputs())
-            .map(|k| self.level(self.output(k).node()))
-            .max()
-            .unwrap_or(0)
-    }
-
-    /// `Abc_NtkStartReverseLevels` with no allowed increase: the reverse levels of all nodes
-    /// and the fixed largest level.
+    /// Both are made by level, in parallel. The gate graph (a node to the gate rows that read it)
+    /// is levelled by `sc_kernel::levels`; that gives the level of every gate row (one above the
+    /// higher operand, the inputs and the constant at 0), whatever the order of the ids, so a
+    /// network whose ids are not topological needs no walk of its own. The reverse levels then
+    /// come from the top wave down: a gate row has one above the highest reverse level of the gate
+    /// rows that read it (an output reads at 0), and every reader is in a higher wave, so the
+    /// rows of a wave are independent. The XOR-row rule of `row_fanins` is kept: an XOR row is a
+    /// gate row here, and under `Faults::xor_levels_stale` it has no reverse level.
+    ///
+    /// One difference from the walks of ABC (the levels from the outputs, the reverse levels from
+    /// the inputs): every gate row gets its level, also one that no output reads (a node a role
+    /// holds), where the walks left the value of before or 0.
+    ///
+    /// Cost and memory: the arrays of the levels and the reader lists of the gate rows have one
+    /// entry for each id and arc, as the per-node state has; a wave is cut into chunks by the
+    /// reader entries it holds (`cost_ranges`), so the scratch is the chunk of each thread.
+    /// What is serial: the walk over the waves, because a wave reads the one above it (a wave of
+    /// less than `INLINE_WAVE` nodes runs on the calling thread).
+    ///
+    /// Source: `Abc_NtkLevel`, `Abc_NtkStartReverseLevels`, `src/base/abci/abcTiming.c`, and
+    /// `Abc_NtkDfsReverse`, `src/base/abc/abcDfs.c`, `YosysHQ/abc` at
+    /// `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`.
     fn start_reverse_levels(&mut self) {
-        let max = self.compute_levels();
+        let (levels, rlevel, max) = reverse_levels_of(&*self);
         let aux = self.aux_mut();
+        aux.level = levels;
+        aux.rlevel = rlevel;
         aux.level_max = max;
         aux.reverse = true;
-        aux.rlevel.fill(0);
-        if self.aux().topo {
-            // ids are topological: the reverse order visits readers first
-            for id in (0..self.num_ids()).rev() {
-                if row_fanins(self, id).is_some() {
-                    let r = self.rlevel_new(id);
-                    self.aux_mut().rlevel[id as usize] = r;
-                }
-            }
-        } else {
-            // a node can read a node with a greater id: the order of `Abc_NtkDfsReverse`
-            self.aux_mut().reverse_fallbacks += 1;
-            for id in self.dfs_reverse() {
-                if row_fanins(self, id).is_some() {
-                    let r = self.rlevel_new(id);
-                    self.aux_mut().rlevel[id as usize] = r;
-                }
-            }
-        }
-        let aux = self.aux_mut();
         aux.levels_a.clear();
         aux.levels_b.clear();
     }
@@ -444,6 +392,135 @@ pub trait AigOps: Storage {
 }
 
 impl<S: Storage> AigOps for S {}
+
+/// The ids `lo..num_ids` of `s` for which `keep` holds, ascending: a parallel filter in blocks of
+/// `sc_kernel::GRAIN` ids, `keep` asked once for each id. The cost of an id is one read of its row,
+/// the same for every id, so a block is a count of ids. Each block makes its own list, then the
+/// lists are copied side by side, in block order, each into its place. Memory: the ids kept, twice
+/// while they are copied. With `drop_block_end` (a fault of the tests) the last 64 ids of each
+/// block, and of the scan, are left out.
+pub(crate) fn ids_where<S: Storage + ?Sized>(
+    s: &S,
+    lo: u32,
+    drop_block_end: bool,
+    keep: impl Fn(&S, u32) -> bool + Sync,
+) -> Vec<u32> {
+    let len = s.num_ids().saturating_sub(lo) as usize;
+    let grain = sc_kernel::GRAIN;
+    let parts: Vec<Vec<u32>> = sc_kernel::map_range(len.div_ceil(grain), |b| {
+        (b * grain..((b + 1) * grain).min(len))
+            .filter(|&i| !(drop_block_end && (i % grain >= grain - 64 || i + 64 >= len)))
+            .map(|i| lo + u32::try_from(i).unwrap_or(u32::MAX))
+            .filter(|&id| keep(s, id))
+            .collect()
+    });
+    let lens: Vec<u32> = parts
+        .iter()
+        .map(|p| u32::try_from(p.len()).unwrap_or(u32::MAX))
+        .collect();
+    let Some(offsets) = sc_kernel::exclusive_scan(&lens) else {
+        panic!("more ids than a u32 counts");
+    };
+    let bounds: Vec<usize> = offsets.iter().map(|&o| o as usize).collect();
+    let mut out = vec![0_u32; bounds.last().copied().unwrap_or(0)];
+    sc_kernel::for_ranges_mut(&mut out, &bounds, |b, slice| {
+        slice.copy_from_slice(&parts[b]);
+    });
+    out
+}
+
+/// The levels and reverse levels of every gate row of `s` and the fixed largest level, by level
+/// in parallel ([`AigOps::start_reverse_levels`]).
+fn reverse_levels_of<S: Storage + ?Sized>(s: &S) -> (Vec<u32>, Vec<u32>, u32) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let n = s.num_ids() as usize;
+    let id = |v: usize| u32::try_from(v).unwrap_or(u32::MAX);
+    // The readers of each node that are gates: the arcs of the gate graph, and the rows read again
+    // for the reverse levels. No buffer is live here: buffers exist only inside a call of the Aig
+    // package (`Aux::bufs` is empty between calls) and this runs at the start of a command, so a
+    // reader entry is a gate row; an XOR row under the fault `xor_levels_stale` reads at 0.
+    let Some(succ) = sc_kernel::csr_by_rows(
+        n,
+        0u32,
+        |v| {
+            let readers = s.fanouts(id(v));
+            id(readers
+                .iter()
+                .filter(|r| matches!(r, Reader::Gate(_)))
+                .count())
+        },
+        |v, row| {
+            let gates = s.fanouts(id(v)).iter().filter_map(|r| match r {
+                Reader::Gate(g) => Some(g),
+                Reader::Out(_) => None,
+            });
+            for (slot, g) in row.iter_mut().zip(gates) {
+                *slot = g;
+            }
+        },
+    ) else {
+        panic!("the gate graph has more arcs than a u32 counts");
+    };
+    let Ok(lv) = sc_kernel::levels(n, &succ, || Ok(())) else {
+        panic!("a check that never fails failed");
+    };
+    debug_assert_eq!(lv.done(), n as u64, "the gate graph has no loop");
+    let level = sc_kernel::map_range(n, |v| {
+        if lv.level[v] != u32::MAX && s.gate_of(id(v)).is_some() {
+            lv.level[v]
+        } else {
+            s.aux().level[v]
+        }
+    });
+    let fault = s.aux().faults.reverse_levels_skip_chunk_end;
+    let rl: Vec<AtomicU32> = sc_kernel::map_range(n, |_| AtomicU32::new(0));
+    let one = |v: u32| {
+        if row_fanins(s, v).is_some() {
+            let up = succ
+                .row(v as usize)
+                .iter()
+                .map(|&g| rl[g as usize].load(Ordering::Relaxed))
+                .max()
+                .unwrap_or(0);
+            rl[v as usize].store(1 + up, Ordering::Relaxed);
+        }
+    };
+    let waves = sc_kernel::Waves::new(&lv);
+    for w in (0..waves.len()).rev() {
+        let wave = waves.wave(w);
+        // every reader of a node of this wave is in a higher wave, which is done: the nodes of a
+        // wave read and write nothing of each other
+        let chunk = |r: std::ops::Range<usize>| {
+            let end = if fault {
+                r.end.saturating_sub(1)
+            } else {
+                r.end
+            };
+            for &v in &wave[r.start..end.max(r.start)] {
+                one(v);
+            }
+        };
+        if wave.len() < sc_kernel::levels::INLINE_WAVE {
+            chunk(0..wave.len());
+            continue;
+        }
+        // the cut follows the reader entries of the wave, as the cut of the levels does
+        let offsets = sc_kernel::row_offsets(wave.len(), |i| id(succ.row(wave[i] as usize).len()))
+            .unwrap_or_default();
+        let ranges = sc_kernel::cost_ranges(&offsets);
+        let _: Vec<()> = sc_kernel::map_range(ranges.len(), |k| chunk(ranges[k].clone()));
+    }
+    let rlevel = sc_kernel::map_range(n, |v| rl[v].load(Ordering::Relaxed));
+    // the largest level at an output: the maximum of the maxima of blocks of outputs
+    let outs = s.num_outputs() as usize;
+    let blocks = sc_kernel::map_range(outs.div_ceil(sc_kernel::GRAIN), |b| {
+        (b * sc_kernel::GRAIN..((b + 1) * sc_kernel::GRAIN).min(outs))
+            .map(|k| level[s.output(id(k)).node() as usize])
+            .max()
+            .unwrap_or(0)
+    });
+    (level, rlevel, blocks.into_iter().max().unwrap_or(0))
+}
 
 /// `Abc_AigReplace`, `Abc_AigDeleteNode` and the MFFC.
 pub trait Edit: AigOps {
@@ -531,16 +608,22 @@ pub trait Edit: AigOps {
     /// cone, except what a role holds ([`Edit::delete_node`]). The three rewriting commands of ABC
     /// start with it. On an `IncAig` it removes nothing; on the session of a module the unread
     /// gates are not outputs, so without it they would be roots.
+    ///
+    /// The scan for the unread gates is a parallel filter of the ids (`ids_where`); the deletions
+    /// are serial, because each takes the cone it frees out of the reader lists the next one
+    /// reads, and their cost is the number of gates deleted, not the size of the network.
     fn cleanup(&mut self) {
         let skip_xor = self.aux().faults.cleanup_skips_xor;
-        let dangling: Vec<u32> = (0..self.num_ids())
-            .filter(|&id| {
-                self.num_fanouts(id) == 0
-                    && self
-                        .gate_of(id)
+        let dangling = ids_where(
+            &*self,
+            0,
+            self.aux().faults.cleanup_scan_drops_block_end,
+            |s, id| {
+                s.num_fanouts(id) == 0
+                    && s.gate_of(id)
                         .is_some_and(|g| !(skip_xor && g.kind == Kind::Xor))
-            })
-            .collect();
+            },
+        );
         for id in dangling {
             // an earlier deletion may have taken it with its cone
             if self.num_fanouts(id) == 0 && self.gate_of(id).is_some() {
@@ -632,27 +715,43 @@ pub trait Edit: AigOps {
     /// `first` that is not an input is gone. The nodes keep the order of their making, which is
     /// the order of the network a command of ABC hands to the next one.
     fn commit_rebuild(&mut self, first: u32, marks: &[u32]) {
-        let made: Vec<u32> = (first..self.num_ids())
-            .filter(|&id| self.num_fanouts(id) == 0 && self.gate_of(id).is_some())
-            .collect();
+        let made = ids_where(
+            &*self,
+            first,
+            self.aux().faults.commit_scan_drops_block_end,
+            |s, id| s.num_fanouts(id) == 0 && s.gate_of(id).is_some(),
+        );
+        // the deletions are serial: each one takes a cone out of the reader lists the next reads,
+        // and the cost is the number of nodes made and dropped, not the size of the network
         for id in made {
             // an earlier deletion may have taken it with its cone
             if self.num_fanouts(id) == 0 && self.gate_of(id).is_some() {
                 self.delete_node(id);
             }
         }
-        let mut new_of = vec![u32::MAX; self.num_ids() as usize];
-        new_of[0] = 0;
-        for i in 0..self.num_inputs() {
-            new_of[self.input_node(i) as usize] = 1 + i;
-        }
-        let mut next = 1 + self.num_inputs();
-        for id in first..self.num_ids() {
-            if self.gate_of(id).is_some() {
-                new_of[id as usize] = next;
-                next += 1;
-            }
-        }
+        // the survivors among the nodes made, ascending: the k-th gets the id `1 + inputs + k`
+        let alive = ids_where(&*self, first, false, |s, id| s.gate_of(id).is_some());
+        let n_in = self.num_inputs() as usize;
+        let base = 1 + self.num_inputs();
+        let at = |j: usize| u32::try_from(j).unwrap_or(u32::MAX);
+        // one parallel scatter: the constant, the inputs and the survivors, one id each, and the
+        // new id of the j-th of them is j
+        let new_of = sc_kernel::scatter(
+            self.num_ids() as usize,
+            u32::MAX,
+            1 + n_in + alive.len(),
+            |j| {
+                let node = if j == 0 {
+                    0
+                } else if j <= n_in {
+                    self.input_node(at(j - 1))
+                } else {
+                    alive[j - 1 - n_in]
+                };
+                Some((node, at(j)))
+            },
+        );
+        let next = base + at(alive.len());
         // no role is dropped with an old node: a pinned old gate has moved to its image
         debug_assert!(
             self.aux().faults.rebuild_roles_not_moved
@@ -663,21 +762,13 @@ pub trait Edit: AigOps {
                     .all(|&p| new_of.get(p as usize).is_none_or(|&n| n != u32::MAX)),
             "a rebuild drops a node that a role holds"
         );
-        // an output made between the nodes follows the ones that were made before it: one prefix
-        // count of the new ids that survive, then one lookup for each output
-        let mut kept_before = Vec::with_capacity(new_of.len() - first as usize + 1);
-        let mut count = 0u32;
-        kept_before.push(0u32);
-        for &n in &new_of[first as usize..] {
-            count += u32::from(n != u32::MAX);
-            kept_before.push(count);
-        }
+        // an output made between the nodes follows the ones that were made before it: the number
+        // of survivors below its mark, one search of the sorted list of survivors for each output
+        // (the outputs of the Aig package: a handful, so serial)
+        let before = |id: u32| base + at(alive.partition_point(|&a| a < id));
         let slot_at: Vec<u32> = marks
             .iter()
-            .map(|&m| {
-                let end = (m.max(first) - first) as usize;
-                1 + self.num_inputs() + kept_before[end.min(kept_before.len() - 1)]
-            })
+            .map(|&m| before(m.max(first).min(self.num_ids())))
             .collect();
         // a node made and deleted before the end stays an object of ABC's AIG, between the ones
         // that were made around it: it is a gap in the numbering of `abc_id`, as the ids of
@@ -685,10 +776,10 @@ pub trait Edit: AigOps {
         let ghosts: Vec<u32> = if self.aux().faults.ghosts_not_kept {
             Vec::new()
         } else {
-            (first..self.num_ids())
-                .filter(|&id| new_of[id as usize] == u32::MAX)
-                .map(|id| 1 + self.num_inputs() + kept_before[(id - first) as usize])
-                .collect()
+            let gone = ids_where(&*self, first, false, |_, id| {
+                new_of[id as usize] == u32::MAX
+            });
+            sc_kernel::map_range(gone.len(), |k| before(gone[k]))
         };
         self.permute(&new_of, next);
         self.aux_mut().ghosts = ghosts;

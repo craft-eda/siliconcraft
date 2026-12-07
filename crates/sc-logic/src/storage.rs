@@ -202,6 +202,18 @@ pub struct Faults {
     /// [`crate::AigPackage::aig_replace`] merges a node of another region tag into the node it
     /// replaces, so the content, and the role it holds, move into the region of the old node.
     pub merge_across_tags: bool,
+    /// The scan of [`crate::algo::Edit::cleanup`] leaves out the last 64 ids of each block of the
+    /// parallel filter (and of the scan), so an unread gate there stays.
+    pub cleanup_scan_drops_block_end: bool,
+    /// The scan of [`crate::algo::Edit::commit_rebuild`] for the made nodes that nothing reads
+    /// leaves out the last 64 ids of each block of the parallel filter.
+    pub commit_scan_drops_block_end: bool,
+    /// [`Aux::permute`] does not move the arrays of the last new id of each block of its parallel
+    /// gather: the level, reverse level and phase of that node are 0.
+    pub permute_gather_skips_block_end: bool,
+    /// The parallel reverse levels ([`crate::algo::AigOps::start_reverse_levels`]) leave the last
+    /// node of each chunk of a wave at reverse level 0.
+    pub reverse_levels_skip_chunk_end: bool,
     /// [`crate::mt_balance`] keeps the candidate with the later arrival time (and the larger size
     /// on a tie) instead of the earlier.
     pub mt_balance_keeps_worse: bool,
@@ -305,9 +317,6 @@ pub struct Aux {
     /// operands that is a gate. It is set when a storage opens or renumbers and cleared by the
     /// edit that gives a node an operand with a greater id.
     pub(crate) topo: bool,
-    /// How many times the reverse levels were made by the reverse DFS of ABC because `topo`
-    /// was off.
-    pub(crate) reverse_fallbacks: u64,
     /// The objects of ABC's AIG that were made by a rebuild and deleted before its end: each entry
     /// is the number of ids at the place the object sat, so [`Storage::abc_id`] counts it like an
     /// output slot. Empty after [`Aux::permute`] (`Abc_NtkReassignIds` closes the gaps).
@@ -343,7 +352,6 @@ impl Default for Aux {
             trav_id: 0,
             // a network without nodes is in order
             topo: true,
-            reverse_fallbacks: 0,
             ghosts: Vec::new(),
             frozen: Frozen::default(),
             faults: Faults::default(),
@@ -400,13 +408,6 @@ impl Aux {
         self.topo = topo;
     }
 
-    /// How many times [`AigOps::start_reverse_levels`](crate::algo::AigOps::start_reverse_levels)
-    /// took the reverse DFS of ABC because the ids were not topological.
-    #[must_use]
-    pub fn reverse_fallbacks(&self) -> u64 {
-        self.reverse_fallbacks
-    }
-
     /// The entries `replace` popped from its stacks: the work of the cascade.
     #[must_use]
     pub fn cascade_pops(&self) -> u64 {
@@ -458,22 +459,36 @@ impl Aux {
     pub fn permute(&mut self, new_of: &[u32], bound: u32) {
         let n = bound as usize;
         let mut fresh = Aux::new();
-        fresh.level.resize(n, 0);
-        fresh.rlevel.resize(n, 0);
-        fresh.phase.resize(n, false);
-        fresh.trav.resize(n, 0);
-        fresh.delta.resize(n, 0);
-        fresh.mark_a.resize(n, false);
-        fresh.mark_b.resize(n, false);
-        for (old, &new) in new_of.iter().enumerate() {
-            if new != u32::MAX {
-                fresh.level[new as usize] = self.level[old];
-                fresh.rlevel[new as usize] = self.rlevel[old];
-                fresh.phase[new as usize] = self.phase[old];
-            }
-        }
+        // The inverse map, then one gather for each array: every new id has one writer and the
+        // arrays are read at the old id, so the result is the same at any thread count. Nothing
+        // here is serial. Memory: the inverse map and the arrays being made, one entry for each
+        // id; the cost of an id is one read, so a block is a count of ids.
+        let old_of = sc_kernel::scatter(n, u32::MAX, new_of.len(), |o| {
+            (new_of[o] != u32::MAX).then(|| (new_of[o], u32::try_from(o).unwrap_or(u32::MAX)))
+        });
+        let skip_end = self.faults.permute_gather_skips_block_end;
+        let gather = |get: &(dyn Fn(usize) -> u32 + Sync)| -> Vec<u32> {
+            sc_kernel::map_range(n, |nw| {
+                let lost = skip_end && ((nw + 1) % sc_kernel::GRAIN == 0 || nw + 1 == n);
+                if old_of[nw] == u32::MAX || lost {
+                    0
+                } else {
+                    get(old_of[nw] as usize)
+                }
+            })
+        };
+        fresh.level = gather(&|o| self.level[o]);
+        fresh.rlevel = gather(&|o| self.rlevel[o]);
+        fresh.phase = sc_kernel::map_range(n, |nw| {
+            let lost = skip_end && ((nw + 1) % sc_kernel::GRAIN == 0 || nw + 1 == n);
+            old_of[nw] != u32::MAX && !lost && self.phase[old_of[nw] as usize]
+        });
+        // zeroed memory from the allocator, no write
+        fresh.trav = vec![0; n];
+        fresh.delta = vec![0; n];
+        fresh.mark_a = vec![false; n];
+        fresh.mark_b = vec![false; n];
         fresh.level_max = self.level_max;
-        fresh.reverse_fallbacks = self.reverse_fallbacks;
         fresh.faults = self.faults;
         if self.faults.frozen_not_moved {
             fresh.frozen.set_active(self.frozen.active());
@@ -513,7 +528,7 @@ pub(crate) fn is_input_node<S: Storage + ?Sized>(s: &S, n: u32) -> bool {
 /// - The fanins of an [`Obj::And`] are in node order (fanin 0 the lower node), and a gate is in the
 ///   table under the [`StrashKey`] of its fanins and tag once the algorithms put it there; the
 ///   storage never changes the table by itself, except in [`Storage::permute`].
-pub trait Storage: Fanouts + Hashed {
+pub trait Storage: Fanouts + Hashed + Sync {
     /// The per-node state.
     fn aux(&self) -> &Aux;
 
