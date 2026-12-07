@@ -1734,11 +1734,11 @@ pub(super) mod tests {
         assert_eq!(all_out_margin_ps(22300), 1004);
         assert_eq!(all_out_margin_ps(9062), 408);
         assert_eq!(
-            run_set_args(&o, Some(22300)),
+            run_set_args(&o, Some(22300), &[]),
             ["--set", "opt.repair_timing.setup_margin=1004"]
         );
         assert_eq!(
-            run_set_args(&at_options(&[5000]), Some(22300)),
+            run_set_args(&at_options(&[5000]), Some(22300), &[]),
             Vec::<String>::new()
         );
         let mut orfs = o.clone();

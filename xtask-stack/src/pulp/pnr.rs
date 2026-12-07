@@ -2682,6 +2682,12 @@ fn check_arm_folders(o: &Options, variants: &[Variant]) -> Result<()> {
     if let Some(freeze) = &o.arm.freeze {
         for r in front_run::front_runs(variants, o.kit, o)? {
             let d = freeze.join(&r.dir);
+            if clear_unfinished_freeze(&d)? {
+                println!(
+                    "{}: removed the folder of a freeze that did not finish",
+                    d.display()
+                );
+            }
             if d.exists() {
                 bail!(
                     "{} exists: a freeze folder is never overwritten",
@@ -2691,6 +2697,21 @@ fn check_arm_folders(o: &Options, variants: &[Variant]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Removes the folder `dir` of a freeze that did not finish: a folder that exists and has no
+/// stamp (`freeze-stamp.json` is written last, so a folder with one is complete). The folder
+/// stays at its final path from the start because the flow file of the steps names the
+/// constraint file inside it and the hash of a step holds that path. True when it removed one.
+///
+/// # Errors
+/// The folder cannot be removed.
+fn clear_unfinished_freeze(dir: &Path) -> Result<bool> {
+    if !dir.is_dir() || dir.join(FREEZE_STAMP).exists() {
+        return Ok(false);
+    }
+    std::fs::remove_dir_all(dir).with_context(|| format!("cannot remove {}", dir.display()))?;
+    Ok(true)
 }
 
 /// Takes the lock of the compiled library of the checkout for the run.
@@ -3110,6 +3131,9 @@ struct Prepared {
     macro_record: Option<MacroRecord>,
     /// The utilisation of the variant ([`super::utilisation`]) for the die of its macros.
     utilisation: f64,
+    /// The `--set` of a `--search-from` arm that are step knobs of the steps from the first
+    /// search step on ([`super::arm_sets`]); empty outside such an arm.
+    arm: super::arm_sets::ArmSets,
 }
 
 /// The folder of a run of variant `id`: the variant's folder, with the tag of the run below it.
@@ -3293,6 +3317,10 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         flow_steps_text(env, &fp, &sdc, (&job, &sclibs, black_boxes.as_ref()))?;
     let flow_text = flow_text_with(&job, &sclibs, &back, black_boxes.as_ref())?;
     let flow = work.join("flow.toml");
+    let arm = match (from, &files) {
+        (true, Some(dir)) => arm_sets_of(env, &flow_text, dir, fp.macro_flow())?,
+        _ => super::arm_sets::ArmSets::default(),
+    };
     std::fs::write(&flow, flow_text)?;
     let mut sets = set_args(v, &dont_use, env.buffering_kit, env.equiv)?;
     sets.extend(super::scan::flow_sets(fp.scan_ports.as_ref()));
@@ -3305,7 +3333,52 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         macros: fp.macro_flow(),
         macro_record: fp.macros.clone(),
         utilisation: fp.utilisation,
+        arm,
     })
+}
+
+/// The `--set` list of a `--search-from` arm, sorted by [`super::arm_sets::classify`]: the
+/// flow text of the run says which steps read each knob and where the search starts.
+fn arm_sets_of(
+    env: &Env,
+    flow_text: &str,
+    files: &Path,
+    macros: MacroFlow,
+) -> Result<super::arm_sets::ArmSets> {
+    let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0.0.0", None, false))
+        .map_err(|d| anyhow::anyhow!("registry: {}", d.message))?;
+    let flow = sc_app::flow::Flow::parse(flow_text, "flow.toml", &reg)
+        .map_err(|d| anyhow::anyhow!("flow: {}", d.message))?;
+    let all = flow_steps(env, macros);
+    let remap_timing = env
+        .o
+        .extra_sets
+        .iter()
+        .any(|x| x == "opt.remap_timing.enabled=true");
+    let first = all[arm_start(true, &all, remap_timing)?];
+    let start = flow
+        .steps
+        .iter()
+        .position(|s| s.path.as_str() == first)
+        .with_context(|| format!("the flow has no step `{first}`"))?;
+    let (_, stamp) = read_stamp(files)?;
+    let frozen: Vec<String> = stamp
+        .get("sets")
+        .and_then(serde_json::Value::as_array)
+        .map(|l| {
+            l.iter()
+                .filter_map(|x| x.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    super::arm_sets::classify(
+        &reg,
+        &flow,
+        start,
+        &env.o.extra_sets,
+        &frozen,
+        is_timing_set,
+    )
 }
 
 /// What one run of the flow (at a fixed thread count) found.
@@ -3407,18 +3480,18 @@ fn code_counts(log: &str, prefix: &str) -> BTreeMap<String, u64> {
 
 /// A `--set` of the `place.timing` namespace: it goes on the second global placement as a step
 /// knob, not on every step.
-fn is_timing_set(x: &str) -> bool {
+pub(crate) fn is_timing_set(x: &str) -> bool {
     x.starts_with("place.timing.")
 }
 
 /// The `--set` arguments of the options that go on every step: the `--set` of the user except
 /// the `place.timing` namespace, then the setup margin of an all-out point.
-fn run_set_args(o: &Options, period_ps: Option<u64>) -> Vec<String> {
+fn run_set_args(o: &Options, period_ps: Option<u64>, moved: &[String]) -> Vec<String> {
     let mut v = Vec::new();
     for x in o
         .extra_sets
         .iter()
-        .filter(|x| !is_timing_set(x) && !super::scan::is_switch(x))
+        .filter(|x| !is_timing_set(x) && !super::scan::is_switch(x) && !moved.contains(x))
     {
         v.extend(["--set".to_owned(), x.clone()]);
     }
@@ -3448,7 +3521,7 @@ fn run_thread(
     std::fs::create_dir_all(run_dir.join("out")).ok();
     let mut sets = p.sets.clone();
     sets.extend(["--set".to_owned(), format!("run.threads={threads}")]);
-    sets.extend(run_set_args(env.o, v.sky130_period_ps));
+    sets.extend(run_set_args(env.o, v.sky130_period_ps, &p.arm.moved));
     let all = flow_steps(env, p.macros);
     let cap_kib = env.mem_cap_mib * 1024;
     let stage_of = budget::stage_of(plan, &all);
@@ -3756,6 +3829,14 @@ fn run_thread(
         let (_, fail) = failed_step("freeze", Status::Error, format!("{e:#}"));
         failure = Some(fail);
     }
+    // A freeze that failed or timed out leaves no folder: it would block the next freeze and is
+    // no freeze folder for `--search-from`.
+    if env.o.arm.freeze.is_some()
+        && failure.is_some()
+        && let Some(files) = arm_files_dir(env, &v.id)
+    {
+        let _ = clear_unfinished_freeze(&files);
+    }
     let lines = rtl_summary_lines(&outputs);
     if !lines.is_empty() {
         println!("{}: --rtl-trace summary\n{}", v.id, lines.join("\n"));
@@ -3812,13 +3893,22 @@ fn floorplan_flow(
     run_dir: &Path,
     step: &str,
 ) -> Result<PathBuf> {
-    floorplan_flow_of(
+    let flow = floorplan_flow_of(
         env.areas,
         p,
         run_dir,
         step,
         arm_files_dir(env, &v.id).as_deref(),
-    )
+    )?;
+    if p.arm.knobs.is_empty() {
+        return Ok(flow);
+    }
+    // The knobs of an arm sit on the steps from the first search step on, so the steps before it
+    // keep the hash of the freeze.
+    let text = super::arm_sets::with_step_knobs(&read(&flow)?, &p.arm.knobs)?;
+    let out = std::path::absolute(run_dir.join("flow-arm.toml"))?;
+    std::fs::write(&out, text)?;
+    Ok(out)
 }
 
 /// [`floorplan_flow`] on the kit cells.
@@ -4381,7 +4471,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     check_arm_folders(o, &variants)?;
     // The compiled library of the kit is one file of the checkout, built again by every run with
     // the binary of the run, so two arms of one checkout, whose binaries may differ, must not run
-    // at the same time (a run that is no arm does not take the lock).
+    // at the same time (a run that is no arm does not take the lock). A full-flow run with `--sc`
+    // builds the same file with its own binary, so it takes the lock too.
     let _library_lock = (o.arm.freeze.is_some() || o.arm.from.is_some() || o.arm.sc.is_some())
         .then(|| lock_library(root))
         .transpose()?;
@@ -4624,6 +4715,22 @@ mod tests {
         assert!(check_arm(&o).unwrap_err().to_string().contains("--run-dir"));
         o.logs = None;
         assert!(check_arm(&o).is_ok());
+    }
+
+    #[test]
+    fn a_freeze_folder_without_a_stamp_is_removed_and_one_with_a_stamp_stays() {
+        let t = tempfile::tempdir().unwrap();
+        let open = t.path().join("front-at-8000");
+        std::fs::create_dir_all(open.join("run-trees_verilog")).unwrap();
+        std::fs::write(open.join(KEPT_SDC), "x").unwrap();
+        assert!(clear_unfinished_freeze(&open).unwrap());
+        assert!(!open.exists());
+        let done = t.path().join("front-at-9000");
+        std::fs::create_dir_all(&done).unwrap();
+        std::fs::write(done.join(FREEZE_STAMP), "{}").unwrap();
+        assert!(!clear_unfinished_freeze(&done).unwrap());
+        assert!(done.join(FREEZE_STAMP).exists());
+        assert!(!clear_unfinished_freeze(&t.path().join("none")).unwrap());
     }
 
     #[test]
@@ -6831,6 +6938,7 @@ mod tests {
             macros: MacroFlow::Auto,
             macro_record: macros,
             utilisation: FLOORPLAN_UTILISATION,
+            arm: crate::pulp::arm_sets::ArmSets::default(),
         }
     }
 

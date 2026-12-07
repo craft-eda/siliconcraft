@@ -8,6 +8,7 @@
 pub(crate) mod budget;
 pub(crate) mod elaborate;
 pub(crate) use elaborate::{load_average, physical_cores};
+pub(crate) mod arm_sets;
 pub(crate) mod arms;
 pub(crate) mod buffering;
 pub(crate) mod die;

@@ -444,6 +444,7 @@ pub(super) fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
         macros: macro_flow,
         macro_record: None,
         utilisation: fp.utilisation,
+        arm: crate::pulp::arm_sets::ArmSets::default(),
     })
 }
 

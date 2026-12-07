@@ -79,6 +79,22 @@ pub(crate) fn namespaces<'a>(reg: &'a Registry, step: &'a crate::flow::Step) -> 
     out
 }
 
+/// The indices of the enabled steps of `flow` that can read the semantic knob `name`: those whose
+/// command or hooks declare a namespace that holds it. These are the steps whose hash holds the
+/// knob. None for a knob that is not semantic or not known.
+#[must_use]
+pub fn readers(reg: &Registry, flow: &Flow, name: &str) -> Vec<usize> {
+    if !reg.knob(name).is_some_and(|d| d.class.is_semantic()) {
+        return Vec::new();
+    }
+    flow.steps
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.enabled && readable(name, &namespaces(reg, s)))
+        .map(|(i, _)| i)
+        .collect()
+}
+
 /// True if semantic knob `name` is readable by a command with these namespaces.
 pub(crate) fn readable(name: &str, namespaces: &[&str]) -> bool {
     (name.starts_with("run.") && name != "run.effort")
@@ -600,6 +616,22 @@ mod tests {
         assert!(v.get("other.x").is_none());
         assert_eq!(code(OtherKnobs::from_values(&v)), "API0003");
         assert!(DemoKnobs::from_values(&v).is_ok());
+    }
+
+    #[test]
+    fn the_readers_of_a_knob_are_the_steps_that_declare_its_namespace() {
+        let r = reg();
+        let text = format!(
+            "{}{}[[step]]\npath = \"c\"\ncommand = \"other.run\"\n",
+            step("a", ""),
+            step("b", "enabled = false")
+        );
+        let f = flow(&r, &text);
+        assert_eq!(readers(&r, &f, "demo.density"), vec![0]);
+        assert_eq!(readers(&r, &f, "other.x"), vec![2]);
+        // A non-semantic knob and an unknown one have no readers.
+        assert!(readers(&r, &f, "demo.threads").is_empty());
+        assert!(readers(&r, &f, "demo.nothing").is_empty());
     }
 
     #[test]
