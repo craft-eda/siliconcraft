@@ -164,6 +164,10 @@ split-debuginfo = "unpacked"
 [profile.dev.package."*"]
 opt-level = 2
 
+# The profile of the release archives (`dist-workspace.toml`).
+[profile.dist]
+inherits = "release"
+
 # A dependency workspace patch is not inherited by its consumers.
 [patch.crates-io]
 rayon-core = { path = "third-party/rayon-core" }

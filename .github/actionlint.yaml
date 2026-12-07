@@ -1,0 +1,7 @@
+# `release.yml` is written by `dist generate` and kept as written, so its shell style notes are
+# not fixed here.
+paths:
+  .github/workflows/release.yml:
+    ignore:
+      - 'shellcheck reported issue in this script: SC2086'
+      - 'shellcheck reported issue in this script: SC2129'

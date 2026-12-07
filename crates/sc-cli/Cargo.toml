@@ -4,6 +4,9 @@ name = "sc-cli"
 version = "0.0.0"
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "SiliconCraft command line: physical-aware synthesis and place and route."
 publish.workspace = true
 
 [lints]
@@ -90,3 +93,8 @@ tempfile = "3.27.0"
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
+
+# The only package that `dist` releases (`dist-workspace.toml`). `publish` is false for the
+# whole workspace, which `dist` reads as "not released" without this.
+[package.metadata.dist]
+dist = true

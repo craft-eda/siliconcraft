@@ -1,0 +1,22 @@
+[workspace]
+members = ["cargo:."]
+
+# Config for 'dist'
+[dist]
+# The preferred dist version to use in CI (Cargo.toml SemVer syntax)
+cargo-dist-version = "0.33.0"
+# CI backends to support
+ci = "github"
+# The installers to generate for each app
+installers = ["shell"]
+# Target platforms to build apps for (Rust target-triple syntax)
+targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
+# Every action of the release workflow is pinned by commit (the tags dist writes are v6, v7 and v8).
+github-action-commits = { "actions/checkout" = "d23441a48e516b6c34aea4fa41551a30e30af803", "actions/upload-artifact" = "cf430e030ddbb5b0abf93d22962f4752f3646cd9", "actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333" }
+# Build `-p sc-cli` only: the workspace holds the native workstation crates (GUI), which a
+# release does not build.
+precise-builds = true
+# The build id of the binary is the commit of the tag (`SC_GIT_COMMIT`, read by `sc-cli`).
+github-build-setup = "../build-setup.yml"
+# A pull request does not run the release workflow; the tag does.
+pr-run-mode = "skip"

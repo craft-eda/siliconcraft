@@ -1,0 +1,5 @@
+# The compiler of the release builds on hosted runners. The Nix shell takes its compiler from
+# the flake, at the same release. `sc-db` checks the commit of this release (`build.rs`).
+[toolchain]
+channel = "1.99.0"
+profile = "minimal"
