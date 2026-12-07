@@ -18,9 +18,10 @@ use anyhow::{Context, Result, bail};
 use sc_app::Registry;
 use sc_app::flow::Flow;
 
-/// Knob namespaces that only some phases of `optimize` read: the phases that read them. A step
-/// of `optimize` that runs none of these phases does not read the knobs of the namespace,
-/// although its command declares it. The phase `setup` and `hold` read `opt.repair_timing`
+/// Knob namespaces that only some phases of `optimize` and the passes of `pass.run` read: the
+/// phases that read them. A step of `optimize` that runs none of these phases and a step of
+/// another command (which declare the namespace `opt`, and with it these, for the knobs of their
+/// own) do not read the knobs of the namespace. The phase `setup` and `hold` read `opt.repair_timing`
 /// (`OptRepairTimingKnobs` has no other reader), the phase `rebuffer` reads `opt.rebuffer`.
 const PHASE_READERS: [(&str, &[&str]); 2] = [
     ("opt.repair_timing", &["setup", "hold"]),
@@ -64,18 +65,26 @@ fn phases_of(step: &sc_app::flow::Step) -> Vec<String> {
 /// Why the frozen `step` cannot be left with the old value of the knob `name`, or none when it
 /// does not read it.
 fn frozen_read(step: &sc_app::flow::Step, name: &str) -> Option<String> {
-    if step.command == "optimize"
-        && let Some((ns, readers)) = PHASE_READERS
-            .iter()
-            .find(|(ns, _)| sc_api::knob::in_namespace(name, ns))
-    {
-        let phases = phases_of(step);
-        return phases
+    let Some((ns, readers)) = PHASE_READERS
+        .iter()
+        .find(|(ns, _)| sc_api::knob::in_namespace(name, ns))
+    else {
+        return Some(format!("its command `{}` declares the knob", step.command));
+    };
+    if step.command == "optimize" {
+        return phases_of(step)
             .iter()
             .find(|p| readers.contains(&p.as_str()))
             .map(|p| format!("its phase `{p}` reads the namespace `{ns}`"));
     }
-    Some(format!("its command `{}` declares the knob", step.command))
+    // The other commands declare `opt` for its own knobs, which holds these namespaces too, but
+    // read them only through the passes of a pipeline (`pass.run`).
+    step.command.starts_with("pass.").then(|| {
+        format!(
+            "its command `{}` runs passes that read `{ns}`",
+            step.command
+        )
+    })
 }
 
 /// Sorts the `--set` list `sets` of an arm that resumes from step number `start` of `flow`.
@@ -185,6 +194,10 @@ mod tests {
     fn flow(reg: &Registry) -> Flow {
         let text = r#"
 [[step]]
+path = "lower"
+command = "synthesize"
+params = { stage = "lower" }
+[[step]]
 path = "unbuffer"
 command = "optimize"
 params = { phases = ["unbuffer"] }
@@ -220,8 +233,8 @@ params = { phases = ["setup"] }
         let f = flow(&r);
         let name = "opt.repair_timing.setup_margin";
         // The registry says the frozen steps hold it in their hash: this is the APP0602 case.
-        assert_eq!(sc_app::resolve::readers(&r, &f, name), vec![0, 1, 2, 3]);
-        let got = classify(&r, &f, 2, &sets(&[&format!("{name}=1")]), &[], timing).unwrap();
+        assert_eq!(sc_app::resolve::readers(&r, &f, name), vec![0, 1, 2, 3, 4]);
+        let got = classify(&r, &f, 3, &sets(&[&format!("{name}=1")]), &[], timing).unwrap();
         assert_eq!(got.moved, vec![format!("{name}=1")]);
         let steps: Vec<&str> = got.knobs.iter().map(|k| k.step.as_str()).collect();
         assert_eq!(steps, vec!["rebuffer_coarse", "timing_gp"]);
@@ -236,19 +249,19 @@ params = { phases = ["setup"] }
             "opt.buffer.dp_sinks",
             "opt.repair_design.max_wire_length_um",
         ] {
-            let e = classify(&r, &f, 2, &sets(&[&format!("{name}=3")]), &[], timing)
+            let e = classify(&r, &f, 3, &sets(&[&format!("{name}=3")]), &[], timing)
                 .unwrap_err()
                 .to_string();
             assert!(e.contains(&format!("`--set {name}`")), "{e}");
-            assert!(e.contains("`unbuffer`"), "{e}");
+            assert!(e.contains("the step `lower`"), "{e}");
         }
         // The whole freeze of the arm runs the phase `setup` before the search: refused.
         let mut g = flow(&r);
-        g.steps[0].params = serde_json::json!({"phases": ["setup"]});
+        g.steps[1].params = serde_json::json!({"phases": ["setup"]});
         let e = classify(
             &r,
             &g,
-            2,
+            3,
             &sets(&["opt.repair_timing.setup_margin=1"]),
             &[],
             timing,
@@ -266,9 +279,9 @@ params = { phases = ["setup"] }
         let r = reg();
         let f = flow(&r);
         let frozen = sets(&["opt.buffer.dp_sinks=3"]);
-        let got = classify(&r, &f, 2, &frozen, &frozen, timing).unwrap();
+        let got = classify(&r, &f, 3, &frozen, &frozen, timing).unwrap();
         assert_eq!(got, ArmSets::default());
-        let e = classify(&r, &f, 2, &[], &frozen, timing)
+        let e = classify(&r, &f, 3, &[], &frozen, timing)
             .unwrap_err()
             .to_string();
         assert!(e.contains("`--set opt.buffer.dp_sinks=3`"), "{e}");
@@ -278,7 +291,7 @@ params = { phases = ["setup"] }
     fn a_timing_set_is_a_knob_of_a_frozen_step() {
         let r = reg();
         let f = flow(&r);
-        let e = classify(&r, &f, 2, &sets(&["place.timing.x=1"]), &[], timing)
+        let e = classify(&r, &f, 3, &sets(&["place.timing.x=1"]), &[], timing)
             .unwrap_err()
             .to_string();
         assert!(e.contains("`global`"), "{e}");
