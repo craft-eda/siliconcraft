@@ -209,6 +209,7 @@ pub fn command_root() -> Command {
         .disable_help_subcommand(true)
         .about("SiliconCraft")
         .before_help(STATUS_NOTICE)
+        .term_width(0)
         .subcommand_required(true)
         .arg_required_else_help(true)
         .arg(
