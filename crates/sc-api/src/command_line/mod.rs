@@ -15,7 +15,7 @@ pub use line::{
     BUILTINS, Line, LineError, PreparedLine, find_command, parse_registry_line, prepare_line,
 };
 pub use schema::{
-    command_root, params_from_matches, registry_branch, registry_leaf, registry_path,
+    STATUS_NOTICE, command_root, params_from_matches, registry_branch, registry_leaf, registry_path,
 };
 
 /// Borrowed metadata for one resolved command. Builders retain none of these borrows.

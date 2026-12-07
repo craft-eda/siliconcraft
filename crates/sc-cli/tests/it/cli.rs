@@ -243,6 +243,10 @@ fn help_lists_commands() {
     for word in ["run", "explain", "db"] {
         assert!(out.contains(word), "{word} missing in:\n{out}");
     }
+    assert!(
+        out.contains(sc_api::command_line::STATUS_NOTICE),
+        "status notice missing in:\n{out}"
+    );
 }
 
 #[test]
@@ -862,7 +866,13 @@ fn sarif_file_is_written() {
 fn version_flag() {
     let (code, out, _) = go(&["--version"]);
     assert_eq!(code, 0);
-    assert_eq!(out.trim(), "siliconcraft 0.0.0+0123456789ab");
+    assert_eq!(
+        out.trim(),
+        format!(
+            "siliconcraft 0.0.0+0123456789ab\n{}",
+            sc_api::command_line::STATUS_NOTICE
+        )
+    );
 }
 
 #[test]

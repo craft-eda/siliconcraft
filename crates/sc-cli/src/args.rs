@@ -6,7 +6,9 @@
 use std::collections::BTreeMap;
 
 use clap::{Arg, ArgAction, Command, ValueHint, value_parser};
-use sc_api::command_line::{CommandDescriptor, command_root, registry_branch, registry_leaf};
+use sc_api::command_line::{
+    CommandDescriptor, STATUS_NOTICE, command_root, registry_branch, registry_leaf,
+};
 use sc_app::Registry;
 use sc_cmd_base::BuildId;
 
@@ -159,6 +161,7 @@ pub fn command(reg: &Registry, build: &BuildId) -> Command {
     }
     let mut root = command_root()
         .version(build.text.clone())
+        .long_version(format!("{}\n{}", build.text, STATUS_NOTICE))
         .subcommand(run_command())
         .subcommand(help_command())
         .subcommand(

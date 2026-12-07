@@ -198,6 +198,9 @@ fn param_arg(p: &Param, io: Option<&str>) -> Arg {
     }
 }
 
+/// The status line printed by `--help` and `--version`.
+pub const STATUS_NOTICE: &str = "Status: early development. SiliconCraft changes fast. Commands, flows, file formats and results change without notice, and nothing is stable. Do not use it for production tapeouts.";
+
 /// The shared root settings and global options, without process commands or a version.
 #[must_use]
 pub fn command_root() -> Command {
@@ -205,6 +208,7 @@ pub fn command_root() -> Command {
         .bin_name("siliconcraft")
         .disable_help_subcommand(true)
         .about("SiliconCraft")
+        .before_help(STATUS_NOTICE)
         .subcommand_required(true)
         .arg_required_else_help(true)
         .arg(
