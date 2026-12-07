@@ -21,6 +21,7 @@
         sky130-hd = pkgs.callPackage ./nix/sky130.nix { };
         # The ASAP7 RVT TT standard cells: Liberty, cell LEF and tech LEF.
         asap7 = pkgs.callPackage ./nix/asap7.nix { };
+        asap7-ccs = pkgs.callPackage ./nix/asap7-ccs.nix { };
         # The ASAP7 platform files of the ISPD 2026 contest: L, R and SL cells and the tech LEF.
         asap7-ispd26 = pkgs.callPackage ./nix/asap7-ispd26.nix { };
         sky130-sram = pkgs.callPackage ./nix/sky130-sram.nix { };
@@ -160,6 +161,8 @@
           SC_SKY130_HD = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-hd;
           # The ASAP7 TT Liberty files of the three Vt classes, the tech LEF and the cell LEF files (`nix/asap7.nix`).
           SC_ASAP7 = self.packages.${pkgs.stdenv.hostPlatform.system}.asap7;
+          # The ASAP7 TT current-source (CCS) Liberty files of the three Vt classes (`nix/asap7-ccs.nix`).
+          SC_ASAP7_CCS = self.packages.${pkgs.stdenv.hostPlatform.system}.asap7-ccs;
           # The ASAP7 L, R and SL Liberty files, cell LEF files and tech LEF of the ISPD 2026
           # contest (`nix/asap7-ispd26.nix`).
           SC_ASAP7_ISPD26 = self.packages.${pkgs.stdenv.hostPlatform.system}.asap7-ispd26;

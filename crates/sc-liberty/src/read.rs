@@ -2631,6 +2631,9 @@ struct Reader {
     /// An `include_file` statement the loop has not served yet: the name and the statement.
     pending: Option<(String, Span)>,
     stack: Vec<Frame>,
+    /// The user-defined attributes of the `define (attribute, group, type)` statements read so
+    /// far: the attribute and the group it is used in (Reference Manual R-2020.09, p36).
+    defines: Vec<(String, String)>,
     /// Groups left open inside a skipped group.
     skip: usize,
     lib: Option<Library>,
@@ -2651,6 +2654,7 @@ impl Reader {
             includes: Vec::new(),
             pending: None,
             stack: Vec::new(),
+            defines: Vec::new(),
             skip: 0,
             lib: None,
             halt: false,
@@ -3396,12 +3400,33 @@ impl Reader {
             }
             return;
         }
+        // A `define (attribute, group, type)` names an attribute of the file's own for a group.
+        if &*name == "define" && matches!(self.stack.last(), Some(Frame::Library(_))) {
+            if let Stmt::Complex([a, g, _]) = stmt {
+                if let (Ok(a), Ok(g)) = (text(a), text(g)) {
+                    self.defines.push((a, g));
+                }
+            }
+        }
         let Some(top) = self.stack.last_mut() else {
             self.top_level(span);
             return;
         };
         let ctx = top.context();
         match constructs::find(ctx, &name).map(|c| c.support) {
+            None if self
+                .defines
+                .iter()
+                .any(|(a, g)| a == &*name && g == ctx) =>
+            {
+                self.tally.ignored(
+                    LIB0005,
+                    ctx,
+                    &name,
+                    at,
+                    "user-defined attribute lost",
+                );
+            }
             None => self.tally.unknown(LIB0006, ctx, &name, at),
             Some(Support::Ignored | Support::Warned) => {
                 let note = constructs::find(ctx, &name).map_or("", |c| c.note);
@@ -3940,6 +3965,28 @@ library (tiny) {
         assert!(lib.cells[0].has_statetable);
         assert!(d.iter().all(|d| d.code() == LIB0005), "{d:?}");
         assert_eq!(d.len(), 3);
+    }
+
+    #[test]
+    fn user_defined_attribute_is_ignored_with_a_note() {
+        let src = "library (l) { delay_model : table_lookup; define (flag, pin, string); \
+            cell (c) { pin (a) { flag : true; other : 1; } } }";
+        let (_, d) = read(src.as_bytes(), "t.lib").unwrap();
+        let ignored: Vec<_> = d
+            .iter()
+            .filter(|d| d.message.contains("`flag`"))
+            .collect();
+        assert_eq!(ignored.len(), 1, "{d:?}");
+        assert_eq!(ignored[0].code(), LIB0005);
+        assert!(ignored[0].message.contains("user-defined attribute lost"), "{ignored:?}");
+        // An attribute that is not defined, or defined for another group, stays unknown.
+        let unknown: Vec<_> = d.iter().filter(|d| d.code() == LIB0006).collect();
+        assert_eq!(unknown.len(), 1, "{d:?}");
+        assert!(unknown[0].message.contains("`other`"), "{unknown:?}");
+        let src = "library (l) { delay_model : table_lookup; define (flag, cell, string); \
+            cell (c) { pin (a) { flag : true; } } }";
+        let (_, d) = read(src.as_bytes(), "t.lib").unwrap();
+        assert!(d.iter().any(|d| d.code() == LIB0006 && d.message.contains("`flag`")), "{d:?}");
     }
 
     #[test]
