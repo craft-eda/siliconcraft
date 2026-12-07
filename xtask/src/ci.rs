@@ -15,19 +15,23 @@ use crate::affected::{self, Selection};
 use crate::citimes::{self, Kind};
 use crate::{
     cache, cmd, conflict, examples, layers, lints, ratchet, stack, testcache, trailers, vendor,
-    workspace_root,
+    workflows, workspace_root,
 };
 
 /// The fixed seed of property tests in CI.
 const PROPTEST_SEED: &str = "20261025";
 
 /// What `cargo xtask ci` checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// Everything, the native workstation included.
     Full,
     /// The crates a change touches and their direct dependents (tested), the rest of their
     /// dependents (checked) and the cheap checks.
     Affected { base: Option<String> },
+    /// Only the steps that build no workspace crate (`Step::light`): the pull request check on a
+    /// hosted runner.
+    Light,
 }
 
 /// Which crates the cargo steps cover.
@@ -91,7 +95,8 @@ fn repo_text_checks(root: &Path) -> Result<()> {
     conflict::check(root)?;
     crate::datasources::ci_check(root)?;
     trailers::check(root)?;
-    vendor::check(root)
+    vendor::check(root)?;
+    workflows::check(root)
 }
 
 /// The selection of this run, with the reasons printed.
@@ -99,6 +104,7 @@ fn selection(root: &Path, mode: &Mode) -> Result<Selection> {
     let ws = affected::load(root)?;
     let why = match mode {
         Mode::Full => return Ok(report(affected::full_selection(&ws, vec!["--full".into()]))),
+        Mode::Light => unreachable!("a light run selects no crate"),
         Mode::Affected { base } => {
             if let Some(b) = affected::resolve_base(base.as_deref()) {
                 let changed = affected::changed_files(&b)?;
@@ -146,62 +152,236 @@ pub fn run(mode: &Mode, test_cache: bool) -> Result<()> {
     r
 }
 
+/// The steps of a run, in order. The one list: `--light` runs the ones for which `light` is true.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Taplo,
+    Rustfmt,
+    Clippy,
+    Variants,
+    Rustdoc,
+    Machete,
+    Tests,
+    Deny,
+    Isolated,
+    Layers,
+    Ratchet,
+    Coverage,
+    Lints,
+    RepoText,
+    Guide,
+    Help,
+    ViewBench,
+    DocsBuild,
+}
+
+impl Step {
+    const ALL: [Self; 18] = [
+        Self::Taplo,
+        Self::Rustfmt,
+        Self::Clippy,
+        Self::Variants,
+        Self::Rustdoc,
+        Self::Machete,
+        Self::Tests,
+        Self::Deny,
+        Self::Isolated,
+        Self::Layers,
+        Self::Ratchet,
+        Self::Coverage,
+        Self::Lints,
+        Self::RepoText,
+        Self::Guide,
+        Self::Help,
+        Self::ViewBench,
+        Self::DocsBuild,
+    ];
+
+    /// Whether `--light` runs the step.
+    fn light(self) -> bool {
+        !self.builds_workspace()
+    }
+
+    /// Whether the step builds or runs a workspace crate (an `sc-*` crate, the stack, the
+    /// third-party fork or the docs site).
+    fn builds_workspace(self) -> bool {
+        matches!(
+            self,
+            Self::Clippy
+                | Self::Variants
+                | Self::Rustdoc
+                | Self::Tests
+                | Self::Isolated
+                | Self::Coverage
+                | Self::Guide
+                | Self::Help
+                | Self::ViewBench
+                | Self::DocsBuild
+        )
+    }
+}
+
+/// The steps that `--light` runs, in order.
+fn light_steps() -> Vec<Step> {
+    Step::ALL.into_iter().filter(|s| s.light()).collect()
+}
+
 fn run_steps(mode: &Mode, test_cache: bool) -> Result<()> {
     let root = workspace_root();
     std::env::set_current_dir(&root)?;
     crate::claim::claim_own(&root)?;
-    let sel = selection(&root, mode)?;
+    let light = matches!(mode, Mode::Light);
+    let sel = if light {
+        eprintln!("ci: light run, the steps that build no workspace crate");
+        Selection::default()
+    } else {
+        selection(&root, mode)?
+    };
     let scope = Scope::of(&sel);
     let listed: Vec<String> = sel.crates.iter().cloned().collect();
-    citimes::set_selection(if sel.is_full() { "full" } else { "affected" }, &listed);
-    cmd::run("taplo", &["fmt", "--check"])?;
-    cmd::run("cargo", &["fmt", "--all", "--check"])?;
-    cargo_checks(&root, &sel, &scope, test_cache)?;
-    dependency_policy()?;
-    isolated_tests(&root)?;
-    citimes::step("layers", Kind::Other, || layers::check(&root))?;
-    citimes::step("ratchet", Kind::Other, || ratchet::check(&root))?;
-    if sel.is_full() || sel.crates.contains("xtask-stack") {
-        stack::run("coverage", &[])?;
+    citimes::set_selection(
+        if light {
+            "light"
+        } else if sel.is_full() {
+            "full"
+        } else {
+            "affected"
+        },
+        &listed,
+    );
+    let steps = if light {
+        light_steps()
     } else {
-        skip("parser coverage", "xtask-stack is not affected");
+        Step::ALL.to_vec()
+    };
+    for step in steps {
+        run_step(step, &root, mode, &sel, &scope, test_cache)?;
     }
-    citimes::step("lints", Kind::Other, || {
-        lints::check(&root)?;
-        lints::manifest_dir(&root)
-    })?;
-    citimes::step("repository text checks", Kind::Other, || {
-        repo_text_checks(&root)
-    })?;
-    if sel.guide {
-        citimes::step("guide examples", Kind::Other, || {
-            examples::run(&root, false, None)
-        })?;
-    } else {
-        skip(
-            "guide examples",
-            "no change in the guide pages or the sc-cli closure",
-        );
+    if light { Ok(()) } else { cache::stats() }
+}
+
+fn run_step(
+    step: Step,
+    root: &Path,
+    mode: &Mode,
+    sel: &Selection,
+    scope: &Scope,
+    cache: bool,
+) -> Result<()> {
+    let icd = std::env::var("SC_LVP_ICD").ok();
+    let seed = test_env(icd.as_deref());
+    match step {
+        Step::Taplo => cmd::run("taplo", &["fmt", "--check"]),
+        Step::Rustfmt => cmd::run("cargo", &["fmt", "--all", "--check"]),
+        Step::Clippy => {
+            if scope.is_empty() {
+                skip("clippy, rustdoc and tests", "no crate is affected");
+                return Ok(());
+            }
+            cargo_scoped(
+                &["clippy"],
+                scope,
+                &[
+                    "--all-targets",
+                    "--all-features",
+                    "--locked",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
+                &[],
+            )
+        }
+        Step::Variants => feature_variants(root, sel, &seed, cache),
+        Step::Rustdoc => {
+            if scope.is_empty() {
+                return Ok(());
+            }
+            cargo_scoped(
+                &["doc"],
+                scope,
+                &["--no-deps", "--document-private-items", "--locked"],
+                &[("RUSTDOCFLAGS", "-D warnings")],
+            )
+        }
+        Step::Machete => cmd::run("cargo-machete", &[]),
+        Step::Tests => {
+            let tested = Scope::tested(sel);
+            if tested.is_empty() {
+                return Ok(());
+            }
+            testcache::nextest(root, &tested.args(), &[], &seed, cache, test_profile(sel))
+        }
+        Step::Deny => dependency_policy(),
+        Step::Isolated => isolated_tests(root),
+        Step::Layers => citimes::step("layers", Kind::Other, || layers::check(root)),
+        Step::Ratchet => citimes::step("ratchet", Kind::Other, || ratchet::check(root)),
+        Step::Lints => citimes::step("lints", Kind::Other, || {
+            lints::check(root)?;
+            lints::manifest_dir(root)
+        }),
+        Step::RepoText => citimes::step("repository text checks", Kind::Other, || {
+            repo_text_checks(root)
+        }),
+        Step::Coverage | Step::Guide | Step::Help | Step::ViewBench | Step::DocsBuild => {
+            selected_step(step, root, mode, sel)
+        }
     }
-    if sel.help {
-        help_examples()?;
-    } else {
-        skip("help examples", "the sc-cli closure is not affected");
+}
+
+/// The steps that run only when the selection asks for them.
+fn selected_step(step: Step, root: &Path, mode: &Mode, sel: &Selection) -> Result<()> {
+    match step {
+        Step::Coverage => {
+            if sel.is_full() || sel.crates.contains("xtask-stack") {
+                stack::run("coverage", &[])
+            } else {
+                skip("parser coverage", "xtask-stack is not affected");
+                Ok(())
+            }
+        }
+        Step::Guide => {
+            if sel.guide {
+                citimes::step("guide examples", Kind::Other, || {
+                    examples::run(root, false, None)
+                })
+            } else {
+                skip(
+                    "guide examples",
+                    "no change in the guide pages or the sc-cli closure",
+                );
+                Ok(())
+            }
+        }
+        Step::Help => {
+            if sel.help {
+                help_examples()
+            } else {
+                skip("help examples", "the sc-cli closure is not affected");
+                Ok(())
+            }
+        }
+        Step::ViewBench => {
+            if view_bench_runs(mode, sel) {
+                view_bench()
+            } else {
+                skip(
+                    "view bench",
+                    "no --full and no change in sc-tiles or sc-server; the nightly run covers it",
+                );
+                Ok(())
+            }
+        }
+        Step::DocsBuild => {
+            if sel.docs {
+                stack::run("docs", &["build"])
+            } else {
+                skip("docs build", "no change in docs/ or the sc-cli closure");
+                Ok(())
+            }
+        }
+        _ => unreachable!("{step:?} is not a selected step"),
     }
-    if view_bench_runs(mode, &sel) {
-        view_bench()?;
-    } else {
-        skip(
-            "view bench",
-            "no --full and no change in sc-tiles or sc-server; the nightly run covers it",
-        );
-    }
-    if sel.docs {
-        stack::run("docs", &["build"])?;
-    } else {
-        skip("docs build", "no change in docs/ or the sc-cli closure");
-    }
-    cache::stats()
 }
 
 /// The help examples need the slang worker and the equivalence tools, which only the `synth` shell
@@ -274,44 +454,6 @@ fn test_env(icd: Option<&str>) -> Vec<(&str, &str)> {
 /// keeps `default`.
 fn test_profile(sel: &Selection) -> &'static str {
     if sel.is_full() { "nightly" } else { "default" }
-}
-
-/// The cargo steps: lint, build checks, rustdoc, unused dependencies and tests.
-fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Result<()> {
-    let icd = std::env::var("SC_LVP_ICD").ok();
-    let seed = test_env(icd.as_deref());
-    if scope.is_empty() {
-        skip("clippy, rustdoc and tests", "no crate is affected");
-    } else {
-        cargo_scoped(
-            &["clippy"],
-            scope,
-            &[
-                "--all-targets",
-                "--all-features",
-                "--locked",
-                "--",
-                "-D",
-                "warnings",
-            ],
-            &[],
-        )?;
-    }
-    feature_variants(root, sel, &seed, cache)?;
-    if !scope.is_empty() {
-        cargo_scoped(
-            &["doc"],
-            scope,
-            &["--no-deps", "--document-private-items", "--locked"],
-            &[("RUSTDOCFLAGS", "-D warnings")],
-        )?;
-    }
-    cmd::run("cargo-machete", &[])?;
-    let tested = Scope::tested(sel);
-    if !tested.is_empty() {
-        testcache::nextest(root, &tested.args(), &[], &seed, cache, test_profile(sel))?;
-    }
-    Ok(())
 }
 
 /// The feature sets of a crate beyond the default one, each a separate cargo feature selection.
@@ -483,6 +625,35 @@ mod tests {
                 && l.contains("features = [")
                 && l.contains("\"mutation-controls\"")),
             "the self dev-dependency that turns on mutation-controls is missing"
+        );
+    }
+
+    /// The light list is the full list minus the steps that build a workspace crate. The
+    /// expected lists are written out, so moving a step across fails here.
+    #[test]
+    fn the_light_steps_are_a_subset_that_builds_no_workspace_crate() {
+        use Step::*;
+        assert_eq!(
+            light_steps(),
+            [
+                Taplo, Rustfmt, Machete, Deny, Layers, Ratchet, Lints, RepoText
+            ]
+        );
+        for s in light_steps() {
+            assert!(
+                Step::ALL.contains(&s),
+                "{s:?} is not a step of the full run"
+            );
+        }
+        for s in [
+            Clippy, Variants, Rustdoc, Tests, Isolated, Coverage, Guide, Help, ViewBench, DocsBuild,
+        ] {
+            assert!(!s.light(), "{s:?} builds workspace crates");
+            assert!(s.builds_workspace(), "{s:?}");
+        }
+        assert_eq!(
+            Step::ALL.len(),
+            light_steps().len() + Step::ALL.iter().filter(|s| s.builds_workspace()).count()
         );
     }
 

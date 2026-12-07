@@ -34,6 +34,7 @@ mod targetsize;
 mod testcache;
 mod trailers;
 mod vendor;
+mod workflows;
 mod worktree;
 
 /// The pinned version and checksum of the Actions runner (for the startup script of the VM).
@@ -77,16 +78,20 @@ pub enum Command {
     /// the crates a change touches and their dependents (`--affected`).
     Ci {
         /// Select by the changed files (the default).
-        #[arg(long, conflicts_with = "full")]
+        #[arg(long, conflicts_with_all = ["full", "light"])]
         affected: bool,
         /// Run every check on the whole workspace, the native workstation included.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "light")]
         full: bool,
+        /// Run only the steps that build no workspace crate (formatting, dependency policy,
+        /// layers, ratchets, lint table, repository text checks): the pull request check.
+        #[arg(long)]
+        light: bool,
         /// The base of the change: the merge base with this ref (default `origin/main`).
-        #[arg(long, conflicts_with = "full")]
+        #[arg(long, conflicts_with_all = ["full", "light"])]
         base: Option<String>,
         /// Run every test binary, also the ones whose content already passed.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "light")]
         no_test_cache: bool,
     },
     /// Print where the time of the recorded `ci` runs went: per run and per step (wall and CPU
@@ -327,11 +332,14 @@ fn run_command(cli: Cli) -> Result<()> {
         Command::Brand(f) => stack::forward("brand", &f.args),
         Command::Ci {
             full,
+            light,
             base,
             no_test_cache,
             ..
         } => ci::run(
-            &if full {
+            &if light {
+                ci::Mode::Light
+            } else if full {
                 ci::Mode::Full
             } else {
                 ci::Mode::Affected { base }

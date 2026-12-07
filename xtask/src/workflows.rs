@@ -1,0 +1,105 @@
+//! Workflow check: no workflow under `.github/workflows/` may use the trigger
+//! `pull_request_target`. It runs in the context of the base repository, with its secrets and a
+//! writable token, for a pull request that may come from a fork; the pull request check uses
+//! `pull_request` (no secrets, read-only token).
+//!
+//! The scan is on text: a line, without its `#` comment, that holds the word
+//! `pull_request_target` is a hit, whether it is a key, a list item or a flow list entry. A
+//! mention in a script or a string is a hit too; write it another way.
+
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+
+/// The forbidden trigger.
+const TRIGGER: &str = "pull_request_target";
+
+/// The 1-based lines of `text` that name the trigger, outside comments.
+fn find(text: &str) -> Vec<usize> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| {
+            let code = line.split('#').next().unwrap_or_default();
+            code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|w| w == TRIGGER)
+        })
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+pub fn check(root: &Path) -> Result<()> {
+    let dir = root.join(".github/workflows");
+    let mut files = Vec::new();
+    for entry in
+        std::fs::read_dir(&dir).with_context(|| format!("cannot read {}", dir.display()))?
+    {
+        let path = entry?.path();
+        if matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("yml" | "yaml")
+        ) {
+            files.push(path);
+        }
+    }
+    files.sort();
+    let mut hits = 0;
+    for path in &files {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        for line in find(&text) {
+            eprintln!("workflows: {}:{line}: uses {TRIGGER}", path.display());
+            hits += 1;
+        }
+    }
+    if hits > 0 {
+        bail!("{hits} use(s) of {TRIGGER} in the workflows");
+    }
+    eprintln!("workflows: ok ({} files checked)", files.len());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_trigger_in_every_yaml_form() {
+        assert_eq!(
+            find("on:\n  pull_request_target:\n    types: [opened]\n"),
+            [2]
+        );
+        assert_eq!(find("on: pull_request_target\n"), [1]);
+        assert_eq!(find("on: [push, pull_request_target]\n"), [1]);
+        assert_eq!(find("on:\n  - push\n  - pull_request_target # why\n"), [3]);
+    }
+
+    #[test]
+    fn leaves_the_plain_trigger_and_comments_alone() {
+        assert_eq!(
+            find("on:\n  pull_request:\n    types: [opened]\n"),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            find("# no pull_request_target here\non: push\n"),
+            Vec::<usize>::new()
+        );
+        assert_eq!(find("on: pull_request_target_x\n"), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn check_fails_on_a_workflow_with_the_trigger() {
+        let dir = tempfile::tempdir().unwrap();
+        let wf = dir.path().join(".github/workflows");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(wf.join("a.yml"), "on: pull_request\n").unwrap();
+        check(dir.path()).unwrap();
+        std::fs::write(wf.join("b.yaml"), "on:\n  pull_request_target:\n").unwrap();
+        let err = check(dir.path()).unwrap_err().to_string();
+        assert!(err.contains("1 use(s) of pull_request_target"), "{err}");
+    }
+
+    #[test]
+    fn the_repository_workflows_pass() {
+        check(&crate::workspace_root()).unwrap();
+    }
+}
