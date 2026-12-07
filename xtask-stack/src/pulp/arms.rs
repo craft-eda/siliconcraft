@@ -102,6 +102,19 @@ pub(crate) struct Point {
     pub drv: [u64; 3],
     pub cpu_s: f64,
     pub wall_s: f64,
+    /// The setup WNS and TNS in ps that the tool ended its setup repair with
+    /// (`outputs.timing_legal.end`): a guide next to the judged figures, never decided on. None
+    /// when the row has no such step.
+    pub tool_end: Option<(f64, f64)>,
+}
+
+/// The tool-end setup WNS and TNS of a row (`outputs.timing_legal.end`).
+fn tool_end(row: &Row) -> Option<(f64, f64)> {
+    let end = row.outputs.get("timing_legal")?.get("end")?;
+    Some((
+        end.get("setup_wns_ps")?.as_f64()?,
+        end.get("setup_tns_ps")?.as_f64()?,
+    ))
 }
 
 /// The figures of one arm by design and target, or why a row has none.
@@ -165,6 +178,7 @@ impl Point {
             ],
             cpu_s,
             wall_s,
+            tool_end: tool_end(row),
         })
     }
 
@@ -430,12 +444,18 @@ pub(crate) fn compare(
     (lines, missing, refused)
 }
 
+/// The tool-end WNS and TNS of a point as `wns/tns`, `-` when the row has none.
+fn tool_end_text(p: &Point) -> String {
+    p.tool_end
+        .map_or_else(|| "-".to_owned(), |(w, t)| format!("{w:.1}/{t:.0}"))
+}
+
 /// The table: one row per design and target, each figure as `base>candidate`.
 pub(crate) fn table(lines: &[Line], v: &Verdict, with_null: bool) -> String {
     let mut s = String::new();
     let _ = writeln!(
         s,
-        "{:<28} {:>13} {:>15} {:>9} {:>13} {:>15} {:>13} {:>9} {:>13} {:>5} {:>13} {:>13}",
+        "{:<28} {:>13} {:>15} {:>9} {:>13} {:>15} {:>13} {:>17} {:>9} {:>13} {:>5} {:>13} {:>13}",
         "design at target",
         "wns %T",
         "tns ps",
@@ -443,6 +463,7 @@ pub(crate) fn table(lines: &[Line], v: &Verdict, with_null: bool) -> String {
         "power mW",
         "area um2",
         "slew/cap/fan",
+        "tool wns/tns ps",
         "cpu s",
         "wall s",
         "by",
@@ -454,7 +475,7 @@ pub(crate) fn table(lines: &[Line], v: &Verdict, with_null: bool) -> String {
         let pair = |x: String, y: String| format!("{x}>{y}");
         let _ = writeln!(
             s,
-            "{:<28} {:>13} {:>15} {:>9} {:>13} {:>15} {:>13} {:>9} {:>13} {:>5} {:>13} {:>13}",
+            "{:<28} {:>13} {:>15} {:>9} {:>13} {:>15} {:>13} {:>17} {:>9} {:>13} {:>5} {:>13} {:>13}",
             l.design,
             pair(
                 format!("{:.2}", b.wns_norm() * 100.0),
@@ -471,6 +492,7 @@ pub(crate) fn table(lines: &[Line], v: &Verdict, with_null: bool) -> String {
                 "{}/{}/{}>{}/{}/{}",
                 b.drv[0], b.drv[1], b.drv[2], c.drv[0], c.drv[1], c.drv[2]
             ),
+            pair(tool_end_text(b), tool_end_text(c)),
             pair(format!("{:.0}", b.cpu_s), format!("{:.0}", c.cpu_s)),
             pair(format!("{:.0}", b.wall_s), format!("{:.0}", c.wall_s)),
             l.metric.name(),
@@ -555,6 +577,7 @@ mod tests {
             drv: [0, 0, 0],
             cpu_s: 1.0,
             wall_s: 1.0,
+            tool_end: None,
         }
     }
 
@@ -793,7 +816,23 @@ mod tests {
         let t = table(&[l], &v, false);
         assert!(t.contains("d at 10000 ps"), "{t}");
         assert!(t.contains("-1.00>-0.70"), "{t}");
+        assert!(t.contains("tool wns/tns ps"), "{t}");
         assert!(t.contains("verdict: accept"), "{t}");
         assert!(t.contains("no null arm"), "{t}");
+    }
+
+    #[test]
+    fn the_table_shows_the_tool_end_figures_of_both_arms() {
+        let mut base = pt(-100.0, 1.0, 1000.0);
+        let mut cand = pt(-70.0, 1.0, 1000.0);
+        base.tool_end = Some((12.5, 0.0));
+        cand.tool_end = Some((-3.25, -40.0));
+        let l = line(base, cand, FLOORS);
+        let v = verdict(std::slice::from_ref(&l), &[]);
+        let t = table(&[l], &v, false);
+        assert!(
+            t.contains("12.5/0>-3.2/-40") || t.contains("12.5/0>-3.3/-40"),
+            "{t}"
+        );
     }
 }
