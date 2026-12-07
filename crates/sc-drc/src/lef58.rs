@@ -935,13 +935,15 @@ impl Engine {
             .cut_tables_hit(l, a, b, same, || self.same_metal(l, a, b))
     }
 
-    /// `LEF58_ENCLOSURE` of a cut: the rules of the widest metal of its owner that holds the cut,
-    /// met by any metal of its owner that holds it.
+    /// `LEF58_ENCLOSURE` of a cut: the rules of the widest metal that holds the cut and that it
+    /// is part of (its owner's, or `net`, the net of an obstruction cut, `Engine::cut_net`), met
+    /// by any such metal.
     pub(crate) fn cut_enclosure(
         &self,
         layer: u16,
         c: Rect,
         owner: Owner,
+        net: Option<Owner>,
         out: &mut Vec<Violation>,
     ) {
         let l = layer as usize;
@@ -971,7 +973,8 @@ impl Engine {
                 .maxrects(nb, c)
                 .into_iter()
                 .filter(|(p, _, m)| {
-                    self.polys[*p as usize].owner == owner
+                    let o = self.polys[*p as usize].owner;
+                    (o == owner || Some(o) == net)
                         && m.rect.lo.x <= c.lo.x
                         && m.rect.lo.y <= c.lo.y
                         && m.rect.hi.x >= c.hi.x

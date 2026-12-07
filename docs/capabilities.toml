@@ -1637,7 +1637,7 @@ need = "Spacing, width, via, cut rules"
 reference = "drt (internal DRC engine)"
 status = "in-progress"
 issues = [82, 35]
-note = "`route.check` checks shorts, width, spacing, end of line, cut, enclosure, area, step and the supported LEF58 rules, in full, by tiles or by region after edits."
+note = "`route.check` checks shorts, width, spacing, end of line, cut, enclosure, area, step and the supported LEF58 rules, in full, by tiles or by region after edits. A cut of a cell obstruction takes the net of the metal it lands on, so the rail cuts of cells are enclosed by their supply pin and equal cuts of one net are one."
 
 [[capability]]
 guide = "routing/antenna#antenna-check"

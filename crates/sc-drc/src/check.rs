@@ -19,7 +19,7 @@ use sc_core::geom::{Point, Rect};
 use crate::engine::{Engine, Poly};
 use crate::poly::{self, Dir, Edge, Piece};
 use crate::rules::Side;
-use crate::shape::Owner;
+use crate::shape::{Class, Owner};
 use crate::violation::{Measure, Rule, Violation};
 use sc_db::library::LayerKind;
 
@@ -101,6 +101,10 @@ pub(crate) fn clip(a: Rect, b: Rect) -> Option<Rect> {
             y: a.hi.y.min(b.hi.y),
         },
     })
+}
+
+fn is_obstruction(o: Owner) -> bool {
+    matches!(o, Owner::Obstruction(_))
 }
 
 pub(crate) fn pair(owners: (Owner, Owner)) -> [Option<Owner>; 2] {
@@ -313,6 +317,22 @@ impl Engine {
         found
     }
 
+    /// True when a wiring shape (regular or special, not a shape of a cell, an I/O pin or a
+    /// blockage) of `owner` overlaps `r`.
+    fn has_wiring(&self, layer: u16, owner: Owner, r: Rect) -> bool {
+        let mut found = false;
+        self.for_shapes(layer, r, |s| {
+            let s = self.shapes[s as usize];
+            if s.owner == owner && s.class != Class::Fixed && overlaps(s.rect, r) {
+                found = true;
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        found
+    }
+
     /// The reference checker's "has route": the part of `m` within its width of `marker` is
     /// not all fixed.
     fn has_route(&self, layer: u16, m: &Mr, marker: Rect) -> bool {
@@ -397,6 +417,12 @@ impl Engine {
                 return None;
             }
             if a.owner == b.owner {
+                // Non-sufficient metal is the reference checker's rule, which it applies to a
+                // neck with a routed shape only; a neck of the shapes of cells alone is the
+                // library's layout, whose width is the `WIDTH` rule.
+                if !self.has_wiring(layer, a.owner, marker) {
+                    return None;
+                }
                 return self.ns_metal(layer, a, b, marker).then_some(Violation {
                     layer,
                     rect: marker,
@@ -566,6 +592,33 @@ impl Engine {
         self.rect_only(p, out);
     }
 
+    /// The net a cut is electrically part of. A cut of a net, a pin, the floating supply or a
+    /// blockage is its owner's. An obstruction has no net (LEF `OBS` carries no connectivity),
+    /// so its cut is part of the metal it lands on: the one owner, other than an obstruction or
+    /// a blockage, whose metal overlaps it on the routing layer below or above. `None` when no
+    /// such metal, or the metal of more than one owner, overlaps it.
+    pub(crate) fn cut_net(&self, l: usize, cut: Rect, owner: Owner) -> Option<Owner> {
+        if !is_obstruction(owner) {
+            return Some(owner);
+        }
+        let (below, above) = self.tech.cut_neighbours(l);
+        let mut net = None;
+        for nb in [below, above].into_iter().flatten() {
+            let Ok(nbl) = u16::try_from(nb) else { continue };
+            for m in self.mrs(nbl, cut) {
+                if m.owner.is_blockage() || !overlaps(m.piece.rect, cut) {
+                    continue;
+                }
+                match net {
+                    None => net = Some(m.owner),
+                    Some(n) if n != m.owner => return None,
+                    Some(_) => {}
+                }
+            }
+        }
+        net
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "the pair rules and the enclosures in order"
@@ -589,10 +642,17 @@ impl Engine {
             if !owns(region, marker.lo) {
                 return;
             }
-            let same = a.owner == b.owner;
+            // One net: one owner, or an obstruction cut on the metal of the other's net.
+            let net = |m: &Mr| self.cut_net(l, m.piece.rect, m.owner).unwrap_or(m.owner);
+            let same = a.owner == b.owner
+                || ((is_obstruction(a.owner) || is_obstruction(b.owner)) && net(a) == net(b));
             if dx == 0 && dy == 0 {
-                // Two cuts of one owner that overlap or touch are a short too (equal cuts of
-                // one owner are one polygon), as in the reference checker.
+                // Equal cuts of one net are one cut, as equal cuts of one owner are one polygon.
+                // Two other cuts that overlap or touch are a short, also of one owner, as in the
+                // reference checker.
+                if same && ra == rb {
+                    return;
+                }
                 out.push(Violation {
                     layer,
                     rect: marker,
@@ -639,7 +699,8 @@ impl Engine {
         if !self.tech.layers[l].cut_enclosure.is_empty() {
             for c in cuts.iter().filter(|c| !c.piece.fixed) {
                 if owns(region, c.piece.rect.lo) {
-                    self.cut_enclosure(layer, c.piece.rect, c.owner, out);
+                    let net = self.cut_net(l, c.piece.rect, c.owner);
+                    self.cut_enclosure(layer, c.piece.rect, c.owner, net, out);
                 }
             }
         }
@@ -655,10 +716,12 @@ impl Engine {
                 if !owns(region, cut.lo) {
                     continue;
                 }
+                // The metal the cut is part of: its owner's, or the net of an obstruction cut.
+                let net = self.cut_net(l, cut, c.owner);
                 let metals: Vec<Mr> = self
                     .mrs(nbl, cut)
                     .into_iter()
-                    .filter(|m| m.owner == c.owner)
+                    .filter(|m| m.owner == c.owner || Some(m.owner) == net)
                     .collect();
                 let held = metals.iter().any(|m| {
                     let r = m.piece.rect;

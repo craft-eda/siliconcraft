@@ -1881,7 +1881,22 @@ warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717
 
 ## Rule check markers
 
-The violations of the rule check (`route.check`) are objects too: a marker is the reference `marker:<scope>/<n>`, the `n`-th violation of the check of a scope (`routed`, `wiring` or `all`), and `design.find` lists the markers of one check with `kind` `marker` and `under` set to `drc:<scope>`, in the order of the check (by layer, then rectangle, rule kind and owners). The filters `rule` (a short name of a rule kind, as `route.check` gives it, or a list), `layer`, `owner` (a `net:` or `inst:` reference) and `within` (a box in DBU: a marker is in when the centre of its rectangle is) apply to markers only; `count` counts them, and with `after` the markers after one. `design.object` of a marker gives its rectangle, the rule kind, the layer, what was measured with the value the rule requires (in DBU, DBU squared for an area) and the owners with their references. A session checks the design for each call; a served view checks it once, as the job `drc:<scope>` of the view. This flow reads a routed DEF and checks every shape of it (`scope` `all`, the pins and obstructions of the cells too):
+The violations of the rule check (`route.check`) are objects too: a marker is the reference `marker:<scope>/<n>`, the `n`-th violation of the check of a scope (`routed`, `wiring` or `all`), and `design.find` lists the markers of one check with `kind` `marker` and `under` set to `drc:<scope>`, in the order of the check (by layer, then rectangle, rule kind and owners). The filters `rule` (a short name of a rule kind, as `route.check` gives it, or a list), `layer`, `owner` (a `net:` or `inst:` reference) and `within` (a box in DBU: a marker is in when the centre of its rectangle is) apply to markers only; `count` counts them, and with `after` the markers after one. `design.object` of a marker gives its rectangle, the rule kind, the layer, what was measured with the value the rule requires (in DBU, DBU squared for an area) and the owners with their references. A session checks the design for each call; a served view checks it once, as the job `drc:<scope>` of the view. This flow reads a placement in which two inverters overlap and checks every shape of it (`scope` `all`, the pins and obstructions of the cells too):
+
+```def write title="out/overlap.def"
+VERSION 5.8 ;
+DIVIDERCHAR "/" ;
+BUSBITCHARS "[]" ;
+DESIGN top ;
+UNITS DISTANCE MICRONS 1000 ;
+DIEAREA ( 0 0 ) ( 5520 5440 ) ;
+ROW ROW_0 unithd 0 0 N DO 12 BY 1 STEP 460 0 ;
+COMPONENTS 2 ;
+    - u0 sky130_fd_sc_hd__inv_1 + PLACED ( 920 0 ) N ;
+    - u1 sky130_fd_sc_hd__inv_1 + PLACED ( 1380 0 ) N ;
+END COMPONENTS
+END DESIGN
+```
 
 ```toml write title="out/drc.toml"
 [[step]]
@@ -1892,7 +1907,7 @@ params = { corner = "tt", sclib = ["out/hd.sclib"] }
 [[step]]
 path = "place"
 command = "io.read_placed_def"
-params = { def = "bench/reference/routed-def/routed.def" }
+params = { def = "out/overlap.def" }
 
 [[step]]
 path = "check"
@@ -1907,7 +1922,7 @@ params = { kind = "marker", under = "drc:all", limit = 2, fields = ["rule", "tit
 [[step]]
 path = "shorts"
 command = "design.find"
-params = { kind = "marker", under = "drc:all", rule = "short", layer = "met1", count = true }
+params = { kind = "marker", under = "drc:all", rule = "short", layer = "li1", count = true }
 
 [[step]]
 path = "marker"
@@ -1924,36 +1939,34 @@ target/debug/siliconcraft run out/drc.toml --to check --print-output --run-dir o
 ```json out
 ✓ load
 ✓ place
-note[APP1444]: 66 supply pins of cells are not connected by the special nets of the file: VNB, VPB
-note[DEF0013]: a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias) (3 times)
-  --> bench/reference/routed-def/routed.def:36:7
-   |
-36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 ...
-   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note[DEF0013]: a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias) (3 times)
-  --> bench/reference/routed-def/routed.def:36:7
-   |
-36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 ...
-   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ✓ check
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[DRC0090]: 16 rule violations: 16 ns_metal
+note[DRC0090]: 8 rule violations: 5 short, 3 metal_spacing
 note: 12 more DRC0101 in the run record
 {
-  "shapes": 3201,
-  "polygons": 1245,
-  "windows": 8,
-  "violations": 16,
+  "shapes": 20,
+  "polygons": 8,
+  "windows": 1,
+  "violations": 8,
   "rules": [
     {
-      "code": "DRC0012",
-      "rule": "ns_metal",
-      "title": "NsMetal",
-      "count": 16,
+      "code": "DRC0001",
+      "rule": "short",
+      "title": "Short",
+      "count": 5,
       "layers": {
-        "li1": 16
+        "li1": 5
+      }
+    },
+    {
+      "code": "DRC0004",
+      "rule": "metal_spacing",
+      "title": "MetalSpacing",
+      "count": 3,
+      "layers": {
+        "li1": 3
       }
     }
   ],
@@ -1961,7 +1974,7 @@ note: 12 more DRC0101 in the run record
     {
       "layer": "li1",
       "kind": "routing",
-      "count": 16
+      "count": 8
     }
   ]
 }
@@ -1976,22 +1989,11 @@ target/debug/siliconcraft run out/drc.toml --to markers --print-output --run-dir
 ```json out
 ✓ load
 ✓ place
-note[APP1444]: 66 supply pins of cells are not connected by the special nets of the file: VNB, VPB
-note[DEF0013]: a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias) (3 times)
-  --> bench/reference/routed-def/routed.def:36:7
-   |
-36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 ...
-   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note[DEF0013]: a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias) (3 times)
-  --> bench/reference/routed-def/routed.def:36:7
-   |
-36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 ...
-   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ✓ check
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[DRC0090]: 16 rule violations: 16 ns_metal
+note[DRC0090]: 8 rule violations: 5 short, 3 metal_spacing
 note: 12 more DRC0101 in the run record
 ✓ markers
 {
@@ -2005,11 +2007,11 @@ note: 12 more DRC0101 in the run record
       "fields": [
         {
           "name": "rule",
-          "value": "ns_metal"
+          "value": "metal_spacing"
         },
         {
           "name": "title",
-          "value": "NsMetal"
+          "value": "MetalSpacing"
         },
         {
           "name": "layer",
@@ -2017,14 +2019,31 @@ note: 12 more DRC0101 in the run record
         },
         {
           "name": "rect",
-          "value": "9405 20535 9515 20615"
+          "value": "1570 1075 1700 1315"
+        },
+        {
+          "name": "measure",
+          "value": "spacing"
+        },
+        {
+          "name": "required",
+          "value": "170"
+        },
+        {
+          "name": "value",
+          "value": "130"
         }
       ],
       "owners": [
         {
-          "kind": "net",
-          "ref": "net:q1",
-          "name": "q1"
+          "kind": "instance",
+          "ref": "inst:u0",
+          "name": "u0"
+        },
+        {
+          "kind": "instance",
+          "ref": "inst:u1",
+          "name": "u1"
         }
       ]
     },
@@ -2037,11 +2056,11 @@ note: 12 more DRC0101 in the run record
       "fields": [
         {
           "name": "rule",
-          "value": "ns_metal"
+          "value": "short"
         },
         {
           "name": "title",
-          "value": "NsMetal"
+          "value": "Short"
         },
         {
           "name": "layer",
@@ -2049,14 +2068,19 @@ note: 12 more DRC0101 in the run record
         },
         {
           "name": "rect",
-          "value": "9405 31415 9515 31495"
+          "value": "1700 255 1930 885"
         }
       ],
       "owners": [
         {
-          "kind": "net",
-          "ref": "net:q2",
-          "name": "q2"
+          "kind": "supply",
+          "ref": null,
+          "name": "(unconnected ground pins)"
+        },
+        {
+          "kind": "instance",
+          "ref": "inst:u0",
+          "name": "u0"
         }
       ]
     }
@@ -2072,29 +2096,18 @@ target/debug/siliconcraft run out/drc.toml --to shorts --print-output --run-dir 
 ```json out
 ✓ load
 ✓ place
-note[APP1444]: 66 supply pins of cells are not connected by the special nets of the file: VNB, VPB
-note[DEF0013]: a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias) (3 times)
-  --> bench/reference/routed-def/routed.def:36:7
-   |
-36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 ...
-   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note[DEF0013]: a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias) (3 times)
-  --> bench/reference/routed-def/routed.def:36:7
-   |
-36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 ...
-   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ✓ check
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[DRC0090]: 16 rule violations: 16 ns_metal
+note[DRC0090]: 8 rule violations: 5 short, 3 metal_spacing
 note: 12 more DRC0101 in the run record
 ✓ markers
 ✓ shorts
 {
   "items": [],
   "next": null,
-  "count": 0
+  "count": 5
 }
 ```
 
@@ -2107,22 +2120,11 @@ target/debug/siliconcraft run out/drc.toml --to marker --print-output --run-dir 
 ```json out
 ✓ load
 ✓ place
-note[APP1444]: 66 supply pins of cells are not connected by the special nets of the file: VNB, VPB
-note[DEF0013]: a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias) (3 times)
-  --> bench/reference/routed-def/routed.def:36:7
-   |
-36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 ...
-   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note[DEF0013]: a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias) (3 times)
-  --> bench/reference/routed-def/routed.def:36:7
-   |
-36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 ...
-   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ✓ check
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[DRC0090]: 16 rule violations: 16 ns_metal
+note[DRC0090]: 8 rule violations: 5 short, 3 metal_spacing
 note: 12 more DRC0101 in the run record
 ✓ markers
 ✓ shorts
@@ -2134,23 +2136,23 @@ note: 12 more DRC0101 in the run record
   "ref": "marker:all/0",
   "has_children": false,
   "rect": [
-    9405,
-    20535,
-    9515,
-    20615
+    1570,
+    1075,
+    1700,
+    1315
   ],
   "fields": [
     {
       "name": "rule",
-      "value": "ns_metal"
+      "value": "metal_spacing"
     },
     {
       "name": "title",
-      "value": "NsMetal"
+      "value": "MetalSpacing"
     },
     {
       "name": "code",
-      "value": "DRC0012"
+      "value": "DRC0004"
     },
     {
       "name": "layer",
@@ -2158,14 +2160,31 @@ note: 12 more DRC0101 in the run record
     },
     {
       "name": "rect",
-      "value": "9405 20535 9515 20615"
+      "value": "1570 1075 1700 1315"
+    },
+    {
+      "name": "measure",
+      "value": "spacing"
+    },
+    {
+      "name": "required",
+      "value": "170"
+    },
+    {
+      "name": "value",
+      "value": "130"
     }
   ],
   "owners": [
     {
-      "kind": "net",
-      "ref": "net:q1",
-      "name": "q1"
+      "kind": "instance",
+      "ref": "inst:u0",
+      "name": "u0"
+    },
+    {
+      "kind": "instance",
+      "ref": "inst:u1",
+      "name": "u1"
     }
   ]
 }
