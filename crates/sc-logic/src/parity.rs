@@ -331,7 +331,7 @@ pub fn check(
 /// Commands with a generic port: `&dc2` (`&get -n; &dc2; &put`; `&dc2 -l` without the level rule),
 /// the steps of its script, labelled `Dar_ManRewrite [-z]`, `Dar_ManRefactor [-z]` and
 /// `Dar_ManBalance` (each as `Dar_ManCompress2` runs it, with the level rule; these are labels of
-/// the steps, not ABC commands), `balance`, `fraig`, `par_fraig`, `functional_reduction`,
+/// the steps, not ABC commands), `balance`, `mt_balance` (mockturtle `balancing`), `fraig`, `par_fraig`, `functional_reduction`,
 /// `rewrite`, `rewrite -z`, `refactor`, `refactor -z` and
 /// `resub [-K <k>] [-N <n>] [-z]` (defaults `-K 8 -N 1`).
 ///
@@ -396,7 +396,10 @@ pub fn via_session_ir(
 /// # Errors
 /// An unknown command or options outside the ranges of the command.
 #[cfg(any(test, feature = "testing"))]
-pub fn run_in_session<S: crate::storage::Storage>(net: &mut S, cmd: &str) -> Result<(), NetError> {
+pub fn run_in_session<S: crate::storage::Storage + Sync>(
+    net: &mut S,
+    cmd: &str,
+) -> Result<(), NetError> {
     use crate::dar::{DarStep, Dc2Params, dar_step_in, dc2_in};
 
     match cmd {
@@ -413,6 +416,10 @@ pub fn run_in_session<S: crate::storage::Storage>(net: &mut S, cmd: &str) -> Res
         "Dar_ManRefactor" => dar_step_in(net, DarStep::Refactor, true, false),
         "Dar_ManRefactor -z" => dar_step_in(net, DarStep::Refactor, true, true),
         "Dar_ManBalance" => dar_step_in(net, DarStep::Balance, true, false),
+        "mt_balance" => {
+            crate::mt_balance::mt_balance_in(net, crate::mt_balance::MtBalanceParams::default())
+                .map_err(|d| NetError(format!("{d:?}")))?;
+        }
         _ => crate::recipe::command_in(net, cmd)?,
     }
     Ok(())

@@ -41,6 +41,7 @@ use sc_core::id::DpRegionId;
 use sc_kernel::{Env, Job};
 use sc_logic::dar::{Dc2Params, dc2_in};
 use sc_logic::frozen::{ACTIVE_EDIT, ACTIVE_SWEEP, EDIT, SWEEP};
+use sc_logic::mt_balance::{MtBalanceParams, mt_balance_in};
 use sc_logic::recipe::{RECIPE_A_COMMANDS, ScriptError, command_in, fraig_script_in};
 use sc_logic::refactor::RefactorParams;
 use sc_logic::resub::ResubParams;
@@ -198,16 +199,22 @@ pub enum StepFault {
     SkipReprice,
     /// The host applies the decisions of a wave in the order they finish.
     CompletionOrder,
+    /// `balance` keeps the candidate with the later arrival time.
+    BalanceKeepsWorse,
+    /// `balance` stores the results of the nodes of a level in the order the tasks may finish.
+    BalanceResultsUnordered,
 }
 
 impl StepFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [StepFault; 5] = [
+    pub const ALL: [StepFault; 7] = [
         StepFault::PairById,
         StepFault::SkipLeafAlive,
         StepFault::SkipDivisorAlive,
         StepFault::SkipReprice,
         StepFault::CompletionOrder,
+        StepFault::BalanceKeepsWorse,
+        StepFault::BalanceResultsUnordered,
     ];
 
     /// The name of the fault as the `MUTATE:` line of a case writes it after `logic_command.`.
@@ -219,6 +226,8 @@ impl StepFault {
             StepFault::SkipDivisorAlive => "skip_divisor_alive",
             StepFault::SkipReprice => "skip_reprice",
             StepFault::CompletionOrder => "completion_order",
+            StepFault::BalanceKeepsWorse => "balance_keeps_worse",
+            StepFault::BalanceResultsUnordered => "balance_results_unordered",
         }
     }
 
@@ -291,6 +300,20 @@ impl From<StepFault> for StepFaults {
             },
             StepFault::CompletionOrder => StepFaults {
                 completion_order: true,
+                ..StepFaults::default()
+            },
+            StepFault::BalanceKeepsWorse => StepFaults {
+                session: Faults {
+                    mt_balance_keeps_worse: true,
+                    ..Faults::default()
+                },
+                ..StepFaults::default()
+            },
+            StepFault::BalanceResultsUnordered => StepFaults {
+                session: Faults {
+                    mt_balance_results_unordered: true,
+                    ..Faults::default()
+                },
                 ..StepFaults::default()
             },
         }
@@ -600,7 +623,7 @@ impl LogicCommand {
 
     /// Runs the command on the session `net` of module `module`. The error of a cancelled job
     /// or an exhausted budget is returned as it is; any other error is `SYN0925`.
-    fn run_command<S: Storage>(
+    fn run_command<S: Storage + Sync>(
         &self,
         net: &mut S,
         module: &str,
@@ -618,6 +641,14 @@ impl LogicCommand {
             )
         };
         match self.command {
+            ScriptCommand::Balance => {
+                #[cfg(feature = "testing")]
+                if self.serial {
+                    // the reference of the tests: `Abc_NtkBalance`, serial
+                    return command_in(net, text).map_err(|e| failed(&e));
+                }
+                mt_balance_in(net, MtBalanceParams::default()).map(|_| ())
+            }
             ScriptCommand::Fraig { conflicts } => {
                 fraig_script_in(net, conflicts, job).map_err(|e| match e {
                     ScriptError::Sweep(SweepError::Job(d)) => d,

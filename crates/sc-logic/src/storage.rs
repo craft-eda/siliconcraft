@@ -172,6 +172,12 @@ pub struct Faults {
     /// [`crate::AigPackage::aig_replace`] merges a node of another region tag into the node it
     /// replaces, so the content, and the role it holds, move into the region of the old node.
     pub merge_across_tags: bool,
+    /// [`crate::mt_balance`] keeps the candidate with the later arrival time (and the larger size
+    /// on a tie) instead of the earlier.
+    pub mt_balance_keeps_worse: bool,
+    /// [`crate::mt_balance`] writes the results of the nodes of one level in reverse order (the
+    /// worst order in which parallel tasks can finish), so a result is stored under another node.
+    pub mt_balance_results_unordered: bool,
     /// The open merges the ties and duplicates through the cascade of `replace`, one at a time,
     /// not by the folding pass (`BitNet::open`): the reference of the tests.
     pub open_by_cascade: bool,

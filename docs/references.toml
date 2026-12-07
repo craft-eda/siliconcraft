@@ -3703,7 +3703,7 @@ title = "The EPFL Logic Synthesis Libraries"
 venue = "arXiv:1805.05121"
 year = 2018
 url = "https://github.com/lsils/mockturtle"
-note = "Files named in the code: include/mockturtle/networks/xag.hpp, algorithms/cleanup.hpp, at commit a3f817de4005ee6ae12b4dd1ffcf4a4f910691d7; kitty at lib/kitty/kitty/ of the same tree. Used by the structural hashing: create_and, create_xor, substitute_node, replace_in_node and take_out_node (networks/xag.hpp), cleanup_dangling (algorithms/cleanup.hpp)."
+note = "Files named in the code: include/mockturtle/networks/xag.hpp, algorithms/cleanup.hpp, at commit a3f817de4005ee6ae12b4dd1ffcf4a4f910691d7; kitty at lib/kitty/kitty/ of the same tree. Used by the structural hashing: create_and, create_xor, substitute_node, replace_in_node and take_out_node (networks/xag.hpp), cleanup_dangling (algorithms/cleanup.hpp). Used by the balancing of the Bit IR: balancing (algorithms/balancing.hpp), sop_rebalancing and arrival_time_queue (algorithms/balancing/sop_balancing.hpp, balancing/utils.hpp), cut_enumeration (algorithms/cut_enumeration.hpp, utils/cuts.hpp) and isop (lib/kitty/kitty/isop.hpp)."
 
 [raje97]
 authors = ["S. Raje", "R. A. Bergamaschi"]

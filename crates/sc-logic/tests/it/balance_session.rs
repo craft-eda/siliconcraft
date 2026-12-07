@@ -38,7 +38,7 @@ fn session(cmds: &'static [&'static str]) -> impl Fn(&sc_aiger::Aig) -> Result<I
 }
 
 /// The commands in one session on `ir`, then the commit.
-fn run_cmds(ir: &mut BitIr, m: BModuleId, cmds: &[&str], faults: Faults) -> Committed {
+pub(super) fn run_cmds(ir: &mut BitIr, m: BModuleId, cmds: &[&str], faults: Faults) -> Committed {
     let (mut net, _) = BitNet::open_with(&mut *ir, m, &Serial, faults).unwrap();
     for c in cmds {
         run_in_session(&mut net, c).unwrap();
@@ -153,14 +153,14 @@ fn random_modules_with_xor_rows_regions_and_roles_keep_their_function_and_have_n
 /// `((((a & b) & c) & d) & e)` in the region of `region`, read by an output; with `pin`, the role
 /// `Sum(0)` of region 0 holds the second gate `(a & b) & c`; with `read` false nothing reads the
 /// top but the role holds it.
-struct Chain {
-    ir: BitIr,
-    m: BModuleId,
-    mid: Lit,
-    top: Lit,
+pub(super) struct Chain {
+    pub(super) ir: BitIr,
+    pub(super) m: BModuleId,
+    pub(super) mid: Lit,
+    pub(super) top: Lit,
 }
 
-fn chain(region: Option<u32>, pin: bool, read: bool) -> Chain {
+pub(super) fn chain(region: Option<u32>, pin: bool, read: bool) -> Chain {
     let mut ir = BitIr::new();
     let m = ir.add_module("m");
     let [a, b, c, d, e] = [0, 1, 2, 3, 4].map(|i| ir.add_input(m, "i", i).unwrap());
@@ -183,7 +183,7 @@ fn chain(region: Option<u32>, pin: bool, read: bool) -> Chain {
 }
 
 /// Whether `target` is in the cone of `root` (rows read, through the gates).
-fn in_cone(ir: &BitIr, root: Lit, target: Lit) -> bool {
+pub(super) fn in_cone(ir: &BitIr, root: Lit, target: Lit) -> bool {
     let mut seen = BTreeSet::new();
     let mut stack = vec![root.node()];
     while let Some(n) = stack.pop() {
@@ -198,7 +198,7 @@ fn in_cone(ir: &BitIr, root: Lit, target: Lit) -> bool {
     false
 }
 
-fn ands(ir: &BitIr, m: BModuleId) -> Vec<sc_bit::NodeId> {
+pub(super) fn ands(ir: &BitIr, m: BModuleId) -> Vec<sc_bit::NodeId> {
     ir.nodes_of(m)
         .into_iter()
         .filter(|n| ir.is_alive(*n) && ir.node_kind(*n) == NodeKind::And)

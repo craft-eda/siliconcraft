@@ -29,6 +29,8 @@ mod fraig_session;
 mod frozen;
 mod isop;
 mod mockturtle;
+mod mt_balance;
+
 mod net;
 mod network;
 mod network_time;

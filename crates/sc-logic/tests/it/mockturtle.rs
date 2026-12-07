@@ -24,8 +24,9 @@ use sc_logic::{BalanceParams, FrParams, depth, functional_reduction_in};
 type Inputs = fn() -> Vec<(String, sc_aiger::Aig)>;
 
 /// The passes of the driver, the data folder of each and its inputs.
-const PASSES: [(&str, &str, Inputs); 8] = [
+const PASSES: [(&str, &str, Inputs); 9] = [
     ("xag-balance", "mt_xag_balance", balance_inputs),
+    ("sop-balance", "mt_sop_balance", balance_inputs),
     (
         "cut-rewrite-xag-npn",
         "mt_cut_rewrite_xag_npn",

@@ -280,7 +280,7 @@ const DAR_COMMANDS: [&str; 4] = [
 ];
 
 /// One command of the session rows; the stats of `rewrite` (the others measure no cut sets).
-fn session_command<S: sc_logic::Storage>(
+fn session_command<S: sc_logic::Storage + Sync>(
     net: &mut S,
     label: &str,
     use_zeros: bool,

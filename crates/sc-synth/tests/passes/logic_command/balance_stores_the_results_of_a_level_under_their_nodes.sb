@@ -1,0 +1,40 @@
+# RUN: bit(logic_command{command="balance"})
+# MUTATE: logic_command.balance_results_unordered
+sc.bit 1
+module "top" {
+  %1 = input "i0" 0
+  %2 = input "i1" 0
+  %3 = input "i2" 0
+  %4 = input "i3" 0
+  %5 = input "i4" 0
+  %6 = input "i5" 0
+  %7 = and %1, %2
+  %8 = and %3, ~%4
+  %9 = and %5, %6
+  %10 = and %7, %8
+  %11 = and ~%7, %9
+  %12 = and %10, %11
+  %13 = xor %9, %10
+  output "o0" 0 %12
+  output "o1" 0 %13
+  output "o2" 0 %8
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "i0" 0
+# CHECK-NEXT:   %2 = input "i1" 0
+# CHECK-NEXT:   %3 = input "i2" 0
+# CHECK-NEXT:   %4 = input "i3" 0
+# CHECK-NEXT:   %5 = input "i4" 0
+# CHECK-NEXT:   %6 = input "i5" 0
+# CHECK-NEXT:   %7 = and %1, %2
+# CHECK-NEXT:   %8 = and %3, ~%4
+# CHECK-NEXT:   %9 = and %7, %8
+# CHECK-NEXT:   %10 = and %5, %6
+# CHECK-NEXT:   %11 = and ~%7, %10
+# CHECK-NEXT:   %12 = and %9, %11
+# CHECK-NEXT:   %13 = xor %9, %10
+# CHECK-NEXT:   output "o0" 0 %12
+# CHECK-NEXT:   output "o1" 0 %13
+# CHECK-NEXT:   output "o2" 0 %8
+# CHECK-NEXT: }
