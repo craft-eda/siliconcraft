@@ -200,13 +200,14 @@ gcloud compute resource-policies create snapshot-schedule sc-bench-cache-weekly 
 gcloud compute disks add-resource-policies sc-bench-cache --zone=$ZONE --resource-policies=sc-bench-cache-weekly
 ```
 
-A billing budget with alerts at 50, 90 and 100 percent. The amount is the owner's choice (`AMOUNT`, in USD per month); the billing account comes from `gcloud billing accounts list`.
+A billing budget with alerts at 50, 90 and 100 percent. The amount is the owner's choice and is in the currency of the billing account (`gcloud billing accounts describe $BILLING --format='value(currencyCode)'`); another currency is refused. The Budgets API needs a quota project, so it is enabled in the project and named with `--billing-project`.
 
 ```sh
 BILLING=<billing account id>
-AMOUNT=<monthly budget in USD>
-gcloud billing budgets create --billing-account=$BILLING --display-name=siliconcraft-ci \
-  --filter-projects=projects/$PROJECT --budget-amount=${AMOUNT}USD \
+AMOUNT=<monthly budget, for example 150CHF>
+gcloud services enable billingbudgets.googleapis.com --project=$PROJECT
+gcloud billing budgets create --billing-account=$BILLING --billing-project=$PROJECT \
+  --display-name=siliconcraft-ci --filter-projects=projects/$PROJECT --budget-amount=$AMOUNT \
   --threshold-rule=percent=0.5 --threshold-rule=percent=0.9 --threshold-rule=percent=1.0
 ```
 
