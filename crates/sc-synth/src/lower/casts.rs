@@ -34,7 +34,8 @@ pub enum CastFault {
     MaccCsdSignFlipped,
     /// A product reads a stated sign extension of a factor as no extension: the unsigned rows.
     ProductExtIgnored,
-    /// A product reads a `word.const` factor as a variable: the unsigned rows.
+    /// A product reads a `word.const` factor as a variable: no constant digit form, so the
+    /// signed or unsigned rows.
     ProductConstIgnored,
 }
 

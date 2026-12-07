@@ -122,6 +122,7 @@ rules! {
     ConcatAdjacent => "concat_adjacent",
     ConcatSext => "concat_sext",
     ZextOfZext => "zext_of_zext",
+    SextOfSext => "sext_of_sext",
     ReplicateOne => "replicate_one",
     MuxConstSelect => "mux_const_select",
     MuxSame => "mux_same",
@@ -1132,6 +1133,12 @@ impl FoldGraph {
                     Out::Term(Term::new(OpKind::Zext, [0, 0], t.width, vec![a[0]])),
                 )
             }),
+            OpKind::Sext => self.as_op(t.args[0], OpKind::Sext).map(|a| {
+                (
+                    Rule::SextOfSext,
+                    Out::Term(Term::new(OpKind::Sext, [0, 0], t.width, vec![a[0]])),
+                )
+            }),
             OpKind::Replicate if t.attr[0] == 1 => Some((Rule::ReplicateOne, Out::Node(t.args[0]))),
             OpKind::Mux => self.fold_mux(t),
             OpKind::OnehotMux => self.fold_onehot(t),
@@ -1387,6 +1394,64 @@ impl FoldGraph {
         }
     }
 
+    /// The bit `n` repeated: the operand of a `replicate`, or `n` itself when it is one bit.
+    fn fill_bit(&self, n: u32) -> Option<u32> {
+        match self.as_op(n, OpKind::Replicate) {
+            Some(r) => Some(r[0]),
+            None => (self.w(n) == 1).then_some(n),
+        }
+    }
+
+    /// Whether the one bit `bit` is the top bit of `lo`: `lo` itself at one bit, or the bit
+    /// `y[o + n - 1]` for `lo = y[o +: n]` (with `o` 0 and `n` the width of `y` for `lo = y`).
+    fn is_top_bit(&self, bit: u32, lo: u32) -> bool {
+        if self.w(bit) != 1 {
+            return false;
+        }
+        let wl = self.w(lo);
+        if bit == lo {
+            return wl == 1;
+        }
+        let Some(a) = self.as_op(bit, OpKind::Extract) else {
+            return false;
+        };
+        let at = self.attr[bit as usize][0];
+        match self.as_op(lo, OpKind::Extract) {
+            Some(b) if a[0] == b[0] => at == self.attr[lo as usize][0] + wl - 1,
+            _ => a[0] == lo && at == wl - 1,
+        }
+    }
+
+    /// `{b, .., b, x}` where `b` is the top bit of `x`: `sext x`, the rest of the concat after
+    /// it kept.
+    fn concat_sext(&mut self, t: &Term) -> Option<(Rule, Out)> {
+        let n = t.args.len();
+        let bit = self.fill_bit(*t.args.first()?)?;
+        // The leading operands that repeat `bit`; the value is the next one, or, when the
+        // copies run to the end, the last copy when it is the one bit itself.
+        let k = t
+            .args
+            .iter()
+            .take_while(|a| self.fill_bit(**a) == Some(bit))
+            .count();
+        let j = if k < n { k } else { k - 1 };
+        if j == 0 || !self.is_top_bit(bit, t.args[j]) {
+            return None;
+        }
+        let lo = t.args[j];
+        let width: u32 = t.args[..=j].iter().map(|a| self.w(*a)).sum();
+        let ext = Term::new(OpKind::Sext, [0, 0], width, vec![lo]);
+        if j + 1 == n {
+            return Some((Rule::ConcatSext, Out::Term(ext)));
+        }
+        let mut rest = vec![self.mk(ext, None)];
+        rest.extend_from_slice(&t.args[j + 1..]);
+        Some((
+            Rule::ConcatSext,
+            Out::Term(Term::nary(OpKind::Concat, t.width, rest)),
+        ))
+    }
+
     fn fold_concat(&mut self, t: &Term) -> Option<(Rule, Out)> {
         if t.args.iter().any(|a| self.vk(*a) == OpKind::Concat) {
             let mut flat: Vec<u32> = Vec::new();
@@ -1402,26 +1467,11 @@ impl FoldGraph {
             ));
         }
         // The top bit of a value repeated above it is the sign extension of the value, the way
-        // RTL writes `{{k{x[n-1]}}, x}`: `sext x`, which states the extension.
-        if let [hi, lo] = t.args[..] {
-            let bit = match self.as_op(hi, OpKind::Replicate) {
-                Some(r) => Some(r[0]),
-                None => (self.w(hi) == 1).then_some(hi),
-            };
-            let wl = self.w(lo);
-            let is_top = bit.is_some_and(|bit| {
-                self.w(bit) == 1
-                    && (bit == lo
-                        || self
-                            .as_op(bit, OpKind::Extract)
-                            .is_some_and(|a| a[0] == lo && self.attr[bit as usize][0] == wl - 1))
-            });
-            if is_top {
-                return Some((
-                    Rule::ConcatSext,
-                    Out::Term(Term::new(OpKind::Sext, [0, 0], t.width, vec![lo])),
-                ));
-            }
+        // RTL writes `{{k{x[n-1]}}, x}`: `sext x`, which states the extension. The value may be
+        // a part `x[o +: n]` (its top bit is `x[o+n-1]`, an arithmetic shift right), and the
+        // copies may be several operands.
+        if let Some(r) = self.concat_sext(t) {
+            return Some(r);
         }
         // Two neighbours that are adjacent extracts of one value: the upper one starts where the
         // lower one ends.

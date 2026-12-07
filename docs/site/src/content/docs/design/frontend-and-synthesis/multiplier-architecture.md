@@ -1,11 +1,11 @@
 ---
 title: Multiplier architecture
-description: The one description of how a `*` and a sum of several terms are built, bit by bit, that synthesis and the gold model of the equivalence check both follow.
+description: The one description of how a `*` and a sum of several terms are built, bit by bit, that synthesis follows and the gold model of the equivalence check follows in structure.
 ---
 
 ## Decision
 
-A `*` is built in a named architecture. One architecture exists, `dadda_bk`: partial products (Baugh-Wooley rows for two sign extensions, canonical signed digits for a constant), a Dadda counter tree [@dadda65] and a Brent-Kung adder [@brentkung82]. Synthesis lowers every `mul` in it (`sc-synth`, `lower/mul.rs` and `lower/arith.rs`), and the gold model of the equivalence check builds every `*` in it by default (`sc-equiv-model`, `blast/mul.rs`). The two are written apart from this page; neither reads the other's code. The page is our own description of what synthesis builds; its parts are published methods (cited below), but the order rules are ours. So the page fixes the structure only: the function of the gold `*` is checked on its own, against the array and the integer product (Evidence), and a fault of the page that both sides share would fail those tests.
+A `*` is built in a named architecture. One architecture exists, `dadda_bk`: partial products (Baugh-Wooley rows for two sign extensions, canonical signed digits for a constant), a Dadda counter tree [@dadda65] and a Brent-Kung adder [@brentkung82]. Synthesis lowers every `mul` in it (`sc-synth`, `lower/mul.rs` and `lower/arith.rs`), and the gold model of the equivalence check builds every `*` in it by default (`sc-equiv-model`, `blast/mul.rs`). The two are written apart from this page; neither reads the other's code. They differ in one way: synthesis reads the form of a product from flags of the Word IR (below), the gold model still reads it from the literals of its operands (`blast/mul.rs`, `sign_width`: a top literal repeated twice or more that is not 0, and constant bits). The page is our own description of what synthesis builds; its parts are published methods (cited below), but the order rules are ours. So the page fixes the structure only: the function of the gold `*` is checked on its own, against the array and the integer product (Evidence), and a fault of the page that both sides share would fail those tests.
 
 The reason is the proof. A product built as an array on one side and as a counter tree on the other shares no internal point but the operands and the result. A SAT sweep of the lowered product against ripple rows takes about 8 times longer for each further bit of width (the sweep tests of `sc-synth`, `tests/it/lower_mul.rs`, which stay at 8 x 8 or less for that reason), and on ibex-small (gold array, engine `both`, 1500 s) the induction proved 168 of 428 outputs, against all 428 with the multiplier result cut on both sides ([Search](/design/equivalence-check/search/)). Built the same way, every counter of one side has a counter of the other with the same function, the sweep merges them one by one, and the product costs the proof about what an adder costs. A checker that rebuilds the reference multiplier in the architecture synthesis used does the same.
 
@@ -21,6 +21,10 @@ The form of a product is read from flags of the Word IR, never from the literals
 2. `a` is a `const`: the constant form, with `x = b`, `c = a`;
 3. both factors are stated sign extensions: the Baugh-Wooley form on their $n$ and $k$ bits;
 4. otherwise the unsigned form (a zero extension is unsigned).
+
+Where the two sides can pick different forms: items 2 and 3 are chosen on the gold side from literals. A value that is a sign extension or a constant only as bits (a literal that repeats or is constant after lowering, and not stated by a `sext` op, a `const` op or a term `ext`) is signed or constant to the gold model and unsigned to synthesis. A stated extension of a value that itself has repeated top bits gets a smaller $n$ on the gold side. The function is the same; only the proof gets slower, because the two sides then share fewer internal points.
+
+The canonicalize rules `concat_sext` (a top bit repeated above its value, also of a part of a value, so an arithmetic shift right by a constant) and `sext_of_sext` state the extensions that RTL writes as bits, and a factor that is a `sext` or `zext` of a `const` is read as that constant, so the two readings agree on RTL idioms.
 
 ## Folding of a partial product
 
@@ -159,6 +163,8 @@ The gold model builds a sum that is not a tree (two plain addends, or a value wi
 The architecture builds the value of the product. The x rule of the gold model does not depend on it: when any operand bit is x, every result bit is x (IEEE 1800-2023 11.4.3), one x literal for all bits, as for the other arithmetic operators ([Semantics](/design/equivalence-check/semantics/)).
 
 ## Evidence
+
+- Form from flags (`sc-synth`, corpus synth, sky130, base fbf2dd0fb1 against the change; `synth.check` equal on all four): cv32e40p and cvfpu.fp32_fma identical; ibex.full lower AND -0.18%, XOR -1.9%, final area -0.37%; ita.default lower AND -0.39%, final area -0.12%. The correlate critical path is +0.63% on ibex.full and +2.1% on ita.default; on ita it is a difference between identical copies after map and buffering, not a product form.
 
 - The gold `dadda_bk` equals the gold array and the integer product on every input up to 8 x 8 bits (every pair of unsigned operands, sign extensions, zero extensions and constant 1 extensions of every width, and every constant on either side), and on 1024 random patterns each at 17, 32, 34 and 64 bits (columns of 64 reach the targets 42 and 63) (`sc-equiv-model`, `tests/it/blast_mul.rs`). A wrong Baugh-Wooley constant fails it.
 - Both sides are compared with this page on fixed widths (the unsigned and the Baugh-Wooley forms; the constant form and the adder with a carry-in are covered by the equality tests only): a reference written from this page in each test simulates the operands on 64 patterns and gives the signature of every counter sum and carry, of every carry of the adder; the test of each side requires each of those signatures among the nodes it built (`sc-equiv-model`, `tests/it/blast_mul.rs`; `sc-synth`, `tests/it/lower_mul.rs`). A wrong order of the bits a counter takes moves a signature, and the test fails (`a_wrong_counter_order_moves_the_points`); so does a half adder taken at `n = d + 2` in the gold builder, which the equality test does not see.

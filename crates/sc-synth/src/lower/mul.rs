@@ -13,19 +13,19 @@
 //! again in that stage. The bits that a stage takes are the oldest of the column, so the
 //! sums and carries of a stage meet in the next one.
 //!
-//! `mul` has three forms:
-//!
 //! The form of a product is read from flags of the Word terms ([`ProductForm`]), never from
 //! the literals: the extension of the factors (the `ext` of a `macc` term, or the `sext` and
-//! `zext` ops that define the factors of a lone `mul`) and whether a factor is a `word.const`.
+//! `zext` ops that define the factors of a lone `mul`) and whether a factor is a `word.const`
+//! (or a `sext` or `zext` of one). `mul` has three forms:
 //!
-//! - an operand that is a constant: canonical signed digits (Reitwiesner 1960; Avizienis 1961), so
+//! - a factor that is a constant: canonical signed digits (Reitwiesner 1960; Avizienis 1961), so
 //!   that a constant `c` is a sum of `+-(x << k)` with no two adjacent digits. A power of two is
 //!   a shift (Bernstein 1986). Two digits are one adder, more go to the counter tree;
-//! - both operands are stated sign extensions of a narrower value: the Baugh-Wooley array (Baugh and Wooley 1973) on the `n` and `k` low bits, the sign
-//!   bits being the top bit of each. The sign bit rows are complemented and a constant makes up
-//!   the difference, so every row is added and none is subtracted. The product is `n + k` bits
-//!   wide and the bits above are copies of the top one, at most `width` columns being made;
+//! - both factors are stated sign extensions of narrower values: the Baugh-Wooley array (Baugh
+//!   and Wooley 1973) on the `n` and `k` low bits, the sign bits being the top bit of each. The
+//!   sign bit rows are complemented and a constant makes up the difference, so every row is
+//!   added and none is subtracted. The product is `n + k` bits wide and the bits above are
+//!   copies of the top one, at most `width` columns being made;
 //! - otherwise the unsigned array of the `width`-bit operands, with only the columns below
 //!   `width`.
 
@@ -234,6 +234,26 @@ fn product_built(
 }
 
 impl Lowerer<'_> {
+    /// The value of `v` at its own width when it is a `word.const`, or a `sext` or `zext` of
+    /// one (`canonicalize` folds these, so the form does not depend on it having run).
+    fn const_value(&self, v: ValueId) -> Option<Vec<bool>> {
+        let op = self.word.value_op(v);
+        let width = self.word.value_width(v) as usize;
+        match self.word.op_kind(op) {
+            OpKind::Const => {
+                let c = self.word.const_bits(op);
+                Some((0..width).map(|i| c.bit(bit(i))).collect())
+            }
+            kind @ (OpKind::Sext | OpKind::Zext) => {
+                let mut inner = self.const_value(*self.word.op_args(op).first()?)?;
+                let fill = kind == OpKind::Sext && inner.last().copied().unwrap_or(false);
+                inner.resize(width, fill);
+                Some(inner)
+            }
+            _ => None,
+        }
+    }
+
     /// What the Word IR states about the factor `v` of a product of width `w`: a `word.const`
     /// (the op), the extension of a factor narrower than `w` (`ext`, the extension of the
     /// `macc` term), or the extension op that defines a factor of width `w` (`sext`, `zext`).
@@ -241,15 +261,12 @@ impl Lowerer<'_> {
         let op = self.word.value_op(v);
         let width = self.word.value_width(v) as usize;
         let kind = self.word.op_kind(op);
-        if kind == OpKind::Const && self.cast_fault != CastFault::ProductConstIgnored {
-            let c = self.word.const_bits(op);
-            let at = |i: usize| c.bit(bit(i));
-            let fill = ext == WExt::Sext && width > 0 && width < w && at(width - 1);
-            return Factor::Const(
-                (0..w)
-                    .map(|i| if i < width { at(i) } else { fill })
-                    .collect(),
-            );
+        if self.cast_fault != CastFault::ProductConstIgnored
+            && let Some(mut bits) = self.const_value(v)
+        {
+            let fill = ext == WExt::Sext && bits.last().copied().unwrap_or(false);
+            bits.resize(w, fill);
+            return Factor::Const(bits);
         }
         let signed = if width < w {
             ext == WExt::Sext

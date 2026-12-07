@@ -641,6 +641,92 @@ fn concat_of_a_repeated_top_bit_is_a_sign_extension() {
 }
 
 #[test]
+fn concat_of_a_repeated_top_bit_of_a_part_or_with_many_copies_is_a_sext() {
+    // `{{3{y[w-2]}}, y[w-2:0]}` for a computed `y`: the part is not the whole value.
+    let c = Case::pos(Rule::ConcatSext)
+        .from(2)
+        .left(&[OpKind::Add, OpKind::Extract, OpKind::Sext]);
+    check(&c, &|b, o| {
+        let y = b.n2(OpKind::Add, o.a, o.b);
+        let lo = b.extract(y, 0, o.w - 1);
+        let top = b.extract(y, o.w - 2, 1);
+        let fill = b.op(OpSpec::Replicate { a: top, count: 3 });
+        vec![b.n2(OpKind::Concat, fill, lo)]
+    });
+    // An arithmetic shift right by one: `{y[w-1], y[w-1:1]}`.
+    let c = Case::pos(Rule::ConcatSext)
+        .from(2)
+        .left(&[OpKind::Add, OpKind::Extract, OpKind::Sext]);
+    check(&c, &|b, o| {
+        let y = b.n2(OpKind::Add, o.a, o.b);
+        let lo = b.extract(y, 1, o.w - 1);
+        let top = b.extract(y, o.w - 1, 1);
+        let fill = b.op(OpSpec::Replicate { a: top, count: 2 });
+        vec![b.n2(OpKind::Concat, fill, lo)]
+    });
+    // Several operands of copies in front, and an operand after the value.
+    let c = Case::pos(Rule::ConcatSext).from(2).left(&[OpKind::Sext]);
+    check(&c, &|b, o| {
+        let top = b.extract(o.a, o.w - 1, 1);
+        let f2 = b.op(OpSpec::Replicate { a: top, count: 2 });
+        let f3 = b.op(OpSpec::Replicate { a: top, count: 3 });
+        vec![b.op(OpSpec::Nary {
+            kind: OpKind::Concat,
+            args: &[f2, f3, o.a],
+        })]
+    });
+    let c = Case::pos(Rule::ConcatSext)
+        .from(2)
+        .left(&[OpKind::Concat, OpKind::Sext]);
+    check(&c, &|b, o| {
+        let top = b.extract(o.a, o.w - 1, 1);
+        let fill = b.op(OpSpec::Replicate { a: top, count: 2 });
+        vec![b.op(OpSpec::Nary {
+            kind: OpKind::Concat,
+            args: &[fill, o.a, o.b],
+        })]
+    });
+    // The bit below the top of the part is not a sign.
+    let c = Case::neg(Rule::ConcatSext).from(2);
+    check(&c, &|b, o| {
+        let y = b.n2(OpKind::Add, o.a, o.b);
+        let lo = b.extract(y, 0, o.w - 1);
+        let top = b.extract(y, o.w - 1, 1);
+        let fill = b.op(OpSpec::Replicate { a: top, count: 3 });
+        vec![b.n2(OpKind::Concat, fill, lo)]
+    });
+    // Copies of two different bits are not one run.
+    let c = Case::neg(Rule::ConcatSext).from(2);
+    check(&c, &|b, o| {
+        let t1 = b.extract(o.a, o.w - 1, 1);
+        let t2 = b.extract(o.b, o.w - 1, 1);
+        let f1 = b.op(OpSpec::Replicate { a: t1, count: 2 });
+        let f2 = b.op(OpSpec::Replicate { a: t2, count: 2 });
+        vec![b.op(OpSpec::Nary {
+            kind: OpKind::Concat,
+            args: &[f1, f2, o.a],
+        })]
+    });
+}
+
+#[test]
+fn sext_of_sext_is_one_sext() {
+    let c = Case::pos(Rule::SextOfSext).left(&[OpKind::Sext]);
+    check(&c, &|b, o| {
+        let x = b.ext(OpKind::Sext, o.a, o.w + 1);
+        vec![b.ext(OpKind::Sext, x, o.w + 3)]
+    });
+    let c = Case::neg(Rule::SextOfSext);
+    check(&c, &|b, o| vec![b.ext(OpKind::Sext, o.a, o.w + 3)]);
+    // A zero extension under a sign extension is not one.
+    let c = Case::neg(Rule::SextOfSext);
+    check(&c, &|b, o| {
+        let x = b.ext(OpKind::Zext, o.a, o.w + 1);
+        vec![b.ext(OpKind::Sext, x, o.w + 3)]
+    });
+}
+
+#[test]
 fn zext_of_zext_is_one_zext() {
     let c = Case::pos(Rule::ZextOfZext).left(&[OpKind::Zext]);
     check(&c, &|b, o| {

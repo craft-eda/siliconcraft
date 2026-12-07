@@ -1106,6 +1106,56 @@ fn eight_bit_products_match_shift_add() {
     }
 }
 
+#[test]
+fn lone_signed_products_with_unequal_and_overlong_factors() {
+    // A lone `mul` of two `sext` ops, read from the ops: `n != k`, `n + k > w` and a one bit
+    // factor. At 8 bits by SAT sweeping against shift-add rows, at 16 bits by simulation of
+    // corner values and random pairs against native integers.
+    for (w, n, k) in [
+        (8u32, 3u32, 5u32),
+        (8, 6, 6),
+        (8, 1, 5),
+        (8, 5, 1),
+        (8, 1, 1),
+    ] {
+        let (ir, ..) = shaped(w, Pat::Sext(n), Pat::Sext(k), &[OpKind::Mul]);
+        let l = lowered(&ir);
+        let reference = shift_add_reference(w, n, k, true);
+        let report = sweep_report(&l, &reference, 2_000_000);
+        assert_all_equal(&report, w as usize);
+    }
+    for (w, n, k) in [
+        (16u32, 5u32, 9u32),
+        (16, 10, 10),
+        (16, 1, 7),
+        (16, 8, 1),
+        (16, 15, 2),
+    ] {
+        let (ir, ins, outs) = shaped(w, Pat::Sext(n), Pat::Sext(k), &[OpKind::Mul]);
+        let l = lowered(&ir);
+        let mut cases: Vec<Vec<u64>> = Vec::new();
+        let corners = |m: u32| [0u64, 1, mask(m), 1 << (m - 1), (1 << (m - 1)) - 1];
+        for x in corners(n) {
+            for y in corners(k) {
+                cases.push(vec![x, y]);
+            }
+        }
+        cases.extend(random_cases(&[n, k], 4096, u64::from(w * 100 + n)));
+        let vals = sim(&l, &ins, &cases);
+        let sx = |v: u64, m: u32| ((v << (64 - m)) as i64) >> (64 - m);
+        for (p, c) in cases.iter().enumerate() {
+            let want = sx(c[0], n).wrapping_mul(sx(c[1], k)) as u64 & mask(w);
+            assert_eq!(
+                read(&l, &vals, outs[0].1, p),
+                want,
+                "{w} bits {n} x {k}: {:#x} * {:#x}",
+                c[0],
+                c[1]
+            );
+        }
+    }
+}
+
 /// Proves the lowered `n` x `m` signed product equal to the ripple-rows reference.
 fn prove_signed(n: u32, m: u32, budget: u64) {
     let (ir, _, _) = shaped(n + m, Pat::Sext(n), Pat::Sext(m), &[OpKind::Mul]);

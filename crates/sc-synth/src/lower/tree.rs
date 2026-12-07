@@ -66,8 +66,8 @@ type BuiltTree = (Matrix, Vec<(Role, Lit)>, Vec<Addend>);
 impl Lowerer<'_> {
     /// The rows of the partial products of `a * b` (both of the width of the matrix) at the
     /// columns from `shift`, added or, with `neg`, subtracted. Both operands stated sign
-    /// extensions (`form`): the Baugh-Wooley array, where the sign bits weigh `-2^(n-1)` and `-2^(k-1)`; otherwise
-    /// the unsigned array. Returns the widths and signs the record keeps.
+    /// extensions (`form`): the Baugh-Wooley array, where the sign bits weigh `-2^(n-1)` and
+    /// `-2^(k-1)`; otherwise the unsigned array. Returns the widths and signs the record keeps.
     fn push_product(
         &mut self,
         m: BModuleId,
