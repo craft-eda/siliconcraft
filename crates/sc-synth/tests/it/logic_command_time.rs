@@ -298,13 +298,29 @@ fn gates_levels(ir: &mut BitIr) -> (usize, u32, String) {
     best
 }
 
-/// `rewrite` or `refactor` (`SC_CMD`, default `rewrite`; `rewrite -z` and `refactor -z` too) on a Bit
+/// One round of `g` on `t` with waves of `wave` roots.
+fn go<'a, G: sc_pass::rewrite::Generator<sc_synth::rewrite::BitTarget<'a>>>(
+    t: &mut sc_synth::rewrite::BitTarget<'a>,
+    g: &G,
+    wave: usize,
+) -> sc_pass::rewrite::RoundOut<u32> {
+    sc_pass::rewrite::run_round(
+        t,
+        g,
+        &sc_api::live::Live::none(),
+        None,
+        &sc_pass::rewrite::RoundCfg { claim_wave: wave },
+    )
+    .unwrap()
+}
+
+/// `rewrite`, `refactor` or `resub` (`SC_CMD`, default `rewrite`; `rewrite -z` and `refactor -z` too) on a Bit
 /// IR text (`SC_CMD_BIT`), by the driver host (`SC_MODE=host`, default) or the
 /// serial loop (`serial`), with the self-check off: gates and levels before and after, wall, CPU,
 /// peak, the parallel efficiency and the share of the wall time in which at most one thread runs
 /// (sampled every 2 ms from `/proc/self/task`). `SC_MODE=identity` runs the host at 1, 8 and 16
 /// threads and compares the printed bodies; `SC_MODE=check` proves the result equal to the input
-/// with `sc-check` (`bit_same_function`). `SC_MODE=serial_stats` is for `rewrite` only.
+/// with `sc-check` (`bit_same_function`). `SC_MODE=wave` runs `refactor` or `resub` with waves of `SC_WAVE` roots. `SC_MODE=serial_stats` is for `rewrite` only.
 #[test]
 #[ignore = "a measurement"]
 #[allow(clippy::too_many_lines, reason = "one measurement with its modes")]
@@ -372,11 +388,6 @@ fn logic_host_measure() {
             .into_iter()
             .find(|&m| ir.module_name(m) == name)
             .unwrap();
-        let params = if cmd == ScriptCommand::RefactorZ {
-            sc_logic::refactor::RefactorParams::zeros()
-        } else {
-            sc_logic::refactor::RefactorParams::default()
-        };
         let o = sc_kernel::run_at(threads, || {
             let mut t = sc_synth::rewrite::BitTarget::open(
                 &mut ir,
@@ -388,15 +399,19 @@ fn logic_host_measure() {
             sc_logic::Edit::cleanup(t.net_mut());
             t.net_mut().start_reverse_levels();
             let mut t = t.without_cuts();
-            let g = sc_synth::rewrite::RefactorGen::new(params).unwrap();
-            let o = sc_pass::rewrite::run_round(
-                &mut t,
-                &g,
-                &sc_api::live::Live::none(),
-                None,
-                &sc_pass::rewrite::RoundCfg { claim_wave: wave },
-            )
-            .unwrap();
+            let o = if cmd == ScriptCommand::Resub {
+                let g = sc_synth::rewrite::ResubGen::new(sc_logic::resub::ResubParams::new(6, 2))
+                    .unwrap();
+                go(&mut t, &g, wave)
+            } else {
+                let params = if cmd == ScriptCommand::RefactorZ {
+                    sc_logic::refactor::RefactorParams::zeros()
+                } else {
+                    sc_logic::refactor::RefactorParams::default()
+                };
+                let g = sc_synth::rewrite::RefactorGen::new(params).unwrap();
+                go(&mut t, &g, wave)
+            };
             t.finish().unwrap();
             o
         })

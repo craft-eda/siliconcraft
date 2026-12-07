@@ -72,6 +72,7 @@ mod prefix_scan;
 mod refactor_host;
 mod repeater;
 mod resource_share;
+mod resub_host;
 mod retype_array_reg;
 mod reuse;
 mod rewrite_bit;

@@ -30,6 +30,7 @@ mod bit;
 pub(crate) mod bit_check;
 mod bit_loops;
 mod bit_refactor;
+mod bit_resub;
 mod bit_rwr;
 mod driver;
 mod generator;
@@ -45,6 +46,7 @@ pub use bit::{
 };
 pub use bit_check::{CompactionRefinement, Renumbering, RewriteRefinement};
 pub use bit_refactor::RefactorGen;
+pub use bit_resub::ResubGen;
 pub use bit_rwr::RewriteGen;
 pub use driver::{
     Ended, Flow, Next, RoundEdit, RoundError, RoundHooks, Rounds, Verdict, area_delta, run_rounds,

@@ -69,6 +69,7 @@ use sc_logic::cut::{Cut, CutOrder, CutParams, CutStore};
 use sc_logic::dec;
 use sc_logic::factor::DecGraph;
 use sc_logic::refactor;
+use sc_logic::resub;
 use sc_logic::rwr::{Candidate, CutBank};
 use sc_logic::window::{MffcScratch, mffc_cone};
 use sc_logic::{
@@ -150,6 +151,18 @@ pub enum BitRepl {
         cand: refactor::Candidate,
         /// The cone between the root and the leaves, root included, ascending: what the
         /// decision read besides the leaves (empty for a constant, which reads nothing).
+        cone: Vec<u32>,
+        /// The root and its MFFC above the leaves (the whole MFFC for a constant), ascending.
+        writes: Vec<u32>,
+    },
+    /// The graph that `sc_logic::resub::evaluate` chose, over the divisors of its window: the
+    /// leaves of the reconvergence driven cut, the cone above it and the nodes outside the cone
+    /// whose fanins are divisors already.
+    Resub {
+        /// The decision of the port.
+        cand: resub::Candidate,
+        /// The cone between the root and the leaves, root included, ascending: what the decision
+        /// read besides the leaves and the divisors.
         cone: Vec<u32>,
         /// The root and its MFFC above the leaves (the whole MFFC for a constant), ascending.
         writes: Vec<u32>,
@@ -254,6 +267,14 @@ impl BitRepl {
                 v.dedup();
                 v
             }
+            // the leaves of the cut, the divisors (inside the cone or not) and the cone
+            BitRepl::Resub { cand, cone, .. } => {
+                let mut v: Vec<u32> = cand.support().into_iter().filter(|&n| n != 0).collect();
+                v.extend_from_slice(cone);
+                v.sort_unstable();
+                v.dedup();
+                v
+            }
         }
     }
 
@@ -274,6 +295,7 @@ impl BitRepl {
                     cand.support()
                 }
             }
+            BitRepl::Resub { cand, .. } => cand.support(),
         }
     }
 
@@ -285,7 +307,8 @@ impl BitRepl {
             BitRepl::Graph(g) => &g.writes,
             BitRepl::Lit { writes, .. }
             | BitRepl::Rwr { writes, .. }
-            | BitRepl::Refactor { writes, .. } => writes,
+            | BitRepl::Refactor { writes, .. }
+            | BitRepl::Resub { writes, .. } => writes,
         }
     }
 }
@@ -316,6 +339,9 @@ pub struct BitFaults {
     pub skip_leaf_alive: bool,
     /// Step 4 is skipped: a replacement of the library is not priced again at the splice.
     pub skip_reprice: bool,
+    /// Step 2 is skipped for the divisors of a `resub` decision only (the leaves of its cut are
+    /// still asked): a divisor outside the cone that an earlier splice freed is not noticed.
+    pub skip_divisor_alive: bool,
 }
 
 /// One module of a [`BitIr`] as the target of a round: a session on the stored body.
@@ -620,7 +646,10 @@ impl<'a> BitTarget<'a> {
 
     /// Revalidation step 1: the root is a live site (not freed by an earlier splice, no role).
     fn splice_check_root(&self, root: u32, r: &BitRepl) -> bool {
-        if matches!(r, BitRepl::Rwr { .. } | BitRepl::Refactor { .. }) {
+        if matches!(
+            r,
+            BitRepl::Rwr { .. } | BitRepl::Refactor { .. } | BitRepl::Resub { .. }
+        ) {
             self.is_port_root(root)
         } else {
             self.is_site(root)
@@ -631,13 +660,140 @@ impl<'a> BitTarget<'a> {
     /// of the cut of a constant are not asked: the function of the root over them is constant
     /// whatever they became, because a replacement keeps the function of what it replaces.
     fn splice_check_alive(&self, r: &BitRepl) -> bool {
-        self.faults.skip_leaf_alive || r.reads_of_root().into_iter().all(|n| self.is_alive(n))
+        if self.faults.skip_leaf_alive {
+            return true;
+        }
+        if self.faults.skip_divisor_alive
+            && let BitRepl::Resub { cand, .. } = r
+        {
+            return cand.cut().iter().all(|&n| self.is_alive(n));
+        }
+        r.reads_of_root().into_iter().all(|n| self.is_alive(n))
     }
 
     /// Revalidation step 4: the price of a graph on the session as it is, `None` when it no
     /// longer pays (gain not above 0) or the level rule or the root rule fails.
     fn reprice(&self, scratch: &mut MffcScratch, root: u32, g: &BitGraph) -> Option<GraphPrice> {
         price_graph(&self.net, scratch, root, &g.graph, &g.leaves).filter(|p| p.gain() > 0)
+    }
+
+    /// The step of the splice that is its own for each kind of replacement: the checks that need
+    /// the session as it is, the price, the MFFC the splice frees and the build. `None` drops the
+    /// decision. Writes only the gates the build makes.
+    fn splice_arm(&mut self, root: u32, r: &BitRepl) -> Option<(Vec<u32>, i64, LocalLit)> {
+        Some(match r {
+            BitRepl::Lit { lit, .. } => {
+                let lit = *lit;
+                if lit.node() == root || (lit.node() != 0 && self.net.gate_of(lit.node()).is_none())
+                {
+                    return None;
+                }
+                (self.mffc(root), 0, lit)
+            }
+            BitRepl::Resub { cand, .. } => {
+                // the divisors outside the cone the replacement frees, the level rule
+                let bound = if cand.is_const() {
+                    Vec::new()
+                } else {
+                    cand.cut().to_vec()
+                };
+                self.splice_priced(
+                    root,
+                    resub::fanout_ok(&self.net, root),
+                    (
+                        cand.gain,
+                        |net: &BitNet<&mut BitIr>, sc: &mut MffcScratch| cand.price(net, sc),
+                    ),
+                    |g| cand.accepts(g),
+                    &bound,
+                    |net| cand.build(net),
+                )?
+            }
+            BitRepl::Graph(g) => {
+                let mut scratch = MffcScratch::new();
+                let p = self.reprice(&mut scratch, root, g)?;
+                if self.net.num_fanouts(root) == 0 {
+                    return None;
+                }
+                let prov = self.net.prov(root);
+                let lit = dec::build(&mut self.net, &g.graph, &g.leaves, g.compl, prov);
+                (p.writes.clone(), p.gain(), lit)
+            }
+            BitRepl::Rwr { cand, .. } => {
+                // step 4: priced again on the session as it is (the level rule, the root rule)
+                self.splice_priced(
+                    root,
+                    true,
+                    (
+                        cand.gain,
+                        |net: &BitNet<&mut BitIr>, sc: &mut MffcScratch| cand.price(net, sc),
+                    ),
+                    |g| cand.accepts(g),
+                    &cand.support(),
+                    |net| cand.build(net),
+                )?
+            }
+            BitRepl::Refactor { cand, .. } => {
+                // a constant frees the whole MFFC, a graph the MFFC above the leaves
+                let bound = if cand.is_const() {
+                    Vec::new()
+                } else {
+                    cand.support()
+                };
+                self.splice_priced(
+                    root,
+                    refactor::fanout_ok(&self.net, root),
+                    (
+                        cand.gain,
+                        |net: &BitNet<&mut BitIr>, sc: &mut MffcScratch| cand.price(net, sc),
+                    ),
+                    |g| cand.accepts(g),
+                    &bound,
+                    |net| cand.build(net),
+                )?
+            }
+        })
+    }
+
+    /// The common steps of the splice of a port with its own pricing (`refactor`, `resub`): the
+    /// fanout limit of the port, step 4 (the price on the session as it is, with the rule of the
+    /// port; `skip_reprice` keeps the gain of the decision), the root still read, the MFFC above
+    /// `bound` (the whole one for none) and the build. `None` drops the decision. `priced` is the
+    /// gain of the decision and its pricing.
+    fn splice_priced<P, A, B>(
+        &mut self,
+        root: u32,
+        fanout_ok: bool,
+        priced: (i64, P),
+        accepts: A,
+        bound: &[u32],
+        build: B,
+    ) -> Option<(Vec<u32>, i64, LocalLit)>
+    where
+        P: FnOnce(&BitNet<&'a mut BitIr>, &mut MffcScratch) -> Option<i64>,
+        A: FnOnce(i64) -> bool,
+        B: FnOnce(&mut BitNet<&'a mut BitIr>) -> LocalLit,
+    {
+        if !fanout_ok {
+            return None;
+        }
+        let mut scratch = MffcScratch::new();
+        let (decided, price) = priced;
+        let gain = if self.faults.skip_reprice {
+            decided
+        } else {
+            match price(&self.net, &mut scratch) {
+                Some(g) if accepts(g) => g,
+                _ => return None,
+            }
+        };
+        if self.net.num_fanouts(root) == 0 {
+            return None;
+        }
+        let mut mffc = mffc_cone(&self.net, &mut scratch, root, bound);
+        mffc.sort_unstable();
+        let lit = build(&mut self.net);
+        Some((mffc, gain, lit))
     }
 
     /// The fanins of the nodes of `mffc` that are not in it, ascending.
@@ -773,76 +929,8 @@ impl Target for BitTarget<'_> {
         }
         let mark = self.net.body().touched_mark();
         let before = self.net.num_ids();
-        let (mffc, gain, lit) = match &r {
-            BitRepl::Lit { lit, .. } => {
-                let lit = *lit;
-                if lit.node() == w.root
-                    || (lit.node() != 0 && self.net.gate_of(lit.node()).is_none())
-                {
-                    return Ok(None);
-                }
-                (self.mffc(w.root), 0, lit)
-            }
-            BitRepl::Graph(g) => {
-                let mut scratch = MffcScratch::new();
-                let Some(p) = self.reprice(&mut scratch, w.root, g) else {
-                    return Ok(None);
-                };
-                if self.net.num_fanouts(w.root) == 0 {
-                    return Ok(None);
-                }
-                let prov = self.net.prov(w.root);
-                let lit = dec::build(&mut self.net, &g.graph, &g.leaves, g.compl, prov);
-                (p.writes.clone(), p.gain(), lit)
-            }
-            BitRepl::Rwr { cand, .. } => {
-                let mut scratch = MffcScratch::new();
-                // step 4: priced again on the session as it is (the level rule, the root rule)
-                let gain = if self.faults.skip_reprice {
-                    cand.gain
-                } else {
-                    match cand.price(&self.net, &mut scratch) {
-                        Some(g) if cand.accepts(g) => g,
-                        _ => return Ok(None),
-                    }
-                };
-                if self.net.num_fanouts(w.root) == 0 {
-                    return Ok(None);
-                }
-                let mut mffc = mffc_cone(&self.net, &mut scratch, w.root, &cand.support());
-                mffc.sort_unstable();
-                let lit = cand.build(&mut self.net);
-                (mffc, gain, lit)
-            }
-            BitRepl::Refactor { cand, .. } => {
-                // the fanout limit of the port, as the decision asked
-                if !refactor::fanout_ok(&self.net, w.root) {
-                    return Ok(None);
-                }
-                let mut scratch = MffcScratch::new();
-                // step 4: priced again on the session as it is (the level rule, the root rule)
-                let gain = if self.faults.skip_reprice {
-                    cand.gain
-                } else {
-                    match cand.price(&self.net, &mut scratch) {
-                        Some(g) if cand.accepts(g) => g,
-                        _ => return Ok(None),
-                    }
-                };
-                if self.net.num_fanouts(w.root) == 0 {
-                    return Ok(None);
-                }
-                // a constant frees the whole MFFC, a graph the MFFC above the leaves
-                let bound = if cand.is_const() {
-                    Vec::new()
-                } else {
-                    cand.support()
-                };
-                let mut mffc = mffc_cone(&self.net, &mut scratch, w.root, &bound);
-                mffc.sort_unstable();
-                let lit = cand.build(&mut self.net);
-                (mffc, gain, lit)
-            }
+        let Some((mffc, gain, lit)) = self.splice_arm(w.root, &r) else {
+            return Ok(None);
         };
         let mut rewired = self.gate_readers(w.root);
         let fell = self.fell(&mffc);

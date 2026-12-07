@@ -86,6 +86,25 @@ impl ResubParams {
             ..self
         }
     }
+
+    /// The options checked against the ranges of `Abc_CommandResubstitute` (`-K` 4 to 16, `-N`
+    /// 0 to 3). The one copy of the rule, used by the serial loop and the host.
+    ///
+    /// # Errors
+    /// `cut_max` outside `4..=16` or `steps_max` above 3.
+    pub fn completed(self) -> Result<ResubParams, NetError> {
+        if !(4..=16).contains(&self.cut_max) || self.steps_max > 3 {
+            return Err(NetError("resub: K is 4 to 16 and N is 0 to 3".to_owned()));
+        }
+        Ok(self)
+    }
+}
+
+/// Whether `root` has few enough fanouts to be resubstituted (`Abc_NtkResubstitute`: more than
+/// 1000 are skipped). The decision and the splice of the host both ask.
+#[must_use]
+pub fn fanout_ok<S: Storage>(aig: &S, root: u32) -> bool {
+    aig.num_fanouts(root) <= NODE_FANOUT_MAX
 }
 
 /// The counts of a run (`Abc_ManResubPrint`).
@@ -641,8 +660,10 @@ pub struct Candidate {
     lits: Vec<LocalLit>,
     /// The leaves of the reconvergence-driven cut the MFFC was measured above.
     cut: Vec<u32>,
-    /// The size of that MFFC.
-    n_mffc: i64,
+    /// The nodes the graph adds (the MFFC measured above the cut minus the gain).
+    added: i64,
+    /// The fewest nodes a replacement must save (`-M`).
+    min_saved: i64,
     update_level: bool,
 }
 
@@ -653,6 +674,101 @@ impl Candidate {
         let mut v = self.cut.clone();
         v.extend(self.lits.iter().map(|l| l.node()));
         v
+    }
+
+    /// The leaves of the cut the MFFC was measured above.
+    #[must_use]
+    pub fn cut(&self) -> &[u32] {
+        &self.cut
+    }
+
+    /// The divisors the graph reads, which may lie outside the cone of the root.
+    #[must_use]
+    pub fn divisors(&self) -> Vec<u32> {
+        self.lits.iter().map(|l| l.node()).collect()
+    }
+
+    /// Whether the graph is a constant.
+    #[must_use]
+    pub fn is_const(&self) -> bool {
+        self.graph.konst
+    }
+
+    /// Whether a gain of `gain` nodes is taken (`-M`; `-z` is 0).
+    #[must_use]
+    pub fn accepts(&self, gain: i64) -> bool {
+        gain >= self.min_saved
+    }
+
+    /// The nodes of the cone between the root and the leaves of its cut, root included, the
+    /// leaves left out, ascending. The walk costs the size of the cone, which the cut bounds.
+    #[must_use]
+    pub fn cone<S: Storage>(&self, aig: &S) -> Vec<u32> {
+        let mut seen: Vec<u32> = self.cut.clone();
+        let mut cone = Vec::new();
+        let mut stack = vec![self.root];
+        while let Some(n) = stack.pop() {
+            if seen.contains(&n) {
+                continue;
+            }
+            seen.push(n);
+            cone.push(n);
+            if let Some(f) = aig.and_fanins(n) {
+                stack.extend(f.iter().map(|l| l.node()));
+            }
+        }
+        cone.sort_unstable();
+        cone
+    }
+
+    /// Whether the root is a live AND node and every leaf of the cut and every divisor is alive.
+    #[must_use]
+    pub fn alive<S: Storage>(&self, aig: &S) -> bool {
+        aig.is_live(self.root)
+            && aig.is_and(self.root)
+            && self.cut.iter().all(|&l| aig.is_live(l))
+            && self.lits.iter().all(|l| aig.is_live(l.node()))
+    }
+
+    /// The level of the new root over the divisors as they are now.
+    fn graph_level<S: Storage>(&self, aig: &S) -> i64 {
+        let mut lv: Vec<i64> = self
+            .lits
+            .iter()
+            .map(|l| i64::from(aig.level(l.node())))
+            .collect();
+        for e in &self.graph.nodes {
+            lv.push(1 + lv[e[0].0].max(lv[e[1].0]));
+        }
+        if self.graph.konst {
+            0
+        } else {
+            lv[self.graph.root.0]
+        }
+    }
+
+    /// The gain of the candidate on the network as it is now, or `None` when a divisor is now
+    /// inside the cone the replacement frees, or the level rule fails: the root may not rise above
+    /// its required level (`Abc_ObjRequiredLevel`; the port keeps this by the level bound of the
+    /// divisors). The MFFC above the cut is measured again and the gain moves with it (the graph
+    /// adds the same nodes as before). The root, the cut and the divisors must be alive
+    /// ([`Candidate::alive`]); nothing is written.
+    pub fn price<S: Storage>(&self, aig: &S, scratch: &mut MffcScratch) -> Option<i64> {
+        let mffc = mffc_cone(aig, scratch, self.root, &self.cut);
+        if self.lits.iter().any(|l| mffc.contains(&l.node())) {
+            return None;
+        }
+        if self.update_level && self.graph_level(aig) > aig.required_level(self.root) {
+            return None;
+        }
+        Some(i64::try_from(mffc.len()).unwrap_or(i64::MAX) - self.added)
+    }
+
+    /// Builds the graph over the divisors (hashed, so a gate that exists is reused) and gives the
+    /// literal that takes the place of the root. The first half of [`apply`].
+    pub fn build<S: Storage>(&self, aig: &mut S) -> LocalLit {
+        let prov = aig.prov(self.root);
+        build(aig, &self.graph, &self.lits, false, prov)
     }
 }
 
@@ -690,7 +806,7 @@ pub fn evaluate<S: Storage>(
     params: ResubParams,
     scratch: &mut Scratch,
 ) -> Option<Candidate> {
-    if !aig.is_and(root) || aig.num_fanouts(root) > NODE_FANOUT_MAX || dec::skips_root(aig, root) {
+    if !aig.is_and(root) || !fanout_ok(aig, root) || dec::skips_root(aig, root) {
         return None;
     }
     let k = params.cut_max as usize;
@@ -755,35 +871,25 @@ pub fn evaluate<S: Storage>(
         graph,
         lits,
         cut: leaves,
-        n_mffc: i64::try_from(mffc.len()).unwrap_or(i64::MAX),
+        added: i64::try_from(mffc.len()).unwrap_or(i64::MAX) - gain,
+        min_saved: params.min_saved,
         update_level: params.update_level,
     })
 }
 
 /// The gain of `cand` on the network as it is now, or `None` when the root, a leaf of the cut or
-/// a divisor is no longer alive, or a divisor is now inside the cone the replacement frees. The
-/// MFFC above the cut is measured again and the gain moves with it (the graph adds the same
-/// nodes as before); nothing is written to the network.
+/// a divisor is no longer alive, or the price fails ([`Candidate::price`]); nothing is written to
+/// the network.
 pub fn revalidate<S: Storage>(aig: &S, cand: &Candidate, scratch: &mut Scratch) -> Option<i64> {
-    if !aig.is_live(cand.root) || !aig.is_and(cand.root) {
+    if !cand.alive(aig) {
         return None;
     }
-    if cand.cut.iter().any(|&l| !aig.is_live(l)) || cand.lits.iter().any(|l| !aig.is_live(l.node()))
-    {
-        return None;
-    }
-    let mffc = mffc_cone(aig, &mut scratch.mffc, cand.root, &cand.cut);
-    if cand.lits.iter().any(|l| mffc.contains(&l.node())) {
-        return None;
-    }
-    let added = cand.n_mffc - cand.gain;
-    Some(i64::try_from(mffc.len()).unwrap_or(i64::MAX) - added)
+    cand.price(aig, &mut scratch.mffc)
 }
 
 /// Builds the graph over its divisors and replaces the root by it.
 pub fn apply<S: Storage>(aig: &mut S, cand: &Candidate) {
-    let prov = aig.prov(cand.root);
-    let new = build(aig, &cand.graph, &cand.lits, false, prov);
+    let new = cand.build(aig);
     aig.replace(cand.root, new, cand.update_level);
 }
 
@@ -814,9 +920,7 @@ pub fn resub_net(
 /// # Errors
 /// Options outside the ranges of the command.
 pub fn resub_in<S: Storage>(aig: &mut S, params: ResubParams) -> Result<ResubStats, NetError> {
-    if !(4..=16).contains(&params.cut_max) || params.steps_max > 3 {
-        return Err(NetError("resub: K is 4 to 16 and N is 0 to 3".to_owned()));
-    }
+    let params = params.completed()?;
     // `Abc_AigCleanup`, the first step of the command
     aig.cleanup();
     if params.update_level {

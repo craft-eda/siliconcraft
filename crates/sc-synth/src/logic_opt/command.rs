@@ -43,6 +43,7 @@ use sc_logic::dar::{Dc2Params, dc2_in};
 use sc_logic::frozen::{ACTIVE_EDIT, ACTIVE_SWEEP, EDIT, SWEEP};
 use sc_logic::recipe::{RECIPE_A_COMMANDS, ScriptError, command_in, fraig_script_in};
 use sc_logic::refactor::RefactorParams;
+use sc_logic::resub::ResubParams;
 use sc_logic::rwr::RewriteParams;
 use sc_logic::{AigOps, BitNet, Edit, Faults, KernelPar, Storage, SweepError};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass_at};
@@ -52,7 +53,8 @@ use crate::codes::{SYN0924, SYN0925};
 use crate::dce::BitSubject;
 use crate::matchlib::MatchLib;
 use crate::rewrite::{
-    BitCfg, BitFaults, BitTarget, CompactionRefinement, RefactorGen, Renumbering, RewriteGen,
+    BitCfg, BitFaults, BitTarget, CompactionRefinement, RefactorGen, Renumbering, ResubGen,
+    RewriteGen,
 };
 use sc_pass::rewrite::{RoundCfg, run_round};
 
@@ -190,6 +192,8 @@ pub enum StepFault {
     PairById,
     /// The host does not look for a leaf that an earlier splice of the wave freed.
     SkipLeafAlive,
+    /// The host does not look for a divisor of a `resub` decision that an earlier splice freed.
+    SkipDivisorAlive,
     /// The host does not price a decision again at its splice.
     SkipReprice,
     /// The host applies the decisions of a wave in the order they finish.
@@ -198,9 +202,10 @@ pub enum StepFault {
 
 impl StepFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [StepFault; 4] = [
+    pub const ALL: [StepFault; 5] = [
         StepFault::PairById,
         StepFault::SkipLeafAlive,
+        StepFault::SkipDivisorAlive,
         StepFault::SkipReprice,
         StepFault::CompletionOrder,
     ];
@@ -211,6 +216,7 @@ impl StepFault {
         match self {
             StepFault::PairById => "pair_by_id",
             StepFault::SkipLeafAlive => "skip_leaf_alive",
+            StepFault::SkipDivisorAlive => "skip_divisor_alive",
             StepFault::SkipReprice => "skip_reprice",
             StepFault::CompletionOrder => "completion_order",
         }
@@ -265,6 +271,13 @@ impl From<StepFault> for StepFaults {
             StepFault::SkipLeafAlive => StepFaults {
                 host: BitFaults {
                     skip_leaf_alive: true,
+                    ..BitFaults::default()
+                },
+                ..StepFaults::default()
+            },
+            StepFault::SkipDivisorAlive => StepFaults {
+                host: BitFaults {
+                    skip_divisor_alive: true,
                     ..BitFaults::default()
                 },
                 ..StepFaults::default()
@@ -339,6 +352,7 @@ fn mark_classes(ir: &sc_bit::BitIr, m: sc_bit::BModuleId, arith_as_edit: bool) -
 enum Hosted {
     Rewrite(RewriteParams),
     Refactor(RefactorParams),
+    Resub(ResubParams),
 }
 
 /// One command of the script on the stored body of every module, with a compaction at the end.
@@ -353,7 +367,7 @@ pub struct LogicCommand {
     /// The library whose cells the four-way multiplexer shapes are kept for
     /// (`logic_opt.keep_mux`): with it the shapes of each module are frozen; none: not.
     keep_mux: Option<std::sync::Arc<MatchLib>>,
-    /// Whether `rewrite` runs the serial loop of the port and not the driver host.
+    /// Whether `rewrite`, `refactor` and `resub` run the serial loop of the port and not the driver host.
     #[cfg(feature = "testing")]
     serial: bool,
 }
@@ -399,11 +413,16 @@ impl LogicCommand {
             })),
             ScriptCommand::Refactor => Some(Hosted::Refactor(RefactorParams::default())),
             ScriptCommand::RefactorZ => Some(Hosted::Refactor(RefactorParams::zeros())),
+            ScriptCommand::Resub => {
+                // `bad_resub` is the fault `-K 3`, which the options check refuses
+                let k = if self.faults.bad_resub { 3 } else { 6 };
+                Some(Hosted::Resub(ResubParams::new(k, 2)))
+            }
             _ => None,
         }
     }
 
-    /// Runs `rewrite` or `refactor` on the whole stored body of the module through the driver:
+    /// Runs `rewrite`, `refactor` or `resub` on the whole stored body of the module through the driver:
     /// one round from every gate, waves of roots in id order, the replacements applied in the
     /// order the driver resolves them. Gives back the session, checked for loops.
     fn run_host<'a>(
@@ -412,6 +431,7 @@ impl LogicCommand {
         module: sc_bit::BModuleId,
         opened: sc_logic::OpenReport,
         hosted: Hosted,
+        name: &str,
         env: &Env,
     ) -> Result<sc_logic::BitNet<&'a mut sc_bit::BitIr>, Diagnostic> {
         let first = |mut f: Vec<Diagnostic>| f.swap_remove(0);
@@ -426,7 +446,7 @@ impl LogicCommand {
         // `refactor` makes the cut of each root in its decision and keeps no store of cuts
         let mut target = match hosted {
             Hosted::Rewrite(_) => target.with_cut_bank().map_err(first)?,
-            Hosted::Refactor(_) => target,
+            Hosted::Refactor(_) | Hosted::Resub(_) => target,
         }
         .with_faults(self.faults.host);
         let completion_order = self.faults.completion_order;
@@ -442,7 +462,23 @@ impl LogicCommand {
                 let mut generator = RefactorGen::new(params).map_err(|e| {
                     Diagnostic::new(
                         SYN0925,
-                        format!("the command `{}` failed: {e}", self.command.text()),
+                        format!(
+                            "the command `{}` failed on module `{name}`: {e}",
+                            self.command.text()
+                        ),
+                    )
+                })?;
+                generator.completion_order = completion_order;
+                Self::round(&mut target, &generator, completion_order, env)?
+            }
+            Hosted::Resub(params) => {
+                let mut generator = ResubGen::new(params).map_err(|e| {
+                    Diagnostic::new(
+                        SYN0925,
+                        format!(
+                            "the command `resub -K {} -N {}` failed on module `{name}`: {e}",
+                            params.cut_max, params.steps_max
+                        ),
                     )
                 })?;
                 generator.completion_order = completion_order;
@@ -615,7 +651,7 @@ impl Pass<BitSubject> for LogicCommand {
                 BitNet::open_with(&mut subject.ir, m, &KernelPar, self.faults.session)?;
             self.freeze(&mut net)?;
             let net = if let Some(hosted) = self.hosted() {
-                self.run_host(net, m, open, hosted, env)?
+                self.run_host(net, m, open, hosted, &name, env)?
             } else {
                 self.run_command(&mut net, &name, &env.job)?;
                 net

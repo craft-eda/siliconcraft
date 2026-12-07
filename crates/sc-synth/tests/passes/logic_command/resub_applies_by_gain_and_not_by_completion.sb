@@ -1,0 +1,29 @@
+# RUN: bit(logic_command{command="resub"})
+# MUTATE: logic_command.completion_order
+sc.bit 1
+module "top" {
+  %1 = input "i0" 0
+  %2 = input "i1" 0
+  %3 = input "i2" 0
+  %4 = input "i3" 0
+  %5 = and %2, %4
+  %6 = and %2, ~%4
+  %7 = and %2, ~%6
+  %8 = and ~%2, %5
+  %9 = and ~%6, ~%8
+  output "o0" 0 %9
+  output "o1" 0 %8
+  output "o2" 0 %7
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "i0" 0
+# CHECK-NEXT:   %2 = input "i1" 0
+# CHECK-NEXT:   %3 = input "i2" 0
+# CHECK-NEXT:   %4 = input "i3" 0
+# CHECK-NEXT:   %5 = and %2, ~%4
+# CHECK-NEXT:   %6 = and %2, ~%5
+# CHECK-NEXT:   output "o0" 0 ~%5
+# CHECK-NEXT:   output "o1" 0 %0
+# CHECK-NEXT:   output "o2" 0 %6
+# CHECK-NEXT: }
