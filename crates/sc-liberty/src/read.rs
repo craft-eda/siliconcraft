@@ -3414,18 +3414,9 @@ impl Reader {
         };
         let ctx = top.context();
         match constructs::find(ctx, &name).map(|c| c.support) {
-            None if self
-                .defines
-                .iter()
-                .any(|(a, g)| a == &*name && g == ctx) =>
-            {
-                self.tally.ignored(
-                    LIB0005,
-                    ctx,
-                    &name,
-                    at,
-                    "user-defined attribute lost",
-                );
+            None if self.defines.iter().any(|(a, g)| a == &*name && g == ctx) => {
+                self.tally
+                    .ignored(LIB0005, ctx, &name, at, "user-defined attribute lost");
             }
             None => self.tally.unknown(LIB0006, ctx, &name, at),
             Some(Support::Ignored | Support::Warned) => {
@@ -3972,13 +3963,13 @@ library (tiny) {
         let src = "library (l) { delay_model : table_lookup; define (flag, pin, string); \
             cell (c) { pin (a) { flag : true; other : 1; } } }";
         let (_, d) = read(src.as_bytes(), "t.lib").unwrap();
-        let ignored: Vec<_> = d
-            .iter()
-            .filter(|d| d.message.contains("`flag`"))
-            .collect();
+        let ignored: Vec<_> = d.iter().filter(|d| d.message.contains("`flag`")).collect();
         assert_eq!(ignored.len(), 1, "{d:?}");
         assert_eq!(ignored[0].code(), LIB0005);
-        assert!(ignored[0].message.contains("user-defined attribute lost"), "{ignored:?}");
+        assert!(
+            ignored[0].message.contains("user-defined attribute lost"),
+            "{ignored:?}"
+        );
         // An attribute that is not defined, or defined for another group, stays unknown.
         let unknown: Vec<_> = d.iter().filter(|d| d.code() == LIB0006).collect();
         assert_eq!(unknown.len(), 1, "{d:?}");
@@ -3986,7 +3977,11 @@ library (tiny) {
         let src = "library (l) { delay_model : table_lookup; define (flag, cell, string); \
             cell (c) { pin (a) { flag : true; } } }";
         let (_, d) = read(src.as_bytes(), "t.lib").unwrap();
-        assert!(d.iter().any(|d| d.code() == LIB0006 && d.message.contains("`flag`")), "{d:?}");
+        assert!(
+            d.iter()
+                .any(|d| d.code() == LIB0006 && d.message.contains("`flag`")),
+            "{d:?}"
+        );
     }
 
     #[test]

@@ -32,12 +32,13 @@ fn read_file(path: &PathBuf) -> Library {
     let (lib, diags) = liberty::read(&src, &name).unwrap_or_else(|d| panic!("{name}: {d:?}"));
     let bad: Vec<String> = diags
         .iter()
-        .filter(|d| {
-            d.severity() == sc_api::diag::Severity::Error || d.code().as_str() == "LIB0006"
-        })
+        .filter(|d| d.severity() == sc_api::diag::Severity::Error || d.code().as_str() == "LIB0006")
         .map(|d| format!("{}: {}", d.code().as_str(), d.message))
         .collect();
-    assert!(bad.is_empty(), "{name}: unknown constructs or errors: {bad:?}");
+    assert!(
+        bad.is_empty(),
+        "{name}: unknown constructs or errors: {bad:?}"
+    );
     lib
 }
 
@@ -45,7 +46,10 @@ fn same_table(a: &Table, b: &Table) -> bool {
     let nums = |v: &[sc_text::num::Num]| v.iter().map(|n| n.value.to_bits()).collect::<Vec<_>>();
     a.template == b.template
         && a.index.len() == b.index.len()
-        && a.index.iter().zip(&b.index).all(|(x, y)| nums(x) == nums(y))
+        && a.index
+            .iter()
+            .zip(&b.index)
+            .all(|(x, y)| nums(x) == nums(y))
         && nums(&a.values) == nums(&b.values)
 }
 
@@ -76,7 +80,11 @@ fn nldm_differences(file: &str, ccs: &Library, nldm: &Library) -> (Vec<String>, 
     let mut out = Vec::new();
     let mut compared = 0;
     if ccs.cells.len() != nldm.cells.len() {
-        out.push(format!("{file}: {} cells against {}", ccs.cells.len(), nldm.cells.len()));
+        out.push(format!(
+            "{file}: {} cells against {}",
+            ccs.cells.len(),
+            nldm.cells.len()
+        ));
     }
     for c in &ccs.cells {
         let Some(n) = nldm.cells.iter().find(|n| n.name == c.name) else {
@@ -91,15 +99,25 @@ fn nldm_differences(file: &str, ccs: &Library, nldm: &Library) -> (Vec<String>, 
 fn compare_cell(file: &str, c: &Cell, n: &Cell, out: &mut Vec<String>, compared: &mut usize) {
     let cell = &c.name;
     if c.pins.len() != n.pins.len() {
-        out.push(format!("{file}: cell {cell}: {} pins against {}", c.pins.len(), n.pins.len()));
+        out.push(format!(
+            "{file}: cell {cell}: {} pins against {}",
+            c.pins.len(),
+            n.pins.len()
+        ));
     }
     for p in &c.pins {
         let Some(q) = n.pins.iter().find(|q| q.name == p.name) else {
-            out.push(format!("{file}: cell {cell}: pin {} is not in the NLDM file", p.name));
+            out.push(format!(
+                "{file}: cell {cell}: pin {} is not in the NLDM file",
+                p.name
+            ));
             continue;
         };
         if pin_caps(p) != pin_caps(q) {
-            out.push(format!("{file}: cell {cell}: pin {}: capacitance differs", p.name));
+            out.push(format!(
+                "{file}: cell {cell}: pin {}: capacitance differs",
+                p.name
+            ));
         }
         *compared += 1;
         if p.timing.len() != q.timing.len() {
@@ -119,7 +137,10 @@ fn compare_cell(file: &str, c: &Cell, n: &Cell, out: &mut Vec<String>, compared:
             if (&a.related_pin, &a.timing_type, &a.timing_sense, &a.when)
                 != (&b.related_pin, &b.timing_type, &b.timing_sense, &b.when)
             {
-                out.push(format!("{file}: cell {cell}: pin {}: {arc}: arc attributes differ", p.name));
+                out.push(format!(
+                    "{file}: cell {cell}: pin {}: {arc}: arc attributes differ",
+                    p.name
+                ));
                 continue;
             }
             if a.tables.len() != b.tables.len() {
@@ -169,9 +190,15 @@ fn check_class(class: &str) {
                     .sum::<usize>()
             })
             .sum();
-        assert!(vectors > 0, "{stem}: the CCS file has no output current vectors");
+        assert!(
+            vectors > 0,
+            "{stem}: the CCS file has no output current vectors"
+        );
         let (diff, compared) = nldm_differences(&stem, &lib_c, &lib_n);
-        eprintln!("{stem}: {} cells, {compared} tables and pins compared, {vectors} vectors", lib_c.cells.len());
+        eprintln!(
+            "{stem}: {} cells, {compared} tables and pins compared, {vectors} vectors",
+            lib_c.cells.len()
+        );
         lines.extend(diff);
     }
     assert!(lines.is_empty(), "NLDM mismatches:\n{}", lines.join("\n"));
@@ -204,9 +231,20 @@ fn the_comparison_fails_on_a_difference() {
     let base = read(src);
     let (diff, compared) = nldm_differences("f", &base, &base);
     assert_eq!((diff, compared), (Vec::new(), 3));
-    let (diff, _) = nldm_differences("f", &read(&src.replace("\"3, 4\"", "\"3, 4.0000001\"")), &base);
-    assert_eq!(diff, ["f: cell c: pin z: arc 0 from [\"a\"] (None, when None): table cell_rise differs"]);
-    let (diff, _) = nldm_differences("f", &read(&src.replace("capacitance : 0.5", "capacitance : 0.6")), &base);
+    let (diff, _) = nldm_differences(
+        "f",
+        &read(&src.replace("\"3, 4\"", "\"3, 4.0000001\"")),
+        &base,
+    );
+    assert_eq!(
+        diff,
+        ["f: cell c: pin z: arc 0 from [\"a\"] (None, when None): table cell_rise differs"]
+    );
+    let (diff, _) = nldm_differences(
+        "f",
+        &read(&src.replace("capacitance : 0.5", "capacitance : 0.6")),
+        &base,
+    );
     assert_eq!(diff, ["f: cell c: pin a: capacitance differs"]);
     let (diff, _) = nldm_differences("f", &read(&src.replace("cell (c)", "cell (d)")), &base);
     assert_eq!(diff, ["f: cell d is not in the NLDM file"]);
