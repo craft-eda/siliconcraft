@@ -1,5 +1,9 @@
 name: nightly
 
+# The full gate and the frontend check, each on its own spot VM of Compute Engine (profile `ci`,
+# see `ci.yml`). After a green full run on main, the VM of that run becomes the new cache image
+# of the family `sc-ci-cache`: the nightly on main is the only writer of the image.
+
 on:
   schedule:
     - cron: "17 2 * * *"
@@ -12,32 +16,136 @@ concurrency:
   group: nightly
   cancel-in-progress: true
 
+env:
+  GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+  GCP_ZONE: ${{ vars.GCP_ZONE }}
+
 jobs:
-  full-ci:
-    # The whole workspace, the native workstation included.
-    runs-on: [self-hosted, siliconcraft-nix]
-    timeout-minutes: 90
+  launch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
-      # The publish step pushes the docs-site branch.
-      contents: write
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [full, frontend]
+    env:
+      VM_NAME: sc-ci-n${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.job }}
+      RUNNER_LABEL: gce-ci-n-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.job }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          diagnostic-endpoint: ""
+      - id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.BOT_CLIENT_ID }}
+          private-key: ${{ secrets.BOT_APP_KEY }}
+          permission-administration: write
+      - name: Request the JIT runner config
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          umask 077
+          gh api -X POST "repos/${{ github.repository }}/actions/runners/generate-jitconfig" \
+            -f name="$VM_NAME" -F runner_group_id=1 -f "labels[]=$RUNNER_LABEL" \
+            --jq .encoded_jit_config > "$RUNNER_TEMP/jit-config"
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: sc-ci-launcher@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
+      - id: create
+        run: >
+          nix develop -c cargo xtask cloud vm create --profile ci
+          --project "$GCP_PROJECT" --zone "$GCP_ZONE"
+          --name "$VM_NAME" --label "$RUNNER_LABEL"
+          --jit-config-file "$RUNNER_TEMP/jit-config"
+      - name: Stop when there is no VM
+        if: steps.create.outputs.created != 'true'
+        env:
+          CAUSE: ${{ steps.create.outputs.cause }}
+        run: |
+          echo "::error::No CI VM was created (cause: ${CAUSE:-unknown}). Re-run the workflow later."
+          exit 1
+      - name: Wait for the runner
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: nix develop -c cargo xtask bot wait-runner --name "$VM_NAME" --timeout-min 15
+
+  full-ci:
+    needs: launch
+    # The whole workspace, the native workstation included.
+    runs-on: gce-ci-n-${{ github.run_id }}-${{ github.run_attempt }}-full
+    timeout-minutes: 85
+    permissions:
+      contents: read
     env:
       # sccache cannot cache incremental builds.
       CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      # CARGO_HOME, CARGO_TARGET_DIR, SCCACHE_DIR and SCCACHE_CACHE_SIZE come from the runner
-      # unit and persist between runs.
+          persist-credentials: false
       - run: nix develop -c cargo xtask cache --gcroots --synth
-      # rustdoc reuses its output folder; start from an empty one (see ci.yml).
-      - run: rm -rf "$CARGO_TARGET_DIR/doc"
       - run: nix develop -c cargo xtask ci --full --no-test-cache
-      # Safety net: merges pushed with `[skip ci]` do not run the publish step of ci.yml, and
-      # this run builds the docs of the whole workspace.
+      # Safety net: merges pushed with `[skip ci]` do not run the publish job of ci.yml, and this
+      # run builds the docs of the whole workspace.
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-site
+          path: docs/site/dist
+          retention-days: 1
+
+  frontend-check:
+    needs: launch
+    # The real slang worker: builds it in `.#synth` and compares its output with the fixtures.
+    # The runner needs Landlock (Linux 5.13 or later, with landlock in the active LSM list): the
+    # worker denies itself file access and exits with 4 without it.
+    runs-on: gce-ci-n-${{ github.run_id }}-${{ github.run_attempt }}-frontend
+    timeout-minutes: 85
+    permissions:
+      contents: read
+    env:
+      # sccache cannot cache incremental builds.
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: nix develop .#synth -c cargo xtask frontend check
+      - run: nix develop .#synth -c cargo xtask equiv kinds --check
+      - run: nix develop .#synth -c cargo xtask equiv check
+      # The certificate check with the real certifaiger, CaDiCaL and lrat-trim.
+      - run: nix develop .#synth -c cargo xtask equiv cert-real
+      - run: nix develop .#synth -c cargo xtask frontend corpus
+      # The manifests of both corpora match their packages.
+      - run: nix develop .#synth -c cargo xtask bench corpus manifest --check --all-corpora
+
+  # The write token never reaches a VM: the site is pushed from a hosted runner.
+  publish:
+    needs: full-ci
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-site
+          path: docs/site/dist
       # This only writes a private branch. GitHub Pages must remain disabled.
       - name: Publish private documentation branch
-        if: github.ref == 'refs/heads/main'
         uses: JamesIves/github-pages-deploy-action@fa24774553152dd7873cd16ebd8d959b010c5445 # v4.9.0
         with:
           token: ${{ github.token }}
@@ -48,23 +156,37 @@ jobs:
           single-commit: true
           commit-message: "docs(site): publish generated documentation"
 
-  frontend-check:
-    # The real slang worker: builds it in `.#synth` and compares its output with the fixtures.
-    # The runner needs Landlock (Linux 5.13 or later, with landlock in the active LSM list,
-    # see /sys/kernel/security/lsm): the worker denies itself file access and exits with 4
-    # without it.
-    runs-on: [self-hosted, siliconcraft-nix]
-    timeout-minutes: 60
+  cleanup:
+    needs: [launch, full-ci, frontend-check]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
     env:
-      # sccache cannot cache incremental builds.
-      CARGO_INCREMENTAL: "0"
+      FULL_VM: sc-ci-n${{ github.run_id }}-${{ github.run_attempt }}-full
+      FRONTEND_VM: sc-ci-n${{ github.run_id }}-${{ github.run_attempt }}-frontend
     steps:
-      - uses: actions/checkout@v7
-      - run: nix develop .#synth -c cargo xtask frontend check
-      - run: nix develop .#synth -c cargo xtask equiv kinds --check
-      - run: nix develop .#synth -c cargo xtask equiv check
-      # The certificate check with the real certifaiger, CaDiCaL and lrat-trim.
-      - run: nix develop .#synth -c cargo xtask equiv cert-real
-      - run: nix develop .#synth -c cargo xtask frontend corpus
-      # The manifests of both corpora match their packages.
-      - run: nix develop .#synth -c cargo xtask bench corpus manifest --check --all-corpora
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          diagnostic-endpoint: ""
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: sc-ci-launcher@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
+      # Only a green full run on main writes the image, from the VM that ran it. The command
+      # stops the VM first; the delete below removes it and its disk.
+      - name: Build the cache image
+        if: needs.full-ci.result == 'success' && github.ref == 'refs/heads/main'
+        run: >
+          nix develop -c cargo xtask cloud image create --profile ci
+          --project "$GCP_PROJECT" --zone "$GCP_ZONE" --from "$FULL_VM"
+      - name: Delete the VMs
+        if: always()
+        run: |
+          nix develop -c cargo xtask cloud vm delete --project "$GCP_PROJECT" --zone "$GCP_ZONE" --name "$FULL_VM"
+          nix develop -c cargo xtask cloud vm delete --project "$GCP_PROJECT" --zone "$GCP_ZONE" --name "$FRONTEND_VM"

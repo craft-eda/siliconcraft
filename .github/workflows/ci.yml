@@ -1,71 +1,151 @@
 name: ci
 
+# The gate. It runs on a spot VM of Compute Engine that lives for this run only (profile `ci` of
+# `cargo xtask cloud vm create`), for pushes to main and for the merge queue. A pull request runs
+# `pr.yml` on a hosted runner. `launch` (hosted) creates the VM with a JIT runner config, `ci`
+# runs on it, `cleanup` (hosted) deletes it. Setup of the project and the variables is on the
+# contributing page.
+
 on:
   push:
     branches: [main]
+  merge_group:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
+  # One run per ref. Only a push to main cancels the run before it; a queue group never does.
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+env:
+  # The VM, its runner and the label are new for every attempt of a run.
+  VM_NAME: sc-ci-${{ github.run_id }}-${{ github.run_attempt }}
+  RUNNER_LABEL: gce-ci-${{ github.run_id }}-${{ github.run_attempt }}
+  GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+  GCP_ZONE: ${{ vars.GCP_ZONE }}
 
 jobs:
-  ci:
-    # The runner runs on the owner's host without isolation, so no pull request starts this
-    # workflow (`pr.yml` checks pull requests on hosted runners). It runs for pushes to main and
-    # by hand only. Remove the runner before the repository becomes public. Install it with
-    # `cargo xtask runner install`.
-    runs-on: [self-hosted, siliconcraft-nix]
-    timeout-minutes: 60
+  launch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
-      # The publish step pushes the docs-site branch.
-      contents: write
+      contents: read
+      id-token: write
+    outputs:
+      label: ${{ env.RUNNER_LABEL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          diagnostic-endpoint: ""
+      - id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.BOT_CLIENT_ID }}
+          private-key: ${{ secrets.BOT_APP_KEY }}
+          permission-administration: write
+      - name: Request the JIT runner config
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          umask 077
+          gh api -X POST "repos/${{ github.repository }}/actions/runners/generate-jitconfig" \
+            -f name="$VM_NAME" -F runner_group_id=1 -f "labels[]=$RUNNER_LABEL" \
+            --jq .encoded_jit_config > "$RUNNER_TEMP/jit-config"
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: sc-ci-launcher@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
+      - id: create
+        run: >
+          nix develop -c cargo xtask cloud vm create --profile ci
+          --project "$GCP_PROJECT" --zone "$GCP_ZONE"
+          --name "$VM_NAME" --label "$RUNNER_LABEL"
+          --jit-config-file "$RUNNER_TEMP/jit-config"
+      # `create` exits 0 for a stockout and for the cap, with `created=false`. The run cannot go
+      # on: `ci` would wait for a runner that never comes.
+      - name: Stop when there is no VM
+        if: steps.create.outputs.created != 'true'
+        env:
+          CAUSE: ${{ steps.create.outputs.cause }}
+        run: |
+          echo "::error::No CI VM was created (cause: ${CAUSE:-unknown}). Re-run the workflow later."
+          exit 1
+      # A VM whose runner never registers (boot failure, preemption) would leave `ci` queued.
+      - name: Wait for the runner
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: nix develop -c cargo xtask bot wait-runner --name "$VM_NAME" --timeout-min 15
+
+  ci:
+    needs: launch
+    runs-on: ${{ needs.launch.outputs.label }}
+    timeout-minutes: 85
+    permissions:
+      contents: read
+    outputs:
+      docs: ${{ steps.docs.outputs.built }}
     env:
-      # sccache cannot cache incremental builds.
+      # sccache cannot cache incremental builds. CARGO_HOME and SCCACHE_DIR come from the
+      # startup script of the VM.
       CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The affected selection diffs against the base commit, so it needs the history.
           fetch-depth: 0
-      # CARGO_HOME, CARGO_TARGET_DIR, SCCACHE_DIR and SCCACHE_CACHE_SIZE come
-      # from the runner unit and persist between runs.
-      # Keep the sky130 files and the `synth` shell closure (the workers of the help examples)
-      # between runs: the out-links are GC roots. CI does not fetch the ISPD 2005 benchmarks;
-      # `cache --gcroots --bench` roots them for benchmark runs.
+          persist-credentials: false
       - run: nix develop -c cargo xtask cache --gcroots --synth
-      # rustdoc reuses its output folder, and a run that filled the disk can
-      # leave truncated files there that fail every later doc build. The doc
-      # build is cheap, so it starts from an empty folder.
-      - run: rm -rf "$CARGO_TARGET_DIR/doc"
       # A push to main whose head commit carries `Local-CI: <tree>` for its own tree was checked
-      # by `cargo xtask merge` on exactly this tree (`cargo xtask local-ci`). Anything else (a
-      # direct push, a cherry-pick, a hand edit, a pull request, a manual run) is checked here.
-      # A failure of the command, also of building xtask, means "not checked"; the step itself
-      # does not fail.
+      # by `cargo xtask merge` on exactly this tree (`cargo xtask local-ci`). Anything else is
+      # checked here. A failure of the command means "not checked"; the step itself does not fail.
       - id: local
         if: github.event_name == 'push'
         run: if nix develop -c cargo xtask local-ci; then echo checked=true >> "$GITHUB_OUTPUT"; else echo checked=false >> "$GITHUB_OUTPUT"; fi
-      # The base is the previous main commit (push). Without one
-      # (a manual run, a new branch with an all-zero `before`), the base is the merge base
-      # with origin/main, and a missing base gives the full run.
+      # The base is the previous main commit (push) or the base of the queue group. Without one
+      # (a manual run, a new branch with an all-zero `before`), the base is the merge base with
+      # origin/main, and a missing base gives the full run.
       - if: steps.local.outputs.checked != 'true'
         run: nix develop -c cargo xtask ci --affected ${BASE:+--base "$BASE"}
         env:
-          BASE: ${{ github.event.before }}
+          BASE: ${{ github.event.before || github.event.merge_group.base_sha }}
       # The merge command leaves `[skip ci]` out only for a batch that changes docs inputs, so
       # the checked head still needs the docs build that the skipped run would have made.
       - if: steps.local.outputs.checked == 'true'
         run: nix develop -c cargo xtask docs build
-      # The affected run skips the docs build when no docs input changed.
+      # The site is built on main only; the affected run skips the build when no docs input changed.
       - id: docs
-        run: if [ -d docs/site/dist ]; then echo built=true; else echo built=false; fi >> "$GITHUB_OUTPUT"
+        run: if [ "$GITHUB_REF" = refs/heads/main ] && [ -d docs/site/dist ]; then echo built=true; else echo built=false; fi >> "$GITHUB_OUTPUT"
+      - if: steps.docs.outputs.built == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-site
+          path: docs/site/dist
+          retention-days: 1
+
+  # The write token never reaches the VM: the site is built there and pushed from a hosted runner.
+  publish:
+    needs: ci
+    if: needs.ci.outputs.docs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-site
+          path: docs/site/dist
       # This only writes a private branch. GitHub Pages must remain disabled.
       - name: Publish private documentation branch
-        if: github.ref == 'refs/heads/main' && steps.docs.outputs.built == 'true'
         uses: JamesIves/github-pages-deploy-action@fa24774553152dd7873cd16ebd8d959b010c5445 # v4.9.0
         with:
           token: ${{ github.token }}
@@ -75,3 +155,28 @@ jobs:
           force: true
           single-commit: true
           commit-message: "docs(site): publish generated documentation"
+
+  cleanup:
+    needs: [launch, ci]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          diagnostic-endpoint: ""
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: sc-ci-launcher@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
+      # The disk goes with the VM. The maximum run duration of the profile is the backstop.
+      - name: Delete the VM
+        run: >
+          nix develop -c cargo xtask cloud vm delete
+          --project "$GCP_PROJECT" --zone "$GCP_ZONE" --name "$VM_NAME"
