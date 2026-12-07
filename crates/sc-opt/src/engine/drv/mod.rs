@@ -333,6 +333,7 @@ impl<'a> Drv<'a> {
                 port_no_floor: armed(DrvFault::PortNoFloor),
                 no_requeue: armed(DrvFault::NoRequeue),
                 no_dedupe: armed(DrvFault::NoDedupe),
+                port_no_fanout: armed(DrvFault::PortNoFanout),
                 resize_largest: armed(DrvFault::ResizeLargest),
                 no_slew_cap: armed(DrvFault::NoSlewCap),
                 fixed_shape: armed(DrvFault::FixedShape),

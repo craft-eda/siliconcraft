@@ -64,6 +64,8 @@ pub struct DrvFaults {
     pub no_requeue: bool,
     /// Every key of a flat net plans it, not the first only.
     pub no_dedupe: bool,
+    /// An input port has no fanout limit.
+    pub port_no_fanout: bool,
     /// The walk's faults.
     pub walk: Faults,
     /// The faults of the plan across modules.
@@ -393,9 +395,15 @@ pub fn open(cx: &Cx<'_>, id: NetId) -> Result<Option<Net>, Diagnostic> {
     let Some(at) = ns.at else {
         return Ok(None);
     };
-    let Some((port, cell, out_pin, limits)) = rd.driver_of(flat, &ns, &nl) else {
+    let Some((port, cell, out_pin, mut limits)) = rd.driver_of(flat, &ns, &nl) else {
         return Ok(None);
     };
+    // An input port is a driver of the fanout check as a cell is (`checkFanout` of the published
+    // resizer takes the pin of a port): the limit of the net, which is `set_max_fanout`, else the
+    // fallback of the run, and none without both.
+    if port.is_some() && !cx.p.faults.port_no_fanout {
+        limits.max_fanout = nl.fanout.map_or(f64::INFINITY, |l| l.0);
+    }
     let d = cx.design;
     let (inst, drv_net) = match ns.driver {
         Some((pin, _, _)) => (

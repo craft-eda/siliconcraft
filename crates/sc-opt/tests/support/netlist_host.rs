@@ -95,6 +95,7 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "drv.no_backstop" => DrvFault::NoBackstop.into(),
         "drv.no_requeue" => DrvFault::NoRequeue.into(),
         "drv.no_dedupe" => DrvFault::NoDedupe.into(),
+        "drv.port_no_fanout" => DrvFault::PortNoFanout.into(),
         "drv.cross_no_reuse" => DrvFault::CrossNoReuse.into(),
         "drv.cross_reuse_any" => DrvFault::CrossReuseAny.into(),
         "trees.threshold_exclusive" => TreesFault::ThresholdExclusive.into(),

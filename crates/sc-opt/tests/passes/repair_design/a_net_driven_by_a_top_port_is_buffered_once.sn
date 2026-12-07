@@ -114,34 +114,41 @@ endmodule
 # CHECK-NEXT: place st0 1900000 10000
 # CHECK-NEXT: place st1 1920000 50000
 # CHECK-NEXT: place st2 1940000 90000
-# CHECK-NEXT: place g0 1765750 50000
-# CHECK-NEXT: place g1 160737 50000
-# CHECK-NEXT: module m1 (a, y0, y1, y2, y3, y4);
+# CHECK-NEXT: place g0 1922107 51200
+# CHECK-NEXT: place u0/g0 1972107 31200
+# CHECK-NEXT: place g1 1132095 50000
+# CHECK-NEXT: module m1 (a, y0, y1, y2, y3, y4, sc_hfn1);
 # CHECK-NEXT:   input a;
 # CHECK-NEXT:   output y0;
 # CHECK-NEXT:   output y1;
 # CHECK-NEXT:   output y2;
 # CHECK-NEXT:   output y3;
 # CHECK-NEXT:   output y4;
+# CHECK-NEXT:   input sc_hfn1;
+# CHECK-NEXT:   wire sc_hfn0;
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_8 s0 (
-# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .Y(y0)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_8 s1 (
-# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(y1)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_8 s2 (
-# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(y2)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_8 s3 (
-# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(y3)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   sky130_fd_sc_hd__inv_8 s4 (
-# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .A(sc_hfn0),
 # CHECK-NEXT:     .Y(y4)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g0 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .X(sc_hfn0)
 # CHECK-NEXT:   );
 # CHECK-NEXT: endmodule
 # CHECK-NEXT: 
@@ -170,14 +177,15 @@ endmodule
 # CHECK-NEXT:     .Y(yt2)
 # CHECK-NEXT:   );
 # CHECK-NEXT:   m1 u0 (
-# CHECK-NEXT:     .a(sc_hfn0),
+# CHECK-NEXT:     .a(sc_hfn1),
 # CHECK-NEXT:     .y0(yc0),
 # CHECK-NEXT:     .y1(yc1),
 # CHECK-NEXT:     .y2(yc2),
 # CHECK-NEXT:     .y3(yc3),
-# CHECK-NEXT:     .y4(yc4)
+# CHECK-NEXT:     .y4(yc4),
+# CHECK-NEXT:     .sc_hfn1(sc_hfn0)
 # CHECK-NEXT:   );
-# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g0 (
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g0 (
 # CHECK-NEXT:     .A(sc_hfn1),
 # CHECK-NEXT:     .X(sc_hfn0)
 # CHECK-NEXT:   );
@@ -191,4 +199,4 @@ endmodule
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for capacitance; using the library unit of 1000 fF
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
-# CHECK-NEXT: // diag OPT0130: repaired 9 nets over 2 levels: 2 buffers, 8 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 8 -> 0, capacitance 8 -> 0, fanout 1 -> 1
+# CHECK-NEXT: // diag OPT0130: repaired 9 nets over 2 levels: 3 buffers, 8 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 8 -> 0, capacitance 8 -> 0, fanout 1 -> 0

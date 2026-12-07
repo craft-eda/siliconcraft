@@ -71,6 +71,8 @@ pub enum DrvFault {
     /// Every key of a flat net that several keys of the work name plans it
     /// (`drv.no_dedupe`).
     NoDedupe,
+    /// An input port has no fanout limit (`drv.port_no_fanout`).
+    PortNoFanout,
 }
 
 /// A fault of the tree step (pass `buffer_trees`).
@@ -424,6 +426,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.cross_no_reuse",
     "drv.cross_reuse_any",
     "drv.no_dedupe",
+    "drv.port_no_fanout",
     "remap.corrupt_splices",
     "trees.threshold_exclusive",
     "trees.corner_placed",
@@ -482,7 +485,7 @@ mod bit_tests {
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
-                Fault::Drv(DrvFault::NoDedupe),
+                Fault::Drv(DrvFault::PortNoFanout),
             ),
             (
                 Fault::Trees(TreesFault::ThresholdExclusive),
@@ -540,9 +543,9 @@ impl EngineFault {
 
 #[cfg(feature = "testing")]
 impl DrvFault {
-    /// The number of variants: the last one plus one. A variant added after `NoDedupe` changes
+    /// The number of variants: the last one plus one. A variant added after `PortNoFanout` changes
     /// this line.
-    const COUNT: u8 = DrvFault::NoDedupe as u8 + 1;
+    const COUNT: u8 = DrvFault::PortNoFanout as u8 + 1;
 }
 
 #[cfg(feature = "testing")]
