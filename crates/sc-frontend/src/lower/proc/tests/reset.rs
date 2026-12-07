@@ -838,7 +838,7 @@ fn dual_write_port_sync_unpacked_array_merges_plain_always_blocks() {
     let l = lowered(&build(ProcKind::Always, true));
     assert_clean(&l);
     let regs = storage(&l, OpKind::Reg);
-    assert_eq!(regs.len(), 4);
+    assert_eq!(regs.len(), 1);
     let init: Storage = regs.iter().map(|&r| (r, 0)).collect();
     // Write index 1 = 0x5 and index 2 = 0xa simultaneously in one cycle.
     let (_, next) = run_state(

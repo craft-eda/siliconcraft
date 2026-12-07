@@ -1760,11 +1760,14 @@ fn ff(
         }
         reset_state = Some(done.st.cur);
     }
-    let mut next_state = match other {
+    let next_state = match other {
         Some(o) => {
             let mut ex = Exec::new(&mut *d, layouts, limit, false);
             ex.clocked = true;
             ex.run(cx, o)?;
+            for &body in merged_bodies {
+                ex.run(cx, body)?;
+            }
             let done = ex.finish();
             cx.fold.peak_run(done.iters, done.calls);
             undefined_reads(cx, &done.undef);
@@ -1773,31 +1776,6 @@ fn ff(
         }
         None => VarMap::new(),
     };
-    if !merged_bodies.is_empty() {
-        let driven: BTreeSet<u32> = ivs.iter().map(|r| r.0).collect();
-        for &body in merged_bodies {
-            let mut ex = Exec::new(&mut *d, layouts, limit, false);
-            ex.run(cx, body)?;
-            let done = ex.finish();
-            cx.fold.peak_run(done.iters, done.calls);
-            undefined_reads(cx, &done.undef);
-            outside_writes(cx, &done.outside_writes, &done.partial_writes);
-            for (var, seg) in done.st.cur.iter() {
-                if !driven.contains(&var) {
-                    continue;
-                }
-                super::state::write_map(
-                    cx,
-                    &mut next_state,
-                    var,
-                    (seg.lo, seg.hi),
-                    seg.value,
-                    seg.asg,
-                    &span,
-                )?;
-            }
-        }
-    }
     // The clock and the reset signal.
     let one_bit = |cx: &mut Cx<'_>, d: &mut Drivers<'_>, e: &Event, what: &str| -> R<ValueId> {
         let v = expr(cx, d, e.expr)?;
