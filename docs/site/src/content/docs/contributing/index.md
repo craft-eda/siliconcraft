@@ -98,7 +98,7 @@ cargo xtask merge <branch>...   # land green branches on main with about one CI 
 cargo xtask merge --status      # who is merging now, or `free`
 ```
 
-A pull request runs `cargo xtask ci --light` on a GitHub-hosted runner (workflow `pr.yml`, a read-only token, no secret, also for forks): the steps that build no workspace crate (taplo, rustfmt, `cargo deny`, `cargo-machete`, layers, ratchets, the lint table and test target check, and the repository text checks: data sources, vendor names, conflict markers, trailers, no `pull_request_target` in the workflows), and gitleaks over the commits of the pull request. A push to `main` runs `cargo xtask ci --affected` against the previous `main` commit; the nightly workflow runs `--full`, which runs the tests with the `nightly` profile of `.config/nextest.toml` (the slow tests that the default profile leaves out); the test cache keys and the JUnit report are per profile. The run maps the changed files (committed since the base, in the working tree and untracked) to crates, adds every crate that depends on them (normal, build and dev edges) and runs clippy and rustdoc with `-p` for that set. The tests run for the changed crates and their direct dependents only; the other dependents are built, checked and linted. The feature variants of `sc-app` and `sc-cli` (no default features, `tracy`, `highlight`) are tested in the full run; an affected run only builds them, and only for a crate whose own files changed. It prints the selected crates, the tested crates and the reason for every skipped step. Format, layers, codes, conflict markers, trailers, `cargo deny`, `cargo-machete` and parser coverage run in every mode. The guide examples, help examples and docs build run when `docs/` (the guide pages for the examples) or the `sc-cli` closure changed. A change under `xtask/`, `xtask-stack/` or `.github/` selects all non-workstation crates and the docs steps; changed GUI files and shared dependencies also select the affected workstation crates. A change to `Cargo.toml`, `Cargo.lock`, `nix/`, `flake.nix`, `flake.lock`, the toolchain files, `clippy.toml` or `.cargo/` selects the full run, and so does a file that belongs to no crate. Test binaries are cached: nextest runs only the binaries whose key (the binary bytes, the fixture files its tests may read, the nextest arguments and the test environment) has not passed before, and the run prints `cached: N binaries`. After a rebase most binaries are byte-identical, so a rerun is nearly free. The tests run with `--no-fail-fast` and nextest writes a JUnit report (`.config/nextest.toml`); a binary whose tests all passed is recorded even when another binary failed, so a retry reruns only the failed ones. A failed, crashed or flaky binary is never recorded, and the run still fails. The record is under `target/` and is per host. The native workstation crates (`sc-ui`, `sc-render`, `sc-craft-adapter`) are not default members: a plain `cargo build` or `cargo nextest run` skips them, and they build with `-p` or `--workspace`.
+A pull request runs `cargo xtask ci --light` on a GitHub-hosted runner (workflow `pr.yml`, a read-only token, no secret, also for forks): the steps that build no workspace crate (taplo, rustfmt, `cargo deny`, `cargo-machete`, layers, ratchets, the lint table and test target check, and the repository text checks: data sources, vendor names, conflict markers, trailers, no `pull_request_target` in the workflows), and gitleaks over the commits of the pull request. A push to `main` and a merge queue group run `cargo xtask ci --affected` against the previous `main` commit or the base of the group, on a spot VM that lives for the run (workflow `ci.yml`, see [CI VMs](#ci-vms)); the nightly workflow runs `--full` on such a VM, which runs the tests with the `nightly` profile of `.config/nextest.toml` (the slow tests that the default profile leaves out); the test cache keys and the JUnit report are per profile. The run maps the changed files (committed since the base, in the working tree and untracked) to crates, adds every crate that depends on them (normal, build and dev edges) and runs clippy and rustdoc with `-p` for that set. The tests run for the changed crates and their direct dependents only; the other dependents are built, checked and linted. The feature variants of `sc-app` and `sc-cli` (no default features, `tracy`, `highlight`) are tested in the full run; an affected run only builds them, and only for a crate whose own files changed. It prints the selected crates, the tested crates and the reason for every skipped step. Format, layers, codes, conflict markers, trailers, `cargo deny`, `cargo-machete` and parser coverage run in every mode. The guide examples, help examples and docs build run when `docs/` (the guide pages for the examples) or the `sc-cli` closure changed. A change under `xtask/`, `xtask-stack/` or `.github/` selects all non-workstation crates and the docs steps; changed GUI files and shared dependencies also select the affected workstation crates. A change to `Cargo.toml`, `Cargo.lock`, `nix/`, `flake.nix`, `flake.lock`, the toolchain files, `clippy.toml` or `.cargo/` selects the full run, and so does a file that belongs to no crate. Test binaries are cached: nextest runs only the binaries whose key (the binary bytes, the fixture files its tests may read, the nextest arguments and the test environment) has not passed before, and the run prints `cached: N binaries`. After a rebase most binaries are byte-identical, so a rerun is nearly free. The tests run with `--no-fail-fast` and nextest writes a JUnit report (`.config/nextest.toml`); a binary whose tests all passed is recorded even when another binary failed, so a retry reruns only the failed ones. A failed, crashed or flaky binary is never recorded, and the run still fails. The record is under `target/` and is per host. The native workstation crates (`sc-ui`, `sc-render`, `sc-craft-adapter`) are not default members: a plain `cargo build` or `cargo nextest run` skips them, and they build with `-p` or `--workspace`.
 
 Every `cargo xtask ci` run measures its steps and prints a table at the end (also after a failure): wall time, CPU time of the child processes, the packages cargo compiled and found fresh, the sccache hits and misses, and the shares of compiling, testing and the rest. It appends one JSON line per run (host, commit and tree, selected crates, thread count, load average, the steps) to `sc-ci-times.jsonl` in the git common directory, which all worktrees of a host share and which is never committed; the newest 2000 lines are kept. `cargo xtask ci-times [--last N]` prints the last runs (default 20) and, per step, the median and maximum wall and CPU time and the median compiled packages. The sccache counters are differences of the server totals, so a build by someone else at the same time shows up in them. Nextest steps are read from its stderr, so the progress bar is not drawn and `fresh` is unknown for them.
 
@@ -153,15 +153,15 @@ gcloud config set project $PROJECT
 gcloud services enable compute.googleapis.com iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com
 ```
 
-Check that the machine type exists in the region, pick the zone and check the N4D quota of the region.
+Check that the machine types exist in the region, pick the zone and check the N4D quota of the region. The benchmark VM uses 16 vCPU and each CI VM 32, three at once: the quota needs 112 vCPU (the preemptible quota applies to spot VMs).
 
 ```sh
-gcloud compute machine-types list --filter="name=n4d-standard-16 AND zone~^$REGION" --format="value(zone)"
+gcloud compute machine-types list --filter="name~^n4d-standard-(16|32)$ AND zone~^$REGION" --format="value(name,zone)"
 ZONE=us-east1-b
 gcloud compute regions describe $REGION --format=json | grep -B1 -A2 N4D
 ```
 
-The service accounts and their roles: the VM only writes logs; the launcher creates and deletes VMs and may run them as the VM account.
+The service accounts and their roles: the VM only writes logs; the launcher creates and deletes VMs, may run them as the VM account, and creates, reads and deletes the images of the family `sc-ci-cache` and the disks they come from (`compute.storageAdmin`).
 
 ```sh
 gcloud iam service-accounts create sc-ci-vm --display-name="CI VM"
@@ -170,17 +170,22 @@ VM_SA=sc-ci-vm@$PROJECT.iam.gserviceaccount.com
 LAUNCH_SA=sc-ci-launcher@$PROJECT.iam.gserviceaccount.com
 gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$VM_SA --role=roles/logging.logWriter
 gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$LAUNCH_SA --role=roles/compute.instanceAdmin.v1
+gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$LAUNCH_SA --role=roles/compute.storageAdmin
 gcloud iam service-accounts add-iam-policy-binding $VM_SA --member=serviceAccount:$LAUNCH_SA --role=roles/iam.serviceAccountUser
 ```
 
-The Workload Identity pool and provider for GitHub Actions on `main` of this repository (matched by its numeric ID, which a transfer or rename keeps), and the binding of the launcher account to it (no key).
+The Workload Identity pool and provider for GitHub Actions on `main` of this repository and on the refs of its merge queue (`refs/heads/gh-readonly-queue/main/*`), never for a pull request (matched by the numeric repository ID, which a transfer or rename keeps), and the binding of the launcher account to it (no key). A provider that exists with the older condition (`main` only) takes the same condition with `providers update-oidc`:
 
 ```sh
+COND="assertion.repository_id == '$REPO_ID' && (assertion.ref == 'refs/heads/main' || assertion.ref.startsWith('refs/heads/gh-readonly-queue/main/')) && assertion.event_name != 'pull_request'"
 gcloud iam workload-identity-pools create github --location=global --display-name=GitHub
 gcloud iam workload-identity-pools providers create-oidc siliconcraft --location=global \
   --workload-identity-pool=github --issuer-uri=https://token.actions.githubusercontent.com \
   --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.repository_id=assertion.repository_id,attribute.ref=assertion.ref" \
-  --attribute-condition="assertion.repository_id == '$REPO_ID' && assertion.ref == 'refs/heads/main'"
+  --attribute-condition="$COND"
+# An existing provider: the same condition in place.
+gcloud iam workload-identity-pools providers update-oidc siliconcraft --location=global \
+  --workload-identity-pool=github --attribute-condition="$COND"
 NUM=$(gcloud projects describe $PROJECT --format='value(projectNumber)')
 gcloud iam service-accounts add-iam-policy-binding $LAUNCH_SA --role=roles/iam.workloadIdentityUser \
   --member="principalSet://iam.googleapis.com/projects/$NUM/locations/global/workloadIdentityPools/github/attribute.repository_id/$REPO_ID"
@@ -194,6 +199,18 @@ gcloud compute resource-policies create snapshot-schedule sc-bench-cache-weekly 
   --weekly-schedule=sunday --start-time=12:00 --max-retention-days=15
 gcloud compute disks add-resource-policies sc-bench-cache --zone=$ZONE --resource-policies=sc-bench-cache-weekly
 ```
+
+A billing budget with alerts at 50, 90 and 100 percent. The amount is the owner's choice (`AMOUNT`, in USD per month); the billing account comes from `gcloud billing accounts list`.
+
+```sh
+BILLING=<billing account id>
+AMOUNT=<monthly budget in USD>
+gcloud billing budgets create --billing-account=$BILLING --display-name=siliconcraft-ci \
+  --filter-projects=projects/$PROJECT --budget-amount=${AMOUNT}USD \
+  --threshold-rule=percent=0.5 --threshold-rule=percent=0.9 --threshold-rule=percent=1.0
+```
+
+The image family `sc-ci-cache` needs no setup: the first green nightly run on `main` creates its first image, and until then the CI VMs boot the Debian image.
 
 The provider name for the variable below is `projects/<NUM>/locations/global/workloadIdentityPools/github/providers/siliconcraft`, with `<NUM>` the project number from `gcloud projects describe siliconcraft-ci --format='value(projectNumber)'`.
 
@@ -222,6 +239,25 @@ In the Actions tab, run `bench-nightly` with `workflow_dispatch`. The inputs:
 - `attempt`: the attempt number, `1` by default. The retry step sets it.
 
 Without `force`, a run with no changed input reports that and creates no VM.
+
+## CI VMs
+
+`ci.yml` (push to `main`, merge queue, manual) and `nightly.yml` run the gate on spot VMs of the project above. The three jobs `launch`, `ci` and `cleanup` have one task each:
+
+- `launch` (hosted runner, workload identity) asks GitHub for a JIT runner config with the label `gce-ci-<run id>-<attempt>` (the App token of the benchmark workflow), runs `cargo xtask cloud vm create --profile ci` and waits for the runner to register. A stockout or the cap (below) stops the run with a message; a re-run later starts a new VM.
+- `ci` runs on the VM, which takes this one job and shuts down.
+- `cleanup` (hosted runner, `if: always()`) runs `cargo xtask cloud vm delete`. The maximum run duration of the profile (90 minutes) deletes a VM that `cleanup` missed.
+
+The profiles are a table in `xtask-cloud/src/profile.rs` (the command takes `--profile`, default `bench`):
+
+| Profile | Machine | Boot disk | Cache disk | Run limit | VMs at once |
+| --- | --- | --- | --- | --- | --- |
+| `bench` | `n4d-standard-16`, spot | Debian 13 | `sc-bench-cache` | 4 h | 1 |
+| `ci` | `n4d-standard-32`, spot | the newest image of the family `sc-ci-cache`, else Debian 13 (a note says so) | none | 90 min | 3 |
+
+`create` lists the VMs with the label `profile=<name>` and refuses (`created=false`, `cause=cap` in `GITHUB_OUTPUT`) when the profile has its maximum running. A stopped VM does not count. The boot disk of a CI VM is deleted with it: nothing a run writes survives it, except through the image.
+
+The cache image: after a green full run on `main`, the nightly workflow runs `cargo xtask cloud image create --profile ci --from <vm>`. It stops the VM, creates an image of its boot disk in the family `sc-ci-cache` and deletes all but the newest three images of the family. The image holds the Nix store, the cargo registry and the sccache folder (`/mnt/cache` on the boot disk). Only the nightly run on `main` writes it; queue and `main` runs only read it.
 
 ## Flow changes
 
