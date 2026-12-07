@@ -1,0 +1,37 @@
+# Called by `release.yml` (`global-artifacts-jobs` of `dist-workspace.toml`) after the archives
+# are built: unpack each Linux archive and elaborate SystemVerilog with an empty environment.
+name: release-smoke
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        description: The release plan of dist
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: artifacts-build-local-${{ matrix.target }}
+          path: archives
+      - name: Elaborate SystemVerilog from the archive
+        shell: bash
+        run: cargo xtask release-worker check "archives/sc-cli-${{ matrix.target }}.tar.xz"

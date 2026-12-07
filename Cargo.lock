@@ -8406,6 +8406,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "clap",
  "filetime",
  "proc-macro2",

@@ -25,3 +25,7 @@
 /fuzz/corpus/
 /fuzz/artifacts/
 /fuzz/Cargo.lock
+
+# Staged by `cargo xtask release-worker` for the release archive (`dist-workspace.toml`).
+/libexec/
+/share/

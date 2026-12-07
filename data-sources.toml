@@ -897,3 +897,9 @@ licence = "Apache-2.0"
 source = "written for the slang worker (one author, no copied text)"
 how = "the build recipe of the slang worker"
 
+[[data]]
+path = "workers/slang/smoke/*"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the check of the release archive (one author, no copied text)"
+how = "a small SystemVerilog module and the flow that elaborates it"

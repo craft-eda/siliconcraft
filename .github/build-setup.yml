@@ -3,3 +3,18 @@
   run: |
     echo "SC_GIT_COMMIT=${GITHUB_SHA}" >> "$GITHUB_ENV"
     echo "SC_GIT_DIRTY=0" >> "$GITHUB_ENV"
+- name: Install the build tools of the slang worker
+  if: runner.os == 'Linux'
+  shell: bash
+  run: |
+    sudo apt-get update
+    sudo apt-get install -y --no-install-recommends build-essential ninja-build python3
+    cmake --version
+- name: Build the slang worker
+  if: runner.os == 'Linux'
+  shell: bash
+  run: cargo xtask release-worker build
+- name: Stage no worker
+  if: runner.os != 'Linux'
+  shell: bash
+  run: cargo xtask release-worker no-worker

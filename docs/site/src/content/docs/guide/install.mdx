@@ -30,7 +30,7 @@ curl --proto '=https' --tlsv1.2 -LsSf https://craft-eda.org/install.sh | sh
 siliconcraft --version
 ```
 
-The archives (`sc-cli-<target>.tar.xz`) and their `.sha256` files are on the [releases page](https://github.com/craft-eda/siliconcraft/releases). Unpack one anywhere and run `siliconcraft` from it.
+The archives (`sc-cli-<target>.tar.xz`) and their `.sha256` files are on the [releases page](https://github.com/craft-eda/siliconcraft/releases). Unpack one anywhere and run `siliconcraft` from it. A Linux archive also holds the slang worker (`libexec/siliconcraft/`) and the licence texts of slang and its libraries (`share/doc/siliconcraft/licenses/`). `siliconcraft` finds the worker next to the executable, so an unpacked archive reads SystemVerilog with no setup. The installer copies only the executable, so use the unpacked archive for SystemVerilog.
 
 ## Build from source
 
@@ -53,15 +53,15 @@ nix run github:craft-eda/siliconcraft -- --help
 
 ## What needs Nix today
 
-The installed command line is complete for everything that runs in its own process: reading and writing design and library files, the library build, timing, placement, routing and the flows. A few steps start an external tool, which a release does not carry:
+The command line of a release is complete for everything that runs in its own process: reading and writing design and library files, the library build, timing, placement, routing and the flows. A few steps start an external tool:
 
-| Step | Needs |
-| --- | --- |
-| Reading SystemVerilog (`elaborate`) | the slang worker |
-| Reading VHDL (`elaborate`) | the GHDL worker |
-| The equivalence check | the slang worker, CaDiCaL, lrat-trim and certifaiger |
-| `logic_opt.engine` `worker` | the ABC worker |
+| Step | Linux release archive | Needs |
+| --- | --- | --- |
+| Reading SystemVerilog (`elaborate`) | works | the slang worker, which the archive carries |
+| Reading VHDL (`elaborate`) | needs Nix | the GHDL worker |
+| The equivalence check | needs Nix | the slang worker, CaDiCaL, lrat-trim and certifaiger |
+| `logic_opt.engine` `worker` | needs Nix | the ABC worker |
 
-The `synth` shell of the flake provides them. Enter it with `nix develop .#synth` and the variables `SC_WORKERS` and `SC_EQUIV_TOOLS` point at the pinned tools; `siliconcraft` finds them there. A step that cannot find its tool fails with a diagnostic that names the variable.
+The macOS archive carries no worker. The `synth` shell of the flake provides every tool. Enter it with `nix develop .#synth` and the variables `SC_WORKERS` and `SC_EQUIV_TOOLS` point at the pinned tools; `siliconcraft` finds them there. A step that cannot find its tool fails with a diagnostic that names the variable.
 
 See [Worker processes](/design/platform/worker-processes/) for why the tools are pinned and run as separate processes.

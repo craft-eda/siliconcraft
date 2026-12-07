@@ -1,0 +1,10 @@
+# Reads and elaborates `release_smoke.sv`. Run from its folder by `cargo xtask release-worker check`.
+[[step]]
+path = "rtl"
+command = "read"
+params = { sources = ["release_smoke.sv"], compilation_unit = "single" }
+
+[[step]]
+path = "elaborate"
+command = "elaborate"
+params = { top = ["release_smoke"] }

@@ -18,5 +18,14 @@ github-action-commits = { "actions/checkout" = "d23441a48e516b6c34aea4fa41551a30
 precise-builds = true
 # The build id of the binary is the commit of the tag (`SC_GIT_COMMIT`, read by `sc-cli`).
 github-build-setup = "../build-setup.yml"
+# The slang worker, its manifest and the licence texts, staged by `cargo xtask release-worker` in
+# the build setup (below the repository root) and packed at the same paths into each archive.
+include = ["libexec", "share"]
+# The worker is built with CMake on the runner of its platform, so the Linux archives are built on
+# native runners (glibc of Ubuntu 22.04: 2.35).
+github-custom-runners = { x86_64-unknown-linux-gnu = "ubuntu-22.04", aarch64-unknown-linux-gnu = "ubuntu-22.04-arm" }
+# After the archives are built and before they are released, the smoke test unpacks the Linux
+# archives and elaborates SystemVerilog with an empty environment.
+global-artifacts-jobs = ["./release-smoke"]
 # A pull request does not run the release workflow; the tag does.
 pr-run-mode = "skip"

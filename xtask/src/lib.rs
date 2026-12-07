@@ -28,6 +28,7 @@ mod lints;
 mod local_ci;
 mod merge;
 mod ratchet;
+mod release;
 mod runner;
 mod stack;
 mod targetsize;
@@ -56,6 +57,31 @@ pub struct Forward {
         value_name = "ARGS"
     )]
     pub args: Vec<OsString>,
+}
+
+/// The steps of `release-worker`.
+#[derive(Subcommand)]
+pub enum ReleaseWorker {
+    /// Build the worker (`workers/slang/CMakeLists.txt`, static, no Nix) and write
+    /// `libexec/siliconcraft/` and `share/doc/siliconcraft/licenses/` below the workspace root,
+    /// where `include` of `dist-workspace.toml` takes them.
+    Build {
+        /// The `CMake` build folder (default `target/release-worker`).
+        #[arg(long)]
+        build_dir: Option<PathBuf>,
+        /// Parallel jobs of the build (default: the generator's).
+        #[arg(long)]
+        jobs: Option<usize>,
+    },
+    /// Stage `libexec/siliconcraft/README` instead of a worker, for a platform whose archive
+    /// carries none (dist's `include` needs the folder on every platform).
+    NoWorker,
+    /// Unpack a release archive and run a flow that elaborates `SystemVerilog` with an empty
+    /// environment.
+    Check {
+        /// The archive (`.tar.xz`).
+        archive: PathBuf,
+    },
 }
 
 /// The driver's command line. The variants with a [`Forward`] only list the commands of
@@ -210,6 +236,12 @@ pub enum Command {
         #[command(subcommand)]
         action: worktree::Action,
     },
+    /// The slang worker of a release archive: build it without Nix and stage it with its manifest
+    /// and licences for dist, or check an unpacked archive with an empty environment.
+    ReleaseWorker {
+        #[command(subcommand)]
+        action: ReleaseWorker,
+    },
     /// The donor worktree whose build new worktrees start from (git config `sc.targetDonor`).
     Donor {
         #[command(subcommand)]
@@ -323,6 +355,18 @@ pub fn run(cli: Cli) -> Result<()> {
     r
 }
 
+fn release_worker(action: ReleaseWorker) -> Result<()> {
+    let root = workspace_root();
+    match action {
+        ReleaseWorker::Build { build_dir, jobs } => {
+            let dir = build_dir.unwrap_or_else(|| root.join("target/release-worker"));
+            release::build(&root, &dir, jobs)
+        }
+        ReleaseWorker::NoWorker => release::no_worker(&root),
+        ReleaseWorker::Check { archive } => release::check(&root, &archive),
+    }
+}
+
 fn run_command(cli: Cli) -> Result<()> {
     check_workspace()?;
     if matches!(cli.command, Command::Ci { .. }) {
@@ -385,6 +429,7 @@ fn run_command(cli: Cli) -> Result<()> {
         Command::Bot { action } => bot::run(&action),
         Command::Worktree { action } => worktree::run(&action),
         Command::Donor { action } => donor::run(&action),
+        Command::ReleaseWorker { action } => release_worker(action),
         Command::Examples { bless, only } => {
             examples::run(&workspace_root(), bless, only.as_deref())
         }

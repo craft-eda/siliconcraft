@@ -131,6 +131,21 @@ jobs:
           echo "SC_GIT_COMMIT=${GITHUB_SHA}" >> "$GITHUB_ENV"
           echo "SC_GIT_DIRTY=0" >> "$GITHUB_ENV"
         shell: "bash"
+      - name: "Install the build tools of the slang worker"
+        if: "runner.os == 'Linux'"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build python3
+          cmake --version
+        shell: "bash"
+      - name: "Build the slang worker"
+        if: "runner.os == 'Linux'"
+        run: "cargo xtask release-worker build"
+        shell: "bash"
+      - name: "Stage no worker"
+        if: "runner.os != 'Linux'"
+        run: "cargo xtask release-worker no-worker"
+        shell: "bash"
       - name: Install dist
         run: ${{ matrix.install_dist.run }}
       # Get the dist-manifest
@@ -215,14 +230,24 @@ jobs:
           path: |
             ${{ steps.cargo-dist.outputs.paths }}
             ${{ env.BUILD_MANIFEST_NAME }}
+
+  custom-release-smoke:
+    needs:
+      - plan
+      - build-local-artifacts
+    uses: ./.github/workflows/release-smoke.yml
+    with:
+      plan: ${{ needs.plan.outputs.val }}
+    secrets: inherit
   # Determines if we should publish/announce
   host:
     needs:
       - plan
       - build-local-artifacts
       - build-global-artifacts
+      - custom-release-smoke
     # Only run if we're "publishing", and only if plan, local and global didn't fail (skipped is fine)
-    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.publishing == 'true' && (needs.build-global-artifacts.result == 'skipped' || needs.build-global-artifacts.result == 'success') && (needs.build-local-artifacts.result == 'skipped' || needs.build-local-artifacts.result == 'success') }}
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.publishing == 'true' && (needs.build-global-artifacts.result == 'skipped' || needs.build-global-artifacts.result == 'success') && (needs.custom-release-smoke.result == 'skipped' || needs.custom-release-smoke.result == 'success') && (needs.build-local-artifacts.result == 'skipped' || needs.build-local-artifacts.result == 'success') }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     runs-on: "ubuntu-22.04"
