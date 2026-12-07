@@ -630,8 +630,8 @@ mod tests {
         assert_eq!(readers(&r, &f, "demo.density"), vec![0]);
         assert_eq!(readers(&r, &f, "other.x"), vec![2]);
         // A non-semantic knob and an unknown one have no readers.
-        assert!(readers(&r, &f, "demo.threads").is_empty());
-        assert!(readers(&r, &f, "demo.nothing").is_empty());
+        assert_eq!(readers(&r, &f, "demo.threads"), Vec::<usize>::new());
+        assert_eq!(readers(&r, &f, "demo.nothing"), Vec::<usize>::new());
     }
 
     #[test]
