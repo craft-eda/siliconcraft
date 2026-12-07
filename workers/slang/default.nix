@@ -1,10 +1,14 @@
 # The slang worker: one C++20 binary that elaborates a request bundle and writes an exchange.
-# `VERSION` is compiled in and is the `slang` field of every exchange. Build flags follow the
-# compile definitions that the slang package exports (`slangTargets.cmake`).
+# The build is `CMakeLists.txt` (the recipe of the release build too); slang is the patched source
+# of `nix/slang-src.nix` built by it, with the dependencies of nixpkgs. `VERSION` is compiled in
+# and is the `slang` field of every exchange.
 {
   lib,
   stdenv,
-  slang,
+  callPackage,
+  cmake,
+  ninja,
+  python3,
   fmt,
   boost,
   mimalloc,
@@ -15,39 +19,31 @@ let
 in
 stdenv.mkDerivation {
   pname = "sc-slang-worker";
-  version = version;
-  src = ./src;
+  inherit version;
+  src = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.unions [
+      ./CMakeLists.txt
+      ./check-astjson.cmake
+      ./VERSION
+      ./src
+    ];
+  };
+  nativeBuildInputs = [
+    cmake
+    ninja
+    python3
+  ];
   buildInputs = [
-    slang
     fmt
     boost
     mimalloc
     tomlplusplus
   ];
-  dontConfigure = true;
-  buildPhase = ''
-    runHook preBuild
-    flags=(
-      -std=c++20 -O2 -Wall -Wextra
-      "-DSC_WORKER_VERSION=\"${version}\""
-      -DSLANG_USE_SYSTEM_BOOST -DSLANG_USE_THREADS -DSLANG_STATIC_DEFINE
-      -I${slang}/include
-    )
-    for f in *.cpp; do
-      $CXX "''${flags[@]}" -c "$f" -o "''${f%.cpp}.o"
-    done
-    # The `--ast-json` mode is `astjson.o`. It must reference no symbol of the worker (namespace
-    # `sc`): not the emitter, not the exchange writer, not the request reader. It can only reach
-    # slang. The build fails when it does.
-    if nm -C --undefined-only astjson.o | grep -E ' sc::'; then
-      echo "astjson.o references the symbols of the worker listed above" >&2
-      exit 1
-    fi
-    $CXX *.o ${slang}/lib/libsvlang.a \
-      -lfmt -lmimalloc -ltomlplusplus -lpthread \
-      -o sc-slang-worker
-    runHook postBuild
-  '';
+  cmakeFlags = [
+    "-DSC_SLANG_SOURCE_DIR=${callPackage ../../nix/slang-src.nix { }}"
+    "-DFETCHCONTENT_FULLY_DISCONNECTED=ON"
+  ];
   installPhase = ''
     runHook preInstall
     install -D sc-slang-worker $out/bin/sc-slang-worker

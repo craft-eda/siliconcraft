@@ -9,7 +9,7 @@ The equivalence check runs three external tools, all as separate processes and n
 
 | Tool | Version | Revision | Licence | Nix file |
 |---|---|---|---|---|
-| slang driver | 12.1 | `42710c788ce76cd08ce2080773e0b8286c428a05` | MIT | `nix/slang.nix` |
+| slang driver | 12.1 | `42710c788ce76cd08ce2080773e0b8286c428a05` | MIT | `nix/slang.json` |
 | certifaiger | 10.4.0 | `ba86b456c32464929c9457450922cd88b4216afc` | MIT | `nix/certifaiger.nix` |
 | CaDiCaL | 3.0.1 | the nixpkgs package | MIT | nixpkgs |
 | lrat-trim | 0.2.1-rc2 (`git describe`: `rel-0.2.1-rc2-9-gadba6e6`) | `adba6e61368e91957c79bf952b29800f05dbee51` | MIT | `nix/lrat-trim.nix` |

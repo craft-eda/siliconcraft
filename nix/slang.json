@@ -1,0 +1,33 @@
+{
+  "slang": {
+    "version": "12.1",
+    "repo": "https://github.com/MikePopoloski/slang.git",
+    "owner": "MikePopoloski",
+    "name": "slang",
+    "rev": "42710c788ce76cd08ce2080773e0b8286c428a05",
+    "hash": "sha256-8WffLY3IhsCkiYUMfe2aZy1zzOqEBHX4MTMai2dZFI0=",
+    "patch": "slang-instance-array-query.patch"
+  },
+  "deps": {
+    "fmt": {
+      "repo": "https://github.com/fmtlib/fmt.git",
+      "tag": "12.2.0",
+      "rev": "1be298e1bd68957e4cd352e1f676f00e07dcfb57"
+    },
+    "boost_regex": {
+      "repo": "https://github.com/MikePopoloski/regex.git",
+      "tag": "boost-1.91.0",
+      "rev": "2b3ac0834f31086c6e3c0e0ceb8516e427d5c39d"
+    },
+    "mimalloc": {
+      "repo": "https://github.com/microsoft/mimalloc.git",
+      "tag": "v3.5.3",
+      "rev": "d4881d338125e1cb7c47ba4cfb398d6f7c0c8d45"
+    },
+    "tomlplusplus": {
+      "repo": "https://github.com/marzer/tomlplusplus.git",
+      "tag": "v3.4.0",
+      "rev": "30172438cee64926dc41fdd9c11fb3ba5b2ba9de"
+    }
+  }
+}

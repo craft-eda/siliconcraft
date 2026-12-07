@@ -13,7 +13,7 @@ Layer 2, see `xtask/layers.toml`; may use `sc-worker`, its same-layer exception.
 ## Invariants
 
 - The bundle is canonical JSON: no whitespace, members in the order of the structs, tables in the order the caller gives them. A change of its bytes is a change of `REQUEST_VERSION` and of the worker.
-- `SLANG_LIMITS` equals the defaults of slang 12.1 (the pin of `nix/slang.nix`).
+- `SLANG_LIMITS` equals the defaults of slang 12.1 (the pin of `nix/slang.json`).
 
 ## Recurring mistakes
 

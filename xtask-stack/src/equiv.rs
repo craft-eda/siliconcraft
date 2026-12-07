@@ -284,15 +284,15 @@ mod tests {
         assert!(inventory_lines(&inventory).len() > 350);
     }
 
-    /// Fails unless the inventory records the slang commit that `nix/slang.nix` pins.
-    fn check_inventory_pin(inventory: &str, slang_nix: &str) -> Result<(), String> {
+    /// Fails unless the inventory records the slang commit that `nix/slang.json` pins.
+    fn check_inventory_pin(inventory: &str, slang_pin: &str) -> Result<(), String> {
         let recorded = recorded_commit(inventory).ok_or("the inventory records no slang commit")?;
-        let pinned = pinned_commit(slang_nix).ok_or("nix/slang.nix has no rev")?;
+        let pinned = pinned_commit(slang_pin).ok_or("nix/slang.json has no rev")?;
         if recorded == pinned {
             Ok(())
         } else {
             Err(format!(
-                "the inventory is for slang {recorded}, nix/slang.nix pins {pinned}: run `cargo xtask equiv kinds`"
+                "the inventory is for slang {recorded}, nix/slang.json pins {pinned}: run `cargo xtask equiv kinds`"
             ))
         }
     }
@@ -300,7 +300,7 @@ mod tests {
     #[test]
     fn inventory_is_for_the_pinned_slang() {
         let inventory = read("crates/sc-equiv-rtl/data/slang-kinds.tsv");
-        let nix = read("nix/slang.nix");
+        let nix = read("nix/slang.json");
         check_inventory_pin(&inventory, &nix).unwrap();
         // The check can fail: another recorded commit, none recorded, another pin.
         let other = inventory.replacen("# slang 4", "# slang 5", 1);

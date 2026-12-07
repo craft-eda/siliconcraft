@@ -262,9 +262,9 @@ pub fn recorded_commit(text: &str) -> Option<&str> {
     text.lines().next()?.strip_prefix(PIN_PREFIX)
 }
 
-/// The `rev` of the slang pin in the text of `nix/slang.nix`.
-pub fn pinned_commit(slang_nix: &str) -> Option<&str> {
-    let after = slang_nix.split("rev = \"").nth(1)?;
+/// The `rev` of the slang pin in the text of `nix/slang.json` (the first `rev` is slang's).
+pub fn pinned_commit(slang_pin: &str) -> Option<&str> {
+    let after = slang_pin.split("\"rev\": \"").nth(1)?;
     after.split('"').next()
 }
 
@@ -321,8 +321,8 @@ pub fn run(root: &Path, check: bool) -> Result<()> {
     let slang = slang_path("root")?;
     let src = slang_path("src")?;
     let nix =
-        fs::read_to_string(root.join("nix/slang.nix")).context("cannot read nix/slang.nix")?;
-    let commit = pinned_commit(&nix).context("nix/slang.nix has no rev")?;
+        fs::read_to_string(root.join("nix/slang.json")).context("cannot read nix/slang.json")?;
+    let commit = pinned_commit(&nix).context("nix/slang.json has no rev")?;
     let mut rows = collect(&slang.join("include/slang"))?;
     let names = fs::read_to_string(src.join(NAMES_FILE))
         .with_context(|| format!("cannot read {NAMES_FILE} of the slang source"))?;
@@ -433,7 +433,7 @@ class C {
         let text = render("42710c78", &[]);
         assert_eq!(recorded_commit(&text), Some("42710c78"));
         assert_eq!(recorded_commit("enum\tvalue\theader\n"), None);
-        let nix = "src = fetchFromGitHub {\n  rev = \"42710c78\";\n  hash = \"x\";\n};";
+        let nix = "{\"slang\": {\n  \"rev\": \"42710c78\",\n  \"hash\": \"x\"\n}}";
         assert_eq!(pinned_commit(nix), Some("42710c78"));
         assert_eq!(pinned_commit("no pin"), None);
     }

@@ -248,13 +248,13 @@ mod tests {
         "virtual-arg-name-mismatch",
     ];
 
-    /// Fails unless the slang pin of `nix/slang.nix` is the commit of `WNO_ERROR`.
-    fn check_pin(slang_nix: &str) -> Result<(), String> {
-        if slang_nix.contains(&format!("rev = \"{TABLE_COMMIT}\"")) {
+    /// Fails unless the slang pin of `nix/slang.json` is the commit of `WNO_ERROR`.
+    fn check_pin(slang_pin: &str) -> Result<(), String> {
+        if slang_pin.contains(&format!("\"rev\": \"{TABLE_COMMIT}\"")) {
             Ok(())
         } else {
             Err(format!(
-                "nix/slang.nix does not pin slang {TABLE_COMMIT}: read WNO_ERROR again for the new pin"
+                "nix/slang.json does not pin slang {TABLE_COMMIT}: read WNO_ERROR again for the new pin"
             ))
         }
     }
@@ -380,7 +380,7 @@ mod tests {
         if let Err(e) = check_rows(&request, &bundle_rs, &page) {
             panic!("{e}");
         }
-        if let Err(e) = check_pin(&read("nix/slang.nix")) {
+        if let Err(e) = check_pin(&read("nix/slang.json")) {
             panic!("{e}");
         }
         // The default flag of `CompilationOptions` that the worker keeps: nothing may replace
@@ -424,7 +424,7 @@ mod tests {
         let e = check_rows(&request, &bundle_rs, &no_row).unwrap_err();
         assert!(e.contains("xilinx"), "{e}");
         // A new slang pin, and a stale row with digits or capitals in its name.
-        let nix = read("nix/slang.nix");
+        let nix = read("nix/slang.json");
         assert_eq!(check_pin(&nix), Ok(()));
         let bumped = nix.replace(TABLE_COMMIT, "0000000000000000000000000000000000000000");
         assert!(
@@ -540,18 +540,24 @@ mod tests {
         astjson_cpp: &str,
         astjson_h: &str,
         main: &str,
-        default_nix: &str,
+        build: &str,
     ) -> Result<(), String> {
         // The build fails when `astjson.o` has an undefined symbol of the worker (namespace
-        // `siliconcraft`): this is the check that a macro or a helper cannot get around.
+        // `sc`): this is the check that a macro or a helper cannot get around. `build` is
+        // `CMakeLists.txt` and `check-astjson.cmake`.
         for part in [
-            "nm -C --undefined-only astjson.o",
-            "grep -E ' sc::'",
-            "exit 1",
-            "for f in *.cpp",
+            "nm",
+            "-C --undefined-only",
+            " sc::",
+            "FATAL_ERROR",
+            "add_library(sc_astjson OBJECT src/astjson.cpp)",
+            "check-astjson.cmake",
+            "-DOBJECTS=$<TARGET_OBJECTS:sc_astjson>",
         ] {
-            if !default_nix.contains(part) {
-                return Err(format!("default.nix does not check astjson.o: no `{part}`"));
+            if !build.contains(part) {
+                return Err(format!(
+                    "the CMake build does not check astjson.o: no `{part}`"
+                ));
             }
         }
         for (name, text) in [("astjson.cpp", astjson_cpp), ("astjson.h", astjson_h)] {
@@ -604,7 +610,11 @@ mod tests {
         let cpp = read("workers/slang/src/astjson.cpp");
         let h = read("workers/slang/src/astjson.h");
         let main = read("workers/slang/src/main.cpp");
-        let nix = read("workers/slang/default.nix");
+        let nix = format!(
+            "{}{}",
+            read("workers/slang/CMakeLists.txt"),
+            read("workers/slang/check-astjson.cmake")
+        );
         assert_eq!(ast_json_isolated(&cpp, &h, &main, &nix), Ok(()));
         // Mutations: each way to reach the exchange code from the mode fails.
         let with_emit = cpp.replace(
@@ -644,7 +654,7 @@ mod tests {
         );
         let e = ast_json_isolated(&hidden, &h, &main, &nix).unwrap_err();
         assert!(e.contains("preprocessor"), "{e}");
-        let unchecked = nix.replace("nm -C --undefined-only astjson.o", "true");
+        let unchecked = nix.replace("-C --undefined-only", "true");
         assert_ne!(unchecked, nix);
         let e = ast_json_isolated(&cpp, &h, &main, &unchecked).unwrap_err();
         assert!(e.contains("does not check astjson.o"), "{e}");

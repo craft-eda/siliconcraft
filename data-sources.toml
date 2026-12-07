@@ -634,14 +634,14 @@ how = "written here from the manual"
 path = "crates/sc-equiv-rtl/data/slang-kinds.tsv"
 origin = "generated"
 licence = "Apache-2.0"
-source = "enum value names of slang (MIT, nix/slang.nix); names and header names only"
+source = "enum value names of slang (MIT, nix/slang.json); names and header names only"
 how = "listed from the slang headers at the commit in the first line"
 
 [[data]]
 path = "workers/slang/kinds.tsv"
 origin = "generated"
 licence = "Apache-2.0"
-source = "AST kind names of slang (MIT, nix/slang.nix) with our context and schema columns; names only"
+source = "AST kind names of slang (MIT, nix/slang.json) with our context and schema columns; names only"
 how = "listed from slang; the worker tests check it"
 
 [[data]]
@@ -872,7 +872,7 @@ how = "hand-written"
 path = "workers/slang/kinds-list.txt"
 origin = "generated"
 licence = "Apache-2.0"
-source = "AST kind names of slang (MIT, nix/slang.nix); names only"
+source = "AST kind names of slang (MIT, nix/slang.json); names only"
 how = "listed from slang; the worker tests check it"
 
 [[data]]
@@ -882,3 +882,18 @@ licence = "unknown"
 source = "Iir_Kind names of GHDL (GPL-2.0-or-later, nix package ghdl-mcode); identifier names only, no code"
 how = "listed from GHDL; the worker tests check it"
 open = "same as workers/ghdl/kinds.tsv: identifier names taken from a GPL-2.0-or-later source; close it the same way"
+
+[[data]]
+path = "nix/slang.json"
+origin = "written"
+licence = "Apache-2.0"
+source = "written here: the commit, hash and patch of the slang pin and the commits of its dependencies; the commits are taken from the tags that slang v12.1 declares"
+how = "hand-written; the Nix build and the CMake recipe of the slang worker read it"
+
+[[data]]
+path = "workers/slang/CMakeLists.txt"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the slang worker (one author, no copied text)"
+how = "the build recipe of the slang worker"
+

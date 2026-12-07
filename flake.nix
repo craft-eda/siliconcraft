@@ -91,9 +91,7 @@
         # slang v12.1 and the worker that links it. Only the `synth` shell and the nightly
         # job use them; the default shell and CI never build slang.
         slang = pkgs.callPackage ./nix/slang.nix { };
-        sc-slang-worker = pkgs.callPackage ./workers/slang {
-          slang = self.packages.${pkgs.stdenv.hostPlatform.system}.slang;
-        };
+        sc-slang-worker = pkgs.callPackage ./workers/slang { };
         # GHDL 6.0.0 worker (GPL-2.0+, separate process, never linked into Rust).
         sc-ghdl-worker = pkgs.callPackage ./workers/ghdl { };
         # The equivalence check tools, run as processes: certifaiger with CaDiCaL and lrat-trim
