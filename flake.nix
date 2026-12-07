@@ -15,6 +15,9 @@
     in
     {
       packages = forAllSystems (pkgs: {
+        # The `siliconcraft` command line: `nix run github:craft-eda/siliconcraft -- --help`.
+        siliconcraft = pkgs.callPackage ./nix/siliconcraft.nix { };
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.siliconcraft;
         sky130-hd = pkgs.callPackage ./nix/sky130.nix { };
         # The ASAP7 RVT TT standard cells: Liberty, cell LEF and tech LEF.
         asap7 = pkgs.callPackage ./nix/asap7.nix { };
@@ -148,6 +151,7 @@
             git
             pkg-config
             taplo
+            cargo-dist
             vale
             nodejs_24
             pnpm
