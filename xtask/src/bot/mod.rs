@@ -60,7 +60,7 @@ pub enum Action {
         author_email: String,
     },
     /// Fail unless the pull request only adds results, comes from the bot on a
-    /// `bench/nightly-*` branch and passed `ci` on its head commit.
+    /// `bench/nightly-*` branch and passed `light` on its head commit.
     MergeCheck {
         /// The number of the pull request.
         pr: u64,

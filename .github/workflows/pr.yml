@@ -1,0 +1,42 @@
+name: pr
+
+# The check of every pull request, forks included. It runs on a GitHub-hosted runner with a
+# read-only token and no secret, and builds no workspace crate (`cargo xtask ci --light`). The
+# heavy run happens after the review, on trusted refs only (`ci.yml`). Never use
+# `pull_request_target` here or anywhere (`cargo xtask ci` fails on it).
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  light:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The trailer check reads the history and gitleaks reads the range of the pull request.
+          fetch-depth: 0
+          persist-credentials: false
+      # The installer writes no cache and sends no usage report.
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          diagnostic-endpoint: ""
+      - run: nix develop -c cargo xtask ci --light
+      # gitleaks comes from the pinned nixpkgs of the flake; it needs no licence key and no token.
+      - name: Scan the commits of the pull request for secrets
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: >
+          nix run --inputs-from . nixpkgs#gitleaks --
+          git --log-opts="$BASE..$HEAD" --redact --no-banner --verbose .

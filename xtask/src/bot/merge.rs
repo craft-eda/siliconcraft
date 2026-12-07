@@ -5,8 +5,9 @@ use anyhow::{Context, Result, bail};
 use super::{BOT_LOGIN, BRANCH_PREFIX, RESULTS_PREFIX};
 use crate::cmd;
 
-/// The name of the check run of the CI job (`.github/workflows/ci.yml`).
-const CI_CHECK: &str = "ci";
+/// The name of the check run of the light job of the pull request workflow
+/// (`.github/workflows/pr.yml`).
+const CI_CHECK: &str = "light";
 
 /// What the decision needs to know about a pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,7 +16,7 @@ pub struct PrFacts {
     pub author: String,
     /// Every path the pull request touches (a rename counts both names).
     pub files: Vec<String>,
-    /// Whether the head commit has a completed, successful `ci` check run.
+    /// Whether the head commit has a completed, successful `light` check run.
     pub ci_success: bool,
 }
 
@@ -39,7 +40,7 @@ pub fn check(f: &PrFacts) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the JSON of `commits/<sha>/check-runs` has a completed, successful run named `ci`.
+/// Whether the JSON of `commits/<sha>/check-runs` has a completed, successful run named `light`.
 fn ci_passed(json: &str) -> Result<bool> {
     let v: serde_json::Value = serde_json::from_str(json).context("check runs are not JSON")?;
     let runs = v["check_runs"].as_array().context("no check_runs")?;
@@ -182,16 +183,16 @@ mod tests {
     }
 
     #[test]
-    fn ci_needs_a_completed_successful_run_named_ci() {
+    fn ci_needs_a_completed_successful_run_named_light() {
         let run = |name: &str, status: &str, conclusion: &str| {
             format!(
                 r#"{{"check_runs":[{{"name":"{name}","status":"{status}","conclusion":"{conclusion}"}}]}}"#
             )
         };
-        assert!(ci_passed(&run("ci", "completed", "success")).unwrap());
-        assert!(!ci_passed(&run("ci", "completed", "failure")).unwrap());
-        assert!(!ci_passed(&run("ci", "in_progress", "null")).unwrap());
-        assert!(!ci_passed(&run("lint", "completed", "success")).unwrap());
+        assert!(ci_passed(&run("light", "completed", "success")).unwrap());
+        assert!(!ci_passed(&run("light", "completed", "failure")).unwrap());
+        assert!(!ci_passed(&run("light", "in_progress", "null")).unwrap());
+        assert!(!ci_passed(&run("docs", "completed", "success")).unwrap());
         assert!(!ci_passed(r#"{"check_runs":[]}"#).unwrap());
         assert!(ci_passed("nope").is_err());
     }

@@ -3,8 +3,6 @@ name: ci
 on:
   push:
     branches: [main]
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -16,10 +14,10 @@ concurrency:
 
 jobs:
   ci:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    # The runner runs on the owner's host without isolation. The repository is
-    # private and blocks workflows from forks. Remove the runner before the
-    # repository becomes public. Install it with `cargo xtask runner install`.
+    # The runner runs on the owner's host without isolation, so no pull request starts this
+    # workflow (`pr.yml` checks pull requests on hosted runners). It runs for pushes to main and
+    # by hand only. Remove the runner before the repository becomes public. Install it with
+    # `cargo xtask runner install`.
     runs-on: [self-hosted, siliconcraft-nix]
     timeout-minutes: 60
     permissions:
@@ -51,13 +49,13 @@ jobs:
       - id: local
         if: github.event_name == 'push'
         run: if nix develop -c cargo xtask local-ci; then echo checked=true >> "$GITHUB_OUTPUT"; else echo checked=false >> "$GITHUB_OUTPUT"; fi
-      # The base is the previous main commit (push) or the pull request base. Without one
+      # The base is the previous main commit (push). Without one
       # (a manual run, a new branch with an all-zero `before`), the base is the merge base
       # with origin/main, and a missing base gives the full run.
       - if: steps.local.outputs.checked != 'true'
         run: nix develop -c cargo xtask ci --affected ${BASE:+--base "$BASE"}
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.before }}
       # The merge command leaves `[skip ci]` out only for a batch that changes docs inputs, so
       # the checked head still needs the docs build that the skipped run would have made.
       - if: steps.local.outputs.checked == 'true'
@@ -67,7 +65,7 @@ jobs:
         run: if [ -d docs/site/dist ]; then echo built=true; else echo built=false; fi >> "$GITHUB_OUTPUT"
       # This only writes a private branch. GitHub Pages must remain disabled.
       - name: Publish private documentation branch
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.docs.outputs.built == 'true'
+        if: github.ref == 'refs/heads/main' && steps.docs.outputs.built == 'true'
         uses: JamesIves/github-pages-deploy-action@fa24774553152dd7873cd16ebd8d959b010c5445 # v4.9.0
         with:
           token: ${{ github.token }}
