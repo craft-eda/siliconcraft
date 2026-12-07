@@ -11,6 +11,7 @@ Layer 2, see `xtask/layers.toml`; may use `sc-kernel`, its same-layer exception.
 
 ## Invariants
 
+- The manifest is `SC_WORKERS`, else `libexec/siliconcraft/workers.json` below the directory of the executable or its parent (`Workers::locate`; a set variable always wins, also when the file is missing). A relative `path` of the manifest is relative to the manifest's directory.
 - A worker is a pinned binary. Its blake3 digest is checked once per `Workers` set, before its first start (`WRK0003`).
 - The worker starts with a cleared environment plus `LC_ALL=C` and `TZ=UTC` (`Process::spawn_env` adds variables for the equivalence tools and drops any entry named `LC_ALL` or `TZ`), in its own process group and in the job directory.
 - Budgets are semantic and placed by the exchange. Running out of one is `Outcome::Exhausted`, not an error. This crate never invents a budget.

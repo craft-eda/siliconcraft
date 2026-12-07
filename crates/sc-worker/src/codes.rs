@@ -33,15 +33,16 @@ pub const CODES: &[CodeInfo] = &[
         summary: "worker not pinned",
         explanation: "A step needs a worker (an external binary) that the worker manifest does \
                       not list, or no manifest is loaded. The manifest is the file named by the \
-                      `SC_WORKERS` environment variable. Point `SC_WORKERS` at a `workers.json` \
+                      `SC_WORKERS` environment variable, else the `workers.json` of a release \
+                      archive next to the executable. Point `SC_WORKERS` at a `workers.json` \
                       that lists the worker. Severity: error.",
     },
     CodeInfo {
         code: MANIFEST_INVALID,
         summary: "worker manifest not valid",
         explanation: "The worker manifest cannot be read or is not valid. It must be a JSON \
-                      object with `format` 1 and a `workers` table. Each worker has an absolute \
-                      `path`, a `version` and a 64 digit lower-case hex `blake3`. Worker names use only `A-Z a-z 0-9 . _ -` and \
+                      object with `format` 1 and a `workers` table. Each worker has a \
+                      `path` (absolute, or relative to the directory of the manifest), a `version` and a 64 digit lower-case hex `blake3`. Worker names use only `A-Z a-z 0-9 . _ -` and \
                       are not `.` or `..`. Unknown fields are not allowed. Fix the manifest. Severity: error.",
     },
     CodeInfo {

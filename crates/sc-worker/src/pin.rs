@@ -1,6 +1,7 @@
 //! Worker pins: which binaries may run, found through the worker manifest.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -14,7 +15,8 @@ use crate::codes;
 pub struct WorkerPin {
     /// The worker name.
     pub name: String,
-    /// The absolute path of the binary.
+    /// The path of the binary: absolute, or the manifest's path joined to the directory of the
+    /// manifest.
     pub path: PathBuf,
     /// The version text.
     pub version: String,
@@ -36,6 +38,13 @@ struct ManifestEntry {
     version: String,
     blake3: String,
 }
+
+/// Where a release archive keeps its manifest, below the directory of the executable and below
+/// its parent (`libexec/siliconcraft/workers.json`).
+const BUNDLED_MANIFEST: [&str; 2] = [
+    "libexec/siliconcraft/workers.json",
+    "../libexec/siliconcraft/workers.json",
+];
 
 /// The file name of `p`: diagnostics name files this way, never by absolute path, so run
 /// outputs do not depend on the machine.
@@ -85,8 +94,9 @@ impl Workers {
     /// # Errors
     ///
     /// `WRK0002` when the file cannot be read or is not valid: bad JSON, an unknown field,
-    /// a relative path, a digest that is not 64 lower-case hex digits, a worker name outside
-    /// `A-Z a-z 0-9 . _ -` or a format other than 1.
+    /// an empty path, a digest that is not 64 lower-case hex digits, a worker name outside
+    /// `A-Z a-z 0-9 . _ -` or a format other than 1. A relative `path` is relative to the
+    /// directory of the manifest.
     pub fn from_manifest(path: &Path) -> Result<Workers, Diagnostic> {
         let bad = |why: String| {
             Diagnostic::new(
@@ -102,14 +112,16 @@ impl Workers {
                 m.format
             )));
         }
+        let base_dir = path.parent().unwrap_or_else(|| Path::new(""));
         let mut pins = BTreeMap::new();
         for (name, e) in m.workers {
             if !valid_name(&name) {
                 return Err(bad(format!("worker name `{name}` is not valid")));
             }
-            if !e.path.is_absolute() {
-                return Err(bad(format!("path of `{name}` is not absolute")));
+            if e.path.as_os_str().is_empty() {
+                return Err(bad(format!("path of `{name}` is empty")));
             }
+            let path = base_dir.join(e.path);
             if !is_digest(&e.blake3) {
                 return Err(bad(format!(
                     "blake3 of `{name}` is not 64 lower-case hex digits"
@@ -119,7 +131,7 @@ impl Workers {
                 name.clone(),
                 WorkerPin {
                     name,
-                    path: e.path,
+                    path,
                     version: e.version,
                     blake3: e.blake3,
                 },
@@ -132,17 +144,37 @@ impl Workers {
         })
     }
 
-    /// Loads the manifest named by the `SC_WORKERS` environment variable. An unset variable
-    /// gives an empty set.
+    /// Loads the worker manifest of the process: the file named by the `SC_WORKERS`
+    /// environment variable, else the manifest of a release archive next to the executable
+    /// (see [`Workers::locate`]). With neither, the set is empty.
     ///
     /// # Errors
     ///
     /// `WRK0002` as for [`Workers::from_manifest`].
     pub fn from_env() -> Result<Workers, Diagnostic> {
-        match std::env::var_os("SC_WORKERS") {
-            Some(p) => Workers::from_manifest(Path::new(&p)),
-            None => Ok(Workers::default()),
+        let exe = std::env::current_exe().ok();
+        Workers::locate(std::env::var_os("SC_WORKERS").as_deref(), exe.as_deref())
+    }
+
+    /// Finds the manifest. A set `SC_WORKERS` (`var`) always wins, also when it is empty or the
+    /// file is missing. Otherwise the first of `<dir of exe>/libexec/siliconcraft/workers.json`
+    /// and `<dir of exe>/../libexec/siliconcraft/workers.json` that exists is loaded. With none
+    /// the set is empty.
+    ///
+    /// # Errors
+    ///
+    /// `WRK0002` as for [`Workers::from_manifest`].
+    pub fn locate(var: Option<&OsStr>, exe: Option<&Path>) -> Result<Workers, Diagnostic> {
+        if let Some(p) = var {
+            return Workers::from_manifest(Path::new(p));
         }
+        let dir = exe.and_then(Path::parent);
+        for rel in BUNDLED_MANIFEST {
+            if let Some(m) = dir.map(|d| d.join(rel)).filter(|m| m.is_file()) {
+                return Workers::from_manifest(&m);
+            }
+        }
+        Ok(Workers::default())
     }
 
     /// The pin of `name`.

@@ -565,7 +565,7 @@ fn manifest_not_valid_is_wrk0002() {
     let cases = [
         "not json".to_owned(),
         entry(r#","extra":1"#, "/bin/x", &hex),
-        entry("", "bin/x", &hex),
+        entry("", "", &hex),
         entry("", "/bin/x", "abc"),
         entry("", "/bin/x", &"G".repeat(64)),
         r#"{"format":2,"workers":{}}"#.to_owned(),
@@ -779,4 +779,130 @@ fn worker_env_of_env() {
     env.scratch = Some(d.path().to_path_buf());
     env.knobs = KnobValues::new();
     assert_eq!(WorkerEnv::of(&env).unwrap_err().code().as_str(), "API0003");
+}
+
+/// A release layout below `root`: `<root>/bin/siliconcraft` (a stand-in file), the worker at
+/// `<root>/libexec/siliconcraft/sc-test-worker` and the manifest next to it with a relative path
+/// and the given digest. Returns the path of the executable.
+fn bundle(root: &Path, digest: &str) -> PathBuf {
+    let libexec = root.join("libexec/siliconcraft");
+    std::fs::create_dir_all(&libexec).unwrap();
+    std::fs::copy(BIN, libexec.join("sc-test-worker")).unwrap();
+    std::fs::write(
+        libexec.join("workers.json"),
+        manifest_text("sc-test-worker", "1", digest),
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    root.join("bin/siliconcraft")
+}
+
+#[test]
+fn relative_path_is_relative_to_the_manifest() {
+    let d = tempfile::tempdir().unwrap();
+    bundle(d.path(), &digest_of(Path::new(BIN)));
+    let manifest = d.path().join("libexec/siliconcraft/workers.json");
+    let w = Workers::from_manifest(&manifest).unwrap();
+    let pin = w.pin("test").unwrap();
+    assert_eq!(
+        pin.path,
+        d.path().join("libexec/siliconcraft/sc-test-worker")
+    );
+    // Not relative to the working directory or to the executable.
+    assert!(pin.path.is_file());
+    // The worker really runs from that path.
+    let resp = go(
+        &w,
+        &Job::default(),
+        d.path(),
+        10_000,
+        req(&["version"]),
+        "t1",
+    )
+    .unwrap();
+    assert_eq!(resp.exit, 0);
+}
+
+#[test]
+fn locate_finds_the_manifest_next_to_the_executable() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = bundle(d.path(), &digest_of(Path::new(BIN)));
+    // `<exe dir>/../libexec/siliconcraft/workers.json`
+    let w = Workers::locate(None, Some(&exe)).unwrap();
+    let want = d.path().join("bin/../libexec/siliconcraft/sc-test-worker");
+    assert_eq!(w.pin("test").unwrap().path, want);
+    // `<exe dir>/libexec/siliconcraft/workers.json` comes first, as in a flat archive.
+    let flat = tempfile::tempdir().unwrap();
+    let flat_exe = flat.path().join("siliconcraft");
+    let libexec = flat.path().join("libexec/siliconcraft");
+    std::fs::create_dir_all(&libexec).unwrap();
+    std::fs::write(
+        libexec.join("workers.json"),
+        manifest_text("flat-worker", "1", &"b".repeat(64)),
+    )
+    .unwrap();
+    let w = Workers::locate(None, Some(&flat_exe)).unwrap();
+    assert_eq!(w.pin("test").unwrap().path, libexec.join("flat-worker"));
+    // Nothing next to the executable: an empty set. So is an unknown executable.
+    let none = tempfile::tempdir().unwrap();
+    let w = Workers::locate(None, Some(&none.path().join("siliconcraft"))).unwrap();
+    assert_eq!(w.pin("test").unwrap_err().code().as_str(), "WRK0001");
+    assert!(Workers::locate(None, None).unwrap().identity().is_empty());
+}
+
+#[test]
+fn sc_workers_wins_over_the_bundled_manifest() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = bundle(d.path(), &digest_of(Path::new(BIN)));
+    let other = tempfile::tempdir().unwrap();
+    let manifest = other.path().join("m.json");
+    std::fs::write(&manifest, manifest_text("/bin/other", "9", &"c".repeat(64))).unwrap();
+    let w = Workers::locate(Some(manifest.as_os_str()), Some(&exe)).unwrap();
+    assert_eq!(w.pin("test").unwrap().path, Path::new("/bin/other"));
+    // A set variable that names no file is an error, not a fall back to the bundle.
+    let err = Workers::locate(
+        Some(other.path().join("absent.json").as_os_str()),
+        Some(&exe),
+    )
+    .unwrap_err();
+    assert_eq!(err.code().as_str(), "WRK0002");
+}
+
+#[test]
+fn bundled_manifest_keeps_the_digest_strict() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = bundle(d.path(), &"0".repeat(64));
+    let w = Workers::locate(None, Some(&exe)).unwrap();
+    assert_eq!(
+        code(go(
+            &w,
+            &Job::default(),
+            d.path(),
+            10_000,
+            req(&["version"]),
+            "t1"
+        )),
+        "WRK0003"
+    );
+    assert!(!d.path().join("test-t1").exists());
+}
+
+#[test]
+fn locate_prefers_the_manifest_beside_the_executable() {
+    let d = tempfile::tempdir().unwrap();
+    let write = |dir: &Path, worker: &str| {
+        let libexec = dir.join("libexec/siliconcraft");
+        std::fs::create_dir_all(&libexec).unwrap();
+        std::fs::write(
+            libexec.join("workers.json"),
+            manifest_text(worker, "1", &"d".repeat(64)),
+        )
+        .unwrap();
+        libexec
+    };
+    let beside = write(&d.path().join("bin"), "beside");
+    write(d.path(), "above");
+    let exe = d.path().join("bin/siliconcraft");
+    let w = Workers::locate(None, Some(&exe)).unwrap();
+    assert_eq!(w.pin("test").unwrap().path, beside.join("beside"));
 }
