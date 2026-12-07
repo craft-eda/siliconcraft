@@ -1,5 +1,6 @@
 # Called by `release.yml` (`global-artifacts-jobs` of `dist-workspace.toml`) after the archives
-# are built: unpack each Linux archive and elaborate SystemVerilog with an empty environment.
+# are built: unpack each Linux archive, and install it with `installer/install.sh`, and elaborate
+# SystemVerilog with an empty environment.
 name: release-smoke
 
 on:
@@ -35,3 +36,6 @@ jobs:
       - name: Elaborate SystemVerilog from the archive
         shell: bash
         run: cargo xtask release-worker check "archives/sc-cli-${{ matrix.target }}.tar.xz"
+      - name: Install from the archive and elaborate SystemVerilog
+        shell: bash
+        run: cargo xtask release-worker install "archives/sc-cli-${{ matrix.target }}.tar.xz"

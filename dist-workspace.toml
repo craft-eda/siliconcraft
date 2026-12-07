@@ -7,8 +7,19 @@ members = ["cargo:."]
 cargo-dist-version = "0.33.0"
 # CI backends to support
 ci = "github"
-# The installers to generate for each app
-installers = ["shell"]
+# No installer of dist: it copies only the executable. `installer/install.sh` is the installer and
+# is published as the release asset `install.sh` (below).
+installers = []
+# `install.sh` is copied to the root of the build folder and uploaded with the archives.
+extra-artifacts = [
+  { build = [
+    "cp",
+    "installer/install.sh",
+    "install.sh",
+  ], artifacts = [
+    "install.sh",
+  ] },
+]
 # Target platforms to build apps for (Rust target-triple syntax)
 targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
 # Every action of the release workflow is pinned by commit (the tags dist writes are v6, v7 and v8).

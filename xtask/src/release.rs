@@ -13,7 +13,8 @@
 //!
 //! `cargo xtask release-worker check <archive>` unpacks a release archive and runs a flow that
 //! reads and elaborates a small `SystemVerilog` module with `env -i`, so the worker must come
-//! from the archive and nothing from the environment.
+//! from the archive and nothing from the environment. `cargo xtask release-worker install
+//! <archive>` does the same through `installer/install.sh` and the link it makes.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -174,30 +175,17 @@ fn unpack(archive: &Path, work: &Path) -> Result<PathBuf> {
 /// The line of the report that says the `elaborate` step ran.
 const SMOKE_EXPECT: &str = "✓ elaborate";
 
-/// Unpacks `archive`, runs the flow of `workers/slang/smoke` with an empty environment and
-/// checks that it elaborates the module.
-pub fn check(root: &Path, archive: &Path) -> Result<()> {
-    let work = tempfile::tempdir()?;
-    let unpacked = work.path().join("archive");
-    std::fs::create_dir(&unpacked)?;
-    let dir = unpack(archive, &unpacked)?;
-    for needed in [
-        format!("{LIBEXEC}/sc-slang-worker"),
-        format!("{LIBEXEC}/workers.json"),
-        format!("{LICENSES}/slang/LICENSE"),
-    ] {
-        if !dir.join(&needed).is_file() {
-            bail!("the archive has no {needed}");
-        }
-    }
-    let run_dir = work.path().join("run");
+/// Runs the flow of `workers/slang/smoke` with `siliconcraft` (an empty environment) in a new
+/// folder below `work` and checks that it elaborates the module.
+fn run_smoke(root: &Path, work: &Path, siliconcraft: &Path) -> Result<()> {
+    let run_dir = work.join("run");
     std::fs::create_dir(&run_dir)?;
     for f in ["release_smoke.sv", "flow.toml"] {
         std::fs::copy(root.join(SMOKE_DIR).join(f), run_dir.join(f))?;
     }
     let out = Command::new("env")
         .arg("-i")
-        .arg(dir.join("siliconcraft"))
+        .arg(siliconcraft)
         .args(["run", "flow.toml"])
         .current_dir(&run_dir)
         .stdin(Stdio::null())
@@ -214,7 +202,73 @@ pub fn check(root: &Path, archive: &Path) -> Result<()> {
     if !text.contains(SMOKE_EXPECT) {
         bail!("the output does not name `{SMOKE_EXPECT}`:\n{text}");
     }
+    Ok(())
+}
+
+/// Unpacks `archive`, runs the flow of `workers/slang/smoke` with an empty environment and
+/// checks that it elaborates the module.
+pub fn check(root: &Path, archive: &Path) -> Result<()> {
+    let work = tempfile::tempdir()?;
+    let unpacked = work.path().join("archive");
+    std::fs::create_dir(&unpacked)?;
+    let dir = unpack(archive, &unpacked)?;
+    for needed in [
+        format!("{LIBEXEC}/sc-slang-worker"),
+        format!("{LIBEXEC}/workers.json"),
+        format!("{LICENSES}/slang/LICENSE"),
+    ] {
+        if !dir.join(&needed).is_file() {
+            bail!("the archive has no {needed}");
+        }
+    }
+    run_smoke(root, work.path(), &dir.join("siliconcraft"))?;
     eprintln!("ok: {} elaborates with an empty environment", dir.display());
+    Ok(())
+}
+
+/// Runs `installer/install.sh` on `archive` into a temporary home and checks that the linked
+/// `siliconcraft` elaborates the smoke module with an empty environment. A second run must
+/// upgrade in place.
+pub fn install(root: &Path, archive: &Path) -> Result<()> {
+    let work = tempfile::tempdir()?;
+    let home = work.path().join("home");
+    let bin = work.path().join("bin");
+    let archive = archive.canonicalize().context("no such archive")?;
+    let run = || -> Result<()> {
+        let status = Command::new("env")
+            .arg("-i")
+            .arg(format!("HOME={}", home.display()))
+            .arg(format!(
+                "PATH={}",
+                std::env::var("PATH").unwrap_or_default()
+            ))
+            .arg(format!("SILICONCRAFT_ARCHIVE={}", archive.display()))
+            .arg(format!("SILICONCRAFT_BIN_DIR={}", bin.display()))
+            .arg("sh")
+            .arg(root.join("installer/install.sh"))
+            .stdin(Stdio::null())
+            .status()
+            .context("cannot start sh")?;
+        if !status.success() {
+            bail!("install.sh failed with {status}");
+        }
+        Ok(())
+    };
+    std::fs::create_dir(&home)?;
+    run()?;
+    run()?;
+    let link = bin.join("siliconcraft");
+    if !link.is_symlink() {
+        bail!("{} is not a link", link.display());
+    }
+    if !home
+        .join(".local/share/siliconcraft/current/libexec/siliconcraft/workers.json")
+        .is_file()
+    {
+        bail!("the install has no worker manifest below `current`");
+    }
+    run_smoke(root, work.path(), &link)?;
+    eprintln!("ok: the installed siliconcraft elaborates with an empty environment");
     Ok(())
 }
 

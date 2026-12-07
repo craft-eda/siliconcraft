@@ -23,14 +23,29 @@ A release archive is built on a GitHub-hosted runner and links the system C libr
 
 ## Install a release
 
-The installer downloads the archive of the latest release for your platform, checks its checksum and puts `siliconcraft` into `$CARGO_HOME/bin` (`~/.cargo/bin` by default):
+The installer downloads the archive of the latest release for your platform, checks its checksum and unpacks it. It needs `curl` or `wget`, `tar` with `xz`, and `sha256sum` or `shasum`. It needs no root rights and does not edit your shell files.
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://craft-eda.org/install.sh | sh
 siliconcraft --version
 ```
 
-The archives (`sc-cli-<target>.tar.xz`) and their `.sha256` files are on the [releases page](https://github.com/craft-eda/siliconcraft/releases). Unpack one anywhere and run `siliconcraft` from it. A Linux archive also holds the slang worker (`libexec/siliconcraft/`) and the licence texts of slang and its libraries (`share/doc/siliconcraft/licenses/`). `siliconcraft` finds the worker next to the executable, so an unpacked archive reads SystemVerilog with no setup. The installer copies only the executable, so use the unpacked archive for SystemVerilog.
+The archive is unpacked into `~/.local/share/siliconcraft/<version>/` with its layout: the executable, the slang worker (`libexec/siliconcraft/`) and the licence texts of slang and its libraries (`share/doc/siliconcraft/licenses/`). `~/.local/share/siliconcraft/current` points at the installed version, and `~/.local/bin/siliconcraft` links to it. `siliconcraft` finds the worker next to the real executable, so an installed release reads SystemVerilog with no setup. The installer says when `~/.local/bin` is not on your `PATH`.
+
+| Variable | Meaning |
+| --- | --- |
+| `SILICONCRAFT_VERSION` | The release tag to install, such as `v0.1.0`. The default is the latest release. |
+| `SILICONCRAFT_HOME` | Where releases are unpacked. The default is `~/.local/share/siliconcraft`. |
+| `SILICONCRAFT_BIN_DIR` | Where the link `siliconcraft` goes. The default is `~/.local/bin`. |
+| `SILICONCRAFT_ARCHIVE` | A local `sc-cli-<target>.tar.xz`. It skips the download and the checksum check. |
+
+To upgrade, run the installer again: it installs the latest release and moves `current` and the link to it. Older versions stay in `SILICONCRAFT_HOME` until you delete them. To uninstall, remove the two locations:
+
+```sh
+rm -rf ~/.local/share/siliconcraft ~/.local/bin/siliconcraft
+```
+
+The archives (`sc-cli-<target>.tar.xz`) and their `.sha256` files are on the [releases page](https://github.com/craft-eda/siliconcraft/releases). You can also unpack one anywhere and run `siliconcraft` from it.
 
 ## Build from source
 

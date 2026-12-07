@@ -37,6 +37,8 @@ release):
 curl --proto '=https' --tlsv1.2 -LsSf https://craft-eda.org/install.sh | sh
 ```
 
+It installs below `~/.local/share/siliconcraft` and links `~/.local/bin/siliconcraft`.
+
 Or build from source with [Nix](https://nixos.org/download/), which brings every tool the build
 needs:
 

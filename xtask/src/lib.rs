@@ -82,6 +82,12 @@ pub enum ReleaseWorker {
         /// The archive (`.tar.xz`).
         archive: PathBuf,
     },
+    /// Run `installer/install.sh` on a local archive into a temporary home, then run the
+    /// installed `siliconcraft` from the link with an empty environment.
+    Install {
+        /// The archive (`.tar.xz`).
+        archive: PathBuf,
+    },
 }
 
 /// The driver's command line. The variants with a [`Forward`] only list the commands of
@@ -364,6 +370,7 @@ fn release_worker(action: ReleaseWorker) -> Result<()> {
         }
         ReleaseWorker::NoWorker => release::no_worker(&root),
         ReleaseWorker::Check { archive } => release::check(&root, &archive),
+        ReleaseWorker::Install { archive } => release::install(&root, &archive),
     }
 }
 
