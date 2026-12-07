@@ -156,6 +156,24 @@ measured_cpu_s = 33109.0
 margin = 1.25
 note = "owner approved setting it to the last passing run, 2026-12-01; the detailed-route repair at its defaults (61 of 65 rows), 0 violations at the end; groute, droute and timing_route 33109 s CPU and 5581 s wall at 8 threads, droute about 32200 s of it; the router code is unchanged up to 0b24d28d4"
 
+[kit.sky130.variant."ibex.full".synth_place]
+commit = "634bc0e18a3b"
+date = "2026-12-07"
+loadavg = "20/250"
+design = "ibex.full"
+measured_cpu_s = 2945.0
+margin = 1.25
+note = "the search-arm freeze of two targets (RTL through trees_verilog) at 4 threads, 2945 s user CPU for the command, taken as the bound of one run; the default budget of the stage stopped it twice; the base arm of the same two rows 2280 s"
+
+[kit.sky130.variant."opope.default".synth_place]
+commit = "634bc0e18a3b"
+date = "2026-12-07"
+loadavg = "20/250"
+design = "opope.default"
+measured_cpu_s = 2750.0
+margin = 1.25
+note = "the search arm from the frozen checkpoint (rebuffer_coarse through repair_legal) at 4 threads, 5500 s CPU for two rows, 2750 s a row; the default budget of the stage stopped it; the freeze of two targets 2543 s"
+
 [kit.sky130.variant."cvfpu.full".synth_place]
 commit = "ebbfac586"
 date = "2026-12-01"
