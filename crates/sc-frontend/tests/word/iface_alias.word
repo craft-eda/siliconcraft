@@ -1,0 +1,13 @@
+sc.word 1
+module "iface_alias_leaf" {
+  %0 = input "s.b" : i1 loc "iface_alias.sv" 205..206
+  %1 = input "m.a" : i1 loc "iface_alias.sv" 194..195
+  %2 = input "m.b" : i1 loc "iface_alias.sv" 205..206
+  output "s.a" %2 loc "iface_alias.sv" 194..195
+  output "y" %1 loc "iface_alias.sv" 378..379
+}
+module "iface_alias" {
+  %0 = const 0x1 : i1 loc "iface_alias.sv" 513..517
+  %1, %2 = inst "iface_alias_leaf" "l" (%0, %1, %0) : i1, i1 loc "iface_alias.sv" 538..583
+  output "y" %2 loc "iface_alias.sv" 470..471
+}

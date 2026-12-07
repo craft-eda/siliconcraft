@@ -311,6 +311,9 @@ struct Mod {
     std::vector<std::string> insts;
     std::vector<std::string> subs;
     std::unordered_map<const Symbol*, uint32_t> varOf;
+    // Interface port variables keyed by (interface port of this module, underlying signal),
+    // allowing distinct interface ports of a module to connect to the same interface instance.
+    std::map<std::pair<const InterfacePortSymbol*, const Symbol*>, uint32_t> ifaceVarOf;
     // The names of the variables that are not local.
     std::unordered_set<std::string> moduleNames;
     // Symbols that the schema cannot hold, and the record of the construct.
@@ -536,7 +539,7 @@ private:
     // ---- variables, subroutines, modules
     std::optional<uint32_t> varFor(const Symbol& s);
     void registerVarSymbol(const Symbol& s, const std::string& name);
-    uint32_t registerVar(const Symbol& s, const std::string& name, bool moduleLevel);
+    uint32_t registerVar(const Symbol& s, const std::string& name, bool moduleLevel, bool bindSym = true);
     uint32_t subFor(const SubroutineSymbol& s);
     void drainSubs();
     void emitSubBody(const SubroutineSymbol& s, uint32_t index);
@@ -1242,6 +1245,21 @@ uint32_t Emitter::exprInner(const Expression& e) {
             auto ty = typeOf(*e.type);
             if (!ty) return errorPlaceholder(e);
             return pushConst(SVInt(static_cast<uint32_t>(e.type->getBitWidth()), 0, false), *ty, sp);
+        }
+        if (!hv.ref.path.empty() && hv.ref.path[0].symbol->kind == SymbolKind::InterfacePort) {
+            const auto* ifacePort = &hv.ref.path[0].symbol->as<InterfacePortSymbol>();
+            const Symbol* t = &hv.symbol;
+            if (t->kind == SymbolKind::ModportPort) t = t->as<ModportPortSymbol>().internalSymbol;
+            if (t && t->kind == SymbolKind::Port) t = t->as<PortSymbol>().internalSymbol;
+            if (t) {
+                auto v = m_.ifaceVarOf.find({ifacePort, t});
+                if (v != m_.ifaceVarOf.end()) {
+                    if (m_.unsupSym.count(t)) return pushUnsup(m_.unsupSym.at(t), tyOrPlaceholder(*e.type), sp);
+                    auto ty = typeOf(*e.type);
+                    if (!ty) return unsupExpr(e, "SymbolKind", toString(hv.symbol.kind));
+                    return refNode(v->second, sp);
+                }
+            }
         }
         if (hv.symbol.kind == SymbolKind::ModportPort) {
             if (auto* t = hv.symbol.as<ModportPortSymbol>().internalSymbol) {
@@ -2877,10 +2895,10 @@ std::string Emitter::varName(const Symbol& s) const {
     return home + out + escName(s.name);
 }
 
-uint32_t Emitter::registerVar(const Symbol& s, const std::string& name, bool moduleLevel) {
+uint32_t Emitter::registerVar(const Symbol& s, const std::string& name, bool moduleLevel, bool bindSym) {
     uint32_t idx = static_cast<uint32_t>(m_.vars.size());
     m_.vars.emplace_back();
-    m_.varOf[&s] = idx;
+    if (bindSym) m_.varOf[&s] = idx;
     Sp sp = spanOfSym(s);
     if (!moduleLevel && s.kind != SymbolKind::Net && s.kind != SymbolKind::Iterator) {
         if (auto* v = s.as_if<VariableSymbol>(); v && v->lifetime == VariableLifetime::Static) {
@@ -3165,24 +3183,11 @@ std::string Emitter::shapeKey(const InstanceBodySymbol& body) {
     key += ")";
     // The signals of an interface port are ports of the module, so the interface that is
     // connected and its modport are part of the shape.
-    // Two ports that reach one interface instance are an error of that instance only, so the
-    // pattern of the instances is part of the shape: each instance is its number of first use.
-    std::unordered_map<const Symbol*, size_t> firstUse;
-    std::function<std::string(const Symbol*)> pattern = [&](const Symbol* c) -> std::string {
-        if (!c) return "";
-        if (c->kind == SymbolKind::InstanceArray) {
-            std::string out;
-            for (auto* el : c->as<InstanceArraySymbol>().elements) out += pattern(el);
-            return out;
-        }
-        return std::to_string(firstUse.emplace(c, firstUse.size()).first->second) + ",";
-    };
     for (auto* p : body.getPortList()) {
         if (p->kind != SymbolKind::InterfacePort) continue;
         auto conn = p->as<InterfacePortSymbol>().getConnection();
         key += "|" + std::string(p->name) + ":" + connKey(conn.first) + "." +
-               std::string(conn.second ? conn.second->name : std::string_view()) + "#" +
-               pattern(conn.first);
+               std::string(conn.second ? conn.second->name : std::string_view());
     }
     return key;
 }
@@ -3275,9 +3280,9 @@ void Emitter::ifaceLeaves(const Symbol& conn, std::span<const ConstantRange> dim
 std::vector<std::pair<const InterfacePortSymbol*, std::vector<Emitter::IfaceMember>>>
 Emitter::ifacePorts(const InstanceBodySymbol& body, const InstanceSymbol* inst, bool record) {
     std::vector<std::pair<const InterfacePortSymbol*, std::vector<IfaceMember>>> out;
-    std::unordered_set<const Symbol*> seen;
     for (auto* p : body.getPortList()) {
         if (p->kind != SymbolKind::InterfacePort) continue;
+        std::unordered_set<const Symbol*> seen;
         auto& port = p->as<InterfacePortSymbol>();
         Sp ps = spanOfSym(port);
         out.emplace_back(&port, std::vector<IfaceMember>());
@@ -3520,11 +3525,28 @@ void Emitter::emitInstance(const InstanceSymbol& inst, const std::string& prefix
         }
         // An interface port is one connection for each signal of its modport: the variable
         // of this module that stands for the signal of the interface instance.
+        const InterfacePortSymbol* parentPort = nullptr;
+        if (const PortConnection* pc = inst.getPortConnection(*e.iface)) {
+            if (const Expression* ex = pc->getExpression();
+                ex && ex->kind == ExpressionKind::ArbitrarySymbol) {
+                auto& ase = ex->as<ArbitrarySymbolExpression>();
+                if (!ase.hierRef.path.empty() &&
+                    ase.hierRef.path[0].symbol->kind == SymbolKind::InterfacePort) {
+                    parentPort = &ase.hierRef.path[0].symbol->as<InterfacePortSymbol>();
+                }
+            }
+        }
         for (auto& [port, members] : ifaces) {
             if (port != e.iface) continue;
             for (auto& m : members) {
-                auto v = m_.varOf.find(m.sym);
-                if (v == m_.varOf.end()) {
+                std::optional<uint32_t> varId;
+                if (parentPort) {
+                    if (auto iv = m_.ifaceVarOf.find({parentPort, m.sym}); iv != m_.ifaceVarOf.end())
+                        varId = iv->second;
+                } else {
+                    if (auto v = m_.varOf.find(m.sym); v != m_.varOf.end()) varId = v->second;
+                }
+                if (!varId) {
                     // The modport of the port of this module is another one than the modport of
                     // the instance, which slang refuses (`ModportConnMismatch`); the worker
                     // only checks that slang has reported an error.
@@ -3533,9 +3555,9 @@ void Emitter::emitInstance(const InstanceSymbol& inst, const std::string& prefix
                     conns.push_back(std::nullopt);
                 } else if (auto u = m_.unsupSym.find(m.sym); u != m_.unsupSym.end()) {
                     // A signal of a type outside the schema: its record exists.
-                    conns.push_back(pushUnsup(u->second, m_.vars[v->second].ty, sp));
+                    conns.push_back(pushUnsup(u->second, m_.vars[*varId].ty, sp));
                 } else {
-                    conns.push_back(refNode(v->second, sp));
+                    conns.push_back(refNode(*varId, sp));
                 }
             }
         }
@@ -3796,7 +3818,8 @@ std::string Emitter::emitModule(uint32_t index) {
     auto ifaces = ifacePorts(body, nullptr, true);
     for (auto& [port, members] : ifaces) {
         for (auto& m : members) {
-            registerVar(*m.sym, m.name, true);
+            uint32_t idx = registerVar(*m.sym, m.name, true, /* bindSym */ false);
+            m_.ifaceVarOf[{port, m.sym}] = idx;
         }
     }
 
@@ -3883,7 +3906,7 @@ std::string Emitter::emitModule(uint32_t index) {
             }
             for (auto& [port, members] : ifaces) {
                 if (port != e.iface) continue;
-                for (auto& m : members) addPort(m.name, m.dir, m_.varOf.at(m.sym));
+                for (auto& m : members) addPort(m.name, m.dir, m_.ifaceVarOf.at({port, m.sym}));
             }
         }
     }

@@ -359,12 +359,23 @@ fn two_equal_constants_on_a_uwire_are_an_error() {
 }
 
 #[test]
-fn two_equal_constants_on_a_wire_or_tri_are_not_merged() {
+fn two_equal_constants_on_a_wire_or_tri_merge_with_a_note() {
+    use crate::codes::RTL0277;
     for kind in [VarKind::Wire, VarKind::Tri] {
-        let d = errors(&ties_of(kind, 4, &[(3, 0, "5", "0"), (3, 0, "5", "0")]));
+        let l = lowered(&ties_of(kind, 4, &[(3, 0, "5", "0"), (3, 0, "5", "0")]));
+        let n = of(&l.diags, &RTL0277);
+        assert_eq!(n.len(), 1, "{:#?}", l.diags);
+        assert_eq!(n[0].severity(), Severity::Note);
+        assert!(of(&l.diags, &RTL0265).is_empty(), "{:#?}", l.diags);
+        assert!(of(&l.diags, &RTL0202).is_empty(), "{:#?}", l.diags);
+        assert_eq!(run(&l, &[])["y"], 5);
+        assert_eq!(live(&l, OpKind::Const), 1);
+        assert_clean(&l);
+
+        // Differing constants on a wire or tri still conflict with RTL0202.
+        let d = errors(&ties_of(kind, 4, &[(3, 0, "5", "0"), (3, 0, "6", "0")]));
         assert_eq!(d.len(), 1, "{d:#?}");
         assert_eq!(d[0].code(), RTL0202);
-        assert!(d.iter().all(|d| d.code() != RTL0265));
     }
 }
 

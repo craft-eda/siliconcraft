@@ -4182,6 +4182,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             parameters: vec![],
             knobs: vec![],
             library: None,
+            vhdl_library: None,
         };
         let text = |m| {
             flow_text(
@@ -4376,6 +4377,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             parameters: vec![],
             knobs: vec![],
             library: None,
+            vhdl_library: None,
         };
         let text = flow_text(
             &job,

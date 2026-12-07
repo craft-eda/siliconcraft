@@ -16,10 +16,12 @@ use sc_db::library::{ArcKind, FnVar, Function, PinDirection, PinUse};
 use sc_db::libset::LibSet;
 use sc_word::{OpId, OpSpec, SrcSpan, ValueId, WModuleId, WordIr};
 
-use super::driver::{Drivers, OutConn, declaration_assigns};
+use super::driver::{Drivers, OutConn, declaration_assigns, eval_const_bits};
 use super::lvalue::{Target, targets};
 use super::name::{Layouts, Leaf, module_names};
-use super::proc::{ProcUnit, lower_proc, register_inits, remove_dead_ops, unit as proc_unit};
+use super::proc::{
+    ProcUnit, bits_from, lower_proc, register_inits, remove_dead_ops, unit as proc_unit,
+};
 use super::split::split_cycles;
 use super::stmt::{effects, value};
 use super::{BlackBox, Cx, LowerOptions, file_path, location};
@@ -172,6 +174,7 @@ pub(crate) fn lower_modules(
     } else {
         super::reach(ex, black_boxes)
     };
+    let const_inputs = uniform_const_inputs(ex, &is_bb, &live);
     for (mi, md) in ex.modules.iter().enumerate() {
         check().map_err(|d| vec![d])?;
         if !live.is_empty() && !live[mi] && !is_bb[mi] {
@@ -191,6 +194,7 @@ pub(crate) fn lower_modules(
                     callees: &callees,
                     tri_below: &tri_below,
                     exports_below: &exports_below,
+                    const_inputs: &const_inputs[mi],
                     instantiated: true,
                     is_top: false,
                     ir: &mut ir,
@@ -243,6 +247,7 @@ pub(crate) fn lower_modules(
             callees: &callees,
             tri_below: &tri_below,
             exports_below: &exports_below,
+            const_inputs: &const_inputs[mi],
             instantiated: used.contains(&u32::try_from(mi).unwrap_or(u32::MAX)),
             is_top,
             ir: &mut ir,
@@ -399,6 +404,8 @@ struct Run<'r> {
     /// The tri-state outputs and the exported enables of the modules lowered so far.
     tri_below: &'r BTreeMap<u32, Vec<bool>>,
     exports_below: &'r BTreeMap<u32, Vec<Option<u32>>>,
+    /// Uniform constant bits of each input port variable of this module, from callers.
+    const_inputs: &'r BTreeMap<u32, Vec<bool>>,
     /// Whether some module instantiates the module that is lowered, and whether it is a top.
     /// Only a module that is instantiated and no top exports the enables of its tri-state
     /// outputs.
@@ -548,6 +555,7 @@ impl Run<'_> {
             units.push(proc_unit(&mut cx, p));
         }
         super::temp::share(&mut cx, &md.procs, &mut units);
+        super::proc::merge_sync_arrays(&cx, &md.procs, &mut units);
         // The instances of a module need what its outputs read, also when it is a top.
         let read = self.instantiated;
         let (mut drivers, mut errs) = Drivers::plan(&mut cx, self.layouts, &units, &outs, read);
@@ -576,7 +584,7 @@ impl Run<'_> {
                 }
             }
         }
-        input_ports(&mut cx, &mut drivers, &leaves, &mut errs);
+        input_ports(&mut cx, &mut drivers, &leaves, self.const_inputs, &mut errs);
         for (k, (var, init)) in declaration_assigns(md).into_iter().enumerate() {
             drivers.at_declaration(k);
             if let Err(e) = declaration(&mut cx, &mut drivers, self.layouts, var, init) {
@@ -1258,11 +1266,158 @@ fn export_enables(
     Ok((out, taken))
 }
 
+/// The callee module of an instance, when it is in range and lowered.
+fn active_callee(inst: &Inst, n: usize, active: &impl Fn(usize) -> bool) -> Option<usize> {
+    inst.module
+        .and_then(|c| usize::try_from(c).ok())
+        .filter(|&c| c < n && active(c))
+}
+
+/// The lowered modules in caller-before-callee order (Kahn's algorithm over the instances).
+fn callers_first(ex: &Exchange, active: &impl Fn(usize) -> bool) -> Vec<usize> {
+    let n = ex.modules.len();
+    let mut indeg = vec![0usize; n];
+    for (mi, md) in ex.modules.iter().enumerate() {
+        if !active(mi) {
+            continue;
+        }
+        for inst in &md.insts {
+            if let Some(c) = active_callee(inst, n, active) {
+                indeg[c] += 1;
+            }
+        }
+    }
+    let mut ready: Vec<usize> = (0..n).filter(|&i| active(i) && indeg[i] == 0).collect();
+    let mut order = Vec::with_capacity(n);
+    while let Some(u) = ready.pop() {
+        order.push(u);
+        for inst in &ex.modules[u].insts {
+            if let Some(c) = active_callee(inst, n, active) {
+                indeg[c] -= 1;
+                if indeg[c] == 0 {
+                    ready.push(c);
+                }
+            }
+        }
+    }
+    order
+}
+
+/// The variables of `md` with exactly one whole-variable continuous assignment (or net
+/// declaration assignment) and no other driver among the assignments, the input ports and
+/// the output connections of instances, with the expression of that assignment. A
+/// procedure that also wrote such a variable would be a multiple-driver error of its own.
+fn single_assigns(ex: &Exchange, md: &Module) -> BTreeMap<u32, u32> {
+    let mut single: BTreeMap<u32, Option<u32>> = BTreeMap::new();
+    for p in &md.ports {
+        if p.dir == PortDir::In {
+            single.insert(p.var, None);
+        }
+    }
+    for (var, init) in declaration_assigns(md) {
+        single
+            .entry(var)
+            .and_modify(|e| *e = None)
+            .or_insert(Some(init));
+    }
+    for a in &md.assigns {
+        if let Some(crate::exchange::model::Expr::Ref { var, .. }) = md.exprs.get(a.lhs as usize) {
+            single
+                .entry(*var)
+                .and_modify(|e| *e = None)
+                .or_insert(Some(a.rhs));
+        }
+    }
+    for inst in &md.insts {
+        if let Some(ci) = inst.module.and_then(|c| usize::try_from(c).ok())
+            && let Some(callee) = ex.modules.get(ci)
+        {
+            for (port, conn) in callee.ports.iter().zip(&inst.conns) {
+                if port.dir != PortDir::In
+                    && let Some(e) = conn
+                    && let Some(crate::exchange::model::Expr::Ref { var, .. }) =
+                        md.exprs.get(*e as usize)
+                {
+                    single.insert(*var, None);
+                }
+            }
+        }
+    }
+    single
+        .into_iter()
+        .filter_map(|(v, rhs)| rhs.map(|r| (v, r)))
+        .collect()
+}
+
+/// For each module of `ex`, the input port variables that receive the same defined constant
+/// from every instance. Top modules and black boxes have no constant inputs. Modules are
+/// visited callers first, so constants pass through any depth of hierarchy, through single
+/// whole-variable continuous assignments and through constant selects.
+fn uniform_const_inputs(
+    ex: &Exchange,
+    is_bb: &[bool],
+    live: &[bool],
+) -> Vec<BTreeMap<u32, Vec<bool>>> {
+    let n = ex.modules.len();
+    let active = |i: usize| live.is_empty() || (live[i] && !is_bb[i]);
+    let order = callers_first(ex, &active);
+    // `Some(bits)`: the same constant so far; `None`: varying, or an input of a top module.
+    let mut state: Vec<BTreeMap<u32, Option<Vec<bool>>>> = vec![BTreeMap::new(); n];
+    for &t in &ex.top {
+        if let Some(ti) = usize::try_from(t).ok().filter(|&i| i < n) {
+            for p in &ex.modules[ti].ports {
+                if p.dir == PortDir::In {
+                    state[ti].insert(p.var, None);
+                }
+            }
+        }
+    }
+    for mi in order {
+        let md = &ex.modules[mi];
+        let known: BTreeMap<u32, Vec<bool>> = state[mi]
+            .iter()
+            .filter_map(|(&var, val)| val.as_ref().map(|b| (var, b.clone())))
+            .collect();
+        let assigns = single_assigns(ex, md);
+        for inst in &md.insts {
+            let Some(ci) = active_callee(inst, n, &active) else {
+                continue;
+            };
+            let callee = &ex.modules[ci];
+            for (port, conn) in callee.ports.iter().zip(&inst.conns) {
+                if port.dir != PortDir::In {
+                    continue;
+                }
+                let val = conn.and_then(|e| eval_const_bits(ex, md, e, &known, &assigns));
+                match state[ci].get_mut(&port.var) {
+                    None => {
+                        state[ci].insert(port.var, val);
+                    }
+                    Some(slot) => {
+                        if slot.is_some() && *slot != val {
+                            *slot = None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    state
+        .into_iter()
+        .map(|m| {
+            m.into_iter()
+                .filter_map(|(k, v)| v.map(|b| (k, b)))
+                .collect()
+        })
+        .collect()
+}
+
 /// The `input` ops of the input ports, one per leaf, and the drivers of their variables.
 fn input_ports(
     cx: &mut Cx<'_>,
     drivers: &mut Drivers<'_>,
     leaves: &[Vec<Leaf>],
+    const_inputs: &BTreeMap<u32, Vec<bool>>,
     errs: &mut Errors,
 ) {
     let md = cx.md;
@@ -1271,6 +1426,7 @@ fn input_ports(
             continue;
         }
         let var = &md.vars[p.var as usize];
+        let known = const_inputs.get(&p.var);
         let mut lo = 0;
         for leaf in l {
             let n = format!("{}{}", p.name, leaf.suffix);
@@ -1283,7 +1439,17 @@ fn input_ports(
                     mark_ranged(cx, op, leaf)?;
                     Ok(ValueId::new(cx.ir.op_results(op).start))
                 })
-                .and_then(|v| drivers.drive(cx, p.var, lo, leaf.width, v, &var.span));
+                .and_then(|v| {
+                    if let Some(all) = known {
+                        let end = (lo + leaf.width) as usize;
+                        if end <= all.len()
+                            && let Some(bits) = bits_from(&all[lo as usize..end])
+                        {
+                            drivers.set_const_input(v, bits);
+                        }
+                    }
+                    drivers.drive(cx, p.var, lo, leaf.width, v, &var.span)
+                });
             if let Err(e) = driven {
                 errs.push(e);
             }

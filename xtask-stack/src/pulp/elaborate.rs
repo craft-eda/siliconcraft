@@ -245,14 +245,30 @@ pub(crate) fn rtl_bench_job(
     if !sources.is_empty() {
         job.roots.push(format!("CORPUS={}", corpus.display()));
     }
-    (if v.single_unit { "single" } else { "per_file" }).clone_into(&mut job.unit);
+    job.vhdl_library.clone_from(&v.vhdl_library);
+    let is_vhdl = v.language.starts_with("vhdl-");
+    if is_vhdl {
+        job.unit.clear();
+    } else {
+        (if v.single_unit { "single" } else { "per_file" }).clone_into(&mut job.unit);
+    }
     job.parameters = v
         .parameters
         .iter()
         .map(|(k, val)| format!("{k}={val}"))
         .collect();
     log_sources(id, &job);
-    if with_slang_args {
+    if is_vhdl {
+        job.knobs.push((
+            "frontend.vhdl_std".to_owned(),
+            sc_api::knob::KnobValue::Str(v.language.clone()),
+        ));
+        eprintln!(
+            "VHDL standard: {}, library: {}",
+            v.language,
+            v.vhdl_library.as_deref().unwrap_or("work")
+        );
+    } else if with_slang_args {
         job.knobs = rtl_bench::knobs(&v.slang_flags)?;
         eprintln!("Slang options of the variant, as knobs:");
         for (name, value) in &job.knobs {
@@ -261,7 +277,9 @@ pub(crate) fn rtl_bench_job(
     } else {
         eprintln!("Slang options: none (--no-slang-options)");
     }
-    eprintln!("compilation unit: {}", job.unit);
+    if !is_vhdl {
+        eprintln!("compilation unit: {}", job.unit);
+    }
     let data = rtl_macros::RtlMacroData::builtin()?;
     data.check_against(&m)?;
     let dir = root
@@ -1204,6 +1222,7 @@ mod tests {
             licence: "MIT".into(),
             top: "top".into(),
             language: "sv-2017".into(),
+            vhdl_library: None,
             files: "designs/d/synth.f".into(),
             include_dirs: vec!["designs/d/inc".into()],
             defines: std::collections::BTreeMap::from([

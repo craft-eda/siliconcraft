@@ -3554,7 +3554,7 @@ fn two_dimensional_foreach_runs_the_last_dimension_fastest() {
 }
 
 #[test]
-fn foreach_over_a_packed_vector_is_rtl0236() {
+fn foreach_without_dimensions_is_rtl0236() {
     let ex = comb_module(|m, v| {
         let (a, y) = (v[0], v[6]);
         let i = local_var(m, "i", 4);
@@ -3572,8 +3572,57 @@ fn foreach_over_a_packed_vector_is_rtl0236() {
     assert_eq!(d.code(), RTL0236);
     assert_eq!(
         d.message,
-        "this `foreach` has 1 loop variables and its array has 0 unpacked dimensions"
+        "this `foreach` has 1 loop variables and its array has 0 dimensions"
     );
+}
+
+#[test]
+fn foreach_over_packed_dimensions_and_unpacked_plus_packed() {
+    // Packed array of structs / vectors: width 128, declared packed dim [3:0] (as `hw2reg.data_out`).
+    let mut b = ExBuilder::new();
+    let t8 = b.bits(8, false, false);
+    let t_packed = b.bits_declared(128, false, false, &[[3, 0]]);
+    let t_mixed = b.array(t_packed, 0, 1);
+    let mut m = b.module("t");
+    let p = m.input("p", t_packed);
+    let u = m.input("u", t_mixed);
+    let y1 = m.output("y1", t8);
+    let y2 = m.output("y2", t8);
+    let i = local_var(&mut m, "i", 8);
+    let j = local_var(&mut m, "j", 8);
+    let k = local_var(&mut m, "k", 8);
+    let mut all = zero(&mut m, &[y1, y2], 8);
+    // foreach (p[i]) y1 = (y1 << 2) | i  -> iterates i = 3, 2, 1, 0 -> 0b11_10_01_00 = 0xe4
+    let (ry1, ri, two) = (rd(&mut m, y1), rd(&mut m, i), kw(&mut m, 8, "2"));
+    let sh = m.binary(BinOp::Shl, ry1, two);
+    let or = m.binary(BinOp::Or, sh, ri);
+    let b1 = asg(&mut m, y1, or);
+    let rp = rd(&mut m, p);
+    all.push(m.stmt(Stmt::Foreach {
+        array: rp,
+        vars: vec![Some(i)],
+        body: b1,
+        span: span(),
+    }));
+    // foreach (u[j, k]) y2 = y2 + j + k  -> j in 0..=1, k in 3..=0 -> sum = 4*(0+1) + 2*(3+2+1+0) = 16
+    let (ry2, rj, rk) = (rd(&mut m, y2), rd(&mut m, j), rd(&mut m, k));
+    let s1 = m.binary(BinOp::Add, ry2, rj);
+    let s2 = m.binary(BinOp::Add, s1, rk);
+    let b2 = asg(&mut m, y2, s2);
+    let ru = rd(&mut m, u);
+    all.push(m.stmt(Stmt::Foreach {
+        array: ru,
+        vars: vec![Some(j), Some(k)],
+        body: b2,
+        span: span(),
+    }));
+    let blk = m.stmt_block(&all);
+    m.proc_comb(blk);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    let out = run(&l, &[("p", 0), ("u", 0)]);
+    assert_eq!(out["y1"], 0xe4);
+    assert_eq!(out["y2"], 16);
 }
 
 #[test]

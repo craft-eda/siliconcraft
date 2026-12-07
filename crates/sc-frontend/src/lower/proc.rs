@@ -67,6 +67,11 @@ pub(crate) struct ProcUnit {
     pub written: R<Vec<Written>>,
     /// Whether it is a general purpose `always` that classifies without error.
     pub plain: bool,
+    /// Bodies of additional plain synchronous `always` procedures on the same clock edge that
+    /// write the same unpacked array, overlaid in source order after this procedure's body.
+    pub merged_bodies: Vec<u32>,
+    /// True when this procedure was merged into an earlier `ProcUnit` via `merge_sync_arrays`.
+    pub skipped: bool,
 }
 
 /// How a procedure is lowered.
@@ -427,6 +432,96 @@ pub(crate) fn unit(cx: &mut Cx<'_>, p: &Proc) -> ProcUnit {
         what: format!("the `{}` procedure", kind_word(p.kind)),
         written: planned_writes(cx, p.body),
         plain,
+        merged_bodies: Vec::new(),
+        skipped: false,
+    }
+}
+
+/// Merges two or more plain `always` synchronous procedures that share the exact same single
+/// clock edge (with no asynchronous reset) and write only the same unpacked array variable,
+/// such as generated memories with several write ports. Each merged procedure executes
+/// independently against the pre-clock state and its writes are overlaid in source order.
+pub(crate) fn merge_sync_arrays(cx: &Cx<'_>, procs: &[Proc], units: &mut [ProcUnit]) {
+    let mut writers: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (i, u) in units.iter().enumerate() {
+        if let Ok(list) = &u.written {
+            for w in list {
+                let v = writers.entry(w.var).or_default();
+                if v.last() != Some(&i) {
+                    v.push(i);
+                }
+            }
+        }
+    }
+    for (var, ws) in writers {
+        if ws.len() < 2 {
+            continue;
+        }
+        let is_unpacked_array = cx.md.vars.get(var as usize).is_some_and(|v| {
+            v.kind == VarKind::Variable
+                && matches!(
+                    cx.ex.types.get(v.ty as usize),
+                    Some(crate::exchange::model::Type::Array { .. })
+                )
+        });
+        if !is_unpacked_array {
+            continue;
+        }
+        let mut clock_key: Option<(Edge, (u32, u32))> = None;
+        let mut ok = true;
+        for &i in &ws {
+            let u = &units[i];
+            if !u.plain || u.kind != DriverKind::Ff || u.skipped {
+                ok = false;
+                break;
+            }
+            let Ok(list) = &u.written else {
+                ok = false;
+                break;
+            };
+            if list.is_empty() || list.iter().any(|w| w.var != var) {
+                ok = false;
+                break;
+            }
+            let Ok(Mode::Ff { events }) = classify(cx, &procs[i]) else {
+                ok = false;
+                break;
+            };
+            let [ev] = events.as_slice() else {
+                ok = false;
+                break;
+            };
+            let Some(sig) = bit_target(cx, ev.expr).ok().flatten() else {
+                ok = false;
+                break;
+            };
+            let key = (ev.edge, sig);
+            match clock_key {
+                None => clock_key = Some(key),
+                Some(prev) if prev == key => {}
+                Some(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            continue;
+        }
+        let first = ws[0];
+        let mut extra_writes = Vec::new();
+        let mut extra_bodies = Vec::new();
+        for &rest in &ws[1..] {
+            if let Ok(mut list) = std::mem::replace(&mut units[rest].written, Ok(Vec::new())) {
+                extra_writes.append(&mut list);
+            }
+            extra_bodies.push(procs[rest].body);
+            units[rest].skipped = true;
+        }
+        if let Ok(list) = &mut units[first].written {
+            list.append(&mut extra_writes);
+        }
+        units[first].merged_bodies.extend(extra_bodies);
     }
 }
 
@@ -987,13 +1082,24 @@ pub(crate) fn lower_proc(
     unit: &ProcUnit,
     regs: &mut BTreeSet<u32>,
 ) -> R<()> {
+    if unit.skipped {
+        return Ok(());
+    }
     let Ok(list) = &unit.written else {
         return Ok(());
     };
     let ivs = d.merge_writes(cx, list)?;
     match classify(cx, p)? {
         Mode::Comb { latch, listed } => comb(cx, d, layouts, p, (latch, listed), &ivs),
-        Mode::Ff { events } => ff(cx, d, layouts, p, &events, &ivs, regs),
+        Mode::Ff { events } => ff(
+            cx,
+            d,
+            layouts,
+            p,
+            (&events, &unit.merged_bodies),
+            &ivs,
+            regs,
+        ),
     }
 }
 
@@ -1155,35 +1261,63 @@ fn outer_chain(cx: &Cx<'_>, body: u32) -> R<Option<(Vec<u32>, u32)>> {
     })
 }
 
-/// The variable that expression `e` is, looking through conversions.
-fn ref_of(cx: &Cx<'_>, e: u32) -> R<Option<u32>> {
+/// The one-bit variable and bit offset that expression `e` selects, looking through conversions.
+pub(super) fn bit_target(cx: &Cx<'_>, e: u32) -> R<Option<(u32, u32)>> {
     let mut cur = e;
     loop {
         match expr_node(cx, cur)? {
-            Expr::Ref { var, .. } => return Ok(Some(*var)),
             Expr::Conv { a, .. } => cur = *a,
-            _ => return Ok(None),
+            _ => {
+                return Ok(super::expr::fixed_target(cx, cur)?
+                    .filter(|f| f.width == 1)
+                    .map(|f| (f.var, f.lo)));
+            }
         }
     }
 }
 
-/// The level of `var` at which condition `e` is true: `Some(true)` for high, `Some(false)` for
-/// low, `None` for a form that is not a plain test of the one-bit variable.
-fn level(cx: &Cx<'_>, e: u32, var: u32) -> R<Option<bool>> {
-    let one_bit = cx
-        .md
-        .vars
-        .get(var as usize)
-        .and_then(|v| cx.ex.types.get(v.ty as usize))
-        .is_some_and(|t| matches!(t, crate::exchange::model::Type::Bits { width: 1, .. }));
-    if !one_bit {
-        return Ok(None);
+/// Whether condition expression `cond` references the signal of event expression `ev`.
+/// When `ev` selects one constant bit of a variable (such as a field of a struct), references
+/// to disjoint constant slices of that same variable do not count as testing `ev`.
+fn cond_touches_event(cx: &Cx<'_>, cond: u32, ev: u32) -> R<bool> {
+    let ev_refs = refs(cx, ev)?;
+    let cond_refs = refs(cx, cond)?;
+    if ev_refs.is_disjoint(&cond_refs) {
+        return Ok(false);
     }
+    let Some((ev_var, ev_bit)) = bit_target(cx, ev)? else {
+        return Ok(true);
+    };
+    let mut stack = vec![cond];
+    while let Some(id) = stack.pop() {
+        if let Some(f) = super::expr::fixed_target(cx, id)?
+            && f.var == ev_var
+        {
+            if f.lo <= ev_bit && ev_bit < f.lo + f.width {
+                return Ok(true);
+            }
+            continue;
+        }
+        let e = expr_node(cx, id)?;
+        if let Expr::Ref { var, .. } = e {
+            if *var == ev_var {
+                return Ok(true);
+            }
+            continue;
+        }
+        stack.extend(expr_kids(cx, e));
+    }
+    Ok(false)
+}
+
+/// The level of the one-bit signal `target` `(var, bit)` at which condition `e` is true:
+/// `Some(true)` for high, `Some(false)` for low, `None` for a form that is not a plain test of
+/// that one-bit signal.
+fn level(cx: &Cx<'_>, e: u32, target: (u32, u32)) -> R<Option<bool>> {
     let mut neg = false;
     let mut cur = e;
     loop {
         match expr_node(cx, cur)? {
-            Expr::Ref { var: v, .. } => return Ok((*v == var).then_some(!neg)),
             Expr::Unary {
                 op: UnaryOp::Lnot | UnaryOp::Not,
                 a,
@@ -1199,9 +1333,9 @@ fn level(cx: &Cx<'_>, e: u32, var: u32) -> R<Option<bool>> {
                 b,
                 ..
             } => {
-                let k = if ref_of(cx, *a)? == Some(var) {
+                let k = if bit_target(cx, *a)? == Some(target) {
                     *b
-                } else if ref_of(cx, *b)? == Some(var) {
+                } else if bit_target(cx, *b)? == Some(target) {
                     *a
                 } else {
                     return Ok(None);
@@ -1213,7 +1347,7 @@ fn level(cx: &Cx<'_>, e: u32, var: u32) -> R<Option<bool>> {
                 let high = (c.bits != 0) == (*op == BinOp::Eq);
                 return Ok(Some(high != neg));
             }
-            _ => return Ok(None),
+            _ => return Ok((bit_target(cx, cur)? == Some(target)).then_some(!neg)),
         }
     }
 }
@@ -1264,6 +1398,10 @@ fn fold_bits(
                 match ir.op_kind(o) {
                     OpKind::Const => {
                         vals.insert(x, ir.const_bits(o));
+                    }
+                    OpKind::Input => {
+                        let b = d.const_input(x)?;
+                        vals.insert(x, b.clone());
                     }
                     OpKind::Undef => {
                         let y = d.assigned_value(x)?;
@@ -1402,7 +1540,7 @@ fn is_nary(k: OpKind) -> bool {
 }
 
 /// `Bits` from bits, least significant first.
-fn bits_from(b: &[bool]) -> Option<Bits> {
+pub(super) fn bits_from(b: &[bool]) -> Option<Bits> {
     let mut words = vec![0u32; b.len().div_ceil(32)];
     for (i, bit) in b.iter().enumerate() {
         if *bit {
@@ -1421,7 +1559,7 @@ fn ff(
     d: &mut Drivers<'_>,
     layouts: &Layouts,
     p: &Proc,
-    events: &[Event],
+    (events, merged_bodies): (&[Event], &[u32]),
     ivs: &[(u32, u32, u32)],
     regs: &mut BTreeSet<u32>,
 ) -> R<()> {
@@ -1461,15 +1599,18 @@ fn ff(
         if events.len() == 1 {
             (events[0].clone(), None, None, Some(p.body))
         } else {
-            let mut tested: BTreeSet<u32> = BTreeSet::new();
-            if let Some((conds, _)) = &chain {
-                for c in conds {
-                    tested.extend(refs(cx, *c)?);
-                }
-            }
             let mut candidates = Vec::new();
             for (k, e) in events.iter().enumerate() {
-                if refs(cx, e.expr)?.is_disjoint(&tested) {
+                let mut touched = false;
+                if let Some((conds, _)) = &chain {
+                    for &c in conds {
+                        if cond_touches_event(cx, c, e.expr)? {
+                            touched = true;
+                            break;
+                        }
+                    }
+                }
+                if !touched {
                     candidates.push(k);
                 }
             }
@@ -1500,30 +1641,31 @@ fn ff(
                     };
                     let aname = event_name(cx, &a)?;
                     let vars = refs(cx, a.expr)?;
-                    let var = match vars.iter().next() {
-                        Some(v) if vars.len() == 1 => *v,
-                        _ => {
-                            return Err(err(
-                                cx,
-                                RTL0242,
-                                &span,
-                                if vars.is_empty() {
-                                    format!("the asynchronous event on {aname} reads no variable")
-                                } else {
-                                    let all: Vec<String> = vars
-                                        .iter()
-                                        .map(|v| format!("`{}`", var_name(cx, *v)))
-                                        .collect();
-                                    format!(
-                                        "the asynchronous event reads {}, not one signal",
-                                        all.join(", ")
-                                    )
-                                },
-                            ));
-                        }
-                    };
+                    if vars.len() != 1 {
+                        return Err(err(
+                            cx,
+                            RTL0242,
+                            &span,
+                            if vars.is_empty() {
+                                format!("the asynchronous event on {aname} reads no variable")
+                            } else {
+                                let all: Vec<String> = vars
+                                    .iter()
+                                    .map(|v| format!("`{}`", var_name(cx, *v)))
+                                    .collect();
+                                format!(
+                                    "the asynchronous event reads {}, not one signal",
+                                    all.join(", ")
+                                )
+                            },
+                        ));
+                    }
                     let want = a.edge == Edge::Pos;
-                    match level(cx, conds[0], var)? {
+                    let found = match bit_target(cx, a.expr)? {
+                        Some(target) => level(cx, conds[0], target)?,
+                        None => None,
+                    };
+                    match found {
                         Some(l) if l == want => {}
                         found => {
                             let edge = if want { "posedge" } else { "negedge" };
@@ -1623,6 +1765,9 @@ fn ff(
             let mut ex = Exec::new(&mut *d, layouts, limit, false);
             ex.clocked = true;
             ex.run(cx, o)?;
+            for &body in merged_bodies {
+                ex.run(cx, body)?;
+            }
             let done = ex.finish();
             cx.fold.peak_run(done.iters, done.calls);
             undefined_reads(cx, &done.undef);

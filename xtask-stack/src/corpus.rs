@@ -205,6 +205,31 @@ pub(crate) struct Job {
     pub knobs: Vec<(String, KnobValue)>,
     /// The library to load before `read`.
     pub library: Option<String>,
+    /// The target VHDL library passed to `read` (`library`), if any.
+    pub vhdl_library: Option<String>,
+}
+
+impl Job {
+    /// The parameters of the `read` step for this job.
+    pub(crate) fn read_params(&self) -> serde_json::Value {
+        let paths = |v: &[PathBuf]| -> Vec<String> {
+            v.iter().map(|p| p.to_string_lossy().into_owned()).collect()
+        };
+        let mut read = serde_json::json!({
+            "sources": paths(&self.sources),
+            "headers": paths(&self.headers),
+            "include_dirs": paths(&self.include_dirs),
+            "defines": self.defines,
+            "roots": self.roots,
+        });
+        if !self.unit.is_empty() {
+            read["compilation_unit"] = serde_json::Value::String(self.unit.clone());
+        }
+        if let Some(lib) = &self.vhdl_library {
+            read["library"] = serde_json::Value::String(lib.clone());
+        }
+        read
+    }
 }
 
 /// The directory `bench/reference` that `REF/` names, beside the frontend corpus `bench`.
@@ -276,6 +301,7 @@ pub(crate) fn manifest_jobs(m: &Manifest, name: &str, root: &Path, bench: &Path)
                 top: d.top.clone().unwrap_or_else(|| m.rtl.top.clone()),
                 parameters: parameters.clone(),
                 library: d.library.clone(),
+                vhdl_library: None,
                 knobs: Vec::new(),
             };
             Planned {
@@ -529,17 +555,7 @@ impl Runner {
         reason = "the flow text, the run and the Word IR in one sequence"
     )]
     fn run_with(&self, job: &Job, text_check: bool, macros: &Macros) -> Result<Run> {
-        let paths = |v: &[PathBuf]| -> Vec<String> {
-            v.iter().map(|p| p.to_string_lossy().into_owned()).collect()
-        };
-        let read = serde_json::json!({
-            "sources": paths(&job.sources),
-            "headers": paths(&job.headers),
-            "include_dirs": paths(&job.include_dirs),
-            "defines": job.defines,
-            "roots": job.roots,
-            "compilation_unit": job.unit,
-        });
+        let read = job.read_params();
         let mut elaborate = serde_json::json!({"top": job.top, "parameters": job.parameters});
         if !macros.black_boxes.is_empty() {
             elaborate["black_boxes"] = serde_json::Value::Array(macros.black_boxes.clone());
@@ -1428,6 +1444,7 @@ fn test_job(root: &Path, t: &Test) -> Job {
         top: t.meta.top().into_iter().collect(),
         parameters: Vec::new(),
         library: None,
+        vhdl_library: None,
         knobs: Vec::new(),
     }
 }

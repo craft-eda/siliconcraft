@@ -267,6 +267,7 @@ pub(crate) fn job_of(root_name: &str, pkg: &Path, list: &FileList, top: &str) ->
         top: vec![top.to_owned()],
         parameters: Vec::new(),
         library: None,
+        vhdl_library: None,
         knobs: Vec::new(),
     })
 }

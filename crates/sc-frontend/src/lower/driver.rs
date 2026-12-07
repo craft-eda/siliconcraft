@@ -34,7 +34,7 @@ use super::tristate;
 use super::{Cx, Reads, file_path, location};
 use crate::codes::{
     RTL0202, RTL0203, RTL0217, RTL0230, RTL0245, RTL0246, RTL0247, RTL0248, RTL0249, RTL0252,
-    RTL0261, RTL0265, WIDTH_RULE,
+    RTL0261, RTL0265, RTL0277, WIDTH_RULE,
 };
 use crate::exchange::model::{ConvKind, Exchange, Expr, Module, PortDir, Span, Type, Var, VarKind};
 
@@ -221,7 +221,10 @@ pub(crate) struct Drivers<'a> {
     merged_ops: Vec<OpId>,
     /// The bits of each placeholder that `proc::fold_bits` has followed to constants.
     pub(super) folded: BTreeMap<ValueId, Bits>,
-    /// The groups of continuous drivers of one constant that are merged (`RTL0265`).
+    /// Uniform constant bits for `input` ops whose port receives one constant across every
+    /// reachable instantiation of the module.
+    const_inputs: BTreeMap<ValueId, Bits>,
+    /// The groups of continuous drivers of one constant that are merged (`RTL0265`, `RTL0277`).
     const_merges: Vec<ConstMerge>,
     /// The latches of combinational procedures, decided in `resolve` (`Drivers::latch`).
     latches: Vec<Latch>,
@@ -274,92 +277,221 @@ pub(crate) mod counters {
 }
 
 /// The width and the sign of a packed type of the exchange.
-fn packed_type(cx: &Cx<'_>, ty: u32) -> Option<(usize, bool)> {
-    match cx.ex.types.get(ty as usize)? {
+fn packed_type_ex(ex: &Exchange, ty: u32) -> Option<(usize, bool)> {
+    match ex.types.get(ty as usize)? {
         Type::Bits { width, signed, .. } => Some((*width as usize, *signed)),
         _ => None,
     }
 }
 
+/// The lowest bit and the width of the constant select `[msb:lsb]` of a dimension with the
+/// bounds `[left:right]` and elements of `elem` bits. `None` for a select against the direction
+/// of the dimension or outside it.
+fn range_window(
+    msb: i64,
+    lsb: i64,
+    (left, right): (i32, i32),
+    elem: u32,
+) -> Option<(usize, usize)> {
+    let (left, right) = (i64::from(left), i64::from(right));
+    let (lo_elem, count) = if left >= right {
+        if msb < lsb || lsb < right || msb > left {
+            return None;
+        }
+        (
+            usize::try_from(lsb - right).ok()?,
+            usize::try_from(msb - lsb + 1).ok()?,
+        )
+    } else {
+        if msb > lsb || msb < left || lsb > right {
+            return None;
+        }
+        (
+            usize::try_from(right - lsb).ok()?,
+            usize::try_from(lsb - msb + 1).ok()?,
+        )
+    };
+    let elem = usize::try_from(elem).ok()?;
+    Some((lo_elem.checked_mul(elem)?, count.checked_mul(elem)?))
+}
+
+/// The bits, least significant first, of the expression `e` when it is a constant without x or
+/// z bits, optionally resolving variable reads through `known_vars` (uniform constant input ports)
+/// and `assigns` (single whole-variable continuous assignments). `None` for every other
+/// expression, and for a constant with an x or z bit. Uses an explicit stack, not recursion.
+pub(super) fn eval_const_bits(
+    ex: &Exchange,
+    md: &Module,
+    e: u32,
+    known_vars: &BTreeMap<u32, Vec<bool>>,
+    assigns: &BTreeMap<u32, u32>,
+) -> Option<Vec<bool>> {
+    enum Step {
+        Enter(u32),
+        Exit(u32),
+    }
+    let mut stack = vec![Step::Enter(e)];
+    let mut active: BTreeSet<u32> = BTreeSet::new();
+    let mut done: BTreeMap<u32, (Vec<bool>, bool)> = BTreeMap::new();
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Enter(i) => {
+                if done.contains_key(&i) {
+                    continue;
+                }
+                if !active.insert(i) {
+                    return None;
+                }
+                let x = md.exprs.get(i as usize)?;
+                stack.push(Step::Exit(i));
+                match x {
+                    Expr::Const { .. } => {}
+                    Expr::Ref { var, .. } => {
+                        if !known_vars.contains_key(var) {
+                            let &rhs = assigns.get(var)?;
+                            stack.push(Step::Enter(rhs));
+                        }
+                    }
+                    Expr::Concat { items, .. } => {
+                        for &it in items {
+                            stack.push(Step::Enter(it));
+                        }
+                    }
+                    Expr::Repl { a, .. } | Expr::Conv { a, .. } => stack.push(Step::Enter(*a)),
+                    Expr::Member { base, .. } | Expr::Range { base, .. } => {
+                        stack.push(Step::Enter(*base));
+                    }
+                    _ => return None,
+                }
+            }
+            Step::Exit(i) => {
+                active.remove(&i);
+                if done.contains_key(&i) {
+                    continue;
+                }
+                let x = md.exprs.get(i as usize)?;
+                let (bits, signed) = fold_node(ex, x, &done, known_vars, assigns)?;
+                done.insert(i, (bits, signed));
+            }
+        }
+    }
+    done.remove(&e).map(|v| v.0)
+}
+
+/// The bits and the sign of the constant node `x`, from the bits of its operands in `done`.
+/// `None` for a node that is not a constant without x or z bits.
+fn fold_node(
+    ex: &Exchange,
+    x: &Expr,
+    done: &BTreeMap<u32, (Vec<bool>, bool)>,
+    known_vars: &BTreeMap<u32, Vec<bool>>,
+    assigns: &BTreeMap<u32, u32>,
+) -> Option<(Vec<bool>, bool)> {
+    Some(match x {
+        Expr::Const {
+            value, x, z, ty, ..
+        } => {
+            let (width, signed) = packed_type_ex(ex, *ty)?;
+            if x != "0" || z != "0" {
+                return None;
+            }
+            let words = parse_hex(value, u32::try_from(width).ok()?)?;
+            let bits = (0..width)
+                .map(|k| words.get(k / 32).is_some_and(|w| w >> (k % 32) & 1 == 1))
+                .collect();
+            (bits, signed)
+        }
+        Expr::Ref { var, ty, .. } => {
+            let (width, signed) = packed_type_ex(ex, *ty)?;
+            let bits = if let Some(b) = known_vars.get(var) {
+                b.clone()
+            } else {
+                let &rhs = assigns.get(var)?;
+                done.get(&rhs)?.0.clone()
+            };
+            if bits.len() != width {
+                return None;
+            }
+            (bits, signed)
+        }
+        Expr::Concat { items, ty, .. } => {
+            let (width, signed) = packed_type_ex(ex, *ty)?;
+            let mut bits = Vec::new();
+            for it in items.iter().rev() {
+                bits.extend(&done.get(it)?.0);
+            }
+            if bits.len() != width {
+                return None;
+            }
+            (bits, signed)
+        }
+        Expr::Repl { count, a, ty, .. } => {
+            let one = &done.get(a)?.0;
+            let (width, signed) = packed_type_ex(ex, *ty)?;
+            if one.len().checked_mul(*count as usize)? != width {
+                return None;
+            }
+            (one.iter().copied().cycle().take(width).collect(), signed)
+        }
+        Expr::Conv { kind, a, ty, .. } => {
+            let (from, from_signed) = done.get(a)?;
+            let (width, signed) = packed_type_ex(ex, *ty)?;
+            let bits = match kind {
+                ConvKind::Keep => from.clone(),
+                ConvKind::Resize => {
+                    let fill = *from_signed && from.last().copied().unwrap_or(false);
+                    let mut bits = from.clone();
+                    bits.resize(width, fill);
+                    bits
+                }
+            };
+            (bits, signed)
+        }
+        Expr::Member {
+            base,
+            lo,
+            width,
+            ty,
+            ..
+        } => {
+            let (base_bits, _) = done.get(base)?;
+            let (ty_w, signed) = packed_type_ex(ex, *ty)?;
+            let lo = *lo as usize;
+            let w = *width as usize;
+            if w != ty_w || lo.checked_add(w)? > base_bits.len() {
+                return None;
+            }
+            (base_bits[lo..lo + w].to_vec(), signed)
+        }
+        Expr::Range {
+            base,
+            msb,
+            lsb,
+            left,
+            right,
+            elem,
+            ty,
+            ..
+        } => {
+            let (base_bits, _) = done.get(base)?;
+            let (ty_w, signed) = packed_type_ex(ex, *ty)?;
+            let (lo, w) = range_window(*msb, *lsb, (*left, *right), *elem)?;
+            if w != ty_w || lo.checked_add(w)? > base_bits.len() {
+                return None;
+            }
+            (base_bits[lo..lo + w].to_vec(), signed)
+        }
+        _ => return None,
+    })
+}
+
 /// The bits, least significant first, of the expression `e` when it is a constant without x or
 /// z bits: a constant, a concatenation or replication of such, or a conversion of one. `None`
 /// for every other expression, and for a constant with an x or z bit, whose meaning differs.
-/// The walk uses a worklist, not recursion.
 fn const_bits(cx: &Cx<'_>, e: u32) -> Option<Vec<bool>> {
-    let kids = |x: &Expr| -> Vec<u32> {
-        match x {
-            Expr::Concat { items, .. } => items.clone(),
-            Expr::Repl { a, .. } | Expr::Conv { a, .. } => vec![*a],
-            _ => Vec::new(),
-        }
-    };
-    let mut order: Vec<u32> = Vec::new();
-    let mut seen: BTreeSet<u32> = BTreeSet::new();
-    let mut work = vec![e];
-    while let Some(i) = work.pop() {
-        if !seen.insert(i) {
-            continue;
-        }
-        order.push(i);
-        work.extend(kids(cx.md.exprs.get(i as usize)?));
-    }
-    order.sort_unstable();
-    let mut done: BTreeMap<u32, (Vec<bool>, bool)> = BTreeMap::new();
-    for i in order {
-        let x = cx.md.exprs.get(i as usize)?;
-        let bits: Vec<bool> = match x {
-            Expr::Const {
-                value, x, z, ty, ..
-            } => {
-                let (width, _) = packed_type(cx, *ty)?;
-                if x != "0" || z != "0" {
-                    return None;
-                }
-                let words = parse_hex(value, u32::try_from(width).ok()?)?;
-                (0..width)
-                    .map(|i| words.get(i / 32).is_some_and(|w| w >> (i % 32) & 1 == 1))
-                    .collect()
-            }
-            Expr::Concat { items, ty, .. } => {
-                let mut bits = Vec::new();
-                for it in items.iter().rev() {
-                    bits.extend(&done.get(it)?.0);
-                }
-                (bits.len() == packed_type(cx, *ty)?.0).then_some(bits)?
-            }
-            Expr::Repl { count, a, ty, .. } => {
-                let one = &done.get(a)?.0;
-                let width = packed_type(cx, *ty)?.0;
-                if one.len().checked_mul(*count as usize)? != width {
-                    return None;
-                }
-                one.iter().copied().cycle().take(width).collect()
-            }
-            Expr::Conv { kind, a, ty, .. } => {
-                let (from, signed) = done.get(a)?;
-                let (width, _) = packed_type(cx, *ty)?;
-                match kind {
-                    ConvKind::Keep => from.clone(),
-                    ConvKind::Resize => {
-                        let fill = *signed && from.last().copied().unwrap_or(false);
-                        let mut bits = from.clone();
-                        bits.resize(width, fill);
-                        bits
-                    }
-                }
-            }
-            _ => return None,
-        };
-        let signed = match x {
-            Expr::Const { ty, .. }
-            | Expr::Concat { ty, .. }
-            | Expr::Repl { ty, .. }
-            | Expr::Conv { ty, .. } => packed_type(cx, *ty)?.1,
-            _ => false,
-        };
-        done.insert(i, (bits, signed));
-    }
-    done.remove(&e).map(|v| v.0)
+    let empty_vars = BTreeMap::new();
+    let empty_assigns = BTreeMap::new();
+    eval_const_bits(cx.ex, cx.md, e, &empty_vars, &empty_assigns)
 }
 
 /// The text of a span for a message: `file:start..end`.
@@ -413,6 +545,7 @@ impl<'a> Drivers<'a> {
             current: 0,
             merged_ops: Vec::new(),
             folded: BTreeMap::new(),
+            const_inputs: BTreeMap::new(),
             const_merges: Vec::new(),
             latches: Vec::new(),
         };
@@ -615,9 +748,9 @@ impl<'a> Drivers<'a> {
         single.filter(|w| count == 1 && w.exact)
     }
 
-    /// Notes that continuous driver `u` of a variable writes one fixed range `one` from the
-    /// right side `rhs`. Nets are never merged: several drivers of a net are resolution
-    /// (IEEE 1800-2023 6.6), a `uwire` allows one.
+    /// Notes that continuous driver `u` writes one fixed range `one` from the right side `rhs`.
+    /// Variables merge with `RTL0265`; `wire` and `tri` nets resolve equal defined constants
+    /// under IEEE 1800-2023 Table 28-8 (`RTL0277`). A `uwire` allows one driver (`RTL0202`).
     fn set_konst(&mut self, cx: &Cx<'_>, u: u32, one: Option<Written>, rhs: u32) {
         let Some(Written {
             var,
@@ -631,7 +764,7 @@ impl<'a> Drivers<'a> {
             .md
             .vars
             .get(var as usize)
-            .is_some_and(|v| !is_net(v.kind))
+            .is_some_and(|v| matches!(v.kind, VarKind::Variable | VarKind::Wire | VarKind::Tri))
         {
             self.units[u as usize].konst_src = Some((var, lo, hi, rhs));
         }
@@ -650,8 +783,7 @@ impl<'a> Drivers<'a> {
         unit.konst.as_ref()?.as_deref()
     }
 
-    /// Whether continuous drivers `a` and `b` of a variable write the same range with the
-    /// same defined constant.
+    /// Whether continuous drivers `a` and `b` write the same range with the same defined constant.
     fn same_constant(&mut self, cx: &Cx<'_>, a: u32, b: u32) -> bool {
         let range = |u: &Unit| u.konst_src.map(|s| (s.0, s.1, s.2));
         if a == b || range(&self.units[a as usize]) != range(&self.units[b as usize]) {
@@ -691,14 +823,24 @@ impl<'a> Drivers<'a> {
         !self.const_merges.is_empty()
     }
 
-    /// One warning for each group of drivers of one constant.
+    /// Records the uniform constant value of an `input` op, for `proc::fold_bits`.
+    pub(crate) fn set_const_input(&mut self, v: ValueId, bits: Bits) {
+        self.const_inputs.insert(v, bits);
+    }
+
+    /// The uniform constant value of an `input` op, when every reachable instantiation of the
+    /// module drives that input port with the same defined constant.
+    pub(crate) fn const_input(&self, v: ValueId) -> Option<&Bits> {
+        self.const_inputs.get(&v)
+    }
+
+    /// One warning (`RTL0265` for a variable) or note (`RTL0277` for a `wire` or `tri` net) for
+    /// each group of drivers of one constant.
     fn constant_warnings(&self, cx: &mut Cx<'_>) {
         for m in &self.const_merges {
-            let name = cx
-                .md
-                .vars
-                .get(m.var as usize)
-                .map_or("?", |v| v.name.as_str());
+            let var = cx.md.vars.get(m.var as usize);
+            let name = var.map_or("?", |v| v.name.as_str());
+            let net = var.is_some_and(|v| is_net(v.kind));
             let drivers: Vec<String> = m
                 .units
                 .iter()
@@ -707,16 +849,29 @@ impl<'a> Drivers<'a> {
                     format!("{} at {}", un.what, at(cx, &un.span))
                 })
                 .collect();
-            let mut d = Diagnostic::new(
-                RTL0265,
-                format!(
-                    "bits [{}:{}] of `{name}` are driven by {} continuous drivers of the same constant, merged into one driver; IEEE 1800-2023 6.5 forbids multiple continuous assignments to a variable: {}",
-                    m.hi - 1,
-                    m.lo,
-                    m.units.len(),
-                    drivers.join(", ")
-                ),
-            );
+            let mut d = if net {
+                Diagnostic::new(
+                    RTL0277,
+                    format!(
+                        "bits [{}:{}] of net `{name}` are driven by {} continuous drivers of the same defined constant, resolved into one driver under IEEE 1800-2023 Table 28-8: {}",
+                        m.hi - 1,
+                        m.lo,
+                        m.units.len(),
+                        drivers.join(", ")
+                    ),
+                )
+            } else {
+                Diagnostic::new(
+                    RTL0265,
+                    format!(
+                        "bits [{}:{}] of `{name}` are driven by {} continuous drivers of the same constant, merged into one driver; IEEE 1800-2023 6.5 forbids multiple continuous assignments to a variable: {}",
+                        m.hi - 1,
+                        m.lo,
+                        m.units.len(),
+                        drivers.join(", ")
+                    ),
+                )
+            };
             for u in &m.units {
                 d = d.at(location(cx.ex, &self.units[*u as usize].span));
             }
@@ -1352,7 +1507,7 @@ impl<'a> Drivers<'a> {
         let (_, var, k) = self.phs[i];
         let piece = &self.vars[var as usize].as_ref()?.pieces[k as usize];
         let unit = &self.units[piece.owner? as usize];
-        if unit.kind != DriverKind::Assign {
+        if !matches!(unit.kind, DriverKind::Assign | DriverKind::Port) {
             return None;
         }
         piece.value

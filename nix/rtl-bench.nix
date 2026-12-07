@@ -1,19 +1,19 @@
-# The rtl-bench suite (silicon-org/rtl-bench), release v0.1.0: the package
-# `rtl-bench-v0.1.0.tar.gz` (Apache-2.0 for the tooling, each design under its own licence;
-# `designs/<design>/design.toml` names it). The package holds 5 variants of 5 designs with their
-# synthesis file lists, include directories, defines, memory macros and clocks. The output is the
-# unpacked package, whose `VERSION` and `SOURCE_COMMIT` name the release; `SC_RTL_BENCH` points at
-# it. The corpus manifest `bench/corpus/rtl-bench.toml` is generated from it and never repeats the
-# version or hash.
+# The rtl-bench suite (`zarubaf/rtl-bench` fork snapshot v0.2.0-rc1, commit ceb772f):
+# Apache-2.0 for the tooling, each design under its own licence (`designs/<design>/design.toml`
+# names it). The package holds 18 variants of 15 designs (SystemVerilog, Verilog-2005 and
+# VHDL-2008) with their synthesis file lists, include directories, defines, memory macros and
+# clocks. The output is the unpacked package, whose `VERSION`, `SOURCE_COMMIT` and `MANIFEST.toml`
+# name the release; `SC_RTL_BENCH` points at it. The corpus manifest `bench/corpus/rtl-bench.toml`
+# is generated from it and never repeats the version or hash.
 #
-# A newer release: change the version below and set `hash` to the one nix prints.
+# A newer release: change the version/URL below and set `hash` to the one nix prints.
 { fetchzip }:
 let
-  version = "0.1.0";
+  version = "0.2.0-rc1";
 in
 fetchzip {
   pname = "rtl-bench";
   inherit version;
-  url = "https://github.com/silicon-org/rtl-bench/releases/download/v${version}/rtl-bench-v${version}.tar.gz";
-  hash = "sha256-OVc7dP/ucqXSE6nE2kNtP1l8yuYHFQfSzGDIsoGn3V4=";
+  url = "https://github.com/zarubaf/rtl-bench/archive/refs/tags/v${version}.tar.gz";
+  hash = "sha256-RjgY0qlFizOFQLSasF6ESgIs/aAETUsR2YLakuezhPI=";
 }

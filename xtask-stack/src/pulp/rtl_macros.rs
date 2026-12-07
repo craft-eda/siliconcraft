@@ -163,6 +163,14 @@ impl RtlMacroData {
         dir: &Path,
         skip: &[&str],
     ) -> Result<VariantViews> {
+        let mut out = VariantViews {
+            sclibs: Vec::new(),
+            black_boxes: Vec::new(),
+            summaries: Vec::new(),
+        };
+        if v.macros.iter().all(|m| skip.contains(&m.module.as_str())) {
+            return Ok(out);
+        }
         let name = kit_name(kit);
         let rows = self
             .variant
@@ -188,11 +196,6 @@ impl RtlMacroData {
         let rc = kit_tech_rc(kit)?;
         let ex = exchange_of(runner, job)?;
         std::fs::create_dir_all(dir)?;
-        let mut out = VariantViews {
-            sclibs: Vec::new(),
-            black_boxes: Vec::new(),
-            summaries: Vec::new(),
-        };
         for row in rows
             .module
             .iter()
@@ -423,12 +426,29 @@ fn exchange_of(runner: &Runner, job: &Job) -> Result<sc_frontend::exchange::Exch
         .filter_map(|p| p.split_once('='))
         .map(|(n, v)| (n.to_owned(), v.to_owned()))
         .collect();
-    // The same reading as the sweep: the defaults of a synthesis read.
-    let opts = sc_frontend::exchange::bundle::SlangOptions {
+    // The same reading as the sweep: the defaults of a synthesis read plus the variant's knobs.
+    let mut opts = sc_frontend::exchange::bundle::SlangOptions {
         translate_off: true,
         synthesis_define: true,
         ..Default::default()
     };
+    for (k, v) in &job.knobs {
+        match (k.as_str(), v) {
+            ("frontend.compat", sc_api::knob::KnobValue::Str(s)) if s == "vcs" => {
+                opts.compat = sc_frontend::exchange::bundle::Compat::Vcs;
+            }
+            ("frontend.allow_use_before_declare", sc_api::knob::KnobValue::Bool(b)) => {
+                opts.allow_use_before_declare = *b;
+            }
+            ("frontend.translate_off", sc_api::knob::KnobValue::Bool(b)) => {
+                opts.translate_off = *b;
+            }
+            ("frontend.synthesis_define", sc_api::knob::KnobValue::Bool(b)) => {
+                opts.synthesis_define = *b;
+            }
+            _ => {}
+        }
+    }
     let bytes = Worker::from_env()?
         .elaborate(&sc_frontend::slang::request(&rtl, &job.top, &params, &opts))?;
     // Not `exchange::read`: its checks stop at an expression the lowering cannot take yet, and
@@ -610,6 +630,7 @@ leakage_mw = 0.0
             parameters: Vec::new(),
             knobs: Vec::new(),
             library: None,
+            vhdl_library: None,
         };
         let ex = exchange_of(&Runner::new().unwrap(), &job).unwrap();
         let mut widths = Vec::new();

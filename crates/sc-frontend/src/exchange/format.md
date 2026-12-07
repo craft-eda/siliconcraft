@@ -241,7 +241,7 @@ pin name), `ParameterOnLibraryCell` (a parameter override on an undefined module
 logic that is not ignored; a path inside the module is a local name; the message names the path, with `^.` for each step up; a name
 through an interface port or instance to a signal of the interface is that signal's variable, and one to anything else is the construct record `hierarchical name`),
 `InterfacePortNoModport` (an interface port that names no modport, in its declaration or in the connection, so its signals have no direction), `GenericInterfacePort` (a port declared with the keyword `interface`),
-`InterfacePortAlias` (two interface ports of one module that reach the same signal of an interface instance), `InterfaceOfInterface` (an interface that has an interface port), `InterfaceInInterface` (an interface instance inside an interface)
+`InterfacePortAlias` (one interface port that reaches the same signal of an interface instance twice), `InterfaceOfInterface` (an interface that has an interface port), `InterfaceInInterface` (an interface instance inside an interface)
 and `UnsupportedByWorker` (a node that has no form in the exchange and no row). When slang stops at its error limit, or because the
 hierarchy cannot be elaborated, the last diagnostic is `ErrorLimitReached` or
 `ElaborationStopped`, with no span: the list is incomplete.

@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 208] = [
+const CASES: [&str; 209] = [
     "array_reg_2d",
     "array_reg_async",
     "array_reg_case",
@@ -81,6 +81,7 @@ const CASES: [&str; 208] = [
     "iface_alias_pattern",
     "iface_array",
     "iface_array2d",
+    "iface_array_size",
     "iface_basic",
     "iface_desc",
     "iface_escape",
@@ -226,13 +227,11 @@ const CASES: [&str; 208] = [
 ];
 
 /// The cases whose exchange holds an error diagnostic.
-const ERROR_CASES: [&str; 35] = [
+const ERROR_CASES: [&str; 33] = [
     "enum_default_pattern",
     "hier_ref_down",
     "hier_ref_up",
     "hier_ref_write",
-    "iface_alias",
-    "iface_alias_pattern",
     "iface_generic",
     "iface_in_iface",
     "iface_mismatch",
@@ -1697,9 +1696,7 @@ fn unsupported_interface_ports_are_errors_with_their_own_names() {
     assert_eq!(sev, DiagSeverity::Error);
     assert!(msg.contains("interface port `p` is generic"), "{msg}");
     assert!(diag("iface_generic", "InterfacePortNoModport").is_none());
-    let (sev, msg) = diag("iface_alias", "InterfacePortAlias").expect("the error");
-    assert_eq!(sev, DiagSeverity::Error);
-    assert!(msg.contains("interface port `m` reaches"), "{msg}");
+    assert!(diag("iface_alias", "InterfacePortAlias").is_none());
     let (sev, msg) = diag("iface_of_iface", "InterfaceOfInterface").expect("the error");
     assert_eq!(sev, DiagSeverity::Error);
     assert!(
@@ -1793,10 +1790,10 @@ fn flattened_port_names_are_escaped() {
     assert_eq!(names, ["p.v", "p.x\\.y", "p\\.v", "p\\.x\\.y"]);
 }
 
-/// Two ports that reach one instance are an error of that instance only: the module that is
-/// connected to two instances keeps its ports, and the other shape is a module of its own.
+/// Two distinct interface ports of one module may connect to the same interface instance: both
+/// `l0(.s(i), .m(j))` and `l1(.s(i), .m(i))` share one 5-port module shape.
 #[test]
-fn the_alias_pattern_is_part_of_the_shape() {
+fn aliased_interface_ports_share_one_shape() {
     let ex = fixture("iface_alias_pattern");
     let leaves: Vec<usize> = ex
         .modules
@@ -1804,9 +1801,8 @@ fn the_alias_pattern_is_part_of_the_shape() {
         .filter(|m| m.def == "iface_alias_pattern_leaf")
         .map(|m| m.ports.len())
         .collect();
-    assert_eq!(leaves, [5, 3]);
-    let (_, msg) = diag("iface_alias_pattern", "InterfacePortAlias").expect("the error");
-    assert!(msg.contains("interface port `m`"), "{msg}");
+    assert_eq!(leaves, [5]);
+    assert!(diag("iface_alias_pattern", "InterfacePortAlias").is_none());
 }
 
 /// A static variable of a procedure in an interface is named after the instance.
