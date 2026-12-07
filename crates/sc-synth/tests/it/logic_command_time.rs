@@ -40,7 +40,7 @@ use std::time::Instant;
     reason = "the function check of the case runner, shared by path"
 )]
 #[path = "../shared/case_checks.rs"]
-mod case_checks;
+pub(crate) mod case_checks;
 
 use sc_bit::{BModuleId, BitIr, Lit};
 use sc_db::Db;

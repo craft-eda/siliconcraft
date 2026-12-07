@@ -423,7 +423,11 @@ pub struct StepReport {
 /// by tag: a region with an `RData` role (the read of an array) is [`EDIT`], any other [`SWEEP`]
 /// (`arith_as_edit`, a test fault, makes them all [`EDIT`]). The cost follows the regions of the
 /// module.
-fn mark_classes(ir: &sc_bit::BitIr, m: sc_bit::BModuleId, arith_as_edit: bool) -> Vec<(u32, u8)> {
+pub(crate) fn mark_classes(
+    ir: &sc_bit::BitIr,
+    m: sc_bit::BModuleId,
+    arith_as_edit: bool,
+) -> Vec<(u32, u8)> {
     let mut v: Vec<(u32, u8)> = ir
         .arith_regions_of(m)
         .filter(|(_, ports)| !ports.is_empty())

@@ -38,6 +38,7 @@ mod dar_refactor;
 pub mod dc2_units;
 pub mod dec;
 pub mod exact;
+pub mod expand_xor;
 pub mod factor;
 #[cfg(any(test, feature = "testing"))]
 pub mod fixtures;
@@ -79,6 +80,7 @@ pub use body_strash::{
     KernelPar, Pass1Report, Pass2Report, StrashFaults, StrashOpts, StrashRun, strash_module,
     strash_module_with,
 };
+pub use expand_xor::expand_xor_in;
 pub use fraig::{FraigParams, fraig_in};
 pub use functional_reduction::{FrParams, FrStats, functional_reduction_in};
 #[cfg(any(test, feature = "testing"))]

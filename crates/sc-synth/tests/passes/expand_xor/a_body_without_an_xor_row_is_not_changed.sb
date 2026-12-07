@@ -1,0 +1,15 @@
+# RUN: bit(expand_xor)
+sc.bit 1
+module "top" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = and %1, ~%2
+  output "o" 0 ~%3
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "b" 0
+# CHECK-NEXT:   %3 = and %1, ~%2
+# CHECK-NEXT:   output "o" 0 ~%3
+# CHECK-NEXT: }

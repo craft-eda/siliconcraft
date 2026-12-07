@@ -56,6 +56,7 @@ pub mod width_reduce;
 pub use passes::runner_codes;
 pub mod canonicalize;
 pub mod dce;
+pub mod expand_xor;
 pub mod gvn;
 pub mod legalize_dff;
 pub mod prefix;
@@ -102,6 +103,7 @@ pub use expand_array_get::{
     MechOpts, MechShape, mech,
 };
 pub use expand_shiftx::{ExpandShiftx, ShiftxCfg, ShiftxFault};
+pub use expand_xor::{ExpandXor, ExpandXorFault, ExpandXorReport};
 pub use ff_extract::{
     Carriers, ControlCounts, ControlFault, ENUMERATE_SELECTS, FfExtract, FlopKind, Known, Limit,
     ProofBudget, Taken, Unproven, ff_extract, has_unknown, holds::verify_holds, registers_of,

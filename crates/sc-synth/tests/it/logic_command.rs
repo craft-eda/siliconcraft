@@ -378,6 +378,104 @@ fn no_role_is_dropped_by_a_whole_script_on_modules_with_roles() {
     }
 }
 
+fn xor_rows(ir: &BitIr, m: BModuleId) -> usize {
+    ir.nodes_of(m)
+        .into_iter()
+        .filter(|&n| ir.is_alive(n) && matches!(ir.node_kind(n), sc_bit::NodeKind::Xor))
+        .count()
+}
+
+/// The value of `l` when input number `k` has bit `k` of `pattern`.
+fn value(ir: &BitIr, inputs: &[sc_bit::NodeId], l: Lit, pattern: u32) -> bool {
+    let n = l.node();
+    let v = match ir.node_kind(n) {
+        sc_bit::NodeKind::Const0 => false,
+        sc_bit::NodeKind::Input => {
+            let k = inputs.iter().position(|&i| i == n).unwrap();
+            pattern >> k & 1 == 1
+        }
+        kind => {
+            let [a, b] = ir.fanins(n).map(|f| value(ir, inputs, f, pattern));
+            if kind == sc_bit::NodeKind::Xor {
+                a ^ b
+            } else {
+                a & b
+            }
+        }
+    };
+    v ^ l.is_compl()
+}
+
+/// The function of each role, one word of truth table bits over the 8 inputs.
+fn role_functions(ir: &BitIr, m: BModuleId) -> Vec<Vec<bool>> {
+    let inputs: Vec<_> = ir
+        .nodes_of(m)
+        .into_iter()
+        .filter(|&n| matches!(ir.node_kind(n), sc_bit::NodeKind::Input))
+        .collect();
+    ir.arith_ports(m, DpRegionId::new(0))
+        .iter()
+        .map(|&(_, l)| (0..256).map(|p| value(ir, &inputs, l, p)).collect())
+        .collect()
+}
+
+/// The whole-body script lists `expand_xor` first: the modules have XOR rows before, the passes
+/// of the script see none, the function and the roles are kept, and each role is on a node that
+/// computes what it computed (not only the count). Mutation: the commands alone leave XOR rows,
+/// so the first assertion tells the two apart.
+#[test]
+fn the_script_after_expand_xor_runs_on_the_expanded_form_and_keeps_function_and_roles() {
+    for seed in 1..=6u64 {
+        let (ir, m) = with_roles(seed);
+        let before = xor_rows(&ir, m);
+        assert!(before > 0, "seed {seed}: the module has XOR rows");
+        let want = role_functions(&ir, m);
+        let cmds = ScriptCommand::script(2, 3000).unwrap();
+        let mut alone = subject(ir.clone(), 1);
+        run_script(
+            &mut env_unchecked(),
+            &mut alone,
+            &cmds,
+            StepFaults::default(),
+        )
+        .unwrap();
+        assert!(
+            xor_rows(&alone.ir, m) > 0,
+            "seed {seed}: the commands alone keep XOR rows"
+        );
+        let mut s = subject(ir.clone(), 1);
+        let mut pass = sc_synth::ExpandXor::default();
+        sc_pass::run_pass_at(
+            &mut env_unchecked(),
+            0,
+            &mut pass,
+            &mut s,
+            &sc_synth::rewrite::RewriteRefinement,
+        )
+        .unwrap();
+        assert!(pass.report.expanded > 0 && pass.report.roles_dropped == 0);
+        assert_eq!(
+            xor_rows(&s.ir, m),
+            0,
+            "seed {seed}: no XOR row after the pass"
+        );
+        assert_eq!(
+            role_functions(&s.ir, m),
+            want,
+            "seed {seed}: roles after the pass"
+        );
+        let rep = run_script(&mut env_unchecked(), &mut s, &cmds, StepFaults::default()).unwrap();
+        assert_eq!(xor_rows(&s.ir, m), 0, "seed {seed}: no XOR row is left");
+        assert_eq!(rep.steps.iter().map(|r| r.roles_dropped).sum::<u64>(), 0);
+        assert_eq!(
+            role_functions(&s.ir, m),
+            want,
+            "seed {seed}: roles after the script"
+        );
+        crate::logic_command_time::case_checks::bit_same_function(&ir, &s.ir, false).unwrap();
+    }
+}
+
 /// The note of the roles that a commit drops: its code, the command and module it names, the
 /// count; none for 0. Mutation: the fault that leaves it out fails the second half.
 #[test]

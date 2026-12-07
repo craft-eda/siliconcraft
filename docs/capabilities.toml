@@ -452,6 +452,15 @@ note = "`strash` runs on the stored body of each module in two parallel passes (
 
 [[capability]]
 guide = "synthesis/logic-optimisation#technology-independent-optimisation"
+name = "XOR rows as three ANDs for the whole-body passes"
+need = "Let the optimisation passes restructure the logic through an XOR"
+reference = "ABC strash (an AIG has no XOR node)"
+status = "in-progress"
+issues = [1748, 1625]
+note = "The pass `expand_xor` makes every XOR row of a module three ANDs by an edit sized by the XOR rows, in the region tag of the row, and leaves the rows frozen for the command as they are; the whole-body script runs it first."
+
+[[capability]]
+guide = "synthesis/logic-optimisation#technology-independent-optimisation"
 name = "Technology-independent logic optimisation"
 need = "Rewriting, balancing, resubstitution"
 reference = "Yosys abc (external ABC)"

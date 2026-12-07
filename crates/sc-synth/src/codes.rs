@@ -370,6 +370,8 @@ pub const SYN0923: Code = Code::note("SYN0923");
 pub const SYN0924: Code = Code::note("SYN0924");
 /// The port of a command of the logic optimisation refused the stored body of a module.
 pub const SYN0925: Code = Code::error("SYN0925");
+/// The pass `expand_xor` dropped the roles of an arithmetic region at its commit.
+pub const SYN0926: Code = Code::note("SYN0926");
 
 /// A rebuilt adder region differs from the region it replaces.
 pub const SYN1401: Code = Code::error("SYN1401");
@@ -1456,6 +1458,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0925,
         summary: "the port of a command of the logic optimisation refused the stored body of a module",
         explanation: "The pass `logic_command` opens a session on the stored body of a module and runs the port of one command on it. The port returned an error: a command whose options are outside the ranges it accepts (`resub` with `-K` below 4, for example), a network that a pass refuses, or a network too large for the simulation graph of the sweep. The message names the command, the module and the cause. A cancelled job or an exhausted work budget is not wrapped: its own code (`KRN0002` or `KRN0003`) comes through. The Bit IR is as it was before the command. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0926,
+        summary: "the pass expand_xor dropped the roles of an arithmetic region at its commit",
+        explanation: "The pass `expand_xor` replaces each XOR row by three AND rows and moves the role references of the row to the result. A role whose node the session made and then deleted has no row after the commit, so the role is dropped with it and the region stays with the roles left; a region left with no output or with a lost operand is dissolved at the end of the run (`DB0016`). The message names the module and the number of roles. Severity: note.",
     },
     CodeInfo {
         code: SYN1401,

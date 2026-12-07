@@ -1,0 +1,23 @@
+# RUN: bit(expand_xor, logic_command{command="balance"})
+sc.bit 1
+module "top" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = input "c" 0
+  %4 = xor %1, %2
+  %5 = xor %3, %4
+  output "o" 0 %5
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "b" 0
+# CHECK-NEXT:   %3 = input "c" 0
+# CHECK-NEXT:   %4 = and %1, ~%2
+# CHECK-NEXT:   %5 = and ~%1, %2
+# CHECK-NEXT:   %6 = and ~%4, ~%5
+# CHECK-NEXT:   %7 = and %3, %6
+# CHECK-NEXT:   %8 = and ~%3, ~%6
+# CHECK-NEXT:   %9 = and ~%7, ~%8
+# CHECK-NEXT:   output "o" 0 ~%9
+# CHECK-NEXT: }

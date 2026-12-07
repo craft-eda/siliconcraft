@@ -31,7 +31,7 @@
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts` and
 //!   `max_candidates` (the knobs `synth.clock_gating.*`); `logic_opt` takes the knobs `logic_opt.*` as options (the native engine, no worker) and `dont_use`. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
-//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `strash.<fault>`, `logic_command.<fault>`, `resource_share.<fault>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value`,
+//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `strash.<fault>`, `expand_xor.<fault>`, `logic_command.<fault>`, `resource_share.<fault>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value`,
 //!   `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held` and `ff_extract.onehot_join_cond`). The pass tests run a case against a mutation and must see
 //!   it fail; no command reads one.
 //! - Cost. One run reads the text, runs the passes one after the other (each in parallel inside)
@@ -59,6 +59,7 @@ use crate::codes::{
     SYN1510,
 };
 use crate::dce::{BitRefinement, BitSubject, Dce, DceFault};
+use crate::expand_xor::{ExpandXor, ExpandXorFault};
 use crate::ff_extract::{Carriers, ControlFault, FfExtract, FlopKind};
 use crate::insert_ties::{InsertTies, TieFault, TieKnobs};
 use crate::knobs::{ClockGateKnobs, DatapathKnobs, DftKnobs, LogicOptKnobs};
@@ -104,6 +105,8 @@ pub enum Mutation {
     FfExtract(ControlFault),
     /// A fault of the structural hashing of `strash`.
     Strash(StrashFault),
+    /// A fault of `expand_xor`.
+    ExpandXor(ExpandXorFault),
     /// A fault of the sharing of `resource_share`.
     ResourceShare(ShareFault),
     /// A fault of the check of `logic_command`.
@@ -212,6 +215,7 @@ impl Mutation {
                 .find(|f| f.name() == rest)
                 .map(|f| Mutation::FfExtract(*f)),
             "strash" => StrashFault::parse(rest).map(Mutation::Strash),
+            "expand_xor" => ExpandXorFault::parse(rest).map(Mutation::ExpandXor),
             "logic_command" => StepFault::parse(rest).map(Mutation::LogicCommand),
             "resource_share" => ShareFault::parse(rest).map(Mutation::ResourceShare),
             "expand_array_get" => ExpandFault::parse(rest).map(Mutation::ExpandArrayGet),
@@ -284,6 +288,7 @@ impl Mutation {
             Mutation::Gvn(f) => format!("gvn.{}", f.name()),
             Mutation::FfExtract(f) => format!("ff_extract.{}", f.name()),
             Mutation::Strash(f) => format!("strash.{}", f.name()),
+            Mutation::ExpandXor(f) => format!("expand_xor.{}", f.name()),
             Mutation::LogicCommand(f) => format!("logic_command.{}", f.name()),
             Mutation::ResourceShare(f) => format!("resource_share.{}", f.name()),
             Mutation::ExpandArrayGet(f) => format!("expand_array_get.{}", f.name()),
@@ -307,6 +312,7 @@ impl Mutation {
         v.extend(FactRule::ALL.iter().map(|r| Mutation::Facts(*r)));
         v.extend(NumberFault::ALL.iter().map(|f| Mutation::Gvn(*f)));
         v.extend(StrashFault::ALL.iter().map(|f| Mutation::Strash(*f)));
+        v.extend(ExpandXorFault::ALL.iter().map(|f| Mutation::ExpandXor(*f)));
         v.extend(StepFault::ALL.iter().map(|f| Mutation::LogicCommand(*f)));
         v.extend(ShareFault::ALL.iter().map(|f| Mutation::ResourceShare(*f)));
         v.extend(
@@ -974,6 +980,7 @@ pub const BIT_PASSES: &[PassMeta] = &[
     ClockGating::META,
     LogicOpt::META,
     Strash::META,
+    ExpandXor::META,
     LogicCommand::META,
 ];
 
@@ -1293,6 +1300,7 @@ fn bit_segment(
             && s.name != LegalizeDff::META.name
             && s.name != LogicOpt::META.name
             && s.name != Strash::META.name
+            && s.name != ExpandXor::META.name
             && s.name != LogicCommand::META.name
         {
             return Err(unknown_pass(s, BIT_PASSES));
@@ -1311,6 +1319,13 @@ fn bit_segment(
             no_options(s)?;
             let mut pass = Strash::default();
             if let Some(Mutation::Strash(f)) = mutation {
+                pass.fault = Some(f);
+            }
+            run_pass(env, &mut pass, subject, &RewriteRefinement)?;
+        } else if s.name == ExpandXor::META.name {
+            no_options(s)?;
+            let mut pass = ExpandXor::default();
+            if let Some(Mutation::ExpandXor(f)) = mutation {
                 pass.fault = Some(f);
             }
             run_pass(env, &mut pass, subject, &RewriteRefinement)?;

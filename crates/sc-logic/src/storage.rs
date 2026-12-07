@@ -146,6 +146,9 @@ pub struct Faults {
     /// A rebuild in place makes the gates it builds in tag 0 with no origin, whatever the tag of
     /// the root they stand for.
     pub rebuild_tag_lost: bool,
+    /// [`crate::expand_xor::expand_xor_in`] makes the complement of the XOR, not the XOR, from
+    /// its three ANDs.
+    pub expand_xor_polarity_lost: bool,
     /// [`crate::balance::balance_in`] collects a supergate through a pinned node, as if no role
     /// held it.
     pub balance_pins_not_boundary: bool,

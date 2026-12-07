@@ -220,6 +220,16 @@ pub trait AigOps: Storage {
         LocalLit::new(id, flip)
     }
 
+    /// `a ^ b` for a gate of `prov` as three AND gates: `!(!(a & !b) & !(!a & b))`, each made as
+    /// [`AigOps::and_prov`] makes it (folded, hashed in the tag of `prov`). The form of
+    /// `Dec_GraphAddNodeXor` with the operands the other way round; the decomposition graph of
+    /// `rewrite` has the same three nodes over graph edges, not over a storage.
+    fn xor_as_ands_prov(&mut self, a: LocalLit, b: LocalLit, prov: Prov) -> LocalLit {
+        let p = self.and_prov(a, b.not(), prov);
+        let q = self.and_prov(a.not(), b, prov);
+        self.and_prov(p.not(), q.not(), prov).not()
+    }
+
     /// The nodes of the cone in DFS order from the outputs: fanin 0 first, each node once
     /// (`Abc_NtkDfs`).
     fn dfs(&self) -> Vec<u32> {

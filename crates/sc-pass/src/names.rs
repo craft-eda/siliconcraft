@@ -37,6 +37,9 @@ pub const PASS_NAMES: &[&str] = &[
     "logic_command",
     // The Bit IR, combinational (the ports of the ABC passes).
     "strash",
+    // A choice within the Bit IR: every XOR row as three AND rows, the form the whole-body
+    // passes that follow see.
+    "expand_xor",
     "balance",
     "rewrite",
     "refactor",

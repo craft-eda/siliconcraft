@@ -214,6 +214,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "strash",
     },
     FaultEnum {
+        name: "ExpandXorFault",
+        file: "crates/sc-synth/src/expand_xor.rs",
+        group: "expand_xor",
+        prefix: "",
+        pass: "expand_xor",
+    },
+    FaultEnum {
         name: "StepFault",
         file: "crates/sc-synth/src/logic_opt/command.rs",
         group: "logic_command",

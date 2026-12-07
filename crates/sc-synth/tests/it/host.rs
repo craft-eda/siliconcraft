@@ -47,6 +47,7 @@ fn the_list_of_mutations_is_every_name_once() {
             + 9
             + sc_synth::ControlFault::ALL.len()
             + sc_synth::StrashFault::ALL.len()
+            + sc_synth::ExpandXorFault::ALL.len()
             + sc_synth::StepFault::ALL.len()
             + sc_synth::ShareFault::ALL.len()
             + sc_synth::ExpandFault::ALL.len()
