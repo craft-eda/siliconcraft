@@ -22,9 +22,9 @@ The parallel SAT sweeper (`sc_logic::par_fraig`) merges the nodes of a network t
 
 ## The command `fraig`
 
-The command `&get -n; &fraig -x -C <conflicts>` of the logic optimisation (`logic_command{command="fraig"}`) runs this sweep on the module session, after `&get -n`, with the default shard parameters (`shard_cost` 16384, `cex_cap` 64). The snapshot of the sweep is the whole body of the module, so the sweep is whole-body by design; the memory bound is the one below (threads times the largest shard, plus the snapshot and the per-node arrays). The serial `fraig` stays the reference of the parity rows of ABC and of the tests, and is reachable only through a constructor of the tests. The budget `-C` is the conflict limit of each SAT call of each shard, as in the serial sweep. One difference remains: the serial sweep gives a call a tenth of the budget when one of its nodes follows an open pair, and the shards give every call the whole budget, because the order of the calls is not known to a shard. Where no call is left open, the network is the one of the serial sweep.
+The command `&get -n; &fraig -x -C <conflicts>` as a pass of the session (`logic_command{command="fraig"}`) runs this sweep on the module session, after `&get -n`, with the default shard parameters (`shard_cost` 16384, `cex_cap` 64). The stage `logic_opt` (`native.rs`, `script_in`, `fraig_script_in`) still runs the serial sweep. The snapshot of the sweep is the whole body of the module, so the sweep is whole-body by design; the memory bound is the one below (threads times the largest shard, plus the snapshot and the per-node arrays). The serial `fraig` stays the reference of the parity rows of ABC and of the tests, and the command reaches it only through a constructor of the tests. The budget `-C` is the conflict limit of each SAT call of each shard, and a call gets a tenth of it (at least 1) when a node of the pair is open or built over an open node, as in the serial sweep: a shard knows the open pairs of the earlier rounds and its own earlier calls, and the open pairs of other shards of the same round reach it in the next round. The calls that get the tenth can differ from the serial sweep's, because the order of the calls does (key order and shards, not node order) and the reduced network is not hashed. Where no call is left open, the network is the one of the serial sweep.
 
-A pair that a shard proves can be proved again by another shard of the same round, when the other shard has merged part of its cone (`reproved` counts the pairs whose representative was itself merged). The merges of other shards reach a shard in the next round only. From the second round on the proofs read the reduced network: a node that an earlier round merged is read as its representative, with the relative phase, so a pair above merged nodes is proved on shared cones, as the serial sweep proves on its new network (`through_merges` counts the nodes read so).
+A pair that a shard proves can be proved again by another shard of the same round, when the other shard has merged part of its cone (`reproved` counts the pairs whose representative was itself merged). The merges of other shards reach a shard in the next round only. From the second round on the proofs read the reduced network: a node that an earlier round merged is read as its representative, with the relative phase, so a pair above merged nodes is proved on shared cones, as the serial sweep proves on its new network (`through_merges` counts the nodes read so). One difference from ABC remains: its new network is hashed, so two gates that are equal after a substitution merge with no call (`structural`: 778 on the design below); `reduced_gate` does not hash, so the sweep proves such a pair by a call.
 
 ## Departure: `cex_cap` and its memory bound
 
@@ -43,7 +43,7 @@ Parallel: the evaluation of the simulation rows level by level, the scan for the
 
 ## Evidence
 
-Inputs: a generated XAG of 862,433 gates (blocks of 2,000 gates with planted redundancy: re-associated copies of gates and wide ANDs next to the same AND without one operand), default parameters, release build, `measure_par_sweep` in `crates/sc-logic/tests/it/par_sweep.rs`. 
+Measured on an earlier form of the sweep (cones of the original network, resimulation of the classes with a counter-example only): the CPU time and the shares below are those of that form, the tests are the current ones. Inputs: a generated XAG of 862,433 gates (blocks of 2,000 gates with planted redundancy: re-associated copies of gates and wide ANDs next to the same AND without one operand), default parameters, release build, `measure_par_sweep` in `crates/sc-logic/tests/it/par_sweep.rs`. 
 The host had 16 cores and a load average of 79 (16 threads) and 106 (1 thread) from other jobs, so the wall times are those of a contended host; CPU time, peak RSS and the shares are the stable columns. Peak RSS is the high-water mark of the whole test process, so it includes the runs before.
 
 | threads | wall (s) | CPU (s) | peak RSS (MB) | parallel efficiency | samples with one thread busy |
@@ -57,18 +57,18 @@ Tests: the result and the counts are identical at 1, 8 and 16 threads on generat
 
 ## Cost on a design
 
-Input: the body of ibex.full that enters the logic optimisation (233751 gates, 7130 classes, 22352 candidate pairs), release build, default parameters and budget, `logic_sweep_peak` in `crates/sc-synth/tests/it/logic_command_time.rs`. The host was shared (load 2 to 15 during these rows), so the CPU times and the counts are the stable columns.
+Input: the body of ibex.full that enters the logic optimisation (233751 gates, 7130 classes, 22352 candidate pairs), release build, default parameters and budget, `logic_sweep_peak` in `crates/sc-synth/tests/it/logic_command_time.rs`, one run of the four rows in this order, a process for each. The host was shared: the load average was 19, 9, 4 and 4 at the start of the rows, so the wall times are indicative (above load 8) and the CPU times and the counts are the stable columns. Efficiency is the CPU time over the wall time times the threads; the one-thread share is the share of the samples of the wall time (every 2 ms) in which one thread was busy; the peak is the resident set above the start.
 
-| sweep | threads | SAT calls | proved | disproved | open | CPU (s) | wall (s) |
-|---|---|---|---|---|---|---|---|
-| serial | 1 | 4505 | 2538 | 1962 | 5 | 86 | 80 |
-| parallel | 1 | 19783 | 3319 | 16463 | 1 | 105 | 98 |
-| parallel | 8 | 19783 | 3319 | 16463 | 1 | 107 | 30 |
-| parallel | 16 | 19783 | 3319 | 16463 | 1 | 115 | 30 |
+| sweep | threads | SAT calls | proved | open | gates after | CPU (s) | wall (s) | efficiency | one-thread share | peak (MB) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| serial | 1 | 4505 | 2538 | 5 | 229148 | 99 | 93 | 1.07 | 1.00 | 149 |
+| parallel | 1 | 19783 | 3319 | 1 | 229145 | 109 | 102 | 1.07 | 1.00 | 144 |
+| parallel | 8 | 19783 | 3319 | 1 | 229145 | 111 | 32 | 0.44 | 0.13 | 214 |
+| parallel | 16 | 19783 | 3319 | 1 | 229145 | 118 | 31 | 0.24 | 0.14 | 235 |
 
-- Almost all calls are in the first round (18952 of 19783), and 16463 of them end in a counter-example. A counter-example of the same round would have avoided 93 per cent of them (a simulation of the round's counter-examples against its disproved pairs: 3557 by one of the same shard, 11374 more by another shard, first round); the classes are the same as the serial sweep's (same simulation stage, same words), so the difference is the order of the calls, not the simulation. The calls are cheap, though: the CPU time is that of the proofs.
-- The CPU time of the sweep is in few proofs: five shards of three pairs hold four fifths of it (37, 34, 22, 17 and 7 seconds of 143 at 8 threads). The wall time is bounded by the longest shard, a single hard call that no shard split can divide, so 8 and 16 threads give the same wall time.
-- The serial sweep gives a call a tenth of the budget next to an open pair: 5 of its 4505 calls. The shards give every call the whole budget.
+- The parallel sweep makes about four times the calls of the serial one (16463 of its 19783 end in a counter-example, 1962 of the serial sweep's 4505) and the CPU time at one thread is 1.1 times the serial one: a call that ends in a counter-example is cheap, the CPU time is in the proofs. Almost all the calls are in the first round (18952 of the 19783, a count made once with a throwaway simulation of the round's counter-examples against its disproved pairs): a counter-example of the same round would have avoided 93 per cent of the disproved pairs of that round, 3557 by one of the same shard and 11374 more by another shard. The classes are the same as the serial sweep's (same simulation stage and words), so the difference is the order of the calls, not the simulation.
+- The wall time at 8 and 16 threads is the same, so it is bounded by the longest shard, a hard call that no shard split divides; the efficiency falls with the threads for that reason.
+- The serial sweep gave 5 calls a tenth of the budget and left 5 pairs open; the shards gave 3 calls a tenth and left 1 open. The two sweeps end 3 gates apart (229148 and 229145), the pairs left open being the difference; no call is left open in the tests that compare the networks.
 
 ## What would change it
 

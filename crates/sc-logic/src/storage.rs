@@ -163,6 +163,9 @@ pub struct Faults {
     /// The proofs of the parallel sweep read the network as it was, not reduced by the merges
     /// of the earlier rounds.
     pub par_sweep_plain_view: bool,
+    /// The parallel sweep gives every call the whole budget, also next to an open pair (the
+    /// serial sweep gives a tenth of it).
+    pub par_sweep_full_budget_near_open: bool,
     /// [`crate::AigPackage::aig_dup_dfs`] sets the outputs after the last cone, so a driver's
     /// output reader comes after the gate readers of the cones that follow it (ABC makes each
     /// output right after its cone).

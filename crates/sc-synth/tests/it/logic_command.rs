@@ -847,8 +847,17 @@ fn text_of(s: &BitSubject) -> String {
 }
 
 fn sweep_with(ir: BitIr, serial: bool, faults: StepFaults) -> (BitSubject, sc_synth::StepReport) {
+    sweep_at(ir, 100_000, serial, faults)
+}
+
+fn sweep_at(
+    ir: BitIr,
+    conflicts: u64,
+    serial: bool,
+    faults: StepFaults,
+) -> (BitSubject, sc_synth::StepReport) {
     use sc_pass::Pass;
-    let command = ScriptCommand::Fraig { conflicts: 100_000 };
+    let command = ScriptCommand::Fraig { conflicts };
     let mut s = subject(ir, 0);
     let mut pass = if serial {
         LogicCommand::serial(command)
@@ -901,7 +910,9 @@ fn the_sweep_command_is_the_same_text_at_1_8_and_16_threads() {
         let text = |threads: usize| {
             let (ir, _, _) = random_module(seed, 12, 4000, 8);
             let mut s = subject(ir, 0);
-            let mut pass = LogicCommand::new(ScriptCommand::Fraig { conflicts: 1000 });
+            // small shards: several in a round, so the threads take different ones
+            let mut pass =
+                LogicCommand::with_shard_cost(ScriptCommand::Fraig { conflicts: 1000 }, 2_000);
             sc_kernel::run_at(threads, || {
                 pass.run(&mut s, &mut env()).unwrap();
             })
@@ -928,4 +939,27 @@ fn the_budget_of_the_command_reaches_the_calls_of_the_shards() {
         fewer |= live_gates(&cut.ir, m) > live_gates(&full.ir, m);
     }
     assert!(fewer, "no module needs a conflict for a merge");
+}
+
+/// `-C <conflicts>` is the budget of each call of the parallel sweep: with one conflict some pairs
+/// stay open that 100000 proves, and the command that ignored the option would give the same
+/// network for both.
+#[test]
+fn a_small_budget_leaves_a_pair_open_that_a_large_one_proves() {
+    let mut fewer = 0;
+    for seed in 1..=12u64 {
+        let (ir, m, _) = random_module(seed, 10, 400, 6);
+        let (small, _) = sweep_at(ir.clone(), 1, false, StepFaults::default());
+        let (large, _) = sweep_at(ir, 100_000, false, StepFaults::default());
+        let (a, b) = (live_gates(&small.ir, m), live_gates(&large.ir, m));
+        assert!(
+            a >= b,
+            "seed {seed}: {a} gates with one conflict, {b} with many"
+        );
+        fewer += usize::from(a > b);
+    }
+    assert!(
+        fewer > 0,
+        "no module needs more than one conflict for a merge"
+    );
 }

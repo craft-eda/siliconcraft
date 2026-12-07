@@ -51,6 +51,8 @@ use sc_logic::frozen::{ACTIVE_EDIT, ACTIVE_SWEEP, EDIT, SWEEP};
 use sc_logic::mt_balance::{MtBalanceParams, mt_balance_in};
 #[cfg(feature = "testing")]
 use sc_logic::recipe::fraig_script_in;
+#[cfg(feature = "testing")]
+use sc_logic::recipe::par_fraig_script_with;
 use sc_logic::recipe::{RECIPE_A_COMMANDS, ScriptError, command_in, par_fraig_script_in};
 use sc_logic::refactor::RefactorParams;
 use sc_logic::resub::ResubParams;
@@ -415,6 +417,9 @@ pub struct LogicCommand {
     /// the driver host and the parallel sweep.
     #[cfg(feature = "testing")]
     serial: bool,
+    /// The cost of a shard of the parallel sweep, when a test cuts the shards small.
+    #[cfg(feature = "testing")]
+    shard_cost: Option<u64>,
 }
 
 impl LogicCommand {
@@ -428,6 +433,20 @@ impl LogicCommand {
             keep_mux: None,
             #[cfg(feature = "testing")]
             serial: false,
+            #[cfg(feature = "testing")]
+            shard_cost: None,
+        }
+    }
+
+    /// The pass whose `fraig` cuts the shards of the parallel sweep at `shard_cost` estimated
+    /// cone nodes, so a small design has several shards in a round. Not a knob: a constructor of
+    /// the tests.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn with_shard_cost(command: ScriptCommand, shard_cost: u64) -> LogicCommand {
+        LogicCommand {
+            shard_cost: Some(shard_cost),
+            ..LogicCommand::new(command)
         }
     }
 
@@ -677,6 +696,8 @@ impl LogicCommand {
                 #[cfg(feature = "testing")]
                 let ran = if self.serial {
                     fraig_script_in(net, conflicts, job)
+                } else if let Some(cost) = self.shard_cost {
+                    par_fraig_script_with(net, conflicts, cost, job).map(|_| ())
                 } else {
                     par_fraig_script_in(net, conflicts, job).map(|_| ())
                 };

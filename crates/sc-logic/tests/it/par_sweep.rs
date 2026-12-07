@@ -230,53 +230,140 @@ fn blind_simulation_makes_counter_examples_and_rounds() {
     assert!(isomorphic(&s.xag, &f.xag));
 }
 
-/// A counter-example splits every class it separates, the ones the sweep has not called yet too
-/// (`Cec4_ManSimulate` over the whole network): a round of one pair makes fewer calls than one
-/// wide round, and the network is the same.
-#[test]
-fn a_counter_example_splits_the_classes_that_are_not_called_yet() {
-    let x = redundant_net(9, 64, 4_000);
-    let wide = ParParams {
-        fraig: blind(),
-        shard_cost: 1_000,
-        cex_cap: 1_000,
-    };
-    let one = ParParams { cex_cap: 1, ..wide };
-    let (w, o) = (par(&x, &wide), par(&x, &one));
-    assert!(
-        o.stats.rounds > w.stats.rounds,
-        "{:?} {:?}",
-        o.stats,
-        w.stats
-    );
-    assert!(
-        o.stats.sweep.sat_calls < w.stats.sweep.sat_calls,
-        "{:?} {:?}",
-        o.stats,
-        w.stats
-    );
-    assert!(isomorphic(&o.xag, &w.xag));
+fn or(x: &mut IncAig, a: LocalLit, b: LocalLit) -> LocalLit {
+    x.and(a.not(), b.not()).not()
 }
 
-/// The proofs of a round read the merges of the earlier rounds (the reduced network, as the
-/// serial sweep proves on its new network): the nodes read through a merge are counted, and with
-/// the fault that reads the network as it was none are. The network is the same.
+fn xor(x: &mut IncAig, a: LocalLit, b: LocalLit) -> LocalLit {
+    let (l, r) = (x.and(a, b.not()), x.and(a.not(), b));
+    or(x, l, r)
+}
+
+/// The AND of `v` as a balanced tree: with twelve inputs it is 1 on one row of 4096, so the 65
+/// patterns of a blind simulation leave it with the signature of the constant.
+fn rare_and(x: &mut IncAig, v: &[LocalLit]) -> LocalLit {
+    if v.len() == 1 {
+        return v[0];
+    }
+    let (l, r) = v.split_at(v.len() / 2);
+    let (l, r) = (rare_and(x, l), rare_and(x, r));
+    x.and(l, r)
+}
+
+/// One shard, one counter-example allowed. The first pair of the constant class ends in a
+/// counter-example that makes a rare node 1, and that row also separates `z ^ r` from `z` and
+/// `w ^ r` from `w`, classes that the shard has not called. The simulation of the whole network at
+/// the end of the round splits them, so the next round does not call their pairs. (Simulating only
+/// the classes that had a counter-example leaves them: every candidate is called.)
 #[test]
-fn the_proofs_of_a_round_read_the_merges_of_the_earlier_rounds() {
-    let x = redundant_net(21, 64, 4_000);
+fn a_counter_example_splits_the_classes_that_are_not_called_yet() {
+    let mut x = IncAig::new(14);
+    let (z, w) = (x.input(0), x.input(1));
+    let v: Vec<LocalLit> = (2..14).map(|i| x.input(i)).collect();
+    let r = rare_and(&mut x, &v);
+    let (a, b) = (xor(&mut x, z, r), xor(&mut x, w, r));
+    x.add_output(a);
+    x.add_output(b);
     let p = ParParams {
         fraig: blind(),
-        shard_cost: 1_000,
-        cex_cap: 4,
+        shard_cost: u64::MAX,
+        cex_cap: 1,
     };
     let s = par(&x, &p);
-    assert!(s.stats.rounds > 1, "{:?}", s.stats);
-    assert!(s.stats.through_merges > 0, "{:?}", s.stats);
-    let mut y = x.clone();
-    y.aux_mut().faults.par_sweep_plain_view = true;
-    let plain = par_fraig_in(&mut y, &p, &Job::default()).unwrap();
-    assert_eq!(plain.through_merges, 0);
-    assert!(isomorphic(&s.xag, &y));
+    assert!(s.stats.deferred > 0, "{:?}", s.stats);
+    // Every candidate is a false pair; the counter-examples split most of them before they are
+    // called (the parent scheme calls all eight).
+    assert_eq!(s.stats.sweep.candidates, 8, "{:?}", s.stats);
+    assert_eq!(s.stats.sweep.sat_calls, 4, "{:?}", s.stats);
+    assert_eq!(s.xag.num_gates(), x.num_gates());
+}
+
+/// The proofs of a later round read the merges of the earlier ones. `a` is the constant 0, built
+/// so that no rule sees it. One shard, one counter-example: the first round proves `0 = a` and
+/// ends in the counter-example of a rare node, which leaves the other pairs of the constant
+/// class (`a & big`, a parity) and `h = h ^ (a & big)` for the second round. On the reduced
+/// network `a` is the constant and the pairs are proved at once; with the fault (the network as
+/// it was) the solver has to find that `a` is 0 again, with the parity in its way, and a small
+/// budget leaves them open.
+/// `xs * ys` by the rows added from the first or from the last: the same product, two shapes.
+fn product(x: &mut IncAig, xs: &[LocalLit], ys: &[LocalLit], reverse: bool) -> Vec<LocalLit> {
+    let n = xs.len();
+    let mut acc = vec![LocalLit::FALSE; 2 * n];
+    let order: Vec<usize> = if reverse {
+        (0..n).rev().collect()
+    } else {
+        (0..n).collect()
+    };
+    for j in order {
+        let mut carry = LocalLit::FALSE;
+        for k in 0..2 * n {
+            let bit = if k >= j && k - j < n {
+                x.and(xs[k - j], ys[j])
+            } else {
+                LocalLit::FALSE
+            };
+            let t = xor(x, acc[k], bit);
+            let sum = xor(x, t, carry);
+            let (g, p) = (x.and(acc[k], bit), x.and(t, carry));
+            carry = or(x, g, p);
+            acc[k] = sum;
+        }
+    }
+    acc
+}
+
+/// The proofs of a later round read the merges of the earlier ones. `a` is 0 because two
+/// products of 4-bit numbers added in two orders are equal: a proof of some conflicts. One shard,
+/// one counter-example: the first round proves `0 = a` and ends in the counter-example of a rare
+/// node, which leaves `h = h ^ (a & big)` for the second round. On the reduced network `a` is the
+/// constant and the pair is proved at once; with the fault (the network as it was) the solver
+/// has to prove again that `a` is 0, and at a budget that proves `a` the pair stays open.
+#[test]
+fn a_pair_is_proved_on_the_reduced_network_with_fewer_conflicts() {
+    let mut x = IncAig::new(40);
+    let xs: Vec<LocalLit> = (0..4).map(|i| x.input(i)).collect();
+    let ys: Vec<LocalLit> = (4..8).map(|i| x.input(i)).collect();
+    let (m1, m2) = (
+        product(&mut x, &xs, &ys, false),
+        product(&mut x, &xs, &ys, true),
+    );
+    let mut a = LocalLit::FALSE;
+    for k in 0..8 {
+        let d = xor(&mut x, m1[k], m2[k]);
+        a = or(&mut x, a, d);
+    }
+    let v: Vec<LocalLit> = (8..20).map(|i| x.input(i)).collect();
+    let r = rare_and(&mut x, &v);
+    let mut big = x.input(20);
+    for i in 21..36 {
+        let next = x.input(i);
+        big = xor(&mut x, big, next);
+    }
+    let ab = x.and(a, big);
+    let h = x.and(x.input(36), x.input(37));
+    let g = xor(&mut x, h, ab);
+    x.add_output(g);
+    x.add_output(r);
+    let at = |conflicts: u64, plain: bool| {
+        let p = ParParams {
+            fraig: FraigParams {
+                conflicts: Some(conflicts),
+                ..blind()
+            },
+            shard_cost: u64::MAX,
+            cex_cap: 1,
+        };
+        let mut y = x.clone();
+        y.aux_mut().faults.par_sweep_plain_view = plain;
+        par_fraig_in(&mut y, &p, &Job::default()).unwrap()
+    };
+    // At a budget that proves `a` the reduced network proves more than the network as it was; with
+    // a budget that proves all, they are the same.
+    let (red, plain) = (at(100, false), at(100, true));
+    assert!(red.rounds > 1, "{red:?}");
+    assert!(red.sweep.proved > plain.sweep.proved, "{red:?} {plain:?}");
+    let (red, plain) = (at(1_000_000, false), at(1_000_000, true));
+    assert_eq!(red.sweep.proved, plain.sweep.proved, "{red:?} {plain:?}");
 }
 
 #[test]
@@ -356,12 +443,14 @@ fn a_pair_the_budget_leaves_open_is_counted_and_never_merged() {
     assert_eq!(s.stats.sweep.open, 1, "{:?}", s.stats);
     assert_eq!(s.stats.sweep.proved, 0);
     assert_eq!(s.xag.num_gates(), 4);
-    // And on a large network: every open pair is counted, no node is merged.
+    // And on a large network: the open pairs are counted.
     let x = redundant_net(11, 64, 6_000);
     let s = par(&x, &p);
     assert!(s.stats.sweep.open > 0, "{:?}", s.stats);
-    assert_eq!(s.stats.sweep.proved, 0);
-    assert_eq!(s.xag.num_gates(), x.num_gates());
+    // The pairs next to an open one get a tenth of the budget, at least one conflict, and some
+    // of them are proved with it.
+    assert!(s.stats.reduced_budget > 0, "{:?}", s.stats);
+    same_on_patterns(&x, &s.xag);
 }
 
 /// The AND of 16 inputs and of the first 15: equal on all but one row of 65536.
@@ -545,4 +634,35 @@ fn measure_par_sweep() {
         );
         eprintln!("  result {} gates, {:?}", res.0, res.1);
     }
+}
+
+/// A call next to an open pair gets a tenth of the budget (at least 1), as in the serial sweep,
+/// and a call far from one the whole budget: with a budget of 10 conflicts the pairs that need
+/// more are open, the pairs built over them are called with 1, and the fault that gives them the
+/// whole budget decides more of them.
+#[test]
+fn a_call_next_to_an_open_pair_gets_a_tenth_of_the_budget() {
+    let x = redundant_net(11, 64, 6_000);
+    let run = |full: bool| {
+        let p = ParParams {
+            fraig: FraigParams {
+                conflicts: Some(10),
+                ..FraigParams::default()
+            },
+            ..ParParams::default()
+        };
+        let mut y = x.clone();
+        y.aux_mut().faults.par_sweep_full_budget_near_open = full;
+        let st = par_fraig_in(&mut y, &p, &Job::default()).unwrap();
+        (st, y)
+    };
+    let (tenth, _) = run(false);
+    let (full, _) = run(true);
+    assert!(tenth.reduced_budget > 0, "{tenth:?}");
+    assert_eq!(full.reduced_budget, 0, "{full:?}");
+    assert!(tenth.sweep.open > 0, "{tenth:?}");
+    assert!(
+        full.sweep.proved >= tenth.sweep.proved,
+        "{tenth:?} {full:?}"
+    );
 }

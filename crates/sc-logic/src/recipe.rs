@@ -225,10 +225,24 @@ pub fn par_fraig_script_in<S: Storage>(
     conflicts: u64,
     job: &Job,
 ) -> Result<ParStats, ScriptError> {
+    par_fraig_script_with(s, conflicts, ParParams::default().shard_cost, job)
+}
+
+/// [`par_fraig_script_in`] with the cost of a shard given (the tests cut the shards small).
+///
+/// # Errors
+/// The sweep (the job's `KRN0002` and `KRN0003` are `SweepError::Job`).
+pub fn par_fraig_script_with<S: Storage>(
+    s: &mut S,
+    conflicts: u64,
+    shard_cost: u64,
+    job: &Job,
+) -> Result<ParStats, ScriptError> {
     use crate::par_sweep::par_fraig_in;
     get_n(s);
     let p = ParParams {
         fraig: fraig_params(conflicts),
+        shard_cost,
         ..ParParams::default()
     };
     par_fraig_in(s, &p, job).map_err(ScriptError::Sweep)

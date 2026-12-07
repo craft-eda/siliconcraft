@@ -22,19 +22,25 @@
 //! what another shard proved in the same round (`reproved`). The reduced network that the
 //! result is built in is made at the end in node order, as `fraig` does.
 //!
-//! The first round makes most of the calls (on a design of 230000 gates 18952 of 19783): the
-//! classes are refined only by what the simulation stage found until its counter-examples are
-//! applied. A shard does not simulate its own counter-examples before its next call as the
-//! serial sweep does (its pair is still a pair of the round), so the calls that a
-//! counter-example of the same round would have avoided are made.
+//! A shard does not simulate its own counter-examples before its next call as the serial sweep
+//! does (its pair is still a pair of the round), so the calls that a counter-example of the
+//! same round would have avoided are made; the numbers are on the design page.
+//!
+//! The budget of a call is `conflicts`, a tenth of it (at least 1) when a node of the pair is
+//! open or built over an open node, as in the serial sweep (`Cec4_ManSolveTwo`'s `fails`). A
+//! shard knows the open nodes of the earlier rounds (`failed_nodes`, made when a pair is
+//! open) and its own earlier calls (`failed_here`); the open pairs of other shards of the same
+//! round reach it in the next round. The order of the calls differs from the serial node order
+//! (key order, shards), so the calls that get the tenth can differ.
 //!
 //! Parallel and serial parts. Parallel: the candidate scan (`compact`), the sort of the pairs,
 //! the shards (`try_map_costed`, costliest first). Serial, each small against the shard work:
 //! the cost estimate (one pass over the nodes), the application of the results (proportional
-//! to the pairs of the round, each of which cost a SAT call), the simulation of the whole network
-//! (parallel by level in `sc-sim`) and the split of the classes it separates, the final build (a hashed build is
-//! ordered), and the simulation stage of `fraig` (guided patterns come from one generator in
-//! order).
+//! to the pairs of the round, each of which cost a SAT call), the split of the classes after the
+//! simulation of the whole network (parallel by level in `sc-sim`), the pass that marks the
+//! open nodes (`failed_nodes`, a byte per node, inherently ordered by the levels, only when a pair
+//! is open), the final build (a hashed build is ordered), and the simulation stage of `fraig`
+//! (guided patterns come from one generator in order).
 //!
 //! The snapshot is the whole body of the module, so the sweep is whole-body by design.
 //!
@@ -46,7 +52,7 @@
 //! The result is the same at any thread count: the shards, the order of the results and the
 //! solver runs are functions of the network, the parameters and the seed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Job, compact, sort_by_key, try_map_costed};
@@ -70,7 +76,8 @@ const SKIPPED: u8 = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParParams {
     /// The simulation and the SAT calls, as for [`crate::fraig::fraig_in`]. The budget of a call
-    /// is `conflicts` for every pair (no reduced budget next to an open pair).
+    /// is `conflicts`, a tenth of it (at least 1) when a node of the pair is open or built over
+    /// an open node, as in the serial sweep.
     pub fraig: FraigParams,
     /// The estimated cone nodes of the pairs of one shard (`bitopt.sweep.shard_cost`).
     pub shard_cost: u64,
@@ -92,8 +99,8 @@ impl Default for ParParams {
 /// What the parallel sweep did, on top of the counts of the serial one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ParStats {
-    /// The counts shared with `fraig` (`structural` is 0: pairs are proved on the original
-    /// network, a pair the hashing would have made equal is proved by a call).
+    /// The counts shared with `fraig` (`structural` is 0: the reduced network is not hashed, a
+    /// pair the hashing would have made equal is proved by a call).
     pub sweep: SweepStats,
     /// The rounds.
     pub rounds: u32,
@@ -107,6 +114,10 @@ pub struct ParStats {
     /// Nodes that the proofs of a round read as their representative, a merge of an earlier
     /// round (the proofs run on the reduced network, as `Cec4_ManSweepNode` does).
     pub through_merges: u32,
+    /// Calls made with a tenth of the budget, as the serial sweep gives next to an open pair: one
+    /// of the two nodes is open, or is built over an open node (of an earlier round, or of the
+    /// shard's own earlier calls).
+    pub reduced_budget: u32,
 }
 
 /// A pair to prove: `node` against `repr`, `repr < node`.
@@ -136,6 +147,7 @@ struct ShardOut {
     recycled: u32,
     deferred: u32,
     through_merges: u32,
+    reduced_budget: u32,
     error: Option<SweepError>,
 }
 
@@ -192,6 +204,53 @@ struct ShardCtx<'a> {
     p: &'a ParParams,
     job: &'a Job,
     faults: Faults,
+    /// Nodes that are open or built over an open node, as the earlier rounds left them (empty
+    /// when no pair is open).
+    failed: &'a [bool],
+}
+
+/// Whether `n` is open or built over an open node: `global` is what the earlier rounds know,
+/// `opened` the open nodes of the shard's own calls. `memo` holds the answers until `opened`
+/// changes.
+fn failed_here(
+    view: &dyn Fn(u32) -> Option<(Kind, [LocalLit; 2])>,
+    global: &[bool],
+    opened: &[u32],
+    n: u32,
+    memo: &mut BTreeMap<u32, bool>,
+) -> bool {
+    let known = |m: u32| global.get(m as usize).copied().unwrap_or(false) || opened.contains(&m);
+    let mut stack = vec![n];
+    while let Some(&t) = stack.last() {
+        if memo.contains_key(&t) {
+            stack.pop();
+            continue;
+        }
+        if known(t) {
+            memo.insert(t, true);
+            stack.pop();
+            continue;
+        }
+        let Some((_, f)) = view(t) else {
+            memo.insert(t, false);
+            stack.pop();
+            continue;
+        };
+        let (mut any, mut pending) = (false, false);
+        for l in f {
+            if let Some(&v) = memo.get(&l.node()) {
+                any |= v;
+            } else {
+                stack.push(l.node());
+                pending = true;
+            }
+        }
+        if any || !pending {
+            memo.insert(t, any);
+            stack.pop();
+        }
+    }
+    memo.get(&n).copied().unwrap_or(false)
 }
 
 fn run_shard(c: &ShardCtx<'_>, pairs: &[Pair], unbudgeted: bool) -> ShardOut {
@@ -202,13 +261,11 @@ fn run_shard(c: &ShardCtx<'_>, pairs: &[Pair], unbudgeted: bool) -> ShardOut {
         p,
         job,
         faults,
+        failed,
     } = *c;
     let mut out = ShardOut::default();
-    let conflicts = if unbudgeted {
-        Some(0)
-    } else {
-        p.fraig.conflicts
-    };
+    let mut opened: Vec<u32> = Vec::new();
+    let mut memo: BTreeMap<u32, bool> = BTreeMap::new();
     let mut cnf = Cnf::with_fault(faults.sweep_encoder_shortens_clause);
     let mut calls_since = 0u32;
     let mut cexes = 0usize;
@@ -247,6 +304,18 @@ fn run_shard(c: &ShardCtx<'_>, pairs: &[Pair], unbudgeted: bool) -> ShardOut {
             continue;
         }
         out.sat_calls += 1;
+        let near_open = !faults.par_sweep_full_budget_near_open
+            && (!failed.is_empty() || !opened.is_empty())
+            && (failed_here(&view, failed, &opened, pr.repr, &mut memo)
+                || failed_here(&view, failed, &opened, pr.node, &mut memo));
+        let conflicts = if unbudgeted {
+            Some(0)
+        } else if near_open {
+            out.reduced_budget += 1;
+            p.fraig.conflicts.map(|c| (c / 10).max(1))
+        } else {
+            p.fraig.conflicts
+        };
         match cnf.pair(&gate, pr.repr, pr.node, fcompl, conflicts, job) {
             Err(e) => {
                 out.error = Some(e);
@@ -258,7 +327,11 @@ fn run_shard(c: &ShardCtx<'_>, pairs: &[Pair], unbudgeted: bool) -> ShardOut {
                 }
                 out.done.push((pr, Out::Proved));
             }
-            Ok(PairResult::Open) => out.done.push((pr, Out::Open)),
+            Ok(PairResult::Open) => {
+                opened.push(pr.node);
+                memo.clear();
+                out.done.push((pr, Out::Open));
+            }
             Ok(PairResult::Cex(model)) => {
                 cexes += 1;
                 let c = cex_of(&view, &cnf, pr.repr, pr.node, &model);
@@ -286,6 +359,24 @@ fn cut(pairs: &[Pair], limit: u64) -> Vec<std::ops::Range<usize>> {
         shards.push(start..pairs.len());
     }
     shards
+}
+
+/// The nodes that are open or built over an open node, on the reduced network: one pass in node
+/// order (a gate reads the nodes below it), serial, a byte per node, made only when a pair is open.
+fn failed_nodes(x: &Dense, to: &[u32], state: &[u8]) -> Vec<bool> {
+    let n = x.num_nodes();
+    let mut failed = vec![false; n as usize];
+    for i in 1..n {
+        let t = to[i as usize];
+        failed[i as usize] = state[i as usize] == OPEN
+            || if t == NONE {
+                x.gate(i)
+                    .is_some_and(|g| g.fanins.iter().any(|l| failed[l.node() as usize]))
+            } else {
+                failed[t as usize]
+            };
+    }
+    failed
 }
 
 struct Round<'a> {
@@ -319,6 +410,7 @@ impl Round<'_> {
             self.m.stats.recycled += o.recycled;
             self.stats.deferred += o.deferred;
             self.stats.through_merges += o.through_merges;
+            self.stats.reduced_budget += o.reduced_budget;
             for (pr, out) in o.done {
                 let i = pr.node as usize;
                 match out {
@@ -478,6 +570,11 @@ fn par_classes(
         let shards = cut(&pairs, p.shard_cost);
         r.stats.rounds += 1;
         r.stats.shards += u32::try_from(shards.len()).unwrap_or(u32::MAX);
+        let failed = if r.m.stats.open > 0 {
+            failed_nodes(x, &r.to, &r.state)
+        } else {
+            Vec::new()
+        };
         let ctx = ShardCtx {
             x,
             to: &r.to,
@@ -485,6 +582,7 @@ fn par_classes(
             p: &p,
             job,
             faults,
+            failed: &failed,
         };
         let outs: Vec<ShardOut> = try_map_costed(
             &shards,
