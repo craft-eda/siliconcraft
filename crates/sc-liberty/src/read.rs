@@ -3401,12 +3401,12 @@ impl Reader {
             return;
         }
         // A `define (attribute, group, type)` names an attribute of the file's own for a group.
-        if &*name == "define" && matches!(self.stack.last(), Some(Frame::Library(_))) {
-            if let Stmt::Complex([a, g, _]) = stmt {
-                if let (Ok(a), Ok(g)) = (text(a), text(g)) {
-                    self.defines.push((a, g));
-                }
-            }
+        if &*name == "define"
+            && matches!(self.stack.last(), Some(Frame::Library(_)))
+            && let Stmt::Complex([a, g, _]) = stmt
+            && let (Ok(a), Ok(g)) = (text(a), text(g))
+        {
+            self.defines.push((a, g));
         }
         let Some(top) = self.stack.last_mut() else {
             self.top_level(span);
