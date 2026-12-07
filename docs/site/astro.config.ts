@@ -45,6 +45,7 @@ export default defineConfig({
       routeMiddleware: "./src/route-data.ts",
       customCss: ["katex/dist/katex-swap.min.css", "./src/styles/coverage.css", "./src/styles/site.css", "./src/styles/atlas.css", "./src/styles/benchmarks.css"],
       components: {
+        Banner: "./src/components/StatusBanner.astro",
         Footer: "./src/components/BuildFooter.astro",
         PageTitle: "./src/components/AtlasPageTitle.astro",
         Sidebar: "./src/components/AtlasSidebar.astro",

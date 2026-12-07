@@ -1,0 +1,24 @@
+---
+// Starlight's banner slot with the project status line above it, on every page and without JavaScript.
+import Default from "@astrojs/starlight/components/Banner.astro";
+---
+
+<p class="status-banner" role="note">
+  <strong>Early development:</strong> commands, formats and results change without notice. Not for production tapeouts.
+</p>
+<Default><slot /></Default>
+
+<style>
+  .status-banner {
+    margin: 0;
+    padding: 0.4rem var(--sl-content-pad-x, 1rem);
+    text-align: center;
+    font-size: var(--sl-text-sm);
+    line-height: 1.4;
+    color: var(--sl-color-black);
+    background-color: var(--sl-color-orange);
+  }
+  .status-banner strong {
+    font-weight: 600;
+  }
+</style>
