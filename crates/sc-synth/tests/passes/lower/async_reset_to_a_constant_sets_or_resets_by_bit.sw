@@ -1,4 +1,4 @@
-# RUN: word(lower{controls=true})
+# RUN: word(lower)
 sc.word 1
 module "top" {
   %0 = input "clk" : i1

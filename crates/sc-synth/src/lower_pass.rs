@@ -28,7 +28,6 @@ use sc_kernel::{Env, TaskKey, fail_in, split_failure};
 use sc_pass::{Check, CheckKind, IrKind, Mismatch, OutputBy, PassMeta, SubjectCodes, Transition};
 
 use crate::dce::BitSubject;
-use crate::enables_kept_for_gating;
 use crate::lower::check::self_check_live;
 use crate::lower::{LowerOpts, Lowered, lower_live};
 use crate::matchlib::MatchLib;
@@ -59,8 +58,6 @@ pub struct Lower<'a> {
     pub regions: &'a DpRegionTable,
     /// The first region ID of the adders: the next free region of the design.
     pub arith_base: u32,
-    /// With clock gating on, every register enable stays on its flop (a note says which).
-    pub gating: bool,
     /// What the last run made besides the Bit IR.
     pub rest: LoweringRest,
 }
@@ -81,7 +78,7 @@ impl<'a> Lower<'a> {
                 "hier",
             ])
             .with_codes(&[
-                "SYN0101", "SYN0102", "SYN0103", "SYN0105", "SYN0129", "SYN0130", "WRD0140",
+                "SYN0101", "SYN0102", "SYN0103", "SYN0105", "SYN0129", "WRD0140",
             ])
             .with_phases(&["lower", "self_check"])
             .with_facts(&[Fact::Word, Fact::Library], &[Fact::Bit], &[Fact::Netlist])
@@ -98,7 +95,6 @@ impl<'a> Lower<'a> {
         lib: &'a MatchLib,
         regions: &'a DpRegionTable,
         arith_base: u32,
-        gating: bool,
         opts: LowerOpts,
     ) -> Self {
         Lower {
@@ -107,7 +103,6 @@ impl<'a> Lower<'a> {
             opts,
             regions,
             arith_base,
-            gating,
             rest: LoweringRest::default(),
         }
     }
@@ -147,11 +142,6 @@ impl Transition<WordSubject, BitSubject> for Lower<'_> {
             .regions
             .extended_to(self.arith_base + u32::try_from(lowered.regions.len()).unwrap_or(0));
         env.job.check()?;
-        if self.gating {
-            for d in enables_kept_for_gating(&lowered.bit, self.lib) {
-                env.emit(d);
-            }
-        }
         self.rest = LoweringRest {
             regions: lowered.regions.clone(),
             region_addends: lowered.region_addends.clone(),

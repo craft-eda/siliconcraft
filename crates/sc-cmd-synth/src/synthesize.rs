@@ -2,13 +2,13 @@
 //!
 //! The command is a table of stages and nothing else. A stage is a step (a function that reads
 //! the design and commits it) or a body that runs hosted
-//! passes through `sc_pass`: `dce` (`seq_constprop`, `scorr`, `dce`), `logic_opt`,
+//! passes through `sc_pass`: `dce` (`legalize_dff`, `seq_constprop`, `scorr`, `dce`), `logic_opt`,
 //! `clock_gating`, `datapath`, `uniquify`, `scan`, `remap`, `ties`, `logical_trees` and `buffer`
 //! through `sc_pass::run_pass`, and
 //! `lower` and `map` through `sc_pass::run_transition`, because they change the IR (Word to
 //! Bit, Bit to netlist). The hosted passes are declared in `pipelines.rs`, and a `pipeline`
 //! key of the step names them as one text with a segment for each IR:
-//! `word(lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),
+//! `word(lower),bit(legalize_dff,seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),
 //! netlist(uniquify,remap_timing,insert_ties,buffer_trial)` (the pass `scan` is in the text only
 //! with `scan` on, `logical_trees` only with `buffering = logical` and `buffer_trial` only with
 //! `buffering = full`). A

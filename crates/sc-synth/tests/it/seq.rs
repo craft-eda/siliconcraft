@@ -1327,11 +1327,7 @@ fn wide_register() -> WordIr {
 #[test]
 fn enable_or_reset_is_built_once_per_register() {
     let lowered = |lib: &MatchLib| {
-        let opts = LowerOpts {
-            carriers: Some(sc_synth::Carriers::all()),
-            ..LowerOpts::default()
-        };
-        let l = lower(&wide_register(), sky130(), lib, &opts).unwrap();
+        let l = lower(&wide_register(), sky130(), lib, &LowerOpts::default()).unwrap();
         let m = l.bit.modules()[0];
         (l.bit, m)
     };

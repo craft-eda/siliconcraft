@@ -194,8 +194,8 @@ pub(crate) fn run_datapath(
         onehot_conflicts: 1000,
     };
     let base = from.regions.len();
-    let opts = LowerOpts::in_flow(dp, false, &lib, base, false);
-    let mut lower = Lower::new(libs, &lib, &from.regions, base, false, opts);
+    let opts = LowerOpts::in_flow(dp, base, false);
+    let mut lower = Lower::new(libs, &lib, &from.regions, base, opts);
     let refinement = LowerRefinement::default();
     let made = run_transition(&mut env, &mut lower, &from, &refinement);
     for d in refinement.take_rest() {

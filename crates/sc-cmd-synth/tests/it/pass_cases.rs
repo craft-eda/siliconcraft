@@ -193,6 +193,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "dce",
     },
     FaultEnum {
+        name: "DffFault",
+        file: "crates/sc-synth/src/legalize_dff/mod.rs",
+        group: "legalize_dff",
+        prefix: "",
+        pass: "legalize_dff",
+    },
+    FaultEnum {
         name: "TieFault",
         file: "crates/sc-synth/src/insert_ties.rs",
         group: "insert_ties",
@@ -888,6 +895,7 @@ fn the_registered_passes_come_from_the_typed_lists() {
         "resource_share",
         "lower",
         "seq_constprop",
+        "legalize_dff",
         "scorr",
         "dce",
         "logic_opt",

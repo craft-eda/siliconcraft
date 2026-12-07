@@ -70,13 +70,10 @@ fn match_lib() -> &'static MatchLib {
 
 const DLCLKP: &str = "sky130_fd_sc_hd__dlclkp_1";
 
-/// Lowering options that keep every register control on the flop, whatever the library:
-/// these tests pin the lowering of the controls themselves.
+/// Lowering options that keep every register control on the flop, whatever the library: the
+/// lowering has no other choice.
 fn every_control() -> LowerOpts {
-    LowerOpts {
-        carriers: Some(sc_synth::Carriers::all()),
-        ..LowerOpts::default()
-    }
+    LowerOpts::default()
 }
 
 // ---- building Word IR -------------------------------------------------------------------------
@@ -1664,23 +1661,26 @@ fn with_gating_an_enable_that_no_flop_carries_stays_on_the_flop() {
         }),
     );
     output(&mut ir, m, "q", q);
-    let gating = LowerOpts {
-        carriers: Some(sc_synth::carriers_for_gating(match_lib())),
-        ..LowerOpts::default()
-    };
-    let l = lower(&ir, sky130(), match_lib(), &gating).unwrap();
+    let l = lower(&ir, sky130(), match_lib(), &LowerOpts::default()).unwrap();
     let en_l = l.map.get(en).unwrap()[0];
-    let qs = l.map.get(q).unwrap();
+    let qs = l.map.get(q).unwrap().to_vec();
     assert_eq!(qs.len(), 4);
-    for lit in qs {
-        let info = dff_info(&l.bit, *lit);
+    // The lowering keeps the enable whatever the library.
+    for lit in &qs {
+        assert_eq!(dff_info(&l.bit, *lit).en, Some(en_l));
+    }
+    // With gating the pass keeps it: a clock gate carries it.
+    let kept =
+        super::legalize_dff::legalized(l.bit.clone(), sc_synth::carriers_for_gating(match_lib()));
+    for lit in &qs {
+        let info = dff_info(&kept, *lit);
         assert_eq!(info.en, Some(en_l));
         assert!(info.async_ctrl.is_some());
     }
-    // sky130 has no flop with an enable and an asynchronous reset: the enable is folded.
-    let l = lower(&ir, sky130(), match_lib(), &LowerOpts::default()).unwrap();
-    for lit in l.map.get(q).unwrap() {
-        assert_eq!(dff_info(&l.bit, *lit).en, None);
+    // sky130 has no flop with an enable and an asynchronous reset: the pass folds the enable.
+    let folded = super::legalize_dff::legalized(l.bit, sc_synth::carriers(match_lib()));
+    for lit in &qs {
+        assert_eq!(dff_info(&folded, *lit).en, None);
     }
 }
 

@@ -16,7 +16,7 @@
 use sc_pass::run_pass;
 use sc_synth::{
     BitSubject, ClockGateRefinement, ClockGating, FfExtract, GateClass, LowerOpts, WordRefinement,
-    WordSubject, carriers_for_gating, lower,
+    WordSubject, lower,
 };
 use sc_word::{Bits, OpKind, OpSpec, Pred, ValueId, WModuleId, WordIr};
 
@@ -172,11 +172,7 @@ fn gate(ir: &WordIr, controls: bool) -> Outcome {
         )
         .unwrap();
     }
-    let lo = LowerOpts {
-        carriers: Some(carriers_for_gating(match_lib())),
-        ..LowerOpts::default()
-    };
-    let l = lower(&s.ir, libs(), match_lib(), &lo).unwrap();
+    let l = lower(&s.ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
     let mut flops: Vec<String> = (0..l.bit.seq_count())
         .map(|i| l.bit.str(l.bit.seq_name(sc_bit::SeqId::new(i))).to_owned())
         .collect();

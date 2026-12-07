@@ -50,7 +50,7 @@ pub struct CompactionRefinement {
 }
 
 /// Compares every module of `before` and `after` and lets `extra` read the pairs of a module.
-fn simulate(
+pub(crate) fn simulate(
     before: &BitSubject,
     after: &BitSubject,
     env: &Env,

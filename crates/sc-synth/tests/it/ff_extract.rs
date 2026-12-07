@@ -219,8 +219,9 @@ fn subject(ir: &WordIr) -> WordSubject {
     }
 }
 
-/// Takes the controls through the runner, lowers the result with `lib` and self-checks the
-/// lowering.
+/// Takes the controls through the runner, lowers the result, self-checks the lowering and
+/// legalizes the flops for `lib` (`legalize_dff`: the controls that no usable flop carries go
+/// into the data).
 fn take_on(ir: &WordIr, lib: &MatchLib) -> (WordIr, ControlCounts, Lowered) {
     let mut s = subject(ir);
     let mut pass = FfExtract::default();
@@ -234,10 +235,11 @@ fn take_on(ir: &WordIr, lib: &MatchLib) -> (WordIr, ControlCounts, Lowered) {
         .filter(|d| d.severity() == Severity::Error)
         .collect();
     assert!(errs.is_empty(), "{errs:#?}");
-    let l = lower(&out, sky130(), lib, &LowerOpts::default()).unwrap();
+    let mut l = lower(&out, sky130(), lib, &LowerOpts::default()).unwrap();
     assert_eq!(sc_bit::verify(&l.bit, &table).diags, []);
     let found = self_check(&out, &l, 8, 7).unwrap();
     assert!(found.is_empty(), "{found:#?}");
+    l.bit = crate::legalize_dff::legalized(std::mem::take(&mut l.bit), sc_synth::carriers(lib));
     (out, pass.counts, l)
 }
 
@@ -1040,8 +1042,10 @@ fn a_reset_under_the_enable_to_a_value_builds_no_and() {
     let mut sink = sc_word::text::Detached::default();
     let (ir, _) =
         sc_word::text::parse_with(text, "t.word", &mut sink).unwrap_or_else(|d| panic!("{d:#?}"));
-    let l = lower(&ir, sky130(), reset_lib(), &LowerOpts::default()).unwrap();
+    let mut l = lower(&ir, sky130(), reset_lib(), &LowerOpts::default()).unwrap();
     assert_eq!(self_check(&ir, &l, 8, 7).unwrap(), []);
+    l.bit =
+        crate::legalize_dff::legalized(std::mem::take(&mut l.bit), sc_synth::carriers(reset_lib()));
     let m = l.bit.modules()[0];
     let ins: Vec<Lit> = ["e", "r"]
         .iter()
@@ -1447,12 +1451,9 @@ fn an_asynchronous_register_keeps_its_enable_bit_by_bit() {
             ..sc_synth::FlopKind::default()
         },
     ]);
-    let opts = LowerOpts {
-        carriers: Some(carriers),
-        ..LowerOpts::default()
-    };
-    let l = lower(&ir, sky130(), match_lib(), &opts).unwrap();
+    let mut l = lower(&ir, sky130(), match_lib(), &LowerOpts::default()).unwrap();
     assert_eq!(self_check(&ir, &l, 8, 7).unwrap(), []);
+    l.bit = crate::legalize_dff::legalized(std::mem::take(&mut l.bit), carriers);
     for k in 0..2 {
         assert_eq!(flop(&l, q, k).en, Some(lit(&l, e)), "bit {k}");
     }

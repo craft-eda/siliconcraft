@@ -91,6 +91,8 @@ pub const SYN0137: Code = Code::error("SYN0137");
 /// Regions of the lowering (adders, sums, carry chains and array reads) could not open, so they
 /// are not marked.
 pub const SYN0138: Code = Code::note("SYN0138");
+/// A flop keeps an enable or a synchronous control that no usable flop carries.
+pub const SYN0139: Code = Code::error("SYN0139");
 /// A worker job of the logic optimisation failed.
 pub const SYN0201: Code = Code::error("SYN0201");
 /// A job result was not accepted: its gain is below the threshold.
@@ -788,7 +790,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0130,
         summary: "enables kept on the flop for clock gating",
-        explanation: "With `synth.clock_gating.enable` on, the lowering keeps the enable of a register on its flop whether or not a library flop carries it, so that the stage `clock_gating` reads it as a literal. Per module, the flop bits whose enable no usable library flop carries together with their asynchronous controls: a register that the stage `clock_gating` does not gate has the enable built by the stage `map` as logic in front of the data pin, which the logic optimisation did not see. The message names the module, the bits and the first names. Severity: note.",
+        explanation: "With `synth.clock_gating.enable` on, the pass `legalize_dff` keeps the enable of a register on its flop whether or not a library flop carries it, so that the stage `clock_gating` reads it as a literal. Per module, the flop bits whose enable no usable library flop carries together with their asynchronous controls: a register that the stage `clock_gating` does not gate has the enable built by the stage `map` as logic in front of the data pin, which the logic optimisation did not see. The message names the module, the bits and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN0132,
@@ -814,6 +816,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0137,
         summary: "the split of the hold entries of a onehot_mux changed what the module shows",
         explanation: "Before it takes the controls, `ff_extract` splits the entry of a `onehot_mux` that is the register output off the data of the register, `mux(bit, q, onehot_mux(rest))`. The split is an equality: the value of every op that something reads is the same, `undef` bits included, so it is not a refinement of an `undef`. The pass checks it on random patterns, with all zeros and all ones, by the reference evaluator on the module before and after: the outputs, the operands of the latches, clock gates and instances, the next state of every register and the asynchronous reset signal and value. The message names the value and the pattern. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0139,
+        summary: "a flop keeps a control that no usable flop carries",
+        explanation: "After the pass `legalize_dff`, every enable and every constant synchronous control that is left on a flop is carried by a usable flop of the library (an enable pin together with the asynchronous controls of the flop, a synchronous reset for a 0 bit, a synchronous set for a 1 bit), or the enable stays for clock gating (`synth.clock_gating.enable`). The check of the pass found a flop that keeps another control, so the mapping would have to build it as logic after the logic optimisation. The message names the module and the flop. The fault is in the pass, not in the design. Severity: error.",
     },
     CodeInfo {
         code: SYN0138,

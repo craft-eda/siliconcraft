@@ -17,7 +17,7 @@ use sc_bit::{BModuleId, BitIr, Lit, NodeKind, SeqId};
 use sc_db::Db;
 use sc_kernel::Job;
 use sc_synth::{
-    Carriers, Checked, DatapathKnobs, LowerOpts, Lowered, check_golden, lower, map_design,
+    Checked, DatapathKnobs, LowerOpts, Lowered, check_golden, lower, map_design,
     propagate_port_constants,
 };
 use sc_word::{OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
@@ -146,16 +146,7 @@ fn rtl_ir(own: bool, out: bool) -> (WordIr, Ids) {
 }
 
 fn lowered(ir: &WordIr) -> Lowered {
-    lower(
-        ir,
-        libs(),
-        match_lib(),
-        &LowerOpts {
-            carriers: Some(Carriers::all()),
-            ..LowerOpts::default()
-        },
-    )
-    .unwrap()
+    lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap()
 }
 
 fn lit(l: &Lowered, v: ValueId) -> Lit {

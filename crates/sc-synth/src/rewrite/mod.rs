@@ -27,7 +27,7 @@
 //!   the sizing of the cells a round made.
 
 mod bit;
-mod bit_check;
+pub(crate) mod bit_check;
 mod bit_loops;
 mod bit_refactor;
 mod bit_rwr;

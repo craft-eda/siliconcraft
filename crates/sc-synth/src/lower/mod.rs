@@ -67,9 +67,6 @@ pub(crate) type R<T> = Result<T, Diagnostic>;
 pub struct LowerOpts {
     /// The knobs `datapath.*`. They steer the lowering of arithmetic.
     pub datapath: DatapathKnobs,
-    /// The register controls that stay controls of the flops; `None` takes them from the usable
-    /// flops of the library (`map::seq::carriers`).
-    pub carriers: Option<crate::ff_extract::Carriers>,
     /// The first region ID that the lowering may take for the adders and carry chains it
     /// builds (the next free region of the design); `None` opens no regions. The regions are
     /// listed in [`Lowered::regions`] in ID order.
@@ -123,7 +120,6 @@ impl Default for LowerOpts {
     fn default() -> LowerOpts {
         LowerOpts {
             datapath: DatapathKnobs::default(),
-            carriers: None,
             arith_regions: None,
             region_offset: 0,
             arrays: false,
@@ -142,14 +138,14 @@ impl Default for LowerOpts {
 }
 
 impl LowerOpts {
-    /// The options of the flow: with `gating` (`synth.clock_gating.enable`) every register enable
-    /// stays on its flop. The stage `lower` and the golden side of `synth.check` and of the register
-    /// correspondence take them from here, so all lower the Word IR the same way.
+    /// The options of the flow. The stage `lower` and the golden side of `synth.check` and of the
+    /// register correspondence take them from here, so all lower the Word IR the same way: every
+    /// enable and every constant synchronous control stays on its flop (the pass `legalize_dff`
+    /// moves into the data those that no usable flop carries).
     #[must_use]
-    pub fn for_flow(datapath: DatapathKnobs, gating: bool, lib: &MatchLib) -> Self {
+    pub fn for_flow(datapath: DatapathKnobs) -> Self {
         LowerOpts {
             datapath,
-            carriers: gating.then(|| crate::map::seq::carriers_for_gating(lib)),
             arith_regions: None,
             region_offset: 0,
             arrays: false,
@@ -171,19 +167,13 @@ impl LowerOpts {
     /// design, from `arith_base`, and `scans` is `synth.word.lower_scans`. The stage and the
     /// pass test of `datapath` build their options here.
     #[must_use]
-    pub fn in_flow(
-        datapath: DatapathKnobs,
-        gating: bool,
-        lib: &MatchLib,
-        arith_base: u32,
-        scans: bool,
-    ) -> Self {
+    pub fn in_flow(datapath: DatapathKnobs, arith_base: u32, scans: bool) -> Self {
         let arrays = datapath.array_marks;
         LowerOpts {
             arith_regions: Some(arith_base),
             arrays,
             scans,
-            ..LowerOpts::for_flow(datapath, gating, lib)
+            ..LowerOpts::for_flow(datapath)
         }
     }
 
@@ -193,15 +183,10 @@ impl LowerOpts {
     /// (`prove::prove_tree`, with the budgets `proof`); a tree that is not proved is lowered as
     /// chained adders.
     #[must_use]
-    pub fn for_golden(
-        datapath: DatapathKnobs,
-        gating: bool,
-        lib: &MatchLib,
-        proof: prove::TreeProof,
-    ) -> Self {
+    pub fn for_golden(datapath: DatapathKnobs, proof: prove::TreeProof) -> Self {
         LowerOpts {
             tree_proof: Some(proof),
-            ..LowerOpts::for_flow(datapath, gating, lib)
+            ..LowerOpts::for_flow(datapath)
         }
     }
 }
@@ -319,8 +304,6 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) word: &'a WordIr,
     pub(crate) libs: &'a LibSet,
     pub(crate) lib: &'a MatchLib,
-    /// The controls that the usable flops of `lib` can carry.
-    pub(crate) carriers: crate::ff_extract::Carriers,
     pub(crate) bit: BitIr,
     /// The gates of the module being lowered by (is XOR, fanin, fanin, region): the gate
     /// helpers reuse a gate that exists. Only looked up, never iterated, so it cannot reach an
@@ -440,9 +423,6 @@ pub fn lower_live(
     let mut l = {
         let _s = tracing::info_span!("lower_setup").entered();
         let mut l = Lowerer::new(word, libs, lib);
-        if let Some(c) = &opts.carriers {
-            l.carriers = c.clone();
-        }
         l.bit.set_probes(opts.probes.clone());
         l.arith_base = opts.arith_regions;
         l.region_offset = opts.region_offset;
@@ -515,7 +495,6 @@ impl<'a> Lowerer<'a> {
             word,
             libs,
             lib,
-            carriers: crate::map::seq::carriers(lib),
             bit: BitIr::new(),
             strash: sc_bit::hash::HashTable::new(),
             levels: HashMap::new(),

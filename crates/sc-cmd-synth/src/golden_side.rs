@@ -13,8 +13,8 @@ use sc_synth::TreeCounts;
 use sc_synth::codes::{SYN0110, SYN1116};
 use sc_synth::lower::prove::TreeProof;
 use sc_synth::{
-    ClockGateKnobs, DatapathKnobs, DontUse, GoldBase, GoldMode, HierKnobs, HoldInputs, LowerOpts,
-    MatchLib, golden_bit,
+    DatapathKnobs, DontUse, GoldBase, GoldMode, HierKnobs, HoldInputs, LowerOpts, MatchLib,
+    golden_bit,
 };
 use sc_word::{WORD_GOLDEN, WordIr};
 
@@ -53,12 +53,11 @@ pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<GoldenSi
         _ => GoldMode::Shared,
     };
     // The lowering of the stage `lower`, so the hold facts and the relations are asked of the same circuit.
-    let gating = ClockGateKnobs::from_values(&ctx.env.knobs)?.enable;
     let proof = TreeProof::from_knobs(
         &SatKnobs::from_values(&ctx.env.knobs)?,
         &CheckKnobs::from_values(&ctx.env.knobs)?,
     );
-    let mut lower = LowerOpts::for_golden(datapath, gating, &lib, proof);
+    let mut lower = LowerOpts::for_golden(datapath, proof);
     crate::check::csa_opts(design, &mut lower);
     let g = golden_bit(
         golden,

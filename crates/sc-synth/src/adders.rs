@@ -51,6 +51,31 @@ impl<'a> BitSink<'a> {
     }
 }
 
+impl<'a> BitSink<'a> {
+    /// A sink on module `m` that goes on with `table`, which an earlier sink on the same module
+    /// gave back ([`BitSink::into_table`]): the gates it made are found again.
+    pub fn with_table(
+        ir: &'a mut BitIr,
+        m: BModuleId,
+        dp: Option<DpRegionId>,
+        table: HashTable,
+    ) -> BitSink<'a> {
+        BitSink {
+            ir,
+            m,
+            dp,
+            table,
+            made: Vec::new(),
+        }
+    }
+
+    /// The table of the gates the sink knows.
+    #[must_use]
+    pub fn into_table(self) -> HashTable {
+        self.table
+    }
+}
+
 impl GateSink for BitSink<'_> {
     type Error = Diagnostic;
 

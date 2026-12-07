@@ -46,9 +46,9 @@
 //! After the controls, [`holds`] removes a hold that the data of a register already makes
 //! (a hold multiplexer on top of the data, or the enable), proved exactly per register.
 //!
-//! [`Carriers`] says which controls the usable flops of a library can carry; the lowering keeps
-//! those as controls of the Bit IR flop and puts the others back into the data, where the logic
-//! optimisation sees them.
+//! [`Carriers`] says which controls the usable flops of a library can carry; the pass
+//! `legalize_dff` keeps those as controls of the Bit IR flop and puts the others into the data,
+//! where the logic optimisation sees them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -151,6 +151,25 @@ impl Carriers {
     pub fn with_clock_gate(mut self) -> Carriers {
         self.gate = true;
         self
+    }
+
+    /// These carriers without the clock gate: the enable is carried by the flops only.
+    #[must_use]
+    pub fn without_clock_gate(mut self) -> Carriers {
+        self.gate = false;
+        self
+    }
+
+    /// A clock gate carries the enable of a flop with the asynchronous controls `clear` and
+    /// `preset`, and no usable flop does.
+    #[must_use]
+    pub fn enable_by_gate_only(&self, clear: bool, preset: bool) -> bool {
+        self.gate
+            && !self.all
+            && !self
+                .flops
+                .iter()
+                .any(|f| f.enable && (!clear || f.clear) && (!preset || f.preset))
     }
 
     /// A flop with an enable pin and the asynchronous controls `clear` and `preset` exists.

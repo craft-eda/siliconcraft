@@ -310,7 +310,7 @@ fn enables(ir: &BitIr, base: &str) -> Vec<bool> {
 }
 
 #[test]
-fn the_lowering_keeps_the_enable_with_gating_on() {
+fn the_legalization_keeps_the_enable_with_gating_on() {
     let reg = registry();
     let r = rig();
     let flow = |on: bool| {
@@ -318,7 +318,7 @@ fn the_lowering_keeps_the_enable_with_gating_on() {
             &reg,
             &r,
             "ff_async_reset",
-            &["lower"],
+            &["lower", "dce"],
             &[("synth.clock_gating.enable", KnobValue::Bool(on))],
             None,
         );
@@ -352,7 +352,10 @@ fn an_ungated_register_keeps_its_enable_as_a_mux_in_front_of_d() {
         None,
     );
     stage(&reg, &mut c, "lower", json!({})).unwrap();
-    // The lowering names the enables that it keeps on flops for the gating.
+    // The lowering keeps every enable and names none.
+    assert_eq!(codes(&emitted(&mut c), "SYN0130").len(), 0);
+    stage(&reg, &mut c, "dce", json!({})).unwrap();
+    // The stage `dce` names the enables that it keeps on flops for the gating.
     let kept = codes(&emitted(&mut c), "SYN0130");
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert!(

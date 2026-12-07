@@ -57,6 +57,7 @@ pub use passes::runner_codes;
 pub mod canonicalize;
 pub mod dce;
 pub mod gvn;
+pub mod legalize_dff;
 pub mod prefix;
 pub mod prefix_enum;
 pub mod prefix_min;
@@ -90,7 +91,7 @@ pub use check::{
 };
 pub use clock_gating::{
     ClassCount, ClockGateOpts, ClockGateRefinement, ClockGating, EqualOpen, GateClass, GateEn,
-    GateOp, GateRecord, GateReport, RelKind, Relation, Why, enables_kept_for_gating,
+    GateOp, GateRecord, GateReport, RelKind, Relation, Why,
 };
 pub use codes::CODES;
 pub use csa_merge::{CsaCfg, CsaEvidence, CsaFault, CsaMerge, CsaRefinement, csa_merge};
@@ -113,6 +114,7 @@ pub use knobs::{
     ExpandShiftxKnobs, HierKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs,
     WireTrialKnobs, WordPassKnobs, dev_knob_defs, self_check_on,
 };
+pub use legalize_dff::{DffFault, DffReport, LegalizeDff, LegalizeRefinement, carriers_of};
 #[cfg(feature = "testing")]
 pub use logic_opt::command::run_script_serial;
 pub use logic_opt::command::{
@@ -157,7 +159,7 @@ pub use scan_pass::{Scan, ScanPorts, ScanSelect};
 pub use scorr::base::GoldBase;
 pub use scorr::check::{Copies, Occurrences, Placement, add_copies, occurrences_of};
 pub use scorr::{ModuleSweep, Scorr, SeqRefinement};
-pub use seq_constprop::{Facts, HoldInputs, ProofSet, SeqConstprop};
+pub use seq_constprop::{Facts, HoldInputs, ProofSet, SeqConstprop, set_candidates_apart};
 pub use specialise::{
     EqPremise, Equated, Forced, ModuleConstants, Premise, Propagated, check_propagation,
     propagate_port_constants, propagate_port_constants_in, tops_in,

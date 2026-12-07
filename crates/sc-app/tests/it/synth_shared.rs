@@ -1084,8 +1084,6 @@ fn the_golden_side_keeps_every_member_unspecialised() {
     let golden = design.ext::<WordIr>(&sc_word::WORD_GOLDEN).unwrap();
     let opts = LowerOpts::for_golden(
         DatapathKnobs::default(),
-        false,
-        &lib,
         sc_synth::lower::prove::TreeProof::default(),
     );
     let g = sc_synth::golden_bit(

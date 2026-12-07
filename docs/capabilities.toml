@@ -599,6 +599,15 @@ issues = [99]
 note = "Registers keep enable and synchronous set or reset into the mapper, which builds each with the control on a pin or as logic, by area and delay; latch-based clock gates become library clock-gate cells."
 
 [[capability]]
+guide = "synthesis/mapping#registers"
+name = "Register controls legalized to the library flops"
+need = "Keep the enable and the synchronous reset or set of a register on its flop only where a usable flop of the library carries it, and put the others into the data before the logic optimisation"
+reference = "Yosys dfflegalize"
+status = "done"
+issues = [1760]
+note = "The lowering keeps every enable and every synchronous control to a constant on the flop; the pass `legalize_dff` of stage `dce` folds the ones that no usable flop carries into the data, exactly and in parallel, and keeps every enable when clock gating is on."
+
+[[capability]]
 guide = "synthesis/mapping#multi-output-cells"
 name = "Multi-output cell matching (adders, compressors)"
 need = "Use full and half adder cells; map onto multi-output cells such as half and full adders"

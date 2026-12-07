@@ -32,7 +32,7 @@ use crate::codes::{
 };
 use crate::dce::BitSubject;
 pub use apply::HoldRefinement;
-pub use check::{Held, HoldCheck};
+pub use check::{Held, HoldCheck, set_candidates_apart};
 pub use facts::{ClockFact, Fact, Facts, HoldInputs, ResetFact};
 pub use fixpoint::{ModState, ModuleHold, Stats, Val};
 pub use prove::{Hyp, ProofSet};
@@ -192,6 +192,7 @@ impl SeqConstprop {
         &[sc_api::fact::Fact::Netlist],
     )
     .with_gate("synth.seq_constprop")
+    .with_after(&["legalize_dff"])
     .with_check(CheckKind::Claims {
         in_pass: InPassRule::DropUndecided,
         conflicts: "sat.inproc_conflicts",

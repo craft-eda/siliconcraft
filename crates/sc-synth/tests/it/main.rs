@@ -39,6 +39,7 @@ mod import;
 mod insert_ties;
 mod keep;
 mod keep_mark;
+mod legalize_dff;
 mod logic_command;
 mod logic_command_time;
 mod logic_opt;

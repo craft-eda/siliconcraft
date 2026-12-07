@@ -324,7 +324,7 @@ fn pattern_area(
     datapath: &DatapathKnobs,
 ) -> Result<f64, Diagnostic> {
     let word = pattern_module(kind, width)?;
-    let opts = LowerOpts::for_flow(datapath.clone(), false, lib);
+    let opts = LowerOpts::for_flow(datapath.clone());
     let lowered = lower(&word, libs, lib, &opts).map_err(|d| {
         Diagnostic::new(
             SCAN_AREA_FAILED,

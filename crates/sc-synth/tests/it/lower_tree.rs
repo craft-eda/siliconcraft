@@ -727,12 +727,7 @@ fn the_golden_side_of_the_check_lowers_proved_plain_sums_as_trees() {
             ir,
             &design,
             (sky130(), match_lib()),
-            &LowerOpts::for_golden(
-                sc_synth::DatapathKnobs::default(),
-                false,
-                match_lib(),
-                TreeProof::default(),
-            ),
+            &LowerOpts::for_golden(sc_synth::DatapathKnobs::default(), TreeProof::default()),
             (sc_synth::GoldMode::Held, sc_synth::golden_word::Undef::Fill),
             &Job::default(),
             None,
@@ -1092,12 +1087,7 @@ mod prove {
             ir,
             &design,
             (sky130(), match_lib()),
-            &LowerOpts::for_golden(
-                sc_synth::DatapathKnobs::default(),
-                false,
-                match_lib(),
-                proof,
-            ),
+            &LowerOpts::for_golden(sc_synth::DatapathKnobs::default(), proof),
             (sc_synth::GoldMode::Held, sc_synth::golden_word::Undef::Fill),
             &Job::default(),
             None,
@@ -1601,12 +1591,8 @@ mod golden_csa {
 
     fn golden_with(ir: &WordIr, fault: Option<CsaFault>) -> sc_synth::GoldenBit {
         let design = Db::new().snapshot().design;
-        let mut opts = LowerOpts::for_golden(
-            sc_synth::DatapathKnobs::default(),
-            false,
-            match_lib(),
-            TreeProof::default(),
-        );
+        let mut opts =
+            LowerOpts::for_golden(sc_synth::DatapathKnobs::default(), TreeProof::default());
         opts.csa_fault = fault;
         sc_synth::golden_bit(
             ir,
@@ -1900,12 +1886,8 @@ fn the_golden_side_merges_nothing_when_the_flow_does_not() {
     let (ir, ..) = build_ir(&[8, 8, 8, 8], &|ir, m, i| nary(ir, m, OpKind::Add, i));
     let design = Db::new().snapshot().design;
     let run = |on: bool| {
-        let mut opts = LowerOpts::for_golden(
-            sc_synth::DatapathKnobs::default(),
-            false,
-            match_lib(),
-            TreeProof::default(),
-        );
+        let mut opts =
+            LowerOpts::for_golden(sc_synth::DatapathKnobs::default(), TreeProof::default());
         opts.csa_trees = on;
         sc_synth::golden_bit(
             &ir,
@@ -2130,12 +2112,8 @@ mod golden_exact {
     fn the_golden_side_counts_the_joined_roots() {
         let design = Db::new().snapshot().design;
         let run = |ir: &WordIr, fault: Option<CsaFault>| {
-            let mut opts = LowerOpts::for_golden(
-                sc_synth::DatapathKnobs::default(),
-                false,
-                match_lib(),
-                TreeProof::default(),
-            );
+            let mut opts =
+                LowerOpts::for_golden(sc_synth::DatapathKnobs::default(), TreeProof::default());
             opts.csa_fault = fault;
             sc_synth::golden_bit(
                 ir,

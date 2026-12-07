@@ -74,8 +74,8 @@ use record::apply_ops;
 pub use record::{GateEn, GateOp, GateRecord, RelKind, Relation, Why};
 
 use crate::codes::{
-    SYN0130, SYN1201, SYN1202, SYN1203, SYN1204, SYN1205, SYN1206, SYN1207, SYN1208, SYN1209,
-    SYN1210, SYN1217,
+    SYN1201, SYN1202, SYN1203, SYN1204, SYN1205, SYN1206, SYN1207, SYN1208, SYN1209, SYN1210,
+    SYN1217,
 };
 use crate::dce::BitSubject;
 use crate::map::gates::take_clock_gates_with;
@@ -848,66 +848,5 @@ fn chunk_ranges(n: usize) -> Vec<(usize, usize)> {
     (0..n)
         .step_by(CHUNK)
         .map(|lo| (lo, (lo + CHUNK).min(n)))
-        .collect()
-}
-
-/// The first names a note of [`enables_kept_for_gating`] gives.
-const NAMES: usize = 5;
-
-/// One `SYN0130` note per module (module order) for the flop bits whose enable the lowering
-/// keeps on the flop only because a clock gate can carry it: no usable flop of `lib` has an
-/// enable pin together with the asynchronous controls of the flop. The map builds such an
-/// enable as logic in front of the data pin, after the logic optimisation. The count does not
-/// include the enable that stays with a synchronous reset that wins over it.
-///
-/// Cost: one pass over the element rows.
-#[must_use]
-pub fn enables_kept_for_gating(ir: &sc_bit::BitIr, lib: &MatchLib) -> Vec<Diagnostic> {
-    let plain = crate::map::seq::carriers(lib);
-    let mut by_module: BTreeMap<u32, (u64, Vec<String>)> = BTreeMap::new();
-    for i in 0..ir.seq_count() {
-        let seq = SeqId::new(i);
-        let Some((m, n)) = ir.seq_live(seq) else {
-            continue;
-        };
-        if ir.node_kind(n) != NodeKind::Dff {
-            continue;
-        }
-        let info = ir.seq_info(seq);
-        if info.en.is_none() {
-            continue;
-        }
-        let (clear, preset) = match info.async_ctrl {
-            Some((_, sc_bit::SetReset::Reset)) => (true, false),
-            Some((_, sc_bit::SetReset::Set)) => (false, true),
-            None => (false, false),
-        };
-        if plain.enable(clear, preset) {
-            continue;
-        }
-        let e = by_module.entry(m.raw()).or_default();
-        e.0 += 1;
-        if e.1.len() < NAMES {
-            e.1.push(ir.str(ir.seq_name(seq)).to_owned());
-        }
-    }
-    by_module
-        .into_iter()
-        .map(|(m, (bits, first))| {
-            let module = ir.module_name(BModuleId::new(m)).to_owned();
-            let names = first.join(", ");
-            let names = if bits > first.len() as u64 {
-                format!("{names}, ...")
-            } else {
-                names
-            };
-            Diagnostic::new(
-                SYN0130,
-                format!(
-                    "module {module}: {bits} register bits keep their enable on the flop for clock gating, and no library flop carries it, so the mapping builds it as logic in front of the data pin ({names})"
-                ),
-            )
-            .with_payload(serde_json::json!({"module": module, "bits": bits, "first": first}))
-        })
         .collect()
 }

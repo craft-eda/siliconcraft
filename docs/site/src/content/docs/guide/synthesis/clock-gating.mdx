@@ -36,11 +36,11 @@ stage then changes nothing, and the lowering is as it is without the pass:
 The help of the command has a complete flow.
 
 With the knob on (the default) and a usable clock-gate cell in the library,
-the lowering keeps the enable of every register on its flop. A register
+the `dce` stage keeps the enable of every register on its flop. A register
 that no gate takes still gets its enable from the mapper. Where no library
 flop carries the enable (a register with an asynchronous reset and an
 enable in sky130), the mapper builds it as a multiplexer in front of the
-data pin, after the logic optimization. The lowering names these registers
+data pin, after the logic optimization. The `dce` stage names these registers
 in a note. They cost a little area and delay, so a width that gates few
 registers can lose.
 

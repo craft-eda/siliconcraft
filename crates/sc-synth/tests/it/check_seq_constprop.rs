@@ -395,3 +395,110 @@ fn the_result_does_not_depend_on_the_thread_count() {
     let first = sc_kernel::pool(1).unwrap().install(run);
     assert_eq!(sc_kernel::pool(8).unwrap().install(run), first);
 }
+
+/// `top(clk, rst, e, a) -> o`: `h` (async reset 0 by `rst`) loads `!e` when `e`, so it never
+/// leaves 0, but only the correlation of the enable and the data shows it.
+fn enable_complement_ir() -> WordIr {
+    let mut ir = WordIr::new();
+    let top = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, top, "clk");
+    let rst = input(&mut ir, top, "rst");
+    let e = input(&mut ir, top, "e");
+    let a = input(&mut ir, top, "a");
+    let zero = konst(&mut ir, top, 0);
+    let one = konst(&mut ir, top, 1);
+    let reset = || {
+        Some(Reset {
+            kind: ResetKind::Async,
+            signal: rst,
+            value: zero,
+        })
+    };
+    let r = reset();
+    let op = ir
+        .add_op(
+            top,
+            OpSpec::Reg {
+                name: "h",
+                clk,
+                d: a,
+                en: Some(e),
+                reset: r,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let h = value(&ir, op);
+    let ne = gate(&mut ir, top, OpKind::Xor, e, one);
+    let r = reset();
+    ir.set_reg_controls(op, ne, Some(e), r).unwrap();
+    let d = gate(&mut ir, top, OpKind::Xor, a, h);
+    let qr = reset();
+    let q = ir
+        .add_op(
+            top,
+            OpSpec::Reg {
+                name: "q",
+                clk,
+                d,
+                en: None,
+                reset: qr,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let q = value(&ir, q);
+    ir.add_op(
+        top,
+        OpSpec::Output {
+            name: "o",
+            value: q,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    ir
+}
+
+/// The netlist side as the flow makes it: the stage `lower`, `legalize_dff` for a library that
+/// has no flop with an enable and an asynchronous reset, the hold constants and the map.
+fn mapped_legalized(ir: &WordIr) -> Db {
+    let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
+    propagate_port_constants(&mut l.bit, &[], &[]).unwrap();
+    let bit = crate::legalize_dff::legalized(l.bit, sc_synth::carriers(match_lib()));
+    let mut s = BitSubject {
+        ir: bit,
+        regions: DpRegionTable::default(),
+        libs: None,
+        tops: vec![],
+        kept: vec![],
+    };
+    let mut env = sc_kernel::Env::default();
+    for d in sc_synth::dev_knob_defs() {
+        env.knobs.insert(d.name, d.default);
+    }
+    env.step = "hold".into();
+    let (mut pass, refinement) = SeqConstprop::proving(inputs(), opts(200_000));
+    run_pass(&mut env, &mut pass, &mut s, &refinement).unwrap_or_else(|d| panic!("{d:#?}"));
+    run_pass(&mut env, &mut Dce::default(), &mut s, &BitRefinement)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    map_bit(&s.ir)
+}
+
+/// The golden side keeps the enable on the flop; the netlist side folded it into the data and
+/// found the register constant. The candidates of the golden side are read from one next state
+/// function, so it finds it too. Mutation: the candidates read apart (`set_candidates_apart`).
+#[test]
+fn a_register_whose_data_is_the_complement_of_its_enable_is_a_candidate_on_the_golden_side() {
+    let ir = enable_complement_ir();
+    let db = mapped_legalized(&ir);
+    let c = check(&ir, &db, Some(&inputs()), &[]).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(c.held, 1);
+    sc_synth::set_candidates_apart(true);
+    let errs = check(&ir, &db, Some(&inputs()), &[]).unwrap_err();
+    sc_synth::set_candidates_apart(false);
+    assert_eq!(codes(&errs), ["SYN0530"], "{errs:?}");
+}

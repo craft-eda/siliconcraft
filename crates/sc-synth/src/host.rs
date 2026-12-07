@@ -26,7 +26,8 @@
 //! - Options. The options of a pass are the knobs of the pipeline text: `canonicalize` takes
 //!   one boolean for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`,
 //!   `add_eq_shared`, `add_ult`, and `undef`, which is on by default and off turns the rule `undef_arm` off; the rules `const_fold` to `or_eq_ult` have none) and `narrow`
-//!   takes `facts`; `lower` takes `controls` (every register control stays on its flop, whatever the library);
+//!   takes `facts`; `lower` takes none (every register control stays on its flop, whatever the library; `legalize_dff` chooses);
+//!   `legalize_dff` takes `carriers` (which controls a usable flop carries) and `gating`;
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts` and
 //!   `max_candidates` (the knobs `synth.clock_gating.*`); `logic_opt` takes the knobs `logic_opt.*` as options (the native engine, no worker) and `dont_use`. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
@@ -58,9 +59,10 @@ use crate::codes::{
     SYN1510,
 };
 use crate::dce::{BitRefinement, BitSubject, Dce, DceFault};
-use crate::ff_extract::{ControlFault, FfExtract};
+use crate::ff_extract::{Carriers, ControlFault, FfExtract, FlopKind};
 use crate::insert_ties::{InsertTies, TieFault, TieKnobs};
 use crate::knobs::{ClockGateKnobs, DatapathKnobs, DftKnobs, LogicOptKnobs};
+use crate::legalize_dff::{DffFault, LegalizeDff, LegalizeRefinement, carriers_of};
 use crate::logic_opt::LogicOpt;
 use crate::logic_opt::command::{LogicCommand, ScriptCommand, StepFault};
 use crate::lower::LowerOpts;
@@ -118,6 +120,8 @@ pub enum Mutation {
     RetypeArrayReg(RetypeFault),
     /// A fault of `memory_map`.
     MemoryMap(MemoryMapFault),
+    /// A fault of `legalize_dff`.
+    LegalizeDff(DffFault),
 }
 
 /// The names of the faults of `canonicalize`, as the `MUTATE:` line of a case writes them after
@@ -214,6 +218,7 @@ impl Mutation {
             "sroa" => SroaFault::parse(rest).map(Mutation::Sroa),
             "retype_array_reg" => RetypeFault::parse(rest).map(Mutation::RetypeArrayReg),
             "memory_map" => MemoryMapFault::parse(rest).map(Mutation::MemoryMap),
+            "legalize_dff" => DffFault::parse(rest).map(Mutation::LegalizeDff),
             "insert_ties" => match rest {
                 "wrong_value" => Some(Mutation::Ties(TieFault::WrongValue)),
                 "skip_load" => Some(Mutation::Ties(TieFault::SkipLoad)),
@@ -225,7 +230,7 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `csa_merge.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held`, `ff_extract.onehot_join_cond`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits`, `lower.freeze_keeps_open_bits`, `lower.macc_sign_dropped`, `lower.macc_baugh_wooley_sign_positive`, `lower.macc_sub_pow_noop`, `lower.macc_shift_ignored`, `lower.macc_constant_dropped` or `lower.macc_csd_sign_flipped`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `csa_merge.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `legalize_dff.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held`, `ff_extract.onehot_join_cond`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits`, `lower.freeze_keeps_open_bits`, `lower.macc_sign_dropped`, `lower.macc_baugh_wooley_sign_positive`, `lower.macc_sub_pow_noop`, `lower.macc_shift_ignored`, `lower.macc_constant_dropped` or `lower.macc_csd_sign_flipped`"
                 ),
             )
         })
@@ -281,6 +286,7 @@ impl Mutation {
             Mutation::Sroa(f) => format!("sroa.{}", f.name()),
             Mutation::RetypeArrayReg(f) => format!("retype_array_reg.{}", f.name()),
             Mutation::MemoryMap(f) => format!("memory_map.{}", f.name()),
+            Mutation::LegalizeDff(f) => format!("legalize_dff.{}", f.name()),
         }
     }
 
@@ -311,6 +317,7 @@ impl Mutation {
                 .map(|f| Mutation::RetypeArrayReg(*f)),
         );
         v.extend(MemoryMapFault::ALL.iter().map(|f| Mutation::MemoryMap(*f)));
+        v.extend(DffFault::ALL.iter().map(|f| Mutation::LegalizeDff(*f)));
         v.push(Mutation::Dce(DceFault::ReadRegister));
         v.push(Mutation::Dce(DceFault::IgnoreKeep));
         v.push(Mutation::Ties(TieFault::WrongValue));
@@ -547,9 +554,8 @@ enum WordPass {
     ExpandArrayGet(ExpandArrayGet),
     ExpandShiftx(ExpandShiftx),
     CsaMerge(CsaMerge),
-    /// The pass that hands the Bit IR over; it ends its segment. The flag is the option
-    /// `controls`.
-    Lower(bool, CastFault),
+    /// The pass that hands the Bit IR over; it ends its segment.
+    Lower(CastFault),
 }
 
 /// The passes that run on a Word IR text.
@@ -758,24 +764,12 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
         n if n == ExpandShiftx::META.name => extract_pass(spec, mutation),
         n if n == CsaMerge::META.name => csa_pass(spec, mutation),
         n if n == Lower::META.name => {
-            let mut controls = false;
-            for (k, v) in &spec.options {
-                if k != "controls" {
-                    return Err(err(
-                        SYN1504,
-                        format!(
-                            "column {}: `lower` has no option `{k}`; the option is controls",
-                            spec.column
-                        ),
-                    ));
-                }
-                controls = bool_option(spec, k, v)?;
-            }
+            no_options(spec)?;
             let fault = match mutation {
                 Some(Mutation::Lower(f)) => f,
                 _ => CastFault::None,
             };
-            Ok(WordPass::Lower(controls, fault))
+            Ok(WordPass::Lower(fault))
         }
         _ => Err(unknown_pass(spec, WORD_PASSES)),
     }
@@ -818,7 +812,6 @@ fn lower_word(
     subject: &WordSubject,
     env: &mut Env,
     libs: Option<&Arc<LibSet>>,
-    controls: bool,
     fault: CastFault,
 ) -> Result<BitSubject, Diagnostic> {
     let Some(libs) = libs else {
@@ -831,21 +824,9 @@ fn lower_word(
         DontUse::from_knobs(&env.knobs).map_err(|d| fail_in(env, d, "reading synth.dont_use"))?;
     let lib = MatchLib::new(libs, &dont_use)
         .map_err(|d| fail_in(env, d, "reading the usable library"))?;
-    let mut opts = LowerOpts::for_flow(DatapathKnobs::from_values(&env.knobs)?, false, &lib);
+    let mut opts = LowerOpts::for_flow(DatapathKnobs::from_values(&env.knobs)?);
     opts.cast_fault = fault;
-    if controls {
-        // Every register control stays on its flop, whatever the library: the lowering of the
-        // controls itself.
-        opts.carriers = Some(crate::Carriers::all());
-    }
-    let mut pass = Lower::new(
-        libs,
-        &lib,
-        &subject.regions,
-        subject.regions.len(),
-        false,
-        opts,
-    );
+    let mut pass = Lower::new(libs, &lib, &subject.regions, subject.regions.len(), opts);
     let refinement = LowerRefinement::default();
     let made = run_transition(env, &mut pass, subject, &refinement);
     for d in refinement.take_rest() {
@@ -908,7 +889,7 @@ fn word_segment(
                 ran?
             }
             WordPass::CsaMerge(p) => run_pass(env, p, subject, &CsaRefinement)?,
-            WordPass::Lower(controls, fault) => {
+            WordPass::Lower(fault) => {
                 if i + 1 != n {
                     return Err(err(
                         SYN1508,
@@ -918,7 +899,7 @@ fn word_segment(
                         ),
                     ));
                 }
-                return lower_word(subject, env, libs, *controls, *fault).map(Some);
+                return lower_word(subject, env, libs, *fault).map(Some);
             }
         };
     }
@@ -981,6 +962,7 @@ pub fn run_word(
 /// The passes that run on a Bit IR text.
 pub const BIT_PASSES: &[PassMeta] = &[
     Dce::META,
+    LegalizeDff::META,
     ClockGating::META,
     LogicOpt::META,
     Strash::META,
@@ -1082,6 +1064,98 @@ fn clock_gating_run(
     let refinement = ClockGateRefinement::new(opts.reproof);
     let mut pass = ClockGating::new(&lib, opts);
     run_pass(env, &mut pass, subject, &refinement).map(|_| ())
+}
+
+/// The usable flops that the option `flops` of `legalize_dff` lists: each entry is one flop,
+/// its controls joined by `+` (`enable`, `sync_reset`, `sync_set`, `clear`, `preset`; `plain` for
+/// a flop with none).
+fn flop_kinds(spec: &PassSpec, entries: &[String]) -> Result<Vec<FlopKind>, Diagnostic> {
+    let mut out = Vec::new();
+    for e in entries {
+        let mut kind = FlopKind::default();
+        for t in e.split('+') {
+            match t {
+                "plain" => {}
+                "enable" => kind.enable = true,
+                "sync_reset" => kind.sync_reset = true,
+                "sync_set" => kind.sync_set = true,
+                "clear" => kind.clear = true,
+                "preset" => kind.preset = true,
+                _ => {
+                    return Err(err(
+                        SYN1504,
+                        format!(
+                            "column {}: `{t}` is no control of a flop in option `flops` of `legalize_dff`; the controls are plain, enable, sync_reset, sync_set, clear and preset, joined by +",
+                            spec.column
+                        ),
+                    ));
+                }
+            }
+        }
+        out.push(kind);
+    }
+    Ok(out)
+}
+
+/// Runs the pass `legalize_dff` of `spec` on `subject`. The usable flops are those of the
+/// library set `libs` under `synth.dont_use`, or the list of the option `flops`; the option
+/// `gating` (`synth.clock_gating.enable`) keeps every enable on its flop.
+fn legalize_dff_pass(
+    subject: &mut BitSubject,
+    spec: &PassSpec,
+    mutation: Option<Mutation>,
+    env: &mut Env,
+    libs: Option<&Arc<LibSet>>,
+) -> Result<(), Diagnostic> {
+    let (mut flops, mut gating) = (None, false);
+    for (k, v) in &spec.options {
+        match (k.as_str(), v) {
+            ("flops", KnobValue::List(l)) => flops = Some(flop_kinds(spec, l)?),
+            ("gating", _) => gating = bool_option(spec, k, v)?,
+            ("flops", other) => {
+                return Err(err(
+                    SYN1504,
+                    format!(
+                        "column {}: option `flops` of `legalize_dff` is a list of strings, not {other:?}",
+                        spec.column
+                    ),
+                ));
+            }
+            _ => {
+                return Err(err(
+                    SYN1504,
+                    format!(
+                        "column {}: `legalize_dff` has no option `{k}`; the options are flops and gating",
+                        spec.column
+                    ),
+                ));
+            }
+        }
+    }
+    let carriers = match (flops, libs) {
+        (Some(f), _) => {
+            let c = Carriers::new(f);
+            if gating { c.with_clock_gate() } else { c }
+        }
+        (None, Some(libs)) => {
+            let dont_use = DontUse::from_knobs(&env.knobs)
+                .map_err(|d| fail_in(env, d, "reading synth.dont_use"))?;
+            let lib = MatchLib::new(libs, &dont_use)
+                .map_err(|d| fail_in(env, d, "reading the usable library"))?;
+            carriers_of(&lib, gating)
+        }
+        (None, None) => {
+            return Err(err(
+                SYN0110,
+                "the design holds no library set: run `lib.load` first".to_owned(),
+            ));
+        }
+    };
+    let mut pass = LegalizeDff::new(carriers.clone());
+    if let Some(Mutation::LegalizeDff(f)) = mutation {
+        pass.fault = Some(f);
+    }
+    run_pass(env, &mut pass, subject, &LegalizeRefinement::new(carriers)).map(|_| ())
 }
 
 /// Runs the pass `logic_opt` of `spec` on `subject`: its options are the knobs `logic_opt.*` (the
@@ -1208,6 +1282,7 @@ fn bit_segment(
         if s.name == Dce::META.name {
             no_options(s)?;
         } else if s.name != ClockGating::META.name
+            && s.name != LegalizeDff::META.name
             && s.name != LogicOpt::META.name
             && s.name != Strash::META.name
             && s.name != LogicCommand::META.name
@@ -1218,6 +1293,8 @@ fn bit_segment(
     for s in specs {
         if s.name == ClockGating::META.name {
             clock_gating_pass(subject, s, env, libs)?;
+        } else if s.name == LegalizeDff::META.name {
+            legalize_dff_pass(subject, s, mutation, env, libs)?;
         } else if s.name == LogicOpt::META.name {
             logic_opt_pass(subject, s, env)?;
         } else if s.name == LogicCommand::META.name {

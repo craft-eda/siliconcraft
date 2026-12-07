@@ -737,6 +737,21 @@ pub trait GateSink {
     /// # Errors
     /// The sink's.
     fn xor(&mut self, a: Lit, b: Lit) -> Result<Lit, Self::Error>;
+    /// `s ? t : f`, as `(s & t) | (!s & f)`; a constant select or equal arms make no gate.
+    ///
+    /// # Errors
+    /// The sink's.
+    fn mux(&mut self, s: Lit, t: Lit, f: Lit) -> Result<Lit, Self::Error> {
+        if s == Lit::TRUE || t == f {
+            return Ok(t);
+        }
+        if s == Lit::FALSE {
+            return Ok(f);
+        }
+        let on = self.and(s, t)?;
+        let off = self.and(s.not(), f)?;
+        self.or(on, off)
+    }
 }
 
 /// What a position of the prefix adder is made from.

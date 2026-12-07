@@ -53,6 +53,7 @@ use sc_lit::{Case, Failure, Outcome, run_case};
 use sc_synth::host::{
     BitText, IrText, Mutation, WordText, run_netlist, run_techmap, run_text, run_word,
 };
+use sc_synth::legalize_dff::unfolded;
 
 /// The mutation named by a `MUTATE:` line.
 fn mutation(name: Option<&str>) -> Result<Option<Mutation>, Failure> {
@@ -135,7 +136,8 @@ fn bit_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
     let before = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
     let text = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
     let gating = has_pass(&case.run, "clock_gating");
-    let libs = (gating || has_pass(&case.run, "logic_opt")).then(lib_set);
+    let legalize = has_pass(&case.run, "legalize_dff");
+    let libs = (gating || legalize || has_pass(&case.run, "logic_opt")).then(lib_set);
     let IrText::Bit(text) =
         run_text(IrText::Bit(text), &case.run, mutation, libs).map_err(|d| failure(&d))?
     else {
@@ -146,7 +148,16 @@ fn bit_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
         });
     };
     Ok(Outcome {
-        function: bit_same_function(&before.ir, &text.ir, gating),
+        function: if legalize {
+            // The pass moves controls between the pins of a flop and its data: the next state of
+            // each flop is what is compared.
+            unfolded(&before.ir)
+                .and_then(|b| unfolded(&text.ir).map(|a| (b, a)))
+                .map_err(|d| format!("{d:?}"))
+                .and_then(|(b, a)| bit_same_function(&b, &a, gating))
+        } else {
+            bit_same_function(&before.ir, &text.ir, gating)
+        },
         printed: text.print(),
         reference: Ok(()),
     })

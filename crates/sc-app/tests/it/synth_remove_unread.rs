@@ -62,11 +62,13 @@ fn ctx(reg: &Registry, bit: Option<BitIr>) -> Ctx {
     // that `elaborate` makes (`SYN1116`), and has its own tests.
     knobs.insert("synth.scorr".into(), KnobValue::Bool(false));
     c.env.knobs = knobs;
+    // The stage reads the usable flops of the library (`legalize_dff`).
+    let mut t = c.db.begin();
+    t.set_libs(crate::synth_map::sky130().clone()).unwrap();
     if let Some(b) = bit {
-        let mut t = c.db.begin();
         t.set_extension(Arc::new(b)).unwrap();
-        let _ = t.commit("setup");
     }
+    let _ = t.commit("setup");
     c
 }
 
