@@ -107,4 +107,40 @@ mod tests {
         assert!(Arc::ptr_eq(&i.tables(&b), &b));
         assert_eq!(i.distinct().0, 2);
     }
+
+    #[test]
+    fn records_that_differ_only_in_their_waves_do_not_share() {
+        use crate::library::model::{DriverWaves, WaveSource};
+        let w = |t: f64| DriverWaves {
+            slew: vec![10.0],
+            load: vec![1.0],
+            levels: vec![0.5],
+            time: vec![t],
+            current: vec![0.25],
+            reference: vec![0.0],
+            swing: 0.75,
+            source: WaveSource::Ccs,
+        };
+        let with = |wave: Option<DriverWaves>, fall: Option<DriverWaves>| {
+            Arc::new(Nldm {
+                rise_wave: wave,
+                fall_wave: fall,
+                ..Nldm::default()
+            })
+        };
+        let mut i = ArcInterner::new();
+        let a = with(Some(w(1.0)), None);
+        let same = with(Some(w(1.0)), None);
+        assert!(Arc::ptr_eq(&i.tables(&a), &a));
+        assert!(Arc::ptr_eq(&i.tables(&same), &a));
+        // Another time, the wave on the other edge, or no wave at all: each is a record.
+        for other in [
+            with(Some(w(2.0)), None),
+            with(None, Some(w(1.0))),
+            with(None, None),
+        ] {
+            assert!(Arc::ptr_eq(&i.tables(&other), &other));
+        }
+        assert_eq!(i.distinct().0, 4);
+    }
 }

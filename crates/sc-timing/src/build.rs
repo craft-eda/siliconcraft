@@ -103,7 +103,12 @@ fn wave_elements<E>(
     };
     for w in [&tables.rise_wave, &tables.fall_wave].into_iter().flatten() {
         visit("census.wave")?;
-        let axes = w.slew.len() + w.load.len() + w.levels.len() + w.reference.len();
+        let axes = w
+            .slew
+            .len()
+            .saturating_add(w.load.len())
+            .saturating_add(w.levels.len())
+            .saturating_add(w.reference.len());
         add(&mut c.table_axis_elements, axes, "table_axis_elements")?;
         let values = w.time.len().saturating_add(w.current.len());
         add(&mut c.table_value_elements, values, "table_value_elements")?;

@@ -518,4 +518,121 @@ mod tests {
         assert_eq!(a.wave_why[1], Some(WaveAbsent::CcsRail));
         assert_eq!(a.wave[1].as_ref().unwrap().swing, SWING);
     }
+
+    /// The error of packing a library built in memory (no `validate`) with `w` as its rising wave.
+    fn pack_error(w: DriverWaves) -> sc_api::diag::Diagnostic {
+        let t = table(
+            TableVar::InputSlewPs,
+            &[10.0, 100.0],
+            TableVar::LoadFf,
+            &[1.0, 12.0],
+            &[1.0, 2.0, 3.0, 4.0],
+        );
+        let mut n = nldm(t.clone(), t);
+        n.rise_wave = Some(w);
+        let lib = set_unchecked(vec![library(
+            "lib",
+            sc_db::library::DelayKind::Liberty,
+            sc_db::library::Thresholds::default(),
+            vec![master(
+                "INV",
+                a_y(1.0),
+                vec![arc(Sense::Negative, None, n, None)],
+            )],
+        )]);
+        PackedLib::build(&lib).unwrap_err()
+    }
+
+    #[test]
+    fn a_record_the_lookup_cannot_take_is_refused_when_packing() {
+        type Edit = fn(&mut DriverWaves);
+        let cases: [(Edit, &str); 14] = [
+            (
+                |w| w.slew = vec![10.0, 10.0, 100.0],
+                "has an axis or levels that are not strictly increasing",
+            ),
+            (
+                |w| w.load = vec![5.0, 2.0, 1.0, 12.0],
+                "has an axis or levels that are not strictly increasing",
+            ),
+            (
+                |w| w.levels = vec![0.5, 0.1, 0.9],
+                "has an axis or levels that are not strictly increasing",
+            ),
+            (
+                |w| w.slew[1] = f64::NAN,
+                "has an axis point or level that is not finite",
+            ),
+            (
+                |w| w.load[3] = f64::INFINITY,
+                "has an axis point or level that is not finite",
+            ),
+            (
+                |w| w.levels = vec![0.1, 0.5, 1.0],
+                "has a level outside (0, 1)",
+            ),
+            (
+                |w| w.levels = vec![-0.1, 0.5, 0.9],
+                "has a level outside (0, 1)",
+            ),
+            (|w| w.slew.clear(), "has an empty axis"),
+            (|w| w.time.truncate(17), "has a wrong number of values"),
+            (|w| w.reference.push(0.0), "has a wrong number of values"),
+            (
+                |w| w.time[4] = f64::NAN,
+                "has a time, current or reference that is not finite",
+            ),
+            (
+                |w| w.current[2] = f64::NEG_INFINITY,
+                "has a time, current or reference that is not finite",
+            ),
+            (
+                |w| w.reference[0] = f64::NAN,
+                "has a time, current or reference that is not finite",
+            ),
+            (|w| w.swing = 0.0, "has a swing that is not positive"),
+        ];
+        for (edit, want) in cases {
+            let mut w = ecs();
+            edit(&mut w);
+            let e = pack_error(w);
+            assert_eq!(e.code(), &crate::codes::INVARIANT, "{want}");
+            assert_eq!(
+                e.message,
+                format!("cell INV: the driver waveform rise_wave {want}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_one_point_load_axis_holds_only_its_point() {
+        let mut w = ecs();
+        w.load = vec![3.0];
+        w.time = SLEW
+            .iter()
+            .flat_map(|s| LEVELS.iter().map(move |v| ecs_time(*s, 3.0, *v)))
+            .collect();
+        w.current = SLEW
+            .iter()
+            .flat_map(|s| LEVELS.iter().map(move |v| ecs_current(*s, 3.0, *v)))
+            .collect();
+        let p = packed(w);
+        let r = rise_of(&p);
+        // Between two slews at the one load: interpolated in the slew only.
+        let got = p.time_at(&r, 25.0, 3.0, 1).unwrap();
+        assert!((got - ecs_time(25.0, 3.0, 0.5)).abs() < 1e-3);
+        assert_eq!(
+            p.time_at(&r, 40.0, 3.0, 2).unwrap().to_bits(),
+            ecs_time(40.0, 3.0, 0.9).to_bits()
+        );
+        assert_eq!(
+            p.time_at(&r, 40.0, 3.5, 2).unwrap_err(),
+            WaveError::Load {
+                value: 3.5,
+                lo: 3.0,
+                hi: 3.0
+            }
+        );
+        assert!(p.time_at(&r, 40.0, 2.9, 2).is_err());
+    }
 }

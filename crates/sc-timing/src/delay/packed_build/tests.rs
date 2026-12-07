@@ -687,3 +687,43 @@ fn error_term_covers_isolated_message_with_no_other_slack() {
     assert_eq!(errors.peak_bytes, expected.message.len());
     assert!(errors.peak_bytes <= bounds.error_text);
 }
+
+#[test]
+fn the_bounded_build_has_room_for_the_waveforms() {
+    use sc_db::library::{DriverWaves, WaveSource};
+    let t = Table {
+        var_1: Some(TableVar::InputSlewPs),
+        var_2: Some(TableVar::LoadFf),
+        index_1: vec![1.0, 2.0],
+        index_2: vec![1.0, 2.0],
+        values: vec![1.0, 2.0, 3.0, 4.0],
+    };
+    let wave = |t0: f64| DriverWaves {
+        slew: vec![10.0, 20.0],
+        load: vec![1.0, 2.0, 4.0],
+        levels: vec![0.2, 0.5, 0.8],
+        time: (0..18).map(|i| t0 + f64::from(i)).collect(),
+        current: (0..18).map(|i| 1.0 + f64::from(i)).collect(),
+        reference: vec![0.0, 1.0],
+        swing: 0.7,
+        source: WaveSource::Ccs,
+    };
+    let mut n = nldm(t.clone(), t);
+    n.rise_wave = Some(wave(1.0));
+    n.fall_wave = Some(wave(2.0));
+    let libs = unchecked(vec![master(
+        "INV",
+        a_y(1.0),
+        vec![arc(Sense::Negative, None, n, None)],
+    )]);
+    let job = Job::default();
+    let admitted = PackedBuildPlan::inspect(&libs, &job)
+        .unwrap()
+        .materialize(&job, |_| Ok::<_, ()>(()))
+        .unwrap();
+    // The bound counted the waveforms: the build did not run out of room for them.
+    let (packed, _) = admitted.outcome().unwrap();
+    let one = 2 + 3 + 3 + 2 + 18 + 18;
+    assert_eq!(packed.data.len(), 32 + 2 * one);
+    assert!(packed.arcs[0].wave.iter().all(Option::is_some));
+}

@@ -289,6 +289,46 @@ pub(super) type Six = [Option<TableRef>; 6];
 /// What the packer keeps per distinct `Nldm`: its six tables and its two waveforms.
 pub(super) type Packed = (Six, [Option<WaveRef>; 2]);
 
+/// What is wrong with a driver waveform that the lookup cannot take, if anything: the rules of
+/// `Library::validate` (finite numbers, strictly increasing axes and levels inside (0, 1), one
+/// value per slew, load and level, a positive swing).
+fn wave_problem(w: &DriverWaves) -> Option<&'static str> {
+    let axes = [&w.slew, &w.load, &w.levels];
+    if axes.iter().any(|a| a.is_empty()) {
+        return Some("has an empty axis");
+    }
+    if axes.iter().any(|a| a.iter().any(|v| !v.is_finite())) {
+        return Some("has an axis point or level that is not finite");
+    }
+    if axes.iter().any(|a| a.windows(2).any(|p| p[0] >= p[1])) {
+        return Some("has an axis or levels that are not strictly increasing");
+    }
+    if w.levels.iter().any(|v| *v <= 0.0 || *v >= 1.0) {
+        return Some("has a level outside (0, 1)");
+    }
+    let samples = w
+        .slew
+        .len()
+        .checked_mul(w.load.len())
+        .and_then(|n| n.checked_mul(w.levels.len()));
+    if samples != Some(w.time.len())
+        || samples != Some(w.current.len())
+        || w.reference.len() != w.slew.len()
+    {
+        return Some("has a wrong number of values");
+    }
+    if [&w.time, &w.current, &w.reference]
+        .iter()
+        .any(|a| a.iter().any(|v| !v.is_finite()))
+    {
+        return Some("has a time, current or reference that is not finite");
+    }
+    if !(w.swing.is_finite() && w.swing > 0.0) {
+        return Some("has a swing that is not positive");
+    }
+    None
+}
+
 /// The `when` condition of an arc as a key: no space next to an operator (`&`, `|`, `!`, `*`,
 /// `+`, `^`, `'`, parentheses), any other run of spaces one space. A space between two names
 /// can be an AND, so it does not match no space.
@@ -802,8 +842,8 @@ impl PackedLib {
         Ok(out)
     }
 
-    /// Copies one record. The values are checked by `Library::validate`; the shape that the
-    /// lookup indexes by is checked here, because a library built in memory skips `validate`.
+    /// Copies one record after the checks of `wave_problem`: a library built in memory skips
+    /// `Library::validate`, and the lookup needs the shape, the order and finite values.
     fn pack_wave(
         &mut self,
         w: &DriverWaves,
@@ -812,26 +852,10 @@ impl PackedLib {
         job: Option<&Job>,
         allocation: &Allocation,
     ) -> Result<WaveRef, BuildFailure> {
-        let samples = w
-            .slew
-            .len()
-            .checked_mul(w.load.len())
-            .and_then(|n| n.checked_mul(w.levels.len()));
-        let ok = !w.slew.is_empty()
-            && !w.load.is_empty()
-            && !w.levels.is_empty()
-            && samples == Some(w.time.len())
-            && samples == Some(w.current.len())
-            && w.reference.len() == w.slew.len()
-            && w.swing.is_finite()
-            && w.swing > 0.0;
-        if !ok {
+        if let Some(why) = wave_problem(w) {
             return Err(allocation.failure(
                 INVARIANT,
-                format_args!(
-                    "cell {}: the driver waveform {name} has empty axes, a wrong number of values or a swing that is not positive",
-                    m.name
-                ),
+                format_args!("cell {}: the driver waveform {name} {why}", m.name),
             ));
         }
         let limit = allocation.bounds.map_or(0, |b| b.counts.data);

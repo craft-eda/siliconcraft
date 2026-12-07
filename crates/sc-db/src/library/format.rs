@@ -473,6 +473,12 @@ fn check_nldm(n: &Nldm, field: Arguments<'_>) -> Result<(), LibraryError> {
                 "{field}.{name} is a fit and gives no reason"
             )));
         }
+        // A waveform from the library has nothing to explain.
+        if w.as_ref().is_some_and(|w| w.source == WaveSource::Ccs) && why.is_some() {
+            return Err(invalid(format!(
+                "{field}.{name} is from the library and gives a reason"
+            )));
+        }
     }
     Ok(())
 }
@@ -1993,6 +1999,25 @@ mod tests {
                 .contains("fall_wave is a fit and gives no reason"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn a_library_waveform_gives_no_reason() {
+        let mut l = lib_with_waves();
+        Arc::make_mut(&mut l.masters[0].arcs[0].tables).rise_wave_why =
+            Some(crate::library::WaveAbsent::CcsRail);
+        let e = l.validate().unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("rise_wave is from the library and gives a reason"),
+            "{e}"
+        );
+        // An absent waveform may say why; a fit must.
+        let mut l = lib_with_waves();
+        let n = Arc::make_mut(&mut l.masters[0].arcs[0].tables);
+        n.rise_wave = None;
+        n.rise_wave_why = Some(crate::library::WaveAbsent::NoCcs);
+        l.validate().unwrap();
     }
 
     #[test]
@@ -3788,8 +3813,8 @@ mod tests {
 
     /// The hashes changed with the supply pin (`pg_pin`) of the leakage states and of the
     /// internal power groups, and with `LeakageState` as a record of its own, and with the SDF
-    /// conditions of the arcs and the pulse and period groups of the pins, and with the driver waveforms of the arcs. The format version
-    /// stays 1 before the first release candidate.
+    /// conditions of the arcs and the pulse and period groups of the pins, and with the driver
+    /// waveforms of the arcs. The format version stays 1 before the first release candidate.
     #[test]
     fn golden_bytes() {
         let bytes = encode(&lib(), [7; 32], &meta()).unwrap();
