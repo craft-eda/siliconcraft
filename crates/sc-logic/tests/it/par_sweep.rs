@@ -230,6 +230,55 @@ fn blind_simulation_makes_counter_examples_and_rounds() {
     assert!(isomorphic(&s.xag, &f.xag));
 }
 
+/// A counter-example splits every class it separates, the ones the sweep has not called yet too
+/// (`Cec4_ManSimulate` over the whole network): a round of one pair makes fewer calls than one
+/// wide round, and the network is the same.
+#[test]
+fn a_counter_example_splits_the_classes_that_are_not_called_yet() {
+    let x = redundant_net(9, 64, 4_000);
+    let wide = ParParams {
+        fraig: blind(),
+        shard_cost: 1_000,
+        cex_cap: 1_000,
+    };
+    let one = ParParams { cex_cap: 1, ..wide };
+    let (w, o) = (par(&x, &wide), par(&x, &one));
+    assert!(
+        o.stats.rounds > w.stats.rounds,
+        "{:?} {:?}",
+        o.stats,
+        w.stats
+    );
+    assert!(
+        o.stats.sweep.sat_calls < w.stats.sweep.sat_calls,
+        "{:?} {:?}",
+        o.stats,
+        w.stats
+    );
+    assert!(isomorphic(&o.xag, &w.xag));
+}
+
+/// The proofs of a round read the merges of the earlier rounds (the reduced network, as the
+/// serial sweep proves on its new network): the nodes read through a merge are counted, and with
+/// the fault that reads the network as it was none are. The network is the same.
+#[test]
+fn the_proofs_of_a_round_read_the_merges_of_the_earlier_rounds() {
+    let x = redundant_net(21, 64, 4_000);
+    let p = ParParams {
+        fraig: blind(),
+        shard_cost: 1_000,
+        cex_cap: 4,
+    };
+    let s = par(&x, &p);
+    assert!(s.stats.rounds > 1, "{:?}", s.stats);
+    assert!(s.stats.through_merges > 0, "{:?}", s.stats);
+    let mut y = x.clone();
+    y.aux_mut().faults.par_sweep_plain_view = true;
+    let plain = par_fraig_in(&mut y, &p, &Job::default()).unwrap();
+    assert_eq!(plain.through_merges, 0);
+    assert!(isomorphic(&s.xag, &y));
+}
+
 #[test]
 fn the_shards_do_not_depend_on_the_thread_count() {
     let x = redundant_net(5, 64, 3_000);

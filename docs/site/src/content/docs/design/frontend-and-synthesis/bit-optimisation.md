@@ -17,10 +17,14 @@ The parallel SAT sweeper (`sc_logic::par_fraig`) merges the nodes of a network t
 2. A round takes every node that has a representative and no verdict as a pair (representative, node), in the key order (representative, node).
 3. The pairs are cut into shards. The cost of a pair is the saturated size of the two cones, estimated in one pass over the nodes (`1 + cost(fanin0) + cost(fanin1)`, cut at 4096). A shard ends when the next pair would take it over `shard_cost`. The cut depends on the costs, the keys and `shard_cost` only, never on the thread count, so every thread count has the same shards, the same solver runs and the same merges. A class larger than one shard is cut by cost like the rest.
 4. The shards run in parallel, the costliest first (`sc_kernel::try_map_costed`).
-5. The results are applied at the round end, serially, in shard order and then pair order: a proof is a merge, a counter-example is a pattern bit, an open pair is a count. The classes that had a counter-example are simulated again over the cones of their members only (`sc_sim::Graph::evaluate_slots`) and split; their proved members leave the class. The next round takes the pairs of the new classes.
+5. The results are applied at the round end, serially, in shard order and then pair order: a proof is a merge, a counter-example is a pattern bit, an open pair is a count. The whole network is then simulated again with the counter-examples as patterns (`Cec4_ManSimulate`) and every class they separate is split, also the classes that no pair of the round called, so a counter-example found for one class removes the false pairs of the others. The next round takes the pairs of the new classes.
 6. When no pair is left, the reduced network is built in node order in a hashed network: a merged node takes the value of its representative, with the phase of the two.
 
-A pair that a shard proves can be proved again by another shard of the same round, when the other shard has merged part of its cone (`reproved` counts the pairs whose representative was itself merged). The merges of other shards reach a shard in the next round only.
+## The command `fraig`
+
+The command `&get -n; &fraig -x -C <conflicts>` of the logic optimisation (`logic_command{command="fraig"}`) runs this sweep on the module session, after `&get -n`, with the default shard parameters (`shard_cost` 16384, `cex_cap` 64). The snapshot of the sweep is the whole body of the module, so the sweep is whole-body by design; the memory bound is the one below (threads times the largest shard, plus the snapshot and the per-node arrays). The serial `fraig` stays the reference of the parity rows of ABC and of the tests, and is reachable only through a constructor of the tests. The budget `-C` is the conflict limit of each SAT call of each shard, as in the serial sweep. One difference remains: the serial sweep gives a call a tenth of the budget when one of its nodes follows an open pair, and the shards give every call the whole budget, because the order of the calls is not known to a shard. Where no call is left open, the network is the one of the serial sweep.
+
+A pair that a shard proves can be proved again by another shard of the same round, when the other shard has merged part of its cone (`reproved` counts the pairs whose representative was itself merged). The merges of other shards reach a shard in the next round only. From the second round on the proofs read the reduced network: a node that an earlier round merged is read as its representative, with the relative phase, so a pair above merged nodes is proved on shared cones, as the serial sweep proves on its new network (`through_merges` counts the nodes read so).
 
 ## Departure: `cex_cap` and its memory bound
 
@@ -51,8 +55,24 @@ The CPU time is the same at 1 and 16 threads (the sweep does the same work), and
 
 Tests: the result and the counts are identical at 1, 8 and 16 threads on generated networks of 11,000 to 26,000 nodes; the network is isomorphic to the one of `fraig` on the 9 recorded rows of ABC, also with a shard cost of 4 and a cap of 1; an open pair is never merged; a pair that differs is never merged; a mutation that cuts the shards by the thread count, one that merges an open pair and one that merges a disproved pair each fail a test.
 
+## Cost on a design
+
+Input: the body of ibex.full that enters the logic optimisation (233751 gates, 7130 classes, 22352 candidate pairs), release build, default parameters and budget, `logic_sweep_peak` in `crates/sc-synth/tests/it/logic_command_time.rs`. The host was shared (load 2 to 15 during these rows), so the CPU times and the counts are the stable columns.
+
+| sweep | threads | SAT calls | proved | disproved | open | CPU (s) | wall (s) |
+|---|---|---|---|---|---|---|---|
+| serial | 1 | 4505 | 2538 | 1962 | 5 | 86 | 80 |
+| parallel | 1 | 19783 | 3319 | 16463 | 1 | 105 | 98 |
+| parallel | 8 | 19783 | 3319 | 16463 | 1 | 107 | 30 |
+| parallel | 16 | 19783 | 3319 | 16463 | 1 | 115 | 30 |
+
+- Almost all calls are in the first round (18952 of 19783), and 16463 of them end in a counter-example. A counter-example of the same round would have avoided 93 per cent of them (a simulation of the round's counter-examples against its disproved pairs: 3557 by one of the same shard, 11374 more by another shard, first round); the classes are the same as the serial sweep's (same simulation stage, same words), so the difference is the order of the calls, not the simulation. The calls are cheap, though: the CPU time is that of the proofs.
+- The CPU time of the sweep is in few proofs: five shards of three pairs hold four fifths of it (37, 34, 22, 17 and 7 seconds of 143 at 8 threads). The wall time is bounded by the longest shard, a single hard call that no shard split can divide, so 8 and 16 threads give the same wall time.
+- The serial sweep gives a call a tenth of the budget next to an open pair: 5 of its 4505 calls. The shards give every call the whole budget.
+
 ## What would change it
 
+- A wall time that the longest shard bounds at the target size: a hard call would be split (a portfolio of solvers or cube-and-conquer on one pair) and the shards stay as they are.
 - A measured share of the wall time in the guided simulation that stays above a few percent at the sizes of the target designs: the generator would then be split per class, each with its own seed.
 - Counter-examples that dominate the memory of a round at the target size: the cap would become a total by cost.
 - A sign-off that finds a merge the solver path accepted: the encoder is shared with `synth.check`, so an independent check of the merges (proofs checked by an external tool) would be added before the first release candidate.

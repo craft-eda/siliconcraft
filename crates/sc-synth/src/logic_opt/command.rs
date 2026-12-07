@@ -49,7 +49,9 @@ use sc_kernel::{Env, Job};
 use sc_logic::dar::{Dc2Params, dc2_in};
 use sc_logic::frozen::{ACTIVE_EDIT, ACTIVE_SWEEP, EDIT, SWEEP};
 use sc_logic::mt_balance::{MtBalanceParams, mt_balance_in};
-use sc_logic::recipe::{RECIPE_A_COMMANDS, ScriptError, command_in, fraig_script_in};
+#[cfg(feature = "testing")]
+use sc_logic::recipe::fraig_script_in;
+use sc_logic::recipe::{RECIPE_A_COMMANDS, ScriptError, command_in, par_fraig_script_in};
 use sc_logic::refactor::RefactorParams;
 use sc_logic::resub::ResubParams;
 use sc_logic::rwr::RewriteParams;
@@ -210,11 +212,13 @@ pub enum StepFault {
     BalanceKeepsWorse,
     /// `balance` stores the results of the nodes of a level in the order the tasks may finish.
     BalanceResultsUnordered,
+    /// The first shard of each round of the parallel sweep runs with a budget of 0 conflicts.
+    SweepBudgetDropped,
 }
 
 impl StepFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [StepFault; 7] = [
+    pub const ALL: [StepFault; 8] = [
         StepFault::PairById,
         StepFault::SkipLeafAlive,
         StepFault::SkipDivisorAlive,
@@ -222,6 +226,7 @@ impl StepFault {
         StepFault::CompletionOrder,
         StepFault::BalanceKeepsWorse,
         StepFault::BalanceResultsUnordered,
+        StepFault::SweepBudgetDropped,
     ];
 
     /// The name of the fault as the `MUTATE:` line of a case writes it after `logic_command.`.
@@ -235,6 +240,7 @@ impl StepFault {
             StepFault::CompletionOrder => "completion_order",
             StepFault::BalanceKeepsWorse => "balance_keeps_worse",
             StepFault::BalanceResultsUnordered => "balance_results_unordered",
+            StepFault::SweepBudgetDropped => "sweep_budget_dropped",
         }
     }
 
@@ -323,6 +329,13 @@ impl From<StepFault> for StepFaults {
                 },
                 ..StepFaults::default()
             },
+            StepFault::SweepBudgetDropped => StepFaults {
+                session: Faults {
+                    par_sweep_first_shard_unbudgeted: true,
+                    ..Faults::default()
+                },
+                ..StepFaults::default()
+            },
         }
     }
 }
@@ -397,8 +410,9 @@ pub struct LogicCommand {
     /// The library whose cells the four-way multiplexer shapes are kept for
     /// (`logic_opt.keep_mux`): with it the shapes of each module are frozen; none: not.
     keep_mux: Option<std::sync::Arc<MatchLib>>,
-    /// Whether `balance` runs the serial `balance_in` of ABC and `rewrite`, `refactor` and `resub`
-    /// the serial loop of the port, and not the port of mockturtle and the driver host.
+    /// Whether `balance` runs the serial `balance_in` of ABC, `rewrite`, `refactor` and `resub`
+    /// the serial loop of the port, and `fraig` the serial sweep, and not the port of mockturtle,
+    /// the driver host and the parallel sweep.
     #[cfg(feature = "testing")]
     serial: bool,
 }
@@ -417,10 +431,11 @@ impl LogicCommand {
         }
     }
 
-    /// The pass whose `balance` runs ABC `balance_in`, and whose `rewrite`, `refactor` and
-    /// `resub` (and their `-z` forms) run the serial loop of the port (ABC's visit order, its
-    /// incremental cut store): the reference of the parity rows and of the tests of the host.
-    /// Not a knob: a constructor of the tests.
+    /// The pass whose `balance` runs ABC `balance_in`, whose `rewrite`, `refactor` and `resub`
+    /// (and their `-z` forms) run the serial loop of the port (ABC's visit order, its
+    /// incremental cut store) and whose `fraig` runs the serial sweep: the reference of the
+    /// parity rows and of the tests of the host and of the parallel sweep. Not a knob: a
+    /// constructor of the tests.
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn serial(command: ScriptCommand) -> LogicCommand {
@@ -658,7 +673,16 @@ impl LogicCommand {
                 mt_balance_in(net, MtBalanceParams::default()).map(|_| ())
             }
             ScriptCommand::Fraig { conflicts } => {
-                fraig_script_in(net, conflicts, job).map_err(|e| match e {
+                // The parallel sweep; the serial reference only under `testing`.
+                #[cfg(feature = "testing")]
+                let ran = if self.serial {
+                    fraig_script_in(net, conflicts, job)
+                } else {
+                    par_fraig_script_in(net, conflicts, job).map(|_| ())
+                };
+                #[cfg(not(feature = "testing"))]
+                let ran = par_fraig_script_in(net, conflicts, job).map(|_| ());
+                ran.map_err(|e| match e {
                     ScriptError::Sweep(SweepError::Job(d)) => d,
                     ScriptError::Sweep(e) => failed(&e),
                     ScriptError::Commands(e) | ScriptError::Answer(e) => failed(&e),

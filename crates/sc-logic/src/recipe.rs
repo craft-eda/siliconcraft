@@ -12,6 +12,7 @@ use sc_kernel::Job;
 use crate::balance::{BalanceParams, balance_in};
 use crate::fraig::FraigParams;
 use crate::net::NetError;
+use crate::par_sweep::{ParParams, ParStats};
 use crate::prelude::*;
 use crate::refactor::RefactorParams;
 use crate::resub::ResubParams;
@@ -205,13 +206,45 @@ pub fn fraig_script_in<S: Storage>(
     job: &Job,
 ) -> Result<(), ScriptError> {
     use crate::fraig::fraig_in;
+    get_n(s);
+    fraig_in(s, &fraig_params(conflicts), job).map_err(ScriptError::Sweep)?;
+    Ok(())
+}
+
+/// [`fraig_script_in`] with the parallel sweep ([`crate::par_sweep::par_fraig_in`]): the same
+/// `&get -n`, the same simulation, classes and SAT calls, the same budget of `conflicts` for
+/// each call, and the shards of [`ParParams::default`]. The network is the one of
+/// [`fraig_script_in`] where no call is left open, and the same at any thread count. The
+/// snapshot of the sweep is the whole body of the session, so the sweep is whole-body by
+/// design; the shards in flight bound the rest (see the module `par_sweep`).
+///
+/// # Errors
+/// The sweep (the job's `KRN0002` and `KRN0003` are `SweepError::Job`).
+pub fn par_fraig_script_in<S: Storage>(
+    s: &mut S,
+    conflicts: u64,
+    job: &Job,
+) -> Result<ParStats, ScriptError> {
+    use crate::par_sweep::par_fraig_in;
+    get_n(s);
+    let p = ParParams {
+        fraig: fraig_params(conflicts),
+        ..ParParams::default()
+    };
+    par_fraig_in(s, &p, job).map_err(ScriptError::Sweep)
+}
+
+/// `&get -n`: the network in the order of a walk from its outputs (`Aig_ManDupDfs`).
+fn get_n<S: Storage>(s: &mut S) {
     if !s.aux().faults.skip_get_n {
         s.aig_dup_dfs();
     }
-    let p = FraigParams {
+}
+
+/// The parameters of `&fraig -x -C <conflicts>`.
+fn fraig_params(conflicts: u64) -> FraigParams {
+    FraigParams {
         conflicts: Some(conflicts.max(1)),
         ..FraigParams::default()
-    };
-    fraig_in(s, &p, job).map_err(ScriptError::Sweep)?;
-    Ok(())
+    }
 }

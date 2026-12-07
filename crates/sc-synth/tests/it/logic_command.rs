@@ -839,3 +839,93 @@ fn a_four_way_multiplexer_shape_is_frozen_when_keep_mux_gives_the_library() {
         "the same shape is rebuilt without the library"
     );
 }
+
+// ---- the parallel sweep as the command `fraig` ----
+
+fn text_of(s: &BitSubject) -> String {
+    sc_bit::text::print(&s.ir, &Db::new().snapshot().design)
+}
+
+fn sweep_with(ir: BitIr, serial: bool, faults: StepFaults) -> (BitSubject, sc_synth::StepReport) {
+    use sc_pass::Pass;
+    let command = ScriptCommand::Fraig { conflicts: 100_000 };
+    let mut s = subject(ir, 0);
+    let mut pass = if serial {
+        LogicCommand::serial(command)
+    } else {
+        LogicCommand::new(command)
+    };
+    pass.faults = faults;
+    pass.run(&mut s, &mut env()).unwrap();
+    (s, pass.report)
+}
+
+/// Every call is decided (a budget of 100000 conflicts on small modules), so the command gives the
+/// network of the serial sweep: the same merges, the same text, not only the same function. The
+/// function is checked on the rows of the input as well (`self_check` is on in `env()`, and the
+/// network is compared to the input).
+#[test]
+fn the_command_gives_the_network_of_the_serial_sweep_where_every_call_is_decided() {
+    let mut merged = 0;
+    for seed in 1..=12u64 {
+        let (ir, m, _) = random_module(seed, 10, 160, 6);
+        let before = live_gates(&ir, m);
+        let (par, _) = sweep_with(ir.clone(), false, StepFaults::default());
+        let (ser, _) = sweep_with(ir.clone(), true, StepFaults::default());
+        assert_eq!(text_of(&par), text_of(&ser), "seed {seed}");
+        let (a, b) = (network(&ir, m), network(&par.ir, m));
+        same_function(&a, &b);
+        merged += before - live_gates(&par.ir, m);
+    }
+    assert!(merged > 0, "the modules have nothing to merge");
+}
+
+fn same_function(a: &sc_logic::inc::IncAig, b: &sc_logic::inc::IncAig) {
+    let n = a.num_inputs() as usize;
+    let mut x = 0x2545_F491_4F6C_DD1Du64;
+    let ins: Vec<Vec<u64>> = (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            vec![x, x.rotate_left(17)]
+        })
+        .collect();
+    assert_eq!(a.simulate(&ins), b.simulate(&ins));
+}
+
+#[test]
+fn the_sweep_command_is_the_same_text_at_1_8_and_16_threads() {
+    use sc_pass::Pass;
+    for seed in [2u64, 7] {
+        let text = |threads: usize| {
+            let (ir, _, _) = random_module(seed, 12, 4000, 8);
+            let mut s = subject(ir, 0);
+            let mut pass = LogicCommand::new(ScriptCommand::Fraig { conflicts: 1000 });
+            sc_kernel::run_at(threads, || {
+                pass.run(&mut s, &mut env()).unwrap();
+            })
+            .unwrap();
+            text_of(&s)
+        };
+        let one = text(1);
+        for t in [8, 16] {
+            assert_eq!(text(t), one, "seed {seed}, {t} threads");
+        }
+    }
+}
+
+/// A budget of 0 conflicts for the first shard leaves the pairs of the shard that need a
+/// conflict open, so fewer merges: the budget of the command reaches the call.
+#[test]
+fn the_budget_of_the_command_reaches_the_calls_of_the_shards() {
+    let mut fewer = false;
+    for seed in 1..=12u64 {
+        let (ir, m, _) = random_module(seed, 10, 160, 6);
+        let (full, _) = sweep_with(ir.clone(), false, StepFaults::default());
+        let faults = StepFaults::from(StepFault::SweepBudgetDropped);
+        let (cut, _) = sweep_with(ir, false, faults);
+        fewer |= live_gates(&cut.ir, m) > live_gates(&full.ir, m);
+    }
+    assert!(fewer, "no module needs a conflict for a merge");
+}

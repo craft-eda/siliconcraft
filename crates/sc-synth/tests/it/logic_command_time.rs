@@ -46,7 +46,7 @@ use sc_bit::{BModuleId, BitIr, Lit};
 use sc_db::Db;
 use sc_kernel::Env;
 use sc_logic::recipe::command_in;
-use sc_logic::{BitNet, KernelPar};
+use sc_logic::{BitNet, KernelPar, Storage};
 use sc_synth::{BitSubject, ScriptCommand, run_script, run_script_serial};
 
 fn status_kb(field: &str) -> u64 {
@@ -538,4 +538,118 @@ fn logic_host_measure() {
             .unwrap_or_default()
             .trim()
     );
+}
+
+/// The sweep of `fraig` on the module of a stored Bit IR text (`SC_SWEEP_IN`, the first module):
+/// `SC_SWEEP_MODE` is `serial` (`fraig_in`) or `par` (`par_fraig_in`, the shards of the command),
+/// `SC_CMD_THREADS` threads, `SC_SWEEP_CONFLICTS` the budget of a call (default the one of
+/// `FraigParams`). One process for each row. Prints the gates, the counts, the CPU and wall time,
+/// the efficiency (CPU over wall times threads), the share of the sampled wall time in which one
+/// thread was busy, and the peak RSS.
+///
+/// `SC_SWEEP_IN=/build/ibexfull-sweep.sb SC_SWEEP_MODE=par SC_CMD_THREADS=16 cargo nextest run
+/// -p sc-synth --release --run-ignored only --no-capture logic_sweep_peak`
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn logic_sweep_peak() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let path = std::env::var("SC_SWEEP_IN").expect("SC_SWEEP_IN");
+    let mode = std::env::var("SC_SWEEP_MODE").unwrap_or_else(|_| "par".to_owned());
+    let threads = env_n("SC_CMD_THREADS", 1);
+    let mut fp = sc_logic::FraigParams::default();
+    if let Some(c) = std::env::var("SC_SWEEP_CONFLICTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        fp.conflicts = Some(c);
+    }
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut db = Db::new();
+    let mut txn = db.begin();
+    let mut ir = sc_bit::text::parse(&text, "in.sb", &mut txn).unwrap();
+    drop(txn);
+    let m = ir.modules()[0];
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let (mut net, _) = BitNet::open(&mut ir, m, &KernelPar).unwrap();
+    let before = net.num_ands();
+    let tasks = || {
+        let mut v: Vec<(String, u64)> = std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                let t = e.file_name().to_string_lossy().into_owned();
+                let ns = std::fs::read_to_string(format!("/proc/self/task/{t}/schedstat"))
+                    .ok()?
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()?;
+                Some((t, ns))
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let rss0 = status_kb("VmRSS");
+    reset_peak();
+    let cpu0 = cpu_s();
+    let stop = AtomicBool::new(false);
+    let t0 = Instant::now();
+    let (line, hist) = std::thread::scope(|sc| {
+        let sampler = sc.spawn(|| {
+            let mut hist = vec![0u32; 65];
+            let mut last = tasks();
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                let now = tasks();
+                let busy = now
+                    .iter()
+                    .filter(|(id, ns)| {
+                        last.iter()
+                            .find(|(i, _)| i == id)
+                            .is_some_and(|(_, o)| ns > o)
+                    })
+                    .count()
+                    .saturating_sub(1);
+                hist[busy.min(64)] += 1;
+                last = now;
+            }
+            hist
+        });
+        let line = sc_kernel::run_at(threads, || {
+            let job = sc_kernel::Job::default();
+            if mode == "serial" {
+                let st = sc_logic::fraig_in(&mut net, &fp, &job).unwrap();
+                format!("{st:?}")
+            } else {
+                let mut p = sc_logic::ParParams {
+                    fraig: fp,
+                    ..sc_logic::ParParams::default()
+                };
+                if let Some(c) = std::env::var("SC_SWEEP_SHARD")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                {
+                    p.shard_cost = c;
+                }
+                let st = sc_logic::par_fraig_in(&mut net, &p, &job).unwrap();
+                format!("{st:?}")
+            }
+        })
+        .unwrap();
+        stop.store(true, Ordering::Relaxed);
+        (line, sampler.join().unwrap())
+    });
+    let wall = t0.elapsed().as_secs_f64();
+    let cpu = cpu_s() - cpu0;
+    let active: u32 = hist[1..].iter().sum();
+    eprintln!(
+        "SWEEP mode={mode} threads={threads} gates {before} -> {} wall {wall:.2}s cpu {cpu:.2}s efficiency {:.2} one_thread_share {:.2} peak_above_start_mb {} load {}",
+        net.num_ands(),
+        cpu / (wall * threads as f64),
+        f64::from(hist[1]) / f64::from(active.max(1)),
+        status_kb("VmHWM").saturating_sub(rss0) / 1024,
+        load.trim()
+    );
+    eprintln!("SWEEP {line}");
 }

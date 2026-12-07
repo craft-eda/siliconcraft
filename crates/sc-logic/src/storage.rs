@@ -156,6 +156,13 @@ pub struct Faults {
     /// (`a -> o`): the encoding says more than the gate, so a proof can hold for a pair that
     /// differs. (A clause left out would say less and only cost proofs.)
     pub sweep_encoder_shortens_clause: bool,
+    /// The parallel sweep ([`crate::par_sweep::par_fraig_in`]) gives the calls of its first shard
+    /// of every round a budget of 0 conflicts, not the budget of the command: a pair that needs
+    /// a conflict is left open.
+    pub par_sweep_first_shard_unbudgeted: bool,
+    /// The proofs of the parallel sweep read the network as it was, not reduced by the merges
+    /// of the earlier rounds.
+    pub par_sweep_plain_view: bool,
     /// [`crate::AigPackage::aig_dup_dfs`] sets the outputs after the last cone, so a driver's
     /// output reader comes after the gate readers of the cones that follow it (ABC makes each
     /// output right after its cone).

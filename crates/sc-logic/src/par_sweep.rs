@@ -8,25 +8,35 @@
 //!    take it over `shard_cost`. The cut depends on the costs, the keys and `shard_cost` only,
 //!    never on the thread count;
 //! 3. every shard has its own solver (`Cnf`, `sc_sat::gates`), loads only the cones of its pairs
-//!    and adds each pair it proves as clauses, so later pairs of the shard use it. A shard
+//!    and adds each pair it proves as clauses, so later pairs of the shard use it. The cones are
+//!    read on the reduced network: a node that an earlier round merged is read as its
+//!    representative (`reduced_gate`), as `Cec4_ManSweepNode` proves on its new network. A shard
 //!    stops after `cex_cap` counter-examples (the rest of its pairs wait for the next round);
 //! 4. the results are applied serially in shard order, then pair order: a proof becomes a merge,
 //!    a counter-example becomes a pattern bit, an open pair is counted and never retried. When
-//!    the pattern words are full, and at the round end, the cones of the classes that had a
-//!    counter-example are simulated again (`sc_sim::Graph::evaluate_slots`, only those cones)
-//!    and the classes are split.
+//!    the pattern words are full, and at the round end, the whole network is simulated again
+//!    (`Cec4_ManSimulate`, `Man::simulate`) and every class the patterns separate is split, the
+//!    classes that no pair of the round called included.
 //!
 //! Merges of other shards reach a shard only in the next round, so a shard can prove again
-//! what another shard proved in the same round (`reproved`). Merges are made on the original
-//! network; the reduced network is built at the end in node order, as `fraig` does.
+//! what another shard proved in the same round (`reproved`). The reduced network that the
+//! result is built in is made at the end in node order, as `fraig` does.
+//!
+//! The first round makes most of the calls (on a design of 230000 gates 18952 of 19783): the
+//! classes are refined only by what the simulation stage found until its counter-examples are
+//! applied. A shard does not simulate its own counter-examples before its next call as the
+//! serial sweep does (its pair is still a pair of the round), so the calls that a
+//! counter-example of the same round would have avoided are made.
 //!
 //! Parallel and serial parts. Parallel: the candidate scan (`compact`), the sort of the pairs,
 //! the shards (`try_map_costed`, costliest first). Serial, each small against the shard work:
 //! the cost estimate (one pass over the nodes), the application of the results (proportional
-//! to the pairs of the round, each of which cost a SAT call), the re-simulation of the cones of
-//! the split classes (proportional to the disproved pairs), the final build (a hashed build is
+//! to the pairs of the round, each of which cost a SAT call), the simulation of the whole network
+//! (parallel by level in `sc-sim`) and the split of the classes it separates, the final build (a hashed build is
 //! ordered), and the simulation stage of `fraig` (guided patterns come from one generator in
 //! order).
+//!
+//! The snapshot is the whole body of the module, so the sweep is whole-body by design.
 //!
 //! Memory: the shards in flight hold one solver each, with the cones of at most `shard_cost`
 //! estimated nodes of pairs (dropped when over `sat_vars`, as in `fraig`), so threads times
@@ -43,6 +53,7 @@ use sc_kernel::{Job, compact, sort_by_key, try_map_costed};
 use sc_sat::Model;
 
 use crate::fraig::{FraigParams, Man, NONE, rebuild_sweep};
+use crate::net::Kind;
 use crate::network::{LocalLit, Network};
 use crate::storage::{Faults, Storage};
 use crate::sweep::{Cnf, Dense, PairResult, SweepError, SweepStats, Target, plain_gate};
@@ -93,6 +104,9 @@ pub struct ParStats {
     pub reproved: u32,
     /// Pairs left to a later round by a shard that reached `cex_cap`.
     pub deferred: u32,
+    /// Nodes that the proofs of a round read as their representative, a merge of an earlier
+    /// round (the proofs run on the reduced network, as `Cec4_ManSweepNode` does).
+    pub through_merges: u32,
 }
 
 /// A pair to prove: `node` against `repr`, `repr < node`.
@@ -121,11 +135,18 @@ struct ShardOut {
     sat_calls: u32,
     recycled: u32,
     deferred: u32,
+    through_merges: u32,
     error: Option<SweepError>,
 }
 
 /// The inputs of the cones of `a` and `b` with their values in `model`.
-fn cex_of(x: &Dense, cnf: &Cnf, a: u32, b: u32, model: &Model) -> Cex {
+fn cex_of(
+    gate: &dyn Fn(u32) -> Option<(Kind, [LocalLit; 2])>,
+    cnf: &Cnf,
+    a: u32,
+    b: u32,
+    model: &Model,
+) -> Cex {
     let mut seen: BTreeSet<u32> = BTreeSet::new();
     let mut stack = vec![a, b];
     let mut inputs = Vec::new();
@@ -133,8 +154,8 @@ fn cex_of(x: &Dense, cnf: &Cnf, a: u32, b: u32, model: &Model) -> Cex {
         if !seen.insert(n) {
             continue;
         }
-        match x.gate(n) {
-            Some(g) => stack.extend(g.fanins.iter().map(|l| l.node())),
+        match gate(n) {
+            Some((_, f)) => stack.extend(f.iter().map(|l| l.node())),
             None if n > 0 => inputs.push(n),
             None => {}
         }
@@ -149,19 +170,63 @@ fn cex_of(x: &Dense, cnf: &Cnf, a: u32, b: u32, model: &Model) -> Cex {
     Cex { inputs, bits }
 }
 
-fn run_shard(
-    x: &Dense,
-    pairs: &[Pair],
-    phase: &[bool],
-    p: &ParParams,
-    job: &Job,
+/// The gates of the network as the proofs of a round see it, the reduced network of the merges
+/// of the earlier rounds (`Cec4_ManSweepNode` proves on the new network, where a proved node is
+/// already its representative): a node merged into `t` is read as `t`, with the relative phase
+/// of the two, as an AND with the constant 1.
+fn reduced_gate(x: &Dense, to: &[u32], phase: &[bool], n: u32) -> Option<(Kind, [LocalLit; 2])> {
+    let t = to[n as usize];
+    if t == NONE {
+        return plain_gate(x, n);
+    }
+    let c = phase[n as usize] ^ phase[t as usize];
+    Some((Kind::And, [LocalLit::new(t, c), LocalLit::TRUE]))
+}
+
+/// What every shard of a round reads: the network, the merges of the earlier rounds, the phases,
+/// the parameters, the job and the faults of the tests.
+struct ShardCtx<'a> {
+    x: &'a Dense,
+    to: &'a [u32],
+    phase: &'a [bool],
+    p: &'a ParParams,
+    job: &'a Job,
     faults: Faults,
-) -> ShardOut {
+}
+
+fn run_shard(c: &ShardCtx<'_>, pairs: &[Pair], unbudgeted: bool) -> ShardOut {
+    let ShardCtx {
+        x,
+        to,
+        phase,
+        p,
+        job,
+        faults,
+    } = *c;
     let mut out = ShardOut::default();
+    let conflicts = if unbudgeted {
+        Some(0)
+    } else {
+        p.fraig.conflicts
+    };
     let mut cnf = Cnf::with_fault(faults.sweep_encoder_shortens_clause);
     let mut calls_since = 0u32;
     let mut cexes = 0usize;
-    let gate = |n: u32| plain_gate(x, n);
+    let through = std::cell::Cell::new(0u32);
+    let view = |n: u32| {
+        if faults.par_sweep_plain_view {
+            plain_gate(x, n)
+        } else {
+            reduced_gate(x, to, phase, n)
+        }
+    };
+    let gate = |n: u32| {
+        let g = view(n);
+        if to[n as usize] != NONE && g != plain_gate(x, n) {
+            through.set(through.get() + 1);
+        }
+        g
+    };
     for (k, &pr) in pairs.iter().enumerate() {
         if cexes >= p.cex_cap {
             out.deferred = u32::try_from(pairs.len() - k).unwrap_or(u32::MAX);
@@ -182,7 +247,7 @@ fn run_shard(
             continue;
         }
         out.sat_calls += 1;
-        match cnf.pair(&gate, pr.repr, pr.node, fcompl, p.fraig.conflicts, job) {
+        match cnf.pair(&gate, pr.repr, pr.node, fcompl, conflicts, job) {
             Err(e) => {
                 out.error = Some(e);
                 break;
@@ -196,11 +261,12 @@ fn run_shard(
             Ok(PairResult::Open) => out.done.push((pr, Out::Open)),
             Ok(PairResult::Cex(model)) => {
                 cexes += 1;
-                let c = cex_of(x, &cnf, pr.repr, pr.node, &model);
+                let c = cex_of(&view, &cnf, pr.repr, pr.node, &model);
                 out.done.push((pr, Out::Cex(c)));
             }
         }
     }
+    out.through_merges = through.get();
     out
 }
 
@@ -223,59 +289,22 @@ fn cut(pairs: &[Pair], limit: u64) -> Vec<std::ops::Range<usize>> {
 }
 
 struct Round<'a> {
-    x: &'a Dense,
     m: Man<'a>,
     state: Vec<u8>,
     to: Vec<u32>,
-    flagged: Vec<u32>,
-    seen: Vec<bool>,
+    /// A counter-example was made since the last simulation of the network.
+    flagged: bool,
     stats: ParStats,
 }
 
 impl Round<'_> {
-    fn head(&self, n: u32) -> u32 {
-        let r = self.m.repr[n as usize];
-        if r == NONE { n } else { r }
-    }
-
-    /// The classes of the flagged heads, without their proved members, simulated again over the
-    /// cones of the members and split.
+    /// The counter-examples so far split every class they separate: the whole network is
+    /// simulated again, as `Cec4_ManSimulate` does after the words of patterns are full, so a
+    /// counter-example found for one class also splits the classes the sweep has not called yet.
     fn flush(&mut self) {
-        let mut heads: Vec<u32> = self.flagged.iter().map(|&r| self.head(r)).collect();
-        heads.sort_unstable();
-        heads.dedup();
-        self.flagged.clear();
-        let mut classes: Vec<Vec<u32>> = Vec::new();
-        let mut cone: Vec<u32> = Vec::new();
-        for h in heads {
-            let mut members: Vec<u32> = self
-                .m
-                .class_of(h)
-                .into_iter()
-                .filter(|&n| self.state[n as usize] != PROVED)
-                .collect();
-            members.sort_unstable();
-            let mut stack = members.clone();
-            while let Some(n) = stack.pop() {
-                if n <= self.m.n_in || std::mem::replace(&mut self.seen[n as usize], true) {
-                    continue;
-                }
-                cone.push(n);
-                if let Some(g) = self.x.gate(n) {
-                    stack.extend(g.fanins.iter().map(|l| l.node()));
-                }
-            }
-            classes.push(members);
-        }
-        cone.sort_unstable();
-        for &n in &cone {
-            self.seen[n as usize] = false;
-        }
-        self.m.sim.eval_nodes(&cone);
-        for members in classes {
-            self.m.refine_members(&members);
-        }
+        self.m.simulate();
         self.m.pats = 0;
+        self.flagged = false;
     }
 
     /// The results of a round, in shard order and pair order: a proof is a merge, a
@@ -289,6 +318,7 @@ impl Round<'_> {
             self.m.stats.sat_calls += o.sat_calls;
             self.m.stats.recycled += o.recycled;
             self.stats.deferred += o.deferred;
+            self.stats.through_merges += o.through_merges;
             for (pr, out) in o.done {
                 let i = pr.node as usize;
                 match out {
@@ -304,7 +334,7 @@ impl Round<'_> {
                     }
                     Out::Cex(c) => {
                         self.m.stats.disproved += 1;
-                        self.flagged.push(pr.repr);
+                        self.flagged = true;
                         self.apply_cex(&c);
                     }
                 }
@@ -414,12 +444,10 @@ fn par_classes(
     }
     let tag = |i: u32| x.gate(i).map_or(0, |g| g.tag);
     let mut r = Round {
-        x,
         m,
         state: vec![PENDING; n as usize],
         to: vec![NONE; n as usize],
-        flagged: Vec::new(),
-        seen: vec![false; n as usize],
+        flagged: false,
         stats: ParStats::default(),
     };
     loop {
@@ -450,16 +478,25 @@ fn par_classes(
         let shards = cut(&pairs, p.shard_cost);
         r.stats.rounds += 1;
         r.stats.shards += u32::try_from(shards.len()).unwrap_or(u32::MAX);
+        let ctx = ShardCtx {
+            x,
+            to: &r.to,
+            phase: &phase,
+            p: &p,
+            job,
+            faults,
+        };
         let outs: Vec<ShardOut> = try_map_costed(
             &shards,
             |s| pairs[s.clone()].iter().map(|pr| u64::from(pr.cost)).sum(),
-            |_, s| -> Result<ShardOut, Diagnostic> {
-                Ok(run_shard(x, &pairs[s.clone()], &phase, &p, job, faults))
+            |k, s| -> Result<ShardOut, Diagnostic> {
+                let unbudgeted = faults.par_sweep_first_shard_unbudgeted && k == 0;
+                Ok(run_shard(&ctx, &pairs[s.clone()], unbudgeted))
             },
         )
         .map_err(SweepError::Job)?;
         r.apply(outs)?;
-        if !r.flagged.is_empty() {
+        if r.flagged {
             r.flush();
         }
     }

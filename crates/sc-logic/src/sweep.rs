@@ -263,14 +263,6 @@ impl Sim {
         self.vals.row_mut(s)
     }
 
-    /// Recomputes the rows of `nodes` (ascending) only, from the rows of their fanins: the cone of
-    /// the nodes whose inputs changed. The slots are sorted here (a levelled graph keeps a node at its own slot).
-    pub(crate) fn eval_nodes(&mut self, nodes: &[u32]) {
-        let mut slots: Vec<usize> = nodes.iter().map(|&n| self.at(n)).collect();
-        slots.sort_unstable();
-        self.graph.evaluate_slots(&mut self.vals, &slots);
-    }
-
     /// Computes every gate row from the input rows.
     pub(crate) fn eval(&mut self) {
         self.graph.evaluate(&mut self.vals);
