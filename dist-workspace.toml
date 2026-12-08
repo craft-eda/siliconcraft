@@ -10,7 +10,9 @@ ci = "github"
 # No installer of dist: it copies only the executable. `installer/install.sh` is the installer and
 # is published as the release asset `install.sh` (below).
 installers = []
-# `install.sh` is copied to the root of the build folder and uploaded with the archives.
+# `install.sh` is copied to the root of the build folder and uploaded with the archives. The
+# example kit of the user guide (`cargo xtask example-kit`, platform independent) is built once,
+# in the global job, from its pinned sources (downloaded with checksums, no Nix on the runner).
 extra-artifacts = [
   { build = [
     "cp",
@@ -18,6 +20,16 @@ extra-artifacts = [
     "install.sh",
   ], artifacts = [
     "install.sh",
+  ] },
+  { build = [
+    "cargo",
+    "xtask",
+    "example-kit",
+    "build",
+    "--archive",
+    "siliconcraft-example-kit.tar.xz",
+  ], artifacts = [
+    "siliconcraft-example-kit.tar.xz",
   ] },
 ]
 # Target platforms to build apps for (Rust target-triple syntax)

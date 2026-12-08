@@ -1,6 +1,7 @@
 # Called by `release.yml` (`global-artifacts-jobs` of `dist-workspace.toml`) after the archives
 # are built: unpack each Linux archive, and install it with `installer/install.sh`, and elaborate
-# SystemVerilog with an empty environment.
+# SystemVerilog with an empty environment; then build the example kit of the user guide from its
+# pinned sources and route its counter (`counter.tcl`) with the archive.
 name: release-smoke
 
 on:
@@ -39,3 +40,6 @@ jobs:
       - name: Install from the archive and elaborate SystemVerilog
         shell: bash
         run: cargo xtask release-worker install "archives/sc-cli-${{ matrix.target }}.tar.xz"
+      - name: Route the counter of the example kit with the archive
+        shell: bash
+        run: cargo xtask example-kit smoke "archives/sc-cli-${{ matrix.target }}.tar.xz"
