@@ -390,6 +390,7 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
     let caps = capabilities::parse(&read("docs/capabilities.toml")?)?;
     let guide = capabilities::read_guide(&site_dir(root).join(GUIDE_DIR))?;
     capabilities::check_guides(&caps, &guide)?;
+    capabilities::check_docs(&caps, &site_dir(root))?;
     let caps_page = capabilities::page(&caps, &guide, MARKER);
     capabilities::check_page(&caps_page)?;
     let keys: Vec<String> = references.keys().cloned().collect();

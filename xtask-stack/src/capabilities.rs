@@ -1,6 +1,7 @@
 //! The capability matrix `docs/capabilities.toml`, its generated page `/overview/capabilities/`
 //! and the data of the guide pages (`docs/site/generated/capabilities.json`). Each row names the
-//! guide section that covers it (`page#heading-id`) and has a status pill; the issue numbers are data for the
+//! guide section that covers it (`page#heading-id`; a developer-only row names a design or
+//! contributing page in `docs` instead) and has a status pill; the issue numbers are data for the
 //! maintainers and never appear on the page.
 
 use std::fmt::Write as _;
@@ -42,6 +43,11 @@ pub struct Capability {
     /// extension, `#`, and the id of an H2 or H3 of the page (`synthesis/mapping#registers`).
     /// Required; checked against the pages by `check_guides`.
     pub guide: Option<String>,
+    /// For a developer-only capability (benchmark harness, internal format, fuzzer): the page
+    /// under `docs/site/src/content/docs/` that explains it, without extension, in `design/` or
+    /// `contributing/`, optionally with `#heading-id`. Replaces `guide`: a row has one of the two.
+    /// Checked by `check_docs`.
+    pub docs: Option<String>,
     pub name: String,
     pub need: String,
     /// The open-source tool that covers it, or `none`; data only.
@@ -61,9 +67,23 @@ pub fn parse(text: &str) -> Result<Vec<Capability>> {
     let file: File = toml::from_str(text).context("docs/capabilities.toml is not valid")?;
     let mut errors = Vec::new();
     for c in &file.capability {
-        if c.guide.as_deref().is_none_or(|g| g.trim().is_empty()) {
+        let has = |f: &Option<String>| f.as_deref().is_some_and(|g| !g.trim().is_empty());
+        if has(&c.guide) == has(&c.docs) {
+            errors.push(if has(&c.guide) {
+                format!("`{}` has both `guide` and `docs`; a row has one", c.name)
+            } else {
+                format!(
+                    "`{}` has no `guide`; write its guide section, such as `synthesis/mapping#registers` \
+                     (a developer-only row names a `design/` or `contributing/` page in `docs`)",
+                    c.name
+                )
+            });
+        }
+        if let Some(d) = c.docs.as_deref()
+            && !(d.starts_with("design/") || d.starts_with("contributing/"))
+        {
             errors.push(format!(
-                "`{}` has no `guide`; write its guide section, such as `synthesis/mapping#registers`",
+                "`{}`: `docs` is `{d}`; it names a page under `design/` or `contributing/`",
                 c.name
             ));
         }
@@ -384,6 +404,40 @@ pub fn check_guides(caps: &[Capability], chapters: &[GuideChapter]) -> Result<()
     Ok(())
 }
 
+/// The page of a `docs` value without its heading.
+fn docs_page(d: &str) -> &str {
+    d.split_once('#').map_or(d, |(page, _)| page)
+}
+
+/// The site link of a `docs` value: `design/x/y#id` as `/design/x/y/#id`.
+fn docs_link(d: &str) -> String {
+    match d.split_once('#') {
+        Some((page, id)) => format!("/{page}/#{id}"),
+        None => format!("/{d}/"),
+    }
+}
+
+/// Fails, naming each row, when a row's `docs` names no page under `site_dir/src/content/docs`.
+pub fn check_docs(caps: &[Capability], site_dir: &Path) -> Result<()> {
+    let base = site_dir.join("src/content/docs");
+    let errors: Vec<String> = caps
+        .iter()
+        .filter_map(|c| {
+            let d = c.docs.as_deref()?;
+            let page = docs_page(d);
+            let found = ["md", "mdx"].iter().any(|e| {
+                base.join(format!("{page}.{e}")).is_file()
+                    || base.join(page).join(format!("index.{e}")).is_file()
+            });
+            (!found).then(|| format!("`{}`: `docs` is `{d}`, which names no page", c.name))
+        })
+        .collect();
+    if !errors.is_empty() {
+        bail!("docs/capabilities.toml:\n  {}", errors.join("\n  "));
+    }
+    Ok(())
+}
+
 /// The rows of one section (`page#id`), in file order.
 fn section_rows<'a>(caps: &'a [Capability], page: &str, id: &str) -> Vec<&'a Capability> {
     let key = format!("{page}#{id}");
@@ -552,6 +606,34 @@ this repository. The change that implements a capability sets its status.\n\n"
                 "| [{}](/guide/{}/#{id}){}<span class=\"cap-need\">{}</span> | {} | {} |",
                 cell(&c.name).replace('[', "\\[").replace(']', "\\]"),
                 p.path,
+                if c.own {
+                    " <span class=\"cap-own\" title=\"Own design: no published technique describes it\">own design</span>"
+                } else {
+                    ""
+                },
+                cell(&c.need),
+                pill(&c.status),
+                cell(c.note.as_deref().unwrap_or(""))
+            );
+        }
+        out.push_str("\n</details>\n\n");
+    }
+    let dev: Vec<&Capability> = caps.iter().filter(|c| c.docs.is_some()).collect();
+    if !dev.is_empty() {
+        let _ = writeln!(out, "## Developer tooling\n");
+        let n = counts(&dev);
+        let _ = writeln!(
+            out,
+            "<details class=\"cap-area\">\n<summary>{}</summary>\n",
+            summary_with(dev.len(), &n, "span")
+        );
+        out.push_str("| Capability | Status | Note |\n|---|---|---|\n");
+        for c in dev {
+            let _ = writeln!(
+                out,
+                "| [{}]({}){}<span class=\"cap-need\">{}</span> | {} | {} |",
+                cell(&c.name).replace('[', "\\[").replace(']', "\\]"),
+                docs_link(c.docs.as_deref().unwrap_or_default()),
                 if c.own {
                     " <span class=\"cap-own\" title=\"Own design: no published technique describes it\">own design</span>"
                 } else {
@@ -920,6 +1002,36 @@ mod tests {
     }
 
     #[test]
+    fn a_developer_row_names_docs_instead_of_guide() {
+        let row = |extra: &str| {
+            format!(
+                "[[capability]]\n{extra}name = \"Dev\"\nneed = \"n\"\nreference = \"r\"\nstatus = \"done\"\nissues = []\n"
+            )
+        };
+        let caps = parse(&row("docs = \"design/x/y#z\"\n")).unwrap();
+        let page = page(&caps, &chapters(), "<!-- m -->");
+        assert!(page.contains("## Developer tooling"), "{page}");
+        assert!(page.contains("| [Dev](/design/x/y/#z)<span"), "{page}");
+        let err = format!("{:#}", parse(&row("docs = \"guide/a#b\"\n")).unwrap_err());
+        assert!(err.contains("`Dev`: `docs` is `guide/a#b`"), "{err}");
+        let err = format!(
+            "{:#}",
+            parse(&row("guide = \"one/p#alpha\"\ndocs = \"design/x\"\n")).unwrap_err()
+        );
+        assert!(err.contains("`Dev` has both `guide` and `docs`"), "{err}");
+        let dir = tempfile::tempdir().unwrap();
+        let err = format!("{:#}", check_docs(&caps, dir.path()).unwrap_err());
+        assert!(
+            err.contains("`Dev`: `docs` is `design/x/y#z`, which names no page"),
+            "{err}"
+        );
+        let pages = dir.path().join("src/content/docs/design/x");
+        std::fs::create_dir_all(&pages).unwrap();
+        std::fs::write(pages.join("y.md"), "").unwrap();
+        check_docs(&caps, dir.path()).unwrap();
+    }
+
+    #[test]
     fn a_guide_that_names_no_page_fails_with_the_row() {
         let ok = row_with("one/p#alpha", "N");
         let err = guide_error(&format!(
@@ -1220,6 +1332,8 @@ mod tests {
             .flat_map(|p| p["sections"].as_array().unwrap())
             .map(|s| s["rows"].as_array().unwrap().len())
             .sum();
-        assert_eq!(rows, caps.len(), "every row is on exactly one page");
+        let on_guide = caps.iter().filter(|c| c.guide.is_some()).count();
+        assert_eq!(rows, on_guide, "every guide row is on exactly one page");
+        check_docs(&caps, &root.join("docs/site")).unwrap();
     }
 }

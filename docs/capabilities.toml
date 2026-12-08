@@ -9,6 +9,10 @@
 #   rows by guide chapter, in chapter order, then page order, then heading order, and each row's
 #   name links to its section. The guide page lists the rows under their heading, and the heading
 #   shows a status rolled up from them.
+# - `docs` replaces `guide` on a row that describes developer tooling (a benchmark harness, an
+#   internal format, a fuzzer): the page under `docs/site/src/content/docs/` that explains it, in
+#   `design/` or `contributing/`, with an optional `#heading-id`. A row has `guide` or `docs`. The
+#   page lists these rows under "Developer tooling".
 # - `name` is the capability, `need` what a flow needs from it.
 # - `reference` names the open-source tool that covers it. It is data only; the page does not
 #   show it.
@@ -155,7 +159,7 @@ issues = [36]
 note = "The Liberty reader reads the CCS, OCV and include_file constructs into its parse model, and reads the upstream ASAP7 CCS files unmodified; ECSM groups are not read, and no timer or library build uses the CCS or OCV data yet"
 
 [[capability]]
-guide = "preparing/macros-and-black-boxes#sram-abstract-views"
+docs = "design/library-and-delay/sram-abstract-views"
 name = "Abstract black-box SRAM views (generated LEF and Liberty)"
 need = "Place and time a design for a process with no memory macro"
 reference = "bsg_fakeram, FakeRAM2.0, OpenRAM"
@@ -191,7 +195,7 @@ issues = [1073, 1264]
 note = "The layer rules, minimum size and cut rules, non-default rules, antenna rules and pin antenna data of the supported kits are read into the library; other LEF58 clauses are noted as lost."
 
 [[capability]]
-guide = "preparing/kits-and-libraries#technology-kits-and-reference-flows"
+docs = "design/platform/scheduled-benchmarks"
 name = "Advanced-node test kits (ASAP7, GT2N)"
 need = "Liberty and LEF of a FinFET or nanosheet node, read unmodified, for synthesis and wire-model work"
 reference = "ORFS asap7 and gt2n platforms"
@@ -299,7 +303,7 @@ issues = [43]
 note = "`io.read_bookshelf`, `io.write_bookshelf`"
 
 [[capability]]
-guide = "routing/global-routing#ispd-2008-benchmarks"
+docs = "design/routing/verification"
 name = "ISPD 2008 global routing reader and route writer"
 need = "Contest input and output for the global routing gate"
 reference = "eval2008.pl"
@@ -308,7 +312,7 @@ issues = [717]
 note = "Reads and writes the ISPD 2008 problem and route formats, which round-trip; `cargo xtask bench ispd2008` uses them."
 
 [[capability]]
-guide = "synthesis/equivalence-checking#aiger-files"
+docs = "design/equivalence-check/certificates"
 name = "AIGER reader and writer"
 need = "Logic network exchange with external optimisers"
 reference = "Yosys/ABC internal"
@@ -397,7 +401,7 @@ issues = []
 note = "sc-worker with Landlock"
 
 [[capability]]
-guide = "synthesis/elaboration#lowering-to-words"
+docs = "design/frontend-and-synthesis/word-ir"
 name = "Word-level IR and lowering from RTL"
 need = "Word-level representation of operators"
 reference = "Yosys RTLIL"
@@ -433,7 +437,7 @@ issues = [93, 94, 95]
 note = "OpenROAD swaps datapath variants once with `rsz replace_arith_modules`. Expected impact: high. Own design.. Expected impact: medium. Own design."
 
 [[capability]]
-guide = "synthesis/logic-optimisation#the-bit-level-network"
+docs = "design/frontend-and-synthesis/bit-ir"
 name = "Bit-level IR (XAG) and verifier"
 need = "Bit-level logic network"
 reference = "Yosys/ABC AIG"
@@ -769,7 +773,7 @@ issues = [22]
 note = "Each pass checks its result by simulation and the in-process SAT solver, and `synth.check` compares the mapped netlist with the frozen Word IR; a difference fails the step."
 
 [[capability]]
-guide = "synthesis/equivalence-checking#proofs-and-certificates"
+docs = "design/equivalence-check/tools"
 name = "External equivalence oracle in CI"
 need = "Independent formal check"
 reference = "none"
@@ -1107,7 +1111,7 @@ status = "planned"
 issues = [235]
 
 [[capability]]
-guide = "placement/global-placement#benchmark-gate"
+docs = "design/placement/placement-quality"
 name = "ISPD 2005 HPWL and legality gate"
 need = "Benchmark-driven QoR"
 reference = "none"
@@ -1116,7 +1120,7 @@ issues = [193, 184]
 note = "`cargo xtask bench ispd2005 --place` enforces legality by `legal2.pl`, a geometric mean of the HPWL ratios of at most 1.05 and each ratio at most 1.10 against DP19 Table 2, outside CI"
 
 [[capability]]
-guide = "routing/global-routing#ispd-2008-benchmarks"
+docs = "design/routing/verification"
 name = "ISPD 2008 global routing gate (overflow and wirelength)"
 need = "Independent verdict on global routing"
 reference = "eval2008.pl, NTHU-Route 2.0"
@@ -1242,7 +1246,7 @@ issues = [1231]
 note = "`set_input_delay` and `set_output_delay` honour source and network latency options and reference pins, and `timing.set_io_latency` sets the I/O latency of propagated clocks."
 
 [[capability]]
-guide = "preparing/timing-constraints#input-and-output-delays"
+docs = "design/platform/scheduled-benchmarks"
 name = "I/O latency in the corpus flow"
 need = "The latency of the clock at the ports after clock tree synthesis, set in the place-and-route flow before the timing repairs"
 reference = "OpenSTA"
@@ -1360,7 +1364,7 @@ status = "planned"
 issues = [74]
 
 [[capability]]
-guide = "timing/correlation#reference-flows"
+docs = "design/timing/timing-correlation"
 name = "External timing reference harness"
 need = "Correlate against a reference timer"
 reference = "n/a"
@@ -1369,7 +1373,7 @@ issues = [15, 59]
 note = "bench timing-correlate: OpenSTA before placement and on our SPEF, OpenROAD's own parasitics; rank correlation and per-net wire comparison"
 
 [[capability]]
-guide = "timing/correlation#reference-flows"
+docs = "design/timing/timing-correlation"
 name = "External place-and-route reference flow"
 need = "Place a netlist and SDC with the open reference flow, with and without repair, for the comparison with our placement"
 reference = "OpenROAD-flow-scripts with OpenROAD, floorplan through detailed placement"
@@ -1386,7 +1390,7 @@ status = "planned"
 issues = [120]
 
 [[capability]]
-guide = "placement/global-placement#routability"
+docs = "design/placement/placement-quality"
 name = "Routability score of a placement"
 need = "Score the routability of a placed design in the units of the router: use per layer, ACE, GCells per use band, window metrics against the clean envelope, the violations of one detailed routing iteration and the predicted residual"
 reference = "none"
@@ -1466,7 +1470,7 @@ issues = [81, 366]
 note = "The pass `repair_hold` (`pass.run` on a netlist text, and the phase `hold` of `optimize`) inserts delay buffers in front of the sink pins of hold-violating endpoints, with a setup guard per endpoint."
 
 [[capability]]
-guide = "placement/buffering-and-repair#hold-repair"
+docs = "design/platform/scheduled-benchmarks"
 name = "Hold repair in the corpus flow"
 need = "A hold repair step in the place-and-route flow after the clock tree"
 reference = "rsz repair_timing -hold"
@@ -2104,7 +2108,7 @@ issues = []
 note = "sc-kernel building blocks"
 
 [[capability]]
-guide = "working/diagnostics-and-logs#benchmark-gates"
+docs = "design/platform/scheduled-benchmarks"
 name = "Benchmark gates (ISPD 2005, synthesis, macro)"
 need = "QoR regression"
 reference = "ORFS designs"
@@ -2121,7 +2125,7 @@ status = "planned"
 issues = [72, 61]
 
 [[capability]]
-guide = "working/threads#robustness-and-scale"
+docs = "contributing/index#checks"
 name = "Robustness, fuzzing, scale"
 need = "Hostile input and big designs"
 reference = "none"
