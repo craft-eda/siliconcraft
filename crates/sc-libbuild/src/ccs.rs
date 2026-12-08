@@ -24,7 +24,7 @@ use sc_db::library::{
 };
 use sc_liberty::{CurrentVector, Library, OutputCurrent, Timing};
 
-use crate::codes::{LB0161, LB0162};
+use crate::codes::{LB0161, LB0162, LB0163};
 use crate::ctx::Ctx;
 use crate::units::LibertyUnits;
 
@@ -42,9 +42,24 @@ pub(crate) struct Units {
     swing_v: f64,
 }
 
-/// The conversion of the file, made once when the first CCS group is met. `None` after
-/// `LB0161`, `LB0162` or the error of a unit.
-pub(crate) type Lazy = OnceCell<Option<Units>>;
+/// The conversions of a file, each made once when first needed.
+pub(crate) struct Lazy {
+    /// The conversion of the CCS data, made when the first CCS group is met. `None` after
+    /// `LB0161`, `LB0162` or the error of a unit.
+    ccs: OnceCell<Option<Units>>,
+    /// The swing in V of the fitted waveforms, made when the first edge has no CCS waveform.
+    /// `None` after `LB0163` or the error of a unit.
+    swing: OnceCell<Option<f64>>,
+}
+
+impl Lazy {
+    pub(crate) fn new() -> Self {
+        Lazy {
+            ccs: OnceCell::new(),
+            swing: OnceCell::new(),
+        }
+    }
+}
 
 impl Units {
     fn of(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<Units> {
@@ -84,7 +99,7 @@ impl Units {
 
 /// The output edge of a waveform.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Edge {
+pub(crate) enum Edge {
     Rise,
     Fall,
 }
@@ -116,14 +131,26 @@ pub(crate) fn attach(src: &Source<'_>, t: &Timing, nldm: &mut Nldm, ctx: &mut Ct
         };
         let result = match group {
             None => Err(WaveAbsent::NoCcs),
-            Some(g) => match src.lazy.get_or_init(|| Units::of(src.lib, src.file, ctx)) {
+            Some(g) => match src
+                .lazy
+                .ccs
+                .get_or_init(|| Units::of(src.lib, src.file, ctx))
+            {
                 None => Err(WaveAbsent::NoCcs),
                 Some(conv) => build(src, conv, edge, g, delay, slew.as_ref()),
             },
         };
+        // An edge with no CCS waveform gets the fitted driver and keeps the reason; one that
+        // the fit cannot solve has none, and says at which grid point.
         let (wave, why) = match result {
             Ok(w) => (Some(w), None),
-            Err(why) => (None, Some(why)),
+            Err(why) => match fitted(src, edge, delay, slew.as_ref(), ctx) {
+                Fitted::Wave(w) => (Some(w), Some(why)),
+                Fitted::NoSolution { slew, load } => {
+                    (None, Some(WaveAbsent::FitNoSolution { slew, load }))
+                }
+                Fitted::Skipped => (None, Some(why)),
+            },
         };
         match edge {
             Edge::Rise => {
@@ -138,12 +165,85 @@ pub(crate) fn attach(src: &Source<'_>, t: &Timing, nldm: &mut Nldm, ctx: &mut Ct
     }
 }
 
+/// What the fit made of an edge.
+enum Fitted {
+    Wave(DriverWaves),
+    NoSolution {
+        slew: u16,
+        load: u16,
+    },
+    /// The edge cannot be fitted: no slew table, tables not on one grid of slew and load, or
+    /// no swing. The reason of the CCS source stays.
+    Skipped,
+}
+
+/// The swing of the fit in V: `nom_voltage`. `LB0163` once per file when it is not usable.
+fn swing(src: &Source<'_>, ctx: &mut Ctx) -> Option<f64> {
+    *src.lazy.swing.get_or_init(|| {
+        let volt = crate::pads::voltage_scale(src.lib, src.file, ctx)?;
+        let swing = src.lib.nom_voltage.as_ref().map(|n| volt.apply(&n.value));
+        if swing.is_some_and(|v| v.is_finite() && v > 0.0) {
+            return swing;
+        }
+        ctx.emit(
+            LB0163,
+            format!(
+                "{}: no usable nom_voltage, so the swing is not known and the edges with no CCS waveform have no fitted driver",
+                src.file
+            ),
+            Some(src.lib.span.loc(src.file)),
+        );
+        None
+    })
+}
+
+fn fitted(
+    src: &Source<'_>,
+    edge: Edge,
+    delay: &DbTable,
+    slew: Option<&DbTable>,
+    ctx: &mut Ctx,
+) -> Fitted {
+    let Some(slew) = slew else {
+        return Fitted::Skipped;
+    };
+    if grid(delay).is_none() || grid(delay) != grid(slew) {
+        return Fitted::Skipped;
+    }
+    let Some(swing) = swing(src, ctx) else {
+        return Fitted::Skipped;
+    };
+    match crate::driver_fit::fit(src.thresholds, edge, delay, slew, swing) {
+        Ok(w) => Fitted::Wave(w),
+        Err((i, j)) => Fitted::NoSolution {
+            slew: u16::try_from(i).unwrap_or(u16::MAX),
+            load: u16::try_from(j).unwrap_or(u16::MAX),
+        },
+    }
+}
+
 /// The levels of an edge: the three thresholds as fractions of the swing made, the inner
 /// vertices of the waveform solve (halfway between the lower slew and the output threshold, and
 /// the two thirds points between the output and the upper slew threshold, so the solve reads
 /// them and does not interpolate), and 0.05 to 0.95 in steps of 0.1, sorted and without equal
 /// entries.
-fn levels(th: &Thresholds, edge: Edge) -> Vec<f64> {
+pub(crate) fn levels(th: &Thresholds, edge: Edge) -> Vec<f64> {
+    let (a, b, c) = marks(th, edge);
+    let third = (c - b) / 3.0;
+    let mut v: Vec<f64> = [a, b, c, f64::midpoint(a, b), b + third, b + 2.0 * third]
+        .into_iter()
+        .chain((0..10).map(|k| 0.05 + 0.1 * f64::from(k)))
+        .filter(|l| l.is_finite() && *l > 0.0 && *l < 1.0)
+        .collect();
+    v.sort_by(f64::total_cmp);
+    v.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    v
+}
+
+/// The lower slew, output and upper slew thresholds of an edge as fractions of the swing made,
+/// in increasing order (a fall counts from the high rail, so its lower slew threshold is the
+/// larger fraction).
+pub(crate) fn marks(th: &Thresholds, edge: Edge) -> (f64, f64, f64) {
     let (lo, out, hi) = match edge {
         Edge::Rise => (
             th.slew_lower_rise_pct,
@@ -160,25 +260,14 @@ fn levels(th: &Thresholds, edge: Edge) -> Vec<f64> {
         Edge::Rise => pct / 100.0,
         Edge::Fall => 1.0 - pct / 100.0,
     };
-    // The thresholds in increasing order of the fraction made (a fall counts from the high
-    // rail, so its lower slew threshold is the larger fraction).
-    let (a, b, c) = match edge {
+    match edge {
         Edge::Rise => (made(lo), made(out), made(hi)),
         Edge::Fall => (made(hi), made(out), made(lo)),
-    };
-    let third = (c - b) / 3.0;
-    let mut v: Vec<f64> = [a, b, c, f64::midpoint(a, b), b + third, b + 2.0 * third]
-        .into_iter()
-        .chain((0..10).map(|k| 0.05 + 0.1 * f64::from(k)))
-        .filter(|l| l.is_finite() && *l > 0.0 && *l < 1.0)
-        .collect();
-    v.sort_by(f64::total_cmp);
-    v.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
-    v
+    }
 }
 
 /// The axes of a delay table: input slew then load, both present.
-fn grid(t: &DbTable) -> Option<(&[f64], &[f64])> {
+pub(crate) fn grid(t: &DbTable) -> Option<(&[f64], &[f64])> {
     (t.var_1 == Some(TableVar::InputSlewPs) && t.var_2 == Some(TableVar::LoadFf))
         .then_some((t.index_1.as_slice(), t.index_2.as_slice()))
 }

@@ -553,8 +553,8 @@ fn sky130_thresholds_and_units_are_read() {
 /// leakage, which the build applies to a cell that gives none, and with the scan roles of the
 /// scan flops, and with the low-power data of the cells (supply pins, related pins, roles,
 /// ranges, operating conditions), and with the SDF conditions of the arcs and the pulse and
-/// period groups of the pins.
-const SKY130_BODY_DIGEST: &str = "68c3ed9795ee19df69133c5f42c1030a1b8f93f4a2869cfa91b5d1ea18fc3ab8";
+/// period groups of the pins, and with the fitted driver waveforms of the edges that have no CCS data.
+const SKY130_BODY_DIGEST: &str = "d4b4acda8bf94504c49dde6637e6e6eba2f782d68ca2ed4b1330147433c213c1";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

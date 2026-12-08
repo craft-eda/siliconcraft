@@ -67,6 +67,8 @@ pub const WAVE_CCS_RAIL: Code = Code::note("TIM0426");
 pub const WAVE_CCS_REFERENCE: Code = Code::note("TIM0427");
 /// Arcs and output edges whose CCS vectors are not on the axes of the delay tables.
 pub const WAVE_CCS_AXES: Code = Code::note("TIM0428");
+/// Arcs and output edges whose fitted driver has no solution at a grid point of the tables.
+pub const WAVE_FIT_NO_SOLUTION: Code = Code::note("TIM0429");
 /// Nets whose driver arc has no waveform for the edge: timed with the effective capacitance model.
 pub const WAVE_NO_WAVE: Code = Code::note("TIM0430");
 /// Nets whose waveform solve left the slew axis or the levels of the waveform: timed with the effective capacitance model.
@@ -1060,22 +1062,27 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAVE_NO_CCS,
         summary: "arcs and output edges without a CCS current waveform",
-        explanation: "The library has no `output_current_rise` or `output_current_fall` vectors for these arcs and output edges (an arc and an edge with a delay table), so they have no current waveform of the library. The message gives the count and names the first three, as cell, arc and output edge. It is given once when the timer is built with the waveform model. Severity: note.",
+        explanation: "The library has no `output_current_rise` or `output_current_fall` vectors for these arcs and output edges (an arc and an edge with a delay table), so they have no current waveform of the library and are timed with a fitted driver (a current source fitted to the delay and slew tables) where the tables allow one, otherwise with the effective capacitance model. The message gives the count and names the first three, as cell, arc and output edge. It is given once when the timer is built with the waveform model. Severity: note.",
     },
     CodeInfo {
         code: WAVE_CCS_RAIL,
         summary: "CCS current vectors that do not reach the rail",
-        explanation: "For these arcs and output edges at least one current vector, integrated over its time axis, makes less than 95 % of the swing (CCS timing characterization guide, sections 6.7 and 7), so the vectors are not used and the arc has no current waveform of the library. The message gives the count and names the first three, as cell, arc and output edge. It is given once when the timer is built with the waveform model. Severity: note.",
+        explanation: "For these arcs and output edges at least one current vector, integrated over its time axis, makes less than 95 % of the swing (CCS timing characterization guide, sections 6.7 and 7), so the vectors are not used and the arc is timed with a fitted driver (a current source fitted to the delay and slew tables) where the tables allow one, otherwise with the effective capacitance model. The message gives the count and names the first three, as cell, arc and output edge. It is given once when the timer is built with the waveform model. Severity: note.",
     },
     CodeInfo {
         code: WAVE_CCS_REFERENCE,
         summary: "CCS reference times unequal across loads or negative",
-        explanation: "For these arcs and output edges the `reference_time` of the vectors of one input slew differs between the loads, or is negative (CCS timing characterization guide, sections 2.6 and 2.7), so the vectors are not used and the arc has no current waveform of the library. The message gives the count and names the first three, as cell, arc and output edge. It is given once when the timer is built with the waveform model. Severity: note.",
+        explanation: "For these arcs and output edges the `reference_time` of the vectors of one input slew differs between the loads, or is negative (CCS timing characterization guide, sections 2.6 and 2.7), so the vectors are not used and the arc is timed with a fitted driver (a current source fitted to the delay and slew tables) where the tables allow one, otherwise with the effective capacitance model. The message gives the count and names the first three, as cell, arc and output edge. It is given once when the timer is built with the waveform model. Severity: note.",
     },
     CodeInfo {
         code: WAVE_CCS_AXES,
         summary: "CCS vectors not on the axes of the delay tables",
-        explanation: "For these arcs and output edges the vectors do not lie on the grid of the delay and transition tables (one vector for each input slew and load of the table, and the table is by input slew and load), so the vectors are not used and the arc has no current waveform of the library. The message gives the count and names the first three, as cell, arc and output edge. It is given once when the timer is built with the waveform model. Severity: note.",
+        explanation: "For these arcs and output edges the vectors do not lie on the grid of the delay and transition tables (one vector for each input slew and load of the table, and the table is by input slew and load), so the vectors are not used and the arc is timed with a fitted driver (a current source fitted to the delay and slew tables) where the tables allow one, otherwise with the effective capacitance model. The message gives the count and names the first three, as cell, arc and output edge. It is given once when the timer is built with the waveform model. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_FIT_NO_SOLUTION,
+        summary: "fitted driver with no solution at a grid point",
+        explanation: "These arcs and output edges have no usable CCS current waveform, so the library build fitted an effective current source to the delay and slew tables at every grid point, and the fit has no solution at a grid point: the slope of the delay or of the transition in the load is not positive (a load axis of one point has no slope), the ratio of the two slopes is below the limit of a current source, or the thresholds of the library are not `0 < lower slew < output < upper slew < 1`. The arc has no waveform at all, never half of its points, so `timing.net_model = waveform` times it with the effective capacitance model of the tables. The message gives the count and names the first three, as cell, arc, output edge and the grid point (input slew and load). It is given once when the timer is built with the waveform model. Severity: note.",
     },
     CodeInfo {
         code: WAVE_NO_WAVE,
@@ -2117,20 +2124,20 @@ mod tests {
                 "TIM0401", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407", "TIM0408",
                 "TIM0409", "TIM0410", "TIM0411", "TIM0413", "TIM0414", "TIM0415", "TIM0416",
                 "TIM0417", "TIM0418", "TIM0419", "TIM0420", "TIM0421", "TIM0422", "TIM0423",
-                "TIM0424", "TIM0425", "TIM0426", "TIM0427", "TIM0428", "TIM0430", "TIM0431",
-                "TIM0432", "TIM0433", "TIM0434", "TIM0435", "TIM0436", "TIM0437", "TIM0438",
-                "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508",
-                "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515",
-                "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606",
-                "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0701", "TIM0702",
-                "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709",
-                "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716",
-                "TIM0718", "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723", "TIM0724",
-                "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729", "TIM0801", "TIM0802",
-                "TIM0803", "TIM0804", "TIM0805", "TIM0806", "TIM0807", "TIM0808", "TIM0809",
-                "TIM0810", "TIM0811", "TIM0812", "TIM0813", "TIM0814", "TIM0815", "TIM0816",
-                "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821", "TIM0822", "TIM0823",
-                "TIM0824"
+                "TIM0424", "TIM0425", "TIM0426", "TIM0427", "TIM0428", "TIM0429", "TIM0430",
+                "TIM0431", "TIM0432", "TIM0433", "TIM0434", "TIM0435", "TIM0436", "TIM0437",
+                "TIM0438", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507",
+                "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514",
+                "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605",
+                "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0701",
+                "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708",
+                "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715",
+                "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723",
+                "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729", "TIM0801",
+                "TIM0802", "TIM0803", "TIM0804", "TIM0805", "TIM0806", "TIM0807", "TIM0808",
+                "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813", "TIM0814", "TIM0815",
+                "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821", "TIM0822",
+                "TIM0823", "TIM0824"
             ]
         );
     }

@@ -506,6 +506,8 @@ pub const LB0160: Code = Code::error("LB0160");
 pub const LB0161: Code = Code::error("LB0161");
 /// A Liberty file has output current vectors and no usable `nom_voltage`.
 pub const LB0162: Code = Code::error("LB0162");
+/// A Liberty file has arcs with no CCS waveform and no usable `nom_voltage`, so they have no fitted driver.
+pub const LB0163: Code = Code::note("LB0163");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -1716,6 +1718,11 @@ pub const CODES: &[CodeInfo] = &[
         code: LB0162,
         summary: "output current vectors without a usable nom_voltage",
         explanation: "A timing group of the Liberty file has `output_current_rise` or `output_current_fall` vectors and the library has no `nom_voltage`, or it is not a positive voltage. The fraction of the swing that a vector has made is its charge over the load times the swing, so the swing must be known. The message names the file. Add the `nom_voltage` of the operating point. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0163,
+        summary: "no nom_voltage for the fitted driver",
+        explanation: "A Liberty file has an arc and output edge with a delay table and no usable CCS current waveform, so the build fits a current source to its delay and slew tables, and the library has no `nom_voltage` or it is not a positive voltage. The current of the fit is in mA for a swing in V, so the swing must be known; these edges have no fitted driver and the timer, in waveform mode, times them with the effective capacitance model. The message names the file. It is given once for each file. Add the `nom_voltage` of the operating point. Severity: note.",
     },
 ];
 

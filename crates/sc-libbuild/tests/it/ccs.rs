@@ -36,12 +36,21 @@ fn vector(r: f64, slew: f64, c: f64, i: f64, t0: f64, end: f64) -> String {
     )
 }
 
+/// The delay table of the test cells, and a transition table whose load slope is four times
+/// that of the delay, which a fitted source can take (the ratio is above the limit of a current
+/// source and below that of a resistor to the rail only for the thresholds of `HEADER`).
+const DELAY: &str = "values (\"5, 6\", \"7, 8\")";
+const SLEW: &str = "values (\"5, 9\", \"7, 11\")";
+
 fn cell(name: &str, ccs: &str) -> String {
-    let tab = "values (\"5, 6\", \"7, 8\")";
+    cell_with(name, DELAY, SLEW, ccs)
+}
+
+fn cell_with(name: &str, delay: &str, slew: &str, ccs: &str) -> String {
     format!(
         "cell ({name}) {{ pin (A) {{ direction : input; capacitance : 2; }} \
          pin (Y) {{ direction : output; function : \"!A\"; timing () {{ related_pin : \"A\"; timing_sense : negative_unate; \
-         cell_rise (t) {{ {tab}; }} rise_transition (t) {{ {tab}; }} {ccs} }} }} }}\n"
+         cell_rise (t) {{ {delay}; }} rise_transition (t) {{ {slew}; }} {ccs} }} }} }}\n"
     )
 }
 
@@ -103,6 +112,23 @@ fn tables(l: &Library) -> &Nldm {
 
 fn why(l: &Library) -> Option<WaveAbsent> {
     tables(l).rise_wave_why
+}
+
+/// The rising edge has the fitted waveform: the time at the output threshold is the delay of the
+/// table at every grid point, and the reference is 0.
+fn assert_fitted(l: &Library) {
+    let w = tables(l).rise_wave.as_ref().unwrap();
+    assert_eq!(w.source, WaveSource::Fit);
+    assert_eq!(w.reference, [0.0, 0.0]);
+    assert_eq!(w.swing, 1.0);
+    let k = w.levels.iter().position(|l| *l == 0.5).unwrap();
+    let want = [5.0, 6.0, 7.0, 8.0];
+    for (p, d) in want.iter().enumerate() {
+        let t = w.time[p * w.levels.len() + k];
+        assert!((t - d).abs() < 1e-9, "{p}: {t} against {d}");
+    }
+    // The levels end at the upper slew threshold.
+    assert_eq!(w.levels.last(), Some(&0.9));
 }
 
 #[test]
@@ -171,7 +197,7 @@ fn a_vector_that_stops_at_90_percent_has_no_wave_and_the_rail_reason() {
         }
     }
     let b = build(lib(Some(&g)));
-    assert!(tables(&b.library).rise_wave.is_none());
+    assert_fitted(&b.library);
     assert_eq!(why(&b.library), Some(WaveAbsent::CcsRail));
 }
 
@@ -191,7 +217,7 @@ fn reference_times_that_differ_across_loads_are_ccs_reference() {
         }
     }
     let b = build(lib(Some(&g)));
-    assert!(tables(&b.library).rise_wave.is_none());
+    assert_fitted(&b.library);
     assert_eq!(why(&b.library), Some(WaveAbsent::CcsReference));
 }
 
@@ -217,7 +243,7 @@ fn vectors_on_other_axes_than_the_delay_table_are_ccs_axes() {
         }
     }
     let b = build(lib(Some(&g)));
-    assert!(tables(&b.library).rise_wave.is_none());
+    assert_fitted(&b.library);
     assert_eq!(why(&b.library), Some(WaveAbsent::CcsAxes));
 }
 
@@ -233,7 +259,7 @@ fn a_missing_vector_is_ccs_axes() {
 #[test]
 fn an_edge_with_a_table_and_no_ccs_group_is_no_ccs() {
     let b = build(lib(None));
-    assert!(tables(&b.library).rise_wave.is_none());
+    assert_fitted(&b.library);
     assert_eq!(why(&b.library), Some(WaveAbsent::NoCcs));
     // The falling edge has no delay table, so it has no reason either.
     assert_eq!(tables(&b.library).fall_wave_why, None);
@@ -241,7 +267,6 @@ fn an_edge_with_a_table_and_no_ccs_group_is_no_ccs() {
 
 #[test]
 fn a_falling_output_has_negative_current_and_the_levels_of_the_fall() {
-    let tab = "values (\"5, 6\", \"7, 8\")";
     let mut g = String::new();
     for (s, r) in [(10.0, 5.0), (20.0, 7.0)] {
         for c in [1.0, 2.0] {
@@ -249,7 +274,7 @@ fn a_falling_output_has_negative_current_and_the_levels_of_the_fall() {
         }
     }
     let extra = format!(
-        "cell_fall (t) {{ {tab}; }} fall_transition (t) {{ {tab}; }} output_current_fall () {{ {g} }}"
+        "cell_fall (t) {{ {DELAY}; }} fall_transition (t) {{ {SLEW}; }} output_current_fall () {{ {g} }}"
     );
     let b = build(lib_with(&extra));
     let w = tables(&b.library).fall_wave.as_ref().expect("a fall wave");
@@ -301,4 +326,49 @@ fn equal_arcs_with_equal_waves_share_one_record() {
         &m[0].arcs[0].tables,
         &m[1].arcs[0].tables
     ));
+}
+
+#[test]
+fn an_edge_that_the_fit_cannot_solve_has_no_wave_and_names_the_grid_point() {
+    // The delay falls with the load in the first row: the point (0, 0) has no slope.
+    let delay = "values (\"5, 4\", \"7, 8\")";
+    let text = lib_with("").replace(&cell("inv", ""), &cell_with("inv", delay, SLEW, ""));
+    let b = build(text);
+    assert!(tables(&b.library).rise_wave.is_none());
+    assert_eq!(
+        why(&b.library),
+        Some(WaveAbsent::FitNoSolution { slew: 0, load: 0 })
+    );
+    // The second cell keeps its fit.
+    let n = &b.library.masters[1].arcs[0].tables;
+    assert_eq!(n.rise_wave.as_ref().unwrap().source, WaveSource::Fit);
+    assert_eq!(n.rise_wave_why, Some(WaveAbsent::NoCcs));
+}
+
+#[test]
+fn a_library_with_ccs_keeps_it_and_has_no_fit() {
+    let b = build(lib(Some(&good_group(1.2))));
+    let w = tables(&b.library).rise_wave.as_ref().unwrap();
+    assert_eq!(w.source, WaveSource::Ccs);
+    assert_eq!(why(&b.library), None);
+}
+
+#[test]
+fn no_nominal_voltage_leaves_the_edge_without_a_fit_and_says_so_once() {
+    let text = lib(None).replace("nom_voltage : 1.0;", "");
+    let b = build(text);
+    assert!(tables(&b.library).rise_wave.is_none());
+    assert_eq!(why(&b.library), Some(WaveAbsent::NoCcs));
+    let notes: Vec<_> = b
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "LB0163")
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].message.contains("nom_voltage"),
+        "{}",
+        notes[0].message
+    );
+    assert_eq!(notes[0].severity(), sc_api::diag::Severity::Note);
 }

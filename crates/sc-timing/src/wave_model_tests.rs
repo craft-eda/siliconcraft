@@ -196,7 +196,7 @@ fn the_build_gives_the_source_notes_in_the_waveform_model_only() {
     assert_eq!(n.len(), 1, "{diags:?}");
     assert!(
         n[0].message.starts_with(
-            "2 arcs and output edges have no CCS current waveform in the library (first: INV: A -> Y"
+            "2 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: INV: A -> Y"
         ),
         "{}",
         n[0].message

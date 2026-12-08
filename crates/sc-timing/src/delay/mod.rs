@@ -648,24 +648,25 @@ mod tests {
             [
                 (
                     "TIM0425",
-                    "5 arcs and output edges have no CCS current waveform in the library \
-                     (first: A1: A -> Y rise, A1: A -> Y fall, A2: A -> Y rise)"
+                    "5 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where \
+                     the tables allow one (first: A1: A -> Y rise, A1: A -> Y fall, A2: A -> Y rise)"
                 ),
                 (
                     "TIM0426",
                     "1 arcs and output edges have CCS current vectors that do not reach 95 % of \
-                     the swing, so they are not used (first: B: A -> Y rise)"
+                     the swing, so a fitted driver is used where the tables allow one (first: B: A -> Y rise)"
                 ),
                 (
                     "TIM0427",
                     "1 arcs and output edges have CCS reference times that differ across the \
-                     loads of one slew or are negative, so the vectors are not used \
-                     (first: C: A -> Y fall)"
+                     loads of one slew or are negative, so a fitted driver is used where the tables \
+                     allow one (first: C: A -> Y fall)"
                 ),
                 (
                     "TIM0428",
                     "2 arcs and output edges have CCS vectors that are not on the axes of the \
-                     delay tables, so they are not used (first: D: A -> Y rise, D: A -> Y fall)"
+                     delay tables, so a fitted driver is used where the tables allow one \
+                     (first: D: A -> Y rise, D: A -> Y fall)"
                 ),
             ]
         );
@@ -673,6 +674,42 @@ mod tests {
             notes
                 .iter()
                 .all(|d| d.severity() == sc_api::diag::Severity::Note)
+        );
+    }
+
+    #[test]
+    fn a_failed_fit_gives_tim0429_with_its_count_and_the_named_grid_point() {
+        use sc_db::library::WaveAbsent::FitNoSolution;
+        let with_axes = |name: &str, rise: Option<sc_db::library::WaveAbsent>| {
+            let t = table(
+                TableVar::InputSlewPs,
+                &[10.0, 20.0],
+                TableVar::LoadFf,
+                &[1.0, 2.0, 4.0],
+                &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            );
+            let mut n = nldm(t.clone(), t);
+            n.rise_wave_why = rise;
+            master(name, a_y(1.0), vec![arc(Sense::Positive, None, n, None)])
+        };
+        let set = one(vec![
+            with_axes("F1", Some(FitNoSolution { slew: 1, load: 2 })),
+            with_axes("F2", Some(FitNoSolution { slew: 0, load: 0 })),
+            with_axes("F3", Some(FitNoSolution { slew: 0, load: 1 })),
+            with_axes("F4", Some(FitNoSolution { slew: 1, load: 0 })),
+            with_axes("OK", None),
+        ]);
+        let (p, _) = PackedLib::build(&set).unwrap();
+        let notes = p.wave_notes();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].code().as_str(), "TIM0429");
+        assert_eq!(
+            notes[0].message,
+            "4 arcs and output edges have a fitted driver with no solution at a grid point, so \
+             the effective capacitance model is used (first: \
+             F1: A -> Y rise at input slew 20 ps and load 4 fF, \
+             F2: A -> Y rise at input slew 10 ps and load 1 fF, \
+             F3: A -> Y rise at input slew 10 ps and load 2 fF)"
         );
     }
 

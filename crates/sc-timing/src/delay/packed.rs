@@ -27,7 +27,8 @@ use super::packed_build::{
 use super::wave::WaveRef;
 use crate::codes::{
     ARC_KIND_NOT_TIMED, CORNER_LAYOUT, INVARIANT, NO_FIT, TABLE_VAR_NOT_ALLOWED,
-    TRANSITION_MISSING, WAVE_CCS_AXES, WAVE_CCS_RAIL, WAVE_CCS_REFERENCE, WAVE_NO_CCS,
+    TRANSITION_MISSING, WAVE_CCS_AXES, WAVE_CCS_RAIL, WAVE_CCS_REFERENCE, WAVE_FIT_NO_SOLUTION,
+    WAVE_NO_CCS,
 };
 use crate::types::Rf;
 
@@ -1185,46 +1186,53 @@ impl PackedLib {
 
 impl PackedLib {
     /// The notes of the arcs and output edges that have no CCS waveform, one for each reason
-    /// (`TIM0425` to `TIM0428`, in that order) that occurs: the count and the first three as
-    /// cell, arc and edge, in library order. An edge with no delay table has no reason.
+    /// (`TIM0425` to `TIM0429`, in that order) that occurs: the count and the first three as
+    /// cell, arc and edge, in library order; `TIM0429` (the fit has no solution) also names the
+    /// grid point. An edge with no delay table has no reason.
     #[must_use]
     pub fn wave_notes(&self) -> Vec<Diagnostic> {
         const REASONS: [(WaveAbsent, Code, &str); 4] = [
             (
                 WaveAbsent::NoCcs,
                 WAVE_NO_CCS,
-                "have no CCS current waveform in the library",
+                "have no CCS current waveform in the library, so a fitted driver is used where the tables allow one",
             ),
             (
                 WaveAbsent::CcsRail,
                 WAVE_CCS_RAIL,
-                "have CCS current vectors that do not reach 95 % of the swing, so they are not used",
+                "have CCS current vectors that do not reach 95 % of the swing, so a fitted driver is used where the tables allow one",
             ),
             (
                 WaveAbsent::CcsReference,
                 WAVE_CCS_REFERENCE,
-                "have CCS reference times that differ across the loads of one slew or are negative, so the vectors are not used",
+                "have CCS reference times that differ across the loads of one slew or are negative, so a fitted driver is used where the tables allow one",
             ),
             (
                 WaveAbsent::CcsAxes,
                 WAVE_CCS_AXES,
-                "have CCS vectors that are not on the axes of the delay tables, so they are not used",
+                "have CCS vectors that are not on the axes of the delay tables, so a fitted driver is used where the tables allow one",
             ),
         ];
-        let mut count = [0u64; 4];
-        let mut first: [Vec<String>; 4] = Default::default();
+        let mut count = [0u64; 5];
+        let mut first: [Vec<String>; 5] = Default::default();
         for cell in &self.cells {
             let pins = &self.pins[cell.pins.start as usize..cell.pins.end as usize];
             let name = |p: u16| pins.get(usize::from(p)).map_or("?", |p| p.name.as_str());
             for a in &self.arcs[cell.arcs.start as usize..cell.arcs.end as usize] {
                 for (edge, why) in a.wave_why.iter().enumerate() {
-                    let Some(k) = REASONS.iter().position(|r| Some(r.0) == *why) else {
-                        continue;
+                    let (k, point) = match why {
+                        Some(WaveAbsent::FitNoSolution { slew, load }) => {
+                            (4, self.grid_point(a, edge, *slew, *load))
+                        }
+                        _ => match REASONS.iter().position(|r| Some(r.0) == *why) {
+                            Some(k) => (k, String::new()),
+                            None => continue,
+                        },
                     };
                     count[k] += 1;
                     if first[k].len() < 3 {
                         first[k].push(format!(
-                            "{}: {} -> {} {}",
+                            "{}: {} -> {} {}{point}",
                             cell.name,
                             name(a.from_pin),
                             name(a.to_pin),
@@ -1234,11 +1242,14 @@ impl PackedLib {
                 }
             }
         }
+        let fit_text = "have a fitted driver with no solution at a grid point, so the effective capacitance model is used";
         REASONS
             .iter()
+            .map(|(_, code, text)| (code, *text))
+            .chain([(&WAVE_FIT_NO_SOLUTION, fit_text)])
             .enumerate()
             .filter(|(k, _)| count[*k] > 0)
-            .map(|(k, (_, code, text))| {
+            .map(|(k, (code, text))| {
                 Diagnostic::new(
                     code.clone(),
                     format!(
@@ -1249,6 +1260,23 @@ impl PackedLib {
                 )
             })
             .collect()
+    }
+
+    /// The grid point of a failed fit as text: the input slew and the load of the delay table
+    /// of the edge, or the indices when the table has no such axes.
+    fn grid_point(&self, a: &ArcRec, edge: usize, slew: u16, load: u16) -> String {
+        let axis = |r: &std::ops::Range<u32>, i: u16| {
+            self.data
+                .get(r.start as usize..r.end as usize)
+                .and_then(|s| s.get(usize::from(i)))
+        };
+        match a.delay[edge].as_ref() {
+            Some(t) => match (axis(&t.i1, slew), axis(&t.i2, load)) {
+                (Some(s), Some(l)) => format!(" at input slew {s} ps and load {l} fF"),
+                _ => format!(" at slew index {slew} and load index {load}"),
+            },
+            None => format!(" at slew index {slew} and load index {load}"),
+        }
     }
 }
 

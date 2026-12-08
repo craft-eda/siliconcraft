@@ -6,6 +6,7 @@ mod bus;
 mod ccs;
 pub mod codes;
 mod ctx;
+mod driver_fit;
 mod electrical;
 mod family;
 mod fit;
