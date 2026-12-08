@@ -1,101 +1,77 @@
 ---
 title: Power intent
-description: Power domains and voltage areas, and the file that describes them.
-requires: getting-started
+description: Read the power intent of a design from UPF, check the power grid against it, write it back, and know which steps run on a design with power intent.
+requires: commands-and-flows
 sidebar:
   order: 6
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-Power intent says which parts of a design run on which supply and how they switch.
+Power intent says which parts of a design run on which supply and how they switch. It comes in UPF files (IEEE Std 1801-2018). The examples use the power intent of the counter, `designs/counter/counter.upf`: one always-on domain over the whole design, supplied by the rails `VPWR` and `VGND` of the library.
 
 ## Power domains in the database
 
-<GuideSection id="power-domains-in-the-database">
-Domains and voltage areas as database objects.
+<GuideSection id="power-domains-in-the-database" written>
+`io.read_upf` keeps what the files say as the power intent record of the design. It holds the power domains with their elements, the supply ports, nets and sets, the power states and the power switches. It also holds the isolation, level shifter, repeater and retention strategies. The names in the record are names of the netlist, resolved when the files are read. The record is part of the design, so a checkpoint keeps it, and the grid check and the writer read it later. The record has no voltage areas: the floorplan has no region per domain.
 </GuideSection>
 
 ## Reading power intent
 
 <GuideSection id="reading-power-intent" written>
-Power intent comes in UPF files (IEEE Std 1801-2018). `io.read_upf` reads them for a design that is already in the database and keeps the result as the power intent record of the design. The record is what the checks, the grid and the writer use later.
-
-You need three things before the read: the compiled library (`lib.load`), a netlist with its hierarchy (`io.read_verilog`) and the UPF files. UPF names objects as paths through the hierarchy, so read it before `uniquify` stage or `design.flatten`; both keep the names of the record valid when they run later. Synthesis does not read UPF: a synthesized netlist with its hierarchy and the UPF go in together.
+`io.read_upf` reads UPF files for a design that is already in the database. You need three things before the read: the compiled library (`lib.load`), a netlist with its hierarchy and the UPF files. UPF names objects as paths through the hierarchy, so read it before `uniquify` stage or `design.flatten`; both keep the names of the record valid when they run later. Synthesis does not read UPF: read it after `synthesize`, or after `io.read_verilog` for a netlist from elsewhere.
 </GuideSection>
 
 ### Read the files
 
 <GuideSection id="read-the-files" written>
-The example is the two-domain design of the test data. It has the always-on module `top` and the switched block `u_sw`, with hand-placed isolation and level shifter cells on the outputs of `u_sw`. Its UPF has two power domains. The flow reads the netlist and the UPF, then writes the intent back:
+The power intent of the counter:
 
-```toml write title="out/power_intent.toml"
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/tt.sclib"] }
+```tcl
+create_power_domain PD_TOP -elements {.}
 
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-testdata/data/upf/two_domain/top.v"] }
+create_supply_port VPWR -domain PD_TOP -direction in
+create_supply_port VGND -domain PD_TOP -direction in
+create_supply_net VPWR
+create_supply_net VGND
+connect_supply_net VPWR -ports VPWR
+connect_supply_net VGND -ports VGND
 
-[[step]]
-path = "intent"
-command = "io.read_upf"
-params = { files = ["crates/sc-testdata/data/upf/two_domain/top.upf"] }
-
-[[step]]
-path = "write"
-command = "io.write_upf"
-params = { path = "out/two_domain.upf" }
+create_supply_set SS_TOP -function {power VPWR} -function {ground VGND}
+associate_supply_set SS_TOP -handle PD_TOP.primary
 ```
 
-`--to intent` stops the run after the read and `--print-output` prints the output of that step:
+This is an excerpt of `designs/counter/counter.upf` and is not run. The script reads the netlist of the counter flow and the UPF:
+
+```tcl write title="out/upf/read.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+io.read_verilog -files out/counter.v
+io.read_upf -files designs/counter/counter.upf
+```
 
 ```sh run
-target/debug/siliconcraft run out/power_intent.toml --to intent --run-dir out/power_intent_read --print-output
+siliconcraft run out/upf/read.tcl --run-dir out/upf-read --print-output 2>out/upf-read.log
 ```
 
-```text out
-✓ load
-✓ netlist
-✓ intent
+```json out
 {
-  "domains": 2,
-  "supply_ports": 3,
-  "supply_nets": 4,
-  "supply_sets": 2,
+  "domains": 1,
+  "supply_ports": 2,
+  "supply_nets": 2,
+  "supply_sets": 1,
   "strategies": {
-    "isolation": 1,
-    "level_shifter": 1,
+    "isolation": 0,
+    "level_shifter": 0,
     "repeater": 0,
     "retention": 0
   },
-  "power_states": 6,
-  "switches": 1,
+  "power_states": 0,
+  "switches": 0,
   "notes": {}
 }
 ```
 
-The whole flow also writes the intent back:
-
-```sh run
-target/debug/siliconcraft run out/power_intent.toml --run-dir out/power_intent --print-output
-```
-
-```text out
-✓ load
-✓ netlist
-✓ intent
-✓ write
-{
-  "path": "out/two_domain.upf",
-  "commands": 24
-}
-```
-
-`files` takes a list. One interpreter runs the files in the order given, each from the top of the design, so a later file can refine what an earlier one made. A design takes one read: give all the files in one call. A file may load another with `load_upf`; the loaded file is found next to the file that loads it. A failed read leaves the design as it was.
+`-files` takes a list. One interpreter runs the files in the order given, each from the top of the design, so a later file can refine what an earlier one made. A design takes one read: give all the files in one call. A file may load another with `load_upf`; the loaded file is found next to the file that loads it. A failed read leaves the design as it was.
 </GuideSection>
 
 ### Read the output
@@ -103,73 +79,83 @@ target/debug/siliconcraft run out/power_intent.toml --run-dir out/power_intent -
 <GuideSection id="read-the-output" written>
 The output of `io.read_upf` counts what the record holds: the power domains, the supply ports, nets and sets, the power states and the switches. The strategies are counted by kind. They are candidates: the record keeps them as the file gave them and does not decide which strategy applies to which port. `notes` counts the notes of the read by code, for example the commands the reader ignored because they only control a simulator.
 
-If a count differs from what you expect, look at the UPF file first, because the counts are the commands that the files made.
+The counter has one domain, two supply ports and nets and one supply set, and no strategy, state or switch. If a count differs from what you expect, look at the UPF file first, because the counts are the commands that the files made. The [UPF coverage](/coverage/upf/) lists every command and what the reader does with it.
 </GuideSection>
 
 ### Check the grid against the intent
 
 <GuideSection id="check-the-grid-against-the-intent" written>
-With a record in the design, the supply nets of the power grid and of the pad rules must be supplies that the UPF declares. `floorplan.pdn` compares the nets of the supply rules with the supply nets and ports of the record. `floorplan.pin_rules`, `floorplan.place_pads` and `floorplan.finish_io` do the same for the nets of the pad rules. Name the nets of `floorplan.supply_nets` after the supply nets of the UPF.
+With a record in the design, the supply nets of the power grid must be supplies that the UPF declares. `floorplan.pdn` compares the nets of the supply rules of `floorplan.supply_nets` with the supply nets and ports of the record. `floorplan.pin_rules`, `floorplan.place_pads` and `floorplan.finish_io` do the same for the nets of the pad rules. Name the nets of `floorplan.supply_nets` after the supply nets of the UPF. This script names the power net `VDD`, which the UPF does not declare:
 
-Run the floorplan steps (`floorplan.init`, `floorplan.supply_nets`, `floorplan.pdn_plan`) before `io.read_upf`, because they refuse afterwards on a multi-domain record. One supply rule gives all domains the same net, so it works only for a net that every domain shares, a common ground for example. If the domains differ in their power nets, `floorplan.pdn` stops with the nets that differ. The [design page](/design/power-intent/) says why the grid has no rule per domain.
+```tcl write title="out/upf/grid.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+io.read_verilog -files out/counter.v
+io.read_upf -files designs/counter/counter.upf
+floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
+floorplan.supply_nets -nets {
+    {name VDD use power pins {VPWR VPB}}
+    {name VGND use ground pins {VGND VNB}}
+}
+floorplan.pdn_plan
+floorplan.pdn
+```
+
+```sh run exit=1
+siliconcraft run out/upf/grid.tcl --run-dir out/upf-grid
+```
+
+```text out
+✓ lib.load
+✓ io.read_verilog
+✓ io.read_upf
+✓ floorplan.init
+note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
+note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
+note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
+note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
+note[FLP0159]: utilisation 0.2960 with 0 blocks of 0.0 um2, standard cell utilisation 0.2960 of the core without them
+note[FLP0160]: raw routing capacity 36002.9 um (tracks in the core times the core length): li1 (v) 7719.4 um, met1 (h) 10443.8 um, met2 (v) 7719.4 um, met3 (h) 5221.9 um, met4 (v) 3889.6 um, met5 (h) 1008.8 um
+✓ floorplan.supply_nets
+✓ floorplan.pdn_plan
+note[FLP0035]: the plan is the default plan of the `pdn` knobs: rails: rails on met1; straps_v: vertical straps on met4, width 1.6 um, spacing 11.97 um, pitch 27.14 um, offset 13.57 um; straps_h: horizontal straps on met5, width 1.6 um, spacing 12 um, pitch 27.2 um, offset 13.6 um
+✗ floorplan.pdn  failed
+error[FLP0155]: supply net `VDD` of supply rule 1 (pins VPWR, VPB) is not declared by the power intent (and 1 more findings against the power intent)
+```
+
+`floorplan.pdn` fails with `FLP0155`, which names the net and the rule; the notes above it are those of the floorplan steps. With `VPWR`, as `floorplan` in `steps.tcl` of the kit names it, the grid is built. On a design whose record has more than one domain, run `floorplan.init`, `floorplan.supply_nets` and `floorplan.pdn_plan` before `io.read_upf`, because they refuse afterwards. One supply rule gives all domains the same net, so it works only for a net that every domain shares, a common ground for example. If the domains differ in their power nets, `floorplan.pdn` stops with the nets that differ. The [design page](/design/power-intent/) says why the grid has no rule per domain.
 </GuideSection>
 
 ### Write the intent back
 
 <GuideSection id="write-the-intent-back" written>
-`io.write_upf` writes the record as UPF to the file `path`. Use it to hand the intent to another tool. The file is in the current form of the standard. The commands follow the order of the files they came from and use full names, so the file does not depend on the scope of the source files. The legacy power state table (`create_pst`) and a supply state with a minimum or maximum voltage (`add_port_state`) are written in their legacy forms, because no current form holds them.
+`io.write_upf` writes the record as UPF to the file `-path`. Use it to hand the intent to another tool:
 
-The written file reads back to the same record. This flow shows it: it reads the file written above and prints the same counts as the first read.
-
-```toml write title="out/power_intent_again.toml"
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/tt.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-testdata/data/upf/two_domain/top.v"] }
-
-[[step]]
-path = "intent"
-command = "io.read_upf"
-params = { files = ["out/two_domain.upf"] }
+```tcl write title="out/upf/write.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+io.read_verilog -files out/counter.v
+io.read_upf -files designs/counter/counter.upf
+io.write_upf -path out/upf/counter.upf
 ```
 
 ```sh run
-target/debug/siliconcraft run out/power_intent_again.toml --run-dir out/power_intent_again --print-output
+siliconcraft run out/upf/write.tcl --run-dir out/upf-write --print-output 2>out/upf-write.log
 ```
 
-```text out
-✓ load
-✓ netlist
-✓ intent
+```json out
 {
-  "domains": 2,
-  "supply_ports": 3,
-  "supply_nets": 4,
-  "supply_sets": 2,
-  "strategies": {
-    "isolation": 1,
-    "level_shifter": 1,
-    "repeater": 0,
-    "retention": 0
-  },
-  "power_states": 6,
-  "switches": 1,
-  "notes": {}
+  "path": "out/upf/counter.upf",
+  "commands": 10
 }
 ```
 
-The file and the line of each command, and what comes from the design and its library, are not part of the written file.
+`commands` counts the commands of the file. The file is in the current form of the standard. The commands follow the order of the files they came from and use full names, such as `/PD_TOP` and `/VPWR`, so the file does not depend on the scope of the source files. The legacy power state table (`create_pst`) and a supply state with a minimum or maximum voltage (`add_port_state`) are written in their legacy forms, because no current form holds them. The written file reads back to the same record. The file and the line of each command, and what comes from the design and its library, are not part of the written file.
 </GuideSection>
 
 ### What the guard means for a flow
 
 <GuideSection id="what-the-guard-means-for-a-flow" written>
-While the design has a record with more than one power domain, a step that inserts, moves or removes cells or nets refuses before it runs, and the design stays as it was. The same holds for a record with one domain that names anything below the top-level ports, such as the elements of the domain or the instances of a strategy. A design without UPF runs every step.
+While the design has a record with more than one power domain, a step that inserts, moves or removes cells or nets refuses before it runs, and the design stays as it was. The same holds for a record with one domain that names anything below the top-level ports, such as the elements of the domain or the instances of a strategy. A design without UPF runs every step, and so does the counter with its UPF: its one domain is the whole design.
 
 With a multi-domain record the flow can still read, check, report and write the intent. These steps run:
 
