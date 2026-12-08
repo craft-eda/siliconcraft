@@ -15,10 +15,13 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use sc_db::LibSet;
 use sc_timing::Rf;
+use sc_timing::delay::wave::WaveError;
 use sc_timing::delay::{DelayMode, PackedLib, calc, out_edges};
 use sc_timing::wire::ceff::{arc_resistance, ceff};
 use sc_timing::wire::elmore::elmore;
+use sc_timing::wire::shape_cache::arc_shape;
 use sc_timing::wire::sink::{Drive, sink_ceff};
+use sc_timing::wire::wave::{self, WaveFail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -39,8 +42,20 @@ pub enum Mode {
     SelfChar,
 }
 
+/// The driver model of the timer side (`timing.net_model`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, Serialize)]
+pub enum NetModel {
+    /// The effective capacitance of the tables.
+    #[default]
+    Ceff,
+    /// The current waveform of the arc through the pi, and its shape at the sinks.
+    Waveform,
+}
+
 /// The command line.
 pub struct Options {
+    /// The driver model of the timer side.
+    pub net_model: NetModel,
     /// The case folder: `design.spef` and `paths.json`.
     pub case: Option<PathBuf>,
     /// The kit.
@@ -115,6 +130,7 @@ struct Ctx<'a> {
     dir: PathBuf,
     set: &'a LibSet,
     lib: &'a PackedLib,
+    net_model: NetModel,
 }
 
 /// The load of a deck, what is measured on it and how long the run lasts.
@@ -315,6 +331,11 @@ struct Ours {
     table_slew_total: f64,
     /// `Rd` in kOhm.
     rd: f64,
+    /// The code of the fallback to the tables of the waveform model, if any: the driver
+    /// (`TIM0430`, `TIM0431`, `TIM0432`, `TIM0434`) or the shape at the sinks (`TIM0435`).
+    fallback: Option<&'static str>,
+    /// Why, for the range fallback: the axis and the side the value lies beyond.
+    reason: Option<&'static str>,
 }
 
 /// The timer's model of the stage on `lib`.
@@ -337,8 +358,49 @@ fn ours(
     let correlate = calc(DelayMode::Correlate);
     let (tree, of) = load.net.tree(&load.pin_c)?;
     let el = elmore(&tree);
-    let o = ceff(lib, arc, &thr, out, stage.in_slew_ps, load.pi, correlate, 8)
-        .context("the model gives no result")?;
+    let mut fallback = None;
+    let mut reason = None;
+    let waved = if ctx.net_model == NetModel::Waveform {
+        match wave::solve(lib, arc, &thr, out, stage.in_slew_ps, load.pi) {
+            Ok(s) => Some(s.as_ceff()),
+            Err(f) => {
+                fallback = Some(match f {
+                    WaveFail::NoWave => "TIM0430",
+                    WaveFail::Range(e) => {
+                        reason = Some(match e {
+                            WaveError::Slew { value, lo, .. } if value < lo => "slew below axis",
+                            WaveError::Slew { .. } => "slew above axis",
+                            WaveError::Load { value, lo, .. } if value < lo => "load below axis",
+                            WaveError::Load { .. } => "load above axis",
+                            WaveError::Level { .. } | WaveError::Fraction { .. } => "level",
+                        });
+                        "TIM0431"
+                    }
+                    WaveFail::NoConverge { .. } => "TIM0432",
+                    WaveFail::Thresholds => "TIM0434",
+                });
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let on_wave = waved.is_some();
+    let o = match waved {
+        Some(o) => o,
+        None => ceff(lib, arc, &thr, out, stage.in_slew_ps, load.pi, correlate, 8)
+            .context("the model gives no result")?,
+    };
+    // The driving-point waveform at the driver slew as input slew, as `drive_shape` of the timer.
+    let shape = if on_wave {
+        let s = arc_shape(lib, arc, &thr, out, o.drv_slew, load.pi).map(|(_, s)| s);
+        if s.is_none() {
+            fallback = Some("TIM0435");
+        }
+        s
+    } else {
+        None
+    };
     let table = correlate
         .arc(lib, arc, stage.in_slew_ps, load.total, out)
         .context("no table at the total load")?;
@@ -353,9 +415,9 @@ fn ours(
             o.drv_slew,
             || {
                 Ok(Drive {
-                    rd,
+                    rd: if shape.is_some() { 0.0 } else { rd },
                     pi: load.pi,
-                    shape: None,
+                    shape,
                 })
             },
             &thr,
@@ -372,7 +434,13 @@ fn ours(
         table_delay_total: table.delay,
         table_slew_total: table.slew,
         rd,
+        fallback,
+        reason,
     })
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 /// One sink of a row.
@@ -399,9 +467,12 @@ struct Row {
     reason: Option<String>,
     /// The deck form of the run the numbers come from.
     form: Option<Form>,
-    /// How many stages of the population the stage stands for (0: on a worst path only).
+    /// How many stages of the population the stage stands for (0: on a worst path only); 1 in a
+    /// file from before the weights.
+    #[serde(default = "one")]
     weight: f64,
-    /// The stage is on one of the worst paths.
+    /// The stage is on one of the worst paths; false in a file from before the worst paths.
+    #[serde(default)]
     worst: bool,
     spice_driver_delay: f64,
     spice_driver_slew: f64,
@@ -412,10 +483,12 @@ struct Row {
     /// On one capacitor of the total load: SPICE delay and slew, then the table.
     cap: Option<[f64; 4]>,
     /// The `--ratio` run failed (the stage is still ok).
+    #[serde(default)]
     cap_failed: bool,
     /// The largest difference of a re-run at a tenth of the step in the same form, in ps.
     rerun_diff_ps: Option<f64>,
     /// The re-run failed (the stage is still ok).
+    #[serde(default)]
     rerun_failed: bool,
 }
 
@@ -1132,6 +1205,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         dir: out.join("decks"),
         set: &set,
         lib: &lib,
+        net_model: opts.net_model,
     };
     let cpu0 = cpu_seconds();
     if !opts.check_cells.is_empty() {
@@ -1483,6 +1557,7 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
         dir: out.join("decks"),
         set: &set,
         lib: &lib,
+        net_model: opts.net_model,
     };
     let text = std::fs::read_to_string(dir.join("rows.json"))
         .with_context(|| format!("{}/rows.json", dir.display()))?;
@@ -1515,7 +1590,7 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
             );
         }
         let key = key_of(stage);
-        if tables.contains_key(&key) || missing.contains(&key) {
+        if opts.mode == Mode::Lib || tables.contains_key(&key) || missing.contains(&key) {
             continue;
         }
         let t = todo_of(&ctx, &key, &simulator, Some((&here, &there)))?;
@@ -1531,16 +1606,37 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
     let mut old: Vec<Row> = Vec::new();
     let mut new: Vec<Row> = Vec::new();
     let mut dropped: Vec<String> = Vec::new();
+    let mut fallback_reasons: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut stage_fallbacks: Vec<Option<(&'static str, Option<&'static str>)>> = Vec::new();
+    let mut fallbacks: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut fallback_by_class: BTreeMap<(Case, &'static str), usize> = BTreeMap::new();
     for r in &ok {
         let stage = &cd.stages[r.index];
         let key = key_of(stage);
-        let (Some(table), Ok(load)) = (tables.get(&key), &cd.loads[r.index]) else {
-            dropped.push(format!("{} (no cached arc {})", r.name, key.text()));
+        let Ok(load) = &cd.loads[r.index] else {
+            dropped.push(format!("{} (load not usable)", r.name));
             continue;
         };
         let ac = ctx.arc_ctx(&stage.cell, &stage.from, &stage.to)?;
-        let patched = char::patch(&lib, ac.arc, stage.out_edge(), table)?;
-        let o = ours(&ctx, &patched, stage, load, ac.arc)?;
+        let patched;
+        let used: &PackedLib = if opts.mode == Mode::Lib {
+            &lib
+        } else {
+            let Some(table) = tables.get(&key) else {
+                dropped.push(format!("{} (no cached arc {})", r.name, key.text()));
+                continue;
+            };
+            patched = char::patch(&lib, ac.arc, stage.out_edge(), table)?;
+            &patched
+        };
+        let o = ours(&ctx, used, stage, load, ac.arc)?;
+        if let Some(code) = o.fallback {
+            *fallbacks.entry(code).or_default() += 1;
+            if let Some(why) = o.reason {
+                *fallback_reasons.entry(why).or_default() += 1;
+            }
+            *fallback_by_class.entry((r.stratum.case, code)).or_default() += 1;
+        }
         if o.sinks.len() != r.sinks.len() {
             bail!(
                 "{}: {} sinks stored, {} now",
@@ -1559,6 +1655,7 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
         }
         old.push((*r).clone());
         new.push(n);
+        stage_fallbacks.push(o.fallback.map(|c| (c, o.reason)));
     }
     let mut s = String::new();
     let _ = writeln!(
@@ -1603,6 +1700,25 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
             );
         }
     }
+    if opts.net_model == NetModel::Waveform {
+        let _ = writeln!(
+            s,
+            "\nnet model {:?}, fallbacks to the tables:",
+            opts.net_model
+        );
+        if fallbacks.is_empty() {
+            let _ = writeln!(s, "  none");
+        }
+        for (code, n) in &fallbacks {
+            let _ = writeln!(s, "  {code}: {n} of {} stages", new.len());
+        }
+        for (why, n) in &fallback_reasons {
+            let _ = writeln!(s, "    TIM0431, {why}: {n}");
+        }
+        for ((c, code), n) in &fallback_by_class {
+            let _ = writeln!(s, "    {c:?} {code}: {n}");
+        }
+    }
     let _ = writeln!(s, "\nrows that differ in a bit, by class");
     let mut by: BTreeMap<Case, (usize, usize, [usize; 5])> = BTreeMap::new();
     for (a, b) in old.iter().zip(&new) {
@@ -1624,6 +1740,27 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
     );
     for (c, (n, d, f)) in by {
         let _ = writeln!(s, "{:<12} {n:>6} {d:>8}  {f:?}", format!("{c:?}"));
+    }
+    if opts.net_model == NetModel::Waveform {
+        // The rows of the waveform model with the fallback of each, for the stages one by one.
+        let rows: Vec<serde_json::Value> = new
+            .iter()
+            .zip(&stage_fallbacks)
+            .map(|(r, f)| {
+                serde_json::json!({
+                    "name": r.name,
+                    "fallback": f,
+                    "spice_driver_slew": r.spice_driver_slew,
+                    "ours_driver_slew": r.ours_driver_slew,
+                    "spice_driver_delay": r.spice_driver_delay,
+                    "ours_driver_delay": r.ours_driver_delay,
+                })
+            })
+            .collect();
+        std::fs::write(
+            out.join("rescore-stages.json"),
+            serde_json::to_string_pretty(&rows)?,
+        )?;
     }
     std::fs::write(out.join("rescore.txt"), &s)?;
     println!("{s}");
@@ -1908,14 +2045,25 @@ pub fn prepare_case(
     })
 }
 
-/// The compiled libraries of the kit: those given, or built with the `siliconcraft` binary `siliconcraft`
+/// The compiled libraries of the kit: those given, or (ASAP7 with the waveform model) the library of
+/// the CCS files of `SC_ASAP7_CCS`, or built with the `siliconcraft` binary `siliconcraft`
 /// (default `target/release/siliconcraft`) into `out/designs/`.
 ///
 /// # Errors
 /// The build fails.
-pub fn libs(root: &Path, pdk: Kind, given: &[PathBuf], sc: Option<&Path>) -> Result<Vec<PathBuf>> {
+pub fn libs(
+    root: &Path,
+    pdk: Kind,
+    given: &[PathBuf],
+    sc: Option<&Path>,
+    net_model: NetModel,
+) -> Result<Vec<PathBuf>> {
     if !given.is_empty() {
         return Ok(given.to_vec());
+    }
+    // The waveform model reads the CCS files of the kit, built in this process.
+    if pdk == Kind::Asap7 && net_model == NetModel::Waveform {
+        return Ok(vec![crate::pulp::kit::asap7_ccs_sclib(root)?]);
     }
     let kit = match pdk {
         Kind::Sky130 => crate::pulp::kit::Kit::Sky130,
@@ -1928,6 +2076,25 @@ pub fn libs(root: &Path, pdk: Kind, given: &[PathBuf], sc: Option<&Path>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A row of a file from before the weights, the worst paths and the failed flags reads with
+    /// the weight 1 and no worst-path mark.
+    #[test]
+    fn a_row_from_before_the_weights_reads_with_weight_one() {
+        let text = r#"{"index": 2, "name": "g11/Y Af>f", "cell": "BUFx2_ASAP7_75t_R",
+            "stratum": {"case": "Shield1", "fanout": 1, "length": 1}, "in_slew_ps": 8.9,
+            "c_total_ff": 7.0, "rd_kohm": 1.1, "status": "ok", "reason": null, "retried": false,
+            "spice_driver_delay": 30.6, "spice_driver_slew": 29.5, "ours_driver_delay": 29.6,
+            "ours_driver_slew": 28.3, "c_eff": 6.6, "sinks": [], "cap": null,
+            "rerun_diff_ps": null}"#;
+        let r: Row = serde_json::from_str(text).unwrap();
+        assert_eq!(r.weight, 1.0);
+        assert!(!r.worst && !r.cap_failed && !r.rerun_failed);
+        assert_eq!(r.stratum.case, Case::Shield1);
+        // A new field that is absent still fails: the defaults cover only these four.
+        let broken = text.replace("\"c_eff\": 6.6,", "");
+        assert!(serde_json::from_str::<Row>(&broken).is_err());
+    }
 
     #[test]
     fn the_results_of_the_runner_are_in_item_order_at_any_job_count() {

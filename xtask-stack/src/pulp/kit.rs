@@ -1043,6 +1043,58 @@ pub(crate) fn tech_rc(text: &str, kit: Kit) -> Result<sc_libbuild::TechRc> {
     Ok(rc)
 }
 
+/// The ASAP7 library of the three Vt classes built from the `_ccs_` Liberty files of
+/// `SC_ASAP7_CCS` (the files of `[kit.asap7_mvt]` with `_nldm_` replaced by `_ccs_`; the LEF files,
+/// the Vt classes and the wire RC are the kit's; it holds the RVT cells of `[kit.asap7]` too), in
+/// this process, as `out/designs/asap7sc7p5t_mvt_tt_ccs.sclib`. The NLDM tables of those files
+/// are those of the NLDM files, so the library differs by the current waveforms only.
+///
+/// # Errors
+/// `SC_ASAP7` or `SC_ASAP7_CCS` is not set, a file is missing or the build fails.
+pub(crate) fn asap7_ccs_sclib(root: &Path) -> Result<PathBuf> {
+    let text = std::fs::read_to_string(root.join(CONFIG)).with_context(|| CONFIG.to_owned())?;
+    let e = entry(&text, Kit::Asap7Mvt.entry_name())?;
+    let base = env_dir("SC_ASAP7")?;
+    let ccs = env_dir("SC_ASAP7_CCS")?;
+    let libertys: Vec<PathBuf> = e
+        .liberty
+        .iter()
+        .map(|l| {
+            if !l.contains("_nldm_") {
+                bail!("{CONFIG}: `{l}` has no `_nldm_` to replace by `_ccs_`");
+            }
+            Ok(ccs.join(l.replace("_nldm_", "_ccs_")))
+        })
+        .collect::<Result<_>>()?;
+    let (first, more) = libertys.split_first().context("no Liberty file")?;
+    let cells: Vec<PathBuf> = e.cell_lefs.iter().map(|c| base.join(c)).collect();
+    let dir = root.join("out/designs");
+    std::fs::create_dir_all(&dir)?;
+    let out = dir.join("asap7sc7p5t_mvt_tt_ccs.sclib");
+    sc_libbuild::build_files_multi(
+        first,
+        more,
+        &base.join(&e.tech_lef),
+        &cells,
+        &out,
+        &sc_libbuild::FitKnobs::default(),
+        &tech_rc(&text, Kit::Asap7Mvt)?,
+        &e.vt_classes,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .map_err(|d| {
+        anyhow::anyhow!(
+            "building {}: {}",
+            out.display(),
+            d.iter()
+                .map(|d| format!("{} {}", d.code().as_str(), d.message))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    })?;
+    Ok(out)
+}
+
 /// `siliconcraft lib build` of the Liberty files of a kit (the first as `--liberty`, the others as
 /// `--extra-liberty`, one library) with its LEF files into `out/designs/<name>.sclib`.
 fn build_kit(

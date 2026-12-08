@@ -234,14 +234,8 @@ fn a_stage_calc_in_the_waveform_model_reads_the_shape_at_the_sinks() {
     .unwrap()
     .with_net_model(true, true, 8);
     let id = libs.cell("INV").unwrap();
-    let out_pin = u16::try_from(
-        lib
-            .pins_of(id)
-            .iter()
-            .position(|p| p.name == "Y")
-            .unwrap(),
-    )
-    .unwrap();
+    let out_pin =
+        u16::try_from(lib.pins_of(id).iter().position(|p| p.name == "Y").unwrap()).unwrap();
     let dbu = t.wire_ctx.as_ref().unwrap().dbu_per_um;
     let sinks = [StageSink {
         at: Point {
@@ -295,7 +289,13 @@ fn a_stage_calc_in_the_waveform_model_reads_the_shape_at_the_sinks() {
         let old = sink_ceff(
             el,
             slew,
-            || Ok(Drive { rd, pi, shape: None }),
+            || {
+                Ok(Drive {
+                    rd,
+                    pi,
+                    shape: None,
+                })
+            },
             &thr,
             &thr,
             rf,

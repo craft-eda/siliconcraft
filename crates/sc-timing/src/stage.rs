@@ -588,8 +588,7 @@ impl Timer {
         // The timer has no thresholds at a port: the sinks take their own.
         let rd =
             |rf: Rf, slew: f64, ctot: f64| drive_resistance(&env, v as usize, el, rf, slew, ctot);
-        let shape =
-            |rf: Rf, slew: f64, pi: Pi| drive_shape(&env, v as usize, el, rf, slew, pi);
+        let shape = |rf: Rf, slew: f64, pi: Pi| drive_shape(&env, v as usize, el, rf, slew, pi);
         let calc = self.stage_calc_in(s, StageWire::of(lumped))?.on_side(el);
         Ok(Some(calc.detail_with(
             None,
