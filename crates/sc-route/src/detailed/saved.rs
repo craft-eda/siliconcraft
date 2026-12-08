@@ -116,15 +116,21 @@ pub(super) fn encode(carried: &Carried) -> Vec<u8> {
     out
 }
 
-/// `bytes` with the check tiles replaced by `tiles`: a file as an earlier run over a smaller
-/// region made it. For tests of the resume.
+/// `bytes` with the check tiles replaced by `tiles` and the violation count of the best state by
+/// `best`: a file as an earlier run over a smaller region made it. For tests of the resume.
 ///
 /// # Errors
 /// `RTE0043` as [`decode`].
 #[doc(hidden)]
-pub fn retile(bytes: &[u8], input: &DetailedInput, tiles: &[Rect]) -> Result<Vec<u8>, Diagnostic> {
+pub fn retile(
+    bytes: &[u8],
+    input: &DetailedInput,
+    tiles: &[Rect],
+    best: u64,
+) -> Result<Vec<u8>, Diagnostic> {
     let mut c = decode(bytes, input)?;
     c.tiles = tiles.iter().map(rect_of).collect();
+    c.best.0 = best;
     Ok(encode(&c))
 }
 

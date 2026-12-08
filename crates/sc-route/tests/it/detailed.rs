@@ -2360,7 +2360,7 @@ fn a_run_resumed_from_a_file_with_tiles_that_miss_a_strip_counts_the_strip_short
     // The tiles as the code made them from the shapes alone: they stop short of the strip.
     let old = [rect(5000, 5000, 8000, 8000)];
     for k in [0usize, 1] {
-        let file = sc_route::detailed::saved::retile(&files[k].1, &i, &old).unwrap();
+        let file = sc_route::detailed::saved::retile(&files[k].1, &i, &old, 0).unwrap();
         let (got, _) = resumed(&i, &e, &o, &file, k as u32 + 1, 1).unwrap();
         let rows = |x: &Outcome| {
             x.4[k + 1..]
@@ -2375,7 +2375,29 @@ fn a_run_resumed_from_a_file_with_tiles_that_miss_a_strip_counts_the_strip_short
             .find(|x| x.0 == Rule::Short)
             .map(|x| x.1);
         assert_eq!(short, Some(1), "{:?}", got.4[k + 1].rules);
+        // The best state holds the strip short: its count was made again over all the tiles.
+        let best = &got.4[got.3 as usize];
+        assert_eq!(got.3, full.3, "best row after {k}");
+        assert_eq!(best.violations, full.4[full.3 as usize].violations);
+        assert!(best.violations >= 1, "{best:?}");
     }
+}
+
+#[test]
+fn a_stale_best_count_of_a_file_with_missing_tiles_is_counted_again_and_a_better_row_replaces_it() {
+    let (i, t) = scatter();
+    let e = store_of(t, Vec::new());
+    let o = cheap(8);
+    let (full, files) = saving(&i, &e, &o, 1);
+    let least = full.4.iter().map(|r| r.violations).min().unwrap();
+    assert!(full.4[1].violations > least, "a later row must be better");
+    // Tiles that stop short of most of the die, and a best count of 0 from them.
+    let old = [rect(0, 0, 4000, 4000)];
+    let file = sc_route::detailed::saved::retile(&files[1].1, &i, &old, 0).unwrap();
+    let (got, _) = resumed(&i, &e, &o, &file, 2, 1).unwrap();
+    assert_eq!(got.3, full.3, "best row");
+    assert_eq!(got.4[got.3 as usize].violations, least);
+    assert_eq!(got.2, full.2, "stop");
 }
 
 #[test]

@@ -3749,6 +3749,20 @@ impl Repair<'_> {
         // The engine of the fixed shapes and the routes.
         let mut shapes: Vec<Shape> = fixed;
         let fixed_len = shapes.len() as u64;
+        // The tiles a resume adds, and the fixed shapes to recount the best state over them.
+        let saved_tiles: Vec<Rect> = resumed
+            .as_ref()
+            .map_or_else(Vec::new, |c| c.tiles.iter().map(saved::rect).collect());
+        let open_tiles = if resumed.is_some() {
+            uncovered(die_of(input), &saved_tiles)
+        } else {
+            Vec::new()
+        };
+        let fixed_kept: Vec<Shape> = if open_tiles.is_empty() {
+            Vec::new()
+        } else {
+            shapes.clone()
+        };
         let mut store: Vec<NetGeom> = Vec::with_capacity(routes.len());
         let (mut wire_dbu, mut n_vias) = (
             WireBy::new(input.nets.len(), input.layers.len()),
@@ -3813,9 +3827,9 @@ impl Repair<'_> {
             store.push(g);
         }
         job.charge(shapes.len() as u64)?;
-        let tech = Arc::clone(tech);
+        let tech_of_store = Arc::clone(tech);
         let mut built = phases.serial("repair_build", || {
-            Store::build(tech, shapes, sc_drc::Scope::Routed)
+            Store::build(tech_of_store, shapes, sc_drc::Scope::Routed)
         })?;
         let engine = &mut built;
         let (rss, hwm) = super::counters::resident_kib();
@@ -3823,10 +3837,9 @@ impl Repair<'_> {
         let tiles = match &resumed {
             // The saved tiles, and tiles for the part of the die they leave open (a file
             // made over a smaller region): the result equals that of a fresh run.
-            Some(c) => {
-                let mut t: Vec<Rect> = c.tiles.iter().map(saved::rect).collect();
-                let open = uncovered(die_of(input), &t);
-                t.extend(open);
+            Some(_) => {
+                let mut t = saved_tiles;
+                t.extend(open_tiles.iter().copied());
                 t
             }
             None => engine.windows_over(
@@ -3935,6 +3948,28 @@ impl Repair<'_> {
                 .collect(),
             None => routes,
         };
+        // The count of the saved best state was made over the saved tiles; with tiles added it is
+        // counted again over all of them, so it compares with the rows that follow.
+        if resumed.is_some() && !open_tiles.is_empty() {
+            let mut sh = fixed_kept;
+            for (k, r) in best_routes.iter().enumerate() {
+                let id = input.nets[k].id;
+                sh.extend(r.wires.iter().map(|w| wire_shape(kit, w, id)));
+                for v in &r.vias {
+                    via_shapes(input, v, id, &mut sh);
+                }
+            }
+            let e = Store::build(Arc::clone(tech), sh, sc_drc::Scope::Routed)?;
+            let lists: Vec<Vec<Violation>> = phases.map("check", &tiles, |_, t| {
+                job.check()?;
+                Ok(e.check_window(*t)?.violations)
+            })?;
+            let n: u64 = Violations::new(&lists).per_rule.iter().sum();
+            best.0 = n;
+            if let Some(row) = report.iterations.get_mut(best.1 as usize) {
+                row.violations = n;
+            }
+        }
         let tile_index = TileIndex::new(&tiles);
         // The nets whose metal changed since the best state was copied, sorted and once each.
         let mut changed: Vec<u32> = resumed
