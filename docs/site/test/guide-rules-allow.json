@@ -13,7 +13,5 @@
   "synthesis/test-insertion.mdx",
   "timing/corners-and-modes.mdx",
   "timing/extraction.mdx",
-  "working/commands-and-flows.mdx",
-  "working/querying-the-design.mdx",
-  "working/tcl-flow-scripts.mdx"
+  "working/querying-the-design.mdx"
 ]

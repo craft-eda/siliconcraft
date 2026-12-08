@@ -1,68 +1,202 @@
 ---
 title: Commands and flows
-description: Run single commands and declarative flows, with help, resume and the terminal interface.
+description: Run single commands and flow scripts, find the help of a command, choose the passes of a step and watch a run.
 sidebar:
   order: 1
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-A command is one step with typed parameters. A flow is a tree of named steps that runs, resumes and reports as one unit.
+A command is one step with typed parameters, such as `place.global` or `timing.summary`. A flow is a Tcl script that runs commands one after the other on one design, and writes a run directory with the record of every step. Run the examples from the folder of the example kit.
 
 ## Running a command
 
-<GuideSection id="running-a-command">
-Every command has a typed signature, a generated command line and built-in help.
+<GuideSection id="running-a-command" written>
+Every command of the tool is a subcommand of `siliconcraft`: the dot of its name becomes a space and each parameter an option. A single command starts with an empty design, so it is useful for commands that read and write files on their own, such as compiling a library:
+
+```sh run
+mkdir -p out
+siliconcraft lib build --liberty sky130hd/sky130_fd_sc_hd__tt_025C_1v80.lib \
+  --tech-lef sky130hd/sky130_fd_sc_hd__nom.tlef \
+  --cell-lefs sky130hd/cells/*.lef \
+  --out out/tt.sclib 2>out/lib-build.log
+```
+
+```json out
+{
+  "digest": "blake3:68c3ed9795ee19df69133c5f42c1030a1b8f93f4a2869cfa91b5d1ea18fc3ab8",
+  "input_hash": "<hash>",
+  "out": "out/tt.sclib"
+}
+```
+
+`mkdir -p out` makes the folder for the log. The result of the command goes to standard output as JSON. The diagnostics and the result line go to standard error, here to `out/lib-build.log`. `digest` is the identity of the compiled library, and `input_hash` covers the build of the tool, so it differs between releases.
+
+Find the commands and their options with the help:
+
+- `siliconcraft help` lists every command with one line each.
+- `siliconcraft help place.legalize` (or `siliconcraft place legalize --help`) shows the full help of one command. It lists the options with their types and defaults, the knobs the command reads, the facts it needs and the codes it can raise.
+- `siliconcraft help knob place.global.target_density` shows a knob: its type, default and the commands that read it. `siliconcraft help knob` lists all knobs.
+- `siliconcraft help pass clock_gating` shows a pass of a command that runs several passes, with its options.
+
+The same text is on the [command reference](/reference/commands/), one page per command. A command that changes the design needs the design from the commands before it, so it runs in a flow script.
 </GuideSection>
 
 ## Flows and steps
 
-<GuideSection id="flows-and-steps">
-A flow is a tree of named steps that can be resumed and run in part.
+<GuideSection id="flows-and-steps" written>
+A flow script calls commands in order on one design in memory. Every call is a step with a step path, such as `place.global` for the call of `place.global` inside the procedure `place`. `counter.tcl` of the kit takes the counter from RTL to a routed layout:
+
+```sh run
+siliconcraft run counter.tcl --run-dir out/counter-run 2>out/counter-run.log
+```
+
+`siliconcraft run` prints a line for each step and the diagnostics it raises, here into `out/counter-run.log`. In a terminal the lines are drawn live (see [Watching a run](#watching-a-run)); without one they are plain text:
+
+```text
+✓ place.legalize  place.lg.disp.max 5 826.04  place.hpwl.dbu 347 960
+✓ place.detailed  place.dp.gain.dbu 5 520  place.hpwl.dbu 342 440
+```
+
+The step path comes first, then the main numbers of the step. A step that fails shows `✗` and ends the run with exit status 1, unless the script catches the error.
+
+The run writes a run directory, `out/counter-run` here; without `--run-dir` it is the next free number under `.sc/runs/` of the current folder:
+
+```sh run
+ls out/counter-run
+```
+
+```text out
+checkpoints
+config.local
+config.lock
+events.jsonl
+metrics.parquet
+phases.json
+report
+script.json
+stream.jsonl
+work
+```
+
+- `config.lock` holds the knob values of the run and of each step, with the hash of every step and the digests of the files it read. Two runs with the same `config.lock` hashes did the same work. [Settings](/guide/working/settings/) shows how to read it.
+- `events.jsonl` has one line for every step start and end and every diagnostic; `metrics.parquet` has the numbers of every step. [Diagnostics and logs](/guide/working/diagnostics-and-logs/) reads them.
+- `checkpoints/` holds the design saved by `checkpoint.save`, here `counter.sckpt`. [Checkpoints and undo](/guide/working/checkpoints-and-undo/) loads it again.
+- `script.json` holds the script with its digest, the files it sourced and the files `glob` found.
+
+The layout of the folder is on the [run directory reference](/reference/run-directory/). How to write a script is on [Tcl flow scripts](/guide/working/tcl-flow-scripts/).
 </GuideSection>
 
 ### Enabling and disabling steps
 
-<GuideSection id="enabling-and-disabling-steps">
-Knobs switch steps on and off without changing the flow file.
+<GuideSection id="enabling-and-disabling-steps" written>
+A script decides which steps run with Tcl. Put a call inside `if` to run it only when you want it, for example the power report of the counter:
+
+```tcl
+set with_power 1
+
+timing.summary -label timing
+if {$with_power} {
+    power.report -label power
+}
+```
+
+A call that does not run is no step: it is not in the run directory and not in `config.lock`, and the next call works on the design as the steps before left it. A script can also decide from the result of a step, as the repair loop on [Tcl flow scripts](/guide/working/tcl-flow-scripts/) does.
+
+Inside a step, some passes have a knob that switches them on and off, such as `synth.clock_gating.enable` for the clock gates of `synthesize`; [Change the passes of a step](#change-the-passes-of-a-step) shows how. `siliconcraft help knob` lists the knobs.
 </GuideSection>
 
 ### Running part of a flow
 
-<GuideSection id="running-part-of-a-flow">
-A window of the step tree, hooks and inserted steps.
+<GuideSection id="running-part-of-a-flow" written>
+To repeat the last steps of a long flow without the first ones, split the flow into scripts that hand the design on with a checkpoint. The kit does this for the Ibex core: `synth.tcl` ends with `checkpoint.save synth`, and `floorplan.tcl` starts from that file:
+
+```tcl title="floorplan.tcl"
+source steps.tcl
+source design.tcl
+
+checkpoint.load out/synth/checkpoints/synth.sckpt
+floorplan $utilisation
+checkpoint.save floorplan
+```
+
+Run the scripts one after the other, each with its own run directory:
+
+```sh
+siliconcraft run synth.tcl --run-dir out/synth
+siliconcraft run floorplan.tcl --run-dir out/floorplan
+```
+
+These commands are not run when the docs are built; the core takes minutes.
+
+When you change the floorplan, run `floorplan.tcl` and the scripts after it again; synthesis is not repeated. A step after `checkpoint.load` has the same hash as in a run of the whole flow, because the checkpoint holds the hash of the design. [Resuming a run](/guide/working/checkpoints-and-undo/#resuming-a-run) shows a short example on the counter.
 </GuideSection>
 
 ### Change the passes of a step
 
 <GuideSection id="change-the-passes-of-a-step" written>
-A command that runs several passes lists them in `siliconcraft help <command>`. A step can name the passes it wants in its `pipeline` key, in order, with options for each:
+A command such as `synthesize` runs a list of passes. `siliconcraft help synthesize` lists its stages, and `siliconcraft help pass <name>` shows one pass with its options and the knob that switches it. A script changes the passes of one call in two ways:
 
-```toml
-[[step]]
-path = "gate"
-command = "synthesize"
-params = { from = "clock_gating", to = "clock_gating" }
-pipeline = "bit(clock_gating{min_width=2})"
+- `-from` and `-to` run a part of the stages, to put another step between two of them: `synthesize -to clock_gating`, then your step, then `synthesize -from datapath`.
+- `-knobs` sets the knobs of the passes for this call only: the knob that switches a pass on or off, or an option of the pass. `siliconcraft help pass clock_gating` names them: `synth.clock_gating.enable`, and `synth.clock_gating.min_width` for the fewest register bits of a group that get a gate.
+
+This script synthesizes the counter without clock gates and counts the cells:
+
+```tcl write title="out/flows/no_gating.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources designs/counter/counter.sv -compilation_unit single
+elaborate -top counter
+io.read_sdc -files designs/counter/counter.sdc
+synthesize -buffering logical -knobs {synth.clock_gating.enable false}
+db.stats
 ```
 
-- To leave a pass out, name the others. Leave out a pass that has an enable knob only after you switch the knob off (`synth.seq_constprop` and `synth.scorr` for `seq_constprop` and `scorr`); the flow stops at `prepare` otherwise.
-- To change a setting for one pass only, write it as an option: `clock_gating{min_width=2}` sets `synth.clock_gating.min_width` for that pass and leaves the knob alone for every other step. Setting the same knob with `--set` as well is an error.
-- To see what a pass can do, run `siliconcraft help pass <name>`. It lists the options, the knob each one sets and the check of the pass.
+```sh run
+siliconcraft run out/flows/no_gating.tcl --run-dir out/no-gating --print-output 2>out/no-gating.log
+```
 
-A step with a `pipeline` key has its own hash, also when the key spells out the default list, so a checkpoint of a step without the key is not reused. The grammar is on the [flow file](/reference/flow-file/) page, and every pass has a page in the [pass reference](/reference/passes/).
+```json out
+{
+  "epoch": 0,
+  "modules": 1,
+  "insts": 38,
+  "nets": 44,
+  "pins": 131
+}
+```
+
+`--print-output` prints the result of the last call. `counter.tcl` synthesizes with clock gating, and its netlist has fewer cells at this point, because one clock gate replaces the enable logic in front of the eight count registers. The knobs of each call are part of its step hash and are listed for the step in `config.lock`. The passes of every command are on the [pass reference](/reference/passes/).
 </GuideSection>
 
 ## Watching a run
 
-<GuideSection id="watching-a-run">
-The terminal view of a run, an interactive session and watch mode.
+<GuideSection id="watching-a-run" written>
+In a terminal, `siliconcraft run` draws the running step: its phases, a progress bar, and for a step that loops (placement, repair, routing) a table and a chart of its main number per iteration. When the step ends, its result line and a short table of the iterations stay on the screen. Without a terminal, for example in a CI job or with the output in a file, the same result lines are plain text.
+
+`siliconcraft watch` follows a run from another terminal. It reads `events.jsonl` of the run directory and shows the steps and the diagnostics; it only reads, so it never slows the run:
+
+```sh
+siliconcraft watch out/counter-run
+```
+
+`siliconcraft run` without a flow starts an interactive session. Each line is a command with its options, as on the command line, and runs as the next step on the design of the session:
+
+```text
+lib.load --corner tt --sclib out/tt.sclib
+io.read_verilog --files out/counter.v
+db.stats
+undo
+```
+
+The session also takes `help`, `commands`, `knobs`, `set NAME=VALUE`, `log`, `undo`, `redo`, `explain CODE` and `quit`; `help` lists them. It writes a run directory as a script does.
+
+These commands are not run when the docs are built: they need a terminal. The design of the terminal view is on the [terminal UI](/design/tools-and-ui/terminal-ui/) page.
 </GuideSection>
 
 ## Automation
 
-<GuideSection id="automation">
-Driving the tool from scripts and agents.
+<GuideSection id="automation" written>
+A flow script drives the tool from start to end: it runs commands, reads their results, sets knobs, finds files and saves and loads the design. The functions a script has besides the commands are `knob`, `glob`, `source`, `checkpoint.save` and `checkpoint.load`; [Tcl flow scripts](/guide/working/tcl-flow-scripts/) shows each of them.
 </GuideSection>
 
 ### Python and MCP
