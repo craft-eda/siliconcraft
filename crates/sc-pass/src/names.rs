@@ -31,10 +31,6 @@ pub const PASS_NAMES: &[&str] = &[
     "seq_constprop",
     "scorr",
     "dce",
-    // The logic optimisation of the Bit IR: the whole script of the engine, job by job.
-    "logic_opt",
-    // One command of that script on the stored body, with a commit and a compaction.
-    "logic_command",
     // The Bit IR, combinational (the ports of the ABC passes).
     "strash",
     // A choice within the Bit IR: every XOR row as three AND rows, the form the whole-body
@@ -45,6 +41,7 @@ pub const PASS_NAMES: &[&str] = &[
     "refactor",
     "resub",
     "fraig",
+    "dc2",
     "choices",
     // Clock gating, the Bit IR to the netlist, and the netlist.
     "clock_gating",

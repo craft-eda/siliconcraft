@@ -755,9 +755,17 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "opt.passes"
+stage = "synth"
+label = "opt: passes of the pipeline that ran"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "opt.jobs"
 stage = "synth"
-label = "opt: jobs"
+label = "opt: jobs (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
 better = "none"
@@ -765,7 +773,7 @@ better = "none"
 [[metric]]
 key = "opt.accepted"
 stage = "synth"
-label = "opt: accepted"
+label = "opt: accepted (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
 better = "none"
@@ -773,7 +781,7 @@ better = "none"
 [[metric]]
 key = "opt.below_gain"
 stage = "synth"
-label = "opt: below gain"
+label = "opt: below gain (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
 better = "none"
@@ -781,7 +789,7 @@ better = "none"
 [[metric]]
 key = "opt.refused"
 stage = "synth"
-label = "opt: refused"
+label = "opt: refused (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
 better = "none"
@@ -821,7 +829,7 @@ better = "none"
 [[metric]]
 key = "opt.answers_refused"
 stage = "synth"
-label = "opt: answers refused"
+label = "opt: answers refused (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
 better = "none"
@@ -829,7 +837,7 @@ better = "none"
 [[metric]]
 key = "opt.fell_back"
 stage = "synth"
-label = "opt: jobs fallen back"
+label = "opt: jobs fallen back (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
 better = "none"
@@ -837,7 +845,7 @@ better = "none"
 [[metric]]
 key = "opt.first_won"
 stage = "synth"
-label = "opt: first answer won on price"
+label = "opt: first answer won on price (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
 better = "none"
@@ -845,7 +853,7 @@ better = "none"
 [[metric]]
 key = "opt.ands_kept"
 stage = "synth"
-label = "opt: ANDs kept by refused jobs"
+label = "opt: ANDs kept by refused jobs (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
 better = "none"
@@ -853,7 +861,7 @@ better = "none"
 [[metric]]
 key = "opt.ands_lost"
 stage = "synth"
-label = "opt: ANDs lost by refusals"
+label = "opt: ANDs lost by refusals (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
 better = "none"

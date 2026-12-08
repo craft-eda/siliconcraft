@@ -641,7 +641,30 @@ fn synth_steps_send_their_summaries_and_phases() {
         }
     }
     let phases = |id: &str| live.phases(id);
-    assert_eq!(phases("logic_opt"), ["optimise"]);
+    // One phase for each pass of the pipeline, in order (the self-check of a pass nests its own).
+    let want: Vec<String> = [
+        "expand_xor",
+        "balance",
+        "rewrite",
+        "refactor",
+        "balance.1",
+        "rewrite.1",
+        "rewrite.2",
+        "balance.2",
+        "refactor.1",
+        "rewrite.3",
+        "balance.3",
+        "resub",
+        "fraig",
+        "dc2",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let got: Vec<String> = phases("logic_opt")
+        .into_iter()
+        .filter(|p| p != "rewrite_check")
+        .collect();
+    assert_eq!(got, want);
     // The sub-phases of one module's map are nested in `map`; the order is the order of the passes.
     assert_eq!(
         phases("map"),
@@ -697,26 +720,22 @@ fn check_names_the_modules_it_compares() {
     assert!(checked.iter().all(|k| k == "ff_async_reset"), "{checked:?}");
 }
 
-/// Both engines of the stage `logic_opt` give a netlist that `synth.check` proves.
+/// The stage `logic_opt` gives a netlist that `synth.check` proves.
 #[test]
-fn check_passes_after_a_flow_with_either_engine() {
+fn check_passes_after_a_flow() {
     let reg = registry();
-    for engine in ["worker", "native"] {
-        let r = rig();
-        let mut c = flow_with(
-            &reg,
-            &r,
-            "ff_async_reset",
-            &["lower", "dce", "logic_opt", "map"],
-            &[
-                ("hier.mode", KnobValue::Str("shared".into())),
-                ("hier.share_min_gates", KnobValue::Int(0)),
-                ("logic_opt.engine", KnobValue::Str(engine.into())),
-                ("logic_opt.recipes", KnobValue::Int(2)),
-            ],
-            None,
-        );
-        let out = proved(call(&reg, &mut c, "synth.check", json!({})).unwrap());
-        assert_eq!(out["outputs"], 64, "{engine}: {out}");
-    }
+    let r = rig();
+    let mut c = flow_with(
+        &reg,
+        &r,
+        "ff_async_reset",
+        &["lower", "dce", "logic_opt", "map"],
+        &[
+            ("hier.mode", KnobValue::Str("shared".into())),
+            ("hier.share_min_gates", KnobValue::Int(0)),
+        ],
+        None,
+    );
+    let out = proved(call(&reg, &mut c, "synth.check", json!({})).unwrap());
+    assert_eq!(out["outputs"], 64, "{out}");
 }

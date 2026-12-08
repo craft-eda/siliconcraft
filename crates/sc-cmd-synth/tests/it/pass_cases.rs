@@ -50,12 +50,11 @@ enum Gap {
 const GAPS: &[Gap] = &[
     Gap::NoCases("scorr"),
     Gap::NoCases("seq_constprop"),
-    // Bit IR passes (slice 3): clock_gating, logic_opt, scorr, seq_constprop.
+    // Bit IR passes (slice 3): clock_gating, scorr, seq_constprop.
     // Netlist passes (slice 4): scan, techmap, uniquify, and the two hooks of the lowering.
     // The timing optimisation lane (slice 5): datapath.
     Gap::NoHooks("clock_gating"),
     Gap::NoHooks("datapath"),
-    Gap::NoHooks("logic_opt"),
     Gap::NoHooks("scan"),
     Gap::NoHooks("scorr"),
     Gap::NoHooks("seq_constprop"),
@@ -221,11 +220,46 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "expand_xor",
     },
     FaultEnum {
-        name: "StepFault",
+        name: "BalanceFault",
         file: "crates/sc-synth/src/logic_opt/command.rs",
-        group: "logic_command",
+        group: "balance",
         prefix: "",
-        pass: "logic_command",
+        pass: "balance",
+    },
+    FaultEnum {
+        name: "RewriteFault",
+        file: "crates/sc-synth/src/logic_opt/command.rs",
+        group: "rewrite",
+        prefix: "",
+        pass: "rewrite",
+    },
+    FaultEnum {
+        name: "RefactorFault",
+        file: "crates/sc-synth/src/logic_opt/command.rs",
+        group: "refactor",
+        prefix: "",
+        pass: "refactor",
+    },
+    FaultEnum {
+        name: "ResubFault",
+        file: "crates/sc-synth/src/logic_opt/command.rs",
+        group: "resub",
+        prefix: "",
+        pass: "resub",
+    },
+    FaultEnum {
+        name: "FraigFault",
+        file: "crates/sc-synth/src/logic_opt/command.rs",
+        group: "fraig",
+        prefix: "",
+        pass: "fraig",
+    },
+    FaultEnum {
+        name: "Dc2Fault",
+        file: "crates/sc-synth/src/logic_opt/command.rs",
+        group: "dc2",
+        prefix: "",
+        pass: "dc2",
     },
     FaultEnum {
         name: "NumberFault",
@@ -905,7 +939,6 @@ fn the_registered_passes_come_from_the_typed_lists() {
         "legalize_dff",
         "scorr",
         "dce",
-        "logic_opt",
         "clock_gating",
         "datapath",
         "techmap",

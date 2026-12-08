@@ -32,11 +32,8 @@ fn clock() -> (&'static str, KnobValue) {
     )
 }
 
-fn flat() -> [(&'static str, KnobValue); 2] {
-    [
-        ("hier.mode", KnobValue::Str("flat".into())),
-        ("logic_opt.windows", KnobValue::Bool(true)),
-    ]
+fn flat() -> [(&'static str, KnobValue); 1] {
+    [("hier.mode", KnobValue::Str("flat".into()))]
 }
 
 fn run(top: &str, is_flat: bool, set: &[(&str, KnobValue)]) -> Run {

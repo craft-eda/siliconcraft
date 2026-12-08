@@ -1,5 +1,5 @@
-# RUN: bit(logic_command{command="dc2"})
-# MUTATE: logic_command.dc2_stale_unit_not_retried
+# RUN: bit(dc2)
+# MUTATE: dc2.stale_unit_not_retried
 sc.bit 1
 dp_region #0 "a"
 dp_region #1 "b"

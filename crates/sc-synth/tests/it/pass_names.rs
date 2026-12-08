@@ -3,8 +3,8 @@
 
 use sc_pass::names::{banned_spelling, camel, is_pass_name, is_snake};
 use sc_synth::{
-    Canonicalize, ClockGating, Dce, ExpandArrayGet, ExpandShiftx, FfExtract, Gvn, InsertTies,
-    LogicCommand, LogicOpt, Lower, MemoryMap, ResourceShare, Scan, Scorr, SeqConstprop, Sroa,
+    Canonicalize, ClockGating, Dce, ExpandArrayGet, ExpandShiftx, ExpandXor, FfExtract, Gvn,
+    InsertTies, LogicCommand, Lower, MemoryMap, ResourceShare, Scan, Scorr, SeqConstprop, Sroa,
     Techmap, WidthReduce,
 };
 
@@ -30,8 +30,7 @@ fn registered() -> Vec<(&'static str, String)> {
         row::<SeqConstprop>(SeqConstprop::META.name),
         row::<Scorr>(Scorr::META.name),
         row::<Dce>(Dce::META.name),
-        row::<LogicOpt>(LogicOpt::META.name),
-        row::<LogicCommand>(LogicCommand::META.name),
+        row::<ExpandXor>(ExpandXor::META.name),
         row::<ClockGating<'static>>(ClockGating::META.name),
         row::<Techmap<'static>>(Techmap::META.name),
         row::<Scan>(Scan::META.name),
@@ -74,8 +73,7 @@ fn the_ids_of_the_passes_are_the_expected_ones() {
             "seq_constprop",
             "scorr",
             "dce",
-            "logic_opt",
-            "logic_command",
+            "expand_xor",
             "clock_gating",
             "techmap",
             "scan",
@@ -174,4 +172,18 @@ fn the_pass_ids_of_a_pipeline_text_skip_anchors_and_options() {
     );
     assert_eq!(pass_ids("modules(narrow)"), ["narrow"]);
     assert_eq!(pass_ids("bit(dce)"), ["dce"]);
+}
+
+/// The one type `LogicCommand` runs under the id of each command of the script: each id is in the
+/// table.
+#[test]
+fn the_commands_of_the_script_are_in_the_table() {
+    let ids: Vec<&str> = LogicCommand::METAS.iter().map(|m| m.name).collect();
+    assert_eq!(
+        ids,
+        ["balance", "rewrite", "refactor", "resub", "fraig", "dc2"]
+    );
+    for id in ids {
+        assert!(is_pass_name(id), "`{id}` is not in the table of pass names");
+    }
 }

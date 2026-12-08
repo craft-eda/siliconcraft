@@ -4,7 +4,7 @@
 //! parts written, options, check knob and facts.
 
 use sc_api::command::Command as _;
-use sc_pass::HostedPipeline;
+use sc_pass::{DefaultValue, HostedPipeline, PassDefault};
 
 use sc_cmd_timing::{BufferCmd, LogicalTreesCmd, RemapTimingCmd};
 use sc_opt::buffering::{BufferTrial, LogicalTrees};
@@ -21,9 +21,9 @@ use crate::tie::InsertTiesCmd;
 use crate::uniquify::UniquifyCmd;
 use sc_opt::datapath::Datapath;
 use sc_synth::{
-    Canonicalize, ClockGating, CsaMerge, Dce, ExpandArrayGet, ExpandShiftx, FfExtract, Gvn,
-    InsertTies, LegalizeDff, LogicOpt, Lower, MemoryMap, ResourceShare, RetypeArrayReg, Scan,
-    Scorr, SeqConstprop, Sroa, Techmap, Uniquify, WidthReduce, netlist_codes, runner_codes,
+    Canonicalize, ClockGating, CsaMerge, Dce, ExpandArrayGet, ExpandShiftx, ExpandXor, FfExtract,
+    Gvn, InsertTies, LegalizeDff, LogicCommand, Lower, MemoryMap, ResourceShare, RetypeArrayReg,
+    Scan, Scorr, SeqConstprop, Sroa, Techmap, Uniquify, WidthReduce, netlist_codes, runner_codes,
     techmap_codes,
 };
 
@@ -77,14 +77,50 @@ pub(crate) const DCE: HostedPipeline = HostedPipeline {
     defaults: &[],
 };
 
-/// The default pipeline of the stage `logic_opt` of `synthesize`.
+/// The default pipeline of the stage `logic_opt` of `synthesize`: the script of the logic
+/// optimisation, one pass per command on the whole body, each ending in a compaction. This is the
+/// one place that says the order: the XOR rows are three ANDs first, then `balance`, `rewrite`,
+/// `refactor`, `balance`, `rewrite`, `rewrite -z`, `balance`, `refactor -z`, `rewrite -z`,
+/// `balance`, `resub -K 6 -N 2`, the sweep (`fraig`, budget `logic_opt.conflicts`) and `dc2`.
 pub(crate) const LOGIC_OPT: HostedPipeline = HostedPipeline {
     command: "synthesize",
     stage: "logic_opt",
     meta: Some(|| LogicOptCmd.meta()),
-    passes: &[LogicOpt::META],
+    passes: &[
+        ExpandXor::META,
+        LogicCommand::BALANCE,
+        LogicCommand::REWRITE,
+        LogicCommand::REFACTOR,
+        LogicCommand::BALANCE,
+        LogicCommand::REWRITE,
+        LogicCommand::REWRITE,
+        LogicCommand::BALANCE,
+        LogicCommand::REFACTOR,
+        LogicCommand::REWRITE,
+        LogicCommand::BALANCE,
+        LogicCommand::RESUB,
+        LogicCommand::FRAIG,
+        LogicCommand::DC2,
+    ],
     subject: runner_codes,
-    defaults: &[],
+    defaults: &[
+        PassDefault {
+            at: 6,
+            options: &[("zeros", DefaultValue::Bool(true))],
+        },
+        PassDefault {
+            at: 8,
+            options: &[("zeros", DefaultValue::Bool(true))],
+        },
+        PassDefault {
+            at: 9,
+            options: &[("zeros", DefaultValue::Bool(true))],
+        },
+        PassDefault {
+            at: 11,
+            options: &[("k", DefaultValue::Int(6)), ("n", DefaultValue::Int(2))],
+        },
+    ],
 };
 
 /// The default pipeline of the stage `clock_gating` of `synthesize`.

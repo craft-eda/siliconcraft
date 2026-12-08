@@ -1,5 +1,5 @@
-# RUN: bit(logic_command{command="refactor"})
-# MUTATE: logic_command.skip_leaf_alive
+# RUN: bit(refactor)
+# MUTATE: refactor.skip_leaf_alive
 sc.bit 1
 module "top" {
   %1 = input "i0" 0

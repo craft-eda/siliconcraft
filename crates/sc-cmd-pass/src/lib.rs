@@ -357,13 +357,6 @@ mod tests {
             )
             .expect_err("the session holds no library set");
         assert_eq!(err.code().as_str(), "SYN1214", "{}", err.message);
-        let err = PassCmd
-            .run(
-                &mut ctx,
-                params("../sc-app/help/data/dce.sb", "bit(logic_opt)"),
-            )
-            .expect_err("the session holds no library set");
-        assert_eq!(err.code().as_str(), "SYN0207", "{}", err.message);
     }
 
     #[test]

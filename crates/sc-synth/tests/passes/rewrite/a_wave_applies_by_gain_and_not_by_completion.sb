@@ -1,5 +1,5 @@
-# RUN: bit(logic_command{command="balance"})
-# MUTATE: logic_command.balance_keeps_worse
+# RUN: bit(rewrite)
+# MUTATE: rewrite.completion_order
 sc.bit 1
 module "top" {
   %1 = input "i0" 0
@@ -9,10 +9,10 @@ module "top" {
   %5 = input "i4" 0
   %6 = input "i5" 0
   %7 = and %1, %2
-  %8 = and %3, %7
-  %9 = and %4, %8
-  %10 = and %5, %9
-  %11 = and %6, %10
+  %8 = and %4, %5
+  %9 = and %7, %8
+  %10 = and %5, ~%9
+  %11 = and ~%2, ~%10
   output "o0" 0 %11
 }
 # CHECK: sc.bit 1
@@ -23,10 +23,6 @@ module "top" {
 # CHECK-NEXT:   %4 = input "i3" 0
 # CHECK-NEXT:   %5 = input "i4" 0
 # CHECK-NEXT:   %6 = input "i5" 0
-# CHECK-NEXT:   %7 = and %1, %2
-# CHECK-NEXT:   %8 = and %3, %4
-# CHECK-NEXT:   %9 = and %7, %8
-# CHECK-NEXT:   %10 = and %5, %6
-# CHECK-NEXT:   %11 = and %9, %10
-# CHECK-NEXT:   output "o0" 0 %11
+# CHECK-NEXT:   %7 = and ~%2, ~%5
+# CHECK-NEXT:   output "o0" 0 %7
 # CHECK-NEXT: }

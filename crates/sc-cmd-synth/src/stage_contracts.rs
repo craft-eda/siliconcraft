@@ -82,7 +82,6 @@ fn logic_opt_contract_and_knobs() {
         m.knobs,
         [
             "logic_opt",
-            "worker",
             "synth.dont_use",
             "hier",
             "synth.self_check_patterns",

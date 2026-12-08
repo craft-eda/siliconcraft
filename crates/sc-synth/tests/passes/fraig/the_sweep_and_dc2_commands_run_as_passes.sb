@@ -1,4 +1,4 @@
-# RUN: bit(logic_command{command="fraig",conflicts=3000},logic_command{command="dc2"})
+# RUN: bit(fraig{conflicts=3000},dc2)
 sc.bit 1
 module "m" {
   %1 = input "a" 0

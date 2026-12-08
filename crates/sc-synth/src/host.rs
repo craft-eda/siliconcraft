@@ -7,7 +7,7 @@
 //! canonical text of the result.
 //!
 //! - Passes. A pass runs here on the IR of its anchor only: the Word IR passes `ff_extract`, `canonicalize`, `width_reduce`, `gvn` and `lower`, and the
-//!   Bit IR passes `dce`, `clock_gating` and `logic_opt`. `lower`, `clock_gating` and `logic_opt` read the library set
+//!   Bit IR passes `dce`, `clock_gating`, `strash`, `expand_xor`, `balance`, `rewrite`, `refactor`, `resub`, `fraig` and `dc2`. `lower` and `clock_gating` read the library set
 //!   that [`run_text`] is given. A nest (`modules(..)`) is refused (`SYN1505`): every pass here
 //!   already runs its units in parallel.
 //! - Netlist. [`run_netlist`] runs the pass `insert_ties` on a database that holds the netlist,
@@ -29,9 +29,9 @@
 //!   takes `facts`; `lower` takes none (every register control stays on its flop, whatever the library; `legalize_dff` chooses);
 //!   `legalize_dff` takes `carriers` (which controls a usable flop carries) and `gating`;
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts` and
-//!   `max_candidates` (the knobs `synth.clock_gating.*`); `logic_opt` takes the knobs `logic_opt.*` as options (the native engine, no worker) and `dont_use`. Another option, or a value of another type, is `SYN1504`.
+//!   `max_candidates` (the knobs `synth.clock_gating.*`); `rewrite` and `refactor` take `zeros`, `resub` takes `k` and `n`, `fraig` takes `conflicts`; `balance` and `dc2` take none. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
-//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `strash.<fault>`, `expand_xor.<fault>`, `logic_command.<fault>`, `resource_share.<fault>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value`,
+//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `strash.<fault>`, `expand_xor.<fault>`, `balance.<fault>`, `rewrite.<fault>`, `refactor.<fault>`, `resub.<fault>`, `fraig.<fault>`, `dc2.<fault>`, `resource_share.<fault>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value`,
 //!   `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held` and `ff_extract.onehot_join_cond`). The pass tests run a case against a mutation and must see
 //!   it fail; no command reads one.
 //! - Cost. One run reads the text, runs the passes one after the other (each in parallel inside)
@@ -64,8 +64,7 @@ use crate::ff_extract::{Carriers, ControlFault, FfExtract, FlopKind};
 use crate::insert_ties::{InsertTies, TieFault, TieKnobs};
 use crate::knobs::{ClockGateKnobs, DatapathKnobs, DftKnobs, LogicOptKnobs};
 use crate::legalize_dff::{DffFault, LegalizeDff, LegalizeRefinement, carriers_of};
-use crate::logic_opt::LogicOpt;
-use crate::logic_opt::command::{LogicCommand, ScriptCommand, StepFault};
+use crate::logic_opt::command::{HookSwitch, LogicCommand, fault_hooks};
 use crate::lower::LowerOpts;
 use crate::lower::casts::CastFault;
 use crate::lower_pass::{Lower, LowerRefinement};
@@ -109,8 +108,9 @@ pub enum Mutation {
     ExpandXor(ExpandXorFault),
     /// A fault of the sharing of `resource_share`.
     ResourceShare(ShareFault),
-    /// A fault of the check of `logic_command`.
-    LogicCommand(StepFault),
+    /// A fault of a pass of the script of the logic optimisation: the pass, the name of the hook
+    /// and its fault.
+    Command(&'static str, &'static str, HookSwitch),
     /// A fault of `expand_array_get`.
     ExpandArrayGet(ExpandFault),
     /// A fault of `expand_shiftx`.
@@ -216,7 +216,10 @@ impl Mutation {
                 .map(|f| Mutation::FfExtract(*f)),
             "strash" => StrashFault::parse(rest).map(Mutation::Strash),
             "expand_xor" => ExpandXorFault::parse(rest).map(Mutation::ExpandXor),
-            "logic_command" => StepFault::parse(rest).map(Mutation::LogicCommand),
+            "balance" | "rewrite" | "refactor" | "resub" | "fraig" | "dc2" => fault_hooks()
+                .into_iter()
+                .find(|(p, n, _)| *p == group && *n == rest)
+                .map(|(p, n, f)| Mutation::Command(p, n, f)),
             "resource_share" => ShareFault::parse(rest).map(Mutation::ResourceShare),
             "expand_array_get" => ExpandFault::parse(rest).map(Mutation::ExpandArrayGet),
             "expand_shiftx" => ShiftxFault::parse(rest).map(Mutation::ExpandShiftx),
@@ -289,7 +292,7 @@ impl Mutation {
             Mutation::FfExtract(f) => format!("ff_extract.{}", f.name()),
             Mutation::Strash(f) => format!("strash.{}", f.name()),
             Mutation::ExpandXor(f) => format!("expand_xor.{}", f.name()),
-            Mutation::LogicCommand(f) => format!("logic_command.{}", f.name()),
+            Mutation::Command(p, n, _) => format!("{p}.{n}"),
             Mutation::ResourceShare(f) => format!("resource_share.{}", f.name()),
             Mutation::ExpandArrayGet(f) => format!("expand_array_get.{}", f.name()),
             Mutation::ExpandShiftx(f) => format!("expand_shiftx.{}", f.name()),
@@ -313,7 +316,11 @@ impl Mutation {
         v.extend(NumberFault::ALL.iter().map(|f| Mutation::Gvn(*f)));
         v.extend(StrashFault::ALL.iter().map(|f| Mutation::Strash(*f)));
         v.extend(ExpandXorFault::ALL.iter().map(|f| Mutation::ExpandXor(*f)));
-        v.extend(StepFault::ALL.iter().map(|f| Mutation::LogicCommand(*f)));
+        v.extend(
+            fault_hooks()
+                .into_iter()
+                .map(|(p, n, f)| Mutation::Command(p, n, f)),
+        );
         v.extend(ShareFault::ALL.iter().map(|f| Mutation::ResourceShare(*f)));
         v.extend(
             ExpandFault::ALL
@@ -978,10 +985,14 @@ pub const BIT_PASSES: &[PassMeta] = &[
     Dce::META,
     LegalizeDff::META,
     ClockGating::META,
-    LogicOpt::META,
     Strash::META,
     ExpandXor::META,
-    LogicCommand::META,
+    LogicCommand::BALANCE,
+    LogicCommand::REWRITE,
+    LogicCommand::REFACTOR,
+    LogicCommand::RESUB,
+    LogicCommand::FRAIG,
+    LogicCommand::DC2,
 ];
 
 fn bit_subject(text: &BitText, libs: Option<&Arc<LibSet>>) -> BitSubject {
@@ -1173,106 +1184,59 @@ fn legalize_dff_pass(
     run_pass(env, &mut pass, subject, &LegalizeRefinement::new(carriers)).map(|_| ())
 }
 
-/// Runs the pass `logic_opt` of `spec` on `subject`: its options are the knobs `logic_opt.*` (the
-/// engine is the native one by default), and `dont_use` is `synth.dont_use`. A library set is
-/// needed (`SYN0207` without).
-fn logic_opt_pass(
-    subject: &mut BitSubject,
-    spec: &PassSpec,
-    env: &mut Env,
-) -> Result<(), Diagnostic> {
-    let defs = LogicOptKnobs::defs();
-    let mut set = Vec::new();
-    for (k, v) in &spec.options {
-        let (name, value) = if k == "dont_use" {
-            ("synth.dont_use".to_owned(), v.clone())
-        } else {
-            let name = format!("logic_opt.{k}");
-            let Some(def) = defs.iter().find(|d| d.name == name) else {
-                return Err(err(
-                    SYN1504,
-                    format!(
-                        "column {}: `logic_opt` has no option `{k}`; the options are dont_use and {}",
-                        spec.column,
-                        defs.iter()
-                            .map(|d| d.name.trim_start_matches("logic_opt."))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                ));
-            };
-            let value = def.check(v).map_err(|d| {
-                err(
-                    SYN1504,
-                    format!(
-                        "column {}: option `{k}` of `logic_opt`: {}",
-                        spec.column, d.message
-                    ),
-                )
-            })?;
-            (name, value)
-        };
-        set.push((name, value));
-    }
-    // The options of this pass are its own: the passes after it in the segment read the knobs as
-    // they were.
-    with_knobs(env, &set, |env| {
-        let mut pass = LogicOpt::default();
-        run_pass(env, &mut pass, subject, &sc_pass::NoCheck).map(|_| ())
-    })
-}
-
-/// Runs the pass `logic_command` of `spec` on `subject`: the option `command` names the command
-/// (`balance`, `rewrite`, `rewrite_z`, `refactor`, `refactor_z`, `resub`, `fraig`, `dc2`) and
-/// `conflicts` is the budget of `fraig`, which needs it. The pass runs with its check
-/// `CompactionRefinement`.
-fn logic_command_pass(
+/// Runs the pass of the script of the logic optimisation that `spec` names (`balance`,
+/// `rewrite`, `refactor`, `resub`, `fraig` or `dc2`) on `subject`. The options are the ones of the
+/// option table of the pass (`zeros` of `rewrite` and `refactor`, `k` and `n` of `resub` and
+/// `conflicts` of `fraig`), each the knob it names, checked against the definition of the knob
+/// (type and range); a value that the text does not give is the default of the knob, as in the
+/// stage. Another option or a value that the knob refuses is `SYN1504`. The pass runs with its
+/// check `CompactionRefinement`.
+fn command_pass(
     subject: &mut BitSubject,
     spec: &PassSpec,
     mutation: Option<Mutation>,
     env: &mut Env,
 ) -> Result<(), Diagnostic> {
-    let (mut command, mut conflicts) = (None, None);
-    for (k, v) in &spec.options {
-        match (k.as_str(), v) {
-            ("command", KnobValue::Str(c)) => command = Some(c.clone()),
-            ("conflicts", KnobValue::Int(n)) if *n >= 1 => {
-                conflicts = Some(u64::try_from(*n).unwrap_or(1));
-            }
-            ("command" | "conflicts", other) => {
-                return Err(err(
-                    SYN1504,
-                    format!(
-                        "column {}: option `{k}` of `logic_command` is a name or a positive number, not {other:?}",
-                        spec.column
-                    ),
-                ));
-            }
-            _ => {
-                return Err(err(
-                    SYN1504,
-                    format!(
-                        "column {}: `logic_command` has no option `{k}`; the options are command and conflicts",
-                        spec.column
-                    ),
-                ));
-            }
-        }
-    }
-    let Some(command) = command else {
-        return Err(err(
-            SYN1504,
-            format!(
-                "column {}: `logic_command` needs the option `command`: one of {}",
-                spec.column,
-                ScriptCommand::each(1).map(ScriptCommand::name).join(", ")
-            ),
-        ));
+    let Some(meta) = LogicCommand::METAS.iter().find(|m| m.name == spec.name) else {
+        return Err(unknown_pass(spec, BIT_PASSES));
     };
-    let command = ScriptCommand::parse(&command, conflicts)
-        .map_err(|e| err(SYN1504, format!("column {}: {e}", spec.column)))?;
-    let mut pass = LogicCommand::new(command);
-    if let Some(Mutation::LogicCommand(f)) = mutation {
+    let defs = LogicOptKnobs::defs();
+    let mut set = Vec::new();
+    for (k, v) in &spec.options {
+        let Some((_, knob)) = meta.options.iter().find(|(o, _)| o == k) else {
+            let names: Vec<&str> = meta.options.iter().map(|(o, _)| *o).collect();
+            return Err(err(
+                SYN1504,
+                format!(
+                    "column {}: `{}` has no option `{k}`; the options are {}",
+                    spec.column,
+                    spec.name,
+                    if names.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        names.join(", ")
+                    }
+                ),
+            ));
+        };
+        if let Some(def) = defs.iter().find(|d| d.name == *knob) {
+            def.check(v).map_err(|d| {
+                err(
+                    SYN1504,
+                    format!(
+                        "column {}: option `{k}` of `{}`: {}",
+                        spec.column, spec.name, d.message
+                    ),
+                )
+            })?;
+        }
+        set.push((k.as_str(), v.clone()));
+    }
+    let values = env.knobs.with_options(&meta.knob_options(set));
+    let mut pass = LogicCommand::from_knobs(&spec.name, &values)?;
+    if let Some(Mutation::Command(p, _, f)) = mutation
+        && p == spec.name
+    {
         pass.faults = f.into();
     }
     let check = pass.check();
@@ -1298,10 +1262,9 @@ fn bit_segment(
             no_options(s)?;
         } else if s.name != ClockGating::META.name
             && s.name != LegalizeDff::META.name
-            && s.name != LogicOpt::META.name
             && s.name != Strash::META.name
             && s.name != ExpandXor::META.name
-            && s.name != LogicCommand::META.name
+            && !LogicCommand::METAS.iter().any(|m| m.name == s.name)
         {
             return Err(unknown_pass(s, BIT_PASSES));
         }
@@ -1311,10 +1274,8 @@ fn bit_segment(
             clock_gating_pass(subject, s, env, libs)?;
         } else if s.name == LegalizeDff::META.name {
             legalize_dff_pass(subject, s, mutation, env, libs)?;
-        } else if s.name == LogicOpt::META.name {
-            logic_opt_pass(subject, s, env)?;
-        } else if s.name == LogicCommand::META.name {
-            logic_command_pass(subject, s, mutation, env)?;
+        } else if LogicCommand::METAS.iter().any(|m| m.name == s.name) {
+            command_pass(subject, s, mutation, env)?;
         } else if s.name == Strash::META.name {
             no_options(s)?;
             let mut pass = Strash::default();
@@ -1790,17 +1751,17 @@ mod tests {
     #[test]
     fn a_failed_pass_gives_the_knobs_back_too() {
         let mut env = env("t");
-        let before = env.knobs.get("logic_opt.accept_gain").cloned();
+        let before = env.knobs.get("logic_opt.conflicts").cloned();
         assert!(
             before.is_some(),
-            "the default knobs hold logic_opt.accept_gain"
+            "the default knobs hold logic_opt.conflicts"
         );
         let r: Result<(), Diagnostic> = with_knobs(
             &mut env,
-            &[("logic_opt.accept_gain".to_owned(), KnobValue::Float(0.5))],
+            &[("logic_opt.conflicts".to_owned(), KnobValue::Int(5))],
             |_| Err(err(SYN1504, "x".to_owned())),
         );
         assert!(r.is_err());
-        assert_eq!(env.knobs.get("logic_opt.accept_gain").cloned(), before);
+        assert_eq!(env.knobs.get("logic_opt.conflicts").cloned(), before);
     }
 }

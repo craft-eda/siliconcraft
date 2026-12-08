@@ -377,7 +377,7 @@ fn the_golden_side_reads_what_the_stage_lower_did_with_csa_merge() {
         "seq_constprop",
         "scorr",
         "dce",
-        "logic_opt",
+        "expand_xor",
         "clock_gating",
         "datapath",
         "techmap",

@@ -2,8 +2,9 @@
 //!
 //! The passes of the logic optimisation on the whole body (`balance`, `rewrite`, `refactor`,
 //! `resub`, `dc2`) take an XOR row as a leaf: they never restructure the logic through it. The
-//! pass makes the form they see, and the whole-body script runs it first: the pipeline text
-//! `bit(expand_xor, logic_command{command="balance"}, ...)` is the one place that says so. It opens a session on each
+//! pass makes the form they see, and the whole-body script runs it first: the default pipeline of
+//! the stage `logic_opt` (`LOGIC_OPT` in `sc-cmd-synth` `pipelines.rs`) is the one place that
+//! says so. It opens a session on each
 //! module that has an XOR row, freezes the classes that every command honours (the gates of an
 //! array region, [`sc_logic::frozen::ACTIVE_EDIT`]; an arithmetic region is not among them, so its
 //! XOR rows are expanded), runs [`sc_logic::expand_xor_in`] and commits. A frozen XOR row stays
@@ -18,6 +19,7 @@
 //! because the edit adds nodes.
 
 use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
 use sc_bit::flat::Par;
 use sc_kernel::Env;
 use sc_logic::frozen::ACTIVE_EDIT;
@@ -29,7 +31,7 @@ use crate::dce::BitSubject;
 use crate::logic_opt::command::mark_classes;
 
 /// What the pass did, summed over the modules.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExpandXorReport {
     /// Modules that had an XOR row and were edited.
     pub modules: u64,
@@ -39,6 +41,10 @@ pub struct ExpandXorReport {
     pub frozen: u64,
     /// Roles that the commit dropped (each module has a note `SYN0926`).
     pub roles_dropped: u64,
+    /// The regions that lost what makes them an adder at a commit that dropped roles, in module
+    /// then region order: the caller dissolves them at the end of its run (the pass has no prune
+    /// hook of its own).
+    pub lost: Vec<sc_core::id::DpRegionId>,
 }
 
 /// The test-only faults of the pass, by rule.
@@ -95,8 +101,11 @@ impl ExpandXor {
         "Make every XOR row of the Bit IR three AND rows",
         IrKind::Bit,
     )
+    .with_parts(&[Fact::Bit], &[Fact::Bit])
+    .with_knobs(&["synth.self_check_patterns", "run.self_check"])
     .with_phases(&["expand_xor"])
     .with_codes(&["SYN0926"])
+    .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",
@@ -123,7 +132,7 @@ impl Pass<BitSubject> for ExpandXor {
             let name = subject.ir.module_name(m).to_owned();
             let (mut net, _) = BitNet::open_with(&mut subject.ir, m, &KernelPar, faults)?;
             net.set_frozen_active(ACTIVE_EDIT);
-            let classes = mark_classes(net.body().ir(), net.body().module(), false);
+            let classes = mark_classes(net.body().ir(), net.body().module());
             net.freeze_marks(&KernelPar, &classes);
             let stats = expand_xor_in(&mut net, &KernelPar);
             let (_, done) = net.commit_with(&KernelPar)?;
@@ -133,6 +142,7 @@ impl Pass<BitSubject> for ExpandXor {
             r.frozen += stats.frozen;
             r.roles_dropped += u64::from(done.roles_dropped);
             if done.roles_dropped > 0 {
+                r.lost.extend(crate::arith::lost_regions_in(&subject.ir, m));
                 env.emit(Diagnostic::new(
                     SYN0926,
                     format!(

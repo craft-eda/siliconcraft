@@ -22,11 +22,11 @@
 //!   of the classes of the simulation (it has a tag of its own in their copy, [`FROZEN_TAG`]) and
 //!   make it again as it was.
 //!
-//! **Classes.** A node has class bits and a command honours the classes that are
-//! [`Frozen::active`]: [`EDIT`] is honoured by every command; [`SWEEP`] only by `fraig` and `dc2`.
-//! The caller says which node has which class (`sc-synth` gives the gates of an array region and
-//! of a multiplexer shape [`EDIT`] and the gates of the other regions with roles [`SWEEP`]: a
-//! marked region runs the current script in the jobs, with no sweep and no `dc2`). The command
+//! **Classes.** A node has class bits and a session honours the classes that are
+//! [`Frozen::active`]. The caller says which node has which class (`sc-synth` gives the gates of
+//! an array region and of a multiplexer shape [`EDIT`] and the gates of the other regions with
+//! roles [`SWEEP`]) and which classes are active: the commands of the script make both active,
+//! `expand_xor` only [`EDIT`], so it can expand the XOR rows of an arithmetic region. The caller
 //! sets the active classes before the nodes are frozen ([`Frozen::set_active`]);
 //! [`ACTIVE_EDIT`] and [`ACTIVE_SWEEP`] are the two sets.
 //!
@@ -50,14 +50,15 @@ use sc_api::diag::Diagnostic;
 use sc_bit::flat::Par;
 use sc_kernel::try_map;
 
-/// The class of the gates of an array region and of a multiplexer shape: honoured by every
-/// command.
+/// The class of the gates of an array region and of a multiplexer shape: honoured when it is
+/// active, which every caller makes it.
 pub const EDIT: u8 = 1;
-/// The class of the gates of an arithmetic region: honoured by the sweep and `dc2` only.
+/// The class of the gates of an arithmetic region. A session that makes it inactive
+/// ([`ACTIVE_EDIT`], `expand_xor`) can edit those gates.
 pub const SWEEP: u8 = 2;
-/// The classes that every command except the sweep and `dc2` honours.
+/// The classes of a session that edits the gates of an arithmetic region.
 pub const ACTIVE_EDIT: u8 = EDIT;
-/// The classes that the sweep and `dc2` honour.
+/// The classes of a session that leaves every region with roles alone.
 pub const ACTIVE_SWEEP: u8 = EDIT | SWEEP;
 
 /// The tag a frozen node has in the copy of a sweep: one region of its own. The bit is above the 31

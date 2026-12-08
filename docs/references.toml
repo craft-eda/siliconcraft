@@ -1543,12 +1543,6 @@ venue = "Design Automation Conference (DAC)"
 year = 2006
 summary = "Replaces the small cone under each node of an And-Inverter Graph by a better pre-computed structure from a library of 4-input functions, and counts the gain against the sharing that already exists in the graph, so a change never grows the network by accident. Zero-gain replacements restructure the graph for later steps. The `logic_opt` stage runs it as `rewrite`, `rewrite -z` and `&dc2`, and the Bit IR optimiser ports it node for node; the library of subgraphs is the one we use, the script around it is ours."
 
-[weisfeiler68]
-authors = ["Boris Weisfeiler", "Andrei Leman"]
-title = "A reduction of a graph to a canonical form and an algebra arising during this reduction"
-venue = "Nauchno-Technicheskaya Informatsia, Series 2"
-year = 1968
-
 [mishchenko06c]
 authors = ["Alan Mishchenko", "Satrajit Chatterjee", "Robert Brayton", "Niklas Een"]
 title = "Improvements to Combinational Equivalence Checking"

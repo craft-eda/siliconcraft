@@ -1,5 +1,5 @@
-# RUN: bit(logic_command{command="rewrite"})
-# MUTATE: logic_command.skip_reprice
+# RUN: bit(rewrite)
+# MUTATE: rewrite.skip_reprice
 sc.bit 1
 module "top" {
   %1 = input "i0" 0

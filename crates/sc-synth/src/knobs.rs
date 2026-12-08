@@ -117,8 +117,8 @@ sc_api::knobs! {
     /// Knobs of the hierarchy handling.
     pub struct HierKnobs in "hier" {
         /// What happens to the module hierarchy: `flat` (the default) makes one body of the
-        /// design (the stage `lower`) before the logic optimisation, which then runs with
-        /// `logic_opt.windows` on; `shared` merges the modules with equal content after the
+        /// design (the stage `lower`) before the logic optimisation, which then runs on that
+        /// body; `shared` merges the modules with equal content after the
         /// lowering (the stage `lower`), keeps the modules that stay shared as boundaries (no
         /// constant crosses their ports) and works once for each distinct content.
         mode: String = "flat", one_of("flat", "shared"), proposed, experimental, semantic;
@@ -237,45 +237,27 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
-    /// Knobs of the technology-independent optimisation.
+    /// Knobs of the technology-independent optimisation. The passes of the stage `logic_opt` are
+    /// the entries of its pipeline (`expand_xor`, `balance`, `rewrite`, ...); the options `zeros`,
+    /// `k`, `n` and `conflicts` of those entries set the knobs below for that entry.
     pub struct LogicOptKnobs in "logic_opt" {
-        /// The recipes run per job: 0 runs nothing, 1 runs the current script, 2 runs
-        /// the current script and then the SAT sweeping script in the same run.
-        recipes: i64 = 2, range(0, 2), proposed, experimental, semantic;
-        /// The conflicts at one node of the sweeping command of the second script (`&fraig -C`).
-        /// A budget in conflicts, never in time.
+        /// Accept the replacements that keep the size (`rewrite -z`, `refactor -z`): the option
+        /// `zeros` of the passes `rewrite` and `refactor`. The default pipeline sets it on the
+        /// entries that ABC's script runs with `-z`.
+        zeros: bool = false, any, literature("Mishchenko, Chatterjee and Brayton, 2006, DAG-Aware AIG Rewriting: A Fresh Look at Combinational Logic Synthesis (zero-gain replacements)"), experimental, semantic;
+        /// The most leaves of the cut of `resub` (`-K`): the option `k` of the pass `resub`. The
+        /// value here is the default of the ABC command; the default pipeline gives the entry 6.
+        resub_cut: i64 = 8, range(4, 16), literature("ABC, src/base/abci/abc.c, Abc_CommandResubstitute (nCutsMax = 8), berkeley-abc/abc as read at commit 6c5104934c90eb3cdef9ea063318f7588908a185 of YosysHQ/abc"), experimental, semantic;
+        /// The most nodes that `resub` adds for a replacement (`-N`): the option `n` of the pass
+        /// `resub`. The value here is the default of the ABC command; the default pipeline gives the
+        /// entry 2.
+        resub_steps: i64 = 1, range(0, 3), literature("ABC, src/base/abci/abc.c, Abc_CommandResubstitute (nNodesMax = 1), berkeley-abc/abc as read at commit 6c5104934c90eb3cdef9ea063318f7588908a185 of YosysHQ/abc"), experimental, semantic;
+        /// The conflicts at one node of the sweeping command `fraig` (`&fraig -C`). A budget in
+        /// conflicts, never in time.
         conflicts: i64 = 3000, range(1, 1_000_000_000), measured("cv32e40p.default, per module and flat, and cvfpu.full as one job (the sweep: -C 100 to 3000 give the same AND counts within 0.04 %), docs/design/frontend-and-synthesis/logic-optimisation"), experimental, semantic;
-        /// The smallest relative area gain that accepts a result.
-        accept_gain: f64 = 0.001, range(0.0, 1.0), proposed, experimental, semantic;
-        /// Cut the circuit into one job per region instead of one job per module.
-        region_cuts: bool = true, any, proposed, experimental, semantic;
-        /// Leave the four-way multiplexers that the library has a cell for out of the jobs, so
-        /// that the mapper still finds their shape.
+        /// Leave the four-way multiplexers that the library has a cell for out of the optimisation,
+        /// so that the mapper still finds their shape.
         keep_mux: bool = false, any, proposed, experimental, semantic;
-        /// Run each job whole first (one run of the engine) and cut
-        /// only the jobs that are not accepted whole into windows of a fixed estimated cost by
-        /// min-cut bisection, for `logic_opt.rounds` rounds with the cuts of the round before
-        /// moved inside windows. Always on for a module that received a copy of the stage `lower` (it has a scope tree), whatever this value is.
-        windows: bool = false, any, proposed, experimental, semantic;
-        /// The target estimated cost of a window, in units where a window of 1000 gates costs
-        /// 1000. Read when `logic_opt.windows` is on.
-        window_cost: i64 = 20_000, range(100, 1_000_000_000), proposed, experimental, semantic;
-        /// The most rounds of windows: a cost cap, not a target. The rounds stop at the first
-        /// round that gains less than `logic_opt.round_gain`; `SYN0214` says when the cap
-        /// ended them while they were still gaining. Read when `logic_opt.windows` is on.
-        rounds: i64 = 2, range(1, 8), proposed, experimental, semantic;
-        /// A round that gains less than this share of the area before it ends the rounds. Read
-        /// when `logic_opt.windows` is on.
-        round_gain: f64 = 0.001, range(0.0, 1.0), proposed, experimental, semantic;
-        /// Reuse the result of a window whose canonical form and context equal those of a window
-        /// already optimised in the same command, so each distinct window runs the engine
-        /// once. Off runs every window; the netlist is the same.
-        reuse: bool = true, any, proposed, experimental, semantic;
-        /// The engine that runs the script of each job: `native` runs the ports of ABC in
-        /// `sc-logic` in process and needs no worker; `worker` runs the pinned `abc` worker
-        /// process, which is the ABC oracle of the parity tests and for development only (it
-        /// needs `SC_WORKERS`). The windows and the schedule of the jobs are the same for both.
-        engine: String = "native", one_of("native", "worker"), proposed, experimental, semantic;
     }
 }
 
@@ -508,14 +490,8 @@ mod tests {
             by("map.priority_cuts").ty,
             KnobType::Int { min: 1, max: 64 }
         );
-        assert_eq!(by("logic_opt.recipes").default, KnobValue::Int(2));
-        assert_eq!(by("logic_opt.recipes").ty, KnobType::Int { min: 0, max: 2 });
-        assert_eq!(by("logic_opt.accept_gain").default, KnobValue::Float(0.001));
-        assert_eq!(by("logic_opt.region_cuts").default, KnobValue::Bool(true));
-        assert_eq!(
-            by("logic_opt.engine").default,
-            KnobValue::Str("native".to_owned())
-        );
+        assert_eq!(by("logic_opt.conflicts").default, KnobValue::Int(3000));
+        assert_eq!(by("logic_opt.keep_mux").default, KnobValue::Bool(false));
     }
 
     #[test]
@@ -530,7 +506,13 @@ mod tests {
     fn out_of_range_values_are_refused() {
         assert!(by("map.cut_size").check(&KnobValue::Int(7)).is_err());
         assert!(by("map.cut_size").check(&KnobValue::Int(1)).is_err());
-        assert!(by("logic_opt.recipes").check(&KnobValue::Int(3)).is_err());
+        assert!(by("logic_opt.conflicts").check(&KnobValue::Int(0)).is_err());
+        assert!(by("logic_opt.resub_cut").check(&KnobValue::Int(3)).is_err());
+        assert!(
+            by("logic_opt.resub_steps")
+                .check(&KnobValue::Int(4))
+                .is_err()
+        );
         assert!(
             by("synth.self_check_patterns")
                 .check(&KnobValue::Int(1))

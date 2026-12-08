@@ -25,7 +25,7 @@ use sc_synth::arith::{
     prune_unread_outputs, prune_unread_outputs_in,
 };
 use sc_synth::{
-    BitSubject, LogicCommand, ScriptCommand, ScriptReport, StepFault, StepFaults, run_script,
+    BitSubject, HookSwitch, LogicCommand, ScriptCommand, ScriptReport, StepFaults, run_script,
     run_script_into, run_script_serial,
 };
 
@@ -285,7 +285,7 @@ fn pairing_the_leaves_by_id_fails_after_a_renumbering() {
         &mut env(),
         &mut s,
         &[ScriptCommand::Balance],
-        StepFault::PairById.into(),
+        HookSwitch::PairById.into(),
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "SYN0002");
@@ -473,6 +473,42 @@ fn the_script_after_expand_xor_runs_on_the_expanded_form_and_keeps_function_and_
             "seed {seed}: roles after the script"
         );
         crate::logic_command_time::case_checks::bit_same_function(&ir, &s.ir, false).unwrap();
+    }
+}
+
+/// `expand_xor` has no prune hook: every region that its run leaves without what makes it an
+/// adder is named in its report (`report.lost`), so the stage dissolves it at its end; a region
+/// that the pass keeps whole is not named. The roles move to the images of their XOR rows, so no
+/// commit drops one here and the report names none; a pass that dropped a role and did not say
+/// so leaves a region for `lost_regions_in` to find that the report does not hold. Mutation:
+/// without `report.lost.extend(lost_regions_in(..))` and with a dropped role the second
+/// assertion fails.
+#[test]
+fn expand_xor_names_every_region_it_leaves_lost() {
+    for seed in 1..=6u64 {
+        let (ir, m) = with_roles(seed);
+        let mut s = subject(ir, 1);
+        let mut pass = sc_synth::ExpandXor::default();
+        sc_pass::run_pass_at(
+            &mut env_unchecked(),
+            0,
+            &mut pass,
+            &mut s,
+            &sc_synth::rewrite::RewriteRefinement,
+        )
+        .unwrap();
+        assert!(pass.report.expanded > 0, "seed {seed}: the pass edits");
+        assert_eq!(pass.report.roles_dropped, 0, "seed {seed}");
+        assert!(
+            lost_regions_in(&s.ir, m)
+                .iter()
+                .all(|r| pass.report.lost.contains(r)),
+            "seed {seed}: a lost region is not in the report"
+        );
+        assert!(
+            pass.report.lost.is_empty(),
+            "seed {seed}: a whole region is named"
+        );
     }
 }
 
@@ -887,30 +923,29 @@ fn the_gates_of_an_array_read_are_frozen_for_every_command() {
     );
 }
 
+/// A marked adder is not on the deepest path of the body, so the level rule of `refactor` (the
+/// largest level of the body, as in ABC) would give it the slack of the body: the region is left
+/// alone by every command, `refactor` included.
 #[test]
-fn the_fault_that_gives_marked_regions_the_array_class_freezes_them_for_refactor() {
+fn the_gates_of_an_arithmetic_region_are_frozen_for_refactor_too() {
     let (ir, m) = redundant_region(Role::Sum(0));
-    let faults = StepFaults {
-        arith_as_edit: true,
-        ..StepFaults::default()
-    };
-    let s = run_one(ir, ScriptCommand::Refactor, faults, None);
+    let s = run_one(
+        ir.clone(),
+        ScriptCommand::Refactor,
+        StepFaults::default(),
+        None,
+    );
     assert_eq!(
         live_gates(&s.ir, m),
         5,
-        "the marked region is frozen for refactor"
+        "marked arithmetic is not optimised by refactor"
     );
-}
-
-#[test]
-fn the_gates_of_an_arithmetic_region_still_run_the_current_script() {
-    let (ir, m) = redundant_region(Role::Sum(0));
-    let s = run_one(ir, ScriptCommand::Refactor, StepFaults::default(), None);
-    assert_eq!(
-        live_gates(&s.ir, m),
-        3,
-        "marked arithmetic is optimised by refactor"
-    );
+    let faults = StepFaults {
+        thaw: true,
+        ..StepFaults::default()
+    };
+    let s = run_one(ir, ScriptCommand::Refactor, faults, None);
+    assert_eq!(live_gates(&s.ir, m), 3, "without the guard it is optimised");
 }
 
 /// `p = (a & b) & c` and `q = a & (b & c)`, equal, four gates in region 0 with the role `Sum(0)`
@@ -931,7 +966,7 @@ fn equal_pair_region() -> (BitIr, BModuleId) {
 }
 
 #[test]
-fn the_gates_of_an_arithmetic_region_are_frozen_for_the_sweep_only() {
+fn the_gates_of_an_arithmetic_region_are_frozen_for_the_sweep_too() {
     let (ir, m) = equal_pair_region();
     let sweep = ScriptCommand::Fraig { conflicts: 1000 };
     let s = run_one(ir.clone(), sweep, StepFaults::default(), None);
@@ -1140,7 +1175,7 @@ fn the_budget_of_the_command_reaches_the_calls_of_the_shards() {
     for seed in 1..=12u64 {
         let (ir, m, _) = random_module(seed, 10, 160, 6);
         let (full, _) = sweep_with(ir.clone(), false, StepFaults::default());
-        let faults = StepFaults::from(StepFault::SweepBudgetDropped);
+        let faults = StepFaults::from(HookSwitch::SweepBudgetDropped);
         let (cut, _) = sweep_with(ir, false, faults);
         fewer |= live_gates(&cut.ir, m) > live_gates(&full.ir, m);
     }

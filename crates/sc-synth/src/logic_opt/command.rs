@@ -13,11 +13,14 @@
 //! `reopen_chain_equals_one_session_on_every_recorded_row` of `sc-logic`) and not the same
 //! network node for node.
 //!
-//! **Which `balance`.** The command `balance` of this pass is the port of the cut-based balancing
-//! of mockturtle (`sc_logic::mt_balance`, on the whole body, by level in parallel). The scripts of
-//! the stage `logic_opt` (`command_in`, `RECIPE_A_COMMANDS`, `script_in`) still run the serial
-//! `balance` of ABC (`balance_in`), which is also what `LogicCommand::serial` runs under the
-//! feature `testing`.
+//! **Which `balance`.** The command `balance` of this pass is the port of ABC's `Abc_NtkBalance`
+//! (`sc_logic::balance_in`, AND-tree balancing that keeps the sharing), the `balance` of the script
+//! that the recorded rows come from. `LogicCommand` and `LogicCommand::serial` run the same
+//! decision code for it. It is the one serial pass of the pipeline: one walk over the network, and
+//! its cost grows with the design; the parallel ABC balance of the `dar` package replaces it later.
+//! The cut-based balancing of mockturtle (`sc_logic::mt_balance`) is not bound to any pass: it
+//! adds 17 to 22 % ANDs at each call on `cv32e40p`, which the passes after it win back only in
+//! part.
 //!
 //! **The prune.** The compaction takes out the roles of outputs on a row that goes and refuses
 //! any other role on one. The pass hands `commit_compact_hooked` the hook [`prune_module`], which
@@ -27,15 +30,16 @@
 //! of the roles (`SYN0918`, `SYN0921`, `SYN0923`, and `SYN0924` for the roles that the commit
 //! dropped, which is none while the session pins every node that holds a role) are in
 //! [`StepReport::notes`], in module order. Nothing here emits them or dissolves
-//! [`StepReport::lost`]: [`run_script`] returns both to its caller, and no stage calls it yet.
+//! [`StepReport::lost`]: [`run_script`] returns both to its caller, and the stage `logic_opt` does
+//! it once, at the end of its pipeline, in its transaction.
 //!
 //! **The check.** The evidence of a run is the `sc_bit::NodeMap` of each module, in module
 //! order; the check [`CompactionRefinement`] pairs the leaves of the cut through it.
 //!
 //! **Cost.** Flat is the only supported mode, so the stored body is one module and the pass is
 //! one session on it; the open, the commit and the compaction are parallel inside it
-//! (`KernelPar`) and the result is the same at any thread count. `balance` is parallel by level
-//! (its replay is the serial part, see `sc_logic::mt_balance`); `rewrite`, `refactor` and `resub`
+//! (`KernelPar`) and the result is the same at any thread count. `balance` is serial (ABC's
+//! `balance_in`, one walk over the network); `rewrite`, `refactor` and `resub`
 //! run on the driver host, `fraig` runs the parallel sweep and `dc2` runs per unit of region tag
 //! and connected component (`sc_logic::dc2_units`; the serial write back and the largest unit are
 //! its serial part). A design with several modules (a hierarchical
@@ -46,14 +50,15 @@
 //! the page "Logic optimisation" (`logic_command_parts`).
 
 use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_api::knob::{KnobValue, KnobValues};
 use sc_core::id::DpRegionId;
 use sc_kernel::{Env, Job};
 use sc_logic::dar::Dc2Params;
 #[cfg(feature = "testing")]
 use sc_logic::dar::dc2_in;
 use sc_logic::dc2_units::{Dc2Error, Dc2Stats, par_dc2_in};
-use sc_logic::frozen::{ACTIVE_EDIT, ACTIVE_SWEEP, EDIT, SWEEP};
-use sc_logic::mt_balance::{MtBalanceParams, mt_balance_in};
+use sc_logic::frozen::{ACTIVE_SWEEP, EDIT, SWEEP};
 #[cfg(feature = "testing")]
 use sc_logic::recipe::fraig_script_in;
 #[cfg(feature = "testing")]
@@ -204,7 +209,7 @@ impl ScriptCommand {
 
 /// The test-only fault of the pass that an IR text can show (the `MUTATE:` line of a case).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StepFault {
+pub enum HookSwitch {
     /// The check pairs the leaves by their raw ids and not through the map.
     PairById,
     /// The host does not look for a leaf that an earlier splice of the wave freed.
@@ -215,10 +220,6 @@ pub enum StepFault {
     SkipReprice,
     /// The host applies the decisions of a wave in the order they finish.
     CompletionOrder,
-    /// `balance` keeps the candidate with the later arrival time.
-    BalanceKeepsWorse,
-    /// `balance` stores the results of the nodes of a level in the order the tasks may finish.
-    BalanceResultsUnordered,
     /// The first shard of each round of the parallel sweep runs with a budget of 0 conflicts.
     SweepBudgetDropped,
     /// A unit of `dc2` may hold gates of several region tags.
@@ -233,47 +234,275 @@ pub enum StepFault {
     DarRefactorMarksMffcOnly,
 }
 
-impl StepFault {
+impl HookSwitch {
     /// Every fault, in a fixed order.
-    pub const ALL: [StepFault; 12] = [
-        StepFault::PairById,
-        StepFault::SkipLeafAlive,
-        StepFault::SkipDivisorAlive,
-        StepFault::SkipReprice,
-        StepFault::CompletionOrder,
-        StepFault::BalanceKeepsWorse,
-        StepFault::BalanceResultsUnordered,
-        StepFault::SweepBudgetDropped,
-        StepFault::Dc2UnitCrossesTag,
-        StepFault::Dc2UnitsInCompletionOrder,
-        StepFault::Dc2StaleUnitNotRetried,
-        StepFault::DarRefactorMarksMffcOnly,
+    pub const ALL: [HookSwitch; 10] = [
+        HookSwitch::PairById,
+        HookSwitch::SkipLeafAlive,
+        HookSwitch::SkipDivisorAlive,
+        HookSwitch::SkipReprice,
+        HookSwitch::CompletionOrder,
+        HookSwitch::SweepBudgetDropped,
+        HookSwitch::Dc2UnitCrossesTag,
+        HookSwitch::Dc2UnitsInCompletionOrder,
+        HookSwitch::Dc2StaleUnitNotRetried,
+        HookSwitch::DarRefactorMarksMffcOnly,
     ];
+}
 
-    /// The name of the fault as the `MUTATE:` line of a case writes it after `logic_command.`.
+/// The test-only faults of the pass `balance` (the `MUTATE:` line of a case writes `balance.<name>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BalanceFault {
+    /// The check pairs the leaves by their raw ids and not through the map.
+    PairById,
+}
+
+impl BalanceFault {
+    /// Every fault, in a fixed order.
+    pub const ALL: &'static [BalanceFault] = &[BalanceFault::PairById];
+
+    /// The name of the fault in the `MUTATE:` line.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
-            StepFault::PairById => "pair_by_id",
-            StepFault::SkipLeafAlive => "skip_leaf_alive",
-            StepFault::SkipDivisorAlive => "skip_divisor_alive",
-            StepFault::SkipReprice => "skip_reprice",
-            StepFault::CompletionOrder => "completion_order",
-            StepFault::BalanceKeepsWorse => "balance_keeps_worse",
-            StepFault::BalanceResultsUnordered => "balance_results_unordered",
-            StepFault::SweepBudgetDropped => "sweep_budget_dropped",
-            StepFault::Dc2UnitCrossesTag => "dc2_unit_crosses_tag",
-            StepFault::Dc2UnitsInCompletionOrder => "dc2_units_in_completion_order",
-            StepFault::Dc2StaleUnitNotRetried => "dc2_stale_unit_not_retried",
-            StepFault::DarRefactorMarksMffcOnly => "dar_refactor_marks_mffc_only",
+            BalanceFault::PairById => "pair_by_id",
         }
     }
 
-    /// The fault called `name`.
+    /// The fault of the run that this hook switches on.
     #[must_use]
-    pub fn parse(name: &str) -> Option<StepFault> {
-        StepFault::ALL.into_iter().find(|f| f.name() == name)
+    pub fn step(self) -> HookSwitch {
+        match self {
+            BalanceFault::PairById => HookSwitch::PairById,
+        }
     }
+}
+
+/// The test-only faults of the pass `rewrite` (the `MUTATE:` line of a case writes `rewrite.<name>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RewriteFault {
+    /// The host does not look for a leaf that an earlier splice of the wave freed.
+    SkipLeafAlive,
+    /// The host does not price a decision again at its splice.
+    SkipReprice,
+    /// The host applies the decisions of a wave in the order they finish.
+    CompletionOrder,
+}
+
+impl RewriteFault {
+    /// Every fault, in a fixed order.
+    pub const ALL: &'static [RewriteFault] = &[
+        RewriteFault::SkipLeafAlive,
+        RewriteFault::SkipReprice,
+        RewriteFault::CompletionOrder,
+    ];
+
+    /// The name of the fault in the `MUTATE:` line.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            RewriteFault::SkipLeafAlive => "skip_leaf_alive",
+            RewriteFault::SkipReprice => "skip_reprice",
+            RewriteFault::CompletionOrder => "completion_order",
+        }
+    }
+
+    /// The fault of the run that this hook switches on.
+    #[must_use]
+    pub fn step(self) -> HookSwitch {
+        match self {
+            RewriteFault::SkipLeafAlive => HookSwitch::SkipLeafAlive,
+            RewriteFault::SkipReprice => HookSwitch::SkipReprice,
+            RewriteFault::CompletionOrder => HookSwitch::CompletionOrder,
+        }
+    }
+}
+
+/// The test-only faults of the pass `refactor` (the `MUTATE:` line of a case writes `refactor.<name>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefactorFault {
+    /// The host does not look for a leaf that an earlier splice of the wave freed.
+    SkipLeafAlive,
+    /// The host does not price a decision again at its splice.
+    SkipReprice,
+    /// The host applies the decisions of a wave in the order they finish.
+    CompletionOrder,
+}
+
+impl RefactorFault {
+    /// Every fault, in a fixed order.
+    pub const ALL: &'static [RefactorFault] = &[
+        RefactorFault::SkipLeafAlive,
+        RefactorFault::SkipReprice,
+        RefactorFault::CompletionOrder,
+    ];
+
+    /// The name of the fault in the `MUTATE:` line.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            RefactorFault::SkipLeafAlive => "skip_leaf_alive",
+            RefactorFault::SkipReprice => "skip_reprice",
+            RefactorFault::CompletionOrder => "completion_order",
+        }
+    }
+
+    /// The fault of the run that this hook switches on.
+    #[must_use]
+    pub fn step(self) -> HookSwitch {
+        match self {
+            RefactorFault::SkipLeafAlive => HookSwitch::SkipLeafAlive,
+            RefactorFault::SkipReprice => HookSwitch::SkipReprice,
+            RefactorFault::CompletionOrder => HookSwitch::CompletionOrder,
+        }
+    }
+}
+
+/// The test-only faults of the pass `resub` (the `MUTATE:` line of a case writes `resub.<name>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResubFault {
+    /// The host does not look for a divisor that an earlier splice freed.
+    SkipDivisorAlive,
+    /// The host does not price a decision again at its splice.
+    SkipReprice,
+    /// The host applies the decisions of a wave in the order they finish.
+    CompletionOrder,
+}
+
+impl ResubFault {
+    /// Every fault, in a fixed order.
+    pub const ALL: &'static [ResubFault] = &[
+        ResubFault::SkipDivisorAlive,
+        ResubFault::SkipReprice,
+        ResubFault::CompletionOrder,
+    ];
+
+    /// The name of the fault in the `MUTATE:` line.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            ResubFault::SkipDivisorAlive => "skip_divisor_alive",
+            ResubFault::SkipReprice => "skip_reprice",
+            ResubFault::CompletionOrder => "completion_order",
+        }
+    }
+
+    /// The fault of the run that this hook switches on.
+    #[must_use]
+    pub fn step(self) -> HookSwitch {
+        match self {
+            ResubFault::SkipDivisorAlive => HookSwitch::SkipDivisorAlive,
+            ResubFault::SkipReprice => HookSwitch::SkipReprice,
+            ResubFault::CompletionOrder => HookSwitch::CompletionOrder,
+        }
+    }
+}
+
+/// The test-only faults of the pass `fraig` (the `MUTATE:` line of a case writes `fraig.<name>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FraigFault {
+    /// The first shard of each round of the parallel sweep runs with a budget of 0 conflicts.
+    BudgetDropped,
+}
+
+impl FraigFault {
+    /// Every fault, in a fixed order.
+    pub const ALL: &'static [FraigFault] = &[FraigFault::BudgetDropped];
+
+    /// The name of the fault in the `MUTATE:` line.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            FraigFault::BudgetDropped => "budget_dropped",
+        }
+    }
+
+    /// The fault of the run that this hook switches on.
+    #[must_use]
+    pub fn step(self) -> HookSwitch {
+        match self {
+            FraigFault::BudgetDropped => HookSwitch::SweepBudgetDropped,
+        }
+    }
+}
+
+/// The test-only faults of the pass `dc2` (the `MUTATE:` line of a case writes `dc2.<name>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dc2Fault {
+    /// A unit of `dc2` may hold gates of several region tags.
+    UnitCrossesTag,
+    /// `dc2` writes the answers of its units back in the order the units finish.
+    UnitsInCompletionOrder,
+    /// `dc2` drops a unit that an earlier write made stale, instead of running it again.
+    StaleUnitNotRetried,
+    /// The refactoring of `dc2` marks the nodes a replacement frees by the cone alone, also in a
+    /// window of 12 leaves or fewer.
+    DarRefactorMarksMffcOnly,
+}
+
+impl Dc2Fault {
+    /// Every fault, in a fixed order.
+    pub const ALL: &'static [Dc2Fault] = &[
+        Dc2Fault::UnitCrossesTag,
+        Dc2Fault::UnitsInCompletionOrder,
+        Dc2Fault::StaleUnitNotRetried,
+        Dc2Fault::DarRefactorMarksMffcOnly,
+    ];
+
+    /// The name of the fault in the `MUTATE:` line.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Dc2Fault::UnitCrossesTag => "unit_crosses_tag",
+            Dc2Fault::UnitsInCompletionOrder => "units_in_completion_order",
+            Dc2Fault::StaleUnitNotRetried => "stale_unit_not_retried",
+            Dc2Fault::DarRefactorMarksMffcOnly => "dar_refactor_marks_mffc_only",
+        }
+    }
+
+    /// The fault of the run that this hook switches on.
+    #[must_use]
+    pub fn step(self) -> HookSwitch {
+        match self {
+            Dc2Fault::UnitCrossesTag => HookSwitch::Dc2UnitCrossesTag,
+            Dc2Fault::UnitsInCompletionOrder => HookSwitch::Dc2UnitsInCompletionOrder,
+            Dc2Fault::StaleUnitNotRetried => HookSwitch::Dc2StaleUnitNotRetried,
+            Dc2Fault::DarRefactorMarksMffcOnly => HookSwitch::DarRefactorMarksMffcOnly,
+        }
+    }
+}
+
+/// Every hook of the passes of the script as `(pass, name, fault)`, in a fixed order.
+#[must_use]
+pub fn fault_hooks() -> Vec<(&'static str, &'static str, HookSwitch)> {
+    let mut v = Vec::new();
+    v.extend(
+        BalanceFault::ALL
+            .iter()
+            .map(|f| ("balance", f.name(), f.step())),
+    );
+    v.extend(
+        RewriteFault::ALL
+            .iter()
+            .map(|f| ("rewrite", f.name(), f.step())),
+    );
+    v.extend(
+        RefactorFault::ALL
+            .iter()
+            .map(|f| ("refactor", f.name(), f.step())),
+    );
+    v.extend(
+        ResubFault::ALL
+            .iter()
+            .map(|f| ("resub", f.name(), f.step())),
+    );
+    v.extend(
+        FraigFault::ALL
+            .iter()
+            .map(|f| ("fraig", f.name(), f.step())),
+    );
+    v.extend(Dc2Fault::ALL.iter().map(|f| ("dc2", f.name(), f.step())));
+    v
 }
 
 /// The test-only faults of the pass, all off by default. The text form of the Bit IR has no
@@ -285,7 +514,7 @@ impl StepFault {
     reason = "each fault is its own independent switch of the tests"
 )]
 pub struct StepFaults {
-    /// The check pairs the leaves by their raw ids and not through the map ([`StepFault`]).
+    /// The check pairs the leaves by their raw ids and not through the map ([`HookSwitch`]).
     pub pair_by_id: bool,
     /// The commit has no prune hook: a role left on a row that goes is refused (`BIT0126`).
     pub no_hook: bool,
@@ -299,90 +528,73 @@ pub struct StepFaults {
     pub session: Faults,
     /// No node is frozen (the guards of `sc_logic::frozen` are off).
     pub thaw: bool,
-    /// The gates of the regions that have roles all get the class of the array regions, so every
-    /// command leaves them alone.
-    pub arith_as_edit: bool,
     /// The faults of the splice of the driver host (`rewrite`).
     pub host: BitFaults,
     /// The driver host applies a wave in the order its decisions finish.
     pub completion_order: bool,
 }
 
-impl From<StepFault> for StepFaults {
-    fn from(f: StepFault) -> StepFaults {
+impl From<HookSwitch> for StepFaults {
+    fn from(f: HookSwitch) -> StepFaults {
         match f {
-            StepFault::PairById => StepFaults {
+            HookSwitch::PairById => StepFaults {
                 pair_by_id: true,
                 ..StepFaults::default()
             },
-            StepFault::SkipLeafAlive => StepFaults {
+            HookSwitch::SkipLeafAlive => StepFaults {
                 host: BitFaults {
                     skip_leaf_alive: true,
                     ..BitFaults::default()
                 },
                 ..StepFaults::default()
             },
-            StepFault::SkipDivisorAlive => StepFaults {
+            HookSwitch::SkipDivisorAlive => StepFaults {
                 host: BitFaults {
                     skip_divisor_alive: true,
                     ..BitFaults::default()
                 },
                 ..StepFaults::default()
             },
-            StepFault::SkipReprice => StepFaults {
+            HookSwitch::SkipReprice => StepFaults {
                 host: BitFaults {
                     skip_reprice: true,
                     ..BitFaults::default()
                 },
                 ..StepFaults::default()
             },
-            StepFault::CompletionOrder => StepFaults {
+            HookSwitch::CompletionOrder => StepFaults {
                 completion_order: true,
                 ..StepFaults::default()
             },
-            StepFault::BalanceKeepsWorse => StepFaults {
-                session: Faults {
-                    mt_balance_keeps_worse: true,
-                    ..Faults::default()
-                },
-                ..StepFaults::default()
-            },
-            StepFault::BalanceResultsUnordered => StepFaults {
-                session: Faults {
-                    mt_balance_results_unordered: true,
-                    ..Faults::default()
-                },
-                ..StepFaults::default()
-            },
-            StepFault::SweepBudgetDropped => StepFaults {
+            HookSwitch::SweepBudgetDropped => StepFaults {
                 session: Faults {
                     par_sweep_first_shard_unbudgeted: true,
                     ..Faults::default()
                 },
                 ..StepFaults::default()
             },
-            StepFault::Dc2UnitCrossesTag => StepFaults {
+            HookSwitch::Dc2UnitCrossesTag => StepFaults {
                 session: Faults {
                     dc2_unit_crosses_tag: true,
                     ..Faults::default()
                 },
                 ..StepFaults::default()
             },
-            StepFault::Dc2UnitsInCompletionOrder => StepFaults {
+            HookSwitch::Dc2UnitsInCompletionOrder => StepFaults {
                 session: Faults {
                     dc2_units_completion_order: true,
                     ..Faults::default()
                 },
                 ..StepFaults::default()
             },
-            StepFault::Dc2StaleUnitNotRetried => StepFaults {
+            HookSwitch::Dc2StaleUnitNotRetried => StepFaults {
                 session: Faults {
                     dc2_stale_not_retried: true,
                     ..Faults::default()
                 },
                 ..StepFaults::default()
             },
-            StepFault::DarRefactorMarksMffcOnly => StepFaults {
+            HookSwitch::DarRefactorMarksMffcOnly => StepFaults {
                 session: Faults {
                     dar_refactor_marks_mffc_only: true,
                     ..Faults::default()
@@ -432,14 +644,10 @@ pub struct StepReport {
 }
 
 /// The frozen class of each region of module `m` that has roles, as (region tag, class) ascending
-/// by tag: a region with an `RData` role (the read of an array) is [`EDIT`], any other [`SWEEP`]
-/// (`arith_as_edit`, a test fault, makes them all [`EDIT`]). The cost follows the regions of the
-/// module.
-pub(crate) fn mark_classes(
-    ir: &sc_bit::BitIr,
-    m: sc_bit::BModuleId,
-    arith_as_edit: bool,
-) -> Vec<(u32, u8)> {
+/// by tag: a region with an `RData` role (the read of an array) is [`EDIT`], any other [`SWEEP`].
+/// A command of the script makes both classes active; `expand_xor` only [`EDIT`], so it expands
+/// the XOR rows of an arithmetic region. The cost follows the regions of the module.
+pub(crate) fn mark_classes(ir: &sc_bit::BitIr, m: sc_bit::BModuleId) -> Vec<(u32, u8)> {
     let mut v: Vec<(u32, u8)> = ir
         .arith_regions_of(m)
         .filter(|(_, ports)| !ports.is_empty())
@@ -447,7 +655,7 @@ pub(crate) fn mark_classes(
             let array = ports.iter().any(|p| matches!(p.0, sc_db::Role::RData(_)));
             (
                 sc_bit::hash::tag_of(Some(r)),
-                if array || arith_as_edit { EDIT } else { SWEEP },
+                if array { EDIT } else { SWEEP },
             )
         })
         .collect();
@@ -472,6 +680,11 @@ pub struct LogicCommand {
     pub faults: StepFaults,
     /// What the last run did.
     pub report: StepReport,
+    /// Which entry of its name in the pipeline this is (0 for the first): the phase and the
+    /// metric keys of the pass carry it.
+    pub occurrence: u32,
+    /// The cut size and the nodes added of `resub` (the options `k` and `n`).
+    resub: (u32, u32),
     /// The library whose cells the four-way multiplexer shapes are kept for
     /// (`logic_opt.keep_mux`): with it the shapes of each module are frozen; none: not.
     keep_mux: Option<std::sync::Arc<MatchLib>>,
@@ -485,6 +698,26 @@ pub struct LogicCommand {
     shard_cost: Option<u64>,
 }
 
+/// The description that every pass of the script shares: the parts, knobs, codes, facts and
+/// check. The phase of a pass is its name.
+macro_rules! command_meta {
+    ($name:literal, $about:literal) => {
+        PassMeta::new($name, $about, IrKind::Bit)
+            .with_parts(&[Fact::Bit, Fact::Library], &[Fact::Bit])
+            .with_knobs(&["logic_opt", "synth.self_check_patterns", "run.self_check"])
+            .with_phases(&[$name])
+            .with_codes(&[
+                "SYN0918", "SYN0921", "SYN0923", "SYN0924", "SYN0925", "SYN0927",
+            ])
+            .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
+            .with_check(CheckKind::Output {
+                by: OutputBy::Simulate {
+                    patterns: "synth.self_check_patterns",
+                },
+            })
+    };
+}
+
 impl LogicCommand {
     /// The pass for `command`.
     #[must_use]
@@ -493,12 +726,74 @@ impl LogicCommand {
             command,
             faults: StepFaults::default(),
             report: StepReport::default(),
+            occurrence: 0,
+            resub: (6, 2),
             keep_mux: None,
             #[cfg(feature = "testing")]
             serial: false,
             #[cfg(feature = "testing")]
             shard_cost: None,
         }
+    }
+
+    /// The pass that the entry `name` of a pipeline makes, with the options in `values` (the knobs
+    /// `logic_opt.zeros`, `logic_opt.resub_cut`, `logic_opt.resub_steps` and
+    /// `logic_opt.conflicts`, each read only by the pass that has it, so an option that the pass
+    /// does not have stays unread). The stage and the IR-text host both make their passes here, so
+    /// an entry without an option has the one default of the registered knob.
+    ///
+    /// # Errors
+    /// `SYN0925` for a name that is no pass of the script and for a knob whose value is missing,
+    /// of another type or out of the range of the port.
+    pub fn from_knobs(name: &str, values: &KnobValues) -> Result<LogicCommand, Diagnostic> {
+        let bad = |what: String| Diagnostic::new(SYN0925, format!("the pass `{name}`: {what}"));
+        let flag = |knob: &str| match values.get(knob) {
+            Some(KnobValue::Bool(b)) => Ok(*b),
+            other => Err(bad(format!(
+                "the knob `{knob}` is {other:?}, not true or false"
+            ))),
+        };
+        let int = |knob: &str| match values.get(knob) {
+            Some(KnobValue::Int(n)) => {
+                u32::try_from(*n).map_err(|_| bad(format!("the knob `{knob}` is {n}, not a count")))
+            }
+            other => Err(bad(format!(
+                "the knob `{knob}` is {other:?}, not an integer"
+            ))),
+        };
+        let mut resub = (0, 0);
+        let command = match name {
+            "balance" => ScriptCommand::Balance,
+            "rewrite" if flag("logic_opt.zeros")? => ScriptCommand::RewriteZ,
+            "rewrite" => ScriptCommand::Rewrite,
+            "refactor" if flag("logic_opt.zeros")? => ScriptCommand::RefactorZ,
+            "refactor" => ScriptCommand::Refactor,
+            "resub" => {
+                resub = (int("logic_opt.resub_cut")?, int("logic_opt.resub_steps")?);
+                ScriptCommand::Resub
+            }
+            "fraig" => match int("logic_opt.conflicts")? {
+                0 => {
+                    return Err(bad(
+                        "the knob `logic_opt.conflicts` is at least 1".to_owned()
+                    ));
+                }
+                c => ScriptCommand::Fraig {
+                    conflicts: u64::from(c),
+                },
+            },
+            "dc2" => ScriptCommand::Dc2,
+            other => {
+                return Err(bad(format!(
+                    "`{other}` is no pass of the logic optimisation"
+                )));
+            }
+        };
+        let mut pass = LogicCommand::new(command);
+        if command == ScriptCommand::Resub {
+            pass.resub = resub;
+        }
+        Ok(pass)
     }
 
     /// The pass whose `fraig` cuts the shards of the parallel sweep at `shard_cost` estimated
@@ -544,8 +839,12 @@ impl LogicCommand {
             ScriptCommand::RefactorZ => Some(Hosted::Refactor(RefactorParams::zeros())),
             ScriptCommand::Resub => {
                 // `bad_resub` is the fault `-K 3`, which the options check refuses
-                let k = if self.faults.bad_resub { 3 } else { 6 };
-                Some(Hosted::Resub(ResubParams::new(k, 2)))
+                let k = if self.faults.bad_resub {
+                    3
+                } else {
+                    self.resub.0
+                };
+                Some(Hosted::Resub(ResubParams::new(k, self.resub.1)))
             }
             _ => None,
         }
@@ -651,13 +950,13 @@ impl LogicCommand {
     }
 
     /// Freezes the nodes of the session that the command must leave alone (`sc_logic::frozen`).
-    /// The gates of an array region (a region with an `RData` role) and, with a library for
-    /// `keep_mux`, the four-way multiplexer shapes are frozen for every command; the gates of the
-    /// other regions with roles only for the sweep and `dc2`, because a marked region runs the
-    /// current script (`balance`, `rewrite`, `refactor`, `resub`) and no sweep and no `dc2`. The
-    /// classes the command honours are set first: only a node frozen for the command leaves the
-    /// table of gates. The set is made again from the rows after each open, never carried over by
-    /// raw id.
+    /// The gates of every region that has roles (arrays and arithmetic) and, with a library for
+    /// `keep_mux`, the four-way multiplexer shapes are frozen for every command: the level rule
+    /// of `rewrite`, `refactor` and `resub` is the one of ABC, the largest level of the whole
+    /// body, so a marked adder, which is not on the deepest path, would be given the slack of the
+    /// body and made deeper (a ripple of full adders). The classes the command honours are set
+    /// first: only a node frozen for the command leaves the table of gates. The set is made again
+    /// from the rows after each open, never carried over by raw id.
     ///
     /// Limit of the chain of commands: the next open of a module merges the duplicates that the
     /// guards of the command before left in it (a frozen reader that read a key which another gate
@@ -668,16 +967,9 @@ impl LogicCommand {
     where
         B: std::borrow::BorrowMut<sc_bit::BitIr> + Sync,
     {
-        net.set_frozen_active(match self.command {
-            ScriptCommand::Fraig { .. } | ScriptCommand::Dc2 => ACTIVE_SWEEP,
-            _ => ACTIVE_EDIT,
-        });
+        net.set_frozen_active(ACTIVE_SWEEP);
         if !self.faults.thaw {
-            let classes = mark_classes(
-                net.body().ir(),
-                net.body().module(),
-                self.faults.arith_as_edit,
-            );
+            let classes = mark_classes(net.body().ir(), net.body().module());
             net.freeze_marks(&KernelPar, &classes);
             if let Some(lib) = &self.keep_mux {
                 net.freeze_mux(&|tt| !lib.matches(tt, 6).is_empty())?;
@@ -686,20 +978,79 @@ impl LogicCommand {
         Ok(())
     }
 
-    /// The description of the pass.
-    pub const META: PassMeta = PassMeta::new(
-        "logic_command",
-        "Run one command of the logic optimisation script on the stored body of each module and compact it",
-        IrKind::Bit,
+    /// The description of the pass `balance`.
+    pub const BALANCE: PassMeta = command_meta!(
+        "balance",
+        "Balance the AND trees of the stored body, keeping the sharing (one serial walk)"
     )
-    .with_phases(&["logic_command"])
-    .with_codes(&["SYN0918", "SYN0921", "SYN0923", "SYN0924", "SYN0925", "SYN0927"])
-    .with_repeatable()
-    .with_check(CheckKind::Output {
-        by: OutputBy::Simulate {
-            patterns: "synth.self_check_patterns",
-        },
-    });
+    .with_repeatable();
+
+    /// The description of the pass `rewrite`: option `zeros` accepts replacements of equal size.
+    pub const REWRITE: PassMeta = command_meta!(
+        "rewrite",
+        "Rewrite the 4-cuts of the stored body with the library of optimal structures"
+    )
+    .with_options(&[("zeros", "logic_opt.zeros")])
+    .with_repeatable();
+
+    /// The description of the pass `refactor`: option `zeros` accepts replacements of equal size.
+    pub const REFACTOR: PassMeta = command_meta!(
+        "refactor",
+        "Refactor the reconvergence-driven cuts of the stored body"
+    )
+    .with_options(&[("zeros", "logic_opt.zeros")])
+    .with_repeatable();
+
+    /// The description of the pass `resub`: options `k` (leaves of the cut) and `n` (nodes added).
+    pub const RESUB: PassMeta = command_meta!(
+        "resub",
+        "Resubstitute each node of the stored body by divisors of its cut"
+    )
+    .with_options(&[("k", "logic_opt.resub_cut"), ("n", "logic_opt.resub_steps")]);
+
+    /// The description of the pass `fraig`: option `conflicts` bounds the proof at a node.
+    pub const FRAIG: PassMeta = command_meta!(
+        "fraig",
+        "Merge the nodes of the stored body that SAT sweeping proves equal"
+    )
+    .with_options(&[("conflicts", "logic_opt.conflicts")]);
+
+    /// The description of the pass `dc2`.
+    pub const DC2: PassMeta = command_meta!(
+        "dc2",
+        "Heavy DAG-aware rewriting of the stored body, by unit of region tag and component"
+    );
+
+    /// The passes of the script, in the order of the table of names.
+    pub const METAS: [PassMeta; 6] = [
+        LogicCommand::BALANCE,
+        LogicCommand::REWRITE,
+        LogicCommand::REFACTOR,
+        LogicCommand::RESUB,
+        LogicCommand::FRAIG,
+        LogicCommand::DC2,
+    ];
+
+    /// The description of the pass that runs `command`.
+    #[must_use]
+    pub const fn meta_of(command: ScriptCommand) -> PassMeta {
+        match command {
+            ScriptCommand::Balance => LogicCommand::BALANCE,
+            ScriptCommand::Rewrite | ScriptCommand::RewriteZ => LogicCommand::REWRITE,
+            ScriptCommand::Refactor | ScriptCommand::RefactorZ => LogicCommand::REFACTOR,
+            ScriptCommand::Resub => LogicCommand::RESUB,
+            ScriptCommand::Fraig { .. } => LogicCommand::FRAIG,
+            ScriptCommand::Dc2 => LogicCommand::DC2,
+        }
+    }
+
+    /// The pass with the cut of `resub` at `k` leaves and `n` new nodes (the options `k` and
+    /// `n`; the `resub -K 6 -N 2` of the script of ABC for a pass made by [`LogicCommand::new`]).
+    #[must_use]
+    pub fn with_resub(mut self, k: u32, n: u32) -> LogicCommand {
+        self.resub = (k, n);
+        self
+    }
 
     /// The check that goes with the pass (the fault `PairById` is a fault of the check).
     #[must_use]
@@ -734,10 +1085,15 @@ impl LogicCommand {
         module: &str,
         job: &Job,
     ) -> Result<Option<Dc2Stats>, Diagnostic> {
-        let text = if self.faults.bad_resub && self.command == ScriptCommand::Resub {
-            "resub -K 3 -N 2"
+        let text = if self.command == ScriptCommand::Resub {
+            let k = if self.faults.bad_resub {
+                3
+            } else {
+                self.resub.0
+            };
+            format!("resub -K {k} -N {}", self.resub.1)
         } else {
-            self.command.text()
+            self.command.text().to_owned()
         };
         let failed = |e: &dyn std::fmt::Display| {
             Diagnostic::new(
@@ -746,14 +1102,10 @@ impl LogicCommand {
             )
         };
         match self.command {
-            ScriptCommand::Balance => {
-                #[cfg(feature = "testing")]
-                if self.serial {
-                    // the reference of the tests: `Abc_NtkBalance`, serial
-                    return command_in(net, text).map(|()| None).map_err(|e| failed(&e));
-                }
-                mt_balance_in(net, MtBalanceParams::default()).map(|_| None)
-            }
+            // `Abc_NtkBalance`; the serial reference runs the same code
+            ScriptCommand::Balance => command_in(net, &text)
+                .map(|()| None)
+                .map_err(|e| failed(&e)),
             ScriptCommand::Fraig { conflicts } => {
                 // The parallel sweep; the serial reference only under `testing`.
                 #[cfg(feature = "testing")]
@@ -790,7 +1142,9 @@ impl LogicCommand {
                         e @ Dc2Error::Unit { .. } => failed(&e),
                     })
             }
-            _ => command_in(net, text).map(|()| None).map_err(|e| failed(&e)),
+            _ => command_in(net, &text)
+                .map(|()| None)
+                .map_err(|e| failed(&e)),
         }
     }
 }
@@ -799,11 +1153,11 @@ impl Pass<BitSubject> for LogicCommand {
     type Evidence = Renumbering;
 
     fn meta(&self) -> PassMeta {
-        Self::META
+        LogicCommand::meta_of(self.command)
     }
 
     fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<Renumbering, Diagnostic> {
-        let _phase = env.live.phase("logic_command");
+        let _phase = env.live.phase_nth(self.meta().name, self.occurrence);
         self.report = StepReport::default();
         let mut maps: Renumbering = Vec::new();
         let mut lost: Vec<DpRegionId> = Vec::new();
@@ -913,17 +1267,18 @@ fn run_script_with(
     out: &mut ScriptReport,
     make: fn(ScriptCommand) -> LogicCommand,
 ) -> Result<(), Diagnostic> {
-    for (k, &c) in commands.iter().enumerate() {
+    // The occurrence of a command counts the commands of the same pass before it (`rewrite -z`
+    // is the pass `rewrite`), as the stage does: the phase and the metric keys carry it.
+    let mut seen: std::collections::BTreeMap<&'static str, u32> = std::collections::BTreeMap::new();
+    for &c in commands {
+        let n = seen.entry(LogicCommand::meta_of(c).name).or_insert(0);
+        let occurrence = *n;
+        *n += 1;
         let mut pass = make(c);
         pass.faults = faults;
+        pass.occurrence = occurrence;
         let check = pass.check();
-        run_pass_at(
-            env,
-            u32::try_from(k).unwrap_or(u32::MAX),
-            &mut pass,
-            subject,
-            &check,
-        )?;
+        run_pass_at(env, occurrence, &mut pass, subject, &check)?;
         out.notes.extend(pass.report.notes.iter().cloned());
         out.lost.extend(pass.report.lost.iter().copied());
         out.lost.sort_unstable();
@@ -934,8 +1289,9 @@ fn run_script_with(
 }
 
 /// Runs `commands` one after the other, each as its own pass through the runner with its check
-/// (`run_pass_at`, the k-th command is occurrence k), and returns the notes and the lost regions
-/// to the caller: nothing emits the notes or dissolves the regions here, and no stage calls it.
+/// (`run_pass_at`; the occurrence of a command counts the commands of the same pass before it, as
+/// in the stage), and returns the notes and the lost regions to the caller: nothing emits the
+/// notes or dissolves the regions here.
 ///
 /// # Errors
 /// The error of the runner or of the pass (use [`run_script_into`] to keep the report of the

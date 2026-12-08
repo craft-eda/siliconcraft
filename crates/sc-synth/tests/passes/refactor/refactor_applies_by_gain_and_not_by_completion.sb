@@ -1,5 +1,5 @@
-# RUN: bit(logic_command{command="refactor"})
-# MUTATE: logic_command.completion_order
+# RUN: bit(refactor)
+# MUTATE: refactor.completion_order
 sc.bit 1
 module "top" {
   %1 = input "i0" 0

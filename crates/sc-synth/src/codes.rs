@@ -113,7 +113,7 @@ pub const SYN0210: Code = Code::error("SYN0210");
 pub const SYN0211: Code = Code::warning("SYN0211");
 /// The result of the current script alone was refused by the checks of its own.
 pub const SYN0212: Code = Code::warning("SYN0212");
-/// The rounds of windows ended at `logic_opt.rounds` while the last round still gained.
+/// The rounds of windows ended at the round cap of the job path while the last round still gained.
 pub const SYN0214: Code = Code::note("SYN0214");
 /// A job was not accepted whole, so the windows took the design over.
 pub const SYN0215: Code = Code::note("SYN0215");
@@ -418,7 +418,7 @@ pub const SYN1007: Code = Code::error("SYN1007");
 pub const SYN1008: Code = Code::error("SYN1008");
 /// A loop through logic that no instance breaks.
 pub const SYN1009: Code = Code::error("SYN1009");
-// `SYN1010` (flat synthesis needs `logic_opt.windows`) is retired and never reused: the flat
+// `SYN1010` (flat synthesis needs the windows of the job path) is retired and never reused: the flat
 // view sets the windows itself.
 /// The flat copy cannot keep a wire.
 pub const SYN1011: Code = Code::error("SYN1011");
@@ -882,12 +882,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0202,
         summary: "a job result was not accepted, the gain is below the threshold",
-        explanation: "The worker answered a job, and the estimated area of its answer is not smaller by at least `logic_opt.accept_gain` (a share of the area before). The answer is then not checked. The estimate prices each 2-input AND and XOR at the smallest usable cell of its class. The job keeps its logic. The message names the job, the area before and after, and the gain. Severity: note.",
+        explanation: "The worker answered a job, and the estimated area of its answer is not smaller by at least the acceptance gain of the job path (a share of the area before). The answer is then not checked. The estimate prices each 2-input AND and XOR at the smallest usable cell of its class. The job keeps its logic. The message names the job, the area before and after, and the gain. Severity: note.",
     },
     CodeInfo {
         code: SYN0203,
         summary: "the AIGER answer of a worker is not valid or has the wrong shape",
-        explanation: "The file `out.aig` of a job is not valid AIGER, has a latch, a bad state, a constraint, a justice or a fairness item, has a cycle among its ANDs, or has another number of inputs or outputs than the job. The message names the job and the first broken rule. The answer is refused, and the run goes on with the other jobs. With `logic_opt.recipes` 2 the job then takes the result of the current script alone when that passes the price, and the message says so; otherwise it keeps its logic. Severity: warning.",
+        explanation: "The file `out.aig` of a job is not valid AIGER, has a latch, a bad state, a constraint, a justice or a fairness item, has a cycle among its ANDs, or has another number of inputs or outputs than the job. The message names the job and the first broken rule. The answer is refused, and the run goes on with the other jobs. With a recipe count of 2 the job path then takes the result of the current script alone when that passes the price, and the message says so; otherwise it keeps its logic. Severity: warning.",
     },
     CodeInfo {
         code: SYN0206,
@@ -912,37 +912,37 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0210,
         summary: "the number of recipes of the logic optimisation names no recipe",
-        explanation: "The stage `logic_opt` was asked for a number of recipes above the largest one (2: the current script, then the SAT sweeping script). The knob `logic_opt.recipes` is range-checked, so this is a call of the library with a value outside the knob range. The message names the value. The design is as it was. Severity: error.",
+        explanation: "The job path of the logic optimisation was asked for a number of recipes above the largest one (2: the current script, then the SAT sweeping script). The count is range-checked where it is read, so this is a call of the library with a value outside the range. The message names the value. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0211,
         summary: "the intermediate file of a two-script run is missing, too large or not valid AIGER",
-        explanation: "With `logic_opt.recipes` 2 the worker writes the result of the current script to `first.aig` before it runs the SAT sweeping script, so a job can fall back to it when the answer of the whole script is refused. The file here is missing, larger than the answer limit or not valid AIGER. The answer of the whole script (`out.aig`) is judged as usual; only the fall-back is gone for this job. The message names the job, the file and the problem. Severity: warning.",
+        explanation: "With a recipe count of 2 the job path writes the result of the current script to `first.aig` before it runs the SAT sweeping script, so a job can fall back to it when the answer of the whole script is refused. The file here is missing, larger than the answer limit or not valid AIGER. The answer of the whole script (`out.aig`) is judged as usual; only the fall-back is gone for this job. The message names the job, the file and the problem. Severity: warning.",
     },
     CodeInfo {
         code: SYN0212,
         summary: "the result of the current script alone was refused",
-        explanation: "With `logic_opt.recipes` 2 the result of the current script alone (`first.aig`) is judged like any answer: its shape and its price. It was refused here: it is not valid AIGER or does not fit the job. The message names the job and the reason. The job takes the answer of the whole script when that is accepted, else keeps its logic. Severity: warning.",
+        explanation: "With a recipe count of 2 the result of the current script alone (`first.aig`) is judged like any answer: its shape and its price. It was refused here: it is not valid AIGER or does not fit the job. The message names the job and the reason. The job takes the answer of the whole script when that is accepted, else keeps its logic. Severity: warning.",
     },
     CodeInfo {
         code: SYN0214,
         summary: "the rounds of windows ended at the cap while still gaining",
-        explanation: "With `logic_opt.windows` the logic optimisation runs rounds of windows until a round gains less than `logic_opt.round_gain` of the area before it. `logic_opt.rounds` is only a cap on the cost, and the last round before it still gained at least that much, so more rounds would have lowered the area further. The message gives the round count and the gain of the last round. Raise `logic_opt.rounds` (at most 8) to run more rounds, at the cost of the time of one more optimisation of the whole design for each. Reaching the cap is information, not a fault: the default is a cost cap. Severity: note.",
+        explanation: "With windows the job path of the logic optimisation runs rounds of windows until a round gains less than its round gain, as a share of the area before it. The round cap (at most 8) is only a cap on the cost, and the last round before it still gained at least that much, so more rounds would have lowered the area further. The message gives the round count and the gain of the last round. A higher round cap runs more rounds, at the cost of the time of one more optimisation of the whole design for each. Reaching the cap is information, not a fault: the default is a cost cap. Severity: note.",
     },
     CodeInfo {
         code: SYN0215,
         summary: "a job was not accepted whole and the windows took over",
-        explanation: "With `logic_opt.windows` the first pass runs each job whole: one run of the engine. For a job the answer of the whole script was refused and the answer of the current script alone (the fall-back of `logic_opt.recipes` 2) was refused or gave no gain, or `logic_opt.recipes` is 1 and the one answer was refused, or the worker failed on the job (`SYN0201`, a kill by the hang guard included); the job kept its logic. The windows then run over the design, as many rounds as `logic_opt.rounds` and `logic_opt.round_gain` allow, and cut that job into pieces. The message gives the number of jobs that were not accepted whole. Severity: note.",
+        explanation: "With windows the first pass of the job path runs each job whole: one run of the engine. For a job the answer of the whole script was refused and the answer of the current script alone (the fall-back of a recipe count of 2) was refused or gave no gain, or the recipe count is 1 and the one answer was refused, or the worker failed on the job (`SYN0201`, a kill by the hang guard included); the job kept its logic. The windows then run over the design, as many rounds as the round cap and the round gain allow, and cut that job into pieces. The message gives the number of jobs that were not accepted whole. Severity: note.",
     },
     CodeInfo {
         code: SYN0223,
         summary: "a pass of the native engine failed on a job",
-        explanation: "With `logic_opt.engine` set to `native`, a pass of the script (`balance`, `rewrite`, `refactor`, `resub`, `&fraig -x`) returned an error on the job, or the job is not a combinational AIG the passes can read. The message names the command and the cause. The step stops and the design is not changed, as for a worker that cannot run (`SYN0201`). Severity: error.",
+        explanation: "With the native engine of the job path, a pass of the script (`balance`, `rewrite`, `refactor`, `resub`, `&fraig -x`) returned an error on the job, or the job is not a combinational AIG the passes can read. The message names the command and the cause. The step stops and the design is not changed, as for a worker that cannot run (`SYN0201`). Severity: error.",
     },
     CodeInfo {
         code: SYN0224,
         summary: "the answer of a native engine job cannot be written",
-        explanation: "With `logic_opt.engine` set to `native`, the script of a job ran, but its answer has more gates than an AIGER model can number (a literal does not fit in 32 bits), so it cannot be read back from the session. The message names the answer. The step stops and the design is not changed. Severity: error.",
+        explanation: "With the native engine of the job path, the script of a job ran, but its answer has more gates than an AIGER model can number (a literal does not fit in 32 bits), so it cannot be read back from the session. The message names the answer. The step stops and the design is not changed. Severity: error.",
     },
     CodeInfo {
         code: SYN0301,
@@ -1432,7 +1432,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0919,
         summary: "the jobs rebuild the gates of an arithmetic region with no region tag",
-        explanation: "The stage `logic_opt` with `logic_opt.region_cuts` off cuts a module into jobs that ignore the region tags, and a job builds the gates of its answer with no tag. The boundary signals of an arithmetic region stay (every role is an output of its job), but the gates between them no longer carry the tag of the region, so a scoped map and the job of the region, which runs the current script alone, no longer see it. The message names the module. Leave `logic_opt.region_cuts` on to keep the tags. Severity: note.",
+        explanation: "The job path of the logic optimisation, with its region cuts off, cuts a module into jobs that ignore the region tags, and a job builds the gates of its answer with no tag. The boundary signals of an arithmetic region stay (every role is an output of its job), but the gates between them no longer carry the tag of the region, so a scoped map and the job of the region, which runs the current script alone, no longer see it. The message names the module. The region cuts of the job path keep the tags. Severity: note.",
     },
     CodeInfo {
         code: SYN0920,
@@ -1447,7 +1447,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0922,
         summary: "the jobs rebuild the gates of an array region with no region tag",
-        explanation: "The stage `logic_opt` with `logic_opt.region_cuts` off cuts a module into jobs that ignore the region tags, so the job that holds the gates of an array read is run and regroups the rows of each data bit on its own. The boundary signals of the region stay, but its gates lose the tag. The message names the module. Leave `logic_opt.region_cuts` on to keep the array reads as lowered. Severity: note.",
+        explanation: "The job path of the logic optimisation, with its region cuts off, cuts a module into jobs that ignore the region tags, so the job that holds the gates of an array read is run and regroups the rows of each data bit on its own. The boundary signals of the region stay, but its gates lose the tag. The message names the module. The region cuts of the job path keep the array reads as lowered. Severity: note.",
     },
     CodeInfo {
         code: SYN0923,
@@ -1457,12 +1457,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0924,
         summary: "a command of the logic optimisation dropped the roles of an arithmetic region at its commit",
-        explanation: "A command of the logic optimisation (`logic_command`) ended a replacement chain at a gate that the session made and then deleted, so the node that held a role of an arithmetic region has no row after the commit. The roles that were on it are dropped with it and the region stays with the roles left; a region left with no output or with a lost operand is dissolved at the end of the run (`DB0016`). The roles of rows that nothing reads are taken out by the prune before the compaction and are noted by `SYN0918`, `SYN0921` and `SYN0923`, not by this code. The message names the module and the number of roles. Severity: note.",
+        explanation: "A command of the logic optimisation (`balance`, `rewrite`, `refactor`, `resub`, `fraig` or `dc2`) ended a replacement chain at a gate that the session made and then deleted, so the node that held a role of an arithmetic region has no row after the commit. The roles that were on it are dropped with it and the region stays with the roles left; a region left with no output or with a lost operand is dissolved at the end of the run (`DB0016`). The roles of rows that nothing reads are taken out by the prune before the compaction and are noted by `SYN0918`, `SYN0921` and `SYN0923`, not by this code. The message names the module and the number of roles. Severity: note.",
     },
     CodeInfo {
         code: SYN0925,
         summary: "the port of a command of the logic optimisation refused the stored body of a module",
-        explanation: "The pass `logic_command` opens a session on the stored body of a module and runs the port of one command on it. The port returned an error: a command whose options are outside the ranges it accepts (`resub` with `-K` below 4, for example), a network that a pass refuses, or a network too large for the simulation graph of the sweep. The message names the command, the module and the cause. A cancelled job or an exhausted work budget is not wrapped: its own code (`KRN0002` or `KRN0003`) comes through. The Bit IR is as it was before the command. Severity: error.",
+        explanation: "A pass of the script (`balance`, `rewrite`, `refactor`, `resub`, `fraig` or `dc2`) opens a session on the stored body of a module and runs the port of one command on it. The port returned an error: a command whose options are outside the ranges it accepts (`resub` with `-K` below 4, for example), a network that a pass refuses, or a network too large for the simulation graph of the sweep. The message names the command, the module and the cause. A cancelled job or an exhausted work budget is not wrapped: its own code (`KRN0002` or `KRN0003`) comes through. The Bit IR is as it was before the command. Severity: error.",
     },
     CodeInfo {
         code: SYN0926,

@@ -455,9 +455,9 @@ guide = "synthesis/logic-optimisation#technology-independent-optimisation"
 name = "XOR rows as three ANDs for the whole-body passes"
 need = "Let the optimisation passes restructure the logic through an XOR"
 reference = "ABC strash (an AIG has no XOR node)"
-status = "in-progress"
+status = "done"
 issues = [1748, 1625]
-note = "The pass `expand_xor` makes every XOR row of a module three ANDs by an edit sized by the XOR rows, in the region tag of the row, and leaves the rows frozen for the command as they are; the whole-body script runs it first."
+note = "The pass `expand_xor` makes every XOR row of a module three ANDs by an edit sized by the XOR rows, in the region tag of the row, and leaves the rows frozen for the command as they are; the pipeline of the stage `logic_opt` runs it first."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#technology-independent-optimisation"
@@ -466,7 +466,7 @@ need = "Rewriting, balancing, resubstitution"
 reference = "Yosys abc (external ABC)"
 status = "in-progress"
 issues = [68, 101, 113]
-note = "`logic_opt` stage rewrites and sweeps the logic of each job in process (`logic_opt.engine = native`, the default, the ports of `sc-logic`) and splices the answer in when it is smaller; it needs no worker."
+note = "`logic_opt` stage runs a pipeline of passes, one for each command of the script (balance, rewrite, refactor, resubstitution, SAT sweeping, heavy rewriting), each on the whole body with the ports of `sc-logic` and a compaction at its end; it needs no worker."
 
 [[capability]]
 guide = "synthesis/mapping#four-way-multiplexer-cells"
@@ -2484,29 +2484,29 @@ guide = "synthesis/logic-optimisation#partitions"
 name = "Partition-parallel logic optimisation with deterministic serial merge"
 need = "Split the logic network into parts, optimise them in parallel and merge serially in a fixed order."
 reference = "none (rmp/cut handle one cloud at a time)"
-status = "in-progress"
+status = "planned"
 issues = [275]
 own = true
-note = "`logic_opt.windows` (off by default) cuts a job that neither script gets accepted into windows that run in parallel and are spliced in a fixed order."
+note = "The passes of the stage `logic_opt` run on the whole body, in parallel inside (`balance` is one serial walk), and give the same result at any thread count; nothing splits the network into parts that are optimised apart and merged in a fixed order."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#result-caches"
 name = "Content-addressed result cache for logic optimisation windows"
 need = "Run the worker and the self-check once for each distinct window and reuse the result for every window with the same structure and context."
 reference = "none"
-status = "done"
+status = "planned"
 issues = [1115]
 own = true
-note = "`logic_opt` stage reuses the stored result of a window with the same canonical form and context (`logic_opt.reuse`, on by default); the netlist is the same with reuse on or off."
+note = "The stage `logic_opt` runs each pass once on the whole body; no result of a window is stored or reused."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#partitions"
 name = "Multilevel partitioning of the logic netlist"
 need = "Partition the logic netlist by multilevel coarsening and refinement to feed parallel optimisation."
 reference = "no for logic (par is for placement)"
-status = "in-progress"
+status = "planned"
 issues = [274]
-note = "The window planner of `logic_opt` stage cuts a region by recursive min-cut bisection with METIS and packs small regions; nets with many pins are left out."
+note = "The stage `logic_opt` does not partition the netlist; its passes run on the whole body."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#acceptance-and-passes"

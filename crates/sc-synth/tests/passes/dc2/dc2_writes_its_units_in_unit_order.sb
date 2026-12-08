@@ -1,5 +1,5 @@
-# RUN: bit(logic_command{command="dc2"})
-# MUTATE: logic_command.dc2_units_in_completion_order
+# RUN: bit(dc2)
+# MUTATE: dc2.units_in_completion_order
 sc.bit 1
 dp_region #0 "big"
 dp_region #1 "small"

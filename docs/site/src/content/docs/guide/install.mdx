@@ -75,7 +75,6 @@ The command line of a release is complete for everything that runs in its own pr
 | Reading SystemVerilog (`elaborate`) | works | the slang worker, which the archive carries |
 | Reading VHDL (`elaborate`) | needs Nix | the GHDL worker |
 | The equivalence check | needs Nix | the slang worker, CaDiCaL, lrat-trim and certifaiger |
-| `logic_opt.engine` `worker` | needs Nix | the ABC worker |
 
 The macOS archive carries no worker. The `synth` shell of the flake provides every tool. Enter it with `nix develop .#synth` and the variables `SC_WORKERS` and `SC_EQUIV_TOOLS` point at the pinned tools; `siliconcraft` finds them there. A step that cannot find its tool fails with a diagnostic that names the variable.
 

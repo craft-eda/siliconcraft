@@ -1,17 +1,19 @@
-//! The stage `logic_opt`: the contract, the knobs, what the command commits and how it fails (needs
-//! `SC_SKY130_HD`). The worker is the fake `sc-fake-abc`.
+//! The stage `logic_opt`: the contract, the knobs, the pipeline it runs, what the command commits
+//! and how it fails (needs `SC_SKY130_HD`).
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
-    reason = "test code: the fixtures name their values by one letter"
+    clippy::cast_possible_truncation,
+    clippy::verbose_bit_mask,
+    reason = "test code: the fixtures name their values by one letter and a seeded generator picks by a bit mask"
 )]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::{Diagnostic, Severity};
-
+use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobValue, KnobValues};
+use sc_api::pipeline::{PassPlan, PipelinePlan};
 use sc_app::Registry;
 use sc_bit::{BIT, BModuleId, BitIr, NodeKind};
 use sc_cmd_base::BuildId;
@@ -19,8 +21,6 @@ use sc_db::{Db, LibSet, LoadedLib};
 use sc_kernel::Ctx;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use serde_json::{Value, json};
-
-const FAKE: &str = env!("CARGO_BIN_EXE_sc-app-fake-abc");
 
 fn registry() -> Arc<Registry> {
     let build = BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
@@ -59,37 +59,6 @@ fn sky130() -> &'static LibSet {
     })
 }
 
-/// A copy of the fake worker in a folder of its own with the mode file next to it, pinned as
-/// `abc`.
-struct Rig {
-    _dir: tempfile::TempDir,
-    workers: sc_worker::Workers,
-    scratch: PathBuf,
-}
-
-fn rig(mode: &str) -> Rig {
-    let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("abc");
-    std::fs::copy(FAKE, &bin).unwrap();
-    std::fs::write(dir.path().join("abc.mode"), mode).unwrap();
-    let digest = blake3::hash(&std::fs::read(&bin).unwrap())
-        .to_hex()
-        .to_string();
-    let manifest = dir.path().join("workers.json");
-    let text = json!({
-        "format": 1,
-        "workers": {"abc": {"path": bin.display().to_string(), "version": "fake", "blake3": digest}}
-    });
-    std::fs::write(&manifest, text.to_string()).unwrap();
-    let scratch = dir.path().join("scratch");
-    std::fs::create_dir(&scratch).unwrap();
-    Rig {
-        workers: sc_worker::Workers::from_manifest(&manifest).unwrap(),
-        _dir: dir,
-        scratch,
-    }
-}
-
 /// `o0` and `o1` are `(a & b) & c`, built twice; a flop is not needed.
 fn duplicated() -> BitIr {
     let mut ir = BitIr::new();
@@ -106,24 +75,6 @@ fn duplicated() -> BitIr {
     ir
 }
 
-/// Three modules, each as `duplicated`: three jobs.
-fn three_modules() -> BitIr {
-    let mut ir = BitIr::new();
-    for name in ["alu", "fetch", "lsu"] {
-        let m = ir.add_module(name);
-        let a = ir.add_input(m, "a", 0).unwrap();
-        let b = ir.add_input(m, "b", 0).unwrap();
-        let c = ir.add_input(m, "c", 0).unwrap();
-        let x1 = ir.and(m, a, b, None).unwrap();
-        let x2 = ir.and(m, a, b, None).unwrap();
-        let y1 = ir.and(m, x1, c, None).unwrap();
-        let y2 = ir.and(m, x2, c, None).unwrap();
-        ir.add_output(m, "o0", 0, y1).unwrap();
-        ir.add_output(m, "o1", 0, y2).unwrap();
-    }
-    ir
-}
-
 fn gates(ir: &BitIr, m: BModuleId) -> usize {
     ir.nodes_of(m)
         .into_iter()
@@ -131,26 +82,17 @@ fn gates(ir: &BitIr, m: BModuleId) -> usize {
         .count()
 }
 
-/// A context with default knobs, the library set if `libs`, the Bit IR if given, and the worker
-/// rig if given.
-fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, rig: Option<&Rig>) -> Ctx {
+/// A context with default knobs, the library set if `libs` and the Bit IR if given.
+fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>) -> Ctx {
     let mut c = Ctx::new(Db::new());
     let mut knobs = KnobValues::new();
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
     // The tests run the self-checks (`run.self_check` is off by default).
-    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
-    // These tests run the command on hand-built modules with no copy of the stage `lower` (no
-    // scope tree), so the window planner is off unless a test asks for it.
+    knobs.insert("run.self_check".into(), KnobValue::Bool(true));
     knobs.insert("hier.mode".into(), KnobValue::Str("shared".into()));
-    // These tests drive the worker oracle through its fake.
-    knobs.insert("logic_opt.engine".into(), KnobValue::Str("worker".into()));
     c.env.knobs = knobs;
-    if let Some(r) = rig {
-        c.env.provided.put(Arc::new(r.workers.clone()));
-        c.env.scratch = Some(r.scratch.clone());
-    }
     let mut t = c.db.begin();
     if libs {
         t.set_libs(sky130().clone()).unwrap();
@@ -180,36 +122,65 @@ fn bit_of(ctx: &Ctx) -> Option<BitIr> {
     ctx.db.snapshot().design.ext::<BitIr>(&BIT).cloned()
 }
 
+/// A pipeline of entries with these passes and no options.
+fn commands(names: &[&str]) -> Arc<PipelinePlan> {
+    Arc::new(PipelinePlan {
+        passes: names
+            .iter()
+            .map(|n| PassPlan {
+                name: (*n).to_owned(),
+                options: Vec::new(),
+                defaults: Vec::new(),
+            })
+            .collect(),
+    })
+}
+
 #[test]
 fn knob_defaults() {
     let reg = registry();
     let knob = |n: &str| reg.knob(n).unwrap().default.clone();
-    assert_eq!(knob("logic_opt.recipes"), KnobValue::Int(2));
-    assert_eq!(knob("logic_opt.accept_gain"), KnobValue::Float(0.001));
-    assert_eq!(knob("logic_opt.region_cuts"), KnobValue::Bool(true));
     assert_eq!(knob("logic_opt.conflicts"), KnobValue::Int(3000));
+    assert_eq!(knob("logic_opt.keep_mux"), KnobValue::Bool(false));
     assert_eq!(knob("sat.inproc_conflicts"), KnobValue::Int(1000));
-    assert_eq!(knob("worker.hang_guard"), KnobValue::Int(3600));
-    // `worker.cmd_conflicts` has no use: recipe A has no SAT-based command.
-    assert!(reg.knob("worker.cmd_conflicts").is_none());
+}
+
+/// The knobs of the job path are gone: each is an unknown knob (`APP0201`) in `--set`, not
+/// ignored.
+#[test]
+fn a_removed_knob_is_an_unknown_knob() {
+    let reg = registry();
+    for name in [
+        "windows",
+        "window_cost",
+        "rounds",
+        "round_gain",
+        "reuse",
+        "accept_gain",
+        "region_cuts",
+        "recipes",
+        "engine",
+    ] {
+        let full = format!("logic_opt.{name}");
+        assert!(reg.knob(&full).is_none(), "{full} is registered");
+        let e =
+            sc_app::resolve::check_set(&reg, &[(full.clone(), KnobValue::Bool(true))]).unwrap_err();
+        assert_eq!(e.code().as_str(), "APP0201", "{full}");
+        assert!(
+            e.message.contains(&format!("unknown knob `{full}`")),
+            "{}",
+            e.message
+        );
+    }
 }
 
 #[test]
 fn commits_the_smaller_bit_ir() {
     let reg = registry();
-    let r = rig("strash");
-    let mut c = ctx(&reg, true, Some(duplicated()), Some(&r));
+    let mut c = ctx(&reg, true, Some(duplicated()));
     let before = c.db.snapshot().epoch;
     let out = call(&reg, &mut c).unwrap();
-    assert_eq!(out["jobs"], 1);
-    assert_eq!(out["accepted"], 1);
-    assert_eq!(out["below_gain"], 0);
-    assert_eq!(out["refused"], 0);
-    assert_eq!(out["answers_refused"], 0);
-    assert_eq!(out["fell_back"], 0);
-    assert_eq!(out["first_won"], 0);
-    assert_eq!(out["ands_kept"], 0);
-    assert_eq!(out["ands_lost"], 0);
+    assert_eq!(out["passes"], 14);
     assert_eq!(out["aig_ands_before"], 4);
     assert_eq!(out["aig_ands_after"], 2);
     assert_eq!(out["and_before"], 4);
@@ -220,8 +191,6 @@ fn commits_the_smaller_bit_ir() {
     assert_eq!(gates(&bit, bit.modules()[0]), 2);
     assert_ne!(c.db.snapshot().epoch, before);
     assert_eq!(emitted(&mut c).len(), 0);
-    // A job directory is removed when the job succeeds.
-    assert!(std::fs::read_dir(&r.scratch).unwrap().next().is_none());
     // One undo brings the first Bit IR back.
     c.db.undo().unwrap();
     let back = bit_of(&c).unwrap();
@@ -229,99 +198,41 @@ fn commits_the_smaller_bit_ir() {
 }
 
 #[test]
-fn the_identity_answer_is_a_note_and_changes_nothing() {
+fn a_design_with_nothing_to_gain_keeps_its_gates() {
     let reg = registry();
-    let r = rig("");
-    let ir = duplicated();
-    let mut c = ctx(&reg, true, Some(ir.clone()), Some(&r));
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let x = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "o", 0, x).unwrap();
+    let mut c = ctx(&reg, true, Some(ir));
     let out = call(&reg, &mut c).unwrap();
-    assert_eq!(out["below_gain"], 1);
-    assert_eq!(out["accepted"], 0);
-    assert_eq!(out["aig_ands_before"], out["aig_ands_after"]);
-    let notes = emitted(&mut c);
-    assert_eq!(notes.len(), 1, "{notes:?}");
-    assert_eq!(notes[0].code().as_str(), "SYN0202");
-    assert!(
-        notes[0].message.contains("`top/rest`"),
-        "{}",
-        notes[0].message
-    );
-    assert!(bit_of(&c).unwrap().content_eq(&ir));
+    assert_eq!(out["aig_ands_before"], 1);
+    assert_eq!(out["aig_ands_after"], 1);
+    let bit = bit_of(&c).unwrap();
+    assert_eq!(gates(&bit, bit.modules()[0]), 1);
 }
 
 #[test]
-fn a_refused_answer_is_a_warning_and_the_run_succeeds() {
+fn an_empty_pipeline_runs_nothing() {
     let reg = registry();
-    let r = rig("extra_input");
     let ir = duplicated();
-    let mut c = ctx(&reg, true, Some(ir.clone()), Some(&r));
+    let mut c = ctx(&reg, true, Some(ir.clone()));
+    c.env.pipeline = Some(Arc::new(PipelinePlan::default()));
     let out = call(&reg, &mut c).unwrap();
-    assert_eq!(out["refused"], 1);
-    assert_eq!(out["answers_refused"], 1);
-    assert_eq!(out["fell_back"], 0);
-    assert_eq!(out["first_won"], 0);
-    assert_eq!(out["ands_kept"], 4);
-    assert_eq!(out["ands_lost"], 0);
-    let notes = emitted(&mut c);
-    // The answer of the whole script, then the result of the current script alone, which the
-    // fake worker spoils the same way.
-    assert_eq!(notes.len(), 2, "{notes:?}");
-    assert_eq!(notes[1].code().as_str(), "SYN0212");
-    assert_eq!(notes[0].code().as_str(), "SYN0203");
-    assert_eq!(notes[0].severity(), Severity::Warning);
-    assert!(
-        notes[0]
-            .message
-            .contains("the job has 3 inputs and 2 outputs, the answer has 4 and 2"),
-        "{}",
-        notes[0].message
-    );
-    assert!(bit_of(&c).unwrap().content_eq(&ir));
-}
-
-#[test]
-fn accept_gain_steers_the_command() {
-    let reg = registry();
-    let r = rig("strash");
-    let mut c = ctx(&reg, true, Some(duplicated()), Some(&r));
-    c.env
-        .knobs
-        .insert("logic_opt.accept_gain".to_owned(), KnobValue::Float(0.9));
-    let out = call(&reg, &mut c).unwrap();
-    assert_eq!(out["below_gain"], 1);
-    assert_eq!(out["accepted"], 0);
-    let notes = emitted(&mut c);
-    assert_eq!(notes[0].code().as_str(), "SYN0202");
-    assert!(
-        notes[0].message.contains("threshold 0.9000"),
-        "{}",
-        notes[0].message
-    );
-}
-
-#[test]
-fn recipes_zero_runs_nothing() {
-    let reg = registry();
-    let r = rig("strash");
-    let ir = duplicated();
-    let mut c = ctx(&reg, true, Some(ir.clone()), Some(&r));
-    c.env
-        .knobs
-        .insert("logic_opt.recipes".to_owned(), KnobValue::Int(0));
-    let out = call(&reg, &mut c).unwrap();
-    assert_eq!(out["jobs"], 0);
+    assert_eq!(out["passes"], 0);
     assert!(bit_of(&c).unwrap().content_eq(&ir));
 }
 
 #[test]
 fn missing_inputs_are_syn0206_and_syn0207() {
     let reg = registry();
-    let r = rig("");
-    let mut c = ctx(&reg, true, None, Some(&r));
+    let mut c = ctx(&reg, true, None);
     let e = call(&reg, &mut c).unwrap_err();
     assert_eq!(e.code().as_str(), "SYN0206");
     assert!(e.message.contains("stage `lower`"), "{}", e.message);
-    let mut c = ctx(&reg, false, Some(duplicated()), Some(&r));
+    let mut c = ctx(&reg, false, Some(duplicated()));
     let before = c.db.snapshot().epoch;
     let e = call(&reg, &mut c).unwrap_err();
     assert_eq!(e.code().as_str(), "SYN0207");
@@ -333,23 +244,8 @@ fn missing_inputs_are_syn0206_and_syn0207() {
 fn an_error_leaves_the_design_as_it_was() {
     let reg = registry();
     let ir = duplicated();
-    // The worker fails.
-    let r = rig("fail");
-    let mut c = ctx(&reg, true, Some(ir.clone()), Some(&r));
-    let before = c.db.snapshot().epoch;
-    let e = call(&reg, &mut c).unwrap_err();
-    assert_eq!(e.code().as_str(), "SYN0201");
-    assert!(e.message.contains("job `top/rest`"), "{}", e.message);
-    assert!(e.message.contains("exited with code 3"), "{}", e.message);
-    assert_eq!(c.db.snapshot().epoch, before);
-    assert!(bit_of(&c).unwrap().content_eq(&ir));
-    // No worker is pinned.
-    let mut c = ctx(&reg, true, Some(ir.clone()), None);
-    let e = call(&reg, &mut c).unwrap_err();
-    assert_eq!(e.code().as_str(), "WRK0001");
     // The library has no usable XOR cell.
-    let r = rig("strash");
-    let mut c = ctx(&reg, true, Some(ir), Some(&r));
+    let mut c = ctx(&reg, true, Some(ir.clone()));
     c.env.knobs.insert(
         "synth.dont_use".to_owned(),
         KnobValue::List(vec!["*xor*".to_owned(), "*xnor*".to_owned()]),
@@ -359,13 +255,13 @@ fn an_error_leaves_the_design_as_it_was() {
     assert_eq!(e.code().as_str(), "SYN0301");
     assert!(e.message.contains("XOR"), "{}", e.message);
     assert_eq!(c.db.snapshot().epoch, before);
+    assert!(bit_of(&c).unwrap().content_eq(&ir));
 }
 
 #[test]
 fn a_spent_budget_leaves_the_design_as_it_was() {
     let reg = registry();
-    let r = rig("strash");
-    let mut c = ctx(&reg, true, Some(duplicated()), Some(&r));
+    let mut c = ctx(&reg, true, Some(duplicated()));
     c.env.job = sc_kernel::Job::new(Some(1));
     let before = c.db.snapshot().epoch;
     let e = call(&reg, &mut c).unwrap_err();
@@ -376,8 +272,7 @@ fn a_spent_budget_leaves_the_design_as_it_was() {
 #[test]
 fn params_reject_unknown_fields() {
     let reg = registry();
-    let r = rig("");
-    let mut c = ctx(&reg, true, Some(duplicated()), Some(&r));
+    let mut c = ctx(&reg, true, Some(duplicated()));
     let e =
         crate::synth_check::call(&reg, &mut c, "synthesize", json!({"recipe": "A"})).unwrap_err();
     assert_eq!(e.code().as_str(), "API0001");
@@ -388,137 +283,276 @@ fn params_reject_unknown_fields() {
     );
 }
 
-#[test]
-fn logic_opt_running_jobs_are_named() {
+/// The names of the phases that no other phase holds, in the order they open, without the
+/// phase of the self-check of a pass (`rewrite_check`).
+fn top_phases(log: &crate::common::StreamLog) -> Vec<String> {
     use sc_app::stream::{SpanKind, StreamEvent};
-    let reg = registry();
-    let r = rig("strash");
-    let mut c = ctx(&reg, true, Some(three_modules()), Some(&r));
-    let log = Arc::new(crate::common::StreamLog::default());
-    c.env.live = crate::common::live_to(&reg, "opt", "synthesize", &log);
-    assert_eq!(call(&reg, &mut c).unwrap()["jobs"], 3);
     let events = log.events();
-    let optimise = events
+    let ids: std::collections::BTreeSet<u64> = events
         .iter()
-        .find_map(|e| match e {
+        .filter_map(|e| match e {
             StreamEvent::Open {
                 id,
-                span: SpanKind::Phase { name, .. },
+                span: SpanKind::Phase { .. },
                 ..
-            } if name == "optimise" => Some(*id),
+            } => Some(*id),
             _ => None,
         })
-        .unwrap();
-    let mut opened: Vec<(u64, String)> = Vec::new();
-    for e in &events {
-        if let StreamEvent::Open {
-            id,
-            parent,
-            span: SpanKind::Unit { key },
-            ..
-        } = e
-        {
-            assert_eq!(*parent, Some(optimise), "unit {key}");
-            opened.push((*id, key.clone()));
-        }
-    }
-    let mut keys: Vec<&str> = opened.iter().map(|(_, k)| k.as_str()).collect();
-    keys.sort_unstable();
-    // The name of a job, as its diagnostics give it: the module and the part.
-    assert_eq!(keys, ["alu/rest", "fetch/rest", "lsu/rest"]);
-    // Every unit closes.
-    for (id, key) in &opened {
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, StreamEvent::Close { id: i, .. } if i == id)),
-            "unit {key} did not close"
-        );
-    }
+        .collect();
+    events
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::Open {
+                parent,
+                span: SpanKind::Phase { name, .. },
+                ..
+            } if !parent.is_some_and(|p| ids.contains(&p)) && name != "rewrite_check" => {
+                Some(name.clone())
+            }
+            _ => None,
+        })
+        .collect()
 }
-/// `duplicated` logic in a top that holds a leaf (`u`) and a wrap of a leaf (`w`); with
-/// `copied`, the wrap is copied into the top and the leaves stay instances (what the stage `lower`
-/// does with `hier.mode = shared` and the leaf as a boundary).
-fn top_with_leaves(copied: bool) -> BitIr {
+
+/// The default pipeline runs the passes in the order of the script, one phase for each pass,
+/// numbered by the place of the pass among the entries of its name, and each pass records its
+/// own metrics under the same number.
+#[test]
+fn the_pipeline_runs_in_order_with_one_phase_and_one_metric_set_per_pass() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(duplicated()));
+    let log = Arc::new(crate::common::StreamLog::default());
+    c.env.live = crate::common::live_to(&reg, "opt", "synthesize", &log);
+    call(&reg, &mut c).unwrap();
+    let phases: Vec<String> = top_phases(&log);
+    let want: Vec<&str> = vec![
+        "expand_xor",
+        "balance",
+        "rewrite",
+        "refactor",
+        "balance.1",
+        "rewrite.1",
+        "rewrite.2",
+        "balance.2",
+        "refactor.1",
+        "rewrite.3",
+        "balance.3",
+        "resub",
+        "fraig",
+        "dc2",
+    ];
+    let phases: Vec<&str> = phases
+        .iter()
+        .map(String::as_str)
+        .filter(|n| want.contains(n))
+        .collect();
+    assert_eq!(phases, want);
+    let metrics = c.env.events.take_sorted().1;
+    let has = |key: &str| metrics.iter().any(|m| m.name == key);
+    assert!(has("synth.expand_xor.nodes_before"));
+    for key in [
+        "balance",
+        "balance.1",
+        "balance.2",
+        "balance.3",
+        "rewrite",
+        "rewrite.1",
+        "rewrite.2",
+        "rewrite.3",
+        "refactor",
+        "refactor.1",
+        "resub",
+        "fraig",
+        "dc2",
+    ] {
+        assert!(has(&format!("synth.{key}.nodes_after")), "pass {key}");
+    }
+    assert!(!has("synth.balance.4.nodes_after"));
+    assert!(!has("synth.rewrite.4.nodes_after"));
+}
+
+/// A pipeline of the step chooses the passes: here two, in the order given.
+#[test]
+fn a_pipeline_of_the_step_chooses_the_passes() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(duplicated()));
+    c.env.pipeline = Some(commands(&["rewrite", "dc2"]));
+    let log = Arc::new(crate::common::StreamLog::default());
+    c.env.live = crate::common::live_to(&reg, "opt", "synthesize", &log);
+    let out = call(&reg, &mut c).unwrap();
+    assert_eq!(out["passes"], 2);
+    let phases: Vec<String> = top_phases(&log);
+    assert_eq!(phases, ["rewrite", "dc2"]);
+}
+
+/// The options of an entry reach its pass and bind to that entry only.
+#[test]
+fn the_options_of_an_entry_reach_its_pass() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(duplicated()));
+    let opt = |name: &str, k: &str, v: KnobValue| PassPlan {
+        name: name.to_owned(),
+        options: vec![(k.to_owned(), v)],
+        defaults: Vec::new(),
+    };
+    c.env.pipeline = Some(Arc::new(PipelinePlan {
+        passes: vec![
+            opt("rewrite", "logic_opt.zeros", KnobValue::Bool(true)),
+            opt("resub", "logic_opt.resub_cut", KnobValue::Int(4)),
+            opt("fraig", "logic_opt.conflicts", KnobValue::Int(10)),
+        ],
+    }));
+    assert_eq!(call(&reg, &mut c).unwrap()["passes"], 3);
+    assert_eq!(c.env.unread_option(), None);
+    // `zeros` on `balance` is read by nothing.
+    let mut c = ctx(&reg, true, Some(duplicated()));
+    c.env.pipeline = Some(Arc::new(PipelinePlan {
+        passes: vec![opt("balance", "logic_opt.zeros", KnobValue::Bool(true))],
+    }));
+    call(&reg, &mut c).unwrap();
+    assert_eq!(
+        c.env.unread_option(),
+        Some(("balance".to_owned(), "logic_opt.zeros".to_owned()))
+    );
+}
+
+/// A seeded module of `inputs` inputs and `gates` gates (one XOR in five) with equal gates and
+/// shared cones, so that every command has something to change.
+fn random_module(seed: u64, inputs: u32, gates: u32) -> BitIr {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
     let mut ir = BitIr::new();
-    let leaf = ir.add_module("leaf");
-    let a = ir.add_input(leaf, "a", 0).unwrap();
-    ir.add_output(leaf, "y", 0, a).unwrap();
-    let wrap = ir.add_module("wrap");
-    let a = ir.add_input(wrap, "a", 0).unwrap();
-    let (_, o) = ir.inst(wrap, leaf, "l", &[a]).unwrap();
-    ir.add_output(wrap, "y", 0, o[0]).unwrap();
-    let top = ir.add_module("top");
-    let a = ir.add_input(top, "a", 0).unwrap();
-    let b = ir.add_input(top, "b", 0).unwrap();
-    let c = ir.add_input(top, "c", 0).unwrap();
-    let x1 = ir.and(top, a, b, None).unwrap();
-    let x2 = ir.and(top, a, b, None).unwrap();
-    let y1 = ir.and(top, x1, c, None).unwrap();
-    let y2 = ir.and(top, x2, c, None).unwrap();
-    let (_, u) = ir.inst(top, leaf, "u", &[a]).unwrap();
-    let (_, w) = ir.inst(top, wrap, "w", &[b]).unwrap();
-    let z = ir.xor(top, u[0], w[0], None).unwrap();
-    ir.add_output(top, "o0", 0, y1).unwrap();
-    ir.add_output(top, "o1", 0, y2).unwrap();
-    ir.add_output(top, "o2", 0, z).unwrap();
-    if copied {
-        let plan = sc_bit::flat::FlatPlan::new_with(&ir, top, &sc_bit::flat::Serial, None, &[leaf])
-            .unwrap();
-        let part = plan.build(&sc_bit::flat::Serial, None).unwrap();
-        drop(plan);
-        ir.replace_body(top, &part).unwrap();
-        ir.retire_unreachable(top);
+    let m = ir.add_module("top");
+    let mut pool: Vec<sc_bit::Lit> = (0..inputs)
+        .map(|i| ir.add_input(m, &format!("i{i}"), 0).unwrap())
+        .collect();
+    for _ in 0..gates {
+        let pick = |n: u64, pool: &[sc_bit::Lit]| pool[(n % pool.len() as u64) as usize];
+        let (mut a, mut b) = (pick(next(), &pool), pick(next(), &pool));
+        if next() & 1 == 1 {
+            a = a.not();
+        }
+        if next() & 3 == 0 {
+            b = b.not();
+        }
+        if a.node() == b.node() {
+            continue;
+        }
+        let g = if next() % 5 == 0 {
+            ir.xor(m, a, b, None).unwrap()
+        } else {
+            ir.and(m, a, b, None).unwrap()
+        };
+        pool.push(g);
+    }
+    for o in 0..8 {
+        let l = pool[pool.len() - 1 - o];
+        ir.add_output(m, &format!("o{o}"), 0, l).unwrap();
     }
     ir
 }
 
+/// The module `top` of `ir` as an AIG in the order of its stored rows.
+fn aig_of(ir: &BitIr) -> sc_aiger::Aig {
+    let m = ir.modules()[0];
+    sc_bit::aiger::module_to_aig(ir, m).unwrap()
+}
+
+/// The default plan runs the commands of the script of ABC with their options (`rewrite -z` on
+/// the entries 6, 8 and 9, `resub -K 6 -N 2` on the entry 11): the stage gives the Bit IR that
+/// `expand_xor` and the list of commands of the script give, one pass after the other. The same
+/// entries with no option give another Bit IR on the module, so the options are what the
+/// comparison reads.
 #[test]
-fn the_window_planner_follows_the_copy_of_synth_lower() {
-    // `logic_opt.windows` is off. A module that received a copy (it has a scope tree) is
-    // planned in windows, also when it still holds instances of boundaries; modules that did
-    // not are run whole and never planned (no planner metrics).
+fn the_default_plan_runs_the_script_with_its_options() {
+    use sc_synth::{BitSubject, ExpandXor, ScriptCommand, StepFaults, run_script};
     let reg = registry();
-    let planner_metrics = |mode: &str, bit: BitIr| {
-        let r = rig("strash");
-        let mut c = ctx(&reg, true, Some(bit), Some(&r));
-        assert_eq!(
-            c.env.knobs.get("logic_opt.windows"),
-            Some(&KnobValue::Bool(false))
-        );
-        c.env
-            .knobs
-            .insert("hier.mode".into(), KnobValue::Str(mode.into()));
+    let names = [
+        "balance", "rewrite", "refactor", "balance", "rewrite", "rewrite", "balance", "refactor",
+        "rewrite", "balance", "resub", "fraig", "dc2",
+    ];
+    let mut differs = 0;
+    for seed in 1..=4u64 {
+        let ir = random_module(seed, 12, 600);
+        // the stage, with the default plan
+        let mut c = ctx(&reg, true, Some(ir.clone()));
         call(&reg, &mut c).unwrap();
-        c.env
-            .events
-            .take_sorted()
-            .1
-            .iter()
-            .any(|m| m.name == "synth.logic_opt.rounds")
-    };
-    for mode in ["flat", "shared"] {
-        assert!(!planner_metrics(mode, duplicated()), "{mode}: no copy");
-        assert!(
-            !planner_metrics(mode, top_with_leaves(false)),
-            "{mode}: no copy"
-        );
-        let copy = top_with_leaves(true);
-        let top = copy
-            .modules()
-            .into_iter()
-            .find(|&m| copy.module_name(m) == "top")
-            .unwrap();
-        assert!(!copy.insts_of(top).is_empty() && copy.scope_tree(top).is_some());
-        assert!(
-            planner_metrics(mode, copy),
-            "{mode}: a copied top that holds instances"
-        );
-        let (flat, _) = {
-            let b = duplicated();
-            let t = b.modules()[0];
-            sc_bit::flat::inline_all(&b, t).unwrap()
+        let staged = aig_of(&bit_of(&c).unwrap());
+        // the same entries with no option: the defaults of the knobs
+        let mut bare = ctx(&reg, true, Some(ir.clone()));
+        let mut plan = vec!["expand_xor"];
+        plan.extend(names);
+        bare.env.pipeline = Some(commands(&plan));
+        call(&reg, &mut bare).unwrap();
+        differs += usize::from(aig_of(&bit_of(&bare).unwrap()) != staged);
+        // the script
+        let mut env = sc_synth::host::host_env("opt");
+        let mut s = BitSubject {
+            ir,
+            regions: Db::new().snapshot().design.dp_regions.clone(),
+            libs: None,
+            tops: Vec::new(),
+            kept: Vec::new(),
         };
-        assert!(planner_metrics(mode, flat), "{mode}: a flat body");
+        let mut x = ExpandXor::default();
+        sc_pass::run_pass(
+            &mut env,
+            &mut x,
+            &mut s,
+            &sc_synth::rewrite::RewriteRefinement,
+        )
+        .unwrap();
+        run_script(
+            &mut env,
+            &mut s,
+            &ScriptCommand::script(2, 3000).unwrap(),
+            StepFaults::default(),
+        )
+        .unwrap();
+        assert!(
+            aig_of(&s.ir) == staged,
+            "seed {seed}: the stage is not the script"
+        );
     }
+    assert!(differs > 0, "no module tells the options from the defaults");
+}
+
+/// The phases of a script of commands are numbered by the commands of the same pass before them
+/// (`rewrite -z` is a `rewrite`), as the stage numbers them.
+#[test]
+fn a_script_numbers_its_phases_by_pass() {
+    use sc_synth::{BitSubject, ScriptCommand, StepFaults, run_script};
+    let reg = registry();
+    let log = Arc::new(crate::common::StreamLog::default());
+    let mut env = sc_synth::host::host_env("opt");
+    env.live = crate::common::live_to(&reg, "opt", "synthesize", &log);
+    let mut s = BitSubject {
+        ir: duplicated(),
+        regions: Db::new().snapshot().design.dp_regions.clone(),
+        libs: None,
+        tops: Vec::new(),
+        kept: Vec::new(),
+    };
+    run_script(
+        &mut env,
+        &mut s,
+        &[
+            ScriptCommand::Rewrite,
+            ScriptCommand::Balance,
+            ScriptCommand::RewriteZ,
+            ScriptCommand::Rewrite,
+            ScriptCommand::Balance,
+        ],
+        StepFaults::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        top_phases(&log),
+        ["rewrite", "balance", "rewrite.1", "rewrite.2", "balance.1"]
+    );
 }

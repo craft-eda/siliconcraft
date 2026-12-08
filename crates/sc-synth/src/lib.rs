@@ -120,13 +120,14 @@ pub use legalize_dff::{DffFault, DffReport, LegalizeDff, LegalizeRefinement, car
 #[cfg(feature = "testing")]
 pub use logic_opt::command::run_script_serial;
 pub use logic_opt::command::{
-    LogicCommand, ScriptCommand, ScriptReport, StepFault, StepFaults, StepReport, run_script,
+    BalanceFault, Dc2Fault, FraigFault, HookSwitch, LogicCommand, RefactorFault, ResubFault,
+    RewriteFault, ScriptCommand, ScriptReport, StepFaults, StepReport, fault_hooks, run_script,
     run_script_into,
 };
 pub use logic_opt::{
-    AbcExchange, Engine, JobStatus, LogicOpt, LogicOptOpts, OptReport, PlanStats, RefusalStats,
-    ResultCache, ReuseStats, RunEnv, WindowSettings, jobs, logic_opt, logic_opt_cached,
-    logic_opt_live, logic_opt_planned, logic_opt_with,
+    AbcExchange, Engine, JobStatus, LogicOptOpts, OptReport, PlanStats, RefusalStats, ResultCache,
+    ReuseStats, RunEnv, WindowSettings, jobs, logic_opt, logic_opt_cached, logic_opt_live,
+    logic_opt_planned, logic_opt_with,
 };
 pub use lower::{DecoderFault, LowerOpts, Lowered, ValueMap, lower, lower_live, lower_with};
 pub use lower_pass::{Lower, LowerRefinement, LoweringRest};

@@ -1,5 +1,5 @@
-# RUN: bit(logic_command{command="balance"})
-# MUTATE: logic_command.pair_by_id
+# RUN: bit(balance)
+# MUTATE: balance.pair_by_id
 sc.bit 1
 module "m" {
   %1 = input "a" 0
