@@ -17,6 +17,13 @@ use crate::timer::tests::{HEAD, SC, at, design_db_in, knobs, libs_edit, timer_wi
 use crate::types::El;
 
 fn wave_libs(load_lo: f64) -> LibSet {
+    wave_libs_on(load_lo, &[("INV", usize::MAX)], 0.0)
+}
+
+/// The hand library with the waveform on the first `n` arcs of each master `(name, n)`. With
+/// `bend` not 0 the waveform is curved in a way that depends on the input slew (the shape of the
+/// driving point is then not the same for every input slew).
+fn wave_libs_on(load_lo: f64, on: &[(&str, usize)], bend: f64) -> LibSet {
     let slews = [0.0, 50.0, 200.0];
     let loads = [load_lo, 5.0, 50.0];
     let levels = [0.1, 0.2, 0.3, 0.5, 0.65, 0.8, 0.9];
@@ -25,7 +32,7 @@ fn wave_libs(load_lo: f64) -> LibSet {
     for s in slews {
         for c in loads {
             for v in levels {
-                time.push(7.0 + 0.1 * s + 4.0 * c * v);
+                time.push(7.0 + 0.1 * s + 4.0 * c * (v + bend * s * v * v));
                 current.push(1.0);
             }
         }
@@ -41,11 +48,13 @@ fn wave_libs(load_lo: f64) -> LibSet {
         source: WaveSource::Ccs,
     };
     libs_edit(|l| {
-        let inv = l.masters.iter_mut().find(|m| m.name == "INV").unwrap();
-        for a in &mut inv.arcs {
-            let t = std::sync::Arc::make_mut(&mut a.tables);
-            t.rise_wave = Some(w.clone());
-            t.fall_wave = Some(w.clone());
+        for &(name, n) in on {
+            let m = l.masters.iter_mut().find(|m| m.name == name).unwrap();
+            for a in m.arcs.iter_mut().take(n) {
+                let t = std::sync::Arc::make_mut(&mut a.tables);
+                t.rise_wave = Some(w.clone());
+                t.fall_wave = Some(w.clone());
+            }
         }
     })
 }
@@ -464,4 +473,146 @@ fn the_timer_reads_the_shape_at_the_input_slew_of_the_arc() {
         f64::NAN
     });
     assert_eq!(none, Err(crate::wire::Fallback::WaveShape));
+}
+
+/// Moves the instance `name` to `x` database units on the row.
+fn place_inst(db: &mut sc_db::Db, name: &str, x: i32) {
+    let inst = {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        (0..d.insts.len())
+            .map(sc_core::id::InstId::new)
+            .find(|&i| db.name(*d.insts.name.get(i.raw())) == name)
+            .unwrap()
+    };
+    let mut t = db.begin();
+    t.place(
+        inst,
+        sc_core::geom::Point { x, y: 0 },
+        sc_core::geom::Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = t.commit("place");
+}
+
+/// Gives the top port `name` an I/O pin at the left edge.
+fn place_pin(db: &mut sc_db::Db, name: &str) {
+    use sc_core::geom::{Orient, Point, Rect};
+    let port = {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        (0..d.ports.len())
+            .map(sc_core::id::PortId::new)
+            .find(|&p| db.name(*d.ports.name.get(p.raw())) == name)
+            .unwrap()
+    };
+    let mut x = db.begin();
+    let pin = x.add_io_pin(port).unwrap();
+    x.set_io_pin_shape(
+        pin,
+        None,
+        Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
+    )
+    .unwrap();
+    x.place_io_pin(
+        pin,
+        Point { x: 0, y: 1_000 },
+        Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = x.commit("pin");
+}
+
+/// A gate with a waveform on one of its two arcs, the other arc timed with the tables and set by
+/// an input with the largest late and the smallest early slew: the arc with no waveform sets the
+/// slew of the output pin on both sides, so a change of the slew at the input of the arc with the
+/// waveform changes the shape of the sinks (the waveform is curved by a slew-dependent term) and
+/// leaves the slew of the driver as it is. The sync moves the inverter in front of the gate. The
+/// sinks of the gate are marked with its input: without that mark the wire delay behind the gate
+/// is stale and the slack differs from a fresh timer.
+#[test]
+fn an_input_slew_that_leaves_the_merged_slew_still_moves_the_shape() {
+    use crate::timer::tests::{SC, at};
+    let mut db = design_db_in(
+        wave_libs_on(1.0, &[("AND2", 1)], 0.004),
+        &[
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_d"), ("Q", "n_q")],
+            ),
+            ("u_inv1", "INV", &[("A", "n_q"), ("Y", "n_ia")]),
+            (
+                "u_and",
+                "AND2",
+                &[("A", "n_ia"), ("B", "n_ib"), ("Y", "n_y")],
+            ),
+            (
+                "u_ff2",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_y"), ("Q", "n_d")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("pb", PortDir::Input, "n_ib"),
+        ],
+    );
+    let k = TimingKnobs {
+        wire: "steiner".to_owned(),
+        check_full: true,
+        ..model("waveform")
+    };
+    // The second input has the largest late slew and the smallest early slew of the three
+    // sources: the arc with no waveform sets the slew of the output on both sides.
+    let sdc = format!(
+        "{HEAD}set_input_delay 0 -clock clk [get_ports pb]\n\
+         set_input_transition -max 190 [get_ports pb]\n\
+         set_input_transition -min 3 [get_ports pb]\n"
+    );
+    let mut cons = db.begin();
+    cons.add_constraints("t.sdc", "default", crate::timer::tests::parse(&sdc).cmds)
+        .unwrap();
+    let _ = cons.commit("sdc");
+    place_pin(&mut db, "pb");
+    let job = sc_kernel::Job::new(None);
+    let wk = crate::knobs::WireKnobs::default();
+    // The sink of the gate is far away, so that its wire is no bypass.
+    place_inst(&mut db, "u_ff2", 150_000);
+    let (mut t, _) = crate::Timer::from_db_committed(&db, &k, &wk, &job).unwrap();
+    t.update(&job).unwrap();
+    let slews = |t: &mut crate::Timer| {
+        let y = at(t, "u_and/Y");
+        let a = at(t, "u_and/A");
+        let d = at(t, "u_ff2/D");
+        (
+            t.slew(y, SC).unwrap(),
+            t.slew(a, SC).unwrap(),
+            t.slew(d, SC).unwrap(),
+        )
+    };
+    let (y0, a0, _) = slews(&mut t);
+    place_inst(&mut db, "u_inv1", 100_000);
+    t.sync_db(&db, &job).unwrap();
+    t.update(&job).unwrap();
+    let (y1, a1, d1) = slews(&mut t);
+    // The input slew of the arc with the waveform moved, the slew of the driver did not.
+    assert_ne!(a0, a1);
+    assert_eq!(
+        y0.map(|r| r.map(f64::to_bits)),
+        y1.map(|r| r.map(f64::to_bits))
+    );
+    let (mut f, _) = crate::Timer::from_db_committed(&db, &k, &wk, &job).unwrap();
+    f.update(&job).unwrap();
+    assert_eq!(slews(&mut f), (y1, a1, d1));
+    let (v, fv) = (at(&mut t, "u_ff2/D"), at(&mut f, "u_ff2/D"));
+    for el in El::ALL {
+        assert_eq!(
+            t.slack(v, SC, el).unwrap(),
+            f.slack(fv, SC, el).unwrap(),
+            "{el:?}"
+        );
+    }
 }

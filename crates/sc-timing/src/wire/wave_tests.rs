@@ -706,10 +706,19 @@ fn a_capacitor_has_the_table_slew_and_delay_bit_for_bit() {
         assert_eq!(o.anchored_slew().to_bits(), tab.slew.to_bits(), "{pi:?}");
         assert_eq!(o.as_ceff().drv_slew.to_bits(), tab.slew.to_bits(), "{pi:?}");
         assert_eq!(o.anchored_delay().to_bits(), tab.delay.to_bits(), "{pi:?}");
-        assert_eq!(o.as_ceff().drv_delay.to_bits(), tab.delay.to_bits(), "{pi:?}");
+        assert_eq!(
+            o.as_ceff().drv_delay.to_bits(),
+            tab.delay.to_bits(),
+            "{pi:?}"
+        );
         // The waveform and the table differ, so the test tells the anchor from the waveform.
         assert!((o.slew - tab.slew).abs() > 1e-3, "{} {}", o.slew, tab.slew);
-        assert!((o.delay - tab.delay).abs() > 1e-6, "{} {}", o.delay, tab.delay);
+        assert!(
+            (o.delay - tab.delay).abs() > 1e-6,
+            "{} {}",
+            o.delay,
+            tab.delay
+        );
     }
 }
 
