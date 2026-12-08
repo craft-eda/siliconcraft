@@ -473,6 +473,12 @@ fn check_nldm(n: &Nldm, field: Arguments<'_>) -> Result<(), LibraryError> {
                 "{field}.{name} is a fit and gives no reason"
             )));
         }
+        // A failed fit leaves no waveform.
+        if w.is_some() && matches!(why, Some(crate::library::WaveAbsent::FitNoSolution { .. })) {
+            return Err(invalid(format!(
+                "{field}.{name} is present and its fit has no solution"
+            )));
+        }
         // A waveform from the library has nothing to explain.
         if w.as_ref().is_some_and(|w| w.source == WaveSource::Ccs) && why.is_some() {
             return Err(invalid(format!(
@@ -1998,6 +2004,30 @@ mod tests {
             e.to_string()
                 .contains("fall_wave is a fit and gives no reason"),
             "{e}"
+        );
+    }
+
+    #[test]
+    fn a_waveform_and_a_failed_fit_do_not_go_together() {
+        let mut l = lib_with_waves();
+        Arc::make_mut(&mut l.masters[0].arcs[0].tables).fall_wave_why =
+            Some(crate::library::WaveAbsent::FitNoSolution { slew: 1, load: 2 });
+        let e = l.validate().unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("fall_wave is present and its fit has no solution"),
+            "{e}"
+        );
+        let mut l = lib_with_waves();
+        let n = Arc::make_mut(&mut l.masters[0].arcs[0].tables);
+        n.fall_wave = None;
+        n.fall_wave_why = Some(crate::library::WaveAbsent::FitNoSolution { slew: 1, load: 2 });
+        l.validate().unwrap();
+        let first = encode(&l, [7; 32], &meta()).unwrap();
+        let (back, _, _) = decode(&first).unwrap();
+        assert_eq!(
+            back.masters[0].arcs[0].tables.fall_wave_why,
+            Some(crate::library::WaveAbsent::FitNoSolution { slew: 1, load: 2 })
         );
     }
 

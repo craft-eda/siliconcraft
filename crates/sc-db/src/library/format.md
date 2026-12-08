@@ -296,7 +296,9 @@ the numbers come from.
   vector of its own point. `reference` (ps) has one value per slew: the time at which the input
   crosses its input threshold.
 - `rise_wave_why` and `fall_wave_why` (`WaveAbsent`) say why an edge has no waveform of the first
-  choice. A waveform whose source is `Fit` must have one.
+  choice. A waveform whose source is `Fit` must have one. `FitNoSolution` carries the indices (input
+  slew axis, load axis) of the first grid point of the delay table at which the fit failed; the edge
+  then has no waveform.
 - `validate` checks that every number is finite and not `-0.0`, the axes and levels, the lengths
   and the swing. `DriverWaves::normalise_zeros` writes the canonical zero for a builder.
 - The records are part of `Nldm`, so equal records share like the tables do.

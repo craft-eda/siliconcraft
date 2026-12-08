@@ -1345,8 +1345,15 @@ pub enum WaveAbsent {
     CcsReference,
     /// The axes of the vectors differ from the axes of the delay table.
     CcsAxes,
-    /// The fit has no solution for a grid point.
-    FitNoSolution,
+    /// The fit has no solution at a grid point of the delay table (the first one in row-major
+    /// order that fails): the arc has no waveform at all. The indices are those of the input
+    /// slew and of the load axis of the delay table.
+    FitNoSolution {
+        /// Index on the input slew axis.
+        slew: u16,
+        /// Index on the load axis.
+        load: u16,
+    },
 }
 
 impl DriverWaves {
