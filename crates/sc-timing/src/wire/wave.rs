@@ -18,12 +18,15 @@
 //!   `C2 dv + C1 (dv + d_b - d_a)`. The lag at the end of a piece is the state the next piece
 //!   starts from, so the capacitance of the far node is carried across the pieces. One
 //!   exponential per piece; no time stepping.
-//! - The thresholds of the pieces are `{0, lo, th, mid, hi}`: the lower slew threshold, the
-//!   output threshold, the point halfway between the output and the upper slew threshold, and
-//!   the upper slew threshold of the pin and edge (the paper uses three pieces up to the delay
-//!   point; the slew needs the tail of the waveform up to `hi`, so there is one more piece).
-//!   A threshold between two levels of the record is read by linear interpolation of the two
-//!   levels.
+//! - The paper uses three pieces, `[0, lo]`, `[lo, th]` and `[th, hi]` (the lower slew, output
+//!   and upper slew thresholds of the pin and edge). The piece `[lo, th]` is too coarse for
+//!   the delay, and the straight line over `[th, hi]` for the slew, so the thresholds here are
+//!   `{0, lo, (lo + th) / 2, th, th + (hi - th) / 3, th + 2 (hi - th) / 3, hi}`: six pieces.
+//!   Against a numerical integration of the same source (design page "Waveform model") the
+//!   error on the shielded test pis falls from 4.8 and 3.0 percent (four pieces) to about 1.2 and
+//!   1.3 percent, and with 25 pieces it is under 0.1 percent, so the solve converges to the
+//!   exact response. A threshold between two levels of the record is read by linear
+//!   interpolation of the two levels.
 //! - A piece takes the time `T(v_b; Ceff) - T(v_a; Ceff)` at its own capacitance, so the times
 //!   of the pieces add up (the absolute time of the first threshold is read at the capacitance
 //!   of the first piece). The piece from 0 starts at the time of `v = 0` found by extending the
@@ -43,12 +46,16 @@
 //!   "Delay calculation", "Waveform model").
 //! - A pi with `R = 0` or `C1 = 0` is a capacitor: every piece reads the record at the total
 //!   capacitance, which is one lookup (not a fallback).
-//! - After the upper slew threshold the driver is a hold resistance into the pi, as in Qian,
-//!   Pullela and Pillage (IEEE TCAD 13(12), 1994, sec. IV, eq. 4.6 to 4.12, pp. 1532, 1533):
-//!   `Rh = swing (1 - v_hi) / i(v_hi)`, the current at the upper slew threshold at the
-//!   capacitance of the last piece. The voltage of the driving point after that point is the
+//! - After the upper slew threshold the driver is a hold resistance into the pi: the response
+//!   of a two-pole load behind a resistance is that of Qian, Pullela and Pillage (IEEE TCAD
+//!   13(12), 1994, sec. IV, eq. 4.6 to 4.12, pp. 1532, 1533). The anchor of the resistance is
+//!   ours: `Rh = swing (1 - v_hi) / i(v_hi)`, the current of the record at the upper slew
+//!   threshold at the capacitance of the last piece ([`hold_resistance`]), read only by a
+//!   caller that needs the tail. The voltage of the driving point after that point is the
 //!   two-pole response of the pi behind `Rh` from the state at the end of the last piece
 //!   ([`Solved::tail`], closed form).
+//! - The receiver is the pin capacitance of the net load, as for the other models; the paper's
+//!   per-piece receiver capacitance (eq. 7) is not used.
 //!
 //! The lookups never extrapolate; a slew or capacitance outside the axes of the record is a
 //! failure the caller turns into its fallback.
@@ -82,12 +89,24 @@ pub const WAVE_TOLERANCE: f64 = 1e-3;
 /// The most thresholds of a solve (the fixed arrays of its stack).
 const MAX_THRESHOLDS: usize = 8;
 
+/// The thresholds of a solve: its pieces end at these.
+pub const PIECES: usize = 6;
+/// The index of the lower slew threshold among them.
+pub const LO: usize = 0;
+/// The index of the output threshold.
+pub const TH: usize = 2;
+/// The index of the upper slew threshold.
+pub const HI: usize = PIECES - 1;
+
 /// Why the waveform solve gave no result. The caller times the arc with the effective
 /// capacitance model of DMP96 instead and counts the reason.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WaveFail {
     /// The arc has no waveform for the output edge.
     NoWave,
+    /// The thresholds of the output pin are not usable for a waveform: not `0 < lo < th < hi <
+    /// 1` as fractions of the swing, or a derate that is not positive.
+    Thresholds,
     /// The input slew, or the capacitance of a piece, or a threshold, lies outside the axes of
     /// the waveform: no value is extrapolated.
     Range(WaveError),
@@ -112,17 +131,13 @@ pub struct Solved {
     pub case: Case,
     /// The effective capacitance of the piece that ends at the output threshold, fF.
     pub c_eff: f64,
-    /// The effective capacitance of each piece, fF: the pieces end at the lower slew threshold,
-    /// the output threshold, the point halfway to the upper slew threshold and the upper slew
-    /// threshold.
-    pub c_region: [f64; 4],
-    /// The times of those four thresholds, ps on the time axis of the record.
-    pub time: [f64; 4],
-    /// The four thresholds as fractions of the swing made.
-    pub frac: [f64; 4],
-    /// The hold resistance after the upper slew threshold, kOhm; not finite when the record
-    /// gives no positive current there.
-    pub hold: f64,
+    /// The effective capacitance of each piece, fF; the pieces end at [`Solved::frac`].
+    pub c_region: [f64; PIECES],
+    /// The times of the thresholds, ps on the time axis of the record.
+    pub time: [f64; PIECES],
+    /// The thresholds as fractions of the swing made; [`LO`], [`TH`] and [`HI`] are the lower
+    /// slew, the output and the upper slew threshold.
+    pub frac: [f64; PIECES],
     /// The lag `v1 - v` of the far node behind the driving point at the upper slew threshold,
     /// as a fraction of the swing (0 for a capacitor).
     pub lag: f64,
@@ -203,6 +218,21 @@ fn piece(
     }
 }
 
+/// The capacitance of the next trial of a piece, after trial `step` at `c` with the residual `h`
+/// (`F(c) - c`, `f` is `F(c)`; `c_prev` and `h_prev` belong to the trial before): the plain step
+/// to `f` for the first, then the secant step. A secant step is brought back to at least the near
+/// capacitance `c2`: the capacitance of a piece is never below it, and a step below it would
+/// leave the load axis of the record where the fixed point does not lie. A secant step that is
+/// not finite or not positive is the plain step.
+fn next_trial(step: u32, c: f64, c_prev: f64, h: f64, h_prev: f64, f: f64, c2: f64) -> f64 {
+    let secant = c - h * (c - c_prev) / (h - h_prev);
+    if step > 0 && secant.is_finite() && secant > 0.0 {
+        secant.max(c2)
+    } else {
+        f
+    }
+}
+
 /// The solve over the thresholds `v` (fractions of the swing, strictly increasing, in (0, 1)),
 /// `steps` steps.
 fn solve_raw(
@@ -269,12 +299,7 @@ fn solve_raw(
             if !h.is_finite() {
                 return Err(not_converged);
             }
-            let secant = c - h * (c - c_prev) / (h - h_prev);
-            let next = if step > 0 && secant.is_finite() && secant > 0.0 {
-                secant
-            } else {
-                f
-            };
+            let next = next_trial(step, c, c_prev, h, h_prev, f, pi.c2);
             if !(next.is_finite() && next > 0.0) {
                 return Err(not_converged);
             }
@@ -326,16 +351,18 @@ pub(crate) fn solve_steps(
 ) -> Result<Solved, WaveFail> {
     let w = arc.wave[out.idx()].as_ref().ok_or(WaveFail::NoWave)?;
     let fr = progress(thr, out);
-    let frac = [fr.lo, fr.out, f64::midpoint(fr.out, fr.hi), fr.hi];
-    if !(frac[0] > 0.0
-        && frac[0] < frac[1]
-        && frac[1] < frac[2]
-        && frac[2] < frac[3]
-        && frac[3] < 1.0
-        && thr.derate > 0.0)
-    {
-        return Err(WaveFail::NoWave);
+    if !(fr.lo > 0.0 && fr.lo < fr.out && fr.out < fr.hi && fr.hi < 1.0 && thr.derate > 0.0) {
+        return Err(WaveFail::Thresholds);
     }
+    let third = (fr.hi - fr.out) / 3.0;
+    let frac = [
+        fr.lo,
+        f64::midpoint(fr.lo, fr.out),
+        fr.out,
+        fr.out + third,
+        fr.out + 2.0 * third,
+        fr.hi,
+    ];
     let raw = solve_raw(lib, w, in_slew, pi, &frac, steps)?;
     if raw.residual > WAVE_TOLERANCE {
         return Err(WaveFail::NoConverge {
@@ -343,26 +370,20 @@ pub(crate) fn solve_steps(
         });
     }
     let reference = lib.reference_at(w, in_slew).map_err(WaveFail::Range)?;
-    let time = [raw.time(0), raw.time(1), raw.time(2), raw.time(3)];
-    let c_region = [raw.c[0], raw.c[1], raw.c[2], raw.c[3]];
-    // The current at the upper slew threshold at the capacitance of the last piece.
-    let hold = lib
-        .wave_cell(w, in_slew, c_region[3])
-        .and_then(|c| c.current_at(lib.wave_level(w, frac[3])?))
-        .map_or(f64::NAN, |i| w.swing * (1.0 - frac[3]) / i.abs());
+    let time: [f64; PIECES] = std::array::from_fn(|r| raw.time(r));
+    let c_region: [f64; PIECES] = std::array::from_fn(|r| raw.c[r]);
     let solved = Solved {
-        delay: time[1] - reference,
-        slew: (time[3] - time[0]) / thr.derate,
+        delay: time[TH] - reference,
+        slew: (time[HI] - time[LO]) / thr.derate,
         case: if raw.capacitive {
             Case::Capacitive
         } else {
             Case::Pi
         },
-        c_eff: c_region[1],
+        c_eff: c_region[TH],
         c_region,
         time,
         frac,
-        hold,
         lag: raw.lag,
         steps: raw.steps,
         residual: raw.residual,
@@ -373,6 +394,28 @@ pub(crate) fn solve_steps(
     } else {
         Err(WaveFail::NoConverge { residual: f64::NAN })
     }
+}
+
+/// The hold resistance after the upper slew threshold of a solve, kOhm: the rail distance
+/// `swing (1 - v_hi)` over the current of the record at the upper slew threshold at the
+/// capacitance of the last piece. `None` when the record has no positive current there or the
+/// lookup lies outside the axes. The anchor is ours (see the module notes); the solve does not
+/// read it, a caller that needs [`Solved::tail`] does.
+#[must_use]
+pub fn hold_resistance(
+    lib: &PackedLib,
+    arc: &ArcRec,
+    out: Rf,
+    in_slew: f64,
+    solved: &Solved,
+) -> Option<f64> {
+    let w = arc.wave[out.idx()].as_ref()?;
+    let cell = lib.wave_cell(w, in_slew, solved.c_region[HI]).ok()?;
+    let i = cell
+        .current_at(lib.wave_level(w, solved.frac[HI]).ok()?)
+        .ok()?;
+    let rh = w.swing * (1.0 - solved.frac[HI]) / i.abs();
+    (rh.is_finite() && rh > 0.0).then_some(rh)
 }
 
 impl Solved {
@@ -395,9 +438,9 @@ impl Solved {
     }
 
     /// The voltage of the driving point `u` ps after the upper slew threshold, as a fraction of
-    /// the swing: the driver is the hold resistance towards the rail, the load is the pi, the
-    /// state is that of the end of the last piece. `None` when the hold resistance is not
-    /// positive and finite.
+    /// the swing: the driver is the hold resistance `hold` ([`hold_resistance`]) towards the
+    /// rail, the load is the pi, the state is that of the end of the last piece. `None` when
+    /// `hold` is not positive and finite.
     ///
     /// The circuit is `Rh - C2 - R - C1`; with `y = 1 - v` at the two nodes, `y' = -A y` for
     /// `A = [[(1/Rh + 1/R)/C2, -1/(R C2)], [-1/(R C1), 1/(R C1)]]`, whose two poles are real.
@@ -406,12 +449,12 @@ impl Solved {
     /// `e^{-(a - b) u}` and `e^{-(a + b) u}`. With no near capacitance the driving point jumps
     /// to the divider of `Rh` and `R` on the far node.
     #[must_use]
-    pub fn tail(&self, u: f64) -> Option<f64> {
-        let (rh, pi) = (self.hold, self.pi);
+    pub fn tail(&self, hold: f64, u: f64) -> Option<f64> {
+        let (rh, pi) = (hold, self.pi);
         if !(rh.is_finite() && rh > 0.0) || u < 0.0 {
             return None;
         }
-        let v_hi = self.frac[3];
+        let v_hi = self.frac[HI];
         if self.case == Case::Capacitive {
             return Some(1.0 - (1.0 - v_hi) * exp_neg(-u / (rh * pi.total())));
         }

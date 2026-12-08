@@ -11,6 +11,7 @@ use sc_core::id::LibCellId;
 use sc_db::library::{DriverWaves, Nldm, Sense, TableVar, WaveSource};
 
 use super::*;
+use crate::delay::PinThr;
 use crate::delay::testlib::*;
 use crate::wire::{Fallback, FallbackLog};
 
@@ -40,10 +41,19 @@ fn record(
     time: impl Fn(f64, f64, f64) -> f64,
     current: impl Fn(f64, f64, f64) -> f64,
 ) -> DriverWaves {
+    record_on(&LOAD, time, current)
+}
+
+/// [`record`] on the load axis `loads`.
+fn record_on(
+    loads: &[f64],
+    time: impl Fn(f64, f64, f64) -> f64,
+    current: impl Fn(f64, f64, f64) -> f64,
+) -> DriverWaves {
     let mut t = Vec::new();
     let mut i = Vec::new();
     for s in SLEW {
-        for c in LOAD {
+        for &c in loads {
             for v in LEVELS {
                 t.push(time(s, c, v));
                 i.push(current(s, c, v));
@@ -52,7 +62,7 @@ fn record(
     }
     DriverWaves {
         slew: SLEW.to_vec(),
-        load: LOAD.to_vec(),
+        load: loads.to_vec(),
         levels: LEVELS.to_vec(),
         time: t,
         current: i,
@@ -63,7 +73,12 @@ fn record(
 }
 
 fn ecs() -> DriverWaves {
-    record(
+    ecs_on(&LOAD)
+}
+
+fn ecs_on(loads: &[f64]) -> DriverWaves {
+    record_on(
+        loads,
         |s, c, v| to(s) + rg(s) * (c + CO) * -(1.0 - v / X).ln(),
         |s, c, v| c / (c + CO) * X * SWING * (1.0 - v / X) / rg(s),
     )
@@ -98,6 +113,12 @@ fn solve_ecs(s: f64, pi: Pi, steps: u32) -> Result<Solved, WaveFail> {
     let a = &p.arcs_of(id)[0];
     let thr = p.pins_of(id)[1].thresholds;
     solve_steps(&p, a, &thr, Rf::Rise, s, pi, steps)
+}
+
+/// The hold resistance of a solve on the test library, at the input slew `s`.
+fn hold_of(o: &Solved, s: f64) -> f64 {
+    let (p, id) = setup();
+    hold_resistance(&p, &p.arcs_of(id)[0], Rf::Rise, s, o).unwrap()
 }
 
 /// The output of the effective current source into the pi by the classical Runge-Kutta
@@ -259,12 +280,16 @@ fn the_solve_on_a_pi_follows_the_integration_of_the_same_source() {
             let t = integrate(s, pi);
             let (delay, slew) = (t[1] - 0.25 * s, t[2] - t[0]);
             let (ed, es) = (o.delay / delay - 1.0, o.slew / slew - 1.0);
-            // Measured: a mild pi is within 1 percent; the shielded ones are up to 4.8 percent
-            // fast on the delay and 3.0 percent on the slew (the pieces are straight lines).
+            // Measured with six pieces: a mild pi is within 0.3 percent, the shielded ones
+            // within 1.2 percent on the delay and 2.4 percent on the slew (four pieces: 4.8 and
+            // 3.0 percent). The pieces are straight lines, so the error falls with their number.
+            // The slew is 1.3 percent when the record has the levels of the inner thresholds
+            // (0.6 and 0.7 here); the record of the test has the levels of a library (the
+            // thresholds and steps of 0.1), so those two are read by interpolation.
             let (bd, bs) = if pi.r < 0.6 {
-                (0.01, 0.01)
+                (0.005, 0.005)
             } else {
-                (0.05, 0.03)
+                (0.015, 0.025)
             };
             assert!(
                 ed.abs() < bd && es.abs() < bs,
@@ -290,10 +315,10 @@ fn the_far_node_is_carried_across_the_pieces() {
     // The exact charge into the pi over the last piece (0.65 to 0.8) from the integration of
     // the source: the far node lags, so the pieces see more than the near capacitance and the
     // late pieces more than the early ones.
-    assert!(o.c_region[0] < o.c_region[3], "{:?}", o.c_region);
+    assert!(o.c_region[LO] < o.c_region[HI], "{:?}", o.c_region);
     assert!(o.lag < 0.0, "the far node lags: {}", o.lag);
     let t = integrate(40.0, pi);
-    assert!((o.time[1] - t[1]).abs() < 0.01 * (t[2] - t[0]));
+    assert!((o.time[TH] - t[1]).abs() < 0.01 * (t[2] - t[0]));
 }
 
 #[test]
@@ -307,20 +332,17 @@ fn a_hold_resistance_and_the_tail_follow_the_integration_of_the_circuit() {
     // Rh is the rail distance over the current at the upper slew threshold.
     let (p, id) = setup();
     let w = p.arcs_of(id)[0].wave[0].clone().unwrap();
-    let i_hi = p.current_at(&w, 40.0, o.c_region[3], 10).unwrap();
+    let i_hi = p.current_at(&w, 40.0, o.c_region[HI], 10).unwrap();
     let want_rh = SWING * (1.0 - 0.8) / i_hi;
-    assert!(
-        (o.hold - want_rh).abs() < 1e-9 * want_rh,
-        "{} {want_rh}",
-        o.hold
-    );
-    assert!((o.tail(0.0).unwrap() - o.frac[3]).abs() < 1e-12);
+    let hold = hold_of(&o, 40.0);
+    assert!((hold - want_rh).abs() < 1e-9 * want_rh, "{hold} {want_rh}");
+    assert!((o.tail(hold, 0.0).unwrap() - o.frac[HI]).abs() < 1e-12);
     // The circuit from the state at the upper threshold.
     let h = 0.002;
-    let (mut v, mut v1) = (o.frac[3], o.frac[3] + o.lag);
+    let (mut v, mut v1) = (o.frac[HI], o.frac[HI] + o.lag);
     let f = |v: f64, v1: f64| {
         [
-            ((1.0 - v) / o.hold - (v - v1) / pi.r) / pi.c2,
+            ((1.0 - v) / hold - (v - v1) / pi.r) / pi.c2,
             (v - v1) / (pi.r * pi.c1),
         ]
     };
@@ -334,19 +356,19 @@ fn a_hold_resistance_and_the_tail_follow_the_integration_of_the_circuit() {
         v1 += h / 6.0 * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1]);
         u += h;
         if step % 1000 == 999 {
-            let got = o.tail(u).unwrap();
+            let got = o.tail(hold, u).unwrap();
             assert!((got - v).abs() < 1e-6, "u {u}: {got} against {v}");
         }
     }
     // A capacitor: one pole.
     let cap = solve_ecs(40.0, Pi::lumped(8.0), 4).unwrap();
     let u = 7.0;
-    let want = 1.0 - (1.0 - cap.frac[3]) * (-u / (cap.hold * 8.0)).exp();
-    assert!((cap.tail(u).unwrap() - want).abs() < 1e-12);
+    let cap_hold = hold_of(&cap, 40.0);
+    let want = 1.0 - (1.0 - cap.frac[HI]) * (-u / (cap_hold * 8.0)).exp();
+    assert!((cap.tail(cap_hold, u).unwrap() - want).abs() < 1e-12);
     // No hold resistance, no tail.
-    let mut bad = o;
-    bad.hold = f64::NAN;
-    assert_eq!(bad.tail(1.0), None);
+    assert_eq!(o.tail(f64::NAN, 1.0), None);
+    assert_eq!(o.tail(0.0, 1.0), None);
 }
 
 #[test]
@@ -358,9 +380,10 @@ fn a_tail_without_near_capacitance_is_one_pole_on_the_far_node() {
     };
     let o = solve_ecs(40.0, pi, WAVE_STEPS).unwrap();
     let u = 9.0;
-    let y1 = (1.0 - (o.frac[3] + o.lag)) * (-u / ((o.hold + pi.r) * pi.c1)).exp();
-    let want = 1.0 - o.hold / (o.hold + pi.r) * y1;
-    assert!((o.tail(u).unwrap() - want).abs() < 1e-12);
+    let hold = hold_of(&o, 40.0);
+    let y1 = (1.0 - (o.frac[HI] + o.lag)) * (-u / ((hold + pi.r) * pi.c1)).exp();
+    let want = 1.0 - hold / (hold + pi.r) * y1;
+    assert!((o.tail(hold, u).unwrap() - want).abs() < 1e-12);
 }
 
 #[test]
@@ -494,6 +517,81 @@ fn the_cell_reads_what_the_level_lookups_read() {
         Err(WaveError::Fraction { .. })
     ));
     assert!(p.wave_cell(&w, 25.0, 81.0).is_err());
+}
+
+/// Thresholds that are not in order, or a derate that is not positive, are their own failure
+/// (`TIM0434`), not a missing waveform.
+#[test]
+fn thresholds_that_cannot_make_pieces_are_their_own_failure() {
+    let (p, id) = setup();
+    let a = &p.arcs_of(id)[0];
+    let pi = Pi {
+        c1: 10.0,
+        r: 1.0,
+        c2: 2.0,
+    };
+    let good = p.pins_of(id)[1].thresholds;
+    assert!(solve(&p, a, &good, Rf::Rise, 40.0, pi).is_ok());
+    for edit in [
+        (|t: &mut PinThr| t.slew_lower[0] = 60.0) as fn(&mut PinThr),
+        |t| t.output[0] = 85.0,
+        |t| t.slew_upper[0] = 100.0,
+        |t| t.slew_lower[0] = 0.0,
+        |t| t.derate = 0.0,
+    ] {
+        let mut thr = good;
+        edit(&mut thr);
+        assert_eq!(
+            solve(&p, a, &thr, Rf::Rise, 40.0, pi).unwrap_err(),
+            WaveFail::Thresholds
+        );
+    }
+    let mut log = FallbackLog::default();
+    log.record(Fallback::WaveThresholds, "n1");
+    let n = log.notes();
+    assert_eq!(n[0].code().as_str(), "TIM0434");
+    assert_eq!(
+        n[0].message,
+        "1 nets have a driver pin whose thresholds are not usable for a waveform and were timed \
+         with the effective capacitance model; first: n1"
+    );
+}
+
+/// A secant step below the near capacitance would leave the load axis where the fixed point is
+/// inside it: the step is brought back to `C2`, so there is no spurious `TIM0431`. Here the
+/// axis starts at the near capacitance and the far node is shielded, so the capacitance of the
+/// first piece is just above it.
+#[test]
+fn a_fixed_point_near_the_low_end_of_the_load_axis_is_found() {
+    let loads = [1.0, 2.0, 5.0, 12.0, 30.0, 80.0];
+    let (p, id) = setup_with(Some(ecs_on(&loads)));
+    let a = &p.arcs_of(id)[0];
+    let thr = p.pins_of(id)[1].thresholds;
+    let pi = Pi {
+        c1: 15.0,
+        r: 4.0,
+        c2: 1.0,
+    };
+    let o = solve(&p, a, &thr, Rf::Rise, 40.0, pi).unwrap();
+    assert!(
+        o.c_region[LO] > 1.0 && o.c_region[LO] < 1.2,
+        "{:?}",
+        o.c_region
+    );
+}
+
+/// The next trial of a piece: the plain step to `f` first, then the secant step, never below
+/// the near capacitance `c2` (a capacitance below it is no fixed point and may leave the axis).
+#[test]
+fn the_secant_step_is_not_taken_below_the_near_capacitance() {
+    // The secant through (6, 3) and (5, 2) reaches 3.
+    assert_eq!(next_trial(1, 5.0, 6.0, 2.0, 3.0, 9.0, 1.0), 3.0);
+    // Below the near capacitance it is brought back to it.
+    assert_eq!(next_trial(1, 5.0, 6.0, 2.0, 3.0, 9.0, 4.0), 4.0);
+    // The first trial is the plain step; a secant that is not finite or not positive is too.
+    assert_eq!(next_trial(0, 5.0, f64::NAN, 2.0, f64::NAN, 9.0, 4.0), 9.0);
+    assert_eq!(next_trial(1, 5.0, 5.0, 2.0, 2.0, 9.0, 1.0), 9.0);
+    assert_eq!(next_trial(1, 1.0, 5.0, 1.0, 2.0, 9.0, 0.0), 9.0);
 }
 
 #[test]

@@ -73,6 +73,8 @@ pub const WAVE_NO_WAVE: Code = Code::note("TIM0430");
 pub const WAVE_OUT_OF_RANGE: Code = Code::note("TIM0431");
 /// Nets whose waveform solve did not converge: timed with the effective capacitance model.
 pub const WAVE_NO_CONVERGE: Code = Code::note("TIM0432");
+/// Nets whose driver pin has thresholds that a waveform cannot use: timed with the effective capacitance model.
+pub const WAVE_THRESHOLDS: Code = Code::note("TIM0434");
 /// The waveform model needs `timing.delay_calc = correlate`: the effective capacitance model is used.
 pub const WAVE_NEEDS_CORRELATE: Code = Code::note("TIM0433");
 
@@ -1083,6 +1085,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "With `timing.net_model = waveform` the solve of the driver waveform on the pi of the net runs a fixed number of steps. For these nets the effective capacitance of a piece of the output swing still changed by more than a thousandth in the last trial, or a capacitance or a time of the iteration was not finite or not positive (the example then reads no usable iterate). The driver is timed with the effective capacitance model of the tables. The message gives the count of nets and names the first three with the relative residual. It is given once at the end of an update. Severity: note.",
     },
     CodeInfo {
+        code: WAVE_THRESHOLDS,
+        summary: "driver pin thresholds not usable for a waveform, timed with the effective capacitance model",
+        explanation: "With `timing.net_model = waveform` the solve needs the thresholds of the output pin of the driver as `0 < lower slew < output < upper slew < 1` of the swing and a derate above 0. For these nets the thresholds of the pin (the library or the pin) do not satisfy that, so the driver is timed with the effective capacitance model of the tables. The message gives the count of nets and names the first three. It is given once at the end of an update. Severity: note.",
+    },
+    CodeInfo {
         code: WAVE_NEEDS_CORRELATE,
         summary: "waveform model needs the tables of correlate mode",
         explanation: "`timing.net_model = waveform` reads the current waveforms of the library, which only `timing.delay_calc = correlate` uses (the tables of the library). With estimate or gain mode the drivers are timed with the effective capacitance model. The note is given once when the timer is built. Severity: note.",
@@ -2083,18 +2090,18 @@ mod tests {
                 "TIM0409", "TIM0410", "TIM0411", "TIM0413", "TIM0414", "TIM0415", "TIM0416",
                 "TIM0417", "TIM0418", "TIM0419", "TIM0420", "TIM0421", "TIM0422", "TIM0423",
                 "TIM0424", "TIM0425", "TIM0426", "TIM0427", "TIM0428", "TIM0430", "TIM0431",
-                "TIM0432", "TIM0433", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506",
-                "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513",
-                "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604",
-                "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612",
-                "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707",
-                "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714",
-                "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721", "TIM0722",
-                "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729",
-                "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805", "TIM0806", "TIM0807",
-                "TIM0808", "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813", "TIM0814",
-                "TIM0815", "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821",
-                "TIM0822", "TIM0823", "TIM0824"
+                "TIM0432", "TIM0433", "TIM0434", "TIM0501", "TIM0503", "TIM0504", "TIM0505",
+                "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512",
+                "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603",
+                "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611",
+                "TIM0612", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706",
+                "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713",
+                "TIM0714", "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721",
+                "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728",
+                "TIM0729", "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805", "TIM0806",
+                "TIM0807", "TIM0808", "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813",
+                "TIM0814", "TIM0815", "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820",
+                "TIM0821", "TIM0822", "TIM0823", "TIM0824"
             ]
         );
     }

@@ -242,6 +242,7 @@ pub(crate) fn cell_hop_with(
             Err(f) => {
                 wave_fb = Some(match f {
                     WaveFail::NoWave => (Fallback::WaveNoWave, None),
+                    WaveFail::Thresholds => (Fallback::WaveThresholds, None),
                     WaveFail::Range(_) => (Fallback::WaveRange, None),
                     WaveFail::NoConverge { residual } => (Fallback::WaveNoConverge, Some(residual)),
                 });

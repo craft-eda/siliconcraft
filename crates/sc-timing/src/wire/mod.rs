@@ -25,7 +25,7 @@ use sc_core::geom::Point;
 use crate::codes::{
     CEFF_FALLBACK, CEFF_NO_CONVERGE, CEFF_NO_TABLE, DRIVE_RES, DRIVER_WAVE, PI_FALLBACK,
     PIN_UNPLACED, SINK_FALLBACK, STORED_RC_UNUSABLE, WAVE_NO_CONVERGE, WAVE_NO_WAVE,
-    WAVE_OUT_OF_RANGE, WIRE_BOUND, WIRE_NOT_PLACED,
+    WAVE_OUT_OF_RANGE, WAVE_THRESHOLDS, WIRE_BOUND, WIRE_NOT_PLACED,
 };
 
 /// Why a simpler model stood in for the one that was asked for. Each reason has its own note
@@ -67,10 +67,13 @@ pub enum Fallback {
     /// The waveform solve did not converge: the effective capacitance model times the driver
     /// (`TIM0432`).
     WaveNoConverge = 11,
+    /// The thresholds of the driver pin are not usable for the waveform solve: the effective
+    /// capacitance model times the driver (`TIM0434`).
+    WaveThresholds = 12,
 }
 
 impl Fallback {
-    const ALL: [Fallback; 12] = [
+    const ALL: [Fallback; 13] = [
         Fallback::Pi,
         Fallback::Ceff,
         Fallback::Sink,
@@ -83,6 +86,7 @@ impl Fallback {
         Fallback::WaveNoWave,
         Fallback::WaveRange,
         Fallback::WaveNoConverge,
+        Fallback::WaveThresholds,
     ];
 
     fn idx(self) -> usize {
@@ -106,8 +110,8 @@ impl Fallback {
 /// Record in net order so the first nets named are the same on every run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FallbackLog {
-    counts: [u64; 12],
-    first: [Vec<String>; 12],
+    counts: [u64; 13],
+    first: [Vec<String>; 13],
 }
 
 /// How many net names a note carries.
@@ -191,6 +195,10 @@ impl FallbackLog {
                     Fallback::WaveNoConverge => (
                         WAVE_NO_CONVERGE,
                         "nets have a driver waveform solve that did not converge and were timed with the effective capacitance model",
+                    ),
+                    Fallback::WaveThresholds => (
+                        WAVE_THRESHOLDS,
+                        "nets have a driver pin whose thresholds are not usable for a waveform and were timed with the effective capacitance model",
                     ),
                     Fallback::Sink => (
                         SINK_FALLBACK,

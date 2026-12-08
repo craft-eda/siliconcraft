@@ -23,7 +23,7 @@ use sc_timing::Rf;
 use sc_timing::delay::{DelayMode, PackedLib, calc};
 use sc_timing::wire::ceff::ceff;
 use sc_timing::wire::pi::Pi;
-use sc_timing::wire::wave::{Solved, WaveFail, solve};
+use sc_timing::wire::wave::{HI, LO, Solved, TH, WaveFail, solve};
 
 use super::ccs_measure::kit;
 
@@ -49,7 +49,7 @@ fn line(name: &str, v: &mut [f64]) {
 /// The slew read from the 50 to 90 percent span (the levels that the CCS data holds well),
 /// scaled to the span between the slew thresholds.
 fn upper_read(s: &Solved, derate: f64) -> f64 {
-    (s.time[3] - s.time[1]) / (s.frac[3] - s.frac[1]) * (s.frac[3] - s.frac[0]) / derate
+    (s.time[HI] - s.time[TH]) / (s.frac[HI] - s.frac[TH]) * (s.frac[HI] - s.frac[LO]) / derate
 }
 
 #[test]
@@ -141,8 +141,9 @@ fn wave_measure_asap7_ccs() {
                             v[2].push(100.0 * (upper_read(&r, thr.derate) / d.drv_slew - 1.0));
                             v[3].push(r.c_eff / d.c_eff - 1.0);
                         }
-
-                        Err(WaveFail::NoWave | WaveFail::Range(_)) => o[1] += 1,
+                        Err(WaveFail::NoWave | WaveFail::Thresholds | WaveFail::Range(_)) => {
+                            o[1] += 1;
+                        }
                         Err(WaveFail::NoConverge { .. }) => o[3] += 1,
                     }
                 }
