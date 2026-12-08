@@ -30,9 +30,9 @@ A script is one run: one run id, one session, one run directory, no child proces
 
 ### Every call is a checked step
 
-Each command call is a one-step flow, prepared from the facts and the checkpoint hash of the design in memory, as an interactive line is. It runs through `run_checked_step`, the one place that opens the step span, so a call has the phases, the trace, the severity policy, the contract check and the record of a flow step. The core opens no span and writes no live event of its own. The thread pool is built once per run from the global knobs, since a script cannot change them between calls.
+Each command call is a one-step flow, prepared from the facts and the checkpoint hash of the design in memory, as an interactive line is. It runs through `run_checked_step`, the one place that opens the step span, so a call has the phases, the trace, the severity policy, the contract check and the record of a flow step. The core opens no span and writes no live event of its own. The thread pool is built once per run from the global knobs, before the script starts, so a script cannot set a knob of the whole run (below).
 
-The hash of a call is the step hash of a flow: the hash of the design before it, the command, the step path, the knobs and the input files. A script whose calls have the same commands, parameters and step paths as a TOML flow gives the same step hashes, outputs and design.
+The hash of a call is the step hash of a flow: the hash of the design before it, the command, the step path, the knobs and the input files. A script whose calls have the same commands, parameters, knobs and step paths as a TOML flow gives the same step hashes, outputs and design.
 
 ### No checkpoint between calls
 
@@ -42,11 +42,11 @@ The store of a script session saves nothing: `run_checked_step` records the hash
 
 ### The call table
 
-The call table has one entry per registry command, generated from the command's parameter schema: each parameter with its type (bool, integer, number, string, one of a set of names, a list, or a value the command reads as JSON), whether it is required or may be null, its default and its help. A new command needs no binding code in any front end.
+The call table has one entry per registry command, generated from the command's parameter schema: each parameter with its type (bool, integer, number, string, one of a set of names, a list, a map with named fields, or a value the command reads as JSON), whether it is required or may be null, its default and its help. A map with named fields is an object schema with `properties` and no other keys allowed; each field has its own type, so the types nest: a list of maps of strings, numbers, bools and lists. A union or an open map stays a value the command reads as JSON. A new command needs no binding code in any front end.
 
-The core checks each call against its entry, with the position the front end passes in: an unknown command is `APP1303`, an unknown parameter `APP1304`, a value that does not fit the type of the entry `APP1305` (also a float that is not finite, or a map that holds a name twice), a missing required parameter `APP1306` and a parameter given twice `APP1307`. Then the command checks its parameters itself, and a value it refuses gives its own code, the code a flow step with the same parameters fails with (`API0001`).
+The core checks each call against its entry, with the position the front end passes in: an unknown command is `APP1303`, an unknown parameter `APP1304`, a value that does not fit the type of the entry `APP1305` (also a float that is not finite, or a map that holds a name twice), a missing required parameter `APP1306` and a parameter given twice `APP1307`. Inside a list or a map, `APP1305` names the item (counted from 1) and the field: `parameter nets of floorplan.supply_nets, item 2, field use, takes one of power, ground, not sideways`; a field the map does not have and a required field left out are `APP1305` too. Then the command checks its parameters itself, and a value it refuses gives its own code, the code a flow step with the same parameters fails with (`API0001`).
 
-The core reserves the names of its own functions, which a front end binds besides the call table: `checkpoint.save`, `checkpoint.load`, `knob`, `source` and `print`. The registry refuses a command with one of these names (`APP0037`).
+The core reserves the names of its own functions, which a front end binds besides the call table: `checkpoint.save`, `checkpoint.load`, `knob`, `source` and `print`. The registry refuses a command with one of these names (`APP0037`). Every call also takes knobs of its own (below), so the registry refuses a command parameter named `knobs` (`APP0060`), as it refuses `label` (`APP0036`).
 
 ### Step paths
 
@@ -62,9 +62,22 @@ A call returns the command's output, the same JSON as `--print-output`, as a val
 
 ### Knobs and the record
 
-Knobs are set as for a flow (`--set`, the defaults) and `config.lock` records them. A script reads one with `knob name` (`APP1310` for an unknown knob) and passes values as call parameters. At the end of the run, `config.lock` is written again with every call as a step. `script.json` records the script file and its digest, every file the script sourced with its digest, and the front end with its version.
+A script sets knobs in two ways, the two knob tables of a TOML flow:
+
+- `knob set name value` sets the knob for every call after it, as the flow `[knobs]` table sets it for every step. The core keeps these values and gives each call the ones its command can read (every knob that is not semantic, and the semantic knobs in the namespaces of the command).
+- The knobs of one call (`-knobs` in Tcl) are the step `knobs` table of that call alone, over the values of `knob set`.
+
+The two together are the `knobs` table of the step of the call, so the preparation of the step checks them as it checks a step table of a flow, with the same codes: an unknown knob `APP0201`, a knob twice `APP0204`, a knob of the whole run `APP0205`, a semantic knob outside the namespaces of the command `APP0206` and a value that does not fit `API0004`. `knob set` checks its value at once: an unknown knob is `APP1326`, a value that is no knob value `APP0203` and one that does not fit `API0004`. `--set` wins over both, as it wins over the knob tables of a flow, and `knob name` gives the value the next call gets (`APP1310` for an unknown knob).
+
+A knob of the whole run (`run.threads`, the list `RUN_SCOPED` that also forbids it in a step table) cannot change while the run goes on, because the run builds its thread pool once, before the script starts. `knob set` of such a knob is always `APP1327`, also before the first call, so a script reads the same wherever the line stands; it is given with `--set`.
+
+The knobs are part of the hash of each call. At the end of the run, `config.lock` is written again with every call as a step and the knobs that step read, so a script and a TOML flow with the same knobs and steps give the same `config.lock` steps. `script.json` records the script file and its digest, every file the script sourced with its digest, every `glob` with its patterns and the paths it returned, and the front end with its version.
 
 A script sources files only under its own folder and the library folders named on the command line (`APP1311` otherwise). A relative path is relative to the folder of the file that sources it. A line the script prints goes to the run log as the note `APP1316`.
+
+### Files from a pattern
+
+`glob` lists the files and folders whose names match patterns. It reads only under the folder of the script and the library folders, the rule of `source`: every folder it reads and every path it returns is checked after its links are resolved, so a link out of the folders is `APP1329`. A relative pattern is relative to the current folder, as the file paths of command parameters are, so its result can be passed to a command as it is. The result is sorted in byte order, each path once, so it is the same on every file system. A pattern takes `*`, `?` and `\`, matched one folder level at a time with the matcher of `sc-text`, which the SDC reader and the DEF loader share; a name that starts with `.` matches only a pattern part that starts with `.`, as in Tcl. Brackets and braces of Tcl's patterns are `APP1330`, as is an option other than the ones a front end takes. One call returns at most 10 000 paths and reads at most 100 000 folder entries (`APP1331`), so a pattern over a large tree ends early. No match is `APP1332`, as Tcl's `glob` fails then; a front end can ask for an empty list instead. The run records every call in `script.json`, so a run shows which files a script found.
 
 ### Errors and limits
 
@@ -96,13 +109,15 @@ The interpreter has two profiles, slim and `full`. At this rev the slim profile 
 
 ### Commands and values
 
-Each entry of the call table is a Tcl command of the same name: `place.global -init center -label place`. Every parameter is `-name value`, and a bool parameter also takes a bare `-name` for true. A word that is not an option, or an option with no value, is `APP1322`. The text of a value becomes a script value by the type of the parameter: an integer, a number (an integer if it reads as one, else a float), a bool, a string, a Tcl list of the item type, or JSON text for a parameter the command reads as JSON. Text that does not read as the type stays a string, so the call table gives `APP1305` with the type it wants. The core functions `checkpoint.save`, `checkpoint.load`, `knob`, `source` and `print` are Tcl commands too; `puts` writes its line to the run log as `print` does, and takes only the channels `stdout` and `stderr`.
+Each entry of the call table is a Tcl command of the same name: `place.global -init center -label place`. Every parameter is `-name value`, and a bool parameter also takes a bare `-name` for true. A word that is not an option, or an option with no value, is `APP1322`. The text of a value becomes a script value by the type of the parameter: an integer, a number (an integer if it reads as one, else a float), a bool, a string, a Tcl list of the item type, a Tcl dict for a map with named fields (each value by the type of its field), or JSON text for a parameter the command reads as JSON. A map with named fields also takes JSON text, so `-nets {{name VPWR use power pins {VPWR VPB}}}` and `-nets {{{"name": "VPWR", "use": "power", "pins": ["VPWR", "VPB"]}}}` are the same call. Text that does not read as the type stays a string, so the call table gives `APP1305` with the type it wants. The core functions `checkpoint.save`, `checkpoint.load`, `knob`, `source` and `print` are Tcl commands too; `puts` writes its line to the run log as `print` does, and takes only the channels `stdout` and `stderr`.
+
+Every call also takes `-knobs {name value ...}`, the knobs of that call: `place.global -init center -knobs {place.global.target_density 0.6}`. `knob set name value` sets a knob for the calls after it, and `knob name` reads one. The value is read by the type of the knob: a bool, an integer, a number, a name, a Tcl list for a list knob and a Tcl dict for a map knob (`knob set diag.policy {TIM0303 allow}`). `knob set` keeps the core function `knob` with one more word, so a script reads and sets knobs with one command, and `-knobs` reads like every other option of a call. A value of `-knobs` that is not pairs of names and values is `APP1328`.
 
 A result goes back as Tcl text: a map is a dict in the order of its fields, a list is a list, a bool is `1` or `0`, null is the empty string, an integer is its decimal text and a float is the shortest text that reads back to the same bits, with a `.0` or an exponent so it stays a float (the `Debug` form of a Rust float).
 
 ### Errors
 
-A failed call is a Tcl error with `-errorcode {SC <code> <step path>}` (an empty path for a refused call) and the message of the diagnostic, so `catch` and `try ... trap {SC TIM0708}` work as Tcl users expect. The Tcl stack is not in the message. A Tcl error that no call raised (`error`, `throw`, a syntax error, a wrong number of arguments) ends the script as `APP1320` with the Tcl message; its payload holds the Tcl stack (`errorInfo`) and the error code. An unknown command is `APP1303`. A procedure cannot take the name of a command that flow scripts provide (a registry command, a function of the core, or `puts`, `parray`, `while`, `for`, `info`, `proc`, `rename`), since the dispatch would never run it: `proc` and `rename` to such a name are `APP1325`.
+A failed call is a Tcl error with `-errorcode {SC <code> <step path>}` (an empty path for a refused call) and the message of the diagnostic, so `catch` and `try ... trap {SC TIM0708}` work as Tcl users expect. The Tcl stack is not in the message. A Tcl error that no call raised (`error`, `throw`, a syntax error, a wrong number of arguments) ends the script as `APP1320` with the Tcl message; its payload holds the Tcl stack (`errorInfo`) and the error code. An unknown command is `APP1303`. A procedure cannot take the name of a command that flow scripts provide (a registry command, a function of the core, or `puts`, `parray`, `glob`, `while`, `for`, `info`, `proc`, `rename`), since the dispatch would never run it: `proc` and `rename` to such a name are `APP1325`.
 
 The front end keeps the newest 32 errors it raised to the script. When an error with the error code `SC` ends the script, the front end finds the error it raised with the same code, step path and message and passes that `ScriptError` to the core, so an error that the script caught and raised again is recorded once. A script raises an error again right after it caught it, so 32 are enough, and the memory stays bounded however many errors a loop catches.
 
@@ -114,13 +129,13 @@ The interpreter has no `info level`, so the dispatch keeps its own stack of the 
 
 ### Coverage
 
-Every command of the Tcl 8.6 manual (the TclCmd pages, the commands of the library page each on their own, and the two namespaces of expression functions and operators) has a row in `sc_tcl::CONSTRUCTS`, and the [coverage page](/coverage/tcl/) is generated from it. A row is supported or an error: 46 commands are supported and 86 are errors, `APP1318` naming the command. The dispatch reads the same table, so the page and the behaviour cannot differ. A test checks the table against the command table of the interpreter: every command of the interpreter has a row, and a supported row is a command of the interpreter or one that flow scripts implement (`puts`, `source`, `parray`, `while`, `for`). A procedure of the script may take the name of an error row. `info commands` lists the commands a script can run: the supported Tcl commands, the functions of the core, the procedures and the registry commands.
+Every command of the Tcl 8.6 manual (the TclCmd pages, the commands of the library page each on their own, and the two namespaces of expression functions and operators) has a row in `sc_tcl::CONSTRUCTS`, and the [coverage page](/coverage/tcl/) is generated from it. A row is supported or an error: 47 commands are supported and 85 are errors, `APP1318` naming the command. The dispatch reads the same table, so the page and the behaviour cannot differ. A test checks the table against the command table of the interpreter: every command of the interpreter has a row, and a supported row is a command of the interpreter or one that flow scripts implement (`puts`, `source`, `parray`, `glob`, `while`, `for`). `glob` is not a command of the interpreter; `sc_tclcore::HOST_FILES` lists it as a file command that a host may provide, which the plain sandbox of the UPF reader refuses, and a test fails if a new pin of the interpreter brings a `glob` of its own. A procedure of the script may take the name of an error row. `info commands` lists the commands a script can run: the supported Tcl commands, the functions of the core, the procedures and the registry commands.
 
-The errors are the host services (files and channels, processes and `exit`, the clock with `clock` and `time`, the event loop, loading and packages, child interpreters), the packages, and the commands the interpreter does not have, among them `format`, `scan`, `lsort`, `lsearch`, `lset`, `regexp`, `regsub`, `namespace`, `variable` and `trace`. `info` lacks `level`, `frame` and `script`.
+The errors are the host services (files and channels but `glob`, processes and `exit`, the clock with `clock` and `time`, the event loop, loading and packages, child interpreters), the packages, and the commands the interpreter does not have, among them `format`, `scan`, `lsort`, `lsearch`, `lset`, `regexp`, `regsub`, `namespace`, `variable` and `trace`. `info` lacks `level`, `frame` and `script`.
 
 ### Sandbox and limits
 
-The interpreter starts with no environment (`env` is not imported) and without `exit`. `source` is the core's: a file under the folder of the script or a library folder, relative to the file that sources it.
+The interpreter starts with no environment (`env` is not imported) and without `exit`. `source` is the core's: a file under the folder of the script or a library folder, relative to the file that sources it. `glob` is the core's too (above), with the options `-nocomplain`, `-directory`, `-types` with `f` and `d`, and `--`.
 
 Three limits bound the stack, each for what nests in its own way:
 
@@ -148,6 +163,8 @@ The tests of the core (`crates/sc-app/tests/it/script.rs`) drive it with a front
 - A failed command stops the script with its code and step path; a caught failure leaves the design and its hash as they were.
 - `checkpoint.save`, then `checkpoint.load` in a new run, gives the same design hash and design as the run that went on.
 - Every call error above gives its code at the position of the call; a parameter the command refuses gives the code of the same flow step.
+- A script with `knob set` and knobs of single calls gives the report and the `config.lock` steps of the TOML flow with the same `[knobs]` and step `knobs`; without them the hash differs. A bad knob gives the code of a flow step table, and `knob set` of an unknown knob, of `run.threads` or with a bad value gives `APP1326`, `APP1327`, `APP0203` or `API0004`.
+- A command with a parameter `knobs` is `APP0060`.
 - A script that catches every error stops at the first call after a cancel, with `APP1317`.
 - An error caught and raised again is in `events.jsonl` once.
 - A step whose events a sink refuses is in the report and in `config.lock`.
@@ -161,6 +178,10 @@ The tests of the Tcl front end (`crates/sc-tcl/tests/it/`) run Tcl scripts on th
 - Nesting too deep for the interpreter is `APP1323` and a huge `string repeat` or `lrepeat` is `APP1324`; `catch` sees both and the process goes on.
 - `proc` and `rename` to a name that flow scripts provide are `APP1325`; `info commands` lists only commands a script can run.
 - `open`, `exec`, `clock`, `time` and `exit` give `APP1318`; `source` outside the folders gives `APP1311`; there is no `env`.
+- `glob` returns sorted paths by kind and records them in `script.json`; a folder or a link outside the folders, a relative pattern outside them, an unknown option or type, brackets or braces, no match and more than 10 000 paths give `APP1329` to `APP1332`.
+- The knobs of `-knobs` and `knob set` give the `config.lock` steps of the same TOML flow; a value is read by the type of the knob; `--set` wins over `knob set`; `-knobs` that are not pairs are `APP1328`.
+- A list of maps takes Tcl dicts and gives the parameters of the JSON form; a bad field names the parameter, the item and the field.
+- `siliconcraft run FILE --print-output` prints nothing when the last call failed inside `catch`, whether the call table refused it or its step could not start (`crates/sc-cli/tests/it/cli.rs`).
 - A nested output goes through Tcl and back into a call as the same JSON, floats to the bit, fields in their order; an integer outside the 64-bit range is `APP1321`.
 - `array names` gives the same order in two processes.
 

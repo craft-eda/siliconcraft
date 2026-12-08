@@ -12,11 +12,23 @@ A TOML flow is a fixed list of steps. A Tcl flow script runs the same commands i
 ## Write a flow script
 
 <GuideSection id="write-a-flow-script" written>
-Every command of the tool is a Tcl command of the same name. Each parameter is an option, `-name value`; a parameter of type bool also takes a bare `-name` for true, and a list is a Tcl list. The parameters and their types are the ones on the reference page of the command.
+Every command of the tool is a Tcl command of the same name. Each parameter is an option, `-name value`; a parameter of type bool also takes a bare `-name` for true, and a list is a Tcl list. A list of objects is a Tcl list of Tcl dicts, one per object, with a field and its value in pairs:
+
+```tcl
+floorplan.supply_nets -label supply -nets {
+    {name VPWR use power pins {VPWR VPB}}
+    {name VGND use ground pins {VGND VNB}}
+}
+```
+
+The parameters and their types are the ones on the reference page of the command. A command that writes a file makes the folders above it, so `-out out/reports/top.def` needs no `out/reports` folder.
 
 This script loads the library, reads a small design with a clock, makes a floorplan and places it. Then it repairs setup in at most three rounds, builds the clock tree, routes the design and saves a checkpoint:
 
 ```tcl title="out/flow.tcl"
+# The clock buffers that clock tree synthesis may use.
+knob set cts.cells {sky130_fd_sc_hd__clkbuf_4 sky130_fd_sc_hd__clkbuf_8}
+
 # Load the library and the design.
 lib.load -corner tt -sclib out/hd.sclib -label load
 io.read_verilog -files crates/sc-app/help/data/clock_tree.v -label netlist
@@ -54,11 +66,10 @@ route.global -min_layer met1 -max_layer met5 -tile_um 5 -label route
 checkpoint.save routed
 ```
 
-Run it with `siliconcraft run`, as a TOML flow. Knobs come from `--set`, as for a flow; here the clock buffers that clock tree synthesis may use:
+Run it with `siliconcraft run`, as a TOML flow:
 
 ```sh
-siliconcraft run out/flow.tcl --run-dir out/tclrun \
-  --set 'cts.cells=["sky130_fd_sc_hd__clkbuf_4","sky130_fd_sc_hd__clkbuf_8"]'
+siliconcraft run out/flow.tcl --run-dir out/tclrun
 ```
 
 The examples on this page are not run when the docs are built.
@@ -66,12 +77,40 @@ The examples on this page are not run when the docs are built.
 The script is a run like a flow, with one run directory that holds the record of every step and `config.lock`. Its `script.json` holds the script with its digest, the files it sourced and the version of the Tcl interpreter. `puts` writes its line to the run log, next to the results of the steps.
 </GuideSection>
 
+## Set knobs
+
+<GuideSection id="set-knobs" written>
+A knob changes how a command works, such as the target density of global placement. Set a knob for every command after it with `knob set`, and for one command with `-knobs`:
+
+```tcl
+knob set place.global.target_density 0.6
+place.global -init center -label global
+place.global -init current -label again -knobs {place.routability.enabled true}
+```
+
+Both calls run at the density 0.6; only the second one runs the routability passes. `-knobs` takes knob names and values in pairs. A list knob takes a Tcl list and a map knob a Tcl dict, as in `knob set diag.policy {TIM0303 allow}`. `siliconcraft help knob <name>` lists what a knob takes and which commands read it.
+
+A `--set` on the command line wins over the script, so a run can try another value without a change of the script. `run.threads`, the number of threads, applies to the whole run and is only taken from `--set`. The knobs of each command are part of its record: `config.lock` lists them for every step, and a change of a knob changes the hash of every step that reads it.
+</GuideSection>
+
+## Find files
+
+<GuideSection id="find-files" written>
+`glob` gives the files whose names match a pattern, sorted, so a script does not list them one by one:
+
+```tcl
+set cell_lefs [glob -types f sky130hd/cells/*.lef]
+```
+
+A pattern takes `*` (any run of characters) and `?` (one character), and a relative pattern is relative to the folder you run `siliconcraft` in, as the file options of commands are. `-directory` names the folder the patterns are relative to, `-types f` keeps files and `-types d` folders, and `-nocomplain` gives an empty list when nothing matches; without it, no match is an error. A script reads only files under its own folder and the library folders, and the run records each pattern with the files it found in `script.json`.
+</GuideSection>
+
 ## Read the results of a command
 
 <GuideSection id="read-the-results-of-a-command" written>
 A command returns its output, the same data that `--print-output` prints. A map is a Tcl dict in the order of the output fields, a list is a Tcl list, and a number is its exact text: a float reads back to the same value. Read a field with `dict get`, as `setup_wns` above does with `timing.summary`.
 
-`knob name` gives the value of a knob in this run, so a script can pass it on to a command or print it.
+`knob name` gives the value of a knob for the next command, so a script can pass it on to a command or print it.
 </GuideSection>
 
 ## Handle a failed command

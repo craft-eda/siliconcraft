@@ -5064,6 +5064,42 @@ issues = []
 note = "A run writes `config.lock` with the knob values and their sources and the hash of each step."
 
 [[capability]]
+guide = "working/tcl-flow-scripts#set-knobs"
+name = "Knobs in Tcl scripts"
+need = "Set knobs from a script, for the calls after it and for one call"
+reference = "none"
+status = "done"
+issues = [1809]
+note = "`knob set` sets a knob for the calls after it and `-knobs` for one call, as the knob tables of a TOML flow; the knobs of each call are in its step hash and in `config.lock`, and a knob of the whole run is taken from `--set` only."
+
+[[capability]]
+guide = "working/tcl-flow-scripts#find-files"
+name = "File patterns in Tcl scripts"
+need = "List the files that match a pattern"
+reference = "Tcl glob"
+status = "done"
+issues = [1809]
+note = "`glob` lists files and folders under the folder of the script and the library folders, sorted and bounded, with `-nocomplain`, `-directory` and `-types`; the run records each pattern with its result."
+
+[[capability]]
+guide = "working/tcl-flow-scripts#write-a-flow-script"
+name = "Lists of objects as Tcl dicts"
+need = "Give a parameter that takes a list of objects in Tcl form"
+reference = "none"
+status = "done"
+issues = [1809]
+note = "A parameter that takes objects takes Tcl dicts, converted by its schema, besides JSON text; an error names the parameter, the item and the field."
+
+[[capability]]
+guide = "working/tcl-flow-scripts#write-a-flow-script"
+name = "Output folders made by the step"
+need = "Write a file into a folder that does not exist yet"
+reference = "none"
+status = "done"
+issues = [1809]
+note = "Before a command runs, its step makes the folders above every output file it names."
+
+[[capability]]
 guide = "working/tcl-flow-scripts#read-the-results-of-a-command"
 name = "Command results in Tcl"
 need = "Read the output of a command in a script"

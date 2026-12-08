@@ -35,6 +35,8 @@ Input files are digested by content. A `.sclib` file enters the key as its body 
 
 A file that an enabled step on the input chain of the reader declares as an output is not read. It enters the key as `step:<producer path>:<producer hash>`, because the hash of the producer already covers it. The chain is the same whether or not the producer is selected, so a resumed run and the continuous run agree. If an enabled step on another branch declares the same output path, the flow is an error (`APP0303`): the file could hold either result.
 
+Before a command runs, its step creates the missing folders above every output file its params name (`session.rs`, `make_output_folders`), so no writer fails on a missing folder and no writer makes one itself. This is the one place: a flow step, a hook, an interactive line and a script call all run their command through it. A folder that cannot be made (a file has its name) fails the step with `APP0506` before the command runs. A folder is no result: it is in no hash.
+
 A file that a step reads, as a plain input or as a file made by an earlier step, must not be written by the same step (at or after the reader) or by a later step on its chain (`APP0305`): the next run would read other content and get another hash.
 
 Inside one step the commands run in this order: pre hooks, the step command, post hooks. A file that an earlier command of the step writes and a later one reads is not read; it enters the key as `self:<writer>`, where the writer is `step`, `pre<i>` or `post<i>`.
