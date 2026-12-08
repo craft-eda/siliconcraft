@@ -133,6 +133,8 @@ pub(crate) const SERVABLE_WRITES: Code = Code::error("APP0035");
 pub(crate) const PARAM_LABEL: Code = Code::error("APP0036");
 /// A command has the name of a function of the flow script core.
 pub(crate) const COMMAND_SCRIPT_RESERVED: Code = Code::error("APP0037");
+/// A command declares a parameter named `knobs`, the option of every script call.
+pub(crate) const PARAM_KNOBS: Code = Code::error("APP0060");
 
 /// A pass reads a knob outside the namespaces of its command.
 pub(crate) const PASS_KNOB: Code = Code::error("APP0038");
@@ -399,6 +401,20 @@ pub const SCRIPT_TCL_NESTING: Code = Code::error("APP1323");
 pub const SCRIPT_TCL_SIZE: Code = Code::error("APP1324");
 /// A Tcl flow script names a procedure like a command flow scripts provide.
 pub const SCRIPT_TCL_RESERVED: Code = Code::error("APP1325");
+/// A script sets a knob that is not registered.
+pub const SCRIPT_KNOB_SET_UNKNOWN: Code = Code::error("APP1326");
+/// A script sets a knob that applies to the whole run.
+pub const SCRIPT_KNOB_RUN_LEVEL: Code = Code::error("APP1327");
+/// The knobs of a Tcl script call are not pairs of names and values.
+pub const SCRIPT_TCL_KNOBS: Code = Code::error("APP1328");
+/// A Tcl flow script calls `glob` on a folder outside the script folder and the library folders.
+pub const SCRIPT_GLOB_OUTSIDE: Code = Code::error("APP1329");
+/// A Tcl flow script calls `glob` with an option that flow scripts do not support.
+pub const SCRIPT_GLOB_OPTION: Code = Code::error("APP1330");
+/// A `glob` of a Tcl flow script matches more paths than its bound.
+pub const SCRIPT_GLOB_LIMIT: Code = Code::error("APP1331");
+/// A `glob` of a Tcl flow script matches nothing.
+pub const SCRIPT_GLOB_NONE: Code = Code::error("APP1332");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -411,6 +427,8 @@ pub(crate) const CHECKPOINT_OUTSIDE_RUN: Code = Code::error("APP0504");
 
 /// The run directory or its `checkpoints` folder cannot be resolved before a save.
 pub(crate) const CHECKPOINT_UNRESOLVED: Code = Code::error("APP0505");
+/// The folder of an output file of a step cannot be created.
+pub(crate) const OUTPUT_FOLDER: Code = Code::error("APP0506");
 
 /// A step input has no stored checkpoint.
 pub(crate) const STORE_MISSING: Code = Code::error("APP0601");
@@ -596,6 +614,11 @@ pub const CODES: &[CodeInfo] = &[
         code: CHECKPOINT_UNRESOLVED,
         summary: "checkpoint folder cannot be resolved",
         explanation: "Before a checkpoint is written, the run resolves the real paths of the run directory and of its `checkpoints` folder. One of them could not be resolved, for example because it was removed during the run. The checkpoint is not written. Use a run directory that stays in place. Severity: error.",
+    },
+    CodeInfo {
+        code: OUTPUT_FOLDER,
+        summary: "the folder of an output file cannot be created",
+        explanation: "Before a command runs, the step creates the folder of every output file its parameters name, with the folders above it. The operating system refused to create one, for example because a file has the name of a folder on the path or the folder is not writable. The message names the output file and the cause. The command does not run. Severity: error.",
     },
     CodeInfo {
         code: STORE_MISSING,
@@ -1313,6 +1336,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A command declares a parameter `label`. Flow scripts add `label` to every command of the call table: it sets the last part of the step path of a call. A command parameter of that name could not be told apart from it. Rename the parameter. Severity: error.",
     },
     CodeInfo {
+        code: PARAM_KNOBS,
+        summary: "command parameter is named `knobs`",
+        explanation: "A command declares a parameter `knobs`. Every call of a Tcl flow script takes the option `-knobs`, the knobs of that call alone, so a command parameter of that name could not be told apart from it. Rename the parameter. Severity: error.",
+    },
+    CodeInfo {
         code: SCRIPT_FLOW_OPTION,
         summary: "a run option of TOML flows is given with a flow script",
         explanation: "`--from`, `--to`, `--input-run` and `-i` select or resume the steps of a TOML flow. A flow script is one run with no step list to select from: `checkpoint.save` and `checkpoint.load` in the script are its only resume. Leave the option out. Severity: error.",
@@ -1355,7 +1383,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SCRIPT_KNOB_UNKNOWN,
         summary: "a script reads a knob that is not registered",
-        explanation: "A flow script read a knob with `knob` that the registry does not have. `siliconcraft help knob` lists the knobs. Severity: error.",
+        explanation: "A flow script read a knob with `knob NAME` that the registry does not have. `siliconcraft help knob` lists the knobs. Severity: error.",
     },
     CodeInfo {
         code: SCRIPT_SOURCE_OUTSIDE,
@@ -1505,7 +1533,42 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SCRIPT_TCL_RESERVED,
         summary: "a Tcl procedure takes the name of a command of flow scripts",
-        explanation: "A Tcl flow script defines (`proc`) or renames (`rename`) a procedure to the name of a command that flow scripts provide: a registry command, a function of the core (`checkpoint.save`, `checkpoint.load`, `knob`, `source`, `print`) or a Tcl command the front end implements (`puts`, `parray`, `while`, `for`, `info`, `proc`, `rename`). The procedure would never run, so it is refused. The message names the command. Severity: error.",
+        explanation: "A Tcl flow script defines (`proc`) or renames (`rename`) a procedure to the name of a command that flow scripts provide: a registry command, a function of the core (`checkpoint.save`, `checkpoint.load`, `knob`, `source`, `print`) or a Tcl command the front end implements (`puts`, `parray`, `glob`, `while`, `for`, `info`, `proc`, `rename`). The procedure would never run, so it is refused. The message names the command. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_KNOB_SET_UNKNOWN,
+        summary: "a script sets a knob that is not registered",
+        explanation: "A flow script set a knob with `knob set` that the registry does not have. `siliconcraft help knob` lists the knobs. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_KNOB_RUN_LEVEL,
+        summary: "a script sets a knob of the whole run",
+        explanation: "A flow script set a knob with `knob set` that applies to the whole run, such as `run.threads`: the run builds its thread pool once, before the script starts. Give the knob with `--set` on the command line. The message names the knob. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_TCL_KNOBS,
+        summary: "the knobs of a Tcl call are not name and value pairs",
+        explanation: "The option `-knobs` of a call in a Tcl flow script takes a dict: knob names and values in pairs, such as `-knobs {place.global.target_density 0.6}`. The value given is not a list of an even length, or the option has no value. The message names the command. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_GLOB_OUTSIDE,
+        summary: "a glob of a Tcl flow script reads outside its folders",
+        explanation: "`glob` in a Tcl flow script lists files only under the folder of the script and the library folders named on the command line, as `source` reads them. A folder of the pattern, after links are resolved, is outside them. The message names the folder. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_GLOB_OPTION,
+        summary: "a glob option that flow scripts do not support",
+        explanation: "`glob` in a Tcl flow script takes the options `-directory`, `-nocomplain`, `-types` with `f` or `d`, and `--`. The message names the option it does not take. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_GLOB_LIMIT,
+        summary: "a glob of a Tcl flow script matches too many paths",
+        explanation: "A `glob` in a Tcl flow script matched, or read, more paths than its bound, which the message names. The bound keeps the time and memory of a pattern small. Use a narrower pattern. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_GLOB_NONE,
+        summary: "a glob of a Tcl flow script matches nothing",
+        explanation: "A `glob` in a Tcl flow script matched no file or folder, as Tcl's `glob` fails then. The message names the patterns. Give `-nocomplain` to get an empty list instead. Severity: error.",
     },
     CodeInfo {
         code: SCRIPT_PRINT,

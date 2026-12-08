@@ -27,7 +27,7 @@ use sc_app::session::CancelHandle;
 use sc_app::sink::Sink;
 use sc_app::stream::StreamListener;
 
-pub use convert::{from_tcl, to_tcl};
+pub use convert::{from_tcl, knob_from_tcl, to_tcl};
 pub use coverage::{CONSTRUCTS, OURS, refused, row};
 pub use sc_tclcore::{
     DEFAULT_MAX_DEPTH, INVENTORY, MOLT_REV, MOLT_VERSION, OutOfRange, STACK_BYTES, VERSIONS,

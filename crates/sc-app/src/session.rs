@@ -446,6 +446,39 @@ pub fn guard_command(
     sc_power_intent::guard(design, meta.id)
 }
 
+/// Creates the missing parent folders of every output file that `params` name by the declared
+/// outputs of `meta`, so no writer fails on a missing folder. This is the one place: every
+/// command of a flow step, a hook, an interactive line or a script call runs through
+/// `run_command`.
+///
+/// # Errors
+/// `APP0506` for a folder that cannot be created, before the command runs.
+fn make_output_folders(
+    meta: &sc_api::command::CommandMeta,
+    params: &Value,
+) -> Result<(), Diagnostic> {
+    for spec in meta.outputs {
+        let Some((paths, _)) = crate::param_path::values(params.as_object(), spec) else {
+            continue;
+        };
+        for p in paths {
+            let Some(folder) = Path::new(p).parent().filter(|f| !f.as_os_str().is_empty()) else {
+                continue;
+            };
+            if folder.is_dir() {
+                continue;
+            }
+            std::fs::create_dir_all(folder).map_err(|e| {
+                Diagnostic::new(
+                    codes::OUTPUT_FOLDER,
+                    format!("cannot create the folder of the output file `{p}`: {e}"),
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
 fn run_command(
     reg: &Registry,
     ctx: &mut Ctx,
@@ -462,6 +495,7 @@ fn run_command(
     // `synthesize` keeps the power intent for the stages of its window, as the stage metas say.
     let meta = reg.meta_for(id, &params).unwrap_or_else(|| cmd.meta());
     guard_command(&meta, &before)?;
+    make_output_folders(&meta, &params)?;
     let out = guard(|| cmd.run_json(ctx, params))?;
     // A command whose edits the clock tree record cannot follow, or that moves its sinks,
     // drops the trees; the note of the record names why (`CTR0101` to `CTR0103`).

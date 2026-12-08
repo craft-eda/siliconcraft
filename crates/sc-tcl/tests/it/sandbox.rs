@@ -248,7 +248,7 @@ fn info_commands_lists_what_a_script_can_run() {
         "r",
         "\
 proc mine {} {}
-foreach p {time assert_eq open set puts checkpoint.save knob t.grow mine} {
+foreach p {time assert_eq open set puts glob checkpoint.save knob t.grow mine} {
     print \"$p <[info commands $p]>\"
 }
 print [llength [info commands t.*]]
@@ -263,11 +263,12 @@ print [llength [info commands t.*]]
             "open <>",
             "set <set>",
             "puts <puts>",
+            "glob <glob>",
             "checkpoint.save <checkpoint.save>",
             "knob <knob>",
             "t.grow <t.grow>",
             "mine <mine>",
-            "11",
+            "12",
         ]
     );
 }

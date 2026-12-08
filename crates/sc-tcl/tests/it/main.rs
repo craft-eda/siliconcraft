@@ -20,6 +20,8 @@ mod common;
 mod coverage;
 mod errors;
 mod flows;
+mod glob;
+mod knobs;
 mod order;
 mod sandbox;
 mod values;
@@ -193,6 +195,54 @@ impl Command<Ctx> for Echo {
     }
 }
 
+/// The use of a net of `t.nets`.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Use {
+    /// Power.
+    Power,
+    /// Ground.
+    Ground,
+}
+
+/// One net of `t.nets`.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NetItem {
+    /// The name.
+    name: String,
+    /// The use.
+    #[serde(rename = "use")]
+    use_: Use,
+    /// Pin patterns.
+    pins: Vec<String>,
+    /// A weight.
+    weight: Option<f64>,
+}
+
+/// The parameters of `t.nets`.
+#[derive(Deserialize, JsonSchema)]
+pub struct NetsParams {
+    /// The nets.
+    nets: Vec<NetItem>,
+}
+
+/// Gives its list of objects back.
+struct Nets;
+
+impl Command<Ctx> for Nets {
+    type Params = NetsParams;
+    type Output = Vec<NetItem>;
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.nets").with_plain_strings(&["nets[].name", "nets[].pins"])
+    }
+
+    fn run(&self, _: &mut Ctx, p: NetsParams) -> Result<Vec<NetItem>, Diagnostic> {
+        Ok(p.nets)
+    }
+}
+
 /// Requests the cancel of the run.
 struct CancelNow(CancelHandle);
 
@@ -210,11 +260,12 @@ impl Command<Ctx> for CancelNow {
     }
 }
 
-/// The test registry with `t.echo` and `t.cancel` (which cancels `cancel`).
+/// The test registry with `t.echo`, `t.nets` and `t.cancel` (which cancels `cancel`).
 pub fn registry(cancel: &CancelHandle) -> Arc<Registry> {
     let cancel = cancel.clone();
     common::registry_with(move |r| {
         r.add(Box::new(Echo));
+        r.add(Box::new(Nets));
         r.add(Box::new(CancelNow(cancel)));
     })
 }

@@ -13,6 +13,7 @@
 //! `checkpoint.load` are the only resume. A failed call puts the design back as it was before
 //! the call, so the front end can catch the error and go on.
 
+mod glob;
 mod naming;
 mod store;
 mod table;
@@ -23,10 +24,11 @@ use std::sync::Arc;
 
 use sc_api::diag::{Diagnostic, Location};
 use sc_api::event::{Event, EventBody, StepStatus};
-use sc_api::knob::KnobValues;
+use sc_api::knob::{KnobType, KnobValue, KnobValues};
 use serde::Serialize;
 
-pub use table::{CallTable, Entry, LABEL, Param, ParamType};
+pub use glob::{GlobRequest, GlobTypes, MAX_PATHS as GLOB_MAX_PATHS, MAX_READ as GLOB_MAX_READ};
+pub use table::{CallTable, Entry, Field, LABEL, Param, ParamType};
 pub use value::Value;
 
 use crate::codes;
@@ -129,6 +131,10 @@ impl Position {
     }
 }
 
+/// The option of every call that sets knobs for that call alone: the step knobs of a TOML
+/// flow. The registry refuses a command that declares a parameter of this name (`APP0060`).
+pub const KNOBS: &str = "knobs";
+
 /// One command call of a script.
 #[derive(Debug, Clone)]
 pub struct Call<'a> {
@@ -136,6 +142,9 @@ pub struct Call<'a> {
     pub command: &'a str,
     /// The arguments by parameter name, in the order of the script; `label` among them.
     pub args: Vec<(String, Value)>,
+    /// The knobs of this call alone, by name, in the order of the script: the step knobs of a
+    /// TOML flow, over the knobs the script set with `knob set`.
+    pub knobs: Vec<(String, Value)>,
     /// The user procedures the call is in, outermost first. Each name is one step path
     /// segment.
     pub procs: &'a [String],
@@ -215,6 +224,10 @@ pub struct ScriptReport {
     pub report: RunReport,
     /// The error that ended the script, if one did.
     pub error: Option<ScriptError>,
+    /// The step path and the output of the last command call, if that call ran to the end.
+    /// `None` when the last call was refused or failed, also when the script caught the error:
+    /// never the output of an earlier call.
+    pub last_output: Option<(String, serde_json::Value)>,
 }
 
 /// Everything one script run needs.
@@ -257,6 +270,15 @@ struct FileRecord {
     digest: String,
 }
 
+/// One `glob` call of `script.json`: its patterns as given and the paths it returned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct GlobRecord {
+    patterns: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    directory: Option<String>,
+    paths: Vec<String>,
+}
+
 /// The `script.json` file of a run.
 #[derive(Debug, Clone, Serialize)]
 struct ScriptRecord {
@@ -264,6 +286,7 @@ struct ScriptRecord {
     front_end: FrontEndInfo,
     script: FileRecord,
     sourced: Vec<FileRecord>,
+    globs: Vec<GlobRecord>,
 }
 
 /// The calls of a run for `config.lock`: the steps with their hashes and input digests.
@@ -284,6 +307,8 @@ pub struct ScriptRun {
     limits: ScriptLimits,
     calls: u64,
     knobs: KnobValues,
+    /// The knobs the script set with `knob set`, for the calls after it.
+    script_knobs: std::collections::BTreeMap<String, KnobValue>,
     text: String,
     script: PathBuf,
     /// The canonical folders a script may source from: its own, then the libraries.
@@ -297,6 +322,8 @@ pub struct ScriptRun {
     /// The error diagnostics of the failed steps, as recorded, so an error that the front
     /// end carried through and raised again is not recorded twice.
     recorded: Vec<Diagnostic>,
+    /// The output of the last command call, if it ran to the end.
+    last_output: Option<(String, serde_json::Value)>,
 }
 
 impl std::fmt::Debug for ScriptRun {
@@ -422,6 +449,7 @@ impl ScriptRun {
             limits: inv.limits,
             calls: 0,
             knobs,
+            script_knobs: std::collections::BTreeMap::new(),
             text,
             record: ScriptRecord {
                 format: 1,
@@ -431,6 +459,7 @@ impl ScriptRun {
                     digest: script_digest,
                 },
                 sourced: Vec::new(),
+                globs: Vec::new(),
             },
             script: inv.script,
             folders,
@@ -446,6 +475,7 @@ impl ScriptRun {
             report: RunReport::started(),
             cancel,
             recorded: Vec::new(),
+            last_output: None,
         };
         Ok((script_run, writer))
     }
@@ -542,6 +572,7 @@ impl ScriptRun {
     pub fn call(&mut self, call: &Call<'_>) -> Result<Value, ScriptError> {
         let at = call.at.as_ref().map(Position::location);
         let at = at.as_ref();
+        self.last_output = None;
         self.count(at)?;
         let fail = |d: Diagnostic| ScriptError::new(d, at);
         let (params, label) = self.table.params(call.command, &call.args).map_err(fail)?;
@@ -556,11 +587,12 @@ impl ScriptRun {
             .namer
             .path(call.procs, call.command, label.as_deref())
             .map_err(fail)?;
+        let knobs = self.step_knobs(call).map_err(fail)?;
         let step = Step {
             path: path.clone(),
             command: call.command.to_owned(),
             params,
-            knobs: toml::Table::new(),
+            knobs,
             pipeline: None,
             enabled: true,
             input: None,
@@ -605,17 +637,69 @@ impl ScriptRun {
         }
         let output = done.output.unwrap_or(serde_json::Value::Null);
         let value = Value::from_json(&output).map_err(|d| fail(d.with_step(Some(name.clone()))));
+        if value.is_ok() {
+            self.last_output = Some((name.clone(), output.clone()));
+        }
         self.report.outputs.push((name, output));
         value
     }
 
-    /// The value of the knob `name` in this run (`--set` and the defaults).
+    /// The knobs of the step of `call`, as a step `knobs` table of a TOML flow: the knobs the
+    /// script set that the command can read (every knob that is not semantic, and the semantic
+    /// ones in its namespaces), then the knobs of the call itself. The preparation of the step
+    /// checks the table as it checks a step table of a flow (`APP0201`, `APP0204`, `APP0205`,
+    /// `APP0206`, `API0004`).
+    fn step_knobs(&self, call: &Call<'_>) -> Result<toml::Table, Diagnostic> {
+        let mut table = toml::Table::new();
+        if !self.script_knobs.is_empty() {
+            // A call has no hooks and no pipeline: its namespaces are those of its command.
+            let ns: Vec<&str> = self
+                .reg
+                .command(call.command)
+                .map(|c| c.meta().knobs.to_vec())
+                .unwrap_or_default();
+            for (name, v) in &self.script_knobs {
+                let semantic = self.reg.knob(name).is_some_and(|d| d.class.is_semantic());
+                if (!semantic || crate::resolve::readable(name, &ns))
+                    && let Some(t) = knob_toml(v)
+                {
+                    table.insert(name.clone(), t);
+                }
+            }
+        }
+        let mut given = std::collections::BTreeSet::new();
+        for (name, v) in &call.knobs {
+            if !given.insert(name.as_str()) {
+                return Err(Diagnostic::new(
+                    crate::codes::KNOB_TWICE,
+                    format!("knob `{name}` is set twice in the knobs of one call"),
+                ));
+            }
+            table.insert(name.clone(), value_toml(v));
+        }
+        Ok(table)
+    }
+
+    /// The type of the knob `name`, for a front end that reads knob values by type.
+    #[must_use]
+    pub fn knob_type(&self, name: &str) -> Option<&KnobType> {
+        self.reg.knob(name).map(|d| &d.ty)
+    }
+
+    /// The value of the knob `name` for the next call: the default, then the value the script
+    /// set with `knob set`, then `--set`, which wins as it wins over the knob tables of a flow.
     ///
     /// # Errors
     /// `APP1310` for a knob that is not registered.
     pub fn knob(&self, name: &str, at: Option<&Position>) -> Result<Value, ScriptError> {
         match (self.reg.knob(name), self.knobs.get(name)) {
-            (Some(_), Some(v)) => Ok(Value::from_knob(v)),
+            (Some(_), Some(v)) => {
+                let v = match self.script_knobs.get(name) {
+                    Some(own) if !self.knobs.is_given(name) => own,
+                    _ => v,
+                };
+                Ok(Value::from_knob(v))
+            }
             _ => Err(ScriptError::new(
                 Diagnostic::new(
                     codes::SCRIPT_KNOB_UNKNOWN,
@@ -624,6 +708,42 @@ impl ScriptRun {
                 at.map(Position::location).as_ref(),
             )),
         }
+    }
+
+    /// `knob set name value`: sets the knob `name` for every later call, as the flow `[knobs]`
+    /// table sets it for every step. A `--set` value of the same knob still wins.
+    ///
+    /// # Errors
+    /// `APP1326` for a knob that is not registered; `APP1327` for a knob of the whole run
+    /// (`run.threads`); `APP0203` for a value that is no knob value; `API0004` for a value
+    /// that does not fit the knob.
+    pub fn set_knob(
+        &mut self,
+        name: &str,
+        value: &Value,
+        at: Option<&Position>,
+    ) -> Result<(), ScriptError> {
+        let at = at.map(Position::location);
+        let fail = |d: Diagnostic| ScriptError::new(d, at.as_ref());
+        let Some(def) = self.reg.knob(name) else {
+            return Err(fail(Diagnostic::new(
+                codes::SCRIPT_KNOB_SET_UNKNOWN,
+                format!("`{name}` is not a knob, so a script cannot set it"),
+            )));
+        };
+        if crate::resolve::RUN_SCOPED.contains(&name) {
+            return Err(fail(Diagnostic::new(
+                codes::SCRIPT_KNOB_RUN_LEVEL,
+                format!(
+                    "knob `{name}` applies to the whole run, so a script cannot set it; give it \
+                     with `--set`"
+                ),
+            )));
+        }
+        let v = sc_cmd_base::knob_value(name, &value_toml(value)).map_err(fail)?;
+        let v = def.check(&v).map_err(fail)?;
+        self.script_knobs.insert(name.to_owned(), v);
+        Ok(())
     }
 
     /// `checkpoint.save name`: writes the design in memory to the checkpoints of the run
@@ -736,6 +856,34 @@ impl ScriptRun {
         Ok((text, real))
     }
 
+    /// `glob`: the files and folders that match the patterns of `req`, read only under the
+    /// folder of the script and the library folders, sorted in byte order, each once. A relative
+    /// pattern is relative to `req.directory`, else to the current folder, as the file paths of
+    /// command parameters are. The run records the patterns and the paths in `script.json`.
+    ///
+    /// # Errors
+    /// `APP1329` for a folder or a path outside the allowed folders (links resolved);
+    /// `APP1330` for a pattern with `[` or `{`; `APP1331` over the bounds; `APP1332` when
+    /// nothing matches and `req.nocomplain` is false; `IO0002` for a folder that cannot be
+    /// read.
+    pub fn glob(
+        &mut self,
+        req: &GlobRequest,
+        at: Option<&Position>,
+    ) -> Result<Vec<String>, ScriptError> {
+        let at = at.map(Position::location);
+        let paths = glob::glob(req, &self.folders).map_err(|d| ScriptError::new(d, at.as_ref()))?;
+        let rec = GlobRecord {
+            patterns: req.patterns.clone(),
+            directory: req.directory.clone(),
+            paths: paths.clone(),
+        };
+        if !self.record.globs.contains(&rec) {
+            self.record.globs.push(rec);
+        }
+        Ok(paths)
+    }
+
     /// Writes a line the script printed to the run log, as the note `APP1316`.
     ///
     /// # Errors
@@ -782,6 +930,7 @@ impl ScriptRun {
         Ok(ScriptReport {
             report: self.report,
             error,
+            last_output: self.last_output,
         })
     }
 
@@ -814,6 +963,42 @@ impl ScriptRun {
         let target = dir.config_lock();
         std::fs::rename(&tmp, &target).map_err(|e| io_error("write", &target, &e))?;
         write_json(&dir.script(), &self.record)
+    }
+}
+
+/// The TOML form of a knob value, as a step `knobs` table holds it; `None` for no value (the
+/// default of an optional knob, which a table cannot hold).
+fn knob_toml(v: &KnobValue) -> Option<toml::Value> {
+    Some(match v {
+        KnobValue::Bool(b) => toml::Value::Boolean(*b),
+        KnobValue::Int(i) => toml::Value::Integer(*i),
+        KnobValue::Float(f) => toml::Value::Float(*f),
+        KnobValue::Str(s) => toml::Value::String(s.clone()),
+        KnobValue::List(l) => {
+            toml::Value::Array(l.iter().cloned().map(toml::Value::String).collect())
+        }
+        KnobValue::Map(m) => toml::Value::Table(
+            m.iter()
+                .map(|(k, x)| (k.clone(), toml::Value::String(x.clone())))
+                .collect(),
+        ),
+        KnobValue::Unset => return None,
+    })
+}
+
+/// The TOML form of a script value given as a knob value. The knob checks of a flow refuse
+/// what is no knob value: null becomes an empty table, which names no knob value.
+fn value_toml(v: &Value) -> toml::Value {
+    match v {
+        Value::Null => toml::Value::Table(toml::Table::new()),
+        Value::Bool(b) => toml::Value::Boolean(*b),
+        Value::Int(i) => toml::Value::Integer(*i),
+        Value::Float(f) => toml::Value::Float(*f),
+        Value::Str(s) => toml::Value::String(s.clone()),
+        Value::List(l) => toml::Value::Array(l.iter().map(value_toml).collect()),
+        Value::Map(m) => {
+            toml::Value::Table(m.iter().map(|(k, x)| (k.clone(), value_toml(x))).collect())
+        }
     }
 }
 

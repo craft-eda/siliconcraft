@@ -3,10 +3,12 @@
 //! A core value becomes Tcl text: a map is a dict in key order, a list a list, a bool `1` or
 //! `0`, null the empty string, an integer its decimal text and a float the shortest text that
 //! reads back to the same bits (always with a `.` or an exponent, so it stays a float). Tcl text
-//! becomes a core value by the type of the parameter it is passed to.
+//! becomes a core value by the type of the parameter it is passed to; a map with named fields
+//! is JSON text or a Tcl dict whose values follow the types of the fields.
 
 use molt_forked::Value as Tcl;
 use molt_forked::dict::dict_new;
+use sc_api::knob::KnobType;
 use sc_app::script::{ParamType, Value};
 use sc_tclcore::{OutOfRange, float_text, int_of as int};
 
@@ -54,11 +56,74 @@ pub fn from_tcl(ty: &ParamType, v: &Tcl) -> Result<Value, OutOfRange> {
             ),
             Err(_) => text(),
         },
-        ParamType::Json => serde_json::from_str::<serde_json::Value>(v.as_str())
-            .ok()
-            .and_then(|j| Value::from_json(&j).ok())
-            .unwrap_or_else(text),
+        ParamType::Object(fields) => match json(v) {
+            Some(j) => j,
+            None => match v.as_dict() {
+                Ok(d) => {
+                    let mut m = Vec::with_capacity(d.len());
+                    for (k, x) in d.iter() {
+                        let key = k.as_str().to_owned();
+                        // A key that is no field stays text, so the call table names it.
+                        let value = match fields.iter().find(|f| f.name == key) {
+                            Some(f) => from_tcl(&f.ty, x)?,
+                            None => Value::Str(x.as_str().to_owned()),
+                        };
+                        m.push((key, value));
+                    }
+                    Value::Map(m)
+                }
+                Err(_) => text(),
+            },
+        },
+        ParamType::Json => json(v).unwrap_or_else(text),
     })
+}
+
+/// The core value of the Tcl text `v` for a knob of type `ty`: a bool, an integer, a number, a
+/// Tcl list for a list knob and a Tcl dict for a map knob. Text that does not read as the type,
+/// and the value of an unknown knob (`None`), stay a string, so the core names the knob and the
+/// type it wants (`API0004`, `APP0201`, `APP1326`).
+#[must_use]
+pub fn knob_from_tcl(ty: Option<&KnobType>, v: &Tcl) -> Value {
+    let text = || Value::Str(v.as_str().to_owned());
+    let strings = |items: &[Tcl]| {
+        items
+            .iter()
+            .map(|x| Value::Str(x.as_str().to_owned()))
+            .collect()
+    };
+    match ty {
+        Some(KnobType::Bool) => v.as_bool().map_or_else(|_| text(), Value::Bool),
+        Some(KnobType::Int { .. }) => match int(v) {
+            Ok(Some(i)) => Value::Int(i),
+            _ => text(),
+        },
+        Some(KnobType::Float { .. }) => match int(v) {
+            Ok(Some(i)) => Value::Int(i),
+            _ => v.as_float().map_or_else(|_| text(), Value::float),
+        },
+        Some(KnobType::List) => v
+            .as_list()
+            .map_or_else(|_| text(), |l| Value::List(strings(&l))),
+        Some(KnobType::Map { .. }) => v.as_dict().map_or_else(
+            |_| text(),
+            |d| {
+                Value::Map(
+                    d.iter()
+                        .map(|(k, x)| (k.as_str().to_owned(), Value::Str(x.as_str().to_owned())))
+                        .collect(),
+                )
+            },
+        ),
+        Some(KnobType::Choice { .. }) | None => text(),
+    }
+}
+
+/// The value of the JSON text `v`, if it is JSON.
+fn json(v: &Tcl) -> Option<Value> {
+    serde_json::from_str::<serde_json::Value>(v.as_str())
+        .ok()
+        .and_then(|j| Value::from_json(&j).ok())
 }
 
 #[cfg(test)]
@@ -137,6 +202,43 @@ mod tests {
         assert_eq!(
             from_tcl(&ParamType::Integer, &Tcl::from("abc")),
             Ok(Value::Str("abc".into()))
+        );
+    }
+
+    #[test]
+    fn a_map_with_fields_takes_a_dict_or_json_text() {
+        use sc_app::script::Field;
+        let field = |name: &str, ty| Field {
+            name: name.into(),
+            ty,
+            nullable: false,
+            required: true,
+        };
+        let ty = ParamType::List(Box::new(ParamType::Object(vec![
+            field("name", ParamType::String),
+            field("n", ParamType::Integer),
+            field("pins", ParamType::List(Box::new(ParamType::String))),
+        ])));
+        let want = Value::List(vec![
+            Value::Map(vec![
+                ("name".into(), Value::Str("VPWR".into())),
+                ("n".into(), Value::Int(2)),
+                (
+                    "pins".into(),
+                    Value::List(vec![Value::Str("A".into()), Value::Str("B".into())]),
+                ),
+            ]),
+            Value::Map(vec![("extra".into(), Value::Str("1".into()))]),
+        ]);
+        let dicts = Tcl::from("{name VPWR n 2 pins {A B}} {extra 1}");
+        assert_eq!(from_tcl(&ty, &dicts).unwrap(), want);
+        let json = Tcl::from(r#"{{"name": "VPWR", "n": 2, "pins": ["A", "B"]}} {{"extra": "1"}}"#);
+        assert_eq!(from_tcl(&ty, &json).unwrap(), want);
+        // Not a dict: text, so the call table names the type.
+        let one = ParamType::Object(vec![field("n", ParamType::Integer)]);
+        assert_eq!(
+            from_tcl(&one, &Tcl::from("a b c")).unwrap(),
+            Value::Str("a b c".into())
         );
     }
 

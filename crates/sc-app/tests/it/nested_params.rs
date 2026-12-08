@@ -255,3 +255,38 @@ fn unclassified_nested_string_is_refused() {
         e.message
     );
 }
+
+/// The step creates the missing parent folders of every declared output file before the command
+/// runs, so a writer never fails on a missing folder; a parent that is a file is `APP0506`.
+#[test]
+fn a_step_creates_the_folders_of_its_output_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (a, b) = (root.join("x/y/a.txt"), root.join("z/b.txt"));
+    let flow = format!(
+        "[[step]]\npath = \"make\"\ncommand = \"t.make\"\n\
+         params = {{ dumps = [{{ path = {:?} }}, {{ path = {:?} }}] }}\n",
+        a.to_str().unwrap(),
+        b.to_str().unwrap()
+    );
+    let report = go(root, "run", &flow, None, None).unwrap();
+    assert!(report.ok, "{report:?}");
+    assert_eq!(std::fs::read(&a).unwrap(), b"made");
+    assert_eq!(std::fs::read(&b).unwrap(), b"made");
+
+    std::fs::write(root.join("file"), b"").unwrap();
+    let c = root.join("file/c.txt");
+    let flow = format!(
+        "[[step]]\npath = \"make\"\ncommand = \"t.make\"\n\
+         params = {{ dumps = [{{ path = {:?} }}] }}\n",
+        c.to_str().unwrap()
+    );
+    let report = go(root, "bad", &flow, None, None).unwrap();
+    assert!(!report.ok);
+    let events = std::fs::read_to_string(root.join("bad/events.jsonl")).unwrap();
+    assert!(
+        events.contains("APP0506") && events.contains("file/c.txt"),
+        "{events}"
+    );
+    assert!(!events.contains("IO0002"), "{events}");
+}

@@ -27,8 +27,54 @@ pub enum ParamType {
     Choice(Vec<String>),
     /// A list of values of one type.
     List(Box<ParamType>),
-    /// Any value, which the command reads as JSON (an object or a union).
+    /// A map with named fields, from an object schema with `properties`.
+    Object(Vec<Field>),
+    /// Any value, which the command reads as JSON (a union or an open map).
     Json,
+}
+
+/// One field of an [`ParamType::Object`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Field {
+    /// The name.
+    pub name: String,
+    /// The type.
+    pub ty: ParamType,
+    /// True if `null` is a value of the field.
+    pub nullable: bool,
+    /// True if a value must give it.
+    pub required: bool,
+}
+
+/// Where and how a value does not fit a type: the items and fields on the way, then what is
+/// wrong there.
+#[derive(Debug, Clone, PartialEq)]
+struct Mismatch {
+    at: Vec<String>,
+    what: String,
+}
+
+impl Mismatch {
+    fn new(what: String) -> Mismatch {
+        Mismatch {
+            at: Vec::new(),
+            what,
+        }
+    }
+
+    /// The mismatch inside `place` (an item or a field).
+    fn inside(mut self, place: String) -> Mismatch {
+        self.at.insert(0, place);
+        self
+    }
+}
+
+/// How `v` is named in a message: a string or a name by its text, else by its kind.
+fn got(v: &Value) -> String {
+    match v {
+        Value::Str(s) => format!("`{s}`"),
+        _ => v.kind().to_owned(),
+    }
 }
 
 impl ParamType {
@@ -42,21 +88,57 @@ impl ParamType {
             ParamType::String => "a string".to_owned(),
             ParamType::Choice(c) => format!("one of {}", c.join(", ")),
             ParamType::List(t) => format!("a list of {}", t.text()),
+            ParamType::Object(fields) => {
+                let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+                format!("a map with the fields {}", names.join(", "))
+            }
             ParamType::Json => "a value".to_owned(),
         }
     }
 
-    /// Whether `v` has this type.
-    fn fits(&self, v: &Value) -> bool {
+    /// Checks that `v` has this type; the mismatch names the item and the field it is in.
+    fn check(&self, v: &Value) -> Result<(), Mismatch> {
+        let wrong = || Mismatch::new(format!("takes {}, not {}", self.text(), got(v)));
         match (self, v) {
             (ParamType::Bool, Value::Bool(_))
             | (ParamType::Integer, Value::Int(_))
             | (ParamType::Number, Value::Int(_) | Value::Float(_))
             | (ParamType::String, Value::Str(_))
-            | (ParamType::Json, _) => true,
-            (ParamType::Choice(c), Value::Str(s)) => c.contains(s),
-            (ParamType::List(t), Value::List(items)) => items.iter().all(|x| t.fits(x)),
-            _ => false,
+            | (ParamType::Json, _) => Ok(()),
+            (ParamType::Choice(c), Value::Str(s)) if c.contains(s) => Ok(()),
+            (ParamType::List(t), Value::List(items)) => {
+                for (i, x) in items.iter().enumerate() {
+                    t.check(x)
+                        .map_err(|m| m.inside(format!("item {}", i + 1)))?;
+                }
+                Ok(())
+            }
+            (ParamType::Object(fields), Value::Map(m)) => {
+                for (k, x) in m {
+                    let Some(f) = fields.iter().find(|f| f.name == *k) else {
+                        let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+                        return Err(Mismatch::new(format!(
+                            "has no field `{k}`; the fields are {}",
+                            names.join(", ")
+                        )));
+                    };
+                    if !(f.nullable && *x == Value::Null) {
+                        f.ty.check(x)
+                            .map_err(|e| e.inside(format!("field `{k}`")))?;
+                    }
+                }
+                if let Some(f) = fields
+                    .iter()
+                    .find(|f| f.required && !m.iter().any(|(k, _)| *k == f.name))
+                {
+                    return Err(Mismatch::new(format!(
+                        "leaves out the required field `{}`",
+                        f.name
+                    )));
+                }
+                Ok(())
+            }
+            _ => Err(wrong()),
         }
     }
 }
@@ -173,8 +255,39 @@ fn type_of(root: &Json, s: &Json) -> ParamType {
         Some("number") => ParamType::Number,
         Some("string") => ParamType::String,
         Some("array") => ParamType::List(Box::new(type_of(root, &s["items"]))),
+        Some("object") => object_of(root, s),
         _ => ParamType::Json,
     }
+}
+
+/// The type of an object schema: its fields when it names them and allows no others, else any
+/// value.
+fn object_of(root: &Json, s: &Json) -> ParamType {
+    let Some(props) = s["properties"].as_object().filter(|p| !p.is_empty()) else {
+        return ParamType::Json;
+    };
+    if s.get("additionalProperties")
+        .is_some_and(|a| a != &Json::Bool(false))
+    {
+        return ParamType::Json;
+    }
+    let required: Vec<&str> = s["required"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Json::as_str).collect())
+        .unwrap_or_default();
+    let fields = props
+        .iter()
+        .map(|(name, prop)| {
+            let (_, nullable) = non_null(root, prop);
+            Field {
+                name: name.clone(),
+                ty: type_of(root, prop),
+                nullable,
+                required: required.contains(&name.as_str()) && !nullable,
+            }
+        })
+        .collect();
+    ParamType::Object(fields)
 }
 
 fn params_of(schema: &Json) -> Vec<Param> {
@@ -289,19 +402,17 @@ impl CallTable {
                     format!("the call of `{command}` passes `{name}` twice"),
                 ));
             }
-            let wrong = || {
-                call_error(
-                    codes::SCRIPT_PARAM_TYPE,
-                    format!(
-                        "parameter `{name}` of `{command}` takes {}, not {}",
-                        param.ty.text(),
-                        value.kind()
-                    ),
-                )
-            };
             let null_ok = param.nullable && *value == Value::Null;
-            if !null_ok && !param.ty.fits(value) {
-                return Err(wrong());
+            if !null_ok && let Err(m) = param.ty.check(value) {
+                let at = if m.at.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {},", m.at.join(", "))
+                };
+                return Err(call_error(
+                    codes::SCRIPT_PARAM_TYPE,
+                    format!("parameter `{name}` of `{command}`{at} {}", m.what),
+                ));
             }
             if name == LABEL {
                 if let Value::Str(s) = value {

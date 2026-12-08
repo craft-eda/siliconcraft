@@ -5,7 +5,7 @@
 //! - No host service is reachable from a script: no files (`open`, `file`, `glob`, `source`),
 //!   no processes (`exec`, `exit`), no clock (`clock`, `time`), no event loop, no loading of
 //!   packages and no output channel (`puts`, `parray`). Every such command is refused by name
-//!   ([`TCL_COMMANDS`], [`HOST_OUTPUT`]) before it runs; a test checks that every command of
+//!   ([`TCL_COMMANDS`], [`HOST_OUTPUT`], [`HOST_FILES`]) before it runs; a test checks that every command of
 //!   the interpreter is classified, so a new one cannot slip through.
 //! - `env` starts empty: the process environment is never imported.
 //! - Nesting is bounded: the nesting of commands by [`Limits::max_depth`]
@@ -27,7 +27,9 @@ mod limits;
 mod sandbox;
 
 pub use convert::{OutOfRange, float_text, int_of};
-pub use coverage::{HOST_OUTPUT, INVENTORY, LOOPS, TCL_COMMANDS, VERSIONS, is_host_service, row};
+pub use coverage::{
+    HOST_FILES, HOST_OUTPUT, INVENTORY, LOOPS, TCL_COMMANDS, VERSIONS, is_host_service, row,
+};
 pub use limits::{
     DEFAULT_MAX_DEPTH, LEVELS_PER_COMMAND, Limits, STACK_BYTES, TclLimitError, run_on_stack,
 };

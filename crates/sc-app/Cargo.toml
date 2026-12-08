@@ -86,6 +86,7 @@ sc-synth = { path = "../sc-synth" }
 sc-wave = { path = "../sc-wave" }
 sc-pins = { path = "../sc-pins" }
 sc-steiner = { path = "../sc-steiner" }
+sc-text = { path = "../sc-text" }
 sc-timing = { path = "../sc-timing" }
 sc-word = { path = "../sc-word" }
 sc-worker = { path = "../sc-worker" }

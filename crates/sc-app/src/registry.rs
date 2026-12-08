@@ -30,12 +30,19 @@ pub const RESERVED_OPTIONS: [&str; 8] = [
     "run-dir", "hermetic", "set", "sarif", "color", "trace", "help", "version",
 ];
 
-/// Checks the name of a parameter of command `id`: not `label`, which flow scripts give every
-/// call (`APP0036`), and not a global option of the CLI (`APP0016`).
+/// Checks the name of a parameter of command `id`: not `label` (`APP0036`) or `knobs`
+/// (`APP0060`), which flow scripts give every call, and not a global option of the CLI
+/// (`APP0016`).
 fn check_param_name(id: &str, name: &str) -> Option<Diagnostic> {
     if name == crate::script::LABEL {
         return Some(err(
             codes::PARAM_LABEL,
+            format!("command `{id}` has a parameter `{name}`, which flow scripts give every call"),
+        ));
+    }
+    if name == crate::script::KNOBS {
+        return Some(err(
+            codes::PARAM_KNOBS,
             format!("command `{id}` has a parameter `{name}`, which flow scripts give every call"),
         ));
     }

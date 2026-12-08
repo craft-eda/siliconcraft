@@ -69,13 +69,26 @@ impl Script<'_> {
     }
 
     fn call(&mut self, command: &str, args: &[(&str, Value)]) -> Result<Value, ScriptError> {
+        self.call_with(command, args, &[])
+    }
+
+    /// A call with knobs of its own.
+    fn call_with(
+        &mut self,
+        command: &str,
+        args: &[(&str, Value)],
+        knobs: &[(&str, Value)],
+    ) -> Result<Value, ScriptError> {
         let at = self.at();
+        let pairs = |l: &[(&str, Value)]| {
+            l.iter()
+                .map(|(n, v)| ((*n).to_owned(), v.clone()))
+                .collect()
+        };
         self.run.call(&Call {
             command,
-            args: args
-                .iter()
-                .map(|(n, v)| ((*n).to_owned(), v.clone()))
-                .collect(),
+            args: pairs(args),
+            knobs: pairs(knobs),
             procs: &self.procs,
             at: Some(at),
         })
@@ -226,6 +239,180 @@ fn a_command_with_a_label_parameter_is_app0036() {
         "{}",
         e.message
     );
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct KnobsParams {
+    /// Knobs of its own (a bool, so no string needs a class).
+    knobs: bool,
+}
+
+/// A command that declares a parameter `knobs`.
+struct Knobbed;
+
+impl Command<Ctx> for Knobbed {
+    type Params = KnobsParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "t.knobbed",
+            "A test command.",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_stub_help()
+    }
+
+    fn run(&self, _: &mut Ctx, p: KnobsParams) -> Result<(), Diagnostic> {
+        let _ = p.knobs;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_command_with_a_knobs_parameter_is_app0060() {
+    let mut r = Registry::new();
+    r.add(Box::new(Knobbed));
+    let e = r.finish().err().unwrap();
+    assert_eq!(e.code().as_str(), "APP0060");
+    assert!(
+        e.message.contains("`t.knobbed`") && e.message.contains("`knobs`"),
+        "{}",
+        e.message
+    );
+}
+
+/// A flow with a knob in its `[knobs]` table and knobs of its own steps.
+const KNOB_FLOW: &str = r#"
+[knobs]
+chn.depth = 5
+
+[[step]]
+path = "grow"
+command = "t.grow"
+params = { n = 300 }
+
+[[step]]
+path = "level"
+command = "t.level"
+knobs = { tst.level = 7 }
+
+[[step]]
+path = "more"
+command = "t.grow"
+params = { n = 10 }
+knobs = { chn.depth = 9 }
+"#;
+
+/// The script of `KNOB_FLOW`: `knob set` for the calls after it, knobs of one call.
+fn same_knobs_as_flow(s: &mut Script<'_>) -> Result<(), ScriptError> {
+    s.run.set_knob("chn.depth", &Value::Int(5), None)?;
+    assert_eq!(s.run.knob("chn.depth", None)?, Value::Int(5));
+    s.call("t.grow", &[int("n", 300), label("grow")])?;
+    s.call_with(
+        "t.level",
+        &[label("level")],
+        &[("tst.level", Value::Int(7))],
+    )?;
+    // The knob of one call is not set for the next.
+    assert_eq!(s.run.knob("tst.level", None)?, Value::Int(1));
+    s.call_with(
+        "t.grow",
+        &[int("n", 10), label("more")],
+        &[("chn.depth", Value::Int(9))],
+    )?;
+    Ok(())
+}
+
+#[test]
+fn script_knobs_give_the_hashes_of_the_same_toml_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = registry();
+    let flow = execute(
+        reg.clone(),
+        Invocation {
+            flow: Flow::parse(KNOB_FLOW, "flow.toml", &reg).unwrap(),
+            opts: opts(),
+            run_dir: Some(dir.path().join("toml")),
+            input_run: None,
+            sarif: None,
+            notes: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert!(flow.ok);
+    let r = run_script(reg.clone(), dir.path(), Some("script"), same_knobs_as_flow);
+    assert_eq!(r.error, None);
+    assert_eq!(r.report, flow);
+    let lock = lock_steps(&dir.path().join("toml"));
+    assert_eq!(lock, lock_steps(&dir.path().join("script")));
+    assert_eq!(lock["grow"]["knobs"]["chn.depth"], 5, "{lock}");
+    assert_eq!(lock["level"]["knobs"]["tst.level"], 7, "{lock}");
+    assert_eq!(lock["more"]["knobs"]["chn.depth"], 9, "{lock}");
+    // Without the knobs the hashes differ.
+    let plain = run_script(reg, dir.path(), Some("plain"), |s| {
+        s.call("t.grow", &[int("n", 300), label("grow")])?;
+        Ok(())
+    });
+    assert_eq!(plain.error, None);
+    assert_ne!(
+        lock_steps(&dir.path().join("plain"))["grow"]["hash"],
+        lock["grow"]["hash"]
+    );
+}
+
+#[test]
+fn a_bad_knob_of_a_script_gives_its_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = run_script(registry(), dir.path(), Some("r"), |s| {
+        let code = |r: Result<_, ScriptError>| r.unwrap_err().code().to_owned();
+        let e = s.run.set_knob("no.such", &Value::Int(1), None).unwrap_err();
+        assert_eq!(e.code(), "APP1326");
+        assert!(e.diagnostic().message.contains("`no.such`"));
+        let e = s
+            .run
+            .set_knob("run.threads", &Value::Int(2), None)
+            .unwrap_err();
+        assert_eq!(e.code(), "APP1327");
+        assert!(e.diagnostic().message.contains("`run.threads`"));
+        assert_eq!(
+            code(s.run.set_knob("chn.depth", &Value::Int(500), None)),
+            "API0004"
+        );
+        assert_eq!(
+            code(
+                s.run
+                    .set_knob("chn.depth", &Value::List(vec![Value::Int(1)]), None)
+            ),
+            "APP0203"
+        );
+        // The knobs of a call are a step table of a flow, with its codes.
+        let grow = [int("n", 1)];
+        for (knob, value, want) in [
+            ("no.such", Value::Int(1), "APP0201"),
+            ("run.threads", Value::Int(2), "APP0205"),
+            ("tst.level", Value::Int(2), "APP0206"),
+            ("chn.depth", Value::Str("deep".into()), "API0004"),
+        ] {
+            let e = s.call_with("t.grow", &grow, &[(knob, value)]).unwrap_err();
+            assert_eq!(e.code(), want, "{knob}");
+            assert!(e.diagnostic().message.contains(knob), "{knob}");
+        }
+        let e = s
+            .call_with(
+                "t.grow",
+                &grow,
+                &[("chn.depth", Value::Int(2)), ("chn.depth", Value::Int(3))],
+            )
+            .unwrap_err();
+        assert_eq!(e.code(), "APP0204");
+        Ok(())
+    });
+    assert_eq!(r.error, None);
+    assert!(r.report.steps.is_empty());
 }
 
 const FLOW: &str = r#"

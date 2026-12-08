@@ -20,13 +20,13 @@ use molt_forked::{
 };
 use sc_api::diag::Diagnostic;
 use sc_app::codes;
-use sc_app::script::{Call, Entry, ParamType, ScriptError, ScriptRun, Value};
+use sc_app::script::{Call, Entry, GlobRequest, KNOBS, ParamType, ScriptError, ScriptRun, Value};
 
 use sc_tclcore::{
     Limits, OutOfRange, STACK_BYTES, Sandbox, TclLimitError, glob_filter, runnable_names,
 };
 
-use crate::convert::{from_tcl, to_tcl};
+use crate::convert::{from_tcl, knob_from_tcl, to_tcl};
 use crate::coverage::refused;
 use crate::{StackUse, TclLimits};
 
@@ -39,6 +39,7 @@ const KEPT_ERRORS: usize = 32;
 const NAMES: &[&str] = &[
     "checkpoint.load",
     "checkpoint.save",
+    "glob",
     "knob",
     "parray",
     "print",
@@ -51,6 +52,7 @@ const HANDLED: &[&str] = &[
     "checkpoint.load",
     "checkpoint.save",
     "for",
+    "glob",
     "info",
     "knob",
     "parray",
@@ -319,6 +321,7 @@ fn command(name: &str, interp: &mut I, argv: &[Tcl]) -> MoltResult {
         "source" => return cmd_source(interp, argv),
         "parray" => return cmd_parray(interp, argv),
         "knob" => return cmd_knob(interp, argv),
+        "glob" => return cmd_glob(interp, argv),
         "checkpoint.save" => return cmd_checkpoint_save(interp, argv),
         "checkpoint.load" => return cmd_checkpoint_load(interp, argv),
         "while" => return cmd_while(interp, argv),
@@ -358,13 +361,14 @@ fn command(name: &str, interp: &mut I, argv: &[Tcl]) -> MoltResult {
 fn call(name: &str, interp: &mut I, argv: &[Tcl]) -> MoltResult {
     let cx = interp.context_mut();
     let given = match cx.run.table().get(name) {
-        Some(entry) => arguments(entry, &argv[1..]),
-        None => Ok(Vec::new()),
+        Some(entry) => arguments(&cx.run, entry, &argv[1..]),
+        None => Ok((Vec::new(), Vec::new())),
     };
-    let given = given.map_err(|d| cx.fail_with(d))?;
+    let (given, knobs) = given.map_err(|d| cx.fail_with(d))?;
     let result = cx.run.call(&Call {
         command: name,
         args: given,
+        knobs,
         procs: &cx.procs,
         at: None,
     });
@@ -374,12 +378,50 @@ fn call(name: &str, interp: &mut I, argv: &[Tcl]) -> MoltResult {
     }
 }
 
-/// The arguments of a call of `entry`: `-name value` pairs, a bare `-name` for a bool that is
-/// true. A parameter the command does not have is passed on as given, so the core names it
-/// (`APP1304`).
-fn arguments(entry: &Entry, words: &[Tcl]) -> Result<Vec<(String, Value)>, Diagnostic> {
+/// The knobs of a call: `-knobs {name value ...}`, a dict whose values are read by the type of
+/// each knob (the text of an unknown knob is passed on, so the core names it, `APP0201`).
+fn call_knobs(
+    run: &ScriptRun,
+    command: &str,
+    v: Option<&Tcl>,
+    out: &mut Vec<(String, Value)>,
+) -> Result<(), Diagnostic> {
+    let bad = || {
+        Diagnostic::new(
+            codes::SCRIPT_TCL_KNOBS,
+            format!(
+                "the option `-knobs` of `{command}` takes knob names and values in pairs, such \
+                 as `-knobs {{place.global.target_density 0.6}}`"
+            ),
+        )
+    };
+    let words = v.ok_or_else(bad)?.as_list().map_err(|_| bad())?;
+    if words.len() % 2 != 0 {
+        return Err(bad());
+    }
+    for pair in words.chunks(2) {
+        let name = pair[0].as_str();
+        let value = knob_from_tcl(run.knob_type(name), &pair[1]);
+        out.push((name.to_owned(), value));
+    }
+    Ok(())
+}
+
+/// The arguments and the knobs of a call of `entry`: `-name value` pairs, a bare `-name` for a
+/// bool that is true, and `-knobs {name value ...}`. A parameter the command does not have is
+/// passed on as given, so the core names it (`APP1304`).
+#[allow(
+    clippy::type_complexity,
+    reason = "two lists of name and value pairs, named at the call"
+)]
+fn arguments(
+    run: &ScriptRun,
+    entry: &Entry,
+    words: &[Tcl],
+) -> Result<(Vec<(String, Value)>, Vec<(String, Value)>), Diagnostic> {
     let command = entry.name.as_str();
     let mut out = Vec::new();
+    let mut knobs = Vec::new();
     let mut i = 0;
     while i < words.len() {
         let word = words[i].as_str();
@@ -392,6 +434,11 @@ fn arguments(entry: &Entry, words: &[Tcl]) -> Result<Vec<(String, Value)>, Diagn
                 ),
             ));
         };
+        if name == KNOBS {
+            call_knobs(run, command, words.get(i + 1), &mut knobs)?;
+            i += 2;
+            continue;
+        }
         let param = entry.param(name);
         let next = words.get(i + 1);
         let is_bool = param.is_some_and(|p| p.ty == ParamType::Bool);
@@ -424,7 +471,7 @@ fn arguments(entry: &Entry, words: &[Tcl]) -> Result<Vec<(String, Value)>, Diagn
         };
         out.push((name.to_owned(), value));
     }
-    Ok(out)
+    Ok((out, knobs))
 }
 
 /// `puts ?-nonewline? ?channelId? string`: a line of the run log.
@@ -487,14 +534,93 @@ fn cmd_print(interp: &mut I, argv: &[Tcl]) -> MoltResult {
     Ok(Tcl::empty())
 }
 
-/// `knob name`: the value of a knob in this run.
+/// `knob name`: the value of a knob for the next call. `knob set name value`: sets the knob
+/// for every later call.
 fn cmd_knob(interp: &mut I, argv: &[Tcl]) -> MoltResult {
-    check_args(1, argv, 2, 2, "name")?;
+    if argv.len() == 4 && argv[1].as_str() == "set" {
+        let cx = interp.context_mut();
+        let name = argv[2].as_str();
+        let value = knob_from_tcl(cx.run.knob_type(name), &argv[3]);
+        cx.run
+            .set_knob(name, &value, None)
+            .map_err(|e| cx.fail(e))?;
+        return Ok(Tcl::empty());
+    }
+    check_args(1, argv, 2, 2, "name | knob set name value")?;
     let cx = interp.context_mut();
     match cx.run.knob(argv[1].as_str(), None) {
         Ok(v) => Ok(to_tcl(&v)),
         Err(e) => Err(cx.fail(e)),
     }
+}
+
+/// `glob ?-nocomplain? ?-directory dir? ?-types {f d}? ?--? pattern ?pattern ...?`: the paths
+/// that match, read by the core under the allowed folders and sorted in byte order. Any other
+/// option is `APP1330`.
+fn cmd_glob(interp: &mut I, argv: &[Tcl]) -> MoltResult {
+    let usage = "?-nocomplain? ?-directory dir? ?-types {f d}? ?--? pattern ?pattern ...?";
+    let mut req = GlobRequest::default();
+    let mut i = 1;
+    let refuse = |interp: &mut I, what: String| {
+        let d = Diagnostic::new(codes::SCRIPT_GLOB_OPTION, what);
+        Err(interp.context_mut().fail_with(d))
+    };
+    while let Some(w) = argv.get(i).map(Tcl::as_str) {
+        if !w.starts_with('-') {
+            break;
+        }
+        i += 1;
+        match w {
+            "--" => break,
+            "-nocomplain" => req.nocomplain = true,
+            "-directory" => match argv.get(i) {
+                Some(d) => {
+                    req.directory = Some(d.as_str().to_owned());
+                    i += 1;
+                }
+                None => check_args(1, &argv[..1], 2, 0, usage).map(drop)?,
+            },
+            "-types" => {
+                let Some(t) = argv.get(i) else {
+                    return check_args(1, &argv[..1], 2, 0, usage);
+                };
+                i += 1;
+                for ty in t.as_list()?.iter() {
+                    match ty.as_str() {
+                        "f" => req.types.files = true,
+                        "d" => req.types.folders = true,
+                        other => {
+                            return refuse(
+                                interp,
+                                format!(
+                                    "the `glob` type `{other}` is not supported in flow \
+                                     scripts; `-types` takes `f` and `d`"
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            other => {
+                return refuse(
+                    interp,
+                    format!(
+                        "the `glob` option `{other}` is not supported in flow scripts; \
+                         `glob` takes `-nocomplain`, `-directory`, `-types` and `--`"
+                    ),
+                );
+            }
+        }
+    }
+    req.patterns = argv[i..].iter().map(|p| p.as_str().to_owned()).collect();
+    if req.patterns.is_empty() {
+        return check_args(1, &argv[..1], 2, 0, usage);
+    }
+    let cx = interp.context_mut();
+    let paths = cx.run.glob(&req, None).map_err(|e| cx.fail(e))?;
+    Ok(Tcl::from(
+        paths.into_iter().map(Tcl::from).collect::<Vec<_>>(),
+    ))
 }
 
 /// `checkpoint.save name`: the path of the written checkpoint.

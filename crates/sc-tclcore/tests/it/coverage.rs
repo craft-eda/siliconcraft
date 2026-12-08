@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 
 use sc_api::coverage::Support;
-use sc_tclcore::{CommandSet, HOST_OUTPUT, Interp, LOOPS, TCL_COMMANDS, is_host_service, row};
+use sc_tclcore::{
+    CommandSet, HOST_FILES, HOST_OUTPUT, Interp, LOOPS, TCL_COMMANDS, is_host_service, row,
+};
 
 #[test]
 fn every_command_of_the_interpreter_is_classified() {
@@ -41,6 +43,16 @@ fn every_command_of_the_interpreter_is_classified() {
     }
     for c in LOOPS {
         assert!(!is_host_service(c), "{c}");
+    }
+    // A file command a caller provides is no command of the interpreter (a pin that adds one
+    // must classify it) and has no row here, and the plain sandbox refuses it.
+    for c in HOST_FILES {
+        assert!(
+            !molt.contains(*c),
+            "`{c}` is now a command of the interpreter"
+        );
+        assert!(row(c).is_none(), "{c}");
+        assert!(is_host_service(c), "{c}");
     }
     assert!(is_host_service("tcl::mathfunc::abs") && is_host_service("exec"));
     assert!(!is_host_service("try"));

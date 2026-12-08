@@ -22,13 +22,18 @@ pub const VERSIONS: &[&str] = &["8.6"];
 /// refuses them, a caller that provides its own version (`sc-tcl`) gives them rows of its own.
 pub const HOST_OUTPUT: &[&str] = &["parray", "puts", "source"];
 
+/// The file commands that are not commands of the interpreter and that a caller may provide in
+/// a bounded form of its own (`sc-tcl` gives `glob` a row of flow scripts). The plain sandbox
+/// refuses them as host services.
+pub const HOST_FILES: &[&str] = &["glob"];
+
 /// The loops of the interpreter, which a caller may replace by its own (`sc-tcl` stops them at a
 /// cancel). The plain sandbox runs them as they are.
 pub const LOOPS: &[&str] = &["for", "while"];
 
 /// How the sandbox treats each Tcl command that does not depend on the caller: the commands of
 /// the interpreter it runs as they are, and the commands it refuses. The rows of [`HOST_OUTPUT`]
-/// and [`LOOPS`] are the caller's (flow scripts give them their own rows).
+/// and [`LOOPS`] and of [`HOST_FILES`] are the caller's (flow scripts give them their own rows).
 pub const TCL_COMMANDS: &[Construct] = construct_table! {
     Supported(COMMAND, "";
         "append", "apply", "array", "break", "catch", "concat", "continue", "dict", "error",
@@ -40,7 +45,7 @@ pub const TCL_COMMANDS: &[Construct] = construct_table! {
         "info");
     Error(COMMAND, "files and channels are a host service";
         "cd", "chan", "close", "eof", "fblocked", "fconfigure", "fcopy", "file", "flush",
-        "gets", "glob", "open", "pwd", "read", "seek", "socket", "tell");
+        "gets", "open", "pwd", "read", "seek", "socket", "tell");
     Error(COMMAND, "processes are a host service";
         "exec", "exit", "pid");
     Error(COMMAND, "the clock is a host service and makes runs differ";
@@ -82,8 +87,10 @@ pub fn row(name: &str) -> Option<&'static Construct> {
 }
 
 /// True if the plain sandbox refuses the command `name`: an `Error` row, or a command of
-/// [`HOST_OUTPUT`].
+/// [`HOST_OUTPUT`] or [`HOST_FILES`].
 #[must_use]
 pub fn is_host_service(name: &str) -> bool {
-    HOST_OUTPUT.contains(&name) || row(name).is_some_and(|r| r.support == Support::Error)
+    HOST_OUTPUT.contains(&name)
+        || HOST_FILES.contains(&name)
+        || row(name).is_some_and(|r| r.support == Support::Error)
 }

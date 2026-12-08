@@ -468,6 +468,32 @@ fn print_output_of_a_tcl_script_is_the_output_of_its_last_call() {
     assert!(out.is_empty(), "{out}");
 }
 
+/// A last call that fails inside `catch` prints nothing, never the output of an earlier call:
+/// a call the call table refuses and a call whose step cannot start (a fact it requires does not
+/// hold). Neither is a step, so the last step is the earlier call.
+#[test]
+fn print_output_after_a_caught_failure_prints_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    for (name, tail) in [
+        ("refused.tcl", "catch {db.stats -nope 1}\n"),
+        ("unprepared.tcl", "catch {place.global -init center}\n"),
+    ] {
+        let script = write(d.path(), name, &format!("db.stats -label first\n{tail}"));
+        let (code, out, err) = go(&["run", &script, "--print-output"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.is_empty(), "{name}: {out}");
+    }
+    // A failed call followed by one that ran prints the output of the one that ran.
+    let script = write(
+        d.path(),
+        "after.tcl",
+        "catch {db.stats -nope 1}\ndb.stats -label last\n",
+    );
+    let (code, out, err) = go(&["run", &script, "--print-output"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"insts\": 0"), "{out}");
+}
+
 /// `--trace` with `siliconcraft <command>` needs `--run-dir`; a bad filter is `APP0415` first.
 #[test]
 fn trace_needs_a_run_dir_and_a_good_filter() {

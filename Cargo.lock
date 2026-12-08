@@ -4987,6 +4987,7 @@ dependencies = [
  "sc-steiner",
  "sc-synth",
  "sc-testdata",
+ "sc-text",
  "sc-tiles",
  "sc-timing",
  "sc-upf",

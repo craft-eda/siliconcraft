@@ -14,7 +14,7 @@ use sc_tclcore::TCL_COMMANDS;
 pub const COMMAND: &str = "command";
 
 /// The commands flow scripts implement themselves instead of the interpreter.
-pub const OURS: &[&str] = &["for", "parray", "puts", "source", "while"];
+pub const OURS: &[&str] = &["for", "glob", "parray", "puts", "source", "while"];
 
 /// The rows of the commands flow scripts implement themselves.
 const FLOW: &[Construct] = construct_table! {
@@ -26,6 +26,8 @@ const FLOW: &[Construct] = construct_table! {
         "parray");
     Supported(COMMAND, "reads only under the folder of the script and the library folders (APP1311); a relative path is relative to the sourcing file";
         "source");
+    Supported(COMMAND, "reads only under the folder of the script and the library folders (APP1329), links resolved; the options `-nocomplain`, `-directory`, `-types` with `f` and `d`, and `--` (APP1330 for others); `*`, `?` and `\\` in a pattern; the result sorted in byte order, each path once, at most 10000 paths (APP1331); recorded in `script.json`";
+        "glob");
 };
 
 const LEN: usize = TCL_COMMANDS.len() + FLOW.len();
