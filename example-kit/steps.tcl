@@ -10,8 +10,8 @@ proc floorplan {utilisation} {
     floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0 \
         -label taps
     floorplan.supply_nets -label supply -nets {
-        {{"name": "VPWR", "use": "power", "pins": ["VPWR", "VPB"]}}
-        {{"name": "VGND", "use": "ground", "pins": ["VGND", "VNB"]}}
+        {name VPWR use power pins {VPWR VPB}}
+        {name VGND use ground pins {VGND VNB}}
     }
     floorplan.pdn_plan -label pdn_plan
     floorplan.pdn -label pdn
@@ -33,8 +33,10 @@ proc place {} {
 }
 
 # The clock trees, the clock latency at the ports, and the repair of design rules, setup and
-# hold with the propagated clocks.
+# hold with the propagated clocks. The trees use the clock buffers of the library: it marks no
+# cell for clock use.
 proc clock_tree {} {
+    knob set cts.cells {sky130_fd_sc_hd__clkbuf_4 sky130_fd_sc_hd__clkbuf_8}
     cts.build -label build
     cts.refine -label refine
     timing.set_io_latency -label io_latency
@@ -54,11 +56,11 @@ proc route {} {
         -decap_masters {sky130_fd_sc_hd__decap_4 sky130_fd_sc_hd__decap_8}
 }
 
-# The timing summary and the power of the design, and its netlist and layout as `out/<name>.v`
-# and `out/<name>.def`.
+# The timing summary and the power of the design with the clocks through their trees, and its
+# netlist and layout as `out/<name>.v` and `out/<name>.def`.
 proc reports {name} {
-    timing.summary -label timing
-    power.report -label power
+    timing.summary -label timing -knobs {timing.clocks propagated}
+    power.report -label power -knobs {timing.clocks propagated}
     io.write_verilog -hierarchy stored -out out/$name.v -label verilog
     io.write_def -def_version 5.8 -out out/$name.def -label def
 }

@@ -1,6 +1,6 @@
 # RTL to routed layout of an 8-bit counter, the first try of the kit:
 #
-#   siliconcraft run counter.tcl --set 'cts.cells=["sky130_fd_sc_hd__clkbuf_4","sky130_fd_sc_hd__clkbuf_8"]'
+#   siliconcraft run counter.tcl
 #
 # It writes out/counter.v and out/counter.def, and the run directory with the record of every
 # step.

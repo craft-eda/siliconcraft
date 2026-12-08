@@ -8,11 +8,12 @@
 //!   constraints) but `sources.toml` and `pins.toml`, copied as they are;
 //! - every file that `example-kit/pins.toml` names, fetched from its pinned source and checked
 //!   against its SHA-256;
-//! - the generated files: `sky130hd/cell_lefs.tcl` (the cell LEF files, for `lib.build`),
-//!   `<design folder>/files.tcl` (the sources in file list order, the headers, the include
-//!   folders and the macro definitions of the design), `LICENSES/Apache-2.0.txt` (the licence
-//!   text of the repository), `SOURCES.toml` (every fetched file with its source, commit, licence,
-//!   URL and SHA-256) and the empty folder `out/` that the scripts write to.
+//! - the generated files: `<design folder>/files.tcl` (the sources in file list order, the
+//!   headers, the include folders and the macro definitions of the design; a fixed list, because
+//!   the order of the sources is the order of compilation and a pattern does not give it),
+//!   `LICENSES/Apache-2.0.txt` (the licence text of the repository) and `SOURCES.toml` (every
+//!   fetched file with its source, commit, licence, URL and SHA-256). The cell LEF files are a
+//!   `glob` of `library.tcl`, and the writers of the scripts make the folder `out/`.
 //!
 //! `example-kit/sources.toml` names the sources (repository, commit, licence, an optional release
 //! archive with its published SHA-256) and the design (a variant of a benchmark package);
@@ -76,15 +77,11 @@ pub enum Action {
     },
 }
 
-/// The knob that the scripts of the kit need on the command line: the buffers of the clock
-/// trees (a flow script cannot set a knob).
-pub const CTS_CELLS: &str =
-    r#"cts.cells=["sky130_fd_sc_hd__clkbuf_4","sky130_fd_sc_hd__clkbuf_8"]"#;
-
-/// The line of the first try, as the README of the kit and `counter.tcl` give it.
+/// The line of the first try, as the README of the kit and `counter.tcl` give it: the scripts
+/// set their knobs themselves.
 #[must_use]
 pub fn first_try() -> String {
-    format!("siliconcraft run counter.tcl --set '{CTS_CELLS}'")
+    "siliconcraft run counter.tcl".to_owned()
 }
 
 /// The lines of the output of the first try that the smoke test requires.
@@ -116,15 +113,7 @@ fn smoke(root: &Path, archive: &Path, kit: Option<&Path>) -> Result<()> {
     let out = std::process::Command::new("env")
         .arg("-i")
         .arg(format!("PATH={}:/usr/bin:/bin", bin.display()))
-        .args([
-            "siliconcraft",
-            "run",
-            "counter.tcl",
-            "--color",
-            "never",
-            "--set",
-            CTS_CELLS,
-        ])
+        .args(["siliconcraft", "run", "counter.tcl", "--color", "never"])
         .current_dir(&kit_dir)
         .stdin(std::process::Stdio::null())
         .output()
@@ -555,7 +544,6 @@ fn tcl_list(name: &str, items: &[String]) -> String {
 /// A pinned path is not plain, or a source is unknown.
 pub fn generated(sources: &Sources, pins: &Pins) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
-    let mut lefs = Vec::new();
     let mut lists: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     let mut table = String::from(
         "# Every file of the kit that comes from another project: its source, the commit, the\n\
@@ -570,9 +558,6 @@ pub fn generated(sources: &Sources, pins: &Pins) -> Result<BTreeMap<String, Stri
         } else {
             &s.licence
         };
-        if s.layout == Layout::FlatCells && p.path.starts_with("cells/") {
-            lefs.push(kit.clone());
-        }
         match p.list.as_deref() {
             Some(l @ ("sources" | "headers")) => lists.entry(l).or_default().push(kit.clone()),
             Some(l) => bail!("{}: unknown list {l}", p.path),
@@ -588,13 +573,6 @@ pub fn generated(sources: &Sources, pins: &Pins) -> Result<BTreeMap<String, Stri
             p.sha256
         );
     }
-    out.insert(
-        "sky130hd/cell_lefs.tcl".to_owned(),
-        format!(
-            "# The cell LEF files of the sky130 HD library, for lib.build.\n{}",
-            tcl_list("cell_lefs", &lefs)
-        ),
-    );
     let design = &sources.design;
     plain(&design.folder)?;
     let prefix = &sources
@@ -708,9 +686,6 @@ pub fn assemble(
         }
         std::fs::write(to, text)?;
     }
-    // The writers do not make the folder of their output, and a script cannot, so the kit has
-    // the folder `out/` that its scripts write to.
-    std::fs::create_dir_all(dir.join("out"))?;
     let licences = dir.join("LICENSES");
     std::fs::create_dir_all(&licences)?;
     std::fs::copy(root.join("LICENSE"), licences.join("Apache-2.0.txt"))?;

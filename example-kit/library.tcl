@@ -1,7 +1,7 @@
 # The sky130 HD library of the kit. `load_library tt` builds the compiled library of one corner
 # from its Liberty file, the technology LEF and the cell LEF files, and loads it. The corners are
 # tt (typical, 25 C, 1.80 V), ss (slow, 100 C, 1.60 V) and ff (fast, -40 C, 1.95 V).
-source sky130hd/cell_lefs.tcl
+set cell_lefs [glob -types f sky130hd/cells/*.lef]
 
 set liberty [dict create \
     tt sky130hd/sky130_fd_sc_hd__tt_025C_1v80.lib \

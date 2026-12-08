@@ -99,9 +99,11 @@ fn every_pin_has_a_digest_and_a_plain_unique_kit_path() {
             "{k} is pinned and a file of {KIT_DIR}"
         );
     }
-    let g = generated(&s, &pins).unwrap();
-    let lefs = &g["sky130hd/cell_lefs.tcl"];
-    assert!(lefs.contains("sky130hd/cells/sky130_fd_sc_hd__dfxtp_1.lef"));
+    assert!(
+        pins.file
+            .iter()
+            .any(|p| s.kit_path(p).unwrap() == "sky130hd/cells/sky130_fd_sc_hd__dfxtp_1.lef")
+    );
     assert!(
         pins.file
             .iter()
@@ -244,7 +246,6 @@ fn the_kit_has_the_pinned_own_and_generated_files() {
             "designs/core/src/top.sv",
             "flow.tcl",
             "sky130hd/a.lib",
-            "sky130hd/cell_lefs.tcl",
             "sky130hd/cells/sky130_fd_sc_hd__inv_1.lef",
         ]
     );
@@ -257,11 +258,6 @@ fn the_kit_has_the_pinned_own_and_generated_files() {
          set headers {\n    designs/core/inc/defs.svh\n}\n\
          set include_dirs {\n    designs/core/inc\n}\n\
          set defines {\n    SYNTHESIS\n    W=8\n}\n"
-    );
-    assert_eq!(
-        read("sky130hd/cell_lefs.tcl"),
-        "# The cell LEF files of the sky130 HD library, for lib.build.\n\
-         set cell_lefs {\n    sky130hd/cells/sky130_fd_sc_hd__inv_1.lef\n}\n"
     );
     let table = read("SOURCES.toml");
     assert!(table.contains(
