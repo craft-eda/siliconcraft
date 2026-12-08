@@ -1184,6 +1184,52 @@ fn legalize_dff_pass(
     run_pass(env, &mut pass, subject, &LegalizeRefinement::new(carriers)).map(|_| ())
 }
 
+/// The test-only option `dar` of `dc2`: a step of `&dc2` on the driver host (`rw`, `rwz`,
+/// `rw_nolevel`: the rewrite step without the level rule, `rf` or `rfz`).
+#[cfg(feature = "testing")]
+fn dar_option(
+    v: &KnobValue,
+    column: usize,
+) -> Result<
+    (
+        Option<sc_logic::dar::RwrParams>,
+        Option<sc_logic::dar_refactor::RefactorParams>,
+    ),
+    Diagnostic,
+> {
+    let rw = |use_zeros, update_level| {
+        (
+            Some(sc_logic::dar::RwrParams {
+                update_level,
+                use_zeros,
+            }),
+            None,
+        )
+    };
+    let rf = |use_zeros| {
+        (
+            None,
+            Some(sc_logic::dar_refactor::RefactorParams {
+                update_level: true,
+                use_zeros,
+            }),
+        )
+    };
+    match v {
+        KnobValue::Str(t) if t == "rw" => Ok(rw(false, true)),
+        KnobValue::Str(t) if t == "rwz" => Ok(rw(true, true)),
+        KnobValue::Str(t) if t == "rw_nolevel" => Ok(rw(false, false)),
+        KnobValue::Str(t) if t == "rf" => Ok(rf(false)),
+        KnobValue::Str(t) if t == "rfz" => Ok(rf(true)),
+        other => Err(err(
+            SYN1504,
+            format!(
+                "column {column}: option `dar` of `dc2` is rw, rwz, rw_nolevel, rf or rfz, not {other:?}"
+            ),
+        )),
+    }
+}
+
 /// Runs the pass of the script of the logic optimisation that `spec` names (`balance`,
 /// `rewrite`, `refactor`, `resub`, `fraig` or `dc2`) on `subject`. The options are the ones of the
 /// option table of the pass (`zeros` of `rewrite` and `refactor`, `k` and `n` of `resub` and
@@ -1202,31 +1248,17 @@ fn command_pass(
     };
     let defs = LogicOptKnobs::defs();
     let mut set = Vec::new();
-    // test-only option of `dc2`: the rewrite step of `&dc2` on the driver host (`rw`, `rwz` or
-    // `rw_nolevel`: the step without the level rule)
+    // test-only option of `dc2`: a step of `&dc2` on the driver host (`rw`, `rwz`, `rw_nolevel`:
+    // the rewrite step without the level rule, `rf` or `rfz`)
     #[cfg(feature = "testing")]
-    let mut dar: Option<sc_logic::dar::RwrParams> = None;
+    let mut dar: Option<(
+        Option<sc_logic::dar::RwrParams>,
+        Option<sc_logic::dar_refactor::RefactorParams>,
+    )> = None;
     for (k, v) in &spec.options {
         #[cfg(feature = "testing")]
         if k == "dar" && spec.name == "dc2" {
-            let (use_zeros, update_level) = match v {
-                KnobValue::Str(t) if t == "rw" => (false, true),
-                KnobValue::Str(t) if t == "rwz" => (true, true),
-                KnobValue::Str(t) if t == "rw_nolevel" => (false, false),
-                other => {
-                    return Err(err(
-                        SYN1504,
-                        format!(
-                            "column {}: option `dar` of `dc2` is rw, rwz or rw_nolevel, not {other:?}",
-                            spec.column
-                        ),
-                    ));
-                }
-            };
-            dar = Some(sc_logic::dar::RwrParams {
-                update_level,
-                use_zeros,
-            });
+            dar = Some(dar_option(v, spec.column)?);
             continue;
         }
         let Some((_, knob)) = meta.options.iter().find(|(o, _)| o == k) else {
@@ -1261,8 +1293,13 @@ fn command_pass(
     let values = env.knobs.with_options(&meta.knob_options(set));
     let mut pass = LogicCommand::from_knobs(&spec.name, &values)?;
     #[cfg(feature = "testing")]
-    if let Some(p) = dar {
-        pass = pass.with_dar_rewrite(p);
+    if let Some((rw, rf)) = dar {
+        if let Some(p) = rw {
+            pass = pass.with_dar_rewrite(p);
+        }
+        if let Some(p) = rf {
+            pass = pass.with_dar_refactor(p);
+        }
     }
     if let Some(Mutation::Command(p, _, f)) = mutation
         && p == spec.name

@@ -72,6 +72,9 @@ use sc_logic::dar::{self, DarRwr};
 use sc_logic::dar_cut::Cuts;
 use sc_logic::dar_cut::{DarBank, Set as DarSet};
 use sc_logic::dar_lib::Eval as DarEval;
+use sc_logic::dar_refactor::{
+    self, Decision as DarRefactorDecision, Scratch as DarRefactorScratch,
+};
 use sc_logic::dec;
 use sc_logic::factor::DecGraph;
 use sc_logic::refactor;
@@ -164,6 +167,16 @@ pub enum BitRepl {
         /// The decision of the port.
         cand: DarRwr,
         /// The root and its MFFC above the leaves, ascending, as the decision priced it.
+        writes: Vec<u32>,
+    },
+    /// The graph that `sc_logic::dar_refactor::evaluate` chose (the refactoring of `&dc2`), over
+    /// the leaves of the cut of its window.
+    DarRefactor {
+        /// The decision of the port.
+        cand: Box<DarRefactorDecision>,
+        /// The nodes of the cone between the root and the leaves (what the decision read), ascending.
+        cone: Vec<u32>,
+        /// The root and its MFFC above the leaves (the whole one for a constant), ascending.
         writes: Vec<u32>,
     },
     /// The graph that `sc_logic::refactor::evaluate` chose, over the leaves of the reconvergence
@@ -289,6 +302,16 @@ impl BitRepl {
             BitRepl::DarRwr { cand, .. } => {
                 cand.support().into_iter().filter(|&n| n != 0).collect()
             }
+            BitRepl::DarRefactor { cand, cone, .. } => {
+                // a constant reads no leaf (`support` is empty)
+                let mut v: Vec<u32> = cand.support().into_iter().filter(|&n| n != 0).collect();
+                if !cand.is_const() {
+                    v.extend_from_slice(cone);
+                }
+                v.sort_unstable();
+                v.dedup();
+                v
+            }
             BitRepl::Refactor { cand, cone, .. } => {
                 if cand.is_const() {
                     return Vec::new();
@@ -321,6 +344,8 @@ impl BitRepl {
             BitRepl::Rwr { cand, .. } => cand.support(),
             BitRepl::DarRwr { cand, .. } => cand.support().to_vec(),
             // a constant reads no leaf: it can neither close a loop nor lose a leaf
+            BitRepl::DarRefactor { cand, .. } => cand.support(),
+            // a constant reads no leaf: it can neither close a loop nor lose a leaf
             BitRepl::Refactor { cand, .. } => {
                 if cand.is_const() {
                     Vec::new()
@@ -342,6 +367,7 @@ impl BitRepl {
             | BitRepl::Rwr { writes, .. }
             | BitRepl::DarLit { writes, .. }
             | BitRepl::DarRwr { writes, .. }
+            | BitRepl::DarRefactor { writes, .. }
             | BitRepl::Refactor { writes, .. }
             | BitRepl::Resub { writes, .. } => writes,
         }
@@ -411,6 +437,7 @@ pub struct BitTarget<'a> {
     dar: Option<DarSets>,
     dar_eval: DarEval,
     dar_mffc: AigMffc,
+    dar_refactor: DarRefactorScratch,
 }
 
 /// Where the decisions of the `dar` rewriting read their cut sets.
@@ -478,6 +505,7 @@ impl<'a> BitTarget<'a> {
             dar: None,
             dar_eval: DarEval::new(),
             dar_mffc: AigMffc::new(),
+            dar_refactor: DarRefactorScratch::new(),
         }
     }
 
@@ -780,6 +808,7 @@ impl<'a> BitTarget<'a> {
             BitRepl::Rwr { .. }
                 | BitRepl::DarLit { .. }
                 | BitRepl::DarRwr { .. }
+                | BitRepl::DarRefactor { .. }
                 | BitRepl::Refactor { .. }
                 | BitRepl::Resub { .. }
         ) {
@@ -876,6 +905,7 @@ impl<'a> BitTarget<'a> {
                 (self.mffc(root), 0, lit)
             }
             BitRepl::DarRwr { cand, .. } => self.splice_dar(root, cand)?,
+            BitRepl::DarRefactor { cand, .. } => self.splice_dar_refactor(root, cand)?,
             BitRepl::Refactor { cand, .. } => {
                 // a constant frees the whole MFFC, a graph the MFFC above the leaves
                 let bound = if cand.is_const() {
@@ -925,6 +955,42 @@ impl<'a> BitTarget<'a> {
         let lit = cand.build(&mut self.net, &mut eval);
         self.dar_eval = eval;
         Some((writes, i64::from(gain), lit))
+    }
+
+    /// The splice of a `dar` refactor: step 4, the window made again on the session as it is by the
+    /// same mark rule and priced under the required level it has now (`dar_refactor::price`),
+    /// the gain rule of the decision, then the build over the leaves, through the steps every
+    /// port shares (`splice_priced`). `None` drops the decision.
+    ///
+    /// No loop and no change of function: the graph is built over the leaves of the cut only
+    /// (`reads_of_root`); every leaf is alive (step 2, `skip_leaf_alive` removes it); the driver
+    /// asks `closes_cycle` before the splice, so no leaf reads the root (test
+    /// `a_dar_refactor_through_a_leaf_that_reads_the_root_is_dropped_by_the_driver`, with the
+    /// price bypassed by `skip_reprice`). The price guards the gain and the level: a window whose
+    /// support an earlier edit changed is refused, so a stale gain is never taken.
+    fn splice_dar_refactor(
+        &mut self,
+        root: u32,
+        d: &DarRefactorDecision,
+    ) -> Option<(Vec<u32>, i64, LocalLit)> {
+        let required = if self.faults.dar_required_stale {
+            d.required
+        } else {
+            dar_refactor::required_of(&self.net, root)
+        };
+        let mut sc = std::mem::take(&mut self.dar_refactor);
+        let out = self.splice_priced(
+            root,
+            true,
+            (d.gain, |net: &BitNet<&mut BitIr>, _: &mut MffcScratch| {
+                dar_refactor::price(net, root, d, required, &mut sc).map(|p| p.0)
+            }),
+            |g| d.accepts(g),
+            &d.support(),
+            |net| dar_refactor::build(net, root, d),
+        );
+        self.dar_refactor = sc;
+        out
     }
 
     /// The common steps of the splice of a port with its own pricing (`refactor`, `resub`): the

@@ -1,0 +1,85 @@
+# RUN: bit(dc2{dar="rf"})
+# MUTATE: dc2.skip_reprice
+sc.bit 1
+module "top" {
+  %1 = input "i0" 0
+  %2 = input "i1" 0
+  %3 = input "i2" 0
+  %4 = input "i3" 0
+  %5 = input "i4" 0
+  %6 = input "i5" 0
+  %7 = input "i6" 0
+  %8 = input "i7" 0
+  %9 = input "i8" 0
+  %10 = input "i9" 0
+  %11 = input "i10" 0
+  %12 = input "i11" 0
+  %13 = and %9, ~%10
+  %14 = xor %1, %3
+  %15 = and %1, ~%7
+  %16 = and ~%1, %8
+  %17 = and %11, ~%12
+  %18 = and %11, ~%16
+  %19 = and %17, ~%18
+  %20 = xor %4, %19
+  %21 = and %8, ~%9
+  %22 = and %1, ~%11
+  %23 = and ~%1, %7
+  %24 = xor %17, %21
+  %25 = and %11, %16
+  %26 = and %2, ~%23
+  %27 = and %4, %11
+  %28 = and %1, %3
+  %29 = and %4, %17
+  %30 = xor %3, %23
+  %31 = and %14, %16
+  %32 = and ~%10, %31
+  %33 = and ~%14, ~%16
+  %34 = and %13, %21
+  %35 = and %7, %8
+  %36 = and %27, ~%29
+  %37 = xor %3, %34
+  %38 = and %6, %13
+  %39 = and %25, ~%33
+  %40 = and %16, ~%34
+  %41 = xor %15, %40
+  %42 = xor %12, %14
+  %43 = and %26, %32
+  %44 = and ~%13, %18
+  %45 = and %32, %43
+  %46 = and %33, ~%39
+  %47 = and %16, %30
+  %48 = and %2, %37
+  %49 = and ~%9, ~%46
+  %50 = and %32, ~%40
+  %51 = and %36, %42
+  output "o0" 0 %51
+  output "o1" 0 %50
+  output "o2" 0 %49
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "i0" 0
+# CHECK-NEXT:   %2 = input "i1" 0
+# CHECK-NEXT:   %3 = input "i2" 0
+# CHECK-NEXT:   %4 = input "i3" 0
+# CHECK-NEXT:   %5 = input "i4" 0
+# CHECK-NEXT:   %6 = input "i5" 0
+# CHECK-NEXT:   %7 = input "i6" 0
+# CHECK-NEXT:   %8 = input "i7" 0
+# CHECK-NEXT:   %9 = input "i8" 0
+# CHECK-NEXT:   %10 = input "i9" 0
+# CHECK-NEXT:   %11 = input "i10" 0
+# CHECK-NEXT:   %12 = input "i11" 0
+# CHECK-NEXT:   %13 = xor %1, %3
+# CHECK-NEXT:   %14 = and ~%1, %8
+# CHECK-NEXT:   %15 = and ~%13, ~%14
+# CHECK-NEXT:   %16 = xor %12, %13
+# CHECK-NEXT:   %17 = and %16, %19
+# CHECK-NEXT:   %18 = and %11, %12
+# CHECK-NEXT:   %19 = and %4, %18
+# CHECK-NEXT:   %20 = and ~%9, ~%15
+# CHECK-NEXT:   output "o0" 0 %17
+# CHECK-NEXT:   output "o1" 0 %0
+# CHECK-NEXT:   output "o2" 0 %20
+# CHECK-NEXT: }

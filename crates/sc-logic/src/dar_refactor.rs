@@ -17,11 +17,17 @@
 //! best gain wins, a shallower graph breaking a tie. A constant cone is replaced at once. The
 //! root is replaced when the gain is at least 1 (with zero gain at least 0).
 //!
+//! The decision ([`evaluate`], [`price`], [`build`]) reads the network only and is the one copy: the serial
+//! loop (`refactor`) and the driver host of the Bit target (`sc_synth::rewrite::DarRefactorGen`) call it. The
+//! host prices a decision again at its splice with [`price`] on the session as it is: the window is made
+//! again by the same mark rule, the level limit is the required level now, and the price refuses
+//! a window whose support an earlier edit changed.
+//!
 //! Not ported: the extension of cuts (`fExtend`, off in `&dc2`) and the bi-decomposition manager
 //! (not used).
 
 use crate::algo::aigmffc::AigMffc;
-use crate::dar::INFINITY;
+use crate::dar::{SerialOpts, required_now};
 use crate::dec::{self, DecShape};
 use crate::factor::{DecGraph, factor};
 use crate::isop::isop;
@@ -40,9 +46,11 @@ const LEVELS_BELOW: u32 = 10;
 const FANOUT_LIMIT: usize = 50;
 
 /// The options of one refactoring step (`Dar_RefPar_t` as `Dar_ManCompress2` sets them).
-#[derive(Copy, Clone, Debug)]
-pub(crate) struct RefactorParams {
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct RefactorParams {
+    /// Keep the levels: a replacement may not put the root above its required level.
     pub update_level: bool,
+    /// Take a gain of 0.
     pub use_zeros: bool,
 }
 
@@ -76,13 +84,21 @@ impl Pricing {
 /// size of the network, and the network is only read, so threads with a scratch each may decide
 /// different roots of one network at once.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Scratch {
+pub struct Scratch {
     mffc: AigMffc,
+}
+
+impl Scratch {
+    /// A scratch with nothing labelled.
+    #[must_use]
+    pub fn new() -> Scratch {
+        Scratch::default()
+    }
 }
 
 /// Which walk marked the nodes that a replacement frees.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Marks {
+pub enum Marks {
     /// `Aig_NodeMffcSupp`, not looking below the level of the root less 10: the cone and the
     /// support it visited (a window of 12 leaves or fewer).
     Supp,
@@ -93,7 +109,7 @@ pub(crate) enum Marks {
 
 /// The decision for one root: the window, the graph and what it gains.
 #[derive(Clone, Debug)]
-pub(crate) struct Decision {
+pub struct Decision {
     /// The leaves of the cut.
     pub cut: Vec<u32>,
     /// The rule of the marks.
@@ -104,6 +120,41 @@ pub(crate) struct Decision {
     pub gain: i64,
     /// The level of the root of the graph in the network.
     pub level: i64,
+    /// The level the root had to stay within when the decision was made.
+    pub required: i64,
+    /// The options the decision was made with.
+    pub params: RefactorParams,
+}
+
+impl Decision {
+    /// The nodes the replacement reads: the leaves of the cut (none for a constant).
+    #[must_use]
+    pub fn support(&self) -> Vec<u32> {
+        if self.is_const() {
+            Vec::new()
+        } else {
+            self.cut.clone()
+        }
+    }
+
+    /// Whether the cone is a constant: the replacement reads no leaf and frees the whole MFFC.
+    #[must_use]
+    pub fn is_const(&self) -> bool {
+        self.graph.is_const()
+    }
+
+    /// Whether a gain of `gain` nodes is taken: the constant always, else above 0, or 0 with `-z`
+    /// (`Dar_ManRefactorTryCuts`). The one rule, for the decision and for pricing it again.
+    #[must_use]
+    pub fn accepts(&self, gain: i64) -> bool {
+        self.is_const() || gain > 0 || (gain == 0 && self.params.use_zeros)
+    }
+
+    /// The nodes of the cone between the root and the leaves of the cut, root included.
+    #[must_use]
+    pub fn cone<S: Storage>(&self, aig: &S, root: u32) -> Vec<u32> {
+        crate::window::cone_between(aig, root, &self.cut)
+    }
 }
 
 /// What a graph is priced on: the network, the marks of the window, the root, its leaves and the
@@ -197,24 +248,24 @@ fn try_cut<S: Storage>(
 }
 
 /// The level the root may not exceed: its required level, or no limit.
-fn required_of<S: Storage>(aig: &S, root: u32) -> i64 {
-    if aig.has_reverse_levels() {
-        aig.required_level(root)
-    } else {
-        i64::from(INFINITY)
-    }
+#[must_use]
+pub fn required_of<S: Storage>(aig: &S, root: u32) -> i64 {
+    i64::from(required_now(aig, root))
 }
 
 /// The decision of `Dar_ManRefactor` for one root, reading the network only: the window (the
 /// MFFC and its support, or a reconvergence-driven cut), the graphs of both polarities and the
 /// best of them. `None` when the root is not refactored (a cone of under 2 nodes, no cut, no
 /// graph, or a gain that does not qualify).
-pub(crate) fn evaluate<S: Storage>(
+pub fn evaluate<S: Storage>(
     aig: &S,
     root: u32,
     p: RefactorParams,
     sc: &mut Scratch,
 ) -> Option<Decision> {
+    if !aig.is_and(root) || dec::skips_root(aig, root) {
+        return None;
+    }
     let level_min = aig.level(root).saturating_sub(LEVELS_BELOW);
     let (mut saved, mut cut) = sc.mffc.supp(aig, root, level_min);
     if saved < MFFC_MIN {
@@ -231,40 +282,34 @@ pub(crate) fn evaluate<S: Storage>(
     if cut.is_empty() {
         return None;
     }
-    let best = try_cut(
-        aig,
-        root,
-        &cut,
-        saved,
-        required_of(aig, root),
-        p.use_zeros,
-        sc,
-    );
+    let required = required_of(aig, root);
+    let best = try_cut(aig, root, &cut, saved, required, p.use_zeros, sc);
     let graph = best.graph?;
-    if !(best.gain > 0 || (best.gain == 0 && p.use_zeros)) {
-        return None;
-    }
-    Some(Decision {
+    let d = Decision {
         cut,
         marks,
         graph,
         gain: best.gain,
         level: best.level,
-    })
+        required,
+        params: p,
+    };
+    d.accepts(d.gain).then_some(d)
 }
 
 /// The gain and the level of the root of `d` priced again on the network as it is: the window is
 /// made again as `evaluate` makes it (the level limit from the level of the root now, the walk of
 /// the support), the marks by the same rule as the decision, then the price of its graph under
-/// the bound and the level limit of the decision. `None` when the window is no longer the one of
+/// the bound of the decision and the level limit `required` (the required level of the root now,
+/// [`required_of`], at a splice). `None` when the window is no longer the one of
 /// the decision (the support is not its cut, or the rule would be the other one) or the graph no
 /// longer fits: an earlier edit that freed a leaf of the cut makes the walk go below it, and the
 /// graph that reads the leaf would be counted as freed.
-pub(crate) fn price<S: Storage>(
+pub fn price<S: Storage>(
     aig: &S,
     root: u32,
     d: &Decision,
-    p: RefactorParams,
+    required: i64,
     sc: &mut Scratch,
 ) -> Option<(i64, i64)> {
     if d.graph.is_const() {
@@ -294,13 +339,21 @@ pub(crate) fn price<S: Storage>(
         mffc: &sc.mffc,
         root,
         leaves: &leaves,
-        q: Pricing::new(saved, required_of(aig, root), p.use_zeros),
+        q: Pricing::new(saved, required, d.params.use_zeros),
     }
     .price(&d.graph)
 }
 
+/// Builds the graph of `d` over its leaves (hashed, so a gate that exists is reused) and gives the
+/// literal that takes the place of `root`.
+pub fn build<S: Storage>(aig: &mut S, root: u32, d: &Decision) -> LocalLit {
+    let leaves: Vec<LocalLit> = d.cut.iter().map(|&i| LocalLit::new(i, false)).collect();
+    let prov = aig.prov(root);
+    dec::build(aig, &d.graph, &leaves, false, prov)
+}
+
 /// `Dar_ManRefactor`: one pass over the nodes.
-pub(crate) fn refactor<S: Storage>(aig: &mut S, p: RefactorParams) {
+pub(crate) fn refactor<S: Storage>(aig: &mut S, p: RefactorParams, o: SerialOpts) {
     aig.aig_cleanup();
     if p.update_level {
         aig.start_reverse_levels();
@@ -314,10 +367,10 @@ pub(crate) fn refactor<S: Storage>(aig: &mut S, p: RefactorParams) {
         if !aig.is_and(cur) || dec::skips_root(&*aig, cur) {
             continue;
         }
-        if cur > n_old {
+        if cur > n_old || (cur == n_old && !o.visit_first_new) {
             break;
         }
-        refactor_node(aig, cur, p, &mut sc);
+        refactor_node(aig, cur, p, o, &mut sc);
     }
     if p.update_level {
         aig.stop_reverse_levels();
@@ -325,19 +378,31 @@ pub(crate) fn refactor<S: Storage>(aig: &mut S, p: RefactorParams) {
     aig.aig_cleanup();
 }
 
-fn refactor_node<S: Storage>(aig: &mut S, cur: u32, p: RefactorParams, sc: &mut Scratch) {
+fn refactor_node<S: Storage>(
+    aig: &mut S,
+    cur: u32,
+    p: RefactorParams,
+    o: SerialOpts,
+    sc: &mut Scratch,
+) {
     let Some(d) = evaluate(&*aig, cur, p, sc) else {
         return;
     };
     debug_assert_eq!(
-        price(&*aig, cur, &d, p, sc),
+        price(&*aig, cur, &d, d.required, sc),
         Some((d.gain, d.level)),
         "a decision priced again on the network it was made on"
     );
-    let leaves: Vec<LocalLit> = d.cut.iter().map(|&i| LocalLit::new(i, false)).collect();
-    let prov = aig.prov(cur);
-    let new = dec::build(aig, &d.graph, &leaves, false, prov);
-    aig.aig_replace(cur, new, p.update_level);
+    let new = build(aig, cur, &d);
+    if o.session_replace {
+        if aig.num_fanouts(cur) == 0 {
+            aig.delete_node(cur);
+        } else {
+            aig.replace(cur, new, true);
+        }
+    } else {
+        aig.aig_replace(cur, new, p.update_level);
+    }
 }
 
 #[cfg(test)]
@@ -373,7 +438,10 @@ mod tests {
         assert!(d.cut.contains(&l), "{:?}", d.cut);
         assert_eq!(d.marks, Marks::Supp);
         assert_eq!(d.gain, 1);
-        assert_eq!(price(&g, r, &d, PARAMS, &mut sc), Some((d.gain, d.level)));
+        assert_eq!(
+            price(&g, r, &d, d.required, &mut sc),
+            Some((d.gain, d.level))
+        );
     }
 
     #[test]
@@ -387,6 +455,6 @@ mod tests {
         assert_eq!(g.fanouts(l).len(), 2);
         let (_, supp) = sc.mffc.supp(&g, r, 0);
         assert_ne!(supp, d.cut, "the support moved below the leaf");
-        assert_eq!(price(&g, r, &d, PARAMS, &mut sc), None);
+        assert_eq!(price(&g, r, &d, d.required, &mut sc), None);
     }
 }

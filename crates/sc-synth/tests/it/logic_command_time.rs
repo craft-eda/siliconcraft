@@ -593,13 +593,13 @@ fn logic_sweep_peak() {
     let rss0 = status_kb("VmRSS");
     reset_peak();
     let cpu0 = cpu_s();
-    let stop = AtomicBool::new(false);
+    let finished = AtomicBool::new(false);
     let t0 = Instant::now();
     let (line, hist) = std::thread::scope(|sc| {
         let sampler = sc.spawn(|| {
             let mut hist = vec![0u32; 65];
             let mut last = tasks();
-            while !stop.load(Ordering::Relaxed) {
+            while !finished.load(Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(2));
                 let now = tasks();
                 let busy = now
@@ -637,7 +637,7 @@ fn logic_sweep_peak() {
             }
         })
         .unwrap();
-        stop.store(true, Ordering::Relaxed);
+        finished.store(true, Ordering::Relaxed);
         (line, sampler.join().unwrap())
     });
     let wall = t0.elapsed().as_secs_f64();
@@ -707,13 +707,13 @@ fn logic_dc2_units() {
     let rss0 = status_kb("VmRSS");
     reset_peak();
     let cpu0 = cpu_s();
-    let stop = AtomicBool::new(false);
+    let finished = AtomicBool::new(false);
     let t0 = Instant::now();
     let (line, hist) = std::thread::scope(|sc| {
         let sampler = sc.spawn(|| {
             let mut hist = vec![0u32; 65];
             let mut last = tasks();
-            while !stop.load(Ordering::Relaxed) {
+            while !finished.load(Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(2));
                 let now = tasks();
                 let busy = now
@@ -746,7 +746,7 @@ fn logic_dc2_units() {
             }
         })
         .unwrap();
-        stop.store(true, Ordering::Relaxed);
+        finished.store(true, Ordering::Relaxed);
         (line, sampler.join().unwrap())
     });
     let wall = t0.elapsed().as_secs_f64();
@@ -900,9 +900,9 @@ fn logic_scan_times() {
     }
 }
 
-/// One row of the rewrite step of `&dc2` (`rw` or `rwz` of `Dar_ManCompress2`) on the module of a
+/// One row of the rewrite or refactor step of `&dc2` (`rw`, `rwz`, `rf` or `rfz` of `Dar_ManCompress2`) on the module of a
 /// stored Bit IR text (`SC_DAR_IN`, the first module), at the state before step `SC_DAR_STEP`
-/// (1, 4, 5 or 8; the steps before it run serially and are not timed; the state is written to
+/// (1 to 8 but 3 and 6; the steps before it run serially and are not timed; the state is written to
 /// `SC_DAR_STATE` when the file is missing and read from it when it is there).
 /// `SC_DAR_MODE` is `serial` (`dar_rewrite_with`, the loop of ABC), `variant` (the loop with the
 /// session `replace`, no visit of the first new gate), `host` (the driver host, bank, waves of
@@ -918,8 +918,12 @@ fn logic_scan_times() {
 #[ignore = "a measurement, run by hand"]
 #[allow(clippy::too_many_lines, reason = "one measurement with its modes")]
 fn logic_dar_rw() {
-    use super::dar_host::{SCRIPT, Switches, VARIANT, host_step, prepare, serial_step};
-    use sc_logic::dar::{RwrParams, SerialOpts};
+    use super::dar_host::{
+        SCRIPT, Switches, VARIANT, host_refactor_step, host_step, prepare, serial_refactor_step,
+        serial_step,
+    };
+    use sc_logic::dar::{DarStep, RwrParams, SerialOpts};
+    use sc_logic::dar_refactor::RefactorParams as RefParams;
     use std::sync::atomic::{AtomicBool, Ordering};
     let path = std::env::var("SC_DAR_IN").expect("SC_DAR_IN");
     let mode = std::env::var("SC_DAR_MODE").unwrap_or_else(|_| "host".to_owned());
@@ -948,8 +952,13 @@ fn logic_dar_rw() {
         eprintln!("DAR state of step {k} written");
         return;
     }
-    let (_, level, zeros) = SCRIPT[k - 1];
+    let (step, level, zeros) = SCRIPT[k - 1];
+    let refactor = step == DarStep::Refactor;
     let p = RwrParams {
+        update_level: level,
+        use_zeros: zeros,
+    };
+    let rp = RefParams {
         update_level: level,
         use_zeros: zeros,
     };
@@ -985,13 +994,13 @@ fn logic_dar_rw() {
     let rss0 = status_kb("VmRSS");
     reset_peak();
     let cpu0 = cpu_s();
-    let stop = AtomicBool::new(false);
+    let finished = AtomicBool::new(false);
     let t0 = Instant::now();
     let (line, hist) = std::thread::scope(|sc| {
         let sampler = sc.spawn(|| {
             let mut hist = vec![0u32; 65];
             let mut last = tasks();
-            while !stop.load(Ordering::Relaxed) {
+            while !finished.load(Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(2));
                 let now = tasks();
                 let busy = now
@@ -1035,10 +1044,19 @@ fn logic_dar_rw() {
                     },
                     _ => VARIANT,
                 };
-                let net = serial_step(&mut ir, m, p, o);
-                (String::new(), (net.num_ands(), sc_logic::depth(&net)))
+                if refactor {
+                    let net = serial_refactor_step(&mut ir, m, rp, o);
+                    (String::new(), (net.num_ands(), sc_logic::depth(&net)))
+                } else {
+                    let net = serial_step(&mut ir, m, p, o);
+                    (String::new(), (net.num_ands(), sc_logic::depth(&net)))
+                }
             } else {
-                let (net, out) = host_step(&mut ir, m, p, sw);
+                let (net, out) = if refactor {
+                    host_refactor_step(&mut ir, m, rp, sw)
+                } else {
+                    host_step(&mut ir, m, p, sw)
+                };
                 (
                     format!(
                         "windows={} proposed={} spliced={} conflicts={} cycles={} refused_at_splice={}",
@@ -1054,7 +1072,7 @@ fn logic_dar_rw() {
             }
         })
         .unwrap();
-        stop.store(true, Ordering::Relaxed);
+        finished.store(true, Ordering::Relaxed);
         (line, sampler.join().unwrap())
     });
     let wall = t0.elapsed().as_secs_f64();
@@ -1072,4 +1090,213 @@ fn logic_dar_rw() {
         load.trim()
     );
     eprintln!("DAR {}", line.0);
+}
+
+/// The time of each part of one refactor step on the host (`SC_DAR_STATE` of the step `SC_DAR_STEP`,
+/// 2 or 7, written by `logic_dar_rw`): the phases the round opens through `Live::phase`, summed
+/// by name. A wrapper of the target and of the generator opens a phase around the serial parts
+/// (`seeds`, `prepare`, `closes_cycle`, `splice`), the engine opens `rewrite` around the parallel
+/// decisions; what is left of the round is the claims and the sort of the seeds. The wrapper only
+/// delegates. `SC_CMD_THREADS` threads.
+#[test]
+#[ignore = "a measurement, run by hand"]
+#[allow(clippy::too_many_lines, reason = "one measurement with its wrappers")]
+fn logic_dar_phases() {
+    use super::dar_host::SCRIPT;
+    use sc_api::live::Live;
+    use sc_pass::rewrite::{
+        Edits, Fail, Footprint, Gain, Generator, Layout, Phases, Priority, RoundCfg, Seeding,
+        Target, run_round,
+    };
+    use sc_synth::rewrite::{BitCfg, BitRepl, BitTarget, BitWindow, DarRefactorGen};
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    #[derive(Default)]
+    struct Sum(Arc<Mutex<BTreeMap<String, (f64, u64)>>>);
+    struct Start(Instant, String);
+    #[derive(Default)]
+    struct Pick(String);
+    impl tracing::field::Visit for Pick {
+        fn record_str(&mut self, f: &tracing::field::Field, v: &str) {
+            if f.name() == "name" {
+                v.clone_into(&mut self.0);
+            }
+        }
+        fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+            if f.name() == "name" {
+                self.0 = format!("{v:?}");
+            }
+        }
+    }
+    impl<S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>>
+        tracing_subscriber::Layer<S> for Sum
+    {
+        fn on_new_span(
+            &self,
+            attrs: &tracing::span::Attributes<'_>,
+            id: &tracing::span::Id,
+            ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if attrs.metadata().name() != "phase" {
+                return;
+            }
+            let mut pick = Pick::default();
+            attrs.record(&mut pick);
+            if let Some(span) = ctx.span(id) {
+                span.extensions_mut().insert(Start(Instant::now(), pick.0));
+            }
+        }
+        fn on_close(&self, id: tracing::span::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
+            let Some(span) = ctx.span(&id) else { return };
+            let Some(s) = span.extensions_mut().remove::<Start>() else {
+                return;
+            };
+            let mut m = self.0.lock().unwrap();
+            let e = m.entry(s.1).or_default();
+            e.0 += s.0.elapsed().as_secs_f64();
+            e.1 += 1;
+        }
+    }
+
+    struct Timed<'l, T>(T, &'l Live);
+    impl<T: Target> Target for Timed<'_, T> {
+        type Site = T::Site;
+        type Window = T::Window;
+        type Replacement = T::Replacement;
+        type Spliced = T::Spliced;
+        fn prepare(
+            &mut self,
+            first: usize,
+            sites: &[Self::Site],
+        ) -> Result<Vec<Option<Self::Window>>, Fail> {
+            let _p = self.1.phase("prepare");
+            self.0.prepare(first, sites)
+        }
+        fn splice(
+            &mut self,
+            w: &Self::Window,
+            r: Self::Replacement,
+        ) -> Result<Option<Self::Spliced>, Fail> {
+            let _p = self.1.phase("splice");
+            self.0.splice(w, r)
+        }
+        fn closes_cycle(&self, w: &Self::Window, r: &Self::Replacement) -> bool {
+            let _p = self.1.phase("closes_cycle");
+            self.0.closes_cycle(w, r)
+        }
+        fn splices_in_place(&self) -> bool {
+            self.0.splices_in_place()
+        }
+        fn end_round(&mut self) -> Result<(), Fail> {
+            self.0.end_round()
+        }
+        fn edits(&self, s: &Self::Spliced, into: &mut Edits) {
+            self.0.edits(s, into);
+        }
+        fn readers(&self, node: u32, out: &mut Vec<u32>) {
+            self.0.readers(node, out);
+        }
+        fn site_of(&self, node: u32) -> Option<Self::Site> {
+            self.0.site_of(node)
+        }
+    }
+    struct TimedGen<'l, G>(G, &'l Live);
+    impl<'a, 'l> Generator<Timed<'l, BitTarget<'a>>> for TimedGen<'l, DarRefactorGen> {
+        fn layout(&self) -> Layout {
+            self.0.layout()
+        }
+        fn seeding(&self) -> Seeding {
+            self.0.seeding()
+        }
+        fn phases(&self) -> Phases {
+            Generator::<BitTarget<'a>>::phases(&self.0)
+        }
+        fn checks(&self) -> bool {
+            false
+        }
+        fn seeds(
+            &self,
+            t: &mut Timed<'l, BitTarget<'a>>,
+            dirty: Option<&[u32]>,
+        ) -> Result<Vec<(u32, Priority)>, Fail> {
+            let _p = self.1.phase("seeds");
+            self.0.seeds(&mut t.0, dirty)
+        }
+        fn rewrite(
+            &self,
+            t: &Timed<'l, BitTarget<'a>>,
+            w: &BitWindow,
+        ) -> Result<Option<(BitRepl, Gain)>, sc_api::diag::Diagnostic> {
+            self.0.rewrite(&t.0, w)
+        }
+        fn footprint(&self, w: &BitWindow, r: &BitRepl, into: &mut Footprint) {
+            self.0.footprint(w, r, into);
+        }
+    }
+
+    let k = env_n("SC_DAR_STEP", 2);
+    let threads = env_n("SC_CMD_THREADS", 1);
+    let text =
+        std::fs::read_to_string(std::env::var("SC_DAR_STATE").expect("SC_DAR_STATE")).unwrap();
+    let mut db = Db::new();
+    let mut txn = db.begin();
+    let mut ir = sc_bit::text::parse(&text, "in.sb", &mut txn).unwrap();
+    drop(txn);
+    let m = ir.modules()[0];
+    let (_, level, zeros) = SCRIPT[k - 1];
+    let p = sc_logic::dar_refactor::RefactorParams {
+        update_level: level,
+        use_zeros: zeros,
+    };
+    let sum = Sum::default();
+    let table = sum.0.clone();
+    let sub = tracing_subscriber::registry().with(sum);
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let t0 = Instant::now();
+    let cpu0 = cpu_s();
+    let (wall, spliced) = {
+        sc_kernel::run_at(threads, || {
+            // the round runs on this thread: the phases open here
+            let _g = tracing::subscriber::set_default(sub);
+            let live = Live::for_step(
+                1,
+                "dar".to_owned(),
+                "dc2",
+                &[
+                    "seeds",
+                    "prepare",
+                    "rewrite",
+                    "closes_cycle",
+                    "splice",
+                    "round",
+                ],
+                &[],
+                &[],
+            );
+            let mut t = BitTarget::open(&mut ir, m, BitCfg::default(), &[]).unwrap();
+            sc_logic::Edit::cleanup(t.net_mut());
+            sc_logic::AigOps::start_reverse_levels(t.net_mut());
+            let t = t.without_cuts();
+            let mut t = Timed(t, &live);
+            let g = TimedGen(DarRefactorGen::new(p), &live);
+            let r0 = Instant::now();
+            let out = {
+                let _r = live.phase("round");
+                run_round(&mut t, &g, &live, None, &RoundCfg::default()).unwrap()
+            };
+            (r0.elapsed().as_secs_f64(), out.spliced)
+        })
+        .unwrap()
+    };
+    let cpu = cpu_s() - cpu0;
+    eprintln!(
+        "DARPH step={k} threads={threads} total {:.2}s round {wall:.2}s cpu {cpu:.2}s spliced {spliced} load {}",
+        t0.elapsed().as_secs_f64(),
+        load.trim()
+    );
+    for (n, (secs, calls)) in table.lock().unwrap().iter() {
+        eprintln!("DARPH phase {n:14} {secs:8.3}s  calls {calls}");
+    }
 }

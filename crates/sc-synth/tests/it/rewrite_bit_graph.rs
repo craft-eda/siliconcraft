@@ -16,13 +16,14 @@ use sc_check::{ConeSim, Patterns};
 use sc_core::id::DpRegionId;
 use sc_db::Role;
 use sc_kernel::run_at;
+use sc_logic::dar_refactor::{Decision as DarDecision, Marks, RefactorParams as DarParams};
 use sc_logic::factor::{DecEdge, DecGraph, truth_to_graph};
 use sc_logic::window::MffcScratch;
 use sc_logic::{Build, Edit, Fanouts, LocalLit, Network, Storage, Tt};
 use sc_pass::rewrite::{
     Gain, Generator, Layout, Priority, RoundCfg, Seeding, Target, drive, run_round,
 };
-use sc_synth::rewrite::{BitCfg, BitGraph, BitRepl, BitTarget, BitWindow, price_graph};
+use sc_synth::rewrite::{BitCfg, BitFaults, BitGraph, BitRepl, BitTarget, BitWindow, price_graph};
 
 // ---------------------------------------------------------------------------------------------
 // The toy generator
@@ -624,6 +625,55 @@ fn a_graph_that_closes_a_loop_through_a_leaf_is_dropped_by_the_driver() {
     let mut t = BitTarget::open(&mut ir, m, BitCfg::default(), &[]).unwrap();
     let g = Fixed {
         repls: vec![(4, graph_repl(wire(1, 0), &[6], &[4]), 1)],
+        track: false,
+    };
+    let o = run_round(&mut t, &g, &Live::none(), None, &RoundCfg::default()).unwrap();
+    assert_eq!((o.cycles, o.spliced), (1, 0), "{o:?}");
+    t.finish().unwrap();
+    assert!(ir.content_eq(&before));
+}
+
+/// The refactor arm of `&dc2`: a decision whose leaf reads the root is dropped by the driver before
+/// the splice (`cycles`), also when the price is bypassed (`skip_reprice`), so the guard that
+/// carries "no loop" is `closes_cycle` and not the price.
+#[test]
+fn a_dar_refactor_through_a_leaf_that_reads_the_root_is_dropped_by_the_driver() {
+    // x = a & b, y = x & c, z = y & a. `x` replaced by a graph that reads `z`.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let x = ir.and(m, a, b, None).unwrap();
+    let y = ir.and(m, x, c, None).unwrap();
+    let z = ir.and(m, y, a, None).unwrap();
+    ir.add_output(m, "y", 0, z).unwrap();
+    let before = ir.clone();
+    let mut t = BitTarget::open(&mut ir, m, BitCfg::default(), &[])
+        .unwrap()
+        .with_faults(BitFaults {
+            skip_reprice: true,
+            ..BitFaults::default()
+        });
+    let cand = DarDecision {
+        cut: vec![6],
+        marks: Marks::Supp,
+        graph: wire(1, 0),
+        gain: 1,
+        level: 0,
+        required: i64::from(i32::MAX),
+        params: DarParams {
+            update_level: false,
+            use_zeros: false,
+        },
+    };
+    let repl = BitRepl::DarRefactor {
+        cand: Box::new(cand),
+        cone: Vec::new(),
+        writes: vec![4],
+    };
+    let g = Fixed {
+        repls: vec![(4, repl, 1)],
         track: false,
     };
     let o = run_round(&mut t, &g, &Live::none(), None, &RoundCfg::default()).unwrap();

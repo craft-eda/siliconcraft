@@ -58,6 +58,7 @@ use sc_logic::dar::Dc2Params;
 use sc_logic::dar::RwrParams;
 #[cfg(feature = "testing")]
 use sc_logic::dar::dc2_in;
+use sc_logic::dar_refactor::RefactorParams as DarRefactorParams;
 use sc_logic::dc2_units::{Dc2Error, Dc2Stats, par_dc2_in};
 use sc_logic::frozen::{ACTIVE_SWEEP, EDIT, SWEEP};
 #[cfg(feature = "testing")]
@@ -76,8 +77,8 @@ use crate::codes::{SYN0924, SYN0925, SYN0927};
 use crate::dce::BitSubject;
 use crate::matchlib::MatchLib;
 use crate::rewrite::{
-    BitCfg, BitFaults, BitTarget, CompactionRefinement, DarRewriteGen, RefactorGen, Renumbering,
-    ResubGen, RewriteGen,
+    BitCfg, BitFaults, BitTarget, CompactionRefinement, DarRefactorGen, DarRewriteGen, RefactorGen,
+    Renumbering, ResubGen, RewriteGen,
 };
 use sc_pass::rewrite::{RoundCfg, run_round};
 
@@ -733,6 +734,12 @@ enum Hosted {
         allow(dead_code, reason = "only the tests select it")
     )]
     DarRewrite(RwrParams),
+    /// The refactor step of `&dc2`, selected by tests only.
+    #[cfg_attr(
+        not(feature = "testing"),
+        allow(dead_code, reason = "only the tests select it")
+    )]
+    DarRefactor(DarRefactorParams),
 }
 
 /// One command of the script on the stored body of every module, with a compaction at the end.
@@ -760,9 +767,10 @@ pub struct LogicCommand {
     /// The cost of a shard of the parallel sweep, when a test cuts the shards small.
     #[cfg(feature = "testing")]
     shard_cost: Option<u64>,
-    /// Test-only selector: the rewrite step of `&dc2` on the driver host instead of the command.
+    /// Test-only selector: a step of `&dc2` (rewrite or refactor) on the driver host instead of
+    /// the command.
     #[cfg(feature = "testing")]
-    dar: Option<RwrParams>,
+    dar: Option<Hosted>,
 }
 
 /// The description that every pass of the script shares: the parts, knobs, codes, facts and
@@ -811,7 +819,18 @@ impl LogicCommand {
     #[must_use]
     pub fn dar_rewrite(params: RwrParams) -> LogicCommand {
         LogicCommand {
-            dar: Some(params),
+            dar: Some(Hosted::DarRewrite(params)),
+            ..LogicCommand::new(ScriptCommand::Dc2)
+        }
+    }
+
+    /// The pass that runs the refactor step of `&dc2` (`rf`, `rfz`) on the driver host. Not a
+    /// knob: a constructor of the tests; the command `dc2` runs the units.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn dar_refactor(params: DarRefactorParams) -> LogicCommand {
+        LogicCommand {
+            dar: Some(Hosted::DarRefactor(params)),
             ..LogicCommand::new(ScriptCommand::Dc2)
         }
     }
@@ -821,7 +840,17 @@ impl LogicCommand {
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn with_dar_rewrite(mut self, params: RwrParams) -> LogicCommand {
-        self.dar = Some(params);
+        self.dar = Some(Hosted::DarRewrite(params));
+        self
+    }
+
+    /// The pass with the refactor step of `&dc2` on the driver host instead of the command (the
+    /// pipeline option `dar` of `dc2` in the pass cases: `rf`, `rfz`). Not a knob: a setter of
+    /// the tests.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn with_dar_refactor(mut self, params: DarRefactorParams) -> LogicCommand {
+        self.dar = Some(Hosted::DarRefactor(params));
         self
     }
 
@@ -919,8 +948,8 @@ impl LogicCommand {
             return None;
         }
         #[cfg(feature = "testing")]
-        if let Some(p) = self.dar {
-            return Some(Hosted::DarRewrite(p));
+        if let Some(h) = self.dar {
+            return Some(h);
         }
         match self.command {
             ScriptCommand::Rewrite => Some(Hosted::Rewrite(RewriteParams::default())),
@@ -964,7 +993,9 @@ impl LogicCommand {
         Edit::cleanup(&mut net);
         // ABC's level rule: the reverse levels, kept current by every `replace` of the splice
         // (the first rewrite step of `&dc2` has no level rule)
-        if !matches!(hosted, Hosted::DarRewrite(p) if !p.update_level) {
+        if !matches!(hosted, Hosted::DarRewrite(p) if !p.update_level)
+            && !matches!(hosted, Hosted::DarRefactor(p) if !p.update_level)
+        {
             net.start_reverse_levels();
         }
         let target = BitTarget::from_net(net, module, BitCfg::default(), opened).without_cuts();
@@ -972,7 +1003,7 @@ impl LogicCommand {
         let mut target = match hosted {
             Hosted::Rewrite(_) => target.with_cut_bank().map_err(first)?,
             Hosted::DarRewrite(_) => target.with_dar_bank().map_err(first)?,
-            Hosted::Refactor(_) | Hosted::Resub(_) => target,
+            Hosted::Refactor(_) | Hosted::Resub(_) | Hosted::DarRefactor(_) => target,
         }
         .with_faults(self.faults.host);
         let completion_order = self.faults.completion_order;
@@ -986,6 +1017,12 @@ impl LogicCommand {
             }
             Hosted::DarRewrite(params) => {
                 let mut generator = DarRewriteGen::new(params);
+                generator.completion_order = completion_order;
+                generator.sites_by_id = self.faults.dar_sites_by_id;
+                Self::round(&mut target, &generator, completion_order, env)?
+            }
+            Hosted::DarRefactor(params) => {
+                let mut generator = DarRefactorGen::new(params);
                 generator.completion_order = completion_order;
                 generator.sites_by_id = self.faults.dar_sites_by_id;
                 Self::round(&mut target, &generator, completion_order, env)?

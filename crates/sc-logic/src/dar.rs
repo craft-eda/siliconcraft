@@ -347,6 +347,7 @@ fn compress2<S: Storage>(a: &mut S, update_level: bool) {
                 update_level,
                 use_zeros: zeros,
             },
+            SerialOpts::default(),
         );
         a.aig_dup_dfs();
     };
@@ -391,6 +392,7 @@ pub fn dar_step_in<S: Storage>(a: &mut S, step: DarStep, update_level: bool, use
                     update_level,
                     use_zeros,
                 },
+                SerialOpts::default(),
             );
             a.aig_dup_dfs();
         }
@@ -430,5 +432,14 @@ pub fn dc2_in<S: Storage>(s: &mut S, params: Dc2Params) {
 #[cfg(any(test, feature = "testing"))]
 pub fn dar_rewrite_with<S: Storage>(a: &mut S, p: RwrParams, o: SerialOpts) {
     rewrite(a, p, &mut Eval::new(), o);
+    a.aig_dup_dfs();
+}
+
+/// The refactor step of [`dar_step_in`] with the test-only choices `o` of the serial loop (the
+/// session `replace` and the visit of the first new gate; the period of the restart is for the
+/// rewrite step only), followed by the copy in the order of a walk from the outputs.
+#[cfg(any(test, feature = "testing"))]
+pub fn dar_refactor_with<S: Storage>(a: &mut S, p: RefactorParams, o: SerialOpts) {
+    refactor(a, p, o);
     a.aig_dup_dfs();
 }

@@ -46,7 +46,7 @@ pub use bit::{
     GraphPrice, fold_constants, price_graph,
 };
 pub use bit_check::{CompactionRefinement, Renumbering, RewriteRefinement};
-pub use bit_dar::DarRewriteGen;
+pub use bit_dar::{DarRefactorGen, DarRewriteGen};
 pub use bit_refactor::RefactorGen;
 pub use bit_resub::ResubGen;
 pub use bit_rwr::RewriteGen;

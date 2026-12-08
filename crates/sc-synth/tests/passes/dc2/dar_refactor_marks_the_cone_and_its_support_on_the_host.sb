@@ -1,0 +1,102 @@
+# RUN: bit(dc2{dar="rf"})
+# MUTATE: dc2.dar_refactor_marks_mffc_only
+sc.bit 1
+module "top" {
+  %1 = input "i0" 0
+  %2 = input "i1" 0
+  %3 = input "i2" 0
+  %4 = input "i3" 0
+  %5 = input "i4" 0
+  %6 = input "i5" 0
+  %7 = input "i6" 0
+  %8 = input "i7" 0
+  %9 = input "i8" 0
+  %10 = and ~%3, ~%8
+  %11 = and ~%5, %9
+  %12 = and ~%2, %4
+  %13 = xor %1, %12
+  %14 = and ~%5, %12
+  %15 = xor %3, %4
+  %16 = xor %3, %10
+  %17 = xor %8, %13
+  %18 = and %4, ~%15
+  %19 = and %14, ~%16
+  %20 = and %11, %12
+  %21 = and %14, ~%19
+  %22 = xor %5, %18
+  %23 = and ~%2, %20
+  %24 = and %10, ~%14
+  %25 = xor %4, %17
+  %26 = and %11, %14
+  %27 = and %3, %14
+  %28 = and ~%15, %18
+  %29 = and %10, %28
+  %30 = and %8, %24
+  %31 = and %3, ~%6
+  %32 = and ~%8, %28
+  %33 = and %16, %25
+  %34 = and ~%15, ~%29
+  %35 = and %12, %28
+  %36 = and %16, %34
+  %37 = xor %28, %32
+  %38 = and %25, %33
+  %39 = and %32, %34
+  %40 = and %24, %31
+  %41 = and %23, ~%35
+  %42 = xor %13, %26
+  %43 = and %14, ~%26
+  %44 = and %7, %30
+  %45 = and %3, ~%12
+  %46 = and %17, %33
+  %47 = xor %31, %38
+  %48 = and %12, %26
+  %49 = and %9, %39
+  output "o0" 0 %49
+  output "o1" 0 %48
+  output "o2" 0 %47
+  output "o3" 0 %46
+  output "o4" 0 %45
+  output "o5" 0 %44
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "i0" 0
+# CHECK-NEXT:   %2 = input "i1" 0
+# CHECK-NEXT:   %3 = input "i2" 0
+# CHECK-NEXT:   %4 = input "i3" 0
+# CHECK-NEXT:   %5 = input "i4" 0
+# CHECK-NEXT:   %6 = input "i5" 0
+# CHECK-NEXT:   %7 = input "i6" 0
+# CHECK-NEXT:   %8 = input "i7" 0
+# CHECK-NEXT:   %9 = input "i8" 0
+# CHECK-NEXT:   %10 = and ~%3, ~%8
+# CHECK-NEXT:   %11 = and ~%5, %9
+# CHECK-NEXT:   %12 = and ~%2, %4
+# CHECK-NEXT:   %13 = xor %1, %12
+# CHECK-NEXT:   %14 = and ~%5, %12
+# CHECK-NEXT:   %15 = xor %3, %4
+# CHECK-NEXT:   %16 = xor %3, %10
+# CHECK-NEXT:   %17 = xor %8, %13
+# CHECK-NEXT:   %18 = and %10, ~%14
+# CHECK-NEXT:   %19 = xor %4, %17
+# CHECK-NEXT:   %20 = and %11, %14
+# CHECK-NEXT:   %21 = and %8, %18
+# CHECK-NEXT:   %22 = and %3, ~%6
+# CHECK-NEXT:   %23 = and %16, %19
+# CHECK-NEXT:   %24 = and %19, %23
+# CHECK-NEXT:   %25 = and %7, %21
+# CHECK-NEXT:   %26 = and %3, ~%12
+# CHECK-NEXT:   %27 = and %17, %23
+# CHECK-NEXT:   %28 = xor %22, %24
+# CHECK-NEXT:   %29 = and %12, %20
+# CHECK-NEXT:   %30 = and %9, %33
+# CHECK-NEXT:   %31 = and ~%8, ~%15
+# CHECK-NEXT:   %32 = and %4, ~%10
+# CHECK-NEXT:   %33 = and %31, %32
+# CHECK-NEXT:   output "o0" 0 %30
+# CHECK-NEXT:   output "o1" 0 %29
+# CHECK-NEXT:   output "o2" 0 %28
+# CHECK-NEXT:   output "o3" 0 %27
+# CHECK-NEXT:   output "o4" 0 %26
+# CHECK-NEXT:   output "o5" 0 %25
+# CHECK-NEXT: }

@@ -1,6 +1,6 @@
-//! The rewrite step of `&dc2` (`rw`, `rwz`) on the rewrite driver (`DarRewriteGen` on
-//! `BitTarget`): the per-step ladder against the serial step on the 30 rows' inputs, the function
-//! kept, the result the same at 1, 8 and 16 threads.
+//! The rewrite and refactor steps of `&dc2` (`rw`, `rwz`, `rf`, `rfz`) on the rewrite driver
+//! (`DarRewriteGen` and `DarRefactorGen` on `BitTarget`): the per-step ladder against the serial
+//! step on the 30 rows' inputs, the function kept, the result the same at 1, 8 and 16 threads.
 //!
 //! The ladder: the serial steps of `compress2` before step `k` run on the input (each with its copy
 //! in the order of a walk from the outputs), the state is committed and cloned. On one copy the
@@ -21,7 +21,10 @@ use sc_api::live::Live;
 use sc_bit::aiger::aig_to_module;
 use sc_bit::flat::Serial;
 use sc_bit::{BModuleId, BitIr};
-use sc_logic::dar::{DarStep, RECYCLE_EVERY, RwrParams, SerialOpts, dar_rewrite_with, dar_step_in};
+use sc_logic::dar::{
+    DarStep, RECYCLE_EVERY, RwrParams, SerialOpts, dar_refactor_with, dar_rewrite_with, dar_step_in,
+};
+use sc_logic::dar_refactor::RefactorParams as RefParams;
 use sc_logic::fixtures::dc2_inputs;
 use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
@@ -29,7 +32,7 @@ use sc_logic::{AigOps, AigPackage, BitNet, Edit, Faults, Network, Storage, depth
 use sc_pass::Pass;
 use sc_pass::rewrite::{RoundCfg, run_round};
 use sc_synth::LogicCommand;
-use sc_synth::rewrite::{BitCfg, BitTarget, DarRewriteGen};
+use sc_synth::rewrite::{BitCfg, BitTarget, DarRefactorGen, DarRewriteGen};
 
 use super::logic_command::{env, live_gates, random_module, subject, with_roles};
 use super::rewrite_host::{array_region, truth};
@@ -50,6 +53,9 @@ pub(crate) const SCRIPT: [(DarStep, bool, bool); 9] = [
 
 /// The rewrite steps of the script (1-based index in [`SCRIPT`]).
 const RW_STEPS: [usize; 4] = [1, 4, 5, 8];
+
+/// The refactor steps of the script (1-based index in [`SCRIPT`]).
+const RF_STEPS: [usize; 2] = [2, 7];
 
 /// The module `m` of `ir` after the four copies and the steps before step `k` of the script,
 /// committed.
@@ -118,6 +124,43 @@ pub(crate) fn host_step(
     let mut net = t.into_checked_net().unwrap();
     net.aig_dup_dfs();
     (net, out)
+}
+
+/// The refactor host step on `ir`, then the copy in the order of a walk from the outputs: the
+/// switches that apply to it are the waves of one root (a) and the sites in id order (f); it has
+/// no cut sets.
+pub(crate) fn host_refactor_step(
+    ir: &mut BitIr,
+    m: BModuleId,
+    p: RefParams,
+    sw: Switches,
+) -> (BitNet<&mut BitIr>, sc_pass::rewrite::RoundOut<u32>) {
+    let mut t = BitTarget::open(ir, m, BitCfg::default(), &[]).unwrap();
+    Edit::cleanup(t.net_mut());
+    if p.update_level {
+        t.net_mut().start_reverse_levels();
+    }
+    let mut t = t.without_cuts();
+    let mut g = DarRefactorGen::new(p);
+    g.sites_by_id = sw.by_id;
+    let cfg = RoundCfg {
+        claim_wave: if sw.wave_one { 1 } else { 256 },
+    };
+    let out = run_round(&mut t, &g, &Live::none(), None, &cfg).unwrap();
+    let mut net = t.into_checked_net().unwrap();
+    net.aig_dup_dfs();
+    (net, out)
+}
+
+pub(crate) fn serial_refactor_step(
+    ir: &mut BitIr,
+    m: BModuleId,
+    p: RefParams,
+    o: SerialOpts,
+) -> BitNet<&mut BitIr> {
+    let (mut net, _) = BitNet::open_with(ir, m, &Serial, Faults::default()).unwrap();
+    dar_refactor_with(&mut net, p, o);
+    net
 }
 
 pub(crate) fn serial_step(
@@ -258,21 +301,150 @@ fn each_departure_alone_changes_the_rows() {
     }
 }
 
+/// The refactor step, with the departures (e) and (i) of the serial loop and (a) and (f) of the
+/// host switched on: equal up to renumbering on the 30 rows' inputs, at the states before the
+/// steps `rf` and `rfz`; no window is refused at the splice and no loop is dropped.
+#[test]
+fn the_refactor_host_step_with_every_switch_on_is_the_serial_step_up_to_renumbering() {
+    let (mut checked, mut changed) = (0, 0);
+    for (name, aig) in dc2_inputs() {
+        for k in RF_STEPS {
+            let (_, level, zeros) = SCRIPT[k - 1];
+            let p = RefParams {
+                update_level: level,
+                use_zeros: zeros,
+            };
+            let (ir, m) = state(&from_aig(&aig).unwrap(), k);
+            let (mut a, mut b) = (ir.clone(), ir);
+            let want = serial_refactor_step(&mut a, m, p, VARIANT);
+            let (got, out) = host_refactor_step(&mut b, m, p, Switches::ALL);
+            assert_eq!(
+                (out.refused_at_splice, out.cycles),
+                (0, 0),
+                "{name} step {k}"
+            );
+            assert!(
+                isomorphic(&got, &want),
+                "{name} step {k}: {:?} {:?}",
+                rows(&got),
+                rows(&want)
+            );
+            changed += usize::from(out.spliced > 0);
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 30 * 2);
+    assert!(changed > 0, "the steps changed nothing");
+}
+
+/// Every switch of the refactor step off alone, and (e) and (i) of the serial loop: the gates and
+/// levels after the step against the variant of the serial loop. Printed (run with `--nocapture`).
+#[test]
+fn each_refactor_departure_alone_changes_the_rows() {
+    let names = [
+        "(a) waves of 256",
+        "(f) sites by level",
+        "(e) session replace",
+        "(i) first new gate visited",
+    ];
+    let mut sum = [(0i64, 0i64); 4];
+    let mut refused = 0;
+    for (_, aig) in dc2_inputs().into_iter().step_by(3) {
+        for k in RF_STEPS {
+            let (_, level, zeros) = SCRIPT[k - 1];
+            let p = RefParams {
+                update_level: level,
+                use_zeros: zeros,
+            };
+            let (ir, m) = state(&from_aig(&aig).unwrap(), k);
+            let mut a = ir.clone();
+            let base = rows(&serial_refactor_step(&mut a, m, p, VARIANT));
+            let mut add = |i: usize, r: (u32, u32)| {
+                sum[i].0 += i64::from(r.0) - i64::from(base.0);
+                sum[i].1 += i64::from(r.1) - i64::from(base.1);
+            };
+            for (i, sw) in [
+                Switches {
+                    wave_one: false,
+                    ..Switches::ALL
+                },
+                Switches {
+                    by_id: false,
+                    ..Switches::ALL
+                },
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut b = ir.clone();
+                let (net, out) = host_refactor_step(&mut b, m, p, sw);
+                refused += out.refused_at_splice;
+                add(i, rows(&net));
+            }
+            let serial = |o: SerialOpts| {
+                let mut c = ir.clone();
+                rows(&serial_refactor_step(&mut c, m, p, o))
+            };
+            add(
+                2,
+                serial(SerialOpts {
+                    session_replace: false,
+                    ..VARIANT
+                }),
+            );
+            add(
+                3,
+                serial(SerialOpts {
+                    visit_first_new: true,
+                    ..VARIANT
+                }),
+            );
+        }
+    }
+    for (n, s) in names.iter().zip(sum) {
+        println!("refactor departure {n}: gates {:+}, levels {:+}", s.0, s.1);
+    }
+    println!("refactor windows refused at the splice (a), waves of 256 and by level: {refused}");
+    // the departure is real: waves of 256 change the result of the step
+    assert_ne!(sum[0], (0, 0), "waves of 256 changed nothing");
+}
+
+/// A step of `&dc2` on the host: (name, the pass) for rw without the level rule, rw, rwz, rf, rfz.
+fn host_passes() -> Vec<(&'static str, LogicCommand)> {
+    let rw = |zeros, level| {
+        LogicCommand::dar_rewrite(RwrParams {
+            update_level: level,
+            use_zeros: zeros,
+        })
+    };
+    let rf = |zeros| {
+        LogicCommand::dar_refactor(RefParams {
+            update_level: true,
+            use_zeros: zeros,
+        })
+    };
+    vec![
+        ("rw_nolevel", rw(false, false)),
+        ("rw", rw(false, true)),
+        ("rwz", rw(true, true)),
+        ("rf", rf(false)),
+        ("rfz", rf(true)),
+    ]
+}
+
 /// The function of random modules with XOR rows is kept and the text is the same at 1, 8 and 16
-/// threads.
+/// threads, for the rewrite and the refactor steps.
 #[test]
 fn the_host_keeps_the_function_and_is_the_same_text_at_any_thread_count() {
-    let mut spliced = 0;
+    let mut spliced = [0u64; 5];
     for seed in 1..=10u64 {
         let (ir, m, _) = random_module(seed, 11, 700, 8);
         let want = truth(&ir, m);
-        for (zeros, level) in [(false, false), (false, true), (true, true)] {
+        for (i, total) in spliced.iter_mut().enumerate() {
+            let name = host_passes()[i].0;
             let run = || {
                 let mut s = subject(ir.clone(), 0);
-                let mut pass = LogicCommand::dar_rewrite(RwrParams {
-                    update_level: level,
-                    use_zeros: zeros,
-                });
+                let mut pass = host_passes().swap_remove(i).1;
                 pass.run(&mut s, &mut env()).unwrap();
                 (
                     sc_bit::text::print(&s.ir, &sc_db::Db::new().snapshot().design),
@@ -281,15 +453,15 @@ fn the_host_keeps_the_function_and_is_the_same_text_at_any_thread_count() {
                 )
             };
             let (t1, after, n) = sc_kernel::run_at(1, run).unwrap();
-            assert_eq!(truth(&after, m), want, "seed {seed}");
-            spliced += n;
+            assert_eq!(truth(&after, m), want, "{name} seed {seed}");
+            *total += n;
             for th in [8, 16] {
                 let (t, _, n2) = sc_kernel::run_at(th, run).unwrap();
-                assert_eq!((t, n2), (t1.clone(), n), "seed {seed} {th} threads");
+                assert_eq!((t, n2), (t1.clone(), n), "{name} seed {seed} {th} threads");
             }
         }
     }
-    assert!(spliced > 0);
+    assert!(spliced.iter().all(|&n| n > 0), "{spliced:?}");
 }
 
 fn dar_pass(zeros: bool) -> LogicCommand {
@@ -302,33 +474,36 @@ fn dar_pass(zeros: bool) -> LogicCommand {
 /// Roles of an arithmetic region stay, the function is kept and no role is dropped at the commit.
 #[test]
 fn the_host_keeps_the_roles_and_the_function_of_modules_with_roles() {
-    let mut spliced = 0;
+    let mut spliced = [0u64; 5];
     for seed in 1..=12u64 {
-        let (ir, m) = with_roles(seed);
-        let want = truth(&ir, m);
-        let roles = ir.arith_ports(m, DpRegionId::new(0)).len();
-        let mut s = subject(ir, 1);
-        let mut pass = dar_pass(false);
-        pass.run(&mut s, &mut env()).unwrap();
-        spliced += pass.report.spliced;
-        assert_eq!(pass.report.roles_dropped, 0, "seed {seed}");
-        assert_eq!(
-            s.ir.arith_ports(m, DpRegionId::new(0)).len(),
-            roles,
-            "seed {seed}"
-        );
-        assert_eq!(truth(&s.ir, m), want, "seed {seed}");
+        for (i, (name, mut pass)) in host_passes().into_iter().enumerate() {
+            let (ir, m) = with_roles(seed);
+            let want = truth(&ir, m);
+            let roles = ir.arith_ports(m, DpRegionId::new(0)).len();
+            let mut s = subject(ir, 1);
+            pass.run(&mut s, &mut env()).unwrap();
+            spliced[i] += pass.report.spliced;
+            assert_eq!(pass.report.roles_dropped, 0, "{name} seed {seed}");
+            assert_eq!(
+                s.ir.arith_ports(m, DpRegionId::new(0)).len(),
+                roles,
+                "{name} seed {seed}"
+            );
+            assert_eq!(truth(&s.ir, m), want, "{name} seed {seed}");
+        }
     }
-    assert!(spliced > 0);
+    assert!(spliced.iter().all(|&n| n > 0), "{spliced:?}");
 }
 
 /// The gates of a region with an array read are frozen: the host leaves them alone.
 #[test]
 fn the_host_leaves_a_frozen_region_alone() {
-    let (ir, m) = array_region();
-    let mut s = subject(ir, 1);
-    dar_pass(false).run(&mut s, &mut env()).unwrap();
-    assert_eq!(live_gates(&s.ir, m), 6);
+    for (name, mut pass) in host_passes() {
+        let (ir, m) = array_region();
+        let mut s = subject(ir, 1);
+        pass.run(&mut s, &mut env()).unwrap();
+        assert_eq!(live_gates(&s.ir, m), 6, "{name}");
+    }
 }
 
 /// After a pass the ids of the stored body are not topological: a replacement has a higher id than
