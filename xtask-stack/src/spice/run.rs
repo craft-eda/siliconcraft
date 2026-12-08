@@ -404,9 +404,10 @@ fn ours(
         None => ceff(lib, arc, &thr, out, stage.in_slew_ps, load.pi, correlate, 8)
             .context("the model gives no result")?,
     };
-    // The driving-point waveform at the driver slew as input slew, as `drive_shape` of the timer.
+    // The driving-point waveform of the arc at the input slew of the stage, as `drive_shape` of the
+    // timer.
     let shape = if on_wave {
-        let s = arc_shape(lib, arc, &thr, out, o.drv_slew, load.pi).map(|(_, s)| s);
+        let s = arc_shape(lib, arc, &thr, out, stage.in_slew_ps, load.pi).map(|(_, s)| s);
         if s.is_none() {
             fallback = Some("TIM0435");
         }
