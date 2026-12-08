@@ -624,8 +624,22 @@ impl Store {
     /// grown so that every owning point lies inside. The windows depend on the shapes only.
     #[must_use]
     pub fn windows_of(&self, parts: u64) -> Vec<Rect> {
+        self.windows_over(self.area, parts)
+    }
+
+    /// [`Self::windows_of`] over the union of the area of the shapes and `region`: the windows
+    /// reach where metal may be placed later (the die), not only where shapes are now.
+    #[must_use]
+    pub fn windows_over(&self, region: Rect, parts: u64) -> Vec<Rect> {
         let m = i64::from(self.tech.max_halo()) + 2;
-        let area = grow(self.area, m);
+        let area = grow(
+            if self.shapes.is_empty() {
+                region
+            } else {
+                self.area.union(&region)
+            },
+            m,
+        );
         let stride = self.shapes.len().div_ceil(SAMPLES).max(1);
         let corners: Vec<Point> = self
             .shapes

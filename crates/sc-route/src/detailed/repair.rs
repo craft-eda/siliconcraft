@@ -3822,7 +3822,10 @@ impl Repair<'_> {
         report.rss.push(("repair_built", rss, hwm));
         let tiles = match &resumed {
             Some(c) => c.tiles.iter().map(saved::rect).collect(),
-            None => engine.windows_of(CHECK_PARTS.max(engine.live_shapes() as u64 / CHECK_SHAPES)),
+            None => engine.windows_over(
+                die_of(input),
+                CHECK_PARTS.max(engine.live_shapes() as u64 / CHECK_SHAPES),
+            ),
         };
         let mut by_tile: Vec<Vec<Violation>> = {
             let e: &Store = engine;
@@ -4874,6 +4877,22 @@ fn take_ids<T>(list: &mut Vec<(T, u32)>, ids: &[u32], mut f: impl FnMut(&(T, u32
         }
     }
     list.truncate(w);
+}
+
+/// The box of the `GCell` grid, the die: metal may land anywhere in it, so the check tiles
+/// cover it whatever the shapes at the start.
+fn die_of(input: &DetailedInput) -> Rect {
+    let end = |v: &[i32]| {
+        (
+            v.first().copied().unwrap_or(0),
+            v.last().copied().unwrap_or(0),
+        )
+    };
+    let ((x0, x1), (y0, y1)) = (end(&input.xs), end(&input.ys));
+    Rect {
+        lo: Point { x: x0, y: y0 },
+        hi: Point { x: x1, y: y1 },
+    }
 }
 
 /// The check regions (tiles) in bins, so the regions that meet a rectangle come from the bins it

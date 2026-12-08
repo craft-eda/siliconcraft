@@ -116,17 +116,8 @@ pub(crate) fn net(id: u32, terminals: Vec<Terminal>) -> DetailedNet {
     }
 }
 
-/// A store of `fixed` and two small shapes at the corners of an 8 by 8 die, so that the repair
-/// checks the whole die, as the cells of a design make it do.
-pub(crate) fn store_of(t: Tech, mut fixed: Vec<Shape>) -> Store {
-    for (lo, hi) in [(0, 10), (15_990, 16_000)] {
-        fixed.push(Shape {
-            layer: 0,
-            owner: Owner::Blockage(99),
-            rect: rect(lo, lo, hi, hi),
-            class: Class::Fixed,
-        });
-    }
+/// A store of `fixed`.
+pub(crate) fn store_of(t: Tech, fixed: Vec<Shape>) -> Store {
     Store::build(t, fixed, Scope::Routed).unwrap()
 }
 
@@ -2284,6 +2275,80 @@ fn resume_equals(i: &DetailedInput, e: &Store, o: &DetailedOptions, after: &[u32
                 "counts of the rows after {k} at {threads} threads"
             );
         }
+    }
+}
+
+/// Two nets that share a pin point in the strip between the die edge and the one fixed shape
+/// (a 4 by 4 GCell die; the shape lies in the middle).
+fn strip_short() -> (DetailedInput, Tech, Store) {
+    let block = Shape {
+        layer: 0,
+        owner: Owner::Blockage(0),
+        rect: rect(6000, 6000, 7000, 7000),
+        class: Class::Fixed,
+    };
+    let i = input(
+        4,
+        vec![
+            net(1, vec![term(100, 500, 0), term(100, 1500, 0)]),
+            net(2, vec![term(100, 900, 0), term(100, 500, 0)]),
+        ],
+    );
+    let t = tech(|_| {});
+    let e = Store::build(t.clone(), vec![block], Scope::Routed).unwrap();
+    (i, t, e)
+}
+
+#[test]
+fn the_repair_counts_a_short_in_the_strip_between_the_die_edge_and_the_fixed_shapes() {
+    let (i, t, e) = strip_short();
+    let r = pass(&i, &e, &cheap(3));
+    let block = Shape {
+        layer: 0,
+        owner: Owner::Blockage(0),
+        rect: rect(6000, 6000, 7000, 7000),
+        class: Class::Fixed,
+    };
+    let first = pass(&i, &e, &cheap(0));
+    let checked = rules_with(&t, &i, &first, vec![block]);
+    let shorts: Vec<_> = checked.iter().filter(|x| x.0 == Rule::Short).collect();
+    assert!(!shorts.is_empty(), "{checked:?}");
+    assert!(shorts.iter().all(|x| x.2.hi.x < 1000), "{shorts:?}");
+    let row0 = &first.repair.iterations[0];
+    assert_eq!(row0.violations, checked.len() as u64, "{:?}", row0.rules);
+    let seen = row0.rules.iter().find(|x| x.0 == Rule::Short).map(|x| x.1);
+    assert_eq!(seen, Some(shorts.len() as u64), "{:?}", row0.rules);
+    // The later rows check the strip too: the count of the state kept is the count of a check.
+    let best = &r.repair.iterations[r.repair.best as usize];
+    let after = rules_with(&t, &i, &r, vec![block]);
+    assert_eq!(best.violations, after.len() as u64);
+}
+
+#[test]
+fn a_run_resumed_over_a_strip_checks_the_same_tiles_as_the_run_that_saved_it() {
+    let (i, _, e) = strip_short();
+    let o = cheap(6);
+    let (full, files) = saving(&i, &e, &o, 1);
+    let rows = full.4.len() as u32 - 1;
+    assert!(rows >= 2, "rows: {rows}");
+    let counts = |x: &Outcome| {
+        x.4.iter()
+            .map(|r| (r.violations, r.rules.clone()))
+            .collect::<Vec<_>>()
+    };
+    for k in [0u32, 1] {
+        let (got, _) = resumed(&i, &e, &o, &files[k as usize].1, k + 1, 1).unwrap();
+        assert_eq!(
+            counts(&got)[k as usize + 1..],
+            counts(&full)[k as usize + 1..],
+            "rows after {k}"
+        );
+        assert!(
+            counts(&got)[k as usize + 1..]
+                .iter()
+                .all(|c| c.1.iter().any(|x| x.0 == Rule::Short)),
+            "the short in the strip stays counted after {k}"
+        );
     }
 }
 

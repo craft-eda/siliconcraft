@@ -345,3 +345,34 @@ fn the_short_only_check_is_the_shorts_of_the_full_check() {
     });
     same(&got, &want, "shorts only");
 }
+
+#[test]
+fn windows_over_a_region_tile_it_and_find_a_short_outside_the_shapes() {
+    let fixed = wire(0, 1, 5000, 5000, 6000, 5100);
+    let s = Store::build(rules(), vec![fixed], Scope::Routed).unwrap();
+    let die = rect(0, 0, 8000, 8000);
+    let w = s.windows_over(die, 8);
+    for p in [(10, 10), (7990, 7990), (10, 7990), (7990, 10)] {
+        assert!(
+            w.iter()
+                .any(|r| r.lo.x <= p.0 && p.0 < r.hi.x && r.lo.y <= p.1 && p.1 < r.hi.y),
+            "{p:?} lies in no window of {w:?}"
+        );
+    }
+    let two = vec![
+        fixed,
+        wire(0, 2, 100, 100, 300, 200),
+        wire(0, 3, 200, 100, 400, 200),
+    ];
+    let s = Store::build(rules(), two, Scope::Routed).unwrap();
+    let shorts = |w: &[Rect]| {
+        s.check_windows(w, &Job::default())
+            .unwrap()
+            .violations
+            .into_iter()
+            .filter(|v| v.rule == Rule::Short)
+            .count()
+    };
+    assert_eq!(shorts(&s.windows_over(die, 8)), 1);
+    assert_eq!(shorts(&s.windows_of(8)), 1);
+}
