@@ -1,30 +1,121 @@
 ---
 title: Kits and libraries
-description: Technology kits, cell libraries and their compiled form.
+description: Build the compiled library of a corner from Liberty and LEF files, load one or more corners, and keep cells out of synthesis and optimisation.
+requires: commands-and-flows
 sidebar:
   order: 1
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-A kit is the set of library and technology files of one process. The tool compiles them once into a library that every step reads.
+Every step reads one compiled library per corner. `lib.build` makes it once from the Liberty file of the corner, the technology LEF file and the cell LEF files, and `lib.load` loads it into the design. The examples use the sky130 HD files of the example kit in `sky130hd/`.
 
 ## Cell libraries
 
-<GuideSection id="cell-libraries">
-What a library holds and how the tool reads it.
+<GuideSection id="cell-libraries" written>
+A cell library comes in two parts. A Liberty file per corner gives the timing, power and function of each cell. LEF files give the layers of the process and the outline and pins of each cell. `lib.build` reads both into one `.sclib` file. `library.tcl` of the kit does it for the corner you name:
+
+```tcl
+set cell_lefs [glob -types f sky130hd/cells/*.lef]
+
+set liberty [dict create \
+    tt sky130hd/sky130_fd_sc_hd__tt_025C_1v80.lib \
+    ss sky130hd/sky130_fd_sc_hd__ss_100C_1v60.lib \
+    ff sky130hd/sky130_fd_sc_hd__ff_n40C_1v95.lib]
+
+proc load_library {corner} {
+    global liberty cell_lefs
+    lib.build -liberty [dict get $liberty $corner] \
+        -tech_lef sky130hd/sky130_fd_sc_hd__nom.tlef -cell_lefs $cell_lefs \
+        -out out/$corner.sclib -label build
+    lib.load -corner $corner -sclib out/$corner.sclib -label load
+}
+```
+
+This excerpt is `library.tcl` of the kit and is not run on this page. A flow script sources it and calls `load_library tt` before it reads the design. For another library, change the file names: the commands are the same for any process.
 </GuideSection>
 
 ### Reading Liberty
 
-<GuideSection id="reading-liberty">
-Tables, power data, timing arcs, buses and bundles.
+<GuideSection id="reading-liberty" written>
+Build the library of the slow corner from the command line. The Liberty file is the only input that differs from the tt corner:
+
+```sh run
+siliconcraft lib build --liberty sky130hd/sky130_fd_sc_hd__ss_100C_1v60.lib \
+  --tech-lef sky130hd/sky130_fd_sc_hd__nom.tlef \
+  --cell-lefs sky130hd/cells/*.lef \
+  --out out/ss.sclib 2>out/lib-ss.log
+```
+
+```json out
+{
+  "digest": "blake3:472af19a02222a9649d4cd8300a69f6dcb9ecc4ca8b3e1546631ee285b920843",
+  "input_hash": "<hash>",
+  "out": "out/ss.sclib"
+}
+```
+
+`digest` is the identity of the compiled library: the same inputs and the same tool version give the same bytes and the same digest.
+
+The reader reads the cells, their pins and functions, the timing arcs with their tables, the power data, buses and bundles. Everything it does not use is a note in `out/lib-ss.log`, once per kind of construct with a count and the first place in the file:
+
+```text
+note[LIB0005]: ignored `define` in `library` (11 times): library setting lost
+note[LB0012]: LEF macros without a Liberty cell become physical-only masters (9 occurrences)
+warning[LB0019]: Liberty area has no unit; assuming square microns (428 occurrences)
+warning[LB0008]: cell has a statetable; it gets no logic function (6 occurrences)
+note[LB0043]: fit quality: 2684 edges; rms median 5.17 ps, p90 9.06 ps, max 18.36 ps; ...
+```
+
+These lines are an excerpt of the log and are not checked when the docs are built. Read the warnings first:
+
+- `LB0008` names cells whose function the library gives only as a state table. Synthesis does not choose them, because they have no function it can map to.
+- `LB0019` and the other notes that say a default was used name the value and where the default comes from. Check that the default is what your library means.
+- `LB0043` reports how well the fitted delay model matches the tables of the library. The timer of the placement and optimisation loops uses the fit; the reports can read the tables.
+
+The library takes the units of its Liberty file. With `extra_liberty`, a corner can come in several Liberty files; each is converted to the units of the first. `siliconcraft explain <code>` tells you what a code means. The [Liberty coverage](/coverage/liberty/) lists every construct of the format and what the reader does with it.
 </GuideSection>
 
 ### Compiled libraries
 
-<GuideSection id="compiled-libraries">
-The binary, hashed library with fitted delay models.
+<GuideSection id="compiled-libraries" written>
+Build each library once per corner and tool version, and load the `.sclib` file in every flow that uses it. A load reads the compiled file and does not parse Liberty or LEF again. `lib.load` names the corner and the files:
+
+```tcl write title="out/lib/load.tcl"
+lib.load -corner tt -sclib out/tt.sclib -corners {{name ss sclib out/ss.sclib}}
+```
+
+`-corners` adds more corners after the first, each with its own files. The first corner is the reference: the cells of the other corners are matched to its cells by name.
+
+```sh run
+siliconcraft run out/lib/load.tcl --run-dir out/lib-load --print-output 2>out/lib-load.log
+```
+
+```json out
+{
+  "corner": "tt",
+  "cells": 437,
+  "libraries": [
+    "blake3:68c3ed9795ee19df69133c5f42c1030a1b8f93f4a2869cfa91b5d1ea18fc3ab8"
+  ],
+  "corners": [
+    {
+      "name": "ss",
+      "rc": "ss",
+      "missing": 0,
+      "libraries": [
+        "blake3:472af19a02222a9649d4cd8300a69f6dcb9ecc4ca8b3e1546631ee285b920843"
+      ]
+    }
+  ]
+}
+```
+
+`cells` is the number of cells of the first corner that the flow can use. `missing` counts the cells of the first corner that a corner lacks; 0 means the corners match. A design takes one library set, so a second `lib.load` in the same script is an error. The [Corners and modes](/guide/timing/corners-and-modes/) page shows how the timer uses more than one corner.
+
+The compiled file holds the fitted delay model next to the tables, so it changes when the tool changes: build it again with each new release. The [library identity](/design/library-and-delay/library-identity/) page explains the digest and the input hash, and the [lib.build](/reference/commands/lib-build/) and [lib.load](/reference/commands/lib-load/) pages list every option.
+
+A library whose cells come in several threshold voltage (Vt) classes on one site can be built into one library. Give each Liberty file of the corner with `-liberty` and `-extra_liberty`, and its class with `-vt_classes`, one label per file in the same order. The timing repair then swaps cells between the classes where timing needs it.
 </GuideSection>
 
 ### Preparing the delay model
@@ -35,48 +126,116 @@ Slew, arc grouping, conditional arcs and defensive checks on library data.
 
 ## Technology data
 
-<GuideSection id="technology-data">
-Layers, sites and cells of the process.
+<GuideSection id="technology-data" written>
+The technology LEF file gives the layers, the vias and the sites of the process; the cell LEF files give the outline, pins and obstructions of each cell. `lib.build` takes one technology file and all the cell files, and stores what it reads in the same compiled library as the Liberty data. The floorplan, the placement and the routing read it from there, so a flow loads no LEF file of its own.
 </GuideSection>
 
 ### Reading LEF
 
-<GuideSection id="reading-lef">
-Layers, sites, macros and abstract geometry, vias and rules.
+<GuideSection id="reading-lef" written>
+Give the technology file with `-tech_lef` and the cell files with `-cell_lefs`; `glob` in a script, or the shell on the command line, lists the cell files. The build of [Reading Liberty](#reading-liberty) read the LEF files of the kit, and its log names what it left out:
+
+```text
+note[LEF0003]: ignored `DCCURRENTDENSITY` in `LAYER` (10 times): current density limits are lost
+note[LEF0012]: ignored `ANTENNAGATEAREA` in `PIN` (1314 times)
+note[LB0020]: via without RESISTANCE; using the cut layer resistance divided by the number of cuts (LEF/DEF 6.0, p88) (25 occurrences)
+note[LB0012]: LEF macros without a Liberty cell become physical-only masters (9 occurrences)
+```
+
+These lines are an excerpt of the log and are not checked when the docs are built.
+
+The library keeps the routing and cut layers with their direction, pitch, width, spacing, resistance and capacitance. It keeps the vias, the via rules and the sites, and for each cell its size, site, pins with their shapes and its obstructions. A cell in the LEF files that has no Liberty cell, such as a well tap, a filler or a decap cell, becomes a physical-only cell. The floorplan and the filler step can place it, and synthesis never chooses it.
+
+The [LEF coverage](/coverage/lef/) lists every construct of the format and what the reader does with it.
 </GuideSection>
 
 ### Wire RC of the layers
 
-<GuideSection id="wire-rc-of-the-layers">
-Resistance and capacitance per layer as a library build input.
+<GuideSection id="wire-rc-of-the-layers" written>
+The timer estimates the resistance and capacitance of a wire from the layers of the technology. The kit's technology file gives both for every routing layer, so its library needs nothing more. For a technology file without them, give them to `lib.build`: `-layer_rc` per routing layer and `-via_rc` per cut layer. The values are stored in the library, so one library has one set:
+
+```tcl
+lib.build -liberty corner.lib -tech_lef tech.lef -cell_lefs $cell_lefs -out out/corner.sclib \
+    -layer_rc {{layer M1 resistance_kohm_per_um 0.02 capacitance_ff_per_um 0.17}
+               {layer M2 resistance_kohm_per_um 0.02 capacitance_ff_per_um 0.17}} \
+    -via_rc {{layer V1 resistance_kohm 0.01}}
+```
+
+This block shows the form of the options with made-up file names and values and is not run. A value in `-layer_rc` replaces the value of the LEF file for that layer, with a note that gives both.
+
+Which layers the estimate uses is a choice of the flow, not of the library. By default the timer takes the mean over all routing layers. The knob `wire.signal_layer_range` names the lowest and the highest layer that signal nets use, `wire.clock_layer_range` the same for the nets of the clock network:
+
+```tcl
+knob set wire.signal_layer_range {met1 met4}
+```
+
+This line is not run. The range must hold a horizontal and a vertical layer. `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um` give one value for all signal nets instead. The [library identity](/design/library-and-delay/library-identity/#wire-rc-of-the-layers) page says how the values are used.
 </GuideSection>
 
 ## Technology kits and reference flows
 
 <GuideSection id="technology-kits-and-reference-flows">
-Test kits for several nodes and the flow that belongs to each.
+Libraries for several processes and the flow scripts that belong to each.
 </GuideSection>
-
-A kit with several threshold-voltage (Vt) classes on one site gives the Vt moves of the timing repair something to choose from. The ASAP7 library has the three classes R, L and SL: the same cell names apart from the suffix, the same size and site, and a Liberty file per class and cell group. Load all the cell LEF files and all the Liberty files into one library (`lib.build` with `cell_lefs` and `extra_liberty`).
-
-The class of a cell comes from one of two places. Where the cell LEF files obstruct implant layers (`TYPE IMPLANT` in the technology LEF), the class is the set of implant layers a cell obstructs. The open ASAP7 files have no implant layers and the Liberty files no `threshold_voltage_group`, so the build input declares the class of each Liberty file with `vt_classes`, one label for each file in the order `liberty`, then `extra_liberty`:
-
-```sh
-siliconcraft lib build --liberty INVBUF_RVT.lib --extra-liberty SIMPLE_RVT.lib INVBUF_LVT.lib SIMPLE_LVT.lib \
-  --vt-classes R R L L --tech-lef tech.lef --cell-lefs R.lef L.lef --out kit.sclib
-```
-
-The label is a name only: the tool orders the classes by the leakage and delay of their cells. If the labels and the implant layers name different classes, the build stops with a diagnostic.
-
-The corpus kit `asap7-mvt` (`cargo xtask bench corpus pnr --kit asap7-mvt`) is this setup. It takes everything but the library from the RVT kit `asap7`; the `dont_use` patterns name no class, so they take out the cells of all three. A kit can limit the classes that synthesis maps to with `synth_vt_classes` (`["R"]` for `asap7-mvt`) and `vt_cell_pattern`, the name pattern of the cells of a class (`*_75t_{}`). The harness adds the patterns of the other classes to `synth.dont_use` of the synthesis steps only; the timing repair steps keep the `dont_use` list of the kit, so they swap cells to L and SL where timing needs it. Its clock period is `asap7_mvt_period_ps` of `bench/corpus/pulp-periods.toml`, not the period of the package constraint file.
 
 ## Cells the tool must not touch
 
-<GuideSection id="cells-the-tool-must-not-touch">
-Dont-use and dont-touch marks on library cells and instances.
-</GuideSection>
+<GuideSection id="cells-the-tool-must-not-touch" written>
+Two kinds of marks keep the flow away from cells. A dont-use mark keeps a library cell out of synthesis and optimisation. A dont-touch mark keeps an instance or a net of the design as it is.
 
-A library cell the flow must not choose is excluded with the Liberty `dont_use` flag or the knob `synth.dont_use`. An instance or a net the flow must leave as it is gets `set_dont_touch` in the SDC file:
+The Liberty flag `dont_use` marks a cell in the library. The knob `synth.dont_use` adds name patterns on top of it, with `*` for any text. Without it the counter's registers are `sky130_fd_sc_hd__dfrbp_1` flops; this script keeps that family out:
+
+```tcl write title="out/lib/dont_use.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources designs/counter/counter.sv -compilation_unit single
+elaborate -top counter
+io.read_sdc -files designs/counter/counter.sdc
+knob set synth.dont_use {sky130_fd_sc_hd__dfrbp_*}
+synthesize -buffering logical
+design.find -kind instance -name count_reg* -limit 2 -fields master
+```
+
+```sh run
+siliconcraft run out/lib/dont_use.tcl --run-dir out/lib-dont-use --print-output 2>out/lib-dont-use.log
+```
+
+```json out
+{
+  "items": [
+    {
+      "kind": "instance",
+      "id": 0,
+      "name": "count_reg[0]",
+      "ref": "inst:count_reg[0]",
+      "module": "counter",
+      "fields": [
+        {
+          "name": "master",
+          "value": "sky130_fd_sc_hd__dfrtp_1"
+        }
+      ]
+    },
+    {
+      "kind": "instance",
+      "id": 1,
+      "name": "count_reg[1]",
+      "ref": "inst:count_reg[1]",
+      "module": "counter",
+      "fields": [
+        {
+          "name": "master",
+          "value": "sky130_fd_sc_hd__dfrtp_1"
+        }
+      ]
+    }
+  ],
+  "next": "inst:count_reg[1]"
+}
+```
+
+The `master` field shows the flop that synthesis chose instead. Set the knob before the first command that reads it (`elaborate`, `synthesize`, `optimize` and the timing commands) and keep it for the whole flow, so the repair steps do not bring the cells back. A cell that the RTL instantiates by name stays, with a note.
+
+An instance or a net that the flow must leave as it is gets `set_dont_touch` in the SDC file, and `false` unmarks it:
 
 ```tcl
 set_dont_touch [get_cells u_sync/*]
@@ -84,4 +243,5 @@ set_dont_touch [get_nets rst_n]
 set_dont_touch [get_cells u_keep] false
 ```
 
-A marked instance is not resized, moved, removed or replaced. A marked net is not buffered, split or removed; a net that only has a marked sink is buffered as usual. A later command with `false` unmarks. Each step that left an object as it was says so once in its notes (`OPT0090`). Read [`io.read_sdc`](/reference/commands/) for the command and the design page on sizing and buffering for the reasoning.
+These SDC lines are not run. A marked instance is not resized, moved, removed or replaced. A marked net is not buffered, split or removed. In RTL, the attribute `(* keep *)` on a register or a net does the same. Each step that left a marked object as it was says so once in a note. See [`synth.dont_use`](/reference/knobs/) in the knob reference.
+</GuideSection>

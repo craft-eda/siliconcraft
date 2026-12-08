@@ -4,7 +4,6 @@
   "placement/global-placement.mdx",
   "power/power-analysis.mdx",
   "power/power-from-simulation.mdx",
-  "preparing/kits-and-libraries.mdx",
   "preparing/power-intent.mdx",
   "preparing/timing-constraints.mdx",
   "synthesis/clock-gating.mdx",
