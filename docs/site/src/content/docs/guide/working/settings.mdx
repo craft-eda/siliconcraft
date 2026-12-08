@@ -1,18 +1,46 @@
 ---
 title: Settings
-description: Knobs, their namespaces and sources, and the locked configuration of a run.
+description: Knobs, where their values come from, and the locked configuration of a run.
 sidebar:
   order: 2
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-A knob is a named setting with a type and a default. Each run records every value and where it came from.
+A knob is a named setting with a type and a default, such as `place.global.target_density` or `timing.clocks`. A run records the value of every knob it used.
 
 ## Knobs and where values come from
 
-<GuideSection id="knobs-and-where-values-come-from">
-Namespaces of knobs, the source of each value and the lock file of a run.
+<GuideSection id="knobs-and-where-values-come-from" written>
+Most commands have options for what to do and read knobs for how to do it. A knob name starts with its area (`place.`, `timing.`, `route.`), and a command reads only the knobs of its areas and the general ones (`run.`, `diag.`). `siliconcraft help knob <name>` shows the type, the default and the commands that read a knob; `siliconcraft help knob` lists all of them, and the [knob reference](/reference/knobs/) has them on one page.
+
+A knob takes its value from the first of these that sets it:
+
+1. `--set name=value` on the command line, for the whole run.
+2. `-knobs {name value ...}` on one call in a script, for that call.
+3. `knob set name value` in a script, for the calls after it.
+4. The default.
+
+So a run can try another value without a change of the script. This script sets `timing.clocks` and prints the value the next call gets:
+
+```tcl write title="out/flows/clocks.tcl"
+knob set timing.clocks propagated
+puts "timing.clocks is [knob timing.clocks]"
+```
+
+```sh run
+siliconcraft run out/flows/clocks.tcl --run-dir out/clocks
+siliconcraft run out/flows/clocks.tcl --set timing.clocks=ideal --run-dir out/clocks-set
+```
+
+```text out
+note[APP1316]: timing.clocks is propagated
+note[APP1316]: timing.clocks is ideal
+```
+
+The second run takes the value of `--set` over the one of the script. A value that does not fit the type of the knob, or a name that is no knob, stops the run before any step. The knobs of the whole run, such as `run.threads` (see [Threads](/guide/working/threads/)), are only taken from `--set`.
+
+A knob that changes results (`semantic` in its help) is part of the hash of every step that reads it, so a step with a new value is new work. A knob that does not change results, such as the thread count, is in no hash.
 </GuideSection>
 
 ## Effort profiles and technology presets
@@ -23,8 +51,37 @@ Named layers of knob values for effort and for a technology.
 
 ## Reading the settings of a run
 
-<GuideSection id="reading-the-settings-of-a-run">
-Which values a run used and where each came from.
+<GuideSection id="reading-the-settings-of-a-run" written>
+Every run writes the values it used to two files of its run directory. To see why two runs differ, compare them.
+
+`config.lock` is one JSON object with the knobs that change results:
+
+- `identity`: the build of the tool and the versions of its workers.
+- `knobs`: the value of every knob for the run, the default or the `--set` value.
+- `steps`: one entry per step path, with the command, the hash of the step, the digests of the files it read. Its `knobs` hold the value of each knob the step read, after `knob set` and `-knobs`.
+
+In the run of `counter.tcl` in [Flows and steps](/guide/working/commands-and-flows/#flows-and-steps), the run-wide `cts.cells` is the empty default, and the step `clock_tree.build` lists the two clock buffers that `steps.tcl` sets with `knob set`. The entry of the step that reads the constraints, with the hashes cut short and the first three of its knobs:
+
+```json
+"constraints": {
+  "command": "io.read_sdc",
+  "hash": "d46ca394...",
+  "inputs": {
+    "step.files": [
+      "blake3:63ecb428..."
+    ]
+  },
+  "knobs": {
+    "diag.deny_warnings": false,
+    "diag.policy": {},
+    "run.seed": 1
+  }
+}
+```
+
+A step with the same hash in two runs did the same work on the same design: the same command, parameters, knobs, input files and design before it. The first step whose hash differs is where two runs part, and its `knobs` and `inputs` say why.
+
+`config.local` holds the knobs that do not change results, such as `run.threads`. The fields of both files are on the [config files](/reference/config-files/) reference page.
 </GuideSection>
 
 ## Exploring settings

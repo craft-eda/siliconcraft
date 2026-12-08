@@ -7,12 +7,26 @@ sidebar:
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-Passes run in parallel and give the same output at any thread count. This page lists what runs in parallel.
+Passes run in parallel and give the same output at any thread count. This page shows how to set the number of threads and what stays the same when you change it.
 
 ## Threads and identical results
 
-<GuideSection id="threads-and-identical-results">
-A run gives the same output at any thread count.
+<GuideSection id="threads-and-identical-results" written>
+A run uses all cores by default. Set the number of threads with the knob `run.threads` on the command line, for example to leave cores free for other work on a shared machine:
+
+```sh
+siliconcraft run counter.tcl --set run.threads=4 --run-dir out/threads4
+```
+
+This command is not run when the docs are built.
+
+`0`, the default, uses all cores. The knob belongs to the whole run, so a script cannot set it with `knob set` or `-knobs`; it is only taken from `--set`.
+
+The thread count changes the run time and nothing else. The design, the checkpoints, `events.jsonl`, `metrics.parquet` and `config.lock` are the same at any thread count, and so is the order of the diagnostics. So a run on a laptop with 4 threads and a run on a server with 64 give the same layout, and you can compare their numbers directly. The thread count is written to `config.local` of the run directory, next to `config.lock`, and is in no step hash: a checkpoint saved at one count loads in a run with another.
+
+More threads need more memory. A parallel pass keeps one unit of work per thread in memory (a module, a net, a region), so the peak memory grows with the thread count times the size of the largest unit. If a run of a large design runs out of memory, fewer threads is the first thing to try.
+
+`siliconcraft help knob run.threads` prints the knob. The [run directory](/design/tools-and-ui/run-directory-and-resume/) design page says which files are the same at any thread count.
 </GuideSection>
 
 ## Large designs

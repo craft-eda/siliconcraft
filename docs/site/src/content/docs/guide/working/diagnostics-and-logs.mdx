@@ -1,28 +1,92 @@
 ---
 title: Diagnostics and logs
-description: Diagnostic codes, severities, fix-its, metrics and event logs of a run.
+description: Read a diagnostic and its code, choose which codes a run shows or refuses, and find the events and metrics of a run.
+requires: commands-and-flows
 sidebar:
   order: 4
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-Every problem has a stable code with a severity. A run writes its metrics and events to files that other tools read.
+Every message of the tool is a diagnostic with a stable code and a severity. A run writes all of them, with the numbers of every step, to files of its run directory that other tools read.
 
 ## Diagnostics and codes
 
-<GuideSection id="diagnostics-and-codes">
-Each diagnostic has a stable code, a severity, fix-its and a SARIF form.
+<GuideSection id="diagnostics-and-codes" written>
+A diagnostic is one line with its severity, its code and the message, and below it the place in an input file when it has one. The severity is `error` (the step fails), `warning` (the result may not be what you want) or `note` (what the tool assumed or left out). Most runs show many notes: a reader names what it ignored and a timer names the defaults it took.
+
+This script loads the routed counter and reports its timing. Its `diag.policy` drops seven notes of the timer that do not matter for this report, and the run writes all diagnostics as a SARIF log too:
+
+```tcl write title="out/flows/diag.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+
+# Drop the notes of the timer that this report does not need.
+knob set diag.policy {
+    TIM0110 allow TIM0209 allow TIM0210 allow TIM0215 allow
+    TIM0303 allow TIM0304 allow TIM0509 allow
+}
+timing.summary -label timing
+```
+
+```sh run
+siliconcraft run out/flows/diag.tcl --run-dir out/diag --sarif out/diag.sarif >out/diag.json
+```
+
+```text out
+✓ timing
+note[TIM0207]: `designs/counter/counter.sdc` has no `set_units` for time; using the library unit of 1000 ps
+ --> designs/counter/counter.sdc:3:1
+  |
+3 | create_clock -name clk -period 10 [get_ports clk]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note[TIM0309]: 28 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
+```
+
+`TIM0207` points at line 3 of the constraints: the file gives the period as `10` with no `set_units`, so the timer takes the time unit of the library, ns. That is what the counter means, so the note needs no action. `siliconcraft explain` says what a code means and what to do about it:
+
+```sh run
+siliconcraft explain TIM0207
+```
+
+```text out
+TIM0207: constraint file without units takes the library units
+
+A constraint file has values in time or capacitance and no `set_units` for it. SDC 2.2 publishes no default, so the timer takes the units of the Liberty source recorded in the libraries. The message names the file, the quantity and the unit. Add `set_units` to the file to state the units. Severity: note.
+```
+
+The choices:
+
+- `diag.policy` sets the severity of single codes: `allow` drops the diagnostic, `warn` makes it a warning and `deny` makes it an error, so the step fails on it. Use `deny` for a code that must not happen in your flow.
+- `diag.deny_warnings true` makes every warning an error.
+- `--sarif FILE` writes every diagnostic of the run as a SARIF 2.1.0 log, with its code, message, place and step, for a code review tool or an editor. A diagnostic that proposes an edit of the input file (a fix-it) has it in the log as well.
+
+The [codes reference](/reference/codes/) lists every code with its explanation, and the [SARIF reference](/reference/sarif/) the fields of the log.
 </GuideSection>
 
 ## Reading the log
 
-<GuideSection id="reading-the-log">
-Where a run writes its messages and how to filter them.
+<GuideSection id="reading-the-log" written>
+The terminal shows each code a few times. Then one line gives the number of the others: `note: N more <code> in the run record`. The record is `events.jsonl` of the run directory: one JSON object per line, with every diagnostic, in the same order at any thread count. `kind` says what a line is: `step_begin` and `step_end` of each step, `diagnostic`, and `row` and `stop` for the iterations of a step that loops. The diagnostic of the example above:
+
+```json
+{"step":"timing","kind":"diagnostic","task":null,"seq":4,"diagnostic":{"code":"TIM0207","severity":"note","message":"`designs/counter/counter.sdc` has no `set_units` for time; using the library unit of 1000 ps","step":"timing","epoch":null,"locations":[{"span":{"file":"designs/counter/counter.sdc","start":109,"end":158}}],"payload":null,"fixits":[]}}
+```
+
+`step` is the step path, so the lines of one step are easy to find with any tool that reads JSON lines. `locations` gives the file and the byte range, and `payload` the values of the message for a program to read. `siliconcraft watch <run directory>` shows the steps and diagnostics of a run while it runs (see [Watching a run](/guide/working/commands-and-flows/#watching-a-run)). The fields of each kind are on the [events reference](/reference/events/).
 </GuideSection>
 
 ## Metrics of a run
 
-<GuideSection id="metrics-of-a-run">
-The numbers each step writes for later comparison.
+<GuideSection id="metrics-of-a-run" written>
+The numbers of every step, such as the wire length after placement or the worst slack after a repair, are metrics. The result line of a step shows its main ones, for example `place.hpwl.dbu 342 440` after detailed placement of the counter. All of them are in `metrics.parquet` of the run directory, a table with one row per value:
+
+| Column | What it holds |
+| --- | --- |
+| `step` | the step path |
+| `seq` | the order of the value in the step |
+| `iter` | the iteration of a loop, empty for a value of the whole step |
+| `name` | the name of the metric, such as `place.hpwl.dbu` |
+| `value` | the value, a float |
+
+Read it with any Parquet reader, for example to compare the wire length of two runs or plot the overflow of global placement over its iterations. The table is the same at any thread count, so a difference between two runs is a difference of the design or the settings. The metrics of each command are on its [command reference](/reference/commands/) page.
 </GuideSection>

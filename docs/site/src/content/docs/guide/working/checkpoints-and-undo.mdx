@@ -1,30 +1,116 @@
 ---
 title: Checkpoints and undo
-description: Save and resume a design at any step, and undo a command as a whole.
+description: Save the design of a run, go on from it in another run, undo a command in a session and check an old checkpoint.
+requires: commands-and-flows
 sidebar:
   order: 3
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-A checkpoint holds the whole design with a hash. A session undoes and redoes whole commands.
+A checkpoint is a file that holds the whole design with its hash. A later run goes on from it, and a session undoes and redoes whole commands.
 
 ## Checkpoints at every step
 
-<GuideSection id="checkpoints-at-every-step">
-Each step writes a hashed checkpoint that a later run can resume from.
+<GuideSection id="checkpoints-at-every-step" written>
+Every step of a run has a hash: the hash of the design before it, the command, its parameters, its knobs and the digests of the files it reads. `config.lock` lists the hash of each step (see [Settings](/guide/working/settings/#reading-the-settings-of-a-run)).
+
+`checkpoint.save name` in a script writes the design as it is at that point to `checkpoints/<name>.sckpt` of the run directory, with its hash, and returns the path of the file. Save one after each part of the flow that you may want to repeat from, as the step scripts of the kit do after synthesis, floorplan, placement and the clock trees. `counter.tcl` saves one at the end:
+
+```sh run
+ls out/counter-run/checkpoints
+```
+
+```text out
+counter.sckpt
+```
+
+A checkpoint holds everything the next steps need: the netlist, the placement and routing, the clock trees, the constraints and the compiled libraries. So a script that loads it needs no `lib.load` and no `io.read_sdc`. The format is on the [checkpoint format](/reference/checkpoint-format/) reference page.
 </GuideSection>
 
 ## Resuming a run
 
-<GuideSection id="resuming-a-run">
-How a run decides which steps to repeat.
+<GuideSection id="resuming-a-run" written>
+`checkpoint.load path` replaces the design of the script with the design of a checkpoint, and the calls after it go on from there. This script loads the routed counter and reports its worst setup path with the clocks through their trees and the wires as Steiner trees:
+
+```tcl write title="out/flows/resume.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+timing.paths -check setup -count 1 -points false \
+    -knobs {timing.clocks propagated timing.wire steiner}
+```
+
+```sh run
+siliconcraft run out/flows/resume.tcl --run-dir out/resume --print-output 2>out/resume.log
+```
+
+```json out
+{
+  "check": "setup",
+  "paths": [
+    {
+      "check": "setup",
+      "endpoint": "count[0]",
+      "edge": "fall",
+      "tag": 0,
+      "slack": 7241.449099321823,
+      "arrival": 758.5509006781765,
+      "required": 8000.0,
+      "launch": {
+        "clock": "clk",
+        "edge": "rise",
+        "kind": "register",
+        "start": "count_reg[0]/CLK",
+        "name": "count_reg[0]",
+        "cell": "sky130_fd_sc_hd__dfrbp_1",
+        "clock_time": 0.0,
+        "latency": 342.68879183098204,
+        "ext_delay": null,
+        "borrow": null
+      },
+      "capture": {
+        "clock": "clk",
+        "edge": "rise",
+        "kind": "output_port",
+        "name": "count[0]",
+        "cell": null,
+        "check": "output_delay",
+        "edge_time": 10000.0,
+        "latency": 0.0,
+        "check_delta": -2000.0,
+        "uncertainty_delta": 0.0
+      },
+      "points": [],
+      "estimated_macros": [],
+      "depth": 1,
+      "delay": 415.86210884719446
+    }
+  ]
+}
+```
+
+`slack` is the margin of the path in ps, here positive, so setup is met. `launch.latency` is the delay of the clock tree to the launching register.
+
+The loaded design has the hash it had when it was saved, so the steps after `checkpoint.load` have the same hashes as in a run that went on without the checkpoint. Load a checkpoint written by the same release. A checkpoint of another release loads with the note `APP0603`; with `--hermetic` it is the error `APP0605`. The kit's step scripts (`floorplan.tcl` to `route.tcl`) are built this way; [Running part of a flow](/guide/working/commands-and-flows/#running-part-of-a-flow) shows them.
 </GuideSection>
 
 ## Undo and redo in a session
 
-<GuideSection id="undo-and-redo-in-a-session">
-Whole-command undo and redo of a design in memory.
+<GuideSection id="undo-and-redo-in-a-session" written>
+In an interactive session (`siliconcraft run` without a flow, see [Watching a run](/guide/working/commands-and-flows/#watching-a-run)), `undo` takes back the last command as a whole, and `redo` puts it back:
+
+```text
+lib.load --corner tt --sclib out/tt.sclib
+io.read_verilog --files out/counter.v
+db.stats
+undo
+redo
+```
+
+These lines are not run when the docs are built: the session needs a terminal.
+
+`undo` goes back one command at a time, up to the first command of the session. The design after `undo` is the design of the step before, loaded from the checkpoint of that step in the run directory, so an undone command leaves nothing behind. A new command after `undo` drops what `redo` could have put back. `log` lists the commands of the session.
+
+A flow script has no undo; it catches a failed command instead, and the design goes back to what it was before the command (see [Handle a failed command](/guide/working/tcl-flow-scripts/#handle-a-failed-command)).
 </GuideSection>
 
 ## Named checkpoints
@@ -35,6 +121,20 @@ Keeping a checkpoint under a name, in several formats.
 
 ## Format stability and migration
 
-<GuideSection id="format-stability-and-migration">
-Reading checkpoints written by an older version.
+<GuideSection id="format-stability-and-migration" written>
+A checkpoint records the version of its schema. `db.migrate` reads a checkpoint, checks it and writes it in the schema of the installed release:
+
+```sh run
+siliconcraft db migrate --path out/counter-run/checkpoints/counter.sckpt \
+  --out out/counter-migrated.sckpt 2>out/migrate.log
+```
+
+```json out
+{
+  "found": 1,
+  "current": 1
+}
+```
+
+`found` is the schema version of the file and `current` the one of the release. Schema version 1 is the only one so far, so the command checks the file and copies it unchanged. A damaged file gives an error with a code from `DB0101` to `DB0106`; `siliconcraft explain DB0105` says what one means. Without `--out`, `db.migrate` replaces the file.
 </GuideSection>
