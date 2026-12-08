@@ -40,7 +40,7 @@ curl --proto '=https' --tlsv1.2 -LsSf https://craft-eda.org/install.sh | sh
 It installs below `~/.local/share/siliconcraft` and links `~/.local/bin/siliconcraft`.
 
 Or build from source with [Nix](https://nixos.org/download/), which brings every tool the build
-needs:
+needs (see [Build from source](https://docs.craft-eda.org/contributing/#build-from-source)):
 
 ```sh
 git clone https://github.com/craft-eda/siliconcraft
@@ -50,7 +50,7 @@ cargo build --release -p sc-cli
 ```
 
 This builds `target/release/siliconcraft`. The [install page](https://docs.craft-eda.org/guide/install/)
-has the platforms and what still needs Nix. Then follow
+has the platforms. Then follow
 [Getting started](https://docs.craft-eda.org/guide/getting-started/): compile a library, run a flow,
 look at the result.
 

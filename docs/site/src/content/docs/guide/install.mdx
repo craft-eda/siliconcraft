@@ -1,25 +1,25 @@
 ---
 title: Install
-description: Install siliconcraft from a release or build it from source with Nix, on which platforms, and what still needs Nix.
+description: Install siliconcraft from a release: the platforms, where it installs, upgrade and uninstall.
 sidebar:
   order: 0
 ---
 
-import GuideSection from "../../../components/GuideSection.astro";
-
-There are two ways to get `siliconcraft`: the installer of a release, and a build from source with Nix. Both give the same command line. [Getting started](/guide/getting-started/) takes it from there.
+The installer of a release puts the `siliconcraft` command line on your machine. [Getting started](/guide/getting-started/) takes it from there. To build from source, see [Build from source](/contributing/#build-from-source).
 
 ## Platforms
 
-| Platform | Release archive | Build from source |
-| --- | --- | --- |
-| Linux x86_64 (glibc) | yes | yes |
-| Linux aarch64 (glibc) | yes | yes |
-| macOS Apple silicon | yes | yes |
-| macOS Intel | no | not tested |
-| Windows | not supported | not supported |
+| Platform | Release archive |
+| --- | --- |
+| Linux x86_64 (glibc) | yes |
+| Linux aarch64 (glibc) | yes |
+| macOS Apple silicon | yes |
+| macOS Intel | no |
+| Windows | not supported |
 
-A release archive is built on a GitHub-hosted runner and links the system C library only. It needs no Nix, no Tcl and no other library. The Linux archives need the glibc of Ubuntu 22.04 (2.35) or newer.
+A release archive is built on a GitHub-hosted runner and links the system C library only. It needs no other tool and no other library. The Linux archives need the glibc of Ubuntu 22.04 (2.35) or newer.
+
+The SystemVerilog worker comes with the Linux release, so an installed Linux release reads SystemVerilog with no setup. The macOS archive carries no worker.
 
 ## Install a release
 
@@ -30,7 +30,7 @@ curl --proto '=https' --tlsv1.2 -LsSf https://craft-eda.org/install.sh | sh
 siliconcraft --version
 ```
 
-The archive is unpacked into `~/.local/share/siliconcraft/<version>/` with its layout: the executable, the slang worker (`libexec/siliconcraft/`) and the licence texts of slang and its libraries (`share/doc/siliconcraft/licenses/`). `~/.local/share/siliconcraft/current` points at the installed version, and `~/.local/bin/siliconcraft` links to it. `siliconcraft` finds the worker next to the real executable, so an installed release reads SystemVerilog with no setup. The installer says when `~/.local/bin` is not on your `PATH`.
+The archive is unpacked into `~/.local/share/siliconcraft/<version>/` with its layout: the executable, the slang worker (`libexec/siliconcraft/`) and the licence texts of slang and its libraries (`share/doc/siliconcraft/licenses/`). `~/.local/share/siliconcraft/current` points at the installed version, and `~/.local/bin/siliconcraft` links to it. `siliconcraft` finds the worker next to the real executable. The installer says when `~/.local/bin` is not on your `PATH`.
 
 | Variable | Meaning |
 | --- | --- |
@@ -46,36 +46,3 @@ rm -rf ~/.local/share/siliconcraft ~/.local/bin/siliconcraft
 ```
 
 The archives (`sc-cli-<target>.tar.xz`) and their `.sha256` files are on the [releases page](https://github.com/craft-eda/siliconcraft/releases). You can also unpack one anywhere and run `siliconcraft` from it.
-
-## Build from source
-
-All tools come from the Nix flake, including the Rust compiler. The compiler version matters: `sc-db` accepts only the release it was audited with, and the flake and `rust-toolchain.toml` both pin it. Without Nix, `rustup` reads `rust-toolchain.toml` and installs that release.
-
-```sh
-git clone https://github.com/craft-eda/siliconcraft
-cd siliconcraft
-nix develop
-cargo build --release -p sc-cli
-```
-
-This builds `target/release/siliconcraft`. A clean build of the command line (`cargo build -p sc-cli` in the release profile, dependencies included) took 12.5 minutes on a 28 thread Linux host that was running other builds at a load average of about 100; an idle machine of that size is faster, and `time cargo build --release -p sc-cli` gives the figure for yours. The binary is 158 MB and the `target` directory 1.6 GB after the build. Allow 5 GB of free disk for the build, plus the Nix store.
-
-To run it without a checkout:
-
-```sh
-nix run github:craft-eda/siliconcraft -- --help
-```
-
-## What needs Nix today
-
-The command line of a release is complete for everything that runs in its own process: reading and writing design and library files, the library build, timing, placement, routing and the flows. A few steps start an external tool:
-
-| Step | Linux release archive | Needs |
-| --- | --- | --- |
-| Reading SystemVerilog (`elaborate`) | works | the slang worker, which the archive carries |
-| Reading VHDL (`elaborate`) | needs Nix | the GHDL worker |
-| The equivalence check | needs Nix | the slang worker, CaDiCaL, lrat-trim and certifaiger |
-
-The macOS archive carries no worker. The `synth` shell of the flake provides every tool. Enter it with `nix develop .#synth` and the variables `SC_WORKERS` and `SC_EQUIV_TOOLS` point at the pinned tools; `siliconcraft` finds them there. A step that cannot find its tool fails with a diagnostic that names the variable.
-
-See [Worker processes](/design/platform/worker-processes/) for why the tools are pinned and run as separate processes.

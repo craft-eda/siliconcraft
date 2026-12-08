@@ -13,6 +13,39 @@ nix develop
 
 Run single commands with `nix develop -c <command>`.
 
+## Build from source
+
+All tools come from the Nix flake, including the Rust compiler. The compiler version matters: `sc-db` accepts only the release it was audited with, and the flake and `rust-toolchain.toml` both pin it. Without Nix, `rustup` reads `rust-toolchain.toml` and installs that release.
+
+```sh
+git clone https://github.com/craft-eda/siliconcraft
+cd siliconcraft
+nix develop
+cargo build --release -p sc-cli
+```
+
+This builds `target/release/siliconcraft`. A clean build of the command line (`cargo build -p sc-cli` in the release profile, dependencies included) took 12.5 minutes on a 28 thread Linux host that was running other builds at a load average of about 100; an idle machine of that size is faster, and `time cargo build --release -p sc-cli` gives the figure for yours. The binary is 158 MB and the `target` directory 1.6 GB after the build. Allow 5 GB of free disk for the build, plus the Nix store.
+
+To run it without a checkout:
+
+```sh
+nix run github:craft-eda/siliconcraft -- --help
+```
+
+A build from source supports Linux x86_64, Linux aarch64 and macOS Apple silicon. macOS Intel is not tested and Windows is not supported.
+
+### Steps that need Nix tools
+
+Everything that runs in its own process works in a plain build: reading and writing design and library files, the library build, timing, placement, routing and the flows. A few steps start an external tool:
+
+| Step | Linux release archive | Needs |
+| --- | --- | --- |
+| Reading SystemVerilog (`elaborate`) | works | the slang worker, which the archive carries |
+| Reading VHDL (`elaborate`) | needs Nix | the GHDL worker |
+| The equivalence check | needs Nix | the slang worker, CaDiCaL, lrat-trim and certifaiger |
+
+The macOS archive carries no worker. The `synth` shell of the flake provides every tool. Enter it with `nix develop .#synth` and the variables `SC_WORKERS` and `SC_EQUIV_TOOLS` point at the pinned tools; `siliconcraft` finds them there. A step that cannot find its tool fails with a diagnostic that names the variable. [Worker processes](/design/platform/worker-processes/) explains why the tools are pinned and run as separate processes.
+
 ## Agent worktrees
 
 `.claude/settings.json` sets the Claude Code `WorktreeCreate` and `WorktreeRemove` hooks to `cargo xtask worktree create` and `worktree remove`, run in the main checkout. Create fetches `origin/main` (ten seconds; the cached ref when that fails), adds `.claude/worktrees/<name>` on a new branch `worktree-<name>` at `origin/main` and prints the path. Remove keeps the worktree (it exits non-zero with one line) when it has uncommitted changes, untracked files that are not ignored, or ignored files under `.scratch/`; otherwise it deletes the worktree, and its `worktree-*` branch when `origin/main` contains it. The hooks build `xtask` in their own `.claude/xtask-target`, so they never wait for a build of the checkout. If the branch `worktree-<name>` exists, create fails with a message. Without the setup below the hooks still create worktrees from `origin/main`; they only skip the clone, and the first build compiles everything.
