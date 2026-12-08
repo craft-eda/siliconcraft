@@ -805,17 +805,32 @@ fn check_text(c: sc_pass::CheckKind) -> String {
     }
 }
 
+/// The blocks of the section "Run by": the commands, then the stage or phase of each command that
+/// has one.
+fn run_by_blocks(commands: &[&str], hosts: &[crate::passes::Host]) -> Vec<Block> {
+    let mut blocks = vec![Block::Commands(
+        commands.iter().map(|h| (*h).to_owned()).collect(),
+    )];
+    for h in hosts.iter().filter(|h| !h.detail.is_empty()) {
+        blocks.push(Block::Para(h.text()));
+    }
+    blocks
+}
+
 /// The page of pass `name`.
 #[allow(clippy::too_many_lines, reason = "one block per section of the page")]
 fn pass_page(reg: &Registry, name: &str) -> Option<Page> {
     use sc_pass::Units;
-    let meta = crate::passes::pipelines()
-        .flat_map(|p| p.passes.iter())
-        .find(|m| m.name == name)?;
-    let hosts: Vec<&str> = crate::passes::pipelines()
-        .filter(|p| p.passes.iter().any(|m| m.name == name))
-        .map(|p| p.command)
-        .collect();
+    let row = crate::passes::all_passes()
+        .into_iter()
+        .find(|r| r.meta.name == name)?;
+    let meta = row.meta;
+    let mut hosts: Vec<&str> = Vec::new();
+    for h in &row.hosts {
+        if !hosts.contains(&h.command) {
+            hosts.push(h.command);
+        }
+    }
     let mut sections = vec![
         Section {
             title: "Name",
@@ -935,9 +950,7 @@ fn pass_page(reg: &Registry, name: &str) -> Option<Page> {
     }
     sections.push(Section {
         title: "Run by",
-        blocks: vec![Block::Commands(
-            hosts.iter().map(|h| (*h).to_owned()).collect(),
-        )],
+        blocks: run_by_blocks(&hosts, &row.hosts),
     });
     let mut blocks = Vec::new();
     for h in &hosts {
@@ -1052,9 +1065,9 @@ pub fn pass(reg: &Registry, name: &str, fmt: Format) -> Option<String> {
 #[must_use]
 pub fn pass_names() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = Vec::new();
-    for name in crate::passes::pipelines().flat_map(|p| p.passes.iter().map(|m| m.name)) {
-        if !names.contains(&name) {
-            names.push(name);
+    for r in crate::passes::all_passes() {
+        if !names.contains(&r.meta.name) {
+            names.push(r.meta.name);
         }
     }
     names
@@ -1063,8 +1076,17 @@ pub fn pass_names() -> Vec<&'static str> {
 /// The list of passes with their summaries and the command that runs each.
 #[must_use]
 pub fn pass_list(fmt: Format) -> String {
-    let rows: Vec<(&str, &str, &str)> = crate::passes::pipelines()
-        .flat_map(|p| p.passes.iter().map(|m| (m.name, m.summary, p.command)))
+    let rows: Vec<(&str, &str, String)> = crate::passes::all_passes()
+        .iter()
+        .map(|r| {
+            let mut commands: Vec<&str> = Vec::new();
+            for h in &r.hosts {
+                if !commands.contains(&h.command) {
+                    commands.push(h.command);
+                }
+            }
+            (r.meta.name, r.meta.summary, commands.join(", "))
+        })
         .collect();
     match fmt {
         Format::Text { width, .. } => {
@@ -1086,7 +1108,11 @@ pub fn pass_list(fmt: Format) -> String {
         Format::Markdown { link } => {
             let mut out = String::new();
             for (n, summary, command) in rows {
-                let _ = writeln!(out, "- `{n}`: {summary} ([`{command}`]({}))", link(command));
+                let links: Vec<String> = command
+                    .split(", ")
+                    .map(|c| format!("[`{c}`]({})", link(c)))
+                    .collect();
+                let _ = writeln!(out, "- `{n}`: {summary} ({})", links.join(", "));
             }
             out
         }
@@ -1186,6 +1212,33 @@ mod tests {
         assert_eq!(w, "    aaa bbb\n    ccc ddd\n");
         let w = wrap("aaa bbb", 40, 4, Some("x "));
         assert_eq!(w, "x aaa bbb\n");
+    }
+
+    #[test]
+    fn passes_outside_the_synthesize_stages_are_listed_and_have_pages() {
+        let r = reg();
+        let names = pass_names();
+        let list = pass_list(text(100));
+        for (name, host) in [
+            ("repair_design", "optimize (phase design_rules)"),
+            ("repair_hold", "optimize (phase hold)"),
+            ("repair_setup", "optimize (phase setup)"),
+            ("remove_buffers", "optimize (phase unbuffer)"),
+            ("buffer_trees", "optimize (phase trees)"),
+            ("rebuffer", "optimize (phase rebuffer)"),
+            ("remap_timing", "pass.run"),
+            ("insert_ties", "pass.run"),
+        ] {
+            assert!(names.contains(&name), "`{name}` is not in pass_names");
+            assert!(list.contains(name), "`{name}` is not in the list:\n{list}");
+            let page = pass(&r, name, text(100)).unwrap_or_else(|| panic!("no page of `{name}`"));
+            assert!(page.contains("RUN BY"), "{page}");
+            assert!(page.contains(host), "`{name}` page lacks `{host}`:\n{page}");
+        }
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), names.len(), "a pass is named twice");
     }
 
     #[test]

@@ -22,6 +22,92 @@ pub(crate) fn pipelines() -> impl Iterator<Item = &'static HostedPipeline> {
     sc_cmd_synth::PIPELINES.iter()
 }
 
+/// A command that runs a pass, with where in the command it runs.
+pub(crate) struct Host {
+    /// The command id.
+    pub command: &'static str,
+    /// The stage or phase of the command, or the empty string.
+    pub detail: String,
+}
+
+impl Host {
+    /// The text of the host: the command, and its stage or phase in brackets.
+    pub fn text(&self) -> String {
+        if self.detail.is_empty() {
+            self.command.to_owned()
+        } else {
+            format!("{} ({})", self.command, self.detail)
+        }
+    }
+}
+
+/// A pass the tool can run, with the commands that run it.
+pub(crate) struct PassRow {
+    pub meta: &'static PassMeta,
+    pub hosts: Vec<Host>,
+}
+
+impl PassRow {
+    fn add(&mut self, command: &'static str, detail: String) {
+        if !self
+            .hosts
+            .iter()
+            .any(|h| h.command == command && h.detail == detail)
+        {
+            self.hosts.push(Host { command, detail });
+        }
+    }
+}
+
+/// The row of `meta` in `rows`, added when it is not there.
+fn row_of(rows: &mut Vec<PassRow>, meta: &'static PassMeta) -> usize {
+    rows.iter()
+        .position(|r| r.meta.name == meta.name)
+        .unwrap_or_else(|| {
+            rows.push(PassRow {
+                meta,
+                hosts: Vec::new(),
+            });
+            rows.len() - 1
+        })
+}
+
+/// Every pass the tool can run, once each: the passes of the hosted pipelines (with their
+/// stage), then the others that `pass.run` accepts (the typed tables of `sc-synth`,
+/// `sc-cmd-synth` and `sc-opt`). `pass.run` is a host of every pass of those tables; `optimize`
+/// is a host, with its phase, of the passes in `sc_cmd_timing::phase_passes`.
+pub(crate) fn all_passes() -> Vec<PassRow> {
+    let mut rows: Vec<PassRow> = Vec::new();
+    for p in pipelines() {
+        for m in p.passes {
+            let at = row_of(&mut rows, m);
+            let detail = if p.stage.is_empty() {
+                String::new()
+            } else {
+                format!("stage {}", p.stage)
+            };
+            rows[at].add(p.command, detail);
+        }
+    }
+    let phases = sc_cmd_timing::phase_passes();
+    let tables: [&'static [PassMeta]; 6] = [
+        sc_synth::host::WORD_PASSES,
+        sc_synth::host::BIT_PASSES,
+        sc_synth::host::NETLIST_PASSES,
+        sc_synth::host::TECHMAP_PASSES,
+        sc_cmd_synth::host::NETLIST_PASSES,
+        sc_opt::host::NETLIST_PASSES,
+    ];
+    for m in tables.iter().flat_map(|t| t.iter()) {
+        let at = row_of(&mut rows, m);
+        for (phase, _) in phases.iter().filter(|(_, pass)| *pass == m.name) {
+            rows[at].add("optimize", format!("phase {phase}"));
+        }
+        rows[at].add("pass.run", String::new());
+    }
+    rows
+}
+
 /// The contract a pipeline is checked against: that of its stage, or that of its command
 /// (`None` when the registry has no such command).
 pub(crate) fn contract_of(

@@ -68,7 +68,39 @@ pub(crate) enum Phase {
     Recovery,
 }
 
+/// The phases that have a pass, with the id of the pass each one runs: the one table of which
+/// pass a phase is (`siliconcraft help pass` reads it).
+#[must_use]
+pub fn phase_passes() -> Vec<(&'static str, &'static str)> {
+    [
+        Phase::Unbuffer,
+        Phase::Trees,
+        Phase::DesignRules,
+        Phase::Rebuffer,
+        Phase::Setup,
+        Phase::Hold,
+        Phase::Recovery,
+    ]
+    .into_iter()
+    .filter_map(|p| p.pass().map(|m| (p.name(), m)))
+    .collect()
+}
+
 impl Phase {
+    /// The id of the pass the phase runs; `None` for a phase with no pass yet. The match has no
+    /// wildcard, so a new phase must say here what it runs.
+    fn pass(self) -> Option<&'static str> {
+        match self {
+            Phase::Unbuffer => Some(RemoveBuffers::META.name),
+            Phase::Trees => Some(BufferTrees::META.name),
+            Phase::DesignRules => Some(RepairDesign::META.name),
+            Phase::Rebuffer => Some(Rebuffer::META.name),
+            Phase::Setup => Some(sc_opt::engine::RepairSetup::META.name),
+            Phase::Hold => Some(RepairHold::META.name),
+            Phase::Recovery => None,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Phase::Unbuffer => "unbuffer",
