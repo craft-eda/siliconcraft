@@ -143,6 +143,13 @@ pub fn no_worker(root: &Path) -> Result<()> {
         libexec.join("README"),
         "This archive carries no worker. Set SC_WORKERS to a workers.json to read RTL.\n",
     )?;
+    // dist copies every folder of `include` (`libexec` and `share`), so both must exist.
+    let licenses = root.join(LICENSES);
+    std::fs::create_dir_all(&licenses)?;
+    std::fs::write(
+        licenses.join("README"),
+        "This archive carries no third-party program, so it carries no third-party licence.\n",
+    )?;
     Ok(())
 }
 
@@ -287,6 +294,14 @@ pub fn install(root: &Path, archive: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_archive_without_a_worker_has_every_included_folder() {
+        let d = tempfile::tempdir().unwrap();
+        super::no_worker(d.path()).unwrap();
+        assert!(d.path().join("libexec").is_dir());
+        assert!(d.path().join("share").is_dir());
+    }
+
     #[test]
     fn the_worker_build_always_has_a_job_limit() {
         assert_eq!(super::build_jobs(None, 4), 4);
