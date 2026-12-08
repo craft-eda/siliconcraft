@@ -4438,6 +4438,676 @@ note = "Expected impact: medium. Own design."
 # out when no entry holds the source. `cargo xtask docs` writes these rows as a table into the
 # bit-lowering design page, and a test in xtask fails when the page is stale.
 
+[[capability]]
+guide = "clock-tree/checking-trees#tree-checks"
+name = "Clock tree rule checks"
+need = "Check a built clock tree against the clock rules"
+reference = "none"
+status = "in-progress"
+issues = [742]
+note = "`cts.check` checks the clock cells and the limits of the trees in the design."
+
+[[capability]]
+guide = "clock-tree/checking-trees#tree-reports"
+name = "Clock tree report"
+need = "Report the clock trees of a design"
+reference = "none"
+status = "done"
+issues = []
+note = "`cts.report` reports the clock trees of the design."
+
+[[capability]]
+guide = "clock-tree/defining-clocks#clock-roots-and-sinks"
+name = "Clock roots and sinks from the constraints"
+need = "Know where a clock starts and what it reaches"
+reference = "none"
+status = "in-progress"
+issues = [848]
+note = "The clocks of an SDC file, generated clocks included, are followed through buffers, gates and clock gates."
+
+[[capability]]
+guide = "clock-tree/defining-clocks#clock-constraints-in-the-flow"
+name = "Clock latency, uncertainty and transition in the flow"
+need = "Apply the clock constraints in the analysis"
+reference = "none"
+status = "in-progress"
+issues = [150]
+note = "Latency and uncertainty apply in the analysis, and `timing.clock_latency` and `timing.clock_skew` report them; `set_clock_transition` is not applied."
+
+[[capability]]
+guide = "clock-tree/multi-source-trees#topology-search"
+name = "Multi-source tap topology search"
+need = "Choose the tap arrangement of a multi-source tree"
+reference = "none"
+status = "planned"
+issues = [384]
+
+[[capability]]
+guide = "clock-tree/multi-source-trees#checking-a-multi-source-tree"
+name = "Skew reports between clock sources"
+need = "Report the skew between the sources of a tree"
+reference = "none"
+status = "planned"
+issues = [384]
+
+[[capability]]
+guide = "concepts#regions-groups-ports-and-buses"
+name = "Regions, groups, ports and buses as database objects"
+need = "Name the kinds of object in the database"
+reference = "none"
+status = "done"
+issues = []
+note = "The database holds regions, groups, blockages, ports and buses next to cells and nets."
+
+[[capability]]
+guide = "finishing/design-for-manufacturing#rules-for-manufacturing"
+name = "Manufacturing rules for the finishing steps"
+need = "Rules that the finishing steps follow"
+reference = "none"
+status = "planned"
+issues = [1270, 1272]
+
+[[capability]]
+guide = "finishing/design-for-manufacturing#reports"
+name = "Manufacturing reports"
+need = "Reports on manufacturing rules"
+reference = "none"
+status = "planned"
+issues = [1270, 1272]
+
+[[capability]]
+guide = "finishing/metal-fill#fill-rules"
+name = "Metal fill rules"
+need = "Shape sizes, spacing and keep-outs of metal fill"
+reference = "none"
+status = "planned"
+issues = [1272]
+
+[[capability]]
+guide = "finishing/metal-fill#checking-density"
+name = "Metal density report"
+need = "Density per window of the layout"
+reference = "none"
+status = "planned"
+issues = [1272]
+
+[[capability]]
+guide = "finishing/taps-end-caps-and-fillers#checking-the-result"
+name = "Tap spacing and row fill check"
+need = "Check tap distance and gaps in the rows"
+reference = "none"
+status = "done"
+issues = []
+note = "`place.check` checks the distance of every cell to a well tap cell and, with `require_filled`, the gaps in the rows."
+
+[[capability]]
+guide = "floorplanning/blockages-and-halos#halos-around-macros"
+name = "Halos around macros"
+need = "Keep space around a macro"
+reference = "none"
+status = "done"
+issues = []
+note = "`floorplan.macro_halos` and the halo options of the macro placer keep space around macros."
+
+[[capability]]
+guide = "floorplanning/blockages-and-halos#blockages-in-placement-and-routing"
+name = "Blockages in placement and routing"
+need = "Engines honour blockages"
+reference = "none"
+status = "in-progress"
+issues = [75]
+note = "The placement and routing steps read the blockages of the database."
+
+[[capability]]
+guide = "floorplanning/die-rows-and-tracks#before-you-start"
+name = "Floorplan inputs"
+need = "A floorplan starts from a library and a netlist"
+reference = "none"
+status = "done"
+issues = []
+note = "`floorplan.init` takes a loaded library and a flat netlist of standard cells, with or without macros."
+
+[[capability]]
+guide = "floorplanning/die-rows-and-tracks#macros"
+name = "Macros in the floorplan"
+need = "Count macros in the core and fix them if asked"
+reference = "none"
+status = "done"
+issues = []
+note = "`floorplan.init` counts macros in the core area, as movable or fixed."
+
+[[capability]]
+guide = "floorplanning/die-rows-and-tracks#change-the-tracks-of-a-layer"
+name = "Track rules per layer"
+need = "Replace the tracks of some layers"
+reference = "none"
+status = "done"
+issues = []
+note = "`floorplan.tracks` replaces the tracks of the layers named and keeps the others."
+
+[[capability]]
+guide = "floorplanning/pads-and-bumps#bumps"
+name = "Bump arrays"
+need = "Bump arrays and their connection to the pads"
+reference = "none"
+status = "planned"
+issues = [1290, 1291]
+
+[[capability]]
+guide = "floorplanning/pads-and-bumps#pads-in-the-flow"
+name = "Pad cells in the later steps"
+need = "Later steps treat pad cells as fixed"
+reference = "none"
+status = "in-progress"
+issues = [233]
+note = "`floorplan.place_pads` fixes the pad cells; the later steps leave them where they are."
+
+[[capability]]
+guide = "floorplanning/power-grid#via-arrays"
+name = "Via arrays of the power grid"
+need = "Connect the grid layers"
+reference = "none"
+status = "done"
+issues = []
+note = "`floorplan.pdn` builds stacked via arrays between the layers of the grid."
+
+[[capability]]
+guide = "floorplanning/power-grid#checking-the-grid"
+name = "Power grid check"
+need = "Check the grid and its coverage"
+reference = "none"
+status = "done"
+issues = []
+note = "`floorplan.pdn_check` checks the grid of the design."
+
+[[capability]]
+guide = "floorplanning/power-switches#switch-cells"
+name = "Power switch cells"
+need = "Insert and place power switch cells"
+reference = "none"
+status = "planned"
+issues = [1509]
+
+[[capability]]
+guide = "floorplanning/power-switches#switch-chains"
+name = "Power switch chains"
+need = "Daisy chains and enable ordering of switches"
+reference = "none"
+status = "planned"
+issues = [1509]
+
+[[capability]]
+guide = "floorplanning/power-switches#checking-switches"
+name = "Power switch coverage report"
+need = "Report the coverage of power switches"
+reference = "none"
+status = "planned"
+issues = [1509]
+
+[[capability]]
+guide = "hierarchy/abstracts#using-abstracts"
+name = "Block abstracts at the top level"
+need = "The top level reads the abstracts of blocks"
+reference = "none"
+status = "planned"
+issues = [234]
+
+[[capability]]
+guide = "hierarchy/budgeting#budget-reports"
+name = "Budget reports"
+need = "Report the budgets of blocks"
+reference = "none"
+status = "planned"
+issues = [216]
+
+[[capability]]
+guide = "placement/relative-placement#relative-groups"
+name = "Relative placement groups"
+need = "Place cells in a fixed arrangement"
+reference = "none"
+status = "planned"
+issues = [211]
+
+[[capability]]
+guide = "placement/relative-placement#anchors-and-orientation"
+name = "Anchors and orientation of relative groups"
+need = "Position and turn a group"
+reference = "none"
+status = "planned"
+issues = [211]
+
+[[capability]]
+guide = "placement/relative-placement#groups-in-placement-and-legalisation"
+name = "Relative groups in placement and legalisation"
+need = "Engines keep a group together"
+reference = "none"
+status = "planned"
+issues = [211]
+
+[[capability]]
+guide = "power/power-analysis#activity-from-a-simulation"
+name = "Activity from a SAIF file"
+need = "Annotate the nets with measured activity"
+reference = "none"
+status = "done"
+issues = []
+note = "`io.read_saif` annotates the nets from a SAIF file, `power.report` uses it, and a run stops when too small a share of the nets is annotated."
+
+[[capability]]
+guide = "power/power-analysis#from-a-vcd-or-fst-file"
+name = "Activity from a VCD or FST file"
+need = "Annotate the nets from a waveform"
+reference = "none"
+status = "done"
+issues = []
+note = "`io.read_waveform` reads a VCD or FST file for a scope and a time window and annotates the nets."
+
+[[capability]]
+guide = "power/power-analysis#uniform-activity"
+name = "Uniform activity"
+need = "Power for one chosen activity without propagation"
+reference = "none"
+status = "done"
+issues = []
+note = "One density and one probability apply to every net, and `power.report` counts them as the source `uniform`."
+
+[[capability]]
+guide = "power/power-from-simulation#dump-the-simulation"
+name = "Replay input from a simulation dump"
+need = "Read the values of ports and registers from a VCD or FST file"
+reference = "none"
+status = "done"
+issues = []
+note = "`power.replay` reads the dump of the design under the testbench."
+
+[[capability]]
+guide = "power/power-from-simulation#prepare-the-netlist"
+name = "Netlist for the replay"
+need = "A flat netlist of library cells with registers paired to the RTL"
+reference = "none"
+status = "done"
+issues = []
+note = "`power.replay` needs a flat netlist and refuses a hierarchical one."
+
+[[capability]]
+guide = "power/power-from-simulation#run-it-as-a-tcl-flow-script"
+name = "Replay in a Tcl flow script"
+need = "Replay and report from a script"
+reference = "none"
+status = "done"
+issues = []
+note = "A Tcl flow script loads the library and the netlist, calls `power.replay` and `power.report` and reads the totals."
+
+[[capability]]
+guide = "power/power-from-simulation#read-the-result"
+name = "Replay classes of nets"
+need = "Report which nets the replay simulated"
+reference = "none"
+status = "done"
+issues = []
+note = "`power.replay` sorts the nets into simulated, clock network and left to propagation, with a count and the first names of each class."
+
+[[capability]]
+guide = "power/power-from-simulation#choose-what-the-replay-computes"
+name = "Replay options for time and memory"
+need = "Trade detail for time and memory in a replay"
+reference = "none"
+status = "done"
+issues = []
+note = "`cell_counts` limits the replay to nets, and `memory_mb` bounds its memory."
+
+[[capability]]
+guide = "power/power-from-simulation#what-the-numbers-are"
+name = "Limits of the replay numbers"
+need = "Know what the replay computes"
+reference = "none"
+status = "done"
+issues = []
+note = "The replay evaluates the logic with zero delay for one clock, so it has no glitches."
+
+[[capability]]
+guide = "power/voltage-drop-and-electromigration#electromigration"
+name = "Electromigration check"
+need = "Current limits of wires and vias"
+reference = "none"
+status = "planned"
+issues = [228]
+
+[[capability]]
+guide = "preparing/design-rules#reading-the-rule-report"
+name = "Electrical rule report"
+need = "List the violations of the electrical limits"
+reference = "none"
+status = "done"
+issues = []
+note = "`timing.drc` lists each violation with its pin, its value and its limit."
+
+[[capability]]
+guide = "preparing/kits-and-libraries#cell-libraries"
+name = "Cell library input"
+need = "Read the cell library of a kit"
+reference = "none"
+status = "done"
+issues = []
+note = "`lib.build` reads Liberty and LEF files into one compiled library that `lib.load` loads."
+
+[[capability]]
+guide = "preparing/kits-and-libraries#technology-data"
+name = "Technology data from LEF"
+need = "Layers, sites and cells of the process"
+reference = "none"
+status = "done"
+issues = []
+note = "`lib.build` reads the layers, sites, macros and vias of the technology and cell LEF files."
+
+[[capability]]
+guide = "preparing/macros-and-black-boxes#macros-in-the-flow"
+name = "Macros in the flow"
+need = "Each step treats macros correctly"
+reference = "none"
+status = "in-progress"
+issues = [75]
+note = "`floorplan.place_macro` and `floorplan.place_macros` place macros, and the later steps leave fixed macros where they are."
+
+[[capability]]
+guide = "preparing/power-intent#read-the-files"
+name = "UPF files read into the design"
+need = "Read a UPF file against a netlist"
+reference = "none"
+status = "done"
+issues = []
+note = "`io.read_upf` runs the UPF file, resolves its names against the netlist and stores the power intent record."
+
+[[capability]]
+guide = "preparing/power-intent#read-the-output"
+name = "Counts of the power intent record"
+need = "Know what the record holds"
+reference = "none"
+status = "done"
+issues = []
+note = "`io.read_upf` reports the counts of power domains, supply ports, nets, sets, power states, switches and strategies."
+
+[[capability]]
+guide = "preparing/power-intent#check-the-grid-against-the-intent"
+name = "Power grid checked against the intent"
+need = "Supply nets of the grid and the pad rules match the UPF"
+reference = "none"
+status = "done"
+issues = []
+note = "`floorplan.pdn` compares the supply nets of its rules with the supply nets and ports of the record."
+
+[[capability]]
+guide = "preparing/power-intent#write-the-intent-back"
+name = "UPF writer"
+need = "Hand the power intent to another tool"
+reference = "none"
+status = "done"
+issues = []
+note = "`io.write_upf` writes the record as UPF."
+
+[[capability]]
+guide = "preparing/power-intent#what-the-guard-means-for-a-flow"
+name = "Guard on netlist edits under power intent"
+need = "Steps that edit cells and nets refuse on a design with several power domains"
+reference = "none"
+status = "done"
+issues = []
+note = "A step that inserts, moves or removes cells or nets refuses on a design with a power intent record of more than one domain, and leaves the design as it was."
+
+[[capability]]
+guide = "preparing/power-intent#checking-power-intent"
+name = "Power intent reports"
+need = "Reports on domains, crossings and cells"
+reference = "none"
+status = "planned"
+issues = [230]
+
+[[capability]]
+guide = "preparing/reading-the-design#constructs-a-reader-does-not-use"
+name = "Report of the constructs a reader ignores"
+need = "A reader says what it leaves out"
+reference = "none"
+status = "done"
+issues = []
+note = "Each reader classifies every construct of its format as supported, ignored with a note or an error."
+
+[[capability]]
+guide = "routing/antenna#antenna-reports"
+name = "Antenna report"
+need = "Report the antenna violations"
+reference = "none"
+status = "done"
+issues = []
+note = "`route.antenna_check` reports the nets and pins that break the antenna ratios."
+
+[[capability]]
+guide = "routing/detailed-routing#search"
+name = "Maze search with off-track access"
+need = "Search tracks and access points of a net"
+reference = "none"
+status = "in-progress"
+issues = [84]
+note = "`route.detailed` searches the routing grid with access points off the track."
+
+[[capability]]
+guide = "routing/detailed-routing#negotiation"
+name = "Negotiated violation costs"
+need = "Reroute with a cost per type of violation and a history"
+reference = "none"
+status = "in-progress"
+issues = [84]
+note = "`route.detailed` reroutes under costs per violation with a history."
+
+[[capability]]
+guide = "routing/detailed-routing#stopping-early"
+name = "Early stop of detailed routing"
+need = "Stop when more passes do not help"
+reference = "none"
+status = "planned"
+issues = [84]
+
+[[capability]]
+guide = "routing/detailed-routing#parallel-runs-and-hot-spots"
+name = "Parallel detailed routing and hot-spot rerouting"
+need = "Route partitions in parallel and rework dense areas"
+reference = "none"
+status = "in-progress"
+issues = [84]
+note = "`route.detailed` routes the partitions of the design in parallel with the same result at any thread count."
+
+[[capability]]
+guide = "routing/shielding#shield-connections"
+name = "Shield connections to power"
+need = "Tie shields to the supply"
+reference = "none"
+status = "planned"
+issues = [223]
+
+[[capability]]
+guide = "routing/shielding#checking-shields"
+name = "Shield coverage report"
+need = "Report the coverage of shields"
+reference = "none"
+status = "planned"
+issues = [223]
+
+[[capability]]
+guide = "synthesis/datapath#word-level-transforms"
+name = "Word-level arithmetic transforms"
+need = "Rewrite arithmetic before an architecture is chosen"
+reference = "none"
+status = "in-progress"
+issues = [242]
+note = "Common subexpressions, resource sharing and width trimming of the Word IR work; the other transforms of the section do not."
+
+[[capability]]
+guide = "synthesis/elaboration#ports-and-buses"
+name = "Ports and buses in elaboration"
+need = "Pad wires and shared buses"
+reference = "none"
+status = "in-progress"
+issues = [198]
+note = "Inout ports that only connect are wires, and several drivers of a bus merge; logic that reads or drives an inout port is refused."
+
+[[capability]]
+guide = "synthesis/elaboration#lowering-to-words"
+name = "Lowering from RTL to the Word IR"
+need = "Lower the elaborated design to word-level cells"
+reference = "none"
+status = "done"
+issues = []
+note = "`elaborate` lowers the design to the Word IR."
+
+[[capability]]
+guide = "synthesis/logic-optimisation#registers"
+name = "Register optimisation"
+need = "Optimise the sequential elements"
+reference = "none"
+status = "in-progress"
+issues = [208]
+note = "Registers that nothing reads are removed, and constant and equal registers are found by induction; merging and replication are not done."
+
+[[capability]]
+guide = "synthesis/logic-optimisation#schedule-and-engines"
+name = "Order of the optimisation moves"
+need = "A schedule of the moves"
+reference = "none"
+status = "planned"
+issues = [291]
+
+[[capability]]
+guide = "synthesis/logic-optimisation#large-designs"
+name = "Optimisation by partitions with a cache"
+need = "Work scales with the change"
+reference = "none"
+status = "planned"
+issues = [275]
+
+[[capability]]
+guide = "synthesis/mapping#constants"
+name = "Cells that hold a constant"
+need = "Tie cells for constant nets"
+reference = "none"
+status = "done"
+issues = []
+note = "The `ties` stage inserts tie cells for constants, and `place.split_ties` splits them by load."
+
+[[capability]]
+guide = "synthesis/test-insertion#constraints-in-test-mode"
+name = "Constraints in test mode"
+need = "Timing constraints of the test mode"
+reference = "none"
+status = "planned"
+issues = [1778]
+
+[[capability]]
+guide = "timing/extraction#spef"
+name = "SPEF read and write"
+need = "Exchange parasitics with other tools"
+reference = "none"
+status = "done"
+issues = []
+note = "`io.read_spef` stores a file as RC networks and `io.write_spef` writes the parasitics that the timer uses."
+
+[[capability]]
+guide = "working/checkpoints-and-undo#resuming-a-run"
+name = "Resume of a run"
+need = "Repeat only the steps whose inputs changed"
+reference = "none"
+status = "done"
+issues = []
+note = "A run resumes from a checkpoint of its run directory; a changed knob or input file is refused with a diagnostic."
+
+[[capability]]
+guide = "working/checkpoints-and-undo#undo-and-redo-in-a-session"
+name = "Undo and redo in a session"
+need = "Undo and redo whole commands"
+reference = "none"
+status = "done"
+issues = []
+note = "A session undoes and redoes whole commands on the design in memory."
+
+[[capability]]
+guide = "working/commands-and-flows#tcl-scripts"
+name = "Flows written as Tcl scripts"
+need = "A flow decides what to run from the results"
+reference = "none"
+status = "done"
+issues = []
+note = "`siliconcraft run` runs a Tcl script that calls the registry commands and reads their results."
+
+[[capability]]
+guide = "working/diagnostics-and-logs#reading-the-log"
+name = "Event log of a run"
+need = "A run writes its messages to files that tools read"
+reference = "none"
+status = "done"
+issues = []
+note = "A run writes `events.jsonl` in its run directory, and `siliconcraft watch` shows it."
+
+[[capability]]
+guide = "working/gui#serving-a-design"
+name = "Serving a design to a viewer"
+need = "A viewer reads a checkpoint over HTTP"
+reference = "none"
+status = "done"
+issues = []
+note = "`siliconcraft serve` serves the tiles and the inspection queries of a checkpoint."
+
+[[capability]]
+guide = "working/settings#reading-the-settings-of-a-run"
+name = "Settings of a run in `config.lock`"
+need = "Know which values a run used and where each came from"
+reference = "none"
+status = "done"
+issues = []
+note = "A run writes `config.lock` with the knob values and their sources and the hash of each step."
+
+[[capability]]
+guide = "working/tcl-flow-scripts#read-the-results-of-a-command"
+name = "Command results in Tcl"
+need = "Read the output of a command in a script"
+reference = "none"
+status = "done"
+issues = []
+note = "A command returns its output as a Tcl dict or list, with numbers as exact text."
+
+[[capability]]
+guide = "working/tcl-flow-scripts#handle-a-failed-command"
+name = "Failed commands in Tcl"
+need = "Catch a failed command and go on"
+reference = "none"
+status = "done"
+issues = []
+note = "A failed command is a Tcl error with the diagnostic code and the step path, and the design goes back to what it was before the command."
+
+[[capability]]
+guide = "working/tcl-flow-scripts#name-the-steps"
+name = "Step names in Tcl scripts"
+need = "Every call has a step path"
+reference = "none"
+status = "done"
+issues = []
+note = "Each call is a step named by its procedures and command, and `-label` replaces the command in the path."
+
+[[capability]]
+guide = "working/tcl-flow-scripts#reuse-procedures-and-save-the-design"
+name = "Procedures, `source` and checkpoints in Tcl"
+need = "Reuse code and save the design from a script"
+reference = "none"
+status = "done"
+issues = []
+note = "`source` reads another Tcl file, and `checkpoint.save` and `checkpoint.load` save and load the design."
+
+[[capability]]
+guide = "working/threads#remote-and-distributed-execution"
+name = "Remote and distributed execution"
+need = "Run steps on other machines"
+reference = "none"
+status = "planned"
+issues = [145]
+
+
 [[architecture]]
 kind = "Final adders"
 name = "Ripple carry"
