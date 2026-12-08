@@ -8,7 +8,8 @@
 //! the spliced form in another, both mapped by `sc_equiv_word::to_model` and mitered by
 //! `sc_equiv_word::model::miter` (the op is the reference, and its free bits, an index past the
 //! end or a start past the operand, are don't-care; the free values of the form are inputs both
-//! sides may choose), and one SAT call on a fresh solver under `sat.inproc_conflicts`
+//! sides may choose), and one SAT call for each bit of the op on the one solver that holds its
+//! cone (`solve_groups`, shared with the row check of `sroa`), under `sat.inproc_conflicts`
 //! (conflicts, never time). A difference is `SYN1718`; a call the budget stops is the warning
 //! `SYN1719` and a count ([`GoldenExpandRefinement::take_open`]) that the golden side hands to
 //! `synth.check`, which reports that many outputs as not proved: the netlist side is built by the

@@ -14,8 +14,26 @@
 //!   current rows, paired by index, and every other source value by its id). Both are mapped
 //!   by `sc_equiv_word::to_model`, mitered by `sc_equiv_word::model::miter` (the value before
 //!   the pass is the reference, with its free values; the value after it must refine it), and
-//!   each unit is one SAT call on a fresh solver under the budget `sat.inproc_conflicts`
-//!   (conflicts, never time).
+//!   each bit of a unit (each bad of the miter) is one SAT call under the assumption of its bad
+//!   on the one solver that holds the cone of the unit (`solve_groups`, shared with the golden
+//!   side and the check of `memory_map`), under the budget `sat.inproc_conflicts` (conflicts,
+//!   never time); a unit is decided when all its bits are, and one call for all bits of a read
+//!   of a whole array would ask the budget of one bit for thousands.
+//!
+//! The miter of a web (both sides, every bit of every unit) is swept once before the calls
+//! (`sweep_proved`, the serial SAT sweeping of `sc_logic`): the values that the two sides compute
+//! alike merge from the inputs up, so a bit behind a long chain of writes is proved by the merges
+//! below it, and a bit whose bad merged with the constant 0 needs no call. Each merge is a proof
+//! (a structural match of the hashed network or a SAT call that answered unsatisfiable; a call
+//! that the budget leaves open merges nothing). What is trusted now: `open_job` (the order and
+//! the hashing of the job), `fraig_in` (the sweep) and `aig_of` (the readback), and that the
+//! outputs come back in the order of the bads; a bit counts as proved only when its bad came
+//! back as the constant 0. Only the bits that stay get a call of their own, with the same
+//! budget (`take_solves` counts them). The sweep of one web is serial, so that the answer does
+//! not depend on the thread count (the parallel sweep is the same only when no call stays
+//! open); the webs of a wave sweep in parallel (phase `sweep`), so the work is one sweep for
+//! each web plus the bits that stay. The sweep of a web that cannot be taken (`SYN1724`)
+//! proves nothing and leaves every bit to its own call. Fault `RowHooks::no_sweep`.
 //!
 //! The verdicts: unsatisfiable is proved; a model is replayed on the reference evaluator of the
 //! Word IR (`sc_word::refines` on the output of the unit), and a difference it confirms is
@@ -32,8 +50,8 @@
 //! of all units of a web are copied once into one pair of scratch modules and mitered once (one
 //! parallel task for each web, `try_map_costed` costed by that count), so a node of the cone of
 //! an array (an `array_inject` read by every row) is copied once, not once per unit; then every
-//! unit of the wave is one parallel task on the miter of its web, which walks the cone of its own
-//! bads only (the bits of one row, or of one read of the whole array). The work is linear in the
+//! unit of the wave is one parallel task on the miter of its web, which walks the cone of each
+//! of its bads in turn (the bits of one row, or of one read of the whole array). The work is linear in the
 //! cones: the copies and the miters in the ops of the cones, the SAT calls in the cones of the
 //! units. The peak memory is the miters of one wave, at most `WAVE_COST` ops of copies or the
 //! largest web (a fixed bound, not one that grows with the threads), plus one solver for the cone
@@ -60,12 +78,12 @@ use sc_equiv_word::model::seq::ClockSpec;
 use sc_kernel::{Env, Job, try_map_costed};
 use sc_pass::{Check, Mismatch};
 use sc_sat::gates::add_and;
-use sc_sat::{BatSolver, Budget, Lit, SatKnobs, SatResult, SatSolver};
+use sc_sat::{BatSolver, Budget, Lit, SatKnobs, SatResult, SatSolver, Var};
 use sc_word::{
     Bits, Evaluator, OpId, OpKind, OpSpec, StrId, Ty, ValueId, WModuleId, WordIr, refines,
 };
 
-use crate::codes::{SYN1701, SYN1702, SYN1703, SYN1705, SYN1712, SYN1713};
+use crate::codes::{SYN1701, SYN1702, SYN1703, SYN1705, SYN1712, SYN1713, SYN1724};
 use crate::sroa::{Remap, SroaEvidence, WebEvidence};
 use crate::word::WordSubject;
 
@@ -84,6 +102,8 @@ pub struct RowHooks {
     /// The clauses of a call are not hashed (every gate of the model is a variable), so a unit
     /// that the hash decides by itself needs the search again.
     pub no_hash: bool,
+    /// The sweep of the miter of a web is skipped, so every bit goes to its own call.
+    pub no_sweep: bool,
 }
 
 /// The self-check of [`crate::Sroa`].
@@ -92,6 +112,7 @@ pub struct SroaRefinement {
     rest: Mutex<Vec<Diagnostic>>,
     undecided: AtomicU32,
     units: AtomicU32,
+    solves: AtomicU32,
     peak_copy: AtomicU64,
     hooks: RowHooks,
 }
@@ -104,6 +125,17 @@ impl SroaRefinement {
             hooks,
             ..SroaRefinement::default()
         }
+    }
+
+    /// The note that the sweep of the miter of a web proved nothing (`SYN1724`).
+    fn note_sweep(&self, module: &str, why: &str) {
+        self.rest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(Diagnostic::new(
+                SYN1724,
+                format!("module {module}: the sweep of the miter proved nothing, every bit has a call of its own: {why}"),
+            ));
     }
 
     /// The warnings of the last run (`SYN1702`).
@@ -120,6 +152,12 @@ impl SroaRefinement {
     /// `synth.sroa.row_check.undecided`).
     pub fn take_undecided(&self) -> u32 {
         self.undecided.swap(0, Ordering::SeqCst)
+    }
+
+    /// The bits of the last run that went to a call of their own: the sweep of the miter of
+    /// their web did not prove them.
+    pub fn take_solves(&self) -> u32 {
+        self.solves.swap(0, Ordering::SeqCst)
     }
 
     /// The units of the last run that the solver was asked about.
@@ -635,6 +673,8 @@ struct Unit {
 #[derive(Clone, Debug, Default)]
 struct Verdict {
     units: u32,
+    /// The bits that went to a call of their own (the sweep did not prove them).
+    solves: u32,
     undecided: u32,
     first: Option<String>,
 }
@@ -997,36 +1037,73 @@ pub(crate) enum Answer {
     Open,
 }
 
-/// The AIG cone of `bad` on a fresh solver, asked whether it can be 1.
-pub(crate) fn solve_bad(
-    aig: &Aig,
-    names: &BTreeMap<u32, String>,
-    bads: &[ALit],
-    budget: Budget,
-    job: &Job,
-    hash: bool,
-) -> Result<Answer, Diagnostic> {
-    let mut s = BatSolver::new();
-    let truth = Lit::pos(s.new_var());
-    s.add_clause(&[truth]);
-    let mut sat: BTreeMap<u32, Lit> = BTreeMap::new();
-    let mut need: Vec<u32> = bads.iter().map(|l| l.var()).collect();
+/// The variables of the cone of the literals `roots` in `aig`, ascending (the variables of the
+/// graph are numbered children first, so a gate comes after its fanins). The one walk of the
+/// cones of the checks of `sroa`, `memory_map` and the golden side. `seen` is a dense array over
+/// the variables of the graph (the miter of one web or one op), made and dropped here.
+pub(crate) fn cone_of(aig: &Aig, roots: impl IntoIterator<Item = ALit>) -> Vec<u32> {
+    cone_with(aig, roots, &mut vec![false; aig.num_vars() as usize + 1])
+}
+
+/// [`cone_of`] with the dense array `seen` of the caller (all false on entry and on exit), for
+/// the many small cones of one graph.
+fn cone_with(aig: &Aig, roots: impl IntoIterator<Item = ALit>, seen: &mut [bool]) -> Vec<u32> {
+    let mut need: Vec<u32> = roots.into_iter().map(ALit::var).collect();
     let mut cone: Vec<u32> = Vec::new();
-    let mut seen: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
     while let Some(v) = need.pop() {
-        if v == 0 || !seen.insert(v) {
+        if v == 0 || std::mem::replace(&mut seen[v as usize], true) {
             continue;
         }
         cone.push(v);
-        if let Some(ANode::And(a, b)) = aig.node(v) {
-            need.push(a.var());
-            need.push(b.var());
+        if let Some(ANode::And(x, y)) = aig.node(v) {
+            need.push(x.var());
+            need.push(y.var());
         }
     }
-    // Variables of the graph are numbered children first.
+    for v in &cone {
+        seen[*v as usize] = false;
+    }
     cone.sort_unstable();
-    let lit_of = |sat: &BTreeMap<u32, Lit>, l: ALit| -> Lit {
-        let base = if l.var() == 0 { !truth } else { sat[&l.var()] };
+    cone
+}
+
+/// The bads of one unit and the constraints it assumes (a constraint holds when its bad is 0).
+pub(crate) struct Group<'a> {
+    pub bads: &'a [ALit],
+    pub assume: &'a [ALit],
+}
+
+/// Decides the groups with one solver: the cone of all their bads and constraints is encoded
+/// once (the clauses hash the gates), and each bad is one call under the assumption of the bad
+/// and of the constraints of its group, with its own conflict budget. The budget is for the
+/// proof of one bit: one call for the OR of all bits (a read of a whole array has thousands)
+/// would need the work of all of them. The answer of each group is `None` for a group with no
+/// bad; a model of one bit is the answer of the group.
+pub(crate) fn solve_groups(
+    aig: &Aig,
+    names: &BTreeMap<u32, String>,
+    groups: &[Group<'_>],
+    budget: Budget,
+    job: &Job,
+    hash: bool,
+) -> Result<Vec<Option<Answer>>, Diagnostic> {
+    let cone = cone_of(
+        aig,
+        groups
+            .iter()
+            .flat_map(|g| g.bads.iter().chain(g.assume).copied()),
+    );
+    let mut s = BatSolver::new();
+    let truth = Lit::pos(s.new_var());
+    s.add_clause(&[truth]);
+    // The literal of the gate at the position `k` of the cone, found by position.
+    let mut lits: Vec<Lit> = Vec::with_capacity(cone.len());
+    let lit_of = |lits: &[Lit], l: ALit| -> Lit {
+        let base = if l.var() == 0 {
+            !truth
+        } else {
+            lits[cone.binary_search(&l.var()).unwrap_or(0)]
+        };
         if l.is_negated() { !base } else { base }
     };
     // The graph of the model holds every gate that was asked for (no hashing, no folding), so the
@@ -1036,10 +1113,10 @@ pub(crate) fn solve_bad(
     let mut gates: BTreeMap<(Lit, Lit), Lit> = BTreeMap::new();
     for v in &cone {
         let Some(ANode::And(a, b)) = aig.node(*v) else {
-            sat.insert(*v, Lit::pos(s.new_var()));
+            lits.push(Lit::pos(s.new_var()));
             continue;
         };
-        let (la, lb) = (lit_of(&sat, a), lit_of(&sat, b));
+        let (la, lb) = (lit_of(&lits, a), lit_of(&lits, b));
         let (lo, hi) = if la <= lb { (la, lb) } else { (lb, la) };
         let folded = if !hash {
             None
@@ -1064,23 +1141,74 @@ pub(crate) fn solve_bad(
             }
             x
         };
-        sat.insert(*v, x);
+        lits.push(x);
     }
-    let any: Vec<Lit> = bads.iter().map(|l| lit_of(&sat, *l)).collect();
-    s.add_clause(&any);
-    match s.solve(&[], budget, job)? {
-        SatResult::Unsat(_) => Ok(Answer::Proved),
-        SatResult::Exhausted => Ok(Answer::Open),
-        SatResult::Sat(model) => {
-            let mut a = Assign::new();
-            for v in &cone {
-                if let Some(n) = names.get(v) {
-                    a.insert(n.clone(), model.lit_value(sat[v]));
+    drop(gates);
+    // The search of a bit decides only on the variables of its own cone (the cones of a query,
+    // Mishchenko et al., ICCAD 2006): the rest of the clauses constrain it and are propagated,
+    // and without the restriction the calls of the later bits get harder with every proof.
+    let mut seen = vec![false; aig.num_vars() as usize + 1];
+    let mut out = Vec::with_capacity(groups.len());
+    for g in groups {
+        if g.bads.is_empty() {
+            out.push(None);
+            continue;
+        }
+        let held: Vec<Lit> = g.assume.iter().map(|l| !lit_of(&lits, *l)).collect();
+        let mut answer = Answer::Proved;
+        for bad_lit in g.bads {
+            let bad = lit_of(&lits, *bad_lit);
+            if bad == !truth {
+                continue;
+            }
+            let mut assumptions = vec![bad];
+            assumptions.extend(held.iter().copied());
+            let roots = [*bad_lit].into_iter().chain(g.assume.iter().copied());
+            let mut vars: Vec<Var> = vec![truth.var()];
+            vars.extend(
+                cone_with(aig, roots, &mut seen)
+                    .iter()
+                    .filter_map(|v| cone.binary_search(v).ok())
+                    .map(|k| lits[k].var()),
+            );
+            s.restrict_decisions(&vars);
+            match s.solve(&assumptions, budget, job)? {
+                SatResult::Unsat(_) => {}
+                SatResult::Exhausted => answer = Answer::Open,
+                SatResult::Sat(model) => {
+                    let mut a = Assign::new();
+                    for (v, l) in cone.iter().zip(&lits) {
+                        if let Some(n) = names.get(v) {
+                            a.insert(n.clone(), model.lit_value(*l));
+                        }
+                    }
+                    answer = Answer::Differs(a);
+                    break;
                 }
             }
-            Ok(Answer::Differs(a))
         }
+        out.push(Some(answer));
     }
+    Ok(out)
+}
+
+/// Each of `bads` asked whether it can be 1 (the group of one unit, no constraint): see
+/// [`solve_groups`].
+pub(crate) fn solve_bad(
+    aig: &Aig,
+    names: &BTreeMap<u32, String>,
+    bads: &[ALit],
+    budget: Budget,
+    job: &Job,
+    hash: bool,
+) -> Result<Answer, Diagnostic> {
+    let group = Group { bads, assume: &[] };
+    let answer = solve_groups(aig, names, &[group], budget, job, hash)?;
+    Ok(answer
+        .into_iter()
+        .next()
+        .flatten()
+        .unwrap_or(Answer::Proved))
 }
 
 /// The bits of input `name` of `width` bits under `assign`.
@@ -1282,6 +1410,17 @@ struct Built<'a> {
     bads: Vec<Vec<ALit>>,
     /// The cost of each unit: the bits of its cone (a row, or a read of the whole array).
     cost: Vec<u64>,
+    /// The bits of each unit that the sweep of the miter proved (a bad that merged with the
+    /// constant 0); the same shape as `bads`.
+    proved: Vec<Vec<bool>>,
+}
+
+/// What the sweep of the miter of a web gave.
+struct Swept {
+    /// The bits of each unit that merged with the constant 0.
+    proved: Vec<Vec<bool>>,
+    /// Why the sweep proved nothing (`SYN1724`), when it did not run to the end.
+    failed: Option<String>,
 }
 
 /// Copies the cones of `specs` into two scratch modules, one pair for the whole web, so each node
@@ -1341,6 +1480,98 @@ fn build_web<'a>(
     miter_units(b, a, units, cost).map(Some)
 }
 
+/// The sweep of the miter of a web: the bits of its units that a SAT sweep of the whole miter
+/// proves equal (their bad merged with the constant 0), in the shape of `bads`. One sweep for
+/// the web: the values that the two sides compute alike merge from the inputs up, so a bit
+/// behind a long chain of writes is proved by the merges below it, and only the bits that stay
+/// get a call of their own. What is trusted: the hashing of the job (`abc_read_order`,
+/// `open_job`), the sweep (`fraig_in`: a merge is a structural match of the new network or a SAT
+/// call that answered unsatisfiable, a call the budget leaves open merges nothing) and the
+/// readback of the answer (`aig_of`); a bit is proved only when its bad came back as the constant
+/// 0, and the order of the outputs is the order of `bads`.
+///
+/// Serial inside one web, by design: the sweep has one solver and one generator, so the answer
+/// does not depend on the thread count (the parallel sweep is the same only when no call stays
+/// open). The webs of a wave sweep in parallel. The budget of a call is `conflicts`; the sweep
+/// takes at least 1, since its parameter is the `nBTLimit` of ABC, where 0 is no limit, and the
+/// merges that the hashing makes need no conflict.
+///
+/// Memory: the miter graph and the cone of the bads (dense arrays over the cone, dropped before
+/// the sweep), the gate list handed to the sweep (8 bytes a gate) and the session of the sweep
+/// (its network, the rows of the simulation and the solver, a few hundred bytes a gate). At most
+/// min(threads, webs of the wave) sweeps are alive at once, each of the size of the cone of the
+/// largest miter of the wave, on top of the copies of the wave (`WAVE_COST` ops, `peak_copy`).
+///
+/// A failure that is not the job (a network that does not fit, a simulation graph that is too
+/// large) proves nothing: every bit goes to its own call and `failed` says why.
+fn sweep_web(built: &Built<'_>, conflicts: u64, job: &Job) -> Result<Swept, Diagnostic> {
+    let (aig, bads) = (&built.aig, &built.bads);
+    let none = |failed: Option<String>| Swept {
+        proved: bads.iter().map(|u| vec![false; u.len()]).collect(),
+        failed,
+    };
+    let flat: Vec<ALit> = bads.iter().flatten().copied().collect();
+    if flat.is_empty() {
+        return Ok(none(None));
+    }
+    let cone = cone_of(aig, flat.iter().copied());
+    let is_and = |v: u32| matches!(aig.node(v), Some(ANode::And(..)));
+    let Ok(n_inputs) = u32::try_from(cone.iter().filter(|v| !is_and(**v)).count()) else {
+        return Ok(none(Some("too many inputs".to_owned())));
+    };
+    // The new variable of the gate at each position of the cone: inputs first, then the gates.
+    let (mut next_in, mut next_and) = (1u32, n_inputs.saturating_add(1));
+    let var_at: Vec<u32> = cone
+        .iter()
+        .map(|v| {
+            let slot = if is_and(*v) {
+                &mut next_and
+            } else {
+                &mut next_in
+            };
+            *slot += 1;
+            *slot - 1
+        })
+        .collect();
+    let lit = |l: ALit| -> u32 {
+        if l.var() == 0 {
+            l.raw() & 1
+        } else {
+            let at = cone.binary_search(&l.var()).unwrap_or(0);
+            2 * var_at[at] + u32::from(l.is_negated())
+        }
+    };
+    let ands: Vec<(u32, u32)> = cone
+        .iter()
+        .filter_map(|v| match aig.node(*v) {
+            Some(ANode::And(x, y)) => Some((lit(x), lit(y))),
+            _ => None,
+        })
+        .collect();
+    let outputs: Vec<u32> = flat.iter().map(|l| lit(*l)).collect();
+    drop((var_at, cone));
+    let zero = match sc_logic::recipe::sweep_zero_outputs(n_inputs, &ands, &outputs, conflicts, job)
+    {
+        Ok(z) if z.len() == flat.len() => z,
+        Ok(_) => return Ok(none(Some("the sweep lost an output".to_owned()))),
+        Err(sc_logic::recipe::ZeroError::Job(d)) => return Err(d),
+        Err(sc_logic::recipe::ZeroError::Failed(m)) => return Ok(none(Some(m))),
+    };
+    let mut at = 0;
+    let proved = bads
+        .iter()
+        .map(|u| {
+            let r = zero[at..at + u.len()].to_vec();
+            at += u.len();
+            r
+        })
+        .collect();
+    Ok(Swept {
+        proved,
+        failed: None,
+    })
+}
+
 /// Gives both scratch modules their outputs and one set of inputs, maps them and builds the miter
 /// of the units.
 fn miter_units<'a>(
@@ -1389,7 +1620,7 @@ fn miter_units<'a>(
     for (o, (_, lit)) in miter.outputs.iter().zip(aig.bads()) {
         per_port.entry(o.port.as_str()).or_default().push(*lit);
     }
-    let bads = (0..units.len())
+    let bads: Vec<Vec<ALit>> = (0..units.len())
         .map(|i| {
             per_port
                 .get(format!("o{i}").as_str())
@@ -1397,6 +1628,7 @@ fn miter_units<'a>(
                 .unwrap_or_default()
         })
         .collect();
+    let proved = bads.iter().map(|u| vec![false; u.len()]).collect();
     Ok(Built {
         b,
         a,
@@ -1405,10 +1637,12 @@ fn miter_units<'a>(
         names,
         bads,
         cost,
+        proved,
     })
 }
 
-/// Decides unit `i` of a built web: one SAT call on a fresh solver over the cone of its bads.
+/// Decides unit `i` of a built web: the bits that the sweep did not prove are the calls of one
+/// solver over their cone (`solve_groups`).
 fn check_unit(
     built: &Built<'_>,
     web_name: &str,
@@ -1420,8 +1654,17 @@ fn check_unit(
     if bads.is_empty() {
         return Ok(Verdict::default());
     }
-    let answer = solve_bad(&built.aig, &built.names, bads, budget, job, !hooks.no_hash)?;
-    unit_verdict(built, web_name, i, answer, hooks)
+    // The bits that the sweep proved need no call; the others have one each.
+    let rest: Vec<ALit> = bads
+        .iter()
+        .zip(&built.proved[i])
+        .filter(|(_, p)| !**p)
+        .map(|(l, _)| *l)
+        .collect();
+    let answer = solve_bad(&built.aig, &built.names, &rest, budget, job, !hooks.no_hash)?;
+    let mut verdict = unit_verdict(built, web_name, i, answer, hooks)?;
+    verdict.solves = u32::try_from(rest.len()).unwrap_or(u32::MAX);
+    Ok(verdict)
 }
 
 /// The verdict of unit `i` of a built web on the answer of its SAT call.
@@ -1493,16 +1736,18 @@ fn copy_readers(
 impl SroaRefinement {
     /// Counts the units and keeps the warning for the ones that the budget did not decide.
     fn report(&self, verdicts: Vec<Verdict>) {
-        let (mut open, mut units) = (0u32, 0u32);
+        let (mut open, mut units, mut solves) = (0u32, 0u32, 0u32);
         let mut first: Option<String> = None;
         for v in verdicts {
             units += v.units;
+            solves += v.solves;
             open += v.undecided;
             if first.is_none() {
                 first = v.first;
             }
         }
         self.units.fetch_add(units, Ordering::SeqCst);
+        self.solves.fetch_add(solves, Ordering::SeqCst);
         if open > 0 {
             self.undecided.fetch_add(open, Ordering::SeqCst);
             self.rest
@@ -1516,6 +1761,98 @@ impl SroaRefinement {
                     ),
                 ));
         }
+    }
+}
+
+/// What the waves of the check of `sroa` read.
+struct Run<'a> {
+    before: &'a WordIr,
+    after: &'a WordIr,
+    rows: &'a Rows,
+    webs: &'a [WebEvidence],
+    specs: &'a [Vec<Spec>],
+    costs: &'a [u64],
+    repls: &'a BTreeMap<u32, Replaced<'a>>,
+    budget: Budget,
+    hooks: RowHooks,
+    env: &'a Env,
+}
+
+impl Run<'_> {
+    /// The verdicts of the units of the webs `wave`: the cones of each web are copied, mitered
+    /// and swept once (in parallel across the webs of the wave), then every unit of the wave is
+    /// one task on the miter of its web.
+    fn wave(
+        &self,
+        wave: std::ops::Range<usize>,
+        owner: &SroaRefinement,
+    ) -> Result<Vec<Verdict>, Diagnostic> {
+        let ids: Vec<usize> = wave.clone().collect();
+        let repl_of = |w: &WebEvidence| &self.repls[&w.module.raw()];
+        let ph = self.env.live.phase("build_web");
+        let built = try_map_costed(
+            &ids,
+            |wi| self.costs[*wi],
+            |_, wi| {
+                let w = &self.webs[*wi];
+                build_web(
+                    self.before,
+                    self.after,
+                    self.rows,
+                    w,
+                    &self.specs[*wi],
+                    repl_of(w),
+                )
+            },
+        )?;
+        let copied: u64 = built
+            .iter()
+            .flatten()
+            .map(|b| u64::from(b.b.ir.op_count()) + u64::from(b.a.ir.op_count()))
+            .sum();
+        owner.peak_copy.fetch_max(copied, Ordering::SeqCst);
+        drop(ph);
+        let mut built = built;
+        if !self.hooks.no_sweep {
+            let _ph = self.env.live.phase("sweep");
+            let conflicts = self.budget.conflicts.unwrap_or(u64::MAX);
+            let swept = try_map_costed(
+                &ids,
+                |wi| self.costs[*wi],
+                |j, _| {
+                    built[j]
+                        .as_ref()
+                        .map(|b| sweep_web(b, conflicts, &self.env.job))
+                        .transpose()
+                },
+            )?;
+            for (b, sw) in built.iter_mut().zip(swept) {
+                if let (Some(b), Some(sw)) = (b, sw) {
+                    b.proved = sw.proved;
+                    if let Some(why) = sw.failed {
+                        owner.note_sweep(b.b.module, &why);
+                    }
+                }
+            }
+        }
+        let tasks: Vec<(usize, usize)> = built
+            .iter()
+            .enumerate()
+            .flat_map(|(j, b)| (0..b.as_ref().map_or(0, |b| b.units.len())).map(move |i| (j, i)))
+            .collect();
+        let _ph = self.env.live.phase("units");
+        try_map_costed(
+            &tasks,
+            |(j, i)| built[*j].as_ref().map_or(1, |b| b.cost[*i]),
+            |_, (j, i)| {
+                let Some(b) = &built[*j] else {
+                    return Ok(Verdict::default());
+                };
+                let name = &self.webs[wave.start + *j].name;
+                let ctx = (self.budget, &self.env.job, self.hooks);
+                check_unit(b, name, *i, ctx)
+            },
+        )
     }
 }
 
@@ -1554,6 +1891,7 @@ impl Check<WordSubject> for SroaRefinement {
             })
             .collect();
         let repl_of = |w: &WebEvidence| &repls[&w.module.raw()];
+        let ph = env.live.phase("structure");
         let readers = copy_readers(&after.ir, &by_module)?;
         // The structure of each web, in parallel; it says which replaced values are shown equal.
         let proofs = try_map_costed(
@@ -1570,6 +1908,8 @@ impl Check<WordSubject> for SroaRefinement {
                 )
             },
         )?;
+        drop(ph);
+        let ph = env.live.phase("specs");
         let specs: Vec<Vec<Spec>> = webs
             .iter()
             .enumerate()
@@ -1587,43 +1927,101 @@ impl Check<WordSubject> for SroaRefinement {
                 Ok(web_cost(&before.ir, &after.ir, w, &specs[*wi], repl_of(w)))
             },
         )?;
+        drop(ph);
         let limit = hooks.wave_cost.unwrap_or(WAVE_COST);
+        let run = Run {
+            before: &before.ir,
+            after: &after.ir,
+            rows: &rows,
+            webs,
+            specs: &specs,
+            costs: &costs,
+            repls: &repls,
+            budget,
+            hooks,
+            env,
+        };
         for wave in waves(&costs, limit) {
-            let ids: Vec<usize> = wave.clone().collect();
-            let built = try_map_costed(
-                &ids,
-                |wi| costs[*wi],
-                |_, wi| {
-                    let w = &webs[*wi];
-                    build_web(&before.ir, &after.ir, &rows, w, &specs[*wi], repl_of(w))
-                },
-            )?;
-            let copied: u64 = built
-                .iter()
-                .flatten()
-                .map(|b| u64::from(b.b.ir.op_count()) + u64::from(b.a.ir.op_count()))
-                .sum();
-            self.peak_copy.fetch_max(copied, Ordering::SeqCst);
-            let tasks: Vec<(usize, usize)> = built
-                .iter()
-                .enumerate()
-                .flat_map(|(j, b)| {
-                    (0..b.as_ref().map_or(0, |b| b.units.len())).map(move |i| (j, i))
-                })
-                .collect();
-            let wave_verdicts = try_map_costed(
-                &tasks,
-                |(j, i)| built[*j].as_ref().map_or(1, |b| b.cost[*i]),
-                |_, (j, i)| {
-                    let (Some(b), w) = (&built[*j], &webs[wave.start + *j]) else {
-                        return Ok(Verdict::default());
-                    };
-                    check_unit(b, &w.name, *i, (budget, &env.job, hooks))
-                },
-            )?;
-            verdicts.extend(wave_verdicts);
+            verdicts.extend(run.wave(wave, self)?);
         }
         self.report(verdicts);
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_equiv_word::model::aig::aig::AigBuilder;
+
+    /// A miter of `n` independent pairs of equal majority functions (sum of products against
+    /// product of sums): each bad is proved by a few conflicts, all of them together need as many
+    /// conflicts as there are bads.
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the three inputs and the gates of a majority function"
+    )]
+    fn majorities(n: usize) -> (Aig, Vec<ALit>) {
+        let mut b = AigBuilder::new();
+        let mut bads = Vec::new();
+        for i in 0..n {
+            let x = b.input(format!("a{i}"));
+            let y = b.input(format!("b{i}"));
+            let z = b.input(format!("c{i}"));
+            let or = |b: &mut AigBuilder, p: ALit, q: ALit| !b.and(!p, !q);
+            let (xy, yz, zx) = (b.and(x, y), b.and(y, z), b.and(z, x));
+            let t = or(&mut b, xy, yz);
+            let sop = or(&mut b, t, zx);
+            let (o1, o2, o3) = (or(&mut b, x, y), or(&mut b, y, z), or(&mut b, z, x));
+            let t = b.and(o1, o2);
+            let pos = b.and(t, o3);
+            let (p, q) = (b.and(sop, !pos), b.and(!sop, pos));
+            let bad = or(&mut b, p, q);
+            b.bad(format!("o{i}"), bad);
+            bads.push(bad);
+        }
+        (b.finish().unwrap(), bads)
+    }
+
+    #[test]
+    fn many_bads_of_one_unit_are_decided_one_by_one() {
+        let (aig, bads) = majorities(1500);
+        let names = BTreeMap::new();
+        let answer = solve_bad(
+            &aig,
+            &names,
+            &bads,
+            Budget::conflicts(1000),
+            &Job::default(),
+            true,
+        )
+        .unwrap();
+        assert!(
+            matches!(answer, Answer::Proved),
+            "each bad needs a few conflicts and the budget is for one bad: {}",
+            match answer {
+                Answer::Proved => "proved",
+                Answer::Open => "open",
+                Answer::Differs(_) => "differs",
+            }
+        );
+    }
+
+    #[test]
+    fn a_differing_bad_among_many_is_found() {
+        let (aig, mut bads) = majorities(20);
+        // A bad that is a free input differs.
+        bads.push(ALit::new(aig.inputs().next().unwrap().1, false));
+        let names: BTreeMap<u32, String> = aig.inputs().map(|(n, v)| (v, n.to_owned())).collect();
+        let answer = solve_bad(
+            &aig,
+            &names,
+            &bads,
+            Budget::conflicts(10),
+            &Job::default(),
+            true,
+        )
+        .unwrap();
+        assert!(matches!(answer, Answer::Differs(a) if a["a0"]));
     }
 }

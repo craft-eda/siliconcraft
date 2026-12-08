@@ -1526,7 +1526,7 @@ impl Pass<WordSubject> for Sroa {
     fn run(
         &mut self,
         subject: &mut WordSubject,
-        _env: &mut Env,
+        env: &mut Env,
     ) -> Result<SroaEvidence, Diagnostic> {
         self.counts = SroaCounts::default();
         if let Some(d) = check_stage(&subject.ir, Stage::MemoryMap)
@@ -1541,6 +1541,7 @@ impl Pass<WordSubject> for Sroa {
             .into_iter()
             .filter(|m| !ir.is_library(*m))
             .collect();
+        let scan = env.live.phase("scan");
         let found = try_map_costed(
             &modules,
             |m| ir.ops_of(*m).len() as u64,
@@ -1550,8 +1551,12 @@ impl Pass<WordSubject> for Sroa {
         if seeds.is_empty() {
             return Ok(SroaEvidence::default());
         }
+        drop(scan);
         let cfg = self.cfg;
+        let plan = env.live.phase("plan");
         let plans = try_map_costed(&seeds, |s| s.cost, |_, s| plan_web(ir, s, cfg))?;
+        drop(plan);
+        let _apply = env.live.phase("apply");
         let mut out = subject.ir.clone();
         let mut evidence = SroaEvidence::default();
         let mut counts = SroaCounts::default();

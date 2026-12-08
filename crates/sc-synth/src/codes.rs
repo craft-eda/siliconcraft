@@ -603,6 +603,9 @@ pub const SYN1722: Code = Code::note("SYN1722");
 /// `csa_merge` could not apply an edit.
 pub const SYN1723: Code = Code::error("SYN1723");
 
+/// The sweep of the miter of a web of the row check of `sroa` proved nothing.
+pub const SYN1724: Code = Code::note("SYN1724");
+
 /// The library has no tie cell for a constant that the design uses.
 pub const TIE_NO_CELL: Code = Code::error("APP0901");
 /// The tie cell named by the `tie.cell` knob does not give a needed constant.
@@ -1902,7 +1905,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1702,
         summary: "a unit of the row check was not decided",
-        explanation: "The row check of `sroa` and `memory_map` proves each next state and each replaced read with one SAT call under the conflict budget `sat.inproc_conflicts` (conflicts, never time). The call for the first unit named in the message did not decide within the budget, so that unit is not proved. The result stays and the count is the metric `synth.sroa.row_check.undecided` (`synth.memory_map.row_check.undecided`); the budget is not raised to avoid it. Severity: warning.",
+        explanation: "The row check of `sroa` and `memory_map` proves each next state and each replaced read: a SAT sweep of the miter of the web merges what the two sides compute alike, and each bit that stays is one call on the solver of its unit under the conflict budget `sat.inproc_conflicts` (conflicts, never time). A call for a bit of the first unit named in the message did not decide within the budget, so that unit is not proved. The result stays and the count is the metric `synth.sroa.row_check.undecided` (`synth.memory_map.row_check.undecided`); the budget is not raised to avoid it. Severity: warning.",
     },
     CodeInfo {
         code: SYN1703,
@@ -1982,12 +1985,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1718,
         summary: "the mechanical form of an op on the golden side differs from the op",
-        explanation: "The golden side of `synth.check` takes each `array_get` and each `shiftx` apart into its mechanical form (the tree of selects, the shift) with the same builders the netlist side starts from. Because shared code is not a check of itself, each form is compared with the op as the Word IR defines it (`sc-equiv-word`, a miter over the entries and the index, the free values of the form as inputs, the op's free bits as don't-care), one solver call for each op under `sat.inproc_conflicts`. This error says the two differ for some input: the builders have a fault, and the golden side is not used. The message names the module, the anchor and a counterexample. Severity: error.",
+        explanation: "The golden side of `synth.check` takes each `array_get` and each `shiftx` apart into its mechanical form (the tree of selects, the shift) with the same builders the netlist side starts from. Because shared code is not a check of itself, each form is compared with the op as the Word IR defines it (`sc-equiv-word`, a miter over the entries and the index, the free values of the form as inputs, the op's free bits as don't-care), one solver for each op with one call for each bit under `sat.inproc_conflicts`. This error says the two differ for some input: the builders have a fault, and the golden side is not used. The message names the module, the anchor and a counterexample. Severity: error.",
     },
     CodeInfo {
         code: SYN1719,
         summary: "the solver did not decide whether a mechanical form on the golden side equals its op",
-        explanation: "The comparison of a mechanical form with its op (`SYN1718`) is one solver call for each op under the budget `sat.inproc_conflicts`, counted in conflicts and never in time, and the budget is not raised to avoid this. The ops that it did not decide are counted. The netlist side is built by the same code as the form, so a fault in that code is in both sides and no comparison of the netlist with the golden side shows it: an op that is not decided leaves the verdict of `synth.check` open. Each is counted in the outputs that the check reports as not proved (`SYN0543`, `CHK0002`), so the result is never reported as equal; the command still ends ok, and the budget is not raised to avoid it. The message gives the count and the first module and anchor. Severity: warning.",
+        explanation: "The comparison of a mechanical form with its op (`SYN1718`) is one solver for each op with one call for each bit under the budget `sat.inproc_conflicts`, counted in conflicts and never in time, and the budget is not raised to avoid this. The ops that it did not decide are counted. The netlist side is built by the same code as the form, so a fault in that code is in both sides and no comparison of the netlist with the golden side shows it: an op that is not decided leaves the verdict of `synth.check` open. Each is counted in the outputs that the check reports as not proved (`SYN0543`, `CHK0002`), so the result is never reported as equal; the command still ends ok, and the budget is not raised to avoid it. The message gives the count and the first module and anchor. Severity: warning.",
     },
     CodeInfo {
         code: SYN1720,
@@ -2008,6 +2011,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1723,
         summary: "csa_merge could not apply an edit",
         explanation: "The pass `csa_merge` rewrites the root of each tree into a `macc` in place and kills the ops inside the tree. The Word IR refused one of these edits (an operand that is the result of the root itself, a killed op that another op still reads, an op that cannot be rewritten). The pass finds each tree from the IR it was given, so this is an internal fault. The design is left as it was. The message names the module, the op and the refusal. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1724,
+        summary: "the sweep of the miter of a web of the row check of sroa proved nothing",
+        explanation: "The row check of `sroa` sweeps the miter of each web once (a SAT sweep, serial for one web) before it asks one call for each bit, and a bit that merged with the constant 0 needs no call. A web that the sweep could not take (a network that does not fit the numbering of the sweep, a simulation graph that is too large) is not swept: nothing is proved by it, every bit of the web has a call of its own under `sat.inproc_conflicts`, and the result of `sroa` is kept. The message names the module and the reason. A cancelled job or an exhausted work budget is not this note: it ends the step with its own code. Severity: note.",
     },
     CodeInfo {
         code: TIE_NO_CELL,

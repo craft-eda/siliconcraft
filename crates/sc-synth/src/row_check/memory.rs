@@ -49,16 +49,14 @@ use std::sync::atomic::Ordering;
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs as _;
 use sc_equiv_word::model::aig::Lit as ALit;
-use sc_equiv_word::model::aig::aig::Node as ANode;
 use sc_kernel::{Env, Job, try_map_costed};
 use sc_pass::{Check, Mismatch};
-use sc_sat::gates::add_and;
-use sc_sat::{BatSolver, Budget, Lit, SatKnobs, SatResult, SatSolver};
+use sc_sat::{Budget, SatKnobs};
 use sc_word::{Bits, OpId, OpKind, OpSpec, RegShape, StrId, Ty, ValueId, WModuleId, WordIr};
 
 use super::{
-    Answer, Assign, Built, Remap, RowHooks, Rows, Side, SroaRefinement, Unit, Verdict, miter_units,
-    unit_verdict,
+    Answer, Built, Group, Remap, RowHooks, Rows, Side, SroaRefinement, Unit, Verdict, miter_units,
+    solve_groups, unit_verdict,
 };
 use crate::codes::{SYN1705, SYN1712};
 use crate::memory_map::{MemEvidence, MemoryMapEvidence};
@@ -724,10 +722,10 @@ impl Check<WordSubject> for MemoryMapRefinement {
     }
 }
 
-/// Decides the units `units` of a built memory with one solver: the cone of all their bads and
-/// of the constraints they assume is encoded once, and each unit is one call under the
-/// assumption of its own bad (and the constraints of its row), with its own conflict budget. The
-/// answer of each unit, `None` for a unit with no bad.
+/// Decides the units `units` of a built memory with one solver (`solve_groups`): the cone of
+/// all their bads and of the constraints they assume is encoded once, and each bit of a unit is
+/// one call under the assumption of its own bad and the constraints of its row, with its own
+/// conflict budget. The answer of each unit, `None` for a unit with no bad.
 fn solve_units(
     b: &MemBuilt<'_>,
     units: &[usize],
@@ -735,87 +733,24 @@ fn solve_units(
     job: &Job,
 ) -> Result<Vec<Option<Answer>>, Diagnostic> {
     let built = &b.built;
-    let aig = &built.aig;
-    let mut s = BatSolver::new();
-    let truth = Lit::pos(s.new_var());
-    s.add_clause(&[truth]);
-    let assumed = |i: usize| -> Vec<ALit> {
-        b.assume
-            .get(&i)
-            .into_iter()
-            .flatten()
-            .flat_map(|c| built.bads[*c].iter().copied())
-            .collect()
-    };
-    let mut need: Vec<u32> = units
+    let assumed: Vec<Vec<ALit>> = units
         .iter()
-        .flat_map(|i| {
-            built.bads[*i]
-                .iter()
-                .copied()
-                .chain(assumed(*i))
-                .map(ALit::var)
-                .collect::<Vec<_>>()
+        .map(|i| {
+            b.assume
+                .get(i)
+                .into_iter()
+                .flatten()
+                .flat_map(|c| built.bads[*c].iter().copied())
+                .collect()
         })
         .collect();
-    let mut cone: Vec<u32> = Vec::new();
-    let mut seen: BTreeSet<u32> = BTreeSet::new();
-    while let Some(v) = need.pop() {
-        if v == 0 || !seen.insert(v) {
-            continue;
-        }
-        cone.push(v);
-        if let Some(ANode::And(x, y)) = aig.node(v) {
-            need.push(x.var());
-            need.push(y.var());
-        }
-    }
-    // Variables of the graph are numbered children first.
-    cone.sort_unstable();
-    let mut sat: BTreeMap<u32, Lit> = BTreeMap::new();
-    let lit_of = |sat: &BTreeMap<u32, Lit>, l: ALit| -> Lit {
-        let base = if l.var() == 0 { !truth } else { sat[&l.var()] };
-        if l.is_negated() { !base } else { base }
-    };
-    for v in &cone {
-        let x = Lit::pos(s.new_var());
-        sat.insert(*v, x);
-        if let Some(ANode::And(p, q)) = aig.node(*v) {
-            let (lp, lq) = (lit_of(&sat, p), lit_of(&sat, q));
-            add_and(&mut s, x, lp, lq);
-        }
-    }
-    let mut out = Vec::with_capacity(units.len());
-    for i in units {
-        let bads = &built.bads[*i];
-        if bads.is_empty() {
-            out.push(None);
-            continue;
-        }
-        // Each bad (one bit of the unit) is one call: a call over the cone of one bit decides
-        // within a few conflicts where the OR of all the bits of a row would not.
-        let held: Vec<Lit> = assumed(*i).iter().map(|l| !lit_of(&sat, *l)).collect();
-        let mut answer = Answer::Proved;
-        for bad in bads {
-            let mut assumptions = vec![lit_of(&sat, *bad)];
-            // A constraint holds when its bad (it fails) is 0.
-            assumptions.extend(held.iter().copied());
-            match s.solve(&assumptions, budget, job)? {
-                SatResult::Unsat(_) => {}
-                SatResult::Exhausted => answer = Answer::Open,
-                SatResult::Sat(model) => {
-                    let mut a = Assign::new();
-                    for v in &cone {
-                        if let Some(n) = built.names.get(v) {
-                            a.insert(n.clone(), model.lit_value(sat[v]));
-                        }
-                    }
-                    answer = Answer::Differs(a);
-                    break;
-                }
-            }
-        }
-        out.push(Some(answer));
-    }
-    Ok(out)
+    let groups: Vec<Group<'_>> = units
+        .iter()
+        .zip(&assumed)
+        .map(|(i, assume)| Group {
+            bads: &built.bads[*i],
+            assume,
+        })
+        .collect();
+    solve_groups(&built.aig, &built.names, &groups, budget, job, true)
 }

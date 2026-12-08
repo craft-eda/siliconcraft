@@ -365,6 +365,7 @@ fn a_starved_budget_is_syn1702_and_the_result_stays() {
     let check = SroaRefinement::with_hooks(RowHooks {
         conflicts: Some(0),
         no_hash: true,
+        no_sweep: true,
         ..RowHooks::default()
     });
     let s = run_with(&memory(4, 2, 2), None, &check).unwrap();
@@ -381,6 +382,15 @@ fn a_starved_budget_is_syn1702_and_the_result_stays() {
         rest[0].message
     );
     assert!(check.take_undecided() > 0);
+    // The sweep merges what the two sides compute alike, so the same budget leaves nothing open.
+    let check = SroaRefinement::with_hooks(RowHooks {
+        conflicts: Some(0),
+        no_hash: true,
+        ..RowHooks::default()
+    });
+    run_with(&memory(4, 2, 2), None, &check).unwrap();
+    assert_eq!(check.take_undecided(), 0);
+    assert_eq!(check.take_rest().len(), 0);
 }
 
 #[test]
@@ -431,6 +441,119 @@ module \"top\" {
         .unwrap_err();
     assert_eq!(d.code().as_str(), "SYN1712");
     assert!(d.message.starts_with("module top: "), "{}", d.message);
+}
+
+// ---- the sweep of the miter of a web -------------------------------------------------------------
+
+/// A register of `rows` rows of 4 bits written by a chain of `chain` writes at inputs, and read
+/// whole as an integer.
+fn chain(rows: u32, chain: u32) -> String {
+    let mut t = String::from(
+        "sc.word 1\nmodule \"top\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"d\" : i4\n",
+    );
+    let iw = 32 - (rows - 1).leading_zeros();
+    for j in 0..chain {
+        let _ = writeln!(t, "  %{} = input \"i{j}\" : i{iw}", 2 + j);
+    }
+    let reg = 2 + chain;
+    let first = reg + 1;
+    let _ = writeln!(
+        t,
+        "  %{reg} = reg \"p[0:{}][3:0]\" %0, %{} : !array<{rows} x i4>",
+        rows - 1,
+        first + chain - 1
+    );
+    for j in 0..chain {
+        let prev = if j == 0 { reg } else { first + j - 1 };
+        let _ = writeln!(
+            t,
+            "  %{} = array_inject %{prev}, %{}, %1 : !array<{rows} x i4>",
+            first + j,
+            2 + j
+        );
+    }
+    let _ = writeln!(
+        t,
+        "  %{} = bitcast %{} : i{}\n  output \"o\" %{}\n}}",
+        first + chain,
+        first + chain - 1,
+        rows * 4,
+        first + chain
+    );
+    t
+}
+
+#[test]
+fn the_bits_behind_a_chain_of_writes_are_proved_by_the_sweep_and_need_no_call() {
+    let text = chain(8, 12);
+    let check = SroaRefinement::default();
+    run_with(&text, None, &check).unwrap();
+    assert_eq!(check.take_solves(), 0, "every bit merged in the sweep");
+    // Fault: with no sweep every bit of every unit has a call of its own.
+    let check = SroaRefinement::with_hooks(RowHooks {
+        no_sweep: true,
+        ..RowHooks::default()
+    });
+    run_with(&text, None, &check).unwrap();
+    assert!(check.take_solves() >= 32, "one call per bit");
+}
+
+/// The check of the text `before` against the pass run on the text `after`.
+fn checked(before: &str, after: &str, hooks: RowHooks) -> (Result<(), Diagnostic>, SroaRefinement) {
+    let (tb, ta) = (
+        WordText::read(before, "case").unwrap(),
+        WordText::read(after, "case").unwrap(),
+    );
+    let before = subject(&tb);
+    let mut after = subject(&ta);
+    let mut env = host_env("test");
+    let mut pass = Sroa::with(SroaCfg {
+        fault: None,
+        evidence: true,
+    });
+    let evidence = pass.run(&mut after, &mut env).unwrap();
+    let check = SroaRefinement::with_hooks(hooks);
+    let r = check.check(&before, &after, &evidence, &env, 1).map(|_| ());
+    (r, check)
+}
+
+/// A two-row register written at an index that is `a * b` before the pass and `b * a` after it
+/// (`i6` operands): one function in two shapes of gates that need a proof, and no cheap merge.
+fn product_index(write: &str) -> String {
+    format!(
+        "sc.word 1
+module \"top\" {{
+  %0 = input \"clk\" : i1
+  %1 = input \"a\" : i6
+  %2 = input \"b\" : i6
+  %3 = input \"d\" : i2
+  %4 = reg \"p[0:1][1:0]\" %0, %8 : !array<2 x i2>
+  %5 = mul %1, %2 : i6
+  %6 = mul %2, %1 : i6
+  %7 = extract %{write}, 5 : i1
+  %8 = array_inject %4, %7, %3 : !array<2 x i2>
+  output \"o\" %5
+  output \"q\" %6
+}}
+"
+    )
+}
+
+#[test]
+fn a_hard_equality_is_syn1702_with_the_sweep_on() {
+    let (before, after) = (product_index("5"), product_index("6"));
+    // The budget of one conflict: the sweep and the calls of the bits are starved alike.
+    let hooks = |no_sweep| RowHooks {
+        conflicts: Some(1),
+        no_sweep,
+        ..RowHooks::default()
+    };
+    let (r, check) = checked(&before, &after, hooks(false));
+    r.unwrap();
+    let rest = check.take_rest();
+    assert_eq!(rest.len(), 1, "{rest:?}");
+    assert_eq!(rest[0].code().as_str(), "SYN1702");
+    assert!(check.take_undecided() > 0);
 }
 
 // ---- I7: the codes of the plan -------------------------------------------------------------------

@@ -262,3 +262,99 @@ fn fraig_params(conflicts: u64) -> FraigParams {
         ..FraigParams::default()
     }
 }
+
+/// Why [`sweep_zero_outputs`] answered nothing.
+#[derive(Clone, Debug)]
+pub enum ZeroError {
+    /// The job was cancelled or went over its budget (`KRN0003`, `KRN0002`): the caller's
+    /// diagnostic, to pass on unchanged.
+    Job(sc_api::diag::Diagnostic),
+    /// The network could not be numbered, opened or swept (a number that does not fit, a job
+    /// that is not in order, a simulation graph that is too large). Nothing is proved.
+    Failed(String),
+}
+
+/// The outputs of a combinational network that a SAT sweep (`&fraig -x`, serial,
+/// [`fraig_script_in`]) proves equal to the constant 0: the network of `n_inputs` inputs (the
+/// literals `2, 4, ..`), the gates `ands` (gate `k` is the variable `n_inputs + 1 + k` and reads
+/// two literals of lower variables, a literal being `2 * variable + complement`, 0 and 1 the
+/// constants) and the `outputs` (literals). Entry `k` of the answer is true when output `k` is
+/// the constant 0 after the sweep. Every merge of the sweep is proved (`Cec4_ManSweepNode`: the
+/// hashing of the new network, or a SAT call that answered unsatisfiable), and a call that the
+/// budget leaves open merges nothing. The budget of a call is `conflicts`, at least 1 (the
+/// parameter of the port is `nBTLimit` of ABC, where 0 is no limit, so 0 is never passed on).
+///
+/// Serial: one solver and one generator, so the answer is the same at any thread count (the
+/// parallel sweep is the same only when no call stays open).
+///
+/// # Errors
+/// [`ZeroError::Job`] for a job that stops, [`ZeroError::Failed`] for the rest.
+pub fn sweep_zero_outputs(
+    n_inputs: u32,
+    ands: &[(u32, u32)],
+    outputs: &[u32],
+    conflicts: u64,
+    job: &Job,
+) -> Result<Vec<bool>, ZeroError> {
+    use crate::plain::{ReadFaults, aig_of, open_job};
+    use crate::sweep::SweepError;
+    use sc_aiger::AigAnd;
+    let too_big = || ZeroError::Failed("the network has too many gates to number".to_owned());
+    let mut gates: Vec<AigAnd> = Vec::with_capacity(ands.len());
+    for (k, &(a, b)) in ands.iter().enumerate() {
+        let var = u32::try_from(k)
+            .ok()
+            .and_then(|k| n_inputs.checked_add(1)?.checked_add(k))
+            .filter(|v| *v <= u32::MAX / 2)
+            .ok_or_else(too_big)?;
+        gates.push(AigAnd {
+            lhs: 2 * var,
+            rhs0: a.max(b),
+            rhs1: a.min(b),
+        });
+    }
+    let max_var = n_inputs
+        .checked_add(u32::try_from(ands.len()).map_err(|_| too_big())?)
+        .filter(|v| *v <= u32::MAX / 2)
+        .ok_or_else(too_big)?;
+    let job_aig = Aig {
+        max_var,
+        inputs: (1..=n_inputs).map(|i| 2 * i).collect(),
+        outputs: outputs.to_vec(),
+        ands: gates,
+        ..Aig::default()
+    };
+    let mut net = open_job(
+        &job_aig,
+        crate::storage::Faults::default(),
+        ReadFaults::default(),
+    )
+    .map_err(|e| ZeroError::Failed(e.to_string()))?;
+    drop(job_aig);
+    match fraig_script_in(&mut net, conflicts, job) {
+        Ok(()) => {}
+        Err(ScriptError::Sweep(SweepError::Job(d))) => return Err(ZeroError::Job(d)),
+        Err(ScriptError::Sweep(SweepError::Sim(m))) => return Err(ZeroError::Failed(m)),
+        Err(e) => return Err(ZeroError::Failed(format!("{e:?}"))),
+    }
+    let swept = aig_of(&net).map_err(|e| ZeroError::Failed(e.0))?;
+    Ok(swept.outputs.iter().map(|&o| o == 0).collect())
+}
+
+#[cfg(test)]
+mod zero_tests {
+    use super::*;
+
+    #[test]
+    fn an_output_that_is_always_zero_is_found_and_a_network_out_of_order_proves_nothing() {
+        // Variables 1, 2 inputs; 3 = a & b, 4 = a & !b, 5 = (a & b) & (a & !b) = 0, 6 = a ^ b is
+        // not 0 (not a gate here: output 3 itself).
+        let ands = [(2, 4), (2, 5), (6, 8)];
+        let zero = sweep_zero_outputs(2, &ands, &[10, 6, 0, 1], 100, &Job::default()).unwrap();
+        assert_eq!(zero, vec![true, false, true, false]);
+        // A gate that reads a variable defined later.
+        let bad = [(2, 14)];
+        let e = sweep_zero_outputs(2, &bad, &[6], 100, &Job::default()).unwrap_err();
+        assert!(matches!(e, ZeroError::Failed(_)), "{e:?}");
+    }
+}
