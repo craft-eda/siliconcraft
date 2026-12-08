@@ -1,36 +1,199 @@
 ---
 title: Reading the design
-description: Read a design from Verilog, DEF and placement benchmark files.
+description: Read a gate-level netlist, a placed design in DEF and a placement benchmark in Bookshelf, write them back, and read the notes on what a reader leaves out.
+requires: commands-and-flows
 sidebar:
   order: 2
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-The readers take netlists and placed designs in their published formats and report every construct they do not support.
+A design enters the tool as RTL, which [Synthesis](/guide/synthesis/) covers, or as a netlist of library cells, with or without a placement. This page reads the netlist and the layout that the counter flow of [Commands and flows](/guide/working/commands-and-flows/#flows-and-steps) wrote, `out/counter.v` and `out/counter.def`. Every reader needs the library first, so each script starts with `lib.load`.
 
 ## Gate-level Verilog
 
-<GuideSection id="gate-level-verilog">
-Reading and writing a netlist, and writing the models of its cells.
-</GuideSection>
+<GuideSection id="gate-level-verilog" written>
+`io.read_verilog` reads a structural netlist of library cells. Give all files of the design in one call; `-top` names the top module when the files hold more than one candidate:
 
-To simulate a gate-level netlist, write one Verilog model for each cell it uses and compile the models with the netlist. [`io.write_cell_models`](/reference/commands/io-write_cell_models/) writes them from the loaded library, so no cell file of the kit is needed, and a flop or latch changes its value with nonblocking assignments, so the result does not depend on the order of the cells in the netlist or on the simulator. Without `cells` it writes the cells that the netlist uses; give `cells` to name them, or `all` for the whole library. The ports of a model are in name order, not in the order of the Liberty cell, so connect the pins of every instance by name; the command says so in a note. A cell it cannot express is an error that names the cell.
+```tcl write title="out/netlist/read.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+io.read_verilog -files out/counter.v
+```
+
+```sh run
+siliconcraft run out/netlist/read.tcl --run-dir out/netlist-read --print-output 2>out/netlist-read.log
+```
+
+```json out
+{
+  "top": "counter",
+  "modules": 1,
+  "insts": 137,
+  "nets": 30
+}
+```
+
+The output counts the modules, the instances and the nets that the read made; the 137 instances include the well taps and fillers of the routed counter. The widths of each connection must match exactly: the reader pads or cuts nothing, and a mismatch is an error. A module whose name is a library cell and that has only port declarations is taken as that cell, with a note.
+
+`io.write_verilog` writes the design back; `-hierarchy stored` writes the modules as they are, as `reports` in `steps.tcl` of the kit does.
+
+To simulate the netlist you need a Verilog model of each cell. `io.write_cell_models` writes them from the loaded library, so no simulation files of the kit are needed. Without `-cells` it writes the cells that the netlist uses:
+
+```tcl write title="out/netlist/models.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+io.read_verilog -files out/counter.v
+io.write_cell_models -path out/netlist/cells.v
+```
+
+```sh run
+siliconcraft run out/netlist/models.tcl --run-dir out/netlist-models --print-output 2>out/netlist-models.log
+```
+
+```json out
+{
+  "path": "out/netlist/cells.v",
+  "modules": 15,
+  "bytes": 2131,
+  "logicless": 5,
+  "gates_by_value": 1
+}
+```
+
+`modules` is the number of cell models in the file. `logicless` counts the cells without behaviour, such as well taps and decaps. The flops and latches of the models change their value with nonblocking assignments, so the result does not depend on the simulator or on the order of the cells. The ports of a model are in name order, so connect the pins of each instance by name, as the written netlist does. `-all true` writes every cell of the library. The [cell models](/reference/commands/io-write_cell_models/) page has the details.
+</GuideSection>
 
 ## DEF
 
-<GuideSection id="def">
-Reading and writing a placed design.
+<GuideSection id="def" written>
+A DEF file holds a floorplan and a placement. `io.read_def` reads it in one of two modes. Without a netlist it builds the design from the file: the netlist, the die, the rows, the tracks, the pins and the placement. After `io.read_verilog` it annotates the netlist: it checks the components and nets of the file against the netlist and adds the physical data. `io.read_placed_def` reads the same way and fails when an instance is left unplaced, so use it when the next step needs a placement:
+
+```tcl write title="out/netlist/def.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+io.read_verilog -files out/counter.v
+io.read_placed_def -def out/counter.def
+```
+
+```sh run
+siliconcraft run out/netlist/def.tcl --run-dir out/netlist-def --print-output 2>out/netlist-def.log
+```
+
+```json out
+{
+  "mode": "annotate",
+  "components": 137,
+  "nets": 0,
+  "unplaced": 0
+}
+```
+
+`mode` says which mode ran, `components` how many components the file placed, and `unplaced` how many instances have no place. A net of the file whose connections differ from the netlist is an error; `-net_conflict file` takes the connections of the file instead. A failed read leaves the design as it was.
+
+`io.write_def` writes the design as DEF, version 5.8 or 6.0 (`-def_version`, no default). `reports` in `steps.tcl` writes `out/counter.def` this way. The [DEF import](/design/formats-and-io/def-import/) page explains the two modes.
 </GuideSection>
 
 ## Bookshelf
 
-<GuideSection id="bookshelf">
-The placement benchmark format.
+<GuideSection id="bookshelf" written>
+Bookshelf is the file format of the academic placement benchmarks. It has no cell library: each node has its own size and each pin its own offset. `io.read_bookshelf` makes a library from the nodes, writes it to `-sclib` and loads the design, so it needs no `lib.load`. A small design with three cells in two rows and one fixed terminal:
+
+```text write title="out/bookshelf/tiny.nodes"
+UCLA nodes 1.0
+NumNodes : 4
+NumTerminals : 1
+a 2 2
+b 2 2
+c 4 2
+p 2 2 terminal
+```
+
+```text write title="out/bookshelf/tiny.nets"
+UCLA nets 1.0
+NumNets : 2
+NumPins : 5
+NetDegree : 3 n1
+ a O : 1 0
+ b I : -1 0
+ c I : -1 0
+NetDegree : 2 n2
+ c O : 1 0
+ p I : 0 0
+```
+
+```text write title="out/bookshelf/tiny.pl"
+UCLA pl 1.0
+a 0 0 : N
+b 0 0 : N
+c 0 0 : N
+p 14 2 : N /FIXED
+```
+
+```text write title="out/bookshelf/tiny.scl"
+UCLA scl 1.0
+NumRows : 2
+CoreRow Horizontal
+ Coordinate : 0
+ Height : 2
+ Sitewidth : 1
+ Sitespacing : 1
+ Siteorient : N
+ Sitesymmetry : Y
+ SubrowOrigin : 0 NumSites : 16
+End
+CoreRow Horizontal
+ Coordinate : 2
+ Height : 2
+ Sitewidth : 1
+ Sitespacing : 1
+ Siteorient : N
+ Sitesymmetry : Y
+ SubrowOrigin : 0 NumSites : 16
+End
+```
+
+The script reads the files, makes the placement legal and writes the result as Bookshelf:
+
+```tcl write title="out/bookshelf/flow.tcl"
+io.read_bookshelf -nodes out/bookshelf/tiny.nodes -nets out/bookshelf/tiny.nets \
+    -pl out/bookshelf/tiny.pl -scl out/bookshelf/tiny.scl -sclib out/bookshelf/tiny.sclib
+place.legalize -scope all
+io.write_bookshelf -aux out/bookshelf/placed.aux -nodes out/bookshelf/placed.nodes \
+    -nets out/bookshelf/placed.nets -pl out/bookshelf/placed.pl -scl out/bookshelf/placed.scl
+```
+
+```sh run
+siliconcraft run out/bookshelf/flow.tcl --run-dir out/bookshelf-run
+```
+
+```text out
+✓ io.read_bookshelf
+note[BKS0003]: ignored `Siteorient` in `scl` (2 times): rows are not oriented by the site orientation
+ --> out/bookshelf/tiny.scl:8:2
+  |
+8 |  Siteorient : N
+  |  ^^^^^^^^^^
+note[BKS0003]: ignored `Sitesymmetry` in `scl` (2 times): the synthetic site has no symmetry
+ --> out/bookshelf/tiny.scl:9:2
+  |
+9 |  Sitesymmetry : Y
+  |  ^^^^^^^^^^^^
+warning[BKS0107]: the reader ignores `Siteorient`: every row is stored with orientation N
+✓ place.legalize  place.lg.disp.max 2  place.hpwl.dbu 15
+✓ io.write_bookshelf
+```
+
+The notes say that the reader does not use the site orientation and symmetry of the rows. The warning says that every row is stored with the orientation N. `place.legalize` moved the three cells onto free sites of the rows; `out/bookshelf/placed.pl` has their places. One Bookshelf unit is one micron. A size or an offset that is not a whole number of database units is an error whose message names the knob `lib.synthetic.scale` and the value that makes it exact. `io.write_bookshelf` writes a design without top-level ports, as the benchmarks are; a design with ports, such as the counter, is refused. The [Bookshelf masters](/design/formats-and-io/bookshelf-masters/) page says how the nodes become library cells.
 </GuideSection>
 
 ## Constructs a reader does not use
 
-<GuideSection id="constructs-a-reader-does-not-use">
-How each reader reports what it ignores.
+<GuideSection id="constructs-a-reader-does-not-use" written>
+Every reader knows every construct of its format's published reference. A construct is supported, ignored with a note, or an error; nothing is skipped without a word. The notes of one kind are folded into one line with a count and the first place in the file. In the Bookshelf example above:
+
+```text
+note[BKS0003]: ignored `Siteorient` in `scl` (2 times): rows are not oriented by the site orientation
+```
+
+This line is an excerpt and is not checked when the docs are built. A note says what the read left out and what that means for the result. Look at each kind once for a new input: most are settings that the tool does not need, but a note can also say that a value took a published default. `siliconcraft explain <code>` gives the details of a code.
+
+The coverage pages list every construct of a format and what the reader does with it: [Verilog](/coverage/verilog/), [DEF](/coverage/def/), [LEF](/coverage/lef/), [Liberty](/coverage/liberty/), [Bookshelf](/coverage/bookshelf/), [SDC](/coverage/sdc/) and [UPF](/coverage/upf/).
 </GuideSection>
