@@ -262,13 +262,13 @@ fn the_job_limits_the_solver_and_its_error_is_passed_up() {
     let err = fraig(&cones(), &FraigParams::default(), &job).unwrap_err();
     match err {
         SweepError::Job(d) => assert_eq!(d.code().as_str(), "KRN0002"),
-        SweepError::Sim(e) => panic!("{e}"),
+        SweepError::Sim(e) | SweepError::Stalled(e) => panic!("{e}"),
     }
     let job = Job::default();
     job.cancel();
     match fraig(&cones(), &FraigParams::default(), &job).unwrap_err() {
         SweepError::Job(d) => assert_eq!(d.code().as_str(), "KRN0003"),
-        SweepError::Sim(e) => panic!("{e}"),
+        SweepError::Sim(e) | SweepError::Stalled(e) => panic!("{e}"),
     }
 }
 

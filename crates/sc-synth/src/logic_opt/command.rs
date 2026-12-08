@@ -66,7 +66,7 @@ use sc_logic::{AigOps, BitNet, Edit, Faults, KernelPar, Storage, SweepError};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass_at};
 
 use crate::arith::{ModulePrune, prune_module, prune_notes_of};
-use crate::codes::{SYN0924, SYN0925};
+use crate::codes::{SYN0924, SYN0925, SYN0927};
 use crate::dce::BitSubject;
 use crate::matchlib::MatchLib;
 use crate::rewrite::{
@@ -693,7 +693,7 @@ impl LogicCommand {
         IrKind::Bit,
     )
     .with_phases(&["logic_command"])
-    .with_codes(&["SYN0918", "SYN0921", "SYN0923", "SYN0924", "SYN0925"])
+    .with_codes(&["SYN0918", "SYN0921", "SYN0923", "SYN0924", "SYN0925", "SYN0927"])
     .with_repeatable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
@@ -727,7 +727,7 @@ impl LogicCommand {
     }
 
     /// Runs the command on the session `net` of module `module`. The error of a cancelled job
-    /// or an exhausted budget is returned as it is; any other error is `SYN0925`.
+    /// or an exhausted budget is returned as it is; a sweep that stops with pairs pending is `SYN0927`; any other error is `SYN0925`.
     fn run_command<S: Storage + Sync>(
         &self,
         net: &mut S,
@@ -768,6 +768,10 @@ impl LogicCommand {
                 let ran = par_fraig_script_in(net, conflicts, job).map(|_| ());
                 ran.map(|()| None).map_err(|e| match e {
                     ScriptError::Sweep(SweepError::Job(d)) => d,
+                    ScriptError::Sweep(SweepError::Stalled(m)) => Diagnostic::new(
+                        SYN0927,
+                        format!("the command `{text}` stopped on module `{module}`: {m}"),
+                    ),
                     ScriptError::Sweep(e) => failed(&e),
                     ScriptError::Commands(e) | ScriptError::Answer(e) => failed(&e),
                 })

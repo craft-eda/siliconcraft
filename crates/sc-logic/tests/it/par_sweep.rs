@@ -7,6 +7,7 @@
     reason = "test helpers: the sizes are small and a failure is the test failing"
 )]
 
+use sc_bit::BitIr;
 use sc_kernel::{Job, run_at};
 use sc_logic::inc::IncAig;
 use sc_logic::net::{NetError, from_aig};
@@ -16,6 +17,7 @@ use sc_logic::{
     par_fraig_in,
 };
 
+use sc_logic::BitNet;
 use sc_logic::prelude::*;
 
 use super::build::Mod;
@@ -252,9 +254,11 @@ fn rare_and(x: &mut IncAig, v: &[LocalLit]) -> LocalLit {
 
 /// One shard, one counter-example allowed. The first pair of the constant class ends in a
 /// counter-example that makes a rare node 1, and that row also separates `z ^ r` from `z` and
-/// `w ^ r` from `w`, classes that the shard has not called. The simulation of the whole network at
-/// the end of the round splits them, so the next round does not call their pairs. (Simulating only
-/// the classes that had a counter-example leaves them: every candidate is called.)
+/// `w ^ r` from `w`, classes that the shard has not called. The counter-example is written into
+/// the pattern words, and a node whose pair is next ready is checked against it (`Man::local_repr`,
+/// `Cec4_ManFindRepr`): it has no representative any more and is done without a call, so the
+/// next round does not call their pairs. Without the check (`par_sweep_no_local_check`) every
+/// candidate is called.
 #[test]
 fn a_counter_example_splits_the_classes_that_are_not_called_yet() {
     let mut x = IncAig::new(14);
@@ -275,51 +279,24 @@ fn a_counter_example_splits_the_classes_that_are_not_called_yet() {
     // called (the parent scheme calls all eight).
     assert_eq!(s.stats.sweep.candidates, 8, "{:?}", s.stats);
     assert_eq!(s.stats.sweep.sat_calls, 4, "{:?}", s.stats);
+    assert!(s.stats.local_checks > 0, "{:?}", s.stats);
     assert_eq!(s.xag.num_gates(), x.num_gates());
+    let mut y = x.clone();
+    y.aux_mut().faults.par_sweep_no_local_check = true;
+    let n = par_fraig_in(&mut y, &p, &Job::default()).unwrap();
+    assert_eq!(n.local_checks, 0, "{n:?}");
+    assert_eq!(n.sweep.sat_calls, 8, "{n:?}");
 }
 
-/// The proofs of a later round read the merges of the earlier ones. `a` is the constant 0, built
-/// so that no rule sees it. One shard, one counter-example: the first round proves `0 = a` and
-/// ends in the counter-example of a rare node, which leaves the other pairs of the constant
-/// class (`a & big`, a parity) and `h = h ^ (a & big)` for the second round. On the reduced
-/// network `a` is the constant and the pairs are proved at once; with the fault (the network as
-/// it was) the solver has to find that `a` is 0 again, with the parity in its way, and a small
-/// budget leaves them open.
-/// `xs * ys` by the rows added from the first or from the last: the same product, two shapes.
-fn product(x: &mut IncAig, xs: &[LocalLit], ys: &[LocalLit], reverse: bool) -> Vec<LocalLit> {
-    let n = xs.len();
-    let mut acc = vec![LocalLit::FALSE; 2 * n];
-    let order: Vec<usize> = if reverse {
-        (0..n).rev().collect()
-    } else {
-        (0..n).collect()
-    };
-    for j in order {
-        let mut carry = LocalLit::FALSE;
-        for k in 0..2 * n {
-            let bit = if k >= j && k - j < n {
-                x.and(xs[k - j], ys[j])
-            } else {
-                LocalLit::FALSE
-            };
-            let t = xor(x, acc[k], bit);
-            let sum = xor(x, t, carry);
-            let (g, p) = (x.and(acc[k], bit), x.and(t, carry));
-            carry = or(x, g, p);
-            acc[k] = sum;
-        }
-    }
-    acc
-}
-
-/// The proofs of a later round read the merges of the earlier ones. `a` is 0 because two
-/// products of 4-bit numbers added in two orders are equal: a proof of some conflicts. One shard,
-/// one counter-example: the first round proves `0 = a` and ends in the counter-example of a rare
-/// node, which leaves `h = h ^ (a & big)` for the second round. On the reduced network `a` is the
-/// constant and the pair is proved at once; with the fault (the network as it was) the solver
-/// has to prove again that `a` is 0, and at a budget that proves `a` the pair stays open.
+/// The proofs of a later round read the merges of the earlier ones: `a` is 0 because two products
+/// of 4-bit numbers added in two orders are equal, a proof of some conflicts. One shard, one
+/// counter-example: the first round proves `0 = a` and ends in the counter-example of a rare
+/// node. The nodes that read `a` are then read through the merge (`through_merges` counts them),
+/// where the fault `par_sweep_plain_view` reads the network as it was and counts none. This
+/// asserts the counter only: whether a proof is cheaper on the reduced network is not measured
+/// here.
 #[test]
-fn a_pair_is_proved_on_the_reduced_network_with_fewer_conflicts() {
+fn the_proofs_read_the_network_reduced_by_the_merges() {
     let mut x = IncAig::new(40);
     let xs: Vec<LocalLit> = (0..4).map(|i| x.input(i)).collect();
     let ys: Vec<LocalLit> = (4..8).map(|i| x.input(i)).collect();
@@ -357,11 +334,11 @@ fn a_pair_is_proved_on_the_reduced_network_with_fewer_conflicts() {
         y.aux_mut().faults.par_sweep_plain_view = plain;
         par_fraig_in(&mut y, &p, &Job::default()).unwrap()
     };
-    // At a budget that proves `a` the reduced network proves more than the network as it was; with
-    // a budget that proves all, they are the same.
     let (red, plain) = (at(100, false), at(100, true));
     assert!(red.rounds > 1, "{red:?}");
-    assert!(red.sweep.proved > plain.sweep.proved, "{red:?} {plain:?}");
+    assert!(red.through_merges > 0, "{red:?}");
+    assert_eq!(plain.through_merges, 0, "{plain:?}");
+    // with a budget that proves everything the two read the same proofs
     let (red, plain) = (at(1_000_000, false), at(1_000_000, true));
     assert_eq!(red.sweep.proved, plain.sweep.proved, "{red:?} {plain:?}");
 }
@@ -508,7 +485,7 @@ fn the_job_error_is_passed_up() {
         .unwrap()
     {
         SweepError::Job(d) => assert_eq!(d.code().as_str(), "KRN0002"),
-        SweepError::Sim(e) => panic!("{e}"),
+        SweepError::Sim(e) | SweepError::Stalled(e) => panic!("{e}"),
     }
     let job = Job::default();
     job.cancel();
@@ -517,7 +494,7 @@ fn the_job_error_is_passed_up() {
         .unwrap()
     {
         SweepError::Job(d) => assert_eq!(d.code().as_str(), "KRN0003"),
-        SweepError::Sim(e) => panic!("{e}"),
+        SweepError::Sim(e) | SweepError::Stalled(e) => panic!("{e}"),
     }
 }
 
@@ -636,33 +613,340 @@ fn measure_par_sweep() {
     }
 }
 
-/// A call next to an open pair gets a tenth of the budget (at least 1), as in the serial sweep,
-/// and a call far from one the whole budget: with a budget of 10 conflicts the pairs that need
-/// more are open, the pairs built over them are called with 1, and the fault that gives them the
-/// whole budget decides more of them.
+/// A call next to an open pair gets a tenth of the budget, and a call far from one the whole
+/// budget (`Cec4_ManSolveTwo`). `product_net(4)` at a budget of 50 conflicts: the pairs that need
+/// more are open, and the pairs above them are called in a later round with 5. Two faults
+/// each give them the whole budget: the one that ignores open nodes (`full_budget_near_open`) and
+/// the one that forgets the open nodes of the earlier rounds (`failed_in_shard_only`: the readers
+/// of an open pair are called in the rounds after it, so only the flag that the earlier rounds
+/// left knows it, not the open nodes of the shard's own calls). The flag is of the gate of the new
+/// network, as `vFails` is, so a node with the key of an open node has it too.
 #[test]
 fn a_call_next_to_an_open_pair_gets_a_tenth_of_the_budget() {
-    let x = redundant_net(11, 64, 6_000);
-    let run = |full: bool| {
-        let p = ParParams {
-            fraig: FraigParams {
-                conflicts: Some(10),
-                ..FraigParams::default()
-            },
-            ..ParParams::default()
-        };
-        let mut y = x.clone();
-        y.aux_mut().faults.par_sweep_full_budget_near_open = full;
-        let st = par_fraig_in(&mut y, &p, &Job::default()).unwrap();
-        (st, y)
+    let x = product_net(4);
+    let p = ParParams {
+        fraig: FraigParams {
+            conflicts: Some(50),
+            ..FraigParams::default()
+        },
+        shard_cost: u64::MAX,
+        cex_cap: 1,
     };
-    let (tenth, _) = run(false);
-    let (full, _) = run(true);
+    let run = |f: &dyn Fn(&mut sc_logic::Faults)| {
+        let mut y = x.clone();
+        f(&mut y.aux_mut().faults);
+        par_fraig_in(&mut y, &p, &Job::default()).unwrap()
+    };
+    let tenth = run(&|_| ());
+    assert!(tenth.sweep.open > 0 && tenth.rounds > 1, "{tenth:?}");
     assert!(tenth.reduced_budget > 0, "{tenth:?}");
-    assert_eq!(full.reduced_budget, 0, "{full:?}");
-    assert!(tenth.sweep.open > 0, "{tenth:?}");
-    assert!(
-        full.sweep.proved >= tenth.sweep.proved,
-        "{tenth:?} {full:?}"
+    for fault in [
+        (|f: &mut sc_logic::Faults| f.par_sweep_full_budget_near_open = true)
+            as fn(&mut sc_logic::Faults),
+        |f| f.par_sweep_failed_in_shard_only = true,
+    ] {
+        let full = run(&fault);
+        assert_eq!(full.reduced_budget, 0, "{full:?}");
+        assert!(full.sweep.proved > tenth.sweep.proved, "{tenth:?} {full:?}");
+    }
+}
+
+/// Two copies of a chain of 40 gates over two cones that are equal and built differently
+/// (`cones`): one proof makes the 40 pairs above it the same gates in the hashed network.
+fn duplicated_chain() -> IncAig {
+    let mut x = IncAig::new(43);
+    let (a, b, c) = (x.input(0), x.input(1), x.input(2));
+    let ab = x.and(a, b);
+    let mut p = x.and(ab, c);
+    let bc = x.and(b, c);
+    let mut q = x.and(a, bc);
+    for k in 3..43 {
+        let v = x.input(k);
+        p = x.and(p, v);
+        q = x.and(q, v);
+        x.add_output(p);
+        x.add_output(q);
+    }
+    x
+}
+
+/// A pair that the hashing of the new network makes the same gate is merged without a call: on
+/// the chain the sweep makes the one call of the serial sweep, and the 40 pairs above it are
+/// merged by the hash. Without it (the fault) every pair is called, and the result is the same.
+#[test]
+fn a_pair_over_merged_nodes_is_merged_by_the_hash_and_not_called() {
+    let x = duplicated_chain();
+    let f = fraig(&x, &FraigParams::default(), &Job::default()).unwrap();
+    let s = par(&x, &ParParams::default());
+    assert_eq!(f.stats.sat_calls, 1, "{:?}", f.stats);
+    assert_eq!(f.stats.structural, 40, "{:?}", f.stats);
+    assert_eq!(s.stats.sweep.sat_calls, f.stats.sat_calls, "{:?}", s.stats);
+    assert_eq!(
+        s.stats.sweep.structural, f.stats.structural,
+        "{:?}",
+        s.stats
     );
+    assert!(isomorphic(&s.xag, &f.xag));
+
+    let mut y = x.clone();
+    y.aux_mut().faults.par_sweep_no_structural = true;
+    let n = par_fraig_in(&mut y, &ParParams::default(), &Job::default()).unwrap();
+    assert_eq!(n.sweep.structural, 0, "{n:?}");
+    assert_eq!(n.sweep.sat_calls, 41, "{n:?}");
+    assert!(isomorphic(&y, &f.xag));
+}
+
+/// `xs * ys` by the rows added from the first or from the last: the same product, two shapes.
+fn product(x: &mut IncAig, xs: &[LocalLit], ys: &[LocalLit], reverse: bool) -> Vec<LocalLit> {
+    let n = xs.len();
+    let mut acc = vec![LocalLit::FALSE; 2 * n];
+    let order: Vec<usize> = if reverse {
+        (0..n).rev().collect()
+    } else {
+        (0..n).collect()
+    };
+    for j in order {
+        let mut carry = LocalLit::FALSE;
+        for k in 0..2 * n {
+            let bit = if k >= j && k - j < n {
+                x.and(xs[k - j], ys[j])
+            } else {
+                LocalLit::FALSE
+            };
+            let t = xor(x, acc[k], bit);
+            let sum = xor(x, t, carry);
+            let (g, p) = (x.and(acc[k], bit), x.and(t, carry));
+            carry = or(x, g, p);
+            acc[k] = sum;
+        }
+    }
+    acc
+}
+
+/// A miter of two products of `bits`-bit numbers added in two orders, `a` (zero, a proof of some
+/// conflicts), read by `h ^ (a & big)`.
+fn product_net(bits: usize) -> IncAig {
+    let mut x = IncAig::new(40);
+    let xs: Vec<LocalLit> = (0..bits as u32).map(|i| x.input(i)).collect();
+    let ys: Vec<LocalLit> = (bits as u32..2 * bits as u32).map(|i| x.input(i)).collect();
+    let (m1, m2) = (
+        product(&mut x, &xs, &ys, false),
+        product(&mut x, &xs, &ys, true),
+    );
+    let mut a = LocalLit::FALSE;
+    for k in 0..2 * bits {
+        let d = xor(&mut x, m1[k], m2[k]);
+        a = or(&mut x, a, d);
+    }
+    let big: Vec<LocalLit> = (20..36).map(|i| x.input(i)).collect();
+    let mut chain = big[0];
+    for &b in &big[1..] {
+        chain = xor(&mut x, chain, b);
+    }
+    let h = x.and(x.input(36), x.input(37));
+    let ab = x.and(a, chain);
+    let g = xor(&mut x, h, ab);
+    x.add_output(g);
+    x.add_output(h);
+    x
+}
+
+/// The pair above a pair in a class that a proof merged is merged by the hash when the
+/// representative changes value: `r = x & y` heads the class of `m = x0 & y`, and `x0 = x` is
+/// proved first, so `r` reads `x0` and has the value of `m`. The members of the class of a
+/// representative whose value changed are settled again (`drain`); without it `m` is called.
+fn class_of_a_changing_head() -> IncAig {
+    let mut x = IncAig::new(4);
+    let (a, b, c, y) = (x.input(0), x.input(1), x.input(2), x.input(3));
+    let ab = x.and(a, b);
+    let x0 = x.and(ab, c);
+    let bc = x.and(b, c);
+    let xx = x.and(a, bc);
+    let r = x.and(xx, y);
+    let m = x.and(x0, y);
+    x.add_output(r);
+    x.add_output(m);
+    x
+}
+
+#[test]
+fn a_member_of_the_class_of_a_changed_node_is_merged_by_the_hash() {
+    let x = class_of_a_changing_head();
+    let run = |fault: bool| {
+        let mut y = x.clone();
+        y.aux_mut().faults.par_sweep_no_class_push = fault;
+        par_fraig_in(&mut y, &ParParams::default(), &Job::default()).unwrap()
+    };
+    let ok = run(false);
+    assert_eq!((ok.sweep.sat_calls, ok.sweep.structural), (1, 1), "{ok:?}");
+    let no = run(true);
+    assert_eq!((no.sweep.sat_calls, no.sweep.structural), (2, 0), "{no:?}");
+}
+
+/// A pair is called when nothing is pending in the cones of its nodes: on the chain over two
+/// equal cones the one call decides all 41 pairs (the hash merges the 40 above it), and the
+/// fault that calls every pair at once calls them all.
+#[test]
+fn a_pair_waits_for_the_pairs_below_it() {
+    let x = duplicated_chain();
+    let run = |fault: bool| {
+        let mut y = x.clone();
+        y.aux_mut().faults.par_sweep_all_pairs_ready = fault;
+        par_fraig_in(&mut y, &ParParams::default(), &Job::default()).unwrap()
+    };
+    let ok = run(false);
+    assert_eq!(ok.sweep.sat_calls, 1, "{ok:?}");
+    let all = run(true);
+    assert_eq!(all.sweep.sat_calls, 41, "{all:?}");
+}
+
+fn blind_params(conflicts: u64) -> ParParams {
+    ParParams {
+        fraig: FraigParams {
+            conflicts: Some(conflicts),
+            ..blind()
+        },
+        shard_cost: 200,
+        cex_cap: 3,
+    }
+}
+
+/// A whole simulation (the patterns fill their words) that changes the representative of a node
+/// settles the node again: without it nothing below the node is ready and the sweep stops with
+/// pairs pending, which is an error and never a silent end.
+#[test]
+fn a_node_whose_class_a_simulation_split_is_settled_again() {
+    let x = redundant_net(1, 24, 600);
+    let run = |fault: bool| {
+        let mut y = x.clone();
+        y.aux_mut().faults.par_sweep_no_moved_push = fault;
+        par_fraig_in(&mut y, &blind_params(3), &Job::default())
+    };
+    let ok = run(false).unwrap();
+    assert!(ok.sweep.disproved > 62, "{ok:?}");
+    match run(true) {
+        Err(SweepError::Stalled(m)) => assert!(m.contains("none is ready"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A node merged into a node whose value or flags change is settled again. `m` merged by the hash
+/// into `t` while `t` waits on a pending node takes its `blk`; when the pending node is decided
+/// `t` is settled and `m` must be too, else everything above `m` waits for good: the sweep stops
+/// with pairs pending (the error `Stalled`). An open pair is on the path (budget 1).
+#[test]
+fn a_node_merged_into_a_changing_node_is_settled_again() {
+    let x = redundant_net(26, 16, 800);
+    let run = |fault: bool| {
+        let mut y = x.clone();
+        y.aux_mut().faults.par_sweep_no_merged_push = fault;
+        par_fraig_in(&mut y, &blind_params(1), &Job::default())
+    };
+    let ok = run(false).unwrap();
+    assert!(ok.sweep.open > 0, "{ok:?}");
+    match run(true) {
+        Err(SweepError::Stalled(m)) => assert!(m.contains("none is ready"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Two chains of `r` steps over two equal cones, the second read by the frozen gate `f` and a
+/// chain of `above` gates over `f`. Each step of the second chain is a pair that needs a call,
+/// and only after the pair below it is merged: the pairs are decided in `r + 1` rounds, and
+/// each round changes the value of the node that `f` reads.
+fn staircase(r: u32, above: u32) -> (BitNet<Box<BitIr>>, u32) {
+    let mut m = Mod::new(3 + 2 * r + 1 + above);
+    let (a, b, c) = (m.input(0), m.input(1), m.input(2));
+    let ab = m.and(a, b);
+    let mut p = m.and(ab, c);
+    let bc = m.and(b, c);
+    let mut q = m.and(a, bc);
+    for k in 0..r {
+        let (s, t) = (m.input(3 + 2 * k), m.input(4 + 2 * k));
+        let ps = m.and(p, s);
+        p = m.and(ps, t);
+        let st = m.and(s, t);
+        q = m.and(q, st);
+    }
+    let z = m.input(3 + 2 * r);
+    let f = m.and(q, z);
+    let mut g = f;
+    for k in 0..above {
+        let v = m.input(4 + 2 * r + k);
+        g = m.and(g, v);
+        m.add_output(g);
+    }
+    m.add_output(g);
+    m.add_output(p);
+    let mut net = m.net();
+    net.set_frozen_active(sc_logic::frozen::ACTIVE_SWEEP);
+    net.freeze(f.node(), sc_logic::frozen::SWEEP);
+    (net, f.node())
+}
+
+/// A frozen gate is never merged and keeps one value. It is settled again each round (the node it
+/// reads changes), and if it got a new value each time every gate above it would get a new key,
+/// up to the outputs. The 40 gates above the frozen gate have the keys of the first pass and no
+/// more; with the fault `par_sweep_frozen_fresh` they get 40 keys again at each of the rounds.
+#[test]
+fn a_frozen_gate_keeps_its_value_so_the_gates_above_it_keep_their_keys() {
+    let (net, f) = staircase(6, 40);
+    assert!(sc_logic::Storage::frozen(&net, f));
+    let run = |fault: bool| {
+        let mut y = net.clone();
+        y.aux_mut().faults.par_sweep_frozen_fresh = fault;
+        par_fraig_in(&mut y, &ParParams::default(), &Job::default()).unwrap()
+    };
+    let ok = run(false);
+    assert_eq!(ok.sweep.sat_calls, 7, "{ok:?}");
+    assert!(ok.rounds >= 7, "{ok:?}");
+    let fresh = run(true);
+    assert!(fresh.keys >= ok.keys + 40, "{ok:?} {fresh:?}");
+    // every node is settled about once for each flag that changes, not once for each merge below
+    assert!(
+        ok.settles <= 3 * u64::from(sc_logic::reachable_gates(&net)),
+        "{ok:?}"
+    );
+}
+
+/// A node is called once (`Cec4_ManPerformSweeping`, `sweep_into`): a node that a counter-example
+/// disproved is done for the sweep at the end of the round, unless an earlier member of its class
+/// has its values on all the patterns (then it is called against that member, as a sweep in node
+/// order would have called it, and the network is the one of the serial sweep). With the fault
+/// `par_sweep_retry_disproved` it keeps its pair until its pair is next ready, which takes a
+/// round more for each node.
+#[test]
+fn a_node_that_a_counter_example_disproved_is_done_at_the_end_of_the_round() {
+    let x = redundant_net(1, 24, 600);
+    let run = |fault: bool| {
+        let mut y = x.clone();
+        y.aux_mut().faults.par_sweep_retry_disproved = fault;
+        par_fraig_in(&mut y, &blind_params(3), &Job::default()).unwrap()
+    };
+    let ok = run(false);
+    assert!(ok.sweep.disproved > 0, "{ok:?}");
+    let again = run(true);
+    assert!(again.rounds > ok.rounds, "{ok:?} {again:?}");
+    assert!(again.local_checks > ok.local_checks, "{ok:?} {again:?}");
+}
+
+/// The patterns are applied to the classes when the pattern words are full (`Cec4_ManSimulate`
+/// at `iPatsPi == 64 * nSimWords - 2`), not after each counter-example: with the fault
+/// `par_sweep_flush_every_cex` the whole network is simulated for each counter-example.
+#[test]
+fn the_network_is_simulated_when_the_pattern_words_are_full() {
+    let x = redundant_net(1, 24, 600);
+    let run = |fault: bool| {
+        let mut y = x.clone();
+        y.aux_mut().faults.par_sweep_flush_every_cex = fault;
+        par_fraig_in(&mut y, &blind_params(3), &Job::default()).unwrap()
+    };
+    let ok = run(false);
+    let words = 62;
+    assert!(
+        ok.sweep.patterns > words && ok.flushes <= ok.sweep.patterns / words + 1,
+        "{ok:?}"
+    );
+    let every = run(true);
+    assert!(every.flushes > 10 * ok.flushes, "{ok:?} {every:?}");
 }

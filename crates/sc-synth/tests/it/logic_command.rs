@@ -650,6 +650,31 @@ fn roles_that_the_commit_drops_are_noted_by_the_pass() {
     );
 }
 
+/// A sweep that stops with pairs pending and none ready is `SYN0927` (its own code: `SYN0925` is
+/// a port that refuses its options). The fault `par_sweep_never_ready` takes no pair as ready.
+#[test]
+fn a_sweep_with_pairs_pending_and_none_ready_is_syn0927() {
+    use sc_pass::Pass;
+    let (ir, _, _) = random_module(1, 10, 160, 6);
+    let mut s = subject(ir, 0);
+    let mut pass = LogicCommand::new(ScriptCommand::Fraig { conflicts: 1000 });
+    pass.faults = StepFaults {
+        session: sc_logic::Faults {
+            par_sweep_never_ready: true,
+            ..sc_logic::Faults::default()
+        },
+        ..StepFaults::default()
+    };
+    let e = pass.run(&mut s, &mut env()).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0927");
+    assert!(
+        e.message
+            .starts_with("the command `&get -n; &fraig` stopped on module `top`: the sweep has"),
+        "{}",
+        e.message
+    );
+}
+
 /// A port that refuses its options is `SYN0925` with the command, the module and the cause, and
 /// the commands before it are in the report that `run_script_into` keeps.
 #[test]

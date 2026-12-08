@@ -33,13 +33,16 @@ pub enum SweepError {
     Job(Diagnostic),
     /// The simulation graph could not be made (a network too large for it).
     Sim(String),
+    /// The parallel sweep has pending pairs and none can be called: a fault of the sweep, never
+    /// an answer.
+    Stalled(String),
 }
 
 impl fmt::Display for SweepError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SweepError::Job(d) => write!(f, "{}", d.message),
-            SweepError::Sim(m) => f.write_str(m),
+            SweepError::Sim(m) | SweepError::Stalled(m) => f.write_str(m),
         }
     }
 }

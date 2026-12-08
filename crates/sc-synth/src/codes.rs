@@ -372,6 +372,8 @@ pub const SYN0924: Code = Code::note("SYN0924");
 pub const SYN0925: Code = Code::error("SYN0925");
 /// The pass `expand_xor` dropped the roles of an arithmetic region at its commit.
 pub const SYN0926: Code = Code::note("SYN0926");
+/// The parallel sweep of the logic optimisation stopped with pairs pending and none ready.
+pub const SYN0927: Code = Code::error("SYN0927");
 
 /// A rebuilt adder region differs from the region it replaces.
 pub const SYN1401: Code = Code::error("SYN1401");
@@ -1466,6 +1468,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0926,
         summary: "the pass expand_xor dropped the roles of an arithmetic region at its commit",
         explanation: "The pass `expand_xor` replaces each XOR row by three AND rows and moves the role references of the row to the result. A role whose node the session made and then deleted has no row after the commit, so the role is dropped with it and the region stays with the roles left; a region left with no output or with a lost operand is dissolved at the end of the run (`DB0016`). The message names the module and the number of roles. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0927,
+        summary: "the parallel sweep of the logic optimisation stopped with pairs pending and none ready",
+        explanation: "The command `fraig` of the pass `logic_command` calls the pairs of nodes that are ready: a pair is ready when no pair that is still to be called lies in the cones of its two nodes. The sweep found pairs still to be called and none of them ready, which cannot happen on a correct sweep, so it stopped and made no change to the Bit IR. This is a fault of the sweep and not of the design or of the options. The message names the command, the module and the number of pairs. Severity: error.",
     },
     CodeInfo {
         code: SYN1401,

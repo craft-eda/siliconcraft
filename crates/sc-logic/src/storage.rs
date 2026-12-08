@@ -183,6 +183,33 @@ pub struct Faults {
     /// The proofs of the parallel sweep read the network as it was, not reduced by the merges
     /// of the earlier rounds.
     pub par_sweep_plain_view: bool,
+    /// The parallel sweep does not merge a node whose value in the new network is the value of
+    /// its representative: the pair is called.
+    pub par_sweep_no_structural: bool,
+    /// The parallel sweep calls a pair whatever is pending in the cones of its nodes.
+    pub par_sweep_all_pairs_ready: bool,
+    /// A change of the value of a representative does not settle the members of its class again.
+    pub par_sweep_no_class_push: bool,
+    /// A change of a node does not settle the nodes merged into it again.
+    pub par_sweep_no_merged_push: bool,
+    /// A whole simulation that changed the representative of a node does not settle it again.
+    pub par_sweep_no_moved_push: bool,
+    /// A call knows only the open nodes of its own shard, not those of the earlier rounds.
+    pub par_sweep_failed_in_shard_only: bool,
+    /// A frozen gate gets a new value each time it is settled, so every gate above it gets a
+    /// new key too (the sweep keeps one value for it).
+    pub par_sweep_frozen_fresh: bool,
+    /// A node that a counter-example disproved keeps its pair and is called again (the sweep
+    /// calls a node once, as `Cec4_ManPerformSweeping` does).
+    pub par_sweep_retry_disproved: bool,
+    /// The patterns are applied to the classes after every counter-example, by a whole
+    /// simulation, not when the pattern words are full.
+    pub par_sweep_flush_every_cex: bool,
+    /// A ready node is not checked against the counter-examples since the last whole simulation:
+    /// its pair is called with the representative it had.
+    pub par_sweep_no_local_check: bool,
+    /// No pair is taken as ready (the sweep ends in the error `Stalled`).
+    pub par_sweep_never_ready: bool,
     /// The parallel sweep gives every call the whole budget, also next to an open pair (the
     /// serial sweep gives a tenth of it).
     pub par_sweep_full_budget_near_open: bool,

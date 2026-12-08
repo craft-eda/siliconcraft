@@ -135,6 +135,12 @@ pub(crate) struct Man<'a> {
     pub(crate) stats: SweepStats,
     /// The fault of the tests: a frozen node stays in the classes.
     pub(crate) frozen_in_classes: bool,
+    /// The patterns added to the inputs since the rows were all made (`epoch`), and the epoch
+    /// each row was last made for (`stamp`): the rows of a cone are made again on demand
+    /// (`Cec4_ManSimulate_rec`), and all rows are current after a whole simulation (`flushed`).
+    pub(crate) epoch: u32,
+    pub(crate) flushed: u32,
+    pub(crate) stamp: Vec<u32>,
 }
 
 impl<'a> Man<'a> {
@@ -163,6 +169,9 @@ impl<'a> Man<'a> {
             pos_write: 0,
             stats: SweepStats::default(),
             frozen_in_classes: false,
+            epoch: 0,
+            flushed: 0,
+            stamp: vec![0; n as usize],
         })
     }
 }
@@ -268,6 +277,7 @@ impl Man<'_> {
     pub(crate) fn simulate(&mut self) {
         self.sim.eval();
         self.dirty = false;
+        self.flushed = self.epoch;
         let this = &*self;
         let differing = sc_kernel::compact(this.n as usize, |i| {
             let r = this.repr[i];
@@ -313,6 +323,77 @@ impl Man<'_> {
 
     pub(crate) fn flip_input_bit(&mut self, node: u32, bit: usize) {
         self.sim.row_mut(node)[bit / 64] ^= 1u64 << (bit % 64);
+    }
+
+    /// Whether the row of `n` is current for the patterns added so far.
+    fn row_current(&self, n: u32) -> bool {
+        self.flushed == self.epoch || self.stamp[n as usize] == self.epoch
+    }
+
+    /// `Cec4_ManSimulate_rec`: makes the rows of the cone of `root` again for the patterns added
+    /// since the last whole simulation. A gate is made again at most once while no pattern is
+    /// added (the sweep adds them between its checks, so once for each round of it): the work is
+    /// the gates of the cones that were not made since.
+    pub(crate) fn resim(&mut self, root: u32) {
+        let words = self.sim.words();
+        let mut stack = vec![root];
+        while let Some(&top) = stack.last() {
+            let Some(g) = self.x.gate(top).copied() else {
+                stack.pop();
+                continue;
+            };
+            if self.row_current(top) {
+                stack.pop();
+                continue;
+            }
+            let mut waiting = false;
+            for l in g.fanins {
+                let f = l.node();
+                if self.x.gate(f).is_some() && !self.row_current(f) {
+                    stack.push(f);
+                    waiting = true;
+                }
+            }
+            if waiting {
+                continue;
+            }
+            let mask = |l: LocalLit| if l.is_compl() { u64::MAX } else { 0 };
+            let (m0, m1) = (mask(g.fanins[0]), mask(g.fanins[1]));
+            for w in 0..words {
+                let a = self.sim.row(g.fanins[0].node())[w] ^ m0;
+                let b = self.sim.row(g.fanins[1].node())[w] ^ m1;
+                self.sim.row_mut(top)[w] = match g.kind {
+                    Kind::And => a & b,
+                    Kind::Xor => a ^ b,
+                };
+            }
+            self.stamp[top as usize] = self.epoch;
+            stack.pop();
+        }
+    }
+
+    /// `Cec4_ManFindRepr` on the rows made again for the patterns added so far: the representative
+    /// of `i` when it still has the values of `i`, else the first member of its class that has
+    /// them (`decided` says which members are out: proved or open), else none. The classes are
+    /// not changed: only a whole simulation does that.
+    pub(crate) fn local_repr(&mut self, i: u32, decided: &dyn Fn(u32) -> bool) -> Option<u32> {
+        let r = self.repr[i as usize];
+        self.resim(i);
+        self.resim(r);
+        if self.sim_equal(i, r) {
+            return Some(r);
+        }
+        let mut m = self.next[r as usize];
+        while m != NONE && m != i {
+            if !decided(m) {
+                self.resim(m);
+                if self.sim_equal(i, m) {
+                    return Some(m);
+                }
+            }
+            m = self.next[m as usize];
+        }
+        None
     }
 
     fn present_bit(&self, node: u32, bit: usize) -> bool {
