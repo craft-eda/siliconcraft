@@ -5,7 +5,6 @@
   "power/power-analysis.mdx",
   "power/power-from-simulation.mdx",
   "preparing/power-intent.mdx",
-  "preparing/timing-constraints.mdx",
   "synthesis/clock-gating.mdx",
   "synthesis/test-insertion.mdx",
   "timing/corners-and-modes.mdx",

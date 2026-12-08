@@ -4792,6 +4792,15 @@ issues = []
 note = "`lib.build` reads Liberty and LEF files into one compiled library that `lib.load` loads."
 
 [[capability]]
+guide = "preparing/timing-constraints#clocks"
+name = "Clocks and generated clocks from SDC"
+need = "Define the clocks of a design"
+reference = "none"
+status = "done"
+issues = []
+note = "`create_clock`, `create_generated_clock` and `set_clock_groups` define the clocks; a generated clock takes its master from the clock network."
+
+[[capability]]
 guide = "preparing/kits-and-libraries#technology-data"
 name = "Technology data from LEF"
 need = "Layers, sites and cells of the process"

@@ -1,18 +1,54 @@
 ---
 title: Timing constraints
-description: Clocks, input and output delays, exceptions and other constraints read from SDC.
+description: Read and write SDC files, find the constraints that name no object of the design, and set clocks, input and output delays and exceptions.
+requires: commands-and-flows
 sidebar:
   order: 3
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-The constraints say what the design must meet. They are read as data and resolved against the design.
+The constraints say what the design must meet: its clocks, when its inputs arrive and its outputs are needed, and which paths are timed differently. They come from SDC files. `io.read_sdc` stores them as they are written, and each timing command resolves them against the netlist. The examples use the constraints of the counter, `designs/counter/counter.sdc`, and the routed counter of [Commands and flows](/guide/working/commands-and-flows/#flows-and-steps).
 
 ## Reading an SDC file
 
-<GuideSection id="reading-an-sdc-file">
-Which commands the reader supports and which it reports.
+<GuideSection id="reading-an-sdc-file" written>
+Read the constraints after the design, before synthesis, so that synthesis and every later step see them. The counter has three commands:
+
+```tcl
+create_clock -name clk -period 10 [get_ports clk]
+set_input_delay 2 -clock clk [get_ports {en rst_n}]
+set_output_delay 2 -clock clk [all_outputs]
+```
+
+This is the content of `designs/counter/counter.sdc` and is not run. `counter.tcl` reads it after `elaborate`; the same steps in a script of their own:
+
+```tcl write title="out/sdc/read.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources designs/counter/counter.sv -compilation_unit single
+elaborate -top counter
+io.read_sdc -files designs/counter/counter.sdc
+```
+
+```sh run
+siliconcraft run out/sdc/read.tcl --run-dir out/sdc-read --print-output 2>out/sdc-read.log
+```
+
+```json out
+{
+  "commands": 3,
+  "by_command": {
+    "CreateClock": 1,
+    "SetIoDelay": 2
+  },
+  "ignored": 0,
+  "warned": 0
+}
+```
+
+`commands` counts the commands that were stored, `by_command` counts them by kind. `ignored` counts the commands that the reader skips with a note because they change no timing result, and `warned` those it skips with a warning because skipping them can make the timing look better than it is. Both should be 0; if not, the log names each command. `-files` takes a list, read in order, and `-mode` puts the files into a mode of their own ([Corners and modes](/guide/timing/corners-and-modes/)).
+
+The reader reads the SDC 2.2 commands as data, without a Tcl interpreter: `set`, variables, bracketed queries, `list` and `expr` work; loops and procedures do not. The [SDC coverage](/coverage/sdc/) lists every command and option and what the reader does with it.
 </GuideSection>
 
 ## Writing constraints
@@ -20,26 +56,90 @@ Which commands the reader supports and which it reports.
 <GuideSection id="writing-constraints" written>
 `io.write_sdc` writes the constraints of the design as an SDC file for another tool, for example at the end of a run:
 
-```toml
-[[step]]
-path = "sdc"
-command = "io.write_sdc"
-params = { path = "out/final.sdc" }
+```tcl write title="out/sdc/write.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+io.write_sdc -path out/sdc/counter.sdc
 ```
 
-The file has the commands you read, in order, with the objects as the queries you wrote. A design with constraint files in more than one mode needs `mode`, since one file holds one mode. Read the diagnostics of the step: a setting that is not an SDC command, such as the latency at the ports from `timing.set_io_latency`, is left out with a warning, so the other tool does not see it.
+```sh run
+siliconcraft run out/sdc/write.tcl --run-dir out/sdc-write --print-output 2>out/sdc-write.log
+```
+
+```json out
+{
+  "path": "out/sdc/counter.sdc",
+  "mode": "default",
+  "commands": 3
+}
+```
+
+The file has the commands you read, in order and with all their options, and the objects as the queries you wrote. `commands` counts them. A design with constraints in more than one mode needs `-mode`, since one file holds one mode. Read the diagnostics of the step. A setting that is not an SDC command is left out with a warning, so the other tool does not see it. The latency at the ports from `timing.set_io_latency` is such a setting.
 </GuideSection>
 
 ## Constraints against the design
 
-<GuideSection id="constraints-against-the-design">
-Resolving names, objects and patterns to the netlist.
+<GuideSection id="constraints-against-the-design" written>
+`io.read_sdc` does not look up the objects of a query. Each timing command resolves them against the netlist when it runs, so a constraint read before synthesis still names the ports and cells of the final netlist. Every pattern must match: a name that finds nothing is an error, never an empty list that would quietly drop the constraint. This file names a port that the counter does not have:
+
+```text write title="out/sdc/typo.sdc"
+set_units -time ns
+set_false_path -from [get_ports reset_n]
+```
+
+```tcl write title="out/sdc/typo.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+io.read_sdc -files out/sdc/typo.sdc
+timing.summary
+```
+
+```sh run exit=1
+siliconcraft run out/sdc/typo.tcl --run-dir out/sdc-typo --print-output
+```
+
+```text out
+✓ io.read_sdc
+✗ timing.summary  failed
+note[TIM0207]: `designs/counter/counter.sdc` has no `set_units` for time; using the library unit of 1000 ps
+ --> designs/counter/counter.sdc:3:1
+  |
+3 | create_clock -name clk -period 10 [get_ports clk]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note[TIM0215]: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+ --> designs/counter/counter.sdc:3:1
+  |
+3 | create_clock -name clk -period 10 [get_ports clk]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note[TIM0209]: 3 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk, rst_n, en)
+note[TIM0210]: 8 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: count[7], count[6], count[5], count[4], count[3], ...)
+error[TIM0201]: set_false_path -from: `reset_n` matches no object the command accepts
+ --> out/sdc/typo.sdc:2:22
+  |
+2 | set_false_path -from [get_ports reset_n]
+  |                      ^^^^^^^^^^^^^^^^^^^
+```
+
+The read passes; the first timing command fails with `TIM0201` and points at the query. The port is `rst_n`. A pattern such as `count_reg*` matches by the full flat name of each object; `-hierarchical` matches at the last level of the name. The [constraint resolution](/design/timing/constraint-resolution/) page gives the exact rules for each argument.
+
+Read the notes above the error once for each new constraint file. The first says that the file has no `set_units` and takes the time unit of the library. Two others say that the inputs have no driving cell and the outputs no load. Add `set_units`, `set_driving_cell` and `set_load` to state them.
 </GuideSection>
 
 ## Clocks
 
-<GuideSection id="clocks">
-Clock definitions as they reach the analysis.
+<GuideSection id="clocks" written>
+`create_clock` makes a clock on ports or pins with a period and, with `-waveform`, its edges. Without `-waveform` it rises at 0 and falls at half the period, with a note. A clock with no object is a virtual clock, for the input and output delays of a clock that does not enter the design. `create_generated_clock` makes a clock that a divider or a multiplier derives from another clock: `-source` names the pin where the master clock is read, and `-divide_by`, `-multiply_by` or `-edges` give the waveform. The timer finds the master by tracing the clocks from their sources.
+
+The counter's clock with its unit and its edges stated, so neither note appears:
+
+```tcl
+set_units -time ns
+create_clock -name clk -period 10 -waveform {0 5} [get_ports clk]
+```
+
+These SDC lines are not run.
+
+A clock is ideal unless `set_propagated_clock` or the knob `timing.clocks` says otherwise: before clock tree synthesis its latency is 0, or what `set_clock_latency` gives. After clock tree synthesis, time with `timing.clocks propagated`, as `reports` in `steps.tcl` of the kit does, so the clock arrives at each register through its tree.
+
+A clock must be defined before a command that names it, and a second clock on the same source needs `-add`. `set_clock_groups` makes clocks exclusive or asynchronous, so that no path between them is timed. The [constraint resolution](/design/timing/constraint-resolution/#generated-clocks) page explains how the edges of a generated clock are counted.
 </GuideSection>
 
 ### Clock transition and path segments
@@ -50,14 +150,113 @@ Transition at a clock pin and segments for internal pins.
 
 ## Input and output delays
 
-<GuideSection id="input-and-output-delays">
-Delays relative to a clock and the latency they carry.
+<GuideSection id="input-and-output-delays" written>
+`set_input_delay` says when an input arrives after the clock edge, `set_output_delay` how long before the next edge an output must be valid. The counter's inputs arrive 2 ns after the edge and its outputs are needed 2 ns before the next one, a fifth of the period each. `-max` and `-min` give separate values for setup and hold, `-clock_fall` refers the delay to the falling edge, and `-add_delay` keeps the delays of other clocks on the same port.
+
+The delay counts from the clock edge plus the clock latency at the ports. Before clock tree synthesis that is the ideal latency of the constraints. After it, the registers see the clock through the tree, while the ports have no tree: run `timing.set_io_latency` with the clocks propagated to give the ports the median latency of the clock at the registers:
+
+```tcl write title="out/sdc/io_latency.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+knob set timing.clocks propagated
+timing.set_io_latency
+```
+
+```sh run
+siliconcraft run out/sdc/io_latency.tcl --run-dir out/sdc-io-latency --print-output 2>out/sdc-io-latency.log
+```
+
+```json out
+{
+  "clocks": [
+    {
+      "clock": "clk",
+      "clock_kind": "real",
+      "from_clock": "clk",
+      "sinks": 8,
+      "median_ps": 336.38579482937075,
+      "old_ps": null
+    }
+  ]
+}
+```
+
+`sinks` is the number of register clock pins of the clock and `median_ps` the latency the ports now take. `old_ps` is the latency they had. Without propagated clocks the command changes nothing and says so in a note (`TIM0724`). The options `-source_latency_included` and `-network_latency_included` of an I/O delay say that the delay already holds the latency, and `-reference_pin` counts it from the arrival of the clock at a pin. The [timing.set_io_latency](/reference/commands/timing-set_io_latency/) page has the details.
 </GuideSection>
 
 ## Exceptions and case analysis
 
-<GuideSection id="exceptions-and-case-analysis">
-False paths, multicycle paths, delay limits, path groups and constants.
+<GuideSection id="exceptions-and-case-analysis" written>
+An exception changes how some paths are timed. `set_false_path` takes them out, `set_multicycle_path` gives them more than one clock period, and `set_max_delay` bounds them with a fixed delay. Each takes `-from`, `-through` and `-to` lists. `set_case_analysis` sets a port or pin to a constant for the analysis, so the arcs that the constant blocks are not timed. The constraints of the core in the kit use two of them:
+
+```tcl
+set_case_analysis 0 [get_ports test_en_i]
+set_false_path -from [get_ports {
+  rst_ni
+  ram_cfg_icache_tag_i
+  ...
+}]
+```
+
+This is an excerpt of `designs/ibex/ibex.sdc` and is not run. The test enable is held at 0, and the reset and the configuration inputs start no timed path.
+
+To see what an exception does, compare the slack at a pin before and after. The routed counter gives the register `count_reg[7]` this slack:
+
+```tcl write title="out/sdc/slack.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+timing.slack -pin {count_reg[7]/D}
+```
+
+```sh run
+siliconcraft run out/sdc/slack.tcl --run-dir out/sdc-slack --print-output 2>out/sdc-slack.log
+```
+
+```json out
+{
+  "pin": "count_reg[7]/D",
+  "setup": {
+    "rise": 8720.7522503189,
+    "fall": 8734.935146252014
+  },
+  "hold": {
+    "rise": 463.25972374894894,
+    "fall": 426.79836324145606
+  }
+}
+```
+
+A two-cycle path to the registers adds one period, 10 ns, to the setup slack. The hold check stays where it was because of the second command, which moves it back to the launch edge:
+
+```text write title="out/sdc/multicycle.sdc"
+set_units -time ns
+set_multicycle_path 2 -setup -to [get_pins count_reg*/D]
+set_multicycle_path 1 -hold -to [get_pins count_reg*/D]
+```
+
+```tcl write title="out/sdc/multicycle.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+io.read_sdc -files out/sdc/multicycle.sdc
+timing.slack -pin {count_reg[7]/D}
+```
+
+```sh run
+siliconcraft run out/sdc/multicycle.tcl --run-dir out/sdc-multicycle --print-output 2>out/sdc-multicycle.log
+```
+
+```json out
+{
+  "pin": "count_reg[7]/D",
+  "setup": {
+    "rise": 18720.7522503189,
+    "fall": 18734.935146252014
+  },
+  "hold": {
+    "rise": 463.25972374894894,
+    "fall": 426.79836324145606
+  }
+}
+```
+
+The slack values are in ps. A second `io.read_sdc` adds its file to the constraints that the design has. A `-from` or `-to` pin must start or end a path; a pin inside a path belongs in `-through`, and the warning of a pin that matches no path says so. `timing.report` lists the worst paths pin by pin ([Timing analysis](/guide/timing/timing-analysis/)).
 </GuideSection>
 
 ## Constraints after netlist edits
