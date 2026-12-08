@@ -64,7 +64,10 @@ use crate::graph::{ArcKind, NONE, Values};
 use crate::incr::dirty::{plain, same_shape};
 use crate::para::{Estimator, Placed};
 use crate::path::{Acc, TNS_SCALE};
-use crate::prop::fwd::{cell_hop, drive_resistance, eval_reusing_into, id_row, sink_hop, slots};
+use crate::prop::fwd::{
+    arc_shape, cell_hop, drive_resistance, drive_shape, eval_reusing_into, id_row, sink_hop_with,
+    slots,
+};
 use crate::prop::wire::{HypoPin, NetWire, hypothetical_net, sink_caps};
 use crate::prop::{ArcDelay, Arr, NAN_ARR, NetLoad, VInfo, VOut, exc, merge_into, out_edges};
 use crate::source::netlist::NetlistSource;
@@ -73,6 +76,7 @@ use crate::timer::{Timer, invariant, net_load, sinks_load};
 use crate::types::{El, Rf, Scenario, VertexId};
 use crate::wire::Fallback;
 use crate::wire::ceff::arc_resistance;
+use crate::wire::pi::Pi;
 use sc_db::PlacementView;
 use sc_steiner::Lut;
 use std::cmp::Reverse;
@@ -1176,15 +1180,18 @@ impl Timer {
                 if !s_in.is_finite() {
                     continue;
                 }
-                let (a, s1, _) = sink_hop(
+                let (a, s1, _) = sink_hop_with(
                     env.ceff,
                     hop.front.as_ref(),
                     hop.buf_ix,
-                    env.thresholds(d),
-                    Some(&hop.in_thr),
+                    (env.thresholds(d), Some(&hop.in_thr)),
                     rf,
                     s_in,
-                    |c| drive_resistance(&env, d, el, rf, s_in, c),
+                    (
+                        |c| drive_resistance(&env, d, el, rf, s_in, c),
+                        env.wave
+                            .then_some(|pi: Pi| drive_shape(&env, d, el, rf, s_in, pi)),
+                    ),
                 );
                 // The buffer is positive unate: the edge is the same behind it.
                 for &out_rf in out_edges(hop.rec.sense, rf) {
@@ -1212,15 +1219,20 @@ impl Timer {
                         x.filter(|x| x.is_finite() && *x > 0.0)
                             .ok_or(Fallback::DriveRes)
                     };
-                    let (b, s2, _) = sink_hop(
+                    // The same arc drives the sinks behind it with its waveform at that slew.
+                    let back_shape = |pi: Pi| {
+                        arc_shape(env.lib, &hop.rec, &hop.out_thr, out_rf, r.slew, pi)
+                            .map(|(_, s)| s)
+                            .ok_or(Fallback::WaveShape)
+                    };
+                    let (b, s2, _) = sink_hop_with(
                         env.ceff,
                         hop.back.as_ref(),
                         ix,
-                        Some(&hop.out_thr),
-                        env.thresholds(mi),
+                        (Some(&hop.out_thr), env.thresholds(mi)),
                         out_rf,
                         r.slew,
-                        back_rd,
+                        (back_rd, env.wave.then_some(back_shape)),
                     );
                     t1[el.idx()][out_rf.idx()] = a;
                     rd[el.idx()][out_rf.idx()] = r.delay;

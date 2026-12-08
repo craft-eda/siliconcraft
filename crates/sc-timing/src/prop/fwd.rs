@@ -50,6 +50,7 @@ use crate::wire::Fallback;
 use crate::wire::ceff::arc_resistance;
 use crate::wire::ceff::ceff;
 use crate::wire::pi::Pi;
+use crate::wire::shape::Shape;
 use crate::wire::sink::{Drive, SinkOut, ramp_shift, sink_ceff, sink_lumped, slew_scale};
 use crate::wire::wave::{self, WaveFail};
 
@@ -300,15 +301,18 @@ pub(super) fn net_eval(
         NetHop::Wire(nw) => nw,
         NetHop::Lumped => None,
     };
-    sink_hop(
+    sink_hop_with(
         env.ceff,
         nw,
         sink,
-        env.thresholds(u),
-        env.thresholds(v),
+        (env.thresholds(u), env.thresholds(v)),
         rf,
         drv_slew,
-        |c| drive_resistance(env, u, el, rf, drv_slew, c),
+        (
+            |c| drive_resistance(env, u, el, rf, drv_slew, c),
+            env.wave
+                .then_some(|pi: Pi| drive_shape(env, u, el, rf, drv_slew, pi)),
+        ),
     )
 }
 
@@ -329,11 +333,46 @@ pub(crate) fn drive_resistance(
     ctot: f64,
 ) -> Result<f64, Fallback> {
     let mut rd = f64::NAN;
-    let mut take = |x: Option<f64>| {
-        if let Some(x) = x.filter(|x| x.is_finite() && *x > 0.0) {
+    let driven = each_drive_arc(env, u, el, rf, slew, |rec, thr, s| {
+        if let Some(x) = arc_resistance(env.lib, rec, thr, rf, s, ctot, env.calc)
+            .filter(|x| x.is_finite() && *x > 0.0)
+        {
             merge_into(el, &mut rd, x);
         }
-    };
+    });
+    if !driven {
+        // A port without a driving cell is an ideal ramp.
+        return Ok(0.0);
+    }
+    if rd.is_nan() {
+        Err(Fallback::DriveRes)
+    } else {
+        Ok(rd)
+    }
+}
+
+/// Whether arc `rec` gives the output edge `rf` from some input edge.
+fn gives(rec: &ArcRec, rf: Rf) -> bool {
+    Rf::ALL
+        .iter()
+        .any(|&i| out_edges(rec.sense, i).contains(&rf))
+}
+
+/// Calls `each` for every arc that drives the pin at vertex `u` with output edge `rf`, for
+/// analysis kind `el`: its record, the thresholds of its output pin and the input slew to query it
+/// with. A driver cell takes its enabled arcs into the pin, each at the merged driver slew
+/// `slew`; an input port takes the arcs of its driving cell at the input slew of the constraint.
+/// `false` for an input port with no driving cell (nothing is called), else `true`. The one walk
+/// of the driver resistance ([`drive_resistance`]) and of the driving-point waveform
+/// ([`drive_shape`]).
+fn each_drive_arc(
+    env: &Env<'_>,
+    u: usize,
+    el: El,
+    rf: Rf,
+    slew: f64,
+    mut each: impl FnMut(&ArcRec, &PinThr, f64),
+) -> bool {
     if env.info[u].cell.is_none() {
         let key = (VertexId(u32::try_from(u).unwrap_or(NONE)), rf, el);
         let Ok(i) = env
@@ -341,7 +380,7 @@ pub(crate) fn drive_resistance(
             .port_drive
             .binary_search_by(|p| (p.port, p.rf, p.el).cmp(&key))
         else {
-            return Ok(0.0);
+            return false;
         };
         let pd = &env.res.port_drive[i];
         let thr = &env.lib.pins_of(pd.cell)[usize::from(pd.to_pin)].thresholds;
@@ -351,32 +390,77 @@ pub(crate) fn drive_resistance(
             }
             for in_rf in Rf::ALL {
                 if out_edges(rec.sense, in_rf).contains(&rf) {
-                    let s = pd.in_slew[in_rf.idx()];
-                    take(arc_resistance(env.lib, rec, thr, rf, s, ctot, env.calc));
+                    each(rec, thr, pd.in_slew[in_rf.idx()]);
                 }
             }
         }
     } else if let Some(thr) = env.thresholds(u) {
         let g = env.graph;
-        let recs = g.fanin.row(u).iter().filter_map(|&a| {
+        for &a in g.fanin.row(u) {
             let ai = a.0 as usize;
             let ArcKind::Cell(m) = g.arcs.kind[ai] else {
-                return None;
+                continue;
             };
             if g.arcs.disabled[ai] {
-                return None;
+                continue;
             }
-            env.rec(m)
-        });
-        take(resistance_over(
-            env.lib, env.calc, thr, el, rf, slew, ctot, recs,
-        ));
+            if let Some(rec) = env.rec(m)
+                && gives(rec, rf)
+            {
+                each(rec, thr, slew);
+            }
+        }
     }
-    if rd.is_nan() {
-        Err(Fallback::DriveRes)
-    } else {
-        Ok(rd)
+    true
+}
+
+/// The driving-point waveform of the waveform model for the sinks of the driver at vertex `u`,
+/// output edge `rf` and analysis kind `el`, on the pi `pi`: each arc into the pin is solved
+/// ([`arc_shape`]) with the driver slew `slew` as its input slew, and the shape of the arc with the
+/// largest slew is taken for late and that of the smallest for early (as the largest and the
+/// smallest driver resistance are, [`drive_resistance`]). It reads no other vertex. `Err` when no
+/// arc gives a shape (the sinks then take the ramp behind the driver resistance).
+pub(crate) fn drive_shape(
+    env: &Env<'_>,
+    u: usize,
+    el: El,
+    rf: Rf,
+    slew: f64,
+    pi: Pi,
+) -> Result<Shape, Fallback> {
+    let mut best: Option<(f64, Shape)> = None;
+    let driven = each_drive_arc(env, u, el, rf, slew, |rec, thr, s| {
+        if let Some((sl, shape)) = arc_shape(env.lib, rec, thr, rf, s, pi) {
+            let better = best.is_none_or(|(b, _)| match el {
+                El::Late => sl > b,
+                El::Early => sl < b,
+            });
+            if better {
+                best = Some((sl, shape));
+            }
+        }
+    });
+    if !driven {
+        // A port without a driving cell is an ideal ramp.
+        return Ok(Shape::ramp());
     }
+    best.map(|(_, s)| s).ok_or(Fallback::WaveShape)
+}
+
+/// The slew and the driving-point waveform of arc `rec` for output edge `rf`, input slew
+/// `in_slew` and load `pi`: the waveform solve with the shape of its result and its hold
+/// resistance. `None` when the solve fails or the hold resistance is not usable.
+pub(crate) fn arc_shape(
+    lib: &crate::delay::PackedLib,
+    rec: &ArcRec,
+    thr: &PinThr,
+    rf: Rf,
+    in_slew: f64,
+    pi: Pi,
+) -> Option<(f64, Shape)> {
+    let solved = wave::solve(lib, rec, thr, rf, in_slew, pi).ok()?;
+    let hold = wave::hold_resistance(lib, rec, rf, in_slew, &solved)?;
+    Some((solved.slew, Shape::of(&solved, hold)?))
 }
 
 /// The driver resistance of eq. (22) over the arcs `recs` into one output pin with thresholds
@@ -400,10 +484,7 @@ pub(crate) fn resistance_over<'r>(
 ) -> Option<f64> {
     let mut rd = f64::NAN;
     for rec in recs {
-        if !Rf::ALL
-            .iter()
-            .any(|&i| out_edges(rec.sense, i).contains(&rf))
-        {
+        if !gives(rec, rf) {
             continue;
         }
         if let Some(x) = arc_resistance(lib, rec, thr, rf, slew, ctot, calc)
@@ -434,6 +515,37 @@ pub(crate) fn sink_hop(
     drv_slew: f64,
     rd: impl FnOnce(f64) -> Result<f64, Fallback>,
 ) -> (f64, f64, Option<Fallback>) {
+    sink_hop_with(
+        ceff,
+        nw,
+        sink,
+        (dthr, sthr),
+        rf,
+        drv_slew,
+        (rd, None::<fn(Pi) -> Result<Shape, Fallback>>),
+    )
+}
+
+/// [`sink_hop`] for a driver of the waveform model: `drive` has the driver resistance and, with
+/// `shape` (the driving-point waveform on the pi of the net, [`drive_shape`]), the sink waveform is
+/// that waveform through the pole of the sink; a shape that is not available gives the ramp behind
+/// the driver resistance and [`Fallback::WaveShape`]. `ends` are the thresholds of the driver and
+/// of the sink pin. Without `shape` it is [`sink_hop`].
+pub(crate) fn sink_hop_with<R, S>(
+    ceff: bool,
+    nw: Option<&NetWire>,
+    sink: usize,
+    ends: (Option<&PinThr>, Option<&PinThr>),
+    rf: Rf,
+    drv_slew: f64,
+    drive: (R, Option<S>),
+) -> (f64, f64, Option<Fallback>)
+where
+    R: FnOnce(f64) -> Result<f64, Fallback>,
+    S: FnOnce(Pi) -> Result<Shape, Fallback>,
+{
+    let (dthr, sthr) = ends;
+    let (rd, shape) = drive;
     let Some(nw) = nw else {
         // No wire: the net has no delay of its own, but a sink measured by other thresholds
         // reads the same waveform in its own convention.
@@ -453,9 +565,43 @@ pub(crate) fn sink_hop(
     };
     let r: SinkOut = if ceff {
         let pi = nw.pi[rf.idx()];
-        let drive = || match rd(pi.total()) {
-            Ok(rd) => Ok(Drive { rd, pi }),
-            Err(f) => Err((Drive { rd: 0.0, pi }, f)),
+        let drive = || {
+            let mut noted = None;
+            if let Some(shape) = shape {
+                match shape(pi) {
+                    Ok(shape) => {
+                        return Ok(Drive {
+                            rd: 0.0,
+                            pi,
+                            shape: Some(shape),
+                        });
+                    }
+                    Err(f) => noted = Some(f),
+                }
+            }
+            match (rd(pi.total()), noted) {
+                (Ok(rd), None) => Ok(Drive {
+                    rd,
+                    pi,
+                    shape: None,
+                }),
+                (Ok(rd), Some(f)) => Err((
+                    Drive {
+                        rd,
+                        pi,
+                        shape: None,
+                    },
+                    f,
+                )),
+                (Err(f), n) => Err((
+                    Drive {
+                        rd: 0.0,
+                        pi,
+                        shape: None,
+                    },
+                    n.unwrap_or(f),
+                )),
+            }
         };
         sink_ceff(t, drv_slew, drive, b, a, rf)
     } else {

@@ -29,6 +29,7 @@ fn ramp() -> Result<Drive, (Drive, Fallback)> {
     Ok(Drive {
         rd: 0.0,
         pi: Pi::lumped(0.0),
+        shape: None,
     })
 }
 
@@ -37,6 +38,7 @@ fn driven(rd: f64, c2: f64, r: f64, c1: f64) -> impl Fn() -> Result<Drive, (Driv
         Ok(Drive {
             rd,
             pi: Pi { c1, r, c2 },
+            shape: None,
         })
     }
 }
@@ -274,6 +276,7 @@ fn a_fallback_of_the_drive_is_passed_on_with_the_ramp() {
             Drive {
                 rd: 0.0,
                 pi: Pi::lumped(0.0),
+                shape: None,
             },
             Fallback::DriveRes,
         ))
@@ -471,4 +474,129 @@ fn lumped_and_ceff_sinks_start_from_the_converted_slew() {
     // With a wave, the slew stays at or above the converted base.
     let o = sink_ceff(10.0, 100.0, ramp, &wide(), &thr(), Rf::Rise);
     assert!(o.slew >= 75.0 && o.slew < 100.0, "{}", o.slew);
+}
+
+fn shaped(shape: Shape) -> impl Fn() -> Result<Drive, (Drive, Fallback)> {
+    move || {
+        Ok(Drive {
+            rd: 3.0,
+            pi: Pi {
+                c1: 20.0,
+                r: 1.0,
+                c2: 4.0,
+            },
+            shape: Some(shape),
+        })
+    }
+}
+
+/// A single ramp as the shape is the ramp of `Rd = 0`: the bits of the effective capacitance
+/// model with no driver resistance, whatever the resistance and the pi.
+#[test]
+fn a_single_ramp_shape_gives_the_bits_of_sink_ceff() {
+    for (elmore, slew) in [(3.0, 40.0), (25.0, 60.0), (0.5, 120.0)] {
+        for rf in Rf::ALL {
+            let want = sink_ceff(elmore, slew, ramp, &thr(), &thr(), rf);
+            let got = sink_ceff(elmore, slew, shaped(Shape::ramp()), &thr(), &thr(), rf);
+            assert_eq!(got.delay.to_bits(), want.delay.to_bits());
+            assert_eq!(got.slew.to_bits(), want.slew.to_bits());
+            assert_eq!(got.fallback, want.fallback);
+            // The resistance and the pi do change the result when there is no shape.
+            let plain = sink_ceff(
+                elmore,
+                slew,
+                driven(3.0, 4.0, 1.0, 20.0),
+                &thr(),
+                &thr(),
+                rf,
+            );
+            assert_ne!(plain.slew.to_bits(), want.slew.to_bits());
+        }
+    }
+}
+
+/// The delay and slew of a sink from the shape by a numerical integration of the pole, on the
+/// shape stretched in time by hand (the factor between the span of the shape between the
+/// slew thresholds and the slew of the driver).
+fn numeric_sink(shape: &Shape, elmore: f64, slew: f64, lo: f64, hi: f64, mid: f64) -> (f64, f64) {
+    use crate::wire::shape::tests::{crossing_of, integrate};
+    let s = slew / (shape.crossing(hi) - shape.crossing(lo));
+    let by_hand = crate::wire::shape::tests::scaled(shape, s);
+    let y = integrate(&by_hand, elmore, 400.0);
+    let point_span = by_hand.crossing(hi) - by_hand.crossing(lo);
+    let span = crossing_of(&y, hi) - crossing_of(&y, lo);
+    (
+        crossing_of(&y, mid) - by_hand.crossing(mid),
+        slew + (span - point_span),
+    )
+}
+
+#[test]
+fn a_shaped_sink_follows_the_integration_of_the_stretched_shape() {
+    let shape = crate::wire::shape::tests::six_pieces();
+    for (elmore, slew) in [(3.0, 40.0), (12.0, 40.0), (12.0, 90.0), (30.0, 25.0)] {
+        let o = sink_ceff(elmore, slew, shaped(shape), &thr(), &thr(), Rf::Rise);
+        let (delay, grown) = numeric_sink(&shape, elmore, slew, 0.2, 0.8, 0.5);
+        assert!(
+            (o.delay - delay).abs() < 2e-3 && (o.slew - grown).abs() < 2e-3,
+            "elmore {elmore} slew {slew}: {} {} against {delay} {grown}",
+            o.delay,
+            o.slew
+        );
+        assert_eq!(o.fallback, None);
+    }
+}
+
+/// Without the stretch the shape would keep the slew of its own solve: a driver slew twice as long
+/// gives a slower sink, so the sink slew grows with the driver slew.
+#[test]
+fn the_sink_slew_follows_the_driver_slew_not_the_slew_of_the_shape() {
+    let shape = crate::wire::shape::tests::six_pieces();
+    let own = shape.crossing(0.8) - shape.crossing(0.2);
+    let slow = sink_ceff(10.0, 4.0 * own, shaped(shape), &thr(), &thr(), Rf::Rise);
+    let fast = sink_ceff(10.0, own, shaped(shape), &thr(), &thr(), Rf::Rise);
+    // The same pole delays a slow driver by less than a fast one relative to its slew.
+    assert!(slow.slew >= 4.0 * own && fast.slew >= own);
+    assert!(
+        (slow.slew - 4.0 * own) < 0.6 * (fast.slew - own),
+        "{} {} {own}",
+        slow.slew,
+        fast.slew
+    );
+}
+
+#[test]
+fn a_missing_shape_falls_back_to_the_resistance_and_is_noted() {
+    use crate::prop::fwd::sink_hop_with;
+    let wire = crate::para::NetWire::new(
+        [Pi {
+            c1: 20.0,
+            r: 1.0,
+            c2: 4.0,
+        }; 2],
+        [vec![12.0], vec![12.0]],
+    );
+    let none = |_pi: Pi| -> Result<Shape, Fallback> { Err(Fallback::WaveShape) };
+    let (d, s, f) = sink_hop_with(
+        true,
+        Some(&wire),
+        0,
+        (Some(&thr()), Some(&thr())),
+        Rf::Rise,
+        40.0,
+        (|_| Ok(3.0), Some(none)),
+    );
+    assert_eq!(f, Some(Fallback::WaveShape));
+    let rd_only = sink_ceff(
+        12.0,
+        40.0,
+        driven(3.0, 4.0, 1.0, 20.0),
+        &thr(),
+        &thr(),
+        Rf::Rise,
+    );
+    assert_eq!(
+        (d.to_bits(), s.to_bits()),
+        (rd_only.delay.to_bits(), rd_only.slew.to_bits())
+    );
 }

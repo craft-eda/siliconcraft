@@ -37,6 +37,7 @@
 use super::Fallback;
 use super::ceff::{Response, progress};
 use super::pi::Pi;
+use super::shape::Shape;
 use crate::delay::PinThr;
 use crate::types::Rf;
 
@@ -124,6 +125,38 @@ pub struct Drive {
     pub rd: f64,
     /// The pi model of the net for the edge at the sinks.
     pub pi: Pi,
+    /// The driving-point waveform of the waveform model ([`Shape`]) in place of the ramp behind
+    /// `Rd`; `None` for the model of DMP96. A single ramp is the ramp of `Rd = 0`.
+    pub shape: Option<Shape>,
+}
+
+/// The sink of a net with a driving-point waveform: the driver slew `drv_slew` is the merged slew
+/// of the driver pin, `shape` the waveform of the driving point, `drv` and `sink` the thresholds of
+/// the pins, `elmore` the Elmore delay of the sink and `rf` the edge at the sink. The shape is
+/// stretched in time until it takes the driver slew between the slew thresholds of the driver
+/// pin, then passed through the pole of the sink ([`super::shape`]). The slew and the delay are
+/// read as for the ramp of `Rd` (see the module notes): the slew is the driver slew plus the
+/// growth of the span between the slew thresholds of the sink pin, and the delay is the crossing of
+/// the input threshold of the sink pin at the sink less that of the output threshold of the driver
+/// pin at the driving point. `None` when a crossing is not finite.
+fn sink_shaped(
+    elmore: f64,
+    drv_slew: f64,
+    shape: &Shape,
+    drv: &PinThr,
+    sink: &PinThr,
+    rf: Rf,
+) -> Option<(f64, f64)> {
+    let (d, s) = (progress(drv, rf), progress(sink, rf));
+    let want = drv_slew * drv.derate;
+    let shape = shape.stretched(d.lo, d.hi, want)?;
+    let at_sink = shape.through(elmore);
+    let point_span = shape.crossing(s.hi) - shape.crossing(s.lo);
+    let span = at_sink.crossing(s.hi) - at_sink.crossing(s.lo);
+    let base = drv_slew * slew_scale(drv, sink, rf);
+    let slew = (base + (span - point_span) / sink.derate).max(base);
+    let delay = at_sink.crossing(s.inp) - shape.crossing(d.out);
+    (delay.is_finite() && slew.is_finite()).then_some((delay, slew))
 }
 
 /// The sink of a `ceff` net: the driver slew `drv_slew` is that of the driver pin (the delay of
@@ -151,10 +184,28 @@ pub fn sink_ceff(
     if elmore <= 0.0 || elmore < 1e-3 * drv_slew {
         return bypass;
     }
-    let (drive, noted) = match drive() {
+    let (mut drive, noted) = match drive() {
         Ok(d) => (d, None),
         Err((d, f)) => (d, Some(f)),
     };
+    if let Some(shape) = drive.shape {
+        if shape.is_ramp() {
+            // The ideal driver: the ramp of `Rd = 0`.
+            drive.rd = 0.0;
+        } else {
+            return match sink_shaped(elmore, drv_slew, &shape, drv, sink, rf) {
+                Some((delay, slew)) => SinkOut {
+                    delay,
+                    slew,
+                    fallback: noted,
+                },
+                None => SinkOut {
+                    fallback: Some(Fallback::Sink),
+                    ..bypass
+                },
+            };
+        }
+    }
     let Some(point) = driving_point(drive) else {
         return SinkOut {
             fallback: Some(Fallback::Sink),

@@ -6,6 +6,7 @@
 //! - `pi`: the pi model of the driving-point admittance of an RC tree.
 //! - `ceff`: the effective capacitance a driver sees.
 //! - `sink`: the delay and slew at a sink.
+//! - `shape`: the driving-point waveform of the waveform model through the pole of a sink.
 //! - `wave`: the driver waveform on a pi model (`timing.net_model = waveform`).
 //! - `cache`: the per-net results.
 //!
@@ -15,6 +16,7 @@ pub mod cache;
 pub mod ceff;
 pub mod elmore;
 pub mod pi;
+pub mod shape;
 pub mod sink;
 pub mod unit_rc;
 pub mod wave;
@@ -25,7 +27,7 @@ use sc_core::geom::Point;
 use crate::codes::{
     CEFF_FALLBACK, CEFF_NO_CONVERGE, CEFF_NO_TABLE, DRIVE_RES, DRIVER_WAVE, PI_FALLBACK,
     PIN_UNPLACED, SINK_FALLBACK, STORED_RC_UNUSABLE, WAVE_NO_CONVERGE, WAVE_NO_WAVE,
-    WAVE_OUT_OF_RANGE, WAVE_THRESHOLDS, WIRE_BOUND, WIRE_NOT_PLACED,
+    WAVE_OUT_OF_RANGE, WAVE_SHAPE, WAVE_THRESHOLDS, WIRE_BOUND, WIRE_NOT_PLACED,
 };
 
 /// Why a simpler model stood in for the one that was asked for. Each reason has its own note
@@ -70,10 +72,13 @@ pub enum Fallback {
     /// The thresholds of the driver pin are not usable for the waveform solve: the effective
     /// capacitance model times the driver (`TIM0434`).
     WaveThresholds = 12,
+    /// No arc of the driver gave a driving-point waveform for the sinks: they see the ramp
+    /// behind the driver resistance (`TIM0435`).
+    WaveShape = 13,
 }
 
 impl Fallback {
-    const ALL: [Fallback; 13] = [
+    const ALL: [Fallback; 14] = [
         Fallback::Pi,
         Fallback::Ceff,
         Fallback::Sink,
@@ -87,6 +92,7 @@ impl Fallback {
         Fallback::WaveRange,
         Fallback::WaveNoConverge,
         Fallback::WaveThresholds,
+        Fallback::WaveShape,
     ];
 
     fn idx(self) -> usize {
@@ -110,8 +116,8 @@ impl Fallback {
 /// Record in net order so the first nets named are the same on every run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FallbackLog {
-    counts: [u64; 13],
-    first: [Vec<String>; 13],
+    counts: [u64; 14],
+    first: [Vec<String>; 14],
 }
 
 /// How many net names a note carries.
@@ -144,7 +150,7 @@ impl FallbackLog {
 
     /// One note per reason that occurred, in the order pi, Ceff, sink, Ceff not converged, Ceff
     /// no table, strip bound, driving-point waveform, driver resistance, stored network, no
-    /// driver waveform, waveform out of range, waveform solve not converged.
+    /// driver waveform, waveform out of range, waveform solve not converged, thresholds, sink waveform.
     #[must_use]
     pub fn notes(&self) -> Vec<Diagnostic> {
         Fallback::ALL
@@ -199,6 +205,10 @@ impl FallbackLog {
                     Fallback::WaveThresholds => (
                         WAVE_THRESHOLDS,
                         "nets have a driver pin whose thresholds are not usable for a waveform and were timed with the effective capacitance model",
+                    ),
+                    Fallback::WaveShape => (
+                        WAVE_SHAPE,
+                        "nets have a driver with no usable driving-point waveform and their sinks see the ramp behind the driver resistance",
                     ),
                     Fallback::Sink => (
                         SINK_FALLBACK,
@@ -347,6 +357,7 @@ mod tests {
             Ok(sink::Drive {
                 rd: 0.0,
                 pi: pi::Pi::lumped(0.0),
+                shape: None,
             })
         };
         let o = sink::sink_ceff(f64::NAN, 30.0, ramp, &thr, &thr, Rf::Rise);

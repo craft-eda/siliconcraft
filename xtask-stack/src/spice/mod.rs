@@ -661,7 +661,13 @@ fn run_stage(
         sink_ceff(
             el[of[net.sinks[i].node] as usize],
             drv_slew,
-            || Ok(Drive { rd, pi }),
+            || {
+                Ok(Drive {
+                    rd,
+                    pi,
+                    shape: None,
+                })
+            },
             &thr,
             &sink_thr[i],
             out_edge,
@@ -789,7 +795,13 @@ fn run_stage(
                 let r = sink_ceff(
                     el[of[net.sinks[w].node] as usize],
                     o.drv_slew,
-                    || Ok(Drive { rd, pi }),
+                    || {
+                        Ok(Drive {
+                            rd,
+                            pi,
+                            shape: None,
+                        })
+                    },
                     &thr,
                     &sink_thr[w],
                     out_edge,

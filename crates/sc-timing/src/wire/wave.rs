@@ -135,6 +135,9 @@ pub struct Solved {
     pub c_region: [f64; PIECES],
     /// The times of the thresholds, ps on the time axis of the record.
     pub time: [f64; PIECES],
+    /// The time at which the driving point leaves 0, ps on the same axis: the start of the
+    /// first piece, found by extending the waveform to `v = 0`.
+    pub t_zero: f64,
     /// The thresholds as fractions of the swing made; [`LO`], [`TH`] and [`HI`] are the lower
     /// slew, the output and the upper slew threshold.
     pub frac: [f64; PIECES],
@@ -383,6 +386,7 @@ pub(crate) fn solve_steps(
         c_eff: c_region[TH],
         c_region,
         time,
+        t_zero: raw.t0 - raw.dur[0],
         frac,
         lag: raw.lag,
         steps: raw.steps,
@@ -440,28 +444,46 @@ impl Solved {
     /// The voltage of the driving point `u` ps after the upper slew threshold, as a fraction of
     /// the swing: the driver is the hold resistance `hold` ([`hold_resistance`]) towards the
     /// rail, the load is the pi, the state is that of the end of the last piece. `None` when
-    /// `hold` is not positive and finite.
+    /// `hold` is not positive and finite. See [`Solved::tail_terms`] for the circuit.
+    #[must_use]
+    pub fn tail(&self, hold: f64, u: f64) -> Option<f64> {
+        if u < 0.0 {
+            return None;
+        }
+        let t = self.tail_terms(hold)?;
+        let y: f64 = (0..t.n).map(|k| t.a[k] * exp_neg(-t.p[k] * u)).sum();
+        Some(1.0 - y)
+    }
+
+    /// The distance of the driving point from the rail after the upper slew threshold as a sum
+    /// of exponentials, `1 - v(u) = sum a[k] e^{-p[k] u}` for `u >= 0` ps after it: the driver is
+    /// the hold resistance `hold` ([`hold_resistance`]) towards the rail, the load is the pi, the
+    /// state is that of the end of the last piece. `None` when `hold` is not positive and finite.
     ///
     /// The circuit is `Rh - C2 - R - C1`; with `y = 1 - v` at the two nodes, `y' = -A y` for
     /// `A = [[(1/Rh + 1/R)/C2, -1/(R C2)], [-1/(R C1), 1/(R C1)]]`, whose two poles are real.
     /// With `a = tr(A)/2` and `b^2 = a^2 - det(A)` the response is
-    /// `e^{-a u} (cosh(b u) y0 - sinh(b u)/b (A - a) y0)`, written with the two exponentials
-    /// `e^{-(a - b) u}` and `e^{-(a + b) u}`. With no near capacitance the driving point jumps
-    /// to the divider of `Rh` and `R` on the far node.
+    /// `e^{-a u} (cosh(b u) y0 - sinh(b u)/b (A - a) y0)`, which is the two exponentials
+    /// `e^{-(a - b) u}` and `e^{-(a + b) u}` with the coefficients below. Two poles that meet
+    /// (`b` under a millionth of `a`) are moved apart by that, as `ceff::Response`
+    /// does. With no near capacitance the driving point jumps to the divider of `Rh` and `R` on
+    /// the far node, and with no far one it is a capacitor: one exponential.
     #[must_use]
-    pub fn tail(&self, hold: f64, u: f64) -> Option<f64> {
+    pub fn tail_terms(&self, hold: f64) -> Option<Tail> {
         let (rh, pi) = (hold, self.pi);
-        if !(rh.is_finite() && rh > 0.0) || u < 0.0 {
+        if !(rh.is_finite() && rh > 0.0) {
             return None;
         }
         let v_hi = self.frac[HI];
         if self.case == Case::Capacitive {
-            return Some(1.0 - (1.0 - v_hi) * exp_neg(-u / (rh * pi.total())));
+            return Some(Tail::one((1.0 - v_hi, 1.0 / (rh * pi.total()))));
         }
         let y1_0 = 1.0 - (v_hi + self.lag);
         if pi.c2 <= 0.0 {
-            let y1 = y1_0 * exp_neg(-u / ((rh + pi.r) * pi.c1));
-            return Some(1.0 - rh / (rh + pi.r) * y1);
+            return Some(Tail::one((
+                rh / (rh + pi.r) * y1_0,
+                1.0 / ((rh + pi.r) * pi.c1),
+            )));
         }
         let y0 = [1.0 - v_hi, y1_0];
         let m = [
@@ -470,17 +492,37 @@ impl Solved {
         ];
         let a = f64::midpoint(m[0][0], m[1][1]);
         let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
-        let b = (a * a - det).max(0.0).sqrt();
-        let (e1, e2) = (exp_neg(-(a - b) * u), exp_neg(-(a + b) * u));
-        // `cosh(b u) e^{-a u}` and `sinh(b u) / b e^{-a u}`.
-        let cosh = f64::midpoint(e1, e2);
-        let sinh_over_b = if b * u < 1e-9 {
-            u * exp_neg(-a * u)
-        } else {
-            0.5 * (e1 - e2) / b
+        let b = (a * a - det).max(0.0).sqrt().max(1e-6 * a);
+        let g = (m[0][0] - a) * y0[0] + m[0][1] * y0[1];
+        let t = Tail {
+            n: 2,
+            a: [0.5 * y0[0] - 0.5 * g / b, 0.5 * y0[0] + 0.5 * g / b],
+            p: [a - b, a + b],
         };
-        let y_node = cosh * y0[0] - sinh_over_b * ((m[0][0] - a) * y0[0] + m[0][1] * y0[1]);
-        Some(1.0 - y_node)
+        t.a.iter().chain(&t.p).all(|x| x.is_finite()).then_some(t)
+    }
+}
+
+/// The distance of the driving point from the rail after the upper slew threshold:
+/// `1 - v(u) = sum a[k] e^{-p[k] u}` over the first `n` terms (`p` in 1/ps, `u` in ps after the
+/// threshold). See [`Solved::tail_terms`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tail {
+    /// The number of terms, 1 or 2.
+    pub n: usize,
+    /// The coefficients, as fractions of the swing.
+    pub a: [f64; 2],
+    /// The rates, 1/ps.
+    pub p: [f64; 2],
+}
+
+impl Tail {
+    fn one((a, p): (f64, f64)) -> Tail {
+        Tail {
+            n: 1,
+            a: [a, 0.0],
+            p: [p, 0.0],
+        }
     }
 }
 

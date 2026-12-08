@@ -17,10 +17,25 @@ use crate::wire::{Fallback, FallbackLog};
 
 const SLEW: [f64; 3] = [10.0, 40.0, 100.0];
 const LOAD: [f64; 7] = [0.1, 1.0, 2.0, 5.0, 12.0, 30.0, 80.0];
-/// The thresholds 20, 50 and 80 percent of the default library and the point halfway between
-/// the last two (0.65) are levels.
-const LEVELS: [f64; 13] = [
-    0.05, 0.15, 0.2, 0.25, 0.35, 0.45, 0.5, 0.55, 0.65, 0.75, 0.8, 0.85, 0.95,
+/// The thresholds 20, 50 and 80 percent of the default library, the inner vertices of the solve
+/// (0.35, and 0.6 and 0.7 as the two thirds points between 0.5 and 0.8) and the steps of 0.1 are
+/// levels, as the library build writes them.
+const LEVELS: [f64; 15] = [
+    0.05,
+    0.15,
+    0.2,
+    0.25,
+    0.35,
+    0.45,
+    0.5,
+    0.55,
+    0.5 + 0.3 / 3.0,
+    0.65,
+    0.5 + 0.6 / 3.0,
+    0.75,
+    0.8,
+    0.85,
+    0.95,
 ];
 const SWING: f64 = 0.7;
 
@@ -283,13 +298,12 @@ fn the_solve_on_a_pi_follows_the_integration_of_the_same_source() {
             // Measured with six pieces: a mild pi is within 0.3 percent, the shielded ones
             // within 1.2 percent on the delay and 2.4 percent on the slew (four pieces: 4.8 and
             // 3.0 percent). The pieces are straight lines, so the error falls with their number.
-            // The slew is 1.3 percent when the record has the levels of the inner thresholds
-            // (0.6 and 0.7 here); the record of the test has the levels of a library (the
-            // thresholds and steps of 0.1), so those two are read by interpolation.
+            // The record has the levels of the inner vertices (0.35, 0.6 and 0.7), so the solve
+            // reads them and does not interpolate: the slew error falls from 2.4 to 1.3 percent.
             let (bd, bs) = if pi.r < 0.6 {
                 (0.005, 0.005)
             } else {
-                (0.015, 0.025)
+                (0.015, 0.015)
             };
             assert!(
                 ed.abs() < bd && es.abs() < bs,
@@ -312,7 +326,7 @@ fn the_far_node_is_carried_across_the_pieces() {
         c2: 1.0,
     };
     let o = solve_ecs(40.0, pi, 40).unwrap();
-    // The exact charge into the pi over the last piece (0.65 to 0.8) from the integration of
+    // The exact charge into the pi over the last piece (0.7 to 0.8) from the integration of
     // the source: the far node lags, so the pieces see more than the near capacitance and the
     // late pieces more than the early ones.
     assert!(o.c_region[LO] < o.c_region[HI], "{:?}", o.c_region);
@@ -332,7 +346,8 @@ fn a_hold_resistance_and_the_tail_follow_the_integration_of_the_circuit() {
     // Rh is the rail distance over the current at the upper slew threshold.
     let (p, id) = setup();
     let w = p.arcs_of(id)[0].wave[0].clone().unwrap();
-    let i_hi = p.current_at(&w, 40.0, o.c_region[HI], 10).unwrap();
+    let k_hi = LEVELS.iter().position(|l| *l == 0.8).unwrap();
+    let i_hi = p.current_at(&w, 40.0, o.c_region[HI], k_hi).unwrap();
     let want_rh = SWING * (1.0 - 0.8) / i_hi;
     let hold = hold_of(&o, 40.0);
     assert!((hold - want_rh).abs() < 1e-9 * want_rh, "{hold} {want_rh}");
@@ -505,8 +520,8 @@ fn the_cell_reads_what_the_level_lookups_read() {
         cell.time_at(pos).unwrap().to_bits(),
         cell.time(6).unwrap().to_bits()
     );
-    let mid = p.wave_level(&w, 0.7).unwrap();
-    let want = f64::midpoint(cell.time(8).unwrap(), cell.time(9).unwrap());
+    let mid = p.wave_level(&w, 0.675).unwrap();
+    let want = f64::midpoint(cell.time(9).unwrap(), cell.time(10).unwrap());
     assert!((cell.time_at(mid).unwrap() - want).abs() < 1e-12);
     assert!(matches!(
         p.wave_level(&w, 0.01),
@@ -610,4 +625,46 @@ fn arcs_that_share_a_record_solve_the_same() {
     let y = solve(&p, a, &thr, Rf::Rise, 40.0, pi).unwrap();
     assert_eq!(x, y);
     assert_eq!(x.steps, WAVE_STEPS);
+}
+
+#[test]
+fn the_tail_terms_are_the_tail_and_the_shape_has_the_vertices_of_the_solve() {
+    use crate::wire::shape::Shape;
+    for pi in [
+        Pi {
+            c1: 10.0,
+            r: 1.0,
+            c2: 2.0,
+        },
+        Pi::lumped(8.0),
+        Pi {
+            c1: 6.0,
+            r: 1.0,
+            c2: 0.0,
+        },
+    ] {
+        let o = solve_ecs(40.0, pi, WAVE_STEPS).unwrap();
+        let hold = hold_of(&o, 40.0);
+        let t = o.tail_terms(hold).unwrap();
+        for u in [0.0, 1.5, 9.0, 40.0] {
+            let sum: f64 = (0..t.n).map(|k| t.a[k] * (-t.p[k] * u).exp()).sum();
+            assert!((1.0 - sum - o.tail(hold, u).unwrap()).abs() < 1e-12);
+        }
+        // The shape starts at 0 at the time of v = 0, passes the thresholds at the times of the
+        // solve and keeps the lower-slew to upper-slew span.
+        let shape = Shape::of(&o, hold).unwrap();
+        assert!(o.t_zero < o.time[LO], "{} {}", o.t_zero, o.time[LO]);
+        for r in 0..PIECES {
+            let at = shape.crossing(o.frac[r]);
+            assert!(
+                (at - (o.time[r] - o.t_zero)).abs() < 1e-9,
+                "{r}: {at} {}",
+                o.time[r] - o.t_zero
+            );
+        }
+        let span = shape.crossing(o.frac[HI]) - shape.crossing(o.frac[LO]);
+        assert!((span - (o.time[HI] - o.time[LO])).abs() < 1e-9);
+        // No hold resistance, no shape.
+        assert_eq!(Shape::of(&o, f64::NAN), None);
+    }
 }

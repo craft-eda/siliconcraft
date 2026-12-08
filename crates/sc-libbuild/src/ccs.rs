@@ -167,18 +167,11 @@ fn levels(th: &Thresholds, edge: Edge) -> Vec<f64> {
         Edge::Fall => (made(hi), made(out), made(lo)),
     };
     let third = (c - b) / 3.0;
-    let mut v: Vec<f64> = [
-        a,
-        b,
-        c,
-        f64::midpoint(a, b),
-        b + third,
-        b + 2.0 * third,
-    ]
-    .into_iter()
-    .chain((0..10).map(|k| 0.05 + 0.1 * f64::from(k)))
-    .filter(|l| l.is_finite() && *l > 0.0 && *l < 1.0)
-    .collect();
+    let mut v: Vec<f64> = [a, b, c, f64::midpoint(a, b), b + third, b + 2.0 * third]
+        .into_iter()
+        .chain((0..10).map(|k| 0.05 + 0.1 * f64::from(k)))
+        .filter(|l| l.is_finite() && *l > 0.0 && *l < 1.0)
+        .collect();
     v.sort_by(f64::total_cmp);
     v.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
     v

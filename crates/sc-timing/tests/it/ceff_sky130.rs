@@ -384,7 +384,13 @@ fn the_sink_behind_a_large_resistance_follows_spice() {
             let w = sink_ceff(
                 s.elmore,
                 o.drv_slew,
-                || Ok(Drive { rd, pi: s.pi }),
+                || {
+                    Ok(Drive {
+                        rd,
+                        pi: s.pi,
+                        shape: None,
+                    })
+                },
                 &thr,
                 &thr,
                 s.out,

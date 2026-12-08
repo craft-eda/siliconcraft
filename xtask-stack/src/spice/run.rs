@@ -351,7 +351,13 @@ fn ours(
         let r = sink_ceff(
             el[of[s.node] as usize],
             o.drv_slew,
-            || Ok(Drive { rd, pi: load.pi }),
+            || {
+                Ok(Drive {
+                    rd,
+                    pi: load.pi,
+                    shape: None,
+                })
+            },
             &thr,
             &sthr,
             out,
