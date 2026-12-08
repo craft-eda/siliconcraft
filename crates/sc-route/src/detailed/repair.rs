@@ -3821,7 +3821,14 @@ impl Repair<'_> {
         let (rss, hwm) = super::counters::resident_kib();
         report.rss.push(("repair_built", rss, hwm));
         let tiles = match &resumed {
-            Some(c) => c.tiles.iter().map(saved::rect).collect(),
+            // The saved tiles, and tiles for the part of the die they leave open (a file
+            // made over a smaller region): the result equals that of a fresh run.
+            Some(c) => {
+                let mut t: Vec<Rect> = c.tiles.iter().map(saved::rect).collect();
+                let open = uncovered(die_of(input), &t);
+                t.extend(open);
+                t
+            }
             None => engine.windows_over(
                 die_of(input),
                 CHECK_PARTS.max(engine.live_shapes() as u64 / CHECK_SHAPES),
@@ -4895,6 +4902,47 @@ fn die_of(input: &DetailedInput) -> Rect {
     }
 }
 
+/// The parts of `region` that no rectangle of `tiles` covers, as disjoint rectangles in a fixed
+/// order (left, right, below, above of each cut, tile by tile).
+fn uncovered(region: Rect, tiles: &[Rect]) -> Vec<Rect> {
+    let mut open = vec![region];
+    for t in tiles {
+        if open.is_empty() {
+            break;
+        }
+        let mut next = Vec::with_capacity(open.len() + 3);
+        for r in open {
+            let (lo, hi) = (
+                Point {
+                    x: r.lo.x.max(t.lo.x),
+                    y: r.lo.y.max(t.lo.y),
+                },
+                Point {
+                    x: r.hi.x.min(t.hi.x),
+                    y: r.hi.y.min(t.hi.y),
+                },
+            );
+            if lo.x >= hi.x || lo.y >= hi.y {
+                next.push(r);
+                continue;
+            }
+            let piece = |a: Point, b: Point| Rect { lo: a, hi: b };
+            for q in [
+                piece(r.lo, Point { x: lo.x, y: r.hi.y }),
+                piece(Point { x: hi.x, y: r.lo.y }, r.hi),
+                piece(Point { x: lo.x, y: r.lo.y }, Point { x: hi.x, y: lo.y }),
+                piece(Point { x: lo.x, y: hi.y }, Point { x: hi.x, y: r.hi.y }),
+            ] {
+                if q.lo.x < q.hi.x && q.lo.y < q.hi.y {
+                    next.push(q);
+                }
+            }
+        }
+        open = next;
+    }
+    open
+}
+
 /// The check regions (tiles) in bins, so the regions that meet a rectangle come from the bins it
 /// meets and not from a pass over every region.
 struct TileIndex {
@@ -5008,7 +5056,7 @@ mod tests {
         assert_eq!(union_by_layer(&wires, 2), vec![150 + 10, 30]);
     }
 
-    use super::Prices;
+    use super::{Prices, uncovered};
     use sc_core::geom::{Point, Rect};
     use sc_drc::{Owner, Rule, Tech, Violation};
 
@@ -5626,6 +5674,30 @@ mod tests {
                 Vec::<u32>::new()
             );
         });
+    }
+
+    #[test]
+    fn the_uncovered_part_of_a_region_is_what_no_tile_covers() {
+        let r = |a, b, c, d| Rect {
+            lo: Point { x: a, y: b },
+            hi: Point { x: c, y: d },
+        };
+        let region = r(0, 0, 100, 100);
+        let tiles = [r(10, 10, 60, 90), r(50, 0, 120, 30), r(-5, -5, 5, 5)];
+        let open = uncovered(region, &tiles);
+        let area = |x: &Rect| i64::from(x.hi.x - x.lo.x) * i64::from(x.hi.y - x.lo.y);
+        // Disjoint, inside the region, and the rest of the covered area.
+        let mut cells = 0i64;
+        for x in 0..100 {
+            for y in 0..100 {
+                let inside = |t: &Rect| t.lo.x <= x && x < t.hi.x && t.lo.y <= y && y < t.hi.y;
+                let hits = open.iter().filter(|q| inside(q)).count();
+                assert_eq!(hits, usize::from(!tiles.iter().any(inside)), "({x},{y})");
+                cells += hits as i64;
+            }
+        }
+        assert_eq!(cells, open.iter().map(area).sum::<i64>());
+        assert_eq!(uncovered(region, &[r(-1, -1, 101, 101)]).len(), 0);
     }
 
     #[test]

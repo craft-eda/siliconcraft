@@ -116,6 +116,18 @@ pub(super) fn encode(carried: &Carried) -> Vec<u8> {
     out
 }
 
+/// `bytes` with the check tiles replaced by `tiles`: a file as an earlier run over a smaller
+/// region made it. For tests of the resume.
+///
+/// # Errors
+/// `RTE0043` as [`decode`].
+#[doc(hidden)]
+pub fn retile(bytes: &[u8], input: &DetailedInput, tiles: &[Rect]) -> Result<Vec<u8>, Diagnostic> {
+    let mut c = decode(bytes, input)?;
+    c.tiles = tiles.iter().map(rect_of).collect();
+    Ok(encode(&c))
+}
+
 /// The file of `bytes`, checked against `input` .
 ///
 /// # Errors

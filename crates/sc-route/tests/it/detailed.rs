@@ -2353,6 +2353,32 @@ fn a_run_resumed_over_a_strip_checks_the_same_tiles_as_the_run_that_saved_it() {
 }
 
 #[test]
+fn a_run_resumed_from_a_file_with_tiles_that_miss_a_strip_counts_the_strip_short() {
+    let (i, _, e) = strip_short();
+    let o = cheap(6);
+    let (full, files) = saving(&i, &e, &o, 1);
+    // The tiles as the code made them from the shapes alone: they stop short of the strip.
+    let old = [rect(5000, 5000, 8000, 8000)];
+    for k in [0usize, 1] {
+        let file = sc_route::detailed::saved::retile(&files[k].1, &i, &old).unwrap();
+        let (got, _) = resumed(&i, &e, &o, &file, k as u32 + 1, 1).unwrap();
+        let rows = |x: &Outcome| {
+            x.4[k + 1..]
+                .iter()
+                .map(|r| (r.violations, r.rules.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&got), rows(&full), "rows after {k}");
+        let short = got.4[k + 1]
+            .rules
+            .iter()
+            .find(|x| x.0 == Rule::Short)
+            .map(|x| x.1);
+        assert_eq!(short, Some(1), "{:?}", got.4[k + 1].rules);
+    }
+}
+
+#[test]
 fn a_run_resumed_at_a_row_equals_the_run_that_saved_it() {
     let (i, t) = scatter();
     let e = store_of(t, Vec::new());
