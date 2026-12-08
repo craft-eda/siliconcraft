@@ -10,7 +10,7 @@ import GuideSection from "../../../../components/GuideSection.astro";
 
 Power analysis needs power models in the library and the switching activity of the nets. `power.report` combines them for the committed design. Why it computes what it does is on the [power analysis](/design/power/power-analysis/) design page.
 
-The examples on this page use the library `out/hd.sclib` and the netlist and constraints of [Getting started](/guide/getting-started/). Run every command from the repository root.
+The examples on this page use the library `out/tt.sclib` and the netlist and constraints of [Getting started](/guide/getting-started/). Run every command from the repository root.
 
 ## Power models in the library
 
@@ -48,7 +48,7 @@ TIM0711 = "allow"
 [[step]]
 path = "load"
 command = "lib.load"
-params = { corner = "tt", sclib = ["out/hd.sclib"] }
+params = { corner = "tt", sclib = ["out/tt.sclib"] }
 
 [[step]]
 path = "netlist"
@@ -85,7 +85,7 @@ TIM0711 = "allow"
 [[step]]
 path = "load"
 command = "lib.load"
-params = { corner = "tt", sclib = ["out/hd.sclib"] }
+params = { corner = "tt", sclib = ["out/tt.sclib"] }
 
 [[step]]
 path = "netlist"
@@ -270,7 +270,7 @@ TIM0711 = "allow"
 [[step]]
 path = "load"
 command = "lib.load"
-params = { corner = "tt", sclib = ["out/hd.sclib"] }
+params = { corner = "tt", sclib = ["out/tt.sclib"] }
 
 [[step]]
 path = "netlist"

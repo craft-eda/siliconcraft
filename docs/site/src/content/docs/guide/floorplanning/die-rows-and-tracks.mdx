@@ -13,7 +13,7 @@ The floorplan is the first physical step: `floorplan.init` sizes the core from t
 ## Before you start
 
 <GuideSection id="before-you-start" written>
-You need a loaded library and a flat netlist of standard cells, plus the macros if the design has any. The examples on this page use the sky130 library `out/hd.sclib` and the netlist of [Getting started](/guide/getting-started/).
+You need a loaded library and a flat netlist of standard cells, plus the macros if the design has any. The examples on this page use the sky130 library `out/tt.sclib` and the netlist of [Getting started](/guide/getting-started/).
 
 Decide four values before you start, because the command has no defaults for them:
 
@@ -41,7 +41,7 @@ This flow loads the library, reads the netlist and makes a floorplan at 50 % uti
 [[step]]
 path = "load"
 command = "lib.load"
-params = { corner = "tt", sclib = ["out/hd.sclib"] }
+params = { corner = "tt", sclib = ["out/tt.sclib"] }
 
 [[step]]
 path = "netlist"
@@ -188,7 +188,7 @@ This flow adds one step that puts met2 on twice its LEF pitch:
 [[step]]
 path = "load"
 command = "lib.load"
-params = { corner = "tt", sclib = ["out/hd.sclib"] }
+params = { corner = "tt", sclib = ["out/tt.sclib"] }
 
 [[step]]
 path = "netlist"

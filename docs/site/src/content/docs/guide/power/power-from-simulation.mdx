@@ -39,7 +39,7 @@ The script loads the library, the netlist and the constraints, replays the trace
 
 ```tcl title="out/replay.tcl"
 # Load the library, the netlist and the constraints.
-lib.load -corner tt -sclib out/hd.sclib -label load
+lib.load -corner tt -sclib out/tt.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/rtl.sdc -label constraints
 
@@ -74,7 +74,7 @@ puts "leakage from counts: [expr {round(100.0 * $leak / [dict get $total leakage
 puts "internal from counts: [expr {round(100.0 * $internal / [dict get $total internal_nw])}] percent"
 ```
 
-Run it from the repository root with `siliconcraft run`. The library `out/hd.sclib` is the one of [Getting started](/guide/getting-started/):
+Run it from the repository root with `siliconcraft run`. The library `out/tt.sclib` is the one of [Getting started](/guide/getting-started/):
 
 ```sh
 siliconcraft run out/replay.tcl --run-dir out/replayrun
