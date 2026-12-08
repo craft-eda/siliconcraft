@@ -432,18 +432,52 @@ pub(crate) fn drive_shape(
     let mut best: Option<(f64, Shape)> = None;
     let driven = each_drive_arc(env, u, el, rf, slew, |rec, thr, s| {
         if let Some((sl, shape)) = arc_shape(env.lib, rec, thr, rf, s, pi) {
-            let better = best.is_none_or(|(b, _)| match el {
-                El::Late => sl > b,
-                El::Early => sl < b,
-            });
-            if better {
-                best = Some((sl, shape));
-            }
+            merge_shape(el, &mut best, sl, shape);
         }
     });
     if !driven {
         // A port without a driving cell is an ideal ramp.
         return Ok(Shape::ramp());
+    }
+    best.map(|(_, s)| s).ok_or(Fallback::WaveShape)
+}
+
+/// Keeps the shape of the arc with the largest slew for late and the smallest for early.
+fn merge_shape(el: El, best: &mut Option<(f64, Shape)>, sl: f64, shape: Shape) {
+    let better = best.is_none_or(|(b, _)| match el {
+        El::Late => sl > b,
+        El::Early => sl < b,
+    });
+    if better {
+        *best = Some((sl, shape));
+    }
+}
+
+/// The driving-point waveform over the arcs `recs` into one output pin with thresholds `thr`: the
+/// arcs that give edge `rf`, each solved on the pi `pi` with the driver slew `slew` as input
+/// slew; the shape of the largest slew for late, of the smallest for early. The one rule of the
+/// timer ([`drive_shape`]) and of a stage calculation. `Err` when no arc gives a shape.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the library, the pin, the side, the edge, the slew, the pi and the arcs"
+)]
+pub(crate) fn shape_over<'r>(
+    lib: &crate::delay::PackedLib,
+    thr: &PinThr,
+    el: El,
+    rf: Rf,
+    slew: f64,
+    pi: Pi,
+    recs: impl Iterator<Item = &'r ArcRec>,
+) -> Result<Shape, Fallback> {
+    let mut best: Option<(f64, Shape)> = None;
+    for rec in recs {
+        if !gives(rec, rf) {
+            continue;
+        }
+        if let Some((sl, shape)) = arc_shape(lib, rec, thr, rf, slew, pi) {
+            merge_shape(el, &mut best, sl, shape);
+        }
     }
     best.map(|(_, s)| s).ok_or(Fallback::WaveShape)
 }
@@ -486,6 +520,7 @@ pub(crate) fn resistance_over<'r>(
 /// and sink pins have the thresholds `dthr` and `sthr`; `rd` gives the driver resistance at the
 /// total load of the net, asked for only when the waveform of the sink needs it. Without a wire
 /// model the net has no delay and passes the slew on.
+#[cfg(test)]
 #[allow(
     clippy::too_many_arguments,
     reason = "the net, its ends, the edge, the slew and Rd"
@@ -511,11 +546,11 @@ pub(crate) fn sink_hop(
     )
 }
 
-/// [`sink_hop`] for a driver of the waveform model: `drive` has the driver resistance and, with
+/// `sink_hop` for a driver of the waveform model: `drive` has the driver resistance and, with
 /// `shape` (the driving-point waveform on the pi of the net, [`drive_shape`]), the sink waveform is
 /// that waveform through the pole of the sink; a shape that is not available gives the ramp behind
 /// the driver resistance and [`Fallback::WaveShape`]. `ends` are the thresholds of the driver and
-/// of the sink pin. Without `shape` it is [`sink_hop`].
+/// of the sink pin. Without `shape` it is `sink_hop`.
 pub(crate) fn sink_hop_with<R, S>(
     ceff: bool,
     nw: Option<&NetWire>,

@@ -199,3 +199,114 @@ fn the_waveform_model_with_estimate_mode_says_it_is_not_used() {
          drivers are timed with the effective capacitance model"
     );
 }
+
+/// A stage calculation with `timing.net_model = waveform` gives the sinks of a stage what the
+/// timer gives them: the driving-point waveform of the driver arc through the pole of the sink,
+/// not the ramp behind the driver resistance.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "a distance of a few hundred microns in database units"
+)]
+fn a_stage_calc_in_the_waveform_model_reads_the_shape_at_the_sinks() {
+    use crate::delay::DelayMode;
+    use crate::stage::{StageSink, StageWire};
+    use crate::types::Rf;
+    use crate::wire::ceff::arc_resistance;
+    use crate::wire::shape_cache::arc_shape;
+    use crate::wire::sink::{Drive, sink_ceff};
+    use sc_core::geom::Point;
+
+    let snap = wave_loop(1.0);
+    let k = TimingKnobs {
+        wire: "steiner".to_owned(),
+        ..model("waveform")
+    };
+    let (t, _) = timer_with(&snap, HEAD, &k).unwrap();
+    let libs = wave_libs(1.0);
+    let (lib, _) = crate::delay::PackedLib::build(&libs).unwrap();
+    let calc = crate::stage::StageCalc::new(
+        &lib,
+        t.wire_ctx.as_ref(),
+        StageWire::Signal,
+        DelayMode::Correlate,
+    )
+    .unwrap()
+    .with_net_model(true, true, 8);
+    let id = libs.cell("INV").unwrap();
+    let out_pin = u16::try_from(
+        lib
+            .pins_of(id)
+            .iter()
+            .position(|p| p.name == "Y")
+            .unwrap(),
+    )
+    .unwrap();
+    let dbu = t.wire_ctx.as_ref().unwrap().dbu_per_um;
+    let sinks = [StageSink {
+        at: Point {
+            x: (300.0 * dbu) as i32,
+            y: 0,
+        },
+        cap_ff: 1.5,
+        pin: None,
+    }];
+    let at = Point { x: 0, y: 0 };
+    let d = calc
+        .driver_stage_detail(id, out_pin, sc_buffer::NO_DRIVER, at, &sinks)
+        .unwrap();
+    let tree = calc.stage_tree(at, &sinks).unwrap();
+    let nw = tree.wire().unwrap();
+    let thr = lib.pins_of(id)[usize::from(out_pin)].thresholds;
+    let rec = lib
+        .arcs_of(id)
+        .iter()
+        .find(|a| a.to_pin == out_pin)
+        .unwrap();
+    for rf in Rf::ALL {
+        let i = rf.idx();
+        let (pi, el) = (nw.pi[i], nw.elmore(rf)[0]);
+        let slew = d.out_slew_ps[i];
+        let (_, shape) = arc_shape(&lib, rec, &thr, rf, slew, pi).unwrap();
+        let want = sink_ceff(
+            el,
+            slew,
+            || {
+                Ok(Drive {
+                    rd: 0.0,
+                    pi,
+                    shape: Some(shape),
+                })
+            },
+            &thr,
+            &thr,
+            rf,
+        );
+        let rd = arc_resistance(
+            &lib,
+            rec,
+            &thr,
+            rf,
+            slew,
+            pi.total(),
+            crate::delay::calc(DelayMode::Correlate),
+        )
+        .unwrap();
+        let old = sink_ceff(
+            el,
+            slew,
+            || Ok(Drive { rd, pi, shape: None }),
+            &thr,
+            &thr,
+            rf,
+        );
+        let got = d.sink[i][0];
+        assert_eq!(got.delay_ps.to_bits(), want.delay.to_bits(), "{rf:?}");
+        assert_eq!(got.slew_ps.to_bits(), want.slew.to_bits(), "{rf:?}");
+        // The two rules differ here, so the test tells them apart.
+        assert!(
+            (old.delay - want.delay).abs() > 0.05,
+            "{rf:?} {old:?} {want:?}"
+        );
+    }
+}

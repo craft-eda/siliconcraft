@@ -21,7 +21,9 @@ pub use sc_buffer::{SinkWire, StageDetail, StageEst, StageSink};
 use crate::delay::{ArcOut, ArcRec, DelayMode, PackedLib, PinThr, calc, out_edges};
 use crate::drc::DrcIndex;
 use crate::para::{HypoPin, NetSpec, Placed, WireCtx, bounded_wire, hypothetical_net_of};
-use crate::prop::fwd::{Rules, cell_hop_with, drive_resistance, resistance_over, sink_hop};
+use crate::prop::fwd::{
+    Rules, cell_hop_with, drive_resistance, drive_shape, resistance_over, shape_over, sink_hop_with,
+};
 use crate::prop::merge_into;
 use crate::source::SrcPin;
 use crate::timer::Timer;
@@ -29,6 +31,7 @@ use crate::types::{El, Rf, Scenario, TagId, VertexId};
 use crate::wire::Fallback;
 use crate::wire::NetPin;
 use crate::wire::pi::Pi;
+use crate::wire::shape::Shape;
 use crate::wire::unit_rc::UnitRc;
 use sc_db::PlacementView;
 
@@ -585,8 +588,16 @@ impl Timer {
         // The timer has no thresholds at a port: the sinks take their own.
         let rd =
             |rf: Rf, slew: f64, ctot: f64| drive_resistance(&env, v as usize, el, rf, slew, ctot);
+        let shape =
+            |rf: Rf, slew: f64, pi: Pi| drive_shape(&env, v as usize, el, rf, slew, pi);
         let calc = self.stage_calc_in(s, StageWire::of(lumped))?.on_side(el);
-        Ok(Some(calc.detail_with(None, at, sinks, drive, rd)?))
+        Ok(Some(calc.detail_with(
+            None,
+            at,
+            sinks,
+            drive,
+            (rd, shape),
+        )?))
     }
 
     /// The driving cell of top-level input port `port` (`set_driving_cell`): the library cell
@@ -1030,7 +1041,7 @@ impl<'a> StageCalc<'a> {
             at,
             sinks,
             |rf, _, _| vec![(0.0, in_slew_ps[rf.idx()])],
-            |_, _, _| Ok(0.0),
+            (|_, _, _| Ok(0.0), |_, _, _| Ok(Shape::ramp())),
         )
     }
 
@@ -1344,27 +1355,43 @@ impl<'a> StageCalc<'a> {
             )
             .ok_or(Fallback::DriveRes)
         };
+        // The driving-point waveform of the timer: the arcs into the pin at the merged slew.
+        let shape = |rf: Rf, slew: f64, pi: Pi| {
+            shape_over(
+                self.lib,
+                &thr,
+                self.el,
+                rf,
+                slew,
+                pi,
+                arcs.iter().map(|a| a.0),
+            )
+        };
         match tree {
-            Some(tree) => Ok(self.detail_on_tree(Some(&thr), tree, sinks, drive, rd)),
-            None => self.detail_with(Some(&thr), at, sinks, drive, rd),
+            Some(tree) => Ok(self.detail_on_tree(Some(&thr), tree, sinks, drive, (rd, shape))),
+            None => self.detail_with(Some(&thr), at, sinks, drive, (rd, shape)),
         }
     }
 
     /// The detail of a stage whose driver gives, per output edge and load,
     /// `drive(edge, load)`: the delay and the output slew of each of its arcs (each value the
     /// worst over them, NaN where none gives one). `thr` are the thresholds of the driver for
-    /// the slews at the sinks; `rd(edge, slew, load)` the driver resistance the sink waveform
-    /// reads (`timing.net_model = ceff`).
+    /// the slews at the sinks; `rules` are `rd(edge, slew, load)`, the driver resistance the sink
+    /// waveform reads (`timing.net_model = ceff`), and `shape(edge, slew, pi)`, the driving-point
+    /// waveform it reads with `timing.net_model = waveform`.
     pub(crate) fn detail_with(
         &self,
         thr: Option<&PinThr>,
         at: Point,
         sinks: &[StageSink],
         drive: impl Fn(Rf, f64, Option<Pi>) -> Vec<(f64, f64)>,
-        rd: impl Fn(Rf, f64, f64) -> Result<f64, Fallback>,
+        rules: (
+            impl Fn(Rf, f64, f64) -> Result<f64, Fallback>,
+            impl Fn(Rf, f64, Pi) -> Result<Shape, Fallback>,
+        ),
     ) -> Result<StageDetail, Diagnostic> {
         let tree = self.stage_tree(at, sinks)?;
-        Ok(self.detail_on_tree(thr, &tree, sinks, drive, rd))
+        Ok(self.detail_on_tree(thr, &tree, sinks, drive, rules))
     }
 
     /// The wire of a stage whose driver output is at `at` and whose sinks are `sinks`: the
@@ -1436,7 +1463,10 @@ impl<'a> StageCalc<'a> {
         tree: &StageTree,
         sinks: &[StageSink],
         drive: impl Fn(Rf, f64, Option<Pi>) -> Vec<(f64, f64)>,
-        rd: impl Fn(Rf, f64, f64) -> Result<f64, Fallback>,
+        (rd, shape): (
+            impl Fn(Rf, f64, f64) -> Result<f64, Fallback>,
+            impl Fn(Rf, f64, Pi) -> Result<Shape, Fallback>,
+        ),
     ) -> StageDetail {
         let wire = tree.0.as_ref();
         let lumped_load: [f64; 2] = Rf::ALL.map(|rf| {
@@ -1479,10 +1509,18 @@ impl<'a> StageCalc<'a> {
                     .pin
                     .and_then(|(c, p)| self.lib.pins_of(c).get(usize::from(p)))
                     .map(|r| &r.thresholds);
-                let (delay, slew, _) =
-                    sink_hop(self.rules.ceff, wire, k, thr, sthr, rf, slew, |ctot| {
-                        *rd_once.get_or_init(|| rd(rf, slew, ctot))
-                    });
+                let (delay, slew, _) = sink_hop_with(
+                    self.rules.ceff,
+                    wire,
+                    k,
+                    (thr, sthr),
+                    rf,
+                    slew,
+                    (
+                        |ctot| *rd_once.get_or_init(|| rd(rf, slew, ctot)),
+                        self.rules.wave.then_some(|pi: Pi| shape(rf, slew, pi)),
+                    ),
+                );
                 s.delay_ps = delay;
                 s.slew_ps = slew;
             }
@@ -1497,6 +1535,12 @@ impl<'a> StageCalc<'a> {
 pub struct StageTree(Option<crate::para::NetWire>);
 
 impl StageTree {
+    /// The wire of the stage, for the tests.
+    #[cfg(test)]
+    pub(crate) fn wire(&self) -> Option<&crate::para::NetWire> {
+        self.0.as_ref()
+    }
+
     /// The tree of the same stage with its driver moved by `(dx, dy)` database units, for
     /// ranking: a series wire of that Manhattan length (horizontal and vertical parts on the
     /// unit RC of their directions, each a uniform distributed segment) in front of the wire of
