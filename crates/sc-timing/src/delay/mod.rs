@@ -607,6 +607,75 @@ mod tests {
         arc(sense, when, nldm(constant(d), constant(s)), None)
     }
 
+    /// The cell `name` with one arc `A -> Y` whose edges have the given reasons.
+    fn why_cell(
+        name: &str,
+        rise: Option<sc_db::library::WaveAbsent>,
+        fall: Option<sc_db::library::WaveAbsent>,
+    ) -> sc_db::library::Master {
+        let mut n = nldm(constant(1.0), constant(1.0));
+        n.rise_wave_why = rise;
+        n.fall_wave_why = fall;
+        master(name, a_y(1.0), vec![arc(Sense::Positive, None, n, None)])
+    }
+
+    #[test]
+    fn a_library_without_reasons_has_no_wave_notes() {
+        let set = one(vec![why_cell("OK", None, None)]);
+        let (p, _) = PackedLib::build(&set).unwrap();
+        assert_eq!(p.wave_notes().len(), 0);
+    }
+
+    #[test]
+    fn the_wave_notes_count_each_reason_and_name_the_first_three() {
+        use sc_db::library::WaveAbsent::{CcsAxes, CcsRail, CcsReference, NoCcs};
+        let set = one(vec![
+            why_cell("A1", Some(NoCcs), Some(NoCcs)),
+            why_cell("A2", Some(NoCcs), Some(NoCcs)),
+            why_cell("A3", Some(NoCcs), None),
+            why_cell("B", Some(CcsRail), None),
+            why_cell("C", None, Some(CcsReference)),
+            why_cell("D", Some(CcsAxes), Some(CcsAxes)),
+        ]);
+        let (p, _) = PackedLib::build(&set).unwrap();
+        let notes = p.wave_notes();
+        let got: Vec<_> = notes
+            .iter()
+            .map(|d| (d.code().as_str(), d.message.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "TIM0425",
+                    "5 arcs and output edges have no CCS current waveform in the library \
+                     (first: A1: A -> Y rise, A1: A -> Y fall, A2: A -> Y rise)"
+                ),
+                (
+                    "TIM0426",
+                    "1 arcs and output edges have CCS current vectors that do not reach 95 % of \
+                     the swing, so they are not used (first: B: A -> Y rise)"
+                ),
+                (
+                    "TIM0427",
+                    "1 arcs and output edges have CCS reference times that differ across the \
+                     loads of one slew or are negative, so the vectors are not used \
+                     (first: C: A -> Y fall)"
+                ),
+                (
+                    "TIM0428",
+                    "2 arcs and output edges have CCS vectors that are not on the axes of the \
+                     delay tables, so they are not used (first: D: A -> Y rise, D: A -> Y fall)"
+                ),
+            ]
+        );
+        assert!(
+            notes
+                .iter()
+                .all(|d| d.severity() == sc_api::diag::Severity::Note)
+        );
+    }
+
     #[test]
     fn positive_unate_keeps_the_edge() {
         assert_eq!(out_edges(Sense::Positive, Rf::Rise), [Rf::Rise]);

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Code, Diagnostic};
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::library::{
@@ -26,7 +26,8 @@ use super::packed_build::{
 };
 use super::wave::WaveRef;
 use crate::codes::{
-    ARC_KIND_NOT_TIMED, CORNER_LAYOUT, INVARIANT, NO_FIT, TABLE_VAR_NOT_ALLOWED, TRANSITION_MISSING,
+    ARC_KIND_NOT_TIMED, CORNER_LAYOUT, INVARIANT, NO_FIT, TABLE_VAR_NOT_ALLOWED,
+    TRANSITION_MISSING, WAVE_CCS_AXES, WAVE_CCS_RAIL, WAVE_CCS_REFERENCE, WAVE_NO_CCS,
 };
 use crate::types::Rf;
 
@@ -1157,6 +1158,75 @@ impl PackedLib {
                 ),
             )
         })
+    }
+}
+
+impl PackedLib {
+    /// The notes of the arcs and output edges that have no CCS waveform, one for each reason
+    /// (`TIM0425` to `TIM0428`, in that order) that occurs: the count and the first three as
+    /// cell, arc and edge, in library order. An edge with no delay table has no reason.
+    #[must_use]
+    pub fn wave_notes(&self) -> Vec<Diagnostic> {
+        const REASONS: [(WaveAbsent, Code, &str); 4] = [
+            (
+                WaveAbsent::NoCcs,
+                WAVE_NO_CCS,
+                "have no CCS current waveform in the library",
+            ),
+            (
+                WaveAbsent::CcsRail,
+                WAVE_CCS_RAIL,
+                "have CCS current vectors that do not reach 95 % of the swing, so they are not used",
+            ),
+            (
+                WaveAbsent::CcsReference,
+                WAVE_CCS_REFERENCE,
+                "have CCS reference times that differ across the loads of one slew or are negative, so the vectors are not used",
+            ),
+            (
+                WaveAbsent::CcsAxes,
+                WAVE_CCS_AXES,
+                "have CCS vectors that are not on the axes of the delay tables, so they are not used",
+            ),
+        ];
+        let mut count = [0u64; 4];
+        let mut first: [Vec<String>; 4] = Default::default();
+        for cell in &self.cells {
+            let pins = &self.pins[cell.pins.start as usize..cell.pins.end as usize];
+            let name = |p: u16| pins.get(usize::from(p)).map_or("?", |p| p.name.as_str());
+            for a in &self.arcs[cell.arcs.start as usize..cell.arcs.end as usize] {
+                for (edge, why) in a.wave_why.iter().enumerate() {
+                    let Some(k) = REASONS.iter().position(|r| Some(r.0) == *why) else {
+                        continue;
+                    };
+                    count[k] += 1;
+                    if first[k].len() < 3 {
+                        first[k].push(format!(
+                            "{}: {} -> {} {}",
+                            cell.name,
+                            name(a.from_pin),
+                            name(a.to_pin),
+                            ["rise", "fall"][edge]
+                        ));
+                    }
+                }
+            }
+        }
+        REASONS
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| count[*k] > 0)
+            .map(|(k, (_, code, text))| {
+                Diagnostic::new(
+                    code.clone(),
+                    format!(
+                        "{} arcs and output edges {text} (first: {})",
+                        count[k],
+                        first[k].join(", ")
+                    ),
+                )
+            })
+            .collect()
     }
 }
 

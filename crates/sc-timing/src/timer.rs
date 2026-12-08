@@ -637,6 +637,10 @@ impl Timer {
         if matches!(mode, DelayMode::Estimate | DelayMode::Gain) {
             diags.extend(lib.estimate_fallback_note());
         }
+        // The hook of the waveform model: when `timing.net_model` selects it, give
+        // `diags.extend(lib.wave_notes())` here, one note for each reason an arc has no CCS
+        // waveform (`TIM0425` to `TIM0428`). No model reads the waves yet, so a note now
+        // would only be noise.
         if mode == DelayMode::Gain {
             let (buffer, note) = reference_buffer(libs, "")?;
             diags.extend(note);

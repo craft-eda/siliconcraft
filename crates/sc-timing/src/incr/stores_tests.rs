@@ -793,6 +793,29 @@ fn a_stored_network_is_timed_with_wire_none() {
     assert_eq!(readout(&mut t), readout(&mut fresh_with(&db, &o, &k)));
 }
 
+/// No model reads the driver waveforms yet, so the timer build gives none of the notes of the
+/// arcs without a CCS waveform (`PackedLib::wave_notes`), also for a library without CCS data.
+#[test]
+fn the_build_gives_no_wave_notes_while_no_model_reads_the_waves() {
+    let (db, _) = chain();
+    let o = overlay(&db);
+    let (_, notes) = Timer::from_db(
+        &db,
+        &o,
+        &mut Estimator::new(),
+        &knobs(0.125, 1.0),
+        &wire(),
+        &Job::new(None),
+    )
+    .unwrap_or_else(|d| panic!("{d:?}"));
+    let codes: Vec<_> = notes
+        .iter()
+        .map(|d| d.code().as_str())
+        .filter(|c| ["TIM0425", "TIM0426", "TIM0427", "TIM0428"].contains(c))
+        .collect();
+    assert!(codes.is_empty(), "{codes:?}");
+}
+
 /// The build note counts the nets by origin, whatever `timing.wire` says: with a network, with
 /// no network, and with one that is not usable.
 #[test]
