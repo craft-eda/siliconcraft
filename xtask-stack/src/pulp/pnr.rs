@@ -3204,7 +3204,7 @@ fn flow_steps_text(
 ///
 /// # Errors
 /// No stamp, or a checkpoint with another SHA-256.
-fn check_freeze_stamp(dir: &Path, id: &str) -> Result<()> {
+fn check_freeze_stamp(dir: &Path, id: &str, sc: &Path) -> Result<()> {
     let (stamp, st) = read_stamp(dir)?;
     let step = st
         .get("step")
@@ -3222,6 +3222,16 @@ fn check_freeze_stamp(dir: &Path, id: &str) -> Result<()> {
         );
     }
     println!("{id}: search from the checkpoint frozen as {stamp}");
+    // The hash of a step holds what the step reads, not the binary, so another binary resumes
+    // when the hashes of the frozen steps match; the resume refuses (`APP0602`) when they do not.
+    let frozen = st.get("sc_sha256").and_then(serde_json::Value::as_str);
+    if let (Some(frozen), Some(now)) = (frozen, sc_sha(sc))
+        && frozen != now
+    {
+        println!(
+            "{id}: the binary differs from the one that froze ({frozen} then, {now} now); the frozen step hashes decide whether the run resumes"
+        );
+    }
     Ok(())
 }
 
@@ -3279,7 +3289,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     let from = env.o.arm.from.is_some();
     let sdc = place_sdc(files.as_deref(), from, &text, &work)?;
     if let (true, Some(dir)) = (from, &files) {
-        check_freeze_stamp(dir, &v.id)?;
+        check_freeze_stamp(dir, &v.id, env.sc)?;
     }
     let mut fp = variant_floorplan(env, v)?;
     let mut sclibs = env.sclibs.to_vec();
@@ -4810,11 +4820,11 @@ mod tests {
             serde_json::json!({"step": "trees_verilog", "checkpoint_sha256": sha}).to_string()
         };
         // No stamp: not a freeze folder.
-        assert!(check_freeze_stamp(t.path(), "v").is_err());
+        assert!(check_freeze_stamp(t.path(), "v", Path::new("/none")).is_err());
         std::fs::write(t.path().join(FREEZE_STAMP), stamp(&sha256_hex(b"design"))).unwrap();
-        assert!(check_freeze_stamp(t.path(), "v").is_ok());
+        assert!(check_freeze_stamp(t.path(), "v", Path::new("/none")).is_ok());
         std::fs::write(t.path().join(FREEZE_STAMP), stamp(&sha256_hex(b"other"))).unwrap();
-        let e = check_freeze_stamp(t.path(), "v").unwrap_err().to_string();
+        let e = check_freeze_stamp(t.path(), "v", Path::new("/none")).unwrap_err().to_string();
         assert!(e.contains("not the one the stamp names"), "{e}");
     }
 

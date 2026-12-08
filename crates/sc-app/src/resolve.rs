@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobValue, KnobValues};
+use serde_json::Value;
 
 use crate::codes;
 use crate::flow::{Flow, Hook};
@@ -90,9 +91,46 @@ pub fn readers(reg: &Registry, flow: &Flow, name: &str) -> Vec<usize> {
     flow.steps
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.enabled && readable(name, &namespaces(reg, s)))
+        .filter(|(_, s)| s.enabled && reads(reg, s, name))
         .map(|(i, _)| i)
         .collect()
+}
+
+/// The knob namespaces that only some phases of `optimize` read, with the phases that read
+/// them. The command declares the whole `opt` tree for all its phases, but the phase `setup` and
+/// `hold` alone read `opt.repair_timing` and the phase `rebuffer` alone reads `opt.rebuffer`.
+pub const PHASE_READERS: [(&str, &[&str]); 2] = [
+    ("opt.repair_timing", &["setup", "hold"]),
+    ("opt.rebuffer", &["rebuffer"]),
+];
+
+/// True if `step` is an `optimize` step that names its phases, none of which reads the knob
+/// `name` of a namespace in [`PHASE_READERS`]. A step with hooks or a pipeline, or with no `phases`
+/// (the preset of its stage), is never hidden from a knob: it may read it.
+pub(crate) fn phase_hidden(step: &crate::flow::Step, name: &str) -> bool {
+    if step.command != "optimize" || !step.pre.is_empty() || !step.post.is_empty() {
+        return false;
+    }
+    if step.pipeline.is_some() {
+        return false;
+    }
+    let Some(list) = step.params.get("phases").and_then(Value::as_array) else {
+        return false;
+    };
+    PHASE_READERS
+        .iter()
+        .find(|(ns, _)| sc_api::knob::in_namespace(name, ns))
+        .is_some_and(|(_, readers)| {
+            !list
+                .iter()
+                .any(|p| p.as_str().is_some_and(|p| readers.contains(&p)))
+        })
+}
+
+/// True if `step` can read the semantic knob `name`: a namespace of its command, hooks or
+/// pipeline holds it and no phase list rules it out. These are the knobs in its step hash.
+pub(crate) fn reads(reg: &Registry, step: &crate::flow::Step, name: &str) -> bool {
+    readable(name, &namespaces(reg, step)) && !phase_hidden(step, name)
 }
 
 /// True if semantic knob `name` is readable by a command with these namespaces.

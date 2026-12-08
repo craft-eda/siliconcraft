@@ -1,9 +1,9 @@
 //! The `--set` list of a `--search-from` arm.
 //!
-//! The hash of a step holds the knobs of the namespaces its command declares, so a `--set` that
-//! a step before the freeze declares changes that step's hash and with it the hash of the
-//! checkpoint the arm resumes from (`APP0602`). An arm sorts every `--set` that the freeze did not
-//! have:
+//! The hash of a step holds the knobs it can read (the namespaces its command declares, less the
+//! namespaces its phases do not read), so a `--set` that a step before the freeze can read changes
+//! that step's hash and with it the hash of the checkpoint the arm resumes from (`APP0602`). An
+//! arm sorts every `--set` that the freeze did not have:
 //!
 //! - No step before the freeze can read the knob: it stays a `--set`.
 //! - Only steps that run phases which never read it can (a table below names those): it becomes a
@@ -18,15 +18,7 @@ use anyhow::{Context, Result, bail};
 use sc_app::Registry;
 use sc_app::flow::Flow;
 
-/// Knob namespaces that only some phases of `optimize` and the passes of `pass.run` read: the
-/// phases that read them. A step of `optimize` that runs none of these phases and a step of
-/// another command (which declare the namespace `opt`, and with it these, for the knobs of their
-/// own) do not read the knobs of the namespace. The phase `setup` and `hold` read `opt.repair_timing`
-/// (`OptRepairTimingKnobs` has no other reader), the phase `rebuffer` reads `opt.rebuffer`.
-const PHASE_READERS: [(&str, &[&str]); 2] = [
-    ("opt.repair_timing", &["setup", "hold"]),
-    ("opt.rebuffer", &["rebuffer"]),
-];
+use sc_app::resolve::PHASE_READERS;
 
 /// The phases `optimize` runs when a step gives none (the preset of its stage).
 const DEFAULT_PHASES: [&str; 2] = ["design_rules", "setup"];
@@ -232,12 +224,13 @@ params = { phases = ["setup"] }
         let r = reg();
         let f = flow(&r);
         let name = "opt.repair_timing.setup_margin";
-        // The registry says the frozen steps hold it in their hash: this is the APP0602 case.
-        assert_eq!(sc_app::resolve::readers(&r, &f, name), vec![0, 1, 2, 3, 4]);
+        // The step hash holds the knob only for the steps that can read it: the frozen steps of
+        // `optimize` that run no setup phase do not hold it.
+        assert_eq!(sc_app::resolve::readers(&r, &f, name), vec![0, 4]);
         let got = classify(&r, &f, 3, &sets(&[&format!("{name}=1")]), &[], timing).unwrap();
         assert_eq!(got.moved, vec![format!("{name}=1")]);
         let steps: Vec<&str> = got.knobs.iter().map(|k| k.step.as_str()).collect();
-        assert_eq!(steps, vec!["rebuffer_coarse", "timing_gp"]);
+        assert_eq!(steps, vec!["timing_gp"]);
         assert_eq!(got.knobs[0].value, toml::Value::Integer(1));
     }
 

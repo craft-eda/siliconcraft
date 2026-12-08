@@ -447,7 +447,7 @@ fn a_step_without_the_key_hashes_as_before_and_with_the_key_differently() {
     let res = resolve(&reg, &flow, &[]).unwrap();
     let knobs = step_knobs(&reg, &flow.steps[0], &res.for_step(&reg, &flow, 0));
     // The key of a step without `pipeline` has no field for it.
-    let bytes = step_key_bytes(&flow.steps[0], &knobs, &serde_json::json!({}));
+    let bytes = step_key_bytes(&reg, &flow.steps[0], &knobs, &serde_json::json!({}));
     let text = String::from_utf8(bytes).unwrap();
     assert!(!text.contains("pipeline"), "{text}");
     let named = clock_gate_step(
@@ -489,7 +489,7 @@ fn the_text_in_the_step_key_is_the_canonical_text_pinned() {
     );
     let res = resolve(&reg, &flow, &[]).unwrap();
     let knobs = step_knobs(&reg, &flow.steps[0], &res.for_step(&reg, &flow, 0));
-    let bytes = step_key_bytes(&flow.steps[0], &knobs, &serde_json::json!({}));
+    let bytes = step_key_bytes(&reg, &flow.steps[0], &knobs, &serde_json::json!({}));
     let text = String::from_utf8(bytes).unwrap();
     assert!(
         text.contains(r#""pipeline":"word(retype_array_reg,lower),bit(seq_constprop,scorr,dce,clock_gating{implication=false,min_width=2},techmap)""#),

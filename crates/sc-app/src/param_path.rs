@@ -296,6 +296,30 @@ pub(crate) fn values<'a>(
     walk.found.then_some((walk.paths, walk.list))
 }
 
+/// Removes the value at the field path `spec` from `params`. A path that leads nowhere changes
+/// nothing.
+pub(crate) fn remove(params: &mut Value, spec: &str) {
+    fn go(v: &mut Value, segs: &[Seg<'_>]) {
+        let Some((seg, rest)) = segs.split_first() else {
+            return;
+        };
+        let Some(map) = v.as_object_mut() else {
+            return;
+        };
+        if rest.is_empty() {
+            map.remove(seg.name);
+        } else if let Some(child) = map.get_mut(seg.name) {
+            match child.as_array_mut().filter(|_| seg.each) {
+                Some(items) => items.iter_mut().for_each(|i| go(i, rest)),
+                None => go(child, rest),
+            }
+        }
+    }
+    if let Some(segs) = parse(spec) {
+        go(params, &segs);
+    }
+}
+
 #[derive(Default)]
 struct Walk<'a> {
     paths: Vec<&'a str>,

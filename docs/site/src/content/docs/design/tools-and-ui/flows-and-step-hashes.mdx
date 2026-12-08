@@ -41,7 +41,9 @@ A file that a step reads, as a plain input or as a file made by an earlier step,
 
 Inside one step the commands run in this order: pre hooks, the step command, post hooks. A file that an earlier command of the step writes and a later one reads is not read; it enters the key as `self:<writer>`, where the writer is `step`, `pre<i>` or `post<i>`.
 
-Not hashed: non-semantic knobs and the tool version. A file path is a param, so it is hashed: moving a library to another path changes the hash of the step, even when the content is the same.
+Not hashed: non-semantic knobs, the tool version and the paths of the declared input files. The digest of an input file stands for it, so the same content at another path, in another checkout or run folder, gives the same hash. The other params are hashed as they are, a plain string path included.
+
+A step holds the knobs it can read: those of the namespaces of its command, hooks and pipeline. An `optimize` step that names its `phases` leaves out the knobs of `opt.repair_timing` unless it runs `setup` or `hold`, and those of `opt.rebuffer` unless it runs `rebuffer`; the command declares the whole `opt` tree, but those phases are the only readers of the two namespaces. A knob added to one of them, or set by `--set`, then leaves the hash of a step that runs none of those phases as it was, which a run that resumes from a frozen checkpoint depends on (see the search arm of the corpus PnR method). A step without `phases`, with hooks or with a pipeline holds all of them. A knob that a step can read enters the key with its resolved value, the default included, so a default that changes also changes the hash.
 
 `run.work_budget` is non-semantic. A budget only decides whether a step finishes (`KRN0002`); it never changes what a finished step outputs. A failed step stores no checkpoint, so commands must fail on an exhausted budget and never return a partial result.
 
@@ -55,7 +57,7 @@ A command that only stores a directory name (`read` `include_dirs` and `roots`) 
 
 - Spec sections 5 and 7.4.
 - `StepKey` has one `input` hash, so a step works on one database.
-- Tests in `sc-app` (`config.rs`): `params_key_order_keeps_hash`, `unrelated_knob_keeps_step_hash`, `input_file_changes_hash`, `nested_input_files_change_hash`, `nested_output_is_seen_by_the_producer_rule`, `producer_rule`, `disabled_step_passes_input_through` and `sclib_input_uses_body_digest`. The knob schema hash is pinned by `schema_hash_golden`.
+- Tests in `sc-app` (`config.rs`): `params_key_order_keeps_hash`, `unrelated_knob_keeps_step_hash`, `input_file_changes_hash`, `a_new_knob_of_a_phase_the_step_does_not_run_keeps_its_hash`, `a_changed_default_of_a_knob_the_step_reads_changes_its_hash`, `nested_input_files_change_hash`, `nested_output_is_seen_by_the_producer_rule`, `producer_rule`, `disabled_step_passes_input_through` and `sclib_input_uses_body_digest`. The knob schema hash is pinned by `schema_hash_golden`.
 
 ## Revisit when
 

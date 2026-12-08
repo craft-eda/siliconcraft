@@ -20,7 +20,7 @@ use crate::codes;
 use crate::flow::{Flow, Hook, Step};
 use crate::param_path::values;
 use crate::registry::Registry;
-use crate::resolve::{Resolution, namespaces, readable};
+use crate::resolve::{Resolution, reads};
 use sc_cmd_base::BuildId;
 use sc_db::checkpoint::{CheckpointHash, StepKey};
 use sc_worker::Workers;
@@ -81,11 +81,10 @@ fn isa() -> &'static str {
 /// and hook commands, plus `run.seed` and `diag.*`. `v` holds the knob values of the step.
 #[must_use]
 pub fn step_knobs(reg: &Registry, step: &Step, v: &KnobValues) -> BTreeMap<String, KnobValue> {
-    let ns = namespaces(reg, step);
     v.iter()
         .filter(|(n, _)| {
             reg.knob(n)
-                .is_some_and(|d| d.class.is_semantic() && readable(n, &ns))
+                .is_some_and(|d| d.class.is_semantic() && reads(reg, step, n))
         })
         .map(|(n, x)| (n.clone(), x.clone()))
         .collect()
@@ -384,9 +383,24 @@ pub fn input_digests(
     Ok(Value::Object(out))
 }
 
-fn hook_json(h: &Hook) -> Value {
+/// The params of a command run as the key holds them: without the declared input paths. The
+/// content of each of those files is in the input digests, so the key does not depend on where the
+/// file is (a checkout, a run folder): the same content at another path is the same input.
+fn key_params(reg: &Registry, command: &str, params: &Value) -> Value {
+    let mut out = params.clone();
+    if let Some(cmd) = reg.command(command) {
+        for spec in cmd.meta().inputs {
+            crate::param_path::remove(&mut out, spec);
+        }
+    }
+    out
+}
+
+fn hook_json(reg: &Registry, h: &Hook) -> Value {
     match h {
-        Hook::Command { command, params } => json!({"command": command, "params": params}),
+        Hook::Command { command, params } => {
+            json!({"command": command, "params": key_params(reg, command, &json!(params))})
+        }
         Hook::Python { python } => json!({"python": python}),
     }
 }
@@ -394,13 +408,18 @@ fn hook_json(h: &Hook) -> Value {
 /// The canonical bytes of the key of a step: its knobs, params, hooks and input digests.
 /// Params, hooks and input files change the outputs too, so they ride along with the knobs.
 #[must_use]
-pub fn step_key_bytes(step: &Step, knobs: &BTreeMap<String, KnobValue>, inputs: &Value) -> Vec<u8> {
+pub fn step_key_bytes(
+    reg: &Registry,
+    step: &Step,
+    knobs: &BTreeMap<String, KnobValue>,
+    inputs: &Value,
+) -> Vec<u8> {
     let mut key = json!({
         "inputs": inputs,
         "knobs": knobs,
-        "params": step.params,
-        "post": step.post.iter().map(hook_json).collect::<Vec<_>>(),
-        "pre": step.pre.iter().map(hook_json).collect::<Vec<_>>(),
+        "params": key_params(reg, &step.command, &step.params),
+        "post": step.post.iter().map(|h| hook_json(reg, h)).collect::<Vec<_>>(),
+        "pre": step.pre.iter().map(|h| hook_json(reg, h)).collect::<Vec<_>>(),
     });
     // The field exists only for a step with a `pipeline` key (also one that spells out the
     // default), so a flow without the key keeps its hashes. The text is the canonical one,
@@ -483,7 +502,7 @@ pub(crate) fn step_hashes_seeded(
         }
         let knobs = step_knobs(reg, step, &res.for_step(reg, flow, i));
         let inputs = input_digests(reg, flow, i, &out.hashes)?;
-        let key = step_key_bytes(step, &knobs, &inputs);
+        let key = step_key_bytes(reg, step, &knobs, &inputs);
         out.hashes[i] = Some(CheckpointHash::step(&StepKey {
             input,
             command: &step.command,
@@ -642,8 +661,42 @@ mod tests {
         }
     }
 
+    sc_api::knobs! {
+        /// Timing repair knobs.
+        pub struct OptTimingKnobs in "opt.repair_timing" {
+            /// Margin.
+            margin: i64 = 0, range(0, 9), proposed, experimental, semantic;
+        }
+    }
+
+    sc_api::knobs! {
+        /// A knob that a later build adds to the namespace of the timing repair.
+        pub struct OptTimingNew in "opt.repair_timing" {
+            /// Fresh.
+            fresh: i64 = 1, range(0, 9), proposed, experimental, semantic;
+        }
+    }
+
+    sc_api::knobs! {
+        /// Design rule knobs.
+        pub struct OptDesignKnobs in "opt.repair_design" {
+            /// Slew.
+            slew: i64 = 1, range(0, 9), proposed, experimental, semantic;
+        }
+    }
+
+    sc_api::knobs! {
+        /// Design rule knobs of a build that changed the default.
+        pub struct OptDesignKnobs2 in "opt.repair_design" {
+            /// Slew.
+            slew: i64 = 2, range(0, 9), proposed, experimental, semantic;
+        }
+    }
+
     #[derive(Deserialize, schemars::JsonSchema)]
     struct Paths {
+        /// The phases of an `optimize` step.
+        phases: Option<Vec<String>>,
         /// A path.
         path: Option<String>,
         /// Paths.
@@ -672,6 +725,8 @@ mod tests {
                     &["other"]
                 } else if self.0 == "demo.run" {
                     &["demo"]
+                } else if self.0 == "optimize" {
+                    &["opt"]
                 } else {
                     &[]
                 },
@@ -679,11 +734,11 @@ mod tests {
             )
             .with_stub_help()
             .with_outputs(self.2)
-            .with_plain_strings(&["path", "files", "out"])
+            .with_plain_strings(&["path", "files", "out", "phases"])
         }
 
         fn run(&self, _: &mut Ctx, p: Paths) -> Result<(), Diagnostic> {
-            drop((p.path, p.files, p.out));
+            drop((p.path, p.files, p.out, p.phases));
             Ok(())
         }
     }
@@ -959,6 +1014,58 @@ mod tests {
         assert_ne!(a, run_with(TWO, &["diag.deny_warnings=true"]).hash(1));
     }
 
+    const FROZEN: &str = "[[step]]\npath = \"unbuffer\"\ncommand = \"optimize\"\nparams = { phases = [\"unbuffer\", \"design_rules\"] }\n\
+                          [[step]]\npath = \"search\"\ncommand = \"optimize\"\nparams = { phases = [\"setup\"] }\n";
+
+    /// A registry with the `opt` knobs of a build: `new` adds a knob to a namespace that only the
+    /// phase `setup` reads, `design2` changes the default of a knob of the phase `design_rules`.
+    fn reg_opt(new: bool, design2: bool) -> Registry {
+        let mut r = Registry::new();
+        r.add_knobs(RunKnobs::defs());
+        r.add_knobs(DiagKnobs::defs());
+        r.add_knobs(OptTimingKnobs::defs());
+        r.add_knobs(if design2 {
+            OptDesignKnobs2::defs()
+        } else {
+            OptDesignKnobs::defs()
+        });
+        if new {
+            r.add_knobs(OptTimingNew::defs());
+        }
+        r.add(Box::new(Cmd("optimize", &[], &[])));
+        r.finish().unwrap()
+    }
+
+    fn opt_hashes(reg: Registry, set: &[&str]) -> (CheckpointHash, CheckpointHash) {
+        let flow = Flow::parse(FROZEN, "f.toml", &reg).unwrap();
+        let set: Vec<_> = set.iter().map(|s| parse_set(s).unwrap()).collect();
+        let res = resolve(&reg, &flow, &set).unwrap();
+        let all: Vec<usize> = (0..flow.steps.len()).collect();
+        let h = step_hashes(&reg, &flow, &res, &all).unwrap();
+        (h.hashes[0].unwrap(), h.hashes[1].unwrap())
+    }
+
+    #[test]
+    fn a_new_knob_of_a_phase_the_step_does_not_run_keeps_its_hash() {
+        let old = opt_hashes(reg_opt(false, false), &[]);
+        let new = opt_hashes(reg_opt(true, false), &[]);
+        // `opt.repair_timing.fresh` is in the namespace `opt` of both steps, but no phase of
+        // the first step reads it: its hash stays. The search step can read it.
+        assert_eq!(old.0, new.0);
+        assert_ne!(old.1, new.1);
+        // A value of the timing repair knobs does not reach the step of the other phases either.
+        assert_eq!(old.0, opt_hashes(reg_opt(false, false), &["opt.repair_timing.margin=3"]).0);
+        assert_ne!(old.1, opt_hashes(reg_opt(false, false), &["opt.repair_timing.margin=3"]).1);
+    }
+
+    #[test]
+    fn a_changed_default_of_a_knob_the_step_reads_changes_its_hash() {
+        let a = opt_hashes(reg_opt(false, false), &[]);
+        let b = opt_hashes(reg_opt(false, true), &[]);
+        assert_ne!(a.0, b.0, "the phase design_rules reads opt.repair_design.slew");
+        assert_eq!(a.0, opt_hashes(reg_opt(false, true), &["opt.repair_design.slew=1"]).0);
+    }
+
     fn read_flow(path: &Path) -> String {
         format!(
             "[[step]]\npath = \"r\"\ncommand = \"t.read\"\nparams = {{ path = {:?} }}\n",
@@ -982,7 +1089,10 @@ mod tests {
         let a = run_with(&read_flow(&f), &[]);
         let b = run_with(&read_flow(&g), &[]);
         assert_eq!(a.hashes().inputs, b.hashes().inputs);
-        assert_ne!(a.hash(0), b.hash(0));
+        assert_eq!(a.hash(0), b.hash(0));
+        // Other bytes at the other path: another digest, another hash.
+        fs::write(&g, b"abcf").unwrap();
+        assert_ne!(a.hash(0), run_with(&read_flow(&g), &[]).hash(0));
     }
 
     #[test]
