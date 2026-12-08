@@ -8,7 +8,7 @@
 //!
 //! What is ours:
 //! - The vertices are joined by a monotone cubic (Fritsch and Carlson, SIAM J. Numer. Anal.
-//!   17(2), 1980, [@fritsch80]), not by lines. The solve gives the voltage at the thresholds only;
+//!   17(2), 1980, pp. 238-246), not by lines. The solve gives the voltage at the thresholds only;
 //!   the pole behind a slope break at the delay threshold reads the slope before the break as lag
 //!   and the one after it as the rate to make it up, so a sink would cross late. The current of a
 //!   driver is continuous, so its voltage has no corner. Garyfallou et al. use the pieces for the
