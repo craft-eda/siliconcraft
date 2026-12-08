@@ -15,7 +15,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use sc_db::LibSet;
 use sc_timing::Rf;
-use sc_timing::delay::wave::WaveError;
+use sc_timing::delay::wave::{Extrapolated, WaveError};
 use sc_timing::delay::{DelayMode, PackedLib, calc, out_edges};
 use sc_timing::wire::ceff::{arc_resistance, ceff};
 use sc_timing::wire::elmore::elmore;
@@ -336,6 +336,9 @@ struct Ours {
     fallback: Option<&'static str>,
     /// Why, for the range fallback: the axis and the side the value lies beyond.
     reason: Option<&'static str>,
+    /// The waveform solve continued the load axis (`TIM0436`, `TIM0437`): the result is the
+    /// waveform's and no fallback.
+    extrapolated: Option<&'static str>,
 }
 
 /// The timer's model of the stage on `lib`.
@@ -360,9 +363,17 @@ fn ours(
     let el = elmore(&tree);
     let mut fallback = None;
     let mut reason = None;
+    let mut extrapolated = None;
     let waved = if ctx.net_model == NetModel::Waveform {
         match wave::solve(lib, arc, &thr, out, stage.in_slew_ps, load.pi) {
-            Ok(s) => Some(s.as_ceff()),
+            Ok(s) => {
+                // A read that continued the load axis is used and counted.
+                extrapolated = s.extrapolated().map(|side| match side {
+                    Extrapolated::Below => "TIM0436",
+                    Extrapolated::Above => "TIM0437",
+                });
+                Some(s.as_ceff())
+            }
             Err(f) => {
                 fallback = Some(match f {
                     WaveFail::NoWave => "TIM0430",
@@ -372,11 +383,13 @@ fn ours(
                             WaveError::Slew { .. } => "slew above axis",
                             WaveError::Load { value, lo, .. } if value < lo => "load below axis",
                             WaveError::Load { .. } => "load above axis",
+                            WaveError::Extrapolated { .. } => "continuation is no waveform",
                             WaveError::Level { .. } | WaveError::Fraction { .. } => "level",
                         });
                         "TIM0431"
                     }
                     WaveFail::NoConverge { .. } => "TIM0432",
+                    WaveFail::Extrapolation(_) => "TIM0438",
                     WaveFail::Thresholds => "TIM0434",
                 });
                 None
@@ -436,6 +449,7 @@ fn ours(
         rd,
         fallback,
         reason,
+        extrapolated,
     })
 }
 
@@ -1606,6 +1620,8 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
     let mut old: Vec<Row> = Vec::new();
     let mut new: Vec<Row> = Vec::new();
     let mut dropped: Vec<String> = Vec::new();
+    let mut stage_extrapolated: Vec<Option<&'static str>> = Vec::new();
+    let mut extrapolations: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut fallback_reasons: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut stage_fallbacks: Vec<Option<(&'static str, Option<&'static str>)>> = Vec::new();
     let mut fallbacks: BTreeMap<&'static str, usize> = BTreeMap::new();
@@ -1630,6 +1646,10 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
             &patched
         };
         let o = ours(&ctx, used, stage, load, ac.arc)?;
+        if let Some(code) = o.extrapolated {
+            *extrapolations.entry(code).or_default() += 1;
+            *fallback_by_class.entry((r.stratum.case, code)).or_default() += 1;
+        }
         if let Some(code) = o.fallback {
             *fallbacks.entry(code).or_default() += 1;
             if let Some(why) = o.reason {
@@ -1656,6 +1676,7 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
         old.push((*r).clone());
         new.push(n);
         stage_fallbacks.push(o.fallback.map(|c| (c, o.reason)));
+        stage_extrapolated.push(o.extrapolated);
     }
     let mut s = String::new();
     let _ = writeln!(
@@ -1712,6 +1733,13 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
         for (code, n) in &fallbacks {
             let _ = writeln!(s, "  {code}: {n} of {} stages", new.len());
         }
+        for (code, n) in &extrapolations {
+            let _ = writeln!(
+                s,
+                "  {code}: {n} of {} stages (continued, not a fallback)",
+                new.len()
+            );
+        }
         for (why, n) in &fallback_reasons {
             let _ = writeln!(s, "    TIM0431, {why}: {n}");
         }
@@ -1745,11 +1773,12 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
         // The rows of the waveform model with the fallback of each, for the stages one by one.
         let rows: Vec<serde_json::Value> = new
             .iter()
-            .zip(&stage_fallbacks)
-            .map(|(r, f)| {
+            .zip(stage_fallbacks.iter().zip(&stage_extrapolated))
+            .map(|(r, (f, x))| {
                 serde_json::json!({
                     "name": r.name,
                     "fallback": f,
+                    "extrapolated": x,
                     "spice_driver_slew": r.spice_driver_slew,
                     "ours_driver_slew": r.ours_driver_slew,
                     "spice_driver_delay": r.spice_driver_delay,
