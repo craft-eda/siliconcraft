@@ -603,6 +603,15 @@ year = 2021
 doi = "10.1109/TVLSI.2021.3061484"
 summary = "Computes the delay and output slew of a driver, pi-model and receiver stage from the library current source model (CCS or ECSM), with an effective capacitance for each region of the output voltage, iterated until the slew converges (2.3 iterations on average; 1.3 % delay and 2.5 % slew RMSPE against SPICE on ASAP7 cells). For CCS the current vectors are integrated to voltage with the trapezoidal rule, and the time instants at the chosen voltages are stored and interpolated instead of the whole waveforms. `ccs.rs` of the library build takes that integration; the stage solve will take the region-wise effective capacitance. The two-capacitance receiver model of the Miller effect and the extension to distributed RC loads are left out."
 
+[korshak01]
+authors = ["A. Korshak", "J.-C. Lee"]
+title = "An effective current source cell model for VDSM delay calculation"
+venue = "ISQED"
+pages = "296-300"
+year = 2001
+doi = "10.1109/ISQED.2001.915246"
+summary = "Models a driver as an effective current source (a DC current in parallel with a resistance, an output capacitance and a time offset) fitted per operating point from the load slopes of the delay and the slew; the time to reach a fixed voltage is then affine in the load (eq. 1, p. 297). The waveform model continues the load axis of the library waveform linearly on that ground."
+
 [few55]
 authors = ["L. Few"]
 title = "The shortest path and the shortest road through n points"

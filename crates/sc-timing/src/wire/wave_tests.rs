@@ -13,6 +13,7 @@ use sc_db::library::{DriverWaves, Nldm, Sense, TableVar, WaveSource};
 use super::*;
 use crate::delay::PinThr;
 use crate::delay::testlib::*;
+use crate::delay::wave::Extrapolated;
 use crate::wire::{Fallback, FallbackLog};
 
 const SLEW: [f64; 3] = [10.0, 40.0, 100.0];
@@ -425,27 +426,28 @@ fn the_failures_are_told_apart() {
             hi: 100.0
         })
     );
-    // A total load off the axis (the table goes to 80 fF).
-    assert_eq!(
-        solve(
-            &p,
-            a,
-            &thr,
-            Rf::Rise,
-            40.0,
-            Pi {
-                c1: 100.0,
-                r: 1.0,
-                c2: 2.0
-            }
-        )
-        .unwrap_err(),
-        WaveFail::Range(WaveError::Load {
-            value: 102.0,
-            lo: 0.1,
-            hi: 80.0
-        })
+    // A total load beyond the axis (the record goes to 80 fF) is read by the continuation of
+    // the last cell and said so.
+    let far = Pi {
+        c1: 100.0,
+        r: 0.0,
+        c2: 2.0,
+    };
+    let o = solve(&p, a, &thr, Rf::Rise, 40.0, far).unwrap();
+    assert_eq!(o.extrapolated(), Some(Extrapolated::Above));
+    assert!(
+        solve(&p, a, &thr, Rf::Rise, 40.0, Pi::lumped(8.0))
+            .unwrap()
+            .extrapolated()
+            .is_none()
     );
+    let o = solve(&p, a, &thr, Rf::Rise, 40.0, Pi::lumped(0.05)).unwrap();
+    assert_eq!(o.extrapolated(), Some(Extrapolated::Below));
+    // A continuation that is no waveform is told apart from an axis: a negative load.
+    assert!(matches!(
+        solve(&p, a, &thr, Rf::Rise, 40.0, Pi::lumped(-30.0)).unwrap_err(),
+        WaveFail::Extrapolation(WaveError::Extrapolated { .. })
+    ));
     // One step of a shielded pi has not settled.
     let hard = Pi {
         c1: 15.0,
@@ -531,7 +533,11 @@ fn the_cell_reads_what_the_level_lookups_read() {
         p.wave_level(&w, 0.99),
         Err(WaveError::Fraction { .. })
     ));
-    assert!(p.wave_cell(&w, 25.0, 81.0).is_err());
+    assert_eq!(
+        p.wave_cell(&w, 25.0, 81.0).unwrap().extrapolated(),
+        Some(Extrapolated::Above)
+    );
+    assert!(p.wave_cell(&w, 5.0, 8.0).is_err());
 }
 
 /// Thresholds that are not in order, or a derate that is not positive, are their own failure
@@ -667,4 +673,63 @@ fn the_tail_terms_are_the_tail_and_the_shape_has_the_vertices_of_the_solve() {
         // No hold resistance, no shape.
         assert_eq!(Shape::of(&o, f64::NAN), None);
     }
+}
+
+/// The tables of the arc at `c` fF for the input slew `s`, as the solve anchors to them.
+fn table_at(s: f64, c: f64) -> crate::delay::ArcOut {
+    let (p, id) = setup();
+    let a = &p.arcs_of(id)[0];
+    crate::delay::calc(crate::delay::DelayMode::Correlate)
+        .arc(&p, a, s, c, Rf::Rise)
+        .unwrap()
+}
+
+/// A capacitor, however it is written, has the slew of the tables bit for bit: the waveform adds
+/// only the effect of the wire.
+#[test]
+fn a_capacitor_has_the_table_slew_bit_for_bit() {
+    for pi in [
+        Pi {
+            c1: 5.0,
+            r: 0.0,
+            c2: 3.0,
+        },
+        Pi {
+            c1: 0.0,
+            r: 2.0,
+            c2: 8.0,
+        },
+        Pi::lumped(8.0),
+    ] {
+        let o = solve_ecs(25.0, pi, WAVE_STEPS).unwrap();
+        let tab = table_at(25.0, 8.0);
+        assert_eq!(o.anchored_slew().to_bits(), tab.slew.to_bits(), "{pi:?}");
+        assert_eq!(o.as_ceff().drv_slew.to_bits(), tab.slew.to_bits(), "{pi:?}");
+        // The waveform and the table differ, so the test tells the anchor from the waveform.
+        assert!((o.slew - tab.slew).abs() > 1e-3, "{} {}", o.slew, tab.slew);
+    }
+}
+
+/// On a shielded pi the slew is the table slew at the total load times the ratio of the waveform
+/// slews on the pi and on the capacitor of the total load; the delay is not anchored.
+#[test]
+fn a_shielded_pi_scales_the_table_slew_by_the_wire_effect() {
+    let pi = Pi {
+        c1: 6.0,
+        r: 3.0,
+        c2: 2.0,
+    };
+    let o = solve_ecs(40.0, pi, WAVE_STEPS).unwrap();
+    let cap = solve_ecs(40.0, Pi::lumped(8.0), WAVE_STEPS).unwrap();
+    assert_eq!(o.slew_cap.to_bits(), cap.slew.to_bits());
+    let tab = table_at(40.0, 8.0);
+    assert_eq!(o.slew_table.to_bits(), tab.slew.to_bits());
+    assert_eq!(
+        o.anchored_slew().to_bits(),
+        (tab.slew * (o.slew / cap.slew)).to_bits()
+    );
+    assert!(o.slew < cap.slew, "shielding shortens the slew");
+    assert!(o.anchored_slew() < tab.slew);
+    // The delay is the waveform's own.
+    assert_eq!(o.as_ceff().drv_delay.to_bits(), o.delay.to_bits());
 }

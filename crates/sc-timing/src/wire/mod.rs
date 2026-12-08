@@ -27,8 +27,9 @@ use sc_core::geom::Point;
 
 use crate::codes::{
     CEFF_FALLBACK, CEFF_NO_CONVERGE, CEFF_NO_TABLE, DRIVE_RES, DRIVER_WAVE, PI_FALLBACK,
-    PIN_UNPLACED, SINK_FALLBACK, STORED_RC_UNUSABLE, WAVE_NO_CONVERGE, WAVE_NO_WAVE,
-    WAVE_OUT_OF_RANGE, WAVE_SHAPE, WAVE_THRESHOLDS, WIRE_BOUND, WIRE_NOT_PLACED,
+    PIN_UNPLACED, SINK_FALLBACK, STORED_RC_UNUSABLE, WAVE_ABOVE, WAVE_BELOW, WAVE_EXTRAPOLATION,
+    WAVE_NO_CONVERGE, WAVE_NO_WAVE, WAVE_OUT_OF_RANGE, WAVE_SHAPE, WAVE_THRESHOLDS, WIRE_BOUND,
+    WIRE_NOT_PLACED,
 };
 
 /// Why a simpler model stood in for the one that was asked for. Each reason has its own note
@@ -64,8 +65,8 @@ pub enum Fallback {
     /// The arc of the driver has no waveform for the edge: the effective capacitance model of
     /// DMP96 times it (`TIM0430`).
     WaveNoWave = 9,
-    /// The input slew or a capacitance of the waveform solve lies outside the axes of the
-    /// waveform: the effective capacitance model times the driver (`TIM0431`).
+    /// The input slew of the waveform solve lies outside its axis, or a threshold outside the
+    /// levels: the effective capacitance model times the driver (`TIM0431`).
     WaveRange = 10,
     /// The waveform solve did not converge: the effective capacitance model times the driver
     /// (`TIM0432`).
@@ -76,10 +77,19 @@ pub enum Fallback {
     /// No arc of the driver gave a driving-point waveform for the sinks: they see the ramp
     /// behind the driver resistance (`TIM0435`).
     WaveShape = 13,
+    /// A lookup of the waveform solve continued the load axis below its first point; the result
+    /// is used (`TIM0436`).
+    WaveBelow = 14,
+    /// A lookup of the waveform solve continued the load axis above its last point; the result
+    /// is used (`TIM0437`).
+    WaveAbove = 15,
+    /// The continuation of the load axis is no waveform (times not positive and increasing with
+    /// the level): the effective capacitance model times the driver (`TIM0438`).
+    WaveExtrapolation = 16,
 }
 
 impl Fallback {
-    const ALL: [Fallback; 14] = [
+    const ALL: [Fallback; 17] = [
         Fallback::Pi,
         Fallback::Ceff,
         Fallback::Sink,
@@ -94,6 +104,9 @@ impl Fallback {
         Fallback::WaveNoConverge,
         Fallback::WaveThresholds,
         Fallback::WaveShape,
+        Fallback::WaveBelow,
+        Fallback::WaveAbove,
+        Fallback::WaveExtrapolation,
     ];
 
     fn idx(self) -> usize {
@@ -117,8 +130,8 @@ impl Fallback {
 /// Record in net order so the first nets named are the same on every run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FallbackLog {
-    counts: [u64; 14],
-    first: [Vec<String>; 14],
+    counts: [u64; 17],
+    first: [Vec<String>; 17],
 }
 
 /// How many net names a note carries.
@@ -151,7 +164,8 @@ impl FallbackLog {
 
     /// One note per reason that occurred, in the order pi, Ceff, sink, Ceff not converged, Ceff
     /// no table, strip bound, driving-point waveform, driver resistance, stored network, no
-    /// driver waveform, waveform out of range, waveform solve not converged, thresholds, sink waveform.
+    /// driver waveform, waveform out of range, waveform solve not converged, thresholds, sink waveform,
+    /// load below the axis, load above the axis, continuation that is no waveform.
     #[must_use]
     pub fn notes(&self) -> Vec<Diagnostic> {
         Fallback::ALL
@@ -210,6 +224,18 @@ impl FallbackLog {
                     Fallback::WaveShape => (
                         WAVE_SHAPE,
                         "nets have a driver with no usable driving-point waveform and their sinks see the ramp behind the driver resistance",
+                    ),
+                    Fallback::WaveBelow => (
+                        WAVE_BELOW,
+                        "nets have a driver waveform read below the first load point of the library and continued linearly",
+                    ),
+                    Fallback::WaveAbove => (
+                        WAVE_ABOVE,
+                        "nets have a driver waveform read above the last load point of the library and continued linearly",
+                    ),
+                    Fallback::WaveExtrapolation => (
+                        WAVE_EXTRAPOLATION,
+                        "nets have a driver waveform whose continuation beyond the load points of the library is no waveform and were timed with the effective capacitance model",
                     ),
                     Fallback::Sink => (
                         SINK_FALLBACK,

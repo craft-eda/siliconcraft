@@ -43,6 +43,7 @@ use super::wire::NetWire;
 use super::{Arr, Env, LevelOut, NAN_ARR, NAN_DELAY, NetHop, VOut, merge_into, out_edges};
 use crate::checks::first_edge;
 use crate::codes::INVARIANT;
+use crate::delay::wave::Extrapolated;
 use crate::delay::{ArcOut, ArcRec, PinThr};
 use crate::graph::{ArcKind, NONE, Values};
 use crate::types::{ArcId, El, Rf, TagId, VertexId};
@@ -231,6 +232,11 @@ pub(crate) fn cell_hop_with(
         ) {
             Ok(s) => {
                 let o = s.as_ceff();
+                // A continuation of the load axis is used and counted.
+                let used = s.extrapolated().map(|side| match side {
+                    Extrapolated::Below => (Fallback::WaveBelow, None),
+                    Extrapolated::Above => (Fallback::WaveAbove, None),
+                });
                 return (
                     Some(ArcOut {
                         delay: o.drv_delay,
@@ -238,7 +244,7 @@ pub(crate) fn cell_hop_with(
                         clamped: false,
                         gain_clamped: false,
                     }),
-                    [None; 3],
+                    [None, None, used],
                 );
             }
             Err(f) => {
@@ -246,6 +252,7 @@ pub(crate) fn cell_hop_with(
                     WaveFail::NoWave => (Fallback::WaveNoWave, None),
                     WaveFail::Thresholds => (Fallback::WaveThresholds, None),
                     WaveFail::Range(_) => (Fallback::WaveRange, None),
+                    WaveFail::Extrapolation(_) => (Fallback::WaveExtrapolation, None),
                     WaveFail::NoConverge { residual } => (Fallback::WaveNoConverge, Some(residual)),
                 });
             }

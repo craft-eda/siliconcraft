@@ -116,7 +116,7 @@ fn solve_once(
 ) -> Option<(f64, Shape)> {
     let solved = solve(lib, rec, thr, rf, in_slew, pi).ok()?;
     let hold = hold_resistance(lib, rec, rf, in_slew, &solved)?;
-    Some((solved.slew, Shape::of(&solved, hold)?))
+    Some((solved.anchored_slew(), Shape::of(&solved, hold)?))
 }
 
 #[cfg(test)]

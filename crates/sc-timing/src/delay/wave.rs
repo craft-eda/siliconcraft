@@ -5,8 +5,12 @@
 //! fraction of the swing, and the current into the load at that time, per input slew and load.
 //!
 //! The lookup is bilinear in (slew, load) on the value at one fixed level. The time of a level
-//! is near affine in the load, so the bilinear form is the right one. It never extrapolates: a
-//! slew or load outside its axis is an error and the caller takes its fallback.
+//! is near affine in the load (Korshak and Lee, ISQED 2001, eq. 1, p. 297: the time to reach a
+//! fixed voltage is affine in the load of an effective current source), so the bilinear form is
+//! the right one, and outside the load axis the two end points of the last cell continue it
+//! linearly ([`Extrapolated`]); the caller counts every extrapolated use. A slew outside its axis
+//! is an error, and so is a load whose extrapolated times are not positive and increasing with
+//! the level ([`WaveError::Extrapolated`]); the caller takes its fallback.
 //!
 //! Memory: the packed size of a record is `DriverWaves::elements() * 8` bytes, that is
 //! `(S + L + K + S + 2 * S * L * K) * 8` for S slews, L loads and K levels. Equal records of one
@@ -47,7 +51,17 @@ pub struct WaveRef {
     pub source: WaveSource,
 }
 
-/// Why a lookup gave no value. The lookup never extrapolates.
+/// Which side of the load axis a lookup was extrapolated on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extrapolated {
+    /// The load is below the first point of the axis.
+    Below,
+    /// The load is above the last point of the axis.
+    Above,
+}
+
+/// Why a lookup gave no value. The lookup extrapolates in the load only, and only while the
+/// result is a waveform.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WaveError {
     /// The input slew is outside the slew axis `[lo, hi]` (or not a number).
@@ -59,8 +73,20 @@ pub enum WaveError {
         /// The last axis point.
         hi: f64,
     },
-    /// The load is outside the load axis `[lo, hi]` (or not a number).
+    /// The load is not a number, or outside a load axis of one point (no cell to extrapolate
+    /// from); `[lo, hi]` is the axis.
     Load {
+        /// The load asked for, fF.
+        value: f64,
+        /// The first axis point.
+        lo: f64,
+        /// The last axis point.
+        hi: f64,
+    },
+    /// The load is outside the load axis `[lo, hi]` and the linear continuation of the last cell
+    /// gives times at the levels that are not positive and strictly increasing with the level,
+    /// so it is no waveform.
+    Extrapolated {
         /// The load asked for, fF.
         value: f64,
         /// The first axis point.
@@ -99,7 +125,13 @@ impl fmt::Display for WaveError {
             Self::Load { value, lo, hi } => {
                 write!(
                     f,
-                    "load {value} fF is outside the waveform axis [{lo}, {hi}]"
+                    "load {value} fF has no waveform axis cell [{lo}, {hi}] to read it from"
+                )
+            }
+            Self::Extrapolated { value, lo, hi } => {
+                write!(
+                    f,
+                    "load {value} fF, extrapolated from the waveform axis [{lo}, {hi}], gives times that are not positive and increasing"
                 )
             }
             Self::Level { index, count } => {
@@ -141,6 +173,26 @@ fn locate(axis: &[f64], x: f64) -> Option<(usize, f64)> {
     Some((i, (x - a) / (b - a)))
 }
 
+/// [`locate`] for the load axis: a load outside the axis is read from the first or the last cell
+/// of an axis of at least two points, at a fraction below 0 or above 1 (the linear continuation of
+/// that cell). The side is the third value.
+fn locate_load(axis: &[f64], x: f64) -> Option<(usize, f64, Option<Extrapolated>)> {
+    if let Some((i, t)) = locate(axis, x) {
+        return Some((i, t, None));
+    }
+    if x.is_nan() || axis.len() < 2 {
+        return None;
+    }
+    let n = axis.len();
+    let (i, side) = if x < axis[0] {
+        (0, Extrapolated::Below)
+    } else {
+        (n - 2, Extrapolated::Above)
+    };
+    let (a, b) = (axis[i], axis[i + 1]);
+    Some((i, (x - a) / (b - a), Some(side)))
+}
+
 /// `a (1 - t) + b t`: `a` exactly at `t = 0` and `b` exactly at `t = 1`.
 fn mix(a: f64, b: f64, t: f64) -> f64 {
     a * (1.0 - t) + b * t
@@ -167,9 +219,17 @@ pub struct WaveCell<'a> {
     rows: [usize; 4],
     st: f64,
     lt: f64,
+    extrapolated: Option<Extrapolated>,
 }
 
 impl WaveCell<'_> {
+    /// Whether the load of the query is outside the load axis and the cell continues its last
+    /// cell, and on which side.
+    #[must_use]
+    pub fn extrapolated(&self) -> Option<Extrapolated> {
+        self.extrapolated
+    }
+
     fn at(&self, base: u32, k: usize) -> Result<f64, WaveError> {
         let count = self.w.levels.len();
         if k >= count {
@@ -252,8 +312,10 @@ impl PackedLib {
     /// [`WaveCell::time`] and [`WaveCell::current`] with no further search.
     ///
     /// # Errors
-    /// [`WaveError::Slew`] or [`WaveError::Load`] when the slew or the load is outside its axis.
-    /// No value is extrapolated.
+    /// [`WaveError::Slew`] when the slew is outside its axis (never extrapolated);
+    /// [`WaveError::Load`] for a load that is not a number or a load axis of one point;
+    /// [`WaveError::Extrapolated`] when the load is outside its axis and the continuation of the
+    /// last cell gives times that are not positive and increasing with the level.
     pub fn wave_cell<'a>(
         &'a self,
         w: &'a WaveRef,
@@ -270,7 +332,7 @@ impl PackedLib {
                 hi,
             }
         })?;
-        let (li, lt) = locate(loads, load).ok_or_else(|| {
+        let (li, lt, extrapolated) = locate_load(loads, load).ok_or_else(|| {
             let (lo, hi) = edge(loads);
             WaveError::Load {
                 value: load,
@@ -283,13 +345,30 @@ impl PackedLib {
         // axis; its weight is 0, so any in-range index does.
         let (s1, l1) = ((si + 1).min(slews.len() - 1), (li + 1).min(loads.len() - 1));
         let row = |s: usize, l: usize| (s * loads.len() + l) * count;
-        Ok(WaveCell {
+        let cell = WaveCell {
             lib: self,
             w,
             rows: [row(si, li), row(si, l1), row(s1, li), row(s1, l1)],
             st,
             lt,
-        })
+            extrapolated,
+        };
+        if extrapolated.is_some() {
+            let mut last = 0.0;
+            for k in 0..count {
+                let t = cell.time(k)?;
+                if !(t.is_finite() && t > last) {
+                    let (lo, hi) = edge(loads);
+                    return Err(WaveError::Extrapolated {
+                        value: load,
+                        lo,
+                        hi,
+                    });
+                }
+                last = t;
+            }
+        }
+        Ok(cell)
     }
 
     /// Where a fraction `v` of the swing lies on the levels of a waveform, for
@@ -313,8 +392,8 @@ impl PackedLib {
     /// waveform), for an input slew in ps and a load in fF: bilinear in (slew, load).
     ///
     /// # Errors
-    /// [`WaveError`] when the slew or the load is outside its axis, or `k` is not a level. No
-    /// value is extrapolated.
+    /// [`WaveError`] when the slew is outside its axis, the load is outside its axis with no
+    /// waveform to continue ([`PackedLib::wave_cell`]), or `k` is not a level.
     pub fn time_at(&self, w: &WaveRef, slew: f64, load: f64, k: usize) -> Result<f64, WaveError> {
         self.wave_cell(w, slew, load)?.time(k)
     }
@@ -487,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn outside_an_axis_is_an_error_and_never_a_value() {
+    fn a_slew_outside_its_axis_is_an_error_and_never_a_value() {
         let p = packed(ecs());
         let r = rise_of(&p);
         let e = p.time_at(&r, 9.999, 3.0, 0).unwrap_err();
@@ -511,27 +590,6 @@ mod tests {
                 hi: 100.0
             }
         );
-        let e = p.current_at(&r, 50.0, 0.5, 0).unwrap_err();
-        assert_eq!(
-            e,
-            WaveError::Load {
-                value: 0.5,
-                lo: 1.0,
-                hi: 12.0
-            }
-        );
-        assert!(
-            e.to_string()
-                .contains("load 0.5 fF is outside the waveform axis [1, 12]")
-        );
-        assert_eq!(
-            p.time_at(&r, 50.0, 12.5, 0).unwrap_err(),
-            WaveError::Load {
-                value: 12.5,
-                lo: 1.0,
-                hi: 12.0
-            }
-        );
         assert!(matches!(
             p.time_at(&r, f64::NAN, 3.0, 0),
             Err(WaveError::Slew { .. })
@@ -548,6 +606,102 @@ mod tests {
             p.time_at(&r, 50.0, 3.0, 3).unwrap_err(),
             WaveError::Level { index: 3, count: 3 }
         );
+    }
+
+    /// The time of the effective current source is affine in the load, so the continuation of
+    /// the end cells gives it exactly outside the axis, on both sides, at every slew and level.
+    #[test]
+    fn a_load_outside_its_axis_continues_the_end_cell_exactly() {
+        let p = packed(ecs());
+        let r = rise_of(&p);
+        for s in [10.0, 33.0, 100.0] {
+            for c in [0.0, 0.25, 0.9, 12.5, 20.0, 100.0] {
+                for (k, v) in LEVELS.iter().enumerate() {
+                    let got = p.time_at(&r, s, c, k).unwrap();
+                    let want = ecs_time(s, c, *v);
+                    assert!(
+                        (got - want).abs() < 1e-9,
+                        "t({s},{c},{v}): {got} against {want}"
+                    );
+                }
+            }
+        }
+        // The current continues the last cell: its slope is that of the cell, not a clamp.
+        let (a, b) = (
+            p.current_at(&r, 40.0, 5.0, 1).unwrap(),
+            p.current_at(&r, 40.0, 12.0, 1).unwrap(),
+        );
+        let got = p.current_at(&r, 40.0, 19.0, 1).unwrap();
+        assert!((got - (b + (b - a))).abs() < 1e-12, "{got}");
+    }
+
+    #[test]
+    fn the_cell_says_which_side_of_the_load_axis_it_continues() {
+        let p = packed(ecs());
+        let r = rise_of(&p);
+        let side = |c: f64| p.wave_cell(&r, 40.0, c).unwrap().extrapolated();
+        assert_eq!(side(0.99), Some(Extrapolated::Below));
+        assert_eq!(side(12.01), Some(Extrapolated::Above));
+        // The end points of the axis are read, not continued.
+        assert_eq!(side(1.0), None);
+        assert_eq!(side(12.0), None);
+        assert_eq!(side(5.0), None);
+    }
+
+    /// A load whose continuation is no waveform is an error of its own, not a value: a time that
+    /// is negative, and times that cross between levels.
+    #[test]
+    fn a_continuation_that_is_no_waveform_is_an_error() {
+        let p = packed(ecs());
+        let r = rise_of(&p);
+        let e = p.time_at(&r, 40.0, -50.0, 0).unwrap_err();
+        assert_eq!(
+            e,
+            WaveError::Extrapolated {
+                value: -50.0,
+                lo: 1.0,
+                hi: 12.0
+            }
+        );
+        assert!(e.to_string().contains(
+            "load -50 fF, extrapolated from the waveform axis [1, 12], gives times that are not positive and increasing"
+        ));
+        // Three levels with slopes 3, 2 and 1 in the load: in order on the axis, crossed beyond it.
+        let loads = [1.0, 2.0, 3.0];
+        let mut w = ecs();
+        w.load = loads.to_vec();
+        w.time.clear();
+        w.current.clear();
+        for _ in SLEW {
+            for c in loads {
+                for (base, slope) in [(0.0, 3.0), (4.0, 2.0), (8.0, 1.0)] {
+                    w.time.push(base + slope * c);
+                    w.current.push(1.0);
+                }
+            }
+        }
+        let t = table(
+            TableVar::InputSlewPs,
+            &[10.0, 100.0],
+            TableVar::LoadFf,
+            &[1.0, 3.0],
+            &[1.0, 2.0, 3.0, 4.0],
+        );
+        let mut n = nldm(t.clone(), t);
+        n.rise_wave = Some(w);
+        let lib = one(vec![master(
+            "INV",
+            a_y(1.0),
+            vec![arc(Sense::Negative, None, n, None)],
+        )]);
+        let p = PackedLib::build(&lib).unwrap().0;
+        let r = rise_of(&p);
+        assert!(p.time_at(&r, 40.0, 3.0, 0).is_ok());
+        assert!(p.time_at(&r, 40.0, 3.9, 0).is_ok());
+        assert!(matches!(
+            p.time_at(&r, 40.0, 5.0, 0),
+            Err(WaveError::Extrapolated { .. })
+        ));
     }
 
     #[test]

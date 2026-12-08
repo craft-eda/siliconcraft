@@ -137,14 +137,12 @@ fn wave_measure_asap7_ccs() {
                             o[0] += 1;
                             let v = diff.entry(kind).or_default();
                             v[0].push(100.0 * (r.delay / d.drv_delay - 1.0));
-                            v[1].push(100.0 * (r.slew / d.drv_slew - 1.0));
+                            v[1].push(100.0 * (r.anchored_slew() / d.drv_slew - 1.0));
                             v[2].push(100.0 * (upper_read(&r, thr.derate) / d.drv_slew - 1.0));
                             v[3].push(r.c_eff / d.c_eff - 1.0);
                         }
-                        Err(WaveFail::NoWave | WaveFail::Thresholds | WaveFail::Range(_)) => {
-                            o[1] += 1;
-                        }
                         Err(WaveFail::NoConverge { .. }) => o[3] += 1,
+                        Err(_) => o[1] += 1,
                     }
                 }
             }

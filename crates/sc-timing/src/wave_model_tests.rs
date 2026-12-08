@@ -13,7 +13,7 @@ use sc_db::library::{DriverWaves, WaveSource};
 use sc_db::{LibSet, PortDir, Snapshot};
 
 use crate::knobs::TimingKnobs;
-use crate::timer::tests::{HEAD, SC, at, close2, design_db_in, knobs, libs_edit, timer_with};
+use crate::timer::tests::{HEAD, SC, at, design_db_in, knobs, libs_edit, timer_with};
 use crate::types::El;
 
 fn wave_libs(load_lo: f64) -> LibSet {
@@ -89,7 +89,16 @@ fn the_waveform_model_reads_the_waveform_and_counts_the_arcs_without_one() {
     // The inverter drives the 1.5 fF of a flop input.
     let v = at(&mut t, "u_inv1/Y");
     let s = t.slew(v, SC).unwrap()[El::Late.idx()];
-    close2(s, [4.0 * 1.5 * 0.6; 2]);
+    // A capacitor takes the slew of the tables, anchored; the delay is the waveform's own
+    // (7 + 0.1 s + 4 c v at the output threshold less the reference time).
+    let (mut c, _) = timer_with(&snap, HEAD, &model("ceff")).unwrap();
+    let vc = at(&mut c, "u_inv1/Y");
+    let table = c.slew(vc, SC).unwrap()[El::Late.idx()];
+    assert_eq!(
+        [s[0].to_bits(), s[1].to_bits()],
+        [table[0].to_bits(), table[1].to_bits()]
+    );
+    assert!(s[0] != 4.0 * 1.5 * 0.6, "{s:?}");
     let notes = t.notes().unwrap().to_vec();
     let no_wave: Vec<_> = notes
         .iter()
@@ -104,10 +113,7 @@ fn the_waveform_model_reads_the_waveform_and_counts_the_arcs_without_one() {
     assert!(notes.iter().all(|d| d.code().as_str() != "TIM0431"));
     assert!(diags.iter().all(|d| d.severity() != Severity::Error));
     // The same design with `ceff` has the table slew at the inverter and none of the notes.
-    let (mut c, diags) = timer_with(&snap, HEAD, &model("ceff")).unwrap();
-    let v = at(&mut c, "u_inv1/Y");
-    let s = c.slew(v, SC).unwrap()[El::Late.idx()];
-    assert!(s[0] != 4.0 * 1.5 * 0.6, "{s:?}");
+    let (_, diags) = timer_with(&snap, HEAD, &model("ceff")).unwrap();
     assert!(
         c.notes()
             .unwrap()
@@ -117,27 +123,40 @@ fn the_waveform_model_reads_the_waveform_and_counts_the_arcs_without_one() {
     );
 }
 
-/// A load below the first point of the load axis is not extrapolated: the driver is timed with
-/// `ceff` and counted (`TIM0431`).
+/// A load below the first point of the load axis is read by the linear continuation of the first
+/// cell and counted (`TIM0436`); the waveform of the hand library is affine in the load, so the
+/// delay is the exact one, and the slew is the table's.
 #[test]
-fn a_load_off_the_waveform_axis_is_counted_and_timed_with_ceff() {
+fn a_load_below_the_waveform_axis_is_continued_and_counted() {
     let snap = wave_loop(2.0);
     let (mut t, _) = timer_with(&snap, HEAD, &model("waveform")).unwrap();
     let notes = t.notes().unwrap().to_vec();
     let off: Vec<_> = notes
         .iter()
-        .filter(|d| d.code().as_str() == "TIM0431")
+        .filter(|d| d.code().as_str() == "TIM0436")
         .collect();
     assert_eq!(off.len(), 1, "{notes:?}");
     assert_eq!(
         off[0].message,
-        "2 nets have an input slew or an effective capacitance outside the axes of the driver \
-         waveform and were timed with the effective capacitance model; first: n_c, n_b"
+        "2 nets have a driver waveform read below the first load point of the library and \
+         continued linearly; first: n_c, n_b"
     );
-    // The fallback is the table: the slew is that of `ceff` at the load of the flop input.
+    assert!(
+        notes
+            .iter()
+            .all(|d| !["TIM0431", "TIM0437", "TIM0438"].contains(&d.code().as_str())),
+        "{notes:?}"
+    );
+    // A capacitor takes the slew of the tables whatever the continuation of the waveform.
     let v = at(&mut t, "u_inv1/Y");
     let s = t.slew(v, SC).unwrap()[El::Late.idx()];
-    assert!(s[0] != 4.0 * 1.5 * 0.6, "{s:?}");
+    let (mut c, _) = timer_with(&snap, HEAD, &model("ceff")).unwrap();
+    let vc = at(&mut c, "u_inv1/Y");
+    let table = c.slew(vc, SC).unwrap()[El::Late.idx()];
+    assert_eq!(
+        [s[0].to_bits(), s[1].to_bits()],
+        [table[0].to_bits(), table[1].to_bits()]
+    );
 }
 
 /// The source notes of the arcs with no CCS waveform are given by the build when the waveform

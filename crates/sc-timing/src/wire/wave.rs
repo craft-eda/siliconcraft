@@ -57,8 +57,15 @@
 //! - The receiver is the pin capacitance of the net load, as for the other models; the paper's
 //!   per-piece receiver capacitance (eq. 7) is not used.
 //!
-//! The lookups never extrapolate; a slew or capacitance outside the axes of the record is a
-//! failure the caller turns into its fallback.
+//! The lookups continue the last cell of the load axis linearly outside it (the time at a fixed
+//! voltage is affine in the load, Korshak and Lee, ISQED 2001, eq. 1, p. 297), and
+//! [`Solved::extrapolated`] says on which side, for the caller's note. A slew outside its axis, or
+//! a load whose continuation is no waveform, is a failure the caller turns into its fallback.
+//! - Slew anchor: the slew of the result is the table slew at the total load times the ratio of
+//!   the waveform slew on the pi to the waveform slew on a capacitor of the total load, as the
+//!   effective capacitance model scales its table slew ([`Solved::anchored_slew`]), so a
+//!   capacitor gives the table slew bit for bit and the waveform adds the effect of the wire. The
+//!   delay is the waveform's own.
 //!
 //! Cost: a solve is `WAVE_STEPS * pieces` cell lookups (two binary searches, then reads of the
 //! levels without a search) and one exponential per trial. It allocates nothing and
@@ -72,7 +79,7 @@
 
 use super::ceff::{Case, CeffOut, exp_neg, progress};
 use super::pi::Pi;
-use crate::delay::wave::{LevelPos, WaveCell, WaveError, WaveRef};
+use crate::delay::wave::{Extrapolated, LevelPos, WaveCell, WaveError, WaveRef};
 use crate::delay::{ArcRec, PackedLib, PinThr};
 use crate::types::Rf;
 
@@ -107,9 +114,12 @@ pub enum WaveFail {
     /// The thresholds of the output pin are not usable for a waveform: not `0 < lo < th < hi <
     /// 1` as fractions of the swing, or a derate that is not positive.
     Thresholds,
-    /// The input slew, or the capacitance of a piece, or a threshold, lies outside the axes of
-    /// the waveform: no value is extrapolated.
+    /// The input slew lies outside its axis, or a threshold outside the levels of the record, or
+    /// the load has no axis cell to read it from: the slew and the levels are never extrapolated.
     Range(WaveError),
+    /// The load of a piece lies outside the load axis and the linear continuation of the last
+    /// cell is no waveform (times not positive and increasing with the level).
+    Extrapolation(WaveError),
     /// The iteration ended with a residual above [`WAVE_TOLERANCE`], or a capacitance or a time
     /// of it was not finite or not positive. The residual is NaN in the second case.
     NoConverge {
@@ -150,6 +160,15 @@ pub struct Solved {
     pub residual: f64,
     /// The load.
     pub pi: Pi,
+    /// The slew of the waveform on a capacitor of the total load, ps: the span between the slew
+    /// thresholds at one lookup, the denominator of the slew anchor.
+    pub slew_cap: f64,
+    /// The slew of the tables of the arc at the total load, ps: the anchor of the slew.
+    pub slew_table: f64,
+    /// Whether a lookup of the solve continued the load axis below its first point.
+    pub below: bool,
+    /// Whether a lookup of the solve continued the load axis above its last point.
+    pub above: bool,
 }
 
 /// The result of one solve over given thresholds, before the thresholds are named.
@@ -165,6 +184,10 @@ struct Raw {
     steps: u32,
     residual: f64,
     capacitive: bool,
+    /// The span between the first and the last threshold on a capacitor of the total load.
+    cap_span: f64,
+    below: bool,
+    above: bool,
 }
 
 impl Raw {
@@ -248,7 +271,16 @@ fn solve_raw(
 ) -> Result<Raw, WaveFail> {
     let n = v.len();
     debug_assert!((1..=MAX_THRESHOLDS).contains(&n));
-    let range = WaveFail::Range;
+    let range = |e: WaveError| match e {
+        WaveError::Extrapolated { .. } => WaveFail::Extrapolation(e),
+        _ => WaveFail::Range(e),
+    };
+    let (mut below, mut above) = (false, false);
+    let mut note = |c: &WaveCell<'_>| match c.extrapolated() {
+        Some(Extrapolated::Below) => below = true,
+        Some(Extrapolated::Above) => above = true,
+        None => {}
+    };
     let mut pos = [LevelPos { k: 0, f: 0.0 }; MAX_THRESHOLDS];
     for (p, x) in pos.iter_mut().zip(v) {
         *p = lib.wave_level(w, *x).map_err(range)?;
@@ -256,6 +288,7 @@ fn solve_raw(
     let pos = &pos[..n];
     let ctot = pi.total();
     let cell = lib.wave_cell(w, in_slew, ctot).map_err(range)?;
+    note(&cell);
     let mut raw = Raw {
         c: [ctot; MAX_THRESHOLDS],
         dur: [0.0; MAX_THRESHOLDS],
@@ -264,11 +297,16 @@ fn solve_raw(
         steps: 0,
         residual: 0.0,
         capacitive: !(pi.r > 0.0 && pi.c1 > 0.0),
+        cap_span: 0.0,
+        below: false,
+        above: false,
     };
     for r in 0..n {
         raw.dur[r] = piece(lib, w, &cell, pos, v, r).map_err(range)?;
     }
+    raw.cap_span = raw.dur[1..n].iter().sum::<f64>();
     if raw.capacitive {
+        (raw.below, raw.above) = (below, above);
         return Ok(raw);
     }
     let not_converged = WaveFail::NoConverge { residual: f64::NAN };
@@ -284,20 +322,26 @@ fn solve_raw(
     let mut v_a = 0.0;
     for r in 0..n {
         let dv = v[r] - v_a;
-        let trial = |c: f64| -> Result<(f64, f64, f64), WaveFail> {
+        let trial = |c: f64| -> Result<(f64, f64, f64, Option<Extrapolated>), WaveFail> {
             let cell = lib.wave_cell(w, in_slew, c).map_err(range)?;
             let dur = piece(lib, w, &cell, pos, v, r).map_err(range)?;
             if !(dur.is_finite() && dur > 0.0) {
                 return Err(not_converged);
             }
             let t0 = cell.time_at(pos[0]).map_err(range)?;
-            Ok((advance(pi, dv, dur, d).0 / dv, dur, t0))
+            Ok((advance(pi, dv, dur, d).0 / dv, dur, t0, cell.extrapolated()))
         };
         let (mut c, mut c_prev, mut h_prev) = (ctot, f64::NAN, f64::NAN);
         let (mut dur, mut t0, mut h) = (0.0, 0.0, f64::NAN);
         for step in 0..steps {
             let f;
-            (f, dur, t0) = trial(c)?;
+            let side;
+            (f, dur, t0, side) = trial(c)?;
+            match side {
+                Some(Extrapolated::Below) => below = true,
+                Some(Extrapolated::Above) => above = true,
+                None => {}
+            }
             h = f - c;
             if !h.is_finite() {
                 return Err(not_converged);
@@ -322,6 +366,7 @@ fn solve_raw(
     }
     raw.lag = d;
     raw.steps = steps;
+    (raw.below, raw.above) = (below, above);
     Ok(raw)
 }
 
@@ -373,6 +418,9 @@ pub(crate) fn solve_steps(
         });
     }
     let reference = lib.reference_at(w, in_slew).map_err(WaveFail::Range)?;
+    let table = crate::delay::calc(crate::delay::DelayMode::Correlate)
+        .arc(lib, arc, in_slew, pi.total(), out)
+        .ok_or(WaveFail::NoWave)?;
     let time: [f64; PIECES] = std::array::from_fn(|r| raw.time(r));
     let c_region: [f64; PIECES] = std::array::from_fn(|r| raw.c[r]);
     let solved = Solved {
@@ -392,8 +440,18 @@ pub(crate) fn solve_steps(
         steps: raw.steps,
         residual: raw.residual,
         pi,
+        slew_cap: raw.cap_span / thr.derate,
+        slew_table: table.slew,
+        below: raw.below,
+        above: raw.above,
     };
-    if solved.delay.is_finite() && solved.slew.is_finite() && solved.slew >= 0.0 {
+    let anchored = solved.anchored_slew();
+    if solved.delay.is_finite()
+        && solved.slew.is_finite()
+        && solved.slew >= 0.0
+        && anchored.is_finite()
+        && anchored >= 0.0
+    {
         Ok(solved)
     } else {
         Err(WaveFail::NoConverge { residual: f64::NAN })
@@ -430,7 +488,7 @@ impl Solved {
         CeffOut {
             c_eff: self.c_eff,
             drv_delay: self.delay,
-            drv_slew: self.slew,
+            drv_slew: self.anchored_slew(),
             case: self.case,
             fallback: None,
             slew_fallback: None,
@@ -438,6 +496,27 @@ impl Solved {
             residual: self.residual,
             clamped: false,
             gain_clamped: false,
+        }
+    }
+
+    /// The slew of the driver anchored to the tables: the table slew at the total load times the
+    /// ratio of [`Solved::slew`] to the slew of the waveform on a capacitor of the total load
+    /// ([`Solved::slew_cap`]). A capacitor is the table slew bit for bit.
+    #[must_use]
+    pub fn anchored_slew(&self) -> f64 {
+        self.slew_table * (self.slew / self.slew_cap)
+    }
+
+    /// Which side of the load axis a lookup of the solve continued, if any: below the first
+    /// point when both sides were.
+    #[must_use]
+    pub fn extrapolated(&self) -> Option<Extrapolated> {
+        if self.below {
+            Some(Extrapolated::Below)
+        } else if self.above {
+            Some(Extrapolated::Above)
+        } else {
+            None
         }
     }
 
