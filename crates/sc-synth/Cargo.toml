@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # The faults of `rewrite::Hooks` that a test sets (off in every other build).
-testing = []
+testing = ["sc-logic/testing"]
 
 [[bin]]
 name = "sc-fake-abc"
