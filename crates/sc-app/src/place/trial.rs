@@ -72,11 +72,14 @@ impl Command<Ctx> for PlaceTrialCmd {
         )
         .with_examples(const { &[Example::script(
             "Place a small design coarsely without committing it",
-            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+            r"knob set synth.wire.site {unithd}
+knob set synth.wire.io_layers_horizontal met3
+knob set synth.wire.io_layers_vertical met2
+lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 place.trial -label trial
 ",
-        ).with_set(&["synth.wire.site=[\"unithd\"]", "synth.wire.io_layers_horizontal=[\"met3\"]", "synth.wire.io_layers_vertical=[\"met2\"]"])] })
+        )] })
         .with_see_also(&["place.global", "floorplan.init"])
         .with_diagnostics(&["FLP0002", "FLP0032", "FLP0034", "FLP0044", "FLP0154", "SYN0708", "SYN0709", "PIN0001", "PIN0002", "PIN0004", "PIN0005", "PIN0006", "PIN0007", "PLC0003", "PLC0401", "PLC0408", "KRN0002", "KRN0003"])
         .with_phases(&["trial"])

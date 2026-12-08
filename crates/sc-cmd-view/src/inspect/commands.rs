@@ -339,7 +339,8 @@ macro_rules! ctree_example {
         Example::script(
             $title,
             concat!(
-                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+                r"knob set diag.policy {TIM0304 allow TIM0509 allow}
+lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-app/help/data/clock_tree.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/clock_tree.sdc -label constraints
 floorplan.init -utilisation 0.3 \
@@ -359,7 +360,6 @@ cts.adopt -label adopt
                 " -label query\n"
             ),
         )
-        .with_set(&[r#"diag.policy={TIM0304="allow", TIM0509="allow"}"#])
     };
 }
 

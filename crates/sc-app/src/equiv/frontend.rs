@@ -88,12 +88,14 @@ impl Command<Ctx> for FrontendCmd {
         .with_examples(const { &[
             Example::script(
                 "Check a register with an enable and an asynchronous reset",
-                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+                r"knob set equiv.clock {clk posedge}
+knob set equiv.resets {rst_n low}
+lib.load -corner tt -sclib out/help/hd.sclib -label load
 read -sources crates/sc-app/help/data/sel_reg.sv -compilation_unit single -label rtl
 elaborate -top sel_reg -label elaborate
 equiv.frontend -top sel_reg -out_dir out/help/equiv -label check
 ",
-            ).with_set(&["equiv.clock=[\"clk\", \"posedge\"]", "equiv.resets={rst_n=\"low\"}"]).with_equiv_tools(),
+            ).with_equiv_tools(),
         ]})
         .with_see_also(&["elaborate", "synth.check", "read"])
         .with_diagnostics(&[

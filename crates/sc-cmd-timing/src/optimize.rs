@@ -321,7 +321,9 @@ fn plan(p: &OptimizeParams) -> Result<Vec<Phase>, Diagnostic> {
 const EXAMPLES: &[Example] = &[
     Example::script(
         "Repair the design rules and the setup slack of a small placed design",
-        r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+        r"knob set timing.wire steiner
+knob set timing.hfn.threshold 2
+lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
 floorplan.init -utilisation 0.5 \
@@ -334,11 +336,12 @@ floorplan.init -utilisation 0.5 \
 place.global -init center -label global
 optimize -label optimize
 ",
-    )
-    .with_set(&["timing.wire=\"steiner\"", "timing.hfn.threshold=2"]),
+    ),
     Example::script(
         "Rebuffer every net of a small placed design for timing",
-        r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+        r"knob set timing.wire steiner
+knob set timing.hfn.threshold 2
+lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
 floorplan.init -utilisation 0.5 \
@@ -351,11 +354,12 @@ floorplan.init -utilisation 0.5 \
 place.global -init center -label global
 optimize -phases rebuffer -label rebuffer
 ",
-    )
-    .with_set(&["timing.wire=\"steiner\"", "timing.hfn.threshold=2"]),
+    ),
     Example::script(
         "Repair the hold slack of a small placed design",
-        r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+        r"knob set timing.wire steiner
+knob set timing.hfn.threshold 2
+lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/flat_hold.sdc -label constraints
 floorplan.init -utilisation 0.5 \
@@ -368,8 +372,7 @@ floorplan.init -utilisation 0.5 \
 place.global -init center -label global
 optimize -phases hold -label optimize
 ",
-    )
-    .with_set(&["timing.wire=\"steiner\"", "timing.hfn.threshold=2"]),
+    ),
 ];
 
 struct OptimizeCmd;

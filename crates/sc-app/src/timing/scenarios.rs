@@ -95,10 +95,10 @@ impl Command<Ctx> for ScenariosCmd {
         .with_examples(const { &[
             Example::script(
                 "Declare one scenario for the loaded corner",
-                r#"lib.load -corner tt -sclib out/help/hd.sclib -label load
-timing.scenarios -scenarios {{{"name": "tt_default", "corner": "tt", "mode": "default", "checks": ["setup", "hold"]}}} \
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+timing.scenarios -scenarios {{name tt_default corner tt mode default checks {setup hold}}} \
     -label scenarios
-"#,
+",
             ),
         ]})
         .with_see_also(&["lib.load", "io.read_sdc"])

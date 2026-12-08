@@ -94,7 +94,9 @@ impl Command<Ctx> for NetlistCmd {
         .with_examples(const { &[
             Example::script(
                 "Synthesise a register behind a select and check the netlist against the RTL",
-                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+                r"knob set equiv.clock {clk posedge}
+knob set equiv.resets {rst_n low}
+lib.load -corner tt -sclib out/help/hd.sclib -label load
 read -sources crates/sc-app/help/data/sel_reg.sv -compilation_unit single -label rtl
 elaborate -top sel_reg -label elaborate
 synthesize -from lower -to lower -label lower
@@ -108,7 +110,7 @@ equiv.netlist -top sel_reg \
     -out_dir out/help/equiv-netlist \
     -label check
 ",
-            ).with_set(&["equiv.clock=[\"clk\", \"posedge\"]", "equiv.resets={rst_n=\"low\"}"]).with_equiv_tools(),
+            ).with_equiv_tools(),
         ]})
         .with_see_also(&["equiv.frontend", "elaborate", "io.write_verilog"])
         .with_diagnostics(&[

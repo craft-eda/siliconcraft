@@ -83,7 +83,8 @@ impl Command<Ctx> for WriteStilCmd {
         .with_examples(const { &[
             Example::script(
                 "Stitch one chain and write its protocol",
-                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+                r"knob set dft.test_period_ns 50.0
+lib.load -corner tt -sclib out/help/hd.sclib -label load
 read -sources crates/sc-app/help/data/sel_reg.sv -compilation_unit single -label rtl
 elaborate -top sel_reg -label elaborate
 synthesize -from lower -to lower -label lower
@@ -93,7 +94,7 @@ synthesize -from map -to map -scan true -label map
 synthesize -from scan -to scan -scan true -label insert
 io.write_stil -out out/help/sel_reg.stil -label stil
 ",
-            ).with_set(&["dft.test_period_ns=50.0"]).with_worker(),
+            ).with_worker(),
         ]})
         .with_see_also(&["synthesize", "dft.check", "io.write_def"])
         .with_diagnostics(&["DFT0001", "DFT0003", "DFT0017", "DFT0018", "DFT0049", "DFT0050", "IO0002"])

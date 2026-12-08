@@ -86,12 +86,14 @@ When the constraints have more than one mode (`mode` of `io.read_sdc`), the comm
         .with_examples(const { &[
             Example::script(
                 "Set the latency at the ports to the median of the register pins",
-                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+                r"knob set timing.clocks propagated
+knob set diag.policy {TIM0303 allow TIM0304 allow}
+lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-app/help/data/clock_tree.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/clock_tree.sdc -label constraints
 timing.set_io_latency -label io_latency
 ",
-            ).with_set(&["timing.clocks=\"propagated\"", "diag.policy={TIM0303=\"allow\", TIM0304=\"allow\"}"]),
+            ),
         ]})
         .with_see_also(&["timing.clock_latency", "timing.clock_skew", "io.read_sdc", "cts.build"])
         .with_diagnostics(&["APP1427", "TIM0722", "TIM0723", "TIM0724", "TIM0286", "TIM0287", "TIM0288"])

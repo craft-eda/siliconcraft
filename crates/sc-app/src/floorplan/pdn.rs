@@ -62,7 +62,7 @@ pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(PdnRemoveCmd));
 }
 
-const LOAD: &str = r#"lib.load -corner tt -sclib out/help/hd.sclib -label load
+const LOAD: &str = r"lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 floorplan.init -utilisation 0.5 \
     -aspect_ratio 1.0 \
@@ -71,9 +71,9 @@ floorplan.init -utilisation 0.5 \
     -io_layers_horizontal met3 \
     -io_layers_vertical met2 \
     -label floorplan
-floorplan.supply_nets -nets {{{"name": "VPWR", "use": "power", "pins": ["VPWR", "VPB"]}} {{"name": "VGND", "use": "ground", "pins": ["VGND", "VNB"]}}} \
+floorplan.supply_nets -nets {{name VPWR use power pins {VPWR VPB}} {name VGND use ground pins {VGND VNB}}} \
     -label supply
-"#;
+";
 
 /// The use of a supply net.
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
@@ -603,7 +603,7 @@ impl Command<Ctx> for PdnPlanCmd {
         )
         .with_examples(const { &[
             Example::script("Store the default plan", 
-                r#"lib.load -corner tt -sclib out/help/hd.sclib -label load
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 floorplan.init -utilisation 0.5 \
     -aspect_ratio 1.0 \
@@ -612,10 +612,10 @@ floorplan.init -utilisation 0.5 \
     -io_layers_horizontal met3 \
     -io_layers_vertical met2 \
     -label floorplan
-floorplan.supply_nets -nets {{{"name": "VPWR", "use": "power", "pins": ["VPWR", "VPB"]}} {{"name": "VGND", "use": "ground", "pins": ["VGND", "VNB"]}}} \
+floorplan.supply_nets -nets {{name VPWR use power pins {VPWR VPB}} {name VGND use ground pins {VGND VNB}}} \
     -label supply
 floorplan.pdn_plan -label plan
-"#),
+"),
         ]})
         .with_see_also(&["floorplan.supply_nets", "floorplan.pdn"])
         .with_diagnostics(&["FLP0022", "FLP0023", "FLP0024", "FLP0035", "FLP0151"])
@@ -798,7 +798,7 @@ impl Command<Ctx> for PdnCmd {
             A ring band that leaves the die is `FLP0133`, one that a blockage or a macro shape cuts `FLP0134`, one that overlaps a shape of an I/O cell on its layer `FLP0147`. Pad straps need core supply pads (`FLP0135`), a pin shape of the pad on the net of its role, on the layer, that reaches the core side and is wide enough (`FLP0137`), a ring band of the net on the side of the pad (`FLP0138`) and a path free of blockages and macro shapes (`FLP0139`). A pad strap slides inside its pin shape, in steps of a quarter of its width from the middle, to the nearest place where it and its stack of vias to the band touch nothing of another net; a shape with no such place gets no strap (note `FLP0152`) and a pad with none is `FLP0145`. Any other shape a strategy builds that touches a special shape or the metal of a via of another net on its layer is `FLP0144` (a strap that runs to a ring band of another net on its own layer, say), and a via stack whose metal on a layer it uses touches one is `FLP0145`; both refuse the build.",
         )
         .with_examples(const { &[Example::script("Build the default sky130 grid", 
-            r#"lib.load -corner tt -sclib out/help/hd.sclib -label load
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 floorplan.init -utilisation 0.5 \
     -aspect_ratio 1.0 \
@@ -807,11 +807,11 @@ floorplan.init -utilisation 0.5 \
     -io_layers_horizontal met3 \
     -io_layers_vertical met2 \
     -label floorplan
-floorplan.supply_nets -nets {{{"name": "VPWR", "use": "power", "pins": ["VPWR", "VPB"]}} {{"name": "VGND", "use": "ground", "pins": ["VGND", "VNB"]}}} \
+floorplan.supply_nets -nets {{name VPWR use power pins {VPWR VPB}} {name VGND use ground pins {VGND VNB}}} \
     -label supply
 floorplan.pdn_plan -label plan
 floorplan.pdn -label pdn
-"#),
+"),
             Example::script("Build the grid with a core ring on met4 and met5",
                 r#"lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
@@ -822,7 +822,7 @@ floorplan.init -utilisation 0.5 \
     -io_layers_horizontal met3 \
     -io_layers_vertical met2 \
     -label floorplan
-floorplan.supply_nets -nets {{{"name": "VPWR", "use": "power", "pins": ["VPWR", "VPB"]}} {{"name": "VGND", "use": "ground", "pins": ["VGND", "VNB"]}}} \
+floorplan.supply_nets -nets {{name VPWR use power pins {VPWR VPB}} {name VGND use ground pins {VGND VNB}}} \
     -label supply
 floorplan.pdn_plan -patterns {{{"name": "rails", "kind": "rails", "layer": "met1"}} {{"name": "core_ring", "kind": "ring", "layers": {"horizontal": "met5", "vertical": "met4"}, "widths_um": {"horizontal": 1.6, "vertical": 1.6}, "spacing_um": 0.4, "offset_um": 0.4}}} \
     -strategies {{{"name": "rails", "pattern": "rails"}} {{"name": "core_ring", "pattern": "core_ring"}}} \
@@ -1038,7 +1038,7 @@ impl Command<Ctx> for PdnCheckCmd {
             `require` is `clean` or `report`. With `clean`, each kind of finding is one error with its count and the first ones. With `report`, one note `FLP0038` gives the counts, one note `FLP0054` lists the first floating shapes, crossings without a via and unconnected vias, and the step succeeds. The output has the same counts and lists. It changes nothing.",
         )
         .with_examples(const { &[Example::script("Check the default sky130 grid", 
-            r#"lib.load -corner tt -sclib out/help/hd.sclib -label load
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 floorplan.init -utilisation 0.5 \
     -aspect_ratio 1.0 \
@@ -1047,12 +1047,12 @@ floorplan.init -utilisation 0.5 \
     -io_layers_horizontal met3 \
     -io_layers_vertical met2 \
     -label floorplan
-floorplan.supply_nets -nets {{{"name": "VPWR", "use": "power", "pins": ["VPWR", "VPB"]}} {{"name": "VGND", "use": "ground", "pins": ["VGND", "VNB"]}}} \
+floorplan.supply_nets -nets {{name VPWR use power pins {VPWR VPB}} {name VGND use ground pins {VGND VNB}}} \
     -label supply
 floorplan.pdn_plan -label plan
 floorplan.pdn -label pdn
 floorplan.pdn_check -require report -label check
-"#)]})
+")]})
         .with_see_also(&["floorplan.pdn"])
         .with_diagnostics(&["FLP0023", "FLP0028", "FLP0029", "FLP0030", "FLP0038", "FLP0053", "FLP0054", "FLP0140", "FLP0141", "FLP0142", "FLP0143", "FLP0146", "FLP0148", "FLP0149"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
@@ -1197,7 +1197,7 @@ impl Command<Ctx> for PdnRemoveCmd {
             A strategy that is unknown or not built, or a selection that matches no built strategy, is `FLP0025`. Recorded shapes that are no longer in the design give the note `FLP0031`. Giving both `strategies` and `use` is `FLP0041`.",
         )
         .with_examples(const { &[Example::script("Remove the straps", 
-            r#"lib.load -corner tt -sclib out/help/hd.sclib -label load
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 floorplan.init -utilisation 0.5 \
     -aspect_ratio 1.0 \
@@ -1206,12 +1206,12 @@ floorplan.init -utilisation 0.5 \
     -io_layers_horizontal met3 \
     -io_layers_vertical met2 \
     -label floorplan
-floorplan.supply_nets -nets {{{"name": "VPWR", "use": "power", "pins": ["VPWR", "VPB"]}} {{"name": "VGND", "use": "ground", "pins": ["VGND", "VNB"]}}} \
+floorplan.supply_nets -nets {{name VPWR use power pins {VPWR VPB}} {name VGND use ground pins {VGND VNB}}} \
     -label supply
 floorplan.pdn_plan -label plan
 floorplan.pdn -label pdn
 floorplan.pdn_remove -use stripe -label remove
-"#)]})
+")]})
         .with_see_also(&["floorplan.pdn"])
         .with_diagnostics(&["FLP0025", "FLP0031", "FLP0039", "FLP0041"])
         .with_undoable(true)

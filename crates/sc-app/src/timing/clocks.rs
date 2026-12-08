@@ -295,12 +295,14 @@ impl Command<Ctx> for LatencyCmd {
         .with_examples(const { &[
             Example::script(
                 "Get the latency of the clock at one register",
-                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+                r"knob set timing.clocks propagated
+knob set diag.policy {TIM0303 allow TIM0304 allow}
+lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-app/help/data/clock_tree.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/clock_tree.sdc -label constraints
 timing.clock_latency -pins f0/CLK -label latency
 ",
-            ).with_set(&[r#"timing.clocks="propagated""#, r#"diag.policy={TIM0303="allow", TIM0304="allow"}"#]),
+            ),
         ]})
         .with_see_also(&["timing.clock_skew", "timing.report", "cts.report"])
         .with_diagnostics(&["APP1425", "TIM0702", "TIM0703", "TIM0728", "TIM0729", "TIM0404", "TIM0286", "TIM0287", "TIM0288"])
@@ -527,12 +529,14 @@ impl Command<Ctx> for SkewCmd {
         .with_examples(const { &[
             Example::script(
                 "Get the skew of the clock",
-                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+                r"knob set timing.clocks propagated
+knob set diag.policy {TIM0303 allow TIM0304 allow}
+lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-app/help/data/clock_tree.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/clock_tree.sdc -label constraints
 timing.clock_skew -label skew
 ",
-            ).with_set(&[r#"timing.clocks="propagated""#, r#"diag.policy={TIM0303="allow", TIM0304="allow"}"#]),
+            ),
         ]})
         .with_see_also(&["timing.clock_latency", "cts.report"])
         .with_diagnostics(&["APP1425", "TIM0703", "TIM0404", "TIM0286", "TIM0287", "TIM0288"])

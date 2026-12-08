@@ -226,7 +226,7 @@ impl Command<Ctx> for TracksCmd {
         )
         .with_examples(const { &[Example::script(
             "Replace the met2 tracks with a pitch of two LEF pitches",
-            r#"lib.load -corner tt -sclib out/help/hd.sclib -label load
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 floorplan.init -utilisation 0.5 \
     -aspect_ratio 1.0 \
@@ -235,9 +235,9 @@ floorplan.init -utilisation 0.5 \
     -io_layers_horizontal met3 \
     -io_layers_vertical met2 \
     -label floorplan
-floorplan.tracks -tracks {{{"layer": "met2", "x_offset_um": 0.23, "x_pitch_um": 0.92, "y_offset_um": 0.23, "y_pitch_um": 0.92}}} \
+floorplan.tracks -tracks {{layer met2 x_offset_um 0.23 x_pitch_um 0.92 y_offset_um 0.23 y_pitch_um 0.92}} \
     -label tracks
-"#,
+",
         )]})
         .with_see_also(&["floorplan.init", "place.congestion"])
         .with_diagnostics(&["FLP0009", "FLP0045", "FLP0046", "FLP0047", "FLP0048", "FLP0049", "FLP0160"])

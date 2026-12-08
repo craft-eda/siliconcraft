@@ -514,7 +514,8 @@ The command reads the knobs `timing.*` and `wire.*` and changes no design state.
         .with_examples(const { &[
             Example::script(
                 "Report timing of a small design",
-                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+                r"knob set diag.policy {TIM0303 allow TIM0304 allow}
+lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
 io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
 timing.report -out_dir out/help/timing \
@@ -532,7 +533,7 @@ timing.report -out_dir out/help/timing \
     -slack_bins {0.0 1000.0} \
     -label report
 ",
-            ).with_set(&["diag.policy={TIM0303=\"allow\", TIM0304=\"allow\"}"]),
+            ),
         ]})
         .with_see_also(&["timing.paths", "timing.slack", "io.read_sdc"])
         .with_diagnostics(&["APP1425", "TIM0404", "TIM0501", "TIM0503", "TIM0505", "TIM0507", "TIM0701", "TIM0704", "TIM0705", "TIM0706", "TIM0509", "TIM0510", "TIM0718"])

@@ -63,8 +63,9 @@ pub struct Example {
     pub kind: ExampleKind,
     /// What it needs from the host.
     pub needs: ExampleNeeds,
-    /// The knobs a script example sets, as `--set` takes them (`name=value`): a script cannot
-    /// set a knob itself.
+    /// The knobs of the whole run that a script example needs, as `--set` takes them
+    /// (`name=value`): a script sets its other knobs itself (`knob set`), but not one that the
+    /// run fixes before the script starts, such as `run.threads`.
     pub set: &'static [&'static str],
 }
 
@@ -91,7 +92,8 @@ impl Example {
         }
     }
 
-    /// The same example, run with these knobs (`name=value`, as `--set` takes them).
+    /// The same example, run with these knobs of the whole run (`name=value`, as `--set` takes
+    /// them).
     #[must_use]
     pub const fn with_set(mut self, set: &'static [&'static str]) -> Self {
         self.set = set;
