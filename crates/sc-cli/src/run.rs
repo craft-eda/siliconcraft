@@ -340,7 +340,8 @@ fn run_tcl(
         io.print(w);
     }
     let code = match done {
-        Ok((report, _)) => i32::from(report.error.is_some()),
+        Ok((report, _)) => print_last(io, &report.report, m.get_flag("print_output"))
+            .unwrap_or_else(|| i32::from(report.error.is_some())),
         Err(d) => io.fail(d),
     };
     if claimed && let Some(d) = &run_dir {
@@ -351,6 +352,17 @@ fn run_tcl(
         Some(sig) if sig > 0 => 128 + sig,
         _ => code,
     }
+}
+
+/// With `--print-output`, the output of the last step of a script, as JSON (as for a flow:
+/// nothing if that step produced none). Gives the exit code when the write failed.
+fn print_last(io: &mut Io, report: &sc_app::session::RunReport, print: bool) -> Option<i32> {
+    let (step, value) = report.outputs.last().filter(|_| print)?;
+    if report.steps.last().is_none_or(|(last, _)| last != step) {
+        return None;
+    }
+    let pretty = serde_json::to_string_pretty(value).ok()?;
+    io.write_out(format!("{pretty}\n").as_bytes()).err()
 }
 
 /// SIGINT and SIGTERM of a script run: the first cancels the running command (the script then

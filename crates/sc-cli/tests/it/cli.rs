@@ -446,6 +446,28 @@ fn sc_run_runs_a_tcl_flow_script() {
     assert!(err.contains("APP1318") && err.contains("`open`"), "{err}");
 }
 
+/// `--print-output` with a Tcl script prints the output of the last call as JSON, as it does for
+/// a flow, and nothing without the option.
+#[test]
+fn print_output_of_a_tcl_script_is_the_output_of_its_last_call() {
+    let d = tempfile::tempdir().unwrap();
+    let script = write(
+        d.path(),
+        "flow.tcl",
+        "db.stats -label first\ndb.stats -label last\n",
+    );
+    let (code, out, err) = go(&["run", &script, "--print-output"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.starts_with("{\n") && out.contains("\"insts\": 0"),
+        "{out}"
+    );
+    assert_eq!(out.matches("\"insts\"").count(), 1, "{out}");
+    let (code, out, err) = go(&["run", &script]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.is_empty(), "{out}");
+}
+
 /// `--trace` with `siliconcraft <command>` needs `--run-dir`; a bad filter is `APP0415` first.
 #[test]
 fn trace_needs_a_run_dir_and_a_good_filter() {
