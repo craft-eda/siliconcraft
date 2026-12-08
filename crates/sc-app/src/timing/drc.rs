@@ -188,34 +188,14 @@ impl Command<Ctx> for DrcCmd {
             The list is worst first within a class, the transition ones, then capacitance and fanout. One warning per class names the count and the worst violation (`TIM0708`, `TIM0709`, `TIM0710`). The check is that of one scenario (`timing.scenarios`): the one `scenario` names (an unknown name is `APP1425`), or without it the first one, which a note names when the design has more than one (`APP1426`). The command builds the timer from the committed design and changes nothing.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Check the design rules of a netlist",
-                r#"[knobs.diag.policy]
-TIM0303 = "allow"
-TIM0304 = "allow"
-TIM0711 = "allow"
-
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/flat.sdc"] }
-
-[[step]]
-path = "drc"
-command = "timing.drc"
-params = {}
-"#,
-            ),
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
+timing.drc -label drc
+",
+            ).with_set(&["diag.policy={TIM0303=\"allow\", TIM0304=\"allow\", TIM0711=\"allow\"}"]),
         ]})
         .with_see_also(&["timing.report", "timing.slack"])
         .with_diagnostics(&[

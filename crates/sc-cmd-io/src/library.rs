@@ -383,18 +383,11 @@ impl Command<Ctx> for LibIoCellsCmd {
             `role` lists only the cells with that role, and the cells that have it as a candidate. The query reads the design's libraries and changes nothing.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "The bond pad of the IHP I/O library",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/io.sclib"] }
-
-[[step]]
-path = "io_cells"
-command = "lib.io_cells"
-params = { role = "bond_pad" }
-"#,
+                r"lib.load -corner tt -sclib out/help/io.sclib -label load
+lib.io_cells -role bond_pad -label io_cells
+",
             ),
         ]})
         .with_see_also(&["lib.load", "lib.build"])

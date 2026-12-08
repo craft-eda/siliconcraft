@@ -462,33 +462,14 @@ impl Command<Ctx> for SlackCmd {
             The command builds the timer from the committed design and changes nothing. A name that is no pin is `TIM0702`. With `timing.wire = steiner` the design must be placed (`TIM0404`).",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Ask for the slack at a register input",
-                r#"[knobs.diag.policy]
-TIM0303 = "allow"
-TIM0304 = "allow"
-
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/flat.sdc"] }
-
-[[step]]
-path = "slack"
-command = "timing.slack"
-params = { pin = "f0/D" }
-"#,
-            ),
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
+timing.slack -pin f0/D -label slack
+",
+            ).with_set(&["diag.policy={TIM0303=\"allow\", TIM0304=\"allow\"}"]),
         ]})
         .with_see_also(&["timing.paths", "timing.report"])
         .with_diagnostics(&["TIM0702", "TIM0404", "APP1415", "APP1416", "APP1423", "APP1424", "APP1425"])
@@ -735,33 +716,14 @@ impl Command<Ctx> for PathsCmd {
 The command builds the timer from the committed design and changes nothing.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Get the worst setup path to a register input",
-                r#"[knobs.diag.policy]
-TIM0303 = "allow"
-TIM0304 = "allow"
-
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/flat.sdc"] }
-
-[[step]]
-path = "paths"
-command = "timing.paths"
-params = { check = "setup", count = 1, endpoint = "f0/D" }
-"#,
-            ),
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
+timing.paths -check setup -count 1 -endpoint f0/D -label paths
+",
+            ).with_set(&["diag.policy={TIM0303=\"allow\", TIM0304=\"allow\"}"]),
         ]})
         .with_see_also(&["timing.report", "timing.slack"])
         .with_diagnostics(&["APP1425", "TIM0702", "TIM0703", "TIM0705", "TIM0706", "TIM0501", "TIM0505", "TIM0404", "TIM0725", "TIM0726", "TIM0727"])

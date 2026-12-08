@@ -512,33 +512,27 @@ impl Command<Ctx> for ReportCmd {
 The command reads the knobs `timing.*` and `wire.*` and changes no design state. With `timing.wire = steiner` the design must be placed (`TIM0404`).",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Report timing of a small design",
-                r#"[knobs.diag.policy]
-TIM0303 = "allow"
-TIM0304 = "allow"
-
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/flat.sdc"] }
-
-[[step]]
-path = "report"
-command = "timing.report"
-params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, cap = true, nets = false, summary = true, paths_txt = true, paths_json = true, points = true, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [0.0, 1000.0] }
-"#,
-            ),
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
+timing.report -out_dir out/help/timing \
+    -paths 2 \
+    -digits 3 \
+    -fanout true \
+    -cap true \
+    -nets false \
+    -summary true \
+    -paths_txt true \
+    -paths_json true \
+    -points true \
+    -paths_per_endpoint 1 \
+    -endpoint_slacks none \
+    -slack_bins {0.0 1000.0} \
+    -label report
+",
+            ).with_set(&["diag.policy={TIM0303=\"allow\", TIM0304=\"allow\"}"]),
         ]})
         .with_see_also(&["timing.paths", "timing.slack", "io.read_sdc"])
         .with_diagnostics(&["APP1425", "TIM0404", "TIM0501", "TIM0503", "TIM0505", "TIM0507", "TIM0701", "TIM0704", "TIM0705", "TIM0706", "TIM0509", "TIM0510", "TIM0718"])

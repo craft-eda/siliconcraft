@@ -251,28 +251,19 @@ impl Command<Ctx> for PlaceMacroCmd {
             "Places block instances (macros) where the user says, with the status `status` (`fixed` or `placed`). The macros come from exactly one source (`FLP0067`): `macros`, a list of `{ instance, at_um, orient }`; `file`, a TOML file of `[[macro]]` tables with the same fields; or `def`, a placed DEF, whose components that are block instances of the design give their location and orientation (the other components are skipped and counted; a block component without a position is `FLP0068`). `at_um` is the lower-left corner of the placed outline, as a DEF component location; `orient` is a DEF orientation. Macros the step does not name stay as they are.\n\n\
             Every check runs before the change, in input order: an unknown instance is `FLP0056`, an instance that is not a block `FLP0057`, an instance given twice `FLP0058`, an orientation the `SYMMETRY` of the master does not allow `FLP0059` (`N`, and what the declared mirrors and the turn by 90 degrees reach from it), a corner off the manufacturing grid of the technology `FLP0060`, a design without rows `FLP0061`, an outline outside the core (the box of the rows) `FLP0062` or the coordinate range `FLP0063`, a corner that is not a whole number of DBU `FLP0065`, a file that is not the TOML form `FLP0066`. Then no two macros of the design may overlap, the given ones where given and the others where they are placed (`FLP0064`). The step chooses nothing: no position, orientation, halo or channel. `floorplan.macro_halos` adds the halos; the placement steps keep fixed macros where they are. A failed check changes nothing.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Place the listed macros, fixed (this netlist has no macro, so the list is empty)",
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "macros"
-command = "floorplan.place_macro"
-params = { status = "fixed", macros = [] }
-"#,
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+floorplan.place_macro -status fixed -macros {} -label macros
+",
         )]})
         .with_see_also(&["floorplan.init", "floorplan.macro_halos", "io.read_placed_def"])
         .with_diagnostics(&["FLP0009", "FLP0010", "FLP0056", "FLP0057", "FLP0058", "FLP0059", "FLP0060", "FLP0061", "FLP0062", "FLP0063", "FLP0064", "FLP0065", "FLP0066", "FLP0067", "FLP0068", "IO0002"])

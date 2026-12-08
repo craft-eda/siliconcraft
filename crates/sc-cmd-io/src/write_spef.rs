@@ -268,43 +268,22 @@ impl Command<Ctx> for WriteSpefCmd {
             The design must have constraints (the clock network, whose nets have no wires, comes from them) and be placed; a pin without a location is `TIM0401`. The command changes nothing in the design and provides the fact `parasitics`; any later move invalidates it.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Write the wires of a placed design",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/flat.sdc"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "global"
-command = "place.global"
-params = { init = "center" }
-
-[[step]]
-path = "legalize"
-command = "place.legalize"
-params = { scope = "all" }
-
-[[step]]
-path = "spef"
-command = "io.write_spef"
-params = { path = "out/help/flat.spef" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+place.global -init center -label global
+place.legalize -scope all -label legalize
+io.write_spef -path out/help/flat.spef -label spef
+",
             ),
         ]})
         .with_see_also(&["timing.report", "place.legalize"])

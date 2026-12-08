@@ -189,23 +189,12 @@ impl Command<Ctx> for AntennaCheckCmd {
             "Checks the regular wiring of the design against the antenna rules of the library. For each net, oxide model and layer, bottom up, the partial net is the metal and cuts of the net up to the layer that connect to the gate; its partial area ratio is the area of its metal on the layer (the exact union, with the partial areas of the pins) times the area factor over the gate area of the pins it touches, its side area ratio the perimeter of the union times the layer thickness over the same gate area, and the cumulative ratios add the partial ratios of a gate up the stack (cuts count with `ANTENNACUMROUTINGPLUSCUT`). The limit is the plain ratio of the layer when the partial net has no diffusion area, and the `PWL` diffusion ratio at its diffusion area otherwise. Gates are input pins with a gate area; top-level pins are not gates. Violations are partial area (`DRC0201`), partial side area (`DRC0202`), cumulative area (`DRC0203`), cumulative side area (`DRC0204`), and the cut layer forms of the area ratios (`DRC0205`, `DRC0206`). Special wiring is not checked.\n\n\
             `require` is `clean` or `report`. With `clean`, each kind with violations is one error with its count and the first gates. With `report`, one note `DRC0290` gives the counts and the step succeeds. `violations_out` writes every violation and `ratios_out` the ratios of every gate on every layer. It changes nothing.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Check the antenna ratios of a routed DEF",
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "place"
-command = "io.read_placed_def"
-params = { def = "bench/reference/routed-def/routed.def" }
-
-[[step]]
-path = "antenna"
-command = "route.antenna_check"
-params = { require = "report" }
-"#,
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_placed_def -def bench/reference/routed-def/routed.def -label place
+route.antenna_check -require report -label antenna
+",
         )]})
         .with_see_also(&["route.check"])
         .with_diagnostics(&[

@@ -86,33 +86,14 @@ impl Command<Ctx> for FrontendCmd {
             `out_dir` is the directory of the run: `word.golden.txt` (the printed Word IR), `bundle.json` (the request of the worker) and `equiv/` with `verdict.json`, `stats.json`, `report.txt` and the models, certificates and traces. The command clears `equiv/` first when an earlier run created it (it holds the marker `.sc-equiv-run`) or it is empty; any other `equiv/` is refused with `EQV0023` and left as it is. The phases are `read`, `miter`, `induct`, `cert`, `ric3` (engines `ric3` and `both`), `bmc` and `cover`, as far as the run gets.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Check a register with an enable and an asynchronous reset",
-                r#"[knobs.equiv]
-clock = ["clk", "posedge"]
-resets = { rst_n = "low" }
-
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "rtl"
-command = "read"
-params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
-
-[[step]]
-path = "elaborate"
-command = "elaborate"
-params = { top = ["sel_reg"] }
-
-[[step]]
-path = "check"
-command = "equiv.frontend"
-params = { top = "sel_reg", out_dir = "out/help/equiv" }
-"#,
-            ).with_equiv_tools(),
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+read -sources crates/sc-app/help/data/sel_reg.sv -compilation_unit single -label rtl
+elaborate -top sel_reg -label elaborate
+equiv.frontend -top sel_reg -out_dir out/help/equiv -label check
+",
+            ).with_set(&["equiv.clock=[\"clk\", \"posedge\"]", "equiv.resets={rst_n=\"low\"}"]).with_equiv_tools(),
         ]})
         .with_see_also(&["elaborate", "synth.check", "read"])
         .with_diagnostics(&[

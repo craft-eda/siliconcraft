@@ -84,35 +84,14 @@ impl Command<Ctx> for SetIoLatencyCmd {
 When the constraints have more than one mode (`mode` of `io.read_sdc`), the command runs once per mode, in declaration order: it times the clocks of the constraints of that mode in the first corner, and adds the generated file to the same mode. The rows then name their `mode` and `corner`. The output lists, for each clock set, the number of pins, the median in ps and the old value.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Set the latency at the ports to the median of the register pins",
-                r#"[knobs]
-"timing.clocks" = "propagated"
-
-[knobs.diag.policy]
-TIM0303 = "allow"
-TIM0304 = "allow"
-
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-app/help/data/clock_tree.v"] }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/clock_tree.sdc"] }
-
-[[step]]
-path = "io_latency"
-command = "timing.set_io_latency"
-"#,
-            ),
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-app/help/data/clock_tree.v -label netlist
+io.read_sdc -files crates/sc-app/help/data/clock_tree.sdc -label constraints
+timing.set_io_latency -label io_latency
+",
+            ).with_set(&["timing.clocks=\"propagated\"", "diag.policy={TIM0303=\"allow\", TIM0304=\"allow\"}"]),
         ]})
         .with_see_also(&["timing.clock_latency", "timing.clock_skew", "io.read_sdc", "cts.build"])
         .with_diagnostics(&["APP1427", "TIM0722", "TIM0723", "TIM0724", "TIM0286", "TIM0287", "TIM0288"])

@@ -74,36 +74,14 @@ impl Command<Ctx> for PlacePadsCmd {
             Positions run along a guide from its start, counter-clockwise (the bottom guide from the lower-left corner to the right, the right guide up, the top guide from the upper-right corner to the left, the left guide down), and name the near end of the pad. Pads at absolute positions (`io_pad`, `io_supply` with `at_um`) go first, then each ordered group in its order with its spacing: `even` spreads the free length of the interval equally (gaps before, between and after, positions rounded down to the position grid), `packed` goes from the start of the interval with no gap, `pitch` puts a pad every `pitch_um`. A supply pad `after` a pad goes at the next grid position after the end of that pad (a pad of a group or an `io_pad`); the pad and its supply pads move together when the group spreads. A pad is turned so that its bond pad faces the die edge, by a rotation on the bottom and right guides and by a mirror along the guide on the top and left guides (as the reference does: `S`, `E`, `FN` and `FE` for a cell drawn with the bond pad north); the side of the drawn cell that holds the bond pad is where the shapes of its pad pin lie (`FLP0093` when none is clear). An unordered group is `FLP0084`.\n\n\
             A guide that cannot hold its pads is `FLP0085` (the length needed and the length available), `FLP0086` (overlapping pads) or `FLP0087` (a pad outside the guide). With `require = \"report\"` that guide keeps its pads, the others are placed, and one note `FLP0088` counts the findings; `guides` limits the step to the named guides. A failed step changes nothing. Supply pad cells that the libraries no longer give, or that were never decided, are `PIN0051`, `PIN0052`, `PIN0054` and `PIN0063`; a design without I/O rules is `FLP0090`, without a die `FLP0092`. The pin rule record lists the instances this step made (the supply pads) with their cell: a second run moves them, a row that is gone from the rules loses its pad, a row whose cell changed gets a new pad, and `floorplan.pin_rules` does not count them as taken names. A same-named instance that the step did not make, or whose cell is not the recorded one, is `PIN0050` and is never deleted. A pad whose length along its guide is off the position grid is `FLP0095`, a pad that overlaps a pad of another guide or a pad that stays where it is `FLP0094`, a pad that would lie outside the die `FLP0097`.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Place a pad ring on the IHP I/O library",
-            concat!(
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/io.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/ihp_pads.v"] }
-
-[[step]]
-path = "die"
-command = "io.read_placed_def"
-params = { def = "crates/sc-io/testdata/def/ihp_pads.def" }
-
-[[step]]
-path = "rules"
-command = "floorplan.pin_rules"
-params = { file = "crates/sc-io/testdata/pinrules/ihp_pads.toml" }
-"#,
-                r#"
-[[step]]
-path = "pads"
-command = "floorplan.place_pads"
-params = { require = "clean" }
-"#
-            ),
+            r"lib.load -corner tt -sclib out/help/io.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/ihp_pads.v -label netlist
+io.read_placed_def -def crates/sc-io/testdata/def/ihp_pads.def -label die
+floorplan.pin_rules -file crates/sc-io/testdata/pinrules/ihp_pads.toml -label rules
+floorplan.place_pads -require clean -label pads
+",
         )]})
         .with_see_also(&["floorplan.init", "floorplan.pin_rules", "floorplan.pin_check", "floorplan.place_pins", "floorplan.finish_io"])
         .with_diagnostics(&["FLP0080", "FLP0081", "FLP0082", "FLP0083", "FLP0084", "FLP0085", "FLP0086", "FLP0087", "FLP0088", "FLP0089", "FLP0090", "FLP0091", "FLP0092", "FLP0093", "FLP0094", "FLP0095", "FLP0096", "FLP0097", "PIN0009", "PIN0050", "PIN0051", "PIN0052", "PIN0054", "PIN0057", "PIN0059", "PIN0063", "PIN0068", "FLP0009", "FLP0010", "FLP0155"])

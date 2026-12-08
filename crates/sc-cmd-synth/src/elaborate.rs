@@ -102,23 +102,12 @@ impl Command<Ctx> for ElaborateCmd {
             Any error fails the command and leaves the design as it was. Warnings and notes are reported. The command needs the pinned slang or GHDL worker (`SC_WORKERS`).",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Elaborate a small multiply-accumulate design",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "rtl"
-command = "read"
-params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "single" }
-
-[[step]]
-path = "elaborate"
-command = "elaborate"
-params = { top = ["mac4"] }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+read -sources bench/reference/smoke/mac4.sv -compilation_unit single -label rtl
+elaborate -top mac4 -label elaborate
+",
             ).with_worker(),
         ]})
         .with_see_also(&["read", "lib.load"])

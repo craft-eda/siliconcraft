@@ -502,33 +502,14 @@ fn meta_of(stages: &[StageName]) -> CommandMeta {
         Every stage is a pass or a pipeline of passes of the registered kinds; the knobs, the codes and the metrics are those of the stages. A stage that fails ends the command, and the design is as it was before the command.",
     )
     .with_examples(const { &[
-        Example::flow(
+        Example::script(
             "Synthesize a register behind a select",
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "rtl"
-command = "read"
-params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
-
-[[step]]
-path = "elaborate"
-command = "elaborate"
-params = { top = ["sel_reg"] }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/sel_reg.sdc"] }
-
-[[step]]
-path = "synthesize"
-command = "synthesize"
-params = { buffering = "off" }
-"#,
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+read -sources crates/sc-app/help/data/sel_reg.sv -compilation_unit single -label rtl
+elaborate -top sel_reg -label elaborate
+io.read_sdc -files crates/sc-app/help/data/sel_reg.sdc -label constraints
+synthesize -buffering off -label synthesize
+",
         ).with_worker(),
     ]})
     .with_see_also(&["elaborate", "io.read_sdc", "synth.check", "place.global"])

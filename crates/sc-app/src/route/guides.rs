@@ -124,28 +124,13 @@ impl Command<Ctx> for WriteGuidesCmd {
             "Writes the global route that `route.global` stored as route guides in the format of the ISPD 2018 detailed routing contest, which detailed routers read: per routed net its name as the DEF writer writes it, then `(`, one line `x1 y1 x2 y2 layer` per rectangle in database units, and `)`. A net's guides are the GCells each of its wires runs through on the wire's layer, the GCell of each via on both of its layers and the GCell of each pin on the lowest routing layer, sorted by layer and corner. Nets with fewer than two pins are not written. It changes no design state.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Route guides of a placed DEF after global routing",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "place"
-command = "io.read_placed_def"
-params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
-
-[[step]]
-path = "route"
-command = "route.global"
-params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
-
-[[step]]
-path = "guides"
-command = "io.write_guides"
-params = { out = "out/design.guide" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
+route.global -tile_um 6.9 -min_layer met1 -max_layer met5 -label route
+io.write_guides -out out/design.guide -label guides
+",
             ),
         ]})
         .with_see_also(&["route.global", "io.write_def"])

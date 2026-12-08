@@ -119,33 +119,20 @@ impl Command<Ctx> for PlaceRudyCmd {
             `tile_um` has no default and is rounded to whole database units; a size below one unit is an error (`GRD0002`), as is a grid of more than 2^24 tiles (`GRD0003`). A design without a die area is an error (`GRD0001`), as is a pin outside the die (`PLC0904`). It changes no design state.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "The wire demand of a global placement on tiles of 10 um",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "global"
-command = "place.global"
-params = { init = "center" }
-
-[[step]]
-path = "rudy"
-command = "place.rudy"
-params = { tile_um = 10.0 }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+place.global -init center -label global
+place.rudy -tile_um 10.0 -label rudy
+",
             ),
         ]})
         .with_outputs(&["map_out"])

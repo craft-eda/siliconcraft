@@ -274,33 +274,6 @@ fn pin_vertices(t: &Timer, names: &[String]) -> Result<Vec<VertexId>, Diagnostic
 
 struct LatencyCmd;
 
-macro_rules! flow_head {
-    () => {
-        r#"[knobs]
-"timing.clocks" = "propagated"
-
-[knobs.diag.policy]
-TIM0303 = "allow"
-TIM0304 = "allow"
-
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-app/help/data/clock_tree.v"] }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/clock_tree.sdc"] }
-"#
-    };
-}
-
 impl Command<Ctx> for LatencyCmd {
     type Params = LatencyParams;
     type Output = LatencyOut;
@@ -320,15 +293,14 @@ impl Command<Ctx> for LatencyCmd {
             `clock` keeps only the clock pins of that clock (not the entries of `network`) and `pins`, a list of flat pin names, only those pins (all pins of the clock network for `network` without it, which a served view refuses above 1000 pins), so a page of a viewer asks for its own pins. With `network` and `pins` the answer also has the clock pin entries of the same pins. A clock that is not propagated at a pin is the note `TIM0729`: its latency is the constant of the constraints and `network` has no entry for the pin. With more than one scenario (`timing.scenarios`) the answer has the entries of every scenario, each naming its scenario, or only those of the scenario that `scenario` names (an unknown name is `APP1425`). A name that is no pin is `TIM0702`, a name that is no clock `TIM0703`, more than 1000 pins on a served view (a list, or the whole network) `TIM0728`. The cost is that of the pins asked for. The command builds the timer from the committed design and changes nothing.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Get the latency of the clock at one register",
-                concat!(flow_head!(), r#"
-[[step]]
-path = "latency"
-command = "timing.clock_latency"
-params = { pins = ["f0/CLK"] }
-"#),
-            ),
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-app/help/data/clock_tree.v -label netlist
+io.read_sdc -files crates/sc-app/help/data/clock_tree.sdc -label constraints
+timing.clock_latency -pins f0/CLK -label latency
+",
+            ).with_set(&[r#"timing.clocks="propagated""#, r#"diag.policy={TIM0303="allow", TIM0304="allow"}"#]),
         ]})
         .with_see_also(&["timing.clock_skew", "timing.report", "cts.report"])
         .with_diagnostics(&["APP1425", "TIM0702", "TIM0703", "TIM0728", "TIM0729", "TIM0404", "TIM0286", "TIM0287", "TIM0288"])
@@ -553,15 +525,14 @@ impl Command<Ctx> for SkewCmd {
             With more than one scenario (`timing.scenarios`) each clock is given once per scenario, naming it, or only for the scenario that `scenario` names (an unknown name is `APP1425`). A name that is no clock is `TIM0703`. The command builds the timer from the committed design and changes nothing. The metrics are `timing.clock_skew.global` and `timing.clock_skew.setup` and `.hold` (the largest over the clocks and the scenarios asked for, in ps).",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Get the skew of the clock",
-                concat!(flow_head!(), r#"
-[[step]]
-path = "skew"
-command = "timing.clock_skew"
-params = {}
-"#),
-            ),
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-app/help/data/clock_tree.v -label netlist
+io.read_sdc -files crates/sc-app/help/data/clock_tree.sdc -label constraints
+timing.clock_skew -label skew
+",
+            ).with_set(&[r#"timing.clocks="propagated""#, r#"diag.policy={TIM0303="allow", TIM0304="allow"}"#]),
         ]})
         .with_see_also(&["timing.clock_latency", "cts.report"])
         .with_diagnostics(&["APP1425", "TIM0703", "TIM0404", "TIM0286", "TIM0287", "TIM0288"])

@@ -93,28 +93,19 @@ impl Command<Ctx> for PlaceMacrosCmd {
             `re2map` runs rounds until every macro is placed: a mixed-size prototype of the cells and the macros left (the solver of `place.global`, macros placed in earlier rounds fixed, the target density falling over the rounds), the macros left on an ellipse inside the core moved along it to lower their connection length and overlap, then groups of macros (one master in one cluster of the hierarchy) packed into four corner trees by an evolutionary search over the tree shapes (knobs `floorplan.macro_re2map`). Each round places at least a share of the macros given by `floorplan.macro_re2map.rounds`. It gives the same result at any thread count. A macro that no corner can take is `MAC0009`, whose message names the numbers and the levers.\n\n\
             The result is checked (`MAC0005`) and then goes through the checks of `floorplan.place_macro` before one transaction fixes the macros. A design without a macro to place gets the note `MAC0003` and is not changed. A failed run changes nothing. `floorplan.macro_halos` adds the halos afterwards.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Place the macros with the hierarchical placer (this netlist has no macro, so nothing moves)",
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "macros"
-command = "floorplan.place_macros"
-params = { placer = "hier", halo_um = 2.0, channel_um = [80.0, 80.0] }
-"#,
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+floorplan.place_macros -placer hier -halo_um 2.0 -channel_um {80.0 80.0} -label macros
+",
         )]})
         .with_see_also(&["floorplan.place_macro", "floorplan.macro_halos", "floorplan.init"])
         .with_optional_phases(&["density", "global"])

@@ -279,28 +279,13 @@ impl Command<Ctx> for WriteSdfCmd {
             Nothing is left out silently. A library arc with no SDF form (a three-state arc, a non-sequential check), a condition SDF cannot hold, a check with a condition and no start or end condition, limits SDF cannot hold (a negative limit) and pulse width groups that differ between corners are counted with a warning of their own code and named by cell and arc; arcs, checks and nets the timer has no value for are counted in a note. The output gives the counts. The file is written as the cells are made, in file order, so its memory does not grow with the design; a run that fails removes it. The command changes nothing in the design.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Write the delays of a design for a simulator, with the early and the late side of one corner",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/flat.sdc"] }
-
-[[step]]
-path = "sdf"
-command = "io.write_sdf"
-params = { path = "out/help/flat.sdf", min_corner = "tt", max_corner = "tt" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
+io.write_sdf -path out/help/flat.sdf -min_corner tt -max_corner tt -label sdf
+",
             ),
         ]})
         .with_see_also(&["io.write_verilog", "io.write_spef", "timing.report"])

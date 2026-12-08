@@ -269,33 +269,14 @@ impl Command<Ctx> for SummaryCmd {
             The viewer server runs the command on the timer of the served checkpoint. The command builds the timer from the committed design and changes nothing. With `timing.wire = steiner` the design must be placed (`TIM0404`).",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Give the summary of a small design",
-                r#"[knobs.diag.policy]
-TIM0303 = "allow"
-TIM0304 = "allow"
-
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/flat.sdc"] }
-
-[[step]]
-path = "summary"
-command = "timing.summary"
-params = {}
-"#,
-            ),
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
+timing.summary -label summary
+",
+            ).with_set(&["diag.policy={TIM0303=\"allow\", TIM0304=\"allow\"}"]),
         ]})
         .with_see_also(&["timing.report", "timing.paths"])
         .with_diagnostics(&["TIM0404", "APP1425"])

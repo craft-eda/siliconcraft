@@ -92,58 +92,23 @@ impl Command<Ctx> for NetlistCmd {
             `out_dir` is the directory of the run: `bundle.json` (the request of the worker) and `equiv/` with `verdict.json`, `stats.json`, `report.txt` and the models, certificates and traces. The command clears `equiv/` first when an earlier run created it (it holds the marker `.sc-equiv-run`) or it is empty; any other `equiv/` is refused with `EQV0023` and left as it is. The phases are `read`, `miter`, `induct`, `cert`, `ric3` (engines `ric3` and `both`), `bmc` and `cover`, as far as the run gets.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Synthesise a register behind a select and check the netlist against the RTL",
-                r#"[knobs.equiv]
-clock = ["clk", "posedge"]
-resets = { rst_n = "low" }
-
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "rtl"
-command = "read"
-params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
-
-[[step]]
-path = "elaborate"
-command = "elaborate"
-params = { top = ["sel_reg"] }
-
-[[step]]
-path = "lower"
-command = "synthesize"
-params = { from = "lower", to = "lower" }
-
-[[step]]
-path = "opt"
-command = "synthesize"
-params = { from = "logic_opt", to = "logic_opt" }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/sel_reg.sdc"] }
-
-[[step]]
-path = "map"
-command = "synthesize"
-params = { from = "map", to = "map" }
-
-[[step]]
-path = "write"
-command = "io.write_verilog"
-params = { out = "out/help/sel_reg.v", hierarchy = "stored" }
-
-[[step]]
-path = "check"
-command = "equiv.netlist"
-params = { top = "sel_reg", netlist = "out/help/sel_reg.v", liberty = ["out/help/hd.lib"], out_dir = "out/help/equiv-netlist" }
-"#,
-            ).with_equiv_tools(),
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+read -sources crates/sc-app/help/data/sel_reg.sv -compilation_unit single -label rtl
+elaborate -top sel_reg -label elaborate
+synthesize -from lower -to lower -label lower
+synthesize -from logic_opt -to logic_opt -label opt
+io.read_sdc -files crates/sc-app/help/data/sel_reg.sdc -label constraints
+synthesize -from map -to map -label map
+io.write_verilog -out out/help/sel_reg.v -hierarchy stored -label write
+equiv.netlist -top sel_reg \
+    -netlist out/help/sel_reg.v \
+    -liberty out/help/hd.lib \
+    -out_dir out/help/equiv-netlist \
+    -label check
+",
+            ).with_set(&["equiv.clock=[\"clk\", \"posedge\"]", "equiv.resets={rst_n=\"low\"}"]).with_equiv_tools(),
         ]})
         .with_see_also(&["equiv.frontend", "elaborate", "io.write_verilog"])
         .with_diagnostics(&[

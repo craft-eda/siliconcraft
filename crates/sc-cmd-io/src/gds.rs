@@ -102,23 +102,15 @@ impl Command<Ctx> for WriteGdsCmd {
             A name that ends in `.gz` is written as gzip. Each part is compressed as its own member with zero times, so the file is the same at any thread count. The command changes no design state; the file is written under a temporary name and moved into place when it is complete.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Write a placed design with stand-in cell structures",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "place"
-command = "io.read_placed_def"
-params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
-
-[[step]]
-path = "gds"
-command = "io.write_gds"
-params = { out = "out/help/flat.gds.gz", layer_map = "crates/sc-io/testdata/gds/sky130hd.lyt", cells = ["out/help/hd-cells.gds"] }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
+io.write_gds -out out/help/flat.gds.gz \
+    -layer_map crates/sc-io/testdata/gds/sky130hd.lyt \
+    -cells out/help/hd-cells.gds \
+    -label gds
+",
             ),
         ]})
         .with_see_also(&["io.write_def", "io.read_def"])

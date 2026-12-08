@@ -93,38 +93,15 @@ impl Command<Ctx> for WriteRecordCmd {
             It changes no design state. A design with no record gives a file with the header only: the stage `dce` records facts only with `synth.scorr` on (under `hier.mode = flat` or `shared`), and says so in a note (`SYN0608`) when it has facts it cannot name. `unnamed` counts the entries left out because a name cannot be written on one line.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Remove the registers that nothing reads and write the record",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "rtl"
-command = "read"
-params = { sources = ["crates/sc-app/help/data/unread_reg.sv"], compilation_unit = "single" }
-
-[[step]]
-path = "elaborate"
-command = "elaborate"
-params = { top = ["unread_reg"] }
-
-[[step]]
-path = "lower"
-command = "synthesize"
-params = { from = "lower", to = "lower" }
-
-[[step]]
-path = "sweep"
-command = "synthesize"
-params = { from = "dce", to = "dce" }
-
-[[step]]
-path = "record"
-command = "io.write_equiv_record"
-params = { out = "out/help/equiv-record" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+read -sources crates/sc-app/help/data/unread_reg.sv -compilation_unit single -label rtl
+elaborate -top unread_reg -label elaborate
+synthesize -from lower -to lower -label lower
+synthesize -from dce -to dce -label sweep
+io.write_equiv_record -out out/help/equiv-record -label record
+",
             ).with_worker(),
         ]})
         .with_see_also(&["synthesize", "equiv.netlist", "io.write_verilog"])

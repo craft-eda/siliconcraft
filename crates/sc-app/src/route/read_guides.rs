@@ -223,33 +223,18 @@ impl Command<Ctx> for ReadGuidesCmd {
             A line of another form is `GDE0001`, a rectangle with bad corners `GDE0002`, a net named twice `GDE0003`, a net the design does not have `RTE0026`, any other layer outside `min_layer` to `max_layer` `RTE0027`, a rectangle outside the die `RTE0028`, a rectangle that does not cover whole GCells `RTE0032`. Nets with two or more connections and no guide are the warning `RTE0029`.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Guides written by one run, read back on the same placement",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "place"
-command = "io.read_placed_def"
-params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
-
-[[step]]
-path = "route"
-command = "route.global"
-params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
-
-[[step]]
-path = "guides"
-command = "io.write_guides"
-params = { out = "out/help/read_guides.guide" }
-
-[[step]]
-path = "read"
-command = "io.read_guides"
-params = { guides = "out/help/read_guides.guide", tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
+route.global -tile_um 6.9 -min_layer met1 -max_layer met5 -label route
+io.write_guides -out out/help/read_guides.guide -label guides
+io.read_guides -guides out/help/read_guides.guide \
+    -tile_um 6.9 \
+    -min_layer met1 \
+    -max_layer met5 \
+    -label read
+",
             ),
         ]})
         .with_see_also(&["io.write_guides", "route.global", "route.detailed"])

@@ -374,66 +374,36 @@ impl Command<Ctx> for PlaceCheckCmd {
             It changes no design state. A design the placement model cannot read, for example one without rows, is an error.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Report the state of a global placement",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "global"
-command = "place.global"
-params = { init = "center" }
-
-[[step]]
-path = "check"
-command = "place.check"
-params = { require = "report" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+place.global -init center -label global
+place.check -require report -label check
+",
             ),
-            Example::flow(
+            Example::script(
                 "Require a legal placement",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "global"
-command = "place.global"
-params = { init = "center" }
-
-[[step]]
-path = "legalize"
-command = "place.legalize"
-params = { scope = "all" }
-
-[[step]]
-path = "check"
-command = "place.check"
-params = { require = "legal" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+place.global -init center -label global
+place.legalize -scope all -label legalize
+place.check -require legal -label check
+",
             ),
         ]})
         .with_see_also(&["place.legalize", "place.detailed", "io.read_placed_def"])

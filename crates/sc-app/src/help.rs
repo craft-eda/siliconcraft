@@ -709,10 +709,7 @@ fn command_page(reg: &Registry, id: &str) -> Option<Page> {
         blocks.push(Block::Para(format!("{}.", e.title.trim_end_matches('.'))));
         let body = match e.kind {
             ExampleKind::Command(args) => format!("siliconcraft {args}"),
-            ExampleKind::Flow(toml) => format!(
-                "# flow.toml\n{}\n\nsc run flow.toml --print-output",
-                toml.trim()
-            ),
+            ExampleKind::Script(tcl) => script_text(tcl, e.set),
         };
         blocks.push(Block::Code(body));
         if let Some(out) = recorded().get(&example_key(id, n)) {
@@ -956,17 +953,14 @@ fn pass_page(reg: &Registry, name: &str) -> Option<Page> {
     for h in &hosts {
         let Some(cmd) = reg.command(h) else { continue };
         for (n, e) in cmd.meta().examples.iter().enumerate() {
-            let ExampleKind::Flow(toml) = e.kind else {
+            let ExampleKind::Script(tcl) = e.kind else {
                 continue;
             };
-            if !toml.contains("pipeline") || !toml.contains(name) {
+            if !tcl.contains("-pipeline") || !tcl.contains(name) {
                 continue;
             }
             blocks.push(Block::Para(format!("{}.", e.title.trim_end_matches('.'))));
-            blocks.push(Block::Code(format!(
-                "# flow.toml\n{}\n\nsc run flow.toml --print-output",
-                toml.trim()
-            )));
+            blocks.push(Block::Code(script_text(tcl, e.set)));
             if let Some(out) = recorded().get(&example_key(h, n)) {
                 if out.trim().is_empty() {
                     blocks.push(Block::Para("It prints nothing.".to_owned()));
@@ -984,6 +978,19 @@ fn pass_page(reg: &Registry, name: &str) -> Option<Page> {
         });
     }
     Some(Page { sections })
+}
+
+/// The text of a script example: the script, and the command line that runs it with the knobs
+/// of the example (`--set`, in single quotes for the shell).
+#[must_use]
+pub fn script_text(tcl: &str, set: &[&str]) -> String {
+    let mut line = String::from("siliconcraft run flow.tcl --print-output");
+    for k in set {
+        line.push_str(" --set '");
+        line.push_str(k);
+        line.push('\'');
+    }
+    format!("# flow.tcl\n{}\n\n{line}", tcl.trim())
 }
 
 /// The page of knob `name`.

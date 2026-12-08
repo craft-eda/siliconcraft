@@ -85,18 +85,11 @@ impl Command<Ctx> for ReadDefCmd {
                 Use it to start a flow from an existing placement, for example before `place.check` or `place.detailed`.",
             )
             .with_examples(const { &[
-                Example::flow(
+                Example::script(
                     "Read a fully placed design",
-                    r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "place"
-command = "io.read_placed_def"
-params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
-"#,
+                    r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
+",
                 ),
             ]})
             .with_see_also(&["io.read_def", "place.check", "place.legalize"])
@@ -122,36 +115,18 @@ params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
                 Unplaced instances are allowed. Use `io.read_placed_def` when the flow needs every instance placed. A failed read leaves the design as it was.",
             )
             .with_examples(const { &[
-                Example::flow(
+                Example::script(
                     "Build a design from a DEF file",
-                    r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "def"
-command = "io.read_def"
-params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
-"#,
+                    r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
+",
                 ),
-                Example::flow(
+                Example::script(
                     "Add the floorplan and placement to a netlist",
-                    r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "def"
-command = "io.read_def"
-params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
-"#,
+                    r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
+",
                 ),
             ]})
             .with_see_also(&["io.read_placed_def", "io.write_def", "floorplan.init"])
@@ -347,23 +322,12 @@ impl Command<Ctx> for WriteDefCmd {
             It changes no design state. A design that is not flat, has no die, or has a name DEF cannot hold is an error.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Write a placed design as DEF 5.8",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "place"
-command = "io.read_placed_def"
-params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
-
-[[step]]
-path = "write"
-command = "io.write_def"
-params = { out = "out/help/flat.def", def_version = "5.8" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
+io.write_def -out out/help/flat.def -def_version 5.8 -label write
+",
             ),
         ]})
         .with_see_also(&["io.read_def", "io.write_verilog"])

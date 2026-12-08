@@ -33,9 +33,10 @@ pub enum ExampleKind {
     /// The arguments of one `siliconcraft` command line, after `siliconcraft`, for example
     /// `db stats`. `$HD` stands for the directory of the sky130 files (`SC_SKY130_HD`).
     Command(&'static str),
-    /// The body of a flow file (`[[step]]` tables), run with `siliconcraft run`. A design lives
-    /// in one process, so a command that needs a design is shown in a flow.
-    Flow(&'static str),
+    /// The text of a Tcl flow script (commands and options, one step per call, `-label` for the
+    /// step path), run with `siliconcraft run flow.tcl`. A design lives in one process, so a
+    /// command that needs a design is shown in a script.
+    Script(&'static str),
 }
 
 /// What an example needs from the host, besides the repository files.
@@ -62,6 +63,9 @@ pub struct Example {
     pub kind: ExampleKind,
     /// What it needs from the host.
     pub needs: ExampleNeeds,
+    /// The knobs a script example sets, as `--set` takes them (`name=value`): a script cannot
+    /// set a knob itself.
+    pub set: &'static [&'static str],
 }
 
 impl Example {
@@ -72,17 +76,26 @@ impl Example {
             title,
             kind: ExampleKind::Command(args),
             needs: ExampleNeeds::Nothing,
+            set: &[],
         }
     }
 
-    /// An example that is a flow file body.
+    /// An example that is a Tcl flow script.
     #[must_use]
-    pub const fn flow(title: &'static str, body: &'static str) -> Self {
+    pub const fn script(title: &'static str, body: &'static str) -> Self {
         Self {
             title,
-            kind: ExampleKind::Flow(body),
+            kind: ExampleKind::Script(body),
             needs: ExampleNeeds::Nothing,
+            set: &[],
         }
+    }
+
+    /// The same example, run with these knobs (`name=value`, as `--set` takes them).
+    #[must_use]
+    pub const fn with_set(mut self, set: &'static [&'static str]) -> Self {
+        self.set = set;
+        self
     }
 
     /// The same example, marked as needing the slang worker.

@@ -261,19 +261,16 @@ pub(super) fn out(h: &super::HierIndex, version: u64, entry: &Entry, page: &Page
 
 macro_rules! flat_example {
     ($title:literal, $id:literal, $params:literal) => {
-        Example::flow(
+        Example::script(
             $title,
             concat!(
-                "[[step]]\npath = \"load\"\ncommand = \"lib.load\"\n",
-                "params = { corner = \"tt\", sclib = [\"out/help/hd.sclib\"] }\n\n",
-                "[[step]]\npath = \"netlist\"\ncommand = \"io.read_verilog\"\n",
-                "params = { files = [\"crates/sc-app/help/data/hier.v\"] }\n\n",
-                "[[step]]\npath = \"flatten\"\ncommand = \"design.flatten\"\n\n",
-                "[[step]]\npath = \"query\"\ncommand = \"",
+                "lib.load -corner tt -sclib out/help/hd.sclib -label load\n",
+                "io.read_verilog -files crates/sc-app/help/data/hier.v -label netlist\n",
+                "design.flatten -label flatten\n",
                 $id,
-                "\"\nparams = ",
+                " ",
                 $params,
-                "\n"
+                " -label query\n"
             ),
         )
     };
@@ -308,7 +305,7 @@ impl Command<Ctx> for ColourCmd {
             The viewer server keeps the state per content id, so the window and the command line show the same colours; a session keeps it for the call only.",
         )
         .with_examples(const { &[
-            flat_example!("Colour the children of the top and read the state", "view.colour", "{ op = \"children\", node = 0 }"),
+            flat_example!("Colour the children of the top and read the state", "view.colour", "-op children -node 0"),
         ] })
         .with_see_also(&["view.select", "design.find", "design.object"])
         .with_diagnostics(&["APP1415", "APP1423", "APP1424"])
@@ -448,7 +445,7 @@ impl Command<Ctx> for SelectCmd {
             "Selects nodes of the recorded hierarchy (numbers of `design.find` with kind `hier_node`, and with `pattern` every node whose name or module matches it, read as `match` says: `glob` (the default: `*` and `?`, case ignored, no escape), `exact` or `fuzzy`, as in `design.find`); the viewer draws the cells of the selected hierarchies in the highlight colour and dims the rest. `op` is `get` (the default), `set` (exactly `nodes`), `add` (`nodes` join the selection, a selected one is taken out) or `clear`. A node that is not in the hierarchy is `APP1415`. The answer is the state of `view.colour`. The viewer server keeps the selection with the colours of the view.",
         )
         .with_examples(const { &[
-            flat_example!("Select the top", "view.select", "{ op = \"set\", nodes = [0] }"),
+            flat_example!("Select the top", "view.select", "-op set -nodes {0}"),
         ] })
         .with_plain_strings(&["pattern"])
         .with_see_also(&["view.colour", "design.find"])

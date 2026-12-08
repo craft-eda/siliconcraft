@@ -208,31 +208,20 @@ impl Command<Ctx> for PinRulesCmd {
             "Reads a pin rule file and stores its rules in the design, replacing the rules stored before. The rules are groups of ports placed together on one edge (optionally in list order), edge intervals of ports or groups, mirrored pairs (opposite edges, the same position along the edge), excluded edge intervals and layer rules (a subset of the pin layer lists per port or group). An optional `geometry` table sets the pin layer lists, the boundary, the spacing in tracks and the corner keep-out under the parameter names of `floorplan.init`; without it the geometry `floorplan.init` stored stays. The format is on the pin rule file reference page.\n\n\
             Port names may use `*` (any run) and `?` (one character); each matches at least one port of the top module (`PIN0009`). A port is in at most one rule of each kind (`PIN0010`). Values out of range are `PIN0011`, an unknown group `PIN0012`, a layer outside the lists `PIN0013`, rules that contradict each other `PIN0014` (for example an interval inside the excluded intervals, or a pair in one group) and a layer rule without pin layer lists `PIN0015`. With a die, each edge interval must hold as many slots as it has ports (`PIN0016`). The rules are user input: the step decides no placement and changes no pin. `floorplan.pin_check` checks the pins against them. The I/O tables (`io`, `io_cells`, `io_supply_nets`, `io_group`, `io_pad`, `io_supply`) describe a ring of pad cells: the pad ports of each guide, the supply pads and the cells and nets that fill the roles. They are stored with the pin rules and checked against the top module and the library roles of its I/O cells (`PIN0044` to `PIN0064`). The library's supply domain is a hint: the tables decide which pad feeds which net, and a decided hint that disagrees is the warning `PIN0053`. A role that the library leaves ambiguous is named in `io_cells`; a name outside the candidates is `PIN0052`. The position grid is the site of the pads, else the narrowest filler (note `PIN0058`), else `slot_um`. A file replaces every stored rule, the I/O rules too; the list of instances that the I/O steps made (the supply pads of `floorplan.place_pads`) stays, and those instances are not taken names when they still have the cell the step gave them (`PIN0050` is for an instance the steps did not make). A failed check changes nothing.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Keep the data inputs together on the left edge",
-            concat!(
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"], pins = "none" }
-"#,
-                r#"
-[[step]]
-path = "rules"
-command = "floorplan.pin_rules"
-params = { file = "crates/sc-app/help/data/pins.toml" }
-"#
-            ),
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -pins none \
+    -label floorplan
+floorplan.pin_rules -file crates/sc-app/help/data/pins.toml -label rules
+",
         )]})
         .with_see_also(&["floorplan.place_pin", "floorplan.pin_check", "floorplan.init"])
         .with_diagnostics(&["FLP0009", "FLP0010", "FLP0155", "IO0002", "PIN0001", "PIN0005", "PIN0007", "PIN0008", "PIN0009", "PIN0010", "PIN0011", "PIN0012", "PIN0013", "PIN0014", "PIN0015", "PIN0016", "PIN0044", "PIN0045", "PIN0046", "PIN0047", "PIN0048", "PIN0049", "PIN0050", "PIN0051", "PIN0052", "PIN0053", "PIN0054", "PIN0055", "PIN0056", "PIN0057", "PIN0058", "PIN0059", "PIN0060", "PIN0061", "PIN0062", "PIN0063", "PIN0064", "PIN0065", "PIN0066", "PIN0067", "PIN0068"])
@@ -436,31 +425,20 @@ impl Command<Ctx> for PlacePinCmd {
             "Places the pin of one port of the top module at `at_um` on `layer`, with status `Fixed` and orientation `N`, so `floorplan.init` and the other pin steps keep it. The pins the port had are replaced. The point must lie on an edge of the pin boundary, not on a corner (`PIN0018`): the die, or the core when the stored pin geometry says `io_edge = \"core\"`. The shape is `size_um` (along the edge, centred on the point, and into the boundary), never lengthened: a size below the area of the layer is `PIN0043`. Without it the shape is the layer width along the edge and the depth that meets the area of the layer (note `PIN0020`).\n\n\
             A port the top module does not have is `PIN0009`, a layer that is not a routing layer `PIN0019`, a point or size that is not a whole number of DBU or a size not above 0 `PIN0035`, a design without a die (or rows for the core edge) `PIN0021`. The step does not check the pin against the tracks, the spacing or the rules; `floorplan.pin_check` does. A failed check changes nothing.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Fix the clock pin on the bottom edge",
-            concat!(
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"], pins = "none" }
-"#,
-                r#"
-[[step]]
-path = "clk"
-command = "floorplan.place_pin"
-params = { port = "clk", layer = "met2", at_um = [10.35, 0.0] }
-"#
-            ),
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -pins none \
+    -label floorplan
+floorplan.place_pin -port clk -layer met2 -at_um {10.35 0.0} -label clk
+",
         )]})
         .with_see_also(&["floorplan.remove_pins", "floorplan.pin_check", "floorplan.pin_rules"])
         .with_diagnostics(&["FLP0009", "FLP0010", "PIN0009", "PIN0018", "PIN0019", "PIN0020", "PIN0021", "PIN0035", "PIN0043"])
@@ -621,28 +599,19 @@ impl Command<Ctx> for RemovePinsCmd {
         .with_description(
             "Removes the I/O pins of the top ports: with `status = \"placed\"` every pin that is not fixed, so the pins placed by hand stay; with `status = \"all\"` every pin. The pin rules stay. A run that removes nothing changes nothing.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Remove the pins that are not fixed",
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "remove"
-command = "floorplan.remove_pins"
-params = { status = "placed" }
-"#,
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+floorplan.remove_pins -status placed -label remove
+",
         )]})
         .with_see_also(&["floorplan.place_pin", "floorplan.init"])
         .with_diagnostics(&[])
@@ -756,28 +725,19 @@ impl Command<Ctx> for PinCheckCmd {
             `require` is `clean` or `report`. With `clean`, each kind with findings is one error. With `report`, one note `PIN0034` gives the counts and the step succeeds. A design without stored pin geometry is `PIN0015`, without a die `PIN0021`. It changes nothing.\n\n\
             With I/O rules stored (`floorplan.pin_rules`) it also checks the I/O ring, one code per kind: a rule without a pad (`FLP0080`), a pad port without a rule (`FLP0081`), a pad that is not placed (`FLP0098`), a supply pad that is not made (`FLP0122`), a pad off the strip of its guide (`FLP0099`) or the position grid (`FLP0123`), a filler on no guide (`FLP0124`), a corner on no corner square (`FLP0125`), overlapping cells (`FLP0105`), a gap on a filled guide (`FLP0110`), cells of a run that touch and do not abut (`FLP0111`), a rail segment on another net than `io_ring_nets` gives (`FLP0112`), stored ring nets that are not the ring of the cells and rules now (`FLP0129`), a rail segment without the supply pad of a net it needs (`FLP0113`), a group out of order or outside its interval (`FLP0114`), a pad terminal not on its pad (`FLP0115`), a signal pad with no port (`FLP0116`) and, as a note, a port without a pad on a chip with pads (`FLP0117`). With `report` the note `FLP0120` gives the counts. A pad port has its terminal on its pad and is not counted as missing a pin; a chip with pads and no pin geometry gets the ring checks alone, and `io_cells` in the output counts the I/O cells checked.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Check the pins of a floorplan",
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "check"
-command = "floorplan.pin_check"
-params = { require = "report" }
-"#,
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+floorplan.pin_check -require report -label check
+",
         )]})
         .with_see_also(&["floorplan.pin_rules", "floorplan.place_pin", "floorplan.finish_io", "floorplan.write_pin_rules"])
         .with_diagnostics(&["FLP0009", "FLP0010", "PIN0007", "PIN0009", "PIN0013", "PIN0015", "PIN0021", "PIN0022", "PIN0023", "PIN0024", "PIN0025", "PIN0026", "PIN0027", "PIN0028", "PIN0029", "PIN0030", "PIN0031", "PIN0032", "PIN0033", "PIN0034", "PIN0050", "FLP0080", "FLP0081", "FLP0098", "FLP0099", "FLP0105", "FLP0110", "FLP0111", "FLP0112", "FLP0113", "FLP0114", "FLP0115", "FLP0116", "FLP0117", "FLP0120", "FLP0122", "FLP0123", "FLP0124", "FLP0125", "FLP0129", "PIN0068"])

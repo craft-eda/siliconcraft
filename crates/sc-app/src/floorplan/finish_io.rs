@@ -90,41 +90,15 @@ impl Command<Ctx> for FinishIoCmd {
             `corners`: a corner cell where two guides with pads meet (`io_cells corner`, else the one corner the library decides: `FLP0101`). Its square is reserved: a pad that overlaps it is `FLP0100`. The corner is turned so that the two sides on which it abuts its neighbours face the two guides; those sides come from its LEF corner subclass or, without one, from the two sides whose edges carry pin shapes (`FLP0102`), and the cell keeps its size. `fill`: each guide that has pads is filled from its start to its end (between the corners where there are some) with the fillers of `io_cells fillers`, else those the library decides (`FLP0103`), the fewest fillers, the widest first; a gap that no combination of the fillers fills exactly is `FLP0104` with its position and length. `bond_pads`: one bond pad of `io_cells bond_pad` on each signal pad, centred on its pad pin and turned like the pad (note `FLP0119` when none is named); a bond pad cell with no single pin with shapes is `FLP0126`. Each filler is turned by its bond side (`FLP0127` when it cannot be told). `connect`: the rails of each run are stored as ring nets in the pin rule record, never as pin rows or nets of the netlist: every power or ground pin name of the cells of a run, and every pin name `io_ring_nets` lists, is one rail, on the chip net of its `io_ring_nets` entry or on the ring net `<first cell>.<pin>_RING` of the run (note `FLP0128`). `io.write_def` states them in `SPECIALNETS`. The terminal of a pad port is the largest shape of its pad pin (or of its bond pad) as a fixed I/O pin, and the pins of the pad port on the die edge are deleted (`FLP0118` without a shape).\n\n\
             Every cell comes from `io_cells` or the library roles, and nothing is assumed. The cells are named `io_corner_<corner>`, `io_fill_<guide>_<position>` and `io_bond_<pad>` (`FLP0106` when another instance has the name). A pad that is not placed is `FLP0098`, a supply pad that is not made `FLP0122`, one that is off its guide `FLP0099`, two that overlap `FLP0105`. One transaction, undoable; a failed step changes nothing.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Finish the pad ring of the IHP I/O library",
-            concat!(
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/io.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/ihp_pads.v"] }
-
-[[step]]
-path = "die"
-command = "io.read_placed_def"
-params = { def = "crates/sc-io/testdata/def/ihp_pads.def" }
-
-[[step]]
-path = "rules"
-command = "floorplan.pin_rules"
-params = { file = "crates/sc-io/testdata/pinrules/ihp_ring.toml" }
-
-[[step]]
-path = "pads"
-command = "floorplan.place_pads"
-params = { require = "clean" }
-"#,
-                r#"
-[[step]]
-path = "ring"
-command = "floorplan.finish_io"
-params = { fill = true, corners = true, bond_pads = false, connect = true }
-"#
-            ),
+            r"lib.load -corner tt -sclib out/help/io.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/ihp_pads.v -label netlist
+io.read_placed_def -def crates/sc-io/testdata/def/ihp_pads.def -label die
+floorplan.pin_rules -file crates/sc-io/testdata/pinrules/ihp_ring.toml -label rules
+floorplan.place_pads -require clean -label pads
+floorplan.finish_io -fill true -corners true -bond_pads false -connect true -label ring
+",
         )]})
         .with_see_also(&["floorplan.place_pads", "floorplan.pin_rules", "floorplan.pin_check", "floorplan.write_pin_rules"])
         .with_diagnostics(&["FLP0080", "FLP0081", "FLP0090", "FLP0092", "FLP0098", "FLP0099", "FLP0100", "FLP0101", "FLP0102", "FLP0103", "FLP0104", "FLP0105", "FLP0106", "FLP0118", "FLP0119", "FLP0121", "FLP0122", "FLP0126", "FLP0127", "FLP0128", "PIN0068", "PIN0009", "PIN0050", "PIN0051", "PIN0052", "PIN0054", "PIN0055", "PIN0063", "FLP0009", "FLP0010", "FLP0155"])

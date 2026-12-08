@@ -62,18 +62,11 @@ impl Command<Ctx> for ReadVerilogCmd {
             The design takes one netlist, so a second read is an error. A failed read leaves the design as it was. Constructs the reader ignores are reported as notes, one per kind.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Read a flat sky130 netlist",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+",
             ),
         ]})
         .with_see_also(&["io.write_verilog", "lib.load", "io.read_def"])
@@ -216,23 +209,12 @@ impl Command<Ctx> for WriteVerilogCmd {
             It changes no design state. A name that cannot be written as a Verilog identifier, or a cell that is not in the library set, is an error. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Write a netlist back out",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "write"
-command = "io.write_verilog"
-params = { out = "out/help/flat.v", hierarchy = "stored" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+io.write_verilog -out out/help/flat.v -hierarchy stored -label write
+",
             ),
         ]})
         .with_see_also(&["io.read_verilog", "io.write_def"])

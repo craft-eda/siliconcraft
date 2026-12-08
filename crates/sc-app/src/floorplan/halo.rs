@@ -53,28 +53,19 @@ impl Command<Ctx> for MacroHalosCmd {
             "Fixes every placed macro (block instance) where it is and adds one hard placement blockage per macro: its outline grown by `halo_um` on every side and clipped to the die. The blockage covers the macro, which the legality check allows for a fixed object. Standard cells inside a halo are then not legal: `place.legalize` moves them out, and detailed placement keeps them out.\n\n\
             A blockage the design already has is not added again, so a second run changes nothing. A halo that is not a finite length of 0 or more is `FLP0050`; a macro that is not placed is `FLP0051`; a macro whose outline or halo leaves the database units is `FLP0052`.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Halos of 2 um after placement (this netlist has no macro)",
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "halos"
-command = "floorplan.macro_halos"
-params = { halo_um = 2.0 }
-"#,
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+floorplan.macro_halos -halo_um 2.0 -label halos
+",
         )]})
         .with_see_also(&["floorplan.init", "place.legalize"])
         .with_diagnostics(&["FLP0009", "FLP0010", "FLP0050", "FLP0051", "FLP0052"])

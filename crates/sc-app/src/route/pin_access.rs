@@ -515,23 +515,12 @@ impl Command<Ctx> for RoutePinAccessCmd {
             A pin with a net and no access is the error `RTE0012`, one without a net the note `RTE0013`; both name the instance, the pin and the reason. A component of the conflict graph with no choice free of conflicts takes the choice of fewest conflicts. A conflict left is the warning `RTE0014` and a chosen point blocked by a fixed shape the warning `RTE0016`. The rule checks are those of `route.check` (`sc-drc`) without minimum area and minimum enclosed area, which the detailed router meets, and the manufacturing grid, which the points meet when they are made; the rules of the technology it does not check are the note `DRC0101`. The metrics, each under `route.pin_access.`, are `unique_instances`, `access_points`, `patterns`, `conflict_pairs`, `clusters`, `pair_keys`, `pins`, `pins_with_net`, `pins_without_access`, `connected_without_access`, `conflicts`, `blocked`, `cost` and `sat_calls`.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Pin access of a placed DEF with routing on met1 to met5",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "place"
-command = "io.read_placed_def"
-params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
-
-[[step]]
-path = "access"
-command = "route.pin_access"
-params = { min_layer = "met1", max_layer = "met5" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
+route.pin_access -min_layer met1 -max_layer met5 -label access
+",
             ),
         ]})
         .with_see_also(&["route.global", "io.read_placed_def"])

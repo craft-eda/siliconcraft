@@ -233,23 +233,18 @@ impl Command<Ctx> for InitCmd {
             Utilisation, aspect ratio, margin (or the die and core) and the layer lists have no default. The other pin rules default to those of the reference pin placer (die edge, two tracks, 15 tracks of keep-out at most 1 micron), each with the note `PIN0001`. A design that has a die, rows or I/O pins that are not fixed, an instance of a block (without `macros`), cover or ring master or of a module, or more rows than the cap is an error; instances of pad masters are accepted, as above. A failed check changes nothing.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Plan a core at 50 percent utilisation",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+",
             ),
         ]})
         .with_see_also(&["place.global", "io.read_verilog", "floorplan.tracks", "floorplan.place_pin", "floorplan.pin_rules"])

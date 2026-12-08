@@ -75,38 +75,23 @@ impl Command<Ctx> for FillersCmd {
             A free span of a row is filled from its left end with the decap masters first, the widest first, and then the filler masters, the widest first, each as often as it fits: the common practice of filling with the largest cells first, so that a row has few cells and the decoupling capacitance goes where space allows. The cells take the orientation of their row and are named `FILL_<row>_<k>` and `DECAP_<row>_<k>`, `k` counted from 0 or after the highest existing one of the row. A free span narrower than the smallest master stays empty and is counted in the warning `PLC1003`; a master of one site avoids it.\n\n\
             A master that is not of class `CORE SPACER`, not of the site of every row, not allowed in the orientation of a row, or whose width is not a whole number of sites is `PLC1001`; two rows of one name are `PLC1004`. Nothing is placed under a hard placement blockage; a halo made of soft or partial blockages is filled. A span is rounded inward to the site grid of its row, so a macro whose width is not a whole number of sites leaves no filler off the grid. A second run fills the gaps a change left: the numbers `<k>` of a row go on after the highest one of that row.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Fill the free sites of a legalised sky130 placement",
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "global"
-command = "place.global"
-params = { init = "center" }
-
-[[step]]
-path = "legalize"
-command = "place.legalize"
-params = { scope = "all" }
-
-[[step]]
-path = "fill"
-command = "finish.fillers"
-params = { filler_masters = ["sky130_fd_sc_hd__fill_1", "sky130_fd_sc_hd__fill_2", "sky130_fd_sc_hd__fill_4", "sky130_fd_sc_hd__fill_8"], decap_masters = ["sky130_fd_sc_hd__decap_4"] }
-"#,
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+place.global -init center -label global
+place.legalize -scope all -label legalize
+finish.fillers -filler_masters {sky130_fd_sc_hd__fill_1 sky130_fd_sc_hd__fill_2 sky130_fd_sc_hd__fill_4 sky130_fd_sc_hd__fill_8} \
+    -decap_masters sky130_fd_sc_hd__decap_4 \
+    -label fill
+",
         )]})
         .with_see_also(&["place.check", "place.detailed", "floorplan.tapcells"])
         .with_diagnostics(&["PLC1001", "PLC1003", "PLC1004", "PLC0001"])

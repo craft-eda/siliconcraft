@@ -148,65 +148,35 @@ impl Command<Ctx> for PlaceGlobalCmd {
             Positions are rounded to database units and committed with status `Placed`. Orientations do not change. The result is not legal: run `place.legalize` next. The run gives the same bits at any thread count. A failed or cancelled run changes nothing.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Place a small design from the centre",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "global"
-command = "place.global"
-params = { init = "center" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+place.global -init center -label global
+",
             ),
-            Example::flow(
+            Example::script(
                 "Weight the nets by timing criticality",
-                r#"[knobs]
-"place.timing.enabled" = true
-"place.timing.interval" = 10
-
-[knobs.diag.policy]
-TIM0303 = "allow"
-TIM0304 = "allow"
-
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/flat_tight.sdc"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "global"
-command = "place.global"
-params = { init = "center" }
-"#,
-            ),
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+io.read_sdc -files crates/sc-app/help/data/flat_tight.sdc -label constraints
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+place.global -init center -label global
+",
+            ).with_set(&["place.timing.enabled=true", "place.timing.interval=10", "diag.policy={TIM0303=\"allow\", TIM0304=\"allow\"}"]),
         ]})
         .with_plain_strings(&["min_layer", "max_layer"])
         .with_see_also(&["place.legalize", "place.check", "floorplan.init"])

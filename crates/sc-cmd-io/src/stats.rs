@@ -57,22 +57,12 @@ impl Command<Ctx> for StatsCmd {
             A single `siliconcraft db stats` starts with an empty design and prints zeros. Run it as a step of a flow to count a design that earlier steps built.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Count a netlist after reading it",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "stats"
-command = "db.stats"
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+db.stats -label stats
+",
             ),
         ]})
         .with_see_also(&["synthesize", "io.read_verilog"])

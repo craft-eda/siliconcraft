@@ -127,36 +127,21 @@ impl Command<Ctx> for PlacePinsCmd {
             Groups are placed first (a run of consecutive free slots on one edge, ordered groups in list order), then mirrored pairs (two slots across the boundary from each other), then the other ports by `method`: `assign` cuts the free slots of each edge into sections of at most `section_slots`, sends each port in port order to the section with the lowest cost at its middle that has room, and solves each section exactly by the Hungarian method, the sections in parallel; `nearest` gives each port in port order its cheapest free slot. Edge intervals and layer rules hold, and `max_move_um` keeps a pin near the pin it replaces. The order of a flow is place, place the pins, place again; a second run with `max_move_um` refines.\n\n\
             `anchor` is `net`, `centroid` (the mean point of the other pins of the net), `crossing` (where the line from the boundary centre through that point meets the boundary) or `registers` (the box of the registers the net reaches through combinational cells; a port that reaches none takes the box of its net, note `PIN0041`). A port whose net has no other placed pin takes the boundary centre (note `PIN0040`). A setting not given takes its default (note `PIN0037`); a value out of range is `PIN0039`. Too few free slots is `PIN0004`, a group, pair or port without a slot it may use `PIN0038`. A design without pin geometry is `PIN0015`. A port whose net reaches the outer pin of a signal pad (a pad port; its terminal is on its pad) gets no pin and keeps the pins it has; the step finds them from the netlist alone, so a pad cell with no outer pin that can be named is `FLP0082` and a pad with two ports or a port with two pads `FLP0083`. A failed run changes nothing.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Place the pins after a first global placement",
-            concat!(
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"], pins = "none" }
-
-[[step]]
-path = "global"
-command = "place.global"
-params = { init = "center" }
-"#,
-                r#"
-[[step]]
-path = "pins"
-command = "floorplan.place_pins"
-params = { method = "assign", anchor = "net", section_slots = 200 }
-"#
-            ),
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -pins none \
+    -label floorplan
+place.global -init center -label global
+floorplan.place_pins -method assign -anchor net -section_slots 200 -label pins
+",
         )]})
         .with_see_also(&["floorplan.init", "floorplan.pin_rules", "floorplan.pin_check", "place.global"])
         .with_diagnostics(&["FLP0009", "FLP0010", "PIN0004", "PIN0007", "PIN0009", "PIN0013", "PIN0015", "PIN0021", "PIN0037", "PIN0038", "PIN0074", "PIN0075", "PIN0039", "PIN0040", "PIN0041", "FLP0082", "FLP0083", "PLC0001", "PLC0003"])

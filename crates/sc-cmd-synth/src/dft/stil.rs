@@ -81,55 +81,19 @@ impl Command<Ctx> for WriteStilCmd {
             It changes no design state. The file is not read back by the command. A design without a scan record is `DFT0050`.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Stitch one chain and write its protocol",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "rtl"
-command = "read"
-params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
-
-[[step]]
-path = "elaborate"
-command = "elaborate"
-params = { top = ["sel_reg"] }
-
-[[step]]
-path = "lower"
-command = "synthesize"
-params = { from = "lower", to = "lower" }
-
-[[step]]
-path = "opt"
-command = "synthesize"
-params = { from = "logic_opt", to = "logic_opt" }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/sel_reg.sdc"] }
-
-[[step]]
-path = "map"
-command = "synthesize"
-params = { from = "map", to = "map", scan = true }
-
-[[step]]
-path = "insert"
-command = "synthesize"
-params = { from = "scan", to = "scan", scan = true }
-
-[[step]]
-path = "stil"
-command = "io.write_stil"
-knobs = { "dft.test_period_ns" = 50.0 }
-params = { out = "out/help/sel_reg.stil" }
-"#,
-            ).with_worker(),
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+read -sources crates/sc-app/help/data/sel_reg.sv -compilation_unit single -label rtl
+elaborate -top sel_reg -label elaborate
+synthesize -from lower -to lower -label lower
+synthesize -from logic_opt -to logic_opt -label opt
+io.read_sdc -files crates/sc-app/help/data/sel_reg.sdc -label constraints
+synthesize -from map -to map -scan true -label map
+synthesize -from scan -to scan -scan true -label insert
+io.write_stil -out out/help/sel_reg.stil -label stil
+",
+            ).with_set(&["dft.test_period_ns=50.0"]).with_worker(),
         ]})
         .with_see_also(&["synthesize", "dft.check", "io.write_def"])
         .with_diagnostics(&["DFT0001", "DFT0003", "DFT0017", "DFT0018", "DFT0049", "DFT0050", "IO0002"])

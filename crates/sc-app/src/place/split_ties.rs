@@ -548,42 +548,22 @@ impl Command<Ctx> for SplitTiesCmd {
             The design may be unplaced or placed. When the old tie cell is placed, a new cell starts at the lower left corner of its instance (at the I/O pin for a port) if that load is placed, and is moved to the nearest free sites with the placement of changed cells (the cells around may move to make room; the repeaters and gates of a live clock tree are held; on a placement that is not legal the note `OPT0056` says they take free sites only). When the old tie cell is unplaced, or the load is not placed, the new cell is left unplaced and global placement places it; a new unplaced cell in a placed design means the placement is no longer complete. A port without a placed I/O pin stays on a placed old tie cell.\n\n\
             A tie net is left as it is, with a note (`APP0907`), when another output or a bidirectional pin drives it, an input or bidirectional port is on it, a pin on it is of an instance of a module, or the tie cell is fixed. A tie cell or net that is kept (`(* keep *)`) or `set_dont_touch` is left as it is with a note (`OPT0090`), as every step that edits the netlist does. A tie cell with nothing left on its outputs is deleted with its nets; when only one output of a cell is split, its pin is disconnected and its empty net is deleted. The new cells are named `tie_split_<k>` in creation order, with the nets `tie_split_<k>_net`; a name in use is skipped. Constants do not change, so the netlist stays equivalent. The result is the same at any thread count. A design with no shared tie cell is left as it is, and a failed placement undoes the edit.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Split the tie cell of a legalised placement",
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-app/help/data/consts.v"] }
-
-[[step]]
-path = "ties"
-command = "synthesize"
-params = { from = "ties", to = "ties" }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "global"
-command = "place.global"
-params = { init = "center" }
-
-[[step]]
-path = "legalize"
-command = "place.legalize"
-params = { scope = "all" }
-
-[[step]]
-path = "split"
-command = "place.split_ties"
-"#,
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-app/help/data/consts.v -label netlist
+synthesize -from ties -to ties -label ties
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+place.global -init center -label global
+place.legalize -scope all -label legalize
+place.split_ties -label split
+",
         )] })
         .with_see_also(&["synthesize", "place.legalize"])
         .with_diagnostics(&["APP0907", "OPT0056", "OPT0090", "KRN0002", "KRN0003"])

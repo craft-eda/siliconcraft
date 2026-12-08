@@ -104,33 +104,20 @@ impl Command<Ctx> for PlaceLegalizeCmd {
             The metrics are `place.lg.disp.mean` and `place.lg.disp.max` (database units) and `place.hpwl.dbu`.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Legalise after global placement",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "global"
-command = "place.global"
-params = { init = "center" }
-
-[[step]]
-path = "legalize"
-command = "place.legalize"
-params = { scope = "all" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+place.global -init center -label global
+place.legalize -scope all -label legalize
+",
             ),
         ]})
         .with_see_also(&["place.global", "place.check", "place.detailed"])

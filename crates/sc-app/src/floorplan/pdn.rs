@@ -62,25 +62,17 @@ pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(PdnRemoveCmd));
 }
 
-const LOAD: &str = r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "supply"
-command = "floorplan.supply_nets"
-params = { nets = [{ name = "VPWR", use = "power", pins = ["VPWR", "VPB"] }, { name = "VGND", use = "ground", pins = ["VGND", "VNB"] }] }
+const LOAD: &str = r#"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+floorplan.supply_nets -nets {{{"name": "VPWR", "use": "power", "pins": ["VPWR", "VPB"]}} {{"name": "VGND", "use": "ground", "pins": ["VGND", "VNB"]}}} \
+    -label supply
 "#;
 
 /// The use of a supply net.
@@ -148,7 +140,7 @@ impl Command<Ctx> for SupplyNetsCmd {
             A PG pin is a pin of use power or ground in the library. It belongs to the first net, in list order, with a pattern that matches its name. The connection is a rule kept with the power grid plan; the netlist itself is not changed, so placement and timing see only the signal nets. Each net is made in the top module unless it has one of the name.\n\n\
             A PG pin that no pattern matches is a warning (`FLP0020`) with the count and the first ones. A pattern of a power net that matches a ground pin, or the reverse, is an error (`FLP0021`). Declaring the nets again replaces the list; it is refused while strategies are built (`FLP0024`), and strategies of the plan that name a net the new list does not declare are dropped with a warning (`FLP0043`).",
         )
-        .with_examples(const { &[Example::flow("Declare the sky130 supply nets", LOAD)] })
+        .with_examples(const { &[Example::script("Declare the sky130 supply nets", LOAD)] })
         .with_see_also(&["floorplan.pdn_plan", "floorplan.pdn"])
         .with_diagnostics(&["FLP0009", "FLP0010", "FLP0019", "FLP0020", "FLP0021", "FLP0024", "FLP0043"])
         .with_undoable(true)
@@ -610,31 +602,19 @@ impl Command<Ctx> for PdnPlanCmd {
             With no patterns and no strategies, the plan is the default plan of the `pdn` knobs: rails, vertical and horizontal straps on the layers of `pdn.layers` (note `FLP0035`). The knob defaults are the sky130 high-density plan of the open reference flow. A strategy of two nets or more whose straps or ring have a spacing of 0 is `FLP0151`. A plan that breaks a rule is `FLP0022`; changing the plan while strategies are built is `FLP0024`.",
         )
         .with_examples(const { &[
-            Example::flow("Store the default plan", 
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "supply"
-command = "floorplan.supply_nets"
-params = { nets = [{ name = "VPWR", use = "power", pins = ["VPWR", "VPB"] }, { name = "VGND", use = "ground", pins = ["VGND", "VNB"] }] }
-
-[[step]]
-path = "plan"
-command = "floorplan.pdn_plan"
-params = {}
+            Example::script("Store the default plan", 
+                r#"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+floorplan.supply_nets -nets {{{"name": "VPWR", "use": "power", "pins": ["VPWR", "VPB"]}} {{"name": "VGND", "use": "ground", "pins": ["VGND", "VNB"]}}} \
+    -label supply
+floorplan.pdn_plan -label plan
 "#),
         ]})
         .with_see_also(&["floorplan.supply_nets", "floorplan.pdn"])
@@ -817,72 +797,38 @@ impl Command<Ctx> for PdnCmd {
             `strategies` names the strategies to build; empty builds every strategy that is not built. A strategy that is unknown or built is `FLP0025`. With `replace`, the strategies named (all of the plan when none) are built again: a built one is removed first, in the same transaction, so rerunning replaces the ring and the pad straps; a failed run changes nothing.\n\n\
             A ring band that leaves the die is `FLP0133`, one that a blockage or a macro shape cuts `FLP0134`, one that overlaps a shape of an I/O cell on its layer `FLP0147`. Pad straps need core supply pads (`FLP0135`), a pin shape of the pad on the net of its role, on the layer, that reaches the core side and is wide enough (`FLP0137`), a ring band of the net on the side of the pad (`FLP0138`) and a path free of blockages and macro shapes (`FLP0139`). A pad strap slides inside its pin shape, in steps of a quarter of its width from the middle, to the nearest place where it and its stack of vias to the band touch nothing of another net; a shape with no such place gets no strap (note `FLP0152`) and a pad with none is `FLP0145`. Any other shape a strategy builds that touches a special shape or the metal of a via of another net on its layer is `FLP0144` (a strap that runs to a ring band of another net on its own layer, say), and a via stack whose metal on a layer it uses touches one is `FLP0145`; both refuse the build.",
         )
-        .with_examples(const { &[Example::flow("Build the default sky130 grid", 
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "supply"
-command = "floorplan.supply_nets"
-params = { nets = [{ name = "VPWR", use = "power", pins = ["VPWR", "VPB"] }, { name = "VGND", use = "ground", pins = ["VGND", "VNB"] }] }
-
-[[step]]
-path = "plan"
-command = "floorplan.pdn_plan"
-params = {}
-
-[[step]]
-path = "pdn"
-command = "floorplan.pdn"
-params = {}
+        .with_examples(const { &[Example::script("Build the default sky130 grid", 
+            r#"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+floorplan.supply_nets -nets {{{"name": "VPWR", "use": "power", "pins": ["VPWR", "VPB"]}} {{"name": "VGND", "use": "ground", "pins": ["VGND", "VNB"]}}} \
+    -label supply
+floorplan.pdn_plan -label plan
+floorplan.pdn -label pdn
 "#),
-            Example::flow("Build the grid with a core ring on met4 and met5",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 8.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "supply"
-command = "floorplan.supply_nets"
-params = { nets = [{ name = "VPWR", use = "power", pins = ["VPWR", "VPB"] }, { name = "VGND", use = "ground", pins = ["VGND", "VNB"] }] }
-
-[[step]]
-path = "plan"
-command = "floorplan.pdn_plan"
-params = { patterns = [{ name = "rails", kind = "rails", layer = "met1" }, { name = "core_ring", kind = "ring", layers = { horizontal = "met5", vertical = "met4" }, widths_um = { horizontal = 1.6, vertical = 1.6 }, spacing_um = 0.4, offset_um = 0.4 }], strategies = [{ name = "rails", pattern = "rails" }, { name = "core_ring", pattern = "core_ring" }] }
-
-[[step]]
-path = "pdn"
-command = "floorplan.pdn"
-params = {}
-
-[[step]]
-path = "again"
-command = "floorplan.pdn"
-params = { strategies = ["core_ring"], replace = true }
+            Example::script("Build the grid with a core ring on met4 and met5",
+                r#"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 8.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+floorplan.supply_nets -nets {{{"name": "VPWR", "use": "power", "pins": ["VPWR", "VPB"]}} {{"name": "VGND", "use": "ground", "pins": ["VGND", "VNB"]}}} \
+    -label supply
+floorplan.pdn_plan -patterns {{{"name": "rails", "kind": "rails", "layer": "met1"}} {{"name": "core_ring", "kind": "ring", "layers": {"horizontal": "met5", "vertical": "met4"}, "widths_um": {"horizontal": 1.6, "vertical": 1.6}, "spacing_um": 0.4, "offset_um": 0.4}}} \
+    -strategies {{{"name": "rails", "pattern": "rails"}} {{"name": "core_ring", "pattern": "core_ring"}}} \
+    -label plan
+floorplan.pdn -label pdn
+floorplan.pdn -strategies core_ring -replace true -label again
 "#)]})
         .with_see_also(&["floorplan.pdn_plan", "floorplan.pdn_check", "floorplan.pdn_remove"])
         .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0153", "FLP0040", "FLP0042", "FLP0055", "FLP0133", "FLP0134", "FLP0135", "FLP0137", "FLP0138", "FLP0139", "FLP0144", "FLP0145", "FLP0147", "FLP0152", "FLP0155", "FLP0156", "FLP0157", "FLP0158"])
@@ -1091,41 +1037,21 @@ impl Command<Ctx> for PdnCheckCmd {
             A PG pin of a placed instance with a shape on a routing layer must touch a shape of its supply net on that layer (`FLP0028`); pins without such a shape (well and substrate pins) are not checked. A horizontal and a vertical shape of one net on different layers that overlap must have a via of the net inside the overlap between each pair of adjacent routing layers between them, unless a blockage or a macro shape covers a layer of the stack (`FLP0029`). The wires of each net must be one piece: wires that touch on a layer and vias whose metal touches them join, and every piece but the largest is floating (`FLP0030`). Every special via must touch a wire or another via of the net on both its layers and reach a wire (`FLP0053`). With a core ring and I/O rules: the net of the role core power must be a power net and that of core ground a ground net (`FLP0143`), each core ring (one net and one region) must have four sides, each one band over the whole ring (`FLP0142`), and be one piece over its own bands and the vias at their overlaps (`FLP0149`), each pad strap must touch a pin shape of a core supply pad of its net (`FLP0141`) and be in one piece with a ring band of its net (`FLP0148`), and the pin of each core supply pad must touch a shape in the largest piece of its net, the core grid (`FLP0140`). The nets of the I/O ring (`io_ring_nets` that are no supply net of the grid) are not counted: their rails are the pad cells themselves, checked by `floorplan.pin_check`. A plan with `connects` requires vias only at the crossings of those pairs. The special shapes and the metal of the special vias that overlap or touch, on a layer, a special shape, a pin or an obstruction of another net, of unconnected power or ground pins or of a cell obstruction are a short (`FLP0146`), found by the short rule of the design rule engine over the shapes in the design. The pins of pad cells are left out of the PG pin check when the design has I/O rules, because `floorplan.pin_check` and the pad check cover them. The design rules of the shapes are the work of `route.check`.\n\n\
             `require` is `clean` or `report`. With `clean`, each kind of finding is one error with its count and the first ones. With `report`, one note `FLP0038` gives the counts, one note `FLP0054` lists the first floating shapes, crossings without a via and unconnected vias, and the step succeeds. The output has the same counts and lists. It changes nothing.",
         )
-        .with_examples(const { &[Example::flow("Check the default sky130 grid", 
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "supply"
-command = "floorplan.supply_nets"
-params = { nets = [{ name = "VPWR", use = "power", pins = ["VPWR", "VPB"] }, { name = "VGND", use = "ground", pins = ["VGND", "VNB"] }] }
-
-[[step]]
-path = "plan"
-command = "floorplan.pdn_plan"
-params = {}
-
-[[step]]
-path = "pdn"
-command = "floorplan.pdn"
-params = {}
-
-[[step]]
-path = "check"
-command = "floorplan.pdn_check"
-params = { require = "report" }
+        .with_examples(const { &[Example::script("Check the default sky130 grid", 
+            r#"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+floorplan.supply_nets -nets {{{"name": "VPWR", "use": "power", "pins": ["VPWR", "VPB"]}} {{"name": "VGND", "use": "ground", "pins": ["VGND", "VNB"]}}} \
+    -label supply
+floorplan.pdn_plan -label plan
+floorplan.pdn -label pdn
+floorplan.pdn_check -require report -label check
 "#)]})
         .with_see_also(&["floorplan.pdn"])
         .with_diagnostics(&["FLP0023", "FLP0028", "FLP0029", "FLP0030", "FLP0038", "FLP0053", "FLP0054", "FLP0140", "FLP0141", "FLP0142", "FLP0143", "FLP0146", "FLP0148", "FLP0149"])
@@ -1270,41 +1196,21 @@ impl Command<Ctx> for PdnRemoveCmd {
             "Removes the special wiring that strategies of the power grid built, by tag (`strategies`) or by use (`use`: `followpin`, `stripe`, `ring` or `io_wire`); with neither, every built strategy. The vias of other strategies that land on the removed shapes go too, and via definitions that no via uses afterwards. The strategies stay in the plan, so `floorplan.pdn` can build them again.\n\n\
             A strategy that is unknown or not built, or a selection that matches no built strategy, is `FLP0025`. Recorded shapes that are no longer in the design give the note `FLP0031`. Giving both `strategies` and `use` is `FLP0041`.",
         )
-        .with_examples(const { &[Example::flow("Remove the straps", 
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "supply"
-command = "floorplan.supply_nets"
-params = { nets = [{ name = "VPWR", use = "power", pins = ["VPWR", "VPB"] }, { name = "VGND", use = "ground", pins = ["VGND", "VNB"] }] }
-
-[[step]]
-path = "plan"
-command = "floorplan.pdn_plan"
-params = {}
-
-[[step]]
-path = "pdn"
-command = "floorplan.pdn"
-params = {}
-
-[[step]]
-path = "remove"
-command = "floorplan.pdn_remove"
-params = { use = "stripe" }
+        .with_examples(const { &[Example::script("Remove the straps", 
+            r#"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+floorplan.supply_nets -nets {{{"name": "VPWR", "use": "power", "pins": ["VPWR", "VPB"]}} {{"name": "VGND", "use": "ground", "pins": ["VGND", "VNB"]}}} \
+    -label supply
+floorplan.pdn_plan -label plan
+floorplan.pdn -label pdn
+floorplan.pdn_remove -use stripe -label remove
 "#)]})
         .with_see_also(&["floorplan.pdn"])
         .with_diagnostics(&["FLP0025", "FLP0031", "FLP0039", "FLP0041"])

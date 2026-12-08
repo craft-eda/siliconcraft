@@ -173,23 +173,12 @@ impl Command<Ctx> for RouteGlobalCmd {
             The output has the fields of `route.estimate` for the final routes, the iteration kept and why it stopped, and per iteration the overflow, demand, vias and nets rerouted. Maze routes run from GCell centre to GCell centre, so their wire length per layer is their length between GCell centres. The metrics are those of `route.estimate` under `route.global.` and, per iteration, `route.global.iter.overflow_um`, `route.global.iter.demand_um`, `route.global.iter.vias`, `route.global.iter.rerouted`, `route.global.iter.maze_pops`, `route.global.iter.maze_span` and `route.global.iter.maze_retries`, and for the regions phases and the bulk batches of the iteration (`regions` and `bulk` in `route.global.iter.<kind>.<field>`) the work of the searches by what they did, never by time: `phases`, `units`, `nets`, `rounds`, `pops`, `estimate_pops` (the part of `pops` that the estimates of the searches took), `span` (the sum over the barriers of the work of the largest unit), `bound` (the sum over the barriers of the larger of the largest unit and the work over 8 lanes), `box_nodes`, `box_nodes_max`, `side_sum` and `side_max` (the search box of each net routed), and `retried` and `wasted` (the searches of the refinement stage thrown away by the speculation, and their pops, not counted in `pops`). The time of each part is in `phases.json`, under the phases `iteration` (`rip_up`, `maze` with `cost_cache`, `plan`, `regions` and `bulk` with `take_out`, `refresh`, `search` and `add` inside it, `check`, then `merge`, `scan`, `best_copy`). Demand (`route.global.iter.demand_um`, `route.global.demand_um`) is one GCell length per crossed edge. The wire ratio, the demand ratio and the detour factor of the final routes, and the demand, use and overflow of each layer, are in the output and in the notes `RTE0045` and `RTE0046`, with the metrics `route.global.wire_ratio`, `route.global.demand_ratio` and `route.global.detour_factor` (see `route.estimate`). The routes are stored as the `groute` extension and the command provides `global_routed`; `io.write_guides` writes them as route guides.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Global routing of a placed DEF on GCells of 6.9 um over met1 to met5",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "place"
-command = "io.read_placed_def"
-params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
-
-[[step]]
-path = "route"
-command = "route.global"
-params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
+route.global -tile_um 6.9 -min_layer met1 -max_layer met5 -label route
+",
             ),
         ]})
         .with_see_also(&["route.estimate", "io.write_guides"])

@@ -180,47 +180,17 @@ impl Command<Ctx> for CheckCmd {
             This is the internal check of our own work. It is not the sign-off verdict: sign-off is `cargo xtask bench sec`, which runs the external checker. The command changes nothing in the design.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Lower, optimise, map and check a register behind a select",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "rtl"
-command = "read"
-params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
-
-[[step]]
-path = "elaborate"
-command = "elaborate"
-params = { top = ["sel_reg"] }
-
-[[step]]
-path = "lower"
-command = "synthesize"
-params = { from = "lower", to = "lower" }
-
-[[step]]
-path = "opt"
-command = "synthesize"
-params = { from = "logic_opt", to = "logic_opt" }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/sel_reg.sdc"] }
-
-[[step]]
-path = "map"
-command = "synthesize"
-params = { from = "map", to = "map" }
-
-[[step]]
-path = "check"
-command = "synth.check"
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+read -sources crates/sc-app/help/data/sel_reg.sv -compilation_unit single -label rtl
+elaborate -top sel_reg -label elaborate
+synthesize -from lower -to lower -label lower
+synthesize -from logic_opt -to logic_opt -label opt
+io.read_sdc -files crates/sc-app/help/data/sel_reg.sdc -label constraints
+synthesize -from map -to map -label map
+synth.check -label check
+",
             ).with_worker(),
         ]})
         .with_see_also(&["synthesize", "elaborate"])

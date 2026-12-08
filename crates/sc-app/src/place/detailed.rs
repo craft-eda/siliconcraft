@@ -81,37 +81,21 @@ impl Command<Ctx> for PlaceDetailedCmd {
             Moved cells are committed with status `Placed` and the orientation of their row; a run that finds nothing to move commits nothing. The note `PLC0752` is raised once, with a count, when matching left sets unmatched. The metrics are `place.dp.gain.dbu`, `place.hpwl.dbu` and, for each pass, `place.dp.round.hpwl` tagged with the pass number.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Improve a legalised placement",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "global"
-command = "place.global"
-params = { init = "center" }
-
-[[step]]
-path = "legalize"
-command = "place.legalize"
-params = { scope = "all" }
-
-[[step]]
-path = "detailed"
-command = "place.detailed"
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+place.global -init center -label global
+place.legalize -scope all -label legalize
+place.detailed -label detailed
+",
             ),
         ]})
         .with_see_also(&["place.legalize", "place.check"])

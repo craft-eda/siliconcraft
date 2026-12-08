@@ -845,28 +845,13 @@ impl Command<Ctx> for RouteDetailedCmd {
             "Routes every net with a pin between its access points (from the analysis of `route.pin_access`, run here) along its stored global route, and stores the wires and vias as regular wiring. The layers and the grid are those of `route.global`. Row 0 of the table makes the first routes: the design is cut into clips of GCells, and each clip routes every net inside it from nothing, one at a time, on one graph of all its tracks, with a price for what would short or come too close to another owner, for wire outside the guide and for a segment below the minimum area. The clips of one colour run in parallel, one colour after the other, and the output is the same at any thread count. The repair runs the rows of the table, one per iteration, up to the last row set by `route.detailed.iterations`: each row gives the side and the offset of the clips of a grid, the nets a clip rips up first (the owners of a violation, the nets near one, or every net), the most times a net is routed in a clip and the costs of the search; a clip with a violation near it routes its nets one at a time among the others, keeps every reroute and its final state when it holds no more violations than at its start, else its old metal. The state with the fewest violations is stored. `sc-drc` counts what is left. The knob `run.effort` (`low`, `normal` or `high`; `normal` by default) sets the last row: `low` ends after row 16, the others run all rows; `route.detailed.iterations`, when given a value (a flow table, a step table or `--set`), wins over the level. The note `RTE0041` names the rule that stopped the repair and the output field `stop` carries it. A cancel (SIGINT or SIGTERM of `siliconcraft run`) after the first iteration ended stops the repair at its next check and ends it as at its last row: the state with the fewest violations of the iterations that ended is stored, checked and reported, the warning `RTE0051` says so, `stop` is `cancelled`, and the run ends after this step as cancelled.\n\n\
             With no stored global route the step fails with `RTE0022`. A design with regular wiring is `RTE0025`; a pair of layers without a via `RTE0020`, layers in one direction `RTE0021`, a layer without tracks `RTE0024`. Nets left open give the warning `RTE0023`. The metrics, each under `route.detailed.`, are the fields of the output.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Global and detailed routing of a placed DEF",
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "place"
-command = "io.read_placed_def"
-params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
-
-[[step]]
-path = "global"
-command = "route.global"
-params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
-
-[[step]]
-path = "detailed"
-command = "route.detailed"
-params = { }
-"#,
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
+route.global -tile_um 6.9 -min_layer met1 -max_layer met5 -label global
+route.detailed -label detailed
+",
         )]})
         .with_see_also(&["route.global", "route.pin_access", "route.check", "io.write_def"])
         .with_diagnostics(&[

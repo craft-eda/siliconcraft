@@ -63,22 +63,12 @@ impl Command<Ctx> for FlattenCmd {
             A design with nothing to expand is not changed. A design that was flattened already is flattened again where an instance of a definition that is no longer a block is left as a cell. A boundary that joins two nets of the top module leaves one without pins, and the note `DB0033` names it. The command can be undone and invalidates `placed`, `legal` and `parasitics`.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Flatten a module that is used twice",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-app/help/data/hier.v"] }
-
-[[step]]
-path = "flatten"
-command = "design.flatten"
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-app/help/data/hier.v -label netlist
+design.flatten -label flatten
+",
             ),
         ]})
         .with_see_also(&["synthesize", "design.block", "floorplan.init"])
@@ -181,23 +171,12 @@ impl Command<Ctx> for BlockCmd {
             A block whose definition occurs more than once (counted on the definition graph, copies of the `uniquify` stage of `synthesize` included) is a multiply instantiated block: its copies stay identical, and a database call that adds, deletes or reconnects an object inside one of them is `DB0021`. A block that occurs once can be edited. Adding or deleting an instance of a module can change the count, and the set of guarded modules follows. Moving a copy is not an edit. The marker is part of the design and of its checkpoints. The command can be undone; there is no command that removes a block.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Make a module a block",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-app/help/data/hier.v"] }
-
-[[step]]
-path = "block"
-command = "design.block"
-params = { module = "stage" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-app/help/data/hier.v -label netlist
+design.block -module stage -label block
+",
             ),
         ]})
         .with_see_also(&["design.flatten", "synthesize"])

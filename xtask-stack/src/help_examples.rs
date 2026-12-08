@@ -12,9 +12,12 @@
 //!
 //! - A command example (`Example::command`) is `siliconcraft <args>`. The line `HD=$SC_SKY130_HD` comes
 //!   first, so `$HD` is the sky130 directory.
-//! - A flow example (`Example::flow`) is written to `out/help/<id>-<n>.toml` and run as
-//!   `siliconcraft --set run.self_check=true run FILE --print-output --run-dir out/help/<id>-<n>`: the
-//!   examples run with the self-checks on, as the tests and the benchmarks do.
+//! - A script example (`Example::script`) is Tcl. It is written to `out/help/<id>-<n>.tcl` and run as
+//!   `siliconcraft run FILE --print-output --run-dir out/help/<id>-<n> --set run.self_check=true`, with one
+//!   more `--set` for each knob of the example (`Example::set`; all after `run`, because a
+//!   `--set` after the subcommand replaces one before it): the examples run with the
+//!   self-checks on, as the tests and the benchmarks do. The help prints the same script and
+//!   the same `--set` options (`sc_app::help::script_text`).
 //!
 //! Before the examples, a setup makes the files they share in `out/help/`: the compiled sky130
 //! library `hd.sclib`, the compiled IHP I/O library `io.sclib`, a stream `hd-cells.gds` with a stand-in structure for each of its cells, a copy of the sky130 Liberty file as `hd.lib`, the run directory `base/` of a flow that reads a netlist, a placement and
@@ -216,18 +219,29 @@ fn stem(id: &str, n: usize) -> String {
 }
 
 /// The shell script of one example, and the flow file to write first, if any.
-fn script(id: &str, n: usize, kind: ExampleKind) -> (String, Option<(String, String)>) {
+fn script(
+    id: &str,
+    n: usize,
+    kind: ExampleKind,
+    set: &[&str],
+) -> (String, Option<(String, String)>) {
     match kind {
         ExampleKind::Command(args) => (
             format!("HD=$SC_SKY130_HD\ntarget/debug/siliconcraft {args}"),
             None,
         ),
-        ExampleKind::Flow(body) => {
+        ExampleKind::Script(body) => {
             let name = stem(id, n);
-            let file = format!("{DIR}/{name}.toml");
+            let file = format!("{DIR}/{name}.tcl");
+            let mut sets = String::new();
+            for k in set {
+                sets.push_str(" --set '");
+                sets.push_str(k);
+                sets.push('\'');
+            }
             (
                 format!(
-                    "target/debug/siliconcraft --set run.self_check=true run {file} --print-output --run-dir {DIR}/{name}"
+                    "target/debug/siliconcraft run {file} --print-output --run-dir {DIR}/{name} --set run.self_check=true{sets}"
                 ),
                 Some((file, format!("{}\n", body.trim_end()))),
             )
@@ -344,12 +358,22 @@ pub fn run(root: &Path, bless: bool, allow_skip: bool) -> Result<()> {
                 }
                 continue;
             }
-            let (sh, flow) = script(meta.id, n, e.kind);
+            let (sh, flow) = script(meta.id, n, e.kind, e.set);
             if let Some((file, text)) = flow {
                 std::fs::write(w.join(file), text)?;
             }
             ran += 1;
-            let out = run_one(w, &format!("{key} ({})", e.title), &sh)?;
+            let out = match run_one(w, &format!("{key} ({})", e.title), &sh) {
+                Ok(out) => out,
+                Err(err) if !bless => {
+                    failures.push(format!("{err:#}"));
+                    if let Some(v) = old.get(&key) {
+                        new.insert(key, v.clone());
+                    }
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
             match old.get(&key) {
                 Some(want) if same_output(want, &out) => {}
                 Some(want) if !bless => failures.push(format!(
@@ -478,6 +502,7 @@ mod tests {
             "lib.build",
             0,
             ExampleKind::Command("lib build --out out/x"),
+            &[],
         );
         assert!(flow.is_none());
         assert!(s.starts_with("HD=$SC_SKY130_HD\ntarget/debug/siliconcraft lib build"));
@@ -485,46 +510,70 @@ mod tests {
     }
 
     #[test]
-    fn flow_example_runs_the_file_with_print_output() {
-        let (s, flow) = script("place.legalize", 1, ExampleKind::Flow("[[step]]\n"));
+    fn script_example_runs_the_tcl_file_with_print_output_and_its_knobs() {
+        let (s, flow) = script(
+            "place.legalize",
+            1,
+            ExampleKind::Script("place.legalize -scope all -label legalize\n"),
+            &["diag.policy={TIM0304=\"allow\"}", "cts.max_slew_ps=400.0"],
+        );
         let (file, text) = flow.unwrap();
-        assert_eq!(file, "out/help/place.legalize-2.toml");
-        assert_eq!(text, "[[step]]\n");
+        assert_eq!(file, "out/help/place.legalize-2.tcl");
+        assert_eq!(text, "place.legalize -scope all -label legalize\n");
         assert_eq!(
             s,
-            "target/debug/siliconcraft --set run.self_check=true run out/help/place.legalize-2.toml \
-             --print-output --run-dir out/help/place.legalize-2"
+            "target/debug/siliconcraft run out/help/place.legalize-2.tcl \
+             --print-output --run-dir out/help/place.legalize-2 --set run.self_check=true \
+             --set 'diag.policy={TIM0304=\"allow\"}' --set 'cts.max_slew_ps=400.0'"
         );
         examples::guard(&s).unwrap();
     }
 
     #[test]
     fn a_command_outside_the_guard_is_refused() {
-        let (s, _) = script("x.y", 0, ExampleKind::Command("db stats; rm -rf out"));
+        let (s, _) = script("x.y", 0, ExampleKind::Command("db stats; rm -rf out"), &[]);
         assert!(examples::guard(&s).is_err());
+    }
+
+    /// The command of each call of a Tcl script: the first word of each logical line (a line
+    /// that ends in a backslash goes on), without blank lines and comments.
+    fn calls(tcl: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut continued = false;
+        for line in tcl.lines() {
+            let t = line.trim();
+            if !continued && !t.is_empty() && !t.starts_with('#') {
+                out.push(t.split_whitespace().next().unwrap_or("").to_owned());
+            }
+            continued = t.ends_with('\\');
+        }
+        out
+    }
+
+    #[test]
+    fn the_calls_of_a_script_are_its_logical_lines() {
+        let tcl = "# a comment\nlib.load -corner tt \\\n    -sclib x -label load\n\nplace.global -init center\n";
+        assert_eq!(calls(tcl), ["lib.load", "place.global"]);
     }
 
     #[test]
     fn every_registered_example_runs_a_registered_command() {
-        // The setup flow and every flow example name only commands of the registry.
+        // Every script example names only commands of the registry and ends with the command it
+        // shows.
         let reg = Registry::standard(&build()).unwrap();
         for c in reg.commands() {
             let meta = c.meta();
             for e in meta.examples {
-                let ExampleKind::Flow(body) = e.kind else {
+                let ExampleKind::Script(body) = e.kind else {
                     continue;
                 };
-                let t: toml::Table = toml::from_str(body).unwrap_or_else(|err| {
-                    panic!("{}: {} is not TOML: {err}", meta.id, e.title);
-                });
-                let steps = t["step"].as_array().unwrap();
-                assert!(!steps.is_empty(), "{}: {}", meta.id, e.title);
-                for s in steps {
-                    let id = s["command"].as_str().unwrap();
+                let calls = calls(body);
+                assert!(!calls.is_empty(), "{}: {}", meta.id, e.title);
+                for id in &calls {
                     assert!(reg.command(id).is_some(), "{}: unknown `{id}`", meta.id);
                 }
                 assert_eq!(
-                    steps.last().unwrap()["command"].as_str(),
+                    calls.last().map(String::as_str),
                     Some(meta.id),
                     "{}: {} must end with the command it shows",
                     meta.id,

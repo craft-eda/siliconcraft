@@ -65,38 +65,15 @@ impl Command<Ctx> for WritePinRulesCmd {
             "Writes the stored pin rules with the pads and the pins at the positions they have now, as a file that `floorplan.pin_rules` reads. Reading it back and running `floorplan.place_pads` and `floorplan.place_pins` puts every pad and pin where it is.\n\n\
             The stored geometry, groups, regions, mirrors, exclusions and layer rules are written as they are. Every pad of the ring is written as a pad at an absolute position (`io_pad`, `io_supply` with `at_um`), which carries its order and position and replaces the I/O groups and the `after` places; the `io`, `io_cells` and `io_supply_nets` tables are written as stored. A pin of a port that no stored region holds is written as a region of one database unit at its position, with a layer rule when the port has none. Pads that are not placed are `FLP0098`; a pin off the edges of the boundary is left out. It changes nothing.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Write the pad ring as a rule file",
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/io.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/ihp_pads.v"] }
-
-[[step]]
-path = "die"
-command = "io.read_placed_def"
-params = { def = "crates/sc-io/testdata/def/ihp_pads.def" }
-
-[[step]]
-path = "rules"
-command = "floorplan.pin_rules"
-params = { file = "crates/sc-io/testdata/pinrules/ihp_pads.toml" }
-
-[[step]]
-path = "pads"
-command = "floorplan.place_pads"
-params = { require = "clean" }
-
-[[step]]
-path = "write"
-command = "floorplan.write_pin_rules"
-params = { out = "out/help/ihp_pads_now.toml" }
-"#,
+            r"lib.load -corner tt -sclib out/help/io.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/ihp_pads.v -label netlist
+io.read_placed_def -def crates/sc-io/testdata/def/ihp_pads.def -label die
+floorplan.pin_rules -file crates/sc-io/testdata/pinrules/ihp_pads.toml -label rules
+floorplan.place_pads -require clean -label pads
+floorplan.write_pin_rules -out out/help/ihp_pads_now.toml -label write
+",
         )]})
         .with_see_also(&["floorplan.pin_rules", "floorplan.place_pads", "floorplan.finish_io"])
         .with_diagnostics(&["FLP0080", "FLP0081", "FLP0098", "IO0002", "PIN0009", "PIN0050"])

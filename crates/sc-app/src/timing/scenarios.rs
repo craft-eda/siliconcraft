@@ -93,17 +93,11 @@ impl Command<Ctx> for ScenariosCmd {
             A scenario that names a corner or a mode the design does not have is an error (`DB0215`, `DB0216`), as are a repeated or empty name (`DB0217`, `DB0218`) and a scenario with no check (`DB0219`). The command stores the declaration and changes nothing else. It can be undone.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Declare one scenario for the loaded corner",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "scenarios"
-command = "timing.scenarios"
-params = { scenarios = [{ name = "tt_default", corner = "tt", mode = "default", checks = ["setup", "hold"] }] }
+                r#"lib.load -corner tt -sclib out/help/hd.sclib -label load
+timing.scenarios -scenarios {{{"name": "tt_default", "corner": "tt", "mode": "default", "checks": ["setup", "hold"]}}} \
+    -label scenarios
 "#,
             ),
         ]})

@@ -221,23 +221,12 @@ impl Command<Ctx> for ReadSdcCmd {
             If any file fails, the design is unchanged. The notes and warnings of the files read before the failure are still reported.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Read the constraints of a small design",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/flat.sdc"] }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
+",
             ),
         ]})
         .with_see_also(&["timing.report", "io.read_verilog"])

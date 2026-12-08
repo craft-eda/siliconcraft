@@ -540,7 +540,7 @@ impl Registry {
         }
         for (n, e) in meta.examples.iter().enumerate() {
             let body = match e.kind {
-                ExampleKind::Command(b) | ExampleKind::Flow(b) => b,
+                ExampleKind::Command(b) | ExampleKind::Script(b) => b,
             };
             if e.title.trim().is_empty() || body.trim().is_empty() {
                 return Some(err(
@@ -1191,7 +1191,7 @@ mod tests {
         empty.examples = const { &[sc_api::command::Example::command("", "x")] };
         assert_eq!(code_of(with(vec![empty])), "APP0027");
         let mut empty_body = meta("a.b");
-        empty_body.examples = const { &[sc_api::command::Example::flow("Title", " ")] };
+        empty_body.examples = const { &[sc_api::command::Example::script("Title", " ")] };
         assert_eq!(code_of(with(vec![empty_body])), "APP0027");
     }
 

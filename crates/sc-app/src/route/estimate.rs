@@ -296,23 +296,12 @@ impl Command<Ctx> for RouteEstimateCmd {
             `map_out` writes every GCell to a tab-separated file (capacity and demand are those of the edge from the previous GCell along each layer) and `nets_out` every net with its lengths, runs and vias. The result is the same at any thread count. It changes no design state.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "The routing estimate of a placed DEF on GCells of 6.9 um over met1 to met5",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "place"
-command = "io.read_placed_def"
-params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
-
-[[step]]
-path = "estimate"
-command = "route.estimate"
-params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
+route.estimate -tile_um 6.9 -min_layer met1 -max_layer met5 -label estimate
+",
             ),
         ]})
         .with_see_also(&["place.congestion", "place.rudy"])

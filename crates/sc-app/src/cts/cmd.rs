@@ -29,55 +29,35 @@ use serde::{Deserialize, Serialize};
 use super::build::{Cells, Setup, setup};
 use super::commit::{Made, build_all, jobs, plan_of, record_nodes};
 
-/// The flow of the examples: a placed netlist with a buffered clock tree, its constraints and
-/// the clock cells.
+/// The knobs of the examples: the clock cells and the slew limit, and the notes of the timer
+/// that the small design raises are allowed.
+pub(super) const CTS_SET: &[&str] = &[
+    r#"cts.cells=["sky130_fd_sc_hd__clkbuf_4", "sky130_fd_sc_hd__clkbuf_8", "sky130_fd_sc_hd__clkbuf_16"]"#,
+    "cts.max_slew_ps=400.0",
+    r#"diag.policy={TIM0304="allow", TIM0509="allow"}"#,
+];
+
+/// The script of the examples: a placed netlist, its constraints and the clock cells.
 macro_rules! cts_flow {
     ($path:literal, $cmd:literal) => {
         concat!(
-            r#"[knobs]
-"cts.cells" = ["sky130_fd_sc_hd__clkbuf_4", "sky130_fd_sc_hd__clkbuf_8", "sky130_fd_sc_hd__clkbuf_16"]
-"cts.max_slew_ps" = 400.0
-
-[knobs.diag.policy]
-TIM0304 = "allow"
-TIM0509 = "allow"
-
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-app/help/data/clock_tree.v"] }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/clock_tree.sdc"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.3, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "global"
-command = "place.global"
-params = { init = "center" }
-
-[[step]]
-path = "legalize"
-command = "place.legalize"
-params = { scope = "all" }
-
-[[step]]
-path = ""#,
-            $path,
-            "\"\ncommand = \"",
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-app/help/data/clock_tree.v -label netlist
+io.read_sdc -files crates/sc-app/help/data/clock_tree.sdc -label constraints
+floorplan.init -utilisation 0.3 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+place.global -init center -label global
+place.legalize -scope all -label legalize
+",
             $cmd,
-            "\"\nparams = {}\n"
+            " -label ",
+            $path,
+            "\n"
         )
     };
 }
@@ -181,7 +161,7 @@ impl Command<Ctx> for CheckCmd {
             "Runs the checks of `cts.build` and changes nothing. Each finding is a coded diagnostic: an empty `cts.cells` (`CTS0001`), a name that is no cell (`CTS0002`), a cell that is no buffer (`CTS0003`) or is `dont_use` (`CTS0004`), no slew limit (`CTS0005`), a cell without a capacitance limit (`CTS0006`) or area (`CTS0007`), register clock pins on no clock tree (warning `CTS0008`), repeaters already on the trees that the build takes out (note `CTS0009`), a generated clock that gets its own tree (note `CTS0015`), a clock without a source (note `CTR0005`) or on an output port (note `CTR0009`), which has no tree, inverters that stay for the clock sense of their sinks (note `CTS0019`), no sink (`CTS0012`), a design with no register and no clock with a sink, which has no tree to build (note `CTS0018`), and the errors of the trace of the trees (`CTR` codes, as `cts.adopt` gives them). The note `CTS0010` gives the slew limit and its source, the clock wire and the straight-line delay and slew of each cell in its load, fitted to the timer's tables at the slew limit.\n\n\
             The slew limit is the tighter of `cts.max_slew_ps` and the Liberty `max_transition` of the output pins of the cells (else the library `default_max_transition`). The clock wire is the unit RC of the timer's knobs: `wire.clock_*`, else the signal estimate. The cells are characterised on the Liberty tables whatever `timing.delay_calc` says. The metrics are `cts.check.errors`, `cts.check.sinks` and `cts.check.unclocked`.",
         )
-        .with_examples(const { &[Example::flow("Check a placed netlist before clock tree synthesis", cts_flow!("check", "cts.check"))] })
+        .with_examples(const { &[Example::script("Check a placed netlist before clock tree synthesis", cts_flow!("check", "cts.check")).with_set(CTS_SET)] })
         .with_see_also(&["cts.build", "cts.adopt"])
         .with_diagnostics(&[
             "APP1426", "OPT0091", "OPT0092",
@@ -584,7 +564,7 @@ impl Command<Ctx> for BuildCmd {
             The buffers are the cells of `cts.cells` (a cell is taken for its drive where it is faster than every smaller cell; delay comes from stages of small cells), named `g<k>` on nets `sc_hfn<k>`, placed with their input pin at the planned point. A clock gate whose output stage (the gate driving its loads, the buffers at their planned points) breaks `cts.limit_share` of the slew limit takes the smallest cell that can stand for it and keeps it (`CTS0022`); one that breaks it with the strongest such cell, or that `set_dont_touch` marks, keeps its cell (`CTS0023`). The buffer a clock gate drives alone is planned on the free site nearest its point, timed there (its distance from the gate is the gate's wire, and the balance across gates moves it away from the gate on free sites for delay short of a stage) and placed there. The other buffers and the gates that took a wider cell then take the site and row nearest their points, with only fixed objects, blockages, macros and the other clock gates as obstacles; the cells they land on move, placed again with the cells around them inside a window while every clock cell stays (`CTS0028` gives the moves of both). A clock cell moves farther than the snap to its site only where its point has no site, and `cts.max_buffer_move_um` bounds that move (`CTS0029`). When the placement of the other cells fails or is not legal (`CTS0025`), the clock cells go to the nearest free sites and no other cell moves; `CTS0020` then reports the moves and the bound is `CTS0021`. The netlist is then traced again and must give the built trees (`CTS0013`). Stages above a limit under the build's model are `CTS0011`. All of it is one transaction. A repeater it would take out or a root net it would buffer that `set_dont_touch` marks stops the build before any change (`OPT0092`). The record holds the planned topology (Steiner points and detours) and the builder `greedy_dme`. Latency and skew in the output are those of the build's delay model; timing with propagated clocks is the timer's work.\n\n\
             The metrics are `cts.build.trees`, `cts.build.sinks`, `cts.build.buffers`, `cts.build.clusters`, `cts.build.area_um2`, `cts.build.wire_dbu`, `cts.build.model_skew_ps` and `cts.build.model_latency_max_ps`. `buffer_levels` is the most repeaters and gates from a root to a leaf of any tree, as `cts.report` gives it.",
         )
-        .with_examples(const { &[Example::flow("Build the clock tree of a placed netlist", cts_flow!("cts", "cts.build"))] })
+        .with_examples(const { &[Example::script("Build the clock tree of a placed netlist", cts_flow!("cts", "cts.build")).with_set(CTS_SET)] })
         .with_see_also(&["cts.check", "cts.report", "cts.remove"])
         .with_diagnostics(&[
             "APP1426",

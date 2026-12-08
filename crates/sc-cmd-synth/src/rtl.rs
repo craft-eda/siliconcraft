@@ -125,13 +125,10 @@ impl Command<Ctx> for RtlReadCmd {
             The design takes RTL once; a second read is an error. A failed read leaves the design as it was. When any SystemVerilog/Verilog source is present, `compilation_unit` has no default (`RTL0016` when omitted). For VHDL sources, `library` defaults to `work` (IEEE Std 1076-2008 13.2).",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Read one SystemVerilog file",
-                r#"[[step]]
-path = "rtl"
-command = "read"
-params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "single" }
-"#,
+                r"read -sources bench/reference/smoke/mac4.sv -compilation_unit single -label rtl
+",
             ),
         ]})
         .with_see_also(&["elaborate"])

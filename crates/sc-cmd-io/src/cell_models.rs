@@ -71,23 +71,12 @@ impl Command<Ctx> for WriteCellModelsCmd {
             A cell the writer cannot express is an error that names the cell: a bus port (`VLG0209`), a bidirectional, internal or analog pin (`VLG0210`), a state variable outside a flop or latch (`VLG0211`), a missing function (`VLG0212`), a second clock or enable (`VLG0213`), clear and preset values that do not fit one stored bit (`VLG0214`), a clock gate with observability logic (`VLG0215`), a clock gate whose test pin tag and value disagree (`VLG0221`) or whose latch group does not match (`VLG0222`), a cell with an output and no Liberty data (`VLG0225`) or an inconsistent record (`VLG0226`). A request that selects no cell is `VLG0220`. The file is written as `<path>.partial` and renamed. Cells with no output pin (fill and tap cells) are written as modules with no behaviour and counted in one note (`VLG0218`). The command changes nothing in the design.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Write the models of the cells a netlist uses",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "models"
-command = "io.write_cell_models"
-params = { path = "out/help/cells.v" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+io.write_cell_models -path out/help/cells.v -label models
+",
             ),
         ]})
         .with_see_also(&["io.write_verilog", "lib.load"])

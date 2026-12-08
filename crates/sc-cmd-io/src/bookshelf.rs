@@ -101,13 +101,15 @@ impl Command<Ctx> for ReadBookshelfCmd {
             Without rows the placement site is 1 by 1 and the design has no die (note `BKS0115`). A design takes one library set and one netlist, so a read into a design that has either is an error (`BKS0106`). A resume reopens the `sclib` file and fails if it is missing or changed.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Read the tiny benchmark",
-                r#"[[step]]
-path = "read"
-command = "io.read_bookshelf"
-params = { nodes = "crates/sc-io/testdata/bookshelf/tiny/tiny.nodes", nets = "crates/sc-io/testdata/bookshelf/tiny/tiny.nets", pl = "crates/sc-io/testdata/bookshelf/tiny/tiny.pl", scl = "crates/sc-io/testdata/bookshelf/tiny/tiny.scl", sclib = "out/help/tiny.sclib" }
-"#,
+                r"io.read_bookshelf -nodes crates/sc-io/testdata/bookshelf/tiny/tiny.nodes \
+    -nets crates/sc-io/testdata/bookshelf/tiny/tiny.nets \
+    -pl crates/sc-io/testdata/bookshelf/tiny/tiny.pl \
+    -scl crates/sc-io/testdata/bookshelf/tiny/tiny.scl \
+    -sclib out/help/tiny.sclib \
+    -label read
+",
             ),
         ]})
         .with_see_also(&["io.write_bookshelf", "place.global"])
@@ -279,18 +281,21 @@ impl Command<Ctx> for WriteBookshelfCmd {
             It changes no design state. Notes of the writer, such as unplaced instances written as placed, are diagnostics of the step.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Read a benchmark and write it again",
-                r#"[[step]]
-path = "read"
-command = "io.read_bookshelf"
-params = { nodes = "crates/sc-io/testdata/bookshelf/tiny/tiny.nodes", nets = "crates/sc-io/testdata/bookshelf/tiny/tiny.nets", pl = "crates/sc-io/testdata/bookshelf/tiny/tiny.pl", scl = "crates/sc-io/testdata/bookshelf/tiny/tiny.scl", sclib = "out/help/tiny-write.sclib" }
-
-[[step]]
-path = "write"
-command = "io.write_bookshelf"
-params = { aux = "out/help/bks/tiny.aux", nodes = "out/help/bks/tiny.nodes", nets = "out/help/bks/tiny.nets", pl = "out/help/bks/tiny.pl", scl = "out/help/bks/tiny.scl" }
-"#,
+                r"io.read_bookshelf -nodes crates/sc-io/testdata/bookshelf/tiny/tiny.nodes \
+    -nets crates/sc-io/testdata/bookshelf/tiny/tiny.nets \
+    -pl crates/sc-io/testdata/bookshelf/tiny/tiny.pl \
+    -scl crates/sc-io/testdata/bookshelf/tiny/tiny.scl \
+    -sclib out/help/tiny-write.sclib \
+    -label read
+io.write_bookshelf -aux out/help/bks/tiny.aux \
+    -nodes out/help/bks/tiny.nodes \
+    -nets out/help/bks/tiny.nets \
+    -pl out/help/bks/tiny.pl \
+    -scl out/help/bks/tiny.scl \
+    -label write
+",
             ),
         ]})
         .with_see_also(&["io.read_bookshelf", "io.write_def"])

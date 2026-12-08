@@ -74,28 +74,19 @@ impl Command<Ctx> for TapCellsCmd {
             The distance used is stored in the design (the extension `tap`), so `place.check` judges the taps by it.\n\n\
             A master that is not a well tap cell, not of the row site or not allowed in the orientation of a row, or a distance below the tap width, is `FLP0032`; a name that is taken is `FLP0033`.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Insert sky130 tap cells every 14 um",
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "taps"
-command = "floorplan.tapcells"
-params = { tap_master = "sky130_fd_sc_hd__tapvpwrvgnd_1", distance_um = 14.0 }
-"#,
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0 -label taps
+",
         )]})
         .with_see_also(&["floorplan.init", "floorplan.pdn"])
         .with_diagnostics(&["FLP0009", "FLP0010", "FLP0032", "FLP0033", "FLP0034", "FLP0036", "FLP0154"])

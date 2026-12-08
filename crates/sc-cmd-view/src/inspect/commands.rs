@@ -319,18 +319,15 @@ fn connection_out(c: &Connection) -> ConnectionOut {
 /// Examples start from a netlist and a library.
 macro_rules! example {
     ($title:literal, $id:literal, $params:literal) => {
-        Example::flow(
+        Example::script(
             $title,
             concat!(
-                "[[step]]\npath = \"load\"\ncommand = \"lib.load\"\n",
-                "params = { corner = \"tt\", sclib = [\"out/help/hd.sclib\"] }\n\n",
-                "[[step]]\npath = \"netlist\"\ncommand = \"io.read_verilog\"\n",
-                "params = { files = [\"crates/sc-io/testdata/verilog/sky130_flat.v\"] }\n\n",
-                "[[step]]\npath = \"query\"\ncommand = \"",
+                "lib.load -corner tt -sclib out/help/hd.sclib -label load\n",
+                "io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist\n",
                 $id,
-                "\"\nparams = ",
+                " ",
                 $params,
-                "\n"
+                " -label query\n"
             ),
         )
     };
@@ -339,28 +336,30 @@ macro_rules! example {
 /// Examples that start from a placed netlist with its clock tree adopted.
 macro_rules! ctree_example {
     ($title:literal, $id:literal, $params:literal) => {
-        Example::flow(
+        Example::script(
             $title,
             concat!(
-                "[knobs.diag.policy]\nTIM0304 = \"allow\"\nTIM0509 = \"allow\"\n\n",
-                "[[step]]\npath = \"load\"\ncommand = \"lib.load\"\n",
-                "params = { corner = \"tt\", sclib = [\"out/help/hd.sclib\"] }\n\n",
-                "[[step]]\npath = \"netlist\"\ncommand = \"io.read_verilog\"\n",
-                "params = { files = [\"crates/sc-app/help/data/clock_tree.v\"] }\n\n",
-                "[[step]]\npath = \"constraints\"\ncommand = \"io.read_sdc\"\n",
-                "params = { files = [\"crates/sc-app/help/data/clock_tree.sdc\"] }\n\n",
-                "[[step]]\npath = \"floorplan\"\ncommand = \"floorplan.init\"\n",
-                "params = { utilisation = 0.3, aspect_ratio = 1.0, core_margin_um = 2.0, site = \"unithd\", io_layers_horizontal = [\"met3\"], io_layers_vertical = [\"met2\"] }\n\n",
-                "[[step]]\npath = \"global\"\ncommand = \"place.global\"\nparams = { init = \"center\" }\n\n",
-                "[[step]]\npath = \"legalize\"\ncommand = \"place.legalize\"\nparams = { scope = \"all\" }\n\n",
-                "[[step]]\npath = \"adopt\"\ncommand = \"cts.adopt\"\nparams = {}\n\n",
-                "[[step]]\npath = \"query\"\ncommand = \"",
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-app/help/data/clock_tree.v -label netlist
+io.read_sdc -files crates/sc-app/help/data/clock_tree.sdc -label constraints
+floorplan.init -utilisation 0.3 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+place.global -init center -label global
+place.legalize -scope all -label legalize
+cts.adopt -label adopt
+",
                 $id,
-                "\"\nparams = ",
+                " ",
                 $params,
-                "\n"
+                " -label query\n"
             ),
         )
+        .with_set(&[r#"diag.policy={TIM0304="allow", TIM0509="allow"}"#])
     };
 }
 
@@ -700,11 +699,11 @@ impl Command<Ctx> for FindCmd {
             The viewer server runs the command on a served checkpoint; it changes nothing.",
         )
         .with_examples(const { &[
-            example!("Find the instances and nets whose name contains f0", "design.find", "{ kind = [\"instance\", \"net\"], name = \"*f0*\" }"),
-            example!("Count the pins of the design", "design.find", "{ kind = \"pin\", count = true }"),
-            example!("Find by typing a few characters of the name", "design.find", "{ kind = \"instance\", name = \"f0\", match = \"fuzzy\", limit = 3 }"),
-            crate::hier::commands::flat_example!("Find a hierarchy by typing a few characters of its name", "design.find", "{ kind = \"hier_node\", name = \"s1\", match = \"fuzzy\", limit = 3 }"),
-            ctree_example!("Page the nodes of a clock tree with their columns", "design.find", "{ kind = \"ctree_node\", under = \"ctree:0\", limit = 4, fields = [\"role\", \"pin\", \"level\"] }"),
+            example!("Find the instances and nets whose name contains f0", "design.find", "-kind {instance net} -name {*f0*}"),
+            example!("Count the pins of the design", "design.find", "-kind pin -count true"),
+            example!("Find by typing a few characters of the name", "design.find", "-kind instance -name f0 -match fuzzy -limit 3"),
+            crate::hier::commands::flat_example!("Find a hierarchy by typing a few characters of its name", "design.find", "-kind hier_node -name s1 -match fuzzy -limit 3"),
+            ctree_example!("Page the nodes of a clock tree with their columns", "design.find", "-kind ctree_node -under ctree:0 -limit 4 -fields {role pin level}"),
         ] })
         .with_see_also(&["design.object"])
         .with_diagnostics(&["APP1415", "APP1416", "APP1417", "APP1418", "APP1419", "APP1422", "APP1423", "APP1424"])
@@ -1233,9 +1232,9 @@ impl Command<Ctx> for ObjectCmd {
             The viewer server runs the command on a served checkpoint; it changes nothing.",
         )
         .with_examples(const { &[
-            example!("Describe the first instance", "design.object", "{ kind = \"instance\", id = 0 }"),
-            example!("Describe the top module with its children", "design.object", "{ include = \"children\", limit = 3 }"),
-            ctree_example!("Describe a clock tree node with its children and its path to the root", "design.object", "{ ref = \"ctree:0/1\", include = [\"children\", \"path\"] }"),
+            example!("Describe the first instance", "design.object", "-kind instance -id 0"),
+            example!("Describe the top module with its children", "design.object", "-include children -limit 3"),
+            ctree_example!("Describe a clock tree node with its children and its path to the root", "design.object", "-ref ctree:0/1 -include {children path}"),
         ] })
         .with_see_also(&["design.find"])
         .with_diagnostics(&["APP1415", "APP1416", "APP1418", "APP1419", "APP1422", "APP1423", "APP1424"])

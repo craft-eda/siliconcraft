@@ -158,23 +158,12 @@ impl Command<Ctx> for PlaceCongestionCmd {
             `map_out` writes every tile to a tab-separated file. Pins and regular wiring do not reduce the capacity. It changes no design state.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "The overflow of a placed DEF on tiles of 6.9 um over met1 to met5",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "place"
-command = "io.read_placed_def"
-params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
-
-[[step]]
-path = "congestion"
-command = "place.congestion"
-params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
+place.congestion -tile_um 6.9 -min_layer met1 -max_layer met5 -label congestion
+",
             ),
         ]})
         .with_see_also(&["place.rudy", "place.check"])

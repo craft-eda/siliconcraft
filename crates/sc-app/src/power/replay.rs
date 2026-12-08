@@ -510,27 +510,13 @@ impl Command<Ctx> for ReplayCmd {
             With `cell_counts` (default true) the replay also counts, for each instance of a cell with power data, the cycles each leakage state held and the edges each internal power group applied to: an output change is shared equally over the pins that decided it, each taking its share of its groups (`RPL0055` reports the changes with more than one decisive pin and their share of all output changes, `RPL0056` the changes no group applies to, `RPL0059` the changes of a flop with an asynchronous clear or preset holding). The registers, clock gates and buffers behind the clock port are counted from the pulses the replay finds on the clock network (the clock port, buffers, and clock gates by their enable pins). The counts are stored with the annotation, and `power.report` takes the leakage and internal power of the counted parts from them. A part that reads a pin or state the replay does not know is in a class (`RPL0050` to `RPL0054`, `RPL0057`, `RPL0058`) and takes the probability model. The clock port net is stored with the period of the trace (`PWR0103` compares it with the constraints in `power.report`). `cell_counts = false` gives a replay of the nets alone.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Replay an RTL trace",
-                r#"[knobs]
-"run.threads" = 1
-
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "replay"
-command = "power.replay"
-params = { waveform = "crates/sc-app/help/data/rtl.vcd", scope = "top", clock = "clk" }
-"#,
-            ),
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+power.replay -waveform crates/sc-app/help/data/rtl.vcd -scope top -clock clk -label replay
+",
+            ).with_set(&["run.threads=1"]),
         ]})
         .with_see_also(&["power.report", "io.read_waveform", "io.write_cell_models"])
         .with_diagnostics(&[

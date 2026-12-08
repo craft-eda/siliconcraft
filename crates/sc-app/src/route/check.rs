@@ -351,23 +351,12 @@ impl Command<Ctx> for RouteCheckCmd {
             `require` is `clean` or `report`. With `clean`, each rule kind with violations is one error with its count and the first rectangles. With `report`, one note `DRC0090` gives the counts and the step succeeds. `violations_out` writes every violation. `anatomy_out` writes, per violation in the same order, the gap in DBU to the nearest signal pin shape of a cell on the layer of the violation (a via rule: on the routing layers it joins; none within half a micron: empty), whether a supply is involved and the master under the centre of its rectangle (none: empty). `instances_out` writes the master and box of each placed instance. It changes nothing.\n\n\
             A viewer server runs the check of a scope once per content id, as the job `drc:<scope>` of the view: the first request starts it and is answered with the state of the job until the result is there, and later requests read that result. `design.find` lists its violations as the objects of kind `marker`. A served request may not write `violations_out` (`APP1421`).",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Check a routed DEF",
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "place"
-command = "io.read_placed_def"
-params = { def = "bench/reference/routed-def/routed.def" }
-
-[[step]]
-path = "check"
-command = "route.check"
-params = { require = "report", scope = "routed" }
-"#,
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_placed_def -def bench/reference/routed-def/routed.def -label place
+route.check -require report -scope routed -label check
+",
         )]})
         .with_see_also(&["floorplan.pdn_check"])
         .with_diagnostics(&[

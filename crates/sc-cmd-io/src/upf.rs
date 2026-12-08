@@ -84,23 +84,12 @@ impl Command<Ctx> for ReadUpfCmd {
             Read the netlist and load the libraries first. The supply pins of the library cells are the implicit supply ports of their instances. A design takes one read, so give all files in one call; a second read is an error. A failed read leaves the design as it was. The step reports the counts of the record and the notes of the read by code.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Read the power intent of a small design",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "intent"
-command = "io.read_upf"
-params = { files = ["crates/sc-app/help/data/flat.upf"] }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+io.read_upf -files crates/sc-app/help/data/flat.upf -label intent
+",
             ),
         ]})
         .with_see_also(&["io.read_verilog", "lib.load", "design.flatten"])
@@ -189,28 +178,13 @@ impl Command<Ctx> for WriteUpfCmd {
             A design without a record is `PWI0015`; a record that UPF cannot express is `PWI0016` and nothing is written. The step does not read the file back.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Write the power intent of a small design",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "intent"
-command = "io.read_upf"
-params = { files = ["crates/sc-app/help/data/flat.upf"] }
-
-[[step]]
-path = "write"
-command = "io.write_upf"
-params = { path = "out/help/flat_out.upf" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+io.read_upf -files crates/sc-app/help/data/flat.upf -label intent
+io.write_upf -path out/help/flat_out.upf -label write
+",
             ),
         ]})
         .with_outputs(&["path"])

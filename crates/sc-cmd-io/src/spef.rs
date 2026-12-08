@@ -332,48 +332,17 @@ impl Command<Ctx> for ReadSpefCmd {
             `rc_corner` defaults to the RC corner of the first corner of the design.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Extract, write SPEF and read it back",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "place"
-command = "io.read_placed_def"
-params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/flat.sdc"] }
-
-[[step]]
-path = "global"
-command = "route.global"
-params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
-
-[[step]]
-path = "detailed"
-command = "route.detailed"
-params = { }
-
-[[step]]
-path = "extract"
-command = "route.extract"
-params = { rules = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules" }
-
-[[step]]
-path = "spef"
-command = "io.write_spef"
-params = { path = "out/help/extracted.spef" }
-
-[[step]]
-path = "read"
-command = "io.read_spef"
-params = { file = "out/help/extracted.spef" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
+io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
+route.global -tile_um 6.9 -min_layer met1 -max_layer met5 -label global
+route.detailed -label detailed
+route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label extract
+io.write_spef -path out/help/extracted.spef -label spef
+io.read_spef -file out/help/extracted.spef -label read
+",
             ),
         ]})
         .with_see_also(&["route.extract", "io.write_spef"])

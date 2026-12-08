@@ -70,29 +70,13 @@ impl Command<Ctx> for PlaceTrialCmd {
             The design needs a library set and, when it has module instances, one instance per module (the `uniquify` stage of `synthesize`, `FLP0044`). Blocks are placed as movable macros. The I/O pins follow the pin rules of `floorplan.init` with every default (die edge, two tracks, corner keep-out), each default with the note `PIN0001`. An empty layer list is `PIN0005`; an empty `synth.wire.site` takes the only CORE site (`FLP0002` with several).\n\n\
             The output has the instances placed, the tap cells and end caps, the iterations, the work units charged, the overflow, the half-perimeter wirelength and the size of the core. The metrics are those of `place.global`.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Place a small design coarsely without committing it",
-            r#"[knobs]
-"synth.wire.site" = ["unithd"]
-"synth.wire.io_layers_horizontal" = ["met3"]
-"synth.wire.io_layers_vertical" = ["met2"]
-
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "trial"
-command = "place.trial"
-params = {}
-"#,
-        )] })
+            r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+place.trial -label trial
+",
+        ).with_set(&["synth.wire.site=[\"unithd\"]", "synth.wire.io_layers_horizontal=[\"met3\"]", "synth.wire.io_layers_vertical=[\"met2\"]"])] })
         .with_see_also(&["place.global", "floorplan.init"])
         .with_diagnostics(&["FLP0002", "FLP0032", "FLP0034", "FLP0044", "FLP0154", "SYN0708", "SYN0709", "PIN0001", "PIN0002", "PIN0004", "PIN0005", "PIN0006", "PIN0007", "PLC0003", "PLC0401", "PLC0408", "KRN0002", "KRN0003"])
         .with_phases(&["trial"])

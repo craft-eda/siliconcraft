@@ -61,18 +61,11 @@ impl Command<Ctx> for WriteSdcCmd {
             A design with more than one mode needs `mode` (`APP1443`); a mode the design does not have is `APP1442`. The command changes nothing in the design.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Write the constraints that were read",
-                r#"[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/flat.sdc"] }
-
-[[step]]
-path = "sdc"
-command = "io.write_sdc"
-params = { path = "out/help/flat_out.sdc" }
-"#,
+                r"io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
+io.write_sdc -path out/help/flat_out.sdc -label sdc
+",
             ),
         ]})
         .with_see_also(&["io.read_sdc", "io.write_spef"])

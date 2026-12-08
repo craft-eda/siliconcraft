@@ -166,33 +166,14 @@ impl Command<Ctx> for ExtractCmd {
             `rc_corner` defaults to the RC corner of the first corner of the design. With `terms` the command also writes the capacitance of each net by table group (see the parameter), in net order, for the comparison with the reference extraction.",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Extract the networks of a routed design",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "place"
-command = "io.read_placed_def"
-params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
-
-[[step]]
-path = "global"
-command = "route.global"
-params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
-
-[[step]]
-path = "detailed"
-command = "route.detailed"
-params = { }
-
-[[step]]
-path = "extract"
-command = "route.extract"
-params = { rules = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules" }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
+route.global -tile_um 6.9 -min_layer met1 -max_layer met5 -label global
+route.detailed -label detailed
+route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label extract
+",
             ),
         ]})
         .with_see_also(&["route.detailed", "io.read_spef", "io.write_spef"])

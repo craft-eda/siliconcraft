@@ -224,27 +224,19 @@ impl Command<Ctx> for TracksCmd {
             Per axis an offset of 0 is one pitch. The first track is the die's lower edge plus the offset, and there are (die side - offset) / pitch + 1 tracks; the first moves one pitch in when half the layer width reaches below the die, and the last is dropped when half the width reaches past it. An offset past the die side gives the layer no tracks (`FLP0048`). This is the rule of the reference floorplanner. A pattern equal to one already made for the layer and direction is made once.\n\n\
             A name that is not a routing layer is `FLP0046`; an empty list, a negative offset, a pitch of 0 or less or a value that is not a whole number of DBU is `FLP0047`; a design without a die is `FLP0049`. The note `FLP0160` and the metrics `floorplan.raw_capacity_um` and `floorplan.raw_capacity.<layer>_um` give the raw routing capacity of each routing layer with tracks: the tracks inside the core times the core length along them, the core area over the track pitch. It is the capacity before blockers and the reserve of the global router. A failed check changes nothing.",
         )
-        .with_examples(const { &[Example::flow(
+        .with_examples(const { &[Example::script(
             "Replace the met2 tracks with a pitch of two LEF pitches",
-            r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "tracks"
-command = "floorplan.tracks"
-params = { tracks = [{ layer = "met2", x_offset_um = 0.23, x_pitch_um = 0.92, y_offset_um = 0.23, y_pitch_um = 0.92 }] }
+            r#"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+floorplan.init -utilisation 0.5 \
+    -aspect_ratio 1.0 \
+    -core_margin_um 2.0 \
+    -site unithd \
+    -io_layers_horizontal met3 \
+    -io_layers_vertical met2 \
+    -label floorplan
+floorplan.tracks -tracks {{{"layer": "met2", "x_offset_um": 0.23, "x_pitch_um": 0.92, "y_offset_um": 0.23, "y_pitch_um": 0.92}}} \
+    -label tracks
 "#,
         )]})
         .with_see_also(&["floorplan.init", "place.congestion"])

@@ -302,23 +302,15 @@ impl Command<Ctx> for ReadSaifCmd {
             The annotation names nets and keeps a fingerprint of the netlist, so a netlist edit leaves it as it is, and `power.report` says that the netlist changed (`PWR0061`) and counts the names that are not nets any more (`PWR0049`).",
         )
         .with_examples(const { &[
-            Example::flow(
+            Example::script(
                 "Read the activity of a simulation",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "activity"
-command = "io.read_saif"
-params = { path = "crates/sc-app/help/data/flat.saif", scope = "top", min_annotated_share = 0.4 }
-"#,
+                r"lib.load -corner tt -sclib out/help/hd.sclib -label load
+io.read_verilog -files crates/sc-io/testdata/verilog/sky130_flat.v -label netlist
+io.read_saif -path crates/sc-app/help/data/flat.saif \
+    -scope top \
+    -min_annotated_share 0.4 \
+    -label activity
+",
             ),
         ]})
         .with_see_also(&["power.report", "io.read_spef"])
