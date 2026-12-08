@@ -6,6 +6,7 @@
 //! - `pi`: the pi model of the driving-point admittance of an RC tree.
 //! - `ceff`: the effective capacitance a driver sees.
 //! - `sink`: the delay and slew at a sink.
+//! - `wave`: the driver waveform on a pi model (`timing.net_model = waveform`).
 //! - `cache`: the per-net results.
 //!
 //! The design page "Delay calculation" gives the decisions and their evidence.
@@ -16,13 +17,15 @@ pub mod elmore;
 pub mod pi;
 pub mod sink;
 pub mod unit_rc;
+pub mod wave;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 
 use crate::codes::{
     CEFF_FALLBACK, CEFF_NO_CONVERGE, CEFF_NO_TABLE, DRIVE_RES, DRIVER_WAVE, PI_FALLBACK,
-    PIN_UNPLACED, SINK_FALLBACK, STORED_RC_UNUSABLE, WIRE_BOUND, WIRE_NOT_PLACED,
+    PIN_UNPLACED, SINK_FALLBACK, STORED_RC_UNUSABLE, WAVE_NO_CONVERGE, WAVE_NO_WAVE,
+    WAVE_OUT_OF_RANGE, WIRE_BOUND, WIRE_NOT_PLACED,
 };
 
 /// Why a simpler model stood in for the one that was asked for. Each reason has its own note
@@ -55,10 +58,19 @@ pub enum Fallback {
     /// A stored RC network of the net is not a tree reaching all its pins: the net is timed
     /// with the estimate of the wire knob (`TIM0423`).
     StoredRc = 8,
+    /// The arc of the driver has no waveform for the edge: the effective capacitance model of
+    /// DMP96 times it (`TIM0430`).
+    WaveNoWave = 9,
+    /// The input slew or a capacitance of the waveform solve lies outside the axes of the
+    /// waveform: the effective capacitance model times the driver (`TIM0431`).
+    WaveRange = 10,
+    /// The waveform solve did not converge: the effective capacitance model times the driver
+    /// (`TIM0432`).
+    WaveNoConverge = 11,
 }
 
 impl Fallback {
-    const ALL: [Fallback; 9] = [
+    const ALL: [Fallback; 12] = [
         Fallback::Pi,
         Fallback::Ceff,
         Fallback::Sink,
@@ -68,10 +80,24 @@ impl Fallback {
         Fallback::DriverWave,
         Fallback::DriveRes,
         Fallback::StoredRc,
+        Fallback::WaveNoWave,
+        Fallback::WaveRange,
+        Fallback::WaveNoConverge,
     ];
 
     fn idx(self) -> usize {
         self as usize
+    }
+
+    /// The detail a note shows after the name of a net, for the number a fallback carries (the
+    /// residual of a solve that did not converge).
+    #[must_use]
+    pub fn detail(self, residual: f64) -> String {
+        match self {
+            Fallback::WaveNoConverge if residual.is_nan() => "no usable iterate".to_owned(),
+            Fallback::WaveNoConverge => format!("residual {residual:.3e} of the last trial"),
+            _ => format!("residual {residual} fF"),
+        }
     }
 }
 
@@ -80,8 +106,8 @@ impl Fallback {
 /// Record in net order so the first nets named are the same on every run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FallbackLog {
-    counts: [u64; 9],
-    first: [Vec<String>; 9],
+    counts: [u64; 12],
+    first: [Vec<String>; 12],
 }
 
 /// How many net names a note carries.
@@ -113,7 +139,8 @@ impl FallbackLog {
     }
 
     /// One note per reason that occurred, in the order pi, Ceff, sink, Ceff not converged, Ceff
-    /// no table, strip bound, driving-point waveform, driver resistance, stored network.
+    /// no table, strip bound, driving-point waveform, driver resistance, stored network, no
+    /// driver waveform, waveform out of range, waveform solve not converged.
     #[must_use]
     pub fn notes(&self) -> Vec<Diagnostic> {
         Fallback::ALL
@@ -152,6 +179,18 @@ impl FallbackLog {
                     Fallback::StoredRc => (
                         STORED_RC_UNUSABLE,
                         "nets have a stored RC network that is not a tree reaching every pin and were timed with the estimate",
+                    ),
+                    Fallback::WaveNoWave => (
+                        WAVE_NO_WAVE,
+                        "nets have a driver arc with no waveform for the edge and were timed with the effective capacitance model",
+                    ),
+                    Fallback::WaveRange => (
+                        WAVE_OUT_OF_RANGE,
+                        "nets have an input slew or an effective capacitance outside the axes of the driver waveform and were timed with the effective capacitance model",
+                    ),
+                    Fallback::WaveNoConverge => (
+                        WAVE_NO_CONVERGE,
+                        "nets have a driver waveform solve that did not converge and were timed with the effective capacitance model",
                     ),
                     Fallback::Sink => (
                         SINK_FALLBACK,

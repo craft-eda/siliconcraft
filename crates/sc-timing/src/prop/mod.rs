@@ -145,8 +145,10 @@ pub struct Env<'a> {
     /// The rows of the buffered-net model; empty with the model off. Read through
     /// [`Env::net_hop`] only.
     pub bufnets: &'a crate::para::BufTable,
-    /// `timing.net_model = ceff`.
+    /// `timing.net_model = ceff` or `waveform`.
     pub ceff: bool,
+    /// `timing.net_model = waveform` with the tables of correlate mode.
+    pub wave: bool,
     /// `timing.ceff_iterations`.
     pub iters: u32,
     /// Names for the notes.

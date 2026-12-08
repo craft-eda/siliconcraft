@@ -51,6 +51,7 @@ use crate::wire::ceff::arc_resistance;
 use crate::wire::ceff::ceff;
 use crate::wire::pi::Pi;
 use crate::wire::sink::{Drive, SinkOut, ramp_shift, sink_ceff, sink_lumped, slew_scale};
+use crate::wire::wave::{self, WaveFail};
 
 /// The fallbacks of the wire model that one vertex found: the kind, the net and the residual
 /// of a solve.
@@ -132,7 +133,7 @@ pub(super) fn eval_cell(
 
 /// The fallbacks of one cell hop: that of the driver model, with its residual when the solve did
 /// not converge, and that of the driver slew.
-pub(crate) type HopFallbacks = [Option<(Fallback, Option<f64>)>; 2];
+pub(crate) type HopFallbacks = [Option<(Fallback, Option<f64>)>; 3];
 
 /// What the driver and sink rules of a timer read besides the library: `timing.net_model = ceff`
 /// and `timing.ceff_iterations`. A stage calculation without a design takes them from the timer
@@ -140,6 +141,9 @@ pub(crate) type HopFallbacks = [Option<(Fallback, Option<f64>)>; 2];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Rules {
     pub ceff: bool,
+    /// `timing.net_model = waveform`: the driver is read through its waveform where the arc has
+    /// one.
+    pub wave: bool,
     pub iters: u32,
 }
 
@@ -148,6 +152,7 @@ impl Rules {
     /// lumped one-pole sink rule.
     pub(crate) const LUMPED: Rules = Rules {
         ceff: false,
+        wave: false,
         iters: 8,
     };
 }
@@ -157,6 +162,7 @@ impl Env<'_> {
     pub(crate) fn rules(&self) -> Rules {
         Rules {
             ceff: self.ceff,
+            wave: self.wave,
             iters: self.iters,
         }
     }
@@ -206,12 +212,48 @@ pub(crate) fn cell_hop_with(
     in_slew: f64,
     out_rf: Rf,
 ) -> (Option<ArcOut>, HopFallbacks) {
+    // The waveform model: the arc with a waveform is solved on the pi (a net with no wire model
+    // sees its total load, a capacitor); any other arc is timed as with `ceff`, and the reason
+    // is the third fallback.
+    let mut wave_fb = None;
+    if rules.wave
+        && let Some(thr) = thr
+    {
+        match wave::solve(
+            lib,
+            rec,
+            thr,
+            out_rf,
+            in_slew,
+            pi.unwrap_or(Pi::lumped(load)),
+        ) {
+            Ok(s) => {
+                let o = s.as_ceff();
+                return (
+                    Some(ArcOut {
+                        delay: o.drv_delay,
+                        slew: o.drv_slew,
+                        clamped: false,
+                        gain_clamped: false,
+                    }),
+                    [None; 3],
+                );
+            }
+            Err(f) => {
+                wave_fb = Some(match f {
+                    WaveFail::NoWave => (Fallback::WaveNoWave, None),
+                    WaveFail::Range(_) => (Fallback::WaveRange, None),
+                    WaveFail::NoConverge { residual } => (Fallback::WaveNoConverge, Some(residual)),
+                });
+            }
+        }
+    }
     if rules.ceff
         && let Some(pi) = pi
         && let Some(thr) = thr
     {
         let Some(co) = ceff(lib, rec, thr, out_rf, in_slew, pi, calc, rules.iters) else {
-            return (None, [None, None]);
+            return (None, [None, None, wave_fb]);
         };
         let fb = co.fallback.map(|f| {
             let resid = (f == Fallback::CeffNoConverge).then_some(co.residual);
@@ -224,10 +266,13 @@ pub(crate) fn cell_hop_with(
                 clamped: co.clamped,
                 gain_clamped: co.gain_clamped,
             }),
-            [fb, co.slew_fallback.map(|f| (f, None))],
+            [fb, co.slew_fallback.map(|f| (f, None)), wave_fb],
         );
     }
-    (calc.arc(lib, rec, in_slew, load, out_rf), [None, None])
+    (
+        calc.arc(lib, rec, in_slew, load, out_rf),
+        [None, None, wave_fb],
+    )
 }
 
 /// The delay and slew of the sink arc of net `n` into sink vertex `v` from driver vertex `u`

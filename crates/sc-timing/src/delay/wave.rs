@@ -14,6 +14,11 @@
 //! of distinct arc records of the library times that size: it grows with the library, never with
 //! the design. A stage reads its values by index and allocates nothing.
 
+#![allow(
+    clippy::many_single_char_names,
+    reason = "short names for the axes, the corner rows and the weights"
+)]
+
 use std::fmt;
 use std::ops::Range;
 
@@ -70,6 +75,16 @@ pub enum WaveError {
         /// The number of levels.
         count: usize,
     },
+    /// The fraction of the swing is outside the levels `[lo, hi]` of the record (or not a
+    /// number).
+    Fraction {
+        /// The fraction asked for.
+        value: f64,
+        /// The first level.
+        lo: f64,
+        /// The last level.
+        hi: f64,
+    },
 }
 
 impl fmt::Display for WaveError {
@@ -91,6 +106,12 @@ impl fmt::Display for WaveError {
                 write!(
                     f,
                     "level {index} is not one of the {count} levels of the waveform"
+                )
+            }
+            Self::Fraction { value, lo, hi } => {
+                write!(
+                    f,
+                    "fraction {value} of the swing is outside the waveform levels [{lo}, {hi}]"
                 )
             }
         }
@@ -125,6 +146,84 @@ fn mix(a: f64, b: f64, t: f64) -> f64 {
     a * (1.0 - t) + b * t
 }
 
+/// A position between two levels of a waveform: level `k` and the fraction of the way to level
+/// `k + 1` (`f` is 1 at the last level, which is then `k + 1`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LevelPos {
+    /// The lower level.
+    pub k: usize,
+    /// The fraction of the way to the next level.
+    pub f: f64,
+}
+
+/// The cell of the `(slew, load)` grid of one waveform that holds a query (see
+/// [`PackedLib::wave_cell`]): reads of any level of that query search no axis again.
+#[derive(Clone, Copy, Debug)]
+pub struct WaveCell<'a> {
+    lib: &'a PackedLib,
+    w: &'a WaveRef,
+    /// The first level of the four corners (slew, load), (slew, load + 1), (slew + 1, load) and
+    /// (slew + 1, load + 1) in a `[slew][load][level]` array.
+    rows: [usize; 4],
+    st: f64,
+    lt: f64,
+}
+
+impl WaveCell<'_> {
+    fn at(&self, base: u32, k: usize) -> Result<f64, WaveError> {
+        let count = self.w.levels.len();
+        if k >= count {
+            return Err(WaveError::Level { index: k, count });
+        }
+        let d = &self.lib.data[base as usize..];
+        let [a, b, c, e] = self.rows;
+        let lower = mix(d[a + k], d[b + k], self.lt);
+        let upper = mix(d[c + k], d[e + k], self.lt);
+        Ok(mix(lower, upper, self.st))
+    }
+
+    /// The time in ps of level `k`, as [`PackedLib::time_at`].
+    ///
+    /// # Errors
+    /// [`WaveError::Level`] when `k` is not a level.
+    pub fn time(&self, k: usize) -> Result<f64, WaveError> {
+        self.at(self.w.t, k)
+    }
+
+    /// The current in mA at level `k`, as [`PackedLib::current_at`].
+    ///
+    /// # Errors
+    /// [`WaveError::Level`] when `k` is not a level.
+    pub fn current(&self, k: usize) -> Result<f64, WaveError> {
+        self.at(self.w.i, k)
+    }
+
+    fn between(&self, base: u32, p: LevelPos) -> Result<f64, WaveError> {
+        let a = self.at(base, p.k)?;
+        if p.f == 0.0 {
+            return Ok(a);
+        }
+        let b = self.at(base, (p.k + 1).min(self.w.levels.len() - 1))?;
+        Ok(mix(a, b, p.f))
+    }
+
+    /// The time in ps at a position between levels: linear in the fraction of the swing.
+    ///
+    /// # Errors
+    /// [`WaveError::Level`] when the position is not on the levels.
+    pub fn time_at(&self, p: LevelPos) -> Result<f64, WaveError> {
+        self.between(self.w.t, p)
+    }
+
+    /// The current in mA at a position between levels, as [`WaveCell::time_at`].
+    ///
+    /// # Errors
+    /// [`WaveError::Level`] when the position is not on the levels.
+    pub fn current_at(&self, p: LevelPos) -> Result<f64, WaveError> {
+        self.between(self.w.i, p)
+    }
+}
+
 impl PackedLib {
     fn wave_axis(&self, r: &Range<u32>) -> &[f64] {
         &self.data[r.start as usize..r.end as usize]
@@ -148,20 +247,20 @@ impl PackedLib {
         self.wave_axis(&w.levels)
     }
 
-    /// The bilinear value of the `[slew][load][level]` array at `base` for level `k`.
-    fn wave_at(
-        &self,
-        w: &WaveRef,
-        base: u32,
+    /// The cell of the `(slew, load)` grid that holds a query: the four corner rows and the two
+    /// weights, located once. Every level of the record at that query is then read with
+    /// [`WaveCell::time`] and [`WaveCell::current`] with no further search.
+    ///
+    /// # Errors
+    /// [`WaveError::Slew`] or [`WaveError::Load`] when the slew or the load is outside its axis.
+    /// No value is extrapolated.
+    pub fn wave_cell<'a>(
+        &'a self,
+        w: &'a WaveRef,
         slew: f64,
         load: f64,
-        k: usize,
-    ) -> Result<f64, WaveError> {
+    ) -> Result<WaveCell<'a>, WaveError> {
         let (slews, loads) = (self.wave_axis(&w.slew), self.wave_axis(&w.load));
-        let count = w.levels.len();
-        if k >= count {
-            return Err(WaveError::Level { index: k, count });
-        }
         let edge = |axis: &[f64]| (axis[0], axis[axis.len() - 1]);
         let (si, st) = locate(slews, slew).ok_or_else(|| {
             let (lo, hi) = edge(slews);
@@ -179,13 +278,35 @@ impl PackedLib {
                 hi,
             }
         })?;
-        let at = |s: usize, l: usize| self.data[base as usize + (s * loads.len() + l) * count + k];
+        let count = w.levels.len();
         // The second point of an interval that has a fraction of 0 may not exist on a one-point
         // axis; its weight is 0, so any in-range index does.
         let (s1, l1) = ((si + 1).min(slews.len() - 1), (li + 1).min(loads.len() - 1));
-        let lower = mix(at(si, li), at(si, l1), lt);
-        let upper = mix(at(s1, li), at(s1, l1), lt);
-        Ok(mix(lower, upper, st))
+        let row = |s: usize, l: usize| (s * loads.len() + l) * count;
+        Ok(WaveCell {
+            lib: self,
+            w,
+            rows: [row(si, li), row(si, l1), row(s1, li), row(s1, l1)],
+            st,
+            lt,
+        })
+    }
+
+    /// Where a fraction `v` of the swing lies on the levels of a waveform, for
+    /// [`WaveCell::time_at`] and [`WaveCell::current_at`]. A level of the record gives its own
+    /// value exactly.
+    ///
+    /// # Errors
+    /// [`WaveError::Fraction`] when `v` is outside the first and the last level.
+    pub fn wave_level(&self, w: &WaveRef, v: f64) -> Result<LevelPos, WaveError> {
+        let levels = self.wave_axis(&w.levels);
+        locate(levels, v)
+            .map(|(k, f)| LevelPos { k, f })
+            .ok_or(WaveError::Fraction {
+                value: v,
+                lo: levels[0],
+                hi: levels[levels.len() - 1],
+            })
     }
 
     /// The time in ps at which the output has made level `k` (an index into the levels of the
@@ -195,7 +316,7 @@ impl PackedLib {
     /// [`WaveError`] when the slew or the load is outside its axis, or `k` is not a level. No
     /// value is extrapolated.
     pub fn time_at(&self, w: &WaveRef, slew: f64, load: f64, k: usize) -> Result<f64, WaveError> {
-        self.wave_at(w, w.t, slew, load, k)
+        self.wave_cell(w, slew, load)?.time(k)
     }
 
     /// The current in mA into the load at that time: bilinear like [`PackedLib::time_at`].
@@ -209,7 +330,7 @@ impl PackedLib {
         load: f64,
         k: usize,
     ) -> Result<f64, WaveError> {
-        self.wave_at(w, w.i, slew, load, k)
+        self.wave_cell(w, slew, load)?.current(k)
     }
 
     /// The time in ps at which the input crosses its input threshold, for an input slew in ps:

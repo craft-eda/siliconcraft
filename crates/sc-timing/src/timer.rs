@@ -147,6 +147,8 @@ pub struct Timer {
     pub(crate) wire: Option<WireModel>,
     pub(crate) mode: DelayMode,
     pub(crate) ceff: bool,
+    /// `timing.net_model = waveform` in correlate mode.
+    pub(crate) wave: bool,
     pub(crate) iters: u32,
     pub(crate) grain: usize,
     pub(crate) paths_per_endpoint: usize,
@@ -637,10 +639,21 @@ impl Timer {
         if matches!(mode, DelayMode::Estimate | DelayMode::Gain) {
             diags.extend(lib.estimate_fallback_note());
         }
-        // The hook of the waveform model: when `timing.net_model` selects it, give
-        // `diags.extend(lib.wave_notes())` here, one note for each reason an arc has no CCS
-        // waveform (`TIM0425` to `TIM0428`). No model reads the waves yet, so a note now
-        // would only be noise.
+        // The waveform model reads the waves of the arcs: one note for each reason an arc has
+        // none (`TIM0425` to `TIM0428`). It needs the tables of correlate mode.
+        if knobs.net_model == "waveform" {
+            if mode == DelayMode::Correlate {
+                diags.extend(lib.wave_notes());
+            } else {
+                diags.push(Diagnostic::new(
+                    crate::codes::WAVE_NEEDS_CORRELATE,
+                    format!(
+                        "timing.net_model = waveform needs timing.delay_calc = correlate, not {}: the drivers are timed with the effective capacitance model",
+                        knobs.delay_calc
+                    ),
+                ));
+            }
+        }
         if mode == DelayMode::Gain {
             let (buffer, note) = reference_buffer(libs, "")?;
             diags.extend(note);
@@ -1088,7 +1101,8 @@ impl Timer {
             port_nets,
             wire: wire_model,
             mode,
-            ceff: knobs.net_model == "ceff",
+            ceff: knobs.net_model != "lumped",
+            wave: knobs.net_model == "waveform" && mode == DelayMode::Correlate,
             iters: u32::try_from(knobs.ceff_iterations).unwrap_or(1),
             grain: usize::try_from(knobs.grain).unwrap_or(1),
             paths_per_endpoint: usize::try_from(knobs.paths_per_endpoint).unwrap_or(1),
@@ -1427,6 +1441,7 @@ impl Timer {
             wire: self.wire.as_ref(),
             bufnets: &self.bufnets,
             ceff: self.ceff,
+            wave: self.wave,
             iters: self.iters,
             names: self.src.names(),
             in_delays: &self.in_delays,
@@ -1475,7 +1490,7 @@ impl Timer {
             for &(f, net, resid) in fbs {
                 if seen.insert((f as usize, net)) {
                     let name = names.net(self.graph.nets.name_id[net as usize]);
-                    let detail = resid.map(|r| format!("residual {r} fF"));
+                    let detail = resid.map(|r| f.detail(r));
                     log.record_with(f, &name, detail.as_deref());
                 }
             }
@@ -2711,3 +2726,7 @@ mod buffered_tests;
 #[cfg(test)]
 #[path = "drc_tests.rs"]
 mod drc_tests;
+
+#[cfg(test)]
+#[path = "wave_model_tests.rs"]
+mod wave_model_tests;

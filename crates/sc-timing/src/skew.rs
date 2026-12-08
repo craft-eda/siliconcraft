@@ -183,7 +183,7 @@ impl ClockNetworkTimer {
             for &(k, net, resid) in &f.fallbacks {
                 if seen.insert((k as usize, net)) {
                     let name = names.net(t.graph.nets.name_id[net as usize]);
-                    let detail = resid.map(|r| format!("residual {r} fF"));
+                    let detail = resid.map(|r| k.detail(r));
                     log.record_with(k, &name, detail.as_deref());
                 }
             }

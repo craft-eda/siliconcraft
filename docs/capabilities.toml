@@ -1330,8 +1330,9 @@ guide = "timing/timing-analysis#current-source-models"
 name = "Current-source delay calculation"
 need = "CCS/ECSM driver models"
 reference = "OpenSTA"
-status = "planned"
+status = "in-progress"
 issues = [1028]
+note = "`timing.net_model = waveform` times a driver with a CCS current waveform on the pi model of its net (arcs without one take the effective capacitance model, with a note); `ceff` stays the default"
 
 [[capability]]
 guide = "timing/correlation#calibrating-delay-estimates"

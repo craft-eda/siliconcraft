@@ -490,7 +490,7 @@ impl Timer {
         mode: DelayMode,
     ) -> Result<StageCalc<'a>, Diagnostic> {
         Ok(StageCalc::new(&self.sv[s].lib, ctx, wire, mode)?
-            .with_net_model(self.ceff, self.iters)
+            .with_net_model(self.ceff, self.wave, self.iters)
             .with_strip_bound(self.para_bound))
     }
 
@@ -825,14 +825,16 @@ impl<'a> StageCalc<'a> {
         }
     }
 
-    /// This calculation with the net model of a timer: `ceff` for `timing.net_model = ceff` (the
+    /// This calculation with the net model of a timer: `wave` for `timing.net_model = waveform`
+    /// (the driver read through its waveform, `ceff` is then set too); `ceff` for
+    /// `timing.net_model = ceff` (the
     /// sink waveform of the driver through the Elmore pole of the sink) and the iterations of
     /// the effective capacitance solve. [`Timer::stage_calc`] sets them from the timer; without
     /// them a stage has the lumped one-pole sink rule.
     #[must_use]
-    pub fn with_net_model(self, ceff: bool, iters: u32) -> Self {
+    pub fn with_net_model(self, ceff: bool, wave: bool, iters: u32) -> Self {
         StageCalc {
-            rules: Rules { ceff, iters },
+            rules: Rules { ceff, wave, iters },
             ..self
         }
     }

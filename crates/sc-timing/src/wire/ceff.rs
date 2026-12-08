@@ -707,7 +707,7 @@ const EXP_TINY_BELOW: f64 = -708.0;
 /// `exp(x)` bit for bit, without the slow error path of the C library for a result of zero.
 /// NaN and larger arguments go to `exp`.
 #[inline]
-fn exp_neg(x: f64) -> f64 {
+pub(super) fn exp_neg(x: f64) -> f64 {
     if x <= EXP_ZERO_BELOW { 0.0 } else { x.exp() }
 }
 
