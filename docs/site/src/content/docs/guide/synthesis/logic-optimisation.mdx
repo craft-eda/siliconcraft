@@ -11,8 +11,16 @@ The optimiser rewrites the bit-level logic, removes registers that nothing reads
 
 ## Word-level optimisation
 
-<GuideSection id="word-level-optimisation">
-Simplifying the design before it becomes bits.
+<GuideSection id="word-level-optimisation" written>
+`elaborate` simplifies the Word IR before it freezes the golden copy, so every later step starts from the simpler form. Its passes fold constants, drop identities, join bit moves, simplify selects, give every compare one canonical form, merge equal values and narrow operations to the bits that matter. The last two are on [Datapath](/guide/synthesis/datapath/#word-level-transforms).
+
+The passes run by default. Each has a knob that takes it out of the pipeline, for a run that compares the result with and without it:
+
+- `synth.word.canonicalize`: constant folding, identities, bit moves, selects and compares.
+- `synth.word.arm_specialise`: the arms of a select specialised under its condition.
+- `synth.word.compare_rules`: the rules for decoders, minimum and maximum and add-and-compare.
+
+Set them on the `elaborate` call, as `elaborate -top counter -knobs {synth.word.canonicalize false}`. With `run.self_check` off (the default) each pass gives the note `SYN0005`: it was not compared with its input by simulation. The design is on [Word optimisation](/design/frontend-and-synthesis/word-optimisation/).
 </GuideSection>
 
 ### Simplification sweeps
@@ -29,8 +37,41 @@ Each word-level change is checked and can be rolled back.
 
 ## Technology-independent optimisation
 
-<GuideSection id="technology-independent-optimisation">
-Rewriting the generic network for fewer nodes and levels.
+<GuideSection id="technology-independent-optimisation" written>
+The stage `logic_opt` of `synthesize` rewrites the bit-level logic between the registers for fewer gates and levels, before any library cell is chosen. It runs a fixed pipeline of passes on the whole body of each module: balancing, rewriting, refactoring, resubstitution, SAT sweeping (`fraig`) and heavy rewriting (`dc2`). `siliconcraft help synthesize` lists the passes in order under PIPELINE, and `siliconcraft help pass rewrite` shows one.
+
+Run `synth.tcl` of the kit with `--print-output` to read the result of every stage:
+
+```sh
+siliconcraft run synth.tcl --run-dir out/synth --print-output
+```
+
+The output of the stage `logic_opt` counts the design before and after: `aig_ands_before` and `aig_ands_after` (an XOR counted as three ANDs), `and_after` and `xor_after`, and `area_after_um2`. The area is an estimate that prices each gate at the smallest AND or XOR cell of the library. The estimate compares two runs; the area of the netlist comes from the stage `map`. On the Ibex core of the kit (`synth.tcl`), the stage `logic_opt` reports:
+
+```json
+"logic_opt": {
+  "passes": 14,
+  "aig_ands_before": 24647,
+  "aig_ands_after": 19190,
+  "and_before": 21763,
+  "xor_before": 965,
+  "and_after": 16696,
+  "xor_after": 921,
+  "area_before_um2": 90141.4528,
+  "area_after_um2": 70736.592
+}
+```
+
+The 14 passes removed a fifth of the gates. The run of the core is not repeated when the docs are built.
+
+The knobs:
+
+- `logic_opt.conflicts` (3000) is the SAT effort of `fraig` for one node. A larger value proves more nodes equal and takes longer.
+- `logic_opt.zeros` accepts rewrites that keep the size, which can open later gains.
+- `logic_opt.resub_cut` and `logic_opt.resub_steps` are the cut size and the most added nodes of `resub`.
+- `logic_opt.keep_mux` keeps four-way multiplexers out of the optimisation ([Mapping](/guide/synthesis/mapping/#four-way-multiplexer-cells)).
+
+Flops, latches, clock gates, library cells and instances are never changed by the stage, and the gates of an adder or an array read stay as the earlier stages built them. Each pass checks its result ([Checks inside the tool](/guide/synthesis/equivalence-checking/#checks-inside-the-tool)). The design is on [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/).
 </GuideSection>
 
 ### Constants and dead logic
@@ -101,20 +142,150 @@ A model decides which transforms to try.
 
 ## Registers
 
-<GuideSection id="registers">
-Optimisation of sequential elements.
+<GuideSection id="registers" written>
+The stage `dce` of `synthesize` removes three kinds of registers before the logic optimisation. These are registers that only hold their reset value, registers that are equal to another register or its complement, and registers that nothing reads. Merging, replication and retiming are not done.
 </GuideSection>
 
 ### Unread registers
 
-<GuideSection id="unread-registers">
-Removing registers that nothing reads.
+<GuideSection id="unread-registers" written>
+A register that no output, no other kept register and no cell reads is removed, with the logic that only feeds it. This is often a debug copy or a counter whose result was never connected. To keep such a register, mark the variable with `(* keep *)`:
+
+```verilog write title="out/rtl/debug_reg.sv"
+// A counter with two debug copies of its value that no output reads.
+module debug_reg (
+  input  logic       clk,
+  input  logic       rst_n,
+  output logic [3:0] count
+);
+  logic [3:0] last;
+  (* keep *) logic [3:0] last_kept;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      count     <= '0;
+      last      <= '0;
+      last_kept <= '0;
+    end else begin
+      count     <= count + 4'd1;
+      last      <= count;
+      last_kept <= count;
+    end
+  end
+endmodule
+```
+
+```tcl write title="out/rtl/clk.sdc"
+create_clock -name clk -period 10 [get_ports clk]
+```
+
+```tcl write title="out/flows/debug_reg.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources out/rtl/debug_reg.sv -compilation_unit single
+elaborate -top debug_reg
+io.read_sdc -files out/rtl/clk.sdc
+synthesize -buffering off -to dce
+```
+
+```sh run
+siliconcraft run out/flows/debug_reg.tcl --run-dir out/debug-reg 2>&1
+```
+
+```text out
+✓ lib.load
+✓ read
+✓ elaborate
+note[SYN0005]: pass ff_extract was not compared with its input
+note[SYN0005]: pass width_reduce was not compared with its input
+note[SYN0005]: pass gvn was not compared with its input
+note[RTL0415]: the macro SYNTHESIS is defined as 1, as read_slang does; defines in effect: SYNTHESIS=1
+note[RTL0414]: text between a start and an end comment is skipped, as read_slang does (--translate-off-format of slang: pragma, synopsys, synthesis or xilinx, then translate_off or synthesis_off): 0 regions skipped, an included file once for each inclusion
+note: 1 more SYN0005 in the run record
+✓ io.read_sdc
+✓ synthesize  flops 12  and_nodes 2  registers_removed 4  gates_removed 0
+note[SYN0005]: pass retype_array_reg was not compared with its input
+note[SYN0005]: pass csa_merge was not compared with its input
+note[SYN0005]: pass lower was not compared with its input
+note[SYN0903]: `equiv.resets` is empty: no register is claimed to hold its reset value
+note[SYN0601]: module debug_reg: removed 4 register bits that nothing reads, and 0 gates that fed only unread nodes
+note: 4 more SYN0005 in the run record
+```
+
+`SYN0601` counts the register bits it removed: the four bits of `last`. The four bits of `last_kept` stay, because `(* keep *)` marks them, and so does the logic they read. `keep = 1` and `keep = "true"` work the same. A kept register is also a don't-touch mark for every later step that edits the netlist.
+
+`synth.check` accounts for the removed registers: it shows on the golden copy that nothing reads them and counts them in `unread_registers`. The design is on [Unread registers](/design/frontend-and-synthesis/unread-registers/).
 </GuideSection>
 
 ### Constant and equivalent registers
 
-<GuideSection id="constant-and-equivalent-registers">
-Detecting them and sweeping the sequential logic.
+<GuideSection id="constant-and-equivalent-registers" written>
+Two passes of the stage `dce` find registers that need no flop:
+
+- `synth.seq_constprop` finds the registers that only ever hold their reset value and replaces them by that constant. It reads the reset ports from `equiv.resets`; without it nothing is found, and the note `SYN0903` says so.
+- `synth.scorr` finds the registers that stay constant or equal to another register or its complement, proves each relation by induction from the reset state, and merges them.
+
+Both are on by default. This design has two copies of one pipeline register and a mode bit that never leaves its reset value:
+
+```verilog write title="out/rtl/dup_reg.sv"
+// Two copies of one pipeline register, and a mode bit that never leaves its reset value.
+module dup_reg (
+  input  logic       clk,
+  input  logic       rst_n,
+  input  logic [3:0] d,
+  output logic [3:0] y0,
+  output logic [3:0] y1,
+  output logic       mode
+);
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      y0   <= '0;
+      y1   <= '0;
+      mode <= 1'b0;
+    end else begin
+      y0   <= d;
+      y1   <= d;
+      mode <= mode & d[0];
+    end
+  end
+endmodule
+```
+
+```tcl write title="out/flows/dup_reg.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources out/rtl/dup_reg.sv -compilation_unit single
+elaborate -top dup_reg
+io.read_sdc -files out/rtl/clk.sdc
+knob set equiv.resets {rst_n low}
+synthesize -buffering off -to dce
+```
+
+```sh run
+siliconcraft run out/flows/dup_reg.tcl --run-dir out/dup-reg 2>&1
+```
+
+```text out
+✓ lib.load
+✓ read
+✓ elaborate
+note[SYN0005]: pass ff_extract was not compared with its input
+note[SYN0005]: pass width_reduce was not compared with its input
+note[SYN0005]: pass gvn was not compared with its input
+note[RTL0415]: the macro SYNTHESIS is defined as 1, as read_slang does; defines in effect: SYNTHESIS=1
+note[RTL0414]: text between a start and an end comment is skipped, as read_slang does (--translate-off-format of slang: pragma, synopsys, synthesis or xilinx, then translate_off or synthesis_off): 0 regions skipped, an included file once for each inclusion
+note: 1 more SYN0005 in the run record
+✓ io.read_sdc
+✓ synthesize  flops 9  and_nodes 1  registers_removed 5  gates_removed 1
+note[SYN0005]: pass retype_array_reg was not compared with its input
+note[SYN0005]: pass lower was not compared with its input
+note[SYN0005]: pass legalize_dff was not compared with its input
+note[SYN0901]: module dup_reg: 1 register bits replaced by their reset constant, 1 gates folded
+note[SYN1101]: module dup_reg: 0 register bits replaced by a constant and 4 merged into another, of 4 candidates, in 1 rounds
+note[SYN0601]: module dup_reg: removed 5 register bits that nothing reads, and 1 gates that fed only unread nodes
+note: 3 more SYN0005 in the run record
+```
+
+`SYN0901` is the mode bit, replaced by its reset constant. `SYN1101` counts the four bits of `y1` merged into `y0`, and `SYN0601` the five register bits that are then gone. Set `equiv.resets` to the reset ports of your design and their active levels; `synth.check` proves the registers that `synth.seq_constprop` replaced with the same knob.
+
+An external equivalence check of the netlist has to find these relations again. `io.write_equiv_record` writes the relations that the stage applied to a file, which `equiv.netlist` takes as hints (`-record`); see [RTL against a netlist](/guide/synthesis/equivalence-checking/#rtl-against-a-netlist). The design is on [Register correspondence](/design/frontend-and-synthesis/register-correspondence/).
 </GuideSection>
 
 ### Merging and replication
@@ -173,6 +344,11 @@ Keeping the link from netlist to network between passes.
 
 ## Across hierarchy
 
-<GuideSection id="across-hierarchy">
-Optimising over module boundaries.
+<GuideSection id="across-hierarchy" written>
+`hier.mode` decides what synthesis does with the module hierarchy:
+
+- `flat` (the default) copies every instance into the top at the end of the stage `lower`, so the logic optimisation and the mapper work across module boundaries. The netlist has one module.
+- `shared` merges the modules with equal content and keeps each module that is used more than once and has at least `hier.share_min_gates` gates as a module of its own. No constant crosses the ports of such a module, so its logic is right for every place it is used. The netlist keeps those modules.
+
+Set it with `knob set hier.mode shared` before `synthesize`, and give `synth.check` the same value, so it compares the netlist with a golden copy of the same shape. `flat` gives the smaller netlist; `shared` takes less time and memory on a design that uses one module many times. The measurements are on [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/#flat-view-hiermode--flat).
 </GuideSection>

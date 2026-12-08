@@ -1,6 +1,7 @@
 ---
 title: Datapath
 description: Arithmetic operators, their architectures and their optimisation.
+requires: commands-and-flows
 sidebar:
   order: 3
 ---
@@ -11,8 +12,107 @@ Adders, multipliers and other arithmetic operators are implemented from a set of
 
 ## Finding arithmetic
 
-<GuideSection id="finding-arithmetic">
-Locating adders, multipliers and compressors in the design.
+<GuideSection id="finding-arithmetic" written>
+Synthesis keeps track of the adders of the design, so that the stage `datapath` of `synthesize` can choose how to build each one. Every adder and carry chain of the RTL becomes a datapath region with a name, such as `adder.add0` for the first adder of the module `adder`. A sum of several operands, with products, shifts and extensions, becomes one tree of counters and one final adder. The regions stay marked through the logic optimisation and the mapper, so their gates are not mixed with the logic around them.
+
+To see the regions of a design, run the stage `datapath` on its own and read its report. This design adds two registered 32-bit words at a period of 1.2 ns:
+
+```verilog write title="out/rtl/adder.sv"
+// A registered 32-bit adder.
+module adder (
+  input  logic        clk,
+  input  logic [31:0] a,
+  input  logic [31:0] b,
+  output logic [31:0] sum
+);
+  logic [31:0] a_q, b_q;
+  always_ff @(posedge clk) begin
+    a_q <= a;
+    b_q <= b;
+    sum <= a_q + b_q;
+  end
+endmodule
+```
+
+```tcl write title="out/rtl/adder.sdc"
+create_clock -name clk -period 1.2 [get_ports clk]
+```
+
+```tcl write title="out/flows/adder.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources out/rtl/adder.sv -compilation_unit single
+elaborate -top adder
+io.read_sdc -files out/rtl/adder.sdc
+synthesize -to clock_gating
+synthesize -from datapath -to datapath -label adders -knobs {datapath.max_candidates 4}
+```
+
+```sh run
+siliconcraft run out/flows/adder.tcl --run-dir out/adder --print-output 2>out/adder.log
+```
+
+```json out
+{
+  "stages": [
+    "datapath"
+  ],
+  "datapath": {
+    "enabled": true,
+    "regions": 1,
+    "sites": 1,
+    "chosen": 1,
+    "kept": 0,
+    "undone": 0,
+    "timed": 3,
+    "skipped": {},
+    "by_family": {
+      "sparse4": 1
+    },
+    "gates_made": 259,
+    "gates_killed": 331,
+    "trials": 2,
+    "report": [
+      {
+        "region": "adder.add0",
+        "width": 32,
+        "status": "chosen",
+        "skip": null,
+        "base": "brent_kung",
+        "chosen": "sparse4",
+        "candidates": [
+          {
+            "arch": "brent_kung",
+            "slack_ps": -2111.752,
+            "area_um2": 1066.022400000001
+          },
+          {
+            "arch": "sparse4",
+            "slack_ps": -1325.474,
+            "area_um2": 1211.1616000000008
+          },
+          {
+            "arch": "min_size_f16",
+            "slack_ps": -1566.806,
+            "area_um2": 1234.9344000000008
+          }
+        ],
+        "operand_arrival": {
+          "min": 315.831,
+          "max": 421.09,
+          "spread": 105.259
+        },
+        "result_required": {
+          "min": 1065.68,
+          "max": 1086.804,
+          "spread": 21.124
+        }
+      }
+    ]
+  }
+}
+```
+
+`report` has one entry per region: its name, its width and the architectures that the stage mapped and timed, each with its worst slack and its area. `base` is the adder that the lowering built, and `chosen` the one the stage took. Here no candidate meets 1.2 ns, so the stage takes the one with the best slack, at more area than the base. Read `status`: `chosen` replaced the adder, `kept` left the base. [Final adders](#final-adders) says how to steer the choice.
 </GuideSection>
 
 ### Regions and depth splitting
@@ -35,14 +135,16 @@ Why a region was not extracted.
 
 ## Word-level transforms
 
-<GuideSection id="word-level-transforms">
-Rewriting arithmetic before an architecture is chosen.
+<GuideSection id="word-level-transforms" written>
+Before the adders are built, `elaborate` rewrites the arithmetic of the Word IR: it narrows operations to the bits they need and merges equal values. When you ask for it, it also shares operators that are never used at the same time. The sections below show each one. Other transforms of arithmetic are not done.
 </GuideSection>
 
 ### Range analysis and width trimming
 
-<GuideSection id="range-analysis-and-width-trimming">
-Dropping bits that cannot change.
+<GuideSection id="range-analysis-and-width-trimming" written>
+`elaborate` finds the bits of every value that are known, the range of an unsigned value and the bits its readers use. It then narrows sums, differences, products, negations, left shifts, compares and shift amounts to those bits. A 32-bit counter whose top bits only feed a compare with a small constant, or a product whose upper half nothing reads, gets smaller logic without a change of the RTL.
+
+It is on by default. `synth.word.width_reduce` set to false on the `elaborate` call turns the narrowing off, for a run that compares the area with and without it. The rules are on [Word optimisation](/design/frontend-and-synthesis/word-optimisation/#narrowing).
 </GuideSection>
 
 ### Operator fusion
@@ -59,14 +161,24 @@ A canonical form and re-association.
 
 ### Common subexpressions
 
-<GuideSection id="common-subexpressions">
-Sharing at word level, with undo.
+<GuideSection id="common-subexpressions" written>
+`elaborate` merges the equal values of each module: two operations of the same kind and width on the same operands become one, also when the operands of an addition or a compare are swapped. RTL that writes `a + b` in two `always` blocks gets one adder. Values in different modules are not merged.
+
+It is on by default; `synth.word.gvn` set to false on the `elaborate` call turns it off. The rules are on [Word optimisation](/design/frontend-and-synthesis/word-optimisation/#value-numbering).
 </GuideSection>
 
 ### Resource sharing
 
-<GuideSection id="resource-sharing">
-Sharing between mutually exclusive uses.
+<GuideSection id="resource-sharing" written>
+Two operators that are never used in the same cycle, such as an addition in one arm of a `case` and a subtraction in another, can be one operator on selected operands. `elaborate` shares adders, subtractors, multipliers, divisions, shifts and compares this way when the estimated area falls and a SAT proof shows that the two are never observed together.
+
+It is off by default. Turn it on for the `elaborate` call:
+
+```tcl
+elaborate -top core -knobs {synth.word.resource_share true}
+```
+
+Compare the area and the timing of the two runs: the shared operator sits behind a multiplexer, which adds delay. The method is on [Word optimisation](/design/frontend-and-synthesis/word-optimisation/#sharing-of-exclusive-operators).
 </GuideSection>
 
 ### Selectors
@@ -125,8 +237,16 @@ The structures that sum partial products.
 
 ### Final adders
 
-<GuideSection id="final-adders">
-A library of simple, hybrid and compound forms.
+<GuideSection id="final-adders" written>
+The stage `datapath` chooses the architecture of every adder region from the arrival times of its operands and the required times of its result. It maps and times up to `datapath.max_candidates` (8) candidates and takes the smallest one that meets the required times; when none meets them, it takes the one with the best slack. The candidates are the prefix adders Brent-Kung, Sklansky and Kogge-Stone, the forms between them (`tax_l<l>_f<f>`), sparse trees (`sparse<n>`) and minimum-size graphs at a fanout bound (`min_size_f<n>`). The lowering builds Brent-Kung, the smallest of them, so an adder with enough slack usually keeps it.
+
+The stage reads the constraints, so `io.read_sdc` comes before `synthesize`. The knobs:
+
+- `datapath.select` (on) turns the choice off: every adder stays Brent-Kung.
+- `datapath.max_candidates` bounds the candidates per adder, and with it the time of the stage.
+- `datapath.force` sets the architecture of a region by its name, as `{adder.add0=kogge_stone}`, and `datapath.exclude` leaves a region as it is. Both are for experiments: compare the result with the choice of the stage.
+
+The report of the stage in [Finding arithmetic](#finding-arithmetic) shows the candidates of each region with their slack and area. The method is on [Logic and datapath](/design/frontend-and-synthesis/timing-driven/logic-and-datapath/#datapath-by-slack).
 </GuideSection>
 
 ## Arithmetic in library cells
