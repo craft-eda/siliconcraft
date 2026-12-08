@@ -1,28 +1,123 @@
 ---
 title: Design rules
-description: The rules of the technology and the limits that a design must keep.
+description: Set limits on transition, capacitance and fanout, check a design against them, and see which routing rules the library keeps from the technology files.
+requires: commands-and-flows
 sidebar:
   order: 4
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-Rules come from the technology files and from limits on transition, capacitance and fanout. Steps read them, and checks report violations.
+Two kinds of rules bound a design. The electrical limits on transition, capacitance and fanout come from the library and the constraints; `timing.drc` checks them, and the repair steps fix them. The geometric rules of the routing layers come from the technology LEF; the router and the rule check of the routed layout use them.
 
 ## Electrical limits
 
-<GuideSection id="electrical-limits">
-Maximum transition, capacitance and fanout.
+<GuideSection id="electrical-limits" written>
+A pin has a limit when the Liberty file gives one: `max_transition`, `max_capacitance`, `max_fanout`, or a `default_*` of the library. The constraints can set one too, with `set_max_transition`, `set_max_capacitance` or `set_max_fanout` on the whole design, a port, a pin or a clock. The tighter limit wins. The kit's Liberty files give no fanout limit. Tighter limits than the library are a choice of the design, for example to keep edges sharp:
+
+```text write title="out/rules/limits.sdc"
+set_units -time ns
+set_max_transition 0.1 [current_design]
+set_max_fanout 4 [current_design]
+```
+
+The script adds the limits to the routed counter and checks it. `-max_violations` keeps the list short:
+
+```tcl write title="out/rules/drc.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+io.read_sdc -files out/rules/limits.sdc
+timing.drc -max_violations 2
+```
+
+```sh run
+siliconcraft run out/rules/drc.tcl --run-dir out/rules-drc --print-output 2>out/rules-drc.log
+```
+
+```json out
+{
+  "nets": "all",
+  "transition": {
+    "checked": 75,
+    "violations": 16,
+    "left_out": 14
+  },
+  "capacitance": {
+    "checked": 22,
+    "violations": 0,
+    "left_out": 0
+  },
+  "fanout": {
+    "checked": 24,
+    "violations": 1,
+    "left_out": 0
+  },
+  "no_fanout_limit": 0,
+  "ideal_nets": 0,
+  "constant_nets": 0,
+  "clock_nets": 4,
+  "no_slew": 0,
+  "untimed_slew": 0,
+  "assumed_fanout_loads": 8,
+  "violations": [
+    {
+      "net": "n3",
+      "pin": "g3/Y",
+      "class": "transition",
+      "edge": "rise",
+      "value": 111.29464245914336,
+      "limit": 100.0,
+      "source": "sdc_design"
+    },
+    {
+      "net": "n3",
+      "pin": "count_reg[3]/D",
+      "class": "transition",
+      "edge": "rise",
+      "value": 111.29464245914336,
+      "limit": 100.0,
+      "source": "sdc_design"
+    },
+    {
+      "net": "rst_n",
+      "pin": "rst_n",
+      "class": "fanout",
+      "edge": null,
+      "value": 8.0,
+      "limit": 4.0,
+      "source": "sdc_design"
+    }
+  ]
+}
+```
+
+The counts of each class come first: how many pins or drivers were checked and how many break the limit. `left_out` says how many violations the list does not show. The fields of the list are explained in [Reading the rule report](#reading-the-rule-report).
+
+`optimize` repairs the violations, in the placement and the clock tree steps of the kit with `-phases {design_rules setup hold}`. The [timing.drc](/reference/commands/timing-drc/) page lists the options; `-nets clock` checks the nets of the clock network, which the default leaves out while the clocks are ideal.
 </GuideSection>
 
 ## Routing rules from the technology
 
-<GuideSection id="routing-rules-from-the-technology">
-Rule properties, minimum size and cut, non-default and antenna rules.
+<GuideSection id="routing-rules-from-the-technology" written>
+`lib.build` reads the rules of each routing and cut layer from the technology LEF: width, spacing and its tables, minimum area, minimum size and minimum cut. It also reads the via rules, the non-default rules, and the antenna rules with the antenna data of the cell pins. They are part of the compiled library, so the router, the antenna check and `route.check` read them from there, and a flow has nothing to set.
+
+Newer kits put more rules in LEF58 properties, a text form inside the LEF file. The reader reads the layer rules it supports from them. Every other clause it finds is a note that names the clause as lost, so you see which rules of the kit the router does not know. The kit's technology LEF has LEF58 properties only for the type of its well layers, which the reader reads, so its build loses no rule. Its log notes settings that no rule depends on, such as the current density limits:
+
+```text
+note[LEF0003]: ignored `DCCURRENTDENSITY` in `LAYER` (10 times): current density limits are lost
+```
+
+This line is an excerpt of the log of the library build in [Reading Liberty](/guide/preparing/kits-and-libraries/#reading-liberty) and is not checked when the docs are built. The [LEF coverage](/coverage/lef/) lists every construct and what the reader does with it. The [Routing](/guide/routing/) chapter checks a routed layout against the rules.
 </GuideSection>
 
 ## Reading the rule report
 
-<GuideSection id="reading-the-rule-report">
-How violations are listed.
+<GuideSection id="reading-the-rule-report" written>
+Each violation of `timing.drc` is one object of the list `violations`:
+
+- `net` and `pin`: where the violation is. A transition is checked at the driver and at every sink of a net, so one slow net gives several entries, as `n3` above. Capacitance and fanout are checked at the driver.
+- `class`: `transition`, `capacitance` or `fanout`, and for a transition the `edge`, `rise` or `fall`.
+- `value` and `limit`: the measured value and the limit, in ps, fF or fanout load units.
+- `source`: where the limit comes from, such as `sdc_design` for a `set_max_*` on the whole design or the Liberty limit of the pin.
+
+The list is worst first within a class: the largest value over the limit, then net order. In the example, the input port `rst_n` drives the reset pins of all eight registers, so its fanout of 8 breaks the limit of 4. One warning per class in the log names the count and the worst violation, so a flow that only reads the log still sees them.
 </GuideSection>
