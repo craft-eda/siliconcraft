@@ -1222,7 +1222,17 @@ impl Sroa {
         "SYN1701", "SYN1702", "SYN1703", "SYN1705", "SYN1710", "SYN1711", "SYN1712", "SYN1713",
         "WRD0140",
     ])
-    .with_phases(&["sroa"])
+    .with_phases(&[
+        "sroa",
+        "scan",
+        "plan",
+        "apply",
+        "structure",
+        "specs",
+        "build_web",
+        "sweep",
+        "units",
+    ])
     .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
     .with_input_kinds(&["!array"])
     .with_check(CheckKind::Output {

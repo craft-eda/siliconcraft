@@ -221,3 +221,72 @@ module \"top\" {
             .any(|o| word.op_kind(*o) == OpKind::Memory)
     );
 }
+
+/// Runs the stage `lower` on `text` with a live step whose phases are the ones that the meta of
+/// `synthesize` lists and the self-check on: in a debug build `Live::phase` panics (KRN0004) on
+/// a phase that the meta does not list, which is the check of this test. Gives the phases opened.
+fn lower_phases(text: &str) -> Vec<String> {
+    let ir = sc_synth::host::WordText::read(text, "case").unwrap().ir;
+    let reg = registry();
+    let mut c = ctx(&reg, ir);
+    let log = Arc::new(crate::common::StreamLog::default());
+    c.env.live = crate::common::live_to(&reg, "lower", "synthesize", &log);
+    crate::synth_check::stage(&reg, &mut c, "lower", json!({})).unwrap();
+    log.events()
+        .into_iter()
+        .filter_map(|e| match e {
+            sc_app::stream::StreamEvent::Open {
+                span: sc_app::stream::SpanKind::Phase { name, .. },
+                ..
+            } => Some(name),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The row check of `sroa` opens `structure`, `specs`, `build_web`, `sweep` and `units`, and the
+/// pass opens `scan`, `plan` and `apply`: all of them are listed by the command.
+#[test]
+fn the_phases_of_sroa_and_its_row_check_are_listed_by_the_command() {
+    let text = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"we\" : i1
+  %2 = input \"a\" : i2
+  %3 = input \"d\" : i2
+  %4 = reg \"m[0:3][1:0]\" %0, %6 : !array<4 x i2>
+  %5 = input \"ra\" : i2
+  %6 = array_inject %4, %2, %3 : !array<4 x i2>
+  %7 = array_get %4, %5 : i2 anchor 0
+  output \"o\" %7
+}
+";
+    let phases = lower_phases(text);
+    for p in ["scan", "plan", "apply", "structure", "specs"] {
+        assert!(phases.iter().any(|x| x.ends_with(p)), "{p} in {phases:?}");
+    }
+}
+
+/// The row check of `memory_map` is the same check: its phases are listed by the command too.
+#[test]
+fn the_phases_of_the_row_check_of_memory_map_are_listed_by_the_command() {
+    let text = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"we\" : i1
+  %2 = input \"a\" : i2
+  %3 = input \"d\" : i2
+  %4 = memory \"m[0:3][1:0]\" : !array<4 x i2>
+  %5 = const 0x3 : i2
+  write_port %4, %0, %2, %1, %3, %5 prio 0
+  %6 = input \"ra\" : i2
+  %7 = read_port %4, %6 : i2 anchor 0
+  output \"o\" %7
+}
+";
+    let phases = lower_phases(text);
+    assert!(
+        phases.iter().any(|x| x.ends_with("structure")),
+        "{phases:?}"
+    );
+}

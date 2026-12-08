@@ -585,7 +585,14 @@ impl MemoryMap {
     .with_codes(&[
         "SYN1701", "SYN1702", "SYN1703", "SYN1705", "SYN1712", "WRD0140",
     ])
-    .with_phases(&["memory_map"])
+    .with_phases(&[
+        "memory_map",
+        "structure",
+        "specs",
+        "build_web",
+        "sweep",
+        "units",
+    ])
     .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
     .with_input_kinds(&["memory"])
     .with_check(CheckKind::Output {
