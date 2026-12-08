@@ -1,24 +1,105 @@
 ---
 title: Macros and black boxes
-description: Hard macros and RTL black boxes.
+description: Bind an RTL module to a library cell, and place macros by hand or with the macro placer.
+requires: commands-and-flows
 sidebar:
   order: 5
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-A macro or a black box is a block with a boundary and no inside that the tool optimises. This page covers how such blocks enter a design.
+A black box is a part of the design whose inside the tool does not see: a library cell or a macro with its timing and its outline, but no logic to optimise. This page shows how the RTL names such a part and how the floorplan places the macros.
 
 ## RTL black boxes
 
-<GuideSection id="rtl-black-boxes">
-A module without a body that stands for a library cell.
+<GuideSection id="rtl-black-boxes" written>
+RTL often stands for a hard cell with an empty module: a memory, a delay cell, an analog block. `elaborate -black_boxes` binds such a module to a library cell, so that synthesis keeps an instance of the cell in its place and does not try to build it. This design has a register behind a delay cell:
+
+```text write title="out/bb/top.sv"
+// A register behind a delay cell that the RTL names as an empty module.
+module delay_cell #(parameter int STAGES = 4) (input logic A, output logic X);
+endmodule
+
+module top (input logic clk, input logic d, output logic q);
+  logic d_late;
+  delay_cell #(.STAGES(4)) u_dly (.A(d), .X(d_late));
+  always_ff @(posedge clk) q <= d_late;
+endmodule
+```
+
+```text write title="out/bb/top.sdc"
+set_units -time ns
+create_clock -name clk -period 10 -waveform {0 5} [get_ports clk]
+```
+
+An entry of `-black_boxes` names the module, the parameter values a module must have to match (`NAME=VALUE`) and the cell. Every parameter of the module must be listed, so a module with other values does not silently become the same cell:
+
+```tcl write title="out/bb/flow.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources out/bb/top.sv -compilation_unit single
+elaborate -top top -black_boxes {
+    {module delay_cell parameters {STAGES=4} cell sky130_fd_sc_hd__dlygate4sd3_1}
+}
+io.read_sdc -files out/bb/top.sdc
+synthesize -buffering logical
+design.find -kind instance -fields master
+```
+
+```sh run
+siliconcraft run out/bb/flow.tcl --run-dir out/bb-run --print-output 2>out/bb-run.log
+```
+
+```json out
+{
+  "items": [
+    {
+      "kind": "instance",
+      "id": 1,
+      "name": "q_reg",
+      "ref": "inst:q_reg",
+      "module": "top",
+      "fields": [
+        {
+          "name": "master",
+          "value": "sky130_fd_sc_hd__dfxtp_1"
+        }
+      ]
+    },
+    {
+      "kind": "instance",
+      "id": 0,
+      "name": "u_dly",
+      "ref": "inst:u_dly",
+      "module": "top",
+      "fields": [
+        {
+          "name": "master",
+          "value": "sky130_fd_sc_hd__dlygate4sd3_1"
+        }
+      ]
+    }
+  ],
+  "next": null
+}
+```
+
+`u_dly` is an instance of the delay cell, and `q_reg` the flop that synthesis made. The ports of the module become the pins of the cell by name; a port of several bits becomes the pins `p[0]`, `p[1]` and so on. An instance of a module that no entry matches is an error that lists its parameter values, and an entry that matches nothing is a warning. `ignore` lists parameters that do not change the cell, such as simulation settings.
+
+The equivalence check needs the same entries to compare the RTL with the netlist: give them to `equiv.netlist` as well. The [elaborate](/reference/commands/elaborate/) page has the full form of an entry.
 </GuideSection>
 
 ## Macros in the flow
 
-<GuideSection id="macros-in-the-flow">
-How each step treats macros.
+<GuideSection id="macros-in-the-flow" written>
+A macro is a block cell of the library: a LEF macro of class `BLOCK` with a Liberty cell for its timing, such as a memory. Build it into the compiled library with the standard cells: its Liberty file as one of `-extra_liberty` and its LEF file as one of `-cell_lefs`. In the netlist it is an instance like any other.
+
+Place the macros after `floorplan.init`, before the standard cells:
+
+- `floorplan.place_macro` places macros where you say, from a list of instances with their lower-left corner and orientation, a small TOML file, or a placed DEF file. It chooses nothing and checks that the macros fit the core and do not overlap.
+- `floorplan.place_macros` places every macro that is not fixed with an automatic macro placer and fixes it. `-placer` chooses the placer, `-channel_um` keeps room between the pin sides of two macros for the routes, `-halo_um` keeps the other sides apart.
+- `floorplan.macro_halos` fixes the placed macros and blocks a halo around each, so no standard cell sits right next to a macro.
+
+The later steps keep fixed macros where they are, and global placement places the standard cells around them. The example kit has no macro, so this section has no runnable example; the pages of [floorplan.place_macro](/reference/commands/floorplan-place_macro/), [floorplan.place_macros](/reference/commands/floorplan-place_macros/) and [floorplan.macro_halos](/reference/commands/floorplan-macro_halos/) list every option. The [Floorplanning](/guide/floorplanning/) chapter shows the steps around them.
 </GuideSection>
 
 ## Memory macros
