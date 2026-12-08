@@ -1,0 +1,15 @@
+# Power intent of the counter: one always-on domain over the whole design, supplied by the
+# sky130 HD rails VPWR (1.8 V) and VGND. Written for the example kit.
+upf_version 3.1
+
+create_power_domain PD_TOP -elements {.}
+
+create_supply_port VPWR -domain PD_TOP -direction in
+create_supply_port VGND -domain PD_TOP -direction in
+create_supply_net VPWR
+create_supply_net VGND
+connect_supply_net VPWR -ports VPWR
+connect_supply_net VGND -ports VGND
+
+create_supply_set SS_TOP -function {power VPWR} -function {ground VGND}
+associate_supply_set SS_TOP -handle PD_TOP.primary

@@ -22,6 +22,8 @@ mod donor;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 pub mod examples;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
+pub mod kit;
+#[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 pub mod labels;
 mod layers;
 mod lints;
@@ -256,8 +258,15 @@ pub enum Command {
     /// Generate, build or serve the documentation site in `docs/site`.
     #[command(disable_help_flag = true)]
     Docs(Forward),
-    /// Run the examples of the guide pages and compare their output with the page. Needs
-    /// `SC_SKY130_HD` (run inside `nix develop`).
+    /// The example kit of the user guide (the release asset `siliconcraft-example-kit.tar.xz`):
+    /// build it from its pinned sources, or pin the sources again.
+    ExampleKit {
+        #[command(subcommand)]
+        action: kit::Action,
+    },
+    /// Run the examples of the guide pages in a fresh example kit with the built `siliconcraft`
+    /// first on `PATH`, and compare their output with the page. Needs `SC_SKY130_HD` (run
+    /// inside `nix develop`).
     Examples {
         /// Write the output blocks instead of failing on a difference.
         #[arg(long)]
@@ -437,6 +446,7 @@ fn run_command(cli: Cli) -> Result<()> {
         Command::Worktree { action } => worktree::run(&action),
         Command::Donor { action } => donor::run(&action),
         Command::ReleaseWorker { action } => release_worker(action),
+        Command::ExampleKit { action } => kit::run(&workspace_root(), &action),
         Command::Examples { bless, only } => {
             examples::run(&workspace_root(), bless, only.as_deref())
         }

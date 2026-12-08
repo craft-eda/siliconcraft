@@ -96,6 +96,10 @@ const VALE_CONFIG: &str = ".vale.ini";
 /// The folder of the runnable guide pages.
 const GUIDE_PREFIX: &str = "docs/site/src/content/docs/guide/";
 
+/// The files of the example kit (`xtask/src/kit.rs`): the guide examples run in the kit, and
+/// the tests of `xtask` read them.
+const KIT_PREFIX: &str = "example-kit/";
+
 /// The crate whose command registry the generated reference pages, the guide examples and the
 /// help examples print.
 const CLI_CRATE: &str = "sc-cli";
@@ -228,6 +232,13 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
         if f.starts_with("docs/") {
             docs = true;
             guide |= f.starts_with(GUIDE_PREFIX);
+            mapped = true;
+        }
+        if f.starts_with(KIT_PREFIX) {
+            guide = true;
+            if has("xtask") {
+                seeds.insert("xtask".to_owned());
+            }
             mapped = true;
         }
         if f == VALE_CONFIG {
@@ -794,6 +805,10 @@ mod tests {
         assert!(s.docs && !s.guide && !s.help);
         let s = sel(&ws, &["docs/site/src/content/docs/guide/y.md"]);
         assert!(s.crates.is_empty() && s.docs && s.guide && !s.help);
+        // A file of the example kit runs the guide examples and nothing else here (the small
+        // workspace has no `xtask`).
+        let s = sel(&ws, &["example-kit/steps.tcl"]);
+        assert!(s.crates.is_empty() && !s.docs && s.guide && !s.help && !s.is_full());
         // The prose config runs the docs build, nothing else and not the full run.
         let s = sel(&ws, &[".vale.ini"]);
         assert!(s.crates.is_empty() && s.docs && !s.guide && !s.help && !s.is_full());
@@ -886,6 +901,8 @@ mod tests {
             assert!(!word.crates.contains(*g), "{g} must not follow sc-word");
         }
         assert!(word.crates.contains("sc-ui"), "sc-ui tests use sc-server");
+        let kit = sel(&ws, &["example-kit/designs/counter/counter.sv"]);
+        assert!(!kit.is_full() && kit.guide && kit.tested.contains("xtask"));
         let text = sel(&ws, &["crates/sc-text/src/glob.rs"]);
         assert!(!text.is_full(), "a change in sc-text is not a full run");
         for c in ["sc-text", "sc-timing", "sc-synth", "sc-io"] {

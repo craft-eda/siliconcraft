@@ -169,7 +169,7 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 
 /// Unpacks `archive` (`.tar.xz`) into a new folder below `work` and returns the folder that
 /// holds `siliconcraft`.
-fn unpack(archive: &Path, work: &Path) -> Result<PathBuf> {
+pub(crate) fn unpack(archive: &Path, work: &Path) -> Result<PathBuf> {
     let status = Command::new("tar")
         .arg("-xf")
         .arg(archive)

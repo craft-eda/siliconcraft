@@ -1,0 +1,41 @@
+# The sources of the example kit (`cargo xtask example-kit`, `xtask/src/kit.rs`). Each source is
+# a GitHub repository at a full commit, the commit that the Nix file of its development copy pins
+# (`nix_pin` is the text of that pin, a commit or a release version; a test checks that the file
+# has it). `pins.toml` lists the files taken from each, with their SHA-256.
+
+# The sky130 HD standard cells: the Liberty files of the corners tt, ss and ff, the technology LEF
+# and the cell LEF files, downloaded one by one from the repository.
+[source.sky130_fd_sc_hd]
+repository = "fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd"
+commit = "9cb2d7cb8ed4619094263614039a61b6b2d22a88"
+licence = "Apache-2.0"
+env = "SC_SKY130_HD"
+nix = "sky130-hd"
+nix_file = "nix/sky130.nix"
+nix_pin = "9cb2d7cb8ed4619094263614039a61b6b2d22a88"
+layout = "flat-cells"
+kit_prefix = "sky130hd/"
+
+# The PULP benchmark suite, release v0.1.0 (the commit of its tag): the designs with their file
+# lists, as the release archive holds them. The digest of the archive is the one the release
+# publishes.
+[source.pulp-bench]
+repository = "pulp-platform/eda-benchmarks"
+commit = "03d3d0ee9331ac1c54a535b5f8b86738bcb9eca2"
+licence = "Apache-2.0"
+env = "SC_PULP_BENCH"
+nix = "pulp-bench"
+nix_file = "nix/pulp-bench.nix"
+nix_pin = "0.1.0"
+layout = "tree"
+kit_prefix = "designs/"
+archive = { url = "https://github.com/pulp-platform/eda-benchmarks/releases/download/v0.1.0/pulp-benchmarks-v0.1.0.tar.gz", sha256 = "a27eaca9359cd2c0b646892325355e102ae563bd8f772c77f18697ff8c4ad603" }
+
+# The design of the kit: the minimal configuration of the Ibex RISC-V core (lowRISC), as the
+# PULP suite packages it. The lowRISC sources and the wrapper of the suite are Apache-2.0.
+[design]
+source = "pulp-bench"
+package = "pulp-bench"
+variant = "ibex.minimal"
+folder = "designs/ibex"
+licence = "Apache-2.0"

@@ -23,6 +23,18 @@
 # the row names a tool run.
 
 # ---------------------------------------------------------------------------------------------
+# The example kit of the user guide (`cargo xtask example-kit`). Only our own files are stored;
+# the PDK files and the RTL of the rtl-bench design are fetched by the kit build from the pins
+# of example-kit/pins.toml and are not in the repository.
+
+[[data]]
+path = "example-kit/designs/**"
+origin = "written"
+licence = "Apache-2.0"
+source = "written for the example kit: the counter RTL, its constraints and power intent, and the constraints of the kit design"
+how = "by hand"
+
+# ---------------------------------------------------------------------------------------------
 # Test inputs written here
 
 [[data]]
