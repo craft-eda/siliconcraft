@@ -1054,16 +1054,28 @@ mod tests {
         assert_eq!(old.0, new.0);
         assert_ne!(old.1, new.1);
         // A value of the timing repair knobs does not reach the step of the other phases either.
-        assert_eq!(old.0, opt_hashes(reg_opt(false, false), &["opt.repair_timing.margin=3"]).0);
-        assert_ne!(old.1, opt_hashes(reg_opt(false, false), &["opt.repair_timing.margin=3"]).1);
+        assert_eq!(
+            old.0,
+            opt_hashes(reg_opt(false, false), &["opt.repair_timing.margin=3"]).0
+        );
+        assert_ne!(
+            old.1,
+            opt_hashes(reg_opt(false, false), &["opt.repair_timing.margin=3"]).1
+        );
     }
 
     #[test]
     fn a_changed_default_of_a_knob_the_step_reads_changes_its_hash() {
         let a = opt_hashes(reg_opt(false, false), &[]);
         let b = opt_hashes(reg_opt(false, true), &[]);
-        assert_ne!(a.0, b.0, "the phase design_rules reads opt.repair_design.slew");
-        assert_eq!(a.0, opt_hashes(reg_opt(false, true), &["opt.repair_design.slew=1"]).0);
+        assert_ne!(
+            a.0, b.0,
+            "the phase design_rules reads opt.repair_design.slew"
+        );
+        assert_eq!(
+            a.0,
+            opt_hashes(reg_opt(false, true), &["opt.repair_design.slew=1"]).0
+        );
     }
 
     fn read_flow(path: &Path) -> String {

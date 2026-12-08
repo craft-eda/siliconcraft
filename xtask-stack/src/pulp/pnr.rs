@@ -4824,7 +4824,9 @@ mod tests {
         std::fs::write(t.path().join(FREEZE_STAMP), stamp(&sha256_hex(b"design"))).unwrap();
         assert!(check_freeze_stamp(t.path(), "v", Path::new("/none")).is_ok());
         std::fs::write(t.path().join(FREEZE_STAMP), stamp(&sha256_hex(b"other"))).unwrap();
-        let e = check_freeze_stamp(t.path(), "v", Path::new("/none")).unwrap_err().to_string();
+        let e = check_freeze_stamp(t.path(), "v", Path::new("/none"))
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("not the one the stamp names"), "{e}");
     }
 
