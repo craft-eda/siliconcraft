@@ -24,6 +24,7 @@ use sc_timing::delay::{DelayMode, PackedLib, calc};
 use sc_timing::wire::ceff::{arc_resistance, ceff};
 use sc_timing::wire::pi::Pi;
 use sc_timing::wire::shape::Shape;
+use sc_timing::wire::shape_cache::arc_shape;
 use sc_timing::wire::sink::{Drive, sink_ceff};
 use sc_timing::wire::wave::{hold_resistance, solve};
 
@@ -166,11 +167,13 @@ fn wave_sink_measure_asap7_ccs() {
     }
 }
 
-/// The cost of the driver and one sink of a net, on one thread: the effective capacitance model
-/// (`ceff`, `arc_resistance`, `sink_ceff`) against the waveform model (`solve`, `hold_resistance`,
-/// `Shape::of`, `sink_ceff` with the shape), per arc edge at the middle of the grid on a pi of
-/// R C1 = 10 ps, the sum over all arcs divided by their number.
+/// The cost of a net of `SINKS` sinks on one thread, back to back: the effective capacitance
+/// model (one `ceff`, then for each sink `arc_resistance` and `sink_ceff`) against the waveform
+/// model (one `solve` for the driver, then for each sink `arc_shape`, which solves once for the net
+/// and keeps the result, and `sink_ceff` with the shape), per arc edge at the middle of the grid on a
+/// pi of R C1 = 10 ps, the sum over all arcs divided by their number.
 fn cost(lib: &PackedLib) {
+    const SINKS: usize = 50;
     let correlate = calc(DelayMode::Correlate);
     let mut jobs = Vec::new();
     for ci in 0..lib.cells.len() {
@@ -199,22 +202,24 @@ fn cost(lib: &PackedLib) {
         let t = std::time::Instant::now();
         for (arc, thr, out, s, pi) in &jobs {
             let d = ceff(lib, arc, thr, *out, *s, *pi, correlate, 8).unwrap();
-            let rd = arc_resistance(lib, arc, thr, *out, *s, pi.total(), correlate).unwrap();
-            let o = sink_ceff(
-                10.0,
-                d.drv_slew,
-                || {
-                    Ok(Drive {
-                        rd,
-                        pi: *pi,
-                        shape: None,
-                    })
-                },
-                thr,
-                thr,
-                *out,
-            );
-            sink += o.delay;
+            for k in 0..SINKS {
+                let rd = arc_resistance(lib, arc, thr, *out, *s, pi.total(), correlate).unwrap();
+                let o = sink_ceff(
+                    5.0 + k as f64,
+                    d.drv_slew,
+                    || {
+                        Ok(Drive {
+                            rd,
+                            pi: *pi,
+                            shape: None,
+                        })
+                    },
+                    thr,
+                    thr,
+                    *out,
+                );
+                sink += o.delay;
+            }
         }
         let ceff_ns = t.elapsed().as_secs_f64() * 1e9 / jobs.len() as f64;
         let t = std::time::Instant::now();
@@ -223,33 +228,32 @@ fn cost(lib: &PackedLib) {
             let Ok(o) = solve(lib, arc, thr, *out, *s, *pi) else {
                 continue;
             };
-            let Some(hold) = hold_resistance(lib, arc, *out, *s, &o) else {
-                continue;
-            };
-            let Some(shape) = Shape::of(&o, hold) else {
-                continue;
-            };
-            let w = sink_ceff(
-                10.0,
-                o.slew,
-                || {
-                    Ok(Drive {
-                        rd: 0.0,
-                        pi: *pi,
-                        shape: Some(shape),
-                    })
-                },
-                thr,
-                thr,
-                *out,
-            );
-            sink += w.delay;
             ok += 1;
+            for k in 0..SINKS {
+                let Some((_, shape)) = arc_shape(lib, arc, thr, *out, *s, *pi) else {
+                    continue;
+                };
+                let w = sink_ceff(
+                    5.0 + k as f64,
+                    o.slew,
+                    || {
+                        Ok(Drive {
+                            rd: 0.0,
+                            pi: *pi,
+                            shape: Some(shape),
+                        })
+                    },
+                    thr,
+                    thr,
+                    *out,
+                );
+                sink += w.delay;
+            }
         }
         let wave_ns = t.elapsed().as_secs_f64() * 1e9 / jobs.len() as f64;
         if rep == 1 {
             eprintln!(
-                "cost per arc edge (driver and one sink, one thread): ceff {ceff_ns:.0} ns, waveform {wave_ns:.0} ns ({ok} of {} solved) {sink:.1}",
+                "cost per arc edge of a net of {SINKS} sinks (one thread): ceff {ceff_ns:.0} ns, waveform {wave_ns:.0} ns ({ok} of {} solved) {sink:.1}",
                 jobs.len()
             );
         }

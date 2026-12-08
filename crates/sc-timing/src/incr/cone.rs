@@ -65,8 +65,7 @@ use crate::incr::dirty::{plain, same_shape};
 use crate::para::{Estimator, Placed};
 use crate::path::{Acc, TNS_SCALE};
 use crate::prop::fwd::{
-    arc_shape, cell_hop, drive_resistance, drive_shape, eval_reusing_into, id_row, sink_hop_with,
-    slots,
+    cell_hop, drive_resistance, drive_shape, eval_reusing_into, id_row, sink_hop_with, slots,
 };
 use crate::prop::wire::{HypoPin, NetWire, hypothetical_net, sink_caps};
 use crate::prop::{ArcDelay, Arr, NAN_ARR, NetLoad, VInfo, VOut, exc, merge_into, out_edges};
@@ -77,6 +76,7 @@ use crate::types::{El, Rf, Scenario, VertexId};
 use crate::wire::Fallback;
 use crate::wire::ceff::arc_resistance;
 use crate::wire::pi::Pi;
+use crate::wire::shape_cache::arc_shape;
 use sc_db::PlacementView;
 use sc_steiner::Lut;
 use std::cmp::Reverse;

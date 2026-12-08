@@ -17,6 +17,7 @@ pub mod ceff;
 pub mod elmore;
 pub mod pi;
 pub mod shape;
+pub mod shape_cache;
 pub mod sink;
 pub mod unit_rc;
 pub mod wave;

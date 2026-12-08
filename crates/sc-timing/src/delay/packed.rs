@@ -265,9 +265,31 @@ impl ArcRec {
     }
 }
 
+/// The identity of a packed library for the per-thread caches of results that depend on its
+/// waveforms (`wire::shape_cache`): a new one for every `PackedLib::default()`, that is every build,
+/// kept by a clone. It is never part of a comparison. A copy that edits the waveform samples or
+/// axes must take a new one (`LibId::default()`).
+#[derive(Clone, Copy, Debug)]
+pub struct LibId(pub u64);
+
+impl Default for LibId {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        LibId(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl PartialEq for LibId {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// The timing data of a [`LibSet`], packed. See the module comment.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct PackedLib {
+    /// The identity of this library for caches, see [`LibId`].
+    pub id: LibId,
     /// All table axes and values.
     pub data: Vec<f64>,
     /// The cells in `LibCellId` order.

@@ -528,4 +528,4 @@ impl Tail {
 
 #[cfg(test)]
 #[path = "wave_tests.rs"]
-mod tests;
+pub(super) mod tests;

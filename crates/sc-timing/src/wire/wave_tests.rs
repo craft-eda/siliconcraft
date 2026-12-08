@@ -119,7 +119,7 @@ fn setup_with(rise: Option<DriverWaves>) -> (PackedLib, LibCellId) {
     (PackedLib::build(&set).unwrap().0, id)
 }
 
-fn setup() -> (PackedLib, LibCellId) {
+pub(in crate::wire) fn setup() -> (PackedLib, LibCellId) {
     setup_with(Some(ecs()))
 }
 

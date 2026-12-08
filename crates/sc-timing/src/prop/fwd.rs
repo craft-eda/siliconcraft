@@ -51,6 +51,7 @@ use crate::wire::ceff::arc_resistance;
 use crate::wire::ceff::ceff;
 use crate::wire::pi::Pi;
 use crate::wire::shape::Shape;
+use crate::wire::shape_cache::arc_shape;
 use crate::wire::sink::{Drive, SinkOut, ramp_shift, sink_ceff, sink_lumped, slew_scale};
 use crate::wire::wave::{self, WaveFail};
 
@@ -445,22 +446,6 @@ pub(crate) fn drive_shape(
         return Ok(Shape::ramp());
     }
     best.map(|(_, s)| s).ok_or(Fallback::WaveShape)
-}
-
-/// The slew and the driving-point waveform of arc `rec` for output edge `rf`, input slew
-/// `in_slew` and load `pi`: the waveform solve with the shape of its result and its hold
-/// resistance. `None` when the solve fails or the hold resistance is not usable.
-pub(crate) fn arc_shape(
-    lib: &crate::delay::PackedLib,
-    rec: &ArcRec,
-    thr: &PinThr,
-    rf: Rf,
-    in_slew: f64,
-    pi: Pi,
-) -> Option<(f64, Shape)> {
-    let solved = wave::solve(lib, rec, thr, rf, in_slew, pi).ok()?;
-    let hold = wave::hold_resistance(lib, rec, rf, in_slew, &solved)?;
-    Some((solved.slew, Shape::of(&solved, hold)?))
 }
 
 /// The driver resistance of eq. (22) over the arcs `recs` into one output pin with thresholds
