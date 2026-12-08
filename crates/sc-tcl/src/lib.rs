@@ -29,6 +29,8 @@ use sc_app::stream::StreamListener;
 
 pub use convert::{from_tcl, knob_from_tcl, to_tcl};
 pub use coverage::{CONSTRUCTS, OURS, refused, row};
+/// The commands of flow scripts that are not commands of the registry or of the interpreter.
+pub use dispatch::NAMES as SCRIPT_COMMANDS;
 pub use sc_tclcore::{
     DEFAULT_MAX_DEPTH, INVENTORY, MOLT_REV, MOLT_VERSION, OutOfRange, STACK_BYTES, VERSIONS,
     float_text,

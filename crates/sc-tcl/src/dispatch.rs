@@ -36,7 +36,7 @@ use crate::{StackUse, TclLimits};
 const KEPT_ERRORS: usize = 32;
 
 /// The commands of flow scripts that are not commands of the interpreter, for `info commands`.
-const NAMES: &[&str] = &[
+pub const NAMES: &[&str] = &[
     "checkpoint.load",
     "checkpoint.save",
     "glob",

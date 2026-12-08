@@ -558,8 +558,9 @@ mod tests {
 
     #[test]
     fn every_registered_example_runs_a_registered_command() {
-        // Every script example names only commands of the registry and ends with the command it
-        // shows.
+        // Every script example names only commands of the registry, of flow scripts (`knob`,
+        // `glob` and the like) or supported commands of the interpreter, and ends with the
+        // command it shows.
         let reg = Registry::standard(&build()).unwrap();
         for c in reg.commands() {
             let meta = c.meta();
@@ -570,7 +571,11 @@ mod tests {
                 let calls = calls(body);
                 assert!(!calls.is_empty(), "{}: {}", meta.id, e.title);
                 for id in &calls {
-                    assert!(reg.command(id).is_some(), "{}: unknown `{id}`", meta.id);
+                    let known = reg.command(id).is_some()
+                        || sc_tcl::SCRIPT_COMMANDS.contains(&id.as_str())
+                        || sc_tcl::row(id)
+                            .is_some_and(|r| r.support == sc_api::coverage::Support::Supported);
+                    assert!(known, "{}: unknown `{id}`", meta.id);
                 }
                 assert_eq!(
                     calls.last().map(String::as_str),
