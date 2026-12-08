@@ -1036,19 +1036,19 @@ mod tests {
         r.finish().unwrap()
     }
 
-    fn opt_hashes(reg: Registry, set: &[&str]) -> (CheckpointHash, CheckpointHash) {
-        let flow = Flow::parse(FROZEN, "f.toml", &reg).unwrap();
+    fn opt_hashes(reg: &Registry, set: &[&str]) -> (CheckpointHash, CheckpointHash) {
+        let flow = Flow::parse(FROZEN, "f.toml", reg).unwrap();
         let set: Vec<_> = set.iter().map(|s| parse_set(s).unwrap()).collect();
-        let res = resolve(&reg, &flow, &set).unwrap();
+        let res = resolve(reg, &flow, &set).unwrap();
         let all: Vec<usize> = (0..flow.steps.len()).collect();
-        let h = step_hashes(&reg, &flow, &res, &all).unwrap();
+        let h = step_hashes(reg, &flow, &res, &all).unwrap();
         (h.hashes[0].unwrap(), h.hashes[1].unwrap())
     }
 
     #[test]
     fn a_new_knob_of_a_phase_the_step_does_not_run_keeps_its_hash() {
-        let old = opt_hashes(reg_opt(false, false), &[]);
-        let new = opt_hashes(reg_opt(true, false), &[]);
+        let old = opt_hashes(&reg_opt(false, false), &[]);
+        let new = opt_hashes(&reg_opt(true, false), &[]);
         // `opt.repair_timing.fresh` is in the namespace `opt` of both steps, but no phase of
         // the first step reads it: its hash stays. The search step can read it.
         assert_eq!(old.0, new.0);
@@ -1056,25 +1056,25 @@ mod tests {
         // A value of the timing repair knobs does not reach the step of the other phases either.
         assert_eq!(
             old.0,
-            opt_hashes(reg_opt(false, false), &["opt.repair_timing.margin=3"]).0
+            opt_hashes(&reg_opt(false, false), &["opt.repair_timing.margin=3"]).0
         );
         assert_ne!(
             old.1,
-            opt_hashes(reg_opt(false, false), &["opt.repair_timing.margin=3"]).1
+            opt_hashes(&reg_opt(false, false), &["opt.repair_timing.margin=3"]).1
         );
     }
 
     #[test]
     fn a_changed_default_of_a_knob_the_step_reads_changes_its_hash() {
-        let a = opt_hashes(reg_opt(false, false), &[]);
-        let b = opt_hashes(reg_opt(false, true), &[]);
+        let a = opt_hashes(&reg_opt(false, false), &[]);
+        let b = opt_hashes(&reg_opt(false, true), &[]);
         assert_ne!(
             a.0, b.0,
             "the phase design_rules reads opt.repair_design.slew"
         );
         assert_eq!(
             a.0,
-            opt_hashes(reg_opt(false, true), &["opt.repair_design.slew=1"]).0
+            opt_hashes(&reg_opt(false, true), &["opt.repair_design.slew=1"]).0
         );
     }
 
