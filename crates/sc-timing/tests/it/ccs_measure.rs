@@ -42,7 +42,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 }
 
 /// The RVT kit of one flavour (`nldm` or `ccs`) built as the corpus does.
-fn kit(flavour: &str, dir: &std::path::Path) -> (Built, f64) {
+pub(super) fn kit(flavour: &str, dir: &std::path::Path) -> (Built, f64) {
     let base = sc_testdata::asap7();
     let libs: Vec<SourceFile> = GROUPS
         .iter()
