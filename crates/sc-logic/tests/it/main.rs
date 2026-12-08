@@ -22,6 +22,7 @@ mod build;
 mod compact_time;
 mod cut;
 mod dar;
+mod dar_bank;
 mod dar_price;
 mod dar_rules;
 mod dar_session;

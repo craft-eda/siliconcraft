@@ -199,6 +199,9 @@ pub struct Faults {
     /// The cut sets of the `dar` rewriting cross a region: a fanin of another tag gets its cuts
     /// merged like any other.
     pub dar_cuts_across_tags: bool,
+    /// The bank of `dar` cut sets ([`crate::dar_cut::DarBank`]) is not refreshed after the edits
+    /// of a wave: sets stay that name removed nodes and gates made have no set.
+    pub dar_bank_not_refreshed: bool,
     /// [`crate::AigPackage::aig_replace`] merges a node of another region tag into the node it
     /// replaces, so the content, and the role it holds, move into the region of the old node.
     pub merge_across_tags: bool,

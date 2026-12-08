@@ -549,119 +549,68 @@ fn is_root<S: Storage>(aig: &S, root: u32) -> bool {
 /// before the walk, in parallel by level ([`CutBank::fill`]), and is read-only while the
 /// decisions of a wave are made ([`evaluate_in`]).
 ///
-/// After the edits of a wave the bank follows the serial loop ([`CutBank::refresh`]): the sets of
-/// the nodes out of the table of gates are dropped (`Abc_AigAndDelete`) and the sets that name
-/// nodes the edits removed are made again from their fanins, as the lazy computation at the next
-/// visit does (`Abc_NodeGetCutsRecursive`). The work follows the edits.
-pub struct CutBank {
+/// It is the one bank of [`crate::cut_bank`] over the store [`RwrSets`]. After the edits of a
+/// wave the bank follows the serial loop ([`CutBank::refresh`]): the sets of the nodes out of the
+/// table of gates are dropped (`Abc_AigAndDelete`) and the sets that name nodes the edits removed
+/// are made again from their fanins, as the lazy computation at the next visit does
+/// (`Abc_NodeGetCutsRecursive`). The work follows the edits.
+pub type CutBank = crate::cut_bank::Bank<RwrSets>;
+
+/// The store of the rewrite bank: a [`CutStore`] with the parameters of ABC `rewrite`.
+pub struct RwrSets {
     cuts: CutStore,
 }
 
+impl crate::cut_bank::CutSets for RwrSets {
+    type Set = (Vec<crate::cut::Cut>, u64);
+
+    fn start<S: Storage>(_aig: &S) -> RwrSets {
+        RwrSets {
+            cuts: CutStore::new(CutParams::abc_rewrite()),
+        }
+    }
+
+    fn role<S: Storage>(aig: &S, id: u32) -> crate::cut_bank::Role {
+        use crate::cut_bank::Role;
+        if aig.cut_gate(id).is_some() {
+            Role::Gate
+        } else if matches!(aig.obj(id), crate::storage::Obj::Input) {
+            Role::Leaf
+        } else {
+            Role::Other
+        }
+    }
+
+    fn set_input<S: Storage>(&mut self, _aig: &S, id: u32) {
+        self.cuts.set_input(id);
+    }
+
+    fn has(&self, id: u32) -> bool {
+        self.cuts.get(id).is_some()
+    }
+
+    fn compute_set<S: Storage>(&self, aig: &S, id: u32) -> Option<Self::Set> {
+        self.cuts.compute_set(aig, id)
+    }
+
+    fn changed(&self, id: u32, new: &Self::Set) -> bool {
+        self.cuts.get(id) != Some(&new.0[..])
+    }
+
+    fn store(&mut self, id: u32, set: Self::Set) {
+        self.cuts.store(id, set.0, set.1);
+    }
+
+    fn forget(&mut self, id: u32) {
+        self.cuts.forget(id);
+    }
+}
+
 impl CutBank {
-    /// The sets of every gate of `aig`: the inputs and the XOR rows of a session get the cut of
-    /// themselves, then the gates of each level are made in parallel from the sets of the levels
-    /// below (a gate reads only fanins of a lower level) and stored in id order, so the bank does
-    /// not depend on the thread count. Memory: one set for each gate (the work of the walk, as in
-    /// the serial loop, which makes a set for each root it visits) and, while a level is made, the
-    /// sets of that level.
-    ///
-    /// # Errors
-    /// The error of the parallel map (none is raised by the cut computation itself).
-    pub fn fill<S: Storage + Sync>(aig: &S) -> Result<CutBank, sc_api::diag::Diagnostic> {
-        let mut cuts = CutStore::new(CutParams::abc_rewrite());
-        let mut by_level: Vec<Vec<u32>> = Vec::new();
-        for id in 0..aig.num_ids() {
-            if aig.cut_gate(id).is_some() {
-                if aig.is_live(id) {
-                    let l = aig.level(id) as usize;
-                    if by_level.len() <= l {
-                        by_level.resize_with(l + 1, Vec::new);
-                    }
-                    by_level[l].push(id);
-                }
-            } else if matches!(aig.obj(id), crate::storage::Obj::Input) {
-                cuts.set_input(id);
-            }
-        }
-        for ids in by_level {
-            let made = sc_kernel::try_map(&ids, |_, &n| Ok(cuts.compute_set(aig, n)))?;
-            for (&n, set) in ids.iter().zip(made) {
-                if let Some((set, hits)) = set {
-                    cuts.store(n, set, hits);
-                }
-            }
-        }
-        Ok(CutBank { cuts })
-    }
-
-    /// Follows the edits of a wave. `gone` are the nodes they took out of the table of gates (the
-    /// nodes of `take_unhashed`) and `frontier` the nodes whose operands they set or that they
-    /// made (the readers of a replaced root, the gates the cascade rewired, every node the build
-    /// and the cascade made, XOR rows included).
-    ///
-    /// The serial loop makes the sets of a node at its visit, from the sets of its fanins after
-    /// the earlier edits (`Abc_NodeGetCutsRecursive`), seeds an input or an XOR row that has no set
-    /// with the cut of itself (`CutStore::compute_recursive_in`), and drops those of the nodes out
-    /// of the table (`Abc_AigAndDelete`). This does the same before the next wave: the sets of
-    /// `gone` are dropped, an XOR row without a set is a leaf again, and the gates of the
-    /// frontier, the live nodes of `gone` and, from them upward, the readers of every gate whose
-    /// set changed are made again from the sets of their fanins, in order of level. A set names a
-    /// removed node only in the closure of those gates (a cut of a gate has a leaf of a fanin's
-    /// cut, so the first gates that name a leaf are its readers), so afterwards every set is the
-    /// one a fill of the body as it is would make.
-    ///
-    /// Serial, and edit-sized: a gate is made again only if a set below it changed, so the work
-    /// follows the edits of the wave and never the body. Returns the number of gates made again.
-    pub fn refresh<S: Storage>(&mut self, aig: &S, gone: &[u32], frontier: &[u32]) -> usize {
-        use std::collections::{BTreeMap, BTreeSet};
-        for &n in gone {
-            self.cuts.forget(n);
-        }
-        let mut work: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
-        let readers_of = |aig: &S, n: u32, work: &mut BTreeMap<u32, BTreeSet<u32>>| {
-            for r in aig.fanouts(n) {
-                if let crate::network::Reader::Gate(g) = r
-                    && aig.cut_gate(g).is_some()
-                    && aig.is_live(g)
-                {
-                    work.entry(aig.level(g)).or_default().insert(g);
-                }
-            }
-        };
-        for &n in frontier.iter().chain(gone) {
-            if !aig.is_live(n) {
-                continue;
-            }
-            if aig.cut_gate(n).is_some() {
-                work.entry(aig.level(n)).or_default().insert(n);
-            } else if matches!(aig.obj(n), crate::storage::Obj::Input) && self.cuts.get(n).is_none()
-            {
-                // an XOR row made or taken out of the table: a leaf again, and its readers change
-                self.cuts.set_input(n);
-                readers_of(aig, n, &mut work);
-            }
-        }
-        let mut redone = 0;
-        while let Some((_, nodes)) = work.pop_first() {
-            for n in nodes {
-                let Some((set, hits)) = self.cuts.compute_set(aig, n) else {
-                    continue;
-                };
-                let changed = self.cuts.get(n) != Some(&set[..]);
-                self.cuts.store(n, set, hits);
-                redone += 1;
-                if changed {
-                    readers_of(aig, n, &mut work);
-                }
-            }
-        }
-        redone
-    }
-
     /// The sets of `node`, `None` when it has none.
     #[must_use]
     pub fn get(&self, node: u32) -> Option<&[crate::cut::Cut]> {
-        self.cuts.get(node)
+        self.sets().cuts.get(node)
     }
 }
 
@@ -680,7 +629,7 @@ pub fn evaluate_in<S: Storage>(
     if !is_root(aig, root) {
         return None;
     }
-    decide(aig, root, params, &bank.cuts, mffc, stats)
+    decide(aig, root, params, &bank.sets().cuts, mffc, stats)
 }
 
 /// `Rwr_NodeRewrite` over the cut sets in `cuts`: the one copy of the decision.

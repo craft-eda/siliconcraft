@@ -19,7 +19,7 @@ const P: RewriteParams = RewriteParams {
     use_zeros: false,
 };
 
-fn modules() -> Vec<(BitIr, sc_bit::BModuleId)> {
+pub(super) fn modules() -> Vec<(BitIr, sc_bit::BModuleId)> {
     rewrite_inputs()
         .iter()
         .take(12)

@@ -14,36 +14,60 @@
 //! manager of the source is gone, and the recursion that makes the cuts of the fanin cone on
 //! demand is an explicit stack.
 
+use crate::cut_bank::{CutSets, Role};
 use crate::prelude::*;
 use crate::storage::{Obj, Storage};
 
 /// Slots in the cut set of a node (`nCutsMax`).
-pub(crate) const SLOTS: usize = 8;
+pub const SLOTS: usize = 8;
 
 /// One cut (`Dar_Cut_t`).
-#[derive(Copy, Clone, Debug, Default)]
-pub(crate) struct Cut {
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cut {
+    /// The signature: one bit for each leaf.
     pub sign: u32,
+    /// The function over the leaves, 16 bits.
     pub truth: u16,
+    /// The value of the cut for the choice of a slot to reuse.
     pub value: u16,
+    /// Whether the slot holds a cut.
     pub used: bool,
+    /// The number of leaves.
     pub n: u8,
+    /// The leaves, in node order.
     pub leaves: [u32; 4],
 }
 
-type Set = [Cut; SLOTS];
+/// The cut set of a node: [`SLOTS`] slots.
+pub type Set = [Cut; SLOTS];
 
 /// The bit of a leaf in a cut signature: the number of the node among the objects of ABC's AIG.
 fn sign_of<S: Storage>(aig: &S, id: u32) -> u32 {
     1 << (aig.abc_id(id) & 31)
 }
 
-/// The cut sets of the nodes.
+/// The cut sets of the nodes: the store of the serial loop of `dc2` (sets made at the visit,
+/// `Cuts::compute_rec`) and of the bank ([`DarBank`], sets made by level before a wave).
+///
+/// Memory: a table entry (8 bytes) for each node id and one boxed set of [`SLOTS`] cuts (224 bytes)
+/// for each live gate and leaf that has one; the sets of one level are held a second time while
+/// the level is made. A bank lives for one rewrite step and is dropped with it.
 #[derive(Debug, Default)]
-pub(crate) struct Cuts {
+pub struct Cuts {
     sets: Vec<Option<Box<Set>>>,
-    /// The nodes with a set (`vCutNodes`).
-    pub nodes: Vec<u32>,
+    /// The nodes with a set (`vCutNodes`), of the serial loop; the bank does not fill it.
+    pub(crate) nodes: Vec<u32>,
+}
+
+/// The bank of `dar` cut sets: the one generic bank ([`crate::cut_bank::Bank`]) over [`Cuts`].
+pub type DarBank = crate::cut_bank::Bank<Cuts>;
+
+impl DarBank {
+    /// The cut set of `node`, `None` when it has none.
+    #[must_use]
+    pub fn get(&self, node: u32) -> Option<&Set> {
+        self.sets().get(node)
+    }
 }
 
 /// `Dar_CutFindValue`.
@@ -324,7 +348,8 @@ fn unit_set<S: Storage>(aig: &S, id: u32) -> Set {
 
 impl Cuts {
     /// The cut set of `id`, if any.
-    pub(crate) fn get(&self, id: u32) -> Option<&Set> {
+    #[must_use]
+    pub fn get(&self, id: u32) -> Option<&Set> {
         self.sets.get(id as usize).and_then(|s| s.as_deref())
     }
 
@@ -360,14 +385,81 @@ impl Cuts {
         self.prepare(aig, 0);
     }
 
-    /// `Dar_ObjComputeCuts`: the cuts of the node from the sets of its fanins, which exist.
+    /// `Dar_ObjComputeCuts_rec`: the cuts of `id`, and of the nodes below it that have none.
+    pub(crate) fn compute_rec<S: Storage>(&mut self, aig: &S, id: u32) {
+        let mut stack = vec![(id, false)];
+        while let Some((n, done)) = stack.pop() {
+            if self.get(n).is_some() {
+                continue;
+            }
+            match aig.obj(n) {
+                Obj::And(f) => {
+                    if done {
+                        if let Some(set) = self.compute_set(aig, n) {
+                            self.put(n, set);
+                            self.nodes.push(n);
+                        }
+                    } else {
+                        stack.push((n, true));
+                        stack.push((f[1].node(), false));
+                        stack.push((f[0].node(), false));
+                    }
+                }
+                Obj::Buf(l) => stack.push((l.node(), false)),
+                _ => self.prepare(aig, n),
+            }
+        }
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl Cuts {
+    /// The store of the serial loop after a walk over every gate of `aig` in id order: the sets
+    /// made at the visits, for the tests that compare the bank with it.
+    #[must_use]
+    pub fn serial_walk<S: Storage>(aig: &S) -> Cuts {
+        let mut cuts = Cuts::default();
+        cuts.restart(aig);
+        for id in 0..aig.num_ids() {
+            if aig.is_and(id) {
+                cuts.compute_rec(aig, id);
+            }
+        }
+        cuts
+    }
+}
+
+impl CutSets for Cuts {
+    type Set = Box<Set>;
+
+    fn start<S: Storage>(_aig: &S) -> Cuts {
+        Cuts::default()
+    }
+
+    fn role<S: Storage>(aig: &S, id: u32) -> Role {
+        match aig.obj(id) {
+            Obj::And(_) => Role::Gate,
+            Obj::Const | Obj::Input => Role::Leaf,
+            _ => Role::Other,
+        }
+    }
+
+    fn set_input<S: Storage>(&mut self, aig: &S, id: u32) {
+        self.put(id, Box::new(unit_set(aig, id)));
+    }
+
+    fn has(&self, id: u32) -> bool {
+        self.get(id).is_some()
+    }
+
+    /// `Dar_ObjComputeCuts`: the cuts of the node from the sets of its fanins, which exist, and the
+    /// references now. A pure function of those, so the serial loop calls it at the visit and the
+    /// bank for a whole level at once.
     ///
     /// A cut never crosses a region: a fanin of another tag gives only its unit cut, so the
     /// cuts of the node end at it.
-    fn compute<S: Storage>(&mut self, aig: &S, id: u32) {
-        let Some(f) = aig.and_fanins(id) else {
-            return;
-        };
+    fn compute_set<S: Storage>(&self, aig: &S, id: u32) -> Option<Box<Set>> {
+        let f = aig.and_fanins(id)?;
         let (l0, l1) = (aig.real_rec(f[0]), aig.real_rec(f[1]));
         debug_assert!(
             l0.node() != 0 && l1.node() != 0,
@@ -385,8 +477,7 @@ impl Cuts {
         };
         let s0: Set = fanin_set(l0.node());
         let s1: Set = fanin_set(l1.node());
-        self.prepare(aig, id);
-        let mut set: Box<Set> = self.sets[id as usize].take().unwrap_or_default();
+        let mut set: Box<Set> = Box::new(unit_set(aig, id));
         'pairs: for c0 in s0.iter().filter(|c| c.used) {
             for c1 in s1.iter().filter(|c| c.used) {
                 if (c0.sign | c1.sign).count_ones() > 4 {
@@ -415,30 +506,35 @@ impl Cuts {
                 }
             }
         }
-        self.sets[id as usize] = Some(set);
+        Some(set)
     }
 
-    /// `Dar_ObjComputeCuts_rec`: the cuts of `id`, and of the nodes below it that have none.
-    pub(crate) fn compute_rec<S: Storage>(&mut self, aig: &S, id: u32) {
-        let mut stack = vec![(id, false)];
-        while let Some((n, done)) = stack.pop() {
-            if self.get(n).is_some() {
-                continue;
-            }
-            match aig.obj(n) {
-                Obj::And(f) => {
-                    if done {
-                        self.compute(aig, n);
-                    } else {
-                        stack.push((n, true));
-                        stack.push((f[1].node(), false));
-                        stack.push((f[0].node(), false));
-                    }
-                }
-                Obj::Buf(l) => stack.push((l.node(), false)),
-                _ => self.prepare(aig, n),
-            }
-        }
+    /// A set changes for its readers when a slot changes its use, its leaves or its truth table.
+    /// The values are left out: a reader takes the values from the references of its leaves when it
+    /// makes its own set.
+    fn changed(&self, id: u32, new: &Self::Set) -> bool {
+        let Some(old) = self.get(id) else {
+            return true;
+        };
+        old.iter().zip(new.iter()).any(|(a, b)| {
+            a.used != b.used
+                || (a.used
+                    && (a.n != b.n
+                        || a.truth != b.truth
+                        || a.leaves[..usize::from(a.n)] != b.leaves[..usize::from(b.n)]))
+        })
+    }
+
+    fn store(&mut self, id: u32, set: Self::Set) {
+        self.put(id, set);
+    }
+
+    fn forget(&mut self, id: u32) {
+        self.clear(id);
+    }
+
+    fn refresh_skipped<S: Storage>(aig: &S) -> bool {
+        aig.aux().faults.dar_bank_not_refreshed
     }
 }
 
