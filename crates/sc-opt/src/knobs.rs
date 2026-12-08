@@ -62,10 +62,6 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of `opt.rebuffer` (those of the trees are the stage `buffer`).
     pub struct OptRebufferKnobs in "opt.rebuffer" {
-        /// The required time in ps that the area recovery of `opt.rebuffer` does not give back:
-        /// the relaxation of the floor is reduced by it (never below 0), so a larger value keeps
-        /// more of the slack of the timing tree for what the later steps take.
-        margin_ps: f64 = 0.0, range(0.0, 1.0e12), proposed, experimental, semantic;
         /// The root of a tree with more leaves than `opt.buffer.dp_sinks` is planned with its
         /// critical sinks and clusters of the others as terminals. Off, such a root keeps its
         /// tree and only the small subtrees below it are rebuffered.
@@ -87,9 +83,8 @@ sc_api::knobs! {
     pub struct OptRepairTimingKnobs in "opt.repair_timing" {
         /// Endpoints with a setup slack below this value in ps are violating: every setup repair
         /// step goes on after the worst slack reaches zero until no endpoint is below it. 0 is
-        /// no margin. The default is the 95th percentile of the deviation of the slack of our
-        /// timer from the judge's, near zero slack, once the offset of each run is taken out.
-        setup_margin: f64 = 11.9, range(0.0, 1.0e12), measured("ibex.minimal, cvfpu.fp32_fma and serial_link.default at five periods each: endpoints within 2 percent of the period, our slack less the judge slack less the median of its run, 95th percentile 11.9 ps; see the design page"), experimental, semantic;
+        /// no margin, the default of the setup margin of the published command.
+        setup_margin: f64 = 0.0, range(0.0, 1.0e12), literature("openroad repair_setup -setup_margin default"), experimental, semantic;
         /// The most rounds of the phase `hold` of `optimize` (its `max_rounds` default).
         hold_rounds: i64 = 40, range(1, 100_000), proposed, experimental, semantic;
         /// How far in ps an endpoint may end below its floor in the do-no-harm guards of the phase

@@ -223,9 +223,6 @@ pub struct Case<'a> {
     /// The input slew in ps at which the dynamic program times a buffer: the target slew of the
     /// buffer list (`sc_buffer::choose::target_slew`).
     pub in_slew_ps: Option<f64>,
-    /// The required time in ps the recovery pass does not give back
-    /// (`opt.rebuffer.margin_ps`): the relaxation is reduced by it, not below 0.
-    pub recover_margin_ps: f64,
     /// Whether a root above `dp_sinks` leaves is planned by the isolation of its critical sinks
     /// (`opt.rebuffer.isolate`).
     pub isolate: bool,
@@ -620,12 +617,11 @@ pub fn plan_net_with(
     plan.slack_best = case.slack_old + best.q_root - old.q_root;
     // The relaxation and the floor are measured from the faster of the old and the timing tree.
     let top = *reference(&old, &best);
-    plan.relax = (relax(
+    plan.relax = relax(
         case.slack_old + top.q_root - old.q_root,
         top.d_drv_ps,
         top.crit_ps,
-    ) - case.recover_margin_ps)
-        .max(0.0);
+    );
     plan.best = Some(best);
     // The floor is in the model of the dynamic program, from its own timing pass, raised by
     // what the old tree has over the timing tree in the evaluation.

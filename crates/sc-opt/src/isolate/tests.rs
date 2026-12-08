@@ -148,7 +148,6 @@ fn with_case<R>(terms: &[Term], f: impl FnOnce(&Case<'_>) -> R) -> R {
         knobs: knobs(),
         model: &Lin,
         in_slew_ps: Some(5.0),
-        recover_margin_ps: 0.0,
         isolate: true,
         always_new: false,
     };

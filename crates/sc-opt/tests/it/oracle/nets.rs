@@ -333,7 +333,6 @@ pub fn plan_with_old(
         knobs: knobs(net.step),
         model: m,
         in_slew_ps: Some(SLEW_PS),
-        recover_margin_ps: 0.0,
         isolate: true,
         always_new: false,
     };

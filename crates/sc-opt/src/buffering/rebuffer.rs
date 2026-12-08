@@ -617,7 +617,6 @@ struct Setup {
     fast: Vec<usize>,
     knobs: BuildKnobs,
     slew_ps: f64,
-    margin_ps: f64,
     isolate: bool,
     faults: Faults,
 }
@@ -886,7 +885,6 @@ fn body(
             fast,
             knobs,
             slew_ps: target_slew(&model, &fast_cells)?,
-            margin_ps: rk.margin_ps,
             isolate: rk.isolate && !armed(RebufferFault::IsolateOff),
             faults: Faults::read(),
         };
@@ -1152,7 +1150,6 @@ fn body(
                         knobs: setup.knobs,
                         model: &model,
                         in_slew_ps: Some(setup.slew_ps),
-                        recover_margin_ps: setup.margin_ps,
                         isolate: setup.isolate,
                         always_new: setup.faults.always_new,
                     };

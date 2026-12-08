@@ -249,7 +249,6 @@ fn case<'a>(s: &'a Setup, model: &'a Lin, slack_old: f64) -> Case<'a> {
         knobs: s.knobs,
         model,
         in_slew_ps: Some(5.0),
-        recover_margin_ps: 0.0,
         isolate: true,
         always_new: false,
     }
@@ -403,52 +402,6 @@ fn a_net_above_dp_sinks_keeps_its_critical_sink_and_clusters_the_others_behind_b
         p.work,
         small.work
     );
-}
-
-fn plan_margin(s: &Setup, slack_old: f64, margin: f64) -> sc_opt::rebuffer::NetPlan {
-    let f = flat();
-    let snap = f.w.db.snapshot();
-    let hier = Hier::new(&snap.design, &f.w.libs).unwrap();
-    let routed: BTreeSet<_> = routed_nets(&snap.design);
-    let guard = Guard::default();
-    let m = Lin;
-    let mut c = case(s, &m, slack_old);
-    c.recover_margin_ps = margin;
-    plan_net_with(
-        &c,
-        &Strip {
-            hier: &hier,
-            routed: &routed,
-            guard: &guard,
-        },
-        RECOVER_SKIP_WORK,
-    )
-    .unwrap()
-}
-
-#[test]
-fn the_recovery_margin_reduces_the_relaxation_and_keeps_required_time() {
-    let s = setup(6);
-    // A slack of 400 ps gives a relaxation of about 100 ps (see the recovery test above).
-    let base = plan_margin(&s, 400.0, 0.0);
-    let half = plan_margin(&s, 400.0, base.relax / 2.0);
-    let all = plan_margin(&s, 400.0, 1.0e9);
-    assert!(base.relax > 50.0, "{}", base.relax);
-    assert!(
-        (half.relax - base.relax / 2.0).abs() < 1e-6,
-        "{} {}",
-        half.relax,
-        base.relax
-    );
-    assert_eq!(all.relax, 0.0);
-    // The less is given back, the more required time stays and the more width.
-    let (rb, rh, ra) = (base.rec.unwrap(), half.rec.unwrap(), all.rec.unwrap());
-    assert!(
-        rb.q_root <= rh.q_root && rh.q_root <= ra.q_root,
-        "{rb:?} {rh:?} {ra:?}"
-    );
-    assert!(rb.area_sites <= rh.area_sites && rh.area_sites <= ra.area_sites);
-    assert!(rb.area_sites < ra.area_sites, "{rb:?} {ra:?}");
 }
 
 /// The keep rule never takes a tree more than the relaxation below the best tree it knows: when

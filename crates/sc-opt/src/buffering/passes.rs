@@ -388,7 +388,6 @@ impl Rebuffer {
         "kernel.backend.sta",
     ])
     .with_options(&[
-        ("margin_ps", "opt.rebuffer.margin_ps"),
         ("isolate", "opt.rebuffer.isolate"),
         ("dp_sinks", "opt.buffer.dp_sinks"),
         ("wire", "timing.wire"),

@@ -1375,10 +1375,9 @@ fn margin_run(period: f64, margin: Option<f64>) -> Value {
     run(&reg, &mut c, 1, json!({}))
 }
 
-/// The stop rule is the margin: a design whose worst slack is above zero and below the default
-/// margin still has endpoints below the margin, so the repair goes on and raises them; with the
-/// margin 0 it stops at once. The default is the p95 of the deviation of our timer from the
-/// judge near zero slack (see the design page).
+/// The stop rule is the margin: a design whose worst slack is above zero and below a set margin
+/// still has endpoints below the margin, so the repair goes on and raises them; with the margin 0,
+/// the default, it stops at once.
 #[test]
 fn the_repair_goes_on_after_the_worst_slack_reaches_zero_until_the_margin() {
     // A period with a worst slack of 5 ps: the slack is the period less a constant here.
@@ -1393,7 +1392,8 @@ fn the_repair_goes_on_after_the_worst_slack_reaches_zero_until_the_margin() {
     );
     assert_eq!(zero["stop"], "clean", "{zero}");
     assert_eq!(zero["upsized"], 0, "{zero}");
-    let dflt = margin_run(period, None);
+    assert_eq!(margin_run(period, None)["upsized"], 0, "the default is 0");
+    let dflt = margin_run(period, Some(11.9));
     // The figures are those of slack 0 as `timing.report` reads them: an endpoint at +5 ps is no
     // violator and adds nothing to the total, though it is below the margin the rounds work to.
     // Mutation: read the figures at the margin and this reads one or more violators.
