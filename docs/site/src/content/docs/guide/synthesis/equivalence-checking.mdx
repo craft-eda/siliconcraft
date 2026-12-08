@@ -1,42 +1,123 @@
 ---
 title: Equivalence checking
 description: Proofs that the netlist keeps the function of the source.
+requires: commands-and-flows
 sidebar:
   order: 8
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-The tool checks its own passes and compares the RTL with a netlist. Proofs come from external solvers and are checked by independent proof checkers.
+The tool checks its own passes and compares the netlist with the RTL. The external checks prove it with solvers outside the tool, and an independent checker accepts each proof. Run the examples from the folder of the example kit.
 
 ## Checks inside the tool
 
-<GuideSection id="checks-inside-the-tool">
-SAT sweeping on the design in memory.
+<GuideSection id="checks-inside-the-tool" written>
+`synth.check` compares the mapped netlist with the golden copy of the Word IR that `elaborate` froze. It needs no external tool, so run it after synthesis and again after any step that changes the netlist. `counter.tcl` of the kit runs it after `synthesize`; this script runs it on the routed counter of [Flows and steps](/guide/working/commands-and-flows/#flows-and-steps):
+
+```tcl write title="out/flows/check_routed.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+synth.check
+```
+
+```sh run
+siliconcraft run out/flows/check_routed.tcl --run-dir out/check-routed --print-output 2>&1
+```
+
+```text out
+✓ synth.check  registers 8  outputs 32
+{
+  "modules": 1,
+  "registers": 8,
+  "outputs": 32,
+  "unread_registers": 0,
+  "held_registers": 0,
+  "gated_registers": 8,
+  "held_test_ports": [],
+  "outputs_proved": 32,
+  "outputs_unproved": 0,
+  "outputs_different": 0,
+  "contents": 1,
+  "occurrences": 1
+}
+```
+
+`outputs_proved` counts the outputs proved equal: the output ports, the next state of each register and the pins of kept cells. `outputs_different` must be 0: a difference fails the step with `CHK0001`, the output and a counterexample. An output that the check cannot decide within its budget is the warning `CHK0002` and is counted in `outputs_unproved`; the step does not fail. `gated_registers` counts the register bits whose clock goes through a clock gate: the check reads the gate as the enable of the register, as the RTL wrote it. `unread_registers` counts the registers of the RTL that synthesis removed because nothing reads them.
+
+The budget is `sat.inproc_conflicts` per solver call and `check.escalation_conflicts` per module for the outputs left open; raise them when outputs stay unproved. `synth.check` compares with the same `hier.mode` as the synthesis, so set that knob for both.
+
+Each pass of `synthesize` also checks its own result against its input by simulation. These self-checks cost time and are off by default; the note `SYN0005` says that a pass was not compared. Turn them on for a run with `--set run.self_check=true`, for example when you try a new knob value. The proofs that decide a change, such as the merge of two registers, run whatever the knob says.
 </GuideSection>
 
 ## RTL against the frontend
 
-<GuideSection id="rtl-against-the-frontend">
-The frontend result against the frozen word-level netlist.
+<GuideSection id="rtl-against-the-frontend" written>
+`equiv.frontend` checks that the Word IR that `elaborate` built computes the same function as the RTL, read again by the parser from the same request. It is a check of the frontend, not of a netlist, and it changes nothing in the design. It needs the clock and the resets of the design as knobs:
+
+```tcl
+knob set equiv.clock {clk posedge}
+knob set equiv.resets {rst_n low}
+read -sources designs/counter/counter.sv -compilation_unit single
+elaborate -top counter
+equiv.frontend -top counter -out_dir out/equiv/frontend
+```
+
+On the counter the check proves the eight output bits:
+
+```text
+✓ equiv.frontend  outputs 8  proved 8
+note[EQV0001]: equivalent: 8 output bits, 8 proved, 0 different, 0 vacuous, 0 undecided, 0 internal errors, 0 refusals
+```
+
+The step succeeds only when every output bit is proved. `equiv.clock` is `{none}` for a design without registers. `equiv.resets` maps each reset port to its active level, `high` or `low`. The check handles one clock. The folder `-out_dir` holds the verdict (`equiv/verdict.json`), a report and the proofs.
+
+The check runs external solvers and a certificate checker that the release archives do not include, so with a release the step stops with `EQV0008`. The example above is not run when the docs are built.
 </GuideSection>
 
 ## RTL against a netlist
 
-<GuideSection id="rtl-against-a-netlist">
-The source against the gate-level result.
+<GuideSection id="rtl-against-a-netlist" written>
+`equiv.netlist` checks a gate-level Verilog netlist against the RTL of the design. It reads the netlist from the file and its cells from the Liberty files with its own mapping, not from the design, so it is independent of the synthesis that made the netlist. Write the netlist after synthesis and check it:
+
+```tcl
+knob set equiv.clock {clk posedge}
+knob set equiv.resets {rst_n low}
+lib.load -corner tt -sclib out/tt.sclib
+read -sources designs/counter/counter.sv -compilation_unit single
+elaborate -top counter
+io.read_sdc -files designs/counter/counter.sdc
+synthesize -buffering logical
+io.write_verilog -hierarchy stored -out out/equiv/counter.v
+io.write_equiv_record -out out/equiv/counter.record
+equiv.netlist -top counter -netlist out/equiv/counter.v -record out/equiv/counter.record \
+    -liberty sky130hd/sky130_fd_sc_hd__tt_025C_1v80.lib -out_dir out/equiv/netlist
+```
+
+```text
+✓ equiv.netlist  outputs 8  proved 8
+```
+
+The choices:
+
+- `-record` gives the file of `io.write_equiv_record`: the registers that synthesis found constant or equal to another ([Constant and equivalent registers](/guide/synthesis/logic-optimisation/#constant-and-equivalent-registers)). The check takes each entry as a hint and proves it like any other claim, so a wrong file cannot make a wrong verdict. It helps the check find the same relations faster.
+- `-black_boxes` takes the same entries as `elaborate` for the modules that stand for library cells, such as memories.
+- `equiv.constants` holds input ports at 0 or 1, such as the test mode of a design with scan chains, and `equiv.ignore_outputs` leaves out outputs that only the netlist has, such as the scan outs.
+
+The step succeeds only for the verdict `equivalent`; a difference fails it with `EQV0002`, which names the bits that differ. It handles one clock. Like the frontend check, it needs the external tools that the release archives do not include, and stops with `EQV0008` without them. The example above is not run when the docs are built. The method is on [Equivalence check](/design/equivalence-check/).
 </GuideSection>
 
 ## Proofs and certificates
 
-<GuideSection id="proofs-and-certificates">
-External solvers prove, and a split checker checks the proofs.
+<GuideSection id="proofs-and-certificates" written>
+An external check does not take the answer of a solver on trust. The check writes a certificate for its model, and an independent checker has to accept it; each SAT answer comes with a proof that a proof checker reads. The verdict is `equiv/verdict.json` of `-out_dir`. It holds the `status`, the counts of proved, different and undecided outputs and one entry for each output bit. It also holds the hashes of the inputs and the models, and the tools that checked the proofs with their versions. `equiv/report.txt` is the same in text.
+
+Keep the folder with the netlist you sign off: the hashes tie the verdict to the exact RTL request, Liberty files and netlist. The method is on [Certificates](/design/equivalence-check/certificates/).
 </GuideSection>
 
 ## Checks around optimisation
 
-<GuideSection id="checks-around-optimisation">
-A checkpoint around each optimisation region and the provenance of its changes.
+<GuideSection id="checks-around-optimisation" written>
+Every step that changes the logic checks its own result: a pass of `synthesize` against its input, and `synth.check` the whole netlist against the golden copy. An output that a check proves different fails the step, and the design goes back to what it was before the step. An output that a check cannot decide within its budget is a warning and a count, and never rejects the result. The budgets are counted in solver conflicts, not time, so the same run gives the same answer on every machine. The rules are on [Equivalence](/design/frontend-and-synthesis/equivalence/).
 </GuideSection>
 
 ## Fuzzing the flow
