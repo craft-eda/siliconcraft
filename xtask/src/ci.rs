@@ -342,9 +342,7 @@ fn selected_step(step: Step, root: &Path, mode: &Mode, sel: &Selection) -> Resul
         }
         Step::Guide => {
             if sel.guide {
-                citimes::step("guide examples", Kind::Other, || {
-                    examples::run(root, false, None)
-                })
+                citimes::step("guide examples", Kind::Other, || guide_examples(root))
             } else {
                 skip(
                     "guide examples",
@@ -382,6 +380,19 @@ fn selected_step(step: Step, root: &Path, mode: &Mode, sel: &Selection) -> Resul
         }
         _ => unreachable!("{step:?} is not a selected step"),
     }
+}
+
+/// The guide examples run the kit's flows from RTL, which needs the slang worker of the `synth`
+/// shell. In another shell the step runs through `nix develop .#synth`, as the help examples do.
+fn guide_examples(root: &Path) -> Result<()> {
+    if std::env::var_os("SC_WORKERS").is_some() {
+        return examples::run(root, false, None);
+    }
+    eprintln!("$ nix develop .#synth -c cargo xtask examples");
+    cmd::run(
+        "nix",
+        &["develop", ".#synth", "-c", "cargo", "xtask", "examples"],
+    )
 }
 
 /// The help examples need the slang worker and the equivalence tools, which only the `synth` shell
