@@ -1,137 +1,125 @@
 ---
 title: Test insertion
 description: Scan chains and other test structures.
+requires: commands-and-flows
 sidebar:
   order: 7
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-Test structures make the registers of a chip observable and controllable after manufacturing.
+Test structures make the registers of a chip observable and controllable after manufacturing. This page covers scan chains: how `synthesize` builds them, how to check them and how to hand them to a tool that makes test patterns. Run the examples from the folder of the example kit.
 
 ## Scan chains
 
 <GuideSection id="scan-chains" written>
-Putting the registers of a design into scan chains.
+Scan chains are part of `synthesize`. With `-scan` on, the stage `map` maps each register to a scan cell of the library, and the stage `scan` connects them into chains after the stage `uniquify`, so each module is instantiated once. This script makes two chains in the counter of the kit, checks them and writes their report:
+
+```tcl write title="out/flows/scan.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources designs/counter/counter.sv -compilation_unit single
+elaborate -top counter
+io.read_sdc -files designs/counter/counter.sdc
+synthesize -buffering logical -scan -knobs {dft.chains 2}
+synth.check
+dft.check
+dft.report
+```
+
+```sh run
+siliconcraft run out/flows/scan.tcl --run-dir out/scan --print-output 2>out/scan.log
+```
+
+```json out
+{
+  "chains": 2,
+  "scan_flops": 8,
+  "chain_len_max": 4,
+  "chain_len_min": 4,
+  "inversions": 0,
+  "scan_wl_um": null,
+  "scan_wl_left_out_cells": 8,
+  "unscanned": [],
+  "unscanned_classes": {},
+  "chain_list": [
+    {
+      "name": "chain0",
+      "clock": "clk",
+      "edge": "rising",
+      "partition": "clk_rise",
+      "length": 4,
+      "scan_in": "scan_in_0",
+      "scan_out": "scan_out_0",
+      "inversions": 0,
+      "fixed": 0,
+      "scan_wl_um": null
+    },
+    {
+      "name": "chain1",
+      "clock": "clk",
+      "edge": "rising",
+      "partition": "clk_rise",
+      "length": 4,
+      "scan_in": "scan_in_1",
+      "scan_out": "scan_out_1",
+      "inversions": 0,
+      "fixed": 0,
+      "scan_wl_um": null
+    }
+  ]
+}
+```
+
+`dft.report` lists each chain with its length, its clock and edge, its scan ports and the number of registers that invert the data, and counts the registers that are not scanned, by class (`unscanned_classes`). The scan wirelength (`scan_wl_um`) is known only for a placed design. The notes of the step, in `out/scan.log`, name the ports that were added, the clock gates that were wired and the resets that are held.
+
+To run a step between the map and the chains, split `synthesize` into windows with `-from` and `-to`, with `-scan` on each one:
+
+```tcl
+synthesize -to uniquify -scan
+# your step here
+synthesize -from scan -scan
+```
+
+`dft.check` before the chains lists the registers that can be scanned and counts each one that cannot, by reason. After the insertion it checks the chains too, so it is the step that finds a chain that a later step broke.
+
+**Ports.** The insertion adds a scan enable port, `scan_en`, and a scan in and a scan out port for each chain, `scan_in_0` and `scan_out_0` for the first. The test mode port, `test_mode`, is added only when something needs it. Each port that is added is a note of the step.
+
+To use other names, or a port that the RTL already has, name them in `-scan_ports`, a Tcl dict. Giving `-scan_ports` without `-scan` is an error:
+
+```tcl
+synthesize -buffering logical -scan -knobs {dft.chains 2} \
+    -scan_ports {scan_enable test_en scan_in {si0 si1} scan_out {so0 so1}}
+```
+
+A port that you name is used as it is. If the RTL already has a test enable that drives the test pin of a clock gate, name that port as the scan enable. The gate stays as it is, and `synth.check` holds the port at 0 on both the netlist and the RTL side; its output lists the ports it held (`held_test_ports`). A port with a default name is used only when nothing reads it; if the design reads `scan_en`, the insertion takes `scan_en_1` and says so.
+
+**Chain count.** `dft.chains` is the number of chains for each clock and edge. With `dft.max_length` the insertion adds chains until none is longer. The chains of one clock differ in length by at most one register. A clock that runs both edges gives separate chains for the two edges. Set `dft.mix` to `edges` to put the falling-edge registers of a clock before its rising-edge registers in the same chains. `dft.exclude` names registers, by instance name patterns, that stay plain flops.
+
+**Shared ports.** A chain can use a port of the design instead of a port of its own, to save pins. Name one functional input for each chain as its scan in, and one functional output as its scan out:
+
+```tcl
+synthesize -scan -scan_ports {shared_scan_in {data_in0} shared_scan_out {data_out0}}
+```
+
+A multiplexer in front of a shared output passes the scan out in test and the function otherwise. Its select is the scan enable; add `shared_out_select test_mode` to use the test mode. Name a bit of a vector port as `name[bit]`.
+
+**Sharing the scan enable under a test mode port.** To add no port at all, let the scan enable share an input too. Name the test mode port of the design, an input that is 1 in test and 0 otherwise, and one existing input as `shared_scan_enable`:
+
+```tcl
+synthesize -scan -knobs {dft.chains 2} -scan_ports {
+    test_mode test_en_i
+    shared_scan_enable irq_i
+    shared_scan_in {data_i[0] data_i[1]}
+    shared_scan_out {data_o[0] data_o[1]}
+}
+```
+
+The scan enable inside the design is then the test mode AND that input, made by one AND cell. With the test mode at 0 it is 0 whatever the input does, so the design works as before. In test the tester drives the input as the scan enable and holds the test mode at 1. `shared_scan_enable` needs `test_mode`. The test mode port may be one that the RTL already has, as in the clock gate example above, or a port that the insertion adds. The output of the stage `scan` says `scan_enable_shared`, and the other steps (`synth.check`, `dft.check`, `io.write_stil`) read the same record, so they need no extra parameters. For an external equivalence check hold only the test mode at 0.
+
+**Clock gates and resets.** The test pin of a clock gate that is tied off is wired to the scan enable (set `dft.gate_test_enable` to `test_mode` for the test mode). With `-scan` on, the mapping picks a clock gate cell with a test pin when the library has one, so there is a pin to wire. A gate whose test enable already comes from a port stays as it is. A reset or set that logic drives gets a gate on the test mode, so it cannot reset a chain while it shifts; set `dft.reset_fix` to `off` to leave it. Resets that come straight from an input are held inactive by the test protocol: the counter above gets the note `DFT0042` for `rst_n=1`.
+
+The design page has the method: [Scan insertion](/design/frontend-and-synthesis/scan-insertion/).
 </GuideSection>
-
-Scan chains are part of `synthesize`. With `scan` on, the `map` stage maps
-each register to a scan cell, and the `scan` stage connects them after the
-`uniquify` stage, so each module is instantiated once.
-
-```toml
-[[step]]
-path = "synthesize"
-command = "synthesize"
-params = { scan = true }
-knobs = { "dft.chains" = 4 }
-
-[[step]]
-path = "check"
-command = "dft.check"
-```
-
-A flow that puts a step between the map and the chains runs `synthesize`
-in windows (`from` and `to`), with `scan = true` on each one:
-
-```toml
-[[step]]
-path = "map"
-command = "synthesize"
-params = { from = "map", to = "uniquify", scan = true }
-
-[[step]]
-path = "insert"
-command = "synthesize"
-params = { from = "scan", to = "scan", scan = true }
-```
-
-`dft.check` before the chains lists the registers that can be scanned
-and counts each one that cannot, by reason. After the insertion it checks
-the chains too, so it is the step that finds a chain that a later step
-broke.
-
-**Ports.** The insertion adds a scan enable port, `scan_en`, and a scan in
-and a scan out port for each chain, `scan_in_0` and `scan_out_0` for the
-first. The test mode port, `test_mode`, is added only when something needs
-it. Each port that is added is a note in the output of the step.
-
-To use other names, or a port that the RTL already has, name them in
-`scan_ports`. Giving `scan_ports` with `scan` off is an error:
-
-```toml
-[[step]]
-path = "synthesize"
-command = "synthesize"
-params = { scan = true, scan_ports = { scan_enable = "test_en", scan_in = ["si0", "si1"], scan_out = ["so0", "so1"] } }
-knobs = { "dft.chains" = 2 }
-```
-
-A port that you name is used as it is. If the RTL already has a test
-enable that drives the test pin of a clock gate, name that port as the
-scan enable. The gate stays as it is, and `synth.check` holds the port at
-0 on both the netlist and the RTL side; its output lists the ports it held
-(`held_test_ports`). A port with a default name is used only when nothing
-reads it; if the design reads `scan_en`, the insertion takes `scan_en_1`
-and says so.
-
-**Chain count.** `dft.chains` is the number of chains for each clock and
-edge. With `dft.max_length` the insertion adds chains until none is
-longer. The chains of one clock differ in length by at most one register.
-
-A clock that runs both edges gives separate chains for the two edges. Set
-`dft.mix` to `edges` to put the falling-edge registers of a clock before
-its rising-edge registers in the same chains.
-
-**Shared ports.** A chain can use a port of the design instead of a port
-of its own, to save pins. Name one functional input for each chain as its
-scan in, and one functional output as its scan out:
-
-```toml
-params = { scan = true, scan_ports = { shared_scan_in = ["data_in0"], shared_scan_out = ["data_out0"] } }
-```
-
-A multiplexer in front of a shared output passes the scan out in test and
-the function otherwise. Its select is the scan enable; set
-`shared_out_select = "test_mode"` to use the test mode. Name a bit of a
-vector port as `name[bit]`.
-
-**Sharing the scan enable under a test mode port.** To add no port at
-all, let the scan enable share an input too. Name the test mode port of
-the design, an input that is 1 in test and 0 otherwise, and one existing
-input as `shared_scan_enable`:
-
-```toml
-params = { scan = true, scan_ports = { test_mode = "test_en_i", shared_scan_enable = "irq_i", shared_scan_in = ["data_i[0]", "data_i[1]"], shared_scan_out = ["data_o[0]", "data_o[1]"] } }
-knobs = { "dft.chains" = 2 }
-```
-
-The scan enable inside the design is then the test mode AND that input,
-made by one AND cell. With the test mode at 0 it is 0 whatever the input
-does, so the design works as before. In test the tester drives the input
-as the scan enable and holds the test mode at 1. `shared_scan_enable`
-needs `test_mode`. The test mode port may be one that the RTL already
-has, as in the clock gate example above, or a port that the insertion
-adds. The `scan` output of `synthesize` says `scan_enable_shared`, and the other
-steps (`synth.check`, `dft.check`, `io.write_stil`) read the same record,
-so they need no extra parameters. For the sign-off check hold only the
-test mode at 0.
-
-**Clock gates and resets.** The test pin of a clock gate that is tied off
-is wired to the scan enable (set `dft.gate_test_enable` to `test_mode` for
-the test mode). With `scan` on the mapping picks a clock gate cell with a test pin when the library has one, so there is a pin to wire.
-A gate whose test enable already comes from a port stays
-as it is. A reset or set that logic drives gets a gate on the test mode,
-so it cannot reset a chain while it shifts; set `dft.reset_fix` to `off`
-to leave it. Resets that come straight from an input are held inactive by
-the test protocol.
-
-**Reading the result.** The `scan` output of `synthesize` lists each chain with
-its length, its clock and edge, its ports and the number of registers that
-invert the data, and counts the registers that are not scanned, by class.
-The notes name the ports that were added, the clock gates that were wired
-or kept, and the resets that were fixed. The design page has the method:
-[Scan insertion](/design/frontend-and-synthesis/scan-insertion/).
 
 ## Constraints in test mode
 
@@ -142,77 +130,48 @@ Constraints of the test mode.
 ## Checking the result
 
 <GuideSection id="checking-the-result" written>
-Checking the chains and handing the test protocol to a pattern tool.
-</GuideSection>
+**The check.** `dft.check` is the proof of the chains: its output counts the chains and their cells, and the links it proved. Each chain has one link more than it has cells: the way into each cell and the way out of the last one. Run `dft.check` again after every step that edits the netlist, such as `optimize`, the stage `remap` of `synthesize` or `dft.reorder`. A chain that a step broke fails the check, which names the chain and the position.
 
-**The chain report.** `dft.report` is the report on the chains. For each
-chain it gives the length, the clock and edge, the scan ports, the number
-of registers that invert the data and the scan wirelength (when the design
-is flat and placed), and for all chains the registers that are not
-scanned, by class. `dft.check` is the proof: its output counts the chains
-and their cells, and the links it proved. Each chain has one link more
-than it has cells: the way into each cell and the way out of the last one.
-Run `dft.check` again after every step that edits the netlist, such as
-`opt.repair_design`, the stage `remap` of `synthesize` or `dft.reorder`. A chain that a
-step broke fails the step and names the chain and the position.
+**Writing the protocol.** `io.write_stil` writes the test protocol of the chains as STIL, the text form that tools which make test patterns read. It needs the chains, so run it after `synthesize` with `-scan` on:
 
-```toml
-[[step]]
-path = "report"
-command = "dft.report"
-
-[[step]]
-path = "check"
-command = "dft.check"
+```tcl
+io.write_stil -out out/scan/counter.stil -knobs {dft.test_period_ns 50.0}
 ```
 
-**Writing the protocol.** `io.write_stil` writes the test protocol of the
-chains as STIL, the text form that tools which make test patterns read.
-It needs the chains, so run it after `synthesize` with `scan` on:
-
-```toml
-[[step]]
-path = "stil"
-command = "io.write_stil"
-knobs = { "dft.test_period_ns" = 50.0 }
-params = { out = "out/top.stil" }
-```
-
-`dft.test_period_ns` is the period of the test clock of the tester, in
-nanoseconds. When you do not give it, the period is 100 ns and the step
-says so in a note.
+`dft.test_period_ns` is the period of the test clock of the tester, in nanoseconds. When you do not give it, the period is 100 ns and the step says so in a note.
 
 The file has no test patterns. It describes how to drive the chains:
 
 - `Signals` lists the ports of the top module.
-- `ScanStructures` lists each chain with its length, its scan ports, its
-  scan enable, its clock and its cells in order. A `!` before a cell
-  says the data is inverted on its way from the cell before it, and
-  `ScanInversion` says whether the chain inverts as a whole.
-- `test_setup` puts the design in test mode: the clocks and the scan
-  enable at 0, the test mode at 1, and the resets that come from ports
-  at their inactive level.
-- `load_unload` sets the scan enable to 1 and shifts. Every scan clock
-  pulses in the same vector.
-- `capture_<clock>` forces the inputs, compares the outputs, holds the
-  scan enable at 0 and pulses that clock once. With one clock the file has `capture` as well.
+- `ScanStructures` lists each chain with its length, its scan ports, its scan enable, its clock and its cells in order. A `!` before a cell says the data is inverted on its way from the cell before it, and `ScanInversion` says whether the chain inverts as a whole.
+- `test_setup` puts the design in test mode: the clocks and the scan enable at 0, the test mode at 1, and the resets that come from ports at their inactive level.
+- `load_unload` sets the scan enable to 1 and shifts. Every scan clock pulses in the same vector.
+- `capture_<clock>` forces the inputs, compares the outputs, holds the scan enable at 0 and pulses that clock once. With one clock the file has `capture` as well.
 
-**Handing off.** Give the pattern tool the netlist, from
-`io.write_verilog`, the libraries and the STIL file. The file is STIL
-1.0 with the design statements of IEEE 1450.1, as the design page
-explains. Write the protocol from the netlist you hand over: the chains
-follow `design.flatten`, so write it after the last step that changes
-the cells of the chains. A chain length, a cell order or a `!` that does
-not match the netlist makes the patterns fail on the tester.
+For the counter with two chains the file starts:
 
-**Scan DEF.** `io.write_def` writes the chains of the record as the
-`SCANCHAINS` section of the DEF, for a place-and-route tool. Each chain
-is a DEF chain with its partition, its cells in order and its ends. A
-chain with fixed cells (falling-edge cells in front of the rising-edge
-cells, or the cell before a shared scan out) is written as several DEF
-chains, one for each run of fixed or of free cells, because a DEF tool
-may reorder the cells inside one chain. A design without a record gets
-no `SCANCHAINS`. `io.read_def` reads the section back.
+```text
+STIL 1.0 { Design 2005; }
 
-The design page has the method and the checks behind the file: [Scan
-insertion](/design/frontend-and-synthesis/scan-insertion/).
+Header {
+    Title "scan protocol of counter";
+}
+
+Signals {
+    "clk" In;
+    "count[0]" Out;
+    ...
+    "scan_en" In;
+    "scan_in_0" In;
+    "scan_in_1" In;
+    "scan_out_0" Out;
+    "scan_out_1" Out;
+}
+```
+
+**Handing off.** Give the pattern tool the netlist, from `io.write_verilog`, the libraries and the STIL file. The file is STIL 1.0 with the design statements of IEEE 1450.1, as the design page explains. Write the protocol from the netlist you hand over: write it after the last step that changes the cells of the chains. A chain length, a cell order or a `!` that does not match the netlist makes the patterns fail on the tester.
+
+**Scan DEF.** `io.write_def` writes the chains as the `SCANCHAINS` section of the DEF, for a place-and-route tool. Each chain is a DEF chain with its partition, its cells in order and its ends. Some cells of a chain are fixed: falling-edge cells in front of the rising-edge cells, or the cell before a shared scan out. Such a chain is written as several DEF chains, one for each run of fixed or of free cells. A DEF tool may reorder the cells inside one chain. A design without chains gets no `SCANCHAINS`. `io.read_def` reads the section back.
+
+The design page has the method and the checks behind the file: [Scan insertion](/design/frontend-and-synthesis/scan-insertion/).
+</GuideSection>

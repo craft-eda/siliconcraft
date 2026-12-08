@@ -7,71 +7,72 @@ sidebar:
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-A clock gate stops the clock of registers that do not change. This page covers how the tool treats clock-gate cells and enables.
+A clock gate stops the clock of registers that do not change, which saves the power of their clock pins and of the clock network behind the gate. This page covers how `synthesize` puts clock gates in front of registers.
 
 ## Inferring clock gates
 
 <GuideSection id="inferring-clock-gates" written>
-Finding registers that can share a gated clock.
+`synthesize` puts one clock gate in front of the registers that share a clock and an enable. It is on by default: the stage `clock_gating` runs after the logic optimisation and before the choice of the adders. The counter of the kit gets one gate for its eight bits, and the run of `counter.tcl` says so:
+
+```text
+note[SYN1201]: module counter: 8 register bits share 1 new clock gates by their enable (count[0], count[1], count[2], count[3], count[4], ...)
+```
+
+The stage prints one note per module for each class of register: gated (`SYN1201`), without an enable (`SYN1203`), or in a group below the width. A register may also be on a falling clock, on a clock that is not traced to a module input, or be a latch, and the library may have no clock-gate cell. Every register bit is in exactly one class, and `classes` in the output of the stage counts them. On the Ibex core of the kit (`synth.tcl`), 1965 register bits share 62 gates and 26 bits have no enable.
+
+Registers share a gate when their enables are the same function, even if the RTL writes them differently. A small group can also join the gate of a larger one when its enable implies the other; the group then keeps its own enable behind the shared gate. Each merge is proved before it is used.
+
+The knobs, set on the `synthesize` call or with `knob set`:
+
+- `synth.clock_gating.enable` turns the stage off.
+- `synth.clock_gating.min_width` (4) is the fewest register bits of a group that get a gate. A gate costs area and a level of the clock tree, so a small group may not pay.
+- `synth.clock_gating.implication` (off) lets a small group join a larger gate by implication. `synth.clock_gating.implication_conflicts` is the SAT effort of one proof, and `synth.clock_gating.max_candidates` how many gates a small group asks about. A proof that is not decided is not used, and a note names those registers.
+
+With the stage on and a clock-gate cell in the library, the register keeps its enable on the flop. Where no library flop has the enable, as for a flop with an asynchronous reset in sky130, the mapper builds it as logic in front of the data pin ([Mapping](/guide/synthesis/mapping/#registers)). That costs a little area and delay, so a width that gates few registers can lose.
+
+To see the gain, compare the power of the clock network and the registers with the stage on and off. This script synthesizes the counter both ways from one checkpoint, with `-from` and `-to` to split `synthesize` at the stage `clock_gating`:
+
+```tcl title="gating_power.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources designs/counter/counter.sv -compilation_unit single
+elaborate -top counter
+io.read_sdc -files designs/counter/counter.sdc
+synthesize -to logic_opt -label to_gating
+set before [checkpoint.save before_gating]
+
+# The power of the clock network and the registers, in uW.
+proc power {} {
+    set report [power.report -label report]
+    set groups [dict get [lindex [dict get $report scenarios] 0] groups]
+    foreach group $groups {
+        set name [dict get $group group]
+        if {$name eq "clock network" || $name eq "registers"} {
+            puts "$name: [expr {round([dict get $group total_nw]) / 1000.0}] uW"
+        }
+    }
+}
+
+synthesize -from clock_gating -buffering logical -label gated
+power
+checkpoint.load $before
+synthesize -from clock_gating -buffering logical -label plain \
+    -knobs {synth.clock_gating.enable false}
+power
+```
+
+Its `puts` lines in the log:
+
+```text
+note[APP1316]: clock network: 6.284 uW
+note[APP1316]: registers: 18.813 uW
+note[APP1316]: clock network: 0 uW
+note[APP1316]: registers: 36.877 uW
+```
+
+With the gate the registers take half the power, and the gate itself is the clock network. These numbers use the default activity of the inputs and an ideal clock; with a trace of the design and after clock tree synthesis they are closer to the chip, see [Power analysis](/guide/power/power-analysis/). This script is not run when the docs are built.
+
+The method and its checks are on [Clock gating](/design/frontend-and-synthesis/clock-gating/), and the options on the [command reference](/reference/commands/synthesize/).
 </GuideSection>
-
-`synthesize` puts one clock gate in front of the registers that share
-a clock and an enable. It is on by default: the stage `clock_gating` runs
-after the logic optimization and before the choice of the adders.
-
-```toml
-[[step]]
-path = "synthesize"
-command = "synthesize"
-```
-
-To turn it off, set the knob in the `[knobs]` table of the flow file. The
-stage then changes nothing, and the lowering is as it is without the pass:
-
-```toml
-[knobs]
-"synth.clock_gating.enable" = false
-```
-
-The help of the command has a complete flow.
-
-With the knob on (the default) and a usable clock-gate cell in the library,
-the `dce` stage keeps the enable of every register on its flop. A register
-that no gate takes still gets its enable from the mapper. Where no library
-flop carries the enable (a register with an asynchronous reset and an
-enable in sky130), the mapper builds it as a multiplexer in front of the
-data pin, after the logic optimization. The `dce` stage names these registers
-in a note. They cost a little area and delay, so a width that gates few
-registers can lose.
-
-Registers share a gate when their enables are the same function, even if
-the RTL writes them differently. A small group can also join the gate of a
-larger one when its enable implies the other. The group then keeps its own
-enable behind the shared gate, so it loads only when its own enable holds.
-Both are proved before they are used. `synth.clock_gating.implication` turns
-the second on or off. `synth.clock_gating.implication_conflicts` is the SAT
-effort for one proof, and `synth.clock_gating.max_candidates` is how many
-gates a small group asks about. A proof that is not decided is not used, and
-the step names those registers in a note.
-
-`min_width` is the fewest register bits that share a gate. It is 4 by
-default. A gate costs area and a clock tree level, so a small group may not
-pay. Try other widths and compare the power. Sharing by implication is off
-by default; turn it on with `synth.clock_gating.implication` when you want to
-gate the few extra bits it finds.
-
-The step prints one note per module and class. Read them to see where the
-registers went. A register is gated, has no enable, or is in a group below
-the width. It may be on a falling clock, on a clock that is not traced to a
-module input, or be a latch. The library may have no clock-gate cell. Every register
-bit is in exactly one class, and the output of the step counts them.
-
-To see the gain, run `power.replay` and then `power.report` on the same trace
-with the step off and on, and compare the power of the clock network and the
-registers. The design
-page [Clock gating](/design/frontend-and-synthesis/clock-gating/) gives the
-method and the checks. The options are in the
-[command reference](/reference/commands/synthesize/).
 
 ## Gating styles
 

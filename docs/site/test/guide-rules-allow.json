@@ -4,8 +4,6 @@
   "placement/global-placement.mdx",
   "power/power-analysis.mdx",
   "power/power-from-simulation.mdx",
-  "synthesis/clock-gating.mdx",
-  "synthesis/test-insertion.mdx",
   "timing/corners-and-modes.mdx",
   "timing/extraction.mdx"
 ]
