@@ -63,7 +63,16 @@ fn digest(path: &Path) -> Result<String> {
     Ok(blake3::hash(&bytes).to_hex().to_string())
 }
 
+/// The number of compile jobs: the one asked for, else one per hardware thread, at least one.
+fn build_jobs(asked: Option<usize>, threads: usize) -> usize {
+    asked.unwrap_or(threads).max(1)
+}
+
 /// Builds the worker and stages the files of the archive below `root`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "tooling: the job count of the C++ build changes no output"
+)]
 pub fn build(root: &Path, build_dir: &Path, jobs: Option<usize>) -> Result<()> {
     let version = std::fs::read_to_string(root.join("workers/slang/VERSION"))
         .context("cannot read workers/slang/VERSION")?
@@ -81,14 +90,18 @@ pub fn build(root: &Path, build_dir: &Path, jobs: Option<usize>) -> Result<()> {
             "-DSC_STATIC_RUNTIME=ON",
         ],
     )?;
-    let mut args = vec![
+    // `--parallel` without a number gives `make -j` without a limit: on a hosted runner that
+    // starts every file of slang at once and runs out of memory.
+    let jobs = build_jobs(
+        jobs,
+        std::thread::available_parallelism().map_or(1, usize::from),
+    );
+    let args = [
         "--build".to_owned(),
         build_dir.to_string_lossy().into_owned(),
         "--parallel".to_owned(),
+        jobs.to_string(),
     ];
-    if let Some(j) = jobs {
-        args.push(j.to_string());
-    }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     cmd::run("cmake", &refs)?;
 
@@ -274,6 +287,14 @@ pub fn install(root: &Path, archive: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_worker_build_always_has_a_job_limit() {
+        assert_eq!(super::build_jobs(None, 4), 4);
+        assert_eq!(super::build_jobs(Some(2), 4), 2);
+        assert_eq!(super::build_jobs(Some(0), 4), 1);
+        assert_eq!(super::build_jobs(None, 0), 1);
+    }
+
     use super::*;
 
     #[test]
