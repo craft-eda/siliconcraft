@@ -286,3 +286,13 @@ reason = "Names the file `.cargo_vcs_info.json` that cargo writes into a publish
 path = "xtask/data/vendor-allow.toml"
 word = "*"
 reason = "The allowlist names the words it allows"
+
+[[allow]]
+path = "docs/site/src/content/docs/guide/synthesis/*.mdx"
+word = "synopsys"
+reason = "The output of `elaborate` shown in the guide holds the note RTL0414, which names the pragma keyword `synopsys` that users write"
+
+[[allow]]
+path = "docs/site/src/content/docs/guide/synthesis/elaboration.mdx"
+word = "vcs"
+reason = "The value `vcs` of the knob `frontend.compat`, the slang compatibility mode that users set"

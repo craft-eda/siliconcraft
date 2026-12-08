@@ -1,60 +1,260 @@
 ---
 title: Elaboration
-description: Parse and elaborate SystemVerilog and lower it to the word-level and bit-level forms.
+description: Read SystemVerilog, elaborate the top module and read what the frontend reports.
+requires: commands-and-flows
 sidebar:
   order: 1
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-The front end reads RTL and builds the word-level form of the design. The lowering then builds the bit-level form.
+`read` takes the RTL files into the design, and `elaborate` builds the word-level form of the design from them. Every later synthesis step starts from that form. Run the examples from the folder of the example kit.
 
 ## Reading SystemVerilog
 
-<GuideSection id="reading-systemverilog">
-Parsing and elaborating a design.
+<GuideSection id="reading-systemverilog" written>
+To start synthesis, read the source files and elaborate the top module. This script reads the counter of the kit:
+
+```tcl write title="out/flows/elaborate.tcl"
+read -sources designs/counter/counter.sv -compilation_unit single
+elaborate -top counter
+```
+
+```sh run
+siliconcraft run out/flows/elaborate.tcl --run-dir out/elaborate --print-output 2>out/elaborate.log
+```
+
+```json out
+{
+  "modules": 1,
+  "ops": 9,
+  "instances": 0,
+  "tops": [
+    "counter"
+  ]
+}
+```
+
+`modules` is the number of modules after elaboration, one for each module definition and set of parameter values. `ops` counts the word-level operations, and `tops` names the top modules.
+
+The choices of `read`:
+
+- `-sources` lists the source files in compilation order. The extension gives the language: `.sv`, `.v`, `.svh` and `.vh` are SystemVerilog or Verilog, `.vhd` and `.vhdl` are VHDL.
+- `-compilation_unit` is `single` (all files are one compilation unit, so a macro or a package of one file is seen in the files after it) or `per_file`. The standard leaves this to the tool, so it has no default for SystemVerilog.
+- `-headers` lists the files that `` `include `` may reach, and `-include_dirs` the folders searched for them. Only the files you list are read.
+- `-defines` sets macros, each `NAME` or `NAME=VALUE`.
+
+`elaborate -top` names the top module, and `-parameters` overrides its parameters, each `NAME=VALUE`. The Ibex core of the kit needs all of these; `designs/ibex/design.tcl` reads it with the lists of `files.tcl`:
+
+```tcl title="designs/ibex/design.tcl"
+proc read_design {} {
+    global sources headers include_dirs defines
+    read -sources $sources -headers $headers -include_dirs $include_dirs -defines $defines \
+        -compilation_unit single -label rtl
+    elaborate -top ibex_minimal_synth -label elaborate
+    io.read_sdc -files designs/ibex/ibex.sdc -label constraints
+}
+```
+
+The notes of `elaborate` say how the source was read. `RTL0415` lists the macros in effect (the frontend defines `SYNTHESIS`, as synthesis tools do), and `RTL0414` counts the regions skipped between `translate_off` and `translate_on` comments. The knobs `frontend.synthesis_define` and `frontend.translate_off` turn these off. Text that the language rejects but other tools accept can be read with `frontend.compat` set to `vcs` and `frontend.allow_use_before_declare`; each gives a note, because it changes what is read. `siliconcraft help elaborate` lists the knobs.
+
+The full options are on the reference pages of [`read`](/reference/commands/read/) and [`elaborate`](/reference/commands/elaborate/). The design of the frontend is on [RTL frontend](/design/frontend-and-synthesis/rtl-frontend/).
 </GuideSection>
 
 ### Language coverage
 
-<GuideSection id="language-coverage">
-Which constructs of the standard the frontend supports.
+<GuideSection id="language-coverage" written>
+The [SystemVerilog coverage page](/coverage/systemverilog/) lists every construct of IEEE 1800-2023 and what the frontend does with it: supported, ignored with a note, or an error. Look up a construct there before you rewrite RTL around it.
+
+A construct that has no meaning in hardware, such as an `initial` procedure, an assertion or a delay, is ignored with the note `RTL0301`. A construct that the frontend cannot build is an error that names the construct and its place in the source, and `elaborate` fails with the design as it was. `siliconcraft explain <code>` gives the details of a code.
 </GuideSection>
 
 ## Other source languages
 
-<GuideSection id="other-source-languages">
-Frontends beside SystemVerilog.
+<GuideSection id="other-source-languages" written>
+`read` also takes VHDL files (`.vhd`, `.vhdl`), alone or together with SystemVerilog files for a mixed design, and `elaborate` builds the whole hierarchy:
+
+```tcl
+read -sources {rtl/pkg.vhd rtl/alu.vhd rtl/top.sv} -compilation_unit single -library work
+elaborate -top top
+```
+
+`-library` is the VHDL library of the files, `work` when you do not give it. `frontend.vhdl_std` chooses the edition of the language (`vhdl-1993`, `vhdl-2008` or `vhdl-2019`; `vhdl-2008` by default).
+
+VHDL is read by its own worker process, and the release archives carry only the SystemVerilog worker. With a release, `elaborate` of a design with VHDL files stops with `WRK0001`, a worker that is not installed. This example is not run when the docs are built.
 </GuideSection>
 
 ## The frontend worker
 
-<GuideSection id="the-frontend-worker">
-A sandboxed process reads the sources.
+<GuideSection id="the-frontend-worker" written>
+`elaborate` runs the SystemVerilog parser in a separate process, the worker, which comes with the release next to `siliconcraft`. You set nothing up.
+
+The worker gets the files that `read` stored and nothing else: it cannot open a file of its own, so a file that an `` `include `` reaches but `-headers` does not list is not found. The design stores the relative paths you give, never a folder of the machine, so the same sources in another folder give the same design and the same step hashes. `elaborate` stores the request it sent to the worker in the design, so the equivalence check of the frontend reads exactly the same text later.
+
+A worker that fails stops the step with a `WRK` code and keeps its job folder in `work/` of the run directory. The design of the workers is on [Worker processes](/design/platform/worker-processes/).
 </GuideSection>
 
 ## Ports and buses
 
-<GuideSection id="ports-and-buses">
-Pad wires and shared buses.
+<GuideSection id="ports-and-buses" written>
+An `inout` port that only connects other ports and pins is a wire, and several tri-state drivers of one bus are merged. Logic that reads or drives an `inout` port is not supported. The two sections below show each case.
 </GuideSection>
 
 ### Inout ports and pad wires
 
-<GuideSection id="inout-ports-and-pad-wires">
-Inout ports that only connect.
+<GuideSection id="inout-ports-and-pad-wires" written>
+A pad wire passes a signal through the design, for example from a pad cell to a pin of a block, and no logic of the design reads it. Write it as an `inout` port that is only connected:
+
+```verilog write title="out/rtl/wires.sv"
+// A pad wire passes through the top to a child that only connects it.
+module leaf (inout wire p, input logic a, output logic y);
+  assign y = ~a;
+endmodule
+
+module wires (inout wire pad, input logic a, output logic y);
+  leaf u_leaf (.p(pad), .a(a), .y(y));
+endmodule
+```
+
+```tcl write title="out/rtl/comb.sdc"
+create_clock -name vclk -period 10
+set_input_delay 2 -clock vclk [all_inputs]
+set_output_delay 2 -clock vclk [all_outputs]
+```
+
+```tcl write title="out/flows/wires.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources out/rtl/wires.sv -compilation_unit single
+elaborate -top wires
+io.read_sdc -files out/rtl/comb.sdc
+synthesize -buffering off
+synth.check
+```
+
+```sh run
+siliconcraft run out/flows/wires.tcl --run-dir out/wires --print-output 2>out/wires.log
+```
+
+```json out
+{
+  "modules": 1,
+  "registers": 0,
+  "outputs": 1,
+  "unread_registers": 0,
+  "held_registers": 0,
+  "gated_registers": 0,
+  "held_test_ports": [],
+  "outputs_proved": 1,
+  "outputs_unproved": 0,
+  "outputs_different": 0,
+  "contents": 1,
+  "occurrences": 1
+}
+```
+
+The port stays an `inout` port of the netlist and passes through synthesis as a wire, and `synth.check` proves the netlist against the RTL. The SDC file has only a virtual clock, because the design has no clock.
+
+Logic that reads or drives the port is refused. This module drives a pad when `oe` is 1 and reads it back:
+
+```verilog write title="out/rtl/pads.sv"
+// A bidirectional data pad: the core drives the pad when oe is 1.
+module pads (
+  input  logic       oe,
+  input  logic [3:0] dout,
+  output logic [3:0] din,
+  inout  wire  [3:0] pad
+);
+  assign pad = oe ? dout : 'z;
+  assign din = pad;
+endmodule
+```
+
+```tcl write title="out/flows/pads.tcl"
+read -sources out/rtl/pads.sv -compilation_unit single
+elaborate -top pads
+```
+
+```sh run exit=1
+siliconcraft run out/flows/pads.tcl --run-dir out/pads 2>&1
+```
+
+```text out
+✓ read
+✗ elaborate  failed
+note[RTL0415]: the macro SYNTHESIS is defined as 1, as read_slang does; defines in effect: SYNTHESIS=1
+note[RTL0414]: text between a start and an end comment is skipped, as read_slang does (--translate-off-format of slang: pragma, synopsys, synthesis or xilinx, then translate_off or synthesis_off): 0 regions skipped, an included file once for each inclusion
+error[RTL0272]: logic reads the inout `pad`; tri-state logic on an inout is not supported
+ --> out/rtl/pads.sv:9:16
+  |
+9 |   assign din = pad;
+  |                ^^^
+error[RTL0273]: logic drives the inout `pad`; tri-state logic on an inout is not supported
+ --> out/rtl/pads.sv:8:10
+  |
+8 |   assign pad = oe ? dout : 'z;
+  |          ^^^
+```
+
+`RTL0272` names the read and `RTL0273` the driver. Keep the bidirectional logic in the pad cell of the library and connect only its pad pin to the `inout` port.
 </GuideSection>
 
 ### Tri-state buses
 
-<GuideSection id="tri-state-buses">
-Several drivers on one bus.
+<GuideSection id="tri-state-buses" written>
+Several drivers can share one bus, each driving it under its own enable and `'z` otherwise. `elaborate` merges them into one driver:
+
+```verilog write title="out/rtl/bus.sv"
+// Two sources share one bus; at most one drives it at a time.
+module bus (
+  input  logic       sel_a,
+  input  logic       sel_b,
+  input  logic [3:0] a,
+  input  logic [3:0] b,
+  output logic [3:0] y
+);
+  wire [3:0] shared;
+  assign shared = sel_a ? a : 'z;
+  assign shared = sel_b ? b : 'z;
+  assign y = shared;
+endmodule
+```
+
+```tcl write title="out/flows/bus.tcl"
+read -sources out/rtl/bus.sv -compilation_unit single
+elaborate -top bus
+```
+
+```sh run
+siliconcraft run out/flows/bus.tcl --run-dir out/bus 2>&1
+```
+
+```text out
+✓ read
+✓ elaborate
+note[SYN0005]: pass ff_extract was not compared with its input
+note[SYN0005]: pass width_reduce was not compared with its input
+note[SYN0005]: pass gvn was not compared with its input
+note[RTL0415]: the macro SYNTHESIS is defined as 1, as read_slang does; defines in effect: SYNTHESIS=1
+note[RTL0414]: text between a start and an end comment is skipped, as read_slang does (--translate-off-format of slang: pragma, synopsys, synthesis or xilinx, then translate_off or synthesis_off): 0 regions skipped, an included file once for each inclusion
+note[RTL0247]: bits [3:0] of `shared` have 2 tri-state drivers; the first driver in this order whose enable is set drives them, and they are a don't care when no driver is enabled: the continuous assignment at out/rtl/bus.sv:236..259, the continuous assignment at out/rtl/bus.sv:270..293
+  --> out/rtl/bus.sv:10:10
+   |
+10 |   assign shared = sel_a ? a : 'z;
+   |          ^^^^^^^^^^^^^^^^^^^^^^^
+  --> out/rtl/bus.sv:11:10
+   |
+11 |   assign shared = sel_b ? b : 'z;
+   |          ^^^^^^^^^^^^^^^^^^^^^^^
+note: 1 more SYN0005 in the run record
+```
+
+The note `RTL0247` names the bits and their drivers in source order: the first driver whose enable is set drives the bus, and with no enable set the value is a don't care. Check that the enables of your drivers never overlap, because the merge gives the first one priority where they do. `synthesize` does not take the merged driver: it stops in the stage `lower` with `SYN1004` or `SYN0105`.
 </GuideSection>
 
 ## Lowering to words
 
-<GuideSection id="lowering-to-words">
-From the syntax tree to the word-level netlist.
+<GuideSection id="lowering-to-words" written>
+`elaborate` lowers the design to the Word IR: modules of word-wide operations, registers, latches and instances. It also keeps a frozen copy of it, the golden copy, which `synth.check` and the equivalence checks compare against later. Running `elaborate` again replaces both. The form is on [Word IR](/design/frontend-and-synthesis/word-ir/), and how each construct is lowered on [RTL lowering](/design/frontend-and-synthesis/rtl-lowering/).
 </GuideSection>
 
 ### Compare, shift and indexing
@@ -65,8 +265,16 @@ When an operator stays an operator and when it becomes gates.
 
 ### Decoders and array reads
 
-<GuideSection id="decoders-and-array-reads">
-Decoded reads of an array, and sharing of decoders.
+<GuideSection id="decoders-and-array-reads" written>
+A read of an unpacked array at a computed index, such as `regs[addr]`, becomes a decode of the index and a one-hot select of the rows. It does so when that is smaller than a tree of multiplexers. A read of an array of 16 rows or more is also marked, so that logic optimisation keeps its rows grouped and the mapper sees the select as one structure.
+
+The knobs:
+
+- `frontend.array_marks` (on by default) marks the reads of arrays.
+- `frontend.array_min_rows` (16) is the fewest rows a read must have to be marked.
+- `frontend.array_warn_bits` is the size in bits above which `elaborate` warns about a large array that becomes registers.
+
+Set them for the `elaborate` call, as `elaborate -top core -knobs {frontend.array_min_rows 32}`. A memory of the RTL becomes registers, one per row, with an enable per row; with clock gating on, each row then gets its own clock gate (see [Clock gating](/guide/synthesis/clock-gating/)).
 </GuideSection>
 
 ### Constant arrays
@@ -77,8 +285,8 @@ Constant arrays as read-only memory logic.
 
 ### Selectors
 
-<GuideSection id="selectors">
-Multiplexers and their congestion.
+<GuideSection id="selectors" written>
+A `case` or an `if` chain becomes a select. Where the RTL leaves a value open, as the default arm `'x` of a `case`, the select takes the value of another arm, which needs no logic. A `case` with distinct constant labels becomes a one-hot select of its labels, and a write to an array at a computed index decodes the index once for all rows. A `unique` or `priority` case is taken as the RTL states it: a note names each select that is assumed one-hot.
 </GuideSection>
 
 ### Wide generic cells
