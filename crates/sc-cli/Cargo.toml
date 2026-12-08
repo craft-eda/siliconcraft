@@ -1,7 +1,7 @@
 [package]
 autotests = false
 name = "sc-cli"
-version = "0.0.0"
+version = "0.0.1-rc.1"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

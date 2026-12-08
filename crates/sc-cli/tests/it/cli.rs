@@ -883,7 +883,8 @@ fn binary_prints_version() {
         .unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.starts_with("siliconcraft 0.0.0+"), "{text}");
+    let head = format!("siliconcraft {}+", env!("CARGO_PKG_VERSION"));
+    assert!(text.starts_with(&head), "{text}");
 }
 
 #[test]
@@ -942,7 +943,7 @@ fn plain_output_is_the_same_twice() {
     let a = go(&["run", &flow]);
     let b = go(&["run", &flow]);
     assert_eq!(a, b);
-    for word in ["ms", " s\n", "thread", "0.0.0"] {
+    for word in ["ms", " s\n", "thread", env!("CARGO_PKG_VERSION")] {
         assert!(!a.2.contains(word), "{word}: {}", a.2);
     }
 }
