@@ -231,6 +231,10 @@ pub struct Faults {
     /// The cone walks of `Aig_NodeMffcLabel` and `Aig_NodeMffcSupp` go through a pinned node, as if
     /// no role held it.
     pub mffc_through_pins: bool,
+    /// The refactoring of `dc2` (`dar_refactor.rs`) marks the nodes a replacement frees by the
+    /// cone alone (`Aig_NodeMffcLabelCut`) also in a window of 12 leaves or fewer, which has the
+    /// cone and the support it visited (`Aig_NodeMffcSupp`).
+    pub dar_refactor_marks_mffc_only: bool,
     /// [`crate::recipe::script_in`] runs the sweep on the network as the script left it, with no
     /// `&get -n` (`Aig_ManDupDfs`) before it: the sweep reads the nodes in the order of the
     /// last command, not in the order of a walk from the outputs.
@@ -287,6 +291,8 @@ pub struct Aux {
     pub(crate) rlevel: Vec<u32>,
     /// The value of each node when all inputs are 0 (`fPhase`).
     pub(crate) phase: Vec<bool>,
+    /// The traversal ids of the reference MFFC walks of the Aig package (tests only).
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) trav: Vec<u32>,
     pub(crate) delta: Vec<i32>,
     pub(crate) mark_a: Vec<bool>,
@@ -312,6 +318,7 @@ pub struct Aux {
     pub(crate) replaced: Vec<(u32, LocalLit)>,
     pub(crate) reverse: bool,
     pub(crate) level_max: u32,
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) trav_id: u32,
     /// Whether the ids are topological: every AND node has a greater id than each of its
     /// operands that is a gate. It is set when a storage opens or renumbers and cleared by the
@@ -333,6 +340,7 @@ impl Default for Aux {
             level: Vec::new(),
             rlevel: Vec::new(),
             phase: Vec::new(),
+            #[cfg(any(test, feature = "testing"))]
             trav: Vec::new(),
             delta: Vec::new(),
             mark_a: Vec::new(),
@@ -349,6 +357,7 @@ impl Default for Aux {
             replaced: Vec::new(),
             reverse: false,
             level_max: 0,
+            #[cfg(any(test, feature = "testing"))]
             trav_id: 0,
             // a network without nodes is in order
             topo: true,
@@ -367,7 +376,6 @@ impl Aux {
         let mut b = Bytes::of_vec(&self.level)
             + Bytes::of_vec(&self.rlevel)
             + Bytes::of_vec(&self.phase)
-            + Bytes::of_vec(&self.trav)
             + Bytes::of_vec(&self.delta)
             + Bytes::of_vec(&self.mark_a)
             + Bytes::of_vec(&self.mark_b)
@@ -379,6 +387,10 @@ impl Aux {
             + Bytes::of_vec(&self.unhashed)
             + Bytes::of_vec(&self.ghosts)
             + self.frozen.footprint();
+        #[cfg(any(test, feature = "testing"))]
+        {
+            b += Bytes::of_vec(&self.trav);
+        }
         for v in self.levels_a.iter().chain(&self.levels_b) {
             b += Bytes::of_vec(v);
         }
@@ -432,6 +444,7 @@ impl Aux {
         self.rlevel.resize(n, 0);
         self.mark_a.resize(n, false);
         self.mark_b.resize(n, false);
+        #[cfg(any(test, feature = "testing"))]
         self.trav.resize(n, 0);
         self.delta.resize(n, 0);
         self.phase.resize(n, false);
@@ -446,6 +459,7 @@ impl Aux {
         self.rlevel.push(0);
         self.mark_a.push(false);
         self.mark_b.push(false);
+        #[cfg(any(test, feature = "testing"))]
         self.trav.push(0);
         self.delta.push(0);
         // the value of the node with all inputs 0: the constant 0 included
@@ -484,7 +498,10 @@ impl Aux {
             old_of[nw] != u32::MAX && !lost && self.phase[old_of[nw] as usize]
         });
         // zeroed memory from the allocator, no write
-        fresh.trav = vec![0; n];
+        #[cfg(any(test, feature = "testing"))]
+        {
+            fresh.trav = vec![0; n];
+        }
         fresh.delta = vec![0; n];
         fresh.mark_a = vec![false; n];
         fresh.mark_b = vec![false; n];
@@ -725,7 +742,8 @@ pub trait Storage: Fanouts + Hashed + Sync {
         self.aux().reverse
     }
 
-    /// Whether `id` carries the current traversal id.
+    /// Whether `id` carries the current traversal id (the reference walks of the tests).
+    #[cfg(any(test, feature = "testing"))]
     fn is_trav_current(&self, id: u32) -> bool {
         self.aux().trav[id as usize] == self.aux().trav_id
     }

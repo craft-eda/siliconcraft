@@ -7,6 +7,7 @@
 //! the rewriting library and the factored forms of [`crate::factor`].
 
 use crate::algo::AigOps;
+use crate::algo::aigmffc::AigMffc;
 use crate::network::LocalLit;
 use crate::storage::{Prov, Storage, is_input_node};
 use crate::window::MffcScratch;
@@ -82,12 +83,14 @@ pub fn count_new<G: DecShape, S: Storage>(
     .map(|(n, _)| n)
 }
 
-/// [`count_new`] for the Aig package, whose MFFC label is the traversal id of the network, with
+/// [`count_new`] for the Aig package, whose MFFC label is the labels of an [`AigMffc`] walk
+/// (the cone, and the visited support under the rule of `Aig_NodeMffcSupp`), with
 /// the level the root of the graph would have in the network (0 for a
 /// constant or a leaf), as `Dar_RefactTryGraph` leaves it in the root node of the graph.
 #[must_use]
 pub fn count_new_level<G: DecShape, S: Storage>(
     aig: &S,
+    mffc: &AigMffc,
     root: u32,
     g: &G,
     leaves: &[LocalLit],
@@ -96,7 +99,7 @@ pub fn count_new_level<G: DecShape, S: Storage>(
 ) -> Option<(i64, i64)> {
     count_new_with(
         aig,
-        &|id| aig.is_trav_current(id),
+        &|id| mffc.contains(id),
         root,
         g,
         leaves,

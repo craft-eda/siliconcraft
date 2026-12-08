@@ -344,13 +344,22 @@ fn extract<S: Storage>(s: &S, gates: &[u32]) -> Option<Cut> {
     })
 }
 
+/// The faults a job takes from the session: the one of the decisions the job runs (the unit
+/// session is a copy of the module's cone, so the other faults of the session do not apply).
+fn job_faults(f: crate::Faults) -> crate::Faults {
+    crate::Faults {
+        dar_refactor_marks_mffc_only: f.dar_refactor_marks_mffc_only,
+        ..crate::Faults::default()
+    }
+}
+
 /// Runs the one `dc2_in` on the scratch session of a job.
-fn run_unit(cut: &Cut, params: Dc2Params, k: u32) -> Result<Aig, Dc2Error> {
+fn run_unit(cut: &Cut, params: Dc2Params, k: u32, faults: crate::Faults) -> Result<Aig, Dc2Error> {
     let fail = |step: &str, m: String| Dc2Error::Unit {
         unit: k,
         message: format!("{step}: {m}"),
     };
-    let mut net = open_job(&cut.aig, crate::Faults::default(), ReadFaults::default())
+    let mut net = open_job(&cut.aig, job_faults(faults), ReadFaults::default())
         .map_err(|e| fail(e.step, e.message))?;
     dc2_in(&mut net, params);
     aig_of(&net).map_err(|e| fail("answer", e.0))
@@ -706,7 +715,7 @@ fn run_round<S: Storage + Sync>(
             |&(_, c)| c.aig.ands.len() as u64,
             |_, &(k, c)| {
                 job.check()?;
-                let a = run_unit(c, params, k as u32);
+                let a = run_unit(c, params, k as u32, faults);
                 Ok(a)
             },
         )?;
@@ -754,7 +763,7 @@ pub fn run_largest_unit<S: Storage + Sync>(s: &S, params: Dc2Params) -> Result<A
         return Ok(Aig::default());
     };
     match extract(s, units.of(k)) {
-        Some(cut) => run_unit(&cut, params, k as u32),
+        Some(cut) => run_unit(&cut, params, k as u32, s.aux().faults),
         None => Ok(Aig::default()),
     }
 }

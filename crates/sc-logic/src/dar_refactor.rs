@@ -20,6 +20,7 @@
 //! Not ported: the extension of cuts (`fExtend`, off in `&dc2`) and the bi-decomposition manager
 //! (not used).
 
+use crate::algo::aigmffc::AigMffc;
 use crate::dar::INFINITY;
 use crate::dec::{self, DecShape};
 use crate::factor::{DecGraph, factor};
@@ -60,43 +61,109 @@ struct Pricing {
     level_max: i64,
 }
 
-/// The factored form of a cover of `t` in one polarity, priced; keeps it in `best` when it wins.
-fn try_polarity<S: Storage>(
-    aig: &S,
+impl Pricing {
+    fn new(saved: u32, required: i64, use_zeros: bool) -> Pricing {
+        Pricing {
+            saved: i64::from(saved),
+            node_max: i64::from(saved) - i64::from(!use_zeros),
+            level_max: required,
+        }
+    }
+}
+
+/// The scratch of the decisions of one thread: the labels of the MFFC walk that the pricing of a
+/// graph reads. It is as large as the largest cone (and support) walked, nothing in it is the
+/// size of the network, and the network is only read, so threads with a scratch each may decide
+/// different roots of one network at once.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Scratch {
+    mffc: AigMffc,
+}
+
+/// Which walk marked the nodes that a replacement frees.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Marks {
+    /// `Aig_NodeMffcSupp`, not looking below the level of the root less 10: the cone and the
+    /// support it visited (a window of 12 leaves or fewer).
+    Supp,
+    /// `Aig_NodeMffcLabelCut` above the cut: the cone only (the window of more than 12 leaves,
+    /// replaced by a reconvergence-driven cut).
+    Cone,
+}
+
+/// The decision for one root: the window, the graph and what it gains.
+#[derive(Clone, Debug)]
+pub(crate) struct Decision {
+    /// The leaves of the cut.
+    pub cut: Vec<u32>,
+    /// The rule of the marks.
+    pub marks: Marks,
+    /// The factored graph over the cut.
+    pub graph: DecGraph,
+    /// The nodes gained.
+    pub gain: i64,
+    /// The level of the root of the graph in the network.
+    pub level: i64,
+}
+
+/// What a graph is priced on: the network, the marks of the window, the root, its leaves and the
+/// bounds.
+struct Window<'a, S> {
+    aig: &'a S,
+    mffc: &'a AigMffc,
     root: u32,
-    leaves: &[LocalLit],
-    t: &crate::tt::Tt,
-    complemented: bool,
+    leaves: &'a [LocalLit],
     q: Pricing,
-    best: &mut Best,
-) {
-    let Some(cover) = isop(t, false) else {
-        return;
-    };
-    let n = u8::try_from(leaves.len()).unwrap_or(u8::MAX);
-    let graph = factor(&cover.cubes, complemented, n);
-    let Some((added, level)) =
-        dec::count_new_level(aig, root, &graph, leaves, q.node_max, q.level_max)
-    else {
-        return;
-    };
-    let gain = q.saved - added;
-    let wins = best.gain < gain || (best.gain == gain && (graph.is_const() || level < best.level));
-    if wins {
-        best.gain = gain;
-        best.level = level;
-        best.graph = Some(graph);
+}
+
+impl<S: Storage> Window<'_, S> {
+    /// The gain of a graph and the level of its root: the nodes it adds over the leaves, on the
+    /// marks of the window (`Dar_RefactTryGraph`). The one price of a graph, for the choice of a
+    /// decision and for pricing it again.
+    fn price(&self, graph: &DecGraph) -> Option<(i64, i64)> {
+        let q = self.q;
+        let (added, level) = dec::count_new_level(
+            self.aig,
+            self.mffc,
+            self.root,
+            graph,
+            self.leaves,
+            q.node_max,
+            q.level_max,
+        )?;
+        Some((q.saved - added, level))
+    }
+
+    /// The factored form of a cover of `t` in one polarity, priced; keeps it in `best` when it
+    /// wins.
+    fn try_polarity(&self, t: &crate::tt::Tt, complemented: bool, best: &mut Best) {
+        let Some(cover) = isop(t, false) else {
+            return;
+        };
+        let n = u8::try_from(self.leaves.len()).unwrap_or(u8::MAX);
+        let graph = factor(&cover.cubes, complemented, n);
+        let Some((gain, level)) = self.price(&graph) else {
+            return;
+        };
+        let wins =
+            best.gain < gain || (best.gain == gain && (graph.is_const() || level < best.level));
+        if wins {
+            best.gain = gain;
+            best.level = level;
+            best.graph = Some(graph);
+        }
     }
 }
 
 /// `Dar_ManRefactorTryCuts` for the one cut: the best graph and its gain.
 fn try_cut<S: Storage>(
-    aig: &mut S,
+    aig: &S,
     root: u32,
     cut: &[u32],
     saved: u32,
     required: i64,
     use_zeros: bool,
+    sc: &mut Scratch,
 ) -> Best {
     let leaves: Vec<LocalLit> = cut.iter().map(|&i| LocalLit::new(i, false)).collect();
     let t = cone_truth(aig, root, cut);
@@ -106,7 +173,7 @@ fn try_cut<S: Storage>(
         level: 0,
     };
     if t.is_zero() || t.is_one() {
-        let (size, _) = aig.aig_mffc_supp(root, 0);
+        let (size, _) = sc.mffc.supp(aig, root, 0);
         let mut g = if t.is_zero() {
             DecGraph::const0()
         } else {
@@ -117,14 +184,119 @@ fn try_cut<S: Storage>(
         best.graph = Some(g);
         return best;
     }
-    let q = Pricing {
-        saved: i64::from(saved),
-        node_max: i64::from(saved) - i64::from(!use_zeros),
-        level_max: required,
+    let w = Window {
+        aig,
+        mffc: &sc.mffc,
+        root,
+        leaves: &leaves,
+        q: Pricing::new(saved, required, use_zeros),
     };
-    try_polarity(aig, root, &leaves, &t, false, q, &mut best);
-    try_polarity(aig, root, &leaves, &!t.clone(), true, q, &mut best);
+    w.try_polarity(&t, false, &mut best);
+    w.try_polarity(&!t.clone(), true, &mut best);
     best
+}
+
+/// The level the root may not exceed: its required level, or no limit.
+fn required_of<S: Storage>(aig: &S, root: u32) -> i64 {
+    if aig.has_reverse_levels() {
+        aig.required_level(root)
+    } else {
+        i64::from(INFINITY)
+    }
+}
+
+/// The decision of `Dar_ManRefactor` for one root, reading the network only: the window (the
+/// MFFC and its support, or a reconvergence-driven cut), the graphs of both polarities and the
+/// best of them. `None` when the root is not refactored (a cone of under 2 nodes, no cut, no
+/// graph, or a gain that does not qualify).
+pub(crate) fn evaluate<S: Storage>(
+    aig: &S,
+    root: u32,
+    p: RefactorParams,
+    sc: &mut Scratch,
+) -> Option<Decision> {
+    let level_min = aig.level(root).saturating_sub(LEVELS_BELOW);
+    let (mut saved, mut cut) = sc.mffc.supp(aig, root, level_min);
+    if saved < MFFC_MIN {
+        return None;
+    }
+    let mut marks = Marks::Supp;
+    if cut.len() > LEAF_MAX {
+        cut = crate::cut::reconv_cut(aig, root, LEAF_MAX, FANOUT_LIMIT)?;
+        saved = sc.mffc.label(aig, root, &cut);
+        marks = Marks::Cone;
+    } else if aig.aux().faults.dar_refactor_marks_mffc_only {
+        sc.mffc.label(aig, root, &cut);
+    }
+    if cut.is_empty() {
+        return None;
+    }
+    let best = try_cut(
+        aig,
+        root,
+        &cut,
+        saved,
+        required_of(aig, root),
+        p.use_zeros,
+        sc,
+    );
+    let graph = best.graph?;
+    if !(best.gain > 0 || (best.gain == 0 && p.use_zeros)) {
+        return None;
+    }
+    Some(Decision {
+        cut,
+        marks,
+        graph,
+        gain: best.gain,
+        level: best.level,
+    })
+}
+
+/// The gain and the level of the root of `d` priced again on the network as it is: the window is
+/// made again as `evaluate` makes it (the level limit from the level of the root now, the walk of
+/// the support), the marks by the same rule as the decision, then the price of its graph under
+/// the bound and the level limit of the decision. `None` when the window is no longer the one of
+/// the decision (the support is not its cut, or the rule would be the other one) or the graph no
+/// longer fits: an earlier edit that freed a leaf of the cut makes the walk go below it, and the
+/// graph that reads the leaf would be counted as freed.
+pub(crate) fn price<S: Storage>(
+    aig: &S,
+    root: u32,
+    d: &Decision,
+    p: RefactorParams,
+    sc: &mut Scratch,
+) -> Option<(i64, i64)> {
+    if d.graph.is_const() {
+        return Some((i64::from(sc.mffc.supp(aig, root, 0).0), 0));
+    }
+    let level_min = aig.level(root).saturating_sub(LEVELS_BELOW);
+    let (size, supp) = sc.mffc.supp(aig, root, level_min);
+    let rule = if supp.len() > LEAF_MAX {
+        Marks::Cone
+    } else {
+        Marks::Supp
+    };
+    if size < MFFC_MIN || rule != d.marks || (rule == Marks::Supp && supp != d.cut) {
+        return None;
+    }
+    let saved = match d.marks {
+        // the marks of the walk are in the scratch
+        Marks::Supp => size,
+        Marks::Cone => sc.mffc.label(aig, root, &d.cut),
+    };
+    if aig.aux().faults.dar_refactor_marks_mffc_only && d.marks == Marks::Supp {
+        sc.mffc.label(aig, root, &d.cut);
+    }
+    let leaves: Vec<LocalLit> = d.cut.iter().map(|&i| LocalLit::new(i, false)).collect();
+    Window {
+        aig,
+        mffc: &sc.mffc,
+        root,
+        leaves: &leaves,
+        q: Pricing::new(saved, required_of(aig, root), p.use_zeros),
+    }
+    .price(&d.graph)
 }
 
 /// `Dar_ManRefactor`: one pass over the nodes.
@@ -133,6 +305,7 @@ pub(crate) fn refactor<S: Storage>(aig: &mut S, p: RefactorParams) {
     if p.update_level {
         aig.start_reverse_levels();
     }
+    let mut sc = Scratch::default();
     let n_old = aig.num_ids();
     let mut id = 0;
     while id < aig.num_ids() {
@@ -144,7 +317,7 @@ pub(crate) fn refactor<S: Storage>(aig: &mut S, p: RefactorParams) {
         if cur > n_old {
             break;
         }
-        refactor_node(aig, cur, p);
+        refactor_node(aig, cur, p, &mut sc);
     }
     if p.update_level {
         aig.stop_reverse_levels();
@@ -152,36 +325,68 @@ pub(crate) fn refactor<S: Storage>(aig: &mut S, p: RefactorParams) {
     aig.aig_cleanup();
 }
 
-fn refactor_node<S: Storage>(aig: &mut S, cur: u32, p: RefactorParams) {
-    let level_min = aig.level(cur).saturating_sub(LEVELS_BELOW);
-    let (mut saved, mut cut) = aig.aig_mffc_supp(cur, level_min);
-    if saved < MFFC_MIN {
-        return;
-    }
-    if cut.len() > LEAF_MAX {
-        let Some(c) = crate::cut::reconv_cut(aig, cur, LEAF_MAX, FANOUT_LIMIT) else {
-            return;
-        };
-        cut = c;
-        saved = aig.aig_mffc_label(cur, &cut);
-    }
-    if cut.is_empty() {
-        return;
-    }
-    let required = if aig.has_reverse_levels() {
-        aig.required_level(cur)
-    } else {
-        i64::from(INFINITY)
-    };
-    let best = try_cut(aig, cur, &cut, saved, required, p.use_zeros);
-    let Some(graph) = best.graph else {
+fn refactor_node<S: Storage>(aig: &mut S, cur: u32, p: RefactorParams, sc: &mut Scratch) {
+    let Some(d) = evaluate(&*aig, cur, p, sc) else {
         return;
     };
-    if !(best.gain > 0 || (best.gain == 0 && p.use_zeros)) {
-        return;
-    }
-    let leaves: Vec<LocalLit> = cut.iter().map(|&i| LocalLit::new(i, false)).collect();
+    debug_assert_eq!(
+        price(&*aig, cur, &d, p, sc),
+        Some((d.gain, d.level)),
+        "a decision priced again on the network it was made on"
+    );
+    let leaves: Vec<LocalLit> = d.cut.iter().map(|&i| LocalLit::new(i, false)).collect();
     let prov = aig.prov(cur);
-    let new = dec::build(aig, &graph, &leaves, false, prov);
+    let new = dec::build(aig, &d.graph, &leaves, false, prov);
     aig.aig_replace(cur, new, p.update_level);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inc::IncAig;
+
+    const PARAMS: RefactorParams = RefactorParams {
+        update_level: false,
+        use_zeros: false,
+    };
+
+    /// `x = L & c`, `z = L & d`, `r = x & z` (the cone of `r` is `L & c & d`, one gate less than
+    /// it is), and `L = a & b` also read by `y = L & e`: `L` is a leaf of the window of `r`.
+    fn net() -> (IncAig, u32, u32, LocalLit, LocalLit) {
+        let mut g = IncAig::new(5);
+        let [a, b, c, d, e] = [0, 1, 2, 3, 4].map(|i| g.input(i));
+        let l = g.and(a, b);
+        let x = g.and(l, c);
+        let z = g.and(l, d);
+        let r = g.and(x, z);
+        let y = g.and(l, e);
+        g.add_output(r);
+        g.add_output(y);
+        (g, r.node(), l.node(), y, e)
+    }
+
+    #[test]
+    fn a_decision_priced_again_on_the_same_network_gives_its_gain() {
+        let (g, r, l, _, _) = net();
+        let mut sc = Scratch::default();
+        let d = evaluate(&g, r, PARAMS, &mut sc).expect("a decision");
+        assert!(d.cut.contains(&l), "{:?}", d.cut);
+        assert_eq!(d.marks, Marks::Supp);
+        assert_eq!(d.gain, 1);
+        assert_eq!(price(&g, r, &d, PARAMS, &mut sc), Some((d.gain, d.level)));
+    }
+
+    #[test]
+    fn a_decision_whose_leaf_an_earlier_edit_freed_is_not_priced() {
+        let (mut g, r, l, y, e) = net();
+        let mut sc = Scratch::default();
+        let d = evaluate(&g, r, PARAMS, &mut sc).expect("a decision");
+        assert!(d.cut.contains(&l));
+        // the other reader of the leaf goes: the walk now passes below the leaf
+        g.aig_replace(y.node(), e, false);
+        assert_eq!(g.fanouts(l).len(), 2);
+        let (_, supp) = sc.mffc.supp(&g, r, 0);
+        assert_ne!(supp, d.cut, "the support moved below the leaf");
+        assert_eq!(price(&g, r, &d, PARAMS, &mut sc), None);
+    }
 }

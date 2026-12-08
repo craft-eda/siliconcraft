@@ -19,6 +19,7 @@ use sc_bit::flat::Serial;
 use sc_bit::{BModuleId, BitIr, Lit};
 use sc_core::id::DpRegionId;
 use sc_kernel::Job;
+use sc_logic::algo::aigmffc::AigMffc;
 use sc_logic::balance::{BalanceParams, balance_in};
 use sc_logic::cut::{CutParams, CutStore, reconv_cut};
 use sc_logic::dar::{Dc2Params, dc2_in};
@@ -893,8 +894,8 @@ fn label_case(freeze_x: bool, f: Faults) -> Result<(), String> {
     if freeze_x {
         freeze(&mut net, &[id(x)], ACTIVE_EDIT);
     }
-    let size = net.aig_mffc_label(id(y), &[id(a), id(b), id(c)]);
-    let (size2, supp) = net.aig_mffc_supp(id(y), 0);
+    let size = AigMffc::new().label(&net, id(y), &[id(a), id(b), id(c)]);
+    let (size2, supp) = AigMffc::new().supp(&net, id(y), 0);
     if freeze_x {
         ensure(
             size == 1 && size2 == 1,

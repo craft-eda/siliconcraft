@@ -259,6 +259,7 @@ pub trait AigPackage: Edit {
         count
     }
 
+    #[cfg(any(test, feature = "testing"))]
     /// `Aig_NodeMffcLabel` and `Aig_NodeMffcLabelCut`: labels the maximum fanout-free cone of
     /// `root` above `leaves` (their references are raised by one meanwhile) with a new traversal
     /// id, as [`Storage::is_trav_current`] reads it, and returns its size. Inputs are not labelled.
@@ -277,6 +278,7 @@ pub trait AigPackage: Edit {
         c1
     }
 
+    #[cfg(any(test, feature = "testing"))]
     /// `Aig_NodeMffcSupp`: the size of the cone of `root` that nothing outside uses, not looking
     /// below `level_min` (0: no limit), and its support, in the order of the walk.
     fn aig_mffc_supp(&mut self, root: u32, level_min: u32) -> (u32, Vec<u32>) {
@@ -541,13 +543,14 @@ fn dup_cone<S: Storage>(s: &mut S, image: &mut [Option<LocalLit>], root: u32) {
 /// whatever its references: a node of another region is not in the cone, and a node a role
 /// holds is not freed with it. ([`crate::window::MffcScratch`] stops only at a pinned node: its cuts
 /// never leave the region.)
-fn mffc_stops<S: Storage + ?Sized>(s: &S, n: u32, tag: u32) -> bool {
+pub(super) fn mffc_stops<S: Storage + ?Sized>(s: &S, n: u32, tag: u32) -> bool {
     let f = s.aux().faults;
     (!f.mffc_through_pins && is_pinned(s, n))
         || (!f.mffc_across_tags && s.tag(n) != tag)
         || (!f.frozen_mffc_label_through && s.frozen(n))
 }
 
+#[cfg(any(test, feature = "testing"))]
 /// `Aig_NodeDeref_rec`: removes the references of the cone of `id` down to the nodes that keep
 /// one (nodes at or below `level_min` are kept when it is not 0); the nodes it passes.
 fn deref_rec<S: Storage + ?Sized>(s: &mut S, id: u32, level_min: u32, tag: u32) -> u32 {
@@ -567,6 +570,7 @@ fn deref_rec<S: Storage + ?Sized>(s: &mut S, id: u32, level_min: u32, tag: u32) 
     if fanins.len() == 1 { count } else { count + 1 }
 }
 
+#[cfg(any(test, feature = "testing"))]
 /// `Aig_NodeRef_rec` (and `Aig_NodeRefLabel_rec` when `label`): puts the references back; the
 /// nodes of the cone get the current traversal id.
 fn ref_rec<S: Storage + ?Sized>(s: &mut S, id: u32, level_min: u32, label: bool, tag: u32) -> u32 {
@@ -591,6 +595,7 @@ fn ref_rec<S: Storage + ?Sized>(s: &mut S, id: u32, level_min: u32, label: bool,
     if fanins.len() == 1 { count } else { count + 1 }
 }
 
+#[cfg(any(test, feature = "testing"))]
 fn supp_rec<S: Storage + ?Sized>(
     s: &mut S,
     id: u32,

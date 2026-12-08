@@ -8,6 +8,7 @@
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
 )]
 
+mod aig_mffc;
 mod apply;
 mod balance;
 mod balance_session;
@@ -21,6 +22,7 @@ mod build;
 mod compact_time;
 mod cut;
 mod dar;
+mod dar_price;
 mod dar_rules;
 mod dar_session;
 mod dc2_units;

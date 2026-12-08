@@ -18,6 +18,7 @@
 
 use std::sync::OnceLock;
 
+use crate::algo::aigmffc::AigMffc;
 use crate::dar_data::{NODES, OUTS, PRIOS};
 use crate::dec::may_take_over;
 use crate::network::LocalLit;
@@ -263,6 +264,17 @@ pub struct Best {
     pub mffc: i32,
 }
 
+/// The price of one subgraph on the network as it is ([`Eval::price`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Priced {
+    /// The nodes gained.
+    pub gain: i32,
+    /// The level of the new root.
+    pub level: i32,
+    /// The size of the MFFC of the root.
+    pub mffc: i32,
+}
+
 impl Best {
     /// A fresh record (`GainBest = -1`); `level` carries over between roots as in the source.
     #[must_use]
@@ -329,7 +341,7 @@ impl Eval {
     }
 
     /// `Dar_LibEvalAssignNums`.
-    fn assign_nums<S: Storage>(&mut self, aig: &S, class: usize, root: u32) {
+    fn assign_nums<S: Storage>(&mut self, aig: &S, mffc: &AigMffc, class: usize, root: u32) {
         let tag = if aig.aux().faults.build_in_tag0 {
             0
         } else {
@@ -362,7 +374,7 @@ impl Eval {
             d.func = found;
             if let Some(l) = found {
                 d.level = i32::try_from(aig.level(l.node())).unwrap_or(i32::MAX);
-                d.mffc = aig.is_trav_current(l.node());
+                d.mffc = mffc.contains(l.node());
             }
         }
     }
@@ -398,45 +410,71 @@ impl Eval {
         area + 1
     }
 
-    /// `Dar_LibEval`: prices every kept subgraph of the class of the cut and keeps the best in
-    /// `best`. `leaves` are the four leaf ids (the fourth is 0 for a 3-leaf cut).
-    pub fn eval<S: Storage>(&mut self, aig: &mut S, q: &Query, best: &mut Best) {
-        let Query {
-            root,
-            leaves,
-            truth,
-            required,
-            use_zeros,
-        } = *q;
-        if !self.cut_match(aig, leaves, truth) {
-            return;
+    /// The part of `Dar_LibEval` before the subgraphs: matches the cut, labels the MFFC of the
+    /// root above the matched leaves in `mffc` (`Dar_LibCutMarkMffc`, the rule of
+    /// `Aig_NodeMffcLabelCut`) and numbers the nodes of the class. The class and the size of the
+    /// MFFC, `None` when a leaf is gone.
+    fn start<S: Storage>(
+        &mut self,
+        aig: &S,
+        mffc: &mut AigMffc,
+        q: &Query,
+    ) -> Option<(usize, i32)> {
+        if !self.cut_match(aig, q.leaves, q.truth) {
+            return None;
         }
         let data_leaves: Vec<u32> = (0..4)
             .map(|i| self.datas[i].func.map_or(0, LocalLit::node))
             .collect();
-        let saved = i32::try_from(aig.aig_mffc_label(root, &data_leaves)).unwrap_or(i32::MAX);
-        let class = self.lib.class(truth);
-        self.assign_nums(aig, class, root);
+        let saved = i32::try_from(mffc.label(aig, q.root, &data_leaves)).unwrap_or(i32::MAX);
+        let class = self.lib.class(q.truth);
+        self.assign_nums(aig, mffc, class, q.root);
+        Some((class, saved))
+    }
+
+    /// The rest of the body of the loop of `Dar_LibEval` for the subgraph `k` of the class whose
+    /// library root is `rid`: its gain and the level of its root, `None` when it is the root
+    /// itself, does not fit, gains too little or is a node the root may not take over.
+    fn price_subgraph<S: Storage>(
+        &mut self,
+        aig: &S,
+        q: &Query,
+        saved: i32,
+        k: usize,
+        rid: u32,
+    ) -> Option<(i32, i32)> {
+        let n = self.num[rid as usize] as usize;
+        if self.dat(n).func.is_some_and(|l| l.node() == q.root) {
+            return None;
+        }
+        let out = i32::try_from(k).unwrap_or(0);
+        let added = self.eval_rec(rid, out, saved - i32::from(!q.use_zeros), q.required);
+        let gained = saved - added;
+        if gained < 0 || (gained == 0 && !q.use_zeros) {
+            return None;
+        }
+        // a root that holds a role is not replaced by a node of another region
+        if self.datas[n]
+            .func
+            .is_some_and(|l| !may_take_over(aig, q.root, l.node()))
+        {
+            return None;
+        }
+        Some((gained, self.datas[n].level))
+    }
+
+    /// `Dar_LibEval`: prices every kept subgraph of the class of the cut and keeps the best in
+    /// `best`. The network is read only; `mffc` holds the labels. `leaves` are the four leaf ids
+    /// (the fourth is 0 for a 3-leaf cut).
+    pub fn eval<S: Storage>(&mut self, aig: &S, mffc: &mut AigMffc, q: &Query, best: &mut Best) {
+        let Some((class, saved)) = self.start(aig, mffc, q) else {
+            return;
+        };
         let lib = self.lib;
         for (k, &rid) in lib.subgr0[class].iter().enumerate() {
-            let n = self.num[rid as usize] as usize;
-            if self.dat(n).func.is_some_and(|l| l.node() == root) {
+            let Some((gained, level)) = self.price_subgraph(aig, q, saved, k, rid) else {
                 continue;
-            }
-            let out = i32::try_from(k).unwrap_or(0);
-            let added = self.eval_rec(rid, out, saved - i32::from(!use_zeros), required);
-            let gained = saved - added;
-            if gained < 0 || (gained == 0 && !use_zeros) {
-                continue;
-            }
-            // a root that holds a role is not replaced by a node of another region
-            if self.datas[n]
-                .func
-                .is_some_and(|l| !may_take_over(&*aig, root, l.node()))
-            {
-                continue;
-            }
-            let level = self.datas[n].level;
+            };
             if gained < best.gain || (gained == best.gain && level >= best.level) {
                 continue;
             }
@@ -446,6 +484,28 @@ impl Eval {
             best.gain = gained;
             best.mffc = saved;
         }
+    }
+
+    /// The price of the one subgraph `out` (a library root, [`Best::out`]) of the class of the
+    /// cut on the network as it is: the same steps as [`Eval::eval`] for that subgraph (the
+    /// match of the leaves, the MFFC label, the numbers, the rule of the root, the level bound,
+    /// the gain and the rule of roles). `None` when a leaf is gone or the subgraph no longer
+    /// qualifies, or `out` is not a subgraph of the class.
+    pub fn price<S: Storage>(
+        &mut self,
+        aig: &S,
+        mffc: &mut AigMffc,
+        q: &Query,
+        out: u32,
+    ) -> Option<Priced> {
+        let (class, saved) = self.start(aig, mffc, q)?;
+        let k = self.lib.subgr0[class].iter().position(|&r| r == out)?;
+        let (gain, level) = self.price_subgraph(aig, q, saved, k, out)?;
+        Some(Priced {
+            gain,
+            level,
+            mffc: saved,
+        })
     }
 
     fn build_clear_rec(&mut self, id: u32, counter: &mut u32) {

@@ -228,11 +228,14 @@ pub enum StepFault {
     Dc2UnitsInCompletionOrder,
     /// `dc2` drops a unit that an earlier write made stale, instead of running it again.
     Dc2StaleUnitNotRetried,
+    /// The refactoring of `dc2` marks the nodes a replacement frees by the cone alone, also in a
+    /// window of 12 leaves or fewer.
+    DarRefactorMarksMffcOnly,
 }
 
 impl StepFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [StepFault; 11] = [
+    pub const ALL: [StepFault; 12] = [
         StepFault::PairById,
         StepFault::SkipLeafAlive,
         StepFault::SkipDivisorAlive,
@@ -244,6 +247,7 @@ impl StepFault {
         StepFault::Dc2UnitCrossesTag,
         StepFault::Dc2UnitsInCompletionOrder,
         StepFault::Dc2StaleUnitNotRetried,
+        StepFault::DarRefactorMarksMffcOnly,
     ];
 
     /// The name of the fault as the `MUTATE:` line of a case writes it after `logic_command.`.
@@ -261,6 +265,7 @@ impl StepFault {
             StepFault::Dc2UnitCrossesTag => "dc2_unit_crosses_tag",
             StepFault::Dc2UnitsInCompletionOrder => "dc2_units_in_completion_order",
             StepFault::Dc2StaleUnitNotRetried => "dc2_stale_unit_not_retried",
+            StepFault::DarRefactorMarksMffcOnly => "dar_refactor_marks_mffc_only",
         }
     }
 
@@ -373,6 +378,13 @@ impl From<StepFault> for StepFaults {
             StepFault::Dc2StaleUnitNotRetried => StepFaults {
                 session: Faults {
                     dc2_stale_not_retried: true,
+                    ..Faults::default()
+                },
+                ..StepFaults::default()
+            },
+            StepFault::DarRefactorMarksMffcOnly => StepFaults {
+                session: Faults {
+                    dar_refactor_marks_mffc_only: true,
                     ..Faults::default()
                 },
                 ..StepFaults::default()

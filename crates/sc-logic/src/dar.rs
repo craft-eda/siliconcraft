@@ -35,6 +35,7 @@
 //! row is a leaf and is copied over the images of its operands. On an `IncAig` none of this
 //! changes the result.
 
+use crate::algo::aigmffc::AigMffc;
 use crate::dar_balance::balance_in;
 use crate::dar_cut::{Cuts, SLOTS};
 use crate::dar_lib::{Best, Eval, Query};
@@ -78,6 +79,7 @@ fn rewrite<S: Storage>(aig: &mut S, p: RwrParams, eval: &mut Eval) {
         aig.start_reverse_levels();
     }
     let mut cuts = Cuts::default();
+    let mut mffc = AigMffc::new();
     let n_old = aig.num_ids();
     let mut level_best = 0;
     let mut counter = 0u32;
@@ -119,7 +121,7 @@ fn rewrite<S: Storage>(aig: &mut S, p: RwrParams, eval: &mut Eval) {
                 required,
                 use_zeros: p.use_zeros,
             };
-            eval.eval(aig, &q, &mut best);
+            eval.eval(&*aig, &mut mffc, &q, &mut best);
         }
         level_best = best.level;
         if best.gain < min_saved {

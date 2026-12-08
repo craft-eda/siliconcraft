@@ -219,7 +219,15 @@ fn across(f: Faults, pinned: bool) -> Result<(), String> {
         "the root is in tag 1 and the leaf in tag 2",
     )?;
     let leaves = [LocalLit::new(id(l), false), LocalLit::new(id(x), false)];
-    let got = dec::count_new_level(&net, id(r), &Leaf, &leaves, 10, 100);
+    let got = dec::count_new_level(
+        &net,
+        &sc_logic::algo::aigmffc::AigMffc::new(),
+        id(r),
+        &Leaf,
+        &leaves,
+        10,
+        100,
+    );
     if pinned {
         ensure(
             got.is_none(),
@@ -239,7 +247,15 @@ fn across(f: Faults, pinned: bool) -> Result<(), String> {
         )?;
         let swapped = [leaves[1], leaves[0]];
         ensure(
-            dec::count_new_level(&net, id(r), &Leaf, &swapped, 10, 100) == Some((0, 0)),
+            dec::count_new_level(
+                &net,
+                &sc_logic::algo::aigmffc::AigMffc::new(),
+                id(r),
+                &Leaf,
+                &swapped,
+                10,
+                100,
+            ) == Some((0, 0)),
             "a root that holds a role may be replaced by an input",
         )
     } else {

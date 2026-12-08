@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used, reason = "a failed unwrap is a failed test")]
 
+use sc_logic::algo::aigmffc::AigMffc;
 use sc_logic::inc::IncAig;
 use sc_logic::prelude::*;
 use sc_logic::window::MffcScratch;
@@ -238,7 +239,7 @@ fn the_aig_package_keeps_the_id_of_the_replaced_node() {
     let m = a.and(k, x);
     assert_eq!(a.aig_cleanup(), 2);
     assert!(a.gate_of(k.node()).is_none() && a.gate_of(m.node()).is_none());
-    assert_eq!(a.aig_mffc_label(h.node(), &[x.node(), z.node()]), 1);
+    assert_eq!(AigMffc::new().label(&a, h.node(), &[x.node(), z.node()]), 1);
 }
 
 #[test]

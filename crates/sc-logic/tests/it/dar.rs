@@ -7,6 +7,7 @@
     reason = "test helpers on small fixed inputs"
 )]
 
+use sc_logic::algo::aigmffc::AigMffc;
 use sc_logic::dar::Dc2Params;
 use sc_logic::dar_lib::DarLib;
 use sc_logic::inc::IncAig;
@@ -189,16 +190,17 @@ fn the_mffc_stops_at_shared_nodes_and_never_labels_inputs() {
     let x = g.and(a, b);
     let y = g.and(x, c);
     g.push_output(y);
-    assert_eq!(g.aig_mffc_label(y.node(), &[]), 2);
-    assert!(g.is_trav_current(x.node()) && g.is_trav_current(y.node()));
-    assert!(!g.is_trav_current(a.node()));
+    let mut w = AigMffc::new();
+    assert_eq!(w.label(&g, y.node(), &[]), 2);
+    assert!(w.contains(x.node()) && w.contains(y.node()));
+    assert!(!w.contains(a.node()));
     // a second reader of x leaves only y in the cone
     g.push_output(x);
-    assert_eq!(g.aig_mffc_label(y.node(), &[]), 1);
-    assert!(!g.is_trav_current(x.node()));
+    assert_eq!(w.label(&g, y.node(), &[]), 1);
+    assert!(!w.contains(x.node()));
     // a leaf of the cut stops it as well, and the references are put back
     g.push_output(x.not());
-    assert_eq!(g.aig_mffc_label(y.node(), &[x.node()]), 1);
+    assert_eq!(w.label(&g, y.node(), &[x.node()]), 1);
     assert_eq!(g.refs(x.node()), 3);
 }
 

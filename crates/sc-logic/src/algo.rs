@@ -24,6 +24,7 @@
 //! order in which `replace` visits fanouts, nodes that change their fanins in place and keep
 //! their id, and levels that are updated by the same worklists.
 
+pub mod aigmffc;
 pub mod aigpkg;
 
 use crate::net::Kind;
@@ -350,7 +351,8 @@ pub trait AigOps: Storage {
         std::mem::take(&mut self.aux_mut().unhashed)
     }
 
-    /// Starts a new traversal id (`Abc_NtkIncrementTravId`).
+    /// Starts a new traversal id (`Abc_NtkIncrementTravId`; the reference walks of the tests).
+    #[cfg(any(test, feature = "testing"))]
     fn next_trav(&mut self) {
         self.aux_mut().trav_id += 1;
     }

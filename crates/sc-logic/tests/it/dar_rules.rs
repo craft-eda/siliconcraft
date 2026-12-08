@@ -12,6 +12,7 @@ use sc_bit::flat::Serial;
 use sc_bit::{BModuleId, BitIr, Committed, Lit, NodeKind};
 use sc_core::id::DpRegionId;
 use sc_db::Role;
+use sc_logic::algo::aigmffc::AigMffc;
 use sc_logic::dar::{DarStep, dar_step_in};
 use sc_logic::inc::IncAig;
 use sc_logic::parity::run_in_session;
@@ -848,12 +849,12 @@ fn pinned_cone_size(f: Faults) -> Result<(), String> {
     let h = ir.and(m, g, c, None).unwrap();
     ir.add_output(m, "o", 0, h).unwrap();
     ir.set_arith_ports(m, DpRegionId::new(0), vec![(Role::Sum(0), g)]);
-    let (mut net, _) = BitNet::open_with(&mut ir, m, &Serial, f).unwrap();
+    let (net, _) = BitNet::open_with(&mut ir, m, &Serial, f).unwrap();
     ensure(
-        net.aig_mffc_label(h.node().raw(), &[]) == 1,
+        AigMffc::new().label(&net, h.node().raw(), &[]) == 1,
         "a pinned node is not in the cone that a replacement frees",
     )?;
-    let (size, supp) = net.aig_mffc_supp(h.node().raw(), 0);
+    let (size, supp) = AigMffc::new().supp(&net, h.node().raw(), 0);
     ensure(
         size == 1 && supp.contains(&g.node().raw()),
         "a pinned node is a leaf of the support",
