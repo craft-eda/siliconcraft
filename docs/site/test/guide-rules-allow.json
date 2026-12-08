@@ -12,6 +12,5 @@
   "synthesis/clock-gating.mdx",
   "synthesis/test-insertion.mdx",
   "timing/corners-and-modes.mdx",
-  "timing/extraction.mdx",
-  "working/querying-the-design.mdx"
+  "timing/extraction.mdx"
 ]

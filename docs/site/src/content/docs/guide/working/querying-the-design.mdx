@@ -1,148 +1,108 @@
 ---
 title: Querying the design
-description: Find objects by kind and name pattern, describe one object with its connections, pins, children and wires, from a flow and over the command route of siliconcraft serve.
-requires: getting-started
+description: Find objects by kind and name pattern, count them, and describe one object with its connections, pins, wires, clock tree nodes and rule check markers.
+requires: commands-and-flows
 sidebar:
   order: 6
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-Two commands answer questions about the objects of a design. `design.find` says which objects: by kind and name pattern, counted or listed in pages. `design.object` describes one object and adds the parts you ask for. The workstation asks the same two commands over the command route of `siliconcraft serve`, so what a panel shows is what these examples print. The design is the netlist and placement of [Getting started](/guide/getting-started/). The decision behind the commands is on the [design queries](/design/tools-and-ui/design-queries/) page and the fields of each kind are in the [field reference](/reference/design-fields/).
+Two commands answer questions about the objects of a design. `design.find` says which objects: by kind and name pattern, counted or listed in pages. `design.object` describes one object and adds the parts you ask for. The workstation asks the same two commands, so what a panel shows is what these examples print.
 
-Each step of a flow is one command with its parameters. On the route the same parameters are the JSON body of `POST /v1/{content id}/cmd/design.find` (or `design.object`); a `GET` with the parameters in the query string answers the same. Run every command from the repository root. This flow loads the library and the design, then has one step for each question below; `--to` stops after one step and `--print-output` prints what that step answered:
-
-```toml write title="out/query.toml"
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "place"
-command = "io.read_placed_def"
-params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
-
-[[step]]
-path = "find"
-command = "design.find"
-params = { kind = "instance", name = "f*", limit = 3 }
-
-[[step]]
-path = "fuzzy"
-command = "design.find"
-params = { kind = ["instance", "net"], name = "f1", match = "fuzzy", limit = 3 }
-
-[[step]]
-path = "count"
-command = "design.find"
-params = { kind = ["instance", "net"], name = "*f*", count = true }
-
-[[step]]
-path = "page"
-command = "design.find"
-params = { kind = ["instance", "net"], name = "*f*", limit = 2, after = "inst:f1" }
-
-[[step]]
-path = "instance"
-command = "design.object"
-params = { ref = "inst:f0" }
-
-[[step]]
-path = "connections"
-command = "design.object"
-params = { ref = "inst:f0", include = "connections", limit = 2, nearest = 2 }
-
-[[step]]
-path = "children"
-command = "design.object"
-params = { include = "children", limit = 3 }
-
-[[step]]
-path = "pins"
-command = "design.object"
-params = { ref = "net:clk", include = "pins", limit = 3 }
-
-[[step]]
-path = "shapes"
-command = "design.object"
-params = { ref = "net:clk", include = "shapes", within = [0, 0, 20000, 20000] }
-```
+The examples load the routed counter of [Flows and steps](/guide/working/commands-and-flows/#flows-and-steps) from its checkpoint and ask one question each. `--print-output` prints the answer of the last call as JSON, and the step lines go to a log file. The parameters of both commands are on their reference pages, [`design.find`](/reference/commands/design-find/) and [`design.object`](/reference/commands/design-object/), and the fields of each kind of object on the [field reference](/reference/design-fields/).
 
 ## Find objects by name
 
-`kind` is one kind (`module`, `instance`, `net`, `pin`, `port`) or a list; without it all kinds are searched. `name` is a pattern with `*` for any text, `?` for one character and `\` as the escape. A plain text matches only that exact name, so `*f0*` finds the names that contain `f0`. A pin is `instance/pin`. Every item has its kind, row, full name and a typed reference that `design.object` takes. The order is the kind (module, instance, net, pin, port) and then the name in byte order. A name without a wildcard is one lookup in the name index; `f*` walks only the names under `f`; a pattern that starts with `*` walks the whole index under the work budget. When more match than `limit`, `next` is the cursor, the reference of the last item, to pass as `after`:
+<GuideSection id="find-objects-by-name" written>
+`-kind` is one kind (`module`, `instance`, `net`, `pin`, `port`) or a list; without it all kinds are searched. `-name` is a pattern with `*` for any text and `?` for one character. A plain text matches only that exact name. A pin is `instance/pin`.
+
+```tcl write title="out/query/find.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+design.find -kind instance -name count* -limit 3
+```
 
 ```sh run
-target/debug/siliconcraft run out/query.toml --to find --print-output --run-dir out/q-find
+siliconcraft run out/query/find.tcl --run-dir out/query-find --print-output 2>out/query-find.log
 ```
 
 ```json out
-✓ load
-✓ netlist
-✓ place
-✓ find
 {
   "items": [
     {
       "kind": "instance",
-      "id": 4,
-      "name": "f0",
-      "ref": "inst:f0",
-      "module": "top"
+      "id": 0,
+      "name": "count_reg[0]",
+      "ref": "inst:count_reg[0]",
+      "module": "counter"
     },
     {
       "kind": "instance",
-      "id": 5,
-      "name": "f1",
-      "ref": "inst:f1",
-      "module": "top"
+      "id": 1,
+      "name": "count_reg[1]",
+      "ref": "inst:count_reg[1]",
+      "module": "counter"
     },
     {
       "kind": "instance",
-      "id": 6,
-      "name": "f2",
-      "ref": "inst:f2",
-      "module": "top"
+      "id": 2,
+      "name": "count_reg[2]",
+      "ref": "inst:count_reg[2]",
+      "module": "counter"
     }
   ],
-  "next": "inst:f2"
+  "next": "inst:count_reg[2]"
 }
 ```
 
-The route request is `{"kind": "instance", "name": "f*", "limit": 3}`.
+Every item has its kind, its full name and a typed reference, `ref`, that `design.object` takes. The order is the kind, then the name. When more objects match than `-limit`, `next` is the reference of the last item; pass it as `-after` for the next page (see [Count and page](#count-and-page)).
+
+Names of the design hold square brackets, which Tcl reads as a command. Put a name or a reference with brackets in braces: `-ref {inst:count_reg[0]}`.
+
+A name without `*` or `?` is one lookup, and a pattern that starts with a fixed text, such as `count*`, reads only the names that start with it. A pattern that starts with `*` reads every name, up to a work budget; a search that needs more stops with an error instead of taking long.
+</GuideSection>
 
 ## Fuzzy search
 
-`match = "fuzzy"` is for a search box: `name` is typed text and its characters in order anywhere in the full name are a match. Case is ignored unless the text has an upper-case letter. The answer is the best `limit` matches, best first, each with its `score` and the `positions` of the matched characters, so a client can highlight them. A fuzzy answer has no cursor and no `count`; `cut` is true when the work budget stopped a walk, so a better match may be missing:
+<GuideSection id="fuzzy-search" written>
+`-match fuzzy` is for a search box: `-name` is typed text, and a name matches when it holds its characters in that order. Case is ignored unless the text has an upper-case letter.
+
+```tcl write title="out/query/fuzzy.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+design.find -kind {instance net} -name cnt -match fuzzy -limit 2
+```
 
 ```sh run
-target/debug/siliconcraft run out/query.toml --to fuzzy --print-output --run-dir out/q-fuzzy
+siliconcraft run out/query/fuzzy.tcl --run-dir out/query-fuzzy --print-output 2>out/query-fuzzy.log
 ```
 
 ```json out
-✓ load
-✓ netlist
-✓ place
-✓ find
-✓ fuzzy
 {
   "items": [
     {
       "kind": "instance",
-      "id": 5,
-      "name": "f1",
-      "ref": "inst:f1",
-      "module": "top",
-      "score": 59,
+      "id": 0,
+      "name": "count_reg[0]",
+      "ref": "inst:count_reg[0]",
+      "module": "counter",
+      "score": 66,
       "positions": [
         0,
-        1
+        3,
+        4
+      ]
+    },
+    {
+      "kind": "instance",
+      "id": 1,
+      "name": "count_reg[1]",
+      "ref": "inst:count_reg[1]",
+      "module": "counter",
+      "score": 66,
+      "positions": [
+        0,
+        3,
+        4
       ]
     }
   ],
@@ -150,98 +110,126 @@ target/debug/siliconcraft run out/query.toml --to fuzzy --print-output --run-dir
 }
 ```
 
-The route request is `{"kind": ["instance", "net"], "name": "f1", "match": "fuzzy", "limit": 3}`.
+The answer is the best `-limit` matches, best first, each with its `score` and the `positions` of the matched characters in the name, so a client can highlight them. A fuzzy answer has no cursor.
+</GuideSection>
 
 ## Count and page
 
-`count = true` gives the number of matches and no items. A page has at most 1000 items. The cursor is the reference of the last item, so it stays valid while the design does not change. A walk that needs more than the work budget (`work`, or the bound of the server) in keys and transitions is stopped with its own code instead of being slow.
+<GuideSection id="count-and-page" written>
+`-count` gives the number of matches and no items:
+
+```tcl write title="out/query/count.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+design.find -kind instance -name *count* -count
+```
 
 ```sh run
-target/debug/siliconcraft run out/query.toml --to count --print-output --run-dir out/q-count
+siliconcraft run out/query/count.tcl --run-dir out/query-count --print-output 2>out/query-count.log
 ```
 
 ```json out
-✓ load
-✓ netlist
-✓ place
-✓ find
-✓ fuzzy
-✓ count
 {
   "items": [],
   "next": null,
-  "count": 4
+  "count": 8
 }
 ```
 
-The next page starts after the reference of the last item of the one before:
+The next page of a list starts after the reference of the last item of the page before. A page holds at most 1000 items, and the cursor stays valid while the design does not change:
+
+```tcl write title="out/query/page.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+design.find -kind instance -name count* -limit 3 -after {inst:count_reg[2]}
+```
 
 ```sh run
-target/debug/siliconcraft run out/query.toml --to page --print-output --run-dir out/q-page
+siliconcraft run out/query/page.tcl --run-dir out/query-page --print-output 2>out/query-page.log
 ```
 
 ```json out
-✓ load
-✓ netlist
-✓ place
-✓ find
-✓ fuzzy
-✓ count
-✓ page
 {
   "items": [
     {
       "kind": "instance",
-      "id": 6,
-      "name": "f2",
-      "ref": "inst:f2",
-      "module": "top"
+      "id": 3,
+      "name": "count_reg[3]",
+      "ref": "inst:count_reg[3]",
+      "module": "counter"
     },
     {
       "kind": "instance",
-      "id": 7,
-      "name": "f3",
-      "ref": "inst:f3",
-      "module": "top"
+      "id": 4,
+      "name": "count_reg[4]",
+      "ref": "inst:count_reg[4]",
+      "module": "counter"
+    },
+    {
+      "kind": "instance",
+      "id": 5,
+      "name": "count_reg[5]",
+      "ref": "inst:count_reg[5]",
+      "module": "counter"
     }
   ],
-  "next": null
+  "next": "inst:count_reg[5]"
 }
 ```
 
-## Describe one object
+To count all objects of the design at once, use `db.stats`:
 
-`design.object` takes a typed reference (`inst:`, `net:`, `pin:`, `port:`, `module:` and the name), or `kind` and `id`, or nothing for the top module. It always gives the kind, row, name, reference, the box of a placed instance and the fields of its kind:
+```tcl write title="out/query/stats.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+db.stats
+```
 
 ```sh run
-target/debug/siliconcraft run out/query.toml --to instance --print-output --run-dir out/q-instance
+siliconcraft run out/query/stats.tcl --run-dir out/query-stats --print-output 2>out/query-stats.log
 ```
 
 ```json out
-✓ load
-✓ netlist
-✓ place
-✓ find
-✓ fuzzy
-✓ count
-✓ page
-✓ instance
+{
+  "epoch": 0,
+  "modules": 1,
+  "insts": 137,
+  "nets": 30,
+  "pins": 79
+}
+```
+
+`insts` counts every cell, the well taps and fillers of the routed counter too; `nets` and `pins` count the nets and the pins on them.
+</GuideSection>
+
+## Describe one object
+
+<GuideSection id="describe-one-object" written>
+`design.object` takes a typed reference (`inst:`, `net:`, `pin:`, `port:`, `module:` and the name), or nothing for the top module. It gives the kind, the name, the box of a placed instance and the fields of its kind:
+
+```tcl write title="out/query/object.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+design.object -ref {inst:count_reg[0]}
+```
+
+```sh run
+siliconcraft run out/query/object.tcl --run-dir out/query-object --print-output 2>out/query-object.log
+```
+
+```json out
 {
   "kind": "instance",
-  "id": 4,
-  "name": "f0",
-  "ref": "inst:f0",
+  "id": 0,
+  "name": "count_reg[0]",
+  "ref": "inst:count_reg[0]",
   "has_children": false,
   "rect": [
-    460,
-    2720,
-    7820,
-    5440
+    9660,
+    13600,
+    20240,
+    16320
   ],
   "fields": [
     {
       "name": "module",
-      "value": "top"
+      "value": "counter"
     },
     {
       "name": "master_kind",
@@ -249,7 +237,7 @@ target/debug/siliconcraft run out/query.toml --to instance --print-output --run-
     },
     {
       "name": "master",
-      "value": "sky130_fd_sc_hd__dfxtp_1"
+      "value": "sky130_fd_sc_hd__dfrbp_1"
     },
     {
       "name": "status",
@@ -261,48 +249,50 @@ target/debug/siliconcraft run out/query.toml --to instance --print-output --run-
     },
     {
       "name": "x",
-      "value": "460"
+      "value": "9660"
     },
     {
       "name": "y",
-      "value": "2720"
+      "value": "13600"
     }
   ]
 }
 ```
 
-`include` adds parts, one or a list; `limit` and `after` page the part you asked for. `connections` lists, for each pin of an instance, the net and the other pins of the net with their places, nearest first (`nearest` limits them):
+`rect` and `x`, `y` are in database units (DBU), here 1000 per micron. `-include` adds parts, one or a list, and `-limit` and `-after` page the part you asked for:
+
+- `connections`: for each pin of an instance, the net and the other pins of the net with their places, nearest first; `-nearest` limits them.
+- `children`: the instances in a module.
+- `pins` and `shapes`: the pins and the wires of a net (see [Pins and wires of a net](#pins-and-wires-of-a-net)).
+
+The connections of the first pin of the register, with the nearest other pin of its net:
+
+```tcl write title="out/query/connections.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+design.object -ref {inst:count_reg[0]} -include connections -limit 1 -nearest 1
+```
 
 ```sh run
-target/debug/siliconcraft run out/query.toml --to connections --print-output --run-dir out/q-connections
+siliconcraft run out/query/connections.tcl --run-dir out/query-connections --print-output 2>out/query-connections.log
 ```
 
 ```json out
-✓ load
-✓ netlist
-✓ place
-✓ find
-✓ fuzzy
-✓ count
-✓ page
-✓ instance
-✓ connections
 {
   "kind": "instance",
-  "id": 4,
-  "name": "f0",
-  "ref": "inst:f0",
+  "id": 0,
+  "name": "count_reg[0]",
+  "ref": "inst:count_reg[0]",
   "has_children": false,
   "rect": [
-    460,
-    2720,
-    7820,
-    5440
+    9660,
+    13600,
+    20240,
+    16320
   ],
   "fields": [
     {
       "name": "module",
-      "value": "top"
+      "value": "counter"
     },
     {
       "name": "master_kind",
@@ -310,7 +300,7 @@ target/debug/siliconcraft run out/query.toml --to connections --print-output --r
     },
     {
       "name": "master",
-      "value": "sky130_fd_sc_hd__dfxtp_1"
+      "value": "sky130_fd_sc_hd__dfrbp_1"
     },
     {
       "name": "status",
@@ -322,11 +312,11 @@ target/debug/siliconcraft run out/query.toml --to connections --print-output --r
     },
     {
       "name": "x",
-      "value": "460"
+      "value": "9660"
     },
     {
       "name": "y",
-      "value": "2720"
+      "value": "13600"
     }
   ],
   "connections": {
@@ -335,255 +325,88 @@ target/debug/siliconcraft run out/query.toml --to connections --print-output --r
         "pin": {
           "pin": {
             "kind": "pin",
-            "id": 24,
+            "id": 0,
             "name": "CLK",
             "bit": null
           },
           "owner": {
             "kind": "instance",
-            "id": 4,
-            "name": "f0"
+            "id": 0,
+            "name": "count_reg[0]"
           },
-          "x": 725,
-          "y": 4140,
+          "x": 9925,
+          "y": 15020,
           "no_point": null,
           "dir": "load",
           "rect": [
-            460,
-            2720,
-            7820,
-            5440
+            9660,
+            13600,
+            20240,
+            16320
           ]
         },
         "net": {
-          "id": 0,
-          "name": "clk"
-        },
-        "others": [
-          {
-            "pin": {
-              "kind": "pin",
-              "id": 38,
-              "name": "CLK",
-              "bit": null
-            },
-            "owner": {
-              "kind": "instance",
-              "id": 6,
-              "name": "f2"
-            },
-            "x": 725,
-            "y": 6740,
-            "no_point": null,
-            "dir": "load",
-            "rect": [
-              460,
-              5440,
-              7820,
-              8160
-            ]
-          },
-          {
-            "pin": {
-              "kind": "port",
-              "id": 0,
-              "name": "clk",
-              "bit": null
-            },
-            "owner": {
-              "kind": "module",
-              "id": 0,
-              "name": "top"
-            },
-            "x": 230,
-            "y": 70,
-            "no_point": null,
-            "dir": "driver",
-            "rect": null
-          }
-        ],
-        "others_total": 4,
-        "cut": true,
-        "bbox": [
-          230,
-          70,
-          8545,
-          6740
-        ]
-      },
-      {
-        "pin": {
-          "pin": {
-            "kind": "pin",
-            "id": 25,
-            "name": "D",
-            "bit": null
-          },
-          "owner": {
-            "kind": "instance",
-            "id": 4,
-            "name": "f0"
-          },
-          "x": 1970,
-          "y": 4250,
-          "no_point": null,
-          "dir": "load",
-          "rect": [
-            460,
-            2720,
-            7820,
-            5440
-          ]
-        },
-        "net": {
-          "id": 10,
-          "name": "r0"
+          "id": 29,
+          "name": "sc_hfn1"
         },
         "others": [
           {
             "pin": {
               "kind": "pin",
               "id": 5,
-              "name": "X",
+              "name": "CLK",
               "bit": null
             },
             "owner": {
               "kind": "instance",
-              "id": 0,
-              "name": "b0"
+              "id": 1,
+              "name": "count_reg[1]"
             },
-            "x": 1620,
-            "y": 1360,
-            "no_point": null,
-            "dir": "driver",
-            "rect": [
-              460,
-              0,
-              1840,
-              2720
-            ]
-          },
-          {
-            "pin": {
-              "kind": "pin",
-              "id": 58,
-              "name": "A",
-              "bit": null
-            },
-            "owner": {
-              "kind": "instance",
-              "id": 9,
-              "name": "u_nor"
-            },
-            "x": 1580,
-            "y": 9680,
+            "x": 5325,
+            "y": 17620,
             "no_point": null,
             "dir": "load",
             "rect": [
-              460,
-              8160,
-              1840,
-              10880
+              5060,
+              16320,
+              14260,
+              19040
             ]
           }
         ],
-        "others_total": 2,
-        "cut": false,
+        "others_total": 8,
+        "cut": true,
         "bbox": [
-          1580,
-          1360,
-          1970,
-          9680
+          5325,
+          15020,
+          26945,
+          28500
         ]
       }
     ],
-    "next": 2
+    "next": 1
   }
 }
 ```
 
-The route request for it is `{"ref": "inst:f0", "include": ["connections"], "limit": 2, "nearest": 2}`. `children` lists the instances in a module, or in an instance of a module; without a reference the object is the top module:
-
-```sh run
-target/debug/siliconcraft run out/query.toml --to children --print-output --run-dir out/q-children
-```
-
-```json out
-✓ load
-✓ netlist
-✓ place
-✓ find
-✓ fuzzy
-✓ count
-✓ page
-✓ instance
-✓ connections
-✓ children
-{
-  "kind": "module",
-  "id": 0,
-  "name": "top",
-  "ref": "module:top",
-  "has_children": true,
-  "rect": null,
-  "fields": [
-    {
-      "name": "top",
-      "value": "true"
-    }
-  ],
-  "children": {
-    "items": [
-      {
-        "kind": "instance",
-        "id": 0,
-        "name": "b0",
-        "ref": "inst:b0",
-        "module": "top",
-        "has_children": false
-      },
-      {
-        "kind": "instance",
-        "id": 1,
-        "name": "b1",
-        "ref": "inst:b1",
-        "module": "top",
-        "has_children": false
-      },
-      {
-        "kind": "instance",
-        "id": 2,
-        "name": "b2",
-        "ref": "inst:b2",
-        "module": "top",
-        "has_children": false
-      }
-    ],
-    "next": 3
-  }
-}
-```
+The clock pin `CLK` is on the net `sc_hfn1`, the output of the clock buffer. `others_total` counts the other pins of the net, and `cut` says that the answer shows fewer than that. `bbox` is the box around the pins of the net.
+</GuideSection>
 
 ## Pins and wires of a net
 
-`pins` lists the pins and ports of a net with place and direction:
+<GuideSection id="pins-and-wires-of-a-net" written>
+`pins` lists the pins and ports of a net with their places and directions:
+
+```tcl write title="out/query/pins.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+design.object -ref net:clk -include pins
+```
 
 ```sh run
-target/debug/siliconcraft run out/query.toml --to pins --print-output --run-dir out/q-pins
+siliconcraft run out/query/pins.tcl --run-dir out/query-pins --print-output 2>out/query-pins.log
 ```
 
 ```json out
-✓ load
-✓ netlist
-✓ place
-✓ find
-✓ fuzzy
-✓ count
-✓ page
-✓ instance
-✓ connections
-✓ children
-✓ pins
 {
   "kind": "net",
   "id": 0,
@@ -594,7 +417,7 @@ target/debug/siliconcraft run out/query.toml --to pins --print-output --run-dir 
   "fields": [
     {
       "name": "module",
-      "value": "top"
+      "value": "counter"
     }
   ],
   "pins": {
@@ -602,232 +425,139 @@ target/debug/siliconcraft run out/query.toml --to pins --print-output --run-dir 
       {
         "pin": {
           "kind": "pin",
-          "id": 24,
-          "name": "CLK",
+          "id": 75,
+          "name": "A",
           "bit": null
         },
         "owner": {
           "kind": "instance",
-          "id": 4,
-          "name": "f0"
+          "id": 35,
+          "name": "g12"
         },
-        "x": 725,
-        "y": 4140,
+        "x": 5302,
+        "y": 22780,
         "no_point": null,
         "dir": "load",
         "rect": [
-          460,
-          2720,
-          7820,
-          5440
+          5060,
+          21760,
+          10120,
+          24480
         ]
       },
       {
         "pin": {
-          "kind": "pin",
-          "id": 31,
-          "name": "CLK",
+          "kind": "port",
+          "id": 0,
+          "name": "clk",
           "bit": null
         },
         "owner": {
-          "kind": "instance",
-          "id": 5,
-          "name": "f1"
+          "kind": "module",
+          "id": 0,
+          "name": "counter"
         },
-        "x": 8545,
-        "y": 4140,
+        "x": 400,
+        "y": 20740,
         "no_point": null,
-        "dir": "load",
-        "rect": [
-          8280,
-          2720,
-          15640,
-          5440
-        ]
-      },
-      {
-        "pin": {
-          "kind": "pin",
-          "id": 38,
-          "name": "CLK",
-          "bit": null
-        },
-        "owner": {
-          "kind": "instance",
-          "id": 6,
-          "name": "f2"
-        },
-        "x": 725,
-        "y": 6740,
-        "no_point": null,
-        "dir": "load",
-        "rect": [
-          460,
-          5440,
-          7820,
-          8160
-        ]
+        "dir": "driver",
+        "rect": null
       }
     ],
-    "next": 45
+    "next": null
   }
 }
 ```
 
-`shapes` gives the wires and vias of a net as rectangles, and `within` keeps only those that touch a box. This is how the viewer draws the wires of a selected net in the visible box. The design has no routing, so the list is empty:
+The port `clk` drives the input `A` of `g12`, a clock buffer that clock tree synthesis put in front of the clock gate. `shapes` gives the routed wires and vias of a net as rectangles on their layers. `-within` keeps only those that touch a box; this is how the workstation draws the wires of a selected net:
+
+```tcl write title="out/query/shapes.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+design.object -ref {net:count[0]} -include shapes -limit 3
+```
 
 ```sh run
-target/debug/siliconcraft run out/query.toml --to shapes --print-output --run-dir out/q-shapes
+siliconcraft run out/query/shapes.tcl --run-dir out/query-shapes --print-output 2>out/query-shapes.log
 ```
 
 ```json out
-✓ load
-✓ netlist
-✓ place
-✓ find
-✓ fuzzy
-✓ count
-✓ page
-✓ instance
-✓ connections
-✓ children
-✓ pins
-✓ shapes
 {
   "kind": "net",
-  "id": 0,
-  "name": "clk",
-  "ref": "net:clk",
+  "id": 10,
+  "name": "count[0]",
+  "ref": "net:count[0]",
   "has_children": false,
   "rect": null,
   "fields": [
     {
       "name": "module",
-      "value": "top"
+      "value": "counter"
     }
   ],
   "shapes": {
-    "items": [],
-    "cut": false,
-    "limit": 50000,
-    "within": [
-      0,
-      0,
-      20000,
-      20000
-    ]
+    "items": [
+      {
+        "layer": 5,
+        "layer_name": "met1",
+        "kind": "wire",
+        "special": false,
+        "rect": [
+          17640,
+          17440,
+          18240,
+          17580
+        ]
+      },
+      {
+        "layer": 5,
+        "layer_name": "met1",
+        "kind": "wire",
+        "special": false,
+        "rect": [
+          18100,
+          15060,
+          18470,
+          15200
+        ]
+      },
+      {
+        "layer": 5,
+        "layer_name": "met1",
+        "kind": "wire",
+        "special": false,
+        "rect": [
+          18330,
+          15060,
+          20540,
+          15200
+        ]
+      }
+    ],
+    "cut": true,
+    "limit": 3,
+    "within": null
   }
 }
 ```
 
+`cut` is true because the net has more than three shapes.
+</GuideSection>
+
 ## Clock trees
 
-The clock trees of the record (`cts.adopt` or `cts.build`) are objects too. Their nodes have no names of their own, so they are not in the name index: a node is the reference `ctree:<tree>/<node>` (`ctree:<tree>` is the root), and `design.find` lists the nodes of one tree with `kind` `ctree_node` and `under` set to the tree. The order is the order of the record, breadth-first from the root with a parent before its children, so a page is a slice and costs the page; `after` is the reference of the last node. `fields` adds the columns of a table to each item in the same request (the fields are in the [field reference](/reference/design-fields/)). The arrivals are not part of the object: they come from the timer, with `timing.clock_latency` for the pins of a page, and `cts.report` gives the figures of a tree, the histogram of its sink arrivals and, with `subtree`, the same for the part below one node. This flow adopts the clock tree of a small placed design with propagated clocks:
+<GuideSection id="clock-trees" written>
+The clock trees that `cts.build` made are objects too. Their nodes have no names of their own: a node is the reference `ctree:<tree>/<node>`, and `design.find` lists the nodes of one tree with `-kind ctree_node` and `-under` set to the tree. The order is breadth-first from the root. `-fields` adds the columns you name to each item (the [field reference](/reference/design-fields/) lists them):
 
-```toml write title="out/ctree.toml"
-[knobs]
-"timing.clocks" = "propagated"
-
-[knobs.diag.policy]
-TIM0304 = "allow"
-TIM0509 = "allow"
-
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-app/help/data/clock_tree.v"] }
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/clock_tree.sdc"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.3, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "global"
-command = "place.global"
-params = { init = "center" }
-
-[[step]]
-path = "legalize"
-command = "place.legalize"
-params = { scope = "all" }
-
-[[step]]
-path = "adopt"
-command = "cts.adopt"
-params = {}
-
-[[step]]
-path = "nodes"
-command = "design.find"
-params = { kind = "ctree_node", under = "ctree:0", limit = 3, fields = ["role", "pin", "level", "children"] }
-
-[[step]]
-path = "node"
-command = "design.object"
-params = { ref = "ctree:0/1", include = ["children", "path"] }
-
-[[step]]
-path = "arrivals"
-command = "timing.clock_latency"
-params = { pins = ["cb0/A", "cb1/A"], network = true }
-
-[[step]]
-path = "tree"
-command = "cts.report"
-params = { tree = 0, histogram_bins = 4 }
-
-[[step]]
-path = "subtree"
-command = "cts.report"
-params = { tree = 0, subtree = 1, histogram_bins = 4 }
-
-[[step]]
-path = "cut"
-command = "cts.report"
-params = { tree = 0, cut = { budget = 2, ticks = 3 } }
+```tcl write title="out/query/nodes.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+design.find -kind ctree_node -under ctree:0 -limit 3 -fields {role pin level children}
 ```
 
-The first three nodes of the tree, with their columns:
-
 ```sh run
-target/debug/siliconcraft run out/ctree.toml --to nodes --print-output --run-dir out/c-nodes
+siliconcraft run out/query/nodes.tcl --run-dir out/query-nodes --print-output 2>out/query-nodes.log
 ```
 
 ```json out
-✓ load
-✓ netlist
-✓ constraints
-✓ floorplan
-note[PIN0036]: pins is not given: 9 I/O pins are spread evenly over the free slots in port order (pins = "even"); give pins = "none" to place them with the pin steps
-note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
-note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
-note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
-note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
-note[FLP0159]: utilisation 0.2857 with 0 blocks of 0.0 um2, standard cell utilisation 0.2857 of the core without them
-note[FLP0160]: raw routing capacity 3639.7 um (tracks in the core times the core length): li1 (v) 780.6 um, met1 (h) 1056.2 um, met2 (v) 780.6 um, met3 (h) 528.1 um, met4 (v) 399.8 um, met5 (h) 94.3 um
-✓ global  place.global   overflow 0.563 → 0.058   HPWL 0.18 → 0.17 mm   103 iterations · stopped: overflow at its target
-    iter   overflow   HPWL mm   density pen.
-       0      0.563      0.18        1.8e−12
-     100      0.122      0.17        2.0e−10
-     103      0.058      0.17        2.3e−10
-    3 of 104 rows; all of them are in the run record
-note[PLC0804]: place.timing.enabled times the placement with the steiner wire model; timing.wire is none and is not used here
-note[TIM0303]: 16 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
-warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717717174138 ps, so no net was weighted: either the design meets timing at this placement, or the timer has no wire resistance and capacitance (the `wire.*` knobs of the step) and sees shorter delays than the steps that judge the placement
-✓ legalize  place.lg.disp.max 1 161.30  place.hpwl.dbu 169 770
-✓ adopt  trees 1  sinks 4
-✓ nodes
 {
   "items": [
     {
@@ -843,7 +573,7 @@ warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717
         },
         {
           "name": "pin",
-          "value": "clk"
+          "value": "clock_gate_0_reg/GCLK"
         },
         {
           "name": "level",
@@ -868,7 +598,7 @@ warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717
         },
         {
           "name": "pin",
-          "value": "cb0/A"
+          "value": "g13/A"
         },
         {
           "name": "level",
@@ -876,7 +606,7 @@ warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717
         },
         {
           "name": "children",
-          "value": "2"
+          "value": "8"
         }
       ]
     },
@@ -889,19 +619,19 @@ warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717
       "fields": [
         {
           "name": "role",
-          "value": "buffer"
+          "value": "sink"
         },
         {
           "name": "pin",
-          "value": "cb1/A"
+          "value": "count_reg[0]/CLK"
         },
         {
           "name": "level",
-          "value": "2"
+          "value": "1"
         },
         {
           "name": "children",
-          "value": "2"
+          "value": "0"
         }
       ]
     }
@@ -910,980 +640,58 @@ warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717
 }
 ```
 
-One node with its path from the root and the nodes directly below it, each with its fields (the viewer draws the path and the children on the canvas from this one answer):
+The tree of the counter starts at the output of the clock gate, has one buffer and its eight sinks. `design.object -ref ctree:0/1 -include {children path}` describes one node with the nodes below it and its path from the root.
+
+`cts.report` gives the figures of a tree:
+
+```tcl write title="out/query/tree.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+cts.report -tree 0 -figures_only
+```
 
 ```sh run
-target/debug/siliconcraft run out/ctree.toml --to node --print-output --run-dir out/c-node
+siliconcraft run out/query/tree.tcl --run-dir out/query-tree --print-output 2>out/query-tree.log
 ```
 
 ```json out
-✓ load
-✓ netlist
-✓ constraints
-✓ floorplan
-note[PIN0036]: pins is not given: 9 I/O pins are spread evenly over the free slots in port order (pins = "even"); give pins = "none" to place them with the pin steps
-note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
-note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
-note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
-note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
-note[FLP0159]: utilisation 0.2857 with 0 blocks of 0.0 um2, standard cell utilisation 0.2857 of the core without them
-note[FLP0160]: raw routing capacity 3639.7 um (tracks in the core times the core length): li1 (v) 780.6 um, met1 (h) 1056.2 um, met2 (v) 780.6 um, met3 (h) 528.1 um, met4 (v) 399.8 um, met5 (h) 94.3 um
-✓ global  place.global   overflow 0.563 → 0.058   HPWL 0.18 → 0.17 mm   103 iterations · stopped: overflow at its target
-    iter   overflow   HPWL mm   density pen.
-       0      0.563      0.18        1.8e−12
-     100      0.122      0.17        2.0e−10
-     103      0.058      0.17        2.3e−10
-    3 of 104 rows; all of them are in the run record
-note[PLC0804]: place.timing.enabled times the placement with the steiner wire model; timing.wire is none and is not used here
-note[TIM0303]: 16 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
-warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717717174138 ps, so no net was weighted: either the design meets timing at this placement, or the timer has no wire resistance and capacitance (the `wire.*` knobs of the step) and sees shorter delays than the steps that judge the placement
-✓ legalize  place.lg.disp.max 1 161.30  place.hpwl.dbu 169 770
-✓ adopt  trees 1  sinks 4
-✓ nodes
-✓ node
-{
-  "kind": "ctree_node",
-  "id": 1,
-  "name": "0/1",
-  "ref": "ctree:0/1",
-  "has_children": true,
-  "rect": null,
-  "fields": [
-    {
-      "name": "tree",
-      "value": "0"
-    },
-    {
-      "name": "node",
-      "value": "1"
-    },
-    {
-      "name": "parent",
-      "value": "0"
-    },
-    {
-      "name": "role",
-      "value": "buffer"
-    },
-    {
-      "name": "pin",
-      "value": "cb0/A"
-    },
-    {
-      "name": "pin_ref",
-      "value": "pin:cb0/A"
-    },
-    {
-      "name": "cell",
-      "value": "sky130_fd_sc_hd__clkbuf_4"
-    },
-    {
-      "name": "x",
-      "value": "5200"
-    },
-    {
-      "name": "y",
-      "value": "3760"
-    },
-    {
-      "name": "level",
-      "value": "1"
-    },
-    {
-      "name": "net",
-      "value": "c0"
-    },
-    {
-      "name": "wire",
-      "value": "4068"
-    },
-    {
-      "name": "detour",
-      "value": "0"
-    },
-    {
-      "name": "children",
-      "value": "2"
-    }
-  ],
-  "children": {
-    "items": [
-      {
-        "kind": "ctree_node",
-        "id": 2,
-        "name": "0/2",
-        "ref": "ctree:0/2",
-        "module": null,
-        "has_children": true,
-        "fields": [
-          {
-            "name": "tree",
-            "value": "0"
-          },
-          {
-            "name": "node",
-            "value": "2"
-          },
-          {
-            "name": "parent",
-            "value": "1"
-          },
-          {
-            "name": "role",
-            "value": "buffer"
-          },
-          {
-            "name": "pin",
-            "value": "cb1/A"
-          },
-          {
-            "name": "pin_ref",
-            "value": "pin:cb1/A"
-          },
-          {
-            "name": "cell",
-            "value": "sky130_fd_sc_hd__clkbuf_4"
-          },
-          {
-            "name": "x",
-            "value": "6580"
-          },
-          {
-            "name": "y",
-            "value": "9200"
-          },
-          {
-            "name": "level",
-            "value": "2"
-          },
-          {
-            "name": "net",
-            "value": "c1"
-          },
-          {
-            "name": "wire",
-            "value": "6820"
-          },
-          {
-            "name": "detour",
-            "value": "0"
-          },
-          {
-            "name": "children",
-            "value": "2"
-          }
-        ]
-      },
-      {
-        "kind": "ctree_node",
-        "id": 3,
-        "name": "0/3",
-        "ref": "ctree:0/3",
-        "module": null,
-        "has_children": true,
-        "fields": [
-          {
-            "name": "tree",
-            "value": "0"
-          },
-          {
-            "name": "node",
-            "value": "3"
-          },
-          {
-            "name": "parent",
-            "value": "1"
-          },
-          {
-            "name": "role",
-            "value": "buffer"
-          },
-          {
-            "name": "pin",
-            "value": "cb2/A"
-          },
-          {
-            "name": "pin_ref",
-            "value": "pin:cb2/A"
-          },
-          {
-            "name": "cell",
-            "value": "sky130_fd_sc_hd__clkbuf_4"
-          },
-          {
-            "name": "x",
-            "value": "7040"
-          },
-          {
-            "name": "y",
-            "value": "7120"
-          },
-          {
-            "name": "level",
-            "value": "2"
-          },
-          {
-            "name": "net",
-            "value": "c2"
-          },
-          {
-            "name": "wire",
-            "value": "5200"
-          },
-          {
-            "name": "detour",
-            "value": "0"
-          },
-          {
-            "name": "children",
-            "value": "2"
-          }
-        ]
-      }
-    ],
-    "next": null
-  },
-  "path": [
-    {
-      "kind": "ctree_node",
-      "id": 0,
-      "name": "0/0",
-      "ref": "ctree:0/0",
-      "module": null,
-      "has_children": true,
-      "fields": [
-        {
-          "name": "tree",
-          "value": "0"
-        },
-        {
-          "name": "node",
-          "value": "0"
-        },
-        {
-          "name": "role",
-          "value": "root"
-        },
-        {
-          "name": "pin",
-          "value": "clk"
-        },
-        {
-          "name": "pin_ref",
-          "value": "port:clk"
-        },
-        {
-          "name": "x",
-          "value": "5750"
-        },
-        {
-          "name": "y",
-          "value": "242"
-        },
-        {
-          "name": "level",
-          "value": "0"
-        },
-        {
-          "name": "net",
-          "value": "clk"
-        },
-        {
-          "name": "wire",
-          "value": "0"
-        },
-        {
-          "name": "detour",
-          "value": "0"
-        },
-        {
-          "name": "children",
-          "value": "1"
-        }
-      ]
-    },
-    {
-      "kind": "ctree_node",
-      "id": 1,
-      "name": "0/1",
-      "ref": "ctree:0/1",
-      "module": null,
-      "has_children": true,
-      "fields": [
-        {
-          "name": "tree",
-          "value": "0"
-        },
-        {
-          "name": "node",
-          "value": "1"
-        },
-        {
-          "name": "parent",
-          "value": "0"
-        },
-        {
-          "name": "role",
-          "value": "buffer"
-        },
-        {
-          "name": "pin",
-          "value": "cb0/A"
-        },
-        {
-          "name": "pin_ref",
-          "value": "pin:cb0/A"
-        },
-        {
-          "name": "cell",
-          "value": "sky130_fd_sc_hd__clkbuf_4"
-        },
-        {
-          "name": "x",
-          "value": "5200"
-        },
-        {
-          "name": "y",
-          "value": "3760"
-        },
-        {
-          "name": "level",
-          "value": "1"
-        },
-        {
-          "name": "net",
-          "value": "c0"
-        },
-        {
-          "name": "wire",
-          "value": "4068"
-        },
-        {
-          "name": "detour",
-          "value": "0"
-        },
-        {
-          "name": "children",
-          "value": "2"
-        }
-      ]
-    }
-  ]
-}
-```
-
-The arrivals at the pins of a page: `pins` is a list, and `network` adds the clock merged over the clocks at each pin of the clock network, buffers and inverters included, not only at register pins:
-
-```sh run
-target/debug/siliconcraft run out/ctree.toml --to arrivals --print-output --run-dir out/c-arrivals
-```
-
-```json out
-✓ load
-✓ netlist
-✓ constraints
-✓ floorplan
-note[PIN0036]: pins is not given: 9 I/O pins are spread evenly over the free slots in port order (pins = "even"); give pins = "none" to place them with the pin steps
-note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
-note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
-note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
-note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
-note[FLP0159]: utilisation 0.2857 with 0 blocks of 0.0 um2, standard cell utilisation 0.2857 of the core without them
-note[FLP0160]: raw routing capacity 3639.7 um (tracks in the core times the core length): li1 (v) 780.6 um, met1 (h) 1056.2 um, met2 (v) 780.6 um, met3 (h) 528.1 um, met4 (v) 399.8 um, met5 (h) 94.3 um
-✓ global  place.global   overflow 0.563 → 0.058   HPWL 0.18 → 0.17 mm   103 iterations · stopped: overflow at its target
-    iter   overflow   HPWL mm   density pen.
-       0      0.563      0.18        1.8e−12
-     100      0.122      0.17        2.0e−10
-     103      0.058      0.17        2.3e−10
-    3 of 104 rows; all of them are in the run record
-note[PLC0804]: place.timing.enabled times the placement with the steiner wire model; timing.wire is none and is not used here
-note[TIM0303]: 16 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
-warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717717174138 ps, so no net was weighted: either the design meets timing at this placement, or the timer has no wire resistance and capacitance (the `wire.*` knobs of the step) and sees shorter delays than the steps that judge the placement
-✓ legalize  place.lg.disp.max 1 161.30  place.hpwl.dbu 169 770
-✓ adopt  trees 1  sinks 4
-✓ nodes
-✓ node
-✓ arrivals
-1 repeated diagnostic not shown; it is in the run record
-{
-  "sinks": [],
-  "network": [
-    {
-      "pin": "cb0/A",
-      "latency": {
-        "rise": {
-          "early": 0.0,
-          "late": 0.0
-        },
-        "fall": {
-          "early": 0.0,
-          "late": 0.0
-        }
-      },
-      "slew": {
-        "rise": {
-          "early": 100.0,
-          "late": 100.0
-        },
-        "fall": {
-          "early": 100.0,
-          "late": 100.0
-        }
-      },
-      "clocked": []
-    },
-    {
-      "pin": "cb1/A",
-      "latency": {
-        "rise": {
-          "early": 140.2686119278246,
-          "late": 140.2686119278246
-        },
-        "fall": {
-          "early": 155.4220790477928,
-          "late": 155.4220790477928
-        }
-      },
-      "slew": {
-        "rise": {
-          "early": 34.445854267608304,
-          "late": 34.445854267608304
-        },
-        "fall": {
-          "early": 28.664597269341808,
-          "late": 28.664597269341808
-        }
-      },
-      "clocked": []
-    }
-  ]
-}
-```
-
-The report of the tree with a histogram of the arrivals at its sinks in four bins: counts per bin for the early and the late arrival, rising and falling edge at the pin, all on the axis from `lo` to `hi`, with the worst sink of each kind and the skew per edge:
-
-```sh run
-target/debug/siliconcraft run out/ctree.toml --to tree --print-output --run-dir out/c-tree
-```
-
-```json out
-✓ load
-✓ netlist
-✓ constraints
-✓ floorplan
-note[PIN0036]: pins is not given: 9 I/O pins are spread evenly over the free slots in port order (pins = "even"); give pins = "none" to place them with the pin steps
-note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
-note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
-note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
-note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
-note[FLP0159]: utilisation 0.2857 with 0 blocks of 0.0 um2, standard cell utilisation 0.2857 of the core without them
-note[FLP0160]: raw routing capacity 3639.7 um (tracks in the core times the core length): li1 (v) 780.6 um, met1 (h) 1056.2 um, met2 (v) 780.6 um, met3 (h) 528.1 um, met4 (v) 399.8 um, met5 (h) 94.3 um
-✓ global  place.global   overflow 0.563 → 0.058   HPWL 0.18 → 0.17 mm   103 iterations · stopped: overflow at its target
-    iter   overflow   HPWL mm   density pen.
-       0      0.563      0.18        1.8e−12
-     100      0.122      0.17        2.0e−10
-     103      0.058      0.17        2.3e−10
-    3 of 104 rows; all of them are in the run record
-note[PLC0804]: place.timing.enabled times the placement with the steiner wire model; timing.wire is none and is not used here
-note[TIM0303]: 16 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
-warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717717174138 ps, so no net was weighted: either the design meets timing at this placement, or the timer has no wire resistance and capacitance (the `wire.*` knobs of the step) and sees shorter delays than the steps that judge the placement
-✓ legalize  place.lg.disp.max 1 161.30  place.hpwl.dbu 169 770
-✓ adopt  trees 1  sinks 4
-✓ nodes
-✓ node
-✓ arrivals
-✓ tree  levels 2  sinks 4
-1 repeated diagnostic not shown; it is in the run record
 {
   "trees": [
     {
       "tree": 0,
-      "target_skew_ps": null,
-      "root": "clk",
+      "target_skew_ps": 0.0,
+      "root": "clock_gate_0_reg/GCLK",
       "clocks": [
         "clk"
       ],
-      "parent_gate": null,
-      "builder": "adopted",
-      "levels": 2,
-      "sinks": 4,
-      "gates": 0,
-      "buffers": 3,
-      "inverters": 0,
-      "owned": 3,
-      "nets": 4,
-      "wire_dbu": 31588,
-      "max_path_dbu": 15953,
-      "min_path_dbu": 11953,
-      "steiner_wire_dbu": 22398,
-      "repeater_area_um2": 22.5216,
-      "latency": [
-        {
-          "clock": "clk",
-          "propagated": true,
-          "sinks": 4,
-          "rise": {
-            "min_latency": 252.78033777755667,
-            "min_pin": "f0/CLK",
-            "max_latency": 252.78033777755667,
-            "max_pin": "f0/CLK",
-            "skew": 0.0
-          },
-          "fall": {
-            "min_latency": 274.90029167907085,
-            "min_pin": "f0/CLK",
-            "max_latency": 274.90029167907085,
-            "max_pin": "f0/CLK",
-            "skew": 0.0
-          }
-        }
-      ],
-      "histogram": {
-        "sinks": 4,
-        "lo": 252.78033777755667,
-        "hi": 274.90029167907085,
-        "early_rise": [
-          4,
-          0,
-          0,
-          0
-        ],
-        "early_fall": [
-          0,
-          0,
-          0,
-          4
-        ],
-        "late_rise": [
-          4,
-          0,
-          0,
-          0
-        ],
-        "late_fall": [
-          0,
-          0,
-          0,
-          4
-        ],
-        "worst": {
-          "early_rise": {
-            "node": 4,
-            "pin": "f0/CLK",
-            "arrival": 252.78033777755667
-          },
-          "early_fall": {
-            "node": 4,
-            "pin": "f0/CLK",
-            "arrival": 274.90029167907085
-          },
-          "late_rise": {
-            "node": 4,
-            "pin": "f0/CLK",
-            "arrival": 252.78033777755667
-          },
-          "late_fall": {
-            "node": 4,
-            "pin": "f0/CLK",
-            "arrival": 274.90029167907085
-          },
-          "early_last_rise": {
-            "node": 4,
-            "pin": "f0/CLK",
-            "arrival": 252.78033777755667
-          },
-          "early_last_fall": {
-            "node": 4,
-            "pin": "f0/CLK",
-            "arrival": 274.90029167907085
-          },
-          "late_first_rise": {
-            "node": 4,
-            "pin": "f0/CLK",
-            "arrival": 252.78033777755667
-          },
-          "late_first_fall": {
-            "node": 4,
-            "pin": "f0/CLK",
-            "arrival": 274.90029167907085
-          }
-        },
-        "skew": {
-          "rise": 0.0,
-          "fall": 0.0,
-          "early": {
-            "rise": 0.0,
-            "fall": 0.0
-          },
-          "late": {
-            "rise": 0.0,
-            "fall": 0.0
-          }
-        }
-      }
-    }
-  ],
-  "buffer_levels": 2,
-  "insertion_delay_max_ps": 274.90029167907085
-}
-```
-
-With `subtree` the figures, the latency and the histogram are those of the part of the tree below one node, at the cost of that subtree:
-
-```sh run
-target/debug/siliconcraft run out/ctree.toml --to subtree --print-output --run-dir out/c-subtree
-```
-
-```json out
-✓ load
-✓ netlist
-✓ constraints
-✓ floorplan
-note[PIN0036]: pins is not given: 9 I/O pins are spread evenly over the free slots in port order (pins = "even"); give pins = "none" to place them with the pin steps
-note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
-note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
-note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
-note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
-note[FLP0159]: utilisation 0.2857 with 0 blocks of 0.0 um2, standard cell utilisation 0.2857 of the core without them
-note[FLP0160]: raw routing capacity 3639.7 um (tracks in the core times the core length): li1 (v) 780.6 um, met1 (h) 1056.2 um, met2 (v) 780.6 um, met3 (h) 528.1 um, met4 (v) 399.8 um, met5 (h) 94.3 um
-✓ global  place.global   overflow 0.563 → 0.058   HPWL 0.18 → 0.17 mm   103 iterations · stopped: overflow at its target
-    iter   overflow   HPWL mm   density pen.
-       0      0.563      0.18        1.8e−12
-     100      0.122      0.17        2.0e−10
-     103      0.058      0.17        2.3e−10
-    3 of 104 rows; all of them are in the run record
-note[PLC0804]: place.timing.enabled times the placement with the steiner wire model; timing.wire is none and is not used here
-note[TIM0303]: 16 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
-warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717717174138 ps, so no net was weighted: either the design meets timing at this placement, or the timer has no wire resistance and capacitance (the `wire.*` knobs of the step) and sees shorter delays than the steps that judge the placement
-✓ legalize  place.lg.disp.max 1 161.30  place.hpwl.dbu 169 770
-✓ adopt  trees 1  sinks 4
-✓ nodes
-✓ node
-✓ arrivals
-✓ tree  levels 2  sinks 4
-✓ subtree  levels 1  sinks 4
-1 repeated diagnostic not shown; it is in the run record
-{
-  "trees": [
-    {
-      "tree": 0,
-      "subtree": 1,
-      "runs": [
-        [
-          1,
-          2
-        ],
-        [
-          2,
-          4
-        ],
-        [
-          4,
-          8
-        ]
-      ],
-      "target_skew_ps": null,
-      "root": "cb0/A",
-      "clocks": [
-        "clk"
-      ],
-      "parent_gate": null,
-      "builder": "adopted",
+      "parent_gate": "clock_gate_0_reg/CLK",
+      "builder": "level_cluster 1",
       "levels": 1,
-      "sinks": 4,
+      "sinks": 8,
       "gates": 0,
-      "buffers": 3,
+      "buffers": 1,
       "inverters": 0,
-      "owned": 3,
-      "nets": 3,
-      "wire_dbu": 27520,
-      "max_path_dbu": 11885,
-      "min_path_dbu": 7885,
-      "steiner_wire_dbu": 18330,
-      "repeater_area_um2": 22.5216,
-      "latency": [
-        {
-          "clock": "clk",
-          "propagated": true,
-          "sinks": 4,
-          "rise": {
-            "min_latency": 252.78033777755667,
-            "min_pin": "f0/CLK",
-            "max_latency": 252.78033777755667,
-            "max_pin": "f0/CLK",
-            "skew": 0.0
-          },
-          "fall": {
-            "min_latency": 274.90029167907085,
-            "min_pin": "f0/CLK",
-            "max_latency": 274.90029167907085,
-            "max_pin": "f0/CLK",
-            "skew": 0.0
-          }
-        }
-      ],
-      "histogram": {
-        "sinks": 4,
-        "lo": 252.78033777755667,
-        "hi": 274.90029167907085,
-        "early_rise": [
-          4,
-          0,
-          0,
-          0
-        ],
-        "early_fall": [
-          0,
-          0,
-          0,
-          4
-        ],
-        "late_rise": [
-          4,
-          0,
-          0,
-          0
-        ],
-        "late_fall": [
-          0,
-          0,
-          0,
-          4
-        ],
-        "worst": {
-          "early_rise": {
-            "node": 4,
-            "pin": "f0/CLK",
-            "arrival": 252.78033777755667
-          },
-          "early_fall": {
-            "node": 4,
-            "pin": "f0/CLK",
-            "arrival": 274.90029167907085
-          },
-          "late_rise": {
-            "node": 4,
-            "pin": "f0/CLK",
-            "arrival": 252.78033777755667
-          },
-          "late_fall": {
-            "node": 4,
-            "pin": "f0/CLK",
-            "arrival": 274.90029167907085
-          },
-          "early_last_rise": {
-            "node": 4,
-            "pin": "f0/CLK",
-            "arrival": 252.78033777755667
-          },
-          "early_last_fall": {
-            "node": 4,
-            "pin": "f0/CLK",
-            "arrival": 274.90029167907085
-          },
-          "late_first_rise": {
-            "node": 4,
-            "pin": "f0/CLK",
-            "arrival": 252.78033777755667
-          },
-          "late_first_fall": {
-            "node": 4,
-            "pin": "f0/CLK",
-            "arrival": 274.90029167907085
-          }
-        },
-        "skew": {
-          "rise": 0.0,
-          "fall": 0.0,
-          "early": {
-            "rise": 0.0,
-            "fall": 0.0
-          },
-          "late": {
-            "rise": 0.0,
-            "fall": 0.0
-          }
-        }
-      }
+      "owned": 1,
+      "nets": 2,
+      "wire_dbu": 102470,
+      "max_path_dbu": 19095,
+      "min_path_dbu": 13035,
+      "latency": []
     }
   ],
   "buffer_levels": 1,
-  "insertion_delay_max_ps": 274.90029167907085
+  "insertion_delay_max_ps": null
 }
 ```
 
-The viewer does not ask for a tree node by node. With `cut` the report gives the nodes that fit a diagram: `budget` of them (200 without it), opened breadth-first from the root, with `expand` and `collapse` to open or close nodes by number. Each node has its arrival and slew at the pin (the early and the late value for the rising and the falling edge), its level, its place and the aggregates of the subtree below it (sinks, buffers, inverters, gates, the smallest and the largest sink arrival of each kind, and the box of its nodes). A node that is not opened is `collapsed`; a node whose children are all sinks is a `driver` and gives `ticks`, quantiles of the arrivals of its sinks and not the sinks themselves. The cut costs its visible nodes whatever the size of the tree, and the aggregates of the whole tree are made once for a served timer:
-
-```sh run
-target/debug/siliconcraft run out/ctree.toml --to cut --print-output --run-dir out/c-cut
-```
-
-```json out
-✓ load
-✓ netlist
-✓ constraints
-✓ floorplan
-note[PIN0036]: pins is not given: 9 I/O pins are spread evenly over the free slots in port order (pins = "even"); give pins = "none" to place them with the pin steps
-note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
-note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
-note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
-note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
-note[FLP0159]: utilisation 0.2857 with 0 blocks of 0.0 um2, standard cell utilisation 0.2857 of the core without them
-note[FLP0160]: raw routing capacity 3639.7 um (tracks in the core times the core length): li1 (v) 780.6 um, met1 (h) 1056.2 um, met2 (v) 780.6 um, met3 (h) 528.1 um, met4 (v) 399.8 um, met5 (h) 94.3 um
-✓ global  place.global   overflow 0.563 → 0.058   HPWL 0.18 → 0.17 mm   103 iterations · stopped: overflow at its target
-    iter   overflow   HPWL mm   density pen.
-       0      0.563      0.18        1.8e−12
-     100      0.122      0.17        2.0e−10
-     103      0.058      0.17        2.3e−10
-    3 of 104 rows; all of them are in the run record
-note[PLC0804]: place.timing.enabled times the placement with the steiner wire model; timing.wire is none and is not used here
-note[TIM0303]: 16 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
-warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 1210.6717717174138 ps, so no net was weighted: either the design meets timing at this placement, or the timer has no wire resistance and capacitance (the `wire.*` knobs of the step) and sees shorter delays than the steps that judge the placement
-✓ legalize  place.lg.disp.max 1 161.30  place.hpwl.dbu 169 770
-✓ adopt  trees 1  sinks 4
-✓ nodes
-✓ node
-✓ arrivals
-✓ tree  levels 2  sinks 4
-✓ subtree  levels 1  sinks 4
-✓ cut
-2 repeated diagnostics not shown; all are in the run record
-{
-  "trees": [],
-  "buffer_levels": 0,
-  "insertion_delay_max_ps": null,
-  "cut": {
-    "total": 8,
-    "trees": [
-      {
-        "tree": 0,
-        "offset": 0
-      }
-    ],
-    "nodes": [
-      {
-        "node": 0,
-        "tree": 0,
-        "local": 0,
-        "parent": null,
-        "role": "root",
-        "level": 0,
-        "at": [
-          5750,
-          242
-        ],
-        "pin": "clk",
-        "out_pin": null,
-        "out_arrival": null,
-        "cell": null,
-        "instance": null,
-        "state": "open",
-        "children": 1,
-        "arrival": {
-          "early_rise": 0.0,
-          "early_fall": 0.0,
-          "late_rise": 0.0,
-          "late_fall": 0.0
-        },
-        "slew": {
-          "early_rise": 100.0,
-          "early_fall": 100.0,
-          "late_rise": 100.0,
-          "late_fall": 100.0
-        },
-        "agg": {
-          "sinks": 4,
-          "buffers": 3,
-          "inverters": 0,
-          "gates": 0,
-          "min": {
-            "early_rise": 252.78033447265625,
-            "early_fall": 274.9002990722656,
-            "late_rise": 252.78033447265625,
-            "late_fall": 274.9002990722656
-          },
-          "max": {
-            "early_rise": 252.78033447265625,
-            "early_fall": 274.9002990722656,
-            "late_rise": 252.78033447265625,
-            "late_fall": 274.9002990722656
-          },
-          "bbox": [
-            5200,
-            242,
-            9465,
-            12300
-          ]
-        },
-        "ticks": null
-      },
-      {
-        "node": 1,
-        "tree": 0,
-        "local": 1,
-        "parent": 0,
-        "role": "buffer",
-        "level": 1,
-        "at": [
-          5200,
-          3760
-        ],
-        "pin": "cb0/A",
-        "out_pin": null,
-        "out_arrival": null,
-        "cell": "sky130_fd_sc_hd__clkbuf_4",
-        "instance": "cb0",
-        "state": "collapsed",
-        "children": 2,
-        "arrival": {
-          "early_rise": 0.0,
-          "early_fall": 0.0,
-          "late_rise": 0.0,
-          "late_fall": 0.0
-        },
-        "slew": {
-          "early_rise": 100.0,
-          "early_fall": 100.0,
-          "late_rise": 100.0,
-          "late_fall": 100.0
-        },
-        "agg": {
-          "sinks": 4,
-          "buffers": 3,
-          "inverters": 0,
-          "gates": 0,
-          "min": {
-            "early_rise": 252.78033447265625,
-            "early_fall": 274.9002990722656,
-            "late_rise": 252.78033447265625,
-            "late_fall": 274.9002990722656
-          },
-          "max": {
-            "early_rise": 252.78033447265625,
-            "early_fall": 274.9002990722656,
-            "late_rise": 252.78033447265625,
-            "late_fall": 274.9002990722656
-          },
-          "bbox": [
-            5200,
-            3760,
-            9465,
-            12300
-          ]
-        },
-        "ticks": null
-      }
-    ],
-    "over_budget": false
-  }
-}
-```
+`-figures_only` gives the structure of the tree without timing it. Without it, the report also times the tree and gives the latency and skew of each clock. With `-histogram_bins` it adds a histogram of the arrivals at the sinks. Give the knob `timing.clocks propagated` with `-knobs` so the timer takes the clock through the tree. `-subtree` limits the report to the part below one node, and `-cut` gives the nodes that fit a diagram, as the Clock Tree panel of the workstation shows them. The arrivals at single pins come from `timing.clock_latency`.
+</GuideSection>
 
 ## Rule check markers
 
-The violations of the rule check (`route.check`) are objects too: a marker is the reference `marker:<scope>/<n>`, the `n`-th violation of the check of a scope (`routed`, `wiring` or `all`), and `design.find` lists the markers of one check with `kind` `marker` and `under` set to `drc:<scope>`, in the order of the check (by layer, then rectangle, rule kind and owners). The filters `rule` (a short name of a rule kind, as `route.check` gives it, or a list), `layer`, `owner` (a `net:` or `inst:` reference) and `within` (a box in DBU: a marker is in when the centre of its rectangle is) apply to markers only; `count` counts them, and with `after` the markers after one. `design.object` of a marker gives its rectangle, the rule kind, the layer, what was measured with the value the rule requires (in DBU, DBU squared for an area) and the owners with their references. A session checks the design for each call; a served view checks it once, as the job `drc:<scope>` of the view. This flow reads a placement in which two inverters overlap and checks every shape of it (`scope` `all`, the pins and obstructions of the cells too):
+<GuideSection id="rule-check-markers" written>
+The violations of the rule check of `route.check` are objects as well: a marker is the reference `marker:<scope>/<n>`, the `n`-th violation of the check of a scope (`routed`, `wiring` or `all`). The routed counter has none, so this example reads a placement in which two inverters overlap:
 
-```def write title="out/overlap.def"
+```text write title="out/query/overlap.def"
 VERSION 5.8 ;
 DIVIDERCHAR "/" ;
 BUSBITCHARS "[]" ;
@@ -1898,53 +706,19 @@ END COMPONENTS
 END DESIGN
 ```
 
-```toml write title="out/drc.toml"
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/hd.sclib"] }
+The check with `-scope all` checks every shape, the pins and obstructions of the cells too:
 
-[[step]]
-path = "place"
-command = "io.read_placed_def"
-params = { def = "out/overlap.def" }
-
-[[step]]
-path = "check"
-command = "route.check"
-params = { require = "report", scope = "all" }
-
-[[step]]
-path = "markers"
-command = "design.find"
-params = { kind = "marker", under = "drc:all", limit = 2, fields = ["rule", "title", "layer", "rect", "owners", "measure", "required", "value"] }
-
-[[step]]
-path = "shorts"
-command = "design.find"
-params = { kind = "marker", under = "drc:all", rule = "short", layer = "li1", count = true }
-
-[[step]]
-path = "marker"
-command = "design.object"
-params = { ref = "marker:all/0" }
+```tcl write title="out/query/check.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+io.read_placed_def -def out/query/overlap.def
+route.check -require report -scope all
 ```
 
-The counts of the check, by rule kind and by layer:
-
 ```sh run
-target/debug/siliconcraft run out/drc.toml --to check --print-output --run-dir out/d-check
+siliconcraft run out/query/check.tcl --run-dir out/query-check --print-output 2>out/query-check.log
 ```
 
 ```json out
-✓ load
-✓ place
-✓ check
-note[DRC0101]: layer `li1`: the rule `antenna` is not checked
-note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
-note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[DRC0090]: 8 rule violations: 5 short, 3 metal_spacing
-note: 12 more DRC0101 in the run record
 {
   "shapes": 20,
   "polygons": 8,
@@ -1980,155 +754,20 @@ note: 12 more DRC0101 in the run record
 }
 ```
 
-The first two markers with the columns of a list, and the markers of one rule kind:
+The overlap gives 8 violations on `li1`: 5 shorts and 3 spacing violations. `design.find -kind marker -under drc:all` lists the markers in the order of the check, and `-rule`, `-layer`, `-owner` and `-within` filter them. `design.object` of a marker gives its rectangle, the rule, what was measured with the value the rule requires, and the owners:
 
-```sh run
-target/debug/siliconcraft run out/drc.toml --to markers --print-output --run-dir out/d-markers
-```
-
-```json out
-✓ load
-✓ place
-✓ check
-note[DRC0101]: layer `li1`: the rule `antenna` is not checked
-note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
-note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[DRC0090]: 8 rule violations: 5 short, 3 metal_spacing
-note: 12 more DRC0101 in the run record
-✓ markers
-{
-  "items": [
-    {
-      "kind": "marker",
-      "id": 0,
-      "name": "all/0",
-      "ref": "marker:all/0",
-      "module": null,
-      "fields": [
-        {
-          "name": "rule",
-          "value": "metal_spacing"
-        },
-        {
-          "name": "title",
-          "value": "MetalSpacing"
-        },
-        {
-          "name": "layer",
-          "value": "li1"
-        },
-        {
-          "name": "rect",
-          "value": "1570 1075 1700 1315"
-        },
-        {
-          "name": "measure",
-          "value": "spacing"
-        },
-        {
-          "name": "required",
-          "value": "170"
-        },
-        {
-          "name": "value",
-          "value": "130"
-        }
-      ],
-      "owners": [
-        {
-          "kind": "instance",
-          "ref": "inst:u0",
-          "name": "u0"
-        },
-        {
-          "kind": "instance",
-          "ref": "inst:u1",
-          "name": "u1"
-        }
-      ]
-    },
-    {
-      "kind": "marker",
-      "id": 1,
-      "name": "all/1",
-      "ref": "marker:all/1",
-      "module": null,
-      "fields": [
-        {
-          "name": "rule",
-          "value": "short"
-        },
-        {
-          "name": "title",
-          "value": "Short"
-        },
-        {
-          "name": "layer",
-          "value": "li1"
-        },
-        {
-          "name": "rect",
-          "value": "1700 255 1930 885"
-        }
-      ],
-      "owners": [
-        {
-          "kind": "supply",
-          "ref": null,
-          "name": "(unconnected ground pins)"
-        },
-        {
-          "kind": "instance",
-          "ref": "inst:u0",
-          "name": "u0"
-        }
-      ]
-    }
-  ],
-  "next": "marker:all/1"
-}
+```tcl write title="out/query/marker.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+io.read_placed_def -def out/query/overlap.def
+route.check -require report -scope all
+design.object -ref marker:all/0
 ```
 
 ```sh run
-target/debug/siliconcraft run out/drc.toml --to shorts --print-output --run-dir out/d-shorts
+siliconcraft run out/query/marker.tcl --run-dir out/query-marker --print-output 2>out/query-marker.log
 ```
 
 ```json out
-✓ load
-✓ place
-✓ check
-note[DRC0101]: layer `li1`: the rule `antenna` is not checked
-note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
-note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[DRC0090]: 8 rule violations: 5 short, 3 metal_spacing
-note: 12 more DRC0101 in the run record
-✓ markers
-✓ shorts
-{
-  "items": [],
-  "next": null,
-  "count": 5
-}
-```
-
-One marker with its owners:
-
-```sh run
-target/debug/siliconcraft run out/drc.toml --to marker --print-output --run-dir out/d-marker
-```
-
-```json out
-✓ load
-✓ place
-✓ check
-note[DRC0101]: layer `li1`: the rule `antenna` is not checked
-note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
-note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[DRC0090]: 8 rule violations: 5 short, 3 metal_spacing
-note: 12 more DRC0101 in the run record
-✓ markers
-✓ shorts
-✓ marker
 {
   "kind": "marker",
   "id": 0,
@@ -2190,12 +829,13 @@ note: 12 more DRC0101 in the run record
 }
 ```
 
-## Errors
-
-A parameter outside what a command accepts (a page above 1000, a cursor past the end, an empty pattern, a part that does not apply to the kind) is `APP1415`. An object that does not exist is `APP1416`. A walk above the work budget is `APP1417`, and a name that two objects have is `APP1418`. On the route they are the statuses 400, 404 and 400 with the code in the message; `siliconcraft explain APP1415` says more.
+The `li1` shapes of `u0` and `u1` are 130 DBU apart where the rule requires 170. In a script, the markers come from the last `route.check` of the design; the workstation runs the check once per served design.
+</GuideSection>
 
 ## Queries over the view protocol
 
-<GuideSection id="queries-over-the-view-protocol">
-How the same two commands reach a viewer over a served design.
+<GuideSection id="queries-over-the-view-protocol" written>
+`siliconcraft serve` (see [Serving a design](/guide/working/gui/#serving-a-design)) answers the same commands for the workstation and other clients. A client sends the parameters as a JSON object to the route `/v1/<content id>/cmd/design.find` (or `design.object`, `cts.report`, `route.check`) of the socket. It gets the same JSON as `--print-output` prints, with the content id added. The parameters of the first example above are the body `{"kind": "instance", "name": "count*", "limit": 3}`.
+
+A served design does not change, so a cursor and an answer stay valid for its content id. The server bounds every request: a page holds at most 1000 items, and a walk that needs more than the work budget is refused with its code instead of being slow. On the route, a request the client can change is status 400 and an object that does not exist is 404, each with the diagnostic code in the answer; the [codes reference](/reference/codes/) explains each code. The routes are on the [view server](/design/tools-and-ui/view-server/) page, and why the queries work as they do on the [design queries](/design/tools-and-ui/design-queries/) page.
 </GuideSection>

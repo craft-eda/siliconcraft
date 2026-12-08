@@ -350,7 +350,7 @@ function outline(text: string): { level: number; title: string; id: string; sect
 }
 
 /** Pages that had text before the outline, with more headings than an outline page. */
-const WRITTEN = ["getting-started", "install", "concepts", "working/querying-the-design"];
+const WRITTEN = ["getting-started", "install", "concepts"];
 
 function guideFiles(): { path: string; file: string; chapter: string }[] {
   const out: { path: string; file: string; chapter: string }[] = [];
@@ -371,7 +371,7 @@ test("every guide page is an outline: 3 to 8 topics, each heading followed by it
     if (!text.includes('import GuideSection from "')) bad.push(`${path}: no GuideSection import`);
     const heads = outline(text);
     const h2 = heads.filter((h) => h.level === 2).length;
-    if (h2 < 3 || (h2 > 8 && path !== "working/querying-the-design")) bad.push(`${path}: ${h2} H2 headings`);
+    if (h2 < 3 || h2 > 8) bad.push(`${path}: ${h2} H2 headings`);
     for (const h of heads) {
       // The text pages keep their own prose under the headings they had.
       if (h.section === null && !WRITTEN.includes(path)) bad.push(`${path}: "${h.title}" has no GuideSection`);

@@ -1,66 +1,154 @@
 ---
 title: Workstation
-description: "The graphical workstation: layout view, inspectors and the service behind it."
+description: "Serve a checkpoint to the graphical workstation: the tile pyramid, the command service, a live session and what the panels ask."
+requires: commands-and-flows
 sidebar:
   order: 7
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-The workstation shows a design served by `siliconcraft serve`. It only shows what the commands compute.
+The workstation shows a design that `siliconcraft serve` serves. It holds no design of its own: everything it draws comes from the tiles of the server, and every number from a command that the server runs. So what a panel shows is what the same command prints in a flow script.
 
 ## The workstation
 
-<GuideSection id="the-workstation">
-The layout view, path inspector and histograms.
+<GuideSection id="the-workstation" written>
+The workstation is a window with a layout canvas and docking panels over a served design:
+
+- the canvas draws the cells, pins, wires and vias by layer, and on request a map of the routing congestion (use, overflow or demand per tile and layer) from the stored global route;
+- **Layers** switches the technology layers and the kinds of shapes;
+- **Hierarchy** shows the modules and instances and colours them on the canvas;
+- **Timing** shows the worst paths and the slack histogram;
+- **Clock Tree** shows the clock trees with their skew and a timing diagram;
+- **DRC** shows the violations of the rule check as markers.
+
+*Open* in the File menu takes a checkpoint and starts `siliconcraft serve` on it, or connects to a server that runs already. The sections below show what each panel asks the server, and the command that gives the same answer in a script. The design of the window is on the [native workstation](/design/tools-and-ui/native-workstation/) page.
 </GuideSection>
 
 ## Serving a design
 
-<GuideSection id="serving-a-design">
-How a design reaches the viewer.
+<GuideSection id="serving-a-design" written>
+`siliconcraft serve` loads one checkpoint and serves it to the workstation and to other clients until you stop it with Ctrl-C:
+
+```sh
+mkdir -p out/serve
+siliconcraft serve out/counter-run/checkpoints/counter.sckpt --run out/serve
+```
+
+These commands are not run when the docs are built, since the server runs until it is stopped.
+
+`--run` names a folder that you own and that others cannot write to. The server writes its socket `session.sock` and the record `session.json` there and prints one line of JSON with the socket, the content id of the design and the tile pyramid it built or reused. A client connects to that socket. The path of the socket must be shorter than the limit of the system for socket names (about 100 characters), so give a short folder.
+
+The choices:
+
+- `--set name=value` sets knobs for the commands of the view, for example `--set timing.clocks=propagated` for the timing of a design with clock trees. Without it the timer of the view uses Steiner wires when every cell is placed.
+- `--threads N` limits the threads of the pyramid build.
+- `--hermetic` refuses a checkpoint written by another release.
+
+`siliconcraft help serve` lists the options. How the server works is on the [view server](/design/tools-and-ui/view-server/) page.
 </GuideSection>
 
 ### Tile pyramid
 
-<GuideSection id="tile-pyramid">
-A design is drawn once into tiles that the viewer loads on demand.
+<GuideSection id="tile-pyramid" written>
+The workstation draws a design from tiles: the die is cut into squares at several zoom levels, and the window loads only the tiles it shows. `siliconcraft serve` builds them on start into the folder of `--run` and reuses them for the same checkpoint. `siliconcraft tiles build` builds them on their own, as one archive file, for example to check what a checkpoint holds before you serve it:
+
+```sh run
+siliconcraft tiles build out/counter-run/checkpoints/counter.sckpt -o out/counter.sctiles >out/tiles-build.json
+siliconcraft tiles stats out/counter.sctiles
+```
+
+```text out
+level layer             vector   raster  raster+overlay
+    0 rows                    1        0               0
+    0 instances               1        0               0
+    0 io_pins met2            1        0               0
+    0 io_pins met3            1        0               0
+    0 pins li1                1        0               0
+    0 pins met1               1        0               0
+    0 obstructions li1        1        0               0
+    0 obstructions mcon       1        0               0
+    0 obstructions met1       1        0               0
+    0 wires met1              1        0               0
+    0 wires met2              1        0               0
+    0 wires met3              1        0               0
+    0 wires met4              1        0               0
+    0 vias mcon               1        0               0
+    0 vias via                1        0               0
+    0 vias via2               1        0               0
+    0 vias via3               1        0               0
+    0 via_below mcon          1        0               0
+    0 via_below via           1        0               0
+    0 via_below via2          1        0               0
+    0 via_below via3          1        0               0
+    0 via_above mcon          1        0               0
+    0 via_above via           1        0               0
+    0 via_above via2          1        0               0
+    0 via_above via3          1        0               0
+    0 special_wires met1       1        0               0
+    0 special_wires met4       1        0               0
+    0 special_wires met5       1        0               0
+    0 special_vias via        1        0               0
+    0 special_vias via2       1        0               0
+    0 special_vias via3       1        0               0
+    0 special_vias via4       1        0               0
+    0 special_via_below via       1        0               0
+    0 special_via_below via2       1        0               0
+    0 special_via_below via3       1        0               0
+    0 special_via_below via4       1        0               0
+    0 special_via_above via       1        0               0
+    0 special_via_above via2       1        0               0
+    0 special_via_above via3       1        0               0
+    0 special_via_above via4       1        0               0
+```
+
+The counter is small, so it fits in the tiles of one level (`level` 0). Each line is a group of shapes on one layer; `vector` counts the tiles that hold the exact shapes of the group. A large design has more levels, and the coarse levels show some groups as `raster` tiles, pictures of the shapes, so a view of the whole die stays fast. The report of `tiles build` (here in `out/tiles-build.json`) gives the counts of shapes per kind and the time of the build. The format is on the [view tiles](/design/tools-and-ui/view-tiles/) page.
 </GuideSection>
 
 ### Technology layers
 
-<GuideSection id="technology-layers">
-Pins, obstructions, wires and vias in the tiles.
+<GuideSection id="technology-layers" written>
+The tiles keep each kind of shape on its technology layer, as the lines of `tiles stats` above show. The pins and the obstructions of the cells on `li1`, `mcon` and `met1`, the routed wires are on `met1` to `met4` and the vias on their cut layers. The power grid is special wires and vias on `met1`, `met4` and `met5`. In the Layers panel each layer and each kind switches on its own, and the window loads only the groups that are on. So you can look at the power grid alone, or at the wires of one metal layer.
 </GuideSection>
 
 ### Command service
 
-<GuideSection id="command-service">
-Tiles, inspection and live commands over HTTP.
+<GuideSection id="command-service" written>
+Besides the tiles, the server runs commands on the served design for the panels. A client sends the parameters of a command as JSON to the route `/v1/<content id>/cmd/<command>` of the socket and gets the output of the command, the same JSON that `--print-output` prints. The commands it serves are the ones that read the design and change nothing: `design.find`, `design.object`, `timing.summary`, `timing.paths`, `timing.slack`, `timing.clock_latency`, `timing.clock_skew`, `cts.report` and `route.check`. A pick on the canvas is a `design.object` call, and the search box a fuzzy `design.find`; [Querying the design](/guide/working/querying-the-design/) shows both in scripts.
+
+The timer and the rule check are built once per served design, on the first request that needs them, and the panels show their progress while they run. The routes, the answers and their status codes are on the [view server](/design/tools-and-ui/view-server/) page.
 </GuideSection>
 
 ## Live view of a running flow
 
-<GuideSection id="live-view-of-a-running-flow">
-Exporting a design to a viewer while a flow runs.
+<GuideSection id="live-view-of-a-running-flow" written>
+With `--live`, the server also runs commands that change the design, one at a time, and publishes new tiles after each, so the window follows the design as it changes:
+
+```sh
+siliconcraft serve out/counter-run/checkpoints/counter.sckpt --run out/serve --live --work out/serve-work
+```
+
+This command is not run when the docs are built.
+
+`--work` names a new folder for the run directory of the session, with a checkpoint of each accepted command. The session can undo and redo whole commands; `--history-commands N` sets how many it keeps, 200 by default. A command that fails leaves the design as it was. The design of a live session is on the [persistent sessions](/design/tools-and-ui/persistent-sessions/) page.
 </GuideSection>
 
 ## Timing paths and histograms
 
-<GuideSection id="timing-paths-and-histograms">
-Paths of a served checkpoint in the viewer.
+<GuideSection id="timing-paths-and-histograms" written>
+The Timing panel asks `timing.summary` for the slack histogram of each clock and `timing.paths` for the worst paths, and draws the selected path on the canvas. The timer of a served design uses the wires of the placement as Steiner trees, not the routed wires. It takes the clocks as the constraints set them, unless `serve --set timing.clocks=propagated` asks for the clock trees. The same report in a script is [Resuming a run](/guide/working/checkpoints-and-undo/#resuming-a-run). The options of both commands are on their reference pages, [`timing.summary`](/reference/commands/timing-summary/) and [`timing.paths`](/reference/commands/timing-paths/).
 </GuideSection>
 
 ## Clock tree debugger
 
-<GuideSection id="clock-tree-debugger">
-A timing diagram, a cut of a tree and the tree on the canvas.
+<GuideSection id="clock-tree-debugger" written>
+The Clock Tree panel shows each clock tree with its early and late skew and a timing diagram of the arrivals at its nodes. It also shows the histogram of the arrivals at the sinks and draws the tree on the canvas. It asks `cts.report` for the figures, the histogram and the part of the tree that fits the diagram. It asks `design.object` for a node with its path from the root. [Clock trees](/guide/working/querying-the-design/#clock-trees) shows the same questions in a script. The design of the panel is on the [clock tree debugger](/design/tools-and-ui/clock-tree-debugger/) page.
 </GuideSection>
 
 ## Rule check markers
 
-<GuideSection id="rule-check-markers">
-Running the rule check and showing its markers.
+<GuideSection id="rule-check-markers" written>
+The DRC panel runs the rule check of `route.check` on the served design, once, and shows the violations as markers on the canvas and in a list by rule and layer. Picking a marker shows its rule, layer, the measured and required value and the shapes that own it. [Rule check markers](/guide/working/querying-the-design/#rule-check-markers) shows the same check and queries in a script. The design is on the [DRC markers](/design/tools-and-ui/drc-markers/) page.
 </GuideSection>
 
 ## Headless rendering
@@ -68,6 +156,3 @@ Running the rule check and showing its markers.
 <GuideSection id="headless-rendering">
 Rendering views without a window, for golden images.
 </GuideSection>
-
-Write a picture of a served design with `sc-ui --snapshot out.png` and the way you open it in the window (`--local CHECKPOINT`, `--socket PATH` or `--remote HOST RUN_DIR`). `--overlay` picks what goes over the placement: `none`, `route` (the congestion map: `--route-mode use|overflow|demand`, where the use is cool below full use and warm above it and the other two are one hue, `--route-layers met2,met3` for the layers that are summed, all of them without it), `drc` (the rule check runs first) or `hier` (the hierarchy colours the server holds). `--size 1600x1200` sets the size. The look is the built-in default of the window (Medium Dark, the generated layer colours, the layers of a fresh design), so a picture depends only on its arguments. `--theme dark|medium-dark|medium-light|light`, `--scheme generated|classic` and `--preset NAME` (a built-in preset of the Layers tab or a saved one) change it; `--window-settings [FILE]` takes the theme and the saved presets from the settings of the window (the file the window writes, or `FILE`), and the other flags override it. Settings that cannot be read give the defaults and a note, as in the window. The canvas has a dark and a light look, so the two dark themes give one picture and so do the two light ones. The picture is the die fitted into it; the legends, cards and labels that the window draws over the tiles are not in it. A route made by `route.global` shows use and overflow; one read from guides shows the demand only and the command says so.
-
