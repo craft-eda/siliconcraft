@@ -85,7 +85,7 @@ pub(crate) fn voltage_scale(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<
     clippy::option_option,
     reason = "an absent unit is not an error until a pin needs it, a bad unit is"
 )]
-fn current_scale(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<Option<Scale>> {
+pub(crate) fn current_scale(lib: &Library, file: &str, ctx: &mut Ctx) -> Option<Option<Scale>> {
     let Some(u) = &lib.current_unit else {
         return Some(None);
     };

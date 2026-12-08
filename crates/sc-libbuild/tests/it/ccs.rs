@@ -1,0 +1,279 @@
+//! The CCS source of the driver waveform: output current vectors integrated to the time at
+//! fixed fractions of the swing, and the reason an arc has none.
+#![allow(
+    clippy::unwrap_used,
+    clippy::float_cmp,
+    reason = "test code; the values compared are exact by construction"
+)]
+
+use sc_db::library::{DriverWaves, Library, Nldm, WaveAbsent, WaveSource};
+use sc_libbuild::{FitKnobs, LibInputs, SourceFile, build_with};
+
+const TECH: &str = "VERSION 5.8 ;\nBUSBITCHARS \"[]\" ;\nDIVIDERCHAR \"/\" ;\nUNITS\n DATABASE MICRONS 1000 ;\nEND UNITS\nMANUFACTURINGGRID 0.005 ;\nLAYER m1\n TYPE ROUTING ;\n DIRECTION HORIZONTAL ;\n PITCH 0.2 ;\n WIDTH 0.1 ;\nEND m1\nSITE unit\n CLASS CORE ;\n SIZE 0.2 BY 1 ;\nEND unit\nEND LIBRARY\n";
+
+const HEADER: &str = "time_unit : \"1ps\"; capacitive_load_unit (1,ff); voltage_unit : \"1V\"; current_unit : \"1mA\"; nom_voltage : 1.0; slew_lower_threshold_pct_rise : 10; slew_upper_threshold_pct_rise : 90; slew_lower_threshold_pct_fall : 10; slew_upper_threshold_pct_fall : 90; input_threshold_pct_rise : 50; input_threshold_pct_fall : 50; output_threshold_pct_rise : 50; output_threshold_pct_fall : 50;";
+
+fn lef_macro(name: &str) -> String {
+    format!(
+        "MACRO {name}\n CLASS CORE ;\n SIZE 1 BY 1 ;\n SITE unit ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n END A\n PIN Y\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n END Y\nEND {name}\n"
+    )
+}
+
+/// One vector of a constant current `i` mA (negative for a falling output) into the load `c`
+/// fF, sampled 8 times from `t0` ps until the charge made is `end` times the swing of 1 V.
+fn vector(r: f64, slew: f64, c: f64, i: f64, t0: f64, end: f64) -> String {
+    let total = end * c / i.abs();
+    let steps = 8;
+    let dt = total / f64::from(steps);
+    let times: Vec<String> = (0..=steps)
+        .map(|k| format!("{}", t0 + f64::from(k) * dt))
+        .collect();
+    let values: Vec<String> = (0..=steps).map(|_| format!("{i}")).collect();
+    format!(
+        "vector (ct) {{ reference_time : {r}; index_1 (\"{slew}\"); index_2 (\"{c}\"); index_3 (\"{}\"); values (\"{}\"); }}",
+        times.join(", "),
+        values.join(", ")
+    )
+}
+
+fn cell(name: &str, ccs: &str) -> String {
+    let tab = "values (\"5, 6\", \"7, 8\")";
+    format!(
+        "cell ({name}) {{ pin (A) {{ direction : input; capacitance : 2; }} \
+         pin (Y) {{ direction : output; function : \"!A\"; timing () {{ related_pin : \"A\"; timing_sense : negative_unate; \
+         cell_rise (t) {{ {tab}; }} rise_transition (t) {{ {tab}; }} {ccs} }} }} }}\n"
+    )
+}
+
+/// A library with two equal cells `inv` and `inv2`, one arc `A -> Y` each, a 2 x 2 delay table
+/// and `ccs` as the extra groups of the timing group.
+fn lib_with(ccs: &str) -> String {
+    format!(
+        "library (t) {{ delay_model : table_lookup; {HEADER}\n\
+         lu_table_template (t) {{ variable_1 : input_net_transition; variable_2 : total_output_net_capacitance; index_1 (\"10, 20\"); index_2 (\"1, 2\"); }}\n\
+         output_current_template (ct) {{ variable_1 : input_net_transition; variable_2 : total_output_net_capacitance; variable_3 : time; }}\n\
+         {}{} }}\n",
+        cell("inv", ccs),
+        cell("inv2", ccs),
+    )
+}
+
+/// A library whose rising edge has the current group `rise` (`None`: no CCS at all).
+fn lib(rise: Option<&str>) -> String {
+    lib_with(&rise.map_or(String::new(), |g| {
+        format!("output_current_rise () {{ {g} }}")
+    }))
+}
+
+/// The four vectors of a good rising group; `end` is the charge made at the last sample.
+fn good_group(end: f64) -> String {
+    let mut g = String::new();
+    for (s, r) in [(10.0, 5.0), (20.0, 7.0)] {
+        for c in [1.0, 2.0] {
+            g.push_str(&vector(r, s, c, 0.5, 30.0, end));
+        }
+    }
+    g
+}
+
+fn inputs(text: String) -> LibInputs {
+    LibInputs {
+        liberty: SourceFile {
+            path: "t.lib".into(),
+            bytes: text.into_bytes(),
+        },
+        tech_lef: SourceFile {
+            path: "t.tlef".into(),
+            bytes: TECH.as_bytes().to_vec(),
+        },
+        cell_lefs: vec![SourceFile {
+            path: "c.lef".into(),
+            bytes: format!("{}{}", lef_macro("inv"), lef_macro("inv2")).into_bytes(),
+        }],
+    }
+}
+
+fn build(text: String) -> sc_libbuild::Built {
+    build_with(&inputs(text), &FitKnobs::default(), "test").unwrap_or_else(|d| panic!("{d:#?}"))
+}
+
+fn tables(l: &Library) -> &Nldm {
+    &l.masters[0].arcs[0].tables
+}
+
+fn why(l: &Library) -> Option<WaveAbsent> {
+    tables(l).rise_wave_why
+}
+
+#[test]
+fn a_constant_current_gives_a_linear_time_at_each_level() {
+    let b = build(lib(Some(&good_group(1.2))));
+    let t = tables(&b.library);
+    let w: &DriverWaves = t.rise_wave.as_ref().expect("a CCS wave");
+    assert_eq!(t.rise_wave_why, None);
+    assert_eq!(w.source, WaveSource::Ccs);
+    assert_eq!(w.slew, [10.0, 20.0]);
+    assert_eq!(w.load, [1.0, 2.0]);
+    assert_eq!(w.reference, [5.0, 7.0]);
+    assert_eq!(w.swing, 1.0);
+    // 10 %, 50 % and 90 % are the thresholds, and 5 % to 95 % in steps of 10 %.
+    let want = [
+        0.05, 0.1, 0.15, 0.25, 0.35, 0.45, 0.5, 0.55, 0.65, 0.75, 0.85, 0.9, 0.95,
+    ];
+    assert_eq!(w.levels.len(), want.len());
+    for (a, b) in w.levels.iter().zip(want) {
+        assert!((a - b).abs() < 1e-12, "{:?}", w.levels);
+    }
+    let n = w.levels.len();
+    for si in 0..2 {
+        for (ci, c) in [1.0, 2.0].into_iter().enumerate() {
+            for (k, level) in w.levels.iter().enumerate() {
+                let at = (si * 2 + ci) * n + k;
+                // t = t0 + level * C * V / I, and the current is the constant 0.5 mA.
+                let expect = 30.0 + level * c / 0.5;
+                assert!(
+                    (w.time[at] - expect).abs() < 1e-9,
+                    "{} {expect}",
+                    w.time[at]
+                );
+                assert_eq!(w.current[at], 0.5);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_vector_that_stops_at_90_percent_has_no_wave_and_the_rail_reason() {
+    // One load of one slew stops at 90 % of the swing: the whole arc and edge has no CCS wave.
+    let mut g = String::new();
+    for (s, r) in [(10.0, 5.0), (20.0, 7.0)] {
+        for c in [1.0, 2.0] {
+            let end = if s == 20.0 && c == 2.0 { 0.9 } else { 1.2 };
+            g.push_str(&vector(r, s, c, 0.5, 30.0, end));
+        }
+    }
+    let b = build(lib(Some(&g)));
+    assert!(tables(&b.library).rise_wave.is_none());
+    assert_eq!(why(&b.library), Some(WaveAbsent::CcsRail));
+}
+
+#[test]
+fn a_vector_that_just_reaches_the_rail_is_kept() {
+    let b = build(lib(Some(&good_group(0.95))));
+    assert!(tables(&b.library).rise_wave.is_some());
+    assert_eq!(why(&b.library), None);
+}
+
+#[test]
+fn reference_times_that_differ_across_loads_are_ccs_reference() {
+    let mut g = String::new();
+    for (s, r) in [(10.0, 5.0), (20.0, 7.0)] {
+        for (c, dr) in [(1.0, 0.0), (2.0, 0.5)] {
+            g.push_str(&vector(r + dr, s, c, 0.5, 30.0, 1.2));
+        }
+    }
+    let b = build(lib(Some(&g)));
+    assert!(tables(&b.library).rise_wave.is_none());
+    assert_eq!(why(&b.library), Some(WaveAbsent::CcsReference));
+}
+
+#[test]
+fn a_negative_reference_time_is_ccs_reference() {
+    let mut g = String::new();
+    for (s, r) in [(10.0, -1.0), (20.0, 7.0)] {
+        for c in [1.0, 2.0] {
+            g.push_str(&vector(r, s, c, 0.5, 30.0, 1.2));
+        }
+    }
+    let b = build(lib(Some(&g)));
+    assert_eq!(why(&b.library), Some(WaveAbsent::CcsReference));
+}
+
+#[test]
+fn vectors_on_other_axes_than_the_delay_table_are_ccs_axes() {
+    let mut g = String::new();
+    for (s, r) in [(10.0, 5.0), (20.0, 7.0)] {
+        // The loads 1 and 3 fF, but the delay table has 1 and 2 fF.
+        for c in [1.0, 3.0] {
+            g.push_str(&vector(r, s, c, 0.5, 30.0, 1.2));
+        }
+    }
+    let b = build(lib(Some(&g)));
+    assert!(tables(&b.library).rise_wave.is_none());
+    assert_eq!(why(&b.library), Some(WaveAbsent::CcsAxes));
+}
+
+#[test]
+fn a_missing_vector_is_ccs_axes() {
+    let mut g = good_group(1.2);
+    let cut = g.rfind("vector").unwrap();
+    g.truncate(cut);
+    let b = build(lib(Some(&g)));
+    assert_eq!(why(&b.library), Some(WaveAbsent::CcsAxes));
+}
+
+#[test]
+fn an_edge_with_a_table_and_no_ccs_group_is_no_ccs() {
+    let b = build(lib(None));
+    assert!(tables(&b.library).rise_wave.is_none());
+    assert_eq!(why(&b.library), Some(WaveAbsent::NoCcs));
+    // The falling edge has no delay table, so it has no reason either.
+    assert_eq!(tables(&b.library).fall_wave_why, None);
+}
+
+#[test]
+fn a_falling_output_has_negative_current_and_the_levels_of_the_fall() {
+    let tab = "values (\"5, 6\", \"7, 8\")";
+    let mut g = String::new();
+    for (s, r) in [(10.0, 5.0), (20.0, 7.0)] {
+        for c in [1.0, 2.0] {
+            g.push_str(&vector(r, s, c, -0.5, 30.0, 1.2));
+        }
+    }
+    let extra = format!(
+        "cell_fall (t) {{ {tab}; }} fall_transition (t) {{ {tab}; }} output_current_fall () {{ {g} }}"
+    );
+    let b = build(lib_with(&extra));
+    let w = tables(&b.library).fall_wave.as_ref().expect("a fall wave");
+    assert!(w.current.iter().all(|i| *i == -0.5), "{:?}", w.current);
+    assert!(
+        (w.time[0] - (30.0 + 0.05 / 0.5)).abs() < 1e-9,
+        "{}",
+        w.time[0]
+    );
+    // The rising edge of the same arc has a table and no group.
+    assert_eq!(why(&b.library), Some(WaveAbsent::NoCcs));
+}
+
+#[test]
+fn vectors_without_a_nominal_voltage_are_an_error() {
+    let text = lib(Some(&good_group(1.2))).replace("nom_voltage : 1.0;", "");
+    let e = build_with(&inputs(text), &FitKnobs::default(), "test").expect_err("an error");
+    let d = e
+        .iter()
+        .find(|d| d.code().as_str() == "LB0162")
+        .expect("LB0162");
+    assert!(d.message.contains("nom_voltage"), "{}", d.message);
+}
+
+#[test]
+fn vectors_without_a_current_unit_are_an_error() {
+    let text = lib(Some(&good_group(1.2))).replace("current_unit : \"1mA\";", "");
+    let e = build_with(&inputs(text), &FitKnobs::default(), "test").expect_err("an error");
+    let d = e
+        .iter()
+        .find(|d| d.code().as_str() == "LB0161")
+        .expect("LB0161");
+    assert!(d.message.contains("current_unit"), "{}", d.message);
+}
+
+#[test]
+fn equal_arcs_with_equal_waves_share_one_record() {
+    let b = build(lib(Some(&good_group(1.2))));
+    let m = &b.library.masters;
+    assert!(m[0].arcs[0].tables.rise_wave.is_some());
+    assert!(std::sync::Arc::ptr_eq(
+        &m[0].arcs[0].tables,
+        &m[1].arcs[0].tables
+    ));
+}

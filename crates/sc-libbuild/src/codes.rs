@@ -502,6 +502,10 @@ pub const LB0159: Code = Code::error("LB0159");
 /// Two instances of a netlist text have one path from the top, and a `place` line or the
 /// printed placement names it.
 pub const LB0160: Code = Code::error("LB0160");
+/// A Liberty file has output current vectors and no `current_unit`.
+pub const LB0161: Code = Code::error("LB0161");
+/// A Liberty file has output current vectors and no usable `nom_voltage`.
+pub const LB0162: Code = Code::error("LB0162");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -1702,6 +1706,16 @@ pub const CODES: &[CodeInfo] = &[
         code: LB0160,
         summary: "two instances of a netlist text have the same path from the top",
         explanation: "A `place` line names a path (`u0/g1`) that two instances of the design have, because an instance of the top is named with an escaped name that holds a `/` (`\\u0/g1 `) and the instance `g1` of the module of `u0` has the same path, or the printed placement would write one path for two placed instances. The text form names an instance by its path, so it cannot tell the two apart. Nothing runs. Rename the instance that has the `/`. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0161,
+        summary: "output current vectors without a current_unit",
+        explanation: "A timing group of the Liberty file has `output_current_rise` or `output_current_fall` vectors and the library has no `current_unit`. The reference gives no default (Liberty Reference Manual R-2020.09 p22), so the current of the vectors has no unit and no driver waveform is built. Add the `current_unit` of the file. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0162,
+        summary: "output current vectors without a usable nom_voltage",
+        explanation: "A timing group of the Liberty file has `output_current_rise` or `output_current_fall` vectors and the library has no `nom_voltage`, or it is not a positive voltage. The fraction of the swing that a vector has made is its charge over the load times the swing, so the swing must be known. The message names the file. Add the `nom_voltage` of the operating point. Severity: error.",
     },
 ];
 

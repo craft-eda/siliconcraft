@@ -290,7 +290,8 @@ the numbers come from.
 
 - `slew` (ps) and `load` (fF) are strictly increasing axes. `levels` are strictly increasing
   fractions of the swing, all inside (0, 1), one set per record. `swing` (V) is positive.
-- `time` (ps) and `current` (mA, into the load) have one value per slew, load and level, row-major
+- `time` (ps) and `current` (mA, into the load; the sign of the library, so negative for a falling
+  output of a CCS record) have one value per slew, load and level, row-major
   in that order. `time` is the time at which the output has made the level, on the time axis of the
   vector of its own point. `reference` (ps) has one value per slew: the time at which the input
   crosses its input threshold.

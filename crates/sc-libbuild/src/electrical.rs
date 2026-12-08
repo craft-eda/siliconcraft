@@ -36,6 +36,8 @@ struct Env<'a> {
     file: &'a str,
     units: LibertyUnits,
     thresholds: &'a Thresholds,
+    /// The conversions of the CCS data of the file, made when the first group is met.
+    ccs: crate::ccs::Lazy,
 }
 
 /// A design-rule limit must not be negative: `LB0080`, and the limit is dropped.
@@ -133,6 +135,7 @@ pub(crate) fn design_rules(
         file,
         units,
         thresholds,
+        ccs: crate::ccs::Lazy::new(),
     };
     let mut get = |g: &Option<Spanned<Num>>, exp: i32, what: &str| {
         g.as_ref().and_then(|g| {
@@ -261,6 +264,7 @@ pub(crate) fn apply(
         file,
         units,
         thresholds,
+        ccs: crate::ccs::Lazy::new(),
     };
     let mut seen: HashSet<&str> = HashSet::new();
     for cell in &lib.cells {
@@ -1415,6 +1419,16 @@ fn nldm(env: &Env<'_>, cell: &str, arc: &str, t: &Timing, ctx: &mut Ctx) -> Opti
             Some(tab) => *slot = Some(tab),
             None => ok = false,
         }
+    }
+    if ok {
+        let src = crate::ccs::Source {
+            lib: env.lib,
+            file: env.file,
+            units: env.units,
+            thresholds: env.thresholds,
+            lazy: &env.ccs,
+        };
+        crate::ccs::attach(&src, t, &mut out, ctx);
     }
     ok.then_some(out)
 }
