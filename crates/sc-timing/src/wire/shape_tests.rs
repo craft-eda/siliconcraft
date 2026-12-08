@@ -23,6 +23,7 @@ pub(in crate::wire) fn six_pieces() -> Shape {
         n: 7,
         v: vv,
         t: tt,
+        m: None,
         tail: Some(Tail {
             n: 2,
             a: [0.12, 0.08],

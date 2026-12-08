@@ -250,6 +250,18 @@ impl Graph {
         self.vertex_src.len()
     }
 
+    /// The sinks of the net that vertex `v` drives, through its enabled net arcs. The sinks of a
+    /// driver read the slews at the inputs of its cell arcs (the driving-point waveform of the
+    /// waveform model, `prop::fwd::drive_shape`), so they are marked with the output of the cell
+    /// when one of those slews changes.
+    pub fn net_sinks_of(&self, v: usize) -> impl Iterator<Item = u32> + '_ {
+        self.fanout.row(v).iter().filter_map(move |a| {
+            let ai = a.0 as usize;
+            (matches!(self.arcs.kind[ai], ArcKind::Net(_)) && !self.arcs.disabled[ai])
+                .then(|| self.arcs.to[ai])
+        })
+    }
+
     /// Whether vertex `v` holds a pin: not a spare slot.
     #[must_use]
     pub fn is_live(&self, v: u32) -> bool {

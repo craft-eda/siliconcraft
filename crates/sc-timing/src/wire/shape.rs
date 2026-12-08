@@ -1,17 +1,28 @@
 //! The waveform at a sink of a net whose driver is the waveform model.
 //!
-//! The driving point has the voltage that the solve of [`super::wave`] found: a piecewise
-//! linear rise through the thresholds of the driver pin and, after the upper slew threshold,
-//! the exponentials of the hold resistance into the pi ([`Solved::tail_terms`]). A sink sees
+//! The driving point has the voltage that the solve of [`super::wave`] found: a rise through the
+//! vertices at the thresholds of the driver pin and, after the upper slew threshold, the
+//! exponentials of the hold resistance into the pi ([`Solved::tail_terms`]). A sink sees
 //! it through the one pole of its Elmore delay (O'Brien and Savarino, ICCAD 1989, eq. 2 and 3,
 //! p. 395; the same pole as the sink rule of the effective capacitance model, [`super::sink`]).
 //!
 //! What is ours:
+//! - The vertices are joined by a monotone cubic (Fritsch and Carlson, SIAM J. Numer. Anal.
+//!   17(2), 1980, [@fritsch80]), not by lines. The solve gives the voltage at the thresholds only;
+//!   the pole behind a slope break at the delay threshold reads the slope before the break as lag
+//!   and the one after it as the rate to make it up, so a sink would cross late. The current of a
+//!   driver is continuous, so its voltage has no corner. Garyfallou et al. use the pieces for the
+//!   crossings at the thresholds only, which stay the solve's here: the cubic passes through every
+//!   vertex. The slope at an inner vertex is the weighted harmonic mean of the slopes of its two
+//!   pieces (zero when they differ in sign), the slope at the first and at the last vertex is that of
+//!   its piece, so the curve is monotone. A single ramp (an ideal driver) stays a line.
 //! - The convolution is closed form. The response of a pole `tau` to a unit slope is
 //!   `R(u) = u - tau (1 - e^{-u/tau})`, so the rise is the sum of `R` shifted to each vertex with
 //!   the change of the slope there. After the last vertex the tail `1 - sum a e^{-p u}` through
 //!   the pole is `1 - e^{-u/tau} - sum a / (1 - p tau) (e^{-p u} - e^{-u/tau})`, and the state
-//!   of the pole at the vertex decays as `e^{-u/tau}`. A rate `p` that meets `1 / tau` is moved by a
+//!   of the pole at the vertex decays as `e^{-u/tau}`. On a cubic piece `v` of one pole the response is
+//!   `q(x) + (y0 - q(0)) e^{-x/tau}` with `q = v - tau v' + tau^2 v'' - tau^3 v'''`, `y0` the state
+//!   at the start of the piece. A rate `p` that meets `1 / tau` is moved by a
 //!   millionth, as for the poles of `ceff::Response`.
 //! - The solve reads the arcs of the driver at the merged slew of the pin, as the driver resistance
 //!   does, so its shape has a slew of its own. The sink sees only the merged slew, so the shape
@@ -46,6 +57,9 @@ pub struct Shape {
     n: usize,
     v: [f64; POINTS],
     t: [f64; POINTS],
+    /// The slope of the monotone cubic at each vertex (fraction per ps); `None` joins the vertices
+    /// by lines.
+    m: Option<[f64; POINTS]>,
     tail: Option<Tail>,
 }
 
@@ -61,6 +75,7 @@ impl Shape {
             n: 2,
             v,
             t,
+            m: None,
             tail: None,
         }
     }
@@ -76,12 +91,16 @@ impl Shape {
             v[k + 1] = solved.frac[k];
             t[k + 1] = solved.time[k] - solved.t_zero;
         }
-        let shape = Shape {
+        let mut shape = Shape {
             n: POINTS,
             v,
             t,
+            m: None,
             tail: Some(tail),
         };
+        if shape.usable() {
+            shape.m = Some(monotone_slopes(&shape.v[..POINTS], &shape.t[..POINTS]));
+        }
         shape.usable().then_some(shape)
     }
 
@@ -91,6 +110,9 @@ impl Shape {
         v.iter().chain(t).all(|x| x.is_finite())
             && t.windows(2).all(|w| w[0] < w[1])
             && v.windows(2).all(|w| w[0] <= w[1])
+            && self
+                .m
+                .is_none_or(|m| m[..self.n].iter().all(|x| x.is_finite() && *x >= 0.0))
             && self.tail.is_none_or(|k| {
                 k.a[..k.n].iter().chain(&k.p[..k.n]).all(|x| x.is_finite())
                     && k.p[..k.n].iter().all(|p| *p > 0.0)
@@ -115,11 +137,13 @@ impl Shape {
             let (v0, v1) = (self.v[k - 1], self.v[k]);
             let (t0, t1) = (self.t[k - 1], self.t[k]);
             // The end of the piece exactly, the start exactly, else the line between.
-            return if p >= v1 {
-                t1
-            } else {
-                t0 + (p - v0) / (v1 - v0) * (t1 - t0)
-            };
+            if p >= v1 {
+                return t1;
+            }
+            if self.m.is_some() {
+                return t0 + self.cubic_crossing(k - 1, p);
+            }
+            return t0 + (p - v0) / (v1 - v0) * (t1 - t0);
         }
         let Some(tail) = self.tail else {
             return f64::NAN;
@@ -163,6 +187,11 @@ impl Shape {
         for k in 0..self.n {
             out.t[k] = self.t[k] * s;
         }
+        if let Some(m) = &mut out.m {
+            for x in &mut m[..self.n] {
+                *x /= s;
+            }
+        }
         if let Some(tail) = &mut out.tail {
             for k in 0..tail.n {
                 tail.p[k] /= s;
@@ -172,7 +201,7 @@ impl Shape {
     }
 
     /// The voltage of the driving point at time `t`.
-    fn at(&self, t: f64) -> f64 {
+    pub(in crate::wire) fn at(&self, t: f64) -> f64 {
         let last = self.n - 1;
         if t <= self.t[0] {
             return self.v[0];
@@ -185,8 +214,43 @@ impl Shape {
             };
         }
         let k = (1..=last).find(|&k| t < self.t[k]).unwrap_or(last);
+        if self.m.is_some() {
+            let [c0, c1, c2, c3] = self.coefficients(k - 1);
+            let x = t - self.t[k - 1];
+            return c0 + x * (c1 + x * (c2 + x * c3));
+        }
         let f = (t - self.t[k - 1]) / (self.t[k] - self.t[k - 1]);
         self.v[k - 1] + f * (self.v[k] - self.v[k - 1])
+    }
+
+    /// The cubic `c0 + c1 x + c2 x^2 + c3 x^3` of the piece from vertex `k` to `k + 1`, `x` the
+    /// time since vertex `k`. Only for a shape with slopes.
+    fn coefficients(&self, k: usize) -> [f64; 4] {
+        let m = self.m.unwrap_or([0.0; POINTS]);
+        let h = self.t[k + 1] - self.t[k];
+        let d = (self.v[k + 1] - self.v[k]) / h;
+        [
+            self.v[k],
+            m[k],
+            (3.0 * d - 2.0 * m[k] - m[k + 1]) / h,
+            (m[k] + m[k + 1] - 2.0 * d) / (h * h),
+        ]
+    }
+
+    /// The time since vertex `k` at which the cubic of the piece to `k + 1` makes `p`, by bisection
+    /// (the cubic is monotone).
+    fn cubic_crossing(&self, k: usize, p: f64) -> f64 {
+        let [c0, c1, c2, c3] = self.coefficients(k);
+        let (mut lo, mut hi) = (0.0, self.t[k + 1] - self.t[k]);
+        for _ in 0..STEPS {
+            let mid = f64::midpoint(lo, hi);
+            if c0 + mid * (c1 + mid * (c2 + mid * c3)) < p {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        f64::midpoint(lo, hi)
     }
 
     /// The waveform behind this one through a pole with time constant `tau` ps.
@@ -214,9 +278,18 @@ impl Shape {
             shape,
             tau,
             dm,
+            y: [0.0; POINTS],
             y_end: 0.0,
         };
-        out.y_end = out.rise(self.t[self.n - 1]);
+        if self.m.is_some() {
+            // The state of the pole at each vertex, from the one before.
+            for k in 0..self.n - 1 {
+                out.y[k + 1] = out.cubic_state(k, self.t[k + 1] - self.t[k]);
+            }
+            out.y_end = out.y[self.n - 1];
+        } else {
+            out.y_end = out.rise(self.t[self.n - 1]);
+        }
         out
     }
 }
@@ -226,8 +299,10 @@ impl Shape {
 pub struct Through {
     shape: Shape,
     tau: f64,
-    /// The change of the slope at each vertex.
+    /// The change of the slope at each vertex (lines only).
     dm: [f64; POINTS],
+    /// The voltage at the sink at each vertex (cubics only).
+    y: [f64; POINTS],
     /// The voltage at the sink at the last vertex of the shape.
     y_end: f64,
 }
@@ -248,11 +323,32 @@ impl Through {
             .sum()
     }
 
+    /// The voltage at the sink `x` ps after vertex `k`, on the cubic piece that starts there:
+    /// `q(x) + (y0 - q(0)) e^{-x/tau}` with `q = v - tau v' + tau^2 v'' - tau^3 v'''`.
+    fn cubic_state(&self, k: usize, x: f64) -> f64 {
+        let [c0, c1, c2, c3] = self.shape.coefficients(k);
+        let tau = self.tau;
+        let q = |x: f64| {
+            let v = c0 + x * (c1 + x * (c2 + x * c3));
+            let d1 = c1 + x * (2.0 * c2 + 3.0 * c3 * x);
+            let d2 = 2.0 * c2 + 6.0 * c3 * x;
+            v - tau * (d1 - tau * (d2 - tau * 6.0 * c3))
+        };
+        q(x) + (self.y[k] - q(0.0)) * exp_neg(-x / tau)
+    }
+
     /// The voltage at the sink at time `t`.
     #[must_use]
     pub fn at(&self, t: f64) -> f64 {
         let s = &self.shape;
         let end = s.t[s.n - 1];
+        if s.m.is_some() && t <= end {
+            if t <= 0.0 {
+                return 0.0;
+            }
+            let k = (1..s.n).find(|&k| t < s.t[k]).unwrap_or(s.n - 1) - 1;
+            return self.cubic_state(k, t - s.t[k]);
+        }
         match s.tail {
             Some(k) if t > end => {
                 let u = t - end;
@@ -262,6 +358,11 @@ impl Through {
                     y -= k.a[i] / (1.0 - k.p[i] * self.tau) * (exp_neg(-k.p[i] * u) - decay);
                 }
                 y
+            }
+            _ if s.m.is_some() => {
+                // The last voltage held.
+                let v = s.v[s.n - 1];
+                v + (self.y_end - v) * exp_neg(-(t - end) / self.tau)
             }
             _ => self.rise(t),
         }
@@ -318,6 +419,31 @@ impl Through {
         }
         t
     }
+}
+
+/// The slopes of the monotone cubic through the points `(t, v)` (Fritsch and Carlson 1980): at an
+/// inner vertex the weighted harmonic mean of the slopes of its two pieces (zero when they differ
+/// in sign or one is flat), at the ends the slope of the piece there. At least two points.
+fn monotone_slopes(v: &[f64], t: &[f64]) -> [f64; POINTS] {
+    let n = v.len();
+    let h = |i: usize| t[i + 1] - t[i];
+    let d = |i: usize| (v[i + 1] - v[i]) / h(i);
+    let mut m = [0.0; POINTS];
+    m[0] = d(0);
+    m[n - 1] = d(n - 2);
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "the neighbours of vertex i are read by index"
+    )]
+    for i in 1..n - 1 {
+        let (d0, d1) = (d(i - 1), d(i));
+        if d0 * d1 > 0.0 {
+            let w1 = 2.0 * h(i) + h(i - 1);
+            let w2 = h(i) + 2.0 * h(i - 1);
+            m[i] = (w1 + w2) / (w1 / d0 + w2 / d1);
+        }
+    }
+    m
 }
 
 #[cfg(test)]

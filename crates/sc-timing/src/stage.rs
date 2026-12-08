@@ -22,7 +22,8 @@ use crate::delay::{ArcOut, ArcRec, DelayMode, PackedLib, PinThr, calc, out_edges
 use crate::drc::DrcIndex;
 use crate::para::{HypoPin, NetSpec, Placed, WireCtx, bounded_wire, hypothetical_net_of};
 use crate::prop::fwd::{
-    Rules, cell_hop_with, drive_resistance, drive_shape, resistance_over, shape_over, sink_hop_with,
+    Rules, arc_in_edges, cell_hop_with, drive_resistance, drive_shape, resistance_over, shape_over,
+    sink_hop_with,
 };
 use crate::prop::merge_into;
 use crate::source::SrcPin;
@@ -588,7 +589,8 @@ impl Timer {
         // The timer has no thresholds at a port: the sinks take their own.
         let rd =
             |rf: Rf, slew: f64, ctot: f64| drive_resistance(&env, v as usize, el, rf, slew, ctot);
-        let shape = |rf: Rf, slew: f64, pi: Pi| drive_shape(&env, v as usize, el, rf, slew, pi);
+        // A port reads the arcs of its driving cell at the slew of the constraint.
+        let shape = |rf: Rf, pi: Pi| drive_shape(&env, v as usize, el, rf, pi, &|_, _, _| f64::NAN);
         let calc = self.stage_calc_in(s, StageWire::of(lumped))?.on_side(el);
         Ok(Some(calc.detail_with(
             None,
@@ -738,16 +740,6 @@ impl Timer {
             timer: self,
             ix: self.drc_index(),
         }
-    }
-}
-
-/// The edges of the input pin that arc `rec` times: a clock-to-output arc only its clock edge,
-/// every other arc both (`prop::fwd`: `launch` and `comb`).
-fn arc_in_edges(rec: &ArcRec) -> &'static [Rf] {
-    match rec.kind {
-        LibArcKind::RisingEdge => &[Rf::Rise],
-        LibArcKind::FallingEdge => &[Rf::Fall],
-        _ => &Rf::ALL,
     }
 }
 
@@ -1040,7 +1032,7 @@ impl<'a> StageCalc<'a> {
             at,
             sinks,
             |rf, _, _| vec![(0.0, in_slew_ps[rf.idx()])],
-            (|_, _, _| Ok(0.0), |_, _, _| Ok(Shape::ramp())),
+            (|_, _, _| Ok(0.0), |_, _| Ok(Shape::ramp())),
         )
     }
 
@@ -1354,18 +1346,9 @@ impl<'a> StageCalc<'a> {
             )
             .ok_or(Fallback::DriveRes)
         };
-        // The driving-point waveform of the timer: the arcs into the pin at the merged slew.
-        let shape = |rf: Rf, slew: f64, pi: Pi| {
-            shape_over(
-                self.lib,
-                &thr,
-                self.el,
-                rf,
-                slew,
-                pi,
-                arcs.iter().map(|a| a.0),
-            )
-        };
+        // The driving-point waveform of the timer: the arcs into the pin at their input slews.
+        let shape =
+            |rf: Rf, pi: Pi| shape_over(self.lib, &thr, self.el, rf, pi, arcs.iter().copied());
         match tree {
             Some(tree) => Ok(self.detail_on_tree(Some(&thr), tree, sinks, drive, (rd, shape))),
             None => self.detail_with(Some(&thr), at, sinks, drive, (rd, shape)),
@@ -1386,7 +1369,7 @@ impl<'a> StageCalc<'a> {
         drive: impl Fn(Rf, f64, Option<Pi>) -> Vec<(f64, f64)>,
         rules: (
             impl Fn(Rf, f64, f64) -> Result<f64, Fallback>,
-            impl Fn(Rf, f64, Pi) -> Result<Shape, Fallback>,
+            impl Fn(Rf, Pi) -> Result<Shape, Fallback>,
         ),
     ) -> Result<StageDetail, Diagnostic> {
         let tree = self.stage_tree(at, sinks)?;
@@ -1464,7 +1447,7 @@ impl<'a> StageCalc<'a> {
         drive: impl Fn(Rf, f64, Option<Pi>) -> Vec<(f64, f64)>,
         (rd, shape): (
             impl Fn(Rf, f64, f64) -> Result<f64, Fallback>,
-            impl Fn(Rf, f64, Pi) -> Result<Shape, Fallback>,
+            impl Fn(Rf, Pi) -> Result<Shape, Fallback>,
         ),
     ) -> StageDetail {
         let wire = tree.0.as_ref();
@@ -1517,7 +1500,7 @@ impl<'a> StageCalc<'a> {
                     slew,
                     (
                         |ctot| *rd_once.get_or_init(|| rd(rf, slew, ctot)),
-                        self.rules.wave.then_some(|pi: Pi| shape(rf, slew, pi)),
+                        self.rules.wave.then_some(|pi: Pi| shape(rf, pi)),
                     ),
                 );
                 s.delay_ps = delay;

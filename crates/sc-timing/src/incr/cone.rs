@@ -1091,6 +1091,16 @@ impl Timer {
             } else {
                 held = true;
             }
+            // With the waveform model the sinks behind a cell arc read the slew at its input.
+            if slew_changed && self.wave && matches!(self.graph.arcs.kind[ai], ArcKind::Cell(_)) {
+                for s in self.graph.net_sinks_of(t as usize) {
+                    if self.graph.is_live(s)
+                        && self.graph.vlevel[s as usize] > self.graph.vlevel[v as usize]
+                    {
+                        frontier.push(Reverse((self.graph.key(s), s, true)));
+                    }
+                }
+            }
         }
         held
     }
@@ -1189,8 +1199,11 @@ impl Timer {
                     s_in,
                     (
                         |c| drive_resistance(&env, d, el, rf, s_in, c),
-                        env.wave
-                            .then_some(|pi: Pi| drive_shape(&env, d, el, rf, s_in, pi)),
+                        env.wave.then_some(|pi: Pi| {
+                            drive_shape(&env, d, el, rf, pi, &|w, el, rf| {
+                                vals.slew[Values::slew_ix(w, el, rf)]
+                            })
+                        }),
                     ),
                 );
                 // The buffer is positive unate: the edge is the same behind it.
@@ -1219,9 +1232,9 @@ impl Timer {
                         x.filter(|x| x.is_finite() && *x > 0.0)
                             .ok_or(Fallback::DriveRes)
                     };
-                    // The same arc drives the sinks behind it with its waveform at that slew.
+                    // The same arc drives the sinks behind it with its waveform at its input slew.
                     let back_shape = |pi: Pi| {
-                        arc_shape(env.lib, &hop.rec, &hop.out_thr, out_rf, r.slew, pi)
+                        arc_shape(env.lib, &hop.rec, &hop.out_thr, out_rf, s1, pi)
                             .map(|(_, s)| s)
                             .ok_or(Fallback::WaveShape)
                     };

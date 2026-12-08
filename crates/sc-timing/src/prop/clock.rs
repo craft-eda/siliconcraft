@@ -598,7 +598,24 @@ impl Pass<'_> {
                             if !s_in.is_finite() {
                                 continue;
                             }
-                            let (d, s, fb) = net_eval(env, n.0, sink, u as usize, vi, el, rf, s_in);
+                            let (d, s, fb) = net_eval(
+                                env,
+                                n.0,
+                                sink,
+                                u as usize,
+                                vi,
+                                el,
+                                rf,
+                                s_in,
+                                &|w, el, rf| {
+                                    self.slew_at(
+                                        ct,
+                                        VertexId(u32::try_from(w).unwrap_or(NONE)),
+                                        generation,
+                                    )
+                                    .map_or(f64::NAN, |s| s[el.idx()][rf.idx()])
+                                },
+                            );
                             ad[el.idx()][rf.idx()][rf.idx()] = d;
                             merge_into(el, &mut slew[el.idx()][rf.idx()], s);
                             if let Some(f) = fb {

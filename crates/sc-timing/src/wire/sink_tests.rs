@@ -186,7 +186,7 @@ fn the_sink_behind_a_shielding_resistance_matches_a_numerical_integration() {
     let drive = driven(rd, pi.c2, pi.r, pi.c1);
     // The ramp the rule finds for a driver slew of 40 ps, and the waveform of the circuit with
     // that ramp, measured between the thresholds.
-    let point = driving_point(drive().unwrap()).unwrap();
+    let point = driving_point(&drive().unwrap()).unwrap();
     let dt = ramp_for(&point, 0.2, 0.8, 40.0);
     let span = point.crossing(0.8, 0.0, dt) - point.crossing(0.2, 0.0, dt);
     assert!((span - 40.0).abs() < 1e-4, "{span}");
@@ -222,7 +222,7 @@ fn a_driver_slew_below_the_step_span_gives_the_step() {
     // The span of the step response of Rd into this pi is about 0.84 ns; a driver slew of 0.5 ns
     // has no ramp. The rule takes the step and adds the growth to the driver slew.
     let drive = driven(0.588, 167.7, 1.052, 750.1);
-    let point = driving_point(drive().unwrap()).unwrap();
+    let point = driving_point(&drive().unwrap()).unwrap();
     let step = ramp_for(&point, 0.2, 0.8, 500.0);
     // The smallest ramp of the search: a thousandth of its bound.
     assert!((step - 1e-3 * 500.0 / 0.6).abs() < 1e-12, "{step}");
@@ -302,7 +302,7 @@ fn the_ramp_search_agrees_with_a_long_bisection() {
         (0.588, 167.7, 1.052, 750.1, 900.0),
         (0.05, 5.0, 0.5, 20.0, 40.0),
     ] {
-        let point = driving_point(driven(rd, c2, r, c1)().unwrap()).unwrap();
+        let point = driving_point(&driven(rd, c2, r, c1)().unwrap()).unwrap();
         let span = |dt: f64| point.crossing(0.8, 0.0, dt) - point.crossing(0.2, 0.0, dt);
         let dt = ramp_for(&point, 0.2, 0.8, want);
         let long = bisect(span, want, want / 0.6);

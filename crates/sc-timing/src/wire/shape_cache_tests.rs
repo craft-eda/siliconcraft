@@ -1,5 +1,10 @@
 //! Tests of the shape cache: one solve for the sinks of a net.
 
+#![allow(
+    clippy::many_single_char_names,
+    reason = "hand values in numeric tests"
+)]
+
 use super::*;
 use crate::wire::wave::tests::setup;
 
@@ -61,4 +66,37 @@ fn a_failure_is_solved_once_too() {
         assert_eq!(arc_shape(&p, a, &thr, Rf::Rise, 5.0, PI), None);
     }
     assert_eq!(solves() - before, 1);
+}
+
+/// The shape of a solve is the smooth curve through the thresholds of the solve: its crossing of
+/// each threshold is the solve's time, so the driver delay and slew do not change, and it has no
+/// slope break at the output threshold.
+#[test]
+fn the_shape_of_a_solve_is_smooth_through_its_thresholds() {
+    use crate::wire::wave::solve;
+    let (p, id) = setup();
+    let a = &p.arcs_of(id)[0];
+    let thr = p.pins_of(id)[1].thresholds;
+    let s = solve(&p, a, &thr, Rf::Rise, 40.0, PI).unwrap();
+    let (_, shape) = arc_shape(&p, a, &thr, Rf::Rise, 40.0, PI).unwrap();
+    assert!(!shape.is_ramp());
+    for k in 0..s.frac.len() {
+        let want = s.time[k] - s.t_zero;
+        assert!(
+            (shape.crossing(s.frac[k]) - want).abs() < 1e-9,
+            "threshold {k}: {} against {want}",
+            shape.crossing(s.frac[k])
+        );
+    }
+    // The slope just before and just after the output threshold is the same.
+    let t = s.time[1] - s.t_zero;
+    let th = shape.crossing(s.frac[1]);
+    assert!((th - t).abs() < 1e-9);
+    let e = 1e-4;
+    let before = (shape.at(th) - shape.at(th - e)) / e;
+    let after = (shape.at(th + e) - shape.at(th)) / e;
+    assert!(
+        (before - after).abs() < 1e-3 * before.abs().max(1e-12),
+        "slopes {before} {after}"
+    );
 }

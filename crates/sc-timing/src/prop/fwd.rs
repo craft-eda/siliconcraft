@@ -300,6 +300,7 @@ pub(super) fn net_eval(
     el: El,
     rf: Rf,
     drv_slew: f64,
+    ins: InSlew<'_>,
 ) -> (f64, f64, Option<Fallback>) {
     let nw = match env.net_hop(n as usize) {
         NetHop::Buffered(b) => {
@@ -319,9 +320,25 @@ pub(super) fn net_eval(
         (
             |c| drive_resistance(env, u, el, rf, drv_slew, c),
             env.wave
-                .then_some(|pi: Pi| drive_shape(env, u, el, rf, drv_slew, pi)),
+                .then_some(|pi: Pi| drive_shape(env, u, el, rf, pi, ins)),
         ),
     )
+}
+
+/// The slew at vertex `w` for analysis kind `el` and edge `rf`, as the pass that asks reads it
+/// (the timer's values, the clock pre-pass or the slews of the design-rule check): the input
+/// slews of the arcs of a driver, for the driving-point waveform of its sinks ([`drive_shape`]).
+/// NaN where there is none.
+pub(crate) type InSlew<'a> = &'a dyn Fn(usize, El, Rf) -> f64;
+
+/// The input edges of arc `rec` that it times: a clock-to-output arc only its clock edge, every
+/// other arc both (`launch` and `comb`).
+pub(crate) fn arc_in_edges(rec: &ArcRec) -> &'static [Rf] {
+    match rec.kind {
+        LibArcKind::RisingEdge => &[Rf::Rise],
+        LibArcKind::FallingEdge => &[Rf::Fall],
+        _ => &Rf::ALL,
+    }
 }
 
 /// The driver resistance in kOhm (eq. 22 of DMP96, `wire::ceff::arc_resistance`) of the driver
@@ -341,7 +358,7 @@ pub(crate) fn drive_resistance(
     ctot: f64,
 ) -> Result<f64, Fallback> {
     let mut rd = f64::NAN;
-    let driven = each_drive_arc(env, u, el, rf, slew, |rec, thr, s| {
+    let driven = each_drive_arc(env, u, el, rf, slew, None, |rec, thr, s| {
         if let Some(x) = arc_resistance(env.lib, rec, thr, rf, s, ctot, env.calc)
             .filter(|x| x.is_finite() && *x > 0.0)
         {
@@ -369,16 +386,18 @@ fn gives(rec: &ArcRec, rf: Rf) -> bool {
 /// Calls `each` for every arc that drives the pin at vertex `u` with output edge `rf`, for
 /// analysis kind `el`: its record, the thresholds of its output pin and the input slew to query it
 /// with. A driver cell takes its enabled arcs into the pin, each at the merged driver slew
-/// `slew`; an input port takes the arcs of its driving cell at the input slew of the constraint.
-/// `false` for an input port with no driving cell (nothing is called), else `true`. The one walk
-/// of the driver resistance ([`drive_resistance`]) and of the driving-point waveform
-/// ([`drive_shape`]).
+/// `slew`, or with `ins` at the slew of its own input pin for each input edge that gives `rf` (an
+/// input with no slew gives no call); an input port takes the arcs of its driving cell at the input
+/// slew of the constraint. `false` for an input port with no driving cell (nothing is called), else
+/// `true`. The one walk of the driver resistance ([`drive_resistance`]) and of the driving-point
+/// waveform ([`drive_shape`]).
 fn each_drive_arc(
     env: &Env<'_>,
     u: usize,
     el: El,
     rf: Rf,
     slew: f64,
+    ins: Option<InSlew<'_>>,
     mut each: impl FnMut(&ArcRec, &PinThr, f64),
 ) -> bool {
     if env.info[u].cell.is_none() {
@@ -415,7 +434,18 @@ fn each_drive_arc(
             if let Some(rec) = env.rec(m)
                 && gives(rec, rf)
             {
-                each(rec, thr, slew);
+                match ins {
+                    None => each(rec, thr, slew),
+                    Some(ins) => {
+                        let w = g.arcs.from[ai] as usize;
+                        for &in_rf in arc_in_edges(rec) {
+                            let s = ins(w, el, in_rf);
+                            if out_edges(rec.sense, in_rf).contains(&rf) && s.is_finite() {
+                                each(rec, thr, s);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -424,20 +454,22 @@ fn each_drive_arc(
 
 /// The driving-point waveform of the waveform model for the sinks of the driver at vertex `u`,
 /// output edge `rf` and analysis kind `el`, on the pi `pi`: each arc into the pin is solved
-/// ([`arc_shape`]) with the driver slew `slew` as its input slew, and the shape of the arc with the
-/// largest slew is taken for late and that of the smallest for early (as the largest and the
-/// smallest driver resistance are, [`drive_resistance`]). It reads no other vertex. `Err` when no
-/// arc gives a shape (the sinks then take the ramp behind the driver resistance).
+/// ([`arc_shape`]) at the slew of its own input pin and edge (`ins`, the slew the driver solve of
+/// that arc reads), and the shape of the arc whose solve gives the largest slew is taken for late and
+/// that of the smallest for early: the arc that sets the merged slew of the pin. It reads the
+/// slews of the input pins of the driver, so a change of one marks the sinks of the net as well
+/// (`Timer::place_forward`, `Timer::push_targets`, `untimed`). `Err` when no arc gives a shape (the
+/// sinks then take the ramp behind the driver resistance).
 pub(crate) fn drive_shape(
     env: &Env<'_>,
     u: usize,
     el: El,
     rf: Rf,
-    slew: f64,
     pi: Pi,
+    ins: InSlew<'_>,
 ) -> Result<Shape, Fallback> {
     let mut best: Option<(f64, Shape)> = None;
-    let driven = each_drive_arc(env, u, el, rf, slew, |rec, thr, s| {
+    let driven = each_drive_arc(env, u, el, rf, f64::NAN, Some(ins), |rec, thr, s| {
         if let Some((sl, shape)) = arc_shape(env.lib, rec, thr, rf, s, pi) {
             merge_shape(el, &mut best, sl, shape);
         }
@@ -460,30 +492,29 @@ fn merge_shape(el: El, best: &mut Option<(f64, Shape)>, sl: f64, shape: Shape) {
     }
 }
 
-/// The driving-point waveform over the arcs `recs` into one output pin with thresholds `thr`: the
-/// arcs that give edge `rf`, each solved on the pi `pi` with the driver slew `slew` as input
-/// slew; the shape of the largest slew for late, of the smallest for early. The one rule of the
-/// timer ([`drive_shape`]) and of a stage calculation. `Err` when no arc gives a shape.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the library, the pin, the side, the edge, the slew, the pi and the arcs"
-)]
+/// The driving-point waveform over the arcs `arcs` into one output pin with thresholds `thr`, each
+/// with the slew of its input pin by edge: for each arc and input edge that give edge `rf`, the
+/// solve on the pi `pi` at that input slew; the shape of the largest slew for late, of the
+/// smallest for early. The one rule of the timer ([`drive_shape`]) and of a stage calculation.
+/// `Err` when no arc gives a shape.
 pub(crate) fn shape_over<'r>(
     lib: &crate::delay::PackedLib,
     thr: &PinThr,
     el: El,
     rf: Rf,
-    slew: f64,
     pi: Pi,
-    recs: impl Iterator<Item = &'r ArcRec>,
+    arcs: impl Iterator<Item = (&'r ArcRec, [f64; 2])>,
 ) -> Result<Shape, Fallback> {
     let mut best: Option<(f64, Shape)> = None;
-    for rec in recs {
-        if !gives(rec, rf) {
-            continue;
-        }
-        if let Some((sl, shape)) = arc_shape(lib, rec, thr, rf, slew, pi) {
-            merge_shape(el, &mut best, sl, shape);
+    for (rec, slews) in arcs {
+        for &in_rf in arc_in_edges(rec) {
+            let s = slews[in_rf.idx()];
+            if !out_edges(rec.sense, in_rf).contains(&rf) || !s.is_finite() {
+                continue;
+            }
+            if let Some((sl, shape)) = arc_shape(lib, rec, thr, rf, s, pi) {
+                merge_shape(el, &mut best, sl, shape);
+            }
         }
     }
     best.map(|(_, s)| s).ok_or(Fallback::WaveShape)
@@ -857,7 +888,9 @@ fn compute_vertex(
                         let (d, s, fb) = if ideal_arc(env, u, vi) {
                             (0.0, 0.0, None)
                         } else {
-                            net_eval(env, n.0, sink, u, vi, el, rf, s_in)
+                            net_eval(env, n.0, sink, u, vi, el, rf, s_in, &|w, el, rf| {
+                                vals.slew[Values::slew_ix(w, el, rf)]
+                            })
                         };
                         ad[el.idx()][rf.idx()][rf.idx()] = d;
                         merge_into(el, &mut out.slew[el.idx()][rf.idx()], s);

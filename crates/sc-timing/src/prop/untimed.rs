@@ -157,7 +157,9 @@ impl<C: Fn(usize) -> [f64; 2]> Sweep<'_, C> {
                         let (_, slew, fb) = if ideal_arc(env, u, v) {
                             (0.0, 0.0, None)
                         } else {
-                            net_eval(env, n.0, sink, u, v, El::Late, rf, s_in)
+                            net_eval(env, n.0, sink, u, v, El::Late, rf, s_in, &|w, _, rf| {
+                                (self.check)(w)[rf.idx()]
+                            })
                         };
                         merge_into(El::Late, &mut s[rf.idx()], slew);
                         if let Some(f) = fb
@@ -394,7 +396,7 @@ pub(crate) fn untimed_slews_within(
                     })
                 })
             };
-            let leads = leads_of(g, &verts, &res, &check, grain);
+            let leads = leads_of(g, &verts, &res, &check, grain, env.wave);
             for (k, r) in res.into_iter().enumerate() {
                 let v = verts[k];
                 let Some(r) = r else { continue };
@@ -457,6 +459,7 @@ fn leads_of(
     res: &[Option<VRes>],
     check: &[[f64; 2]],
     grain: usize,
+    env_wave: bool,
 ) -> Vec<Lead> {
     let step = grain.max(1);
     let mut leads: Vec<Lead> = vec![(Vec::new(), Vec::new()); res.len().div_ceil(step)];
@@ -475,9 +478,22 @@ fn leads_of(
                 }
                 let to = g.arcs.to[ai];
                 match g.arcs.kind[ai] {
-                    ArcKind::Cell(_) if g.arcs.cut[ai] => cut.push(to),
-                    ArcKind::Net(_) | ArcKind::Cell(_) => {
+                    ArcKind::Cell(_) if g.arcs.cut[ai] => {
+                        cut.push(to);
+                        if env_wave {
+                            cut.extend(g.net_sinks_of(to as usize));
+                        }
+                    }
+                    ArcKind::Net(_) => next.push((g.vlevel[to as usize], to)),
+                    ArcKind::Cell(_) => {
                         next.push((g.vlevel[to as usize], to));
+                        // The sinks of the net behind a cell arc read the slew at its input
+                        // (`prop::fwd::drive_shape`).
+                        if env_wave {
+                            for s in g.net_sinks_of(to as usize) {
+                                next.push((g.vlevel[s as usize], s));
+                            }
+                        }
                     }
                     ArcKind::Check(_) => {}
                 }

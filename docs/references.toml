@@ -4916,3 +4916,13 @@ venue = "Technical Report UCB/EECS-2009-46, University of California at Berkeley
 year = 2009
 summary = "A thesis on mining candidate invariants by simulation, storing them compactly and proving them efficiently by induction, with applications to resubstitution, sequential don't cares and to strengthening interpolation and induction in model checking. It is the long form of the invariant work cited for the equivalence check and is relevant to the candidate mining, proving and storage of the `induct` lemmas, and to resynthesis with sequential don't cares."
 uncited = true
+
+[fritsch80]
+authors = ["F. N. Fritsch", "R. E. Carlson"]
+title = "Monotone Piecewise Cubic Interpolation"
+venue = "SIAM J. Numer. Anal."
+volume = "17(2)"
+pages = "238-246"
+year = 1980
+doi = "10.1137/0717021"
+summary = "Joins data points with a piecewise cubic Hermite curve that is monotone wherever the data are, by choosing the slope at each point inside a region that keeps every piece monotone (a harmonic mean of the two neighbouring secant slopes is inside it). The driving-point waveform of the waveform model joins its threshold points this way, so the sink pole sees no slope break at a threshold."

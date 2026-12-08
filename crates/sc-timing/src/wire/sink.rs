@@ -206,7 +206,7 @@ pub fn sink_ceff(
             };
         }
     }
-    let Some(point) = driving_point(drive) else {
+    let Some(point) = driving_point(&drive) else {
         return SinkOut {
             fallback: Some(Fallback::Sink),
             ..bypass
@@ -316,7 +316,7 @@ fn clear_driver_cache() {
 
 /// The response of the driving point to the source of the driver model: `None` when the
 /// poles of the pi behind `Rd` are not two distinct finite reals.
-fn driving_point(drive: Drive) -> Option<Response> {
+fn driving_point(drive: &Drive) -> Option<Response> {
     let (pi, rd) = (drive.pi, drive.rd);
     // `Rd` that is not a positive number (0 for a port) gives the ramp.
     if rd.is_nan() || rd <= 0.0 {

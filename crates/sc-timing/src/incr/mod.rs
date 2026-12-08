@@ -1225,13 +1225,32 @@ impl Timer {
             })
             .map(|ai| self.graph.arcs.to[ai])
             .collect();
-        // The delays of the arcs out of `v` read its slew, never its arrivals.
+        // The delays of the arcs out of `v` read its slew, never its arrivals. With the waveform
+        // model the sinks of the net behind a cell arc read the slew at its input as well.
+        let behind: Vec<u32> = if slew_changed && self.wave {
+            self.graph
+                .fanout
+                .row(vi)
+                .iter()
+                .map(|a| a.0 as usize)
+                .filter(|&ai| {
+                    !self.graph.arcs.disabled[ai]
+                        && matches!(self.graph.arcs.kind[ai], ArcKind::Cell(_))
+                })
+                .flat_map(|ai| self.graph.net_sinks_of(self.graph.arcs.to[ai] as usize))
+                .collect()
+        } else {
+            Vec::new()
+        };
         for t in targets {
             if slew_changed {
                 self.mark_fwd(t);
             } else {
                 self.mark_fwd_arrival(t);
             }
+        }
+        for t in behind {
+            self.mark_fwd(t);
         }
         if self.ep_of[vi] != NONE {
             self.sv[self.cur].pending.ends.insert(self.ep_of[vi]);

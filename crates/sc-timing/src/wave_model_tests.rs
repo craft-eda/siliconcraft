@@ -225,7 +225,8 @@ fn the_waveform_model_with_estimate_mode_says_it_is_not_used() {
 #[test]
 #[allow(
     clippy::cast_possible_truncation,
-    reason = "a distance of a few hundred microns in database units"
+    clippy::too_many_lines,
+    reason = "a distance of a few hundred microns in database units; one case per edge"
 )]
 fn a_stage_calc_in_the_waveform_model_reads_the_shape_at_the_sinks() {
     use crate::delay::DelayMode;
@@ -265,22 +266,39 @@ fn a_stage_calc_in_the_waveform_model_reads_the_shape_at_the_sinks() {
         pin: None,
     }];
     let at = Point { x: 0, y: 0 };
-    let d = calc
-        .driver_stage_detail(id, out_pin, sc_buffer::NO_DRIVER, at, &sinks)
-        .unwrap();
-    let tree = calc.stage_tree(at, &sinks).unwrap();
-    let nw = tree.wire().unwrap();
     let thr = lib.pins_of(id)[usize::from(out_pin)].thresholds;
     let rec = lib
         .arcs_of(id)
         .iter()
         .find(|a| a.to_pin == out_pin)
         .unwrap();
+    // The input slews of the arc, by input edge: the shape of the sinks is the solve at the input
+    // slew of the edge that gives the output edge, not at the slew of the output.
+    let ins = [41.0, 29.0];
+    let d = calc
+        .driver_arc_detail(
+            id,
+            out_pin,
+            sc_buffer::NO_DRIVER,
+            at,
+            &sinks,
+            rec.from_pin,
+            ins,
+        )
+        .unwrap();
+    let tree = calc.stage_tree(at, &sinks).unwrap();
+    let nw = tree.wire().unwrap();
     for rf in Rf::ALL {
         let i = rf.idx();
         let (pi, el) = (nw.pi[i], nw.elmore(rf)[0]);
         let slew = d.out_slew_ps[i];
-        let (_, shape) = arc_shape(&lib, rec, &thr, rf, slew, pi).unwrap();
+        let in_rf = Rf::ALL
+            .into_iter()
+            .find(|e| crate::delay::out_edges(rec.sense, *e).contains(&rf))
+            .unwrap();
+        let (_, shape) = arc_shape(&lib, rec, &thr, rf, ins[in_rf.idx()], pi).unwrap();
+        let (_, at_out) = arc_shape(&lib, rec, &thr, rf, slew, pi).unwrap();
+        assert_ne!(shape, at_out, "{rf:?}: the two input slews give one shape");
         let want = sink_ceff(
             el,
             slew,
@@ -328,4 +346,123 @@ fn a_stage_calc_in_the_waveform_model_reads_the_shape_at_the_sinks() {
             "{rf:?} {old:?} {want:?}"
         );
     }
+}
+
+/// With the waveform model and Steiner wires the sinks of a driver read the shape at the input
+/// slews of its arcs. A move of the inverter in front of another changes the wire into it, and
+/// `timing.check_full` agrees with a fresh timer after the sync.
+#[test]
+fn a_move_with_the_waveform_model_equals_a_fresh_timer() {
+    use crate::timer::tests::{SC, at};
+    use sc_core::geom::{Orient, Point};
+    let mut db = design_db_in(
+        wave_libs(1.0),
+        &[
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_b"), ("Q", "n_a")],
+            ),
+            ("u_inv1", "INV", &[("A", "n_a"), ("Y", "n_c")]),
+            ("u_inv3", "INV", &[("A", "n_c"), ("Y", "n_e")]),
+            (
+                "u_ff2",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_e"), ("Q", "n_d")],
+            ),
+            ("u_inv2", "INV", &[("A", "n_d"), ("Y", "n_b")]),
+        ],
+        &[("clk", PortDir::Input, "n_clk")],
+    );
+    let k = TimingKnobs {
+        wire: "steiner".to_owned(),
+        check_full: true,
+        ..model("waveform")
+    };
+    let mut cons = db.begin();
+    cons.add_constraints("t.sdc", "default", crate::timer::tests::parse(HEAD).cmds)
+        .unwrap();
+    let _ = cons.commit("sdc");
+    let job = sc_kernel::Job::new(None);
+    let wk = crate::knobs::WireKnobs::default();
+    let (mut t, _) = crate::Timer::from_db_committed(&db, &k, &wk, &job).unwrap();
+    t.update(&job).unwrap();
+    let v = at(&mut t, "u_ff2/D");
+    let before = t.slack(v, SC, El::Late).unwrap();
+    let inv1 = {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        (0..d.insts.len())
+            .map(sc_core::id::InstId::new)
+            .find(|&i| db.name(*d.insts.name.get(i.raw())) == "u_inv1")
+            .unwrap()
+    };
+    let mut x = db.begin();
+    x.place(
+        inv1,
+        Point { x: 150_000, y: 0 },
+        Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = x.commit("move");
+    t.sync_db(&db, &job).unwrap();
+    t.update(&job).unwrap();
+    let v = at(&mut t, "u_ff2/D");
+    let after = t.slack(v, SC, El::Late).unwrap();
+    assert_ne!(before, after);
+    let (mut f, _) = crate::Timer::from_db_committed(&db, &k, &wk, &job).unwrap();
+    let fv = at(&mut f, "u_ff2/D");
+    assert_eq!(after, f.slack(fv, SC, El::Late).unwrap());
+}
+
+/// The sinks of a driver read the shape of its arc at the slew of the input pin of that arc (and the
+/// edge that gives the output edge), not at the merged slew of the driver pin.
+#[test]
+fn the_timer_reads_the_shape_at_the_input_slew_of_the_arc() {
+    use crate::graph::ArcKind;
+    use crate::prop::fwd::drive_shape;
+    use crate::types::Rf;
+    use crate::wire::pi::Pi;
+    use crate::wire::shape_cache::arc_shape;
+    let snap = wave_loop(1.0);
+    let k = TimingKnobs {
+        wire: "steiner".to_owned(),
+        ..model("waveform")
+    };
+    let (mut t, _) = timer_with(&snap, HEAD, &k).unwrap();
+    let u = at(&mut t, "u_inv1/Y").0 as usize;
+    let env = t.env();
+    let g = env.graph;
+    let a = g
+        .fanin
+        .row(u)
+        .iter()
+        .map(|a| a.0 as usize)
+        .find(|&a| matches!(g.arcs.kind[a], ArcKind::Cell(_)))
+        .unwrap();
+    let ArcKind::Cell(m) = g.arcs.kind[a] else {
+        unreachable!()
+    };
+    let rec = env.rec(m).unwrap();
+    let thr = env.thresholds(u).unwrap();
+    let w = g.arcs.from[a] as usize;
+    let pi = Pi {
+        c1: 3.0,
+        r: 0.5,
+        c2: 4.0,
+    };
+    // The inverter is negative unate: the output edge rise comes from the input edge fall.
+    let ins = |_: usize, _: El, rf: Rf| if rf == Rf::Fall { 37.0 } else { 120.0 };
+    let got = drive_shape(&env, u, El::Late, Rf::Rise, pi, &ins).unwrap();
+    let at_input = arc_shape(env.lib, rec, thr, Rf::Rise, 37.0, pi).unwrap().1;
+    assert_eq!(got, at_input);
+    // Another input slew is another shape, and an input without a slew gives no shape.
+    let other = drive_shape(&env, u, El::Late, Rf::Rise, pi, &|_, _, _| 90.0).unwrap();
+    assert_ne!(other, got);
+    let none = drive_shape(&env, u, El::Late, Rf::Rise, pi, &|x, _, _| {
+        assert_eq!(x, w);
+        f64::NAN
+    });
+    assert_eq!(none, Err(crate::wire::Fallback::WaveShape));
 }
