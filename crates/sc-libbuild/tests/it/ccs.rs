@@ -116,9 +116,27 @@ fn a_constant_current_gives_a_linear_time_at_each_level() {
     assert_eq!(w.load, [1.0, 2.0]);
     assert_eq!(w.reference, [5.0, 7.0]);
     assert_eq!(w.swing, 1.0);
-    // 10 %, 50 % and 90 % are the thresholds, and 5 % to 95 % in steps of 10 %.
+    // 10 %, 50 % and 90 % are the thresholds, 5 % to 95 % in steps of 10 %, and the inner
+    // vertices of the waveform solve: the point halfway between the lower slew and the output
+    // threshold (30 %) and the two thirds points between the output and the upper slew
+    // threshold (63.3 % and 76.7 %).
     let want = [
-        0.05, 0.1, 0.15, 0.25, 0.35, 0.45, 0.5, 0.55, 0.65, 0.75, 0.85, 0.9, 0.95,
+        0.05,
+        0.1,
+        0.15,
+        0.25,
+        0.3,
+        0.35,
+        0.45,
+        0.5,
+        0.55,
+        0.5 + 0.4 / 3.0,
+        0.65,
+        0.75,
+        0.5 + 0.8 / 3.0,
+        0.85,
+        0.9,
+        0.95,
     ];
     assert_eq!(w.levels.len(), want.len());
     for (a, b) in w.levels.iter().zip(want) {
@@ -236,6 +254,13 @@ fn a_falling_output_has_negative_current_and_the_levels_of_the_fall() {
     let b = build(lib_with(&extra));
     let w = tables(&b.library).fall_wave.as_ref().expect("a fall wave");
     assert!(w.current.iter().all(|i| *i == -0.5), "{:?}", w.current);
+    // The levels of the fall are the same fractions of the swing made, in increasing order,
+    // with the inner vertices between the thresholds of the fall.
+    assert_eq!(w.levels.len(), 16, "{:?}", w.levels);
+    assert!(w.levels.windows(2).all(|p| p[0] < p[1]), "{:?}", w.levels);
+    for x in [0.3, 0.5 + 0.4 / 3.0, 0.5 + 0.8 / 3.0] {
+        assert!(w.levels.iter().any(|l| (l - x).abs() < 1e-12), "{x}");
+    }
     assert!(
         (w.time[0] - (30.0 + 0.05 / 0.5)).abs() < 1e-9,
         "{}",

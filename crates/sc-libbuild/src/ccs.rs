@@ -138,8 +138,11 @@ pub(crate) fn attach(src: &Source<'_>, t: &Timing, nldm: &mut Nldm, ctx: &mut Ct
     }
 }
 
-/// The levels of an edge: the three thresholds as fractions of the swing made, and 0.05 to
-/// 0.95 in steps of 0.1, sorted and without equal entries.
+/// The levels of an edge: the three thresholds as fractions of the swing made, the inner
+/// vertices of the waveform solve (halfway between the lower slew and the output threshold, and
+/// the two thirds points between the output and the upper slew threshold, so the solve reads
+/// them and does not interpolate), and 0.05 to 0.95 in steps of 0.1, sorted and without equal
+/// entries.
 fn levels(th: &Thresholds, edge: Edge) -> Vec<f64> {
     let (lo, out, hi) = match edge {
         Edge::Rise => (
@@ -157,11 +160,25 @@ fn levels(th: &Thresholds, edge: Edge) -> Vec<f64> {
         Edge::Rise => pct / 100.0,
         Edge::Fall => 1.0 - pct / 100.0,
     };
-    let mut v: Vec<f64> = [made(lo), made(out), made(hi)]
-        .into_iter()
-        .chain((0..10).map(|k| 0.05 + 0.1 * f64::from(k)))
-        .filter(|l| l.is_finite() && *l > 0.0 && *l < 1.0)
-        .collect();
+    // The thresholds in increasing order of the fraction made (a fall counts from the high
+    // rail, so its lower slew threshold is the larger fraction).
+    let (a, b, c) = match edge {
+        Edge::Rise => (made(lo), made(out), made(hi)),
+        Edge::Fall => (made(hi), made(out), made(lo)),
+    };
+    let third = (c - b) / 3.0;
+    let mut v: Vec<f64> = [
+        a,
+        b,
+        c,
+        f64::midpoint(a, b),
+        b + third,
+        b + 2.0 * third,
+    ]
+    .into_iter()
+    .chain((0..10).map(|k| 0.05 + 0.1 * f64::from(k)))
+    .filter(|l| l.is_finite() && *l > 0.0 && *l < 1.0)
+    .collect();
     v.sort_by(f64::total_cmp);
     v.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
     v
