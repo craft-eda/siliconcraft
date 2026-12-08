@@ -312,7 +312,8 @@ test("the generated capabilities page has the chapter titles of the index pages"
     .filter((l) => l.startsWith("## "))
     .map((l) => l.slice(3));
   // A chapter whose pages have no row has no section.
-  const expected = [ROOT_TITLE, ...indexTitles()];
+  // The developer tooling rows (field `docs`) close the page, after the chapters.
+  const expected = [ROOT_TITLE, ...indexTitles(), "Developer tooling"];
   assert.deepEqual(
     headings,
     expected.filter((t) => headings.includes(t)),

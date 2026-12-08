@@ -1,9 +1,11 @@
 ---
 title: Install
-description: Install siliconcraft from a release: the platforms, where it installs, upgrade and uninstall.
+description: "Install siliconcraft from a release: the platforms, where it installs, upgrade and uninstall."
 sidebar:
   order: 0
 ---
+
+import GuideSection from "../../../components/GuideSection.astro";
 
 The installer of a release puts the `siliconcraft` command line on your machine. [Getting started](/guide/getting-started/) takes it from there. To build from source, see [Build from source](/contributing/#build-from-source).
 
@@ -38,6 +40,8 @@ The archive is unpacked into `~/.local/share/siliconcraft/<version>/` with its l
 | `SILICONCRAFT_HOME` | Where releases are unpacked. The default is `~/.local/share/siliconcraft`. |
 | `SILICONCRAFT_BIN_DIR` | Where the link `siliconcraft` goes. The default is `~/.local/bin`. |
 | `SILICONCRAFT_ARCHIVE` | A local `sc-cli-<target>.tar.xz`. It skips the download and the checksum check. |
+
+## Upgrade and uninstall
 
 To upgrade, run the installer again: it installs the latest release and moves `current` and the link to it. Older versions stay in `SILICONCRAFT_HOME` until you delete them. To uninstall, remove the two locations:
 

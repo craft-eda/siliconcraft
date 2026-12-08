@@ -409,11 +409,14 @@ fn docs_page(d: &str) -> &str {
     d.split_once('#').map_or(d, |(page, _)| page)
 }
 
-/// The site link of a `docs` value: `design/x/y#id` as `/design/x/y/#id`.
+/// The site link of a `docs` value: `design/x/y#id` as `/design/x/y/#id`. The index page of a
+/// folder is served at the folder: `contributing/index#checks` is `/contributing/#checks`.
 fn docs_link(d: &str) -> String {
-    match d.split_once('#') {
-        Some((page, id)) => format!("/{page}/#{id}"),
-        None => format!("/{d}/"),
+    let (page, id) = d.split_once('#').map_or((d, None), |(p, i)| (p, Some(i)));
+    let page = page.strip_suffix("/index").unwrap_or(page);
+    match id {
+        Some(id) => format!("/{page}/#{id}"),
+        None => format!("/{page}/"),
     }
 }
 
@@ -618,6 +621,12 @@ this repository. The change that implements a capability sets its status.\n\n"
         }
         out.push_str("\n</details>\n\n");
     }
+    dev_table(&mut out, caps);
+    out
+}
+
+/// The table of the developer tooling rows (field `docs`), after the chapters.
+fn dev_table(out: &mut String, caps: &[Capability]) {
     let dev: Vec<&Capability> = caps.iter().filter(|c| c.docs.is_some()).collect();
     if !dev.is_empty() {
         let _ = writeln!(out, "## Developer tooling\n");
@@ -646,7 +655,6 @@ this repository. The change that implements a capability sets its status.\n\n"
         }
         out.push_str("\n</details>\n\n");
     }
-    out
 }
 
 /// `n capabilities: done 3 · in progress 1 · ...`, the statuses with no row left out.
@@ -818,6 +826,16 @@ pub fn splice_architectures(page: &str, table: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_docs_link_to_an_index_page_is_the_folder() {
+        assert_eq!(
+            super::docs_link("contributing/index#checks"),
+            "/contributing/#checks"
+        );
+        assert_eq!(super::docs_link("contributing/index"), "/contributing/");
+        assert_eq!(super::docs_link("design/x/y#id"), "/design/x/y/#id");
+    }
+
     use super::*;
 
     const ROW: &str = "[[capability]]\nguide = \"one/p#alpha\"\nname = \"N\"\nneed = \"Need\"\nreference = \"r\"\n";

@@ -5295,3 +5295,21 @@ capability = "Datapath extraction and generation (adders, multipliers, compresso
 status = "done"
 source = ["parhami"]
 evidence = ["crates/sc-synth/src/lower/cmp.rs"]
+
+[[capability]]
+guide = "working/threads#large-designs"
+name = "Guidance for large designs"
+need = "Size memory, threads and run time for a design of millions of gates"
+reference = "none"
+status = "planned"
+issues = [1806]
+note = "No guidance yet."
+
+[[capability]]
+guide = "preparing/macros-and-black-boxes#memory-macros"
+name = "Memory macros from a memory compiler"
+need = "Use the Liberty and LEF views of memory macros in the flow"
+reference = "none"
+status = "planned"
+issues = [1807]
+note = "No user flow for memory views yet."
