@@ -282,7 +282,7 @@ No other field is read, and the folder holds no other file. The entries are orde
 
 ## Runnable examples
 
-The commands and outputs on the pages under `guide/` are run by `cargo xtask examples`, which is part of `cargo xtask ci`. A fenced block carries marker words after its language:
+The rules for the guide pages (reader, examples, sections) are on [Writing the guide](/contributing/writing-the-guide/). The commands and outputs on the pages under `guide/` are run by `cargo xtask examples`, which is part of `cargo xtask ci`. A fenced block carries marker words after its language:
 
 - ` ```sh run ` is executed from the repository root. Standard output and standard error are merged. `exit=N` is the expected exit status (default 0); a page can show an error with `exit=1`.
 - ` ```text out ` (or `json out`) after it, with only blank lines between, is the expected output. It is generated: `cargo xtask examples --bless` rewrites it, and the check fails with a diff when it differs. An `out` block without a `run` block before it is an error.

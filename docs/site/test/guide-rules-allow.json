@@ -1,0 +1,20 @@
+[
+  "concepts.mdx",
+  "finishing/layout-output.mdx",
+  "floorplanning/die-rows-and-tracks.mdx",
+  "getting-started.mdx",
+  "install.mdx",
+  "placement/global-placement.mdx",
+  "power/power-analysis.mdx",
+  "power/power-from-simulation.mdx",
+  "preparing/kits-and-libraries.mdx",
+  "preparing/power-intent.mdx",
+  "preparing/timing-constraints.mdx",
+  "synthesis/clock-gating.mdx",
+  "synthesis/test-insertion.mdx",
+  "timing/corners-and-modes.mdx",
+  "timing/extraction.mdx",
+  "working/commands-and-flows.mdx",
+  "working/querying-the-design.mdx",
+  "working/tcl-flow-scripts.mdx"
+]
