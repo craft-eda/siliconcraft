@@ -1,8 +1,7 @@
 //! The one cut bank: the cut sets of every node of a body, filled by level in parallel and
 //! refreshed before each wave of edits. It is generic over the store that holds the sets
-//! ([`CutSets`]): the rewrite bank ([`crate::rwr::CutBank`], the cut store of ABC `rewrite`) and the
-//! dar bank ([`crate::dar_cut::DarBank`], the 8 slots of 4 leaves of the `dar` package) are two
-//! stores of this one bank, so the fill and the refresh exist once.
+//! ([`CutSets`]): the rewrite bank ([`crate::rwr::CutBank`], the cut store of ABC `rewrite`) is its
+//! only store; the serial loop of `dc2` keeps its own sets ([`crate::dar_cut::Cuts`]).
 //!
 //! The serial loops make the set of a node at its visit, from the sets of its fanins as the edits
 //! before it left them. A bank makes the sets before the wave, in parallel, and follows the edits of
@@ -57,12 +56,6 @@ pub trait CutSets: Sync + Sized {
 
     /// Drops the set of `id`.
     fn forget(&mut self, id: u32);
-
-    /// Whether a fault of the session turns the refresh off (the test of the refresh needs it).
-    #[inline]
-    fn refresh_skipped<S: Storage>(_aig: &S) -> bool {
-        false
-    }
 }
 
 /// The cut sets of every node of a body in the store `T`.
@@ -127,18 +120,12 @@ impl<T: CutSets> Bank<T> {
     /// set names a removed node.
     ///
     /// For a store whose sets do not read references (the rewrite store), every set is then the one
-    /// a fill of the body as it is would make. For a store that reads references to choose slots
-    /// and values (the dar store), a set outside the closure keeps the values and evictions made
-    /// under the references of its own making: it is not remade when only the references of its
-    /// leaves changed (a departure from the serial loop, which makes the set at the visit).
+    /// a fill of the body as it is would make.
     ///
     /// Serial, and edit-sized: a gate is made again only if a set below it changed, so the work
     /// follows the edits of the wave and never the body. Returns the gates made again, in the order
     /// they were made.
     pub fn refresh<S: Storage>(&mut self, aig: &S, gone: &[u32], frontier: &[u32]) -> Vec<u32> {
-        if T::refresh_skipped(aig) {
-            return Vec::new();
-        }
         for &n in gone {
             self.sets.forget(n);
         }

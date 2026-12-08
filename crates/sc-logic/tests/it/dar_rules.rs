@@ -909,3 +909,32 @@ fn a_chain_of_100000_xor_rows_does_not_use_the_stack() {
         "{after} rows left: the chain is copied row by row"
     );
 }
+
+/// A subgraph with a node over the root itself is never chosen, so a replacement of the root never
+/// reads a library node that hashes to the root. `r = a & b` is evaluated over the leaves `a`,
+/// `b`, `y` with the table `a & b & y` (a table that does not hold for `r`, as after an edit of
+/// the wave), and `t = r & y` exists, a reader of `r`. The subgraph `(a & b) & y` has the node
+/// `a & b`, which is `r`; the rule of `assign_nums` (`darLib.c:848`) does not look up a node that
+/// has the root as an operand, so the output is not found as `t`, which would give the replacement
+/// of `r` by its own reader a gain of 1 or more (a loop). Without the rule the evaluation keeps a
+/// subgraph with a gain of 0 or more.
+#[test]
+fn a_subgraph_over_the_root_is_never_chosen() {
+    use sc_logic::dar_lib::{Best, Eval, Query};
+    let mut g = IncAig::new(3);
+    let (a, b, y) = (g.input(0), g.input(1), g.input(2));
+    let r = g.and(a, b);
+    g.add_output(r);
+    let t = g.and(r, y);
+    g.add_output(t);
+    let q = Query {
+        root: r.node(),
+        leaves: [a.node(), b.node(), y.node(), 0],
+        truth: 0xAAAA & 0xCCCC & 0xF0F0,
+        required: 10_000,
+        use_zeros: true,
+    };
+    let mut best = Best::new(0);
+    Eval::new().eval(&g, &mut AigMffc::new(), &q, &mut best);
+    assert!(best.gain < 0, "a subgraph over the root was kept: {best:?}");
+}

@@ -37,8 +37,8 @@
 
 use crate::algo::aigmffc::AigMffc;
 use crate::dar_balance::balance_in;
-use crate::dar_cut::{Cuts, DarBank, SLOTS, Set};
-use crate::dar_lib::{Best, Eval, Priced, Query};
+use crate::dar_cut::{Cuts, SLOTS, Set};
+use crate::dar_lib::{Best, Eval, Query};
 use crate::dar_refactor::{RefactorParams, refactor};
 use crate::dec::{may_take_over, skips_root};
 use crate::network::LocalLit;
@@ -83,8 +83,8 @@ pub enum DarDecision {
     Rwr(DarRwr),
 }
 
-/// The subgraph that [`evaluate_set`] chose, with what is needed to price it again on the network
-/// as it is ([`DarRwr::price`]) and to build it ([`DarRwr::build`]).
+/// The subgraph that [`evaluate_set`] chose, with what is needed to build it
+/// ([`DarRwr::build`]).
 #[derive(Clone, Debug)]
 pub struct DarRwr {
     query: Query,
@@ -92,42 +92,6 @@ pub struct DarRwr {
 }
 
 impl DarRwr {
-    /// The gain in nodes the decision priced.
-    #[must_use]
-    pub fn gain(&self) -> i32 {
-        self.best.gain
-    }
-
-    /// The level the root had to stay within when the decision was made.
-    #[must_use]
-    pub fn required(&self) -> i32 {
-        self.query.required
-    }
-
-    /// The four leaves of the cut (the fourth is 0 for a 3-leaf cut).
-    #[must_use]
-    pub fn support(&self) -> [u32; 4] {
-        self.query.leaves
-    }
-
-    /// The price of the chosen subgraph on the network as it is, under the required level
-    /// `required`: `Eval::price` (the match of the leaves, the MFFC label, the numbers with the
-    /// root rule, the level bound, the gain and the rule of roles). `None` when a leaf is gone or
-    /// the subgraph no longer qualifies (gain below 1, or 0 with `-z`).
-    pub fn price<S: Storage>(
-        &self,
-        aig: &S,
-        eval: &mut Eval,
-        mffc: &mut AigMffc,
-        required: i32,
-    ) -> Option<Priced> {
-        let q = Query {
-            required,
-            ..self.query
-        };
-        eval.price(aig, mffc, &q, self.best.out)
-    }
-
     /// Builds the subgraph over its leaves (hashed, so a gate that exists is reused) and gives
     /// the literal that takes the place of the root, with the phase of the root.
     pub fn build<S: Storage>(&self, aig: &mut S, eval: &mut Eval) -> LocalLit {
@@ -209,18 +173,6 @@ pub fn evaluate_set<S: Storage>(
     chosen.map(|query| DarDecision::Rwr(DarRwr { query, best }))
 }
 
-/// [`evaluate_set`] over the sets of a [`DarBank`].
-pub fn evaluate_in<S: Storage>(
-    aig: &S,
-    root: u32,
-    p: RwrParams,
-    bank: &DarBank,
-    eval: &mut Eval,
-    mffc: &mut AigMffc,
-) -> Option<DarDecision> {
-    evaluate_set(aig, root, p, bank.get(root), eval, mffc)
-}
-
 /// The visit of a root by the serial loop before its decision: counts it, restarts the cut memory
 /// when the rule of the source says so (`Counter % recycle_every == 0` and a small cone), and
 /// makes the set of the root from the references now.
@@ -239,50 +191,8 @@ pub(crate) fn visit<S: Storage>(
     cuts.compute_rec(aig, cur);
 }
 
-/// [`visit`] for the test-only lazy sets of the driver host.
-#[cfg(any(test, feature = "testing"))]
-pub fn visit_lazy<S: Storage>(
-    cuts: &mut Cuts,
-    aig: &S,
-    cur: u32,
-    counter: &mut u32,
-    recycle_every: u32,
-) {
-    visit(cuts, aig, cur, counter, recycle_every);
-}
-
-macro_rules! serial_opts {
-    ($vis:vis) => {
-        /// The test-only choices of the serial loop, one for each departure of the driver host.
-        #[derive(Copy, Clone, Debug)]
-        $vis struct SerialOpts {
-            /// Replace with the session `replace` (the root dies, the cascade merges at once)
-            /// and not `Aig_ObjReplace`.
-            $vis session_replace: bool,
-            /// Visit the first gate made in the step (`id == nNodesOld`, `darCore.c:126`).
-            $vis visit_first_new: bool,
-            /// The period of the restart rule.
-            $vis recycle_every: u32,
-        }
-    };
-}
-#[cfg(any(test, feature = "testing"))]
-serial_opts!(pub);
-#[cfg(not(any(test, feature = "testing")))]
-serial_opts!(pub(crate));
-
-impl Default for SerialOpts {
-    fn default() -> SerialOpts {
-        SerialOpts {
-            session_replace: false,
-            visit_first_new: true,
-            recycle_every: RECYCLE_EVERY,
-        }
-    }
-}
-
 /// `Dar_ManRewrite`: one pass over the nodes.
-fn rewrite<S: Storage>(aig: &mut S, p: RwrParams, eval: &mut Eval, o: SerialOpts) {
+fn rewrite<S: Storage>(aig: &mut S, p: RwrParams, eval: &mut Eval) {
     aig.aig_cleanup();
     if p.update_level {
         aig.start_reverse_levels();
@@ -298,10 +208,10 @@ fn rewrite<S: Storage>(aig: &mut S, p: RwrParams, eval: &mut Eval, o: SerialOpts
         if !aig.is_and(cur) || skips_root(&*aig, cur) {
             continue;
         }
-        if cur > n_old || (cur == n_old && !o.visit_first_new) {
+        if cur > n_old {
             break;
         }
-        visit(&mut cuts, &*aig, cur, &mut counter, o.recycle_every);
+        visit(&mut cuts, &*aig, cur, &mut counter, RECYCLE_EVERY);
         let Some(d) = evaluate_set(&*aig, cur, p, cuts.get(cur), eval, &mut mffc) else {
             continue;
         };
@@ -310,15 +220,7 @@ fn rewrite<S: Storage>(aig: &mut S, p: RwrParams, eval: &mut Eval, o: SerialOpts
             DarDecision::Lit(l) => l,
             DarDecision::Rwr(c) => c.build(aig, eval),
         };
-        if o.session_replace {
-            if aig.num_fanouts(cur) == 0 {
-                aig.delete_node(cur);
-            } else {
-                aig.replace(cur, new, true);
-            }
-        } else {
-            aig.aig_replace(cur, new, p.update_level);
-        }
+        aig.aig_replace(cur, new, p.update_level);
     }
     if p.update_level {
         aig.stop_reverse_levels();
@@ -336,7 +238,6 @@ fn compress2<S: Storage>(a: &mut S, update_level: bool) {
                 use_zeros: zeros,
             },
             &mut eval,
-            SerialOpts::default(),
         );
         a.aig_dup_dfs();
     };
@@ -347,7 +248,6 @@ fn compress2<S: Storage>(a: &mut S, update_level: bool) {
                 update_level,
                 use_zeros: zeros,
             },
-            SerialOpts::default(),
         );
         a.aig_dup_dfs();
     };
@@ -381,7 +281,6 @@ pub fn dar_step_in<S: Storage>(a: &mut S, step: DarStep, update_level: bool, use
                     use_zeros,
                 },
                 &mut Eval::new(),
-                SerialOpts::default(),
             );
             a.aig_dup_dfs();
         }
@@ -392,7 +291,6 @@ pub fn dar_step_in<S: Storage>(a: &mut S, step: DarStep, update_level: bool, use
                     update_level,
                     use_zeros,
                 },
-                SerialOpts::default(),
             );
             a.aig_dup_dfs();
         }
@@ -425,21 +323,4 @@ pub fn dc2_in<S: Storage>(s: &mut S, params: Dc2Params) {
     s.aig_dup_dfs();
     s.aig_dup_dfs();
     compress2(s, params.update_level);
-}
-
-/// The rewrite step of [`dar_step_in`] with the test-only choices `o` of the serial loop, followed
-/// by the copy in the order of a walk from the outputs.
-#[cfg(any(test, feature = "testing"))]
-pub fn dar_rewrite_with<S: Storage>(a: &mut S, p: RwrParams, o: SerialOpts) {
-    rewrite(a, p, &mut Eval::new(), o);
-    a.aig_dup_dfs();
-}
-
-/// The refactor step of [`dar_step_in`] with the test-only choices `o` of the serial loop (the
-/// session `replace` and the visit of the first new gate; the period of the restart is for the
-/// rewrite step only), followed by the copy in the order of a walk from the outputs.
-#[cfg(any(test, feature = "testing"))]
-pub fn dar_refactor_with<S: Storage>(a: &mut S, p: RefactorParams, o: SerialOpts) {
-    refactor(a, p, o);
-    a.aig_dup_dfs();
 }

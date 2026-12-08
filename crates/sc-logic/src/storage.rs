@@ -226,13 +226,6 @@ pub struct Faults {
     /// The cut sets of the `dar` rewriting cross a region: a fanin of another tag gets its cuts
     /// merged like any other.
     pub dar_cuts_across_tags: bool,
-    /// The bank of `dar` cut sets ([`crate::dar_cut::DarBank`]) is not refreshed after the edits
-    /// of a wave: sets stay that name removed nodes and gates made have no set.
-    pub dar_bank_not_refreshed: bool,
-    /// [`crate::dar_lib::Eval::price`] (the price of a `dar` rewrite at its splice) does not skip
-    /// a subgraph whose root is the root itself (`darLib.c:961`), so a node that an earlier splice
-    /// made equal to the subgraph is replaced by itself.
-    pub dar_root_rule_skipped: bool,
     /// [`crate::AigPackage::aig_replace`] merges a node of another region tag into the node it
     /// replaces, so the content, and the role it holds, move into the region of the old node.
     pub merge_across_tags: bool,
@@ -248,12 +241,6 @@ pub struct Faults {
     /// The parallel reverse levels ([`crate::algo::AigOps::start_reverse_levels`]) leave the last
     /// node of each chunk of a wave at reverse level 0.
     pub reverse_levels_skip_chunk_end: bool,
-    /// [`crate::mt_balance`] keeps the candidate with the later arrival time (and the larger size
-    /// on a tie) instead of the earlier.
-    pub mt_balance_keeps_worse: bool,
-    /// [`crate::mt_balance`] writes the results of the nodes of one level in reverse order (the
-    /// worst order in which parallel tasks can finish), so a result is stored under another node.
-    pub mt_balance_results_unordered: bool,
     /// The open merges the ties and duplicates through the cascade of `replace`, one at a time,
     /// not by the folding pass (`BitNet::open`): the reference of the tests.
     pub open_by_cascade: bool,

@@ -27,7 +27,7 @@
 //! (not used).
 
 use crate::algo::aigmffc::AigMffc;
-use crate::dar::{SerialOpts, required_now};
+use crate::dar::required_now;
 use crate::dec::{self, DecShape};
 use crate::factor::{DecGraph, factor};
 use crate::isop::isop;
@@ -127,16 +127,6 @@ pub struct Decision {
 }
 
 impl Decision {
-    /// The nodes the replacement reads: the leaves of the cut (none for a constant).
-    #[must_use]
-    pub fn support(&self) -> Vec<u32> {
-        if self.is_const() {
-            Vec::new()
-        } else {
-            self.cut.clone()
-        }
-    }
-
     /// Whether the cone is a constant: the replacement reads no leaf and frees the whole MFFC.
     #[must_use]
     pub fn is_const(&self) -> bool {
@@ -148,12 +138,6 @@ impl Decision {
     #[must_use]
     pub fn accepts(&self, gain: i64) -> bool {
         self.is_const() || gain > 0 || (gain == 0 && self.params.use_zeros)
-    }
-
-    /// The nodes of the cone between the root and the leaves of the cut, root included.
-    #[must_use]
-    pub fn cone<S: Storage>(&self, aig: &S, root: u32) -> Vec<u32> {
-        crate::window::cone_between(aig, root, &self.cut)
     }
 }
 
@@ -353,7 +337,7 @@ pub fn build<S: Storage>(aig: &mut S, root: u32, d: &Decision) -> LocalLit {
 }
 
 /// `Dar_ManRefactor`: one pass over the nodes.
-pub(crate) fn refactor<S: Storage>(aig: &mut S, p: RefactorParams, o: SerialOpts) {
+pub(crate) fn refactor<S: Storage>(aig: &mut S, p: RefactorParams) {
     aig.aig_cleanup();
     if p.update_level {
         aig.start_reverse_levels();
@@ -367,10 +351,10 @@ pub(crate) fn refactor<S: Storage>(aig: &mut S, p: RefactorParams, o: SerialOpts
         if !aig.is_and(cur) || dec::skips_root(&*aig, cur) {
             continue;
         }
-        if cur > n_old || (cur == n_old && !o.visit_first_new) {
+        if cur > n_old {
             break;
         }
-        refactor_node(aig, cur, p, o, &mut sc);
+        refactor_node(aig, cur, p, &mut sc);
     }
     if p.update_level {
         aig.stop_reverse_levels();
@@ -378,13 +362,7 @@ pub(crate) fn refactor<S: Storage>(aig: &mut S, p: RefactorParams, o: SerialOpts
     aig.aig_cleanup();
 }
 
-fn refactor_node<S: Storage>(
-    aig: &mut S,
-    cur: u32,
-    p: RefactorParams,
-    o: SerialOpts,
-    sc: &mut Scratch,
-) {
+fn refactor_node<S: Storage>(aig: &mut S, cur: u32, p: RefactorParams, sc: &mut Scratch) {
     let Some(d) = evaluate(&*aig, cur, p, sc) else {
         return;
     };
@@ -394,15 +372,7 @@ fn refactor_node<S: Storage>(
         "a decision priced again on the network it was made on"
     );
     let new = build(aig, cur, &d);
-    if o.session_replace {
-        if aig.num_fanouts(cur) == 0 {
-            aig.delete_node(cur);
-        } else {
-            aig.replace(cur, new, true);
-        }
-    } else {
-        aig.aig_replace(cur, new, p.update_level);
-    }
+    aig.aig_replace(cur, new, p.update_level);
 }
 
 #[cfg(test)]

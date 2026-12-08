@@ -49,7 +49,6 @@ pub mod functional_reduction;
 #[cfg(any(test, feature = "testing"))]
 pub mod inc;
 pub mod isop;
-pub mod mt_balance;
 pub mod net;
 pub mod network;
 pub mod npn;

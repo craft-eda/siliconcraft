@@ -25,12 +25,10 @@ type Inputs = fn() -> Vec<(String, sc_aiger::Aig)>;
 
 /// The day the rows of the passes were recorded; a pass that is recorded again takes its own day.
 const RECORDED: &str = "2026-11-28";
-const RECORDED_SOP_BALANCE: &str = "2026-12-07";
 
 /// The passes of the driver, the data folder of each and its inputs.
-const PASSES: [(&str, &str, Inputs); 9] = [
+const PASSES: [(&str, &str, Inputs); 8] = [
     ("xag-balance", "mt_xag_balance", balance_inputs),
-    ("sop-balance", "mt_sop_balance", balance_inputs),
     (
         "cut-rewrite-xag-npn",
         "mt_cut_rewrite_xag_npn",
@@ -59,13 +57,7 @@ fn regenerate_mockturtle_rows() {
     .join("bin")
     .join("mockturtle-driver");
     for (pass, folder, inputs) in PASSES {
-        // a folder keeps the day it was recorded: only a pass that is recorded again gets today
-        let day = if pass == "sop-balance" {
-            RECORDED_SOP_BALANCE
-        } else {
-            RECORDED
-        };
-        let recipe = Recipe::mockturtle(&driver, pass, day);
+        let recipe = Recipe::mockturtle(&driver, pass, RECORDED);
         regenerate(&data_dir(), folder, &recipe, &inputs()).unwrap();
     }
 }

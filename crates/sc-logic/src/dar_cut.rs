@@ -14,7 +14,6 @@
 //! manager of the source is gone, and the recursion that makes the cuts of the fanin cone on
 //! demand is an explicit stack.
 
-use crate::cut_bank::{CutSets, Role};
 use crate::prelude::*;
 use crate::storage::{Obj, Storage};
 
@@ -47,27 +46,15 @@ fn sign_of<S: Storage>(aig: &S, id: u32) -> u32 {
 }
 
 /// The cut sets of the nodes: the store of the serial loop of `dc2` (sets made at the visit,
-/// `Cuts::compute_rec`) and of the bank ([`DarBank`], sets made by level before a wave).
+/// `Cuts::compute_rec`).
 ///
 /// Memory: a table entry (8 bytes) for each node id and one boxed set of [`SLOTS`] cuts (224 bytes)
-/// for each live gate and leaf that has one; the sets of one level are held a second time while
-/// the level is made. A bank lives for one rewrite step and is dropped with it.
+/// for each live gate and leaf that has one.
 #[derive(Debug, Default)]
 pub struct Cuts {
     sets: Vec<Option<Box<Set>>>,
-    /// The nodes with a set (`vCutNodes`), of the serial loop; the bank does not fill it.
+    /// The nodes with a set (`vCutNodes`), of the serial loop.
     pub(crate) nodes: Vec<u32>,
-}
-
-/// The bank of `dar` cut sets: the one generic bank ([`crate::cut_bank::Bank`]) over [`Cuts`].
-pub type DarBank = crate::cut_bank::Bank<Cuts>;
-
-impl DarBank {
-    /// The cut set of `node`, `None` when it has none.
-    #[must_use]
-    pub fn get(&self, node: u32) -> Option<&Set> {
-        self.sets().get(node)
-    }
 }
 
 /// `Dar_CutFindValue`.
@@ -360,12 +347,6 @@ impl Cuts {
         }
     }
 
-    /// Drops the set of `id` (the lazy sets of the driver host, test-only).
-    #[cfg(any(test, feature = "testing"))]
-    pub fn forget_set(&mut self, id: u32) {
-        self.clear(id);
-    }
-
     fn put(&mut self, id: u32, set: Box<Set>) {
         let at = id as usize;
         if self.sets.len() <= at {
@@ -418,49 +399,9 @@ impl Cuts {
     }
 }
 
-#[cfg(any(test, feature = "testing"))]
 impl Cuts {
-    /// The store of the serial loop after a walk over every gate of `aig` in id order: the sets
-    /// made at the visits, for the tests that compare the bank with it.
-    #[must_use]
-    pub fn serial_walk<S: Storage>(aig: &S) -> Cuts {
-        let mut cuts = Cuts::default();
-        cuts.restart(aig);
-        for id in 0..aig.num_ids() {
-            if aig.is_and(id) {
-                cuts.compute_rec(aig, id);
-            }
-        }
-        cuts
-    }
-}
-
-impl CutSets for Cuts {
-    type Set = Box<Set>;
-
-    fn start<S: Storage>(_aig: &S) -> Cuts {
-        Cuts::default()
-    }
-
-    fn role<S: Storage>(aig: &S, id: u32) -> Role {
-        match aig.obj(id) {
-            Obj::And(_) => Role::Gate,
-            Obj::Const | Obj::Input => Role::Leaf,
-            _ => Role::Other,
-        }
-    }
-
-    fn set_input<S: Storage>(&mut self, aig: &S, id: u32) {
-        self.put(id, Box::new(unit_set(aig, id)));
-    }
-
-    fn has(&self, id: u32) -> bool {
-        self.get(id).is_some()
-    }
-
     /// `Dar_ObjComputeCuts`: the cuts of the node from the sets of its fanins, which exist, and the
-    /// references now. A pure function of those, so the serial loop calls it at the visit and the
-    /// bank for a whole level at once.
+    /// references now. A pure function of those.
     ///
     /// A cut never crosses a region: a fanin of another tag gives only its unit cut, so the
     /// cuts of the node end at it.
@@ -513,34 +454,6 @@ impl CutSets for Cuts {
             }
         }
         Some(set)
-    }
-
-    /// A set changes for its readers when a slot changes its use, its leaves or its truth table.
-    /// The values are left out: a reader takes the values from the references of its leaves when it
-    /// makes its own set.
-    fn changed(&self, id: u32, new: &Self::Set) -> bool {
-        let Some(old) = self.get(id) else {
-            return true;
-        };
-        old.iter().zip(new.iter()).any(|(a, b)| {
-            a.used != b.used
-                || (a.used
-                    && (a.n != b.n
-                        || a.truth != b.truth
-                        || a.leaves[..usize::from(a.n)] != b.leaves[..usize::from(b.n)]))
-        })
-    }
-
-    fn store(&mut self, id: u32, set: Self::Set) {
-        self.put(id, set);
-    }
-
-    fn forget(&mut self, id: u32) {
-        self.clear(id);
-    }
-
-    fn refresh_skipped<S: Storage>(aig: &S) -> bool {
-        aig.aux().faults.dar_bank_not_refreshed
     }
 }
 
