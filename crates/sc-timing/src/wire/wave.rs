@@ -165,6 +165,11 @@ pub struct Solved {
     pub slew_cap: f64,
     /// The slew of the tables of the arc at the total load, ps: the anchor of the slew.
     pub slew_table: f64,
+    /// The delay of the waveform on a capacitor of the total load, ps: the subtrahend of the delay
+    /// anchor.
+    pub delay_cap: f64,
+    /// The delay of the tables of the arc at the total load, ps: the anchor of the delay.
+    pub delay_table: f64,
     /// Whether a lookup of the solve continued the load axis below its first point.
     pub below: bool,
     /// Whether a lookup of the solve continued the load axis above its last point.
@@ -186,6 +191,9 @@ struct Raw {
     capacitive: bool,
     /// The span between the first and the last threshold on a capacitor of the total load.
     cap_span: f64,
+    /// The time of the output threshold on a capacitor of the total load (`NAN` with fewer
+    /// thresholds).
+    cap_time: f64,
     below: bool,
     above: bool,
 }
@@ -298,6 +306,7 @@ fn solve_raw(
         residual: 0.0,
         capacitive: !(pi.r > 0.0 && pi.c1 > 0.0),
         cap_span: 0.0,
+        cap_time: f64::NAN,
         below: false,
         above: false,
     };
@@ -305,6 +314,9 @@ fn solve_raw(
         raw.dur[r] = piece(lib, w, &cell, pos, v, r).map_err(range)?;
     }
     raw.cap_span = raw.dur[1..n].iter().sum::<f64>();
+    if n > TH {
+        raw.cap_time = raw.time(TH);
+    }
     if raw.capacitive {
         (raw.below, raw.above) = (below, above);
         return Ok(raw);
@@ -442,11 +454,14 @@ pub(crate) fn solve_steps(
         pi,
         slew_cap: raw.cap_span / thr.derate,
         slew_table: table.slew,
+        delay_cap: raw.cap_time - reference,
+        delay_table: table.delay,
         below: raw.below,
         above: raw.above,
     };
     let anchored = solved.anchored_slew();
     if solved.delay.is_finite()
+        && solved.anchored_delay().is_finite()
         && solved.slew.is_finite()
         && solved.slew >= 0.0
         && anchored.is_finite()
@@ -487,7 +502,7 @@ impl Solved {
     pub fn as_ceff(&self) -> CeffOut {
         CeffOut {
             c_eff: self.c_eff,
-            drv_delay: self.delay,
+            drv_delay: self.anchored_delay(),
             drv_slew: self.anchored_slew(),
             case: self.case,
             fallback: None,
@@ -497,6 +512,14 @@ impl Solved {
             clamped: false,
             gain_clamped: false,
         }
+    }
+
+    /// The delay of the driver anchored to the tables: the table delay at the total load plus what
+    /// the pi adds to the waveform delay over a capacitor of that load ([`Solved::delay_cap`]).
+    /// Additive, since a delay has an intercept. A capacitor is the table delay bit for bit.
+    #[must_use]
+    pub fn anchored_delay(&self) -> f64 {
+        self.delay_table + (self.delay - self.delay_cap)
     }
 
     /// The slew of the driver anchored to the tables: the table slew at the total load times the

@@ -89,8 +89,7 @@ fn the_waveform_model_reads_the_waveform_and_counts_the_arcs_without_one() {
     // The inverter drives the 1.5 fF of a flop input.
     let v = at(&mut t, "u_inv1/Y");
     let s = t.slew(v, SC).unwrap()[El::Late.idx()];
-    // A capacitor takes the slew of the tables, anchored; the delay is the waveform's own
-    // (7 + 0.1 s + 4 c v at the output threshold less the reference time).
+    // A capacitor takes the slew of the tables, anchored; the delay is anchored the same way.
     let (mut c, _) = timer_with(&snap, HEAD, &model("ceff")).unwrap();
     let vc = at(&mut c, "u_inv1/Y");
     let table = c.slew(vc, SC).unwrap()[El::Late.idx()];

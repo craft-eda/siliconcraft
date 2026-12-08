@@ -687,7 +687,7 @@ fn table_at(s: f64, c: f64) -> crate::delay::ArcOut {
 /// A capacitor, however it is written, has the slew of the tables bit for bit: the waveform adds
 /// only the effect of the wire.
 #[test]
-fn a_capacitor_has_the_table_slew_bit_for_bit() {
+fn a_capacitor_has_the_table_slew_and_delay_bit_for_bit() {
     for pi in [
         Pi {
             c1: 5.0,
@@ -705,13 +705,17 @@ fn a_capacitor_has_the_table_slew_bit_for_bit() {
         let tab = table_at(25.0, 8.0);
         assert_eq!(o.anchored_slew().to_bits(), tab.slew.to_bits(), "{pi:?}");
         assert_eq!(o.as_ceff().drv_slew.to_bits(), tab.slew.to_bits(), "{pi:?}");
+        assert_eq!(o.anchored_delay().to_bits(), tab.delay.to_bits(), "{pi:?}");
+        assert_eq!(o.as_ceff().drv_delay.to_bits(), tab.delay.to_bits(), "{pi:?}");
         // The waveform and the table differ, so the test tells the anchor from the waveform.
         assert!((o.slew - tab.slew).abs() > 1e-3, "{} {}", o.slew, tab.slew);
+        assert!((o.delay - tab.delay).abs() > 1e-6, "{} {}", o.delay, tab.delay);
     }
 }
 
 /// On a shielded pi the slew is the table slew at the total load times the ratio of the waveform
-/// slews on the pi and on the capacitor of the total load; the delay is not anchored.
+/// slews on the pi and on the capacitor of the total load; the delay is the table delay at the
+/// total load plus the difference of the waveform delays on the pi and on that capacitor.
 #[test]
 fn a_shielded_pi_scales_the_table_slew_by_the_wire_effect() {
     let pi = Pi {
@@ -730,6 +734,9 @@ fn a_shielded_pi_scales_the_table_slew_by_the_wire_effect() {
     );
     assert!(o.slew < cap.slew, "shielding shortens the slew");
     assert!(o.anchored_slew() < tab.slew);
-    // The delay is the waveform's own.
-    assert_eq!(o.as_ceff().drv_delay.to_bits(), o.delay.to_bits());
+    assert_eq!(o.delay_cap.to_bits(), cap.delay.to_bits());
+    assert_eq!(o.delay_table.to_bits(), tab.delay.to_bits());
+    let want = tab.delay + (o.delay - cap.delay);
+    assert_eq!(o.anchored_delay().to_bits(), want.to_bits());
+    assert_eq!(o.as_ceff().drv_delay.to_bits(), want.to_bits());
 }
