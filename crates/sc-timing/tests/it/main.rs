@@ -5,6 +5,7 @@
 )]
 
 mod async_checks;
+mod ccs_measure;
 mod ceff_measure;
 mod ceff_sky130;
 mod common;
