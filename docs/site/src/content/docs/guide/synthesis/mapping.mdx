@@ -1,6 +1,7 @@
 ---
 title: Mapping
 description: Technology mapping onto library cells, with timing and area costs.
+requires: commands-and-flows
 sidebar:
   order: 4
 ---
@@ -11,8 +12,130 @@ The mapper covers the logic with library cells under an area and delay cost. It 
 
 ## How the mapper chooses cells
 
-<GuideSection id="how-the-mapper-chooses-cells">
-Cuts of the network matched to library cells under an area and delay cost.
+<GuideSection id="how-the-mapper-chooses-cells" written>
+The stage `map` of `synthesize` covers the optimised logic with cells of the loaded library and writes the netlist. It enumerates the small cuts of each node, matches each cut to the cells that compute its function, and chooses a cover for the least area. Run the stages up to `datapath`, then the map on its own, to read its result:
+
+```tcl write title="out/flows/map.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources designs/counter/counter.sv -compilation_unit single
+elaborate -top counter
+io.read_sdc -files designs/counter/counter.sdc
+synthesize -to datapath
+synthesize -from map -to map -label map
+```
+
+```sh run
+siliconcraft run out/flows/map.tcl --run-dir out/map --print-output 2>out/map.log
+```
+
+```json out
+{
+  "stages": [
+    "map"
+  ],
+  "map": {
+    "modules": 1,
+    "cells": 21,
+    "area_um2": 310.2976,
+    "seq_area_um2": 221.4624,
+    "flop_complements": 1,
+    "gates": 12,
+    "flops": 8,
+    "latches": 0,
+    "clock_gates": 1,
+    "fixed_cells": 0,
+    "tri_cells": 0,
+    "instances": 0,
+    "aig_levels": 6,
+    "by_cell": {
+      "sky130_fd_sc_hd__and3_1": 2,
+      "sky130_fd_sc_hd__dfrbp_1": 1,
+      "sky130_fd_sc_hd__dfrtp_1": 7,
+      "sky130_fd_sc_hd__dlclkp_1": 1,
+      "sky130_fd_sc_hd__ha_1": 1,
+      "sky130_fd_sc_hd__nand2_1": 3,
+      "sky130_fd_sc_hd__xnor2_1": 3,
+      "sky130_fd_sc_hd__xor2_1": 3
+    },
+    "netlist": {
+      "cells": 21,
+      "flops": 8,
+      "latches": 0,
+      "clock_gates": 1,
+      "area_um2": 310.2976,
+      "instance_pins": 75,
+      "ports": 11,
+      "nets": 26,
+      "logic_depth": 5,
+      "logic_depth_no_repeaters": 5,
+      "largest_fanout": 8,
+      "cell_mix": {
+        "inverters": 0,
+        "buffers": 0,
+        "flops": 8,
+        "other": 13
+      },
+      "classes": {
+        "inverter": {
+          "cells": 0,
+          "area_um2": 0.0
+        },
+        "buffer": {
+          "cells": 0,
+          "area_um2": 0.0
+        },
+        "flop": {
+          "cells": 8,
+          "area_um2": 203.9456
+        },
+        "latch": {
+          "cells": 0,
+          "area_um2": 0.0
+        },
+        "clock_gate": {
+          "cells": 1,
+          "area_um2": 17.5168
+        },
+        "logic": {
+          "cells": 12,
+          "area_um2": 88.8352
+        },
+        "other": {
+          "cells": 0,
+          "area_um2": 0.0
+        }
+      },
+      "dead_cells": 0,
+      "dead_area_um2": 0.0,
+      "flop_area_share": 0.6572580645161291,
+      "flop_array_cells": 0,
+      "flop_array_area_share": 0.0,
+      "array_memories": 0,
+      "array_groupings_max": 0,
+      "array_shared_pairs_min": 0,
+      "high_fanout_nets": 0,
+      "high_fanout_net_share": 0.0
+    },
+    "multi": {
+      "records": 61,
+      "groups": 12,
+      "chosen3": 0,
+      "chosen2": 4,
+      "cells": 1,
+      "cells_pairs": 1
+    }
+  }
+}
+```
+
+`cells` and `area_um2` are the size of the netlist, `seq_area_um2` the part of it in flops, latches and clock gates, and `by_cell` the cells used. `netlist` holds the statistics that every later step that changes the netlist reports too, such as the logic depth and the largest fanout, so you can follow one number through the flow.
+
+The choices:
+
+- `synth.dont_use` keeps cells out of every choice, as name patterns with `*` and `?`: `-knobs {synth.dont_use {sky130_fd_sc_hd__xnor2_*}}`. Cells that the library marks `dont_use` are always out. With the XNOR cells out, the counter maps to 18 cells of the same area, with four half adders.
+- `map.cut_size` and `map.priority_cuts` are the largest cut and the number of cuts kept per node. Larger values search more covers and take longer.
+
+A function that no usable cell computes stops the stage with `SYN0405` (cells exist but are excluded) or `SYN0401` (no cell at all). The design is on [Technology mapping](/design/frontend-and-synthesis/technology-mapping/).
 </GuideSection>
 
 ### Comparing covers
@@ -23,14 +146,20 @@ Slack-weighted and scale-normalised choice between covers.
 
 ### Four-way multiplexer cells
 
-<GuideSection id="four-way-multiplexer-cells">
-Using wide multiplexer cells in the cover.
+<GuideSection id="four-way-multiplexer-cells" written>
+A library with a four-way multiplexer cell (`mux4` in sky130) can implement a 4-to-1 select in one cell. The logic optimisation may break the select up before the mapper sees it. `logic_opt.keep_mux` keeps the four-way multiplexers that the library has a cell for out of the logic optimisation, so the mapper can still match them:
+
+```tcl
+synthesize -knobs {logic_opt.keep_mux true}
+```
+
+It is off by default. Compare the area and the cell mix (`by_cell` of the stage `map`) with and without it; a design with many wide selects, such as the read of a register file, gains the most.
 </GuideSection>
 
 ### Multi-output cells
 
-<GuideSection id="multi-output-cells">
-Adders and compressors as single matches.
+<GuideSection id="multi-output-cells" written>
+A cell with two outputs, such as a half adder or a full adder, computes two functions of the same inputs. With `map.multi_output` on (the default) the mapper looks for pairs of nodes that one such cell computes and takes the cell when it saves area. The counter above uses one half adder (`sky130_fd_sc_hd__ha_1`); `multi` in the output of the stage counts the pairs found and the cells chosen. Set `map.multi_output` to `off` to map every node to a single-output cell. An adder that the logic optimisation has restructured is not always found again.
 </GuideSection>
 
 ### Restricting the candidate cells
@@ -41,8 +170,10 @@ Subsets of the library per run, and cells analysed in advance.
 
 ## Timing during mapping
 
-<GuideSection id="timing-during-mapping">
-How delay is estimated while cells are chosen.
+<GuideSection id="timing-during-mapping" written>
+The mapper chooses for area. Timing comes in after it. The stage `remap` of `synthesize` times the mapped netlist with the constraints, picks the gates on the paths that limit the period and maps them again for delay ([Incremental re-mapping](#incremental-re-mapping)). Read the constraints before `synthesize`.
+
+Before placement there are no wires, so the timer of synthesis estimates each delay from the load that a cell drives. Its numbers are good for comparing choices within synthesis; the timing after placement and routing is on [Timing analysis](/guide/timing/timing-analysis/).
 </GuideSection>
 
 ### Estimates before mapping
@@ -59,8 +190,15 @@ Family delay models and a sink-count load.
 
 ### Trial placement
 
-<GuideSection id="trial-placement">
-A quick placement that gives wire lengths to the mapper.
+<GuideSection id="trial-placement" written>
+`place.trial` places a synthesized design coarsely on a trial floorplan that it plans from the cell area, so that you see rough positions and wirelength before the real floorplan exists. It changes nothing in the design: the die, the rows and the positions are held beside it, and the design gets no placement.
+
+```tcl
+synthesize -buffering off
+place.trial
+```
+
+The knobs `synth.wire.utilisation`, `synth.wire.aspect_ratio` and `synth.wire.margin_um` shape the trial floorplan; `siliconcraft help place.trial` lists the others. The output gives the cells placed, the overflow and the wirelength. The timing of synthesis does not read the trial positions.
 </GuideSection>
 
 ### Placement-informed cost
@@ -71,8 +209,14 @@ Using positions in the cost of a cover.
 
 ### Sizing and buffering
 
-<GuideSection id="sizing-and-buffering">
-Load-aware sizes and a light buffer pass.
+<GuideSection id="sizing-and-buffering" written>
+`-buffering` of `synthesize` chooses what follows the map:
+
+- `off` stops after the tie cells.
+- `logical` builds buffer trees for the nets that one stage of the largest buffer cannot drive, before any placement. The scripts of the kit use it, because the steps after placement repair the rest.
+- `full` (the default) builds the buffer trees on a trial placement and repairs the design rules there.
+
+After placement, `optimize` resizes cells and builds buffer trees for the design rules and for setup; see [Buffering and repair](/guide/placement/buffering-and-repair/).
 </GuideSection>
 
 ### Physical-aware mapping
@@ -83,14 +227,22 @@ Mapping and restructuring with wire data.
 
 ## Registers
 
-<GuideSection id="registers">
-Mapping flops and latches onto library registers.
+<GuideSection id="registers" written>
+The mapper builds every flop and latch from a library cell by its function: the clock edge, the asynchronous set and reset, and the enable and synchronous set or reset. A control that a library flop has goes on its pin; a control that no flop has is built as logic in front of the data pin. It chooses each by area, or by delay on a critical path. A clock gate in latch form becomes a clock-gate cell of the library.
+
+The notes of `synthesize` say where a control went. The counter of the kit has an asynchronous reset and an enable, and sky130 has no flop with both, so the run of `counter.tcl` says:
+
+```text
+note[SYN0130]: module counter: 8 register bits keep their enable on the flop for clock gating, and no library flop carries it, so the mapping builds it as logic in front of the data pin (count[0], count[1], count[2], count[3], count[4], ...)
+```
+
+The clock gate in front of the eight bits stops their clock when the enable is low. The logic in front of each data pin keeps the value of a bit in the other cycles. A cell that the RTL instantiates by name is kept as written. The method is on [Technology mapping](/design/frontend-and-synthesis/technology-mapping/).
 </GuideSection>
 
 ### Relaxing constraints
 
-<GuideSection id="relaxing-constraints">
-Stages of looser matching when no cell fits.
+<GuideSection id="relaxing-constraints" written>
+When no library flop matches a register exactly, the mapper does not fail: it moves the controls that no flop has from the pins into the logic until a flop matches. A register with a synchronous reset on a library without such a flop gets a plain flop with logic in front of its data pin. A note of `synthesize` counts, per module, the register bits with each control on a pin or in the data.
 </GuideSection>
 
 ### Comparing candidates
@@ -107,20 +259,73 @@ Changing a register cell during optimisation.
 
 ## Constants
 
-<GuideSection id="constants">
-Cells that hold a constant.
+<GuideSection id="constants" written>
+A constant net of the netlist, such as a tied-off input of a cell or a constant output port, is driven by a tie cell of the library. `synthesize` inserts them in its stage `ties`, one cell per constant, and `place.split_ties` gives each load its own tie cell, so no long wire runs from one tie cell to pins far apart.
 </GuideSection>
 
 ### Tie cell insertion
 
-<GuideSection id="tie-cell-insertion">
-Constants get tie cells.
+<GuideSection id="tie-cell-insertion" written>
+The stage `ties` of `synthesize` moves the loads of every constant net onto a tie cell. It takes the cell from the library by its function: sky130 has `conb`, one cell with a low and a high output, so one cell can serve both constants. Its output counts the tie cells (`ties_low`, `ties_high`, `ties_both`), the loads moved and the cells chosen.
+
+The knobs:
+
+- `tie.cell` names the tie cells to use, each with the constants it is for: `low`, `high` or `both`. A constant with no entry takes the cell chosen by function.
+- `tie.max_fanout` is the most loads one tie cell drives, on top of the limit of the library. 0 sets no extra limit.
+
+The design is on [Tie cells](/design/formats-and-io/tie-cells/).
 </GuideSection>
 
 ### Tie cell splitting
 
-<GuideSection id="tie-cell-splitting">
-A tie cell is split by load, before or after placement.
+<GuideSection id="tie-cell-splitting" written>
+One tie cell per constant can drive pins far apart. `place.split_ties` gives every instance and port that a tie output drives a tie cell of its own. This counter also drives a constant version number on its outputs:
+
+```verilog write title="out/rtl/ident.sv"
+// A counter that also drives a constant version number on its outputs.
+module ident (
+  input  logic       clk,
+  input  logic       rst_n,
+  output logic [3:0] count,
+  output logic [3:0] version
+);
+  assign version = 4'b1010;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) count <= '0;
+    else count <= count + 4'd1;
+  end
+endmodule
+```
+
+```tcl write title="out/rtl/clk.sdc"
+create_clock -name clk -period 10 [get_ports clk]
+```
+
+```tcl write title="out/flows/ident.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources out/rtl/ident.sv -compilation_unit single
+elaborate -top ident
+io.read_sdc -files out/rtl/clk.sdc
+synthesize -buffering off
+place.split_ties
+```
+
+```sh run
+siliconcraft run out/flows/ident.tcl --run-dir out/ident --print-output 2>out/ident.log
+```
+
+```json out
+{
+  "nets_split": 2,
+  "ties_added": 4,
+  "ties_removed": 1,
+  "pins_moved": 4,
+  "nets_skipped": 0,
+  "placed": null
+}
+```
+
+The stage `ties` drove the four version bits from one tie cell. `place.split_ties` removed it (`ties_removed`) and added one tie cell for each output port (`ties_added`). The command works before and after placement: on a placed design each new cell goes next to its load. `steps.tcl` of the kit runs it at the start of `place`, so global placement places the new cells.
 </GuideSection>
 
 ## After mapping
@@ -143,14 +348,30 @@ Merging cones into complex gates.
 
 ### Incremental re-mapping
 
-<GuideSection id="incremental-re-mapping">
-Re-mapping critical logic after timing.
+<GuideSection id="incremental-re-mapping" written>
+The stage `remap` of `synthesize` maps the logic of the paths that limit the period again, for delay, in place on the netlist. Each round picks the gates whose slack is within a window of the worst slack, adds some levels of their fan-in gates, maps that region for delay and resizes the cells it touched. A round that does not improve the worst slack is undone. The stage stops when the slack is met, when a round does not improve or at the round limit.
+
+On the 32-bit adder of [Datapath](/guide/synthesis/datapath/#finding-arithmetic) at 1.2 ns, the result line of the stage reads:
+
+```text
+✓ remap  synthesize   WNS −1.170 → −0.497 ns   TNS −16.77 → −8.99 ns   area +17.40 %   5 iterations · stopped: round limit reached
+```
+
+The worst slack went from -1.17 ns to -0.50 ns for 17 percent more area, and the round limit stopped the stage while it still improved. The output of the stage lists each round with its slack and area.
+
+The knobs:
+
+- `opt.remap_timing.rounds` is the most rounds; raise it when the stage stops at the limit while it still improves.
+- `opt.remap_timing.enabled` set to false skips the stage.
+- `map.critical`, `map.critical_range` and `map.scope_halo` choose the gates of a round and the levels of fan-in added.
+
+The counter meets its period with room to spare, so the stage stops at once and changes nothing. The method is on [Mapping with timing](/design/frontend-and-synthesis/timing-driven/mapping-with-timing/).
 </GuideSection>
 
 ### Rewiring and inverter pushing
 
-<GuideSection id="rewiring-and-inverter-pushing">
-Moving nets between equivalent signals.
+<GuideSection id="rewiring-and-inverter-pushing" written>
+Where a design needs the complement of a register, the mapper can take it from the second output of a library flop that has one, instead of adding an inverter. It does so when that costs less; `dfrbp` in sky130 has the outputs `Q` and `Q_N`. The counter above uses one such flop; `flop_complements` in the output of the stage `map` counts them. No other rewiring is done after mapping.
 </GuideSection>
 
 ## Staged synthesis
