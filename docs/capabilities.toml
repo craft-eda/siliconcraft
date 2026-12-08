@@ -1406,7 +1406,7 @@ need = "Move-based sizing with cost and rollback"
 reference = "rsz repair_timing (sizeup, vt swap; global sizing phase by Lagrangian relaxation with batched evaluation)"
 status = "in-progress"
 issues = [77, 93, 1578]
-note = "`optimize` runs this setup search as its `setup` phase, and the search is the pass `repair_setup` of a netlist pipeline too, which `pass.run` runs on a netlist text with placement and constraints. The search sizes a driver on the worst path up to the weakest stronger and faster cell of its footprint within 4 times its area and leakage, gives a driver the cell of a stronger buffer or inverter in front of it, swaps a driver to the fastest cell of another threshold-voltage class (classes from the implant layers of the cell) that weakens no output, and swaps the cells of the cones of the worst endpoints to that class in one batch at the end. The global sizing phase by Lagrangian relaxation is not built."
+note = "`optimize` runs this setup search as its `setup` phase, and the search is the pass `repair_setup` of a netlist pipeline too. The search sizes a driver on the worst path up to the weakest stronger and faster cell of its footprint within 4 times its area and leakage, gives a driver the cell of a stronger buffer or inverter in front of it, swaps a driver to the fastest cell of another threshold-voltage class (classes from the implant layers of the cell) that weakens no output, and swaps the cells of the cones of the worst endpoints to that class in one batch at the end. The global sizing phase by Lagrangian relaxation is not built."
 
 [[capability]]
 guide = "placement/buffering-and-repair#buffering"
@@ -1415,7 +1415,7 @@ need = "Buffer trees, slew, cap, fanout repair"
 reference = "rsz repair_design"
 status = "in-progress"
 issues = [78, 851]
-note = "the stage `buffer` of `synthesize` (the pass `buffer_trial`) builds buffer trees for high-fanout nets on a trial placement and repairs capacitance, transition and fanout violations there with the pass `repair_design`; the phase `design_rules` of `optimize` repairs on a placement. A net with loads in several modules is buffered in the lowest common module of the loads of each buffer, reusing the port of a child module when every load behind it is a load of the buffer and punching a new port otherwise. `optimize` runs the design-rule repair as the pass `repair_design`, the first phase for a flow stage, and the pass also runs from `pass.run` on a netlist text and in a pipeline of a flow file. The tree step on the committed placement is the pass `buffer_trees` (the phase `trees` of `optimize`, the option `select`), and `pass.run` runs it on a netlist text."
+note = "the stage `buffer` of `synthesize` (the pass `buffer_trial`) builds buffer trees for high-fanout nets on a trial placement and repairs capacitance, transition and fanout violations there with the pass `repair_design`; the phase `design_rules` of `optimize` repairs on a placement. A net with loads in several modules is buffered in the lowest common module of the loads of each buffer, reusing the port of a child module when every load behind it is a load of the buffer and punching a new port otherwise. `optimize` runs the design-rule repair as the pass `repair_design`, the first phase for a flow stage, and the pass also runs in a pipeline of a flow file. The tree step on the committed placement is the pass `buffer_trees` (the phase `trees` of `optimize`, the option `select`)."
 
 [[capability]]
 guide = "placement/buffering-and-repair#buffering"
@@ -1424,7 +1424,7 @@ need = "Take buffers out before rebuffering"
 reference = "rsz remove_buffers"
 status = "done"
 issues = [78]
-note = "The pass `remove_buffers` (the phase `unbuffer` of `optimize`, `pass.run` on a netlist text) with `scope = \"all\"` takes out every plain buffer of the netlist, not only the ones a repair step inserted. It keeps hold buffers, buffers on a net with a port, routing or a constant, buffers on the clock network, buffers a constraint names (the objects of every constraint command are found by the resolver of the timer) and cells with the Liberty `dont_touch` of the cells the library keeps it for; constraints with `set_dont_touch` or `set_size_only` refuse the scope, since the timer ignores them. The edit has its own independent check."
+note = "The pass `remove_buffers` (the phase `unbuffer` of `optimize`) with `scope = \"all\"` takes out every plain buffer of the netlist, not only the ones a repair step inserted. It keeps hold buffers, buffers on a net with a port, routing or a constant, buffers on the clock network, buffers a constraint names (the objects of every constraint command are found by the resolver of the timer) and cells with the Liberty `dont_touch` of the cells the library keeps it for; constraints with `set_dont_touch` or `set_size_only` refuse the scope, since the timer ignores them. The edit has its own independent check."
 
 [[capability]]
 guide = "placement/buffering-and-repair#buffering"
@@ -1433,7 +1433,7 @@ need = "Timing-driven buffering on a placement, then area recovery"
 reference = "rsz rebuffer"
 status = "in-progress"
 issues = [78]
-note = "The pass `rebuffer` (the phase `rebuffer` of `optimize`, and `pass.run` on a netlist text) takes the removable buffers out of every net on the committed placement and rebuilds each tree for the best required time at its driver, from the last level of the timing graph to the first, then gives back part of that time for less buffer width; the old tree is kept where it wins. A tree with more leaves than the program takes is planned on its critical sinks and clusters of the others, each behind one buffer, and `opt.rebuffer.margin_ps` keeps part of the required time of the timing tree from the area recovery. The nets of a level are worked in parallel, and the strip and the build are two checked transactions. The corpus placement flow runs it after the trees and again after the repair in the placed buffer order, which is the default order of the corpus flow on the PULP corpus on sky130."
+note = "The pass `rebuffer` (the phase `rebuffer` of `optimize`) takes the removable buffers out of every net on the committed placement and rebuilds each tree for the best required time at its driver, from the last level of the timing graph to the first, then gives back part of that time for less buffer width; the old tree is kept where it wins. A tree with more leaves than the program takes is planned on its critical sinks and clusters of the others, each behind one buffer, and `opt.rebuffer.margin_ps` keeps part of the required time of the timing tree from the area recovery. The nets of a level are worked in parallel, and the strip and the build are two checked transactions. The corpus placement flow runs it after the trees and again after the repair in the placed buffer order, which is the default order of the corpus flow on the PULP corpus on sky130."
 
 [[capability]]
 guide = "synthesis/mapping#sizing-and-buffering"
@@ -1467,7 +1467,7 @@ need = "Hold buffer insertion"
 reference = "rsz repair_timing -hold"
 status = "in-progress"
 issues = [81, 366]
-note = "The pass `repair_hold` (`pass.run` on a netlist text, and the phase `hold` of `optimize`) inserts delay buffers in front of the sink pins of hold-violating endpoints, with a setup guard per endpoint."
+note = "The pass `repair_hold` (the phase `hold` of `optimize`) inserts delay buffers in front of the sink pins of hold-violating endpoints, with a setup guard per endpoint."
 
 [[capability]]
 docs = "design/platform/scheduled-benchmarks"
@@ -2733,7 +2733,7 @@ reference = "none"
 status = "done"
 issues = [300]
 own = true
-note = "`map` stage with `map.scope = critical` or `noncritical` remaps the gates picked by slack of the timer view plus a halo of fan-in gates, in place on the netlist as it is. The pass `remap_timing` runs the same rounds on the netlist before placement, as the stage `remap` of `synthesize` (its own window of the command, `from = \"remap\"`, `to = \"remap\"`) and from `pass.run` on a netlist text."
+note = "`map` stage with `map.scope = critical` or `noncritical` remaps the gates picked by slack of the timer view plus a halo of fan-in gates, in place on the netlist as it is. The pass `remap_timing` runs the same rounds on the netlist before placement, as the stage `remap` of `synthesize` (its own window of the command, `from = \"remap\"`, `to = \"remap\"`)."
 
 [[capability]]
 guide = "synthesis/mapping#relaxing-constraints"
