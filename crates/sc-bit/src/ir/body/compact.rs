@@ -80,9 +80,7 @@ use crate::wires::MEMBER_DRIVE;
 ///   its replay reads) and the claims of a `ProofSet` of `seq_constprop` (node and value by
 ///   module), which both name rows of the value they were made for;
 /// - outside the IR, invalid after it: a [`UseIndex`], a [`BitMark`] (it holds the number of
-///   compactions, so `resolve_placeholders_since` refuses it with `BIT0125`), the `Prepared`
-///   splice of a job (`cone`, the old logic with its operands, read by `splice_prepared`, which
-///   falls back to `splice_job_lits` when the cone no longer matches) and the `JobSpec` of a job
+///   compactions, so `resolve_placeholders_since` refuses it with `BIT0125`), the `JobSpec` of a job
 ///   (input and output literals);
 /// - outside the IR, invalidated by the change of the `BIT` extension: the cuts of the
 ///   analysis `CutStore` (`Analysis::sync` answers `Rebuild` for a database whose changes

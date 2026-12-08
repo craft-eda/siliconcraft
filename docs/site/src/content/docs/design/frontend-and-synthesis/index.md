@@ -13,7 +13,7 @@ flowchart LR
   low --> word["Word IR"]
   word -->|"lower"| bit["Bit IR"]
   bit -->|"dce"| bit2["Bit IR, unread registers removed"]
-  bit2 -->|"logic_opt"| abc["ABC worker"]
+  bit2 -->|"logic_opt"| opt["Bit IR, optimised"]
   bit2 -->|"clock_gating"| gated["Bit IR, clock gates"]
   sat["SAT solving"] -.->|"equivalence, sweeping"| bit
   src --> ref["Reference synthesis"]
@@ -34,7 +34,7 @@ flowchart LR
 8. [Equivalence](/design/frontend-and-synthesis/equivalence/): the external checker that decides whether a netlist equals its RTL.
 9. [Technology mapping](/design/frontend-and-synthesis/technology-mapping/): the usable library cells by NPN class, and `dont_use`.
 10. [Bit lowering](/design/frontend-and-synthesis/bit-lowering/): the lowering of the Word IR to the Bit IR, and its self-check.
-11. [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/): jobs, the ABC worker, the check of its answers and the splice.
+11. [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/): the script of whole-body passes, its freezing rules and its measurements.
 12. [Unread registers](/design/frontend-and-synthesis/unread-registers/): the removal of registers that nothing reads, its self-check and how `synth.check` accounts for it.
 13. [Timing-driven synthesis](/design/frontend-and-synthesis/timing-driven/): slack and wire models, mapping with timing, sizing and buffering, logic and datapath by slack, their verification and extension points.
 14. [Clock gating](/design/frontend-and-synthesis/clock-gating/): the step that puts clock gates in front of registers that share an enable, its self-check and its classes.

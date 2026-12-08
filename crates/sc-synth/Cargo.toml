@@ -13,10 +13,6 @@ workspace = true
 # The faults of `rewrite::Hooks` that a test sets (off in every other build).
 testing = ["sc-logic/testing"]
 
-[[bin]]
-name = "sc-fake-abc"
-path = "src/bin/sc_fake_abc.rs"
-
 [dependencies]
 sc-api = { path = "../sc-api" }
 sc-bit = { path = "../sc-bit" }
@@ -36,10 +32,7 @@ sc-sim = { path = "../sc-sim" }
 sc-text = { path = "../sc-text" }
 sc-timing = { path = "../sc-timing" }
 sc-word = { path = "../sc-word" }
-sc-worker = { path = "../sc-worker" }
 blake3 = "1.8.7"
-libm = { workspace = true }
-metis = "0.2.2"
 serde_json = { workspace = true }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }

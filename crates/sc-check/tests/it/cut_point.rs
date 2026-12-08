@@ -1,5 +1,5 @@
-//! Tests of the optimisation job export and splice of `sc-bit`, against the simulator of the
-//! self-check. They live here because `sc-check` is above `sc-bit` in the layers.
+//! The cut points of `sc-bit` against the cut of `sc-check`. They live here because `sc-check`
+//! is above `sc-bit` in the layers.
 
 #![allow(
     clippy::unwrap_used,
@@ -8,9 +8,8 @@
     reason = "tests unwrap, widths are small, and a, b, x, y name the circuits"
 )]
 
-use sc_bit::aiger::{JobSpec, export_job, splice_job};
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, is_cut_point};
-use sc_check::{comb_cut, patterns, simulate};
+use sc_check::comb_cut;
 use sc_core::id::LibCellId;
 
 /// A module with a flop, XORs, ANDs and complemented edges. Returns the module, the job
@@ -58,56 +57,6 @@ fn circuit() -> (BitIr, BModuleId, Vec<Lit>, Vec<Lit>) {
     job_in[1] = job_in[1].not();
     job_in.push(q);
     (ir, m, job_in, vec![o0, o1.not(), x2])
-}
-
-/// The values of every output of the cut of `m` for 1024 patterns.
-fn output_values(ir: &BitIr, m: BModuleId) -> Vec<Vec<u64>> {
-    let cut = comb_cut(ir, m);
-    let pats = patterns(0x5eed, u32::try_from(cut.inputs.len()).unwrap(), 16);
-    assert_eq!(pats.words() * 64, 1024);
-    let vals = simulate(ir, m, &cut, &pats).unwrap();
-    cut.outputs
-        .iter()
-        .map(|(_, l)| (0..16).map(|w| vals.word(*l, w).unwrap()).collect())
-        .collect()
-}
-
-#[test]
-fn export_splice_identity() {
-    let (mut ir, m, inputs, outputs) = circuit();
-    let job = JobSpec {
-        module: m,
-        region: None,
-        inputs,
-        outputs,
-    };
-    let before = output_values(&ir, m);
-    assert!(before.iter().any(|v| v.iter().any(|&w| w != 0 && w != !0)));
-    let (aig, _) = export_job(&ir, &job).unwrap();
-    let stats = splice_job(&mut ir, &job, &aig).unwrap();
-    assert!(stats.redirected > 0);
-    assert!(stats.removed > 0);
-    // The logic was replaced, not kept beside the new one.
-    assert_eq!(stats.added as usize, aig.ands.len());
-    assert_eq!(output_values(&ir, m), before);
-}
-
-#[test]
-fn a_different_function_is_seen() {
-    // The identity test must be able to fail: a splice of an AIG that computes another
-    // function changes the simulated outputs.
-    let (mut ir, m, inputs, outputs) = circuit();
-    let job = JobSpec {
-        module: m,
-        region: None,
-        inputs,
-        outputs,
-    };
-    let before = output_values(&ir, m);
-    let (mut aig, _) = export_job(&ir, &job).unwrap();
-    aig.outputs[0] ^= 1;
-    splice_job(&mut ir, &job, &aig).unwrap();
-    assert_ne!(output_values(&ir, m), before);
 }
 
 #[test]

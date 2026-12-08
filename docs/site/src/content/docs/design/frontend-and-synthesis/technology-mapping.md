@@ -180,7 +180,7 @@ The cover of the flow is the area-flow cover. It prices one cell per function an
 
 ## Evidence
 
-**Visiting order of the area cover.** The level order costs area on the corpus. The area at the map of the depth-first order and of the level order, from `bench corpus synth` on sky130 HD with `--buffering off`, every design up to 250,000 cells; the flat rows use `--set hier.mode=flat --set logic_opt.windows=true`. Each row is one run, and the order of the visits is the only difference. The flop counts are the same in both orders in every row.
+**Visiting order of the area cover.** The level order costs area on the corpus. The area at the map of the depth-first order and of the level order, from `bench corpus synth` on sky130 HD with `--buffering off`, every design up to 250,000 cells; the flat rows use `--set hier.mode=flat` (measured on the job path of the logic optimisation, which no longer exists). Each row is one run, and the order of the visits is the only difference. The flop counts are the same in both orders in every row.
 
 | Mode | Design | Cells (depth-first to level) | Signal pins | Area (um2) | Change |
 | --- | --- | --- | --- | --- | --- |
@@ -214,7 +214,7 @@ Time of the map step on flat `cvfpu.full` (`--buffering off`, one run each), dep
 
 The 1-minute load average at the start of the map step was between 6 and 13 in these runs (the earlier steps of the flow and other work on the host), so differences of a few seconds are within the noise of the host. The level order does not change the time class of the exact passes: they are 11.0 s of the 16.7 s of the `map` phase at 8 threads, and the step is 85 % single-thread there. The level order takes 23 MiB more at one thread (483 against 460 MiB) and the same at 8 threads (814 against 818 MiB).
 
-Exact passes in rounds, flat designs, `--buffering off`, `hier.mode=flat`, the job path of the logic optimisation with its windows on, `sky130_fd_sc_hd`; the wall of `exact_1` plus `exact_2` in seconds (medians of the runs; the host was shared, the load average at the start of the map step was 1 to 3 in these runs, 8.6 in the first serial run). Cells, pins and area are equal in every run.
+Exact passes in rounds, flat designs, `--buffering off`, `hier.mode=flat`, the job path of the logic optimisation with its windows on (it no longer exists), `sky130_fd_sc_hd`; the wall of `exact_1` plus `exact_2` in seconds (medians of the runs; the host was shared, the load average at the start of the map step was 1 to 3 in these runs, 8.6 in the first serial run). Cells, pins and area are equal in every run.
 
 | Design | Threads | Serial passes | Rounds, prefix cost 4096 | Rounds, 1024 | Rounds, 16384 |
 | --- | --- | --- | --- | --- | --- |

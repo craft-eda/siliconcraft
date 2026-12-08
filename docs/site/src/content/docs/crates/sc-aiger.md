@@ -12,6 +12,6 @@ Layer 1. It may use `sc-api` only.
 - a deterministic writer,
 - the construct table and inventory of the generated AIGER coverage page.
 
-It knows no Bit IR. `sc-bit` converts between an AIG and its modules and exports and splices optimisation jobs; the equivalence checker uses the model directly. Codes use the prefix `BIT`.
+It knows no Bit IR. `sc-bit` converts between an AIG and its modules and exports optimisation jobs; the equivalence checker uses the model directly. Codes use the prefix `BIT`.
 
 Design page: [Bit IR](/design/frontend-and-synthesis/bit-ir/).

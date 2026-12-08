@@ -1,7 +1,7 @@
 //! Per-command wall time of `RECIPE_A` on AIGER files, against ABC when it is given.
 //!
-//! Ignored: run in a release build, `SC_LOGIC_FILES` a `:` separated list of AIGER files (job
-//! files dumped by the `record` mode of `sc_fake_abc`, or the EPFL AIGs of `SC_EPFL`), and
+//! Ignored: run in a release build, `SC_LOGIC_FILES` a `:` separated list of AIGER files (for example the
+//! EPFL AIGs of `SC_EPFL`), and
 //! optionally `SC_LOGIC_ABC` the ABC executable to time the same commands on the same files:
 //!
 //! `cargo nextest run --release -p sc-logic --run-ignored only recipe_time --no-capture`

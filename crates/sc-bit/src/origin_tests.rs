@@ -1,4 +1,4 @@
-//! Tests of the origin attribute: the builder, the verifier and the carry through a splice.
+//! Tests of the origin attribute: the builder, the verifier and the stored scope tree.
 #![allow(
     clippy::many_single_char_names,
     reason = "literals and ids read best as a, b, c, m, n"
@@ -7,8 +7,6 @@
 use sc_core::id::{LibCellId, NameId};
 use sc_db::DpRegionTable;
 
-use crate::aiger::{JobSpec, export_job, read, splice_job, splice_job_scoped};
-use crate::origin::ParentRows;
 use crate::*;
 
 fn regions() -> DpRegionTable {
@@ -168,150 +166,16 @@ fn the_verifier_names_a_derived_origin_that_is_stored() {
     assert_eq!(codes(&bad), ["BIT0115"]);
 }
 
-// ---- the carry through a splice ----
+// ---- the stored scope tree ----
 
 /// Parent rows of the scopes: 0 is the root, 1 and 2 hang on it, 3 and 4 on 1, 5 on 2.
 const TREE: [u32; 6] = [u32::MAX, 0, 0, 1, 1, 2];
 
-struct Fix {
-    ir: BitIr,
-    m: BModuleId,
-    inputs: Vec<Lit>,
-    out: Lit,
-}
-
-/// `((a & b) & c) & d` with the origins 3, 4 and 5, read by one output port.
-fn chain() -> Fix {
+#[test]
+fn the_tree_stored_with_the_module_is_set_once_and_refuses_a_parent_that_is_not_smaller() {
     let mut ir = BitIr::new();
     let m = ir.add_module("m");
     ir.set_module_scopes(m, 6).unwrap();
-    let inputs: Vec<Lit> = ["a", "b", "c", "d"]
-        .iter()
-        .map(|n| ir.add_input(m, n, 0).unwrap())
-        .collect();
-    let g1 = ir.and(m, inputs[0], inputs[1], None).unwrap();
-    let g2 = ir.and(m, g1, inputs[2], None).unwrap();
-    let g3 = ir.and(m, g2, inputs[3], None).unwrap();
-    for (g, o) in [(g1, 3), (g2, 4), (g3, 5)] {
-        ir.set_node_origin(g.node(), o).unwrap();
-    }
-    ir.add_output(m, "y", 0, g3).unwrap();
-    Fix {
-        ir,
-        m,
-        inputs,
-        out: g3,
-    }
-}
-
-/// The origins of the live gates of `m` in node order.
-fn gate_origins(ir: &BitIr, m: BModuleId) -> Vec<u32> {
-    ir.nodes_of(m)
-        .into_iter()
-        .filter(|n| ir.is_alive(*n) && ir.node_kind(*n) == NodeKind::And)
-        .map(|n| ir.node_origin(n))
-        .collect()
-}
-
-/// The literal the last output port of `m` reads.
-fn driver(ir: &BitIr, m: BModuleId) -> Lit {
-    let p = ir.ports_of(m).into_iter().last().unwrap();
-    Lit::from_raw(*ir.ports.driver.get(p.raw()))
-}
-
-#[test]
-fn three_identity_rounds_move_no_origin() {
-    let mut f = chain();
-    let want = vec![3, 4, 5];
-    assert_eq!(gate_origins(&f.ir, f.m), want);
-    for round in 0..3 {
-        let job = JobSpec {
-            module: f.m,
-            region: None,
-            inputs: f.inputs.clone(),
-            outputs: vec![driver(&f.ir, f.m)],
-        };
-        let (aig, _) = export_job(&f.ir, &job).unwrap();
-        let stats = splice_job_scoped(&mut f.ir, &job, &aig, &ParentRows(&TREE)).unwrap();
-        assert_eq!((stats.added, stats.removed), (3, 3), "round {round}");
-        assert_eq!(gate_origins(&f.ir, f.m), want, "round {round}");
-        assert!(verify(&f.ir, &regions()).is_ok());
-    }
-    // The output is a new node: the old gates are dead.
-    assert_ne!(driver(&f.ir, f.m).node(), f.out.node());
-}
-
-#[test]
-fn the_splice_without_a_tree_carries_origins_too() {
-    let mut f = chain();
-    let job = JobSpec {
-        module: f.m,
-        region: None,
-        inputs: f.inputs.clone(),
-        outputs: vec![f.out],
-    };
-    let (aig, _) = export_job(&f.ir, &job).unwrap();
-    splice_job(&mut f.ir, &job, &aig).unwrap();
-    assert_eq!(gate_origins(&f.ir, f.m), [3, 4, 5]);
-}
-
-/// The AIG `(a & b) & (c & d)`: the first gate is the old first gate again.
-const REBALANCED: &str = "aag 7 4 0 1 3\n2\n4\n6\n8\n14\n10 2 4\n12 6 8\n14 10 12\n";
-
-#[test]
-fn a_changed_gate_takes_the_origin_of_the_root_it_serves() {
-    let mut f = chain();
-    let job = JobSpec {
-        module: f.m,
-        region: None,
-        inputs: f.inputs.clone(),
-        outputs: vec![f.out],
-    };
-    let aig = read(REBALANCED.as_bytes(), "t").unwrap();
-    splice_job_scoped(&mut f.ir, &job, &aig, &ParentRows(&TREE)).unwrap();
-    // `a & b` is kept (3); `c & d` is new and serves the root (5); the root keeps 5.
-    assert_eq!(gate_origins(&f.ir, f.m), [3, 5, 5]);
-}
-
-/// Two outputs of the scopes 3 and 4 read one xor; the answer reads one new and in its place.
-fn shared() -> (BitIr, JobSpec) {
-    let mut ir = BitIr::new();
-    let m = ir.add_module("m");
-    ir.set_module_scopes(m, 6).unwrap();
-    let [a, b, c, d] = ["a", "b", "c", "d"].map(|n| ir.add_input(m, n, 0).unwrap());
-    let s = ir.xor(m, c, d, None).unwrap();
-    let o1 = ir.and(m, a, s, None).unwrap();
-    let o2 = ir.and(m, b, s, None).unwrap();
-    ir.set_node_origin(o1.node(), 3).unwrap();
-    ir.set_node_origin(o2.node(), 4).unwrap();
-    ir.add_output(m, "y", 0, o1).unwrap();
-    ir.add_output(m, "z", 0, o2).unwrap();
-    let job = JobSpec {
-        module: m,
-        region: None,
-        inputs: vec![a, b, c, d],
-        outputs: vec![o1, o2],
-    };
-    (ir, job)
-}
-
-/// 10 = c & d, 12 = a & 10, 14 = b & 10.
-const SHARED_ANSWER: &[u8] = b"aag 7 4 0 2 3\n2\n4\n6\n8\n12\n14\n10 6 8\n12 2 10\n14 4 10\n";
-
-#[test]
-fn a_gate_shared_by_roots_of_two_scopes_takes_their_lowest_common_ancestor() {
-    let (mut ir, job) = shared();
-    let aig = read(SHARED_ANSWER, "t").unwrap();
-    splice_job_scoped(&mut ir, &job, &aig, &ParentRows(&TREE)).unwrap();
-    let m = job.module;
-    // Scopes 3 and 4 both hang on 1: the shared gate takes 1, the roots keep 3 and 4.
-    assert_eq!(gate_origins(&ir, m), [1, 3, 4]);
-}
-
-#[test]
-fn the_tree_stored_with_the_module_gives_the_common_parent_of_two_siblings() {
-    let (mut ir, job) = shared();
-    let m = job.module;
     ir.set_scope_tree(m, &TREE, &["", "a", "b", "c", "d", "e"])
         .unwrap();
     // A second set is refused, and the stored tree is the one given.
@@ -322,34 +186,16 @@ fn the_tree_stored_with_the_module_gives_the_common_parent_of_two_siblings() {
     let (parents, names) = ir.scope_tree(m).unwrap();
     assert_eq!(parents, TREE);
     assert_eq!(ir.str(names[3]), "c");
-    let trees = ir.scope_trees();
-    let tree = trees
-        .get(&m.raw())
-        .map_or(crate::ModuleScopes::Flat, |v| crate::ModuleScopes::Rows(v));
-    let aig = read(SHARED_ANSWER, "t").unwrap();
-    splice_job_scoped(&mut ir, &job, &aig, &tree).unwrap();
-    // The siblings 3 and 4 hang on 1: the shared gate takes 1, not the module.
-    assert_eq!(gate_origins(&ir, m), [1, 3, 4]);
     // A tree whose parent is not a smaller scope is refused.
-    let (mut other, job2) = shared();
+    let mut other = BitIr::new();
+    let m2 = other.add_module("m");
+    other.set_module_scopes(m2, 6).unwrap();
     assert_eq!(
         other
-            .set_scope_tree(
-                job2.module,
-                &[u32::MAX, 2, 0, 1, 1, 2],
-                &["", "", "", "", "", ""]
-            )
+            .set_scope_tree(m2, &[u32::MAX, 2, 0, 1, 1, 2], &["", "", "", "", "", ""])
             .unwrap_err()
             .code()
             .as_str(),
         "BIT0115"
     );
-}
-
-#[test]
-fn without_a_tree_the_common_ancestor_is_the_module() {
-    let (mut ir, job) = shared();
-    let aig = read(SHARED_ANSWER, "t").unwrap();
-    splice_job(&mut ir, &job, &aig).unwrap();
-    assert_eq!(gate_origins(&ir, job.module), [0, 3, 4]);
 }

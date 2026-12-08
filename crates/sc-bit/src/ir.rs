@@ -97,8 +97,8 @@ pub(crate) struct ModTable {
 }
 
 /// The scope tree of the modules that have one: a row for each scope, the rows of a module in
-/// scope order (parents first). A module without rows has the flat tree of
-/// [`crate::origin::FlatScopes`].
+/// scope order (parents first). A module without rows has the flat tree: every scope hangs
+/// on scope 0.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ScopeTable {
     pub module: Column<u32>,
@@ -2300,61 +2300,6 @@ impl BitIr {
         out
     }
 
-    /// Kills the `and` and `xor` nodes of `nodes`, users first (the list is walked from the
-    /// end), skipping each that a live row still reads. Same result as [`BitIr::kill_node`] on
-    /// each node in that order with `BIT0001` ignored, but in one pass over the slots.
-    /// Returns the number killed.
-    ///
-    /// # Errors
-    /// `DB0002`, `BIT0003` and `DB0001` as `kill_node`, and `BIT0101` for a node that is not
-    /// an `and` or `xor`.
-    pub(crate) fn kill_unused_gates(&mut self, nodes: &[NodeId]) -> Result<u32, Diagnostic> {
-        let mut uses: std::collections::HashMap<u32, u32> =
-            nodes.iter().map(|n| (n.raw(), 0)).collect();
-        for s in self.slots() {
-            let u = self.read(s);
-            if u == NONE {
-                continue;
-            }
-            if let Some(c) = uses.get_mut(&(u >> 1))
-                && !matches!(s, Slot::Fanin(i, _) if i == u >> 1)
-            {
-                *c += 1;
-            }
-        }
-        let mut killed = 0;
-        for &n in nodes.iter().rev() {
-            if n.raw() >= self.nodes.alive.len() {
-                return Err(Diagnostic::new(DB0002, format!("{n} is out of range")));
-            }
-            if n.raw() == 0 {
-                return Err(Diagnostic::new(
-                    BIT0003,
-                    "node 0 is the constant and cannot be removed",
-                ));
-            }
-            self.check_node(n)?;
-            if !matches!(self.node_kind(n), NodeKind::And | NodeKind::Xor) {
-                return Err(bit0101(format!("{n} is not an and or xor node")));
-            }
-            if uses.get(&n.raw()).copied().unwrap_or(0) > 0 {
-                continue;
-            }
-            let fanins = *self.nodes.fanin.get(n.raw());
-            self.nodes.alive.set(n.raw(), false);
-            killed += 1;
-            for f in fanins {
-                if f != NONE
-                    && f >> 1 != n.raw()
-                    && let Some(c) = uses.get_mut(&(f >> 1))
-                {
-                    *c = c.saturating_sub(1);
-                }
-            }
-        }
-        Ok(killed)
-    }
-
     /// Resolves placeholders in one pass over all slots. Each pair is a placeholder and the
     /// literal that takes its place: the placeholder is an `and` node of two constant 1
     /// literals (made by `and(TRUE, TRUE)`), every use of it, complemented or not, becomes a
@@ -3229,7 +3174,7 @@ impl BitIr {
 
     /// The scope tree of module `m` as the parent scope of each scope (`u32::MAX` for scope 0)
     /// and the instance name of each scope, or none when the module has no tree (its scopes
-    /// then hang on scope 0, see [`crate::FlatScopes`]).
+    /// then hang on scope 0).
     #[must_use]
     pub fn scope_tree(&self, m: BModuleId) -> Option<(Vec<u32>, Vec<BStrId>)> {
         let t = &self.scope_rows;
@@ -3241,20 +3186,6 @@ impl BitIr {
             }
         }
         (!parents.is_empty()).then_some((parents, names))
-    }
-
-    /// The stored scope trees of all modules, as the parent scope of each scope, by module ID.
-    /// One pass over the rows of the trees.
-    #[must_use]
-    pub fn scope_trees(&self) -> BTreeMap<u32, Vec<u32>> {
-        let t = &self.scope_rows;
-        let mut out: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-        for i in 0..t.module.len() {
-            out.entry(*t.module.get(i))
-                .or_default()
-                .push(*t.parent.get(i));
-        }
-        out
     }
 
     /// Gives module `m` a scope tree: `parents[k]` is the parent of scope `k` (a smaller

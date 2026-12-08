@@ -73,7 +73,7 @@ flowchart TD
   | `BitTarget::finish` (`touched_row_ids` taken before the commit, `verify_rows` after it) | remap through `NodeMap`: the flow does not compact, and a caller that does maps the rows first |
   | `GateRecord` of the clock gating pass, the claims of a `ProofSet` of `seq_constprop` | remap through `NodeMap` or check before the compaction: both name rows of the value they were made for |
   | `UseIndex`, `BitMark` | invalid after it; a mark holds the number of compactions and `resolve_placeholders_since` refuses a stale one with `BIT0125` |
-  | `Prepared` (the cone with its operands) and `JobSpec` (input and output literals) of a splice | invalid after it; `splice_prepared` falls back to `splice_job_lits` when the cone no longer matches, and jobs are made again by the next pass |
+  | `JobSpec` (input and output literals) of a job | invalid after it; jobs are made again by the next pass |
   | `CutStore` analysis | rebuilt: its `sync` answers `Rebuild` for a change of the `BIT` extension |
   | literal table of the mapping (`lit_nets`) | a guess by its own rule, written after the Bit IR is final, never remapped |
   | `EquivRecord`, `MapRecord` | unaffected: they name registers by name and instances by netlist id |

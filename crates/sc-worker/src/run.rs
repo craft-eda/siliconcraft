@@ -114,7 +114,7 @@ fn check_names(task: &str, req: &Request) -> Result<(), Diagnostic> {
         }
     }
     let mut outputs = BTreeSet::new();
-    for n in req.outputs.iter().chain(&req.optional_outputs) {
+    for n in &req.outputs {
         if !valid_name(n) || reserved(n) {
             return Err(bad_name("output name", n));
         }
@@ -297,8 +297,7 @@ fn collect(dir: &Path, status: ExitStatus, req: &Request) -> Result<Response, Di
     let stderr = stream("stderr")?;
     let mut files = BTreeMap::new();
     let mut too_large = BTreeMap::new();
-    for name in req.outputs.iter().chain(&req.optional_outputs) {
-        let optional = !req.outputs.contains(name);
+    for name in &req.outputs {
         match read_capped(&dir.join(name), req.max_output_bytes) {
             Ok(Capped::Bytes(bytes)) => {
                 files.insert(name.clone(), bytes);
@@ -306,7 +305,6 @@ fn collect(dir: &Path, status: ExitStatus, req: &Request) -> Result<Response, Di
             Ok(Capped::TooLarge(size)) => {
                 too_large.insert(name.clone(), size);
             }
-            Err(e) if optional && e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(Diagnostic::new(
                     codes::OUTPUT_MISSING,

@@ -1,7 +1,7 @@
 //! CPU time and peak memory of the operations of a logic network, one process per (impl, file).
 //!
 //! Ignored: run in a release build with `SC_LOGIC_FILES` a `,` separated list of AIGER files
-//! (the EPFL AIGs of `SC_EPFL`, job files dumped by the `record` mode of `sc_fake_abc`):
+//! (the EPFL AIGs of `SC_EPFL`):
 //!
 //! `cargo nextest run --release -p sc-logic --run-ignored only network_time --no-capture`
 //!
@@ -25,10 +25,8 @@
 //! - `incaig`: the operations on an `IncAig`, and its read and write (`from_aig`, `to_aig`).
 //! - `bitbody`: the same operations on a session opened on a Bit IR module read from the file, and
 //!   the session open and the commit.
-//! - `conv`: the path that the session replaces, on the same Bit IR module: the export of the
-//!   module as a job, `from_aig` and `to_aig`, and the splice of the answer
-//!   back (`export_job` and `splice_job` of `sc-bit`, which the flow's `prepare_splice` and
-//!   `splice_prepared` build on).
+//! - `conv`: the conversion path on the same Bit IR module: the export of the module as a job
+//!   (`export_job` of `sc-bit`), `from_aig` and `to_aig`.
 //!
 //! Inputs (`SC_LOGIC_FILES`, `,` separated). An entry is a path to an AIGER file, or
 //! `gen:<ands>` (a seeded random AIG of that many AND gates, made in memory), or `flat:<gates>`
@@ -74,12 +72,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sc_bit::BitIr;
-use sc_bit::UseIndex;
-use sc_bit::aiger::{
-    aig_to_module, export_job, module_job, prepare_splice, splice_prepared, tracked_nodes,
-};
+use sc_bit::aiger::{aig_to_module, export_job, module_job};
 use sc_bit::flat::Serial;
-use sc_bit::origin::FlatScopes;
 use sc_logic::KernelPar;
 use sc_logic::inc::IncAig;
 use sc_logic::{BitNet, LocalLit, Obj, Reader, from_aig};
@@ -949,40 +943,6 @@ fn run_conv(file: &str) {
     let picked = picks(&edited, 10, 0x5C_u64 + 10);
     replace_picked(&mut edited, &picked, false);
     op("conv_to_aig", || (), |()| edited.to_aig());
-    let answer = edited.to_aig();
-    // the splice as the flow makes it: the part that reads the IR (`prepare_splice`), the
-    // readers of the nodes it touches (`tracked_nodes` and a scan), and the edits
-    // (`splice_prepared`)
-    op(
-        "conv_prepare_splice",
-        || (),
-        |()| prepare_splice(&ir, &job, &answer, &FlatScopes).expect("prepares"),
-    );
-    op(
-        "conv_splice_index",
-        || (),
-        |()| {
-            let mut idx = UseIndex::default();
-            idx.track(tracked_nodes(&ir, &job));
-            idx.scan(&ir);
-            idx
-        },
-    );
-    let prepared = prepare_splice(&ir, &job, &answer, &FlatScopes).expect("prepares");
-    let mut idx0 = UseIndex::default();
-    idx0.track(tracked_nodes(&ir, &job));
-    idx0.scan(&ir);
-    op(
-        "conv_splice_prepared",
-        || {
-            let mut c = ir.clone();
-            c.unshare();
-            (counted(c), idx0.clone())
-        },
-        |(c, idx)| {
-            splice_prepared(c, idx, &job, &answer, Some(&prepared), &FlatScopes).expect("splices")
-        },
-    );
     println!("INFO rss_peak_kb {}", status_kb("VmHWM:"));
 }
 

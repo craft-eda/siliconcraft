@@ -1,10 +1,10 @@
 //! The use index: the slots that read a chosen set of nodes, so that an edit costs by the
 //! readers of the nodes it touches and not by the design.
 //!
-//! A pass that splices many optimisation jobs builds the index once (one scan of the
-//! design, which splits into parts that run in parallel) for the nodes its jobs read and
-//! replace. Each edit then reads the lists of the nodes it changes, and keeps the lists of
-//! the tracked nodes true: a slot that now reads a tracked node is added to its list. A
+//! A pass that replaces many nodes at once builds the index once (one scan of the design,
+//! which splits into parts that run in parallel) for the nodes it replaces. The edit then
+//! reads the lists of the nodes it changes, and keeps the lists of the tracked nodes true: a
+//! slot that now reads a tracked node is added to its list. A
 //! list may hold entries that are stale (the row is dead or the slot reads another node
 //! now) or twice; every read checks each entry against the tables, sorts the list and
 //! drops the repeats and the stale entries.
@@ -12,12 +12,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use sc_api::diag::Diagnostic;
-use sc_db::error::DB0002;
 
 use super::{BitIr, BitMark, NONE, Owner, Slot, bit0101};
-use crate::codes::BIT0003;
 use crate::ids::{BModuleId, NodeId};
-use crate::kind::NodeKind;
 use crate::lit::Lit;
 
 /// The slots that read tracked nodes, found by one part of a scan. See
@@ -62,25 +59,6 @@ impl UseIndex {
         Self { lists }
     }
 
-    /// Tracks `nodes` too (the constant is never tracked). For an index built in parts.
-    pub fn track(&mut self, nodes: impl IntoIterator<Item = NodeId>) {
-        for n in nodes.into_iter().filter(|n| n.raw() != 0) {
-            self.lists.entry(n.raw()).or_default();
-        }
-    }
-
-    /// The number of tracked nodes.
-    #[must_use]
-    pub fn tracked(&self) -> usize {
-        self.lists.len()
-    }
-
-    /// Whether `n` is tracked.
-    #[must_use]
-    pub fn is_tracked(&self, n: NodeId) -> bool {
-        self.lists.contains_key(&n.raw())
-    }
-
     /// The readers of tracked nodes among part `part` of `parts` of the rows of the design.
     /// The parts are contiguous and cover every row once, so the parts can run in parallel
     /// and be absorbed ([`UseIndex::absorb`]) in any fixed order.
@@ -105,21 +83,6 @@ impl UseIndex {
                 l.push(s);
             }
         }
-    }
-
-    /// One scan of the whole design, for a caller that does not split it.
-    pub fn scan(&mut self, ir: &BitIr) {
-        let h = self.scan_part(ir, 0, 1);
-        self.absorb(h);
-    }
-
-    /// Scans the design again for the tracked nodes, dropping what the lists held. For a
-    /// caller that changed the design by an edit that does not keep the index.
-    pub fn rescan(&mut self, ir: &BitIr) {
-        for l in self.lists.values_mut() {
-            l.clear();
-        }
-        self.scan(ir);
     }
 
     fn push(&mut self, node: u32, s: Slot) {
@@ -151,30 +114,6 @@ impl BitIr {
             _ => true,
         };
         live && self.uses(s, node)
-    }
-
-    /// [`BitIr::and`] that also records the readers of the new node's operands.
-    ///
-    /// # Errors
-    /// As [`BitIr::and`].
-    pub fn and_indexed(
-        &mut self,
-        idx: &mut UseIndex,
-        m: BModuleId,
-        a: Lit,
-        b: Lit,
-        dp: Option<sc_core::id::DpRegionId>,
-    ) -> Result<Lit, Diagnostic> {
-        let l = self.and(m, a, b, dp)?;
-        let i = l.node().raw();
-        idx.lists.entry(i).or_default();
-        let f = *self.nodes.fanin.get(i);
-        for (k, &u) in f.iter().enumerate() {
-            if u != NONE {
-                idx.push(u >> 1, Slot::Fanin(i, k));
-            }
-        }
-        Ok(l)
     }
 
     /// [`BitIr::replace_uses_many`] with the readers from `idx`: the cost follows the
@@ -254,63 +193,5 @@ impl BitIr {
         let moved: Vec<(Lit, Lit)> = map.values().map(|&(o, n, _)| (o, n)).collect();
         self.follow_arith(&moved);
         Ok(count)
-    }
-
-    /// [`BitIr::kill_unused_gates`] with the readers from `idx`. Every node must be tracked.
-    ///
-    /// # Errors
-    /// As `kill_unused_gates`, and `BIT0101` for a node that is not tracked.
-    pub(crate) fn kill_unused_gates_indexed(
-        &mut self,
-        idx: &mut UseIndex,
-        nodes: &[NodeId],
-    ) -> Result<u32, Diagnostic> {
-        let mut uses: HashMap<u32, u32> = HashMap::with_capacity(nodes.len());
-        for n in nodes {
-            let r = n.raw();
-            if uses.contains_key(&r) {
-                continue;
-            }
-            if !idx.lists.contains_key(&r) {
-                return Err(bit0101(format!("{n} is not tracked by the use index")));
-            }
-            let c = idx
-                .readers(self, r)
-                .into_iter()
-                .filter(|s| !matches!(s, Slot::Fanin(i, _) if *i == r))
-                .count();
-            uses.insert(r, u32::try_from(c).unwrap_or(u32::MAX));
-        }
-        let mut killed = 0;
-        for &n in nodes.iter().rev() {
-            if n.raw() >= self.nodes.alive.len() {
-                return Err(Diagnostic::new(DB0002, format!("{n} is out of range")));
-            }
-            if n.raw() == 0 {
-                return Err(Diagnostic::new(
-                    BIT0003,
-                    "node 0 is the constant and cannot be removed",
-                ));
-            }
-            self.check_node(n)?;
-            if !matches!(self.node_kind(n), NodeKind::And | NodeKind::Xor) {
-                return Err(bit0101(format!("{n} is not an and or xor node")));
-            }
-            if uses.get(&n.raw()).copied().unwrap_or(0) > 0 {
-                continue;
-            }
-            let fanins = *self.nodes.fanin.get(n.raw());
-            self.nodes.alive.set(n.raw(), false);
-            killed += 1;
-            for f in fanins {
-                if f != NONE
-                    && f >> 1 != n.raw()
-                    && let Some(c) = uses.get_mut(&(f >> 1))
-                {
-                    *c = c.saturating_sub(1);
-                }
-            }
-        }
-        Ok(killed)
     }
 }

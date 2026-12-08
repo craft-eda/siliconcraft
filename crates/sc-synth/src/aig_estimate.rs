@@ -1,7 +1,7 @@
-//! The area estimate of a job: its ANDs and XORs priced by the smallest usable cell of each
+//! The area estimate of an AIG: its ANDs and XORs priced by the smallest usable cell of each
 //! class.
 //!
-//! The worker works on an AIG, where an XOR is three ANDs. To compare a job with its answer on
+//! An AIG has no XOR node: an XOR is three ANDs. To compare two AIGs on
 //! one scale, both are counted the same way: an XOR is found again in the AIG by its shape (an
 //! AND of the complements of two ANDs with complementary operand pairs) and counted as one XOR. The price of an AND is the smallest usable 2-input AND in any
 //! phase, and the price of an XOR the smallest usable XOR or XNOR (`MatchLib::estimate`).
@@ -59,8 +59,8 @@ impl Prices {
             Diagnostic::new(
                 SYN0301,
                 format!(
-                    "no usable cell is a 2-input {what}, in any input phase, so the area of a \
-                     logic optimisation job cannot be estimated"
+                    "no usable cell is a 2-input {what}, in any input phase, so the area of an \
+                     AIG cannot be estimated"
                 ),
             )
         };

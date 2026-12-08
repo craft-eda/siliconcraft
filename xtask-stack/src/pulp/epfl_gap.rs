@@ -3,12 +3,12 @@
 //!
 //! Per circuit it takes the AIG that the stage `logic_opt` reads (the checkpoint of the step
 //! `sweep`) and the AIG it writes (`opt`), and runs published ABC scripts on the first through
-//! the pinned `abc` worker (the command line of `logic_opt::abc::AbcExchange`, `-q "read_aiger
+//! the pinned `abc` binary of the worker manifest (`-q "read_aiger
 //! in.aig; <script>; write_aiger out.aig"`, run as a process in a scratch folder, never
 //! linked). Three kinds of rows:
 //!
 //! - `trace`: every command of the current script and of the SAT sweeping script of
-//!   The stage `logic_opt` (`abc::RECIPE_A`, `abc::sat_sweep`), the AIG after each one written to
+//!   The stage `logic_opt` (`recipe::RECIPE_A`, `recipe::sat_sweep`), the AIG after each one written to
 //!   its own file, so a command that does nothing shows as an equal row;
 //! - `aig`: a script that ends in an AIG; the AIG is covered by our LUT-6 cover
 //!   (`map::lut::lut_cover`, size mode), the same cover as the `lut6` output of the row;
@@ -25,7 +25,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail};
 use sc_bit::aiger::{aig_to_module, export_job, module_job};
 use sc_bit::{BIT, BitIr};
-use sc_synth::logic_opt::abc::{RECIPE_A, sat_sweep};
+use sc_logic::recipe::{RECIPE_A, sat_sweep};
 use sc_synth::map::lut::{LutMode, LutOpts, lut_check, lut_cover};
 
 /// The seconds an ABC run may take before it is killed.

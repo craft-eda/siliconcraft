@@ -84,8 +84,8 @@ pub const BIT0302: Code = Code::error("BIT0302");
 /// Ports are named by position.
 pub const BIT0303: Code = Code::note("BIT0303");
 
-/// The returned job does not match the exported one.
-pub const BIT0401: Code = Code::error("BIT0401");
+// `BIT0401` (the job returned by a worker does not match the exported one) is retired and never
+// reused: no splice of a job exists.
 /// Fixed cell pin rows do not match the cell.
 pub const BIT0402: Code = Code::error("BIT0402");
 /// A sequential element name is missing or repeated.
@@ -322,11 +322,6 @@ pub const CODES: &[CodeInfo] = &[
         code: BIT0303,
         summary: "ports named by position",
         explanation: "An input or output without a symbol is named `i<k>` or `o<k>` with its position `k`. The note counts them. Severity: note.",
-    },
-    CodeInfo {
-        code: BIT0401,
-        summary: "returned job shape does not match",
-        explanation: "A job is spliced back only when the returned AIG has as many inputs and outputs as the job lists, no latch, bad state, constraint, justice or fairness item, no cycle among its ANDs and every literal it uses defined, and when it returns, for an output literal that is a cut point, that same literal, because the splice connects its inputs and outputs to the job's by position and never rewires a cut point. Severity: error.",
     },
     CodeInfo {
         code: BIT0402,

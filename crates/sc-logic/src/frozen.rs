@@ -44,11 +44,15 @@
 //! blocks, in parallel) and only for a module that has regions; the shapes by one scan of the
 //! gates in blocks. The set is one byte for each id of the session.
 
+use std::borrow::BorrowMut;
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
+use sc_bit::BitIr;
 use sc_bit::flat::Par;
 use sc_kernel::try_map;
+
+use crate::BitNet;
 
 /// The class of the gates of an array region and of a multiplexer shape: honoured when it is
 /// active, which every caller makes it.
@@ -252,17 +256,6 @@ pub struct ConeGate {
     pub fanins: [(u32, bool); 2],
 }
 
-/// What the scan of the shapes reads of a body: a session ([`crate::BitNet`]) or a module of the
-/// Bit IR (`sc-synth` `logic_opt::keep`), one scan for both.
-pub trait ConeSource: Sync {
-    /// The ids of the gates (AND and XOR), ascending.
-    fn gate_ids(&self) -> Vec<u32>;
-    /// The gate of `id`, none for the constant and for a node that is not a gate.
-    fn gate(&self, id: u32) -> Option<ConeGate>;
-    /// How many times `id` is read: as an operand of a gate or as an output.
-    fn reads(&self, id: u32) -> u32;
-}
-
 /// A cone: leaves ascending and the gates between them and the root.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Cone {
@@ -286,7 +279,7 @@ struct Shape {
 
 /// The cones of `root` of at most `MUX_GATES` gates and `MUX_LEAVES` leaves. The constant is not
 /// a leaf.
-fn small_cones<C: ConeSource + ?Sized>(src: &C, root: u32) -> BTreeSet<Cone> {
+fn small_cones<B: BorrowMut<BitIr> + Sync>(src: &BitNet<B>, root: u32) -> BTreeSet<Cone> {
     let mut out = BTreeSet::new();
     let mut seen: BTreeSet<Cone> = BTreeSet::new();
     let mut stack = vec![Cone {
@@ -331,7 +324,12 @@ fn small_cones<C: ConeSource + ?Sized>(src: &C, root: u32) -> BTreeSet<Cone> {
 
 /// The function of `root` over `leaves` (ascending, at most six), row `r` giving the leaf `i` the
 /// value of bit `i` of `r`; only the low `2^len` rows are meaningful.
-fn eval<C: ConeSource + ?Sized>(src: &C, root: u32, leaves: &[u32], gates: &[u32]) -> u64 {
+fn eval<B: BorrowMut<BitIr> + Sync>(
+    src: &BitNet<B>,
+    root: u32,
+    leaves: &[u32],
+    gates: &[u32],
+) -> u64 {
     let mut val: BTreeMap<u32, u64> = BTreeMap::new();
     for (i, &l) in leaves.iter().enumerate() {
         val.insert(l, VAR[i]);
@@ -386,7 +384,7 @@ fn eval<C: ConeSource + ?Sized>(src: &C, root: u32, leaves: &[u32], gates: &[u32
 /// The two-way multiplexers that a cone makes of its root: the cone has three leaves, and for some
 /// leaf `i` one cofactor is a literal of one other leaf and the other cofactor a literal of the
 /// third.
-fn as_mux2<C: ConeSource + ?Sized>(src: &C, root: u32, c: &Cone) -> Option<Mux2> {
+fn as_mux2<B: BorrowMut<BitIr> + Sync>(src: &BitNet<B>, root: u32, c: &Cone) -> Option<Mux2> {
     if c.leaves.len() != 3 {
         return None;
     }
@@ -432,7 +430,7 @@ fn as_mux2<C: ConeSource + ?Sized>(src: &C, root: u32, c: &Cone) -> Option<Mux2>
 }
 
 /// The shape rooted at `root`, if any: the first one in cone order.
-fn shape_at<C: ConeSource + ?Sized>(src: &C, root: u32) -> Option<Shape> {
+fn shape_at<B: BorrowMut<BitIr> + Sync>(src: &BitNet<B>, root: u32) -> Option<Shape> {
     let cones = small_cones(src, root);
     for top in &cones {
         let Some(t) = as_mux2(src, root, top) else {
@@ -518,8 +516,8 @@ fn shape_at<C: ConeSource + ?Sized>(src: &C, root: u32) -> Option<Shape> {
 ///
 /// # Errors
 /// The error of a parallel step (none in practice).
-pub fn mux_shapes<C: ConeSource + ?Sized>(
-    src: &C,
+pub fn mux_shapes<B: BorrowMut<BitIr> + Sync>(
+    src: &BitNet<B>,
     has_cell: &(dyn Fn(u64) -> bool + Sync),
 ) -> Result<BTreeSet<u32>, Diagnostic> {
     let gates = src.gate_ids();

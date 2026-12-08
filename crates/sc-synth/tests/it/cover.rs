@@ -1385,56 +1385,6 @@ fn a_cell_has_the_origin_of_the_root_of_its_cut() {
     assert_eq!(got, [1, 2, 3]);
 }
 
-/// `((a & b) & c) & d` with the origins 3, 4 and 5 of a tree in which 3 and 4 hang on 1.
-fn origin_chain() -> (BitIr, BModuleId, Vec<Lit>) {
-    let mut ir = BitIr::new();
-    let m = ir.add_module("top");
-    ir.set_module_scopes(m, 6).unwrap();
-    let ins: Vec<Lit> = (0..4).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
-    let g1 = ir.and(m, ins[0], ins[1], None).unwrap();
-    let g2 = ir.and(m, g1, ins[2], None).unwrap();
-    let g3 = ir.and(m, g2, ins[3], None).unwrap();
-    for (g, o) in [(g1, 3), (g2, 4), (g3, 5)] {
-        ir.set_node_origin(g.node(), o).unwrap();
-    }
-    ir.add_output(m, "o", 0, g3).unwrap();
-    (ir, m, ins)
-}
-
-#[test]
-fn three_rounds_of_splice_and_cover_move_no_origin() {
-    use sc_bit::ParentRows;
-    use sc_bit::aiger::{JobSpec, export_job, splice_job_scoped};
-    const TREE: [u32; 6] = [u32::MAX, 0, 0, 1, 1, 2];
-    let (mut ir, m, ins) = origin_chain();
-    let first = gate_origins(&ir, &run(&ir, m, sky_lib()));
-    assert_ne!(first.len(), 0);
-    for round in 0..3 {
-        let out = Lit::new(
-            ir.nodes_of(m)
-                .into_iter()
-                .rfind(|n| ir.is_alive(*n) && is_gate(&ir, *n))
-                .unwrap(),
-            false,
-        );
-        let job = JobSpec {
-            module: m,
-            region: None,
-            inputs: ins.clone(),
-            outputs: vec![out],
-        };
-        let (aig, _) = export_job(&ir, &job).unwrap();
-        splice_job_scoped(&mut ir, &job, &aig, &ParentRows(&TREE)).unwrap();
-        assert_eq!(
-            gate_origins(&ir, &run(&ir, m, sky_lib())),
-            first,
-            "round {round}"
-        );
-    }
-    // The cover reads the origin of the root of the cut: the output cell has the top origin.
-    assert!(first.contains(&5));
-}
-
 // ---- the two phases of a node chosen together -------------------------------------------------
 
 /// Library of the joint-phase tests: inv 3, nand3 6, nor3 5 and nothing else.

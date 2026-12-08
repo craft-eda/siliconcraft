@@ -42,10 +42,6 @@ pub struct Request {
     pub files: Vec<(String, Vec<u8>)>,
     /// Names of files the worker must write to the job directory.
     pub outputs: Vec<String>,
-    /// Names of files the worker may write: read like [`Request::outputs`] when present, and
-    /// absent from [`Response::files`] when not (no error). For a file that is a by-product of
-    /// the main output.
-    pub optional_outputs: Vec<String>,
     /// The most bytes the runner reads of one declared output. The runner takes the size of
     /// the file before it reads it, and a larger file is not read: it is in
     /// [`Response::too_large`] instead of [`Response::files`].

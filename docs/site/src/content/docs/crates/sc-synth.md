@@ -9,7 +9,7 @@ Layer 3. It may use any crate of a lower layer.
 
 - the subjects of the pass runner of [sc-pass](/crates/sc-pass/) for the Word IR and the Bit IR, and the refinement check of each,
 - the lowering of the Word IR to the Bit IR (`lower`) and its self-check,
-- the logic optimisation (`logic_opt`): jobs, the `abc` worker exchange, the area estimate and the pass that checks and splices the answers,
+- the logic optimisation (`logic_opt`): the script commands as passes on the whole body, and the area estimate of an AIG,
 - the knob sets of the synthesis commands,
 - the codes (prefix `SYN`).
 

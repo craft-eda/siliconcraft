@@ -636,40 +636,6 @@ fn replace_uses_many_refuses_what_it_cannot_do_in_one_pass() {
     assert_eq!(dump(&ir), before, "an error edits nothing");
 }
 
-#[test]
-fn kill_unused_gates_equals_the_sequence() {
-    let (mut ir, m, [a, b, c]) = base();
-    // A chain nobody reads, a gate that an output reads and a gate that only a dead gate read.
-    let y1 = ir.and(m, a, b, None).unwrap();
-    let y2 = ir.and(m, y1, c, None).unwrap();
-    let y3 = ir.xor(m, y2, y1, None).unwrap();
-    let keep = ir.and(m, b, c, None).unwrap();
-    let under = ir.and(m, keep, a, None).unwrap();
-    let held = ir.and(m, y1, keep, None).unwrap();
-    ir.add_output(m, "o", 0, held).unwrap();
-    // Children before users, the order of a cone; `under` is read by nothing.
-    let list: Vec<NodeId> = [keep, y1, y2, y3, under, held]
-        .iter()
-        .map(|l| l.node())
-        .collect();
-    let mut seq = ir.clone();
-    let mut want = 0;
-    for &n in list.iter().rev() {
-        match seq.kill_node(n) {
-            Ok(()) => want += 1,
-            Err(d) => assert_eq!(code(&d), "BIT0001"),
-        }
-    }
-    let mut many = ir.clone();
-    assert_eq!(many.kill_unused_gates(&list).unwrap(), want);
-    // `y3`, `y2` and `under` go; `y1`, `keep` and `held` stay because `held` is read.
-    assert_eq!(want, 3);
-    assert_eq!(dump(&many), dump(&seq));
-    // A dead node in the list is an error as in `kill_node`.
-    let e = many.kill_unused_gates(&[y3.node()]).unwrap_err();
-    assert_eq!(code(&e), "DB0001");
-}
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 

@@ -4,6 +4,7 @@
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
 )]
 
+mod aig_estimate;
 mod budget;
 mod canonicalize;
 mod canonicalize_compare;
@@ -43,7 +44,6 @@ mod keep_mark;
 mod legalize_dff;
 mod logic_command;
 mod logic_command_time;
-mod logic_opt;
 mod lower;
 mod lower_arith;
 mod lower_macc;
@@ -61,7 +61,6 @@ mod memory_map;
 mod multi_cover;
 mod multi_delay;
 mod multi_pairs;
-mod native_session;
 mod net_region;
 mod netlist;
 mod pass_names;
@@ -75,7 +74,6 @@ mod repeater;
 mod resource_share;
 mod resub_host;
 mod retype_array_reg;
-mod reuse;
 mod rewrite_bit;
 mod rewrite_bit_graph;
 mod rewrite_host;
@@ -94,7 +92,6 @@ mod tdm;
 mod width_reduce;
 mod width_reduce_facts;
 mod width_reduce_rules;
-mod windows;
 mod wires;
 mod word;
 

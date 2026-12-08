@@ -14,7 +14,7 @@ use sc_bit::BitIr;
 use sc_bit::flat::Par;
 
 use super::BitNet;
-use crate::frozen::{ConeGate, ConeSource, EDIT, classes, mux_shapes};
+use crate::frozen::{ConeGate, EDIT, classes, mux_shapes};
 use crate::net::Kind;
 use crate::network::{Fanouts, Network};
 use crate::strash::StrashKey;
@@ -135,17 +135,17 @@ impl<B: BorrowMut<BitIr> + Sync> BitNet<B> {
     }
 }
 
-/// The scan of the multiplexer shapes reads a session. The ids of the gates are one serial filter
+// What the scan of the multiplexer shapes reads of a session (the gates, a gate, the reads of a node). The ids of the gates are one serial filter
 /// of the ids (a load of the row kind for each), small against the cone work of the scan that
 /// follows in parallel by blocks of these ids.
-impl<B: BorrowMut<BitIr> + Sync> ConeSource for BitNet<B> {
-    fn gate_ids(&self) -> Vec<u32> {
+impl<B: BorrowMut<BitIr> + Sync> BitNet<B> {
+    pub(crate) fn gate_ids(&self) -> Vec<u32> {
         (1..self.body.id_bound())
             .filter(|&id| self.gate_of(id).is_some())
             .collect()
     }
 
-    fn gate(&self, id: u32) -> Option<ConeGate> {
+    pub(crate) fn gate(&self, id: u32) -> Option<ConeGate> {
         let g = self.gate_of(id)?;
         Some(ConeGate {
             xor: g.kind == Kind::Xor,
@@ -153,7 +153,7 @@ impl<B: BorrowMut<BitIr> + Sync> ConeSource for BitNet<B> {
         })
     }
 
-    fn reads(&self, id: u32) -> u32 {
+    pub(crate) fn reads(&self, id: u32) -> u32 {
         u32::try_from(self.fanouts(id).len()).unwrap_or(u32::MAX)
     }
 }

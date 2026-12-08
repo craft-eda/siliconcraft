@@ -38,16 +38,9 @@ sequenceDiagram
 - **No absolute paths.** No diagnostic message or payload holds an absolute path, so run outputs do not depend on the machine: job files are named relative to the scratch directory, and a manifest or worker binary by its file name. Paths under the scratch directory in the stderr tail are made relative too. Paths a tool prints outside the scratch directory (for example store paths) are the tool's own text and are not rewritten.
 - **Failures keep the directory.** A signal exit is `WRK0102`, a missing declared output is `WRK0104`. A failure carries the last 4 096 bytes of standard error and the name of the job directory, relative to the scratch directory, in its payload (`job_dir`, never an absolute path, so run outputs do not depend on the machine) and keeps the directory. Success removes it.
 
-## The abc worker
+## The abc binary
 
-`abc` is `yosys-abc`, the ABC that the Yosys 0.70 package carries (commit `6c5104934c90eb3cdef9ea063318f7588908a185` of `YosysHQ/abc`, licence in `THIRD_PARTY.md`). It is not built here: `nix/sc-workers.nix` writes its store path, the version `yosys-<package version>` and the blake3 digest of the binary into the manifest, next to `slang`.
-
-- **Exchange.** The request is the file `in.aig` (binary AIGER) and the arguments `-q "read_aiger in.aig; <recipe>; write_aiger out.aig"`. The answer is the output `out.aig`, read by the AIGER reader; the cap on its size is set by the exchange (64 times the request, at least 1 MiB). Standard output and error carry only ABC's own text.
-- **Failure.** ABC exits with code 0 when a command of the recipe fails, so the sign of a failed recipe is a missing `out.aig` (`WRK0104`). The pass turns every failure of the job into `SYN0201`.
-- **No sandbox.** The binary cannot deny itself file access, so it runs under the common rules only: cleared environment, own process group, job directory as working directory, kill on cancellation or the hang guard.
-- **Tests.** CI never runs ABC. `sc-fake-abc` (`crates/sc-synth/src/bin/sc_fake_abc.rs`) takes its place; it requires the exact argument form and reads its mode from the file `<executable>.mode`.
-
-The use of the worker is on [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/).
+`abc` is `yosys-abc`, the ABC that the Yosys 0.70 package carries (commit `6c5104934c90eb3cdef9ea063318f7588908a185` of `YosysHQ/abc`, licence in `THIRD_PARTY.md`). It is not built here: `nix/sc-workers.nix` writes its store path, the version `yosys-<package version>` and the blake3 digest of the binary into the manifest, next to `slang`. No command of the flow runs it. The research command `bench corpus synth --corpus epfl --abc-scripts` reads its path from the manifest and runs it as a plain process, never linked.
 
 ## The slang worker
 

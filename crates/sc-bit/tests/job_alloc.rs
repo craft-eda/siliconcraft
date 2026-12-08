@@ -1,12 +1,12 @@
 //! A job export costs by the job, not by the design. A counting allocator sums the bytes
-//! requested by `export_job` and `splice_job` of one small cone alone and next to a module
+//! requested by `export_job` of one small cone alone and next to a module
 //! of 200 000 nodes.
 
 #![allow(clippy::unwrap_used, reason = "a test panics on failure")]
 
 use sc_alloc_probe::Counting;
 use sc_bit::BitIr;
-use sc_bit::aiger::{JobSpec, export_job, splice_job};
+use sc_bit::aiger::{JobSpec, export_job};
 
 #[global_allocator]
 static ALLOC: Counting = Counting::new();
@@ -41,12 +41,11 @@ fn design(pad: usize) -> (BitIr, JobSpec) {
     (ir, job)
 }
 
-/// The bytes requested by one export and one splice of the job.
+/// The bytes requested by one export of the job.
 fn cost(pad: usize) -> usize {
-    let (mut ir, job) = design(pad);
+    let (ir, job) = design(pad);
     ALLOC.reset();
-    let (aig, _) = export_job(&ir, &job).unwrap();
-    splice_job(&mut ir, &job, &aig).unwrap();
+    export_job(&ir, &job).unwrap();
     ALLOC.total()
 }
 

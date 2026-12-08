@@ -1,5 +1,5 @@
-//! The script of the `abc` worker of the stage `logic_opt` as one native driver on a session:
-//! the commands of `RECIPE_A` (`crates/sc-synth/src/logic_opt/abc.rs`) in order, each one the
+//! The script of the stage `logic_opt` as one native driver on a session:
+//! the commands of `RECIPE_A` in order, each one the
 //! port of its ABC command ([`command_in`]), and the whole script ([`script_in`]).
 //!
 //! The script, as ABC runs it after `read_aiger` (which strashes):
@@ -19,6 +19,23 @@ use crate::resub::ResubParams;
 use crate::rwr::RewriteParams;
 use crate::storage::Storage;
 use crate::sweep::SweepError;
+
+/// The script of the logic optimisation as ABC runs it: structural hashing, then the passes of
+/// `resyn2` of ABC (balance, rewrite, refactor, in the order and with the zero-cost variants of
+/// Mishchenko et al.), then resubstitution with 6 cut leaves and 2 added nodes. It has no
+/// SAT-based command. The reference script of the oracle commands of `xtask`.
+pub const RECIPE_A: &str = "strash; balance; rewrite; refactor; balance; rewrite; rewrite -z; \
+                            balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2";
+
+/// The SAT sweeping script of the oracle commands, run on the result of [`RECIPE_A`]: the network
+/// goes into the gia package of ABC (`&get -n`), SAT sweeping merges the nodes that compute the
+/// same function (`&fraig -x -C conflicts`), heavy rewriting of the AIG follows (`&dc2`), and the
+/// result goes back to the classic network (`&put`). `&fraig -C` bounds the conflicts that ABC
+/// spends on one node pair; a sweep without a bound is what must not run.
+#[must_use]
+pub fn sat_sweep(conflicts: u64) -> String {
+    format!("&get -n; &fraig -x -C {}; &dc2; &put", conflicts.max(1))
+}
 
 /// The commands of `RECIPE_A` after the `strash` of the reader, as ABC prints them.
 pub const RECIPE_A_COMMANDS: [&str; 11] = [
@@ -344,6 +361,15 @@ pub fn sweep_zero_outputs(
 #[cfg(test)]
 mod zero_tests {
     use super::*;
+
+    #[test]
+    fn the_scripts_of_the_oracle_are_the_commands_and_the_bounded_sweep() {
+        let mut commands = vec!["strash".to_owned()];
+        commands.extend(RECIPE_A_COMMANDS.iter().map(|c| (*c).to_owned()));
+        assert_eq!(RECIPE_A, commands.join("; "));
+        assert_eq!(sat_sweep(3000), "&get -n; &fraig -x -C 3000; &dc2; &put");
+        assert_eq!(sat_sweep(0), "&get -n; &fraig -x -C 1; &dc2; &put");
+    }
 
     #[test]
     fn an_output_that_is_always_zero_is_found_and_a_network_out_of_order_proves_nothing() {

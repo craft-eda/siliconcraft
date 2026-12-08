@@ -65,7 +65,6 @@ fn req(args: &[&str]) -> Request {
         stdin: Vec::new(),
         files: Vec::new(),
         outputs: Vec::new(),
-        optional_outputs: Vec::new(),
         max_output_bytes: 1 << 20,
     }
 }

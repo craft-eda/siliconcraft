@@ -18,7 +18,7 @@ Each stage ends with a gate on the [verification](/design/frontend-and-synthesis
 | W Wire model | The `WireModel` interface; `none`, Liberty wire-load models, calibrated tables and the trial placement; refresh after large changes; the correlation harness against placed and routed timing; a default per technology |
 | S1 Delay-oriented mapping | Delay per match at a target gain on a recorded library view; one structural load model with the fanout term; delay-ranked cuts; the delay-optimal pass; area recovery under required times; the critical-set selector; scope and splice with a map record; shared modules mapped once; register builds by arrival; K covers per node; the `area_delay` objective |
 | S2 Buffering and sizing | The crate `sc-opt`; the stage `buffer` (built: clustered buffer trees for the nets at the high-fanout threshold, per module segment, on a trial placement) and `opt.size`; the move interface with rollback; a report of drivers it cannot fix |
-| S3 Logic optimisation by slack | Cone replacement moves; a recipe per job by slack class as the first move policy |
+| S3 Logic optimisation by slack | Cone replacement moves; delay commands on the critical cones by slack class as the first move policy |
 | S4 Datapath by slack | `datapath` stage (built: the adder architecture chosen before the map from the times of a trial map); region boundaries as cut points; reselection as a swap move per region |
 
 ```mermaid
@@ -71,7 +71,7 @@ The flow with timing:
 ```
 lower
 dce
-logic_opt              (recipe A)
+logic_opt              (area script)
 io.read_sdc
 datapath               (adder architecture from the times of a trial map)
 map                    (first netlist; the timer view reads it)
@@ -91,7 +91,7 @@ synth.check
 2. [Mapping with timing](/design/frontend-and-synthesis/timing-driven/mapping-with-timing/): the delay model, the passes, scope and splice, K covers and the objectives.
 3. [Sizing and buffering](/design/frontend-and-synthesis/timing-driven/sizing-and-buffering/): design-rule repair, fanout trees, gain-based sizing, greedy upsizing and area recovery.
 4. [Optimisation engine](/design/frontend-and-synthesis/timing-driven/engine/): the endpoint search of the published resizer, its moves, its journal and the placed worst-slack phase.
-5. [Logic and datapath by slack](/design/frontend-and-synthesis/timing-driven/logic-and-datapath/): the move loop, cone replacement, recipes by slack class, datapath regions and swaps.
+5. [Logic and datapath by slack](/design/frontend-and-synthesis/timing-driven/logic-and-datapath/): the move loop, cone replacement, delay commands by slack class, datapath regions and swaps.
 6. [Verification](/design/frontend-and-synthesis/timing-driven/verification/): external verdicts, technologies, benchmarks and the gate of each stage.
 7. [Extension points](/design/frontend-and-synthesis/timing-driven/extension-points/): the interfaces that keep other methods possible and the experiments that compare them.
 

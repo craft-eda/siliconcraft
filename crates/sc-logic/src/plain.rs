@@ -130,11 +130,10 @@ impl Builder {
 /// takes the id of the first), then the model is made again by a depth-first walk from the
 /// outputs that takes the lower fanin first (`Abc_NtkRestrash`, `Abc_NtkDfs`).
 ///
-/// The model must be in literal order, as the engine gets a job (`cache::Form::to_aig` of the
-/// canonical form of `export_job`, binary order, `Aig::is_binary_order`): every gate reads inputs
-/// and gates of a lower literal. The test reference `from_aig` has a second reader for a model out of order; this one has none and
-/// refuses such a model, so a job that is not in order is `SYN0223` and never a silent change of
-/// the node order. `tests/it/plain.rs` pins both sides.
+/// The model must be in literal order (binary order, `Aig::is_binary_order`): every gate reads
+/// inputs and gates of a lower literal. The test reference `from_aig` has a second reader for a
+/// model out of order; this one has none and refuses such a model, never a silent change of the
+/// node order. `tests/it/plain.rs` pins both sides.
 ///
 /// # Errors
 /// A latch or a property (the network is combinational), a gate that reads a variable defined

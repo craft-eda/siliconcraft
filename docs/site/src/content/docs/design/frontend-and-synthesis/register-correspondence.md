@@ -92,7 +92,7 @@ The papers give no pattern count. A simulation round is 8 steps of 8 x 64 lanes;
 
 ## Evidence
 
-`cargo xtask bench corpus synth --variant <v>... --threads 4 --buffering off --set synth.scorr=<false|true>` on sky130, one run each, no record; flat adds `--set hier.mode="flat" --set logic_opt.windows=true`. The host load at the start of a run was 15 to 100, so times are indicative and counts are exact. Flops, cells and area are those of the final netlist (every instance counted).
+`cargo xtask bench corpus synth --variant <v>... --threads 4 --buffering off --set synth.scorr=<false|true>` on sky130, one run each, no record; flat adds `--set hier.mode="flat"`. The runs were made on the job path of the logic optimisation, which no longer exists. The host load at the start of a run was 15 to 100, so times are indicative and counts are exact. Flops, cells and area are those of the final netlist (every instance counted).
 
 Table 1. Per module (the modules as lowered, no inline), off, then on:
 

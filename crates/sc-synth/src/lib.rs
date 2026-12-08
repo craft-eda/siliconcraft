@@ -11,7 +11,8 @@
 //! - [`map`]: priority cuts of the Bit IR, their matches to library cells, the cover, the
 //!   sequential mapping and the mapped netlist.
 //! - [`clock_gating`]: the clock gate insertion of the Bit IR.
-//! - [`mod@logic_opt`]: the logic optimisation of Bit IR jobs by the native engine.
+//! - [`mod@aig_estimate`]: the area estimate of an AIG.
+//! - [`mod@logic_opt`]: the script commands of the logic optimisation stage.
 //! - [`matchlib`]: the usable library cells by NPN class, and `dont_use`.
 //! - [`codes`]: the `SYN` diagnostic codes.
 //!
@@ -22,6 +23,7 @@
 )]
 
 pub mod adders;
+pub mod aig_estimate;
 pub mod arch;
 pub mod arith;
 pub mod check;
@@ -123,11 +125,6 @@ pub use logic_opt::command::{
     BalanceFault, Dc2Fault, FraigFault, HookSwitch, LogicCommand, RefactorFault, ResubFault,
     RewriteFault, ScriptCommand, ScriptReport, StepFaults, StepReport, fault_hooks, run_script,
     run_script_into,
-};
-pub use logic_opt::{
-    AbcExchange, Engine, JobStatus, LogicOptOpts, OptReport, PlanStats, RefusalStats, ResultCache,
-    ReuseStats, RunEnv, WindowSettings, jobs, logic_opt, logic_opt_cached, logic_opt_live,
-    logic_opt_planned, logic_opt_with,
 };
 pub use lower::{DecoderFault, LowerOpts, Lowered, ValueMap, lower, lower_live, lower_with};
 pub use lower_pass::{Lower, LowerRefinement, LoweringRest};

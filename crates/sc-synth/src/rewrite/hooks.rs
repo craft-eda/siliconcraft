@@ -1,4 +1,4 @@
-//! Test faults of the rewrite engine and the splice of the logic optimiser.
+//! Test faults of the rewrite engine.
 //!
 //! [`Hooks`] is a plain value that every caller builds with [`Hooks::current`]. In a normal
 //! build it holds nothing and every fault is off. With the feature `testing` the faults are
@@ -26,8 +26,6 @@ struct Settings {
     inflate: i64,
     /// Regions of more than this many gates have a cover that reads a constant; -1 none.
     const_above: i64,
-    /// The jobs the splice of the logic optimiser prepares in one batch; 0 is the default.
-    splice_window: usize,
 }
 
 #[cfg(feature = "testing")]
@@ -37,7 +35,6 @@ const OFF: Settings = Settings {
     round: 0,
     inflate: -1,
     const_above: -1,
-    splice_window: 0,
 };
 
 #[cfg(feature = "testing")]
@@ -122,18 +119,6 @@ impl Hooks {
         let _ = gates;
         false
     }
-
-    /// The jobs of one batch of the splice of the logic optimiser, when a test sets it.
-    #[must_use]
-    pub fn splice_window() -> Option<usize> {
-        #[cfg(feature = "testing")]
-        {
-            let w = SETTINGS.with(Cell::get).splice_window;
-            (w > 0).then_some(w)
-        }
-        #[cfg(not(feature = "testing"))]
-        None
-    }
 }
 
 #[cfg(feature = "testing")]
@@ -200,11 +185,5 @@ impl Hooks {
     pub fn constant_cover_above(gates: usize) -> Armed {
         let v = i64::try_from(gates).unwrap_or(i64::MAX);
         arm(|s| s.const_above = v)
-    }
-
-    /// The splice of the rounds of the logic optimiser that this thread runs prepares batches of
-    /// `window` jobs (at least 1): the result must not depend on it.
-    pub fn splice_window_of(window: usize) -> Armed {
-        arm(|s| s.splice_window = window.max(1))
     }
 }

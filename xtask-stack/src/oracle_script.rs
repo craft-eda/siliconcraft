@@ -5,7 +5,7 @@
 //! `&get -n; &fraig -x -C <conflicts>; &dc2; &put`. The command compares, for each input AIG:
 //!
 //! - `recipe`: ABC `RECIPE_A` against `sc_logic::recipe::command_in` for each command, in one
-//!   scratch session of a job-local Bit IR (as `sc_synth::logic_opt::native` runs a job);
+//!   scratch session of a Bit IR module;
 //! - `sweep`: ABC `RECIPE_A; &get -n; &fraig -x -C n; &put` against the same session continued by
 //!   `&get -n` and `fraig_in`;
 //! - `dc2`: the same script with `&dc2` against the session continued by `dc2_in`.
@@ -18,14 +18,11 @@
 //!
 //! For a job that is not isomorphic the command runs ABC on each prefix of the script and ours
 //! step by step (`recipe::command_in`, the answer after each command) and reports the first command after which they differ.
-//! Inputs are the AIG files of the folders given with `--dir` (the jobs that
-//! the stage `logic_opt` sends to the worker, dumped by the `record` mode of `sc_fake_abc`, see
-//! below) and, with `--epfl`, the AIGER files of the EPFL suite (`SC_EPFL`).
+//! Inputs are the AIG files of the folders given with `--dir` and, with `--epfl`, the AIGER
+//! files of the EPFL suite (`SC_EPFL`).
 //!
-//! To dump the jobs of a design: write `record` to `<sc_fake_abc>.mode` and the folder to
-//! `<sc_fake_abc>.record_dir`, point the `abc` entry of a worker manifest to it, and run the
-//! flow. Every job file of the first pass is written once. The reference is the ABC of
-//! the `yosys-abc` of `SC_YOSYS` (the worker; `--pin`: `SC_ABC`, the berkeley-abc of the parity
+//! The reference is the ABC of
+//! the `yosys-abc` of `SC_YOSYS` (`--pin`: `SC_ABC`, the berkeley-abc of the parity
 //! rows), in `nix develop .#ref`; nothing is stored in the repository.
 
 #![allow(
@@ -147,7 +144,7 @@ fn load(path: &Path) -> Result<Aig> {
 }
 
 /// Runs `f` on a scratch session of a job-local Bit IR built from `aig` in the node order of ABC
-/// after `read_aiger; strash`, as `sc_synth::logic_opt::native` does for a job.
+/// after `read_aiger; strash`.
 fn in_session<T>(aig: &Aig, f: impl FnOnce(&mut BitNet<&mut BitIr>) -> Result<T>) -> Result<T> {
     let read = abc_read_order(aig).map_err(|e| anyhow::anyhow!(e.0))?;
     let mut ir = BitIr::new();

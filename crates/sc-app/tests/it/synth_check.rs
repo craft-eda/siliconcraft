@@ -1,5 +1,5 @@
 //! `synth.check`: the netlist against the frozen Word IR, through the whole flow with the fake
-//! slang and the fake `abc` workers (needs `SC_SKY130_HD`).
+//! slang worker (needs `SC_SKY130_HD`).
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
@@ -26,7 +26,6 @@ use sc_libbuild::{LibInputs, SourceFile, build};
 use serde_json::{Value, json};
 
 const SLANG: &str = env!("CARGO_BIN_EXE_sc-app-fake-slang");
-const ABC: &str = env!("CARGO_BIN_EXE_sc-app-fake-abc");
 fn frontend_tests() -> String {
     format!("{}/../sc-frontend/tests", crate::manifest_dir())
 }
@@ -71,7 +70,7 @@ pub(crate) fn sky130() -> &'static LibSet {
     })
 }
 
-/// The fake slang and the fake `abc` (identity answers), pinned in one workers file.
+/// The fake slang, pinned in a workers file.
 pub(crate) struct Rig {
     _dir: tempfile::TempDir,
     workers: sc_worker::Workers,
@@ -89,9 +88,6 @@ impl Rig {
 
 pub(crate) fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
-    let abc = dir.path().join("abc");
-    std::fs::copy(ABC, &abc).unwrap();
-    std::fs::write(dir.path().join("abc.mode"), "copy").unwrap();
     let pin = |bin: &Path| {
         let digest = blake3::hash(&std::fs::read(bin).unwrap())
             .to_hex()
@@ -101,7 +97,7 @@ pub(crate) fn rig() -> Rig {
     let manifest = dir.path().join("workers.json");
     let text = json!({
         "format": 1,
-        "workers": {"slang": pin(Path::new(SLANG)), "abc": pin(&abc)}
+        "workers": {"slang": pin(Path::new(SLANG))}
     });
     std::fs::write(&manifest, text.to_string()).unwrap();
     let scratch = dir.path().join("scratch");

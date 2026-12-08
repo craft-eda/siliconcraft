@@ -590,11 +590,11 @@ fn recipe_script(input: &Path, files: &[PathBuf; 4]) -> String {
         format!("read {}", input.display()),
         "strash".to_owned(),
         w(&files[0]),
-        sc_synth::logic_opt::RECIPE_A.to_owned(),
+        sc_logic::recipe::RECIPE_A.to_owned(),
         w(&files[1]),
     ];
     let mut next = 2;
-    for seg in sc_synth::logic_opt::sat_sweep(FRAIG_CONFLICTS).split("; ") {
+    for seg in sc_logic::recipe::sat_sweep(FRAIG_CONFLICTS).split("; ") {
         parts.push(seg.to_owned());
         if (seg.starts_with("&fraig") || seg.starts_with("&dc2")) && next < files.len() {
             parts.extend(["&put".to_owned(), w(&files[next]), "&get -n".to_owned()]);
@@ -1049,7 +1049,7 @@ mod tests {
     fn the_recipe_script_follows_the_first_pass_and_writes_each_stage() {
         let files = [0, 1, 2, 3].map(|i| PathBuf::from(format!("/w/s{i}.aig")));
         let script = recipe_script(Path::new("/w/in.aig"), &files);
-        assert!(script.contains(sc_synth::logic_opt::RECIPE_A), "{script}");
+        assert!(script.contains(sc_logic::recipe::RECIPE_A), "{script}");
         assert!(script.contains("&fraig -x -C 3000"), "{script}");
         // each file is written once, in stage order
         let at = |f: &str| script.find(&format!("write_aiger {f}")).unwrap();

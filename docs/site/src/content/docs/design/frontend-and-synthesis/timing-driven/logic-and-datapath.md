@@ -1,9 +1,9 @@
 ---
 title: Logic and datapath by slack
-description: The move loop, cone replacement moves, recipes by slack class, datapath regions as cut points and reselection as a swap per region.
+description: The move loop, cone replacement moves, delay commands by slack class, datapath regions as cut points and reselection as a swap per region.
 ---
 
-Built: the adder choice of [Datapath by slack](#datapath-by-slack) (`datapath` stage, before the map). The rest of the page states the design the code follows. Logic optimisation of today is on [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/): one ABC recipe per job, accepted on area.
+Built: the adder choice of [Datapath by slack](#datapath-by-slack) (`datapath` stage, before the map). The rest of the page states the design the code follows. Logic optimisation of today is on [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/): a pipeline of whole-body passes, one for each command of a fixed script.
 
 ## Decision
 
@@ -13,13 +13,13 @@ The placed setup repair is the first phase of the optimisation engine ([Optimisa
 
 ### Logic optimisation by slack class
 
-1. **Slack classes.** With a netlist present, `sc_timing::Timing` gives the slack of each job's outputs: job outputs are Bit IR literals, and their slack is that of the gate rooted there in the first netlist. A job is critical when its worst output slack is below `logic_opt.critical_slack` (default 10 % of the period of its tightest clock; measured).
-2. **Recipes.** Critical jobs run recipe D: SOP balancing [@mishchenko11], then depth-preserving rewriting and balancing [@mishchenko06]. Other jobs keep recipe A. `logic_opt.recipes` gains the value `by_slack`.
-3. **Acceptance.** A recipe-D answer becomes a `ReplaceCone` move. It is accepted when the timer's what-if improves the worst slack of the cone and the area grows by at most `logic_opt.delay_area_budget`. ABC does not see input arrival times, so the timer decides, not ABC.
-4. **Checks.** Each answer goes through the same structural check as today's ABC answers before it becomes a move.
+1. **Slack classes.** With a netlist present, `sc_timing::Timing` gives the slack of each gate. A cone of the Bit IR is critical when the worst slack of the gates rooted in it is below `logic_opt.critical_slack` (default 10 % of the period of its tightest clock; measured).
+2. **Commands.** On critical cones the pipeline of whole-body passes adds delay commands: SOP balancing [@mishchenko11], then depth-preserving rewriting and balancing [@mishchenko06]. Other cones keep the area script.
+3. **Acceptance.** A delay command becomes a `ReplaceCone` move. It is accepted when the timer's what-if improves the worst slack of the cone and the area grows by at most `logic_opt.delay_area_budget`. The passes do not see input arrival times, so the timer decides.
+4. **Checks.** Each move goes through the check of its pass before it is kept.
 5. **Own moves.** Arrival-ordered decomposition of collapsed cones and arrival-ordered multiplexer trees [@singh88; @mishchenko11] are `LogicMove` implementations that produce `ReplaceCone` moves.
 
-Only critical jobs get recipe D, so the extra worker time is bounded by the critical share.
+Only critical cones get the delay commands, so the extra time is bounded by the critical share.
 
 ### Datapath by slack
 
@@ -72,7 +72,7 @@ Only critical jobs get recipe D, so the extra worker time is bounded by the crit
   - What would change it. A measurement after placement in which the tracks of Kogge-Stone or Han-Carlson cost less than their levels gain (then `t` is a parameter again and the bounds are a ranking input, not a filter); a ranking by the kit that finds a graph of the enumeration worse than a regular graph within the same bounds at equal arrivals (none in the 12 equal-arrival cases above).
 - **Catalogue (design).** Prefix adders from one parametric generator over levels, fanout and wiring tracks [@harris03], with Brent-Kung and Sklansky as corners; compressor trees ordered by arrival; final adders matched to the tree's output profile.
 - **Cost (design).** Critical regions (slack below `datapath.critical_slack`) minimise delay, others minimise area [@zimmermann09]; a weighted score in between (`datapath.weights`).
-- **Regions are hard cut points (design).** Logic optimisation jobs do not cross a region boundary, and the mapper treats it as a cut point, until a reselection replaces the region or an explicit ungroup step removes the tags. A swap stays local and the region's pins stay stable. The area lost at the boundaries is measured per design: area with boundaries against area after ungrouping, at the same delay.
+- **Regions are hard cut points (design).** The passes of logic optimisation leave the gates of a region with roles alone, and the mapper treats it as a cut point, until a reselection replaces the region or an explicit ungroup step removes the tags. A swap stays local and the region's pins stay stable. The area lost at the boundaries is measured per design: area with boundaries against area after ungrouping, at the same delay.
 - **Reselection (design).** Reselection runs after sizing on critical regions in slack order, as a move of the timing loop and not as a command of its own. Each reselection is a `SwapRegion` move, accepted on worst slack and on area within `datapath.area_budget`. It never lowers the whole design again. Area recovery moves non-critical regions to cheaper candidates the same way.
 
 ## Evidence
@@ -80,7 +80,7 @@ Only critical jobs get recipe D, so the extra worker time is bounded by the crit
 - Timing optimisation by collapsing and re-decomposing critical cones, judged by a timer, is published [@singh88]; SOP balancing reduces depth of critical cones [@mishchenko11].
 - The timer's what-if already evaluates resize and buffer moves on a cone without committing, with a check that the committed result equals the prediction where the cone is whole (see [Incremental timing](/design/timing/incremental-timing/)). A datapath swap is the code `TIM0604` today.
 - Choosing datapath architectures by slack regime (delay-optimal where critical, area-optimal elsewhere) is published practice for standard-cell datapath synthesis [@zimmermann09].
-- Logic optimisation today takes more than 1800 CPU seconds on 14 of 20 corpus variants in one sweep, so a recipe that runs on all jobs is not affordable; recipe D runs on critical jobs only.
+- The logic optimisation of the job path (measured before it was deleted; it no longer exists) took more than 1800 CPU seconds on 14 of 20 corpus variants in one sweep, so a delay script on all cones is not assumed affordable; the delay commands run on critical cones only.
 
 ## Revisit when
 

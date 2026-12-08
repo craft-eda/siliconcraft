@@ -703,9 +703,6 @@ struct JobFixture {
     ins: [Lit; 4],
     /// `y = (a ^ b) & c` and `z = y ^ q`.
     outs: [Lit; 2],
-    seq: SeqId,
-    cell: CellId,
-    inst: BInstId,
 }
 
 fn job_fixture() -> JobFixture {
@@ -737,10 +734,10 @@ fn job_fixture() -> JobFixture {
     let z = ir.xor(m, y, q, None).unwrap();
     ir.set_seq_data(seq, z).unwrap();
     let w = ir.and(m, z.not(), a, None).unwrap();
-    let (cell, cout) = ir
+    let (_, cout) = ir
         .fixed_cell(m, LibCellId::new(7), "u_cell", &[(0, y)], &[1], None)
         .unwrap();
-    let (inst, iout) = ir.inst(m, sub, "u_sub", &[z]).unwrap();
+    let (_, iout) = ir.inst(m, sub, "u_sub", &[z]).unwrap();
     let t = ir.and(m, cout[0], iout[0], None).unwrap();
     ir.add_output(m, "w", 0, w).unwrap();
     ir.add_output(m, "y", 0, y).unwrap();
@@ -750,9 +747,6 @@ fn job_fixture() -> JobFixture {
         m,
         ins: [a, b, c, q],
         outs: [y, z],
-        seq,
-        cell,
-        inst,
     }
 }
 
@@ -897,178 +891,6 @@ fn export_job_refuses_unlisted_sources_and_repeats() {
     );
 }
 
-#[test]
-fn splice_keeps_region_tag() {
-    let mut f = job_fixture();
-    let before = f.ir.node_count();
-    let region = DpRegionId::new(2);
-    let job = job_of(&f, Some(region));
-    let (aig, _) = export_job(&f.ir, &job).unwrap();
-    let stats = splice_job(&mut f.ir, &job, &aig).unwrap();
-    assert_eq!(stats.added, 7);
-    // The nodes of y (x: xor, y: and) and of z (xor): the old cone has 3 nodes.
-    assert_eq!(stats.removed, 3);
-    let fresh: Vec<NodeId> = (before..f.ir.node_count())
-        .map(NodeId::new)
-        .filter(|&n| f.ir.is_alive(n))
-        .collect();
-    assert_eq!(fresh.len(), 7);
-    for n in fresh {
-        assert_eq!(f.ir.node_dp_region(n), Some(region), "{n}");
-    }
-    for n in 0..before {
-        assert_eq!(f.ir.node_dp_region(NodeId::new(n)), None, "old node {n}");
-    }
-    let mut table = DpRegionTable::default();
-    for _ in 0..3 {
-        table.name.push(sc_core::id::NameId::new(0));
-        table.alive.push(true);
-    }
-    let r = verify(&f.ir, &table);
-    assert!(r.is_ok(), "{:?}", r.diags);
-}
-
-#[test]
-fn splice_shape_mismatch_is_bit0401() {
-    let mut f = job_fixture();
-    let job = job_of(&f, None);
-    let (good, _) = export_job(&f.ir, &job).unwrap();
-    let snapshot = f.ir.clone();
-    let mut check = |aig: &Aig, text: &str| {
-        let d = splice_job(&mut f.ir, &job, aig).unwrap_err();
-        assert_eq!(d.code().as_str(), "BIT0401", "{text}");
-        assert!(d.message.contains(text), "{}", d.message);
-        assert!(f.ir.content_eq(&snapshot), "{text}: the module changed");
-    };
-    let mut a = good.clone();
-    a.outputs.pop();
-    check(
-        &a,
-        "the job has 4 inputs and 2 outputs, the AIG has 4 and 1",
-    );
-    let mut a = good.clone();
-    a.inputs.push(10);
-    check(&a, "the AIG has 5 and 2");
-    let mut a = good.clone();
-    a.latches.push(AigLatch {
-        lit: 100,
-        next: 0,
-        reset: Reset::Zero,
-    });
-    check(&a, "latch");
-    let mut a = good.clone();
-    a.outputs[0] = 2 * a.max_var + 4;
-    check(&a, "undefined variable");
-    // Two ANDs that read each other.
-    let mut a = good;
-    a.ands = vec![
-        AigAnd {
-            lhs: 12,
-            rhs0: 14,
-            rhs1: 2,
-        },
-        AigAnd {
-            lhs: 14,
-            rhs0: 12,
-            rhs1: 2,
-        },
-    ];
-    a.max_var = 7;
-    a.outputs = vec![12, 14];
-    check(&a, "cycle");
-}
-
-#[test]
-fn splice_accepts_an_aig_out_of_binary_order() {
-    let mut f = job_fixture();
-    let job = job_of(&f, None);
-    let (aig, _) = export_job(&f.ir, &job).unwrap();
-    let mut shuffled = aig.clone();
-    shuffled.ands.reverse();
-    assert!(!shuffled.is_binary_order());
-    let stats = splice_job(&mut f.ir, &job, &shuffled).unwrap();
-    assert_eq!(stats.added, 7);
-    verified(&f.ir);
-}
-
-#[test]
-fn splice_never_touches_seq_cells_insts() {
-    let mut f = job_fixture();
-    // Output 0 of the job is the flop's own literal, a cut point; output 1 is a real function.
-    let job = JobSpec {
-        module: f.m,
-        region: None,
-        inputs: f.ins.to_vec(),
-        outputs: vec![f.ins[3], f.outs[1]],
-    };
-    let (aig, _) = export_job(&f.ir, &job).unwrap();
-    // A returned AIG that hands back another function for the cut point is refused.
-    let snapshot = f.ir.clone();
-    let mut bad = aig.clone();
-    bad.outputs[0] = 0;
-    let diag = splice_job(&mut f.ir, &job, &bad).unwrap_err();
-    assert_eq!(diag.code().as_str(), "BIT0401");
-    assert!(diag.message.contains("cut point"), "{}", diag.message);
-    assert!(diag.message.contains("output 0"), "{}", diag.message);
-    assert!(f.ir.content_eq(&snapshot));
-    // The complement of it is another function too.
-    let mut bad = aig.clone();
-    bad.outputs[0] ^= 1;
-    assert_eq!(
-        splice_job(&mut f.ir, &job, &bad)
-            .unwrap_err()
-            .code()
-            .as_str(),
-        "BIT0401"
-    );
-    assert!(f.ir.content_eq(&snapshot));
-    let rows = |ir: &BitIr, f: &JobFixture| {
-        (
-            ir.seq_info(f.seq),
-            ir.cell_inputs(f.cell),
-            ir.inst_inputs(f.inst),
-            ir.cells_of(f.m),
-            ir.insts_of(f.m),
-            ir.nodes_of(f.m)
-                .into_iter()
-                .filter(|&n| is_cut_point(ir, n))
-                .collect::<Vec<_>>(),
-        )
-    };
-    let before = rows(&f.ir, &f);
-    let q_users = |ir: &BitIr| {
-        ir.nodes_of(f.m)
-            .into_iter()
-            .filter(|&n| {
-                matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor)
-                    && ir.fanins(n).iter().any(|l| l.node() == f.ins[3].node())
-            })
-            .count()
-    };
-    assert_eq!(q_users(&f.ir), 1);
-    splice_job(&mut f.ir, &job, &aig).unwrap();
-    let after = rows(&f.ir, &f);
-    assert_eq!(before.3, after.3, "cells");
-    assert_eq!(before.4, after.4, "instances");
-    assert_eq!(before.5, after.5, "cut point nodes");
-    assert_eq!(before.0.kind, after.0.kind);
-    assert_eq!(before.0.clk, after.0.clk);
-    for n in &after.5 {
-        assert!(f.ir.is_alive(*n), "{n}");
-    }
-    // The new logic still reads the flop (two of the three ANDs of the xor): it was not
-    // rewired to the constant.
-    assert_eq!(q_users(&f.ir), 2);
-    // The flop data and the instance input moved to the new logic and only there.
-    assert_ne!(after.0.data, before.0.data);
-    assert_ne!(after.2, before.2);
-    assert_eq!(
-        after.1, before.1,
-        "the cell reads y, which the job did not change"
-    );
-    verified(&f.ir);
-}
-
 fn port_driver(f: &JobFixture, name: &str) -> Lit {
     f.ir.ports_of(f.m)
         .into_iter()
@@ -1080,7 +902,7 @@ fn port_driver(f: &JobFixture, name: &str) -> Lit {
 
 #[test]
 fn input_that_reads_an_output_is_bit0406() {
-    let mut f = job_fixture();
+    let f = job_fixture();
     // `w = !z & a` reads the output `z`; as a job input it would make a loop.
     let w = port_driver(&f, "w");
     let mut job = job_of(&f, None);
@@ -1091,44 +913,6 @@ fn input_that_reads_an_output_is_bit0406() {
         diag.message.contains("would make a loop"),
         "{}",
         diag.message
-    );
-    // The splice refuses it before it changes anything, with an AIG of the right shape.
-    let (good, _) = export_job(&f.ir, &job_of(&f, None)).unwrap();
-    let mut aig = good;
-    aig.inputs.push(2 * (aig.max_var + 1));
-    aig.max_var += 1;
-    let snapshot = f.ir.clone();
-    let diag = splice_job(&mut f.ir, &job, &aig).unwrap_err();
-    assert_eq!(diag.code().as_str(), "BIT0406");
-    assert!(
-        diag.message.contains("would make a loop"),
-        "{}",
-        diag.message
-    );
-    assert!(f.ir.content_eq(&snapshot));
-}
-
-#[test]
-fn splice_checks_literals_before_reading_them() {
-    let mut f = job_fixture();
-    let (aig, _) = export_job(&f.ir, &job_of(&f, None)).unwrap();
-    let snapshot = f.ir.clone();
-    let far = Lit::new(NodeId::new(f.ir.node_count() + 5), false);
-    let mut job = job_of(&f, None);
-    job.outputs[0] = far;
-    let diag = splice_job(&mut f.ir, &job, &aig).unwrap_err();
-    assert_eq!(diag.code().as_str(), "BIT0406");
-    assert!(diag.message.contains("not live"), "{}", diag.message);
-    let mut job = job_of(&f, None);
-    job.inputs[0] = far;
-    let diag = splice_job(&mut f.ir, &job, &aig).unwrap_err();
-    assert_eq!(diag.code().as_str(), "BIT0406");
-    assert!(f.ir.content_eq(&snapshot));
-    let mut job = job_of(&f, None);
-    job.outputs[1] = far;
-    assert_eq!(
-        export_job(&f.ir, &job).unwrap_err().code().as_str(),
-        "BIT0406"
     );
 }
 
@@ -1153,108 +937,6 @@ fn deep_and_chain_converts_without_stack_overflow() {
     let (m, notes) = aig_to_module(&a, &mut ir, "chain").unwrap();
     assert_eq!(notes.len(), 1);
     assert_eq!(ir.nodes_of(m).len(), n as usize + 1);
-}
-
-/// An AIG with the given inputs (variables 1..), ANDs and outputs.
-fn aig_of(n_in: u32, ands: &[(u32, u32)], outputs: &[u32]) -> Aig {
-    Aig {
-        max_var: n_in + u32::try_from(ands.len()).unwrap(),
-        inputs: (1..=n_in).map(|v| 2 * v).collect(),
-        ands: ands
-            .iter()
-            .enumerate()
-            .map(|(k, &(rhs0, rhs1))| AigAnd {
-                lhs: 2 * (n_in + 1 + u32::try_from(k).unwrap()),
-                rhs0,
-                rhs1,
-            })
-            .collect(),
-        outputs: outputs.to_vec(),
-        ..Aig::default()
-    }
-}
-
-/// The operand of `y` that is an XOR.
-fn xor_below(f: &JobFixture, y: Lit) -> Lit {
-    *f.ir
-        .fanins(y.node())
-        .iter()
-        .find(|l| f.ir.node_kind(l.node()) == NodeKind::Xor)
-        .unwrap()
-}
-
-#[test]
-fn splice_takes_an_output_listed_twice_as_the_calls_in_order_do() {
-    let mut f = job_fixture();
-    let y = f.outs[0];
-    let job = JobSpec {
-        module: f.m,
-        region: None,
-        inputs: f.ins.to_vec(),
-        outputs: vec![y, y.not()],
-    };
-    // Variable 5 is a & b; the outputs are it and its complement.
-    let aig = aig_of(4, &[(2, 4)], &[10, 11]);
-    let stats = splice_job(&mut f.ir, &job, &aig).unwrap();
-    assert_eq!(stats.redirected, 3, "z, the cell pin and the port of y");
-    assert!(!f.ir.is_alive(y.node()));
-    let r = verify(&f.ir, &DpRegionTable::default());
-    assert!(r.is_ok(), "{:?}", r.diags);
-}
-
-#[test]
-fn splice_takes_a_replacement_that_is_another_output_as_the_calls_in_order_do() {
-    let mut f = job_fixture();
-    let (y, z) = (f.outs[0], f.outs[1]);
-    let x = xor_below(&f, y);
-    // `x` is an input and an output of the job: y becomes the input x, then x becomes a & b.
-    let job = JobSpec {
-        module: f.m,
-        region: None,
-        inputs: vec![x, f.ins[0], f.ins[1]],
-        outputs: vec![y, x],
-    };
-    let aig = aig_of(3, &[(4, 6)], &[2, 8]);
-    splice_job(&mut f.ir, &job, &aig).unwrap();
-    assert!(!f.ir.is_alive(y.node()));
-    // z read y; it now reads the new node that took the place of x, and not x or y.
-    let reads: Vec<NodeId> = f.ir.fanins(z.node()).iter().map(|l| l.node()).collect();
-    assert!(
-        !reads.contains(&x.node()) && !reads.contains(&y.node()),
-        "{reads:?}"
-    );
-    let r = verify(&f.ir, &DpRegionTable::default());
-    assert!(r.is_ok(), "{:?}", r.diags);
-}
-
-#[test]
-fn a_refused_redirect_removes_the_new_nodes() {
-    let mut f = job_fixture();
-    let (y, z) = (f.outs[0], f.outs[1]);
-    // `y` is an input and an output. Its output comes back complemented, which cannot be
-    // redirected, after the new node for `z` was built.
-    let job = JobSpec {
-        module: f.m,
-        region: None,
-        inputs: vec![y, f.ins[3]],
-        outputs: vec![y, z],
-    };
-    let aig = aig_of(2, &[(2, 4)], &[3, 6]);
-    let before = f.ir.clone();
-    let diag = splice_job(&mut f.ir, &job, &aig).unwrap_err();
-    assert_eq!(diag.code().as_str(), "BIT0101");
-    assert!(f.ir.node_count() > before.node_count(), "a node was built");
-    for n in 0..f.ir.node_count() {
-        let id = NodeId::new(n);
-        if n < before.node_count() {
-            assert_eq!(f.ir.is_alive(id), before.is_alive(id), "{id}");
-            if matches!(f.ir.node_kind(id), NodeKind::And | NodeKind::Xor) {
-                assert_eq!(f.ir.fanins(id), before.fanins(id), "{id}");
-            }
-        } else {
-            assert!(!f.ir.is_alive(id), "new node {id} is removed");
-        }
-    }
 }
 
 #[test]

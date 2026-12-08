@@ -93,34 +93,10 @@ pub const SYN0137: Code = Code::error("SYN0137");
 pub const SYN0138: Code = Code::note("SYN0138");
 /// A flop keeps an enable or a synchronous control that no usable flop carries.
 pub const SYN0139: Code = Code::error("SYN0139");
-/// A worker job of the logic optimisation failed.
-pub const SYN0201: Code = Code::error("SYN0201");
-/// A job result was not accepted: its gain is below the threshold.
-pub const SYN0202: Code = Code::note("SYN0202");
-/// The AIGER answer of a worker is not valid or has the wrong shape.
-pub const SYN0203: Code = Code::warning("SYN0203");
 /// The design has no Bit IR to optimise.
 pub const SYN0206: Code = Code::error("SYN0206");
-/// The design has no library set to price a logic optimisation job with.
+/// The design has no library set to price the logic optimisation with.
 pub const SYN0207: Code = Code::error("SYN0207");
-/// Windows of the logic optimisation had the key of another window with other contents.
-pub const SYN0208: Code = Code::note("SYN0208");
-/// The result cache of the logic optimisation has no verdict for a window.
-pub const SYN0209: Code = Code::error("SYN0209");
-/// The number of recipes of the logic optimisation names no recipe.
-pub const SYN0210: Code = Code::error("SYN0210");
-/// The intermediate file of a two-script run is missing, too large or not valid AIGER.
-pub const SYN0211: Code = Code::warning("SYN0211");
-/// The result of the current script alone was refused by the checks of its own.
-pub const SYN0212: Code = Code::warning("SYN0212");
-/// The rounds of windows ended at the round cap of the job path while the last round still gained.
-pub const SYN0214: Code = Code::note("SYN0214");
-/// A job was not accepted whole, so the windows took the design over.
-pub const SYN0215: Code = Code::note("SYN0215");
-/// A pass of the native engine failed on a job.
-pub const SYN0223: Code = Code::error("SYN0223");
-/// The answer of a job of the native engine could not be written as an AIG.
-pub const SYN0224: Code = Code::error("SYN0224");
 /// A divide or remainder by the constant 0 was lowered to 0.
 pub const SYN0113: Code = Code::note("SYN0113");
 /// No usable cell implements a function the synthesis needs.
@@ -241,6 +217,10 @@ pub const SYN0517: Code = Code::error("SYN0517");
 pub const SYN0518: Code = Code::error("SYN0518");
 // `SYN0205`, `SYN0529` and `SYN0531` (an open output refuses a result) are retired and never
 // reused: an open output is a warning and a count (`SYN0542`, `SYN0543`).
+// `SYN0201`, `SYN0202`, `SYN0203`, `SYN0208` to `SYN0212`, `SYN0214`, `SYN0215`, `SYN0223` and
+// `SYN0224` (the job path of the logic optimisation: its worker, its answers, its windows and
+// its result cache) and `SYN0917`, `SYN0919`, `SYN0920` and `SYN0922` (the window and job cuts of
+// arithmetic and array regions) are retired and never reused: the stage runs whole-body passes.
 // `SYN0204` (the self-check of an answer of the worker found a difference) and `SYN0216` (an
 // answer of the worker used although the self-check did not prove it) are retired and never
 // reused: `logic_opt.check` and the check of the answers are gone.
@@ -348,22 +328,13 @@ pub const SYN0914: Code = Code::error("SYN0914");
 /// The `equiv.clock` port that the top does not have.
 pub const SYN0916: Code = Code::warning("SYN0916");
 
-/// A job would hold the signal of a role of an arithmetic mark as an inner gate.
-pub const SYN0917: Code = Code::warning("SYN0917");
-
 /// A role of an arithmetic region has no net after the mapping.
 pub const SYN0546: Code = Code::error("SYN0546");
 
 /// An arithmetic region lost the roles of outputs that nothing reads.
 pub const SYN0918: Code = Code::note("SYN0918");
-/// A module with arithmetic regions is optimised with no region cuts: its gates lose their tag.
-pub const SYN0919: Code = Code::note("SYN0919");
-/// The jobs of the read of a memory are not run.
-pub const SYN0920: Code = Code::note("SYN0920");
 /// An array region lost the roles of row selects or data bits that nothing reads.
 pub const SYN0921: Code = Code::note("SYN0921");
-/// A module with array regions is optimised with no region cuts: the jobs regroup their rows.
-pub const SYN0922: Code = Code::note("SYN0922");
 /// An arithmetic region lost the roles of operand bits that nothing reads.
 pub const SYN0923: Code = Code::note("SYN0923");
 /// A command of the logic optimisation dropped the roles of an arithmetic region at its commit.
@@ -875,74 +846,14 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The stage `lower` binds library cells that the RTL instantiates and the cell of each tri-state port, so it needs the loaded library set, and the design has none. Run `lib.load` first. Severity: error.",
     },
     CodeInfo {
-        code: SYN0201,
-        summary: "a worker job of the logic optimisation failed",
-        explanation: "The `abc` worker could not run a job of the stage `logic_opt`: it did not start, ended on a signal, exited with a non-zero code, wrote no `out.aig`, wrote one above the size limit, or hit the hang guard. The message names the job and the cause; the payload holds the cause code, the job directory and the tail of standard error. The job directory is kept. The design is as it was before the command. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0202,
-        summary: "a job result was not accepted, the gain is below the threshold",
-        explanation: "The worker answered a job, and the estimated area of its answer is not smaller by at least the acceptance gain of the job path (a share of the area before). The answer is then not checked. The estimate prices each 2-input AND and XOR at the smallest usable cell of its class. The job keeps its logic. The message names the job, the area before and after, and the gain. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0203,
-        summary: "the AIGER answer of a worker is not valid or has the wrong shape",
-        explanation: "The file `out.aig` of a job is not valid AIGER, has a latch, a bad state, a constraint, a justice or a fairness item, has a cycle among its ANDs, or has another number of inputs or outputs than the job. The message names the job and the first broken rule. The answer is refused, and the run goes on with the other jobs. With a recipe count of 2 the job path then takes the result of the current script alone when that passes the price, and the message says so; otherwise it keeps its logic. Severity: warning.",
-    },
-    CodeInfo {
         code: SYN0206,
         summary: "the design has no Bit IR to optimise",
         explanation: "The stage `logic_opt` reads the Bit IR of the design, and the design holds none. Run the stage `lower` first. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0207,
-        summary: "the design has no library set to price a logic optimisation job with",
-        explanation: "The stage `logic_opt` prices each job by the smallest usable 2-input AND and XOR cell of the loaded libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0208,
-        summary: "windows had the key of another window with other contents",
-        explanation: "The result cache of the stage `logic_opt` keys a window by a 128-bit hash of its canonical form and its context, and compares both in full before it uses a stored result. The key of the windows counted in the message was taken by a window with another form or context, which is a hash collision. Each such window ran the engine on its own and its result was not stored, so the optimised netlist is the one that `logic_opt.reuse = false` gives. The message counts the windows of the round. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0209,
-        summary: "the result cache has no verdict for a window",
-        explanation: "When the stage `logic_opt` used the results of a round, the verdict of a window was not in the result cache although every window ends with one. This is an error of the tool, not of the design or the worker. The message names the window. The design is as it was. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0210,
-        summary: "the number of recipes of the logic optimisation names no recipe",
-        explanation: "The job path of the logic optimisation was asked for a number of recipes above the largest one (2: the current script, then the SAT sweeping script). The count is range-checked where it is read, so this is a call of the library with a value outside the range. The message names the value. The design is as it was. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0211,
-        summary: "the intermediate file of a two-script run is missing, too large or not valid AIGER",
-        explanation: "With a recipe count of 2 the job path writes the result of the current script to `first.aig` before it runs the SAT sweeping script, so a job can fall back to it when the answer of the whole script is refused. The file here is missing, larger than the answer limit or not valid AIGER. The answer of the whole script (`out.aig`) is judged as usual; only the fall-back is gone for this job. The message names the job, the file and the problem. Severity: warning.",
-    },
-    CodeInfo {
-        code: SYN0212,
-        summary: "the result of the current script alone was refused",
-        explanation: "With a recipe count of 2 the result of the current script alone (`first.aig`) is judged like any answer: its shape and its price. It was refused here: it is not valid AIGER or does not fit the job. The message names the job and the reason. The job takes the answer of the whole script when that is accepted, else keeps its logic. Severity: warning.",
-    },
-    CodeInfo {
-        code: SYN0214,
-        summary: "the rounds of windows ended at the cap while still gaining",
-        explanation: "With windows the job path of the logic optimisation runs rounds of windows until a round gains less than its round gain, as a share of the area before it. The round cap (at most 8) is only a cap on the cost, and the last round before it still gained at least that much, so more rounds would have lowered the area further. The message gives the round count and the gain of the last round. A higher round cap runs more rounds, at the cost of the time of one more optimisation of the whole design for each. Reaching the cap is information, not a fault: the default is a cost cap. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0215,
-        summary: "a job was not accepted whole and the windows took over",
-        explanation: "With windows the first pass of the job path runs each job whole: one run of the engine. For a job the answer of the whole script was refused and the answer of the current script alone (the fall-back of a recipe count of 2) was refused or gave no gain, or the recipe count is 1 and the one answer was refused, or the worker failed on the job (`SYN0201`, a kill by the hang guard included); the job kept its logic. The windows then run over the design, as many rounds as the round cap and the round gain allow, and cut that job into pieces. The message gives the number of jobs that were not accepted whole. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0223,
-        summary: "a pass of the native engine failed on a job",
-        explanation: "With the native engine of the job path, a pass of the script (`balance`, `rewrite`, `refactor`, `resub`, `&fraig -x`) returned an error on the job, or the job is not a combinational AIG the passes can read. The message names the command and the cause. The step stops and the design is not changed, as for a worker that cannot run (`SYN0201`). Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0224,
-        summary: "the answer of a native engine job cannot be written",
-        explanation: "With the native engine of the job path, the script of a job ran, but its answer has more gates than an AIGER model can number (a literal does not fit in 32 bits), so it cannot be read back from the session. The message names the answer. The step stops and the design is not changed. Severity: error.",
+        summary: "the design has no library set to price the logic optimisation with",
+        explanation: "The stage `logic_opt` prices the area of its steps by the smallest usable 2-input AND and XOR cell of the loaded libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0301,
@@ -1415,11 +1326,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`equiv.clock` names a port that no uninstantiated module of the Bit IR has as an input. No register with a synchronous reset is claimed. The message names the port and the tops. Severity: warning.",
     },
     CodeInfo {
-        code: SYN0917,
-        summary: "a job holds the signal of a role of an arithmetic mark as an inner gate",
-        explanation: "The stage `logic_opt` cuts the jobs so that every boundary signal of an arithmetic region (an operand bit, the carry-in, a sum bit or the carry-out, see `sc_db::Role`) is an input or an output of its job, and the answer of the worker keeps it. A cut that leaves such a signal inside a job could lose the mark, so the job is not run and keeps its logic. The message names the module, the role and the region. This is a fault of the cut, not of the design. Severity: warning.",
-    },
-    CodeInfo {
         code: SYN0546,
         summary: "a role of an arithmetic region has no net after the mapping",
         explanation: "The stage `map` asks the cover for every signal of a role of an arithmetic region, in the polarity its readers use, and sets the nets of the roles as the boundary of the region. A signal that is not a constant has neither its net nor the net of its complement in the literal table of the mapping, so the region cannot name it. This is a fault of the mapping, not of the design. The message names the role and the region. The design is as it was. Severity: error.",
@@ -1430,24 +1336,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A pass removed the node of a sum bit or of the carry-out of an arithmetic region because nothing reads it. The region stays an adder with fewer outputs and loses the roles of those outputs. The message names the region and the number of roles. A region that loses its last output is dissolved instead (`DB0016`). Severity: note.",
     },
     CodeInfo {
-        code: SYN0919,
-        summary: "the jobs rebuild the gates of an arithmetic region with no region tag",
-        explanation: "The job path of the logic optimisation, with its region cuts off, cuts a module into jobs that ignore the region tags, and a job builds the gates of its answer with no tag. The boundary signals of an arithmetic region stay (every role is an output of its job), but the gates between them no longer carry the tag of the region, so a scoped map and the job of the region, which runs the current script alone, no longer see it. The message names the module. The region cuts of the job path keep the tags. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0920,
-        summary: "the jobs of the regions of array reads keep their logic",
-        explanation: "The stage `logic_opt` does not run the job of an array region (the read of a memory marked by `datapath.array_marks`): the AND-OR tree of every data bit groups the rows the same way, and the worker would regroup them for each bit. The gates stay as lowered, with their tag and boundary signals. The message gives the number of array regions and the gates that carry their tag, once for the whole run. Severity: note.",
-    },
-    CodeInfo {
         code: SYN0921,
         summary: "an array region lost the roles of signals that nothing reads",
         explanation: "A pass removed the node of a row select (`Row`) or of a data bit (`RData`) of an array region because nothing reads it: a row whose data is constant has no gate that reads its select, and an unused bit has no reader. The region stays the read of a memory with fewer rows or bits and loses those roles. The message names the region and the number of roles. A region that loses its last data bit is dissolved instead (`DB0016`). Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0922,
-        summary: "the jobs rebuild the gates of an array region with no region tag",
-        explanation: "The job path of the logic optimisation, with its region cuts off, cuts a module into jobs that ignore the region tags, so the job that holds the gates of an array read is run and regroups the rows of each data bit on its own. The boundary signals of the region stay, but its gates lose the tag. The message names the module. The region cuts of the job path keep the array reads as lowered. Severity: note.",
     },
     CodeInfo {
         code: SYN0923,

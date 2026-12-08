@@ -1,4 +1,4 @@
-//! AIGER 1.9 in the Bit IR: conversion of AIGs to and from modules, and the export and splice
+//! AIGER 1.9 in the Bit IR: conversion of AIGs to and from modules, and the export
 //! of optimisation jobs.
 //!
 //! The format, its reader and its writer are the crate `sc-aiger`; this module re-exports
@@ -9,8 +9,6 @@ mod convert;
 mod sidecar;
 
 #[cfg(test)]
-mod splice_index_tests;
-#[cfg(test)]
 mod tests;
 
 pub use convert::{aig_to_module, module_to_aig};
@@ -18,7 +16,4 @@ pub use sc_aiger::{
     Aig, AigAnd, AigLatch, CONSTRUCTS, Format, INVENTORY, Reset, SymKind, Symbol, VERSIONS, WRITES,
     read, write,
 };
-pub use sidecar::{
-    JobSpec, Prepared, SpliceStats, export_job, module_job, prepare_splice, splice_job,
-    splice_job_lits, splice_job_scoped, splice_prepared, tracked_nodes,
-};
+pub use sidecar::{JobSpec, export_job, module_job};

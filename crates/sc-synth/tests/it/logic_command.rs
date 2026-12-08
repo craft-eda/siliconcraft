@@ -1062,8 +1062,8 @@ fn dc2_keeps_the_cone_of_a_gate_that_only_a_role_holds() {
 
 #[test]
 fn a_four_way_multiplexer_shape_is_frozen_when_keep_mux_gives_the_library() {
-    let lib = std::sync::Arc::new(super::logic_opt::match_lib().clone());
-    let (ir, m, _, _) = super::logic_opt::mux4_design();
+    let lib = std::sync::Arc::new(crate::common::fixture::match_lib().clone());
+    let (ir, m, _, _) = mux4_design();
     let text = |ir: &BitIr| format!("{:?}", module_to_aig(ir, m).unwrap());
     let before = text(&ir);
     let kept = run_one(
@@ -1203,4 +1203,35 @@ fn a_small_budget_leaves_a_pair_open_that_a_large_one_proves() {
         fewer > 0,
         "no module needs more than one conflict for a merge"
     );
+}
+
+// ---- a four-way multiplexer shape ------------------------------------------------
+
+/// `s ? a : b` as `!(!(s & a) & !(!s & b))`: three gates.
+fn mux2(ir: &mut BitIr, m: BModuleId, s: Lit, a: Lit, b: Lit) -> Lit {
+    let x = ir.and(m, s, a, None).unwrap();
+    let y = ir.and(m, s.not(), b, None).unwrap();
+    ir.and(m, x.not(), y.not(), None).unwrap().not()
+}
+
+/// A four-way multiplexer of `d0..d3` (each the AND of two inputs) with the selects `s0` and
+/// `s1`, the nodes of its nine gates and the data literals.
+fn mux4_design() -> (BitIr, BModuleId, Vec<u32>, Vec<Lit>) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let s0 = ir.add_input(m, "s0", 0).unwrap();
+    let s1 = ir.add_input(m, "s1", 0).unwrap();
+    let mut d = Vec::new();
+    for k in 0..4 {
+        let a = ir.add_input(m, "a", k).unwrap();
+        let b = ir.add_input(m, "b", k).unwrap();
+        d.push(ir.and(m, a, b, None).unwrap());
+    }
+    let before = ir.nodes_of(m).len();
+    let lo = mux2(&mut ir, m, s0, d[1], d[0]);
+    let hi = mux2(&mut ir, m, s0, d[3], d[2]);
+    let root = mux2(&mut ir, m, s1, hi, lo);
+    let cone: Vec<u32> = ir.nodes_of(m)[before..].iter().map(|n| n.raw()).collect();
+    ir.add_output(m, "o", 0, root).unwrap();
+    (ir, m, cone, d)
 }

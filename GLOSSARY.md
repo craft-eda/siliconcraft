@@ -99,7 +99,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Library set | The compiled libraries a design uses for one corner: the corner name and the libraries in order, each named by its body digest. | `db::LibSet` |
 | Literal table | The net of each Bit IR literal and the gate of each cover root, per module, that `map_design` returns with the netlist it writes. The caller turns the literals of a region into the nets that the timer view `sc_timing::Timing` is asked about. | `sc_synth::LitNets` |
 | Live attach | Connecting a GUI to a running headless session to follow snapshots and event streams without blocking the engine. | `rpc` |
-| Logic optimisation job | The logic between the cut points of one module or datapath region, exported as an AIGER file, optimised by a worker and spliced back when the answer is proved equal and smaller. | `sc_synth::logic_opt::jobs` |
+| Logic optimisation job | The logic between the cut points of one module or datapath region, exported as an AIGER file; the stage `logic_opt` exports the whole module as one job to count its gates. | `sc_bit::aiger::module_job` |
 | Machine class | A set of machines that run with the same identity tuple. | |
 | Manifest | The table at the end of a checkpoint that lists every section with one blake3 hash per chunk, and whose own hash in the header identifies the checkpoint content. | `db::checkpoint::Manifest` |
 | Metric | A named numeric value recorded per step or per iteration in `metrics.parquet`. | `api::event::Metric` |
