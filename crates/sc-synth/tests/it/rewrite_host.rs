@@ -162,7 +162,7 @@ fn decisions_that_meet_in_a_wave_apply_over_two_waves_like_a_serial_apply() {
 
 /// The five gates of the case `a_wave_applies_by_gain_and_not_by_completion` (one gate after
 /// `rewrite`) in region 0, which has an array read on a gate of its own (`w`).
-fn array_region() -> (BitIr, BModuleId) {
+pub(crate) fn array_region() -> (BitIr, BModuleId) {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let r = Some(DpRegionId::new(0));

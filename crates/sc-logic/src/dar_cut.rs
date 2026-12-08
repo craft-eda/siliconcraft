@@ -360,6 +360,12 @@ impl Cuts {
         }
     }
 
+    /// Drops the set of `id` (the lazy sets of the driver host, test-only).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn forget_set(&mut self, id: u32) {
+        self.clear(id);
+    }
+
     fn put(&mut self, id: u32, set: Box<Set>) {
         let at = id as usize;
         if self.sets.len() <= at {

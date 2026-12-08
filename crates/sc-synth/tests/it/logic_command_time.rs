@@ -899,3 +899,177 @@ fn logic_scan_times() {
         }
     }
 }
+
+/// One row of the rewrite step of `&dc2` (`rw` or `rwz` of `Dar_ManCompress2`) on the module of a
+/// stored Bit IR text (`SC_DAR_IN`, the first module), at the state before step `SC_DAR_STEP`
+/// (1, 4, 5 or 8; the steps before it run serially and are not timed; the state is written to
+/// `SC_DAR_STATE` when the file is missing and read from it when it is there).
+/// `SC_DAR_MODE` is `serial` (`dar_rewrite_with`, the loop of ABC), `variant` (the loop with the
+/// session `replace`, no visit of the first new gate), `host` (the driver host, bank, waves of
+/// 256) or `ladder` (the host with every switch on). `SC_CMD_THREADS` threads. One process for
+/// each row. Prints gates and levels after the step and after the copy in the order of a walk from
+/// the outputs, wall and CPU time, efficiency, the share of the sampled wall time with one thread
+/// busy, the peak RSS above the start and the counters of the round.
+///
+/// `SC_DAR_IN=/build/ibexfull-sweep.sb SC_DAR_STEP=1 SC_DAR_MODE=host SC_CMD_THREADS=16 cargo
+/// nextest run -p sc-synth --release --features testing --run-ignored only --no-capture
+/// logic_dar_rw`
+#[test]
+#[ignore = "a measurement, run by hand"]
+#[allow(clippy::too_many_lines, reason = "one measurement with its modes")]
+fn logic_dar_rw() {
+    use super::dar_host::{SCRIPT, Switches, VARIANT, host_step, prepare, serial_step};
+    use sc_logic::dar::{RwrParams, SerialOpts};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let path = std::env::var("SC_DAR_IN").expect("SC_DAR_IN");
+    let mode = std::env::var("SC_DAR_MODE").unwrap_or_else(|_| "host".to_owned());
+    let k = env_n("SC_DAR_STEP", 1);
+    let threads = env_n("SC_CMD_THREADS", 1);
+    let state = std::env::var("SC_DAR_STATE").ok();
+    let text = match state
+        .as_deref()
+        .filter(|p| std::path::Path::new(p).exists())
+    {
+        Some(p) => std::fs::read_to_string(p).unwrap(),
+        None => std::fs::read_to_string(&path).unwrap(),
+    };
+    let mut db = Db::new();
+    let mut txn = db.begin();
+    let mut ir = sc_bit::text::parse(&text, "in.sb", &mut txn).unwrap();
+    drop(txn);
+    let m = ir.modules()[0];
+    if state
+        .as_deref()
+        .is_some_and(|p| !std::path::Path::new(p).exists())
+    {
+        prepare(&mut ir, m, k);
+        let design = Db::new().snapshot().design;
+        std::fs::write(state.unwrap(), sc_bit::text::print(&ir, &design)).unwrap();
+        eprintln!("DAR state of step {k} written");
+        return;
+    }
+    let (_, level, zeros) = SCRIPT[k - 1];
+    let p = RwrParams {
+        update_level: level,
+        use_zeros: zeros,
+    };
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let tasks = || {
+        let mut v: Vec<(String, u64)> = std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                let t = e.file_name().to_string_lossy().into_owned();
+                let ns = std::fs::read_to_string(format!("/proc/self/task/{t}/schedstat"))
+                    .ok()?
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()?;
+                Some((t, ns))
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let before = {
+        let (net, _) = BitNet::open_scratch_with(
+            &mut ir,
+            m,
+            &sc_bit::flat::Serial,
+            sc_logic::Faults::default(),
+        )
+        .unwrap();
+        (net.num_ands(), sc_logic::depth(&net))
+    };
+    let rss0 = status_kb("VmRSS");
+    reset_peak();
+    let cpu0 = cpu_s();
+    let stop = AtomicBool::new(false);
+    let t0 = Instant::now();
+    let (line, hist) = std::thread::scope(|sc| {
+        let sampler = sc.spawn(|| {
+            let mut hist = vec![0u32; 65];
+            let mut last = tasks();
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                let now = tasks();
+                let busy = now
+                    .iter()
+                    .filter(|(id, ns)| {
+                        last.iter()
+                            .find(|(i, _)| i == id)
+                            .is_some_and(|(_, o)| ns > o)
+                    })
+                    .count()
+                    .saturating_sub(1);
+                hist[busy.min(64)] += 1;
+                last = now;
+            }
+            hist
+        });
+        let line = sc_kernel::run_at(threads, || {
+            // `ladder` is the host with every switch on; `ladder_a`, `ladder_b` and `ladder_f` turn
+            // one departure back on (waves of 256, the bank, sites by level), `variant_i` is the
+            // serial variant that visits the first new gate
+            let mut sw = Switches::ALL;
+            match mode.as_str() {
+                "ladder_a" => sw.wave_one = false,
+                "ladder_b" => sw.lazy_sets = None,
+                "ladder_f" => sw.by_id = false,
+                "ladder" | "variant" | "variant_i" => {}
+                _ => {
+                    sw = Switches {
+                        wave_one: false,
+                        lazy_sets: None,
+                        by_id: false,
+                    };
+                }
+            }
+            if mode == "serial" || mode.starts_with("variant") {
+                let o = match mode.as_str() {
+                    "serial" => SerialOpts::default(),
+                    "variant_i" => SerialOpts {
+                        visit_first_new: true,
+                        ..VARIANT
+                    },
+                    _ => VARIANT,
+                };
+                let net = serial_step(&mut ir, m, p, o);
+                (String::new(), (net.num_ands(), sc_logic::depth(&net)))
+            } else {
+                let (net, out) = host_step(&mut ir, m, p, sw);
+                (
+                    format!(
+                        "windows={} proposed={} spliced={} conflicts={} cycles={} refused_at_splice={}",
+                        out.windows,
+                        out.proposed,
+                        out.spliced,
+                        out.conflicts,
+                        out.cycles,
+                        out.refused_at_splice
+                    ),
+                    (net.num_ands(), sc_logic::depth(&net)),
+                )
+            }
+        })
+        .unwrap();
+        stop.store(true, Ordering::Relaxed);
+        (line, sampler.join().unwrap())
+    });
+    let wall = t0.elapsed().as_secs_f64();
+    let cpu = cpu_s() - cpu0;
+    let active: u32 = hist[1..].iter().sum();
+    eprintln!(
+        "DAR step={k} mode={mode} threads={threads} gates {} -> {} (after copy) levels {} -> {} wall {wall:.2}s cpu {cpu:.2}s efficiency {:.2} one_thread_share {:.2} peak_above_start_mb {} load {}",
+        before.0,
+        line.1.0,
+        before.1,
+        line.1.1,
+        cpu / (wall * threads as f64),
+        f64::from(hist[1]) / f64::from(active.max(1)),
+        status_kb("VmHWM").saturating_sub(rss0) / 1024,
+        load.trim()
+    );
+    eprintln!("DAR {}", line.0);
+}

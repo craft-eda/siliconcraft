@@ -55,6 +55,7 @@ use sc_api::knob::{KnobValue, KnobValues};
 use sc_core::id::DpRegionId;
 use sc_kernel::{Env, Job};
 use sc_logic::dar::Dc2Params;
+use sc_logic::dar::RwrParams;
 #[cfg(feature = "testing")]
 use sc_logic::dar::dc2_in;
 use sc_logic::dc2_units::{Dc2Error, Dc2Stats, par_dc2_in};
@@ -75,8 +76,8 @@ use crate::codes::{SYN0924, SYN0925, SYN0927};
 use crate::dce::BitSubject;
 use crate::matchlib::MatchLib;
 use crate::rewrite::{
-    BitCfg, BitFaults, BitTarget, CompactionRefinement, RefactorGen, Renumbering, ResubGen,
-    RewriteGen,
+    BitCfg, BitFaults, BitTarget, CompactionRefinement, DarRewriteGen, RefactorGen, Renumbering,
+    ResubGen, RewriteGen,
 };
 use sc_pass::rewrite::{RoundCfg, run_round};
 
@@ -232,11 +233,17 @@ pub enum HookSwitch {
     /// The refactoring of `dc2` marks the nodes a replacement frees by the cone alone, also in a
     /// window of 12 leaves or fewer.
     DarRefactorMarksMffcOnly,
+    /// The bank of the `dar` cut sets is not refreshed after the edits of a wave.
+    DarBankNotRefreshed,
+    /// A `dar` rewrite is priced again under the required level of its decision, not the one now.
+    DarRequiredStale,
+    /// The sites of a `dar` rewrite are in id order, not by level.
+    DarSitesById,
 }
 
 impl HookSwitch {
     /// Every fault, in a fixed order.
-    pub const ALL: [HookSwitch; 10] = [
+    pub const ALL: [HookSwitch; 13] = [
         HookSwitch::PairById,
         HookSwitch::SkipLeafAlive,
         HookSwitch::SkipDivisorAlive,
@@ -247,6 +254,9 @@ impl HookSwitch {
         HookSwitch::Dc2UnitsInCompletionOrder,
         HookSwitch::Dc2StaleUnitNotRetried,
         HookSwitch::DarRefactorMarksMffcOnly,
+        HookSwitch::DarBankNotRefreshed,
+        HookSwitch::DarRequiredStale,
+        HookSwitch::DarSitesById,
     ];
 }
 
@@ -429,6 +439,17 @@ impl FraigFault {
 /// The test-only faults of the pass `dc2` (the `MUTATE:` line of a case writes `dc2.<name>`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dc2Fault {
+    /// The host of the rewrite step does not look for a leaf that an earlier splice of the wave
+    /// freed.
+    SkipLeafAlive,
+    /// The host of the rewrite step does not price a decision again at its splice.
+    SkipReprice,
+    /// The bank of the `dar` cut sets is not refreshed after the edits of a wave.
+    DarBankNotRefreshed,
+    /// A `dar` rewrite is priced again under the required level of its decision, not the one now.
+    DarRequiredStale,
+    /// The sites of a `dar` rewrite are in id order, not by level.
+    DarSitesById,
     /// A unit of `dc2` may hold gates of several region tags.
     UnitCrossesTag,
     /// `dc2` writes the answers of its units back in the order the units finish.
@@ -443,6 +464,11 @@ pub enum Dc2Fault {
 impl Dc2Fault {
     /// Every fault, in a fixed order.
     pub const ALL: &'static [Dc2Fault] = &[
+        Dc2Fault::SkipLeafAlive,
+        Dc2Fault::SkipReprice,
+        Dc2Fault::DarBankNotRefreshed,
+        Dc2Fault::DarRequiredStale,
+        Dc2Fault::DarSitesById,
         Dc2Fault::UnitCrossesTag,
         Dc2Fault::UnitsInCompletionOrder,
         Dc2Fault::StaleUnitNotRetried,
@@ -453,6 +479,11 @@ impl Dc2Fault {
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
+            Dc2Fault::SkipLeafAlive => "skip_leaf_alive",
+            Dc2Fault::SkipReprice => "skip_reprice",
+            Dc2Fault::DarBankNotRefreshed => "dar_bank_not_refreshed",
+            Dc2Fault::DarRequiredStale => "dar_required_stale",
+            Dc2Fault::DarSitesById => "dar_sites_by_id",
             Dc2Fault::UnitCrossesTag => "unit_crosses_tag",
             Dc2Fault::UnitsInCompletionOrder => "units_in_completion_order",
             Dc2Fault::StaleUnitNotRetried => "stale_unit_not_retried",
@@ -464,6 +495,11 @@ impl Dc2Fault {
     #[must_use]
     pub fn step(self) -> HookSwitch {
         match self {
+            Dc2Fault::SkipLeafAlive => HookSwitch::SkipLeafAlive,
+            Dc2Fault::SkipReprice => HookSwitch::SkipReprice,
+            Dc2Fault::DarBankNotRefreshed => HookSwitch::DarBankNotRefreshed,
+            Dc2Fault::DarRequiredStale => HookSwitch::DarRequiredStale,
+            Dc2Fault::DarSitesById => HookSwitch::DarSitesById,
             Dc2Fault::UnitCrossesTag => HookSwitch::Dc2UnitCrossesTag,
             Dc2Fault::UnitsInCompletionOrder => HookSwitch::Dc2UnitsInCompletionOrder,
             Dc2Fault::StaleUnitNotRetried => HookSwitch::Dc2StaleUnitNotRetried,
@@ -532,6 +568,8 @@ pub struct StepFaults {
     pub host: BitFaults,
     /// The driver host applies a wave in the order its decisions finish.
     pub completion_order: bool,
+    /// The sites of the `dar` rewrite are in id order ([`HookSwitch::DarSitesById`]).
+    pub dar_sites_by_id: bool,
 }
 
 impl From<HookSwitch> for StepFaults {
@@ -594,6 +632,24 @@ impl From<HookSwitch> for StepFaults {
                 },
                 ..StepFaults::default()
             },
+            HookSwitch::DarBankNotRefreshed => StepFaults {
+                session: Faults {
+                    dar_bank_not_refreshed: true,
+                    ..Faults::default()
+                },
+                ..StepFaults::default()
+            },
+            HookSwitch::DarRequiredStale => StepFaults {
+                host: BitFaults {
+                    dar_required_stale: true,
+                    ..BitFaults::default()
+                },
+                ..StepFaults::default()
+            },
+            HookSwitch::DarSitesById => StepFaults {
+                dar_sites_by_id: true,
+                ..StepFaults::default()
+            },
             HookSwitch::DarRefactorMarksMffcOnly => StepFaults {
                 session: Faults {
                     dar_refactor_marks_mffc_only: true,
@@ -631,6 +687,8 @@ pub struct StepReport {
     pub conflicts: u64,
     /// The decisions dropped for a loop.
     pub cycles: u64,
+    /// The decisions the splice refused (what they read had changed): not tried again.
+    pub refused_at_splice: u64,
     /// The cuts the host's decisions skipped for a leaf that was no longer alive.
     pub cuts_bad: u64,
     /// The units of `dc2` (0 for another command).
@@ -669,6 +727,12 @@ enum Hosted {
     Rewrite(RewriteParams),
     Refactor(RefactorParams),
     Resub(ResubParams),
+    /// The rewrite step of `&dc2`, selected by tests only.
+    #[cfg_attr(
+        not(feature = "testing"),
+        allow(dead_code, reason = "only the tests select it")
+    )]
+    DarRewrite(RwrParams),
 }
 
 /// One command of the script on the stored body of every module, with a compaction at the end.
@@ -696,6 +760,9 @@ pub struct LogicCommand {
     /// The cost of a shard of the parallel sweep, when a test cuts the shards small.
     #[cfg(feature = "testing")]
     shard_cost: Option<u64>,
+    /// Test-only selector: the rewrite step of `&dc2` on the driver host instead of the command.
+    #[cfg(feature = "testing")]
+    dar: Option<RwrParams>,
 }
 
 /// The description that every pass of the script shares: the parts, knobs, codes, facts and
@@ -733,7 +800,29 @@ impl LogicCommand {
             serial: false,
             #[cfg(feature = "testing")]
             shard_cost: None,
+            #[cfg(feature = "testing")]
+            dar: None,
         }
+    }
+
+    /// The pass that runs the rewrite step of `&dc2` (`rw`, `rwz`) on the driver host. Not a
+    /// knob: a constructor of the tests; the command `dc2` runs the units.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn dar_rewrite(params: RwrParams) -> LogicCommand {
+        LogicCommand {
+            dar: Some(params),
+            ..LogicCommand::new(ScriptCommand::Dc2)
+        }
+    }
+
+    /// The pass with the rewrite step of `&dc2` on the driver host instead of the command (the
+    /// pipeline option `dar` of `dc2` in the pass cases). Not a knob: a setter of the tests.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn with_dar_rewrite(mut self, params: RwrParams) -> LogicCommand {
+        self.dar = Some(params);
+        self
     }
 
     /// The pass that the entry `name` of a pipeline makes, with the options in `values` (the knobs
@@ -829,6 +918,10 @@ impl LogicCommand {
         if self.serial {
             return None;
         }
+        #[cfg(feature = "testing")]
+        if let Some(p) = self.dar {
+            return Some(Hosted::DarRewrite(p));
+        }
         match self.command {
             ScriptCommand::Rewrite => Some(Hosted::Rewrite(RewriteParams::default())),
             ScriptCommand::RewriteZ => Some(Hosted::Rewrite(RewriteParams {
@@ -870,11 +963,15 @@ impl LogicCommand {
         let mut net = net;
         Edit::cleanup(&mut net);
         // ABC's level rule: the reverse levels, kept current by every `replace` of the splice
-        net.start_reverse_levels();
+        // (the first rewrite step of `&dc2` has no level rule)
+        if !matches!(hosted, Hosted::DarRewrite(p) if !p.update_level) {
+            net.start_reverse_levels();
+        }
         let target = BitTarget::from_net(net, module, BitCfg::default(), opened).without_cuts();
         // `refactor` makes the cut of each root in its decision and keeps no store of cuts
         let mut target = match hosted {
             Hosted::Rewrite(_) => target.with_cut_bank().map_err(first)?,
+            Hosted::DarRewrite(_) => target.with_dar_bank().map_err(first)?,
             Hosted::Refactor(_) | Hosted::Resub(_) => target,
         }
         .with_faults(self.faults.host);
@@ -886,6 +983,12 @@ impl LogicCommand {
                 let out = Self::round(&mut target, &generator, completion_order, env)?;
                 self.report.cuts_bad += generator.cuts_bad();
                 out
+            }
+            Hosted::DarRewrite(params) => {
+                let mut generator = DarRewriteGen::new(params);
+                generator.completion_order = completion_order;
+                generator.sites_by_id = self.faults.dar_sites_by_id;
+                Self::round(&mut target, &generator, completion_order, env)?
             }
             Hosted::Refactor(params) => {
                 let mut generator = RefactorGen::new(params).map_err(|e| {
@@ -920,6 +1023,7 @@ impl LogicCommand {
         rep.spliced += out.spliced as u64;
         rep.conflicts += out.conflicts as u64;
         rep.cycles += out.cycles as u64;
+        rep.refused_at_splice += out.refused_at_splice as u64;
         target.into_checked_net().map_err(first)
     }
 

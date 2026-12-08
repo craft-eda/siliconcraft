@@ -40,6 +40,8 @@ pub struct RoundOut<S> {
     pub conflicts: usize,
     /// The windows dropped for a cycle.
     pub cycles: usize,
+    /// The windows the splice refused (what they read had changed): not tried again in the round.
+    pub refused_at_splice: usize,
     /// The sites of the next round, ascending: empty unless the generator seeds from the dirty
     /// sites. The sites whose window was dropped are in it.
     pub dirty: Vec<S>,
@@ -85,6 +87,7 @@ pub fn run_round<T: Target + Sync, G: Generator<T>>(
         spliced: 0,
         conflicts: 0,
         cycles: 0,
+        refused_at_splice: 0,
         dirty: Vec::new(),
     };
     let track = g.seeding() == Seeding::DirtyAfterFirst;
@@ -154,6 +157,7 @@ pub fn run_round<T: Target + Sync, G: Generator<T>>(
             } else {
                 // Refused at the splice (what it read has changed): the site is seen again in
                 // the next round, from the state the splices left.
+                out.refused_at_splice += 1;
                 lost.push(*site);
             }
         }

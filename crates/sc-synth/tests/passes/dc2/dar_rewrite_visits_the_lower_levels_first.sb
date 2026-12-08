@@ -1,0 +1,1047 @@
+# RUN: bit(dc2{dar="rw"})
+# MUTATE: dc2.dar_sites_by_id
+sc.bit 1
+module "top" {
+  %1 = input "i0" 0
+  %2 = input "i1" 0
+  %3 = input "i2" 0
+  %4 = input "i3" 0
+  %5 = input "i4" 0
+  %6 = input "i5" 0
+  %7 = input "i6" 0
+  %8 = input "i7" 0
+  %9 = and ~%2, %4
+  %10 = and %1, %2
+  %11 = and %2, %6
+  %12 = and ~%1, ~%11
+  %13 = and %1, %9
+  %14 = and ~%1, %9
+  %15 = and %12, %13
+  %16 = and %3, ~%15
+  %17 = and ~%3, %7
+  %18 = and ~%1, %10
+  %19 = and %4, %18
+  %20 = and %10, ~%12
+  %21 = and %4, %16
+  %22 = and %13, %16
+  %23 = and %4, ~%21
+  %24 = and ~%9, ~%17
+  %25 = and %2, ~%22
+  %26 = and %12, %16
+  %27 = xor %7, %17
+  %28 = xor %16, %26
+  %29 = and ~%9, %19
+  %30 = xor %5, %22
+  %31 = and %1, ~%29
+  %32 = and %4, ~%25
+  %33 = and %5, ~%10
+  %34 = and %7, ~%16
+  %35 = and ~%1, ~%6
+  %36 = and %16, %28
+  %37 = xor %6, %22
+  %38 = and %8, %25
+  %39 = and %20, %22
+  %40 = and %4, ~%13
+  %41 = and ~%4, ~%39
+  %42 = and %5, %7
+  %43 = and ~%9, %34
+  %44 = and ~%26, %34
+  %45 = and ~%21, ~%40
+  %46 = and ~%18, ~%30
+  %47 = and %25, %37
+  %48 = xor %17, %45
+  %49 = and %22, %28
+  %50 = xor %12, %45
+  %51 = xor %36, %43
+  %52 = and %27, %35
+  %53 = and %1, %11
+  %54 = and ~%4, %34
+  %55 = and ~%2, %6
+  %56 = xor %29, %53
+  %57 = and %11, %24
+  %58 = and ~%17, %40
+  %59 = xor %13, %58
+  %60 = and %2, %38
+  %61 = and ~%9, ~%23
+  %62 = and ~%28, ~%36
+  %63 = and ~%13, %54
+  %64 = and ~%3, %14
+  %65 = and %18, ~%30
+  %66 = and ~%6, %18
+  %67 = and ~%18, %55
+  %68 = and ~%34, ~%39
+  %69 = and ~%56, %64
+  %70 = and %39, %40
+  %71 = and %49, ~%68
+  %72 = and %55, ~%68
+  %73 = xor %4, %39
+  %74 = xor %26, %72
+  %75 = and %38, %50
+  %76 = and ~%27, ~%75
+  %77 = and %22, %45
+  %78 = xor %22, %59
+  %79 = and %14, %61
+  %80 = and ~%17, %37
+  %81 = and %74, %79
+  %82 = xor %57, %59
+  %83 = and %15, %73
+  %84 = and %1, %68
+  %85 = xor %19, %46
+  %86 = xor %20, %45
+  %87 = xor %3, %17
+  %88 = and ~%27, ~%71
+  %89 = xor %60, %69
+  %90 = and %7, ~%79
+  %91 = and ~%19, %90
+  %92 = and %63, %75
+  %93 = xor %36, %92
+  %94 = and ~%45, %92
+  %95 = and %57, ~%80
+  %96 = and %19, ~%58
+  %97 = and %18, %23
+  %98 = and ~%15, ~%36
+  %99 = and %58, %66
+  %100 = and ~%55, ~%70
+  %101 = and %2, %78
+  %102 = and ~%31, %44
+  %103 = and %4, ~%81
+  %104 = and %14, %71
+  %105 = and ~%97, ~%103
+  %106 = and %36, ~%70
+  %107 = and %13, %21
+  %108 = and %9, %49
+  %109 = and ~%68, ~%100
+  %110 = xor %73, %108
+  %111 = and %106, ~%108
+  %112 = and %9, ~%90
+  %113 = and ~%47, %72
+  %114 = and %22, %52
+  %115 = and ~%19, ~%25
+  %116 = and %66, %74
+  %117 = and %61, %102
+  %118 = and %84, %85
+  %119 = and %63, ~%112
+  %120 = and %94, %98
+  %121 = and %59, ~%70
+  %122 = and %23, %117
+  %123 = and %47, ~%61
+  %124 = xor %18, %94
+  %125 = and %45, ~%51
+  %126 = and %45, ~%86
+  %127 = and %38, ~%41
+  %128 = and ~%86, ~%125
+  %129 = and ~%36, %58
+  %130 = and ~%8, %64
+  %131 = xor %4, %118
+  %132 = and ~%20, ~%73
+  %133 = and %70, ~%125
+  %134 = and ~%25, ~%27
+  %135 = and %108, %120
+  %136 = and ~%43, ~%88
+  %137 = and %39, %126
+  %138 = xor %9, %81
+  %139 = and %5, ~%138
+  %140 = and ~%59, %67
+  %141 = and %26, %102
+  %142 = and %1, %99
+  %143 = and %9, %66
+  %144 = and ~%57, %113
+  %145 = and %138, %143
+  %146 = and %53, ~%59
+  %147 = and %2, ~%83
+  %148 = and ~%22, %53
+  %149 = and %1, %20
+  %150 = and %14, ~%74
+  %151 = and %38, %129
+  %152 = and ~%31, %117
+  %153 = xor %2, %17
+  %154 = and ~%51, ~%65
+  %155 = and ~%22, %27
+  %156 = and ~%59, %104
+  %157 = and %38, %145
+  %158 = and ~%155, ~%157
+  %159 = and ~%124, %126
+  %160 = and %7, %42
+  %161 = xor %106, %160
+  %162 = and %14, %15
+  %163 = xor %32, %33
+  %164 = and %3, ~%144
+  %165 = and %6, ~%131
+  %166 = and %9, ~%123
+  %167 = and %49, ~%158
+  %168 = and ~%47, %151
+  %169 = and ~%28, %33
+  %170 = and %19, %107
+  %171 = xor %79, %154
+  %172 = and %100, %113
+  %173 = and ~%89, ~%145
+  %174 = and ~%61, ~%144
+  %175 = and %8, ~%144
+  %176 = and %23, %165
+  %177 = and %80, %106
+  %178 = and %11, ~%105
+  %179 = and %93, ~%138
+  %180 = xor %24, %29
+  %181 = and ~%82, %154
+  %182 = and ~%50, %76
+  %183 = and ~%88, %154
+  %184 = and %55, ~%159
+  %185 = and %112, ~%120
+  %186 = and %4, ~%136
+  %187 = and %56, ~%128
+  %188 = and %70, ~%76
+  %189 = and %11, %36
+  %190 = xor %158, %159
+  %191 = xor %159, %184
+  %192 = and ~%26, %37
+  %193 = and ~%133, ~%157
+  %194 = and ~%31, %111
+  %195 = and ~%73, %181
+  %196 = and %62, %105
+  %197 = and %20, %158
+  %198 = xor %7, %39
+  %199 = and %3, %107
+  %200 = and ~%54, %112
+  %201 = and %124, %135
+  %202 = and %104, ~%181
+  %203 = and ~%105, %107
+  %204 = and %110, %164
+  %205 = and %55, %155
+  %206 = and %29, %63
+  %207 = xor %45, %68
+  %208 = and %130, ~%203
+  %209 = xor %92, %141
+  %210 = and %135, %200
+  %211 = and %34, ~%91
+  %212 = and %128, %204
+  %213 = xor %30, %110
+  %214 = and %145, ~%177
+  %215 = and %112, ~%176
+  %216 = xor %12, %54
+  %217 = and ~%73, ~%81
+  %218 = and %15, ~%53
+  %219 = and %55, ~%166
+  %220 = and ~%63, %113
+  %221 = and %145, ~%203
+  %222 = and ~%74, %109
+  %223 = and ~%184, %215
+  %224 = and %136, ~%140
+  %225 = and ~%39, %93
+  %226 = and ~%137, %139
+  %227 = and %129, %148
+  %228 = xor %128, %183
+  %229 = and %2, ~%201
+  %230 = and %106, %113
+  %231 = and ~%106, ~%202
+  %232 = and %107, %158
+  %233 = and %54, ~%72
+  %234 = and ~%159, %166
+  %235 = and ~%53, ~%123
+  %236 = and %52, %93
+  %237 = and %54, ~%216
+  %238 = and ~%94, %173
+  %239 = xor %148, %204
+  %240 = and %189, ~%205
+  %241 = and %95, ~%117
+  %242 = and ~%25, ~%172
+  %243 = and ~%206, %239
+  %244 = and %99, %215
+  %245 = and %116, ~%227
+  %246 = xor %43, %142
+  %247 = and %24, %136
+  %248 = and %103, ~%156
+  %249 = and %62, ~%115
+  %250 = and %89, %220
+  %251 = and ~%39, ~%156
+  %252 = and %1, %227
+  %253 = and %137, ~%176
+  %254 = and ~%178, ~%211
+  %255 = and %25, %80
+  %256 = and ~%169, ~%197
+  %257 = and ~%11, ~%231
+  %258 = and %27, %83
+  %259 = and %111, %118
+  %260 = xor %117, %188
+  %261 = and ~%48, ~%256
+  %262 = and %52, %70
+  %263 = and ~%77, %215
+  %264 = and %173, ~%217
+  %265 = and ~%159, %243
+  %266 = and %141, ~%170
+  %267 = and %33, %247
+  %268 = and ~%136, ~%139
+  %269 = and ~%36, %63
+  %270 = and ~%151, %201
+  %271 = and ~%38, %105
+  %272 = and %140, %146
+  %273 = and ~%23, %61
+  %274 = and ~%127, %215
+  %275 = and ~%176, ~%207
+  %276 = and %13, %150
+  %277 = and %37, ~%207
+  %278 = xor %81, %200
+  %279 = and %85, ~%178
+  %280 = and ~%18, %194
+  %281 = and %118, %123
+  %282 = and %108, ~%248
+  %283 = and %134, ~%235
+  %284 = and %7, %225
+  %285 = and %39, %233
+  %286 = and ~%90, %102
+  %287 = and %206, %221
+  %288 = and ~%159, ~%194
+  %289 = and ~%100, ~%104
+  %290 = and ~%3, %113
+  %291 = xor %53, %138
+  %292 = and ~%10, %89
+  %293 = and %41, ~%44
+  %294 = and ~%86, %207
+  %295 = and %50, ~%61
+  %296 = and %76, %224
+  %297 = xor %15, %95
+  %298 = and %200, %233
+  %299 = and ~%32, %170
+  %300 = and %81, %235
+  %301 = and ~%245, %293
+  %302 = and %140, %197
+  %303 = and %42, %52
+  %304 = and ~%140, %267
+  %305 = and ~%160, %290
+  %306 = and %28, %136
+  %307 = and %16, %224
+  %308 = and ~%18, %70
+  %309 = and %261, %277
+  %310 = and ~%83, %237
+  %311 = and %40, ~%123
+  %312 = and %66, ~%162
+  %313 = xor %226, %233
+  %314 = and ~%198, %255
+  %315 = and ~%129, ~%203
+  %316 = and %166, ~%168
+  %317 = and ~%237, %295
+  %318 = and %179, %265
+  %319 = and %220, %225
+  %320 = and ~%279, %313
+  %321 = and %121, ~%237
+  %322 = and ~%181, %245
+  %323 = and %164, ~%310
+  %324 = xor %195, %227
+  %325 = and %202, ~%240
+  %326 = and %111, %187
+  %327 = xor %86, %195
+  %328 = xor %155, %258
+  %329 = xor %132, %145
+  %330 = xor %31, %286
+  %331 = and %32, ~%44
+  %332 = and %74, %326
+  %333 = and ~%52, %72
+  %334 = and ~%110, %169
+  %335 = and %72, ~%287
+  %336 = and ~%94, ~%281
+  %337 = xor %186, %256
+  %338 = and %12, ~%249
+  %339 = and %80, %150
+  %340 = xor %264, %276
+  %341 = xor %51, %255
+  %342 = and %48, ~%93
+  %343 = and ~%57, %275
+  %344 = and %52, ~%327
+  %345 = and %177, %331
+  %346 = and %132, %264
+  %347 = and ~%56, %134
+  %348 = and %21, %343
+  %349 = and %301, ~%308
+  %350 = and %97, %125
+  %351 = and %293, %318
+  %352 = xor %93, %299
+  %353 = and ~%140, %142
+  %354 = and %89, %105
+  %355 = and %31, ~%87
+  %356 = xor %20, %259
+  %357 = and %118, %307
+  %358 = and %192, %232
+  %359 = and %298, ~%353
+  %360 = and ~%233, %250
+  %361 = and ~%10, ~%76
+  %362 = xor %283, %360
+  %363 = and ~%202, ~%276
+  %364 = and %174, %310
+  %365 = xor %100, %188
+  %366 = xor %220, %307
+  %367 = xor %100, %314
+  %368 = and %13, %149
+  %369 = and %143, ~%238
+  %370 = and %8, %194
+  %371 = and %236, %365
+  %372 = and %15, %33
+  %373 = and %90, ~%211
+  %374 = and %68, %82
+  %375 = and ~%86, %153
+  %376 = and ~%275, ~%366
+  %377 = and %143, ~%369
+  %378 = xor %21, %173
+  %379 = and %184, %352
+  %380 = and ~%16, %179
+  %381 = and %236, ~%275
+  %382 = and %283, %314
+  %383 = xor %2, %246
+  %384 = xor %98, %239
+  %385 = and ~%112, ~%161
+  %386 = and %19, %182
+  %387 = and %111, %251
+  %388 = xor %39, %377
+  %389 = and %183, %314
+  %390 = and ~%185, %355
+  %391 = and ~%177, ~%212
+  %392 = and ~%166, %231
+  %393 = and ~%124, ~%282
+  %394 = and %106, %311
+  %395 = xor %224, %305
+  %396 = and %6, ~%84
+  %397 = and %64, ~%192
+  %398 = xor %10, %117
+  %399 = xor %123, %254
+  %400 = xor %27, %60
+  %401 = and ~%88, %150
+  %402 = xor %91, %275
+  %403 = and %152, %226
+  %404 = and ~%144, %399
+  %405 = and %161, ~%165
+  %406 = and %203, %210
+  %407 = and %6, %310
+  %408 = and %293, ~%392
+  %409 = and %101, %277
+  %410 = and %52, %406
+  output "o0" 0 %410
+  output "o1" 0 %409
+  output "o2" 0 %408
+  output "p8" 0 %9
+  output "p10" 0 %11
+  output "p12" 0 %13
+  output "p14" 0 %15
+  output "p16" 0 %17
+  output "p18" 0 %19
+  output "p20" 0 %21
+  output "p22" 0 %23
+  output "p24" 0 %25
+  output "p26" 0 ~%27
+  output "p28" 0 %29
+  output "p30" 0 %31
+  output "p32" 0 %33
+  output "p34" 0 %35
+  output "p36" 0 %37
+  output "p38" 0 %39
+  output "p40" 0 %41
+  output "p42" 0 %43
+  output "p44" 0 %45
+  output "p46" 0 %47
+  output "p48" 0 %49
+  output "p50" 0 ~%51
+  output "p52" 0 %53
+  output "p54" 0 %55
+  output "p56" 0 %57
+  output "p58" 0 ~%59
+  output "p60" 0 %61
+  output "p62" 0 %63
+  output "p64" 0 %65
+  output "p66" 0 %67
+  output "p68" 0 %69
+  output "p70" 0 %71
+  output "p72" 0 %73
+  output "p74" 0 %75
+  output "p76" 0 %77
+  output "p78" 0 %79
+  output "p80" 0 %81
+  output "p82" 0 %83
+  output "p84" 0 ~%85
+  output "p86" 0 ~%87
+  output "p88" 0 %89
+  output "p90" 0 %91
+  output "p92" 0 %93
+  output "p94" 0 %95
+  output "p96" 0 %97
+  output "p98" 0 %99
+  output "p100" 0 %101
+  output "p102" 0 %103
+  output "p104" 0 %105
+  output "p106" 0 %107
+  output "p108" 0 %109
+  output "p110" 0 %111
+  output "p112" 0 %113
+  output "p114" 0 %115
+  output "p116" 0 %117
+  output "p118" 0 %119
+  output "p120" 0 %121
+  output "p122" 0 %123
+  output "p124" 0 %125
+  output "p126" 0 %127
+  output "p128" 0 %129
+  output "p130" 0 ~%131
+  output "p132" 0 %133
+  output "p134" 0 %135
+  output "p136" 0 %137
+  output "p138" 0 %139
+  output "p140" 0 %141
+  output "p142" 0 %143
+  output "p144" 0 %145
+  output "p146" 0 %147
+  output "p148" 0 %149
+  output "p150" 0 %151
+  output "p152" 0 %153
+  output "p154" 0 %155
+  output "p156" 0 %157
+  output "p158" 0 %159
+  output "p160" 0 %161
+  output "p162" 0 ~%163
+  output "p164" 0 %165
+  output "p166" 0 %167
+  output "p168" 0 %169
+  output "p170" 0 ~%171
+  output "p172" 0 %173
+  output "p174" 0 %175
+  output "p176" 0 %177
+  output "p178" 0 %179
+  output "p180" 0 %181
+  output "p182" 0 %183
+  output "p184" 0 %185
+  output "p186" 0 %187
+  output "p188" 0 %189
+  output "p190" 0 ~%191
+  output "p192" 0 %193
+  output "p194" 0 %195
+  output "p196" 0 %197
+  output "p198" 0 %199
+  output "p200" 0 %201
+  output "p202" 0 %203
+  output "p204" 0 %205
+  output "p206" 0 ~%207
+  output "p208" 0 ~%209
+  output "p210" 0 %211
+  output "p212" 0 ~%213
+  output "p214" 0 %215
+  output "p216" 0 %217
+  output "p218" 0 %219
+  output "p220" 0 %221
+  output "p222" 0 %223
+  output "p224" 0 %225
+  output "p226" 0 %227
+  output "p228" 0 %229
+  output "p230" 0 %231
+  output "p232" 0 %233
+  output "p234" 0 %235
+  output "p236" 0 %237
+  output "p238" 0 %239
+  output "p240" 0 %241
+  output "p242" 0 %243
+  output "p244" 0 %245
+  output "p246" 0 %247
+  output "p248" 0 %249
+  output "p250" 0 %251
+  output "p252" 0 %253
+  output "p254" 0 %255
+  output "p256" 0 %257
+  output "p258" 0 %259
+  output "p260" 0 %261
+  output "p262" 0 %263
+  output "p264" 0 %265
+  output "p266" 0 %267
+  output "p268" 0 %269
+  output "p270" 0 %271
+  output "p272" 0 %273
+  output "p274" 0 %275
+  output "p276" 0 %277
+  output "p278" 0 %279
+  output "p280" 0 %281
+  output "p282" 0 %283
+  output "p284" 0 %285
+  output "p286" 0 %287
+  output "p288" 0 %289
+  output "p290" 0 %291
+  output "p292" 0 %293
+  output "p294" 0 %295
+  output "p296" 0 %297
+  output "p298" 0 %299
+  output "p300" 0 %301
+  output "p302" 0 %303
+  output "p304" 0 %305
+  output "p306" 0 %307
+  output "p308" 0 %309
+  output "p310" 0 %311
+  output "p312" 0 ~%313
+  output "p314" 0 %315
+  output "p316" 0 %317
+  output "p318" 0 %319
+  output "p320" 0 %321
+  output "p322" 0 %323
+  output "p324" 0 %325
+  output "p326" 0 %327
+  output "p328" 0 ~%329
+  output "p330" 0 %331
+  output "p332" 0 %333
+  output "p334" 0 %335
+  output "p336" 0 %337
+  output "p338" 0 %339
+  output "p340" 0 %341
+  output "p342" 0 %343
+  output "p344" 0 %345
+  output "p346" 0 %347
+  output "p348" 0 %349
+  output "p350" 0 %351
+  output "p352" 0 %353
+  output "p354" 0 %355
+  output "p356" 0 %357
+  output "p358" 0 %359
+  output "p360" 0 %361
+  output "p362" 0 %363
+  output "p364" 0 ~%365
+  output "p366" 0 %367
+  output "p368" 0 %369
+  output "p370" 0 %371
+  output "p372" 0 %373
+  output "p374" 0 %375
+  output "p376" 0 %377
+  output "p378" 0 %379
+  output "p380" 0 %381
+  output "p382" 0 ~%383
+  output "p384" 0 %385
+  output "p386" 0 %387
+  output "p388" 0 %389
+  output "p390" 0 %391
+  output "p392" 0 %393
+  output "p394" 0 ~%395
+  output "p396" 0 %397
+  output "p398" 0 %399
+  output "p400" 0 %401
+  output "p402" 0 %403
+  output "p404" 0 %405
+  output "p406" 0 %407
+  output "p408" 0 %409
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "i0" 0
+# CHECK-NEXT:   %2 = input "i1" 0
+# CHECK-NEXT:   %3 = input "i2" 0
+# CHECK-NEXT:   %4 = input "i3" 0
+# CHECK-NEXT:   %5 = input "i4" 0
+# CHECK-NEXT:   %6 = input "i5" 0
+# CHECK-NEXT:   %7 = input "i6" 0
+# CHECK-NEXT:   %8 = input "i7" 0
+# CHECK-NEXT:   %9 = and ~%2, %4
+# CHECK-NEXT:   %10 = and %1, %2
+# CHECK-NEXT:   %11 = and %2, %6
+# CHECK-NEXT:   %12 = and ~%1, ~%11
+# CHECK-NEXT:   %13 = and %1, %9
+# CHECK-NEXT:   %14 = and ~%1, %9
+# CHECK-NEXT:   %15 = and ~%3, %7
+# CHECK-NEXT:   %16 = and %10, ~%12
+# CHECK-NEXT:   %17 = and %3, %4
+# CHECK-NEXT:   %18 = and %3, %13
+# CHECK-NEXT:   %19 = and %4, ~%17
+# CHECK-NEXT:   %20 = and ~%9, ~%15
+# CHECK-NEXT:   %21 = and %3, %12
+# CHECK-NEXT:   %22 = xor %7, %15
+# CHECK-NEXT:   %23 = xor %3, %21
+# CHECK-NEXT:   %24 = xor %5, %18
+# CHECK-NEXT:   %25 = and %5, ~%10
+# CHECK-NEXT:   %26 = and ~%1, ~%6
+# CHECK-NEXT:   %27 = and %3, %23
+# CHECK-NEXT:   %28 = xor %6, %18
+# CHECK-NEXT:   %29 = and %2, %8
+# CHECK-NEXT:   %30 = and %4, ~%13
+# CHECK-NEXT:   %31 = and %5, %7
+# CHECK-NEXT:   %32 = and ~%9, %15
+# CHECK-NEXT:   %33 = and %15, ~%21
+# CHECK-NEXT:   %34 = and ~%17, ~%30
+# CHECK-NEXT:   %35 = and %2, %28
+# CHECK-NEXT:   %36 = xor %15, %34
+# CHECK-NEXT:   %37 = and %18, %23
+# CHECK-NEXT:   %38 = xor %12, %34
+# CHECK-NEXT:   %39 = xor %27, %32
+# CHECK-NEXT:   %40 = and %22, %26
+# CHECK-NEXT:   %41 = and %1, %11
+# CHECK-NEXT:   %42 = and ~%4, %15
+# CHECK-NEXT:   %43 = and ~%2, %6
+# CHECK-NEXT:   %44 = and %11, %20
+# CHECK-NEXT:   %45 = and ~%15, %30
+# CHECK-NEXT:   %46 = xor %13, %45
+# CHECK-NEXT:   %47 = and %2, %29
+# CHECK-NEXT:   %48 = and ~%9, ~%19
+# CHECK-NEXT:   %49 = and ~%13, %42
+# CHECK-NEXT:   %50 = and ~%3, %14
+# CHECK-NEXT:   %51 = and ~%41, %50
+# CHECK-NEXT:   %52 = and %15, %37
+# CHECK-NEXT:   %53 = and %15, %43
+# CHECK-NEXT:   %54 = xor %21, %53
+# CHECK-NEXT:   %55 = and %29, %38
+# CHECK-NEXT:   %56 = and ~%22, ~%55
+# CHECK-NEXT:   %57 = xor %18, %46
+# CHECK-NEXT:   %58 = and ~%15, %28
+# CHECK-NEXT:   %59 = xor %44, %46
+# CHECK-NEXT:   %60 = and %1, ~%15
+# CHECK-NEXT:   %61 = xor %16, %34
+# CHECK-NEXT:   %62 = xor %3, %15
+# CHECK-NEXT:   %63 = and ~%22, ~%52
+# CHECK-NEXT:   %64 = xor %47, %51
+# CHECK-NEXT:   %65 = and %49, %55
+# CHECK-NEXT:   %66 = xor %27, %65
+# CHECK-NEXT:   %67 = and ~%34, %65
+# CHECK-NEXT:   %68 = and %44, ~%58
+# CHECK-NEXT:   %69 = and %2, %57
+# CHECK-NEXT:   %70 = and ~%1, %33
+# CHECK-NEXT:   %71 = and %14, %52
+# CHECK-NEXT:   %72 = xor %4, %37
+# CHECK-NEXT:   %73 = and %27, ~%37
+# CHECK-NEXT:   %74 = and ~%7, %9
+# CHECK-NEXT:   %75 = and %48, %70
+# CHECK-NEXT:   %76 = and ~%24, %60
+# CHECK-NEXT:   %77 = and %49, ~%74
+# CHECK-NEXT:   %78 = and ~%27, %67
+# CHECK-NEXT:   %79 = and %35, ~%48
+# CHECK-NEXT:   %80 = and %34, ~%39
+# CHECK-NEXT:   %81 = and %34, ~%61
+# CHECK-NEXT:   %82 = and %4, %29
+# CHECK-NEXT:   %83 = and ~%61, ~%80
+# CHECK-NEXT:   %84 = and ~%27, %45
+# CHECK-NEXT:   %85 = xor %4, %76
+# CHECK-NEXT:   %86 = and ~%4, ~%16
+# CHECK-NEXT:   %87 = and ~%2, ~%22
+# CHECK-NEXT:   %88 = and %37, %78
+# CHECK-NEXT:   %89 = and ~%32, ~%63
+# CHECK-NEXT:   %90 = and %5, ~%9
+# CHECK-NEXT:   %91 = and %43, ~%46
+# CHECK-NEXT:   %92 = and ~%18, %41
+# CHECK-NEXT:   %93 = and %1, %16
+# CHECK-NEXT:   %94 = and %14, ~%54
+# CHECK-NEXT:   %95 = and %29, %84
+# CHECK-NEXT:   %96 = and ~%1, %75
+# CHECK-NEXT:   %97 = xor %2, %15
+# CHECK-NEXT:   %98 = and ~%18, %22
+# CHECK-NEXT:   %99 = and ~%46, %71
+# CHECK-NEXT:   %100 = and ~%67, %81
+# CHECK-NEXT:   %101 = and %7, %31
+# CHECK-NEXT:   %102 = xor %27, %101
+# CHECK-NEXT:   %103 = xor %9, %25
+# CHECK-NEXT:   %104 = and %3, ~%53
+# CHECK-NEXT:   %105 = and %6, ~%85
+# CHECK-NEXT:   %106 = and %9, ~%79
+# CHECK-NEXT:   %107 = and %37, %98
+# CHECK-NEXT:   %108 = and ~%23, %25
+# CHECK-NEXT:   %109 = and %8, ~%53
+# CHECK-NEXT:   %110 = and %19, %105
+# CHECK-NEXT:   %111 = and %27, %58
+# CHECK-NEXT:   %112 = and %4, %11
+# CHECK-NEXT:   %113 = and ~%9, %66
+# CHECK-NEXT:   %114 = and ~%39, ~%59
+# CHECK-NEXT:   %115 = and ~%39, ~%63
+# CHECK-NEXT:   %116 = and %43, ~%100
+# CHECK-NEXT:   %117 = and %74, ~%78
+# CHECK-NEXT:   %118 = and %4, ~%89
+# CHECK-NEXT:   %119 = and %41, ~%83
+# CHECK-NEXT:   %120 = and %11, %27
+# CHECK-NEXT:   %121 = xor %100, %116
+# CHECK-NEXT:   %122 = and ~%4, %114
+# CHECK-NEXT:   %123 = and %16, ~%98
+# CHECK-NEXT:   %124 = and %3, %18
+# CHECK-NEXT:   %125 = and ~%42, %74
+# CHECK-NEXT:   %126 = and %67, %88
+# CHECK-NEXT:   %127 = and %71, ~%114
+# CHECK-NEXT:   %128 = and %4, %18
+# CHECK-NEXT:   %129 = and %72, %104
+# CHECK-NEXT:   %130 = and %43, %98
+# CHECK-NEXT:   %131 = and %88, %125
+# CHECK-NEXT:   %132 = and ~%7, %15
+# CHECK-NEXT:   %133 = and %83, %129
+# CHECK-NEXT:   %134 = xor %24, %72
+# CHECK-NEXT:   %135 = and %74, ~%110
+# CHECK-NEXT:   %136 = xor %12, %42
+# CHECK-NEXT:   %137 = and %43, ~%106
+# CHECK-NEXT:   %138 = and ~%49, %53
+# CHECK-NEXT:   %139 = and ~%116, %135
+# CHECK-NEXT:   %140 = and %89, ~%91
+# CHECK-NEXT:   %141 = and %84, %92
+# CHECK-NEXT:   %142 = and %2, ~%126
+# CHECK-NEXT:   %143 = and ~%27, ~%127
+# CHECK-NEXT:   %144 = and %42, ~%53
+# CHECK-NEXT:   %145 = and ~%41, ~%79
+# CHECK-NEXT:   %146 = and %40, %66
+# CHECK-NEXT:   %147 = and %42, ~%136
+# CHECK-NEXT:   %148 = xor %92, %129
+# CHECK-NEXT:   %149 = and %68, ~%75
+# CHECK-NEXT:   %150 = and %20, %89
+# CHECK-NEXT:   %151 = and %2, ~%23
+# CHECK-NEXT:   %152 = and ~%112, ~%132
+# CHECK-NEXT:   %153 = and %2, %58
+# CHECK-NEXT:   %154 = and ~%108, ~%123
+# CHECK-NEXT:   %155 = and ~%11, ~%143
+# CHECK-NEXT:   %156 = and %73, %76
+# CHECK-NEXT:   %157 = and ~%36, ~%154
+# CHECK-NEXT:   %158 = and ~%100, %148
+# CHECK-NEXT:   %159 = and %25, %150
+# CHECK-NEXT:   %160 = and ~%27, %49
+# CHECK-NEXT:   %161 = and ~%4, ~%29
+# CHECK-NEXT:   %162 = and ~%19, %48
+# CHECK-NEXT:   %163 = and %36, ~%110
+# CHECK-NEXT:   %164 = and %28, %36
+# CHECK-NEXT:   %165 = and ~%24, ~%112
+# CHECK-NEXT:   %166 = and %76, %79
+# CHECK-NEXT:   %167 = and %87, ~%145
+# CHECK-NEXT:   %168 = and %43, ~%71
+# CHECK-NEXT:   %169 = and ~%3, %53
+# CHECK-NEXT:   %170 = xor %9, %41
+# CHECK-NEXT:   %171 = and ~%4, ~%33
+# CHECK-NEXT:   %172 = and %38, ~%48
+# CHECK-NEXT:   %173 = and %31, %40
+# CHECK-NEXT:   %174 = and ~%101, %169
+# CHECK-NEXT:   %175 = and %3, %140
+# CHECK-NEXT:   %176 = and %30, ~%79
+# CHECK-NEXT:   %177 = xor %90, %144
+# CHECK-NEXT:   %178 = and ~%7, %153
+# CHECK-NEXT:   %179 = and ~%84, ~%128
+# CHECK-NEXT:   %180 = and ~%147, %172
+# CHECK-NEXT:   %181 = and %113, %158
+# CHECK-NEXT:   %182 = and %66, %138
+# CHECK-NEXT:   %183 = and %46, ~%147
+# CHECK-NEXT:   %184 = and %104, ~%147
+# CHECK-NEXT:   %185 = xor %61, %122
+# CHECK-NEXT:   %186 = and %9, ~%33
+# CHECK-NEXT:   %187 = and ~%40, %53
+# CHECK-NEXT:   %188 = xor %118, %154
+# CHECK-NEXT:   %189 = and %58, %94
+# CHECK-NEXT:   %190 = xor %39, %153
+# CHECK-NEXT:   %191 = and ~%44, %163
+# CHECK-NEXT:   %192 = and %111, %186
+# CHECK-NEXT:   %193 = and ~%41, %87
+# CHECK-NEXT:   %194 = and %171, %181
+# CHECK-NEXT:   %195 = and %1, ~%62
+# CHECK-NEXT:   %196 = and %76, %175
+# CHECK-NEXT:   %197 = and ~%10, ~%56
+# CHECK-NEXT:   %198 = and ~%43, %146
+# CHECK-NEXT:   %199 = and ~%61, %97
+# CHECK-NEXT:   %200 = and %66, %116
+# CHECK-NEXT:   %201 = and %146, ~%163
+# CHECK-NEXT:   %202 = xor %2, %32
+# CHECK-NEXT:   %203 = and ~%74, ~%102
+# CHECK-NEXT:   %204 = and %73, ~%99
+# CHECK-NEXT:   %205 = and %115, %178
+# CHECK-NEXT:   %206 = and ~%111, ~%133
+# CHECK-NEXT:   %207 = and ~%106, %143
+# CHECK-NEXT:   %208 = and ~%67, ~%220
+# CHECK-NEXT:   %209 = xor %140, %174
+# CHECK-NEXT:   %210 = xor %79, %152
+# CHECK-NEXT:   %211 = and ~%63, %94
+# CHECK-NEXT:   %212 = and %90, %96
+# CHECK-NEXT:   %213 = and %102, ~%105
+# CHECK-NEXT:   %214 = and %128, %131
+# CHECK-NEXT:   %215 = and %6, %147
+# CHECK-NEXT:   %216 = and %171, ~%207
+# CHECK-NEXT:   %217 = and %69, %164
+# CHECK-NEXT:   %218 = and %40, %214
+# CHECK-NEXT:   %219 = xor %43, %178
+# CHECK-NEXT:   %220 = and %37, %99
+# CHECK-NEXT:   %221 = and ~%28, %50
+# CHECK-NEXT:   output "o0" 0 %218
+# CHECK-NEXT:   output "o1" 0 %217
+# CHECK-NEXT:   output "o2" 0 %216
+# CHECK-NEXT:   output "p8" 0 %9
+# CHECK-NEXT:   output "p10" 0 %11
+# CHECK-NEXT:   output "p12" 0 %13
+# CHECK-NEXT:   output "p14" 0 %0
+# CHECK-NEXT:   output "p16" 0 %15
+# CHECK-NEXT:   output "p18" 0 %0
+# CHECK-NEXT:   output "p20" 0 %17
+# CHECK-NEXT:   output "p22" 0 %19
+# CHECK-NEXT:   output "p24" 0 %2
+# CHECK-NEXT:   output "p26" 0 ~%22
+# CHECK-NEXT:   output "p28" 0 %0
+# CHECK-NEXT:   output "p30" 0 %1
+# CHECK-NEXT:   output "p32" 0 %25
+# CHECK-NEXT:   output "p34" 0 %26
+# CHECK-NEXT:   output "p36" 0 %28
+# CHECK-NEXT:   output "p38" 0 %0
+# CHECK-NEXT:   output "p40" 0 ~%4
+# CHECK-NEXT:   output "p42" 0 %32
+# CHECK-NEXT:   output "p44" 0 %34
+# CHECK-NEXT:   output "p46" 0 %35
+# CHECK-NEXT:   output "p48" 0 %37
+# CHECK-NEXT:   output "p50" 0 ~%39
+# CHECK-NEXT:   output "p52" 0 %41
+# CHECK-NEXT:   output "p54" 0 %43
+# CHECK-NEXT:   output "p56" 0 %44
+# CHECK-NEXT:   output "p58" 0 ~%46
+# CHECK-NEXT:   output "p60" 0 %48
+# CHECK-NEXT:   output "p62" 0 %49
+# CHECK-NEXT:   output "p64" 0 %0
+# CHECK-NEXT:   output "p66" 0 %43
+# CHECK-NEXT:   output "p68" 0 %51
+# CHECK-NEXT:   output "p70" 0 %52
+# CHECK-NEXT:   output "p72" 0 %4
+# CHECK-NEXT:   output "p74" 0 %55
+# CHECK-NEXT:   output "p76" 0 %0
+# CHECK-NEXT:   output "p78" 0 %0
+# CHECK-NEXT:   output "p80" 0 %0
+# CHECK-NEXT:   output "p82" 0 %0
+# CHECK-NEXT:   output "p84" 0 %24
+# CHECK-NEXT:   output "p86" 0 ~%62
+# CHECK-NEXT:   output "p88" 0 %64
+# CHECK-NEXT:   output "p90" 0 %7
+# CHECK-NEXT:   output "p92" 0 %66
+# CHECK-NEXT:   output "p94" 0 %68
+# CHECK-NEXT:   output "p96" 0 %0
+# CHECK-NEXT:   output "p98" 0 %0
+# CHECK-NEXT:   output "p100" 0 %69
+# CHECK-NEXT:   output "p102" 0 %4
+# CHECK-NEXT:   output "p104" 0 ~%4
+# CHECK-NEXT:   output "p106" 0 %18
+# CHECK-NEXT:   output "p108" 0 %53
+# CHECK-NEXT:   output "p110" 0 %73
+# CHECK-NEXT:   output "p112" 0 %53
+# CHECK-NEXT:   output "p114" 0 ~%2
+# CHECK-NEXT:   output "p116" 0 %75
+# CHECK-NEXT:   output "p118" 0 %77
+# CHECK-NEXT:   output "p120" 0 %46
+# CHECK-NEXT:   output "p122" 0 %79
+# CHECK-NEXT:   output "p124" 0 %80
+# CHECK-NEXT:   output "p126" 0 %82
+# CHECK-NEXT:   output "p128" 0 %84
+# CHECK-NEXT:   output "p130" 0 ~%85
+# CHECK-NEXT:   output "p132" 0 %0
+# CHECK-NEXT:   output "p134" 0 %88
+# CHECK-NEXT:   output "p136" 0 %0
+# CHECK-NEXT:   output "p138" 0 %90
+# CHECK-NEXT:   output "p140" 0 %0
+# CHECK-NEXT:   output "p142" 0 %0
+# CHECK-NEXT:   output "p144" 0 %0
+# CHECK-NEXT:   output "p146" 0 %2
+# CHECK-NEXT:   output "p148" 0 %93
+# CHECK-NEXT:   output "p150" 0 %95
+# CHECK-NEXT:   output "p152" 0 %97
+# CHECK-NEXT:   output "p154" 0 %98
+# CHECK-NEXT:   output "p156" 0 %0
+# CHECK-NEXT:   output "p158" 0 %100
+# CHECK-NEXT:   output "p160" 0 %102
+# CHECK-NEXT:   output "p162" 0 ~%103
+# CHECK-NEXT:   output "p164" 0 %105
+# CHECK-NEXT:   output "p166" 0 %107
+# CHECK-NEXT:   output "p168" 0 %108
+# CHECK-NEXT:   output "p170" 0 %39
+# CHECK-NEXT:   output "p172" 0 ~%64
+# CHECK-NEXT:   output "p174" 0 %109
+# CHECK-NEXT:   output "p176" 0 %111
+# CHECK-NEXT:   output "p178" 0 %113
+# CHECK-NEXT:   output "p180" 0 %114
+# CHECK-NEXT:   output "p182" 0 %115
+# CHECK-NEXT:   output "p184" 0 %117
+# CHECK-NEXT:   output "p186" 0 %119
+# CHECK-NEXT:   output "p188" 0 %120
+# CHECK-NEXT:   output "p190" 0 ~%121
+# CHECK-NEXT:   output "p192" 0 ~%0
+# CHECK-NEXT:   output "p194" 0 %122
+# CHECK-NEXT:   output "p196" 0 %123
+# CHECK-NEXT:   output "p198" 0 %124
+# CHECK-NEXT:   output "p200" 0 %126
+# CHECK-NEXT:   output "p202" 0 %128
+# CHECK-NEXT:   output "p204" 0 %130
+# CHECK-NEXT:   output "p206" 0 %36
+# CHECK-NEXT:   output "p208" 0 ~%65
+# CHECK-NEXT:   output "p210" 0 %132
+# CHECK-NEXT:   output "p212" 0 ~%134
+# CHECK-NEXT:   output "p214" 0 %135
+# CHECK-NEXT:   output "p216" 0 ~%4
+# CHECK-NEXT:   output "p218" 0 %137
+# CHECK-NEXT:   output "p220" 0 %0
+# CHECK-NEXT:   output "p222" 0 %139
+# CHECK-NEXT:   output "p224" 0 %66
+# CHECK-NEXT:   output "p226" 0 %141
+# CHECK-NEXT:   output "p228" 0 %142
+# CHECK-NEXT:   output "p230" 0 %143
+# CHECK-NEXT:   output "p232" 0 %144
+# CHECK-NEXT:   output "p234" 0 %145
+# CHECK-NEXT:   output "p236" 0 %147
+# CHECK-NEXT:   output "p238" 0 %148
+# CHECK-NEXT:   output "p240" 0 %149
+# CHECK-NEXT:   output "p242" 0 %148
+# CHECK-NEXT:   output "p244" 0 %0
+# CHECK-NEXT:   output "p246" 0 %150
+# CHECK-NEXT:   output "p248" 0 %151
+# CHECK-NEXT:   output "p250" 0 ~%99
+# CHECK-NEXT:   output "p252" 0 %0
+# CHECK-NEXT:   output "p254" 0 %153
+# CHECK-NEXT:   output "p256" 0 %155
+# CHECK-NEXT:   output "p258" 0 %156
+# CHECK-NEXT:   output "p260" 0 %157
+# CHECK-NEXT:   output "p262" 0 %135
+# CHECK-NEXT:   output "p264" 0 %158
+# CHECK-NEXT:   output "p266" 0 %159
+# CHECK-NEXT:   output "p268" 0 %160
+# CHECK-NEXT:   output "p270" 0 %161
+# CHECK-NEXT:   output "p272" 0 %162
+# CHECK-NEXT:   output "p274" 0 %163
+# CHECK-NEXT:   output "p276" 0 %164
+# CHECK-NEXT:   output "p278" 0 %165
+# CHECK-NEXT:   output "p280" 0 %166
+# CHECK-NEXT:   output "p282" 0 %167
+# CHECK-NEXT:   output "p284" 0 %0
+# CHECK-NEXT:   output "p286" 0 %0
+# CHECK-NEXT:   output "p288" 0 %168
+# CHECK-NEXT:   output "p290" 0 %170
+# CHECK-NEXT:   output "p292" 0 %171
+# CHECK-NEXT:   output "p294" 0 %172
+# CHECK-NEXT:   output "p296" 0 %68
+# CHECK-NEXT:   output "p298" 0 %0
+# CHECK-NEXT:   output "p300" 0 %171
+# CHECK-NEXT:   output "p302" 0 %173
+# CHECK-NEXT:   output "p304" 0 %174
+# CHECK-NEXT:   output "p306" 0 %175
+# CHECK-NEXT:   output "p308" 0 %0
+# CHECK-NEXT:   output "p310" 0 %176
+# CHECK-NEXT:   output "p312" 0 ~%177
+# CHECK-NEXT:   output "p314" 0 %179
+# CHECK-NEXT:   output "p316" 0 %180
+# CHECK-NEXT:   output "p318" 0 %182
+# CHECK-NEXT:   output "p320" 0 %183
+# CHECK-NEXT:   output "p322" 0 %184
+# CHECK-NEXT:   output "p324" 0 %0
+# CHECK-NEXT:   output "p326" 0 %185
+# CHECK-NEXT:   output "p328" 0 ~%86
+# CHECK-NEXT:   output "p330" 0 %186
+# CHECK-NEXT:   output "p332" 0 %187
+# CHECK-NEXT:   output "p334" 0 %53
+# CHECK-NEXT:   output "p336" 0 %188
+# CHECK-NEXT:   output "p338" 0 %189
+# CHECK-NEXT:   output "p340" 0 %190
+# CHECK-NEXT:   output "p342" 0 %191
+# CHECK-NEXT:   output "p344" 0 %192
+# CHECK-NEXT:   output "p346" 0 %193
+# CHECK-NEXT:   output "p348" 0 %171
+# CHECK-NEXT:   output "p350" 0 %194
+# CHECK-NEXT:   output "p352" 0 %0
+# CHECK-NEXT:   output "p354" 0 %195
+# CHECK-NEXT:   output "p356" 0 %196
+# CHECK-NEXT:   output "p358" 0 %0
+# CHECK-NEXT:   output "p360" 0 %197
+# CHECK-NEXT:   output "p362" 0 ~%127
+# CHECK-NEXT:   output "p364" 0 %43
+# CHECK-NEXT:   output "p366" 0 ~%219
+# CHECK-NEXT:   output "p368" 0 %0
+# CHECK-NEXT:   output "p370" 0 %198
+# CHECK-NEXT:   output "p372" 0 %7
+# CHECK-NEXT:   output "p374" 0 %199
+# CHECK-NEXT:   output "p376" 0 %0
+# CHECK-NEXT:   output "p378" 0 %200
+# CHECK-NEXT:   output "p380" 0 %201
+# CHECK-NEXT:   output "p382" 0 ~%202
+# CHECK-NEXT:   output "p384" 0 %203
+# CHECK-NEXT:   output "p386" 0 %204
+# CHECK-NEXT:   output "p388" 0 %205
+# CHECK-NEXT:   output "p390" 0 %206
+# CHECK-NEXT:   output "p392" 0 %208
+# CHECK-NEXT:   output "p394" 0 ~%209
+# CHECK-NEXT:   output "p396" 0 %221
+# CHECK-NEXT:   output "p398" 0 %210
+# CHECK-NEXT:   output "p400" 0 %211
+# CHECK-NEXT:   output "p402" 0 %212
+# CHECK-NEXT:   output "p404" 0 %213
+# CHECK-NEXT:   output "p406" 0 %215
+# CHECK-NEXT:   output "p408" 0 %217
+# CHECK-NEXT: }

@@ -21,6 +21,7 @@ mod cover;
 mod cover_optimal;
 mod csa_exact;
 mod cuts;
+mod dar_host;
 mod datapath;
 mod dce;
 mod delay;

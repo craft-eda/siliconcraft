@@ -337,7 +337,7 @@ fn no_command_drops_a_role_at_its_commit() {
 }
 
 /// A random module whose every fifth gate holds a sum role of region 0.
-fn with_roles(seed: u64) -> (BitIr, BModuleId) {
+pub(crate) fn with_roles(seed: u64) -> (BitIr, BModuleId) {
     let (mut ir, m, pool) = random_module(seed, 8, 150, 6);
     let roles: Vec<(Role, Lit)> = pool
         .iter()

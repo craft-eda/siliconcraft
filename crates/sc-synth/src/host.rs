@@ -1202,7 +1202,33 @@ fn command_pass(
     };
     let defs = LogicOptKnobs::defs();
     let mut set = Vec::new();
+    // test-only option of `dc2`: the rewrite step of `&dc2` on the driver host (`rw`, `rwz` or
+    // `rw_nolevel`: the step without the level rule)
+    #[cfg(feature = "testing")]
+    let mut dar: Option<sc_logic::dar::RwrParams> = None;
     for (k, v) in &spec.options {
+        #[cfg(feature = "testing")]
+        if k == "dar" && spec.name == "dc2" {
+            let (use_zeros, update_level) = match v {
+                KnobValue::Str(t) if t == "rw" => (false, true),
+                KnobValue::Str(t) if t == "rwz" => (true, true),
+                KnobValue::Str(t) if t == "rw_nolevel" => (false, false),
+                other => {
+                    return Err(err(
+                        SYN1504,
+                        format!(
+                            "column {}: option `dar` of `dc2` is rw, rwz or rw_nolevel, not {other:?}",
+                            spec.column
+                        ),
+                    ));
+                }
+            };
+            dar = Some(sc_logic::dar::RwrParams {
+                update_level,
+                use_zeros,
+            });
+            continue;
+        }
         let Some((_, knob)) = meta.options.iter().find(|(o, _)| o == k) else {
             let names: Vec<&str> = meta.options.iter().map(|(o, _)| *o).collect();
             return Err(err(
@@ -1234,6 +1260,10 @@ fn command_pass(
     }
     let values = env.knobs.with_options(&meta.knob_options(set));
     let mut pass = LogicCommand::from_knobs(&spec.name, &values)?;
+    #[cfg(feature = "testing")]
+    if let Some(p) = dar {
+        pass = pass.with_dar_rewrite(p);
+    }
     if let Some(Mutation::Command(p, _, f)) = mutation
         && p == spec.name
     {

@@ -65,7 +65,13 @@ use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
 use sc_bit::{BModuleId, BitIr, Committed, NodeId};
 use sc_kernel::try_map;
+use sc_logic::algo::aigmffc::AigMffc;
 use sc_logic::cut::{Cut, CutOrder, CutParams, CutStore};
+use sc_logic::dar::{self, DarRwr};
+#[cfg(any(test, feature = "testing"))]
+use sc_logic::dar_cut::Cuts;
+use sc_logic::dar_cut::{DarBank, Set as DarSet};
+use sc_logic::dar_lib::Eval as DarEval;
 use sc_logic::dec;
 use sc_logic::factor::DecGraph;
 use sc_logic::refactor;
@@ -141,6 +147,22 @@ pub enum BitRepl {
     Rwr {
         /// The decision of the port.
         cand: Candidate,
+        /// The root and its MFFC above the leaves, ascending, as the decision priced it.
+        writes: Vec<u32>,
+    },
+    /// A cut of the `dar` rewriting that is a constant or one other node: this literal replaces
+    /// the root, which frees its whole MFFC.
+    DarLit {
+        /// The literal that takes the place of the root.
+        lit: LocalLit,
+        /// The root and its whole MFFC, ascending, as the generator found it.
+        writes: Vec<u32>,
+    },
+    /// The subgraph of the library of `dc2` that `sc_logic::dar::evaluate_in` chose, over the
+    /// leaves of its cut.
+    DarRwr {
+        /// The decision of the port.
+        cand: DarRwr,
         /// The root and its MFFC above the leaves, ascending, as the decision priced it.
         writes: Vec<u32>,
     },
@@ -257,6 +279,16 @@ impl BitRepl {
                 .filter(|&n| n != 0)
                 .collect(),
             BitRepl::Rwr { cand, .. } => cand.support().into_iter().filter(|&n| n != 0).collect(),
+            BitRepl::DarLit { lit, .. } => {
+                if lit.node() == 0 {
+                    Vec::new()
+                } else {
+                    vec![lit.node()]
+                }
+            }
+            BitRepl::DarRwr { cand, .. } => {
+                cand.support().into_iter().filter(|&n| n != 0).collect()
+            }
             BitRepl::Refactor { cand, cone, .. } => {
                 if cand.is_const() {
                     return Vec::new();
@@ -284,9 +316,10 @@ impl BitRepl {
     #[must_use]
     pub fn reads_of_root(&self) -> Vec<u32> {
         match self {
-            BitRepl::Lit { lit, .. } => vec![lit.node()],
+            BitRepl::Lit { lit, .. } | BitRepl::DarLit { lit, .. } => vec![lit.node()],
             BitRepl::Graph(g) => g.leaves.iter().map(|l| l.node()).collect(),
             BitRepl::Rwr { cand, .. } => cand.support(),
+            BitRepl::DarRwr { cand, .. } => cand.support().to_vec(),
             // a constant reads no leaf: it can neither close a loop nor lose a leaf
             BitRepl::Refactor { cand, .. } => {
                 if cand.is_const() {
@@ -307,6 +340,8 @@ impl BitRepl {
             BitRepl::Graph(g) => &g.writes,
             BitRepl::Lit { writes, .. }
             | BitRepl::Rwr { writes, .. }
+            | BitRepl::DarLit { writes, .. }
+            | BitRepl::DarRwr { writes, .. }
             | BitRepl::Refactor { writes, .. }
             | BitRepl::Resub { writes, .. } => writes,
         }
@@ -349,6 +384,9 @@ pub struct BitFaults {
     /// The fanout limit of the port is not asked again at the splice of a `refactor` or `resub`
     /// decision (a test builds it; the text of a case cannot hold 1000 readers).
     pub skip_fanout_limit: bool,
+    /// Step 4 of a `dar` rewrite prices the subgraph under the required level of the decision,
+    /// not the one the session has now.
+    pub dar_required_stale: bool,
 }
 
 /// One module of a [`BitIr`] as the target of a round: a session on the stored body.
@@ -369,6 +407,24 @@ pub struct BitTarget<'a> {
     pending_gone: Vec<u32>,
     pending_new: Vec<u32>,
     faults: BitFaults,
+    /// The cut sets of the `dar` rewriting ([`BitTarget::with_dar_bank`]).
+    dar: Option<DarSets>,
+    dar_eval: DarEval,
+    dar_mffc: AigMffc,
+}
+
+/// Where the decisions of the `dar` rewriting read their cut sets.
+enum DarSets {
+    /// The bank: sets made by level before the first wave and refreshed before each wave.
+    Bank(DarBank),
+    /// The sets of the serial loop, made at the visit of each root in `prepare` (a test-only
+    /// choice: it removes the departure of the sets made before the wave).
+    #[cfg(any(test, feature = "testing"))]
+    Lazy {
+        cuts: Cuts,
+        counter: u32,
+        recycle_every: u32,
+    },
 }
 
 /// The refusal of a kept module.
@@ -419,7 +475,73 @@ impl<'a> BitTarget<'a> {
             pending_gone: Vec::new(),
             pending_new: Vec::new(),
             faults: BitFaults::default(),
+            dar: None,
+            dar_eval: DarEval::new(),
+            dar_mffc: AigMffc::new(),
         }
+    }
+
+    /// The target with the `dar` cut sets of every gate made once in parallel by level and kept up
+    /// to date by the refresh before each wave.
+    ///
+    /// # Errors
+    /// The error of the parallel fill.
+    pub fn with_dar_bank(mut self) -> Result<BitTarget<'a>, Fail> {
+        self.dar = Some(DarSets::Bank(
+            DarBank::fill(&self.net).map_err(|d| vec![d])?,
+        ));
+        Ok(self)
+    }
+
+    /// Test-only: the `dar` cut sets are made at the visit of each root, as the serial loop makes
+    /// them, with its restart rule every `recycle_every` roots. Exact for waves of one root.
+    #[must_use]
+    #[cfg(any(test, feature = "testing"))]
+    pub fn with_dar_lazy_sets(mut self, recycle_every: u32) -> BitTarget<'a> {
+        self.dar = Some(DarSets::Lazy {
+            cuts: Cuts::default(),
+            counter: 0,
+            recycle_every,
+        });
+        self
+    }
+
+    /// The `dar` cut set of `root`, when the target has them.
+    #[must_use]
+    pub fn dar_set(&self, root: u32) -> Option<&DarSet> {
+        match self.dar.as_ref()? {
+            DarSets::Bank(b) => b.get(root),
+            #[cfg(any(test, feature = "testing"))]
+            DarSets::Lazy { cuts, .. } => cuts.get(root),
+        }
+    }
+
+    /// Whether the target has `dar` cut sets.
+    #[must_use]
+    pub fn has_dar_sets(&self) -> bool {
+        self.dar.is_some()
+    }
+
+    /// The sites of a round of the `dar` rewriting: every gate that something reads, lowest level
+    /// first and by id inside a level (the priority is the negated level at the start of the
+    /// round). The scan is parallel in blocks of ids.
+    #[must_use]
+    pub fn dar_sites(&self, by_id: bool) -> Vec<(u32, Priority)> {
+        let net = &self.net;
+        let n = net.num_ids() as usize;
+        let grain = sc_kernel::GRAIN;
+        let parts: Vec<Vec<(u32, Priority)>> = sc_kernel::map_range(n.div_ceil(grain), |b| {
+            (b * grain..((b + 1) * grain).min(n))
+                .filter_map(|i| {
+                    let id = u32::try_from(i).ok()?;
+                    (id != 0 && net.cut_gate(id).is_some() && net.num_fanouts(id) > 0).then(|| {
+                        let p = if by_id { 0 } else { -i64::from(net.level(id)) };
+                        (id, Priority(p))
+                    })
+                })
+                .collect()
+        });
+        parts.into_iter().flatten().collect()
     }
 
     /// The target whose windows hold no cuts: the generator makes its own over the session.
@@ -655,7 +777,11 @@ impl<'a> BitTarget<'a> {
     fn splice_check_root(&self, root: u32, r: &BitRepl) -> bool {
         if matches!(
             r,
-            BitRepl::Rwr { .. } | BitRepl::Refactor { .. } | BitRepl::Resub { .. }
+            BitRepl::Rwr { .. }
+                | BitRepl::DarLit { .. }
+                | BitRepl::DarRwr { .. }
+                | BitRepl::Refactor { .. }
+                | BitRepl::Resub { .. }
         ) {
             self.is_port_root(root)
         } else {
@@ -740,6 +866,16 @@ impl<'a> BitTarget<'a> {
                     |net| cand.build(net),
                 )?
             }
+            BitRepl::DarLit { lit, .. } => {
+                let lit = *lit;
+                // the rule of the serial loop: the node is no other than the root and may take
+                // the root over (that it is alive is step 2)
+                if lit.node() == root || !dec::may_take_over(&self.net, root, lit.node()) {
+                    return None;
+                }
+                (self.mffc(root), 0, lit)
+            }
+            BitRepl::DarRwr { cand, .. } => self.splice_dar(root, cand)?,
             BitRepl::Refactor { cand, .. } => {
                 // a constant frees the whole MFFC, a graph the MFFC above the leaves
                 let bound = if cand.is_const() {
@@ -760,6 +896,35 @@ impl<'a> BitTarget<'a> {
                 )?
             }
         })
+    }
+
+    /// The splice of a `dar` rewrite: step 4, the price of the subgraph on the session as it is
+    /// (the required level it has now, the root rule), then the build. `None` drops the decision.
+    fn splice_dar(&mut self, root: u32, cand: &DarRwr) -> Option<(Vec<u32>, i64, LocalLit)> {
+        let mut eval = std::mem::take(&mut self.dar_eval);
+        let mut mffc = std::mem::take(&mut self.dar_mffc);
+        let required = if self.faults.dar_required_stale {
+            cand.required()
+        } else {
+            dar::required_now(&self.net, root)
+        };
+        let gain = if self.faults.skip_reprice {
+            Some(cand.gain())
+        } else {
+            cand.price(&self.net, &mut eval, &mut mffc, required)
+                .map(|p| p.gain)
+        };
+        self.dar_mffc = mffc;
+        let Some(gain) = gain.filter(|_| self.net.num_fanouts(root) != 0) else {
+            self.dar_eval = eval;
+            return None;
+        };
+        let mut scratch = MffcScratch::new();
+        let mut writes = mffc_cone(&self.net, &mut scratch, root, &cand.support());
+        writes.sort_unstable();
+        let lit = cand.build(&mut self.net, &mut eval);
+        self.dar_eval = eval;
+        Some((writes, i64::from(gain), lit))
     }
 
     /// The common steps of the splice of a port with its own pricing (`refactor`, `resub`): the
@@ -888,6 +1053,26 @@ impl Target for BitTarget<'_> {
             self.pending_gone.clear();
             self.pending_new.clear();
         }
+        if let Some(DarSets::Bank(bank)) = &mut self.dar
+            && !(self.pending_gone.is_empty() && self.pending_new.is_empty())
+        {
+            bank.refresh(&self.net, &self.pending_gone, &self.pending_new);
+            self.pending_gone.clear();
+            self.pending_new.clear();
+        }
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(DarSets::Lazy {
+            cuts,
+            counter,
+            recycle_every,
+        }) = &mut self.dar
+        {
+            for &root in sites {
+                if self.net.is_and(root) && !dec::skips_root(&self.net, root) {
+                    dar::visit_lazy(cuts, &self.net, root, counter, *recycle_every);
+                }
+            }
+        }
         if !self.cuts {
             // the generator decides over the store and refuses what is no root: one parallel map
             // for the wave, the one of its decisions
@@ -953,7 +1138,11 @@ impl Target for BitTarget<'_> {
         rewired.extend(self.net.body().touched_since(mark));
         rewired.sort_unstable();
         rewired.dedup();
-        if self.bank.is_some() {
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(DarSets::Lazy { cuts, .. }) = &mut self.dar {
+            cuts.forget_set(w.root);
+        }
+        if self.bank.is_some() || matches!(self.dar, Some(DarSets::Bank(_))) {
             // every gate whose operands the cascade set was taken out of the table (`replace`
             // logs it in `take_unhashed`, a frozen gate too), so `gone` names the rewired gates
             self.pending_gone.extend(self.net.take_unhashed());

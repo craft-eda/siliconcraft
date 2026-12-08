@@ -276,7 +276,8 @@ pub struct Priced {
 }
 
 impl Best {
-    /// A fresh record (`GainBest = -1`); `level` carries over between roots as in the source.
+    /// A fresh record (`GainBest = -1`); `level` is the level a replacement must beat on equal
+    /// gain (it never decides the first candidate, so a fresh value for each root is exact).
     #[must_use]
     pub fn new(level: i32) -> Best {
         Best {
@@ -442,9 +443,10 @@ impl Eval {
         saved: i32,
         k: usize,
         rid: u32,
+        root_rule: bool,
     ) -> Option<(i32, i32)> {
         let n = self.num[rid as usize] as usize;
-        if self.dat(n).func.is_some_and(|l| l.node() == q.root) {
+        if root_rule && self.dat(n).func.is_some_and(|l| l.node() == q.root) {
             return None;
         }
         let out = i32::try_from(k).unwrap_or(0);
@@ -472,7 +474,7 @@ impl Eval {
         };
         let lib = self.lib;
         for (k, &rid) in lib.subgr0[class].iter().enumerate() {
-            let Some((gained, level)) = self.price_subgraph(aig, q, saved, k, rid) else {
+            let Some((gained, level)) = self.price_subgraph(aig, q, saved, k, rid, true) else {
                 continue;
             };
             if gained < best.gain || (gained == best.gain && level >= best.level) {
@@ -500,7 +502,14 @@ impl Eval {
     ) -> Option<Priced> {
         let (class, saved) = self.start(aig, mffc, q)?;
         let k = self.lib.subgr0[class].iter().position(|&r| r == out)?;
-        let (gain, level) = self.price_subgraph(aig, q, saved, k, out)?;
+        let (gain, level) = self.price_subgraph(
+            aig,
+            q,
+            saved,
+            k,
+            out,
+            !aig.aux().faults.dar_root_rule_skipped,
+        )?;
         Some(Priced {
             gain,
             level,
