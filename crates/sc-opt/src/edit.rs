@@ -7,9 +7,12 @@
 //! net lives in one module only. The pattern is that of the stage `ties`.
 //! [`crate::verify::verify`] checks the result without reading the plans.
 
+use std::collections::BTreeMap;
+
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
-use sc_core::id::{InstId, NetId};
+use sc_core::hier_name::HierPath;
+use sc_core::id::{InstId, ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::dont_touch::DontTouch;
 use sc_db::library::{FnVar, Function, Master, PinDirection};
@@ -41,22 +44,31 @@ pub struct Applied {
 /// a net to its pins), while the sinks that move are in the plan; they lie in the scope of their
 /// driver but for the nets that cross a scope. A plan with no such pin gives a bare name in the
 /// top scope.
-fn buffer_name(
+fn buffer_scope(
     d: &sc_db::Design,
-    names: &mut Names,
-    module: sc_core::id::ModuleId,
+    names: &Names,
+    module: ModuleId,
     moves: &[crate::plan::PinMove],
-) -> Result<String, Diagnostic> {
-    let local = names.inst(module)?;
-    let Some(scopes) = names.scopes() else {
-        return Ok(local);
-    };
+) -> Option<HierPath> {
+    let scopes = names.scopes()?;
     let sinks = moves
         .iter()
         .map(|m| *d.pins.inst.get(m.pin.raw()))
         .filter(|&i| *d.insts.parent.get(i.raw()) == module)
         .map(|i| d.name(*d.insts.name.get(i.raw())));
-    Ok(scopes.common_scope(sinks).object(&local))
+    Some(scopes.common_scope(sinks))
+}
+
+fn format_buffer_name(
+    names: &mut Names,
+    module: ModuleId,
+    scope: Option<&HierPath>,
+) -> Result<String, Diagnostic> {
+    let local = names.inst(module)?;
+    Ok(match scope {
+        Some(s) => s.object(&local),
+        None => local,
+    })
 }
 
 /// The names of the input and output pin of a buffer, `None` when `m` is no buffer.
@@ -222,6 +234,7 @@ pub fn apply(
         };
         punch_ports(txn, plan, &out.nets[first_net..], &net_names)?;
         let mut made = Vec::with_capacity(plan.buffers.len());
+        let mut scope_cache: BTreeMap<ModuleId, Option<HierPath>> = BTreeMap::new();
         for b in &plan.buffers {
             let master = libs.master(b.cell);
             let Some((input, output)) = buffer_pins(master) else {
@@ -235,7 +248,11 @@ pub fn apply(
             };
             let (input, output) = (input.to_owned(), output.to_owned());
             let (in_net, out_net) = (resolve(b.input)?, resolve(b.output)?);
-            let name = buffer_name(txn.design(), names, b.module, &plan.moves)?;
+            let scope = scope_cache
+                .entry(b.module)
+                .or_insert_with(|| buffer_scope(txn.design(), names, b.module, &plan.moves))
+                .as_ref();
+            let name = format_buffer_name(names, b.module, scope)?;
             let inst = txn.add_inst(&name, b.module, MasterRef::LibCell(b.cell))?;
             txn.set_inst_origin(inst, origin)?;
             let pin_in = txn.add_pin(inst, &input)?;

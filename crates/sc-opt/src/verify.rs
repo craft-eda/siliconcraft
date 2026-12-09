@@ -307,6 +307,10 @@ struct Check<'t, 'a, 'x> {
     log: Log,
     /// The touched pins by their final net.
     by_net: BTreeMap<NetId, Vec<PinId>>,
+    /// The punched ports by the new net each binds.
+    ports_by_new_net: HashMap<NetId, Vec<PortId>>,
+    /// Reverse lookup from a punched port to its added instance pin.
+    pin_of_port: HashMap<PortId, PinId>,
     drivers: HashMap<NetId, Vec<Drv>>,
     ends: HashMap<NetId, Drv>,
     /// The number of drivers of a net in the snapshot, by net.
@@ -376,11 +380,11 @@ impl<'a> Check<'_, 'a, '_> {
         if self.log.new_nets.contains_key(&net) {
             pins.extend(self.by_net.get(&net).into_iter().flatten().copied());
             ports.extend(
-                self.log
-                    .port_net
-                    .iter()
-                    .filter(|(_, n)| **n == net)
-                    .map(|(q, _)| *q),
+                self.ports_by_new_net
+                    .get(&net)
+                    .into_iter()
+                    .flatten()
+                    .copied(),
             );
         } else {
             ports.extend_from_slice(self.hier.ports_of(net));
@@ -462,7 +466,15 @@ impl<'a> Check<'_, 'a, '_> {
         }
         let bound = self.log.new_insts.len() + self.log.new_ports.len() + 1;
         let mut cur = start;
+        let mut visited = Vec::new();
         for _ in 0..=bound {
+            if let Some(&cached) = self.ends.get(&cur) {
+                for n in visited {
+                    self.ends.insert(n, cached);
+                }
+                return Ok(cached);
+            }
+            visited.push(cur);
             let ds = self.drivers_of(cur)?;
             let [d] = ds.as_slice() else {
                 return Err(fail(
@@ -489,7 +501,7 @@ impl<'a> Check<'_, 'a, '_> {
                 }
                 // A punched input port: the walk goes on at the net its pin is on.
                 Drv::Port(q) if self.log.new_ports.contains_key(&q) => {
-                    let Some((&p, _)) = self.log.punch_pins.iter().find(|(_, x)| **x == q) else {
+                    let Some(&p) = self.pin_of_port.get(&q) else {
                         return Err(fail("f", "a punched input port has no pin".to_owned()));
                     };
                     let Some(next) = self.net_of(p) else {
@@ -517,7 +529,9 @@ impl<'a> Check<'_, 'a, '_> {
                     cur = next;
                 }
                 end => {
-                    self.ends.insert(start, end);
+                    for n in visited {
+                        self.ends.insert(n, end);
+                    }
                     return Ok(end);
                 }
             }
@@ -698,6 +712,11 @@ impl Check<'_, '_, '_> {
     #[allow(clippy::too_many_lines, reason = "one pass over the new ports")]
     fn check_punches(&mut self) -> Result<(), Diagnostic> {
         let after = self.after;
+        let mut port_by_key: HashMap<(ModuleId, NameId, Option<i32>), PortId> =
+            HashMap::with_capacity(self.log.new_ports.len());
+        for (&q, &(m, n, b, _)) in &self.log.new_ports {
+            port_by_key.entry((m, n, b)).or_insert(q);
+        }
         let ext: Vec<(PinId, InstId, NameId, Option<i32>)> = self
             .log
             .ext_pins
@@ -712,13 +731,7 @@ impl Check<'_, '_, '_> {
                     format!("a pin was added to the existing instance `{label}`, a library cell"),
                 ));
             };
-            let q = self
-                .log
-                .new_ports
-                .iter()
-                .find(|(_, (m, n, b, _))| *m == sub && *n == name && *b == bit)
-                .map(|(q, _)| *q);
-            let Some(q) = q else {
+            let Some(&q) = port_by_key.get(&(sub, name, bit)) else {
                 return Err(fail(
                     "a",
                     format!(
@@ -727,13 +740,14 @@ impl Check<'_, '_, '_> {
                     ),
                 ));
             };
-            if self.log.punch_pins.values().any(|&x| x == q) {
+            if self.pin_of_port.contains_key(&q) {
                 return Err(fail(
                     "f",
                     format!("the new port {q} got a second pin on instance `{label}`"),
                 ));
             }
             self.log.punch_pins.insert(pin, q);
+            self.pin_of_port.insert(q, pin);
         }
         let ports: Vec<(PortId, NewPort)> =
             self.log.new_ports.iter().map(|(&q, &v)| (q, v)).collect();
@@ -791,7 +805,7 @@ impl Check<'_, '_, '_> {
                     format!("{what} is not bound to a new net of its module"),
                 ));
             }
-            let Some((&pin, _)) = self.log.punch_pins.iter().find(|(_, x)| **x == q) else {
+            let Some(&pin) = self.pin_of_port.get(&q) else {
                 return Err(fail("f", format!("{what} has no pin on its instance")));
             };
             if *after.pins.inst.get(pin.raw()) != inst {
@@ -924,12 +938,18 @@ pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Verified, Diagnostic> {
             by_net.entry(n).or_default().push(p);
         }
     }
+    let mut ports_by_new_net: HashMap<NetId, Vec<PortId>> = HashMap::new();
+    for (&q, &n) in &log.port_net {
+        ports_by_new_net.entry(n).or_default().push(q);
+    }
     let mut c = Check {
         hier,
         txn,
         after,
         log,
         by_net,
+        ports_by_new_net,
+        pin_of_port: HashMap::new(),
         drivers: HashMap::new(),
         ends: HashMap::new(),
         before_drivers: HashMap::new(),
@@ -1103,45 +1123,60 @@ pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Verified, Diagnostic> {
         .iter()
         .filter_map(|&(i, _)| c.buffer_io(i).map(|(pi, po)| (i, pi, po)))
         .collect();
-    let input_of: BTreeMap<PinId, InstId> = ios.iter().map(|&(i, pi, _)| (pi, i)).collect();
-    loop {
-        let before = live.len();
-        for &(inst, _, po) in &ios {
-            if live.contains(&inst) {
+    let input_of: HashMap<PinId, InstId> = ios.iter().map(|&(i, pi, _)| (pi, i)).collect();
+    let mut waiters: HashMap<InstId, Vec<InstId>> = HashMap::new();
+    let mut queue: Vec<InstId> = Vec::new();
+    for &(inst, _, po) in &ios {
+        let Some(no) = c.net_of(po) else { continue };
+        let (pins, ports) = c.members(no);
+        let mut reaches = false;
+        let mut deps = Vec::new();
+        for q in &ports {
+            if *after.ports.dir.get(q.raw()) != PortDir::Output {
                 continue;
             }
-            let Some(no) = c.net_of(po) else { continue };
-            let (pins, ports) = c.members(no);
-            let mut reaches = false;
-            for q in &ports {
-                if *after.ports.dir.get(q.raw()) != PortDir::Output {
-                    continue;
+            // A punched port is read when its net in the parent module is.
+            match c.pin_of_port.get(q) {
+                Some(&pp) => {
+                    if let Some(b) = c.net_of(pp) {
+                        for p in c.members(b).0 {
+                            if c.drives(p) == Some(false) {
+                                match input_of.get(&p) {
+                                    Some(&next) => deps.push(next),
+                                    None => reaches = true,
+                                }
+                            }
+                        }
+                    }
                 }
-                // A punched port is read when its net in the parent module is.
-                reaches |= match c.log.punch_pins.iter().find(|(_, x)| *x == q) {
-                    Some((&pp, _)) => c.net_of(pp).is_some_and(|b| {
-                        c.members(b).0.into_iter().any(|p| {
-                            c.drives(p) == Some(false)
-                                && input_of.get(&p).is_none_or(|next| live.contains(next))
-                        })
-                    }),
-                    None => true,
-                };
-            }
-            for p in pins {
-                if c.drives(p) == Some(false) {
-                    reaches |= match input_of.get(&p) {
-                        Some(next) => live.contains(next),
-                        None => true,
-                    };
-                }
-            }
-            if reaches {
-                live.insert(inst);
+                None => reaches = true,
             }
         }
-        if live.len() == before {
-            break;
+        for p in pins {
+            if c.drives(p) == Some(false) {
+                match input_of.get(&p) {
+                    Some(&next) => deps.push(next),
+                    None => reaches = true,
+                }
+            }
+        }
+        if reaches {
+            if live.insert(inst) {
+                queue.push(inst);
+            }
+        } else {
+            for next in deps {
+                waiters.entry(next).or_default().push(inst);
+            }
+        }
+    }
+    while let Some(next) = queue.pop() {
+        if let Some(parents) = waiters.remove(&next) {
+            for parent in parents {
+                if live.insert(parent) {
+                    queue.push(parent);
+                }
+            }
         }
     }
     if let Some(&(inst, _, _)) = ios.iter().find(|(i, _, _)| !live.contains(i)) {

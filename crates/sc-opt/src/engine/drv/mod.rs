@@ -53,9 +53,9 @@ use sc_timing::{Rules, Scenario, Timing, TimingKey};
 use super::apply::{Applied, ApplyCx, apply};
 use super::elmore::shape_factor;
 use super::family::Edit;
-use super::legacy::{pruned_buffers, with_ready_at};
+use super::legacy::{pruned_buffers, with_drc_ready_at, with_drc_ready_until_at, with_placed_at};
 use super::moves::TARGET_LOAD_FACTOR;
-use super::read::Basis;
+use super::read::DrcBasis;
 use crate::buffering::place_changed::emit_moves;
 use crate::buffers::{Buf, buffer_set, usable_buffers};
 use crate::codes::{DRV_LIMIT_BELOW_BUFFER, DRV_NO_PROGRESS, DRV_SUMMARY};
@@ -65,8 +65,10 @@ use crate::knobs::{OptBufferKnobs, OptKnobs, OptRepairDesignKnobs};
 use crate::names::Names;
 use crate::pass_placer::{Moved, PassPlacer};
 use crate::segment::HierDelta;
+use clamp::{ClampState, CommitDelta};
 use net::{Cx, DrvFaults, Facts, Params, Planned};
 
+mod clamp;
 pub mod net;
 pub mod region;
 pub mod size;
@@ -104,6 +106,8 @@ pub struct DrvOutcome {
     pub levels: u64,
     /// The waves that made an edit (each one syncs the timer once).
     pub syncs: u64,
+    /// The net evaluations run by the forward slew clamp.
+    pub forward_evals: u64,
     /// The segments the walk gave up.
     pub stalls: u64,
     /// The limits below what the strongest buffer meets.
@@ -294,10 +298,80 @@ struct Drv<'a> {
     params: Option<Params>,
     first_stall: Option<(NetId, wire::Stall)>,
     first_below: Option<(NetId, f64, f64)>,
+    clamp: Option<ClampState>,
+}
+
+fn wave_levels(
+    tm: &sc_timing::Timer,
+    design: &sc_db::Design,
+    base: u32,
+    nets: &[NetId],
+    insts: impl IntoIterator<Item = InstId>,
+) -> (u32, u32) {
+    let mut max_lvl = base;
+    let mut max_v = base;
+    let g = tm.graph();
+    let mut visit_net = |id: NetId| {
+        if let Some(f) = tm.flat_net(id) {
+            let nl = tm.net_level(f).unwrap_or(0);
+            max_lvl = max_lvl.max(nl);
+            max_v = max_v.max(nl);
+            for &s in g.nets.sinks.row(f as usize) {
+                let vl = g.vlevel.get(s as usize).copied().unwrap_or(0);
+                if vl != sc_timing::graph::NONE {
+                    max_v = max_v.max(vl);
+                }
+            }
+        }
+    };
+    for &id in nets {
+        visit_net(id);
+    }
+    for inst in insts {
+        for q in design.pins_of(inst) {
+            if let Some(n) = *design.pins.net.get(q.raw()) {
+                visit_net(n);
+            }
+        }
+    }
+    (max_lvl, max_v.saturating_add(1))
+}
+
+fn collect_start_work(
+    drc: &sc_timing::drc::DrcReady<'_>,
+    design: &sc_db::Design,
+    records: &[sc_timing::drc::DrcRecord],
+    rd: &crate::engine::read::DrcReader<'_>,
+    calc: &sc_timing::stage::StageCalc<'_>,
+    max_length: i64,
+) -> BTreeMap<u32, BTreeSet<NetId>> {
+    let mut work: BTreeMap<u32, BTreeSet<NetId>> = BTreeMap::new();
+    let mut queue = |flat: u32| {
+        if let Some(k) = key_of(drc.timer(), design, flat) {
+            work.entry(drc.net_level(flat).unwrap_or(0))
+                .or_default()
+                .insert(k);
+        }
+    };
+    for r in records {
+        queue(r.net);
+    }
+    if max_length > 0
+        && let Some(wire) = calc.wire_rc_per_dbu()
+    {
+        // The nets the Steiner length of which is over the limit violate it, whatever else they do.
+        let long = map_range(drc.net_count() as usize, |f| {
+            u32::try_from(f).is_ok_and(|f| net::too_long(rd, wire, f, max_length))
+        });
+        for (f, _) in long.iter().enumerate().filter(|(_, l)| **l) {
+            queue(u32::try_from(f).unwrap_or(0));
+        }
+    }
+    work
 }
 
 /// The key of a graph net: the net of its driver pin, else its first net.
-fn key_of(tr: &sc_timing::TimingReady<'_>, design: &sc_db::Design, flat: u32) -> Option<NetId> {
+fn key_of(tr: &sc_timing::Timer, design: &sc_db::Design, flat: u32) -> Option<NetId> {
     tr.net_driver(flat)
         .and_then(|v| tr.vertex_pin(v))
         .and_then(|p| *design.pins.net.get(p.raw()))
@@ -374,6 +448,7 @@ impl<'a> Drv<'a> {
             params: None,
             first_stall: None,
             first_below: None,
+            clamp: None,
         })
     }
 
@@ -395,8 +470,8 @@ impl<'a> Drv<'a> {
         let pass = self.pass;
         let faults = self.faults;
         let hier = &mut self.hier;
-        with_ready_at(&mut self.timing, self.db, at, self.env, pass.rules, |tr| {
-            let drc = tr.drc()?;
+        let clamp = &mut self.clamp;
+        with_drc_ready_at(&mut self.timing, self.db, at, self.env, pass.rules, |drc| {
             let rep = drc.design_rules(DrcNets::All);
             let count = |c: DrcClass| rep.of(c).count() as u64;
             let counts = Counts {
@@ -404,14 +479,14 @@ impl<'a> Drv<'a> {
                 cap: count(DrcClass::Capacitance),
                 fanout: count(DrcClass::Fanout),
             };
-            let calc = tr.stage()?;
-            let pruned = pruned_buffers(tr.timer(), libs, &calc, &pass.buffers);
-            let (bufs, _) = buffer_set(tr.timer(), libs, &pruned);
-            let tgt = calc.target_slews(&pruned, TARGET_LOAD_FACTOR);
+            let calc_raw = drc.stage()?;
+            let pruned = pruned_buffers(drc.timer(), libs, &calc_raw, &pass.buffers);
+            let (bufs, _) = buffer_set(drc.timer(), libs, &pruned);
+            let tgt = calc_raw.target_slews(&pruned, TARGET_LOAD_FACTOR);
             let positive = |x: &f64| *x > 0.0;
             let r_strongest = bufs
                 .iter()
-                .map(|b| calc.drive_resistance_pin(b.cell, b.timing.out_pin, None))
+                .map(|b| calc_raw.drive_resistance_pin(b.cell, b.timing.out_pin, None))
                 .filter(positive)
                 .fold(f64::INFINITY, f64::min);
             let min_buf_cap = bufs
@@ -423,17 +498,6 @@ impl<'a> Drv<'a> {
             } else {
                 shape_factor(libs)
             };
-            let mut work: BTreeMap<u32, BTreeSet<NetId>> = BTreeMap::new();
-            let mut queue = |flat: u32| {
-                if let Some(k) = key_of(tr, design, flat) {
-                    work.entry(tr.net_level(flat).unwrap_or(0))
-                        .or_default()
-                        .insert(k);
-                }
-            };
-            for r in &rep.records {
-                queue(r.net);
-            }
             let unit = i64::from(libs.dbu_per_micron());
             #[allow(
                 clippy::cast_possible_truncation,
@@ -441,21 +505,19 @@ impl<'a> Drv<'a> {
                 reason = "a length in database units"
             )]
             let max_length = (pass.max_wire_length_um * unit as f64) as i64;
-            if max_length > 0
-                && let Some(wire) = calc.wire_rc_per_dbu()
-            {
-                // The nets the Steiner length of which is over the limit violate it, whatever
-                // else they do.
-                let basis = Basis::new(*tr, design, libs, at, pass.rules.fanout_fallback)?;
-                let rd = basis.reader();
-                let long = map_range(tr.net_count() as usize, |f| {
-                    u32::try_from(f).is_ok_and(|f| net::too_long(&rd, wire, f, max_length))
-                });
-                for (f, _) in long.iter().enumerate().filter(|(_, l)| **l) {
-                    queue(u32::try_from(f).unwrap_or(0));
-                }
+            let basis = DrcBasis::new(*drc, design, libs, at, pass.rules.fanout_fallback);
+            let rd = basis.reader();
+            let calc = basis.model()?;
+            let work = collect_start_work(drc, design, &rep.records, &rd, &calc, max_length);
+            if !work.is_empty() {
+                *clamp = Some(ClampState::new(
+                    &rd,
+                    &calc,
+                    pass.slew_margin,
+                    faults.no_clamp,
+                )?);
             }
-            let marks = hier.marks(|| tr.timer().dont_touch());
+            let marks = hier.marks(|| drc.timer().dont_touch());
             Ok(Start {
                 counts,
                 work,
@@ -513,6 +575,7 @@ impl<'a> Drv<'a> {
         }
         self.out.end = self.count()?;
         self.out.nets = self.repaired.len() as u64;
+        self.out.forward_evals = self.clamp.as_ref().map_or(0, |c| c.evals);
         self.out.left_module = self.left_module.len() as u64;
         self.out.left_guard = self.left_guard.len() as u64;
         if let Some(pl) = self.placer.as_deref() {
@@ -549,14 +612,23 @@ impl<'a> Drv<'a> {
             Some(o) => o,
             None => &committed,
         };
-        with_ready_at(
+        let meter = sc_timing::Timing::meter(&self.env.job);
+        with_placed_at(
             &mut self.timing,
             self.db,
             at,
             self.env,
             self.pass.rules,
-            |tr| {
-                let rep = tr.drc()?.design_rules(DrcNets::All);
+            |tr| tr.end_partial(&meter),
+        )?;
+        with_drc_ready_at(
+            &mut self.timing,
+            self.db,
+            at,
+            self.env,
+            self.pass.rules,
+            |drc| {
+                let rep = drc.design_rules(DrcNets::All);
                 let count = |c: DrcClass| rep.of(c).count() as u64;
                 Ok(Counts {
                     slew: count(DrcClass::Transition),
@@ -575,13 +647,13 @@ impl<'a> Drv<'a> {
     ) -> Result<(), Diagnostic> {
         // Fanout: the repeaters join the level.
         let planned = self.read(Kind::Fanout, g)?;
-        if let Some(a) = self.commit(&planned, g)? {
+        if let Some(a) = self.commit(lvl, &planned, g)? {
             let outs = self.out_nets(&a.buffers.iter().map(|b| b.0).collect::<Vec<_>>())?;
             g.extend(outs);
         }
         // Resize: the nets on the input pins load more and join the work at their level.
         let planned = self.read(Kind::Resize, g)?;
-        if self.commit(&planned, g)?.is_some() && !self.faults.no_requeue {
+        if self.commit(lvl, &planned, g)?.is_some() && !self.faults.no_requeue {
             for p in &planned {
                 if p.edit.is_some() {
                     for &(net, l) in &p.upstream {
@@ -594,7 +666,7 @@ impl<'a> Drv<'a> {
         }
         // Tree.
         let planned = self.read(Kind::Tree, g)?;
-        self.commit(&planned, g)?;
+        self.commit(lvl, &planned, g)?;
         Ok(())
     }
 
@@ -613,7 +685,7 @@ impl<'a> Drv<'a> {
             Some(o) => o,
             None => &committed,
         };
-        with_ready_at(
+        with_placed_at(
             &mut self.timing,
             self.db,
             at,
@@ -661,55 +733,74 @@ impl<'a> Drv<'a> {
             return Ok(Vec::new());
         };
         let fallback = pass.rules.fanout_fallback;
-        let planned = with_ready_at(&mut self.timing, self.db, at, self.env, pass.rules, |tr| {
-            let basis = Basis::new(*tr, design, libs, at, fallback)?;
-            let rd = basis.reader();
-            let calc = basis.model()?;
-            let cx = Cx {
-                rd: &rd,
-                calc: &calc,
-                design,
-                hier: hier_ref,
-                libs,
-                sizes: &pass.sizes,
-                bufs,
-                tgt,
-                p: params,
-            };
-            // A flat net of several modules is in the work under the net of its driver and under
-            // the nets of its segments the timer finds no driver for. Each key reads the same
-            // flat net, so the first key in net order plans it and the others plan nothing.
-            let mut seen = BTreeSet::new();
-            let first: Vec<bool> = nets
-                .iter()
-                .map(|&id| faults.no_dedupe || tr.flat_net(id).is_none_or(|f| seen.insert(f)))
-                .collect();
-            try_map_costed(
-                nets,
-                |&id| tr.flat_net(id).map_or(1, |f| tr.net_sinks(f) as u64 + 1),
-                |k, &id| {
-                    if !first[k] {
-                        return Ok(Planned::default());
-                    }
-                    let Some(n) = net::open(&cx, id)? else {
-                        return Ok(Planned::default());
-                    };
-                    let f: Facts = net::facts(&cx, &n)?;
-                    match kind {
-                        Kind::Fanout => net::plan_fanout(&cx, &n, &f),
-                        Kind::Resize => net::plan_resize(&cx, &n, &f),
-                        Kind::Tree => net::plan_tree(&cx, &n, &f, hidden.contains(&n.id)),
-                    }
-                },
-            )
-        });
+        let Some(clamp) = self.clamp.as_ref() else {
+            return Ok(std::iter::repeat_with(Planned::default)
+                .take(nets.len())
+                .collect());
+        };
+        let planned = with_drc_ready_until_at(
+            &mut self.timing,
+            self.db,
+            at,
+            self.env,
+            pass.rules,
+            |tm| wave_levels(tm, design, 0, nets, []).1,
+            |drc| {
+                let basis = DrcBasis::new(*drc, design, libs, at, fallback);
+                let rd = basis.reader();
+                let calc = basis.model()?;
+                let cx = Cx {
+                    rd: &rd,
+                    calc: &calc,
+                    clamp,
+                    design,
+                    hier: hier_ref,
+                    libs,
+                    sizes: &pass.sizes,
+                    bufs,
+                    tgt,
+                    p: params,
+                };
+                // A flat net of several modules is in the work under the net of its driver and under
+                // the nets of its segments the timer finds no driver for. Each key reads the same
+                // flat net, so the first key in net order plans it and the others plan nothing.
+                let mut seen = BTreeSet::new();
+                let first: Vec<bool> = nets
+                    .iter()
+                    .map(|&id| faults.no_dedupe || drc.flat_net(id).is_none_or(|f| seen.insert(f)))
+                    .collect();
+                try_map_costed(
+                    nets,
+                    |&id| drc.flat_net(id).map_or(1, |f| drc.net_sinks(f) as u64 + 1),
+                    |k, &id| {
+                        if !first[k] {
+                            return Ok(Planned::default());
+                        }
+                        let Some(n) = net::open(&cx, id)? else {
+                            return Ok(Planned::default());
+                        };
+                        let f: Facts = net::facts(&cx, &n)?;
+                        match kind {
+                            Kind::Fanout => net::plan_fanout(&cx, &n, &f),
+                            Kind::Resize => net::plan_resize(&cx, &n, &f),
+                            Kind::Tree => net::plan_tree(&cx, &n, &f, hidden.contains(&n.id)),
+                        }
+                    },
+                )
+            },
+        );
         self.hier.keep(hier, snap.epoch);
         let mut planned = planned?;
+        self.finish_read(kind, nets, &mut planned);
+        Ok(planned)
+    }
+
+    fn finish_read(&mut self, kind: Kind, nets: &[NetId], planned: &mut [Planned]) {
         if kind == Kind::Resize {
             // A cell with two outputs is resized once: the first net in net order; the other
             // net reads the new cell in the next wave.
             let mut seen = BTreeSet::new();
-            for p in &mut planned {
+            for p in planned.iter_mut() {
                 if let Some(Edit::Resize(r)) = &p.edit
                     && !seen.insert(r.inst)
                 {
@@ -738,13 +829,13 @@ impl<'a> Drv<'a> {
                 self.out.first_left_module = Some(id);
             }
         }
-        Ok(planned)
     }
 
     /// Makes the edits of a sub-wave in one transaction, places the new cells and syncs the
     /// timer. `None` when no net has an edit.
     fn commit(
         &mut self,
+        lvl: u32,
         planned: &[Planned],
         nets: &[NetId],
     ) -> Result<Option<Applied>, Diagnostic> {
@@ -833,21 +924,66 @@ impl<'a> Drv<'a> {
             }
             self.moved.extend(r.cells);
         }
+        self.sync_clamp(lvl, nets, &edit_nets, &applied)?;
+        Ok(Some(applied))
+    }
+
+    fn sync_clamp(
+        &mut self,
+        lvl: u32,
+        nets: &[NetId],
+        edit_nets: &[NetId],
+        applied: &Applied,
+    ) -> Result<(), Diagnostic> {
         let snap = self.db.snapshot();
+        let Some(libs) = snap.design.libs.as_deref() else {
+            return Ok(());
+        };
         let committed = DesignPlacement::of(self.db.id(), &snap);
         let at: &dyn PlacementView = match &self.overlay {
             Some(o) => o,
             None => &committed,
         };
-        with_ready_at(
+        let fallback = self.pass.rules.fanout_fallback;
+        let clamp = &mut self.clamp;
+        let insts = || {
+            applied
+                .buffers
+                .iter()
+                .map(|b| b.0)
+                .chain(applied.resizes.iter().map(|r| r.inst))
+        };
+        with_drc_ready_until_at(
             &mut self.timing,
             self.db,
             at,
             self.env,
             self.pass.rules,
-            |_| Ok(()),
-        )?;
-        Ok(Some(applied))
+            |tm| {
+                let (ml, end) = wave_levels(tm, &snap.design, lvl, nets, insts());
+                end.max(ml.saturating_add(2))
+            },
+            |drc| {
+                let Some(clamp) = clamp.as_mut() else {
+                    return Ok(());
+                };
+                let basis = DrcBasis::new(*drc, &snap.design, libs, at, fallback);
+                let rd = basis.reader();
+                let calc = basis.model()?;
+                let max_lvl = wave_levels(drc.timer(), &snap.design, lvl, nets, insts()).0;
+                clamp.update_after_commit(
+                    &rd,
+                    &calc,
+                    &CommitDelta {
+                        edit_nets,
+                        left_out: &applied.left_out,
+                        buffers: &applied.buffers,
+                        resizes: &applied.resizes,
+                    },
+                    max_lvl,
+                )
+            },
+        )
     }
 
     /// Puts the new buffers of a wave on the trial overlay, when the pass has one.
