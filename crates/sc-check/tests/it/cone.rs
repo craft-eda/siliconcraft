@@ -6,7 +6,7 @@
 )]
 
 use sc_bit::{BModuleId, BitIr, Lit};
-use sc_check::{ConeSim, comb_cut, keyed, simulate};
+use sc_check::{ConeSim, LocalIndex, comb_cut, keyed, simulate};
 
 /// 40 inputs and a chain of gates over them; returns the module, the inputs and every node.
 fn chain(gates: usize) -> (BitIr, BModuleId, Vec<Lit>, Vec<Lit>) {
@@ -37,6 +37,9 @@ fn the_values_of_a_cone_are_those_of_the_whole_module_under_rows_keyed_by_node()
     let want = simulate(&ir, m, &cut, &whole).unwrap();
     let lits = [all[100], all[250].not(), all[40]];
     let cone = ConeSim::new(&ir, m, &lits).unwrap();
+    let want_ix =
+        LocalIndex::of_nodes(LocalIndex::cone_nodes(&ir, m, lits.iter().copied()).unwrap());
+    assert_eq!(cone.index(), &want_ix);
     let pats = keyed(5, cone.leaves().iter().map(|n| u64::from(n.raw())), 3);
     let got = cone.run(&pats).unwrap();
     for l in lits {

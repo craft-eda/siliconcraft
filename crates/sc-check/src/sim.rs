@@ -510,6 +510,11 @@ impl<'ir> SimGraph<'ir> {
         })
     }
 
+    /// The local index of the cone nodes.
+    pub(crate) fn index(&self) -> &LocalIndex {
+        &self.index
+    }
+
     /// The values of every node under `pats`.
     ///
     /// # Errors
@@ -597,6 +602,12 @@ impl<'ir> ConeSim<'ir> {
     #[must_use]
     pub fn leaves(&self) -> &[NodeId] {
         &self.leaves
+    }
+
+    /// The local index of the nodes in this cone (node 0 plus the cone's nodes, ascending).
+    #[must_use]
+    pub fn index(&self) -> &LocalIndex {
+        self.graph.index()
     }
 
     /// The values of the cone under `pats`, one row per leaf.
