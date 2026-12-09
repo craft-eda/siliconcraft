@@ -160,9 +160,13 @@ pub(super) fn inline_in(
     let top = single_top(&top_ids)?;
     let kept = applied_in(bit, word, Some(tops_rec));
     let phase = env.live.phase("inline_plan");
-    // The notes come first: a plan that is refused for a loop through such a cell has them too.
+    // The notes and un-arced loop warnings come first: a plan that is refused for a definite loop
+    // has them too, and the warnings do not depend on `run.self_check`.
     for note in arc_notes(bit, top, libs) {
         env.emit(note);
+    }
+    for warn in sc_bit::no_arc_loop_warnings(bit, libs) {
+        env.emit(warn);
     }
     // The regions as they are in the transaction: the arithmetic regions of the lowering and
     // what the merge dissolved are in. A copy of the table, because `add_regions` needs the

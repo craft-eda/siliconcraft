@@ -577,3 +577,343 @@ fn a_failed_later_stage_of_synthesize_restores_the_design() {
     );
     assert_eq!(e.code().as_str(), "SYN1116", "{e:?}");
 }
+
+fn master_pin(
+    name: &str,
+    dir: sc_db::library::PinDirection,
+    function: Option<sc_db::library::Function>,
+) -> sc_db::library::MasterPin {
+    sc_db::library::MasterPin {
+        name: name.into(),
+        direction: dir,
+        use_: sc_db::library::PinUse::Signal,
+        cap_ff: 1.0,
+        rise_cap_ff: None,
+        fall_cap_ff: None,
+        max_transition_ps: None,
+        max_cap_ff: None,
+        max_fanout: None,
+        fanout_load: None,
+        function,
+        three_state: None,
+        thresholds: sc_db::library::PinThresholds::default(),
+        shapes: Vec::new(),
+        pad: None,
+        antenna: sc_db::library::PinAntenna::default(),
+        internal: Vec::new(),
+        supply: None,
+        related: sc_db::library::RelatedPins::default(),
+        power_down: None,
+        low_power: sc_db::library::PinLowPower::default(),
+        pulse: sc_db::library::PinPulse::default(),
+    }
+}
+
+fn tt_fn(vars: &[u16], bits: u64) -> sc_db::library::Function {
+    sc_db::library::Function::TruthTable {
+        vars: vars
+            .iter()
+            .map(|&v| sc_db::library::FnVar::Pin(v))
+            .collect(),
+        bits,
+    }
+}
+
+fn timing_arc(from: u16, to: u16, kind: sc_db::library::ArcKind) -> sc_db::library::TimingArc {
+    sc_db::library::TimingArc {
+        from,
+        to,
+        kind,
+        sense: sc_db::library::Sense::Positive,
+        when: None,
+        tables: Arc::default(),
+        fit: None,
+        sdf: None,
+    }
+}
+
+/// `sky130` plus `PADBUS` (input bus, constant `1`/`0` ties, `inout PAD`) and `NOARCS` (a
+/// black box with Liberty data but no `function` and no timing arcs).
+fn sky130_with_pad_and_no_arcs() -> LibSet {
+    use sc_db::library::{
+        ArcKind, DelayKind, Footprint, Library, Master, MasterBus, MasterClass, PinDirection,
+        Symmetry,
+    };
+
+    let base = sky130();
+    let first = &*base.libs[0].library;
+    // `Library::validate` requires pins of each master to stay sorted by name.
+    let mut pad_pin = master_pin("PAD", PinDirection::Inout, Some(tt_fn(&[6], 0b10)));
+    pad_pin.three_state = Some(tt_fn(&[5], 0b10));
+    let pins_pad = vec![
+        master_pin("DM[0]", PinDirection::Input, None),    // 0
+        master_pin("DM[1]", PinDirection::Input, None),    // 1
+        master_pin("ENABLE_H", PinDirection::Input, None), // 2
+        master_pin("IN", PinDirection::Output, Some(tt_fn(&[7, 4], 0b0010))), // 3
+        master_pin("INP_DIS", PinDirection::Input, None),  // 4
+        master_pin("OE_N", PinDirection::Input, None),     // 5
+        master_pin("OUT", PinDirection::Input, None),      // 6
+        pad_pin,                                           // 7
+        master_pin("TIE_HI", PinDirection::Output, Some(tt_fn(&[], 1))), // 8
+    ];
+    let mut pad_master = Master {
+        name: "PADBUS".into(),
+        class: MasterClass::Block,
+        size: sc_core::geom::Point { x: 1, y: 1 },
+        site: None,
+        symmetry: Symmetry::default(),
+        area_um2: Some(10.0),
+        dont_use: true,
+        special: Vec::new(),
+        has_liberty: true,
+        liberty_footprint: None,
+        vt_class: None,
+        estimated: false,
+        buses: vec![MasterBus {
+            name: "DM".into(),
+            pins: vec![1, 0],
+        }],
+        pins: pins_pad,
+        obstructions: Vec::new(),
+        seq: None,
+        arcs: vec![
+            timing_arc(4, 3, ArcKind::Combinational),
+            timing_arc(7, 3, ArcKind::Combinational),
+            timing_arc(6, 7, ArcKind::Combinational),
+            timing_arc(5, 7, ArcKind::ThreeStateEnable),
+        ],
+        family: None,
+        footprint: sc_core::id::FootprintId::new(1),
+        io: None,
+        frame: sc_db::library::MasterFrame::default(),
+        leakage_nw: None,
+        leakage_states: Vec::new(),
+        low_power: sc_db::library::MasterLowPower::default(),
+    };
+    let no_arcs_master = Master {
+        name: "NOARCS".into(),
+        pins: vec![
+            master_pin("A", PinDirection::Input, None),
+            master_pin("Y", PinDirection::Output, None),
+        ],
+        buses: Vec::new(),
+        arcs: Vec::new(),
+        footprint: sc_core::id::FootprintId::new(0),
+        ..pad_master.clone()
+    };
+    pad_master.footprint = sc_core::id::FootprintId::new(1);
+    let extra = Library {
+        route: sc_db::library::RouteRules::default(),
+        name: "extra".into(),
+        dbu_per_micron: first.dbu_per_micron,
+        manufacturing_grid: first.manufacturing_grid,
+        delay: DelayKind::Liberty,
+        ref_slew: None,
+        thresholds: sc_db::library::Thresholds::default(),
+        design_rules: sc_db::library::DesignRules::default(),
+        wire_loads: sc_db::library::WireLoads::default(),
+        nom_voltage_v: None,
+        operating_conditions: Vec::new(),
+        default_operating_conditions: None,
+        source_units: None,
+        inputs: Vec::new(),
+        layers: first.layers.clone(),
+        sites: first.sites.clone(),
+        masters: vec![no_arcs_master, pad_master],
+        families: Vec::new(),
+        footprints: vec![
+            Footprint {
+                members: vec![sc_core::id::LibCellId::new(0)],
+            },
+            Footprint {
+                members: vec![sc_core::id::LibCellId::new(1)],
+            },
+        ],
+    };
+    let extra_loaded = LoadedLib {
+        path: "extra".to_owned(),
+        digest: [1; 32],
+        library: Arc::new(extra),
+    };
+    LibSet::from_libraries("tt", vec![base.libs[0].clone(), extra_loaded]).unwrap()
+}
+
+fn frontend_word(
+    libs: &LibSet,
+    black_boxes: &[sc_frontend::lower::BlackBox],
+    build_fn: impl FnOnce(&mut sc_frontend::exchange::build::ExBuilder) -> u32,
+) -> WordIr {
+    let mut b = sc_frontend::exchange::build::ExBuilder::new();
+    let top = build_fn(&mut b);
+    let ex = b.finish(&[top]);
+    let opts = sc_frontend::lower::LowerOptions {
+        array_warn_bits: 4096,
+        unroll_limit: 65536,
+    };
+    let l = sc_frontend::lower::lower_black_boxes(&ex, &opts, Some(libs), black_boxes, &|| Ok(()))
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    l.ir
+}
+
+#[test]
+fn a_pad_cell_with_input_bus_constant_ties_and_bidir_pad_lowers_cleanly() {
+    use sc_frontend::exchange::model::{BinOp, VarKind};
+
+    let libs = sky130_with_pad_and_no_arcs();
+    let bbs = [sc_frontend::lower::BlackBox {
+        module: "PADBUS".to_owned(),
+        parameters: Vec::new(),
+        ignore: Vec::new(),
+        cell: "PADBUS".to_owned(),
+    }];
+    let word = frontend_word(&libs, &bbs, |b| {
+        let t1 = b.bits(1, false, false);
+        let t2 = b.bits(2, false, false);
+        let mut pad = b.module("PADBUS");
+        pad.input("DM", t2);
+        pad.input("ENABLE_H", t1);
+        pad.input("INP_DIS", t1);
+        pad.input("OE_N", t1);
+        pad.input("OUT", t1);
+        pad.output("IN", t1);
+        pad.output("TIE_HI", t1);
+        pad.inout("PAD", t1);
+        let pad_mod = pad.done();
+
+        let mut m = b.module("top");
+        let dm = m.input("dm", t2);
+        let dis = m.input("dis", t1);
+        let io = m.inout("io", t1);
+        let rx = m.output("rx", t1);
+
+        let tie = m.var("tie", VarKind::Wire, t1);
+        let pin_in = m.var("pin_in", VarKind::Wire, t1);
+        let data_fb = m.var("data_fb", VarKind::Wire, t1);
+        let enable_fb = m.var("enable_fb", VarKind::Wire, t1);
+
+        let (rt, rd) = (m.refv(tie), m.refv(dis));
+        let en_expr = m.binary(BinOp::And, rt, rd);
+        let w_data = m.refv(data_fb);
+        let r_in = m.refv(pin_in);
+        let dis_expr = m.refv(dis);
+        let o_expr = m.binary(BinOp::And, r_in, dis_expr);
+        m.assign(w_data, o_expr);
+        let w_en = m.refv(enable_fb);
+        let r_in2 = m.refv(pin_in);
+        m.assign(w_en, r_in2);
+
+        let dm_pin = m.refv(dm);
+        let dis_pin = m.refv(dis);
+        let en_pin = m.refv(enable_fb);
+        let data_pin = m.refv(data_fb);
+        let pad_pin = m.refv(io);
+        let in_pin = m.refv(pin_in);
+        let tie_pin = m.refv(tie);
+        m.inst(
+            "u_pad",
+            pad_mod,
+            &[
+                Some(dm_pin),
+                Some(en_expr),
+                Some(dis_pin),
+                Some(en_pin),
+                Some(data_pin),
+                Some(in_pin),
+                Some(tie_pin),
+                Some(pad_pin),
+            ],
+        );
+        let lrx = m.refv(rx);
+        let rpin_in2 = m.refv(pin_in);
+        m.assign(lrx, rpin_in2);
+        m.done()
+    });
+
+    let reg = registry();
+    let mut c = ctx(&reg, false, None);
+    let mut t = c.db.begin();
+    t.set_libs(libs).unwrap();
+    t.set_extension(Arc::new(tops_of(&word))).unwrap();
+    t.set_extension(Arc::new(word)).unwrap();
+    let _ = t.commit("setup");
+
+    let out = call(&reg, &mut c, json!({})).unwrap();
+    assert_eq!(out["modules"], 1);
+    let diags = emitted(&mut c);
+    assert!(
+        diags
+            .iter()
+            .all(|d| d.severity() != sc_api::diag::Severity::Error),
+        "{diags:?}"
+    );
+    assert!(
+        diags
+            .iter()
+            .all(|d| !matches!(d.code().as_str(), "BIT0103" | "BIT0128" | "SYN1012")),
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn a_cycle_through_an_un_arced_black_box_emits_bit0128_even_with_self_check_off() {
+    use sc_frontend::exchange::model::{BinOp, VarKind};
+
+    let libs = sky130_with_pad_and_no_arcs();
+    let word = frontend_word(&libs, &[], |b| {
+        let mut m = b.module("top");
+        let t1 = m.bits(1, false, false);
+        let x = m.input("x", t1);
+        let out = m.output("out", t1);
+        let yw = m.var("yw", VarKind::Wire, t1);
+        let aw = m.var("aw", VarKind::Wire, t1);
+
+        let rx = m.refv(x);
+        let ry = m.refv(yw);
+        let gate = m.binary(BinOp::And, rx, ry);
+        let la = m.refv(aw);
+        m.assign(la, gate);
+
+        let ra = m.refv(aw);
+        let ry2 = m.refv(yw);
+        m.inst_library("u_na", "NOARCS", &[("A", Some(ra)), ("Y", Some(ry2))]);
+
+        let lo = m.refv(out);
+        let ry3 = m.refv(yw);
+        m.assign(lo, ry3);
+        m.done()
+    });
+
+    let reg = registry();
+    let mut c = ctx(&reg, false, None);
+    c.env
+        .knobs
+        .insert("run.self_check".to_owned(), KnobValue::Bool(false));
+    let mut t = c.db.begin();
+    t.set_libs(libs).unwrap();
+    t.set_extension(Arc::new(tops_of(&word))).unwrap();
+    t.set_extension(Arc::new(word)).unwrap();
+    let _ = t.commit("setup");
+
+    call(&reg, &mut c, json!({})).unwrap();
+    let diags = emitted(&mut c);
+    let syn1012: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code().as_str() == "SYN1012")
+        .collect();
+    let bit0128: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code().as_str() == "BIT0128")
+        .collect();
+    assert_eq!(syn1012.len(), 1, "{diags:?}");
+    assert!(
+        syn1012[0].message.contains("`NOARCS`"),
+        "{}",
+        syn1012[0].message
+    );
+    assert_eq!(bit0128.len(), 1, "{diags:?}");
+    assert!(
+        bit0128[0].message.contains("u_na output 0"),
+        "{}",
+        bit0128[0].message
+    );
+}

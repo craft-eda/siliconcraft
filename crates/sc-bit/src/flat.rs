@@ -950,12 +950,14 @@ impl<'a> FlatPlan<'a> {
     }
 
     /// [`FlatPlan::new`] with the library set of the fixed cells. An output of a fixed cell
-    /// reads the inputs that [`crate::verify::verify_with`] gives it (the pins of its function
-    /// and the `from` pins of its combinational arcs); a cell with no arc from an input to an
-    /// output, such as a memory with a registered read, breaks every path through it. For a cell
-    /// that the set does not have, or a master without Liberty data, and without a set, an
-    /// output reads every input ([`FlatPlan::cells_without_arcs`] lists them). The checks of the
-    /// modules and of the flat body use this one rule.
+    /// reads the inputs that [`crate::verify::verify_with`] gives it in definite checks (the pins
+    /// of its function and the `from` pins of its combinational arcs, with bidirectional pins cut
+    /// at the cell boundary); an output with no arc from an input to an output, such as a memory
+    /// with a registered read or an uncharacterized cell without arcs (`ReadsAll::NoArcs`), breaks
+    /// paths through it in the copy (`BIT0128` warns on `NoArcs` cycles in the verifier). For a
+    /// cell that the set does not have, a master without Liberty data, any other uncharacterized
+    /// output, or without a set, an output reads every input ([`FlatPlan::cells_without_arcs`]
+    /// lists them). The checks of the modules and of the flat body use this one rule.
     ///
     /// An instance of a module in `stop` stays an instance in the copy: its inputs are the
     /// literals that its parent binds, its outputs are `InstOut` nodes of the copy and its name

@@ -8,8 +8,9 @@ use std::sync::Arc;
 use sc_core::geom::Point;
 use sc_core::id::{FootprintId, LibCellId};
 use sc_db::library::{
-    ArcKind, DelayKind, FnVar, Footprint, Function, Library, Master, MasterClass, MasterPin,
-    PinDirection, PinThresholds, PinUse, Sense, SeqKind, Sequential, Symmetry, TimingArc,
+    ArcKind, DelayKind, FnVar, Footprint, Function, Library, Master, MasterBus, MasterClass,
+    MasterPin, PinDirection, PinThresholds, PinUse, Sense, SeqKind, Sequential, Symmetry,
+    TimingArc,
 };
 use sc_db::{LibSet, LoadedLib};
 
@@ -110,18 +111,34 @@ fn master(name: &str, has_liberty: bool, q: Option<Function>, arcs: Vec<TimingAr
 
 /// The cells of the test library, by name:
 /// - `COMB`: `Q` has the function of `A`.
+/// - `MEMBUS`: bus `q[1:0]` with clock-edge arcs only and constant pin `TIE` (`1`).
 /// - `RAM`: `Q` has a clocked arc only.
 /// - `LATCH`: pins `D`, `Q` (the state of a latch).
 /// - `STUB`: no Liberty data.
 /// - `NOARCS`: Liberty data, no function and no arc.
 /// - `MULTI`: pins `A`, `B`, `CLK`, `Q0`, `Q1`; `Q0` has a clocked arc, `Q1` a combinational one.
+/// - `PADBUS`: sky130 pad shape with `bus(DM)`, `TIE_HI_ESD` (`1`), `TIE_LO_ESD` (`0`), `IN`
+///   (`PAD & !INP_DIS`), and `PAD` (`inout`, `OUT` enabled by `OE_N`).
 /// - `PADLIKE`: pins `A`, `B`, `IN` (function of `PAD`), `PAD` (bidirectional, function of `A`).
 /// - `PADREAL`: pins `IN` (function of `PAD` and `INP_DIS`), `INP_DIS`, `OUT`, `PAD` (bidirectional,
 ///   no function).
 /// - `OUTARC`: pins `A`, `B`, `CON` (function `!A`), `SN` (function of `B`, and an arc from
 ///   `CON`, an output pin).
-const NAMES: [&str; 9] = [
-    "COMB", "LATCH", "MULTI", "NOARCS", "OUTARC", "PADLIKE", "PADREAL", "RAM", "STUB",
+/// - `PINANDNOARCS`: pins `A`, `B`, `Y` (`function: A & Z`), `Z` (output with no function or
+///   arcs -> `NoArcs`): tests that a definite input (`A`) is not erased by a `NoArcs` `via` edge.
+const NAMES: [&str; 12] = [
+    "COMB",
+    "LATCH",
+    "MEMBUS",
+    "MULTI",
+    "NOARCS",
+    "OUTARC",
+    "PADBUS",
+    "PADLIKE",
+    "PADREAL",
+    "PINANDNOARCS",
+    "RAM",
+    "STUB",
 ];
 
 /// A latch: `Q` is its state, read as transparent.
@@ -153,6 +170,66 @@ fn latch_master() -> Master {
         clear_preset_var2: None,
         clock_gate: None,
         scan: None,
+    });
+    m
+}
+
+/// A cell with a clocked output bus `q[1:0]` and a constant output `TIE` (`1`).
+fn mem_bus() -> Master {
+    let mut m = master_of(
+        "MEMBUS",
+        true,
+        vec![
+            pin("CLK", PinDirection::Input, None),
+            pin("D", PinDirection::Input, None),
+            pin("TIE", PinDirection::Output, Some(func(&[], 1))),
+            pin("q[0]", PinDirection::Output, None),
+            pin("q[1]", PinDirection::Output, None),
+        ],
+        vec![
+            arc(0, 3, ArcKind::RisingEdge),
+            arc(0, 4, ArcKind::RisingEdge),
+        ],
+    );
+    m.buses.push(MasterBus {
+        name: "q".into(),
+        pins: vec![4, 3],
+    });
+    m
+}
+
+/// Sky130 digital pad shape: input `bus(DM)`, constant `TIE_HI_ESD`/`TIE_LO_ESD` with no arcs,
+/// `PAD` (`inout`) driven by `OUT` and `OE_N`, and `IN` (`PAD & !INP_DIS`) with arcs from `PAD`
+/// and `INP_DIS`.
+fn pad_bus() -> Master {
+    let mut pad = pin("PAD", PinDirection::Inout, Some(func(&[7], 0b10)));
+    pad.three_state = Some(func(&[6], 0b10));
+    let mut m = master_of(
+        "PADBUS",
+        true,
+        vec![
+            pin("DM[0]", PinDirection::Input, None),    // 0
+            pin("DM[1]", PinDirection::Input, None),    // 1
+            pin("DM[2]", PinDirection::Input, None),    // 2
+            pin("ENABLE_H", PinDirection::Input, None), // 3
+            pin("IN", PinDirection::Output, Some(func(&[8, 5], 0b0010))), // 4
+            pin("INP_DIS", PinDirection::Input, None),  // 5
+            pin("OE_N", PinDirection::Input, None),     // 6
+            pin("OUT", PinDirection::Input, None),      // 7
+            pad,                                        // 8
+            pin("TIE_HI_ESD", PinDirection::Output, Some(func(&[], 1))), // 9
+            pin("TIE_LO_ESD", PinDirection::Output, Some(func(&[], 0))), // 10
+        ],
+        vec![
+            arc(5, 4, ArcKind::Combinational),
+            arc(8, 4, ArcKind::Combinational),
+            arc(7, 8, ArcKind::Combinational),
+            arc(6, 8, ArcKind::ThreeStateEnable),
+        ],
+    );
+    m.buses.push(MasterBus {
+        name: "DM".into(),
+        pins: vec![2, 1, 0],
     });
     m
 }
@@ -196,6 +273,7 @@ fn libs() -> LibSet {
             vec![arc(0, 2, ArcKind::Combinational)],
         ),
         latch_master(),
+        mem_bus(),
         master_of(
             "MULTI",
             true,
@@ -223,8 +301,20 @@ fn libs() -> LibSet {
             ],
             vec![arc(2, 3, ArcKind::Combinational)],
         ),
+        pad_bus(),
         pad_like(),
         pad_real(),
+        master_of(
+            "PINANDNOARCS",
+            true,
+            vec![
+                pin("A", PinDirection::Input, None),
+                pin("B", PinDirection::Input, None),
+                pin("Y", PinDirection::Output, Some(func(&[0, 3], 0b1000))),
+                pin("Z", PinDirection::Output, None),
+            ],
+            Vec::new(),
+        ),
         master("RAM", true, None, vec![arc(1, 2, ArcKind::RisingEdge)]),
         master("STUB", false, None, Vec::new()),
     ];
@@ -368,12 +458,85 @@ fn a_cell_without_library_data_keeps_every_output_reading_every_input() {
 }
 
 #[test]
-fn a_liberty_cell_with_no_arc_at_all_reads_every_input() {
+fn a_liberty_cell_with_no_arcs_cuts_the_copy_and_warns_instead_of_erroring() {
     let set = libs();
     let cell = id(&set, "NOARCS");
-    let (ir, top) = across_ports(cell);
-    let m = refused(plan(&ir, top, Some(&set)));
-    assert!(m.contains("u1/ram"), "{m}");
+    for (ir, top, who) in [
+        {
+            let (ir, top) = across_ports(cell);
+            (ir, top, "instance u1 output 0")
+        },
+        {
+            let (ir, top) = in_module(cell, &[0, 1], &[2], 0, 0);
+            (ir, top, "ram output 0 (fixed cell)")
+        },
+    ] {
+        // The flat copy does not stall: the un-arced black box is cut in ordering and inlining.
+        let flat = plan(&ir, top, Some(&set)).unwrap();
+        assert_eq!(flat.modules().len(), 1);
+        // The verifier emits a warning (BIT0128), never BIT0103 error.
+        let rep = crate::verify::verify_with(&ir, &sc_db::DpRegionTable::default(), Some(&set));
+        assert!(
+            rep.diags
+                .iter()
+                .all(|d| d.severity() != sc_api::diag::Severity::Error),
+            "{:?}",
+            rep.diags
+        );
+        let warns: Vec<_> = rep
+            .diags
+            .iter()
+            .filter(|d| d.code().as_str() == "BIT0128")
+            .collect();
+        assert_eq!(warns.len(), 1, "{:?}", rep.diags);
+        assert!(warns[0].message.contains(who), "{}", warns[0].message);
+    }
+}
+
+#[test]
+fn a_module_with_both_a_comb_loop_and_noarcs_loop_separates_error_and_warning() {
+    let set = libs();
+    let mut ir = BitIr::new();
+    let top = ir.add_module("top");
+    let a = ir.add_input(top, "a", 0).unwrap();
+    let b = ir.add_input(top, "b", 0).unwrap();
+    let (c_comb, q_comb) = ir
+        .fixed_cell(top, id(&set, "COMB"), "comb", &[(0, a), (1, b)], &[2], None)
+        .unwrap();
+    let g_comb = ir.and(top, a, q_comb[0], None).unwrap();
+    let s_comb = ir.cells.pins.get(c_comb.raw())[0];
+    ir.cells.pin_lit.set(s_comb, g_comb.raw());
+    let (c_na, q_na) = ir
+        .fixed_cell(top, id(&set, "NOARCS"), "na", &[(0, a), (1, b)], &[2], None)
+        .unwrap();
+    let g_na = ir.and(top, b, q_na[0], None).unwrap();
+    let s_na = ir.cells.pins.get(c_na.raw())[0];
+    ir.cells.pin_lit.set(s_na, g_na.raw());
+    ir.add_output(top, "y0", 0, q_comb[0]).unwrap();
+    ir.add_output(top, "y1", 0, q_na[0]).unwrap();
+    let rep = crate::verify::verify_with(&ir, &sc_db::DpRegionTable::default(), Some(&set));
+    let errs: Vec<_> = rep
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "BIT0103")
+        .collect();
+    let warns: Vec<_> = rep
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "BIT0128")
+        .collect();
+    assert_ne!(errs.len(), 0, "{:?}", rep.diags);
+    assert!(
+        errs.iter()
+            .all(|d| d.message.contains("comb") && !d.message.contains("na")),
+        "{errs:?}"
+    );
+    assert_eq!(warns.len(), 1, "{:?}", rep.diags);
+    assert!(
+        warns[0].message.contains("na output 0"),
+        "{}",
+        warns[0].message
+    );
 }
 
 #[test]
@@ -428,15 +591,75 @@ fn an_arc_from_an_output_pin_reads_what_that_output_reads() {
 }
 
 #[test]
-fn a_bidirectional_pin_reads_through_its_function_like_an_output() {
+fn a_bidirectional_pin_does_not_close_a_loop_back_into_its_cell() {
     let set = libs();
     let cell = id(&set, "PADLIKE");
-    // `IN` is `PAD` and the cell drives `PAD` from `A`: A -> PAD -> IN is a path, B is none.
+    // `IN` is `PAD` and `PAD` is driven by `A` (inout): OpenSTA `sta_bidirect_inst_paths_enabled = false`
+    // cuts the instance self-path A -> PAD -> IN, so neither A nor B makes a loop.
     let (ir, top) = in_module(cell, &[0, 1], &[2], 0, 0);
-    let m = refused(plan(&ir, top, Some(&set)));
-    assert!(m.contains("output 0 of the fixed cell ram"), "{m}");
+    plan(&ir, top, Some(&set)).unwrap();
+    assert!(crate::verify::verify_with(&ir, &sc_db::DpRegionTable::default(), Some(&set)).is_ok());
     let (ir, top) = in_module(cell, &[0, 1], &[2], 1, 0);
     plan(&ir, top, Some(&set)).unwrap();
+}
+
+#[test]
+fn a_pad_cell_with_input_bus_constant_ties_and_bidir_pad_has_no_false_loop() {
+    let set = libs();
+    let pad_cell = id(&set, "PADBUS");
+    // Ties TIE_HI_ESD (out 1) -> ENABLE_H (in 3) and IN (out 0) -> OUT/OE_N: neither loops.
+    let mut ir = BitIr::new();
+    let top = ir.add_module("top");
+    let in_a = ir.add_input(top, "a", 0).unwrap();
+    let in_b = ir.add_input(top, "b", 0).unwrap();
+    let (fixed, outs) = ir
+        .fixed_cell(
+            top,
+            pad_cell,
+            "u_pad",
+            &[
+                (0, in_a),
+                (1, in_a),
+                (2, in_a),
+                (3, in_a),
+                (5, in_b),
+                (6, in_a),
+                (7, in_a),
+            ],
+            &[4, 9, 10],
+            None,
+        )
+        .unwrap();
+    let g_tie = ir.and(top, in_a, outs[1], None).unwrap();
+    let g_out = ir.and(top, in_a, outs[0], None).unwrap();
+    let g_oe = ir.and(top, in_b, outs[0], None).unwrap();
+    let start = ir.cells.pins.get(fixed.raw())[0];
+    ir.cells.pin_lit.set(start + 3, g_tie.raw());
+    ir.cells.pin_lit.set(start + 5, g_oe.raw());
+    ir.cells.pin_lit.set(start + 6, g_out.raw());
+    for (k, lit) in outs.iter().enumerate() {
+        ir.add_output(top, &format!("y{k}"), 0, *lit).unwrap();
+    }
+    assert!(crate::verify::verify_with(&ir, &sc_db::DpRegionTable::default(), Some(&set)).is_ok());
+    let flat_plan = FlatPlan::new_with(&ir, top, &Serial, Some(&set), &[]).unwrap();
+    assert_eq!(flat_plan.cells_without_arcs(), []);
+    flat_plan.build(&Serial, None).unwrap();
+    // Feeding IN back into INP_DIS (pin 5, an input of IN) IS still a loop.
+    let (ir, top) = in_module(pad_cell, &[0, 1, 2, 3, 5, 6, 7], &[4, 9, 10], 5, 0);
+    let msg = refused(plan(&ir, top, Some(&set)));
+    assert!(msg.contains("output 0 of the fixed cell ram"), "{msg}");
+}
+
+#[test]
+fn a_cell_with_a_clocked_output_bus_and_constant_pin_has_no_loop() {
+    let set = libs();
+    let cell = id(&set, "MEMBUS");
+    let (ir, top) = in_module(cell, &[0, 1], &[2, 3, 4], 1, 0);
+    plan(&ir, top, Some(&set)).unwrap();
+    let (ir, top) = in_module(cell, &[0, 1], &[2, 3, 4], 1, 1);
+    plan(&ir, top, Some(&set)).unwrap();
+    let (ir, top) = plain(cell, &[0, 1], &[2, 3, 4]);
+    assert_eq!(cells_without_arcs(&ir, top, Some(&set)), []);
 }
 
 #[test]
@@ -517,8 +740,9 @@ type Case<'a> = (&'a str, &'a [u16], &'a [u16], Option<ReadsAll>);
 #[test]
 fn the_cells_that_fall_back_to_every_input_are_listed_with_their_count_and_reasons() {
     let set = libs();
-    let cases: [Case; 9] = [
+    let cases: [Case; 11] = [
         ("COMB", &[0, 1], &[2], None),
+        ("MEMBUS", &[0, 1], &[2, 3, 4], None),
         ("RAM", &[0, 1], &[2], None),
         ("OUTARC", &[0, 1], &[2, 3], None),
         ("LATCH", &[0], &[1], Some(ReadsAll::Transparent)),
@@ -526,6 +750,7 @@ fn the_cells_that_fall_back_to_every_input_are_listed_with_their_count_and_reaso
         ("NOARCS", &[0, 1], &[2], Some(ReadsAll::NoArcs)),
         // One output of the cell is enough, and `Q1` has a combinational arc and no function.
         ("MULTI", &[0, 1, 2], &[3, 4], Some(ReadsAll::NotClockOnly)),
+        ("PADBUS", &[0, 1, 2, 3, 5, 6, 7], &[4, 9, 10], None),
         ("PADLIKE", &[0, 1], &[2], None),
         ("PADREAL", &[1, 2], &[0], None),
     ];
@@ -570,4 +795,114 @@ fn the_reason_of_a_latch_is_not_that_it_has_no_function() {
     let l = cells_without_arcs(&ir, top, Some(&set));
     let text: Vec<&str> = l[0].2.iter().map(|w| w.reason()).collect();
     assert_eq!(text, ["the output has no function and no timing arcs"]);
+}
+
+#[test]
+fn no_arc_loop_warnings_lists_only_cycles_through_un_arced_outputs() {
+    let set = libs();
+    let (na_across, _) = across_ports(id(&set, "NOARCS"));
+    let w_across = crate::no_arc_loop_warnings(&na_across, Some(&set));
+    assert_eq!(w_across.len(), 1, "{w_across:?}");
+    assert_eq!(w_across[0].code(), crate::BIT0128);
+    assert!(
+        w_across[0].message.contains("instance u1 output 0"),
+        "{}",
+        w_across[0].message
+    );
+
+    let (na_local, _) = in_module(id(&set, "NOARCS"), &[0, 1], &[2], 0, 0);
+    let w_local = crate::no_arc_loop_warnings(&na_local, Some(&set));
+    assert_eq!(w_local.len(), 1, "{w_local:?}");
+    assert_eq!(w_local[0].code(), crate::BIT0128);
+    assert!(
+        w_local[0].message.contains("ram output 0 (fixed cell)"),
+        "{}",
+        w_local[0].message
+    );
+
+    // Without a library set `NoData` cells are definite errors, not `BIT0128` warnings.
+    assert_eq!(crate::no_arc_loop_warnings(&na_local, None), []);
+
+    // Cells with known combinational or clocked dependencies never emit `BIT0128`.
+    let (comb, _) = in_module(id(&set, "COMB"), &[0, 1], &[2], 0, 0);
+    assert_eq!(crate::no_arc_loop_warnings(&comb, Some(&set)), []);
+    let (ram, _) = across_ports(id(&set, "RAM"));
+    assert_eq!(crate::no_arc_loop_warnings(&ram, Some(&set)), []);
+    let (na_plain, _) = plain(id(&set, "NOARCS"), &[0, 1], &[2]);
+    assert_eq!(crate::no_arc_loop_warnings(&na_plain, Some(&set)), []);
+}
+
+#[test]
+fn an_output_combining_a_definite_input_and_a_no_arcs_pin_still_errors_on_its_input() {
+    let set = libs();
+    let cell = id(&set, "PINANDNOARCS");
+    // `Y = A & Z`, where `Z` is `NoArcs`. Feedback `Y -> A` is a definite loop (`BIT0103` /
+    // `FlatRefusal::Loop`); feedback `Y -> B` is cut in definite checks and warns as `BIT0128`.
+    let (ir_a, top_a) = in_module(cell, &[0, 1], &[2, 3], 0, 0);
+    let msg = refused(plan(&ir_a, top_a, Some(&set)));
+    assert!(msg.contains("output 0 of the fixed cell ram"), "{msg}");
+    let rep_a = crate::verify::verify_with(&ir_a, &sc_db::DpRegionTable::default(), Some(&set));
+    assert!(
+        rep_a.diags.iter().any(|d| d.code().as_str() == "BIT0103"),
+        "{:?}",
+        rep_a.diags
+    );
+
+    let (ir_b, top_b) = in_module(cell, &[0, 1], &[2, 3], 1, 0);
+    assert_eq!(plan(&ir_b, top_b, Some(&set)).unwrap().modules().len(), 1);
+    let rep_b = crate::verify::verify_with(&ir_b, &sc_db::DpRegionTable::default(), Some(&set));
+    assert!(
+        rep_b
+            .diags
+            .iter()
+            .all(|d| d.severity() != sc_api::diag::Severity::Error),
+        "{:?}",
+        rep_b.diags
+    );
+    let warns: Vec<_> = rep_b
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "BIT0128")
+        .collect();
+    assert_eq!(warns.len(), 1, "{:?}", rep_b.diags);
+    assert_eq!(
+        cells_without_arcs(&ir_b, top_b, Some(&set)),
+        vec![(cell, 1, vec![ReadsAll::NoArcs])]
+    );
+}
+
+#[test]
+fn a_no_arcs_cycle_sharing_a_node_with_a_definite_cycle_still_warns() {
+    let set = libs();
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let x = ir.add_input(m, "x", 0).unwrap();
+    let y = ir.add_input(m, "y", 0).unwrap();
+    let (c_comb, q_comb) = ir
+        .fixed_cell(m, id(&set, "COMB"), "comb", &[(0, x), (1, y)], &[2], None)
+        .unwrap();
+    let mid = ir.and(m, x, q_comb[0], None).unwrap();
+    let (_, q_na) = ir
+        .fixed_cell(m, id(&set, "NOARCS"), "na", &[(0, mid), (1, y)], &[2], None)
+        .unwrap();
+    let d = ir.and(m, mid, q_na[0], None).unwrap();
+    let s_comb = ir.cells.pins.get(c_comb.raw())[0];
+    ir.cells.pin_lit.set(s_comb, d.raw());
+    ir.add_output(m, "out", 0, d).unwrap();
+    // Definite cycle `q_comb -> d -> mid -> q_comb` closes with `mid` popped (`color = 2`)
+    // before `d -> q_na -> mid`; both `BIT0103` and `BIT0128` must still be reported.
+    let rep = crate::verify::verify_with(&ir, &sc_db::DpRegionTable::default(), Some(&set));
+    assert!(
+        rep.diags.iter().any(|d| d.code().as_str() == "BIT0103"),
+        "{:?}",
+        rep.diags
+    );
+    assert!(
+        rep.diags.iter().any(|d| d.code().as_str() == "BIT0128"),
+        "{:?}",
+        rep.diags
+    );
+    let warns = crate::no_arc_loop_warnings(&ir, Some(&set));
+    assert_eq!(warns.len(), 1, "{warns:?}");
+    assert_eq!(warns[0].code(), crate::BIT0128);
 }

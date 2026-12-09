@@ -19,10 +19,10 @@ use crate::{BitIr, Lit, NodeKind};
 fn run(ir: &BitIr, reference: bool) -> (Vec<Option<Summary>>, usize) {
     let mut v = Verifier::new(ir);
     let (order, _) = v.hierarchy_order();
-    let mut loops = Loops::new(&v);
+    let mut loops = Loops::new(&v, false);
     for m in order {
         if reference {
-            loops.cycles(&v, m);
+            loops.cycles(&v, m, None);
             reference_summary(&mut loops, &v, m);
         } else {
             loops.module(&v, m, true);

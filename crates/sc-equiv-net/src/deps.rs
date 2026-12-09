@@ -6,13 +6,15 @@
 //! input, so a ring through a flip-flop (`q` back to `d` through logic) would be a loop. The
 //! dependencies say which inputs an output reads in the same step.
 //!
-//! An output pin with a `function` reads the input pins that the function names. A name that
-//! is the state variable of an `ff` group is a registered value and reads nothing in the same
-//! step. The variables of a `three_state` attribute count as inputs of the pin. Every other case
-//! reads every input, which only adds edges: a pin without a
-//! `function` (apart from the registered outputs of a cell without any function, below), a
-//! function that does not parse, a name that is no pin, the state variable of a `latch` group
-//! (it is transparent), a cell with a bus.
+//! An output pin with a `function` reads the input pins that the function names (even when
+//! other pins of the cell are buses). A name that is the state variable of an `ff` group is a
+//! registered value and reads nothing in the same step; bidirectional (`inout`) pins are cut at
+//! the instance boundary (`OpenSTA` `sta_bidirect_inst_paths_enabled = false`), so `OUT -> PAD -> IN`
+//! does not create a self-loop inside a pad cell. The variables of a `three_state` attribute
+//! count as inputs of the pin. Every other case reads every input, which only adds edges: a pin
+//! without a `function` (apart from the registered outputs below), a function that does not parse,
+//! a name that is no scalar input or `inout` pin, or the state variable of a `latch` group (it is
+//! transparent).
 //!
 //! A cell without any function (a memory view) has its timing groups instead: an output pin is
 //! registered and reads nothing in the same step when it has timing groups and all are clock
@@ -65,40 +67,56 @@ impl CellDeps {
     }
 }
 
-fn is_input(text: Option<&str>) -> bool {
-    text.is_some_and(|t| t.trim() == "input")
+fn is_dir(text: Option<&str>, want: &str) -> bool {
+    text.is_some_and(|t| t.trim() == want)
 }
 
 fn target_of(lib: &Library, cell: &Cell) -> CellTarget {
     let mut out = CellTarget::new(&cell.name);
-    if !cell.buses.is_empty()
-        || cell.seq.is_none() && cell.pins.iter().all(|p| p.function.is_none())
-    {
-        let table = edge_only_outputs(lib, cell);
-        if !table.is_empty() {
-            out.deps = Some(Arc::new(table));
-        }
-        // A clock pin of a cell that is not modelled.
-        if cell.seq.is_none() && cell.clock_gating_integrated_cell.is_none() {
-            let clocks: Vec<String> = cell
-                .pins
-                .iter()
-                .filter(|p| p.clock && is_input(p.direction.as_deref()))
-                .map(|p| p.name.clone())
-                .collect();
-            out.clock_pins = Arc::from(clocks);
-        }
-        return out;
+    let mut table = if cell.seq.is_none() {
+        edge_only_outputs(lib, cell)
+    } else {
+        BTreeMap::new()
+    };
+    if cell.seq.is_none() && cell.clock_gating_integrated_cell.is_none() {
+        let clocks: Vec<String> = cell
+            .pins
+            .iter()
+            .filter(|p| p.clock && is_dir(p.direction.as_deref(), "input"))
+            .map(|p| p.name.clone())
+            .collect();
+        out.clock_pins = Arc::from(clocks);
     }
     let inputs: Vec<&str> = cell
         .pins
         .iter()
-        .filter(|p| is_input(p.direction.as_deref()))
+        .filter(|p| is_dir(p.direction.as_deref(), "input"))
         .map(|p| p.name.as_str())
         .collect();
-    let mut table: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let bidirs: Vec<&str> = cell
+        .pins
+        .iter()
+        .filter(|p| is_dir(p.direction.as_deref(), "inout"))
+        .map(|p| p.name.as_str())
+        .collect();
+    let bidir_buses: Vec<&str> = cell
+        .buses
+        .iter()
+        .filter(|b| {
+            is_dir(b.attrs.direction.as_deref(), "inout")
+                || b.pins
+                    .iter()
+                    .any(|p| is_dir(p.direction.as_deref(), "inout"))
+        })
+        .map(|b| b.attrs.name.as_str())
+        .collect();
+    let is_inout = |v: &str| {
+        bidirs.contains(&v)
+            || v.rsplit_once('[')
+                .is_some_and(|(base, rest)| rest.ends_with(']') && bidir_buses.contains(&base))
+    };
     for pin in &cell.pins {
-        if pin.direction.as_deref().map(str::trim) != Some("output") {
+        if !is_dir(pin.direction.as_deref(), "output") {
             continue;
         }
         let Some(f) = &pin.function else { continue };
@@ -127,8 +145,9 @@ fn target_of(lib: &Library, cell: &Cell) -> CellTarget {
                 .seq
                 .as_ref()
                 .is_some_and(|s| s.kind == SeqKind::Ff && (s.state.0 == v || s.state.1 == v))
+                || is_inout(v)
             {
-                // A registered value.
+                // A registered value, or a bidirectional pin cut at the instance boundary.
             } else {
                 known = false;
             }
@@ -331,5 +350,41 @@ mod tests {
         assert!(!covers(["q[1]", "q[5]"].into_iter(), 2));
         assert!(!covers(["q[0]"].into_iter(), 2));
         assert!(!covers(std::iter::empty(), 0));
+    }
+
+    #[test]
+    fn a_scalar_output_with_a_constant_function_or_inout_on_a_bus_cell_keeps_its_deps() {
+        let t = deps(&format!(
+            "library (l) {{ {TYPE} cell (MEM) {{
+               bus (DM) {{ bus_type : d; direction : input; }}
+               pin (INP_DIS) {{ direction : input; }}
+               pin (OUT) {{ direction : input; }}
+               pin (OE_N) {{ direction : input; }}
+               pin (PAD) {{ direction : inout; function : \"OUT\"; three_state : \"OE_N\"; }}
+               pin (IN) {{ direction : output; function : \"PAD & !INP_DIS\"; }}
+               pin (TIE_HI_ESD) {{ direction : output; function : \"1\"; }}
+               pin (TIE_LO_ESD) {{ direction : output; function : \"0\"; }}
+             }} }}"
+        ));
+        let table = t
+            .deps
+            .expect("deps table for cell with input bus and scalar functions");
+        assert_eq!(table.get("TIE_HI_ESD"), Some(&Vec::new()));
+        assert_eq!(table.get("TIE_LO_ESD"), Some(&Vec::new()));
+        assert_eq!(table.get("IN"), Some(&vec!["INP_DIS".to_owned()]));
+    }
+
+    #[test]
+    fn a_scalar_output_reading_a_member_level_inout_bus_pin_is_cut() {
+        let t = deps(&format!(
+            "library (l) {{ {TYPE} cell (MEM) {{
+               pin (INP_DIS) {{ direction : input; }}
+               bus (IO) {{ bus_type : d;
+                 pin (IO[1:0]) {{ direction : inout; }} }}
+               pin (IN) {{ direction : output; function : \"IO[0] & !INP_DIS\"; }}
+             }} }}"
+        ));
+        let table = t.deps.expect("deps table for member-level inout bus");
+        assert_eq!(table.get("IN"), Some(&vec!["INP_DIS".to_owned()]));
     }
 }

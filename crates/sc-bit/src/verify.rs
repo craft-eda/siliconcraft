@@ -19,7 +19,7 @@ use sc_db::library::{
 use crate::codes::{
     BIT0101, BIT0102, BIT0103, BIT0104, BIT0105, BIT0106, BIT0107, BIT0108, BIT0109, BIT0110,
     BIT0111, BIT0112, BIT0113, BIT0115, BIT0116, BIT0117, BIT0118, BIT0119, BIT0120, BIT0121,
-    BIT0123, BIT0124, BIT0402, BIT0403, BIT0404, BIT0405,
+    BIT0123, BIT0124, BIT0128, BIT0402, BIT0403, BIT0404, BIT0405,
 };
 use crate::ids::{BInstId, BModuleId, BPortId, CellId, NONE, NodeId, SeqId, TriId};
 use crate::ir::BitIr;
@@ -74,12 +74,16 @@ pub fn verify(ir: &BitIr, dp_regions: &DpRegionTable) -> Report {
     verify_with(ir, dp_regions, None)
 }
 
-/// [`verify`] with the library set of the fixed cells. With it, an output of a fixed cell reads
-/// the pins of its function and three-state function and the `from` pins of its combinational
-/// arcs (`master_comb`); an output with no function and only clocked arcs, such as the output of
-/// a memory, reads none, so a path from it back to an input of the cell is no loop. Without the
-/// set, for a cell the set does not have and for a master without Liberty data, an output reads
-/// every input.
+/// [`verify`] with the library set of the fixed cells. With it, an output of a fixed cell with
+/// a `function` reads the input pins of its function, its three-state function and the `from`
+/// pins of its combinational arcs (`master_comb`; bidirectional pins cut instance self-paths
+/// back into the cell); an unfunctioned output of a cell without a sequential group and with only
+/// clocked arcs, such as the output of a memory, reads none, so a path from it back to an input
+/// of the cell is no loop. An unfunctioned output of a cell without a sequential group and with
+/// no timing arcs (`ReadsAll::NoArcs`) cuts the definite check (`BIT0103`) and emits a `BIT0128`
+/// warning when a cycle passes through it. Without the set, for a cell the set does not have,
+/// for a master without Liberty data, or for any other uncharacterized output, an output reads
+/// every input (`BIT0103`).
 #[must_use]
 pub fn verify_with(ir: &BitIr, dp_regions: &DpRegionTable, libs: Option<&LibSet>) -> Report {
     let mut v = Verifier::new(ir);
@@ -110,6 +114,30 @@ pub fn verify_with(ir: &BitIr, dp_regions: &DpRegionTable, libs: Option<&LibSet>
     Report {
         diags: found.into_iter().map(|f| f.2).collect(),
     }
+}
+
+/// Returns `BIT0128` warnings for cycles that pass through fixed cells whose Liberty view gives
+/// neither a `function` nor any timing arcs (`ReadsAll::NoArcs`).
+///
+/// Used by commands that run loop checks outside `run.self_check`, so uncharacterized macro
+/// cycles are warned without running the full structural verifier. Returns empty immediately when
+/// no fixed cell in `ir` has a `NoArcs` output.
+#[must_use]
+pub fn no_arc_loop_warnings(ir: &BitIr, libs: Option<&LibSet>) -> Vec<Diagnostic> {
+    let Some(libs) = libs else {
+        return Vec::new();
+    };
+    let comb = comb_inputs(ir, libs);
+    if !comb_has_no_arcs(&comb) {
+        return Vec::new();
+    }
+    let mut v = Verifier::new(ir);
+    v.comb = comb;
+    let hier = v.hierarchy_edges();
+    let (order, _) = v.dfs_order(&hier.edges);
+    let mut found = v.warn_no_arcs(&order, &hier.is_callee, None);
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    found.into_iter().map(|f| f.2).collect()
 }
 
 pub(crate) enum LitFault {
@@ -200,10 +228,10 @@ pub enum ReadsAll {
     NoLiberty,
     /// The output has no function and no timing arcs.
     NoArcs,
-    /// The cell has buses or no function, and the output has a function or timing that is not
-    /// clock edges only.
+    /// The output has no function and timing that is not clock edges only (or belongs to a bus
+    /// where another bit is not registered).
     NotClockOnly,
-    /// The output has no function in a cell that has functions.
+    /// The output has no function in a cell with a sequential group.
     NoFunction,
     /// The function reads the state of a latch or clock gate, read as transparent.
     Transparent,
@@ -221,7 +249,7 @@ impl ReadsAll {
             ReadsAll::NoLiberty => "its view has no Liberty data",
             ReadsAll::NoArcs => "the output has no function and no timing arcs",
             ReadsAll::NotClockOnly => {
-                "the cell has buses or no function, and the output has a function or timing that is not clock edges only"
+                "the output has no function and timing that is not clock edges only"
             }
             ReadsAll::NoFunction => "the output has no function",
             ReadsAll::Transparent => {
@@ -239,6 +267,10 @@ impl ReadsAll {
 pub(crate) enum Reads {
     /// These master input pins, sorted.
     Pins(Vec<u16>),
+    /// These definite master input pins in definite checks (`no_arcs_reads_all = false`), plus
+    /// at least one dependency on an uncharacterized `NoArcs` pin so conservative checks treat
+    /// it as reading every input.
+    PinsAndNoArcs(Vec<u16>),
     /// Every input.
     All(ReadsAll),
 }
@@ -247,38 +279,73 @@ pub(crate) enum Reads {
 /// ([`comb_inputs`]).
 pub(crate) type Comb = BTreeMap<u32, Vec<Reads>>;
 
+fn comb_has_no_arcs(comb: &Comb) -> bool {
+    comb.values().any(|pins| {
+        pins.iter()
+            .any(|r| matches!(r, Reads::All(ReadsAll::NoArcs) | Reads::PinsAndNoArcs(_)))
+    })
+}
+
 /// The master input pins that the output pin `to` of library cell `libcell` reads without a
-/// clock. `None` for a cell or a pin that `comb` does not have, or one that reads every input.
-pub(crate) fn comb_from(comb: &Comb, libcell: u32, to: u16) -> Option<&[u16]> {
+/// clock. When `no_arcs_reads_all` is `false`, `ReadsAll::NoArcs` contributes nothing (a pure
+/// `NoArcs` pin cuts as `Some(&[])`, and `PinsAndNoArcs(p)` keeps its definite pins `p`).
+/// Returns `None` for a cell or pin that `comb` does not have, or any pin reading every input.
+pub(crate) fn comb_from_with(
+    comb: &Comb,
+    libcell: u32,
+    to: u16,
+    no_arcs_reads_all: bool,
+) -> Option<&[u16]> {
     match comb.get(&libcell)?.get(usize::from(to))? {
         Reads::Pins(p) => Some(p),
-        Reads::All(_) => None,
+        Reads::PinsAndNoArcs(p) if !no_arcs_reads_all => Some(p),
+        Reads::All(ReadsAll::NoArcs) if !no_arcs_reads_all => Some(&[]),
+        Reads::PinsAndNoArcs(_) | Reads::All(_) => None,
     }
 }
 
-/// Why the output pin `to` of library cell `libcell` reads every input, or `None` when
-/// [`comb_from`] lists its pins.
+/// The master input pins that the output pin `to` of library cell `libcell` reads without a
+/// clock in definite loop checks (`ReadsAll::NoArcs` cuts the path). `None` for a cell or a pin
+/// that `comb` does not have, or one that reads every input.
+pub(crate) fn comb_from(comb: &Comb, libcell: u32, to: u16) -> Option<&[u16]> {
+    comb_from_with(comb, libcell, to, false)
+}
+
+/// Why the output pin `to` of library cell `libcell` reads every input in conservative checks, or
+/// `None` when [`comb_from_with`] lists its pins (even with `no_arcs_reads_all = true`).
 pub(crate) fn comb_why(comb: &Comb, libcell: u32, to: u16) -> Option<ReadsAll> {
     match comb.get(&libcell).and_then(|v| v.get(usize::from(to))) {
         None => Some(ReadsAll::NoData),
         Some(Reads::Pins(_)) => None,
+        Some(Reads::PinsAndNoArcs(_)) => Some(ReadsAll::NoArcs),
         Some(Reads::All(w)) => Some(*w),
     }
 }
 
-/// Which inputs of the fixed cell `c` its output `out` reads without a clock, by input
-/// position: `None` when `comb` has no data for the cell or the pin, or the pins of the cell do
-/// not fit its inputs; the output then reads every input. The one rule of the verifier and of
-/// the loop checks of the flat copy.
-pub(crate) fn comb_mask(ir: &BitIr, comb: &Comb, c: CellId, out: u32) -> Option<Vec<bool>> {
+/// [`comb_mask`] with explicit handling of `ReadsAll::NoArcs`.
+pub(crate) fn comb_mask_with(
+    ir: &BitIr,
+    comb: &Comb,
+    c: CellId,
+    out: u32,
+    no_arcs_reads_all: bool,
+) -> Option<Vec<bool>> {
     if comb.is_empty() || ir.cell_kind(c) != CellKind::Fixed {
         return None;
     }
     let (ins, outs) = ir.cell_master_pins(c);
     let to = *outs.get(out as usize)?;
-    let from = comb_from(comb, ir.cell_libcell(c).raw(), to)?;
+    let from = comb_from_with(comb, ir.cell_libcell(c).raw(), to, no_arcs_reads_all)?;
     (ins.len() == ir.cells.pins.get(c.raw())[1] as usize)
         .then(|| ins.iter().map(|p| from.binary_search(p).is_ok()).collect())
+}
+
+/// Which inputs of the fixed cell `c` its output `out` reads without a clock in definite loop
+/// checks, by input position: `None` when `comb` has no data for the cell or the pin (other
+/// than `ReadsAll::NoArcs`), or the pins of the cell do not fit its inputs; the output then
+/// reads every input. The one rule of the verifier and of the loop checks of the flat copy.
+pub(crate) fn comb_mask(ir: &BitIr, comb: &Comb, c: CellId, out: u32) -> Option<Vec<bool>> {
+    comb_mask_with(ir, comb, c, out, false)
 }
 
 /// The kind of a node as text, for messages.
@@ -381,62 +448,101 @@ fn state_pins(seq: &Sequential) -> BTreeSet<u16> {
     fs.into_iter().flat_map(function_pins).collect()
 }
 
+#[derive(Clone)]
+enum PinState {
+    Pins {
+        definite: BTreeSet<u16>,
+        has_no_arcs: bool,
+    },
+    All(ReadsAll),
+}
+
+impl PinState {
+    fn empty() -> Self {
+        Self::Pins {
+            definite: BTreeSet::new(),
+            has_no_arcs: false,
+        }
+    }
+
+    fn from_result(r: Result<BTreeSet<u16>, ReadsAll>) -> Self {
+        match r {
+            Ok(definite) => Self::Pins {
+                definite,
+                has_no_arcs: false,
+            },
+            Err(ReadsAll::NoArcs) => Self::Pins {
+                definite: BTreeSet::new(),
+                has_no_arcs: true,
+            },
+            Err(w) => Self::All(w),
+        }
+    }
+
+    fn into_reads(self) -> Reads {
+        match self {
+            Self::All(w) => Reads::All(w),
+            Self::Pins {
+                definite,
+                has_no_arcs: false,
+            } => Reads::Pins(definite.into_iter().collect()),
+            Self::Pins {
+                definite,
+                has_no_arcs: true,
+            } if definite.is_empty() => Reads::All(ReadsAll::NoArcs),
+            Self::Pins {
+                definite,
+                has_no_arcs: true,
+            } => Reads::PinsAndNoArcs(definite.into_iter().collect()),
+        }
+    }
+}
+
 /// What each pin of `master` reads without a clock, for the loop checks.
 ///
-/// The rule is that of the equivalence check (`sc-equiv-net`, `deps.rs`), or more conservative:
-/// - A master without Liberty data: every output reads every input.
-/// - A cell with buses, or with no function and no sequential group (a memory view): an output
-///   reads no input when it has no function and its timing groups are all clock edges (and, for
-///   a bus member, every member of the bus is such); every other output reads every input,
-///   whatever combinational arcs it has.
-/// - Any other cell: an output with no function reads every input. A pin that is an output or
-///   bidirectional reads the input pins of its function and three-state function (a
-///   bidirectional pin with none reads nothing: its drive is not described), and the `from` pin
-///   of every arc to it that acts without a clock edge (a superset of the equivalence check). A
-///   flop state variable is a registered value; the pins of its asynchronous clear and preset,
-///   which act at once, are read. An output or bidirectional pin in a function or an arc makes
-///   the pin read what that pin reads, transitively. A latch or clock-gate state variable and a
-///   pin that is none of those read every input.
+/// `sc-libbuild` already expands every `bus` and `bundle` group into scalar `MasterPin` rows with
+/// resolved `function` and `Master::arcs` indices, so each output pin is evaluated on its own:
+/// - A master without Liberty data: every output reads every input (`NoLiberty`).
+/// - An output pin with a `function`: reads the input pins of its function and three-state function
+///   and the `from` pin of every arc to it that acts without a clock edge. Bidirectional (`Inout`)
+///   pins are cut at the cell boundary (`OpenSTA` `sta_bidirect_inst_paths_enabled = false`), so a
+///   path driven into a pad (`OUT`/`OE_N -> PAD`) does not loop back through `PAD -> IN`. A flop
+///   state variable is a registered value and adds the pins of its asynchronous clear and preset; a
+///   latch or clock-gate state variable reads every input (`Transparent`). Another output pin in a
+///   function or arc closes transitively over what that output reads without discarding definite
+///   pin dependencies when one of the transitive dependencies is `NoArcs`.
+/// - An output pin without a `function`: in a cell with a sequential group (`seq.is_some()`), it
+///   reads every input (`NoFunction`); otherwise (a timing or macro view), if all timing arcs to
+///   it (and to every member of its bus, if any) are clock edges (`rising_edge` / `falling_edge`),
+///   it is registered and reads nothing; if it has no timing arcs at all it is `NoArcs` (cut in
+///   the definite loop checks, warned with `BIT0128` if a cycle crosses it); otherwise it is
+///   `NotClockOnly`.
 fn master_comb(master: &Master) -> Vec<Reads> {
     let n = master.pins.len();
     if !master.has_liberty {
         return vec![Reads::All(ReadsAll::NoLiberty); n];
     }
-    let functional = master.buses.is_empty()
-        && (master.seq.is_some() || master.pins.iter().any(|p| p.function.is_some()));
     let flop = master.seq.as_ref().is_some_and(|s| s.kind == SeqKind::Flop);
     let through_state = master.seq.as_ref().map(state_pins).unwrap_or_default();
-    let mut reads: Vec<Result<BTreeSet<u16>, ReadsAll>> = vec![Ok(BTreeSet::new()); n];
+    let state = StateReads {
+        flop,
+        through: &through_state,
+    };
+    let mut reads: Vec<PinState> = vec![PinState::empty(); n];
     let mut via: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
     for (k, pin) in master.pins.iter().enumerate() {
-        let out = pin.direction == PinDirection::Output;
-        if !out && pin.direction != PinDirection::Inout {
+        if pin.direction != PinDirection::Output {
             continue;
         }
-        if !functional {
-            if out {
-                reads[k] = view_reads(master, k);
-            }
-            continue;
-        }
-        if out && pin.function.is_none() {
-            reads[k] = Err(ReadsAll::NoFunction);
-            continue;
-        }
-        let state = StateReads {
-            flop,
-            through: &through_state,
+        let r = if pin.function.is_some() {
+            direct_reads(master, k, &state, &mut via[k])
+        } else {
+            unfunctioned_reads(master, k)
         };
-        reads[k] = direct_reads(master, k, &state, &mut via[k]);
+        reads[k] = PinState::from_result(r);
     }
     close_reads(&mut reads, &via);
-    reads
-        .into_iter()
-        .map(|r| match r {
-            Ok(s) => Reads::Pins(s.into_iter().collect()),
-            Err(w) => Reads::All(w),
-        })
-        .collect()
+    reads.into_iter().map(PinState::into_reads).collect()
 }
 
 /// The arcs of `master` to pin `k`.
@@ -452,11 +558,14 @@ fn edge_only(master: &Master, k: usize) -> bool {
 
 /// The pin `k` has no function and only clock-edge arcs: its value is a registered one.
 fn registered(master: &Master, k: usize) -> bool {
-    master.pins[k].function.is_none() && edge_only(master, k)
+    master.pins.get(k).is_some_and(|p| p.function.is_none()) && edge_only(master, k)
 }
 
-/// What output pin `k` of a cell with buses or without a function reads (a memory view).
-fn view_reads(master: &Master, k: usize) -> Result<BTreeSet<u16>, ReadsAll> {
+/// What output pin `k` without a `function` reads.
+fn unfunctioned_reads(master: &Master, k: usize) -> Result<BTreeSet<u16>, ReadsAll> {
+    if master.seq.is_some() {
+        return Err(ReadsAll::NoFunction);
+    }
     let bus_ok = master
         .buses
         .iter()
@@ -464,7 +573,7 @@ fn view_reads(master: &Master, k: usize) -> Result<BTreeSet<u16>, ReadsAll> {
         .all(|b| b.pins.iter().all(|&m| registered(master, usize::from(m))));
     if registered(master, k) && bus_ok {
         Ok(BTreeSet::new())
-    } else if master.pins[k].function.is_none() && arcs_to(master, k).next().is_none() {
+    } else if arcs_to(master, k).next().is_none() {
         Err(ReadsAll::NoArcs)
     } else {
         Err(ReadsAll::NotClockOnly)
@@ -479,7 +588,8 @@ struct StateReads<'a> {
 }
 
 /// The input pins that pin `k` reads directly through its function, three-state function and
-/// unclocked arcs; the output and bidirectional pins it names go to `via`.
+/// unclocked arcs; other output pins it names go to `via`, while bidirectional (`Inout`) pins
+/// are cut at the instance boundary (`sta_bidirect_inst_paths_enabled = false`).
 fn direct_reads(
     master: &Master,
     k: usize,
@@ -500,9 +610,10 @@ fn direct_reads(
                     Some(PinDirection::Input) => {
                         set.insert(*p);
                     }
-                    Some(PinDirection::Output | PinDirection::Inout) => {
+                    Some(PinDirection::Output) => {
                         via.insert(usize::from(*p));
                     }
+                    Some(PinDirection::Inout) => {}
                     _ => why = Some(ReadsAll::OtherPin),
                 },
                 FnVar::State(_) if state.flop => set.extend(state.through),
@@ -527,9 +638,10 @@ fn direct_reads(
             Some(PinDirection::Input) => {
                 set.insert(a.from);
             }
-            Some(PinDirection::Output | PinDirection::Inout) => {
+            Some(PinDirection::Output) => {
                 via.insert(usize::from(a.from));
             }
+            Some(PinDirection::Inout) => {}
             _ => why = Some(ReadsAll::OtherPin),
         }
     }
@@ -537,25 +649,45 @@ fn direct_reads(
 }
 
 /// The pins that a function or an arc names: close the sets over them, until nothing changes.
-/// The sets only grow, so it ends.
-fn close_reads(reads: &mut [Result<BTreeSet<u16>, ReadsAll>], via: &[BTreeSet<usize>]) {
+/// Preserves definite pin sets even when `has_no_arcs` is propagated; definite `All` errors
+/// still dominate. The sets only grow, so it ends.
+fn close_reads(reads: &mut [PinState], via: &[BTreeSet<usize>]) {
     loop {
         let mut changed = false;
         for k in 0..reads.len() {
             for &d in &via[k] {
-                let add: Vec<u16> = match (&reads[k], &reads[d]) {
-                    (Err(_), _) => continue,
-                    (Ok(_), Err(w)) => {
-                        reads[k] = Err(*w);
+                if k == d {
+                    continue;
+                }
+                let (add, add_no_arcs) = match (&reads[k], &reads[d]) {
+                    (PinState::All(_), _) => continue,
+                    (PinState::Pins { .. }, PinState::All(w)) => {
+                        reads[k] = PinState::All(*w);
                         changed = true;
                         continue;
                     }
-                    (Ok(have), Ok(from)) => from.difference(have).copied().collect(),
+                    (
+                        PinState::Pins {
+                            definite: have,
+                            has_no_arcs: k_na,
+                        },
+                        PinState::Pins {
+                            definite: from,
+                            has_no_arcs: d_na,
+                        },
+                    ) => (
+                        from.difference(have).copied().collect::<Vec<u16>>(),
+                        *d_na && !*k_na,
+                    ),
                 };
-                if !add.is_empty() {
-                    if let Ok(have) = &mut reads[k] {
-                        have.extend(add);
-                    }
+                if (!add.is_empty() || add_no_arcs)
+                    && let PinState::Pins {
+                        definite,
+                        has_no_arcs,
+                    } = &mut reads[k]
+                {
+                    definite.extend(add);
+                    *has_no_arcs |= add_no_arcs;
                     changed = true;
                 }
             }
@@ -1588,20 +1720,35 @@ impl<'a> Verifier<'a> {
     }
 
     fn hierarchy(&mut self) {
-        let (order, is_callee) = self.hierarchy_order();
-        let mut loops = Loops::new(self);
-        for m in order {
-            loops.module(self, m, is_callee[m as usize]);
+        let mut hier = self.hierarchy_edges();
+        let (order, mut rec_diags) = self.dfs_order(&hier.edges);
+        self.found.append(&mut hier.tri_diags);
+        self.found.append(&mut rec_diags);
+        let mut loops = Loops::new(self, false);
+        for &m in &order {
+            loops.module(self, m, hier.is_callee[m as usize]);
         }
-        self.found.extend(loops.found);
+        self.found.append(&mut loops.found);
+        let warn = self.warn_no_arcs(&order, &hier.is_callee, Some(&loops));
+        self.found.extend(warn);
     }
 
-    /// The hierarchy checks. Returns the modules, callees first, and which are instantiated.
+    #[cfg(test)]
     fn hierarchy_order(&mut self) -> (Vec<u32>, Vec<bool>) {
+        let mut hier = self.hierarchy_edges();
+        let (order, mut rec_diags) = self.dfs_order(&hier.edges);
+        self.found.append(&mut hier.tri_diags);
+        self.found.append(&mut rec_diags);
+        (order, hier.is_callee)
+    }
+
+    /// Instance adjacency, which modules are instantiated, and `BIT0112` diagnostics.
+    fn hierarchy_edges(&self) -> HierarchyEdges {
         let ir = self.ir;
         let mods = ir.modules.alive.len() as usize;
         let mut edges: Vec<Vec<u32>> = vec![Vec::new(); mods];
         let mut is_callee = vec![false; mods];
+        let mut tri_diags = Vec::new();
         for i in 0..ir.insts.alive.len() {
             let m = *ir.insts.module.get(i);
             if !*ir.insts.alive.get(i) || !self.live_module(m) {
@@ -1611,20 +1758,36 @@ impl<'a> Verifier<'a> {
                 edges[m as usize].push(c);
                 is_callee[c as usize] = true;
                 if self.has_tri[c as usize] {
-                    self.err(BIT0112, Obj::Inst, i, || {
-                        format!(
-                            "{}: {} has a tri-state port and cannot be instantiated",
-                            BInstId::new(i),
-                            BModuleId::new(c)
-                        )
-                    });
+                    tri_diags.push((
+                        Obj::Inst,
+                        i,
+                        Diagnostic::new(
+                            BIT0112,
+                            format!(
+                                "{}: {} has a tri-state port and cannot be instantiated",
+                                BInstId::new(i),
+                                BModuleId::new(c)
+                            ),
+                        ),
+                    ));
                 }
             }
         }
-        // Callees first, by an iterative depth-first search.
+        HierarchyEdges {
+            edges,
+            is_callee,
+            tri_diags,
+        }
+    }
+
+    /// Callees-first topological order of live modules and `BIT0111` diagnostics on cycles.
+    fn dfs_order(&self, edges: &[Vec<u32>]) -> (Vec<u32>, Vec<(Obj, u32, Diagnostic)>) {
+        let ir = self.ir;
+        let mods = ir.modules.alive.len() as usize;
         let mut color = vec![0u8; mods];
         let mut order: Vec<u32> = Vec::new();
         let mut reported = BTreeSet::new();
+        let mut diags = Vec::new();
         for start in 0..ir.modules.alive.len() {
             if color[start as usize] != 0 || !self.live_module(start) {
                 continue;
@@ -1640,12 +1803,17 @@ impl<'a> Verifier<'a> {
                             color[c as usize] = 1;
                             stack.push((c, 0));
                         }
-                        1 if reported.insert(c) => self.err(BIT0111, Obj::Module, c, || {
-                            format!(
-                                "{}: it instantiates itself, directly or not",
-                                BModuleId::new(c)
-                            )
-                        }),
+                        1 if reported.insert(c) => diags.push((
+                            Obj::Module,
+                            c,
+                            Diagnostic::new(
+                                BIT0111,
+                                format!(
+                                    "{}: it instantiates itself, directly or not",
+                                    BModuleId::new(c)
+                                ),
+                            ),
+                        )),
                         _ => {}
                     }
                 } else {
@@ -1655,8 +1823,114 @@ impl<'a> Verifier<'a> {
                 }
             }
         }
-        (order, is_callee)
+        (order, diags)
     }
+
+    /// Bottom-up reachability of at least one live `ReadsAll::NoArcs` output pin, in `order`.
+    fn no_arcs_reach(&self, order: &[u32]) -> Vec<bool> {
+        let ir = self.ir;
+        let mods = ir.modules.alive.len() as usize;
+        let mut reach = vec![false; mods];
+        for c in 0..ir.cells.alive.len() {
+            if !*ir.cells.alive.get(c) || *ir.cells.kind.get(c) != CellKind::Fixed {
+                continue;
+            }
+            let m = *ir.cells.module.get(c) as usize;
+            if m >= mods || reach[m] {
+                continue;
+            }
+            let id = *ir.cells.libcell.get(c);
+            let (_, outs) = ir.cell_master_pins(CellId::new(c));
+            if outs
+                .iter()
+                .any(|&to| comb_why(&self.comb, id, to) == Some(ReadsAll::NoArcs))
+            {
+                reach[m] = true;
+            }
+        }
+        let mut callees: Vec<Vec<u32>> = vec![Vec::new(); mods];
+        for i in 0..ir.insts.alive.len() {
+            if !*ir.insts.alive.get(i) {
+                continue;
+            }
+            let m = *ir.insts.module.get(i) as usize;
+            if m < mods
+                && let Some(c) = self.callee_of(i)
+            {
+                callees[m].push(c);
+            }
+        }
+        for &m in order {
+            if !reach[m as usize] && callees[m as usize].iter().any(|&c| reach[c as usize]) {
+                reach[m as usize] = true;
+            }
+        }
+        reach
+    }
+
+    /// Emits `BIT0128` warnings on modules that reach a `ReadsAll::NoArcs` cell output.
+    ///
+    /// Both `def` (when computed here) and `warn` resize their per-module scratch tables to each
+    /// module's own live nodes (`Loops::prepare`), and `no_arc_loop_warnings` visits only `reach`
+    /// modules plus the sub-hierarchy of `!reach` callees needed for their definite summaries.
+    fn warn_no_arcs(
+        &self,
+        order: &[u32],
+        is_callee: &[bool],
+        definite: Option<&Loops>,
+    ) -> Vec<(Obj, u32, Diagnostic)> {
+        if !comb_has_no_arcs(&self.comb) {
+            return Vec::new();
+        }
+        let reach = self.no_arcs_reach(order);
+        if !reach.iter().any(|&r| r) {
+            return Vec::new();
+        }
+        let ir = self.ir;
+        let mods = ir.modules.alive.len() as usize;
+        let mut needed_def = vec![false; mods];
+        for &m in order.iter().rev() {
+            if reach[m as usize] || needed_def[m as usize] {
+                for inst in ir.insts_of(BModuleId::new(m)) {
+                    if let Some(c) = self.callee_of(inst.raw())
+                        && !reach[c as usize]
+                    {
+                        needed_def[c as usize] = true;
+                    }
+                }
+            }
+        }
+        let mut owned_def;
+        let def = if let Some(d) = definite {
+            d
+        } else {
+            owned_def = Loops::new(self, false);
+            for &m in order {
+                if needed_def[m as usize] {
+                    owned_def.summarize(self, m);
+                }
+            }
+            &owned_def
+        };
+        let mut warn = Loops::new(self, true);
+        for &m in order {
+            if reach[m as usize] {
+                warn.cycles(self, m, Some(def));
+                if is_callee[m as usize] {
+                    warn.summarize(self, m);
+                }
+            } else if needed_def[m as usize] {
+                warn.summaries[m as usize].clone_from(&def.summaries[m as usize]);
+            }
+        }
+        warn.found
+    }
+}
+
+struct HierarchyEdges {
+    edges: Vec<Vec<u32>>,
+    is_callee: Vec<bool>,
+    tri_diags: Vec<(Obj, u32, Diagnostic)>,
 }
 
 /// The regions already reported, by fault.
@@ -1669,42 +1943,98 @@ struct RegionSeen {
 }
 
 /// The search for loops through logic, with the summaries of the modules checked so far.
+///
+/// Scratch arrays are reused module by module (`prepare`) and sized strictly by the current
+/// module's own live nodes (`nodes.len()`), never by `BitIr::node_count()`.
 struct Loops {
     summaries: Vec<Option<Summary>>,
-    nodes_of: Vec<Vec<u32>>,
+    cur_mod: Option<u32>,
+    /// Live node IDs of `cur_mod`, sorted ascending.
+    nodes: Vec<u32>,
+    /// When `nodes` is `[base .. base + nodes.len())`, `Some(base)` for `O(1)` local indexing.
+    contiguous_base: Option<u32>,
     color: Vec<u8>,
-    /// Per node: the visit number and the lowest reachable visit number of the summary pass,
-    /// and its component (`u32::MAX` while open). A node belongs to one module, so one
-    /// summary pass per module never needs a reset.
+    /// Per local node: visit number, lowest reachable visit number and component (`u32::MAX`
+    /// while open) of the summary pass.
     tindex: Vec<u32>,
     tlow: Vec<u32>,
     comp: Vec<u32>,
     counter: u32,
-    /// Per node: the number of edges that read it in the summary pass.
+    /// Per local node: number of reading edges in the summary pass.
     readers: Vec<u32>,
+    no_arcs_reads_all: bool,
     found: Vec<(Obj, u32, Diagnostic)>,
 }
 
+#[derive(Default)]
+struct CycleState {
+    reported: BTreeSet<u32>,
+    noarcs_nodes: BTreeSet<u32>,
+    hit_def_cycle: bool,
+}
+
 impl Loops {
-    fn new(v: &Verifier<'_>) -> Self {
+    fn new(v: &Verifier<'_>, no_arcs_reads_all: bool) -> Self {
         let mods = v.ir.modules.alive.len() as usize;
-        let mut nodes_of = vec![Vec::new(); mods];
-        for n in 1..v.node_count() {
-            let m = *v.ir.nodes.module.get(n) as usize;
-            if *v.ir.nodes.alive.get(n) && m < mods {
-                nodes_of[m].push(n);
-            }
-        }
         Loops {
             summaries: vec![None; mods],
-            nodes_of,
-            color: vec![0; v.node_count() as usize],
-            tindex: vec![0; v.node_count() as usize],
-            tlow: vec![0; v.node_count() as usize],
-            comp: vec![u32::MAX; v.node_count() as usize],
+            cur_mod: None,
+            nodes: Vec::new(),
+            contiguous_base: None,
+            color: Vec::new(),
+            tindex: Vec::new(),
+            tlow: Vec::new(),
+            comp: Vec::new(),
             counter: 0,
-            readers: vec![0; v.node_count() as usize],
+            readers: Vec::new(),
+            no_arcs_reads_all,
             found: Vec::new(),
+        }
+    }
+
+    /// Loads `m`'s live nodes (`ir.nodes_of`) and sizes all per-node scratch arrays to
+    /// `m`'s node count.
+    fn prepare(&mut self, ir: &BitIr, m: u32) {
+        if self.cur_mod == Some(m) {
+            return;
+        }
+        self.cur_mod = Some(m);
+        self.nodes.clear();
+        for n in ir.nodes_of(BModuleId::new(m)) {
+            let raw = n.raw();
+            if *ir.nodes.module.get(raw) == m {
+                self.nodes.push(raw);
+            }
+        }
+        if !self.nodes.windows(2).all(|w| w[0] < w[1]) {
+            self.nodes.sort_unstable();
+        }
+        let len = self.nodes.len();
+        self.contiguous_base = match (self.nodes.first(), self.nodes.last()) {
+            (Some(&first), Some(&last)) if u64::from(last) - u64::from(first) + 1 == len as u64 => {
+                Some(first)
+            }
+            _ => None,
+        };
+        self.color.clear();
+        self.color.resize(len, 0);
+        self.tindex.clear();
+        self.tindex.resize(len, 0);
+        self.tlow.clear();
+        self.tlow.resize(len, 0);
+        self.comp.clear();
+        self.comp.resize(len, u32::MAX);
+        self.readers.clear();
+        self.readers.resize(len, 0);
+        self.counter = 0;
+    }
+
+    fn local_of(&self, n: u32) -> Option<usize> {
+        if let Some(base) = self.contiguous_base {
+            let off = n.checked_sub(base)? as usize;
+            (off < self.nodes.len()).then_some(off)
+        } else {
+            self.nodes.binary_search(&n).ok()
         }
     }
 
@@ -1741,7 +2071,8 @@ impl Loops {
                 {
                     // With the library set, the inputs of the combinational arcs to this
                     // output only; the master pins of the inputs follow them in order.
-                    let reads = comb_mask(ir, &v.comb, CellId::new(f0), f1);
+                    let reads =
+                        comb_mask_with(ir, &v.comb, CellId::new(f0), f1, self.no_arcs_reads_all);
                     for (k, i) in range.enumerate() {
                         if reads.as_ref().is_none_or(|r| r[k]) {
                             Self::dep(v, module, *ir.cells.pin_lit.get(i), out);
@@ -1770,60 +2101,210 @@ impl Loops {
     }
 
     fn module(&mut self, v: &Verifier<'_>, m: u32, needs_summary: bool) {
-        self.cycles(v, m);
+        self.cycles(v, m, None);
         if needs_summary {
             self.summarize(v, m);
         }
     }
 
-    fn cycles(&mut self, v: &Verifier<'_>, m: u32) {
-        let mut reported = BTreeSet::new();
+    fn ring_uses_no_arcs(definite: &Loops, v: &Verifier<'_>, ring: &[u32]) -> bool {
+        let mut def_edges = Vec::new();
+        for (i, &u) in ring.iter().enumerate() {
+            let next = ring[(i + 1) % ring.len()];
+            if matches!(
+                *v.ir.nodes.kind.get(u),
+                NodeKind::CellOut | NodeKind::InstOut
+            ) {
+                def_edges.clear();
+                definite.deps(v, u, &mut def_edges);
+                if !def_edges.contains(&next) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn no_arc_diag(ir: &BitIr, m: u32, d: u32, ring: &[u32]) -> Diagnostic {
+        let path = loop_path(ring, |r| describe(ir, r)).join(" -> ");
+        Diagnostic::new(
+            BIT0128,
+            format!(
+                "{}: it is on a possible loop through logic across a fixed cell without arcs in module {}: {path}",
+                NodeId::new(d),
+                ir.module_name(BModuleId::new(m)),
+            ),
+        )
+    }
+
+    fn record_back_edge(
+        &mut self,
+        v: &Verifier<'_>,
+        m: u32,
+        d: u32,
+        ring: &[u32],
+        definite: Option<&Loops>,
+        state: &mut CycleState,
+    ) {
+        let diag = if let Some(def) = definite {
+            if !Self::ring_uses_no_arcs(def, v, ring) {
+                state.hit_def_cycle = true;
+                return;
+            }
+            state.noarcs_nodes.extend(ring);
+            Self::no_arc_diag(v.ir, m, d, ring)
+        } else {
+            let path = loop_path(ring, |r| describe(v.ir, r)).join(" -> ");
+            Diagnostic::new(
+                BIT0103,
+                format!(
+                    "{}: it is on a loop through logic in module {}: {path}",
+                    NodeId::new(d),
+                    v.ir.module_name(BModuleId::new(m)),
+                ),
+            )
+        };
+        state.reported.insert(d);
+        self.found.push((Obj::Node, d, diag));
+    }
+
+    fn cycles(&mut self, v: &Verifier<'_>, m: u32, definite: Option<&Loops>) {
+        self.prepare(v.ir, m);
+        let mut state = CycleState::default();
         // The dependencies of the nodes on the stack, one slice each, in one buffer.
         let mut arena: Vec<u32> = Vec::new();
-        for i in 0..self.nodes_of[m as usize].len() {
-            let start = self.nodes_of[m as usize][i];
-            if self.color[start as usize] != 0 {
+        for start_local in 0..self.nodes.len() {
+            let start = self.nodes[start_local];
+            if self.color[start_local] != 0 {
                 continue;
             }
-            self.color[start as usize] = 1;
+            self.color[start_local] = 1;
             self.deps(v, start, &mut arena);
-            // A frame: the node, the start and end of its slice, and the next to visit.
-            let mut stack = vec![(start, 0usize, arena.len(), 0usize)];
+            // A frame: (global node, local index, arena start, arena end, next index).
+            let mut stack = vec![(start, start_local, 0usize, arena.len(), 0usize)];
             while let Some(top) = stack.last_mut() {
-                let at = top.1 + top.3;
-                if at < top.2 {
-                    top.3 += 1;
+                let at = top.2 + top.4;
+                if at < top.3 {
+                    top.4 += 1;
                     let d = arena[at];
-                    match self.color[d as usize] {
+                    let Some(di) = self.local_of(d) else {
+                        continue;
+                    };
+                    match self.color[di] {
                         0 => {
-                            self.color[d as usize] = 1;
+                            self.color[di] = 1;
                             let lo = arena.len();
                             self.deps(v, d, &mut arena);
-                            stack.push((d, lo, arena.len(), 0));
+                            stack.push((d, di, lo, arena.len(), 0));
                         }
-                        1 if reported.insert(d) => {
+                        1 if !state.reported.contains(&d) => {
                             let at = stack.iter().position(|f| f.0 == d).unwrap_or(0);
                             let ring: Vec<u32> = stack[at..].iter().map(|f| f.0).collect();
-                            let path = loop_path(&ring, |r| describe(v.ir, r)).join(" -> ");
-                            self.found.push((
-                                Obj::Node,
-                                d,
-                                Diagnostic::new(
-                                    BIT0103,
-                                    format!(
-                                        "{}: it is on a loop through logic in module {}: {path}",
-                                        NodeId::new(d),
-                                        v.ir.module_name(BModuleId::new(m)),
-                                    ),
-                                ),
-                            ));
+                            self.record_back_edge(v, m, d, &ring, definite, &mut state);
                         }
                         _ => {}
                     }
                 } else {
-                    self.color[top.0 as usize] = 2;
-                    arena.truncate(top.1);
+                    let top_local = top.1;
+                    self.color[top_local] = 2;
+                    arena.truncate(top.2);
                     stack.pop();
+                }
+            }
+        }
+        if state.hit_def_cycle
+            && let Some(def) = definite
+        {
+            self.check_hidden_no_arcs(v, m, def, &mut state);
+        }
+    }
+
+    /// Recovers any `NoArcs` cycle whose targets were marked `color == 2` while exploring a
+    /// definite (`BIT0103`) cycle in the same strongly connected component. Runs only when DFS
+    /// observed a definite cycle inside module `m`.
+    fn check_hidden_no_arcs(
+        &mut self,
+        v: &Verifier<'_>,
+        m: u32,
+        def: &Loops,
+        state: &mut CycleState,
+    ) {
+        let len = self.nodes.len();
+        let mut seen = vec![false; len];
+        let mut prev = vec![usize::MAX; len];
+        let mut queue = std::collections::VecDeque::new();
+        let mut warn_edges = Vec::new();
+        let mut def_edges = Vec::new();
+        let mut deps_buf = Vec::new();
+
+        for ui in 0..len {
+            let u = self.nodes[ui];
+            if !matches!(
+                *v.ir.nodes.kind.get(u),
+                NodeKind::CellOut | NodeKind::InstOut
+            ) || state.reported.contains(&u)
+                || state.noarcs_nodes.contains(&u)
+            {
+                continue;
+            }
+            warn_edges.clear();
+            def_edges.clear();
+            self.deps(v, u, &mut warn_edges);
+            def.deps(v, u, &mut def_edges);
+            for &w in &warn_edges {
+                if def_edges.contains(&w) {
+                    continue;
+                }
+                if w == u {
+                    let ring = [u];
+                    state.reported.insert(u);
+                    state.noarcs_nodes.insert(u);
+                    self.found
+                        .push((Obj::Node, u, Self::no_arc_diag(v.ir, m, u, &ring)));
+                    break;
+                }
+                let Some(wi) = self.local_of(w) else {
+                    continue;
+                };
+                seen.fill(false);
+                queue.clear();
+                seen[wi] = true;
+                prev[wi] = usize::MAX;
+                queue.push_back(wi);
+                let mut hit = None;
+                'bfs: while let Some(cur_i) = queue.pop_front() {
+                    deps_buf.clear();
+                    self.deps(v, self.nodes[cur_i], &mut deps_buf);
+                    for &nxt in &deps_buf {
+                        if nxt == u {
+                            hit = Some(cur_i);
+                            break 'bfs;
+                        }
+                        let Some(ni) = self.local_of(nxt) else {
+                            continue;
+                        };
+                        if !seen[ni] {
+                            seen[ni] = true;
+                            prev[ni] = cur_i;
+                            queue.push_back(ni);
+                        }
+                    }
+                }
+                if let Some(mut cur_i) = hit {
+                    let mut tail = Vec::new();
+                    while cur_i != usize::MAX {
+                        tail.push(self.nodes[cur_i]);
+                        cur_i = prev[cur_i];
+                    }
+                    tail.reverse();
+                    let mut ring = Vec::with_capacity(1 + tail.len());
+                    ring.push(u);
+                    ring.extend(tail);
+                    state.reported.insert(u);
+                    state.noarcs_nodes.extend(&ring);
+                    self.found
+                        .push((Obj::Node, u, Self::no_arc_diag(v.ir, m, u, &ring)));
+                    break;
                 }
             }
         }
@@ -1848,6 +2329,7 @@ impl Loops {
     /// read are alive. The cost is a visit per node and edge plus a union of `ins / 64`
     /// words per edge between components.
     fn summarize(&mut self, v: &Verifier<'_>, m: u32) {
+        self.prepare(v.ir, m);
         let words = (v.ins[m as usize] as usize).div_ceil(64);
         let mut roots: Vec<Option<u32>> = Vec::new();
         for &p in &v.outs[m as usize] {
@@ -1855,12 +2337,14 @@ impl Loops {
             Self::dep(v, m, *v.ir.ports.driver.get(p), &mut d);
             roots.push(d.first().copied());
         }
-        // The nodes grouped by component, in component order, and where each group starts.
+        // The local node indices grouped by component, in component order, and where each group starts.
         let mut grouped: Vec<u32> = Vec::new();
         let mut starts: Vec<usize> = Vec::new();
         for &root in roots.iter().flatten() {
-            self.readers[root as usize] += 1;
-            self.components(v, root, &mut grouped, &mut starts);
+            if let Some(ri) = self.local_of(root) {
+                self.readers[ri] += 1;
+                self.components(v, root, ri, &mut grouped, &mut starts);
+            }
         }
         starts.push(grouped.len());
         // Per component: the edges that still read its set, and its set while it is needed.
@@ -1874,7 +2358,8 @@ impl Loops {
             let mut set = pool.pop().unwrap_or_default();
             set.clear();
             set.resize(words, 0);
-            for &x in members {
+            for &xi in members {
+                let x = self.nodes[xi as usize];
                 if *v.ir.nodes.kind.get(x) == NodeKind::Input {
                     let port = v.ir.nodes.fanin.get(x)[0];
                     if port < v.ir.ports.dir.len() && *v.ir.ports.dir.get(port) == BitPortDir::In {
@@ -1885,7 +2370,10 @@ impl Loops {
                 reads.clear();
                 self.deps(v, x, &mut reads);
                 for &d in &reads {
-                    let from = self.comp[d as usize] as usize;
+                    let Some(di) = self.local_of(d) else {
+                        continue;
+                    };
+                    let from = self.comp[di] as usize;
                     if from != c {
                         for (w, &bits) in set.iter_mut().zip(&sets[from]) {
                             *w |= bits;
@@ -1902,8 +2390,10 @@ impl Loops {
         let mut summary = Vec::new();
         for root in &roots {
             let mut ports = Vec::new();
-            if let Some(n) = root {
-                let c = self.comp[*n as usize] as usize;
+            if let Some(n) = root
+                && let Some(ni) = self.local_of(*n)
+            {
+                let c = self.comp[ni] as usize;
                 for (w, &bits) in (0u32..).zip(&sets[c]) {
                     let mut bits = bits;
                     while bits != 0 {
@@ -1921,68 +2411,74 @@ impl Loops {
         self.summaries[m as usize] = Some(summary);
     }
 
-    /// The strongly connected components reachable from `root` that are not yet numbered, by Tarjan's
-    /// algorithm with an explicit stack. Appends their nodes to `grouped` and the start of
-    /// each component to `starts`, and counts the reading edges in `readers`.
+    /// The strongly connected components reachable from `root` (`ri` = local index) that are not
+    /// yet numbered, by Tarjan's algorithm with an explicit stack. Appends their local indices to
+    /// `grouped` and the start of each component to `starts`, and counts the reading edges in
+    /// `readers`.
     fn components(
         &mut self,
         v: &Verifier<'_>,
         root: u32,
+        ri: usize,
         grouped: &mut Vec<u32>,
         starts: &mut Vec<usize>,
     ) {
-        if self.tindex[root as usize] != 0 {
+        if self.tindex[ri] != 0 {
             return;
         }
         let mut counter = self.counter;
-        // The nodes that are not yet in a component, in visiting order.
+        // The local indices of nodes not yet in a component, in visiting order.
         let mut open: Vec<u32> = Vec::new();
         let mut arena: Vec<u32> = Vec::new();
         counter += 1;
-        self.tindex[root as usize] = counter;
-        self.tlow[root as usize] = counter;
-        open.push(root);
+        self.tindex[ri] = counter;
+        self.tlow[ri] = counter;
+        open.push(u32::try_from(ri).unwrap_or(u32::MAX));
         self.deps(v, root, &mut arena);
-        // A frame: the node, the start and end of its slice, and the next to visit.
-        let mut stack = vec![(root, 0usize, arena.len(), 0usize)];
+        // A frame: (global node, local index, arena start, arena end, next index).
+        let mut stack = vec![(root, ri, 0usize, arena.len(), 0usize)];
         while let Some(top) = stack.last_mut() {
-            let at = top.1 + top.3;
-            if at < top.2 {
-                top.3 += 1;
-                let (n, d) = (top.0, arena[at]);
-                self.readers[d as usize] += 1;
-                if self.tindex[d as usize] == 0 {
+            let at = top.2 + top.4;
+            if at < top.3 {
+                top.4 += 1;
+                let (ni, d) = (top.1, arena[at]);
+                let Some(di) = self.local_of(d) else {
+                    continue;
+                };
+                self.readers[di] += 1;
+                if self.tindex[di] == 0 {
                     counter += 1;
-                    self.tindex[d as usize] = counter;
-                    self.tlow[d as usize] = counter;
-                    open.push(d);
+                    self.tindex[di] = counter;
+                    self.tlow[di] = counter;
+                    open.push(u32::try_from(di).unwrap_or(u32::MAX));
                     let lo = arena.len();
                     self.deps(v, d, &mut arena);
-                    stack.push((d, lo, arena.len(), 0));
-                } else if self.comp[d as usize] == u32::MAX {
+                    stack.push((d, di, lo, arena.len(), 0));
+                } else if self.comp[di] == u32::MAX {
                     // On the open stack: part of the component of `n` or below it.
-                    let low = self.tlow[n as usize].min(self.tindex[d as usize]);
-                    self.tlow[n as usize] = low;
+                    let low = self.tlow[ni].min(self.tindex[di]);
+                    self.tlow[ni] = low;
                 }
                 continue;
             }
-            let (n, lo) = (top.0, top.1);
+            let (ni, lo) = (top.1, top.2);
             arena.truncate(lo);
             stack.pop();
             if let Some(parent) = stack.last() {
-                let low = self.tlow[parent.0 as usize].min(self.tlow[n as usize]);
-                self.tlow[parent.0 as usize] = low;
+                let low = self.tlow[parent.1].min(self.tlow[ni]);
+                self.tlow[parent.1] = low;
             }
-            if self.tlow[n as usize] != self.tindex[n as usize] {
+            if self.tlow[ni] != self.tindex[ni] {
                 continue;
             }
-            // `n` closes a component. Everything it reads is in a finished component.
+            // `ni` closes a component. Everything it reads is in a finished component.
             let id = u32::try_from(starts.len()).unwrap_or(u32::MAX);
             starts.push(grouped.len());
+            let target = u32::try_from(ni).unwrap_or(u32::MAX);
             while let Some(x) = open.pop() {
                 self.comp[x as usize] = id;
                 grouped.push(x);
-                if x == n {
+                if x == target {
                     break;
                 }
             }

@@ -78,6 +78,8 @@ pub const BIT0125: Code = Code::error("BIT0125");
 pub const BIT0126: Code = Code::error("BIT0126");
 /// A wire is driven by a row that a compaction would drop.
 pub const BIT0127: Code = Code::error("BIT0127");
+/// A possible loop through logic across a fixed cell whose output lacks function and timing arcs.
+pub const BIT0128: Code = Code::warning("BIT0128");
 
 /// The circuit cannot be converted.
 pub const BIT0302: Code = Code::error("BIT0302");
@@ -183,7 +185,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0103,
         summary: "loop through logic",
-        explanation: "Every cycle must pass through a flop, a latch, or the enable or test enable of a clock gate. A cell reads all its inputs into all its outputs, except a fixed cell checked with its library view (`verify_with`), whose output reads the inputs that the view gives it. An instance reads by the summary of its callee: an output reads the inputs it reaches through logic. The message names the node, the module and the nodes of the loop in order, each reading the next and the first again at the end (at most eight are listed): a gate by id and kind, a source by its name, as a cell output, an instance output, a register or an input. Severity: error.",
+        explanation: "Every cycle must pass through a flop, a latch, or the enable or test enable of a clock gate. A cell reads all its inputs into all its outputs, except a fixed cell checked with its library view (`verify_with`), whose output reads the inputs that the view gives it (bidirectional pins cut instance self-paths, and an unfunctioned output with no timing arcs cuts the definite loop check and emits `BIT0128` if a cycle crosses it). An instance reads by the summary of its callee: an output reads the inputs it reaches through logic. The message names the node, the module and the nodes of the loop in order, each reading the next and the first again at the end (at most eight are listed): a gate by id and kind, a source by its name, as a cell output, an instance output, a register or an input. Severity: error.",
     },
     CodeInfo {
         code: BIT0104,
@@ -314,6 +316,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A wire names the output node of a cell or an instance that drives it, and a pass cannot kill such a node. A compaction that finds the node dead has found a value that is not valid, and writes nothing. The message names the row. Severity: error.",
     },
     CodeInfo {
+        code: BIT0128,
+        summary: "possible loop through logic across fixed cell without arcs",
+        explanation: "A cycle in the graph passes through an output of a fixed cell whose Liberty view gives neither a `function` nor any timing arcs (`NoArcs`), or through an instance whose callee summary reaches such an output. The cell may break the cycle internally or have a combinational path; without function or arc data the verifier cannot decide, so the flat copy cuts at the uncharacterized output and warns instead of rejecting the design. The message names the node, the module and the cycle path. Severity: warning.",
+    },
+    CodeInfo {
         code: BIT0302,
         summary: "circuit not convertible",
         explanation: "The conversion to an AIG takes a module of inputs, outputs, `and` and `xor` nodes. The conversion to a module takes an AIG with no latch, bad state, constraint, justice or fairness item and no two inputs or two outputs with the same name and bit. A port name must be a symbol name. Severity: error.",
@@ -439,10 +446,11 @@ mod tests {
             assert!(seen.insert(c.code.as_str().to_owned()));
             assert_ne!(c.summary, "");
             assert!(c.explanation.contains("Severity: "));
-            let want = if c.code == super::BIT0303 {
-                "Severity: note."
-            } else {
-                "Severity: error."
+            let want = match c.code.severity() {
+                Some(sc_api::diag::Severity::Error) => "Severity: error.",
+                Some(sc_api::diag::Severity::Warning) => "Severity: warning.",
+                Some(sc_api::diag::Severity::Note) => "Severity: note.",
+                None => panic!("{} has no severity", c.code.as_str()),
             };
             assert!(
                 c.explanation.trim_end().ends_with(want),
