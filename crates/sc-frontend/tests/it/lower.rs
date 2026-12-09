@@ -1391,3 +1391,94 @@ fn a_nonblocking_string_write_with_a_pure_value_is_dropped_and_the_register_stay
         "{text}"
     );
 }
+
+#[test]
+fn partial_comb_write_of_packed_array_with_dynamic_index_lowers() {
+    use sc_frontend::exchange::model::Expr;
+
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, true);
+    let t_i = b.bits(32, true, false);
+    let t_out = b.bits_declared(14, false, true, &[[1, 0]]);
+    let t_elem = b.bits(7, false, true);
+    let mut m = b.module("m");
+    let id_b = m.input("id_b", t1);
+    let id_r = m.input("id_r", t1);
+    let bv = m.input("bv", t1);
+    let rv = m.input("rv", t1);
+    let out = m.output("out", t_out);
+
+    let mut stmts = Vec::new();
+    for idx in ["0", "1"] {
+        for lo in [1, 2] {
+            let base = m.refv(out);
+            let k = m.konst(t_i, idx);
+            let elem = m.expr(Expr::Index {
+                base,
+                index: k,
+                left: 1,
+                right: 0,
+                elem: 7,
+                ty: t_elem,
+                span: span(),
+            });
+            let fld = m.expr(Expr::Member {
+                base: elem,
+                lo,
+                width: 1,
+                ty: t1,
+                span: span(),
+            });
+            let z = m.konst(t1, "0");
+            stmts.push(m.stmt_assign(fld, z, false));
+        }
+    }
+    for (sel_var, lo, val_var) in [(id_b, 2, bv), (id_r, 1, rv)] {
+        let base = m.refv(out);
+        let idx = m.refv(sel_var);
+        let elem = m.expr(Expr::Index {
+            base,
+            index: idx,
+            left: 1,
+            right: 0,
+            elem: 7,
+            ty: t_elem,
+            span: span(),
+        });
+        let fld = m.expr(Expr::Member {
+            base: elem,
+            lo,
+            width: 1,
+            ty: t1,
+            span: span(),
+        });
+        let val = m.refv(val_var);
+        stmts.push(m.stmt_assign(fld, val, false));
+    }
+    let body = m.stmt_block(&stmts);
+    m.proc_comb(body);
+    m.done();
+
+    let ex = b.finish(&[0]);
+    let lowered = lower(&ex, &LowerOptions::defaults(), None)
+        .unwrap_or_else(|e| panic!("unexpected lowering errors: {e:#?}"));
+    let report = verify(
+        &lowered.ir,
+        &Design::new().dp_regions,
+        &VerifyOptions::structural(0),
+    );
+    assert!(report.diags.is_empty(), "{:#?}", report.diags);
+    let rtl0204: Vec<_> = lowered
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "RTL0204")
+        .collect();
+    assert_eq!(rtl0204.len(), 1, "{:?}", lowered.diags);
+    assert!(
+        rtl0204[0]
+            .message
+            .contains("bits [0:0], [7:3], [13:10] of `out`"),
+        "{}",
+        rtl0204[0].message
+    );
+}

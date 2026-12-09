@@ -16,8 +16,10 @@
 //! write leaves alone are equal in both arms.
 //! If the bit-level graph still has a cycle, the set is left as it is and
 //! the verifier reports the cycle (`WRD0104`). A set may also hold ops that are not bitwise (an
-//! `add`, a comparison, a shift by a variable amount): such an op stays, reads every bit of its
-//! operands, and gets its operands as a `concat` of the bit values. A cycle through a register or
+//! `add`, a comparison, a shift by a variable amount, an `array_inject`): such an op stays, reads
+//! every bit of its operands, and gets its operands as a `concat` of the bit values (cast back to
+//! `!array` when a needed bitwise result has array type, while array boundary operands and opaque
+//! array results are cast once to integers before bit extraction). A cycle through a register or
 //! an instance is not touched. Every walk uses an explicit stack.
 
 #![allow(
@@ -186,6 +188,8 @@ struct BitOps {
     /// The answers of `root_bit`, of the whole module: they are about the ops as they are, which
     /// a split does not change for the bits it asks about.
     roots: BTreeMap<(u32, u32), (u32, u32)>,
+    /// Integer views of array values already cast by [`Self::extract_bit`].
+    flats: BTreeMap<u32, ValueId>,
 }
 
 /// The signal that bit `j` of `v` is, as a (value, bit) that is not made by an `extract`, a
@@ -281,6 +285,51 @@ impl BitOps {
         self.created.push(cx.ir.value_op(v));
     }
 
+    /// Returns a 1-bit integer value for bit `j` of a value `v` that is not rewritten bit by bit
+    /// (a boundary value outside the cyclic set or a result of an opaque op), casting an array
+    /// value to its flat integer representation first.
+    fn extract_bit(&mut self, cx: &mut Cx<'_>, v: ValueId, j: u32) -> Result<ValueId, Diagnostic> {
+        let is_array = cx.ir.value_ty(v).is_array();
+        let w = cx.ir.value_width(v);
+        if w == 1 && !is_array {
+            return Ok(v);
+        }
+        let sp = span_of(cx, cx.ir.value_op(v));
+        let a = if is_array {
+            if let Some(&flat) = self.flats.get(&v.raw()) {
+                flat
+            } else {
+                let flat = make(
+                    cx,
+                    OpSpec::Bitcast {
+                        a: v,
+                        to: sc_word::Ty::Int(w),
+                    },
+                    &sp,
+                )?;
+                self.made(cx, flat);
+                self.flats.insert(v.raw(), flat);
+                flat
+            }
+        } else {
+            v
+        };
+        if w == 1 {
+            return Ok(a);
+        }
+        let b = make(
+            cx,
+            OpSpec::Extract {
+                a,
+                low: j,
+                width: 1,
+            },
+            &sp,
+        )?;
+        self.made(cx, b);
+        Ok(b)
+    }
+
     /// The one-bit value of bit `j` of `v`, or `None` when the bits depend on themselves.
     #[allow(clippy::too_many_lines, reason = "one arm per kind of op")]
     fn bit(
@@ -338,37 +387,7 @@ impl BitOps {
                     }
                     if !in_set.contains(&op.raw()) {
                         // A value that is not in the set is a boundary: its bit is an extract.
-                        let b = if cx.ir.value_width(v) == 1 && !cx.ir.value_ty(v).is_array() {
-                            v
-                        } else {
-                            let sp = span_of(cx, op);
-                            // An array is read through its bits as an integer.
-                            let a = if cx.ir.value_ty(v).is_array() {
-                                let flat = make(
-                                    cx,
-                                    OpSpec::Bitcast {
-                                        a: v,
-                                        to: sc_word::Ty::Int(cx.ir.value_width(v)),
-                                    },
-                                    &sp,
-                                )?;
-                                self.made(cx, flat);
-                                flat
-                            } else {
-                                v
-                            };
-                            let b = make(
-                                cx,
-                                OpSpec::Extract {
-                                    a,
-                                    low: j,
-                                    width: 1,
-                                },
-                                &sp,
-                            )?;
-                            self.made(cx, b);
-                            b
-                        };
+                        let b = self.extract_bit(cx, v, j)?;
                         self.memo.insert(key, b);
                         continue;
                     }
@@ -466,22 +485,7 @@ impl BitOps {
                     if self.memo.contains_key(&key) {
                         continue;
                     }
-                    let b = if cx.ir.value_width(v) == 1 {
-                        v
-                    } else {
-                        let sp = span_of(cx, cx.ir.value_op(v));
-                        let b = make(
-                            cx,
-                            OpSpec::Extract {
-                                a: v,
-                                low: j,
-                                width: 1,
-                            },
-                            &sp,
-                        )?;
-                        self.made(cx, b);
-                        b
-                    };
+                    let b = self.extract_bit(cx, v, j)?;
                     self.memo.insert(key, b);
                 }
                 Step::Exit(v, j) => {
@@ -754,6 +758,7 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
             done_ops: BTreeSet::new(),
             same: BTreeSet::new(),
             roots: std::mem::take(&mut roots),
+            flats: BTreeMap::new(),
         };
         let mut split = true;
         'values: for v in &needed {
@@ -772,13 +777,14 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
         }
         let mut map: BTreeMap<ValueId, ValueId> = BTreeMap::new();
         for v in &needed {
+            let ty = cx.ir.value_ty(*v);
             let w = cx.ir.value_width(*v);
             let sp = span_of(cx, cx.ir.value_op(*v));
             let parts: Vec<ValueId> = (0..w)
                 .rev()
                 .filter_map(|j| bits.memo.get(&(v.raw(), j)).copied())
                 .collect();
-            let new = if let [one] = parts.as_slice() {
+            let flat = if let [one] = parts.as_slice() {
                 *one
             } else {
                 make(
@@ -790,6 +796,11 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
                     &sp,
                 )?
             };
+            let new = if ty.is_array() {
+                make(cx, OpSpec::Bitcast { a: flat, to: ty }, &sp)?
+            } else {
+                flat
+            };
             map.insert(*v, new);
         }
         cx.ir.replace_uses_map(&map)?;
@@ -800,9 +811,9 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
-    use sc_word::{OpKind, ValueId};
+    use sc_word::{OpKind, OpSpec, ValueId};
 
     use super::root_bit;
     use crate::exchange::build::ExBuilder;
@@ -855,5 +866,100 @@ mod tests {
             Ok(found) => assert_eq!(found, 2),
             Err(e) => panic!("the signal walk did not end: {e}"),
         }
+    }
+
+    #[test]
+    fn split_cycles_handles_one_bit_array_opaque_op_and_needed_array() {
+        use sc_db::Design;
+        use sc_word::{VerifyOptions, WordIr, verify};
+
+        use crate::fold::Fold;
+        use crate::lower::{Cx, Layouts, LowerOptions};
+
+        let mut b = ExBuilder::new();
+        b.module("m").done();
+        let ex = b.finish(&[0]);
+        let layouts = Layouts::new(&ex);
+        let opts = LowerOptions::defaults();
+        let mut fold = Fold::default();
+        let mut diags = Vec::new();
+        let mut ir = WordIr::new();
+        let m = ir.add_module("m").unwrap();
+        let add = |ir: &mut WordIr, spec: OpSpec<'_>| -> ValueId {
+            let op = ir.add_op(m, spec, None, None).unwrap();
+            ValueId::new(ir.op_results(op).start)
+        };
+        let [a, idx, d] =
+            ["a", "idx", "d"].map(|name| add(&mut ir, OpSpec::Input { name, width: 1 }));
+        let ph = add(&mut ir, OpSpec::Undef { width: 2 });
+        let low = add(
+            &mut ir,
+            OpSpec::Extract {
+                a: ph,
+                low: 0,
+                width: 1,
+            },
+        );
+        let arr_ty = sc_word::Ty::array(1, 1).unwrap();
+        let arr = add(&mut ir, OpSpec::Bitcast { a: low, to: arr_ty });
+        let inj = add(
+            &mut ir,
+            OpSpec::ArrayInject {
+                a: arr,
+                i: idx,
+                v: d,
+            },
+        );
+        let inj_int = add(
+            &mut ir,
+            OpSpec::Bitcast {
+                a: inj,
+                to: sc_word::Ty::Int(1),
+            },
+        );
+        let whole = add(
+            &mut ir,
+            OpSpec::Nary {
+                kind: OpKind::Concat,
+                args: &[inj_int, a],
+            },
+        );
+        ir.add_op(
+            m,
+            OpSpec::Output {
+                name: "y",
+                value: whole,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        let ph_op = ir.value_op(ph);
+        ir.replace_uses(ph, whole).unwrap();
+        ir.kill_ops(&[ph_op]).unwrap();
+
+        let mut cx = Cx {
+            ex: &ex,
+            md: &ex.modules[0],
+            ir: &mut ir,
+            m,
+            fold: &mut fold,
+            diags: &mut diags,
+            opts: &opts,
+            layouts: &layouts,
+            known: BTreeMap::new(),
+            known_expr: BTreeMap::new(),
+            roots: BTreeMap::new(),
+            kept: BTreeSet::new(),
+            x_reads: 0,
+            array_casts: Vec::new(),
+        };
+        super::split_cycles(&mut cx).unwrap();
+        let report = verify(
+            &ir,
+            &Design::new().dp_regions,
+            &VerifyOptions::structural(0),
+        );
+        assert!(report.diags.is_empty(), "{:#?}", report.diags);
     }
 }
