@@ -24,8 +24,8 @@ use sc_api::diag::Diagnostic;
 use sc_kernel::try_map_costed;
 use sc_pass::rewrite::{Fail, Gain, Generator, Layout, Phases, Priority, Seeding, Target};
 use sc_word::{
-    Leaf, ModuleTable, OpId, OpKind, Ty, UndefRecord, UndefValue, ValueId, WModuleId, WordIr,
-    is_numbered,
+    Leaf, ModuleTable, OpId, OpKind, Ty, UndefRecord, UndefValue, ValueId, ValueRank, WModuleId,
+    WordIr, is_numbered,
 };
 
 use crate::codes::{SYN1707, SYN1708, SYN1709};
@@ -117,7 +117,66 @@ pub struct ExpandTarget {
     /// A test-only fault: the walk below an expanded op stops after this many visits and no
     /// op is remembered as offered.
     walk_cap: Option<usize>,
+    /// A test-only fault: pre-existing unread array ops are not offered to `kill_unread_among`.
+    keep_unread_arrays: bool,
     out: ExpandOut,
+}
+
+/// Walks `is_numbered` and `undef` ops reachable from `stack` into `kill`, stopping after
+/// `cap` visits when set or deduplicating through `visited` when unbounded.
+fn push_unread_deps(
+    ir: &WordIr,
+    mut stack: Vec<ValueId>,
+    visited: &mut BTreeSet<OpId>,
+    cap: Option<usize>,
+    kill: &mut Vec<OpId>,
+) {
+    let mut seen = 0usize;
+    while let Some(v) = stack.pop() {
+        let op = ir.value_op(v);
+        let kind = ir.op_kind(op);
+        if cap.is_some_and(|c| seen >= c)
+            || !(is_numbered(kind) || kind == OpKind::Undef)
+            || (cap.is_none() && !visited.insert(op))
+        {
+            continue;
+        }
+        seen += 1;
+        kill.push(op);
+        stack.extend(ir.op_args(op));
+    }
+}
+
+/// Returns pre-existing unread array-producing ops of one module together with the numbered
+/// and `undef` ops reachable beneath them.
+fn unread_array_ops(ir: &WordIr, ops: &[OpId], array_ops: &[OpId]) -> Vec<OpId> {
+    let rank = ValueRank::of_results(ir, array_ops);
+    let mut read = vec![false; rank.len()];
+    for &op in ops {
+        for a in ir.op_args(op) {
+            if ir.value_ty(a).is_array()
+                && let Some(r) = rank.rank(a.raw())
+            {
+                read[r as usize] = true;
+            }
+        }
+    }
+    let mut visited: BTreeSet<OpId> = BTreeSet::new();
+    let mut dead: Vec<OpId> = Vec::new();
+    for &op in array_ops {
+        if ir
+            .op_results(op)
+            .any(|r| rank.rank(r).is_some_and(|i| read[i as usize]))
+        {
+            continue;
+        }
+        if !visited.insert(op) {
+            continue;
+        }
+        dead.push(op);
+        push_unread_deps(ir, ir.op_args(op), &mut visited, None, &mut dead);
+    }
+    dead
 }
 
 impl ExpandTarget {
@@ -138,6 +197,7 @@ impl ExpandTarget {
             kill: BTreeMap::new(),
             offered: BTreeMap::new(),
             walk_cap: None,
+            keep_unread_arrays: false,
             out: ExpandOut::default(),
         }
     }
@@ -145,6 +205,11 @@ impl ExpandTarget {
     /// Restore a cap on the walk below an expanded op (the fault `kill_walk_capped`).
     pub fn cap_kill_walk(&mut self, cap: usize) {
         self.walk_cap = Some(cap);
+    }
+
+    /// Leave pre-existing unread array ops alive (the fault `keep_unread_arrays`).
+    pub fn keep_unread_arrays(&mut self) {
+        self.keep_unread_arrays = true;
     }
 
     /// The ops to expand, cut into chunks by cost. One scan of each module, in parallel across
@@ -156,6 +221,7 @@ impl ExpandTarget {
         let ir = &self.ir;
         let kind = self.kind;
         let cost = &self.cost;
+        let sweep_unread_arrays = kind == OpKind::ArrayGet && !self.keep_unread_arrays;
         let modules: Vec<WModuleId> = ir
             .modules()
             .into_iter()
@@ -165,18 +231,43 @@ impl ExpandTarget {
             &modules,
             |m| ir.ops_of(*m).len() as u64,
             |_, m| {
+                let ops = ir.ops_of(*m);
                 let mut gets: Vec<(OpId, u64)> = Vec::new();
-                for op in ir.ops_of(*m) {
-                    if ir.op_kind(op) == kind {
+                let mut array_ops: Vec<OpId> = Vec::new();
+                for &op in &ops {
+                    let op_kind = ir.op_kind(op);
+                    if op_kind == kind {
                         gets.push((op, (cost.0)(ir, op).max(1)));
                     }
+                    if sweep_unread_arrays
+                        && is_numbered(op_kind)
+                        && ir
+                            .op_results(op)
+                            .any(|r| ir.value_ty(ValueId::new(r)).is_array())
+                    {
+                        array_ops.push(op);
+                    }
                 }
-                Ok(gets)
+                let dead = if array_ops.is_empty() {
+                    Vec::new()
+                } else {
+                    unread_array_ops(ir, &ops, &array_ops)
+                };
+                Ok((gets, dead))
             },
         )?;
         self.chunks.clear();
         self.snap = Arc::new(self.ir.clone());
-        for (m, gets) in modules.iter().zip(found) {
+        for (m, (gets, dead)) in modules.iter().zip(found) {
+            if !dead.is_empty() {
+                if self.walk_cap.is_none() {
+                    self.offered
+                        .entry(m.raw())
+                        .or_default()
+                        .extend(dead.iter().copied());
+                }
+                self.kill.entry(m.raw()).or_default().extend(dead);
+            }
             let mut cur: Vec<OpId> = Vec::new();
             let mut cost = 0u64;
             for (op, c) in gets {
@@ -357,21 +448,13 @@ impl Target for ExpandTarget {
             // is visited at most once and the walks together cost at most the module once, as
             // `kill_unread_among` does. The ids hold until `end_round` reorders the module.
             let offered = self.offered.entry(raw).or_default();
-            let mut stack: Vec<ValueId> = self.ir.op_args(d.op);
-            let mut seen = 0;
-            while let Some(v) = stack.pop() {
-                let op = self.ir.value_op(v);
-                let kind = self.ir.op_kind(op);
-                if self.walk_cap.is_some_and(|c| seen >= c)
-                    || !(is_numbered(kind) || kind == OpKind::Undef)
-                    || (self.walk_cap.is_none() && !offered.insert(op))
-                {
-                    continue;
-                }
-                seen += 1;
-                kill.push(op);
-                stack.extend(self.ir.op_args(op));
-            }
+            push_unread_deps(
+                &self.ir,
+                self.ir.op_args(d.op),
+                offered,
+                self.walk_cap,
+                kill,
+            );
             self.out.counts.expanded += 1;
             if d.decoded {
                 self.out.counts.decoded += 1;
@@ -440,6 +523,12 @@ impl Target for ExpandTarget {
             cands.dedup();
             self.ir.kill_unread_among(m, cands).map_err(fail)?;
             grown.insert(raw);
+        }
+        for (raw, mut cands) in kill {
+            let m = WModuleId::new(raw);
+            cands.sort_unstable();
+            cands.dedup();
+            self.ir.kill_unread_among(m, cands).map_err(fail)?;
         }
         let modules: Vec<WModuleId> = grown.iter().map(|r| WModuleId::new(*r)).collect();
         let ir = &self.ir;

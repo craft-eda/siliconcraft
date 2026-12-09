@@ -2,7 +2,8 @@
 //!
 //! The pass runs after `sroa`, where an array value is made by `array_create`, a constant of
 //! array type or `bitcast` of an integer and is read by `array_get` only, and leaves no array op
-//! and no array type (`Stage::Expand`). Each `array_get` becomes one of two equal forms, the
+//! and no array type (`Stage::Expand`), removing pre-existing unread array ops and their unread
+//! dependencies too. Each `array_get` becomes one of two equal forms, the
 //! choice being [`sc_word::select_form::decoded_is_smaller`] (the count of AND nodes of each):
 //!
 //! - the tree ([`mech`]): a balanced tree of `mux` on the low bits of the index, from the least
@@ -88,6 +89,8 @@ pub enum ExpandFault {
     SwapLeaves,
     /// The walk below an expanded op that offers ops to be freed stops after 64 visits.
     KillWalkCapped,
+    /// Pre-existing unread array ops and the ops reachable only from them are left alive.
+    KeepUnreadArrays,
 }
 
 impl ExpandFault {
@@ -99,6 +102,7 @@ impl ExpandFault {
         ExpandFault::FlipForm,
         ExpandFault::SwapLeaves,
         ExpandFault::KillWalkCapped,
+        ExpandFault::KeepUnreadArrays,
     ];
 
     /// The name after `expand_array_get.` in a `MUTATE:` line.
@@ -111,6 +115,7 @@ impl ExpandFault {
             ExpandFault::FlipForm => "flip_form",
             ExpandFault::SwapLeaves => "swap_leaves",
             ExpandFault::KillWalkCapped => "kill_walk_capped",
+            ExpandFault::KeepUnreadArrays => "keep_unread_arrays",
         }
     }
 
@@ -708,7 +713,7 @@ impl ExpandArrayGet {
     ])
     .with_phases(&["expand_array_get"])
     .with_facts(&[Fact::Word], &[], &[])
-    .with_input_kinds(&["array_get"])
+    .with_input_kinds(&[crate::word::ARRAY_TYPE, "array_get"])
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",
@@ -746,6 +751,9 @@ impl Pass<WordSubject> for ExpandArrayGet {
             ExpandTarget::new(subject.ir.clone(), self.cfg.chunk, OpKind::ArrayGet, cost);
         if self.cfg.fault == Some(ExpandFault::KillWalkCapped) {
             target.cap_kill_walk(64);
+        }
+        if self.cfg.fault == Some(ExpandFault::KeepUnreadArrays) {
+            target.keep_unread_arrays();
         }
         let generator = RuleGen {
             rule: ExpandGen { cfg: self.cfg },

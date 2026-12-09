@@ -437,8 +437,9 @@ impl Command<Ctx> for LowerCmd {
         // The memories as registers of array type, the split of those registers and the expansion of
         // the array reads, before the lowering: each pass runs through the runner (`memory_map` is
         // skipped when the Word IR holds no `memory`, `sroa` is skipped when the Word IR
-        // holds no value of array type, `expand_array_get` when it holds no `array_get`), and the
-        // records of the expansion go to the extension with the Bit IR.
+        // holds no value of array type, `expand_array_get` when it holds neither a value of array
+        // type nor an `array_get`), and the records of the expansion go to the extension with the
+        // Bit IR.
         let mut plan = ctx
             .env
             .pipeline_plan_or(crate::pipelines::LOWER.default_plan());

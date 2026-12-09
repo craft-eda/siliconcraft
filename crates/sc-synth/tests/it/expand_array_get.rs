@@ -695,3 +695,171 @@ fn two_refinements_of_one_key_that_differ_are_syn1709() {
         d.message
     );
 }
+
+#[test]
+fn unread_array_ops_are_removed_without_an_array_get() {
+    let text = "sc.word 1
+module \"top\" {
+  %0 = input \"a\" : i4
+  %1 = undef : i4
+  %2 = concat %0, %1 : i8
+  %3 = bitcast %2 : !array<2 x i4>
+  %4 = undef : i4
+  %5 = array_create %0, %4 : !array<2 x i4>
+  %6 = const 0x21 : !array<2 x i4>
+  output \"o\" %0
+}
+";
+    let t = WordText::read(text, "case").unwrap();
+    let mut env = host_env("test");
+    let mut pass = ExpandArrayGet::from_knobs(&env.knobs).unwrap();
+    let check = ExpandRefinement::default();
+    let mut s = subject(&t);
+    let ran = run_pass(&mut env, &mut pass, &mut s, &check).unwrap();
+    assert!(!ran.skipped, "pass must run on unread array values");
+    assert_eq!(sc_word::check_stage(&s.ir, sc_word::Stage::Expand), vec![]);
+    assert_eq!(sc_word::check_undef_single_use(&s.ir), vec![]);
+    let printed = sc_word::text::print(&s.ir, &t.db().snapshot().design);
+    assert!(!printed.contains("!array"), "{printed}");
+    assert!(!printed.contains("bitcast"), "{printed}");
+    assert!(!printed.contains("array_create"), "{printed}");
+}
+
+#[test]
+fn unread_array_ops_beside_a_real_array_get_are_removed() {
+    let text = "sc.word 1
+module \"top\" {
+  %0 = input \"a\" : i4
+  %1 = input \"b\" : i4
+  %2 = input \"i\" : i1
+  %3 = array_create %0, %1 : !array<2 x i4>
+  %4 = array_get %3, %2 : i4 anchor 0
+  %5 = concat %1, %0 : i8
+  %6 = bitcast %5 : !array<2 x i4>
+  %7 = array_create %0, %1 : !array<2 x i4>
+  %8 = const 0x21 : !array<2 x i4>
+  output \"o\" %4
+}
+";
+    let mut t = WordText::read(text, "case").unwrap();
+    run_word(&mut t, "word(expand_array_get, expand_shiftx)", None).unwrap();
+    assert_eq!(
+        sc_word::check_stage(&t.ir, sc_word::Stage::ExpandShiftx),
+        vec![]
+    );
+    let printed = t.print();
+    assert!(!printed.contains("!array"), "{printed}");
+    assert!(!printed.contains("bitcast"), "{printed}");
+    assert!(!printed.contains("array_create"), "{printed}");
+}
+
+#[test]
+fn canonicalize_and_expand_leave_no_array_when_inject_folds_over_cast() {
+    let text = "sc.word 1
+module \"top\" {
+  %0 = input \"a\" : i4
+  %1 = input \"b\" : i4
+  %2 = input \"v\" : i4
+  %3 = input \"s\" : i1
+  %4 = not %3 : i1
+  %5 = and %3, %4 : i1
+  %6 = concat %1, %0 : i8
+  %7 = bitcast %6 : !array<2 x i4>
+  %8 = array_inject %7, %5, %2 : !array<2 x i4>
+  %9 = array_get %8, %5 : i4 anchor 0
+  output \"o\" %9
+}
+";
+    let mut t = WordText::read(text, "case").unwrap();
+    run_word(
+        &mut t,
+        "word(canonicalize, sroa, expand_array_get, expand_shiftx)",
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        sc_word::check_stage(&t.ir, sc_word::Stage::ExpandShiftx),
+        vec![]
+    );
+}
+
+#[test]
+fn unread_array_scan_does_not_probe_scalar_operands() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = ir
+        .add_op(
+            m,
+            OpSpec::Input {
+                name: "a",
+                width: 8,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let mut cur = ValueId::new(ir.op_results(a).start);
+    let arr0 = ir
+        .add_op(
+            m,
+            OpSpec::Bitcast {
+                a: cur,
+                to: sc_word::Ty::array(2, 4).unwrap(),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    for _ in 0..200 {
+        let next = ir
+            .add_op(
+                m,
+                OpSpec::Nary {
+                    kind: OpKind::Xor,
+                    args: &[cur, cur],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        cur = ValueId::new(ir.op_results(next).start);
+    }
+    let arr1 = ir
+        .add_op(
+            m,
+            OpSpec::Bitcast {
+                a: cur,
+                to: sc_word::Ty::array(2, 4).unwrap(),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ir.add_op(
+        m,
+        OpSpec::Output {
+            name: "o",
+            value: cur,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+
+    let mut env = host_env("test");
+    let mut pass = ExpandArrayGet::from_knobs(&env.knobs).unwrap();
+    let check = ExpandRefinement::default();
+    let mut s = WordSubject {
+        ir,
+        regions: sc_db::DpRegionTable::default(),
+        onehot_conflicts: 1000,
+    };
+    let ran = run_pass(&mut env, &mut pass, &mut s, &check).unwrap();
+    assert!(!ran.skipped);
+    assert!(!s.ir.is_alive(arr0) && !s.ir.is_alive(arr1));
+    assert!(
+        s.ir.probes().sparse.get() < 20,
+        "scalar operands must not trigger sparse ValueRank probes: {}",
+        s.ir.probes().sparse.get()
+    );
+}

@@ -290,3 +290,128 @@ module \"top\" {
         "{phases:?}"
     );
 }
+
+fn folded_array_exchange() -> sc_frontend::exchange::model::Exchange {
+    use sc_frontend::exchange::build::{ExBuilder, ModBuilder, span};
+    use sc_frontend::exchange::model::{BinOp, Expr, UnaryOp, VarKind};
+
+    let mut ex = ExBuilder::new();
+    let t1 = ex.bits(1, false, false);
+    let t4 = ex.bits(4, false, true);
+    let arr_ty = ex.array(t4, 0, 1);
+    let mut md = ex.module("top");
+    let (in_a, in_b, in_v, in_s) = (
+        md.input("a", t4),
+        md.input("b", t4),
+        md.input("v", t4),
+        md.input("s", t1),
+    );
+    let out_o = md.output("o", t4);
+    let arr = md.var("arr", VarKind::Variable, arr_ty);
+    let idx = md.var("idx", VarKind::Wire, t1);
+
+    let rs1 = md.refv(in_s);
+    let rs2 = md.refv(in_s);
+    let not_s = md.unary(UnaryOp::Not, rs2);
+    let zero_idx = md.binary(BinOp::And, rs1, not_s);
+    let idx_lhs = md.refv(idx);
+    md.assign(idx_lhs, zero_idx);
+
+    let elem_at = |md: &mut ModBuilder<'_>, index: u32| {
+        let base = md.refv(arr);
+        md.expr(Expr::Index {
+            base,
+            index,
+            left: 0,
+            right: 1,
+            elem: 4,
+            ty: t4,
+            span: span(),
+        })
+    };
+    let (k0, k1) = (md.konst(t1, "0"), md.konst(t1, "1"));
+    let (ra, rb, rv) = (md.refv(in_a), md.refv(in_b), md.refv(in_v));
+    let (ridx1, ridx2) = (md.refv(idx), md.refv(idx));
+    let (dst0, dst1, dst_dyn, src_dyn) = (
+        elem_at(&mut md, k0),
+        elem_at(&mut md, k1),
+        elem_at(&mut md, ridx1),
+        elem_at(&mut md, ridx2),
+    );
+    let out_lhs = md.refv(out_o);
+    let stmts = [
+        md.stmt_assign(dst0, ra, false),
+        md.stmt_assign(dst1, rb, false),
+        md.stmt_assign(dst_dyn, rv, false),
+        md.stmt_assign(out_lhs, src_dyn, false),
+    ];
+    let body = md.stmt_block(&stmts);
+    md.proc_comb(body);
+    md.done();
+    ex.finish(&[0])
+}
+
+/// Reduced RTL case where `idx = s & ~s` folds to constant 0 in `elaborate` (`canonicalize`),
+/// `array_get` of the `array_inject` hits at 0, and neither `canonicalize` nor `expand_array_get`
+/// leaves the overwritten `word.bitcast : !array` or `word.const : !array` alive after `expand`.
+#[test]
+fn a_folded_array_inject_over_a_cast_lowers_and_passes_synth_check() {
+    let ex = folded_array_exchange();
+    let dir = tempfile::tempdir().unwrap();
+    let rig = crate::synth_check::rig();
+    let mut ctx = crate::synth_check::ctx(&registry(), Some(&rig), true);
+    let sv_dir = dir.path().join("src");
+    std::fs::create_dir_all(&sv_dir).unwrap();
+    let sv_path = sv_dir.join("top.sv");
+    std::fs::write(&sv_path, "module top; endmodule\n").unwrap();
+    let fake_dir = dir.path().join("fake");
+    std::fs::create_dir_all(&fake_dir).unwrap();
+    let ex_path = fake_dir.join("exchange.json");
+    std::fs::write(&ex_path, sc_frontend::exchange::write(&ex)).unwrap();
+
+    let reg = registry();
+    crate::synth_check::call(
+        &reg,
+        &mut ctx,
+        "read",
+        json!({
+            "sources": [sv_path],
+            "headers": [&ex_path],
+            "roots": [
+                format!("sc-fake={}", fake_dir.display()),
+                format!("src={}", sv_dir.display()),
+            ],
+            "compilation_unit": "single",
+        }),
+    )
+    .unwrap();
+    crate::synth_check::call(
+        &reg,
+        &mut ctx,
+        "elaborate",
+        json!({"top": ["top"], "parameters": []}),
+    )
+    .unwrap();
+    let word = ctx
+        .db
+        .snapshot()
+        .design
+        .ext::<WordIr>(&sc_word::WORD)
+        .unwrap()
+        .clone();
+    assert!(
+        !word.ops_of(word.modules()[0]).iter().any(|o| {
+            word.op_results(*o)
+                .any(|v| word.value_ty(ValueId::new(v)).is_array())
+        }),
+        "canonicalize should free overwritten base array after inject hit"
+    );
+    for st in ["lower", "dce", "logic_opt", "map"] {
+        crate::synth_check::stage(&reg, &mut ctx, st, json!({})).unwrap();
+    }
+    let chk = crate::synth_check::call(&reg, &mut ctx, "synth.check", json!({})).unwrap();
+    assert_eq!(chk["outputs"], 4, "{chk}");
+    assert_eq!(chk["outputs_proved"], 4, "{chk}");
+    assert_eq!(chk["outputs_unproved"], 0, "{chk}");
+    assert_eq!(chk["outputs_different"], 0, "{chk}");
+}
