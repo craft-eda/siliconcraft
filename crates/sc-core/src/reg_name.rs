@@ -5,9 +5,9 @@
 //! Synthesis writes a flop, latch or clock gate called `name` in the Bit IR as `name` with `_reg`
 //! after its base and before its trailing selectors ([`make`]): `q` is `q_reg`, `q[5]` is
 //! `q_reg[5]`, `mem[3][5]` is `mem_reg[3][5]` and `g[1].c[3]` is `g[1].c_reg[3]`. A name that
-//! clashes with another gets `_` after `_reg` and [`element`] undoes both (the instance clash form
-//! `q_reg_`, `_` after `_reg`). Instance paths are built by [`crate::hier_name`]; the last segment
-//! is the one this module reads.
+//! clashes with another gets `_` after `_reg` and before its trailing selectors ([`clash`]) and
+//! [`element`] undoes both (the instance clash forms `q_reg_` and `q_reg_[5]`, `_` after `_reg`).
+//! Instance paths are built by [`crate::hier_name`]; the last segment is the one this module reads.
 //!
 //! A name read from a file has more forms, and all of them are read the same way
 //! ([`split`], [`keys`]):
@@ -19,8 +19,8 @@
 //!   (`g_rf_flops[10].`) belongs to the stem.
 //! - The stem of a flop is tried as it stands, then without `_reg`, then without `_reg` and one
 //!   more `_` ([`keys`]: the name of a Bit IR register `q_` that clashes, `q__reg`). The instance
-//!   clash form `q_reg_` is read by [`element`] only; [`is_instance`], [`is_flop_path`] and
-//!   [`keys`] do not read it, so such a flop is no pair (a count in the replay, a candidate
+//!   clash forms `q_reg_` and `q_reg_[5]` are read by [`element`] only; [`is_instance`], [`is_flop_path`] and
+//!   [`keys`] do not read them, so such a flop is no pair (a count in the replay, a candidate
 //!   less in the equivalence pairing).
 //!
 //! The rule is a hint. Whoever pairs names with it treats a pair as a candidate and checks it:
@@ -41,6 +41,15 @@ pub type Key = (String, Vec<i64>);
 pub fn make(name: &str) -> String {
     let (base, selectors) = split_selectors(name);
     format!("{base}_reg{selectors}")
+}
+
+/// `inst` with one clash underscore inserted after its base and before its trailing selectors:
+/// `q_reg` becomes `q_reg_`, `q_reg[5]` becomes `q_reg_[5]`, and `g[1].c_reg[3]` becomes
+/// `g[1].c_reg_[3]`.
+#[must_use]
+pub fn clash(inst: &str) -> String {
+    let (base, selectors) = split_selectors(inst);
+    format!("{base}_{selectors}")
 }
 
 /// The name without its trailing selectors, and the selectors. A bracket quoted with a backslash
@@ -200,6 +209,27 @@ mod tests {
             ),
         ] {
             assert_eq!(make(name), inst, "{name}");
+        }
+    }
+
+    #[test]
+    fn clash_puts_underscore_after_reg_before_the_trailing_selectors() {
+        for (name, clashed, twice) in [
+            ("q", "q_reg_", "q_reg__"),
+            ("q[5]", "q_reg_[5]", "q_reg__[5]"),
+            ("mem[3][5]", "mem_reg_[3][5]", "mem_reg__[3][5]"),
+            ("g[1].c[3]", "g[1].c_reg_[3]", "g[1].c_reg__[3]"),
+            ("a\\[3\\]", "a\\[3\\]_reg_", "a\\[3\\]_reg__"),
+            ("a\\[3\\][0]", "a\\[3\\]_reg_[0]", "a\\[3\\]_reg__[0]"),
+            ("state_reg[0]", "state_reg_reg_[0]", "state_reg_reg__[0]"),
+            ("q_", "q__reg_", "q__reg__"),
+        ] {
+            let one = clash(&make(name));
+            assert_eq!(one, clashed, "{name}");
+            assert_eq!(element(&one).as_deref(), Some(name), "{name}");
+            let two = clash(&one);
+            assert_eq!(two, twice, "{name}");
+            assert_eq!(element(&two).as_deref(), Some(name), "{name}");
         }
     }
 
