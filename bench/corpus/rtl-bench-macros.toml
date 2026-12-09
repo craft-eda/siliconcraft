@@ -883,6 +883,24 @@ setup_ns = 0.1
 hold_ns = 0.0
 clk_to_out_ns = 0.5
 
+[[variant.module]]
+module = "GenericDigitalInIOCell"
+[variant.module.stub]
+reason = "digital IO pad cell model; no clock, so no timing arc; the area of a small pad cell"
+fixed_um2 = 1000.0
+per_bit_um2 = 0.0
+bits = []
+leakage_mw = 0.0
+
+[[variant.module]]
+module = "GenericDigitalOutIOCell"
+[variant.module.stub]
+reason = "digital IO pad cell model; no clock, so no timing arc; the area of a small pad cell"
+fixed_um2 = 1000.0
+per_bit_um2 = 0.0
+bits = []
+leakage_mw = 0.0
+
 [[variant]]
 id = "occamy.full"
 
@@ -1034,6 +1052,24 @@ clock = "RW0_clk"
 setup_ns = 0.1
 hold_ns = 0.0
 clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "GenericDigitalInIOCell"
+[variant.module.stub]
+reason = "digital IO pad cell model; no clock, so no timing arc; the area of a small pad cell"
+fixed_um2 = 1000.0
+per_bit_um2 = 0.0
+bits = []
+leakage_mw = 0.0
+
+[[variant.module]]
+module = "GenericDigitalOutIOCell"
+[variant.module.stub]
+reason = "digital IO pad cell model; no clock, so no timing arc; the area of a small pad cell"
+fixed_um2 = 1000.0
+per_bit_um2 = 0.0
+bits = []
+leakage_mw = 0.0
 
 [[variant]]
 id = "xiangshan.minimal"

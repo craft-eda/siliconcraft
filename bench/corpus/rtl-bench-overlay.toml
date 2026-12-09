@@ -84,6 +84,30 @@ module = "GenericDigitalOutIOCell"
 reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
 redundant_in = "rtl-bench v0.1.1"
 
+[[macro]]
+variant = "gemmini.rocket16x16"
+module = "GenericDigitalInIOCell"
+reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
+redundant_in = "rtl-bench v0.2.1"
+
+[[macro]]
+variant = "gemmini.rocket16x16"
+module = "GenericDigitalOutIOCell"
+reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
+redundant_in = "rtl-bench v0.2.1"
+
+[[macro]]
+variant = "saturn.rocketv256d128"
+module = "GenericDigitalInIOCell"
+reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
+redundant_in = "rtl-bench v0.2.1"
+
+[[macro]]
+variant = "saturn.rocketv256d128"
+module = "GenericDigitalOutIOCell"
+reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
+redundant_in = "rtl-bench v0.2.1"
+
 [[tcl]]
 variant = "opentitan.earlgrey"
 name = "synopsys_program_name"

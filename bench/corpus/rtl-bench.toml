@@ -411,6 +411,14 @@ model = "designs/gemmini/src/generated/chipyard.harness.TestHarness.GemminiRocke
 module = "mem_1_ext"
 model = "designs/gemmini/src/generated/chipyard.harness.TestHarness.GemminiRocketConfig.top.mems.v"
 
+[[variant.macros]]
+module = "GenericDigitalInIOCell"
+reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
+
+[[variant.macros]]
+module = "GenericDigitalOutIOCell"
+reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
+
 [[variant.clocks]]
 name = "uncore_clk"
 port = "clock_uncore"
@@ -882,6 +890,14 @@ model = "designs/saturn/src/generated/chipyard.harness.TestHarness.REFV256D128Ro
 [[variant.macros]]
 module = "mem_ext"
 model = "designs/saturn/src/generated/chipyard.harness.TestHarness.REFV256D128RocketConfig.top.mems.v"
+
+[[variant.macros]]
+module = "GenericDigitalInIOCell"
+reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
+
+[[variant.macros]]
+module = "GenericDigitalOutIOCell"
+reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
 
 [[variant.clocks]]
 name = "uncore_clk"

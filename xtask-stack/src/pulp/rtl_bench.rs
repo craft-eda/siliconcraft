@@ -1900,4 +1900,29 @@ mod tests {
                 .all(|v| v.sdc.is_empty() && v.sdc_variables.is_empty())
         );
     }
+
+    #[test]
+    fn chipyard_variants_mark_their_io_pad_cells_as_macros() {
+        let path = crate::xtask_dir()
+            .join("..")
+            .join("bench/corpus/rtl-bench.toml");
+        let m = Manifest::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for id in [
+            "boom.smallv3",
+            "gemmini.rocket16x16",
+            "saturn.rocketv256d128",
+        ] {
+            let v = m
+                .variant
+                .iter()
+                .find(|v| v.id == id)
+                .unwrap_or_else(|| panic!("missing variant {id}"));
+            for cell in ["GenericDigitalInIOCell", "GenericDigitalOutIOCell"] {
+                assert!(
+                    v.macros.iter().any(|mac| mac.module == cell),
+                    "{id} lacks macro entry for {cell}"
+                );
+            }
+        }
+    }
 }
