@@ -65,6 +65,9 @@ pub enum FoldMutation {
     ArrayGetKeepsUndef,
     /// `array_get` of an `array_inject`: an `undef` injected value is taken too.
     ArrayGetInjectKeepsUndef,
+    /// `array_get` of an `array_inject` that hits: the base array below the hit is not offered
+    /// as a dead-op candidate.
+    ArrayGetHitSkipsBase,
     /// `onehot_same`: the select of a group of equal entries is its first bit, not the `or`.
     OnehotSameFirst,
     /// `onehot_same`: the select need not be proved exclusive or total.

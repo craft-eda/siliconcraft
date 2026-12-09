@@ -1398,3 +1398,173 @@ fn numbering_keys_a_value_by_its_array_type() {
     let same_numbers = |ir: &WordIr, v: ValueId| ValueKey::of(ir, ir.value_op(v), &|_| 7);
     assert_ne!(same_numbers(&ir, mux24), same_numbers(&ir, mux42));
 }
+
+#[test]
+fn array_get_folds_collects_overwritten_base_arrays() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let (a, b, v, dyn_i) = (
+        input(&mut ir, m, "a", 4),
+        input(&mut ir, m, "b", 4),
+        input(&mut ir, m, "v", 4),
+        input(&mut ir, m, "dyn_i", 1),
+    );
+    let k0 = make(&mut ir, m, OpSpec::Const(&bits(1, 0)));
+    let flat = make(
+        &mut ir,
+        m,
+        OpSpec::Nary {
+            kind: OpKind::Concat,
+            args: &[b, a],
+        },
+    );
+    let base_cast = make(
+        &mut ir,
+        m,
+        OpSpec::Bitcast {
+            a: flat,
+            to: Ty::array(2, 4).unwrap(),
+        },
+    );
+    let base_create = make(&mut ir, m, OpSpec::ArrayCreate { args: &[a, b] });
+    let inj_dyn = make(
+        &mut ir,
+        m,
+        OpSpec::ArrayInject {
+            a: base_create,
+            i: dyn_i,
+            v,
+        },
+    );
+    let base_const = make(
+        &mut ir,
+        m,
+        OpSpec::ConstArray {
+            bits: &bits(8, 0x21),
+            elem: 4,
+        },
+    );
+    let inj = |ir: &mut WordIr, arr: ValueId, val: ValueId| {
+        make(
+            ir,
+            m,
+            OpSpec::ArrayInject {
+                a: arr,
+                i: k0,
+                v: val,
+            },
+        )
+    };
+    let get = |ir: &mut WordIr, arr: ValueId| make(ir, m, OpSpec::ArrayGet { a: arr, i: k0 });
+    let inj_cast = inj(&mut ir, base_cast, v);
+    let inj_hit = inj(&mut ir, inj_dyn, a);
+    let inj_const = inj(&mut ir, base_const, v);
+    let (get_cast, get_create, get_const) = (
+        get(&mut ir, inj_cast),
+        get(&mut ir, inj_hit),
+        get(&mut ir, inj_const),
+    );
+    output(&mut ir, m, "o_cast", get_cast);
+    output(&mut ir, m, "o_create", get_create);
+    output(&mut ir, m, "o_const", get_const);
+
+    let folds = crate::fold::array_get_folds(&ir, m, None);
+    assert_eq!(folds.replace.get(&get_cast), Some(&v));
+    assert_eq!(folds.replace.get(&get_create), Some(&a));
+    assert_eq!(folds.replace.get(&get_const), Some(&v));
+    for expected in [base_cast, base_create, inj_dyn, base_const] {
+        assert!(folds.candidates.contains(&ir.value_op(expected)));
+    }
+    assert!(!folds.candidates.contains(&ir.value_op(k0)));
+
+    ir.replace_uses_map(&folds.replace).unwrap();
+    ir.kill_unread_among(m, folds.candidates).unwrap();
+    for gone in [
+        base_cast,
+        inj_cast,
+        base_create,
+        inj_dyn,
+        inj_hit,
+        base_const,
+        inj_const,
+    ] {
+        assert!(!ir.is_alive(ir.value_op(gone)), "{gone} should be dead");
+    }
+    assert!(ir.is_alive(ir.value_op(k0)));
+}
+
+#[test]
+fn array_get_folds_keeps_shared_base_arrays_alive() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 4);
+    let b = input(&mut ir, m, "b", 4);
+    let v = input(&mut ir, m, "v", 4);
+    let k0 = make(&mut ir, m, OpSpec::Const(&bits(1, 0)));
+
+    let shared_create = make(&mut ir, m, OpSpec::ArrayCreate { args: &[a, b] });
+    let inj_shared = make(
+        &mut ir,
+        m,
+        OpSpec::ArrayInject {
+            a: shared_create,
+            i: k0,
+            v,
+        },
+    );
+    let get_shared = make(
+        &mut ir,
+        m,
+        OpSpec::ArrayGet {
+            a: inj_shared,
+            i: k0,
+        },
+    );
+    let live_cast = make(
+        &mut ir,
+        m,
+        OpSpec::Bitcast {
+            a: shared_create,
+            to: Ty::Int(8),
+        },
+    );
+    output(&mut ir, m, "o_shared", get_shared);
+    output(&mut ir, m, "o_live", live_cast);
+
+    let folds = crate::fold::array_get_folds(&ir, m, None);
+    assert_eq!(folds.replace.get(&get_shared), Some(&v));
+    assert!(folds.candidates.contains(&ir.value_op(shared_create)));
+    ir.replace_uses_map(&folds.replace).unwrap();
+    ir.kill_unread_among(m, folds.candidates).unwrap();
+    assert!(!ir.is_alive(ir.value_op(inj_shared)));
+    assert!(ir.is_alive(ir.value_op(shared_create)));
+    assert!(ir.is_alive(ir.value_op(k0)));
+}
+
+#[test]
+fn array_get_folds_cleans_up_dead_undef_operands_below_killed_arrays() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 4);
+    let v = input(&mut ir, m, "v", 4);
+    let k0 = make(&mut ir, m, OpSpec::Const(&bits(1, 0)));
+    let k1 = make(&mut ir, m, OpSpec::Const(&bits(1, 1)));
+
+    let u0 = make(&mut ir, m, OpSpec::Undef { width: 4 });
+    let arr0 = make(&mut ir, m, OpSpec::ArrayCreate { args: &[u0, a] });
+    let get0 = make(&mut ir, m, OpSpec::ArrayGet { a: arr0, i: k1 });
+    output(&mut ir, m, "o0", get0);
+
+    let u1 = make(&mut ir, m, OpSpec::Undef { width: 4 });
+    let arr1 = make(&mut ir, m, OpSpec::ArrayCreate { args: &[u1, a] });
+    let inj1 = make(&mut ir, m, OpSpec::ArrayInject { a: arr1, i: k0, v });
+    let get1 = make(&mut ir, m, OpSpec::ArrayGet { a: inj1, i: k0 });
+    output(&mut ir, m, "o1", get1);
+
+    let folds = crate::fold::array_get_folds(&ir, m, None);
+    ir.replace_uses_map(&folds.replace).unwrap();
+    ir.kill_unread_among(m, folds.candidates).unwrap();
+    assert!(!ir.is_alive(ir.value_op(u0)));
+    assert!(!ir.is_alive(ir.value_op(u1)));
+    assert_eq!(check_undef_single_use(&ir), vec![]);
+}
