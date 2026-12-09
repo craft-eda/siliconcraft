@@ -443,6 +443,189 @@ module \"top\" {
     assert!(d.message.starts_with("module top: "), "{}", d.message);
 }
 
+/// Runs `sroa` on `text`, replaces operand `slot` of the single `kind` op (which must read
+/// element 0 of the split register) with element 1, and checks that the row check rejects it
+/// with `SYN1701` (proving `kind` is traced through `Side::is_logic`, not bypassed as a leaf).
+fn corrupt_elem_arg_is_syn1701(text: &str, kind: OpKind, slot: u32) {
+    let t = WordText::read(text, "case").unwrap();
+    let before = subject(&t);
+    let mut after = subject(&t);
+    let mut env = host_env("test");
+    let mut pass = Sroa::with(SroaCfg {
+        fault: None,
+        evidence: true,
+    });
+    let evidence = pass.run(&mut after, &mut env).unwrap();
+    let m = after.ir.modules()[0];
+    let regs: Vec<_> = after
+        .ir
+        .ops_of(m)
+        .into_iter()
+        .filter(|o| after.ir.op_kind(*o) == OpKind::Reg)
+        .collect();
+    let r0 = sc_word::ValueId::new(after.ir.op_results(regs[0]).start);
+    let r1 = sc_word::ValueId::new(after.ir.op_results(regs[1]).start);
+    let op = after
+        .ir
+        .ops_of(m)
+        .into_iter()
+        .find(|o| after.ir.op_kind(*o) == kind)
+        .unwrap();
+    assert_eq!(after.ir.op_args(op)[slot as usize], r0);
+    after.ir.set_arg(op, slot, r1).unwrap();
+    let d = SroaRefinement::default()
+        .check(&before, &after, &evidence, &env, 1)
+        .unwrap_err();
+    assert_eq!(
+        d.code().as_str(),
+        "SYN1701",
+        "{}: {}",
+        kind.name(),
+        d.message
+    );
+}
+
+fn no_sweep_check() -> SroaRefinement {
+    SroaRefinement::with_hooks(RowHooks {
+        no_sweep: true,
+        ..RowHooks::default()
+    })
+}
+
+#[test]
+fn a_cone_with_a_non_onehot_select_is_proved_without_syn1703() {
+    // A `onehot_mux` whose select can be 0 or multi-bit 1 in the write cone of an array
+    // register (`gold_ticket_q` in `ara_sequencer`), reading both an input and an element of
+    // the split register: the check gives both sides one input for the non-one-hot result
+    // instead of independent `Op::Free` nodes.
+    let text = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"sel\" : i3
+  %2 = input \"b\" : i2
+  %3 = input \"c\" : i2
+  %4 = input \"i\" : i1
+  %5 = reg \"m[0:1][1:0]\" %0, %9 : !array<2 x i2>
+  %6 = const 0x0 : i1
+  %7 = array_get %5, %6 : i2 anchor 0
+  %8 = onehot_mux %1, %7, %2, %3 : i2
+  %9 = array_inject %5, %4, %8 : !array<2 x i2>
+  %10 = array_get %5, %6 : i2 anchor 1
+  output \"o\" %10
+}
+";
+    run_with(text, None, &SroaRefinement::default()).unwrap();
+    // Both the swept path and per-unit SAT path must prove without SYN1703.
+    run_with(text, None, &no_sweep_check()).unwrap();
+    let d = fails(text, SroaFault::SwapRows);
+    assert_eq!(d.code().as_str(), "SYN1701", "{}", d.message);
+    corrupt_elem_arg_is_syn1701(text, OpKind::OnehotMux, 1);
+
+    // Also when the register data is `array_create` (as `retype_array_reg` builds `gold_ticket_q`)
+    // and when the select is always non-one-hot (constant 0).
+    let created = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"sel\" : i3
+  %2 = input \"a\" : i1
+  %3 = input \"b\" : i1
+  %4 = input \"c\" : i1
+  %5 = input \"d\" : i1
+  %6 = onehot_mux %1, %2, %3, %4 : i1
+  %7 = reg \"g[0:1][0:0]\" %0, %8 : !array<2 x i1>
+  %8 = array_create %6, %5 : !array<2 x i1>
+  %9 = const 0x0 : i1
+  %10 = array_get %7, %9 : i1 anchor 0
+  output \"o\" %10
+}
+";
+    run_with(created, None, &SroaRefinement::default()).unwrap();
+    let d = fails(created, SroaFault::SwapRows);
+    assert_eq!(d.code().as_str(), "SYN1701", "{}", d.message);
+
+    let always_zero = text.replace("%1 = input \"sel\" : i3", "%1 = const 0x0 : i3");
+    run_with(&always_zero, None, &SroaRefinement::default()).unwrap();
+}
+
+#[test]
+fn a_cone_with_a_shiftx_past_the_end_is_proved_without_syn1703() {
+    // A `shiftx` whose start can reach or pass the operand width, reading both an input and an
+    // element of the split register (`read_by_structure` leaves the read out of the pair units).
+    let text = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"v\" : i4
+  %2 = input \"s\" : i3
+  %3 = input \"i\" : i1
+  %4 = reg \"m[0:1][2:0]\" %0, %9 : !array<2 x i3>
+  %5 = const 0x0 : i1
+  %6 = array_get %4, %5 : i3 anchor 0
+  %7 = shiftx %6, %2 : i4 anchor 1
+  %8 = extract %7, 0 : i3
+  %9 = array_inject %4, %3, %8 : !array<2 x i3>
+  %10 = array_get %4, %5 : i3 anchor 2
+  output \"o\" %10
+}
+";
+    run_with(text, None, &SroaRefinement::default()).unwrap();
+    run_with(text, None, &no_sweep_check()).unwrap();
+    let d = fails(text, SroaFault::SwapRows);
+    assert_eq!(d.code().as_str(), "SYN1701", "{}", d.message);
+
+    // A narrow start (`ws < aw`) that still pushes the window past the top of `v`.
+    let narrow_start = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"v\" : i5
+  %2 = input \"s\" : i2
+  %3 = input \"i\" : i1
+  %4 = reg \"m[0:1][3:0]\" %0, %6 : !array<2 x i4>
+  %5 = shiftx %1, %2 : i4 anchor 0
+  %6 = array_inject %4, %3, %5 : !array<2 x i4>
+  %7 = const 0x0 : i1
+  %8 = array_get %4, %7 : i4 anchor 1
+  output \"o\" %8
+}
+";
+    run_with(narrow_start, None, &SroaRefinement::default()).unwrap();
+    corrupt_elem_arg_is_syn1701(text, OpKind::Shiftx, 0);
+}
+
+#[test]
+fn a_cone_with_a_division_by_zero_is_proved_without_syn1703() {
+    for (op, kind) in [
+        ("divu", OpKind::DivU),
+        ("divs", OpKind::DivS),
+        ("modu", OpKind::ModU),
+        ("mods", OpKind::ModS),
+    ] {
+        let text = format!(
+            "sc.word 1
+module \"top\" {{
+  %0 = input \"clk\" : i1
+  %1 = input \"b\" : i4
+  %2 = input \"i\" : i1
+  %3 = reg \"m[0:1][3:0]\" %0, %7 : !array<2 x i4>
+  %4 = const 0x0 : i1
+  %5 = array_get %3, %4 : i4 anchor 0
+  %6 = {op} %5, %1 : i4
+  %7 = array_inject %3, %2, %6 : !array<2 x i4>
+  %8 = array_get %3, %4 : i4 anchor 1
+  output \"o\" %8
+}}
+"
+        );
+        run_with(&text, None, &SroaRefinement::default()).unwrap();
+        run_with(&text, None, &no_sweep_check()).unwrap();
+        let d = fails(&text, SroaFault::SwapRows);
+        assert_eq!(d.code().as_str(), "SYN1701", "{op}: {}", d.message);
+        corrupt_elem_arg_is_syn1701(&text, kind, 0);
+
+        let const_zero = text.replace("%1 = input \"b\" : i4", "%1 = const 0x0 : i4");
+        run_with(&const_zero, None, &SroaRefinement::default()).unwrap();
+    }
+}
+
 // ---- the sweep of the miter of a web -------------------------------------------------------------
 
 /// A register of `rows` rows of 4 bits written by a chain of `chain` writes at inputs, and read

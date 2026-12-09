@@ -11,7 +11,9 @@
 //!   each row), each value that the pass replaced (a read, a `bitcast` of an array) and each
 //!   enable or reset signal that is not the same value: two small combinational Word IR
 //!   modules, the cone before the pass and the cone after it, over the same free inputs (the
-//!   current rows, paired by index, and every other source value by its id). Both are mapped
+//!   current rows, paired by index, every other source value by its id, and one shared input for
+//!   each free-producing combinational op: `undef`, `array_get`/`read_port` past the end,
+//!   `onehot_mux` off one-hot, `shiftx` past the operand, and division or remainder by zero). Both are mapped
 //!   by `sc_equiv_word::to_model`, mitered by `sc_equiv_word::model::miter` (the value before
 //!   the pass is the reference, with its free values; the value after it must refine it), and
 //!   each bit of a unit (each bad of the miter) is one SAT call under the assumption of its bad
@@ -466,10 +468,11 @@ impl<'a> Side<'a> {
                 t: a[1],
                 f: a[2],
             }),
-            OpKind::OnehotMux => self.add(OpSpec::OnehotMux {
-                sel: a[0],
-                data: &a[1..],
-            }),
+            OpKind::OnehotMux => self.onehot(res, a[0], &a[1..], w),
+            OpKind::Shiftx => self.shiftx(op, res, a[0], a[1], w),
+            OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => {
+                self.division(kind, res, a, w)
+            }
             OpKind::ArrayCreate => self.add(OpSpec::ArrayCreate { args: a }),
             OpKind::ArrayGet | OpKind::ReadPort => {
                 if let Some(free) = self.merged_read(res, a)? {
@@ -547,6 +550,7 @@ impl<'a> Side<'a> {
                 | OpKind::Replicate
                 | OpKind::Zext
                 | OpKind::Sext
+                | OpKind::Shiftx
                 | OpKind::Mux
                 | OpKind::OnehotMux
                 | OpKind::ArrayCreate
@@ -555,6 +559,165 @@ impl<'a> Side<'a> {
                 | OpKind::ArrayInject
                 | OpKind::Bitcast
         )
+    }
+
+    /// `divu`/`divs`/`modu`/`mods` with a zero divisor taking one shared free input so both
+    /// sides read the same value and the evaluator sees defined bits.
+    fn division(
+        &mut self,
+        kind: OpKind,
+        res: ValueId,
+        a: &[ValueId],
+        w: u32,
+    ) -> Result<ValueId, Diagnostic> {
+        let q = self.add(OpSpec::Nary { kind, args: a })?;
+        let zero = Bits::zero(w);
+        let zero = self.add(OpSpec::Const(&zero))?;
+        let nz = self.add(OpSpec::Icmp {
+            pred: sc_word::Pred::Ne,
+            a: a[1],
+            b: zero,
+        })?;
+        let key = self.source_key(res);
+        let free = self.input(&key, w)?;
+        self.add(OpSpec::Mux {
+            sel: nz,
+            t: q,
+            f: free,
+        })
+    }
+
+    /// `onehot_mux` as exclusive one-hot hits over one shared free input when `sel` is not
+    /// one-hot, avoiding `Op::Free` on the dual-rail side and hashing identically on both sides.
+    fn onehot(
+        &mut self,
+        res: ValueId,
+        sel: ValueId,
+        data: &[ValueId],
+        width: u32,
+    ) -> Result<ValueId, Diagnostic> {
+        let count = data.len();
+        let bit: Vec<ValueId> = (0..count)
+            .map(|i| {
+                self.add(OpSpec::Extract {
+                    a: sel,
+                    low: u32::try_from(i).unwrap_or(u32::MAX),
+                    width: 1,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut prefix = Vec::with_capacity(count);
+        prefix.push(bit[0]);
+        for i in 1..count {
+            prefix.push(self.add(OpSpec::Nary {
+                kind: OpKind::Or,
+                args: &[prefix[i - 1], bit[i]],
+            })?);
+        }
+        let mut suffix = vec![bit[count - 1]; count];
+        for i in (0..count - 1).rev() {
+            suffix[i] = self.add(OpSpec::Nary {
+                kind: OpKind::Or,
+                args: &[bit[i], suffix[i + 1]],
+            })?;
+        }
+        let key = self.source_key(res);
+        let mut acc = self.input(&key, width)?;
+        for i in (0..count).rev() {
+            let others = match (i.checked_sub(1), (i + 1 < count).then_some(i + 1)) {
+                (Some(left), Some(right)) => Some(self.add(OpSpec::Nary {
+                    kind: OpKind::Or,
+                    args: &[prefix[left], suffix[right]],
+                })?),
+                (Some(left), None) => Some(prefix[left]),
+                (None, Some(right)) => Some(suffix[right]),
+                (None, None) => None,
+            };
+            let hit = match others {
+                Some(other) => {
+                    let none_else = self.add(OpSpec::Nary {
+                        kind: OpKind::Not,
+                        args: &[other],
+                    })?;
+                    self.add(OpSpec::Nary {
+                        kind: OpKind::And,
+                        args: &[bit[i], none_else],
+                    })?
+                }
+                None => bit[i],
+            };
+            acc = self.add(OpSpec::Mux {
+                sel: hit,
+                t: data[i],
+                f: acc,
+            })?;
+        }
+        Ok(acc)
+    }
+
+    /// `shiftx` as a padded right shift with shared free inputs for the bits past `val` and for a
+    /// start at or above its width.
+    fn shiftx(
+        &mut self,
+        op: OpId,
+        res: ValueId,
+        val: ValueId,
+        start: ValueId,
+        n: u32,
+    ) -> Result<ValueId, Diagnostic> {
+        let src = self.src;
+        let wa = src.value_width(src.op_args(op)[0]);
+        let ws = src.value_width(src.op_args(op)[1]);
+        let Some(pw) = wa.checked_add(n).filter(|&p| p <= sc_word::MAX_WIDTH) else {
+            return Err(self.refuse(&format!("{op} (shiftx) is wider than MAX_WIDTH")));
+        };
+        let key = self.source_key(res);
+        let pad = self.input(&format!("{key}_pad"), n)?;
+        let padded = self.add(OpSpec::Nary {
+            kind: OpKind::Concat,
+            args: &[pad, val],
+        })?;
+        let aw = (32 - wa.saturating_sub(1).leading_zeros()).max(1);
+        let low_idx = if ws > aw {
+            self.add(OpSpec::Extract {
+                a: start,
+                low: 0,
+                width: aw,
+            })?
+        } else {
+            start
+        };
+        let amt = self.add(OpSpec::Ext {
+            kind: OpKind::Zext,
+            a: low_idx,
+            width: pw,
+        })?;
+        let shifted = self.add(OpSpec::Nary {
+            kind: OpKind::ShrU,
+            args: &[padded, amt],
+        })?;
+        let picked = self.add(OpSpec::Extract {
+            a: shifted,
+            low: 0,
+            width: n,
+        })?;
+        if ws >= 32 || (1u64 << ws) > u64::from(wa) {
+            let free = self.input(&key, n)?;
+            let lim = Bits::from_u64(ws, u64::from(wa))?;
+            let lim = self.add(OpSpec::Const(&lim))?;
+            let past = self.add(OpSpec::Icmp {
+                pred: sc_word::Pred::Uge,
+                a: start,
+                b: lim,
+            })?;
+            self.add(OpSpec::Mux {
+                sel: past,
+                t: free,
+                f: picked,
+            })
+        } else {
+            Ok(picked)
+        }
     }
 
     /// The first operand of the op that makes `v` that is copied: 1 for a read that merges a
