@@ -549,6 +549,27 @@ impl Names {
         }
         n
     }
+
+    /// A sequential instance name (`<base>_reg<selectors>`) that nothing in the module has:
+    /// `_` is added after `_reg` and before trailing selectors until it is free.
+    fn free_seq(&mut self, name: &str) -> String {
+        let mut n = name.to_owned();
+        while !self.used.insert(n.clone()) {
+            n = sc_core::reg_name::clash(&n);
+        }
+        n
+    }
+}
+
+/// How [`Mw::add_cell`] picks the instance name of a library cell.
+#[derive(Clone, Copy)]
+enum CellName {
+    /// Already reserved in `Names` (RTL fixed cells).
+    Reserved,
+    /// Append `_` at the end until free (gates, scan multiplexers, tri-state cells).
+    Free,
+    /// Insert `_` after `_reg` before trailing selectors until free (flops, latches, clock gates).
+    Seq,
 }
 
 /// The writer of one module.
@@ -1112,21 +1133,20 @@ impl Mw<'_> {
         Ok(())
     }
 
-    /// Adds an instance of a library cell and counts it. `reserved` is true when the name was
-    /// taken already (the RTL names).
+    /// Adds an instance of a library cell and counts it.
     fn add_cell(
         &mut self,
         txn: &mut Txn<'_>,
         name: &str,
-        reserved: bool,
+        naming: CellName,
         cell: LibCellId,
         region: Option<DpRegionId>,
         stats: &mut NetlistStats,
     ) -> Result<InstId, Diagnostic> {
-        let name = if reserved {
-            name.to_owned()
-        } else {
-            self.names.free(name)
+        let name = match naming {
+            CellName::Reserved => name.to_owned(),
+            CellName::Free => self.names.free(name),
+            CellName::Seq => self.names.free_seq(name),
         };
         let inst = txn.add_inst(&name, self.dm, MasterRef::LibCell(cell))?;
         txn.set_inst_dp_region(inst, region)?;
@@ -1214,7 +1234,14 @@ impl Mw<'_> {
             let name = ir.str(ir.cell_name(c)).to_owned();
             let (in_pins, out_pins) = ir.cell_master_pins(c);
             let outs = self.outs.get(&(true, c.raw())).cloned().unwrap_or_default();
-            let inst = self.add_cell(txn, &name, true, cell, ir.cell_dp_region(c), stats)?;
+            let inst = self.add_cell(
+                txn,
+                &name,
+                CellName::Reserved,
+                cell,
+                ir.cell_dp_region(c),
+                stats,
+            )?;
             let master = self.libs.master(cell);
             stats.fixed_cells += 1;
             for (k, (pin, lit)) in in_pins.iter().zip(ir.cell_inputs(c)).enumerate() {
@@ -1271,7 +1298,7 @@ impl Mw<'_> {
             let inst = self.add_cell(
                 txn,
                 &sc_core::reg_name::make(&name),
-                false,
+                CellName::Seq,
                 cell,
                 region,
                 stats,
@@ -1347,7 +1374,7 @@ impl Mw<'_> {
         stats: &mut NetlistStats,
     ) -> Result<NetId, Diagnostic> {
         let name = format!("{reg}_scanmux");
-        let inst = self.add_cell(txn, &name, false, mb.mux.cell, region, stats)?;
+        let inst = self.add_cell(txn, &name, CellName::Free, mb.mux.cell, region, stats)?;
         let master = self.libs.master(mb.mux.cell);
         let out = self.make_net(txn, &format!("{reg}_scanmux_x"))?;
         let zero = self.net(txn, Lit::FALSE, &format!("element {reg}"))?;
@@ -1398,7 +1425,7 @@ impl Mw<'_> {
             // The cell takes the region tag of the root that decides the group.
             let region = self.ir.node_dp_region(g.deciding_root().node());
             let gate_name = name_in(&self.scope_paths, g.origin(self.ir), &format!("g{k}"));
-            let inst = self.add_cell(txn, &gate_name, false, g.cell, region, stats)?;
+            let inst = self.add_cell(txn, &gate_name, CellName::Free, g.cell, region, stats)?;
             for root in g.roots() {
                 self.gate_insts.push((root, g.copy, inst));
             }
@@ -1435,7 +1462,14 @@ impl Mw<'_> {
             } else {
                 ir.tri_en(t).not()
             };
-            let inst = self.add_cell(txn, &format!("{text}_tri"), false, cell, None, stats)?;
+            let inst = self.add_cell(
+                txn,
+                &format!("{text}_tri"),
+                CellName::Free,
+                cell,
+                None,
+                stats,
+            )?;
             stats.tri_cells += 1;
             let data = self.net(
                 txn,

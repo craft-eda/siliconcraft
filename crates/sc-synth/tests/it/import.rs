@@ -2107,3 +2107,75 @@ fn a_gate_in_a_scope_is_logic_with_hints_and_a_cell_of_the_rtl_called_so_is_neve
     assert!(fixed.contains("u0/g3"), "{fixed:?}");
     assert_eq!(fixed.len(), 2, "{fixed:?}");
 }
+
+#[test]
+fn vector_register_clashes_keep_the_pairing() {
+    // `state_reg[0]` and `state_reg[1]` take those net names in `source_nets`, so `state[0]` and
+    // `state[1]` clash when their flops are named. The writer adds `_` after `_reg` before the
+    // selectors (`state_reg_[0]`, `g[1].c_reg_[3]`, `u_reg_[0]`), so `import` pairs every bit.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk", 0);
+    let e = input(&mut ir, m, "e", 0);
+    let d0 = input(&mut ir, m, "d", 0);
+    let d1 = input(&mut ir, m, "d", 1);
+    let s0 = ir.dff(m, dff_spec(clk, d0), "state[0]", None).unwrap().1;
+    let s1 = ir.dff(m, dff_spec(clk, d1), "state[1]", None).unwrap().1;
+    let x0 = ir.xor(m, d0, e, None).unwrap();
+    let x1 = ir.xor(m, d1, e, None).unwrap();
+    let sr0 = ir
+        .dff(m, dff_spec(clk, x0), "state_reg[0]", None)
+        .unwrap()
+        .1;
+    let sr1 = ir
+        .dff(m, dff_spec(clk, x1), "state_reg[1]", None)
+        .unwrap()
+        .1;
+    let gc = ir.dff(m, dff_spec(clk, d0), "g[1].c[3]", None).unwrap().1;
+    let gcr = ir
+        .dff(m, dff_spec(clk, x0), "g[1].c_reg[3]", None)
+        .unwrap()
+        .1;
+    let (_, fixed_out) = ir
+        .fixed_cell(
+            m,
+            cell("dfxtp_1"),
+            "u_reg[0]",
+            &[(pin("dfxtp_1", "CLK"), clk), (pin("dfxtp_1", "D"), d0)],
+            &[pin("dfxtp_1", "Q")],
+            None,
+        )
+        .unwrap();
+    let u0 = ir.dff(m, dff_spec(clk, d1), "u[0]", None).unwrap().1;
+    for (name, bit, node) in [
+        ("q1", 0, ir.and(m, s0, e, None).unwrap()),
+        ("q1", 1, ir.and(m, s1, e, None).unwrap()),
+        ("q2", 0, ir.and(m, sr0, e, None).unwrap()),
+        ("q2", 1, ir.and(m, sr1, e, None).unwrap()),
+        ("go", 0, ir.and(m, gc, e, None).unwrap()),
+        ("go", 1, ir.and(m, gcr, e, None).unwrap()),
+        ("uo", 0, ir.and(m, fixed_out[0], u0, None).unwrap()),
+    ] {
+        ir.add_output(m, name, bit, node).unwrap();
+    }
+    let db = mapped(&ir);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let names: BTreeSet<String> = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i))
+        .map(|i| d.name(*d.insts.name.get(i)).to_owned())
+        .collect();
+    for want in [
+        "state_reg_[0]",
+        "state_reg_[1]",
+        "state_reg_reg[0]",
+        "state_reg_reg[1]",
+        "g[1].c_reg_[3]",
+        "g[1].c_reg_reg[3]",
+        "u_reg[0]",
+        "u_reg_[0]",
+    ] {
+        assert!(names.contains(want), "missing {want} in {names:?}");
+    }
+    check(&ir, d).unwrap_or_else(|e| panic!("{e:#?}"));
+}

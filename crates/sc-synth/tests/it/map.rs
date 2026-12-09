@@ -2240,3 +2240,66 @@ fn the_names_of_a_scoped_body_are_the_same_at_any_thread_count() {
         );
     }
 }
+
+#[test]
+fn vector_register_clashes_add_underscore_after_reg_before_selectors() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk", 0);
+    let e = input(&mut ir, m, "e", 0);
+    let d0 = input(&mut ir, m, "d", 0);
+    let d1 = input(&mut ir, m, "d", 1);
+    let s0 = dff(&mut ir, m, clk, d0, "state[0]");
+    let s1 = dff(&mut ir, m, clk, d1, "state[1]");
+    let x0 = ir.xor(m, d0, e, None).unwrap();
+    let x1 = ir.xor(m, d1, e, None).unwrap();
+    let sr0 = dff(&mut ir, m, clk, x0, "state_reg[0]");
+    let sr1 = dff(&mut ir, m, clk, x1, "state_reg[1]");
+    let q_0 = dff(&mut ir, m, clk, d0, "q[0]");
+    let q_0_u = dff(&mut ir, m, clk, x0, "q_[0]");
+    let q_0_r = dff(&mut ir, m, clk, d1, "q_reg[0]");
+    let (_, fixed_out) = ir
+        .fixed_cell(
+            m,
+            cell("dfxtp_1"),
+            "u_reg[0]",
+            &[
+                (pin_index(cell("dfxtp_1"), "CLK"), clk),
+                (pin_index(cell("dfxtp_1"), "D"), d0),
+            ],
+            &[pin_index(cell("dfxtp_1"), "Q")],
+            None,
+        )
+        .unwrap();
+    let u0 = dff(&mut ir, m, clk, d1, "u[0]");
+    for (name, bit, lit) in [
+        ("q1", 0, ir.and(m, s0, e, None).unwrap()),
+        ("q1", 1, ir.and(m, s1, e, None).unwrap()),
+        ("q2", 0, ir.and(m, sr0, e, None).unwrap()),
+        ("q2", 1, ir.and(m, sr1, e, None).unwrap()),
+        ("qo", 0, ir.and(m, q_0, q_0_u, None).unwrap()),
+        ("qo", 1, ir.and(m, q_0_r, e, None).unwrap()),
+        ("uo", 0, ir.and(m, fixed_out[0], u0, None).unwrap()),
+    ] {
+        ir.add_output(m, name, bit, lit).unwrap();
+    }
+    let (db, _) = mapped(&ir);
+    let snap = db.snapshot();
+    let names = instance_names(&snap.design);
+    for want in [
+        "state_reg_[0]",
+        "state_reg_[1]",
+        "state_reg_reg[0]",
+        "state_reg_reg[1]",
+        "q_reg_[0]",
+        "q__reg[0]",
+        "q_reg_reg[0]",
+        "u_reg[0]",
+        "u_reg_[0]",
+    ] {
+        assert!(names.contains(want), "missing {want} in {names:?}");
+    }
+    assert!(!names.contains("state_reg[0]_"), "{names:?}");
+    assert!(!names.contains("q_reg[0]_"), "{names:?}");
+    assert!(!names.contains("u_reg[0]_"), "{names:?}");
+}

@@ -2306,3 +2306,52 @@ fn the_same_wrong_join_on_both_sides_is_chk0001() {
     .unwrap_err();
     assert_eq!(errs[0].code().as_str(), "CHK0001", "{:?}", errs[0]);
 }
+
+#[test]
+fn synth_check_pairs_clashed_vector_registers() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let e = input(&mut ir, m, "e", 1);
+    let d = input(&mut ir, m, "d", 2);
+    let ee = nary(&mut ir, m, OpKind::Concat, &[e, e]);
+    let d_xor = nary(&mut ir, m, OpKind::Xor, &[d, ee]);
+    let state_op = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                name: "state[1:0]",
+                clk,
+                d,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let state_reg_op = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                name: "state_reg[1:0]",
+                clk,
+                d: d_xor,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let s = value(&ir, state_op);
+    let sr = value(&ir, state_reg_op);
+    let q1 = nary(&mut ir, m, OpKind::And, &[s, ee]);
+    let q2 = nary(&mut ir, m, OpKind::And, &[sr, ee]);
+    output(&mut ir, m, "q1", q1);
+    output(&mut ir, m, "q2", q2);
+
+    let db = mapped(&ir);
+    let c = check(&ir, &db.snapshot().design, 200_000).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!(c.registers, 4);
+}

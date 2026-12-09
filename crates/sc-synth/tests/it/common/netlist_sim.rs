@@ -224,15 +224,21 @@ pub fn check(ir: &BitIr, seq: &SeqMap, libs: &LibSet, d: &Design) -> Res<()> {
     Ok(())
 }
 
-/// The instance of an element: its `_reg` name, with `_` added where a port or net of the
-/// module has that name (the instance names share the scope of the ports).
-fn reg_instance(insts: &BTreeMap<String, InstId>, element: &str) -> String {
+/// The instance of an element: its `_reg` name, with `_` added after `_reg` (before trailing
+/// selectors) where a port, net or RTL instance of the module took that name.
+fn reg_instance(
+    insts: &BTreeMap<String, InstId>,
+    reserved: &BTreeSet<String>,
+    element: &str,
+) -> String {
     let mut name = reg_name(element);
-    while !insts.contains_key(&name)
+    while (!insts.contains_key(&name) || reserved.contains(&name))
         && name.len() < 200
-        && insts.keys().any(|k| k.starts_with(&name))
+        && insts.keys().any(|k| {
+            !reserved.contains(k) && sc_core::reg_name::element(k).as_deref() == Some(element)
+        })
     {
-        name.push('_');
+        name = sc_core::reg_name::clash(&name);
     }
     name
 }
@@ -324,6 +330,17 @@ fn check_module(ir: &BitIr, m: BModuleId, seq: &SeqMap, v: &View) -> Res<()> {
             vals.insert(i, if c { !0 } else { 0 });
         }
     }
+    let reserved: BTreeSet<String> = ir
+        .cells_of(m)
+        .into_iter()
+        .filter(|&c| ir.cell_kind(c) == sc_bit::CellKind::Fixed)
+        .map(|c| ir.str(ir.cell_name(c)).to_owned())
+        .chain(
+            ir.insts_of(m)
+                .into_iter()
+                .map(|i| ir.str(ir.inst_name(i)).to_owned()),
+        )
+        .collect();
     let mut leaf_names: BTreeSet<String> = BTreeSet::new();
     let set = |vals: &mut BTreeMap<u32, u64>, net: NetId, n: NodeId| -> Res<()> {
         if let Some(old) = vals.insert(net.raw(), leaf(n))
@@ -342,7 +359,7 @@ fn check_module(ir: &BitIr, m: BModuleId, seq: &SeqMap, v: &View) -> Res<()> {
             }
             NodeKind::Dff | NodeKind::Latch | NodeKind::ClockGate => {
                 let s = ir.seq_of(n).ok_or("a sequential node has no element")?;
-                let name = reg_instance(&insts, ir.str(ir.seq_name(s)));
+                let name = reg_instance(&insts, &reserved, ir.str(ir.seq_name(s)));
                 let b = seq.binding(s).ok_or(format!("{name} has no binding"))?;
                 let inst = *insts.get(&name).ok_or(format!("no instance {name}"))?;
                 let pin = &libs.master(b.cell).pins[usize::from(b.q)].name;
@@ -480,7 +497,7 @@ fn check_module(ir: &BitIr, m: BModuleId, seq: &SeqMap, v: &View) -> Res<()> {
     // Flops, latches and clock gates: the pins are the bound literals.
     for n in ir.nodes_of(m) {
         let Some(s) = ir.seq_of(n) else { continue };
-        let name = reg_instance(&insts, ir.str(ir.seq_name(s)));
+        let name = reg_instance(&insts, &reserved, ir.str(ir.seq_name(s)));
         let b = seq.binding(s).ok_or(format!("{name} has no binding"))?;
         let inst = insts[&name];
         for pb in &b.pins {
