@@ -256,13 +256,7 @@ fn an_implication_the_signatures_miss_is_refuted_by_the_proof() {
 fn an_equality_the_signatures_miss_is_refuted_by_the_proof() {
     let mut d = fx();
     let (clk, e) = (d.clk, d.e);
-    // `k` is 1 on one value of 2^20, so no pattern of the signatures meets it.
-    let mut k = Lit::TRUE;
-    for i in 0..20 {
-        let v = d.ir.add_input(d.m, "k", i).unwrap();
-        let v = if i < 10 { v.not() } else { v };
-        k = and(&mut d, k, v);
-    }
+    let k = rare_hard(&mut d);
     let e2 = and(&mut d, e.not(), k.not()).not();
     d.bus("a", 3, clk, Some(e));
     d.bus("b", 3, clk, Some(e2));
@@ -272,6 +266,20 @@ fn an_equality_the_signatures_miss_is_refuted_by_the_proof() {
     assert_eq!(done.relations, []);
     assert!(done.pass.report.solver_calls >= 1);
     assert_eq!(note(&done, "SYN1206"), Vec::<String>::new());
+}
+
+#[test]
+fn guided_simulation_separates_rare_enables_without_sat() {
+    let mut d = fx();
+    let (clk, e) = (d.clk, d.e);
+    let k = rare(&mut d);
+    let e2 = and(&mut d, e.not(), k.not()).not();
+    d.bus("a", 3, clk, Some(e));
+    d.bus("b", 3, clk, Some(e2));
+    let done = share(d.ir, on(3));
+    assert_eq!(done.pass.report.gates, 2);
+    assert_eq!(done.relations, []);
+    assert_eq!(done.pass.report.solver_calls, 0);
 }
 
 /// Many groups: some with an equal twin, some with a small implying group.
@@ -374,7 +382,7 @@ fn the_merge_is_transitive_over_the_class_of_equal_signatures() {
     d.bus("b", 3, clk, Some(b));
     d.bus("c", 3, clk, Some(c));
     let done = share(d.ir, on(3));
-    // B and C merge in the second round: two gates, one relation.
+    // B and C merge in the first SAT round after guided simulation splits A out: two gates, one relation.
     assert_eq!(done.pass.report.gates, 2);
     assert_eq!(done.relations.len(), 1);
     assert_eq!(done.relations[0].kind, RelKind::Equal);
@@ -589,13 +597,32 @@ fn a_second_run_after_an_implied_join_gates_nothing() {
     assert!(second.s.ir.content_eq(&first.s.ir));
 }
 
+/// A rare-1 predicate (`1` on a single 32-bit pattern with alternating polarities and `a == b`
+/// encoded as OR-of-ANDs before the polarity check) so random, biased and bounded guided
+/// simulation all miss it while SAT solves it by unit propagation.
+fn rare_hard(d: &mut Fx) -> Lit {
+    let mut eq_all = Lit::TRUE;
+    let mut alt_all = Lit::TRUE;
+    for i in 0..32u32 {
+        let a = d.ir.add_input(d.m, "ha", i).unwrap();
+        let b = d.ir.add_input(d.m, "hb", i).unwrap();
+        let both_one = and(d, a, b);
+        let both_zero = and(d, a.not(), b.not());
+        let eq = and(d, both_one.not(), both_zero.not()).not();
+        eq_all = and(d, eq_all, eq);
+        let want_a = if i.is_multiple_of(2) { a.not() } else { a };
+        alt_all = and(d, alt_all, want_a);
+    }
+    and(d, eq_all, alt_all)
+}
+
 #[test]
 fn a_class_of_signatures_that_tell_nothing_costs_a_proof_per_group_not_per_pair() {
     let mut d = fx();
     let clk = d.clk;
-    let k = rare(&mut d);
-    // Every enable is `k & y`: 1 on one value of 2^20 and more, so all signatures are 0 and the
-    // 40 enables are one class, yet no two are equal functions.
+    let k = rare_hard(&mut d);
+    // Every enable is `k & y`: 1 on one value of 2^64 and more, so random, biased and guided
+    // simulation all see 0 and the 40 enables are one class, yet no two are equal functions.
     let groups: u32 = 40;
     for g in 0..groups {
         let y = input(&mut d, &format!("y{g}"));
@@ -605,9 +632,167 @@ fn a_class_of_signatures_that_tell_nothing_costs_a_proof_per_group_not_per_pair(
     let done = share(d.ir, on(3));
     assert_eq!(done.pass.report.gates, groups);
     assert_eq!(done.relations, []);
-    // The counterexamples split the class after the first round: a few proofs per group, where
-    // a round per refuted group needs `groups * (groups - 1) / 2 = 780`.
+    // Counterexample refinement splits the class in a few rounds instead of `groups * (groups - 1) / 2 = 780`.
     let calls = done.pass.report.solver_calls;
     assert!(calls >= u64::from(groups) - 1, "{calls}");
     assert!(calls <= 3 * u64::from(groups), "{calls}");
+}
+
+#[test]
+fn guided_simulation_splits_a_class_of_rare_and_enables_without_sat() {
+    let mut d = fx();
+    let clk = d.clk;
+    let k = rare(&mut d);
+    let groups: u32 = 40;
+    for g in 0..groups {
+        let y = input(&mut d, &format!("y{g}"));
+        let en = and(&mut d, k, y);
+        d.bus(&format!("r{g}_"), 3, clk, Some(en));
+    }
+    let done = share(d.ir, on(3));
+    assert_eq!(done.pass.report.gates, groups);
+    assert_eq!(done.relations, []);
+    assert_eq!(done.pass.report.solver_calls, 0);
+}
+
+#[test]
+fn counterexample_shielding_on_non_constant_enables_splits_in_a_few_rounds() {
+    let mut d = fx();
+    let (clk, s) = (d.clk, d.e);
+    let h = rare_hard(&mut d);
+    // Group 0 has `s | (s_a & s_b)` while groups 1..40 have `s | (h & y_g)`: all 40 see both 0
+    // and 1 from `s`, yet SAT on `(g_0, g_k)` prefers setting `g_0 = 1, g_k = 0` via `s_a & s_b`.
+    let sa = input(&mut d, "sa");
+    let sb = input(&mut d, "sb");
+    let easy = and(&mut d, sa, sb);
+    let mut k_easy = easy;
+    for i in 0..16u32 {
+        let v = d.ir.add_input(d.m, "ez", i).unwrap();
+        k_easy = and(&mut d, k_easy, v);
+    }
+    let g0 = and(&mut d, s.not(), k_easy.not()).not();
+    d.bus("g0_", 3, clk, Some(g0));
+    let groups: u32 = 40;
+    for g in 1..groups {
+        let y = input(&mut d, &format!("y{g}"));
+        let hy = and(&mut d, h, y);
+        let en = and(&mut d, s.not(), hy.not()).not();
+        d.bus(&format!("g{g}_"), 3, clk, Some(en));
+    }
+    let done = share(d.ir, on(3));
+    assert_eq!(done.pass.report.gates, groups);
+    assert_eq!(done.relations, []);
+    let calls = done.pass.report.solver_calls;
+    assert!(calls <= 4 * u64::from(groups), "{calls}");
+}
+
+fn add_guided_and_cex_classes(ir: &mut BitIr, m: BModuleId, clk: Lit, prefix: &str) -> (u32, u32) {
+    let input_m = |ir: &mut BitIr, name: &str| ir.add_input(m, name, 0).unwrap();
+    let and_m = |ir: &mut BitIr, a: Lit, b: Lit| ir.and(m, a, b, None).unwrap();
+    let bus_m = |ir: &mut BitIr, base: &str, width: usize, en: Lit| {
+        for i in 0..width {
+            let d = ir.add_input(m, &format!("{base}d{i}"), 0).unwrap();
+            let spec = DffSpec {
+                clk,
+                d,
+                en: Some(en),
+                async_ctrl: None,
+                sync_ctrl: None,
+            };
+            ir.dff(m, spec, &format!("{base}{i}"), None).unwrap();
+        }
+    };
+
+    // Rare-1 class split by guided simulation (no SAT needed).
+    let mut k_rare = Lit::TRUE;
+    for i in 0..20u32 {
+        let v = ir.add_input(m, &format!("{prefix}_kr"), i).unwrap();
+        let v = if i < 10 { v.not() } else { v };
+        k_rare = and_m(ir, k_rare, v);
+    }
+    for g in 0..16u32 {
+        let y = input_m(ir, &format!("{prefix}_ry{g}"));
+        let en = and_m(ir, k_rare, y);
+        bus_m(ir, &format!("{prefix}_r{g}_"), 3, en);
+    }
+
+    // Rare-hard shielded non-constant class split by SAT + opposite-witness + CEX refinement.
+    let mut eq_all = Lit::TRUE;
+    let mut alt_all = Lit::TRUE;
+    for i in 0..32u32 {
+        let a = ir.add_input(m, &format!("{prefix}_ha"), i).unwrap();
+        let b = ir.add_input(m, &format!("{prefix}_hb"), i).unwrap();
+        let both_one = and_m(ir, a, b);
+        let both_zero = and_m(ir, a.not(), b.not());
+        let eq = and_m(ir, both_one.not(), both_zero.not()).not();
+        eq_all = and_m(ir, eq_all, eq);
+        let want_a = if i.is_multiple_of(2) { a.not() } else { a };
+        alt_all = and_m(ir, alt_all, want_a);
+    }
+    let h = and_m(ir, eq_all, alt_all);
+
+    let s = input_m(ir, &format!("{prefix}_s"));
+    let mut k_easy = Lit::TRUE;
+    for i in 0..18u32 {
+        let v = ir.add_input(m, &format!("{prefix}_ez"), i).unwrap();
+        k_easy = and_m(ir, k_easy, v);
+    }
+    let g0 = and_m(ir, s.not(), k_easy.not()).not();
+    bus_m(ir, &format!("{prefix}_g0_"), 3, g0);
+    for g in 1..16u32 {
+        let y = input_m(ir, &format!("{prefix}_sy{g}"));
+        let hy = and_m(ir, h, y);
+        let en = and_m(ir, s.not(), hy.not()).not();
+        bus_m(ir, &format!("{prefix}_g{g}_"), 3, en);
+    }
+
+    // Two distinct structural forms of `s | h` that merge in SAT.
+    let u = input_m(ir, &format!("{prefix}_u"));
+    let lhs = and_m(ir, s.not(), h.not()).not();
+    let p = and_m(ir, lhs, u);
+    let q = and_m(ir, lhs, u.not());
+    let rhs = and_m(ir, p.not(), q.not()).not();
+    bus_m(ir, &format!("{prefix}_eq0_"), 3, lhs);
+    bus_m(ir, &format!("{prefix}_eq1_"), 3, rhs);
+
+    // 16 guided + 16 shielded + 1 merged equal pair (33 gates total per module).
+    (33, 1)
+}
+
+#[test]
+fn guided_and_cex_refinement_give_the_same_result_at_any_thread_count() {
+    let build = || {
+        let mut ir = BitIr::new();
+        let m0 = ir.add_module("m0");
+        let clk0 = ir.add_input(m0, "clk", 0).unwrap();
+        let (gates0, rels0) = add_guided_and_cex_classes(&mut ir, m0, clk0, "a");
+        let m1 = ir.add_module("m1");
+        let clk1 = ir.add_input(m1, "clk", 0).unwrap();
+        let (gates1, rels1) = add_guided_and_cex_classes(&mut ir, m1, clk1, "b");
+        (ir, gates0 + gates1, rels0 + rels1)
+    };
+    let one = |threads: usize| {
+        let (ir, want_gates, want_rels) = build();
+        sc_kernel::pool(threads).unwrap().install(|| {
+            let done = share(ir, on(3));
+            (
+                done.s.ir,
+                done.pass.report.clone(),
+                done.relations,
+                done.pass.notes().clone(),
+                want_gates,
+                want_rels,
+            )
+        })
+    };
+    let first = one(1);
+    assert_eq!(first.1.gates, first.4);
+    assert_eq!(first.2.len(), first.5 as usize);
+    for threads in [2, 8] {
+        let again = one(threads);
+        assert!(first.0.content_eq(&again.0), "{threads} threads");
+        assert_eq!(first.1, again.1, "{threads} threads");
+        assert_eq!(first.2, again.2, "{threads} threads");
+        assert_eq!(first.3, again.3, "{threads} threads");
+    }
 }

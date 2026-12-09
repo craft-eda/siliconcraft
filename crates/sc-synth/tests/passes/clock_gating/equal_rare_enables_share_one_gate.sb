@@ -1,0 +1,44 @@
+# RUN: bit(clock_gating{min_width=3})
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "d" 0
+  %3 = input "y" 0
+  %4 = input "k" 0
+  %5 = input "k" 1
+  %6 = input "k" 2
+  %7 = input "k" 3
+  %8 = input "k" 4
+  %9 = input "k" 5
+  %10 = input "k" 6
+  %11 = input "k" 7
+  %12 = input "k" 8
+  %13 = input "k" 9
+  %14 = input "k" 10
+  %15 = input "k" 11
+  %16 = and %4, ~%5
+  %17 = and %6, %16
+  %18 = and ~%7, %17
+  %19 = and %8, %18
+  %20 = and ~%9, %19
+  %21 = and %10, %20
+  %22 = and ~%11, %21
+  %23 = and %12, %22
+  %24 = and ~%13, %23
+  %25 = and %14, %24
+  %26 = and ~%15, %25
+  %27 = and %3, %26
+  %28 = and %3, %27
+  %29 = dff "a[0]" clk %1 d %2 en %27
+  %30 = dff "a[1]" clk %1 d %2 en %27
+  %31 = dff "b[0]" clk %1 d %2 en %28
+  %32 = dff "b[1]" clk %1 d %2 en %28
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK:   %29 = dff "a[0]" clk %33 d %2
+# CHECK-NEXT:   %30 = dff "a[1]" clk %33 d %2
+# CHECK-NEXT:   %31 = dff "b[0]" clk %33 d %2
+# CHECK-NEXT:   %32 = dff "b[1]" clk %33 d %2
+# CHECK-NEXT:   %33 = clock_gate "clock_gate_0" clk %1 en %27 te %0
+# CHECK-NEXT: }

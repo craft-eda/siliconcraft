@@ -1,26 +1,25 @@
-//! One relation query of the self-check of the clock gate pass.
+//! Relation queries for the clock gate pass and its self-check.
 //!
-//! The query is the one of the hold prover (`hold::prove`): the cone of the two literals of the
-//! relation is copied into a scratch Bit IR with every leaf (port, register, cell output, gate
-//! output) a free input, and the function that must be 0 (`a ^ b` for an equality, `a & !b` for an
-//! implication) is compared with the constant 0 by `check_comb`. Every query has a fresh solver
-//! and the budget it is given, so its answer depends on the query alone, not on the other queries
-//! or on the threads.
+//! Each query asks whether `a == b` or `a -> b` holds over the combinational cone of `a` and `b`
+//! in one module of the `BitIr` with every leaf (port, register, cell output, gate output,
+//! instance output) free. Cones are Tseitin-encoded with structural hashing and constant folding
+//! directly into `BatSolver` (`SatCone`), either one fresh `SatCone` per query (`prove`, used by
+//! the self-check and single fallbacks) or shared across a deterministic batch of queries in the
+//! same module so shared cones are encoded once.
 //!
-//! Memory: one scratch circuit (the cone of the two literals), the cut of it and one solver per
-//! query in flight, so threads times the largest pair cone.
-
-use std::collections::{BTreeMap, BTreeSet};
+//! Memory: one encoded cone (indexed by dense cone node ID) and one `BatSolver` per task in
+//! flight, bounded by threads times batch cone size.
 
 use sc_api::diag::Diagnostic;
-use sc_bit::{BitIr, Lit, NodeId, NodeKind};
-use sc_check::{CheckOpts, CutPoint, OutStatus, check_comb, comb_cut, id_key, pair};
+use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use sc_check::CheckOpts;
+use sc_core::sorted::{SortedMap, SortedSet};
 use sc_kernel::Job;
-use sc_sat::BatSolver;
+use sc_sat::{BatSolver, Budget, Lit as SLit, Model, SatResult, SatSolver, Var, gates};
 
 use super::record::{RelKind, Relation};
 use crate::codes::SYN1211;
-use crate::seq_constprop::prove::{Cone, konst};
+use crate::seq_constprop::prove::loop_fault;
 
 /// The answer to one query.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,7 +27,7 @@ pub(crate) enum Verdict {
     /// The relation holds for every value of the free signals.
     Holds,
     /// It does not; the text says why, and `cex` gives a value to each leaf of the cone that the
-    /// counterexample reads (in node order of the leaf list of the copy).
+    /// query reads (in deterministic walk order).
     Refuted {
         why: String,
         cex: Vec<(NodeId, bool)>,
@@ -39,10 +38,20 @@ pub(crate) enum Verdict {
     Loop,
 }
 
+/// The answer to a single-literal satisfiability probe (`l == want`).
+pub(crate) enum Probe {
+    /// Satisfiable with this leaf assignment over the active cone.
+    Sat(Vec<(NodeId, bool)>),
+    /// Unsatisfiable: `l == want` is impossible under the free-leaf semantics.
+    Unsat,
+    /// The conflict budget ran out.
+    Exhausted,
+}
+
 /// The number of nodes in the cone of the two literals of `rel` (the leaves count), to order
 /// the queries by cost. The cost is only a sort key.
 pub(crate) fn cone_cost(ir: &BitIr, rel: &Relation) -> u64 {
-    let mut seen: BTreeSet<NodeId> = BTreeSet::new();
+    let mut seen: SortedSet<NodeId> = SortedSet::new();
     let mut stack = vec![rel.a.node(), rel.b.node()];
     while let Some(n) = stack.pop() {
         if !seen.insert(n) {
@@ -55,72 +64,632 @@ pub(crate) fn cone_cost(ir: &BitIr, rel: &Relation) -> u64 {
     seen.len() as u64
 }
 
+/// Incremental Tseitin encoder with structural hashing and constant folding for one module.
+///
+/// Lookup tables (`id_of`, `and_hash`, `xor_hash`) are never iterated for output order; every
+/// ordered list (`nodes`, `leaves`, `cone_vars`) follows deterministic DFS order.
+pub(crate) struct SatCone<'a> {
+    ir: &'a BitIr,
+    m: BModuleId,
+    solver: BatSolver,
+    tru: SLit,
+    id_of: SortedMap<NodeId, u32>,
+    nodes: Vec<NodeId>,
+    encoded: Vec<Option<SLit>>,
+    is_leaf: Vec<bool>,
+    and_hash: SortedMap<(SLit, SLit), SLit>,
+    xor_hash: SortedMap<(SLit, SLit), SLit>,
+    stamp: Vec<u32>,
+    walk: u32,
+    queries: u64,
+    restricted: bool,
+}
+
+impl<'a> SatCone<'a> {
+    /// Creates an empty solver for cones of module `m` in `ir`.
+    pub(crate) fn new(ir: &'a BitIr, m: BModuleId) -> SatCone<'a> {
+        let mut solver = BatSolver::new();
+        let tru = SLit::pos(solver.new_var());
+        solver.add_clause(&[tru]);
+        SatCone {
+            ir,
+            m,
+            solver,
+            tru,
+            id_of: SortedMap::new(),
+            nodes: Vec::new(),
+            encoded: Vec::new(),
+            is_leaf: Vec::new(),
+            and_hash: SortedMap::new(),
+            xor_hash: SortedMap::new(),
+            stamp: Vec::new(),
+            walk: 0,
+            queries: 0,
+            restricted: false,
+        }
+    }
+
+    /// Number of SAT queries executed on this solver so far.
+    pub(crate) fn queries(&self) -> u64 {
+        self.queries
+    }
+
+    fn fresh(&mut self) -> SLit {
+        SLit::pos(self.solver.new_var())
+    }
+
+    fn intern(&mut self, n: NodeId) -> usize {
+        if let Some(&id) = self.id_of.get(&n) {
+            return id as usize;
+        }
+        let id = u32::try_from(self.nodes.len()).unwrap_or(u32::MAX);
+        self.id_of.insert(n, id);
+        self.nodes.push(n);
+        self.encoded.push(None);
+        self.is_leaf.push(false);
+        self.stamp.push(0);
+        id as usize
+    }
+
+    fn encoded_lit(&self, l: Lit) -> SLit {
+        let base = if l.node().raw() == 0 {
+            !self.tru
+        } else {
+            self.id_of
+                .get(&l.node())
+                .and_then(|&id| self.encoded[id as usize])
+                .unwrap_or(!self.tru)
+        };
+        if l.is_compl() { !base } else { base }
+    }
+
+    fn encode_and(&mut self, a: SLit, b: SLit) -> SLit {
+        if a == !self.tru || b == !self.tru {
+            return !self.tru;
+        }
+        if a == self.tru || a == b {
+            return b;
+        }
+        if b == self.tru {
+            return a;
+        }
+        if a == !b {
+            return !self.tru;
+        }
+        let key = if a <= b { (a, b) } else { (b, a) };
+        if let Some(&v) = self.and_hash.get(&key) {
+            return v;
+        }
+        let v = self.fresh();
+        gates::add_and(&mut self.solver, v, key.0, key.1);
+        self.and_hash.insert(key, v);
+        v
+    }
+
+    fn encode_xor(&mut self, a: SLit, b: SLit) -> SLit {
+        if a == !self.tru {
+            return b;
+        }
+        if b == !self.tru {
+            return a;
+        }
+        if a == self.tru {
+            return !b;
+        }
+        if b == self.tru {
+            return !a;
+        }
+        if a == b {
+            return !self.tru;
+        }
+        if a == !b {
+            return self.tru;
+        }
+        let inv = a.is_neg() ^ b.is_neg();
+        let pa = SLit::pos(a.var());
+        let pb = SLit::pos(b.var());
+        let key = if pa <= pb { (pa, pb) } else { (pb, pa) };
+        let v = if let Some(&v) = self.xor_hash.get(&key) {
+            v
+        } else {
+            let v = self.fresh();
+            gates::add_xor(&mut self.solver, v, key.0, key.1);
+            self.xor_hash.insert(key, v);
+            v
+        };
+        if inv { !v } else { v }
+    }
+
+    /// Encodes the combinational cone of `l` into the solver and returns its solver literal.
+    ///
+    /// # Errors
+    /// `SYN0912` on a combinational loop, `SYN1211` if a node is deleted or outside `m`.
+    pub(crate) fn lit(&mut self, l: Lit) -> Result<SLit, Diagnostic> {
+        let mut on_stack: SortedSet<NodeId> = SortedSet::new();
+        let mut stack = vec![(l.node(), false)];
+        while let Some((n, done)) = stack.pop() {
+            if n.raw() == 0 {
+                continue;
+            }
+            if done {
+                on_stack.remove(&n);
+                let id = self.intern(n);
+                if self.encoded[id].is_some() {
+                    continue;
+                }
+                let kind = self.ir.node_kind(n);
+                let val = match kind {
+                    NodeKind::And => {
+                        let [fa, fb] = self.ir.fanins(n);
+                        let (sa, sb) = (self.encoded_lit(fa), self.encoded_lit(fb));
+                        self.encode_and(sa, sb)
+                    }
+                    NodeKind::Xor => {
+                        let [fa, fb] = self.ir.fanins(n);
+                        let (sa, sb) = (self.encoded_lit(fa), self.encoded_lit(fb));
+                        self.encode_xor(sa, sb)
+                    }
+                    NodeKind::Const0 => !self.tru,
+                    _ => {
+                        self.is_leaf[id] = true;
+                        self.fresh()
+                    }
+                };
+                self.encoded[id] = Some(val);
+                continue;
+            }
+            if n.raw() >= self.ir.node_count() || !self.ir.is_alive(n) {
+                return Err(Diagnostic::new(
+                    SYN1211,
+                    format!("pass clock_gate: {n} is deleted or outside the circuit"),
+                ));
+            }
+            if self.ir.node_module(n) != Some(self.m) {
+                return Err(Diagnostic::new(
+                    SYN1211,
+                    format!(
+                        "pass clock_gate: {n} is not in module {}",
+                        self.ir.module_name(self.m)
+                    ),
+                ));
+            }
+            if let Some(&id) = self.id_of.get(&n)
+                && self.encoded[id as usize].is_some()
+            {
+                continue;
+            }
+            if !on_stack.insert(n) {
+                return Err(loop_fault(n));
+            }
+            stack.push((n, true));
+            if matches!(self.ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
+                for f in self.ir.fanins(n) {
+                    stack.push((f.node(), false));
+                }
+            }
+        }
+        Ok(self.encoded_lit(l))
+    }
+
+    /// Collects the solver decision variables and (when `want_leaves`) the free leaves in the
+    /// encoded cones of `roots`, in deterministic walk order.
+    fn collect_cone(
+        &mut self,
+        roots: [Lit; 2],
+        want_leaves: bool,
+    ) -> (Vec<Var>, Vec<(NodeId, SLit)>) {
+        self.walk = self.walk.wrapping_add(1);
+        if self.walk == 0 {
+            self.stamp.fill(0);
+            self.walk = 1;
+        }
+        let mark = self.walk;
+        let mut vars = vec![self.tru.var()];
+        let mut leaves = Vec::new();
+        let mut stack = vec![roots[0].node(), roots[1].node()];
+        while let Some(n) = stack.pop() {
+            if n.raw() == 0 {
+                continue;
+            }
+            let Some(&id) = self.id_of.get(&n) else {
+                continue;
+            };
+            let idx = id as usize;
+            if self.stamp[idx] == mark {
+                continue;
+            }
+            self.stamp[idx] = mark;
+            if let Some(sl) = self.encoded[idx] {
+                vars.push(sl.var());
+                if want_leaves && self.is_leaf[idx] {
+                    leaves.push((n, sl));
+                }
+            }
+            if matches!(self.ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
+                for f in self.ir.fanins(n) {
+                    stack.push(f.node());
+                }
+            }
+        }
+        (vars, leaves)
+    }
+
+    fn extract_cex(&mut self, roots: [Lit; 2], model: &Model) -> Vec<(NodeId, bool)> {
+        let (_, leaves) = self.collect_cone(roots, true);
+        leaves
+            .into_iter()
+            .map(|(n, sl)| (n, model.lit_value(sl)))
+            .collect()
+    }
+
+    /// Checks whether `rel` holds over the encoded cones. When `restrict` is true, restricts
+    /// solver decisions to the variables in `(rel.a, rel.b)`'s cones. On `Verdict::Refuted`, also
+    /// returns the value of `rel.b` in the counterexample model.
+    pub(crate) fn prove_relation(
+        &mut self,
+        rel: &Relation,
+        budget: Budget,
+        restrict: bool,
+        job: &Job,
+    ) -> Result<(Verdict, Option<bool>), Diagnostic> {
+        let sa = self.lit(rel.a)?;
+        let sb = self.lit(rel.b)?;
+        self.queries += 1;
+        match rel.kind {
+            RelKind::Equal if sa == sb => return Ok((Verdict::Holds, None)),
+            RelKind::Implies if sa == sb || sa == !self.tru || sb == self.tru => {
+                return Ok((Verdict::Holds, None));
+            }
+            _ => {}
+        }
+        let (vars, leaves) = if restrict {
+            self.collect_cone([rel.a, rel.b], true)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        if restrict {
+            self.solver.restrict_decisions(&vars);
+            self.restricted = true;
+        } else if self.restricted {
+            self.solver.lift_decisions();
+            self.restricted = false;
+        }
+        let res = match rel.kind {
+            RelKind::Implies => self.solver.solve(&[sa, !sb], budget, job)?,
+            RelKind::Equal => {
+                let q = self.fresh();
+                self.solver.add_clause(&[!q, sa, sb]);
+                self.solver.add_clause(&[!q, !sa, !sb]);
+                let r = self.solver.solve(&[q], budget, job)?;
+                self.solver.add_clause(&[!q]);
+                r
+            }
+        };
+        Ok(match res {
+            SatResult::Unsat(_) => (Verdict::Holds, None),
+            SatResult::Exhausted => (Verdict::Undecided, None),
+            SatResult::Sat(model) => {
+                let b_val = model.lit_value(sb);
+                let cex = if restrict {
+                    leaves
+                        .into_iter()
+                        .map(|(n, sl)| (n, model.lit_value(sl)))
+                        .collect()
+                } else {
+                    self.extract_cex([rel.a, rel.b], &model)
+                };
+                (
+                    Verdict::Refuted {
+                        why: format!("a counterexample over {} free signals", cex.len()),
+                        cex,
+                    },
+                    Some(b_val),
+                )
+            }
+        })
+    }
+
+    /// Probes whether all `(lit, want)` targets can hold together inside the cone of `roots`.
+    pub(crate) fn probe_lits(
+        &mut self,
+        targets: &[(Lit, bool)],
+        budget: Budget,
+        roots: [Lit; 2],
+        restrict: bool,
+        job: &Job,
+    ) -> Result<Probe, Diagnostic> {
+        let mut assumps = Vec::with_capacity(targets.len());
+        for &(l, want) in targets {
+            let sl = self.lit(l)?;
+            let t = if want { sl } else { !sl };
+            if t == !self.tru {
+                return Ok(Probe::Unsat);
+            }
+            if t != self.tru {
+                if assumps.contains(&!t) {
+                    return Ok(Probe::Unsat);
+                }
+                if !assumps.contains(&t) {
+                    assumps.push(t);
+                }
+            }
+        }
+        let leaves = if restrict {
+            let (vars, leaves) = self.collect_cone(roots, true);
+            self.solver.restrict_decisions(&vars);
+            self.restricted = true;
+            leaves
+        } else {
+            if self.restricted {
+                self.solver.lift_decisions();
+                self.restricted = false;
+            }
+            Vec::new()
+        };
+        let res = self.solver.solve(&assumps, budget, job)?;
+        Ok(match res {
+            SatResult::Sat(model) => Probe::Sat(if restrict {
+                leaves
+                    .into_iter()
+                    .map(|(n, sl)| (n, model.lit_value(sl)))
+                    .collect()
+            } else {
+                self.extract_cex(roots, &model)
+            }),
+            SatResult::Unsat(_) => Probe::Unsat,
+            SatResult::Exhausted => Probe::Exhausted,
+        })
+    }
+}
+
 /// Whether `rel` holds over the cone of its two literals in `ir`, registers and ports free:
 /// `a & !b` (implication) or `a ^ b` (equality) against 0, with a fresh solver and the budget of
-/// `opts`. The second value is the number of output queries asked (one per call, which is not
-/// a count of solver calls).
+/// `opts`. The second value is 1 (the one relation query asked).
 ///
 /// # Errors
-/// `SYN0912` for a cone on a loop through logic (the caller maps it to its own reason), `SYN1211`
-/// when the check gives no answer for the output, and the errors of the check and of the Bit IR
-/// edits.
+/// `SYN0912` for a cone on a loop through logic, `SYN1211` if a cone node is deleted or outside
+/// the module, and `KRN0002` / `KRN0003` from `job`.
 pub(crate) fn prove(
     ir: &BitIr,
     rel: &Relation,
     opts: &CheckOpts,
     job: &Job,
 ) -> Result<(Verdict, u64), Diagnostic> {
-    let sub = BTreeMap::new();
-    let mut cone = Cone::new(ir, &sub);
-    let left = cone.lit(rel.a)?;
-    let right = cone.lit(rel.b)?;
-    let module = cone.m;
-    let bad = match rel.kind {
-        RelKind::Equal => cone.out.xor(module, left, right, None)?,
-        RelKind::Implies => cone.out.and(module, left, right.not(), None)?,
-    };
-    let leaf_nodes = std::mem::take(&mut cone.leaf_nodes);
-    let mut scratch = cone.out;
-    scratch.add_output(module, "o", 0, bad)?;
-    let mut zero = BitIr::new();
-    let mz = zero.add_module("q");
-    for k in 0..cone.leaves {
-        zero.add_input(mz, "i", k)?;
-    }
-    zero.add_output(mz, "o", 0, konst(false))?;
-    let pairs = pair(
-        &comb_cut(&scratch, module),
-        &comb_cut(&zero, mz),
-        &id_key(&scratch),
-        &id_key(&zero),
-    )?;
-    let rep = check_comb(
-        (&scratch, module),
-        (&zero, mz),
-        &pairs,
-        opts,
-        &mut BatSolver::new(),
-        job,
-    )?;
-    let verdict = match rep.outputs.first().map(|o| &o.1) {
-        Some(OutStatus::Equal) => Verdict::Holds,
-        Some(OutStatus::Differs(cex)) => Verdict::Refuted {
-            why: format!("a counterexample over {} free signals", cex.len()),
-            cex: cex
-                .iter()
-                .filter_map(|&(point, v)| match point {
-                    CutPoint::Port { bit, .. } => leaf_nodes.get(bit as usize).map(|&n| (n, v)),
-                    _ => None,
-                })
-                .collect(),
-        },
-        Some(OutStatus::Undecided) => Verdict::Undecided,
-        None => {
-            return Err(Diagnostic::new(
-                SYN1211,
-                "pass clock_gate: the re-proof of a relation gave no answer for its output",
-            ));
+    let mut cone = SatCone::new(ir, rel.m);
+    let (verdict, _) = cone.prove_relation(rel, opts.budget, false, job)?;
+    Ok((verdict, cone.queries()))
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "tests; literals read best as a, b, c, m"
+)]
+mod tests {
+    use super::*;
+
+    fn opts(conflicts: u64) -> CheckOpts {
+        CheckOpts {
+            sim_words: 4,
+            budget: Budget::conflicts(conflicts),
+            escalation: 0,
+            members: 1,
+            local: false,
+            seed: 7,
         }
-    };
-    Ok((verdict, u64::from(rep.asked)))
+    }
+
+    #[test]
+    fn structural_hashing_and_constant_folding_prove_identities_with_no_conflicts() {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let b = ir.add_input(m, "b", 0).unwrap();
+        let ab = ir.and(m, a, b, None).unwrap();
+        // `ab & a` has the same function as `ab`, via a distinct node.
+        let aba = ir.and(m, ab, a, None).unwrap();
+        // `(a ^ b) ^ b` has the same function as `a`.
+        let xab = ir.xor(m, a, b, None).unwrap();
+        let xabb = ir.xor(m, xab, b, None).unwrap();
+        // Constant folding on `a & !a` and `a ^ a`.
+        let self_zero = ir.and(m, a, a.not(), None).unwrap();
+        let xor_zero = ir.xor(m, a, a, None).unwrap();
+        // Structural hashing on identical AND nodes across two literals.
+        let ab_dup = ir.and(m, a, b, None).unwrap();
+
+        let job = Job::default();
+        let mut cone = SatCone::new(&ir, m);
+        assert_eq!(cone.lit(self_zero).unwrap(), !cone.tru);
+        assert_eq!(cone.lit(xor_zero).unwrap(), !cone.tru);
+        assert_eq!(cone.lit(ab).unwrap(), cone.lit(ab_dup).unwrap());
+
+        for (lhs, rhs) in [(ab, aba), (a, xabb), (ab, ab_dup)] {
+            let rel = Relation {
+                m,
+                kind: RelKind::Equal,
+                a: lhs,
+                b: rhs,
+            };
+            let (v, _) = cone
+                .prove_relation(&rel, Budget::conflicts(100), true, &job)
+                .unwrap();
+            assert_eq!(v, Verdict::Holds);
+        }
+        // `a != !a` refutes cleanly.
+        let inv_rel = Relation {
+            m,
+            kind: RelKind::Equal,
+            a,
+            b: a.not(),
+        };
+        let (v, _) = cone
+            .prove_relation(&inv_rel, Budget::conflicts(100), true, &job)
+            .unwrap();
+        assert!(matches!(v, Verdict::Refuted { .. }));
+    }
+
+    #[test]
+    fn combinational_loop_is_syn0912() {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let g1 = ir.and(m, a, Lit::TRUE, None).unwrap();
+        let g2 = ir.and(m, g1, a, None).unwrap();
+        ir.set_fanin(g1.node(), 0, g2).unwrap();
+        let rel = Relation {
+            m,
+            kind: RelKind::Equal,
+            a: g2,
+            b: a,
+        };
+        let err = prove(&ir, &rel, &opts(100), &Job::default()).unwrap_err();
+        assert_eq!(err.code().as_str(), "SYN0912");
+    }
+
+    #[test]
+    fn deleted_or_other_module_node_is_syn1211() {
+        let mut ir = BitIr::new();
+        let m0 = ir.add_module("m0");
+        let m1 = ir.add_module("m1");
+        let a = ir.add_input(m0, "a", 0).unwrap();
+        let b = ir.add_input(m1, "b", 0).unwrap();
+        let foreign = Relation {
+            m: m0,
+            kind: RelKind::Equal,
+            a,
+            b,
+        };
+        let err = prove(&ir, &foreign, &opts(100), &Job::default()).unwrap_err();
+        assert_eq!(err.code().as_str(), "SYN1211");
+        assert!(
+            err.message.contains("is not in module m0"),
+            "{}",
+            err.message
+        );
+
+        let dead = Lit::new(NodeId::new(9999), false);
+        let missing = Relation {
+            m: m0,
+            kind: RelKind::Equal,
+            a,
+            b: dead,
+        };
+        let err = prove(&ir, &missing, &opts(100), &Job::default()).unwrap_err();
+        assert_eq!(err.code().as_str(), "SYN1211");
+    }
+
+    #[test]
+    fn restrict_decisions_batch_agrees_with_fresh_unrestricted_queries() {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let b = ir.add_input(m, "b", 1).unwrap();
+        let c = ir.add_input(m, "c", 2).unwrap();
+        let ab = ir.and(m, a, b, None).unwrap();
+        let abc = ir.and(m, ab, c, None).unwrap();
+        let ab_dup = ir.and(m, b, a, None).unwrap();
+        // Build a second independent sub-cone of inputs so batch has mixed-size cones.
+        let mut big = c;
+        for i in 0..8u32 {
+            let x = ir.add_input(m, "x", i).unwrap();
+            big = ir.xor(m, big, x, None).unwrap();
+        }
+        let big_xor = ir.xor(m, big, ab, None).unwrap();
+        let big_same = ir.xor(m, big_xor, ab_dup, None).unwrap();
+        let rels = [
+            Relation {
+                m,
+                kind: RelKind::Equal,
+                a: ab,
+                b: ab_dup,
+            },
+            Relation {
+                m,
+                kind: RelKind::Implies,
+                a: abc,
+                b: ab,
+            },
+            Relation {
+                m,
+                kind: RelKind::Equal,
+                a: ab,
+                b: abc,
+            },
+            Relation {
+                m,
+                kind: RelKind::Equal,
+                a: big,
+                b: big_same,
+            },
+        ];
+        let job = Job::default();
+        let mut batch = SatCone::new(&ir, m);
+        for rel in &rels {
+            let (vb, _) = batch
+                .prove_relation(rel, Budget::conflicts(1000), true, &job)
+                .unwrap();
+            let (vf, _) = prove(&ir, rel, &opts(1000), &job).unwrap();
+            assert_eq!(
+                std::mem::discriminant(&vb),
+                std::mem::discriminant(&vf),
+                "{rel:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn probe_lits_covers_sat_unsat_and_exhausted() {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let b = ir.add_input(m, "b", 1).unwrap();
+        let ab = ir.and(m, a, b, None).unwrap();
+        // Exhausted on parity mismatch at budget 0 when non-trivial XOR clauses cannot unit-conflict.
+        let mut p1 = a;
+        let mut p2 = a;
+        let mut xs = Vec::new();
+        for i in 0..8u32 {
+            let x = ir.add_input(m, "px", i).unwrap();
+            xs.push(x);
+            p1 = ir.xor(m, p1, x, None).unwrap();
+        }
+        for &x in xs.iter().rev() {
+            p2 = ir.xor(m, p2, x, None).unwrap();
+        }
+        let mut cone = SatCone::new(&ir, m);
+        let job = Job::default();
+        // Sat: `ab == 1` forces `a = 1, b = 1`.
+        let Probe::Sat(cex) = cone
+            .probe_lits(&[(ab, true)], Budget::conflicts(100), [ab, b], true, &job)
+            .unwrap()
+        else {
+            panic!("expected Sat");
+        };
+        assert_eq!(cex, vec![(b.node(), true), (a.node(), true)]);
+        // Unsat: `ab == 1` and `b == 0` cannot both hold.
+        assert!(matches!(
+            cone.probe_lits(
+                &[(ab, true), (b, false)],
+                Budget::conflicts(100),
+                [ab, b],
+                true,
+                &job,
+            )
+            .unwrap(),
+            Probe::Unsat
+        ));
+        // `p1 == 1` and `p2 == 0` is UNSAT, requiring search above 0 conflicts.
+        assert!(matches!(
+            cone.probe_lits(
+                &[(p1, true), (p2, false)],
+                Budget::conflicts(0),
+                [p1, p2],
+                true,
+                &job,
+            )
+            .unwrap(),
+            Probe::Exhausted
+        ));
+    }
 }

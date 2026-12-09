@@ -47,9 +47,9 @@
 //! its keyed flops (one entry of 40 bytes for each flop with a traced clock and an enable that
 //! is not constant) until the sort, so the bound is threads times `CHUNK` rows plus one entry
 //! per such flop of the design, plus one group entry per group, plus the record (one entry per
-//! moved flop). The sharing adds threads times the largest union cone of a signature chunk
-//! and, for the proofs, threads times the largest pair cone (`share`, `prove`). Nothing is
-//! sized by the node count of the design.
+//! moved flop). The sharing adds threads times the largest union cone of a signature chunk, per
+//! active colliding module one `ConeSim` (reusing its `LocalIndex`) of its colliding enables, and
+//! threads times one SAT batch (`SatCone`). Nothing is sized by the node count of the design.
 
 mod check;
 mod key;

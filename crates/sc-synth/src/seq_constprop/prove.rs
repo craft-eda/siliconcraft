@@ -1057,7 +1057,7 @@ impl<'a> Cone<'a> {
     }
 }
 
-fn loop_fault(n: NodeId) -> Diagnostic {
+pub(crate) fn loop_fault(n: NodeId) -> Diagnostic {
     Diagnostic::new(
         SYN0912,
         format!("{n} is on a loop through logic, so its cone cannot be copied for the proof"),
