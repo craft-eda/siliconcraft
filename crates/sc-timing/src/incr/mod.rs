@@ -590,6 +590,48 @@ impl Timer {
         Ok(())
     }
 
+    /// Brings arrivals and slews up to date strictly below topological level `end` and marks the
+    /// timer partial ([`Timer::is_partial`]) so forward frontier work at or above `end` stays
+    /// pending until [`Timer::end_partial`]; runs the full forward pass when latches are present or
+    /// `end == u32::MAX`.
+    ///
+    /// # Errors
+    /// `KRN0002` or `KRN0003` from the job; the errors of [`Timer::update_full`]; the error of
+    /// the last sync when it failed.
+    pub fn forward_partial_until(&mut self, end: u32, job: &Job) -> Result<(), Diagnostic> {
+        self.usable()?;
+        let stale: Vec<usize> = (0..self.sv.len()).filter(|&s| self.sv[s].stale).collect();
+        if !stale.is_empty() {
+            self.update_values_of(&stale, job)?;
+        }
+        if !self.latches.is_empty() || end == u32::MAX {
+            self.partial = false;
+            if self.overflow_passed() {
+                self.renumber_in_place(job)?;
+            }
+            for s in 0..self.sv.len() {
+                if !stale.contains(&s) {
+                    self.at(s, |t| t.forward_all(job))?;
+                }
+            }
+            return Ok(());
+        }
+        if stale.len() == self.sv.len() {
+            self.partial = false;
+            return Ok(());
+        }
+        for s in 0..self.sv.len() {
+            if !stale.contains(&s) {
+                self.at(s, |t| {
+                    t.sv[t.cur].pending.latches = false;
+                    t.forward_until(end, job)
+                })?;
+            }
+        }
+        self.partial = true;
+        Ok(())
+    }
+
     /// The values the stage of an edit needs, and no more: the vertices of the stages between
     /// `starts` (the drivers of the nets an edit changed) and `stops` (the sinks of those nets)
     /// that are pending, `beyond` hops of the fan-out past the stops included (the arcs of the
@@ -637,7 +679,11 @@ impl Timer {
     /// # Errors
     /// As [`Timer::forward_ready`].
     pub fn end_partial(&mut self, job: &Job) -> Result<(), Diagnostic> {
+        self.usable()?;
         self.partial = false;
+        if self.overflow_passed() {
+            self.renumber_in_place(job)?;
+        }
         self.forward_ready(job)
     }
 
@@ -1655,8 +1701,8 @@ impl Timer {
         let list: Vec<u32> = nets.into_iter().collect();
         self.mark_nets(&list, verts, &ends, Some((placement, para)))?;
         // A topology edit past the bound of the overflow: renumber in place, the frontier
-        // with it.
-        if local.topo.is_some() && self.overflow_passed() {
+        // with it (deferred until `end_partial` while in partial mode).
+        if !self.partial && local.topo.is_some() && self.overflow_passed() {
             self.renumber_in_place(job)?;
         }
         Ok(None)

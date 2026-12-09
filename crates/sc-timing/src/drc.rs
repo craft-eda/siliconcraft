@@ -1428,6 +1428,31 @@ impl<'a> DrcReady<'a> {
         self.t.pin_limits(g, cell, pin)
     }
 
+    /// The tighter transition limit of pin `v` over both edges, with the timer's limit margin.
+    #[must_use]
+    pub fn pin_transition_limit(&self, ix: &DrcIndex<'_>, v: VertexId) -> Option<f64> {
+        Rf::ALL
+            .iter()
+            .filter_map(|&rf| {
+                self.t
+                    .limit_of(ix, DrcClass::Transition, v, rf)
+                    .map(|l| l.0)
+            })
+            .reduce(f64::min)
+    }
+
+    /// The stage model of the timer (first scenario): the delay mode, the wire context and the
+    /// library the timer runs, so an estimate reads what the timer reads.
+    ///
+    /// # Errors
+    /// What `Timer::stage_calc` reports.
+    pub fn stage(&self) -> Result<crate::stage::StageCalc<'_>, Diagnostic> {
+        self.t.stage_calc(
+            Scenario(0),
+            crate::stage::StageWire::of(!self.has_wire_model()),
+        )
+    }
+
     /// The drivers of data nets whose real load lies above the gain range of the fit of an arc, in net order.
     #[must_use]
     pub fn gain_overloads(&self) -> Vec<GainOverload> {

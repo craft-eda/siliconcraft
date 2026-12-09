@@ -1125,6 +1125,24 @@ impl<'a> StageCalc<'a> {
         self.driver_stage_detail_in(cell, out_pin, driver, at, sinks, Some(tree), None)
     }
 
+    /// [`StageCalc::driver_arc_detail`] on the tree of the stage ([`StageCalc::stage_tree`],
+    /// made for the same place and sinks): `drv` is `(cell, out_pin, driver)` and `arc` is
+    /// `(from_pin, in_slew_ps)`. The same numbers bit for bit, with no tree built.
+    ///
+    /// # Errors
+    /// `TIM0606` for an output pin the cell does not have.
+    pub fn driver_arc_detail_on(
+        &self,
+        tree: &StageTree,
+        drv: (LibCellId, u16, u32),
+        at: Point,
+        sinks: &[StageSink],
+        arc: (u16, [f64; 2]),
+    ) -> Result<StageDetail, Diagnostic> {
+        let (cell, out_pin, driver) = drv;
+        self.driver_stage_detail_in(cell, out_pin, driver, at, sinks, Some(tree), Some(arc))
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "the stage, its tree and the arc selection"
