@@ -6,7 +6,7 @@
 //! - [`plan_tree`]: the repair of the Steiner tree of the net from its loads to its driver
 //!   (`wire`), for a load slew, a capacitance, or a length.
 //!
-//! A plan reads the timer shared (`Reader`, `StageCalc`) and the design, and makes plain data, so
+//! A plan reads the timer shared (`DrcReader`, `StageCalc`) and the design, and makes plain data, so
 //! the nets of a sub-wave are planned in parallel. The memory of a plan is the arrays of its own
 //! net: the sinks, the Steiner tree, the repeaters.
 //!
@@ -25,6 +25,7 @@ use sc_timing::drc::{GenericLimits, NetKind, NetLimits};
 use sc_timing::stage::{NetStage, StageCalc};
 use sc_timing::types::{El, VertexId};
 
+use super::clamp::ClampState;
 use super::region;
 use super::size::{self, Cand};
 use super::wire::{self, Faults, Maker, Rep, Rpt, Stall};
@@ -33,7 +34,7 @@ use crate::engine::buftree::{Bn, BufferOut, Kind, LoadIn, dist, from_tree};
 use crate::engine::elmore::load_at_slew;
 use crate::engine::family::Edit;
 use crate::engine::moves::{swappable, target_cell_of};
-use crate::engine::read::Reader;
+use crate::engine::read::DrcReader;
 use crate::engine::rebuf::{plan as plan_buffers, tree_of};
 use crate::plan::ResizePlan;
 use crate::setup::Limits;
@@ -95,9 +96,11 @@ pub struct Params {
 /// What one sub-wave reads.
 pub struct Cx<'a> {
     /// What the stages are read from.
-    pub rd: &'a Reader<'a>,
+    pub rd: &'a DrcReader<'a>,
     /// The stage model of the timer at the input slews of the timer.
     pub calc: &'a StageCalc<'a>,
+    /// The forward-clamped late slews of the current wave.
+    pub(super) clamp: &'a ClampState,
     /// The design.
     pub design: &'a Design,
     /// The hierarchy index of the design.
@@ -143,6 +146,8 @@ pub struct InSlew {
     /// Whether that differs from the slew of the timer: the pin is clamped, or a driver in front
     /// of it has a clamped input.
     pub over: bool,
+    /// Whether this pin has an active timing delay arc to the driver's output vertex.
+    pub has_arc: bool,
     /// The net on the pin and the level of its driver in the timer, to repair next when a
     /// resize loads it more.
     pub net: Option<(NetId, u32)>,
@@ -213,127 +218,35 @@ pub struct Facts {
     pub clamped: bool,
 }
 
-fn nan_max(a: f64, b: f64) -> f64 {
+pub(super) fn nan_max(a: f64, b: f64) -> f64 {
     if a.is_nan() { b } else { a.max(b) }
 }
-
-/// How far up the cone of a clamped pin the forward pass is followed.
-const FORWARD_DEPTH: u32 = 8;
 
 /// `l`, a limit the timer margined, without its margin.
 fn unmargined(cx: &Cx<'_>, l: f64) -> f64 {
     l / (1.0 - cx.p.timer_slew_margin / 100.0)
 }
 
-/// The transition limit of the load pin at vertex `v` of the graph net `flat`, with no margin
-/// (`maxInputSlew`; the timer resolves the library default for a pin that has none).
-fn pin_limit(cx: &Cx<'_>, flat: u32, v: u32) -> Option<f64> {
-    let nl = cx.rd.drc.net_limits(cx.rd.ix, flat)?;
-    nl.sinks
-        .iter()
-        .find(|s| s.vertex.0 == v)
-        .and_then(sc_timing::drc::SinkLimit::min_transition)
-        .map(|l| unmargined(cx, l))
-}
-
-fn same(a: [f64; 2], b: [f64; 2]) -> bool {
+pub(super) fn same(a: [f64; 2], b: [f64; 2]) -> bool {
     a.iter()
         .zip(&b)
         .all(|(x, y)| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()))
 }
 
-/// The slew at the load pin `v` of the net `flat` in the timer, and the slew the forward pass of
-/// the published repair leaves there: each load pin is visited in level order, and when either
-/// edge is over the limit of the pin, both are set to the limit, and the pins behind it are timed
-/// from that. Our timer is not changed: the pin is read from the driver in front, whose own inputs
-/// are read the same way ([`recompute`]).
-fn forward_slew(
-    cx: &Cx<'_>,
-    v: u32,
-    flat: Option<u32>,
-    depth: u32,
-) -> Result<([f64; 2], [f64; 2]), Diagnostic> {
-    let raw = cx.rd.tr.timer().slew_ready(VertexId(v), Scenario(0))?[El::Late.idx()];
-    let Some(flat) = flat else {
-        return Ok((raw, raw));
-    };
-    if cx.p.faults.no_clamp {
-        return Ok((raw, raw));
+/// Returns the active cell-input vertex IDs driving vertex `driver_v` in `g`.
+pub(super) fn active_cell_inputs(g: &sc_timing::graph::Graph, driver_v: u32) -> Vec<u32> {
+    if (driver_v as usize) >= g.fanin.rows() {
+        return Vec::new();
     }
-    let s = if depth < FORWARD_DEPTH {
-        recompute(cx, v, flat, depth)?.unwrap_or(raw)
-    } else {
-        raw
-    };
-    let clamped = match pin_limit(cx, flat, v) {
-        Some(l) if s.iter().any(|&x| x > l) => [l, l],
-        _ => s,
-    };
-    Ok((raw, clamped))
-}
-
-/// Whether an input pin of the instance `inst` has a slew over its limit in the timer.
-fn raw_over(cx: &Cx<'_>, inst: InstId, cell: LibCellId) -> Result<bool, Diagnostic> {
-    let (rd, d) = (cx.rd, cx.design);
-    let m = cx.libs.master(cell);
-    for q in d.pins_of(inst) {
-        let Some(lp) = rd.tr.leaf_pin(Scenario(0), q, rd.at) else {
-            continue;
-        };
-        if m.pins.get(usize::from(lp.lib_pin)).map(|p| p.direction) != Some(PinDirection::Input) {
-            continue;
-        }
-        let Some(flat) = (*d.pins.net.get(q.raw())).and_then(|n| rd.tr.flat_net(n)) else {
-            continue;
-        };
-        let raw = rd.tr.timer().slew_ready(VertexId(lp.vertex), Scenario(0))?[El::Late.idx()];
-        if pin_limit(cx, flat, lp.vertex).is_some_and(|l| raw.iter().any(|&x| x > l)) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// The slew at the load pin `v` of the net `flat` when the driver in front has an input over its
-/// limit: the driver is read again with its inputs as the forward pass leaves them, and the pin
-/// takes the slew of its wire. `None` when no input of that driver is over its limit (the slew
-/// of the timer stands), so the walk up the cone follows the violating pins only.
-fn recompute(cx: &Cx<'_>, v: u32, flat: u32, depth: u32) -> Result<Option<[f64; 2]>, Diagnostic> {
-    let rd = cx.rd;
-    let (Some(ns), Some(nl)) = (
-        rd.drc.net_stage(flat, rd.at),
-        rd.drc.net_limits(rd.ix, flat),
-    ) else {
-        return Ok(None);
-    };
-    let (Some((pin, cell, out_pin)), Some(at)) = (ns.driver, ns.at) else {
-        return Ok(None);
-    };
-    let Some(idx) = ns.sink_vertex.iter().position(|&x| x == v) else {
-        return Ok(None);
-    };
-    let inst = *cx.design.pins.inst.get(pin.raw());
-    if !raw_over(cx, inst, cell)? {
-        return Ok(None);
-    }
-    let mut s = [f64::NAN; 2];
-    for i in input_slews(cx, inst, cell, depth + 1)? {
-        let d = cx.calc.driver_arc_detail(
-            cell,
-            out_pin,
-            nl.driver.0,
-            at,
-            &ns.sinks,
-            i.lib_pin,
-            i.slew,
-        )?;
-        for (sr, sink) in s.iter_mut().zip(&d.sink) {
-            if let Some(w) = sink.get(idx) {
-                *sr = nan_max(*sr, w.slew_ps);
-            }
-        }
-    }
-    Ok((!s.iter().all(|x| x.is_nan())).then_some(s))
+    g.fanin
+        .row(driver_v as usize)
+        .iter()
+        .filter_map(|&a| {
+            let ai = a.0 as usize;
+            (matches!(g.arcs.kind[ai], sc_timing::graph::ArcKind::Cell(_)) && !g.arcs.disabled[ai])
+                .then_some(g.arcs.from[ai])
+        })
+        .collect()
 }
 
 /// The input pins of the instance `inst` of `cell` with the slews the forward pass leaves.
@@ -341,13 +254,15 @@ fn input_slews(
     cx: &Cx<'_>,
     inst: InstId,
     cell: LibCellId,
-    depth: u32,
+    driver_v: u32,
 ) -> Result<Vec<InSlew>, Diagnostic> {
     let (rd, d) = (cx.rd, cx.design);
+    let g = rd.drc.graph();
     let m = cx.libs.master(cell);
+    let active = active_cell_inputs(g, driver_v);
     let mut out = Vec::new();
     for q in d.pins_of(inst) {
-        let Some(lp) = rd.tr.leaf_pin(Scenario(0), q, rd.at) else {
+        let Some(lp) = rd.drc.leaf_pin(Scenario(0), q, rd.at) else {
             continue;
         };
         let Some(pin) = m.pins.get(usize::from(lp.lib_pin)) else {
@@ -357,16 +272,17 @@ fn input_slews(
             continue;
         }
         let net = *d.pins.net.get(q.raw());
-        let flat_in = net.and_then(|n| rd.tr.flat_net(n));
-        let (raw, slew) = forward_slew(cx, lp.vertex, flat_in, depth)?;
+        let flat_in = net.and_then(|n| rd.drc.flat_net(n));
+        let (raw, slew) = cx.clamp.slew(rd, lp.vertex)?;
         out.push(InSlew {
             name: pin.name.clone(),
             lib_pin: lp.lib_pin,
             slew,
             over: !same(raw, slew),
+            has_arc: active.contains(&lp.vertex),
             net: net
                 .zip(flat_in)
-                .map(|(n, f)| (n, rd.tr.net_level(f).unwrap_or(0))),
+                .map(|(n, f)| (n, rd.drc.net_level(f).unwrap_or(0))),
         });
     }
     Ok(out)
@@ -379,11 +295,11 @@ fn input_slews(
 /// What the timer reports.
 pub fn open(cx: &Cx<'_>, id: NetId) -> Result<Option<Net>, Diagnostic> {
     let rd = cx.rd;
-    let tr = &rd.tr;
-    let Some(flat) = tr.flat_net(id) else {
+    let drc = &rd.drc;
+    let Some(flat) = drc.flat_net(id) else {
         return Ok(None);
     };
-    if tr.net_kind(flat) != NetKind::Data {
+    if drc.net_kind(flat) != NetKind::Data {
         return Ok(None);
     }
     let (Some(ns), Some(nl)) = (
@@ -422,12 +338,12 @@ pub fn open(cx: &Cx<'_>, id: NetId) -> Result<Option<Net>, Diagnostic> {
             .pins
             .get(usize::from(out_pin))
             .is_some_and(|p| p.three_state.is_some());
-        inputs = input_slews(cx, i, cell, 0)?;
+        inputs = input_slews(cx, i, cell, nl.driver.0)?;
     }
     let sink_pins = ns
         .sink_vertex
         .iter()
-        .map(|&v| tr.vertex_pin(VertexId(v)))
+        .map(|&v| drc.vertex_pin(VertexId(v)))
         .collect();
     Ok(Some(Net {
         id: drv_net.unwrap_or_else(|| root_net(cx, id)),
@@ -469,19 +385,18 @@ pub fn facts(cx: &Cx<'_>, n: &Net) -> Result<Facts, Diagnostic> {
             }
         }
     };
-    let clamped_inputs = n.inputs.iter().any(|i| i.over);
+    let clamped_inputs = n.inputs.iter().any(|i| i.over && i.has_arc);
     if n.inst.is_some() {
         let driver = n.nl.driver.0;
         if clamped_inputs {
-            for i in &n.inputs {
-                let d = cx.calc.driver_arc_detail(
-                    n.cell,
-                    n.out_pin,
-                    driver,
+            let tree = cx.calc.stage_tree(n.at, &n.ns.sinks)?;
+            for i in n.inputs.iter().filter(|i| i.has_arc) {
+                let d = cx.calc.driver_arc_detail_on(
+                    &tree,
+                    (n.cell, n.out_pin, driver),
                     n.at,
                     &n.ns.sinks,
-                    i.lib_pin,
-                    i.slew,
+                    (i.lib_pin, i.slew),
                 )?;
                 take(&d, &mut sink_slew);
             }
@@ -493,8 +408,8 @@ pub fn facts(cx: &Cx<'_>, n: &Net) -> Result<Facts, Diagnostic> {
         }
     } else if let Some(p) = n.port
         && let Some(d) =
-            rd.tr
-                .port_stage_detail(Scenario(0), p, n.at, &n.ns.sinks, !rd.tr.has_wire_model())?
+            rd.drc
+                .port_stage_detail(Scenario(0), p, n.at, &n.ns.sinks, !rd.drc.has_wire_model())?
     {
         take(&d, &mut Vec::new());
     }
@@ -510,7 +425,7 @@ pub fn facts(cx: &Cx<'_>, n: &Net) -> Result<Facts, Diagnostic> {
         let limit = unmargined(cx, margined_limit);
         let s = match sink_slew.get(i) {
             Some(s) if clamped_inputs => *s,
-            _ => rd.tr.timer().slew_ready(VertexId(v), Scenario(0))?[El::Late.idx()],
+            _ => rd.drc.timer().slew_ready(VertexId(v), Scenario(0))?[El::Late.idx()],
         };
         let pre = nan_max(s[0], s[1]);
         let over = pre > limit;
@@ -771,7 +686,7 @@ fn walk_env(cx: &Cx<'_>, n: &Net, wire: (f64, f64), max_cap: f64, idx: &[usize])
     let r_drvr = match n.port {
         Some(port) => cx
             .rd
-            .tr
+            .drc
             .port_driving_cell(port)
             .map_or(0.0, |(c, pin)| cx.calc.drive_resistance_pin(c, pin, None)),
         None => cx.calc.drive_resistance_pin(n.cell, n.out_pin, None),
@@ -895,8 +810,8 @@ pub fn plan_tree(cx: &Cx<'_>, n: &Net, f: &Facts, hidden: bool) -> Result<Planne
 /// the Steiner tree (`needRepairWire`). A load whose distance in the plane is over it is, whatever
 /// the tree; the tree is made for the others.
 #[must_use]
-pub fn too_long(rd: &Reader<'_>, wire: (f64, f64), flat: u32, max_length: i64) -> bool {
-    if rd.tr.net_kind(flat) != NetKind::Data {
+pub fn too_long(rd: &DrcReader<'_>, wire: (f64, f64), flat: u32, max_length: i64) -> bool {
+    if rd.drc.net_kind(flat) != NetKind::Data {
         return false;
     }
     let Some(ns) = rd.drc.net_stage(flat, rd.at) else {
@@ -909,7 +824,7 @@ pub fn too_long(rd: &Reader<'_>, wire: (f64, f64), flat: u32, max_length: i64) -
         .sinks
         .iter()
         .zip(&ns.sink_vertex)
-        .filter(|(_, v)| rd.tr.vertex_pin(VertexId(**v)).is_some())
+        .filter(|(_, v)| rd.drc.vertex_pin(VertexId(**v)).is_some())
         .map(|(s, _)| LoadIn {
             at: s.at,
             cap: s.cap_ff,

@@ -101,6 +101,122 @@ impl<'a> Basis<'a> {
     }
 }
 
+/// Design-rule reads without slacks or required times (`DrcReady` only).
+pub struct DrcReader<'a> {
+    pub drc: DrcReady<'a>,
+    pub ix: &'a DrcIndex<'a>,
+    pub design: &'a Design,
+    pub libs: &'a LibSet,
+    pub at: &'a dyn PlacementView,
+    /// The fanout limit of a driver that has none from the constraints or the library.
+    pub fallback: Option<f64>,
+}
+
+/// What a design-rule read starts from: the limit index and the driver inputs of the forward
+/// pass, without computing slacks or required times.
+pub struct DrcBasis<'a> {
+    pub drc: DrcReady<'a>,
+    pub ix: DrcIndex<'a>,
+    inputs: DriverInputs<'a>,
+    design: &'a Design,
+    libs: &'a LibSet,
+    at: &'a dyn PlacementView,
+    fallback: Option<f64>,
+}
+
+impl<'a> DrcBasis<'a> {
+    /// The basis of the design-rule reads of `drc`: `fallback` is the fanout limit of a driver
+    /// that has none.
+    #[must_use]
+    pub fn new(
+        drc: DrcReady<'a>,
+        design: &'a Design,
+        libs: &'a LibSet,
+        at: &'a dyn PlacementView,
+        fallback: Option<f64>,
+    ) -> DrcBasis<'a> {
+        DrcBasis {
+            drc,
+            ix: drc.drc_index(),
+            inputs: drc.driver_inputs(),
+            design,
+            libs,
+            at,
+            fallback,
+        }
+    }
+
+    /// The reader of the design rules.
+    #[must_use]
+    pub fn reader(&self) -> DrcReader<'_> {
+        DrcReader {
+            drc: self.drc,
+            ix: &self.ix,
+            design: self.design,
+            libs: self.libs,
+            at: self.at,
+            fallback: self.fallback,
+        }
+    }
+
+    /// The stage model at the input slews of the timer.
+    ///
+    /// # Errors
+    /// What the timer reports for the model.
+    pub fn model(&self) -> Result<StageCalc<'_>, Diagnostic> {
+        Ok(self.drc.stage()?.with_inputs(&self.inputs))
+    }
+}
+
+/// Shared driver resolution from a `DrcReady` view: the port or library cell, output pin and
+/// limits of net `f`.
+pub(in crate::engine) fn driver_of(
+    drc: &DrcReady<'_>,
+    fallback: Option<f64>,
+    f: u32,
+    ns: &sc_timing::stage::NetStage,
+    nl: &NetLimits,
+) -> Option<(Option<PortId>, LibCellId, u16, Limits)> {
+    if let Some((_, cell, out_pin)) = ns.driver {
+        return Some((
+            None,
+            cell,
+            out_pin,
+            limits(drc.pin_limits(&nl.driver_sdc, cell, out_pin), fallback),
+        ));
+    }
+    let port = drc.net_driver_port(f)?;
+    let cap = nl.cap.map_or(f64::INFINITY, |l| l.0);
+    let trans = nl
+        .driver_transition
+        .iter()
+        .flatten()
+        .map(|l| l.0)
+        .fold(f64::INFINITY, f64::min);
+    Some((
+        Some(port),
+        LibCellId::new(0),
+        0,
+        Limits {
+            max_cap_ff: cap,
+            max_trans_ps: trans,
+            max_fanout: f64::INFINITY,
+        },
+    ))
+}
+
+impl DrcReader<'_> {
+    /// The driver of net `f` as a stage: see [`driver_of`].
+    pub(in crate::engine) fn driver_of(
+        &self,
+        f: u32,
+        ns: &sc_timing::stage::NetStage,
+        nl: &NetLimits,
+    ) -> Option<(Option<PortId>, LibCellId, u16, Limits)> {
+        driver_of(&self.drc, self.fallback, f, ns, nl)
+    }
+}
+
 /// The pin vertices of a path, from the start to the endpoint.
 #[must_use]
 pub fn pins(path: &Path) -> Vec<VertexId> {
@@ -692,35 +808,7 @@ impl Reader<'_> {
         ns: &sc_timing::stage::NetStage,
         nl: &NetLimits,
     ) -> Option<(Option<PortId>, LibCellId, u16, Limits)> {
-        if let Some((_, cell, out_pin)) = ns.driver {
-            return Some((
-                None,
-                cell,
-                out_pin,
-                limits(
-                    self.drc.pin_limits(&nl.driver_sdc, cell, out_pin),
-                    self.fallback,
-                ),
-            ));
-        }
-        let port = self.tr.net_driver_port(f)?;
-        let cap = nl.cap.map_or(f64::INFINITY, |l| l.0);
-        let trans = nl
-            .driver_transition
-            .iter()
-            .flatten()
-            .map(|l| l.0)
-            .fold(f64::INFINITY, f64::min);
-        Some((
-            Some(port),
-            LibCellId::new(0),
-            0,
-            Limits {
-                max_cap_ff: cap,
-                max_trans_ps: trans,
-                max_fanout: f64::INFINITY,
-            },
-        ))
+        driver_of(&self.drc, self.fallback, f, ns, nl)
     }
 
     /// The stage in front of the path pin: the driver of the net the input pin is on, a cell

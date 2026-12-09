@@ -1604,6 +1604,66 @@ pub(super) fn with_ready_at<T>(
     f(&guard.ready())
 }
 
+fn placed_view<'t>(
+    timing: &'t mut Lease<Timing>,
+    db: &Db,
+    at: &dyn sc_db::PlacementView,
+    env: &mut Env,
+    rules: Rules,
+) -> Result<&'t mut sc_timing::PlacedView, Diagnostic> {
+    let (view, notes) = timing.placed(db, at, rules, &env.job)?;
+    for n in notes {
+        env.emit(n);
+    }
+    Ok(view)
+}
+
+/// Syncs `timing` at `at` and runs `f` on `DrcReady` (forward frontier only, no required times).
+pub(super) fn with_drc_ready_at<T>(
+    timing: &mut Lease<Timing>,
+    db: &Db,
+    at: &dyn sc_db::PlacementView,
+    env: &mut Env,
+    rules: Rules,
+    f: impl FnOnce(&sc_timing::drc::DrcReady<'_>) -> Result<T, Diagnostic>,
+) -> Result<T, Diagnostic> {
+    let view = placed_view(timing, db, at, env, rules)?;
+    let guard = crate::buffering::drc_view::Ready::guard(view.timer(), &env.job)?;
+    f(&guard.ready())
+}
+
+/// Syncs `timing` at `at`, advances the forward frontier up to `end_of(timer)` (partial when below
+/// `u32::MAX`), and runs `f` on `DrcReady`. Caller must end partial mode before leaving the pass.
+pub(super) fn with_drc_ready_until_at<T>(
+    timing: &mut Lease<Timing>,
+    db: &Db,
+    at: &dyn sc_db::PlacementView,
+    env: &mut Env,
+    rules: Rules,
+    end_of: impl FnOnce(&sc_timing::Timer) -> u32,
+    f: impl FnOnce(&sc_timing::drc::DrcReady<'_>) -> Result<T, Diagnostic>,
+) -> Result<T, Diagnostic> {
+    let view = placed_view(timing, db, at, env, rules)?;
+    let tm = view.timer();
+    let end = end_of(tm);
+    tm.forward_partial_until(end, &Timing::meter(&env.job))?;
+    let guard = tm.drc_ready(Scenario(0))?;
+    f(&guard.ready())
+}
+
+/// Syncs `timing` at `at` and runs `f` on the timer without driving a propagation pass.
+pub(super) fn with_placed_at<T>(
+    timing: &mut Lease<Timing>,
+    db: &Db,
+    at: &dyn sc_db::PlacementView,
+    env: &mut Env,
+    rules: Rules,
+    f: impl FnOnce(&mut sc_timing::Timer) -> Result<T, Diagnostic>,
+) -> Result<T, Diagnostic> {
+    let view = placed_view(timing, db, at, env, rules)?;
+    f(view.timer())
+}
+
 /// The slack figures as the command reads them.
 #[must_use]
 pub fn fig_of(f: &Fig) -> SlackFigures {
