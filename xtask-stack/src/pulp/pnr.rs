@@ -5494,7 +5494,7 @@ mod tests {
             !sets.iter().any(|s| s.contains("timing.wire")),
             "a global --set overrides the knobs of cts_report: {sets:?}"
         );
-        // rtl-bench frontend knobs do not inherit PULP's compat=vcs.
+        // rtl-bench frontend knobs do not inherit the PULP compatibility mode.
         let rtl_sets = set_args_with(
             "occamy.q2c2",
             &crate::pulp::rtl_bench::knobs(&[
@@ -7608,9 +7608,10 @@ mod tests {
         }
         assert!(flow.contains("path = \"unbuffer\"") && flow.contains("path = \"trees_logical\""));
         let sets_txt = std::fs::read_to_string(work.join("sets.txt")).unwrap();
+        let compat_set = crate::pulp::synth::pulp_compat_set();
         assert!(
-            sets_txt.contains("frontend.compat=\"vcs\""),
-            "PULP pnr::prepare must write compat=vcs into sets.txt: {sets_txt}"
+            sets_txt.contains(&compat_set),
+            "PULP pnr::prepare must write the PULP compatibility mode into sets.txt: {sets_txt}"
         );
         // `--rtl-trace`: the names of the flow list, the flow file and the floorplan record all
         // carry the replay steps and the traces.

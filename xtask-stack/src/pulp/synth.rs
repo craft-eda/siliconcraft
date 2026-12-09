@@ -1011,6 +1011,21 @@ pub(crate) fn knob_sets(knobs: &[(String, sc_api::knob::KnobValue)]) -> Result<V
     Ok(out)
 }
 
+/// Returns the `--set` entry (`NAME=VALUE`) for the PULP frontend compatibility mode.
+#[cfg(test)]
+pub(super) fn pulp_compat_set() -> String {
+    let compat = slang_args::translate(&[])
+        .expect("default PULP slang args must translate")
+        .knobs
+        .into_iter()
+        .find(|(name, _)| name == "frontend.compat")
+        .expect("PULP package args must set frontend.compat");
+    knob_sets(&[compat])
+        .expect("compat knob must format")
+        .pop()
+        .expect("knob_sets produces two strings per knob")
+}
+
 /// The `--set` arguments of a variant: its frontend knobs and the `dont_use` list.
 fn set_args_with(
     id: &str,
@@ -5228,7 +5243,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let (_, sets, _) = prepare(&env, &v, None).unwrap();
         assert!(
             !sets.iter().any(|s| s.starts_with("frontend.compat=")),
-            "rtl-bench variant must not force PULP compat=vcs: {sets:?}"
+            "rtl-bench variant must not force the PULP compatibility mode: {sets:?}"
         );
         assert!(
             sets.contains(&"frontend.allow_use_before_declare=true".to_owned()),
@@ -5282,14 +5297,15 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             "{vhdl_sets:?}"
         );
         assert!(!vhdl_sets.iter().any(|s| s.starts_with("frontend.compat=")));
-        // PULP still gets compat=vcs from prepare via pulp_job_and_sdc.
+        // PULP still gets its compatibility mode from prepare via pulp_job_and_sdc.
         let tmp = tempfile::tempdir().unwrap();
         let pulp_sets = with_serial_link(tmp.path(), Kit::Sky130, |env, v, _| {
             prepare(env, v, None).unwrap().1
         });
+        let compat_set = pulp_compat_set();
         assert!(
-            pulp_sets.contains(&"frontend.compat=\"vcs\"".to_owned()),
-            "PULP must keep compat=vcs: {pulp_sets:?}"
+            pulp_sets.contains(&compat_set),
+            "PULP must keep its compatibility mode: {pulp_sets:?}"
         );
     }
 }
