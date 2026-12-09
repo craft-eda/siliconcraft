@@ -1001,20 +1001,26 @@ fn back_steps_with(
     Ok(text)
 }
 
-/// The `--set` arguments of a variant: the Slang options as knobs and the `dont_use` list.
-fn set_args(
-    v: &Variant,
+/// Converts frontend knob pairs into `--set NAME=VALUE` arguments.
+pub(crate) fn knob_sets(knobs: &[(String, sc_api::knob::KnobValue)]) -> Result<Vec<String>> {
+    let mut out = Vec::with_capacity(knobs.len() * 2);
+    for (name, value) in knobs {
+        out.push("--set".to_owned());
+        out.push(format!("{name}={}", serde_json::to_string(value)?));
+    }
+    Ok(out)
+}
+
+/// The `--set` arguments of a variant: its frontend knobs and the `dont_use` list.
+fn set_args_with(
+    id: &str,
+    frontend_knobs: &[(String, sc_api::knob::KnobValue)],
     dont_use: &[String],
     equiv: Option<&EquivRun>,
     table: &BTreeMap<String, EquivEntry>,
     buffering: Option<&BufferingKit>,
 ) -> Result<Vec<String>> {
-    let applied = slang_args::translate(&v.slang_args)?;
-    let mut out = Vec::new();
-    for (name, value) in &applied.knobs {
-        out.push("--set".to_owned());
-        out.push(format!("{name}={}", serde_json::to_string(value)?));
-    }
+    let mut out = knob_sets(frontend_knobs)?;
     out.push("--set".to_owned());
     out.push(format!(
         "synth.dont_use={}",
@@ -1028,9 +1034,9 @@ fn set_args(
     }
     // The clock and the resets of the variant go to every run that has them, so the knob
     // `synth.seq_constprop` finds them; the check of a sweep (`--equiv`) needs them.
-    let entry = table.get(&v.id);
+    let entry = table.get(id);
     if equiv.is_some() && entry.is_none() {
-        bail!("{EQUIV_TABLE} has no clock and resets for {}", v.id);
+        bail!("{EQUIV_TABLE} has no clock and resets for {id}");
     }
     if let Some(entry) = entry {
         for set in equiv_sets(entry)? {
@@ -1048,6 +1054,18 @@ fn set_args(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+fn set_args(
+    v: &Variant,
+    dont_use: &[String],
+    equiv: Option<&EquivRun>,
+    table: &BTreeMap<String, EquivEntry>,
+    buffering: Option<&BufferingKit>,
+) -> Result<Vec<String>> {
+    let applied = slang_args::translate(&v.slang_args)?;
+    set_args_with(&v.id, &applied.knobs, dont_use, equiv, table, buffering)
 }
 
 /// The knobs `equiv.clock` and `equiv.resets` of a table entry as `NAME=VALUE` (the form of
@@ -1930,6 +1948,7 @@ fn pulp_job_and_sdc(
         &v.id,
     )?;
     let mut job = filelist::job(env.pkg, &list, &v.top)?;
+    job.knobs = slang_args::translate(&v.slang_args)?.knobs;
     if replaced {
         job.roots.push(format!("CORPUS={}", corpus.display()));
     }
@@ -2081,18 +2100,6 @@ fn prepare(
         None
     };
     let (dont_use, lifted) = super::scan::dont_use(env.dont_use, scan);
-    let mut sets = set_args(v, &dont_use, env.o.equiv.as_ref(), &table, stage)?;
-    sets.extend(thread_set(env.o.threads));
-    sets.extend(super::scan::flow_sets(scan_ports.as_ref()));
-    for x in env
-        .o
-        .extra_sets
-        .iter()
-        .filter(|x| !super::scan::is_switch(x))
-    {
-        sets.extend(["--set".to_owned(), x.clone()]);
-    }
-    let sets = last_wins(sets);
     let work = env.logs.join(&v.id);
     std::fs::create_dir_all(work.join("out"))?;
     let (job, cons, libs) = match env.o.corpus {
@@ -2112,6 +2119,25 @@ fn prepare(
             )
         }
     };
+    let mut sets = set_args_with(
+        &v.id,
+        &job.knobs,
+        &dont_use,
+        env.o.equiv.as_ref(),
+        &table,
+        stage,
+    )?;
+    sets.extend(thread_set(env.o.threads));
+    sets.extend(super::scan::flow_sets(scan_ports.as_ref()));
+    for x in env
+        .o
+        .extra_sets
+        .iter()
+        .filter(|x| !super::scan::is_switch(x))
+    {
+        sets.extend(["--set".to_owned(), x.clone()]);
+    }
+    let sets = last_wins(sets);
     if env.o.signoff || env.o.keep_netlist {
         std::fs::create_dir_all(work.join(SIGNOFF_DIR))?;
     }
@@ -5126,5 +5152,144 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         // Without the knob the step list is the one of the flow.
         o.extra_sets.clear();
         assert_eq!(o.steps(), steps_of(o.buffering));
+    }
+
+    #[test]
+    fn rtl_bench_prepare_keeps_default_compat_and_takes_its_slang_knobs() {
+        for var in ["SC_RTL_BENCH", "SC_WORKERS", "SC_ORFS"] {
+            if std::env::var_os(var).is_none() {
+                eprintln!("skipped: {var} is not set (nix develop .#synth)");
+                return;
+            }
+        }
+        let pkg = std::env::var("SC_RTL_BENCH").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let manifest_src = crate::xtask_dir().join("../bench/corpus/rtl-bench.toml");
+        let manifest_dst = root.join("bench/corpus/rtl-bench.toml");
+        std::fs::create_dir_all(manifest_dst.parent().unwrap()).unwrap();
+        std::fs::copy(&manifest_src, &manifest_dst).unwrap();
+        let m =
+            rtl_bench::Manifest::parse(&std::fs::read_to_string(&manifest_dst).unwrap()).unwrap();
+        let rv = m.variant.iter().find(|v| v.id == "occamy.q2c2").unwrap();
+        let v = pulp_shaped(rv);
+        let logs = root.join("logs");
+        let o = Options {
+            corpus: Corpus::RtlBench,
+            variants: vec![v.id.clone()],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: Some(10),
+            mem_cap_mib: Some(1024),
+            jobs: 1,
+            dry: true,
+            record: false,
+            summary: None,
+            to: None,
+            profile: None,
+            equiv: None,
+            kit: Kit::Sky130,
+            buffering: Buffering::Off,
+            threads: 8,
+            extra_sets: Vec::new(),
+            period_ps: None,
+            signoff: false,
+            keep_netlist: false,
+            windows: None,
+            abc_scripts: false,
+            best: false,
+        };
+        let areas = BTreeMap::new();
+        let env = Env {
+            cpu_limit_s: 10,
+            root,
+            exe: Path::new("/nonexistent/xtask"),
+            sc: Path::new("/nonexistent/siliconcraft"),
+            sclibs: &[PathBuf::from("/nonexistent/lib.sclib")],
+            libertys: &[PathBuf::from("/nonexistent/lib.lib")],
+            pkg: Path::new(&pkg),
+            logs: &logs,
+            dont_use: &[],
+            buffering_kit: &BufferingKit {
+                buffers: vec![],
+                site: String::new(),
+                io_layers: crate::pulp::kit::IoLayers::default(),
+                wire: crate::place_eval::WireRc::default(),
+                tap: None,
+                reference: None,
+                place_density: 0.6,
+            },
+            areas: &areas,
+            o: &o,
+            mem_cap_mib: 1024,
+            opensta: None,
+            job_pkg: None,
+        };
+        let (_, sets, _) = prepare(&env, &v, None).unwrap();
+        assert!(
+            !sets.iter().any(|s| s.starts_with("frontend.compat=")),
+            "rtl-bench variant must not force PULP compat=vcs: {sets:?}"
+        );
+        assert!(
+            sets.contains(&"frontend.allow_use_before_declare=true".to_owned()),
+            "occamy.q2c2 must carry its own --allow-use-before-declare knob: {sets:?}"
+        );
+    }
+
+    #[test]
+    fn set_args_with_preserves_each_corpus_frontend_knobs() {
+        let m = rtl_bench::Manifest::parse(
+            &std::fs::read_to_string(crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"))
+                .unwrap(),
+        )
+        .unwrap();
+        let occamy = m.variant.iter().find(|v| v.id == "occamy.q2c2").unwrap();
+        let knobs = rtl_bench::knobs(&occamy.slang_flags).unwrap();
+        let occamy_sets =
+            set_args_with(&occamy.id, &knobs, &[], None, &BTreeMap::new(), None).unwrap();
+        assert!(
+            !occamy_sets
+                .iter()
+                .any(|s| s.starts_with("frontend.compat=")),
+            "occamy.q2c2 must not receive frontend.compat: {occamy_sets:?}"
+        );
+        assert!(
+            occamy_sets.contains(&"frontend.allow_use_before_declare=true".to_owned()),
+            "occamy.q2c2 must carry allow_use_before_declare: {occamy_sets:?}"
+        );
+        // Empty frontend knobs (e.g. EPFL or rtl-bench without flags) add no slang knobs.
+        let empty_sets = set_args_with("adder", &[], &[], None, &BTreeMap::new(), None).unwrap();
+        assert!(
+            empty_sets.iter().all(|s| !s.starts_with("frontend.")),
+            "empty knobs must not add frontend.*: {empty_sets:?}"
+        );
+        // VHDL knobs pass through verbatim.
+        let vhdl_knobs = [(
+            "frontend.vhdl_std".to_owned(),
+            sc_api::knob::KnobValue::Str("vhdl-2008".to_owned()),
+        )];
+        let vhdl_sets = set_args_with(
+            "microwatt.core",
+            &vhdl_knobs,
+            &[],
+            None,
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        assert!(
+            vhdl_sets.contains(&"frontend.vhdl_std=\"vhdl-2008\"".to_owned()),
+            "{vhdl_sets:?}"
+        );
+        assert!(!vhdl_sets.iter().any(|s| s.starts_with("frontend.compat=")));
+        // PULP still gets compat=vcs from prepare via pulp_job_and_sdc.
+        let tmp = tempfile::tempdir().unwrap();
+        let pulp_sets = with_serial_link(tmp.path(), Kit::Sky130, |env, v, _| {
+            prepare(env, v, None).unwrap().1
+        });
+        assert!(
+            pulp_sets.contains(&"frontend.compat=\"vcs\"".to_owned()),
+            "PULP must keep compat=vcs: {pulp_sets:?}"
+        );
     }
 }

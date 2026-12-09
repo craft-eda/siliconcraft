@@ -44,11 +44,11 @@
 //! `<variant folder>/flow.sdc` (`KEPT_SDC`, the SDC the flow read), where the variant folder
 //! is `out/corpus/pulp/<sweep>/<variant>/`. `bench ref-pnr --variant` reads both.
 //!
-//! `xtask-stack/src/pulp/synth.rs` runs the same synthesis steps but is not edited by this
-//! module (a different change owns it): the synthesis step list, the knob derivation
-//! (`set_args`), the per-step process measurement (`measure`) and the small helpers around
-//! them are written again here in reduced form, because `synth.rs` keeps them private to its
-//! own module. The step list itself (paths and commands) is the one piece that must read the
+//! `xtask-stack/src/pulp/synth.rs` runs the same synthesis steps and owns the shared
+//! `knob_sets` conversion; the synthesis step list, the knob derivation (`set_args_with`),
+//! the per-step process measurement (`measure`) and the small helpers around them live here in
+//! reduced form because `synth.rs` keeps its own step plumbing private. The step list itself
+//! (paths and commands) is the one piece that must read the
 //! same as `synth.rs`'s `BACK_STEPS` in full buffering mode, since the whole point is to continue
 //! the same synthesis flow into placement; the stage `lower` inlines in both (`hier.mode` is flat), and `synth.check` reads a flat golden of a
 //! flat netlist.
@@ -2605,22 +2605,18 @@ fn back_steps_with(
     Ok(text)
 }
 
-/// The `--set` arguments of a variant, without the thread count: the Slang options as knobs,
+/// The `--set` arguments of a variant, without the thread count: its frontend knobs,
 /// the `dont_use` list, the buffering knobs of the kit (always full buffering) and the clock and
 /// resets of the variant from the table (`bench corpus synth` passes the same, so
 /// `synth.seq_constprop` finds the reset). A variant without an entry gets none.
-fn set_args(
-    v: &Variant,
+pub(super) fn set_args_with(
+    id: &str,
+    frontend_knobs: &[(String, sc_api::knob::KnobValue)],
     dont_use: &[String],
     buffering: &BufferingKit,
     table: &BTreeMap<String, EquivEntry>,
 ) -> Result<Vec<String>> {
-    let applied = slang_args::translate(&v.slang_args)?;
-    let mut out = Vec::new();
-    for (name, value) in &applied.knobs {
-        out.push("--set".to_owned());
-        out.push(format!("{name}={}", serde_json::to_string(value)?));
-    }
+    let mut out = super::synth::knob_sets(frontend_knobs)?;
     out.push("--set".to_owned());
     out.push(format!(
         "synth.dont_use={}",
@@ -2630,7 +2626,7 @@ fn set_args(
     out.push("--set".to_owned());
     out.push("run.self_check=true".to_owned());
     out.extend(buffering.sets()?);
-    if let Some(entry) = table.get(&v.id) {
+    if let Some(entry) = table.get(id) {
         for set in equiv_sets(entry)? {
             out.push("--set".to_owned());
             out.push(set);
@@ -2639,6 +2635,17 @@ fn set_args(
     // No `timing.wire` here: a `--set` overrides the step knobs of `cts_report`. The design-rule
     // counts set `timing.wire = none` as step knobs ([`DRC_NO_WIRE_KNOBS`]).
     Ok(out)
+}
+
+#[cfg(test)]
+fn set_args(
+    v: &Variant,
+    dont_use: &[String],
+    buffering: &BufferingKit,
+    table: &BTreeMap<String, EquivEntry>,
+) -> Result<Vec<String>> {
+    let applied = slang_args::translate(&v.slang_args)?;
+    set_args_with(&v.id, &applied.knobs, dont_use, buffering, table)
 }
 
 /// The command of one step: `siliconcraft run <flow> --from S --to S`, resuming from the run of the step
@@ -3253,6 +3260,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         &v.id,
     )?;
     let mut job = filelist::job(env.pkg, &list, &v.top)?;
+    job.knobs = slang_args::translate(&v.slang_args)?.knobs;
     if replaced {
         job.roots.push(format!("CORPUS={}", corpus.display()));
     }
@@ -3332,7 +3340,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         _ => super::arm_sets::ArmSets::default(),
     };
     std::fs::write(&flow, flow_text)?;
-    let mut sets = set_args(v, &dont_use, env.buffering_kit, env.equiv)?;
+    let mut sets = set_args_with(&v.id, &job.knobs, &dont_use, env.buffering_kit, env.equiv)?;
     sets.extend(super::scan::flow_sets(fp.scan_ports.as_ref()));
     let sets = if split { without_dont_use(sets) } else { sets };
     std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
@@ -5486,6 +5494,21 @@ mod tests {
             !sets.iter().any(|s| s.contains("timing.wire")),
             "a global --set overrides the knobs of cts_report: {sets:?}"
         );
+        // rtl-bench frontend knobs do not inherit PULP's compat=vcs.
+        let rtl_sets = set_args_with(
+            "occamy.q2c2",
+            &crate::pulp::rtl_bench::knobs(&[
+                "--allow-use-before-declare".to_owned(),
+                "-Wno-duplicate-definition".to_owned(),
+            ])
+            .unwrap(),
+            &[],
+            &kit,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(!rtl_sets.iter().any(|s| s.starts_with("frontend.compat=")));
+        assert!(rtl_sets.contains(&"frontend.allow_use_before_declare=true".to_owned()));
         let steps = flow_steps(Some(&cts_data()), None);
         let wire = |p: &str| {
             steps
@@ -7584,6 +7607,11 @@ mod tests {
             assert!(flow.contains(&format!("path = \"{name}\"")), "{name}");
         }
         assert!(flow.contains("path = \"unbuffer\"") && flow.contains("path = \"trees_logical\""));
+        let sets_txt = std::fs::read_to_string(work.join("sets.txt")).unwrap();
+        assert!(
+            sets_txt.contains("frontend.compat=\"vcs\""),
+            "PULP pnr::prepare must write compat=vcs into sets.txt: {sets_txt}"
+        );
         // `--rtl-trace`: the names of the flow list, the flow file and the floorplan record all
         // carry the replay steps and the traces.
         let traced = Options {

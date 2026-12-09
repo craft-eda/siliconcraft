@@ -434,7 +434,13 @@ pub(super) fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
     let flow_text = flow_text_with(&job, &sclibs, &back, black_boxes.as_ref())?;
     let flow = work.join("flow.toml");
     std::fs::write(&flow, flow_text)?;
-    let sets = super::set_args(v, env.dont_use, env.buffering_kit, env.equiv)?;
+    let sets = super::set_args_with(
+        &v.id,
+        &job.knobs,
+        env.dont_use,
+        env.buffering_kit,
+        env.equiv,
+    )?;
     std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
     let macro_flow = fp.macro_flow();
     Ok(Prepared {
