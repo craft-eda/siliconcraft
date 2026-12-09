@@ -1914,6 +1914,12 @@ impl Timer {
         &self.graph
     }
 
+    /// Whether the graph holds any latch endpoints for time borrowing.
+    #[must_use]
+    pub fn has_latches(&self) -> bool {
+        !self.latches.is_empty()
+    }
+
     /// The cells and nets that stay as they are, as design instances and nets: the instances
     /// that carry the keep flag, then the cells and nets the constraints mark `set_dont_touch`,
     /// in command order (a later `false` unmarks). Every design net of a marked flat net is

@@ -1007,3 +1007,46 @@ fn a_topology_patch_grows_the_arrays_by_what_it_adds() {
         );
     }
 }
+
+#[test]
+fn forward_partial_until_defers_overflow_renumber_until_end_partial() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &knobs(0.0, 0.01));
+    assert!(!t.has_latches());
+    let g3_a = t.vertex("g3/A").unwrap();
+    let end_lvl = t.graph().vlevel[g3_a.0 as usize] + 1;
+    t.forward_partial_until(end_lvl, &Job::new(None)).unwrap();
+    assert!(t.is_partial());
+
+    insert_buffer(&mut db, "b1", &[("g3", "A")]);
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    assert_eq!(
+        t.incr_stats().renumbers,
+        0,
+        "renumber deferred while partial"
+    );
+    assert!(t.graph().overflow_len() > 0);
+    t.forward_partial_until(end_lvl, &Job::new(None)).unwrap();
+    assert!(t.is_partial());
+
+    t.end_partial(&Job::new(None)).unwrap();
+    assert!(!t.is_partial());
+    assert_eq!(t.incr_stats().renumbers, 1);
+    assert_eq!(t.graph().overflow_len(), 0);
+    assert_fresh(&mut t, &db);
+
+    // Calling `forward_partial_until(u32::MAX, ...)` from partial mode also exits partial mode
+    // and runs any deferred overflow renumber.
+    let g3_a2 = t.vertex("g3/A").unwrap();
+    let end_lvl2 = t.graph().vlevel[g3_a2.0 as usize] + 1;
+    t.forward_partial_until(end_lvl2, &Job::new(None)).unwrap();
+    assert!(t.is_partial());
+    insert_buffer(&mut db, "b2", &[("g3", "A")]);
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    assert_eq!(t.incr_stats().renumbers, 1);
+    t.forward_partial_until(u32::MAX, &Job::new(None)).unwrap();
+    assert!(!t.is_partial());
+    assert_eq!(t.incr_stats().renumbers, 2);
+    assert_eq!(t.graph().overflow_len(), 0);
+    assert_fresh(&mut t, &db);
+}
