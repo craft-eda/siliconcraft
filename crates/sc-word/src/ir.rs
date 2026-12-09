@@ -2163,6 +2163,26 @@ impl WordIr {
         n
     }
 
+    /// Clears every datapath region tag in `regions` in one pass over the IR, returning the
+    /// updated IR when anything changed and a flag per region telling whether it appeared here.
+    pub(crate) fn clear_dp_regions_batch(
+        &self,
+        regions: &[DpRegionId],
+    ) -> (Option<WordIr>, Vec<bool>) {
+        if self.role == Role::Golden || regions.is_empty() {
+            return (None, vec![false; regions.len()]);
+        }
+        let lookup = sc_db::DpRegionLookup::new(regions);
+        let mut hits = vec![false; regions.len()];
+        let edits = lookup.scan_column(&self.ops_dp_region, &mut hits);
+        if edits.is_empty() {
+            return (None, hits);
+        }
+        let mut out = self.clone();
+        out.ops_dp_region.set_sorted(&edits);
+        (Some(out), hits)
+    }
+
     // ----- comparison -----
 
     /// Whether `other` holds the same content: the same role, the same row counts, and on

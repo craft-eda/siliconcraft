@@ -1046,3 +1046,77 @@ fn a_scope_with_no_module_reads_back_as_none_through_a_checkpoint() {
     assert_eq!(got.str(modules[0].unwrap()), "top");
     assert!(got.content_eq(&ir));
 }
+
+#[test]
+fn clear_dp_regions_batch_matches_single_clear_and_skips_unmatched() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let rs: Vec<_> = (0..12).map(DpRegionId::new).collect();
+    let mut keep_node = a;
+    for (k, &r) in rs.iter().enumerate() {
+        let g = ir.and(m, a, b, Some(r)).unwrap();
+        if k == 10 {
+            keep_node = g;
+        }
+    }
+    ir.set_arith_ports(
+        m,
+        rs[3],
+        vec![(sc_db::Role::A(0), a), (sc_db::Role::Sum(0), keep_node)],
+    );
+    let (_cell, outs) = ir
+        .cell(
+            m,
+            crate::kind::CellKind::HalfAdder,
+            sc_core::id::LibCellId::new(0),
+            &[a, b],
+            Some(rs[4]),
+        )
+        .unwrap();
+    ir.add_output(m, "o", 0, keep_node).unwrap();
+    ir.add_output(m, "c", 0, outs[0]).unwrap();
+
+    // Unmatched regions return None and leave the IR uncloned.
+    let (none, hits) = ir.clear_dp_regions_batch(&[DpRegionId::new(99), DpRegionId::new(100)]);
+    assert!(none.is_none());
+    assert_eq!(hits, vec![false, false]);
+
+    // Compare <=8 (linear lookup, including cells) against single-region clears.
+    let small_batch = [rs[4], rs[6], DpRegionId::new(88)];
+    let (small_cleared, small_hits) = ir.clear_dp_regions_batch(&small_batch);
+    let small_cleared = small_cleared.expect("cell and node region matched");
+    assert_eq!(small_hits, vec![true, true, false]);
+    let mut small_expected = ir.clone();
+    for &r in &small_batch {
+        small_expected.clear_dp_region(r);
+    }
+    assert!(small_cleared.content_eq(&small_expected));
+    assert_eq!(small_cleared.node_dp_region(outs[0].node()), None);
+
+    // Compare >8 (HashMap lookup, nodes and arith ports) against single-region clears.
+    let batch: Vec<_> = vec![
+        rs[0],
+        rs[3],
+        DpRegionId::new(88),
+        rs[5],
+        rs[7],
+        rs[8],
+        rs[9],
+        rs[11],
+        rs[2],
+    ];
+    let (cleared, hits) = small_cleared.clear_dp_regions_batch(&batch);
+    let cleared = cleared.expect("at least one region hit");
+    assert_eq!(
+        hits,
+        vec![true, true, false, true, true, true, true, true, true]
+    );
+    let mut expected = small_expected;
+    for &r in &batch {
+        expected.clear_dp_region(r);
+    }
+    assert!(cleared.content_eq(&expected));
+    assert_eq!(cleared.node_dp_region(keep_node.node()), Some(rs[10]));
+}

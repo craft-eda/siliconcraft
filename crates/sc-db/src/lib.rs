@@ -55,7 +55,9 @@ pub use db::{
 };
 pub use design::{Design, SegsByLayer, port_bit_names};
 pub use error::{CODES, DbError, ShapeRule};
-pub use ext::{Absorbed, CommitCx, ExtReader, Extension, ExtensionDef, SectionRegistry};
+pub use ext::{
+    Absorbed, CommitCx, DpRegionLookup, ExtReader, Extension, ExtensionDef, SectionRegistry,
+};
 pub use flatten::{
     Flattened, clear_blocks, flatten, merged_note, set_block, unflatten, unflatten_db,
 };

@@ -116,10 +116,8 @@ impl<'a> Txn<'a> {
                         .any(|p| p.1.is_some_and(|n| listed(&self.design, n)))
             })
             .collect();
-        for id in hit {
-            if let Ok(note) = self.dissolve_dp_region(id) {
-                self.notes.push(note);
-            }
+        if let Ok(notes) = self.dissolve_dp_regions(&hit) {
+            self.notes.extend(notes);
         }
     }
 
@@ -1564,6 +1562,78 @@ impl<'a> Txn<'a> {
             self.put_extension(e);
         }
         names
+    }
+
+    /// Dissolves every live datapath region in `regions` in one pass over the instance and
+    /// extension tables, returning each `DB0016` note in the order given. Checks every region
+    /// before mutating anything.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when any region is not live (including a
+    /// duplicate region in `regions`).
+    pub fn dissolve_dp_regions(
+        &mut self,
+        regions: &[DpRegionId],
+    ) -> Result<Vec<Diagnostic>, DbError> {
+        if regions.is_empty() {
+            return Ok(Vec::new());
+        }
+        if regions.len() == 1 {
+            return self.dissolve_dp_region(regions[0]).map(|n| vec![n]);
+        }
+        let mut by_raw: HashMap<u32, usize> = HashMap::with_capacity(regions.len());
+        for (idx, &r) in regions.iter().enumerate() {
+            self.check_dp_region(r)?;
+            if by_raw.insert(r.raw(), idx).is_some() {
+                return Err(DbError::Dead(ObjRef::DpRegion(r)));
+            }
+        }
+        let mut insts_by_region: Vec<Vec<InstId>> = vec![Vec::new(); regions.len()];
+        let mut inst_edits: Vec<(u32, Option<DpRegionId>)> = Vec::new();
+        {
+            let t = &self.design.insts;
+            for i in 0..t.len() {
+                if *t.alive.get(i)
+                    && let Some(r) = *t.dp_region.get(i)
+                    && let Some(&idx) = by_raw.get(&r.raw())
+                {
+                    insts_by_region[idx].push(InstId::new(i));
+                    inst_edits.push((i, None));
+                }
+            }
+        }
+        self.design.insts.dp_region.set_sorted(&inst_edits);
+        for (&r, insts) in regions.iter().zip(insts_by_region) {
+            self.design.dp_regions.kill(r);
+            self.ops.push(Op::DissolveDpRegion {
+                dp_region: r,
+                insts,
+            });
+        }
+        let mut levels_by_region: Vec<Vec<&'static str>> = vec![Vec::new(); regions.len()];
+        let cleared: Vec<(Arc<dyn Extension>, Vec<bool>)> = self
+            .design
+            .extensions
+            .values()
+            .filter_map(|e| {
+                let (next, hits) = e.clear_dp_regions(regions);
+                next.map(|ext| (ext, hits))
+            })
+            .collect();
+        for (ext, hits) in cleared {
+            let name = ext.def().name;
+            self.put_extension(ext);
+            for (idx, hit) in hits.into_iter().enumerate() {
+                if hit {
+                    levels_by_region[idx].push(name);
+                }
+            }
+        }
+        Ok(regions
+            .iter()
+            .zip(&levels_by_region)
+            .map(|(&r, levels)| dissolved_note(levels, r, self.dp_region_name(r)))
+            .collect())
     }
 
     /// Dissolves a datapath region: its instances lose their tag and the region is dead.
@@ -4421,6 +4491,241 @@ mod tests {
             t.connect(p, None).unwrap();
             let _ = t.commit("edits");
             assert_eq!(db.snapshot().design.insts.dp_region_of(u0), Some(r));
+        }
+
+        #[derive(Clone, Debug)]
+        struct DpTags {
+            tags: crate::Column<Option<DpRegionId>>,
+        }
+        impl DpTags {
+            fn retag_all(&self, from: DpRegionId, to: Option<DpRegionId>) -> Option<Self> {
+                let mut out = self.clone();
+                let mut changed = false;
+                for i in 0..self.tags.len() {
+                    if *self.tags.get(i) == Some(from) {
+                        out.tags.set(i, to);
+                        changed = true;
+                    }
+                }
+                changed.then_some(out)
+            }
+            fn tag_end(&self) -> u32 {
+                self.tags
+                    .iter()
+                    .flatten()
+                    .map(|r| r.raw() + 1)
+                    .max()
+                    .unwrap_or(0)
+            }
+            fn diff_units(&self, prev: &Self) -> Vec<u32> {
+                self.tags
+                    .changed_chunks(&prev.tags)
+                    .into_iter()
+                    .map(|c| crate::unit(0, c))
+                    .collect()
+            }
+        }
+        #[derive(Clone, Debug)]
+        struct AlphaExt(DpTags);
+        #[derive(Clone, Debug)]
+        struct ZetaExt(DpTags);
+        static ALPHA_DEF: crate::ext::ExtensionDef = crate::ext::ExtensionDef {
+            name: "alpha",
+            about: "alpha",
+            sections: &[],
+            load: |_| unreachable!(),
+        };
+        static ZETA_DEF: crate::ext::ExtensionDef = crate::ext::ExtensionDef {
+            name: "zeta",
+            about: "zeta",
+            sections: &[],
+            load: |_| unreachable!(),
+        };
+        impl crate::Extension for AlphaExt {
+            fn def(&self) -> &'static crate::ext::ExtensionDef {
+                &ALPHA_DEF
+            }
+            fn sections(
+                &self,
+            ) -> Result<Vec<crate::checkpoint::RawSection<'_>>, crate::checkpoint::CheckpointError>
+            {
+                Ok(Vec::new())
+            }
+            fn content_eq(&self, other: &dyn crate::Extension) -> bool {
+                other
+                    .downcast_ref::<AlphaExt>()
+                    .is_some_and(|o| self.0.tags.iter().eq(o.0.tags.iter()))
+            }
+            fn retag(
+                &self,
+                from: DpRegionId,
+                to: Option<DpRegionId>,
+            ) -> Option<std::sync::Arc<dyn crate::Extension>> {
+                self.0.retag_all(from, to).map(|t| {
+                    std::sync::Arc::new(AlphaExt(t)) as std::sync::Arc<dyn crate::Extension>
+                })
+            }
+            fn dp_region_modules(&self, _: DpRegionId) -> Vec<u32> {
+                Vec::new()
+            }
+            fn dp_region_tag_end(&self) -> u32 {
+                self.0.tag_end()
+            }
+            fn changed_units(&self, since: &dyn crate::Extension) -> Option<Vec<u32>> {
+                Some(self.0.diff_units(&since.downcast_ref::<AlphaExt>()?.0))
+            }
+        }
+        impl crate::Extension for ZetaExt {
+            fn def(&self) -> &'static crate::ext::ExtensionDef {
+                &ZETA_DEF
+            }
+            fn sections(
+                &self,
+            ) -> Result<Vec<crate::checkpoint::RawSection<'_>>, crate::checkpoint::CheckpointError>
+            {
+                Ok(Vec::new())
+            }
+            fn content_eq(&self, other: &dyn crate::Extension) -> bool {
+                other
+                    .downcast_ref::<ZetaExt>()
+                    .is_some_and(|o| self.0.tags.iter().eq(o.0.tags.iter()))
+            }
+            fn retag(
+                &self,
+                from: DpRegionId,
+                to: Option<DpRegionId>,
+            ) -> Option<std::sync::Arc<dyn crate::Extension>> {
+                self.0.retag_all(from, to).map(|t| {
+                    std::sync::Arc::new(ZetaExt(t)) as std::sync::Arc<dyn crate::Extension>
+                })
+            }
+            fn clear_dp_regions(
+                &self,
+                regions: &[DpRegionId],
+            ) -> (Option<std::sync::Arc<dyn crate::Extension>>, Vec<bool>) {
+                let lookup = crate::DpRegionLookup::new(regions);
+                let mut hits = vec![false; regions.len()];
+                let edits = lookup.scan_column(&self.0.tags, &mut hits);
+                if edits.is_empty() {
+                    return (None, hits);
+                }
+                let mut out = self.clone();
+                out.0.tags.set_sorted(&edits);
+                (
+                    Some(std::sync::Arc::new(out) as std::sync::Arc<dyn crate::Extension>),
+                    hits,
+                )
+            }
+            fn dp_region_modules(&self, _: DpRegionId) -> Vec<u32> {
+                Vec::new()
+            }
+            fn dp_region_tag_end(&self) -> u32 {
+                self.0.tag_end()
+            }
+            fn changed_units(&self, since: &dyn crate::Extension) -> Option<Vec<u32>> {
+                Some(self.0.diff_units(&since.downcast_ref::<ZetaExt>()?.0))
+            }
+        }
+
+        #[test]
+        fn dissolve_dp_regions_matches_single_dissolve_and_checks_before_mutating() {
+            let mut db_single = Db::new();
+            let [u0, u1, u2] = three(&mut db_single);
+            let mut t = db_single.begin();
+            let m = *t.design().insts.parent.get(u0.raw());
+            let i3 = t.add_inst("i3", m, M(m)).unwrap();
+            let i4 = t.add_inst("i4", m, M(m)).unwrap();
+            let mut regs = Vec::new();
+            for k in 0..12 {
+                regs.push(t.add_dp_region(&format!("r{k}")));
+            }
+            t.set_inst_dp_region(u0, Some(regs[0])).unwrap();
+            t.set_inst_dp_region(u1, Some(regs[2])).unwrap();
+            t.set_inst_dp_region(u2, Some(regs[11])).unwrap();
+            t.set_inst_dp_region(i3, Some(regs[5])).unwrap();
+            t.set_inst_dp_region(i4, Some(regs[2])).unwrap();
+            let mut alpha_tags = crate::Column::new();
+            alpha_tags.push(Some(regs[2]));
+            alpha_tags.push(Some(regs[10]));
+            let mut zeta_tags = crate::Column::new();
+            zeta_tags.push(Some(regs[0]));
+            zeta_tags.push(Some(regs[6]));
+            t.set_extension(std::sync::Arc::new(AlphaExt(DpTags { tags: alpha_tags })))
+                .unwrap();
+            t.set_extension(std::sync::Arc::new(ZetaExt(DpTags { tags: zeta_tags })))
+                .unwrap();
+            let _ = t.commit("setup");
+
+            let mut db_batch = db_single.fork();
+            let victim = vec![
+                regs[11], regs[2], regs[0], regs[4], regs[7], regs[9], regs[1], regs[3], regs[6],
+                regs[8],
+            ];
+
+            let mut ts = db_single.begin();
+            let mut want_notes = Vec::new();
+            for &r in &victim {
+                want_notes.push(ts.dissolve_dp_region(r).unwrap());
+            }
+            let ch_single = ts.commit("dissolve");
+
+            // Duplicate or dead region must error before touching any instance or region.
+            let mut tb_bad = db_batch.begin();
+            assert_eq!(
+                tb_bad.dissolve_dp_regions(&[regs[0], regs[0]]).unwrap_err(),
+                DbError::Dead(ObjRef::DpRegion(regs[0]))
+            );
+            assert!(tb_bad.design().dp_regions.is_alive(regs[0]));
+            assert_eq!(tb_bad.design().insts.dp_region_of(u0), Some(regs[0]));
+            drop(tb_bad);
+
+            let mut tb = db_batch.begin();
+            let got_notes = tb.dissolve_dp_regions(&victim).unwrap();
+            let ch_batch = tb.commit("dissolve");
+
+            let msgs = |ns: &[Diagnostic]| -> Vec<(String, String)> {
+                ns.iter()
+                    .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+                    .collect()
+            };
+            assert_eq!(msgs(&got_notes), msgs(&want_notes));
+            assert_eq!(ch_batch.dirty.insts, ch_single.dirty.insts);
+            assert_eq!(ch_batch.dirty.dp_regions, ch_single.dirty.dp_regions);
+            assert_eq!(ch_batch.dirty.extensions, ch_single.dirty.extensions);
+            assert_eq!(ch_batch.dirty.ext_units, ch_single.dirty.ext_units);
+            assert!(
+                db_batch
+                    .snapshot()
+                    .design
+                    .content_eq(&db_single.snapshot().design)
+            );
+
+            db_batch.undo().unwrap();
+            assert!(db_batch.snapshot().design.dp_regions.is_alive(regs[2]));
+            assert_eq!(
+                db_batch.snapshot().design.insts.dp_region_of(u1),
+                Some(regs[2])
+            );
+            assert_eq!(
+                db_batch
+                    .snapshot()
+                    .design
+                    .ext::<AlphaExt>(&ALPHA_DEF)
+                    .unwrap()
+                    .0
+                    .tags
+                    .get(0),
+                &Some(regs[2])
+            );
+
+            db_batch.redo().unwrap();
+            assert!(!db_batch.snapshot().design.dp_regions.is_alive(regs[2]));
+            assert!(
+                db_batch
+                    .snapshot()
+                    .design
+                    .content_eq(&db_single.snapshot().design)
+            );
         }
     }
 

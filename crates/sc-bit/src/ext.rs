@@ -1018,6 +1018,11 @@ impl Extension for BitIr {
         Some(Arc::new(out))
     }
 
+    fn clear_dp_regions(&self, regions: &[DpRegionId]) -> (Option<Arc<dyn Extension>>, Vec<bool>) {
+        let (out, hits) = self.clear_dp_regions_batch(regions);
+        (out.map(|x| Arc::new(x) as Arc<dyn Extension>), hits)
+    }
+
     /// Live nodes and cells only, as the verifier counts them.
     fn dp_region_modules(&self, region: DpRegionId) -> Vec<u32> {
         let nodes = &self.nodes;

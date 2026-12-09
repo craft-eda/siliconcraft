@@ -2548,3 +2548,66 @@ fn kill_unread_among_kills_a_cycle_that_only_candidates_read() {
     assert!(!ir.is_alive(n1) && !ir.is_alive(n2) && ir.is_alive(live));
     assert_eq!(ir.ops_of(md), rescan.ops_of(md));
 }
+
+#[test]
+fn clear_dp_regions_batch_matches_single_clear_and_skips_golden() {
+    let mut ir = WordIr::new();
+    let md = ir.add_module("m").unwrap();
+    let a = input(&mut ir, md, "a", 4);
+    let rs: Vec<_> = (0..12).map(sc_core::id::DpRegionId::new).collect();
+    let mut ops = Vec::new();
+    for &r in &rs {
+        let op = ir
+            .add_op(
+                md,
+                OpSpec::Nary {
+                    kind: OpKind::Not,
+                    args: &[a],
+                },
+                Some(r),
+                None,
+            )
+            .unwrap();
+        ops.push(op);
+    }
+    // Compare <=8 (linear lookup) against single-region clears.
+    let small_batch = [rs[3], rs[5], sc_core::id::DpRegionId::new(77)];
+    let (small_cleared, small_hits) = ir.clear_dp_regions_batch(&small_batch);
+    let small_cleared = small_cleared.expect("ops matched");
+    assert_eq!(small_hits, vec![true, true, false]);
+    let mut small_expected = ir.clone();
+    for &r in &small_batch {
+        small_expected.clear_dp_region(r);
+    }
+    assert!(small_cleared.content_eq(&small_expected));
+
+    // Compare >8 (HashMap lookup) against single-region clears.
+    let batch = [
+        rs[1],
+        rs[4],
+        sc_core::id::DpRegionId::new(77),
+        rs[6],
+        rs[8],
+        rs[9],
+        rs[10],
+        rs[11],
+        rs[2],
+    ];
+    let (cleared, hits) = small_cleared.clear_dp_regions_batch(&batch);
+    let cleared = cleared.expect("ops matched");
+    assert_eq!(
+        hits,
+        vec![true, true, false, true, true, true, true, true, true]
+    );
+    let mut expected = small_expected;
+    for &r in &batch {
+        expected.clear_dp_region(r);
+    }
+    assert!(cleared.content_eq(&expected));
+    assert_eq!(cleared.op_dp_region(ops[0]), Some(rs[0]));
+
+    let gold = ir.golden();
+    let (g_cleared, g_hits) = gold.clear_dp_regions_batch(&batch);
+    assert!(g_cleared.is_none());
+    assert_eq!(g_hits, vec![false; batch.len()]);
+}

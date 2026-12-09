@@ -22,6 +22,61 @@ use crate::checkpoint::sections::{
 use crate::column::Column;
 use crate::error::DB0301;
 
+/// Lookup helper for clearing a slice of datapath region tags in one pass over a table.
+pub struct DpRegionLookup<'a> {
+    regions: &'a [DpRegionId],
+    by_raw: Option<sc_core::sorted::SortedMap<u32, usize>>,
+}
+
+impl<'a> DpRegionLookup<'a> {
+    /// Builds a lookup table for `regions`, switching from linear search to a map above 8 entries.
+    #[must_use]
+    pub fn new(regions: &'a [DpRegionId]) -> Self {
+        let by_raw = (regions.len() > 8).then(|| {
+            let mut m = sc_core::sorted::SortedMap::new();
+            for (idx, r) in regions.iter().enumerate() {
+                if !m.contains_key(&r.raw()) {
+                    m.insert(r.raw(), idx);
+                }
+            }
+            m
+        });
+        Self { regions, by_raw }
+    }
+
+    /// Returns the index in `regions` whose raw ID equals `raw`, if present.
+    #[must_use]
+    pub fn find(&self, raw: u32) -> Option<usize> {
+        match &self.by_raw {
+            Some(m) => m.get(&raw).copied(),
+            None => self.regions.iter().position(|x| x.raw() == raw),
+        }
+    }
+
+    /// Scans `col` in ascending row order, marking matching entries in `hits` and returning
+    /// sorted `(row, None)` edits ready for [`Column::set_sorted`].
+    ///
+    /// # Panics
+    /// Debug-asserts and panics if `hits.len() < regions.len()`.
+    pub fn scan_column(
+        &self,
+        col: &Column<Option<DpRegionId>>,
+        hits: &mut [bool],
+    ) -> Vec<(u32, Option<DpRegionId>)> {
+        debug_assert!(hits.len() >= self.regions.len());
+        let mut edits = Vec::new();
+        for (i, t) in col.iter().enumerate() {
+            if let Some(r) = t
+                && let Some(idx) = self.find(r.raw())
+            {
+                hits[idx] = true;
+                edits.push((u32::try_from(i).unwrap_or(u32::MAX), None));
+            }
+        }
+        edits
+    }
+}
+
 /// A value stored in a design under an extension name.
 ///
 /// Values are shared: a design clone holds the same `Arc`. A change makes a new value (over
@@ -44,6 +99,27 @@ pub trait Extension: Any + Send + Sync + std::fmt::Debug {
     /// `None` when this value is unchanged (no tag `from`, or a frozen copy that keeps its
     /// tags).
     fn retag(&self, from: DpRegionId, to: Option<DpRegionId>) -> Option<Arc<dyn Extension>>;
+
+    /// Clears every datapath region tag in `regions` in one pass, returning the updated value if
+    /// anything changed and one flag per entry in `regions` telling whether this value held it.
+    fn clear_dp_regions(&self, regions: &[DpRegionId]) -> (Option<Arc<dyn Extension>>, Vec<bool>) {
+        if regions.is_empty() {
+            return (None, Vec::new());
+        }
+        let mut cur: Option<Arc<dyn Extension>> = None;
+        let mut hits = Vec::with_capacity(regions.len());
+        for &r in regions {
+            let next = match cur.as_deref() {
+                Some(e) => e.retag(r, None),
+                None => self.retag(r, None),
+            };
+            hits.push(next.is_some());
+            if let Some(e) = next {
+                cur = Some(e);
+            }
+        }
+        (cur, hits)
+    }
 
     /// The raw IDs of the modules of this value that have a live row tagged `region`, sorted
     /// and without repeats. A value without modules, or a frozen copy whose tags a merge does

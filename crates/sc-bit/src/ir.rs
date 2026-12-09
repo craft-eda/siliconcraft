@@ -2991,6 +2991,42 @@ impl BitIr {
         n
     }
 
+    /// Clears every datapath region tag in `regions` in one pass over the IR, returning the
+    /// updated IR when anything changed and a flag per region telling whether it appeared here.
+    pub(crate) fn clear_dp_regions_batch(
+        &self,
+        regions: &[DpRegionId],
+    ) -> (Option<BitIr>, Vec<bool>) {
+        if regions.is_empty() {
+            return (None, Vec::new());
+        }
+        let lookup = sc_db::DpRegionLookup::new(regions);
+        let mut hits = vec![false; regions.len()];
+        let mut arith_hit = false;
+        for &(_, r) in self.arith.keys() {
+            if let Some(idx) = lookup.find(r) {
+                hits[idx] = true;
+                arith_hit = true;
+            }
+        }
+        let node_edits = lookup.scan_column(&self.nodes.dp_region, &mut hits);
+        let cell_edits = lookup.scan_column(&self.cells.dp_region, &mut hits);
+        if !arith_hit && node_edits.is_empty() && cell_edits.is_empty() {
+            return (None, hits);
+        }
+        let mut out = self.clone();
+        if arith_hit {
+            Arc::make_mut(&mut out.arith).retain(|(_, r), _| lookup.find(*r).is_none());
+        }
+        if !node_edits.is_empty() {
+            out.nodes.dp_region.set_sorted(&node_edits);
+        }
+        if !cell_edits.is_empty() {
+            out.cells.dp_region.set_sorted(&cell_edits);
+        }
+        (Some(out), hits)
+    }
+
     /// Whether a node or cell carries the tag `r`.
     pub(crate) fn has_dp_region(&self, r: DpRegionId) -> bool {
         self.nodes.dp_region.iter().any(|t| *t == Some(r))
