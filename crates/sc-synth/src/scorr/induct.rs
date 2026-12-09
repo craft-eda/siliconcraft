@@ -54,14 +54,14 @@ use std::collections::HashMap;
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Job, try_map_costed};
-use sc_sat::{BatSolver, Budget, Lit as SLit, SatResult, SatSolver, gates};
+use sc_sat::{Budget, Lit as SLit, SatResult, SatSolver};
 
-use super::model::{Kind, Ll, Model};
+use super::model::{FrameEnc, Kind, Ll, Model, SatCkt, Visited, encode_next};
 
 /// The cost of the cones in one task, in gates counted once per task. Our own value.
 pub(super) const TASK_COST: u64 = 40_000;
 /// The most obligations of one task. Our own value.
-pub(super) const TASK_OBLIGATIONS: usize = 4_096;
+pub(super) const TASK_OBLIGATIONS: usize = 512;
 /// The most rounds of the fixed point (our own value). A round that reaches the cap with drops
 /// left also drops every obligation that reaches a dropped register through `dependents`, as
 /// far as they go; that is sound and loses what the next rounds would keep.
@@ -76,6 +76,15 @@ pub(super) enum Rel {
     Const(bool),
     /// The register equals `rep` (a register index), complemented when `inv`.
     Eq { rep: u32, inv: bool },
+}
+
+/// One counterexample extracted from an induction SAT model for class splitting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Cex {
+    /// `(local_node, value)` for free inputs and cut registers read by the task.
+    pub free: Vec<(u32, bool)>,
+    /// `(reg_index, value)` for `Rel::Keep` registers read by the task.
+    pub regs: Vec<(u32, bool)>,
 }
 
 /// What a fixed point did.
@@ -97,6 +106,9 @@ pub(super) struct Outcome {
     pub tasks: u64,
     /// Every relation that was dropped, in the order of the rounds and by register.
     pub dropped: Vec<Dropped>,
+    /// Counterexamples from refuted equality obligations, used to split classes without
+    /// testing every member against every other member.
+    pub cex: Vec<Cex>,
 }
 
 /// Why a relation was dropped.
@@ -125,6 +137,7 @@ pub(super) struct Dropped {
 struct TaskOut {
     failed: Vec<u32>,
     undecided: Vec<u32>,
+    cex: Vec<Cex>,
     calls: u64,
     conflicts: u64,
     work: u64,
@@ -169,11 +182,16 @@ fn new_gates(m: &Model, stamp: &mut [u32], id: u32, rs: [Option<usize>; 2]) -> u
 /// (`new_gates`), in register order: obligations that share a cone fall into one task and encode
 /// it once. One pass over the gates below the obligations, serial, of the order of the encoding
 /// that the tasks then do in parallel (not of the SAT work, which is larger).
+///
+/// When a single obligation exceeds `TASK_COST`, the task budget keeps slack `TASK_COST / 4`
+/// above that first obligation so subsequent obligations that share its cone pack into the same
+/// task instead of each rebuilding the full oversized cone alone.
 pub(super) fn tasks(m: &Model, rel: &[Rel], frozen: &[bool]) -> Vec<(Vec<u32>, u64)> {
     let mut stamp = vec![0u32; m.kind.len()];
     let mut id = 1u32;
     let mut out: Vec<(Vec<u32>, u64)> = Vec::new();
     let mut cur: (Vec<u32>, u64) = (Vec::new(), 0);
+    let mut cur_limit = TASK_COST;
     for (r, x) in rel.iter().enumerate() {
         if *x == Rel::Keep || frozen[r] {
             continue;
@@ -183,10 +201,14 @@ pub(super) fn tasks(m: &Model, rel: &[Rel], frozen: &[bool]) -> Vec<(Vec<u32>, u
             _ => None,
         };
         let mut c = new_gates(m, &mut stamp, id, [Some(r), rep]);
-        if !cur.0.is_empty() && (cur.1 + c > TASK_COST || cur.0.len() >= TASK_OBLIGATIONS) {
+        if !cur.0.is_empty() && (cur.1 + c > cur_limit || cur.0.len() >= TASK_OBLIGATIONS) {
             out.push(std::mem::take(&mut cur));
             id += 1;
             c = new_gates(m, &mut stamp, id, [Some(r), rep]);
+            cur_limit = TASK_COST;
+        }
+        if cur.0.is_empty() {
+            cur_limit = TASK_COST.max(c.saturating_add(TASK_COST / 4));
         }
         cur.0.push(u32::try_from(r).unwrap_or(u32::MAX));
         cur.1 += c;
@@ -202,54 +224,31 @@ pub(super) fn tasks(m: &Model, rel: &[Rel], frozen: &[bool]) -> Vec<(Vec<u32>, u
 struct Enc<'a> {
     m: &'a Model,
     rel: &'a [Rel],
-    s: BatSolver,
-    tru: SLit,
+    ckt: SatCkt,
     map: HashMap<u32, SLit>,
     ns: HashMap<u32, SLit>,
     /// The stored value of each flop made so far.
     st: HashMap<u32, SLit>,
+    /// Free/cut node literals in creation order, for counterexample extraction.
+    free_lits: Vec<(u32, SLit)>,
+    /// `Rel::Keep` register literals in creation order, for counterexample extraction.
+    keep_lits: Vec<(u32, SLit)>,
+    seen: Visited,
 }
 
 impl<'a> Enc<'a> {
     fn new(m: &'a Model, rel: &'a [Rel]) -> Enc<'a> {
-        let mut s = BatSolver::new();
-        let v = s.new_var();
-        let tru = SLit::pos(v);
-        s.add_clause(&[tru]);
         Enc {
             m,
             rel,
-            s,
-            tru,
+            ckt: SatCkt::new(),
             map: HashMap::new(),
             ns: HashMap::new(),
             st: HashMap::new(),
+            free_lits: Vec::new(),
+            keep_lits: Vec::new(),
+            seen: Visited::new(m.kind.len()),
         }
-    }
-
-    fn fresh(&mut self) -> SLit {
-        SLit::pos(self.s.new_var())
-    }
-
-    fn and(&mut self, a: SLit, b: SLit) -> SLit {
-        let v = self.fresh();
-        gates::add_and(&mut self.s, v, a, b);
-        v
-    }
-
-    fn xor(&mut self, a: SLit, b: SLit) -> SLit {
-        let v = self.fresh();
-        gates::add_xor(&mut self.s, v, a, b);
-        v
-    }
-
-    fn mux(&mut self, s: SLit, a: SLit, b: SLit) -> SLit {
-        let v = self.fresh();
-        self.s.add_clause(&[!s, !a, v]);
-        self.s.add_clause(&[!s, a, !v]);
-        self.s.add_clause(&[s, !b, v]);
-        self.s.add_clause(&[s, b, !v]);
-        v
     }
 
     /// The solver literal of a node whose items are already encoded (leaves are made here). A
@@ -259,10 +258,18 @@ impl<'a> Enc<'a> {
             return l;
         }
         let l = match self.m.kind[k] {
-            Kind::Const => !self.tru,
-            Kind::Reg if self.m.regs[self.m.reg_of[k] as usize].cut => self.fresh(),
+            Kind::Const => !self.ckt.tru,
+            Kind::Reg if self.m.regs[self.m.reg_of[k] as usize].cut => {
+                let v = self.ckt.fresh();
+                self.free_lits.push((k as u32, v));
+                v
+            }
             Kind::Reg => self.stored(k),
-            _ => self.fresh(),
+            _ => {
+                let v = self.ckt.fresh();
+                self.free_lits.push((k as u32, v));
+                v
+            }
         };
         self.map.insert(k as u32, l);
         l
@@ -273,13 +280,19 @@ impl<'a> Enc<'a> {
         if let Some(&l) = self.st.get(&(k as u32)) {
             return l;
         }
-        let l = match self.rel[self.m.reg_of[k] as usize] {
-            Rel::Keep => self.fresh(),
+        let tru = self.ckt.tru;
+        let r = self.m.reg_of[k];
+        let l = match self.rel[r as usize] {
+            Rel::Keep => {
+                let v = self.ckt.fresh();
+                self.keep_lits.push((r, v));
+                v
+            }
             Rel::Const(v) => {
                 if v {
-                    self.tru
+                    tru
                 } else {
-                    !self.tru
+                    !tru
                 }
             }
             Rel::Eq { rep, inv } => {
@@ -289,51 +302,6 @@ impl<'a> Enc<'a> {
         };
         self.st.insert(k as u32, l);
         l
-    }
-
-    /// Encodes the cones of `roots`: the gates below them in order, then the leaves they
-    /// read, with an explicit stack.
-    fn cone(&mut self, roots: &[Ll]) {
-        let mut stack: Vec<usize> = Vec::new();
-        let mut gates: Vec<usize> = Vec::new();
-        let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
-        for r in roots {
-            stack.push(r.node());
-        }
-        while let Some(k) = stack.pop() {
-            if self.map.contains_key(&(k as u32)) || !seen.insert(k) {
-                continue;
-            }
-            if self.m.is_item(k) {
-                gates.push(k);
-                let [a, b] = self.m.item_reads(k);
-                stack.push(a);
-                stack.push(b);
-            }
-        }
-        gates.sort_by_key(|&g| self.m.pos[g]);
-        for g in gates {
-            if self.m.kind[g] == Kind::Reg {
-                // The asynchronous control is active in this step: the output shows its value.
-                let c = self.m.regs[self.m.reg_of[g] as usize]
-                    .asynch
-                    .unwrap_or((Ll(0), false));
-                let a = self.lit(c.0);
-                let val = if c.1 { self.tru } else { !self.tru };
-                let s = self.stored(g);
-                let v = self.mux(a, val, s);
-                self.map.insert(g as u32, v);
-                continue;
-            }
-            let [a, b] = self.m.fan[g];
-            let (x, y) = (self.lit(a), self.lit(b));
-            let v = if self.m.kind[g] == Kind::And {
-                self.and(x, y)
-            } else {
-                self.xor(x, y)
-            };
-            self.map.insert(g as u32, v);
-        }
     }
 
     fn lit(&mut self, l: Ll) -> SLit {
@@ -347,26 +315,7 @@ impl<'a> Enc<'a> {
         if let Some(&l) = self.ns.get(&(r as u32)) {
             return l;
         }
-        let g = self.m.regs[r].clone();
-        let mut roots = vec![g.d];
-        roots.extend(g.en);
-        roots.extend(g.sync.map(|c| c.0));
-        roots.extend(g.asynch.map(|c| c.0));
-        self.cone(&roots);
-        let q = self.stored(g.node);
-        let d = self.lit(g.d);
-        let mut n = match g.en {
-            Some(e) => {
-                let e = self.lit(e);
-                self.mux(e, d, q)
-            }
-            None => d,
-        };
-        for c in [g.sync, g.asynch].into_iter().flatten() {
-            let a = self.lit(c.0);
-            let val = if c.1 { self.tru } else { !self.tru };
-            n = self.mux(a, val, n);
-        }
+        let n = encode_next(self, r);
         self.ns.insert(r as u32, n);
         n
     }
@@ -375,7 +324,7 @@ impl<'a> Enc<'a> {
     fn violation(&mut self, r: usize) -> SLit {
         let n = self.next(r);
         match self.rel[r] {
-            Rel::Keep => !self.tru,
+            Rel::Keep => !self.ckt.tru,
             Rel::Const(v) => {
                 if v {
                     !n
@@ -386,9 +335,39 @@ impl<'a> Enc<'a> {
             Rel::Eq { rep, inv } => {
                 let t = self.next(rep as usize);
                 let t = if inv { !t } else { t };
-                self.xor(n, t)
+                self.ckt.xor(n, t)
             }
         }
+    }
+}
+
+impl FrameEnc for Enc<'_> {
+    fn model(&self) -> &Model {
+        self.m
+    }
+
+    fn ckt(&mut self) -> &mut SatCkt {
+        &mut self.ckt
+    }
+
+    fn seen_mut(&mut self) -> &mut Visited {
+        &mut self.seen
+    }
+
+    fn mapped(&self, k: u32) -> Option<SLit> {
+        self.map.get(&k).copied()
+    }
+
+    fn set_mapped(&mut self, k: u32, v: SLit) {
+        self.map.insert(k, v);
+    }
+
+    fn resolve_lit(&mut self, l: Ll) -> SLit {
+        self.lit(l)
+    }
+
+    fn reg_stored(&mut self, _r: u32, node: usize) -> SLit {
+        self.stored(node)
     }
 }
 
@@ -407,6 +386,7 @@ fn run_task(
     let mut out = TaskOut {
         failed: Vec::new(),
         undecided: Vec::new(),
+        cex: Vec::new(),
         calls: 0,
         conflicts: 0,
         work: 0,
@@ -416,16 +396,35 @@ fn run_task(
         if done[i] {
             continue;
         }
-        let before = e.s.stats().conflicts;
-        let res = e.s.solve(&[viol[i]], budget, job)?;
+        let before = e.ckt.s.stats().conflicts;
+        let res = e.ckt.s.solve(&[viol[i]], budget, job)?;
         out.calls += 1;
-        out.conflicts += e.s.stats().conflicts - before;
+        out.conflicts += e.ckt.s.stats().conflicts - before;
         match res {
             SatResult::Unsat(_) => {
                 done[i] = true;
-                e.s.add_clause(&[!viol[i]]);
+                e.ckt.s.add_clause(&[!viol[i]]);
             }
             SatResult::Sat(model) => {
+                let hit_eq = (i..obligations.len()).any(|j| {
+                    !done[j]
+                        && matches!(rel[obligations[j] as usize], Rel::Eq { .. })
+                        && model.lit_value(viol[j])
+                });
+                if hit_eq && out.cex.len() < 64 {
+                    out.cex.push(Cex {
+                        free: e
+                            .free_lits
+                            .iter()
+                            .map(|&(k, l)| (k, model.lit_value(l)))
+                            .collect(),
+                        regs: e
+                            .keep_lits
+                            .iter()
+                            .map(|&(r, l)| (r, model.lit_value(l)))
+                            .collect(),
+                    });
+                }
                 for (j, v) in viol.iter().enumerate() {
                     if !done[j] && model.lit_value(*v) {
                         done[j] = true;
@@ -470,6 +469,10 @@ fn round(
         out.conflicts += r.conflicts;
         failed.extend(r.failed);
         undecided.extend(r.undecided);
+        if out.cex.len() < 64 && !r.cex.is_empty() {
+            let take = 64 - out.cex.len();
+            out.cex.extend(r.cex.into_iter().take(take));
+        }
     }
     failed.sort_unstable();
     undecided.sort_unstable();
@@ -504,25 +507,36 @@ fn dependents(
         |_, t| {
             job.check()?;
             let mut out: Vec<(u32, Vec<u32>)> = Vec::with_capacity(t.0.len());
+            let mut seen_nodes = Visited::new(m.kind.len());
+            let mut seen_regs = Visited::new(rel.len());
+            let mut regs = Vec::new();
+            let mut extra = Vec::new();
+            let mut queue = Vec::new();
             for &r in &t.0 {
-                let mut regs = super::base::cone_regs(m, r as usize);
+                super::base::cone_regs_into(m, r as usize, &mut seen_nodes, &mut regs);
                 if let Rel::Eq { rep, .. } = rel[r as usize] {
-                    regs.extend(super::base::cone_regs(m, rep as usize));
+                    super::base::cone_regs_into(m, rep as usize, &mut seen_nodes, &mut extra);
+                    regs.extend(extra.iter().copied());
                 }
                 regs.sort_unstable();
                 regs.dedup();
-                let mut seen: std::collections::HashSet<u32> = regs.iter().copied().collect();
-                let mut queue = regs.clone();
+                seen_regs.clear();
+                queue.clear();
+                for &y in &regs {
+                    let _ = seen_regs.insert(y as usize);
+                    queue.push(y);
+                }
                 while let Some(y) = queue.pop() {
                     if let Rel::Eq { rep, .. } = rel[y as usize]
-                        && seen.insert(rep)
+                        && seen_regs.insert(rep as usize)
                     {
                         regs.push(rep);
                         queue.push(rep);
                     }
                 }
+                regs.retain(|&y| rel[y as usize] != Rel::Keep && !skip[y as usize]);
                 regs.sort_unstable();
-                out.push((r, regs));
+                out.push((r, std::mem::take(&mut regs)));
             }
             Ok(out)
         },
@@ -847,5 +861,35 @@ mod tests {
         .unwrap();
         assert_eq!(out[0], Rel::Keep);
         assert_eq!(out[2], Rel::Keep, "o reads y through the control of h");
+    }
+
+    #[test]
+    fn tasks_packs_shared_oversized_cones_into_one_task() {
+        let depth = TASK_COST + 5;
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let clk = ir.add_input(m, "clk", 0).unwrap();
+        let mut cur = ir.add_input(m, "x", 0).unwrap();
+        for k in 0..depth {
+            let y = ir.add_input(m, &format!("i{k}"), 0).unwrap();
+            cur = ir.and(m, cur, y, None).unwrap();
+        }
+        for r in 0..4 {
+            let q = ir
+                .dff(m, plain(clk, cur), &format!("q{r}"), None)
+                .unwrap()
+                .1;
+            ir.add_output(m, &format!("o{r}"), 0, q).unwrap();
+        }
+        let model = Model::new(&ir, m).unwrap();
+        let rel = vec![Rel::Const(false); model.regs.len()];
+        let frozen = vec![false; rel.len()];
+        let out = tasks(&model, &rel, &frozen);
+        assert_eq!(
+            out.len(),
+            1,
+            "shared oversized cone must pack into one task"
+        );
+        assert_eq!(out[0].0.len(), 4);
     }
 }

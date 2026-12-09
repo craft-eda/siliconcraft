@@ -53,7 +53,7 @@ mod induct;
 mod model;
 mod sim;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
@@ -63,12 +63,13 @@ use sc_kernel::{Env, Job, try_map, try_map_costed};
 
 use self::base::{GoldBase, Status, Want};
 use self::induct::Rel;
-use self::model::Model;
+use self::model::{Kind, Model};
 use crate::codes::{SYN1101, SYN1102, SYN1103, SYN1120};
 use crate::dce::BitSubject;
 use crate::stored::{RelationKind, RelationRow};
 use sc_api::fact::Fact;
 use sc_pass::{Check, CheckKind, InPassRule, IrKind, Mismatch, Pass, PassMeta};
+use sc_sim::mix;
 
 /// A proved relation of one register, by node ID.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -140,12 +141,6 @@ pub(crate) struct Analysis {
     pub(crate) set: ModuleSet,
     pub(crate) sweep: ModuleSweep,
     pub(crate) work: u64,
-}
-
-fn mix(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
 }
 
 /// Which registers may be removed and which may only serve as representatives.
@@ -221,6 +216,173 @@ fn gold_base(
     undecided.dedup();
     undecided.retain(|r| failed.binary_search(r).is_err());
     Ok((failed, undecided))
+}
+
+/// Two 64-lane simulation words: word 0 holds SAT counterexamples, word 1 random inputs.
+type WordPair = (u64, u64);
+
+/// Buckets of class members keyed by `(base_sim_key, next_state_signature)`.
+type ClassBuckets = BTreeMap<(Option<u64>, Option<WordPair>), Vec<usize>>;
+
+/// Initializes 2x64-lane input and stored-register words from SAT counterexamples (`cex`, word 0)
+/// and deterministic random bits (word 1 and unused word-0 entries), respecting `next` and
+/// `before` equivalences.
+fn seed_cex_state(
+    m: &Model,
+    before: &[Rel],
+    next: &[Rel],
+    refuted: &[usize],
+    cex: &[induct::Cex],
+    seed: u64,
+) -> (Vec<WordPair>, Vec<WordPair>) {
+    let mut val: Vec<(u64, u64)> = Vec::with_capacity(m.kind.len());
+    for (k, kind) in m.kind.iter().enumerate() {
+        let w = if *kind == Kind::Const {
+            (0, 0)
+        } else {
+            let h = mix(seed ^ mix(k as u64 + 1));
+            (h, mix(h ^ 0xA5A5_5A5A_1234_5678))
+        };
+        val.push(w);
+    }
+    for (b, c) in cex.iter().take(64).enumerate() {
+        let mask = 1u64 << b;
+        for &(k, v) in &c.free {
+            let slot = &mut val[k as usize].0;
+            if v {
+                *slot |= mask;
+            } else {
+                *slot &= !mask;
+            }
+        }
+        for &(r, v) in &c.regs {
+            let k = m.regs[r as usize].node;
+            let slot = &mut val[k].0;
+            if v {
+                *slot |= mask;
+            } else {
+                *slot &= !mask;
+            }
+        }
+    }
+    let mut stored: Vec<(u64, u64)> = m.regs.iter().map(|g| val[g.node]).collect();
+    for (r, x) in next.iter().enumerate() {
+        if let Rel::Const(v) = *x {
+            stored[r] = if v { (!0, !0) } else { (0, 0) };
+        }
+    }
+    for (r, x) in next.iter().enumerate() {
+        if let Rel::Eq { rep, inv } = *x {
+            let mut cur = rep as usize;
+            let mut parity = inv;
+            while let Rel::Eq { rep: nxt, inv: i2 } = next[cur] {
+                if cur == nxt as usize {
+                    break;
+                }
+                cur = nxt as usize;
+                parity ^= i2;
+            }
+            let base = if let Rel::Const(v) = next[cur] {
+                if v { (!0, !0) } else { (0, 0) }
+            } else {
+                stored[cur]
+            };
+            stored[r] = if parity { (!base.0, !base.1) } else { base };
+        }
+    }
+    // Every refuted register in `before` assumed `r == rep ^ inv` at the start of the step.
+    for &r in refuted {
+        if let Rel::Eq { rep, inv } = before[r]
+            && !m.regs[r].cut
+        {
+            let base = stored[rep as usize];
+            stored[r] = if inv { (!base.0, !base.1) } else { base };
+        }
+    }
+    for (r, g) in m.regs.iter().enumerate() {
+        if !g.cut {
+            val[g.node] = stored[r];
+        }
+    }
+    (val, stored)
+}
+
+/// Simulation class partition inputs passed to [`split_by_cex`].
+struct CandClasses<'a> {
+    by_key: &'a [(WordPair, u32)],
+    reference: &'a [bool],
+    key: &'a [WordPair],
+}
+
+/// Evaluates 1 step of `m` over two 64-lane words from `seed_cex_state` and computes the next-state
+/// signature for each `Rel::Keep` register in classes with a refuted member.
+fn split_by_cex(
+    m: &Model,
+    before: &[Rel],
+    next: &[Rel],
+    cands: &CandClasses<'_>,
+    refuted: &[usize],
+    cex: &[induct::Cex],
+    seed: u64,
+) -> Vec<Option<WordPair>> {
+    let (by_key, cand_ref, cand_key) = (cands.by_key, cands.reference, cands.key);
+    let nr = m.regs.len();
+    let (mut val, stored) = seed_cex_state(m, before, next, refuted, cex, seed);
+    let lit = |val: &[(u64, u64)], l: model::Ll| -> (u64, u64) {
+        let v = val[l.node()];
+        if l.neg() { (!v.0, !v.1) } else { v }
+    };
+    let mux = |c: (u64, u64), a: (u64, u64), b: (u64, u64)| -> (u64, u64) {
+        ((c.0 & a.0) | (!c.0 & b.0), (c.1 & a.1) | (!c.1 & b.1))
+    };
+    for &g in &m.order {
+        let g = g as usize;
+        if m.kind[g] == Kind::Reg {
+            let r = m.reg_of[g] as usize;
+            if let Some((c, sets)) = m.regs[r].asynch {
+                let a = lit(&val, c);
+                let aval = if sets { (!0, !0) } else { (0, 0) };
+                val[g] = mux(a, aval, stored[r]);
+            }
+            continue;
+        }
+        let [a, b] = m.fan[g];
+        let (x, y) = (lit(&val, a), lit(&val, b));
+        val[g] = if m.kind[g] == Kind::And {
+            (x.0 & y.0, x.1 & y.1)
+        } else {
+            (x.0 ^ y.0, x.1 ^ y.1)
+        };
+    }
+    let mut sig = vec![None; nr];
+    let mut done_class = BTreeSet::new();
+    for &r in refuted {
+        let lo = by_key.partition_point(|x| x.0 < cand_key[r]);
+        if !done_class.insert(lo) {
+            continue;
+        }
+        let hi = by_key.partition_point(|x| x.0 <= cand_key[r]);
+        for &(_, c) in &by_key[lo..hi] {
+            let c = c as usize;
+            if next[c] != Rel::Keep {
+                continue;
+            }
+            let g = &m.regs[c];
+            let mut n = lit(&val, g.d);
+            if let Some(e) = g.en {
+                n = mux(lit(&val, e), n, stored[c]);
+            }
+            for (ctrl, sets) in [g.sync, g.asynch].into_iter().flatten() {
+                let cval = if sets { (!0, !0) } else { (0, 0) };
+                n = mux(lit(&val, ctrl), cval, n);
+            }
+            if cand_ref[c] {
+                n = (!n.0, !n.1);
+            }
+            sig[c] = Some(n);
+        }
+    }
+    sig
 }
 
 /// Finds and proves the relations of module `m`.
@@ -314,6 +476,11 @@ pub(crate) fn analyse(
     }
     let mut total = induct::Outcome::default();
     let mut frozen = vec![false; nr];
+    let module_name = ir.module_name(m);
+    let reg_label = |r: usize| ir.leaf_label(model.regs[r].id).map(|l| l.0);
+    // Lazily bucket a class's members by their golden free-start simulation key at step `N` so
+    // retries never re-test pairs that already differ in `BaseSim`.
+    let mut sim_buckets: BTreeMap<usize, BTreeMap<Option<u64>, Vec<usize>>> = BTreeMap::new();
     for attempt in 0..RETRIES {
         // The relations that are not proved yet must first hold at the reference point.
         let before = rel.clone();
@@ -348,16 +515,81 @@ pub(crate) fn analyse(
         if refuted.is_empty() || attempt + 1 == RETRIES {
             break;
         }
+        let ind_sig = split_by_cex(
+            &model,
+            &before,
+            &rel,
+            &CandClasses {
+                by_key: &by_key,
+                reference: &cand.reference,
+                key: &cand.key,
+            },
+            &refuted,
+            &out.cex,
+            seed ^ mix(u64::from(attempt) + 1),
+        );
+        let mut refuted_mark = vec![false; nr];
+        for &r in &refuted {
+            refuted_mark[r] = true;
+        }
+        let mut class_ind: BTreeMap<usize, ClassBuckets> = BTreeMap::new();
         let mut any = false;
         for &r in &refuted {
             let lo = by_key.partition_point(|x| x.0 < cand.key[r]);
             let hi = by_key.partition_point(|x| x.0 <= cand.key[r]);
-            let rep = by_key[lo..hi].iter().map(|c| c.1 as usize).find(|&m| {
-                m != r
-                    && rel[m] == Rel::Keep
-                    && !tried[r].contains(&(m as u32))
-                    && (!refuted.contains(&m) || m < r)
+            let base_buckets = sim_buckets.entry(lo).or_insert_with(|| {
+                let mut map: BTreeMap<Option<u64>, Vec<usize>> = BTreeMap::new();
+                for &(_, c) in &by_key[lo..hi] {
+                    let c = c as usize;
+                    let k = reg_label(c).and_then(|name| {
+                        gold.base_sim_key(module_name, flat, name, cand.reference[c])
+                    });
+                    map.entry(k).or_default().push(c);
+                }
+                map
             });
+            let buckets = class_ind.entry(lo).or_insert_with(|| {
+                let mut map: ClassBuckets = BTreeMap::new();
+                for (&bk, list) in &*base_buckets {
+                    for &c in list {
+                        map.entry((bk, ind_sig[c])).or_default().push(c);
+                    }
+                }
+                map
+            });
+            let Some(my_name) = reg_label(r) else {
+                continue;
+            };
+            let my_base = gold.base_sim_key(module_name, flat, my_name, cand.reference[r]);
+            let pick_from = |list: &[usize]| -> Option<usize> {
+                list.iter().copied().find(|&c| {
+                    c != r
+                        && rel[c] == Rel::Keep
+                        && !tried[r].contains(&(c as u32))
+                        && (!refuted_mark[c] || c < r)
+                        && reg_label(c).is_some_and(|c_name| {
+                            !gold.eq_fails_sim(
+                                module_name,
+                                flat,
+                                my_name,
+                                c_name,
+                                cand.reference[r] ^ cand.reference[c],
+                            )
+                        })
+                })
+            };
+            let rep = buckets
+                .get(&(my_base, ind_sig[r]))
+                .and_then(|list| pick_from(list))
+                .or_else(|| {
+                    if my_base.is_some() {
+                        buckets
+                            .get(&(None, ind_sig[r]))
+                            .and_then(|list| pick_from(list))
+                    } else {
+                        None
+                    }
+                });
             if let Some(m) = rep {
                 rel[r] = Rel::Eq {
                     rep: m as u32,

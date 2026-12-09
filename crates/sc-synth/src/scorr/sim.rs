@@ -42,7 +42,7 @@
 //!   small against a round of simulation, which is `nodes * BLOCK * COLUMNS`). The hashes of a
 //!   step are folded in parallel over chunks of registers.
 
-use sc_kernel::{for_chunks_mut, map_range};
+use sc_kernel::{for_chunks_mut, sort_by};
 use sc_sim::{
     Edge, Flow, Init, Input, Role, Schedule, SeqBuilder, Source, Stimulus, Tick, mix, run,
 };
@@ -52,7 +52,7 @@ use super::model::{Kind, Ll, Model};
 /// Steps before the reference point. Our own value (see the module documentation).
 pub(super) const WARMUP: u32 = 32;
 /// Columns of 64 lanes simulated in parallel.
-pub(super) const COLUMNS: usize = 8;
+pub(super) const COLUMNS: usize = 4;
 /// Steps of one round.
 pub(super) const BLOCK: u32 = 8;
 /// Stable rounds in a row that end the first run (the reset drawn at random). Our own value.
@@ -115,9 +115,20 @@ fn negated(e: Edge) -> Edge {
     Edge::new(e.id(), !e.inv())
 }
 
+fn force_ctrl(b: &mut SeqBuilder, ctrl: Edge, sets: bool, cur: Edge) -> Edge {
+    if sets {
+        let t = b
+            .and(negated(ctrl), negated(cur))
+            .unwrap_or_else(|e| panic!("{e}"));
+        negated(t)
+    } else {
+        b.and(negated(ctrl), cur).unwrap_or_else(|e| panic!("{e}"))
+    }
+}
+
 /// The kernel model of `m`: the free sources are inputs keyed by their local number, the flops
-/// are registers started at their set or reset value, else 0.
-fn seq_of(m: &Model, forced: &[(u32, bool)]) -> sc_sim::Seq {
+/// are registers started at `Init::Free` when `free_init` or at their set or reset value, else 0.
+pub(super) fn seq_of(m: &Model, forced: &[(u32, bool)], free_init: bool) -> sc_sim::Seq {
     let free: Vec<usize> = (0..m.kind.len())
         .filter(|&k| m.kind[k] == Kind::Free)
         .collect();
@@ -142,7 +153,13 @@ fn seq_of(m: &Model, forced: &[(u32, bool)]) -> sc_sim::Seq {
         .map(|r| {
             (
                 r.node as u64,
-                if r.start() { Init::One } else { Init::Zero },
+                if free_init {
+                    Init::Free
+                } else if r.start() {
+                    Init::One
+                } else {
+                    Init::Zero
+                },
             )
         })
         .collect();
@@ -168,16 +185,7 @@ fn seq_of(m: &Model, forced: &[(u32, bool)]) -> sc_sim::Seq {
             // see `mux(control, value, stored)`, the stored value stays the register row.
             let reg = &m.regs[m.reg_of[g] as usize];
             if let Some((a, sets)) = reg.asynch {
-                let a = lit(&edge, a);
-                let q = edge[g];
-                edge[g] = if sets {
-                    let t = b
-                        .and(negated(a), negated(q))
-                        .unwrap_or_else(|e| panic!("{e}"));
-                    negated(t)
-                } else {
-                    b.and(negated(a), q).unwrap_or_else(|e| panic!("{e}"))
-                };
+                edge[g] = force_ctrl(&mut b, lit(&edge, a), sets, edge[g]);
             }
             continue;
         }
@@ -205,16 +213,7 @@ fn seq_of(m: &Model, forced: &[(u32, bool)]) -> sc_sim::Seq {
                     .unwrap_or_else(|e| panic!("{e}"));
             }
             for (a, sets) in [reg.sync, reg.asynch].into_iter().flatten() {
-                let a = lit(&edge, a);
-                // sets: a | next; else: !a & next.
-                next = if sets {
-                    let t = b
-                        .and(negated(a), negated(next))
-                        .unwrap_or_else(|e| panic!("{e}"));
-                    negated(t)
-                } else {
-                    b.and(negated(a), next).unwrap_or_else(|e| panic!("{e}"))
-                };
+                next = force_ctrl(&mut b, lit(&edge, a), sets, next);
             }
             next
         })
@@ -222,21 +221,20 @@ fn seq_of(m: &Model, forced: &[(u32, bool)]) -> sc_sim::Seq {
     b.finish(&next)
 }
 
-/// What the simulation holds per register: its reference value and, per column, the hash of the
-/// round so far and whether the register differed from its reference in the round.
+/// What the simulation holds per register: its reference value, whether it differed from its
+/// reference in the round or in any round, its class key and the hash of the round so far.
 #[derive(Clone, Copy)]
 struct PerReg {
     reference: bool,
-    h: [(u64, u64); COLUMNS],
-    changed: [bool; COLUMNS],
+    changed: bool,
+    changed_any: bool,
+    h: (u64, u64),
+    key: (u64, u64),
 }
 
-/// What the two runs fold: per register the reference value, the key of its class and whether
-/// it ever differed from the reference.
+/// What the two runs fold: per register state, previous round signature and round counts.
 struct Fold {
     per: Vec<PerReg>,
-    changed_any: Vec<bool>,
-    key: Vec<(u64, u64)>,
     prev: (usize, usize),
     rounds: u32,
     last_change: u32,
@@ -256,8 +254,7 @@ struct Run<'a> {
 }
 
 /// Runs one run of the simulation and folds its samples into `f`; returns the rounds it ran.
-fn run_one(m: &Model, f: &mut Fold, r: &Run<'_>) -> u32 {
-    let nr = m.regs.len();
+fn run_one(_m: &Model, f: &mut Fold, r: &Run<'_>) -> u32 {
     let (min_rounds, max_rounds, stable_fixed) = r.limits;
     let warmup = r.warmup;
     let sched = Schedule {
@@ -278,42 +275,35 @@ fn run_one(m: &Model, f: &mut Fold, r: &Run<'_>) -> u32 {
                     p.reference = q[0] & 1 == 1;
                 }
                 let flip = if p.reference { !0 } else { 0 };
-                for (c, &x) in q.iter().enumerate() {
+                let (mut h0, mut h1, mut ch) = (p.h.0, p.h.1, p.changed);
+                for &x in q {
                     let v = x ^ flip;
-                    p.changed[c] |= v != 0;
-                    p.h[c].0 = mix(p.h[c].0 ^ v);
-                    p.h[c].1 = mix(p.h[c].1.wrapping_add(v ^ 0xA5A5_A5A5_5A5A_5A5A));
+                    ch |= v != 0;
+                    h0 = mix(h0 ^ v);
+                    h1 = mix(h1.wrapping_add(v ^ 0xA5A5_A5A5_5A5A_5A5A));
                 }
+                p.changed = ch;
+                p.h = (h0, h1);
             }
         });
         if !(step - warmup + 1).is_multiple_of(BLOCK as usize) {
             return Flow::Go;
         }
-        // The end of a round: fold the columns into the keys.
+        // The end of a round: fold the round hashes into the keys in parallel.
         rounds += 1;
         f.rounds += 1;
-        let (key, changed_any, per) = (&f.key, &f.changed_any, &f.per);
-        let comb: Vec<((u64, u64), bool)> = map_range(nr, |q| {
-            let mut k = key[q];
-            let mut ch = changed_any[q];
-            for c in 0..COLUMNS {
-                k.0 = mix(k.0 ^ per[q].h[c].0);
-                k.1 = mix(k.1.wrapping_add(per[q].h[c].1));
-                ch |= per[q].changed[c];
+        for_chunks_mut(&mut f.per, CHUNK, |_, chunk| {
+            for p in chunk {
+                p.key.0 = mix(p.key.0 ^ p.h.0);
+                p.key.1 = mix(p.key.1.wrapping_add(p.h.1));
+                p.changed_any |= p.changed;
+                p.h = (0, 0);
+                p.changed = false;
             }
-            (k, ch)
         });
-        for (q, (k, ch)) in comb.into_iter().enumerate() {
-            f.key[q] = k;
-            f.changed_any[q] = ch;
-        }
-        for p in &mut f.per {
-            p.h = [(0, 0); COLUMNS];
-            p.changed = [false; COLUMNS];
-        }
         let now = (
-            count(&f.key, &f.changed_any),
-            f.changed_any.iter().filter(|&&c| !c).count(),
+            count(&f.per),
+            f.per.iter().filter(|p| !p.changed_any).count(),
         );
         if now == f.prev {
             stable += 1;
@@ -344,26 +334,23 @@ fn run_one(m: &Model, f: &mut Fold, r: &Run<'_>) -> u32 {
 /// state, so more samples only refute.
 pub(super) fn candidates(m: &Model, seed: u64, base: &super::base::BaseCtx) -> Candidates {
     let nr = m.regs.len();
-    let seq = seq_of(m, &base.forced);
-    let key: Vec<(u64, u64)> = (0..nr)
+    let seq = seq_of(m, &base.forced, false);
+    let per: Vec<PerReg> = (0..nr)
         .map(|q| {
             let k = m.merge_key(q);
             let h = mix(u64::from(k.0) ^ mix(u64::from(k.1) << 1 | u64::from(k.2)));
-            (h, mix(h ^ 0x1234_5678_9ABC_DEF1))
+            PerReg {
+                reference: false,
+                changed: false,
+                changed_any: false,
+                h: (0, 0),
+                key: (h, mix(h ^ 0x1234_5678_9ABC_DEF1)),
+            }
         })
         .collect();
     let mut f = Fold {
-        per: vec![
-            PerReg {
-                reference: false,
-                h: [(0, 0); COLUMNS],
-                changed: [false; COLUMNS],
-            };
-            nr
-        ],
-        changed_any: vec![false; nr],
-        prev: (count(&key, &vec![false; nr]), nr),
-        key,
+        prev: (count(&per), nr),
+        per,
         rounds: 0,
         last_change: 0,
     };
@@ -384,45 +371,54 @@ pub(super) fn candidates(m: &Model, seed: u64, base: &super::base::BaseCtx) -> C
             seq: &seq,
         },
     );
-    // Run 2: the resets are held after the reset phase (no lane keeps them random).
+    // Run 2: when resets are listed, hold them active for the reset phase and inactive after it.
+    // Without listed resets Run 1 already exercises every input as free, and BaseSim tests free
+    // starts at step `N`.
     let warmup2 = (WARMUP as usize).max(base.steps as usize);
-    let r2 = run_one(
-        m,
-        &mut f,
-        &Run {
-            stim: Stimulus {
-                src: Legacy {
-                    seed: seed ^ HELD_SALT,
+    let (r2, steps2) = if base.forced.is_empty() {
+        (0, 0)
+    } else {
+        let r2 = run_one(
+            m,
+            &mut f,
+            &Run {
+                stim: Stimulus {
+                    src: Legacy {
+                        seed: seed ^ HELD_SALT,
+                    },
+                    reset_steps: base.steps as usize,
+                    minority: 0,
                 },
-                reset_steps: base.steps as usize,
-                minority: 0,
+                warmup: warmup2,
+                sets_reference: false,
+                limits: (MIN_ROUNDS, MAX_ROUNDS, None),
+                seq: &seq,
             },
-            warmup: warmup2,
-            sets_reference: false,
-            limits: (MIN_ROUNDS, MAX_ROUNDS, None),
-            seq: &seq,
-        },
-    );
+        );
+        (r2, warmup2 as u64 + u64::from(r2) * u64::from(BLOCK))
+    };
     Candidates {
         reference: f.per.iter().map(|p| p.reference).collect(),
-        constant: f.changed_any.iter().map(|&c| !c).collect(),
-        key: f.key,
+        constant: f.per.iter().map(|p| !p.changed_any).collect(),
+        key: f.per.iter().map(|p| p.key).collect(),
         rounds: r1 + r2,
         last_change: f.last_change,
-        steps: (warmup1 as u64 + u64::from(r1) * u64::from(BLOCK))
-            + (warmup2 as u64 + u64::from(r2) * u64::from(BLOCK)),
+        steps: (warmup1 as u64 + u64::from(r1) * u64::from(BLOCK)) + steps2,
     }
 }
 
 /// The number of distinct keys among the registers that changed.
-fn count(key: &[(u64, u64)], changed: &[bool]) -> usize {
-    let mut v: Vec<(u64, u64)> = key
+fn count(per: &[PerReg]) -> usize {
+    let mut v: Vec<(u64, u64)> = per
         .iter()
-        .zip(changed)
-        .filter(|(_, c)| **c)
-        .map(|(k, _)| *k)
+        .filter(|p| p.changed_any)
+        .map(|p| p.key)
         .collect();
-    v.sort_unstable();
+    if v.len() >= 16_384 {
+        sort_by(&mut v, Ord::cmp);
+    } else {
+        v.sort_unstable();
+    }
     v.dedup();
     v.len()
 }

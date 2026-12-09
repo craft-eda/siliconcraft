@@ -471,12 +471,12 @@ impl Command<Ctx> for RemoveUnreadCmd {
             (SeqSweep::default(), Vec::new(), None)
         };
         let entries = record_entries(bit, gold.as_deref(), &held.proven, &rows, flat);
+        let has_gold_names = gold
+            .as_deref()
+            .is_some_and(sc_synth::GoldBase::names_registers);
+        drop(gold);
         let facts = held.proven.len() + rows.len();
-        if facts > 0
-            && !gold
-                .as_deref()
-                .is_some_and(sc_synth::GoldBase::names_registers)
-        {
+        if facts > 0 && !has_gold_names {
             ctx.env.emit(Diagnostic::new(
                 SYN0608,
                 format!(

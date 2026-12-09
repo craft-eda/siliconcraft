@@ -36,14 +36,17 @@ pub(super) fn dissolve_regions(
     t: &mut Txn<'_>,
     lost: &[sc_core::id::DpRegionId],
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
-    let mut notes = Vec::new();
-    for &r in lost {
-        if r.raw() >= t.design().dp_regions.len() || !t.design().dp_regions.is_alive(r) {
-            continue;
-        }
-        notes.push(t.dissolve_dp_region(r).map_err(Diagnostic::from)?);
-    }
-    Ok(notes)
+    let mut seen = std::collections::BTreeSet::new();
+    let live: Vec<sc_core::id::DpRegionId> = lost
+        .iter()
+        .copied()
+        .filter(|&r| {
+            r.raw() < t.design().dp_regions.len()
+                && t.design().dp_regions.is_alive(r)
+                && seen.insert(r)
+        })
+        .collect();
+    t.dissolve_dp_regions(&live).map_err(Diagnostic::from)
 }
 
 #[cfg(test)]

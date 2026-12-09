@@ -1643,37 +1643,17 @@ fn build_web<'a>(
     miter_units(b, a, units, cost).map(Some)
 }
 
-/// The sweep of the miter of a web: the bits of its units that a SAT sweep of the whole miter
-/// proves equal (their bad merged with the constant 0), in the shape of `bads`. One sweep for
-/// the web: the values that the two sides compute alike merge from the inputs up, so a bit
-/// behind a long chain of writes is proved by the merges below it, and only the bits that stay
-/// get a call of their own. What is trusted: the hashing of the job (`abc_read_order`,
-/// `open_job`), the sweep (`fraig_in`: a merge is a structural match of the new network or a SAT
-/// call that answered unsatisfiable, a call the budget leaves open merges nothing) and the
-/// readback of the answer (`aig_of`); a bit is proved only when its bad came back as the constant
-/// 0, and the order of the outputs is the order of `bads`.
-///
-/// Serial inside one web, by design: the sweep has one solver and one generator, so the answer
-/// does not depend on the thread count (the parallel sweep is the same only when no call stays
-/// open). The webs of a wave sweep in parallel. The budget of a call is `conflicts`; the sweep
-/// takes at least 1, since its parameter is the `nBTLimit` of ABC, where 0 is no limit, and the
-/// merges that the hashing makes need no conflict.
-///
-/// Memory: the miter graph and the cone of the bads (dense arrays over the cone, dropped before
-/// the sweep), the gate list handed to the sweep (8 bytes a gate) and the session of the sweep
-/// (its network, the rows of the simulation and the solver, a few hundred bytes a gate). At most
-/// min(threads, webs of the wave) sweeps are alive at once, each of the size of the cone of the
-/// largest miter of the wave, on top of the copies of the wave (`WAVE_COST` ops, `peak_copy`).
-///
-/// A failure that is not the job (a network that does not fit, a simulation graph that is too
-/// large) proves nothing: every bit goes to its own call and `failed` says why.
-fn sweep_web(built: &Built<'_>, conflicts: u64, job: &Job) -> Result<Swept, Diagnostic> {
-    let (aig, bads) = (&built.aig, &built.bads);
-    let none = |failed: Option<String>| Swept {
-        proved: bads.iter().map(|u| vec![false; u.len()]).collect(),
-        failed,
-    };
-    let flat: Vec<ALit> = bads.iter().flatten().copied().collect();
+/// SAT-sweeps `bads` in `aig` and returns for each group a vector telling which bads proved equal
+/// to constant `0`, plus an optional non-fatal failure reason if sweeping could not run.
+pub(crate) fn sweep_bads(
+    aig: &Aig,
+    bads: &[&[ALit]],
+    conflicts: u64,
+    job: &Job,
+) -> Result<(Vec<Vec<bool>>, Option<String>), Diagnostic> {
+    let none =
+        |failed: Option<String>| (bads.iter().map(|u| vec![false; u.len()]).collect(), failed);
+    let flat: Vec<ALit> = bads.iter().flat_map(|u| u.iter().copied()).collect();
     if flat.is_empty() {
         return Ok(none(None));
     }
@@ -1729,10 +1709,37 @@ fn sweep_web(built: &Built<'_>, conflicts: u64, job: &Job) -> Result<Swept, Diag
             r
         })
         .collect();
-    Ok(Swept {
-        proved,
-        failed: None,
-    })
+    Ok((proved, None))
+}
+
+/// The sweep of the miter of a web: the bits of its units that a SAT sweep of the whole miter
+/// proves equal (their bad merged with the constant 0), in the shape of `bads`. One sweep for
+/// the web: the values that the two sides compute alike merge from the inputs up, so a bit
+/// behind a long chain of writes is proved by the merges below it, and only the bits that stay
+/// get a call of their own. What is trusted: the hashing of the job (`abc_read_order`,
+/// `open_job`), the sweep (`fraig_in`: a merge is a structural match of the new network or a SAT
+/// call that answered unsatisfiable, a call the budget leaves open merges nothing) and the
+/// readback of the answer (`aig_of`); a bit is proved only when its bad came back as the constant
+/// 0, and the order of the outputs is the order of `bads`.
+///
+/// Serial inside one web, by design: the sweep has one solver and one generator, so the answer
+/// does not depend on the thread count (the parallel sweep is the same only when no call stays
+/// open). The webs of a wave sweep in parallel. The budget of a call is `conflicts`; the sweep
+/// takes at least 1, since its parameter is the `nBTLimit` of ABC, where 0 is no limit, and the
+/// merges that the hashing makes need no conflict.
+///
+/// Memory: the miter graph and the cone of the bads (dense arrays over the cone, dropped before
+/// the sweep), the gate list handed to the sweep (8 bytes a gate) and the session of the sweep
+/// (its network, the rows of the simulation and the solver, a few hundred bytes a gate). At most
+/// min(threads, webs of the wave) sweeps are alive at once, each of the size of the cone of the
+/// largest miter of the wave, on top of the copies of the wave (`WAVE_COST` ops, `peak_copy`).
+///
+/// A failure that is not the job (a network that does not fit, a simulation graph that is too
+/// large) proves nothing: every bit goes to its own call and `failed` says why.
+fn sweep_web(built: &Built<'_>, conflicts: u64, job: &Job) -> Result<Swept, Diagnostic> {
+    let groups: Vec<&[ALit]> = built.bads.iter().map(Vec::as_slice).collect();
+    let (proved, failed) = sweep_bads(&built.aig, &groups, conflicts, job)?;
+    Ok(Swept { proved, failed })
 }
 
 /// Gives both scratch modules their outputs and one set of inputs, maps them and builds the miter

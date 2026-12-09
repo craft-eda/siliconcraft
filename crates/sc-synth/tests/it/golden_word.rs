@@ -850,3 +850,41 @@ fn the_budget_of_the_check_is_the_budget_of_the_golden_proofs() {
     assert_eq!(run(1_000_000), 0);
     assert!(run(0) > 0);
 }
+
+#[test]
+fn wide_array_get_with_wide_index_proves_and_catches_fault() {
+    use std::fmt::Write as _;
+
+    let mut elems = String::new();
+    for k in 0..4 {
+        let _ = writeln!(elems, "  %{k} = input \"e{k}\" : i64");
+    }
+    let text = format!(
+        "sc.word 1\nmodule \"top\" {{\n{elems}  %4 = input \"i\" : i6\n  %5 = array_create %0, %1, %2, %3 : !array<4 x i64>\n  %6 = array_get %5, %4 : i64 anchor 9\n  output \"o\" %6\n}}\n"
+    );
+    let ir = frozen(&text);
+    let full = golden_word(&ir, &design(&[]), Undef::Fill, &Job::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(full.open, 0);
+    assert_eq!(full.notes, []);
+
+    let bad = golden_word_with(
+        &ir,
+        &design(&[]),
+        Undef::Fill,
+        &Job::default(),
+        GoldenFaults {
+            expand: Some(sc_synth::ExpandFault::SwapLeaves),
+            ..GoldenFaults::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(bad[0].code().as_str(), "SYN1718", "{bad:?}");
+
+    let low = golden_word_with(&ir, &design(&[]), Undef::Fill, &Job::default(), starved())
+        .unwrap()
+        .unwrap();
+    assert!(low.open > 0);
+    assert!(low.notes.iter().any(|d| d.code().as_str() == "SYN1719"));
+}

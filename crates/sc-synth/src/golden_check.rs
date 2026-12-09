@@ -37,7 +37,7 @@ use sc_word::{Bits, OpKind, OpSpec, Pred, Ty, ValueId, WModuleId, WordIr};
 
 use crate::codes::{SYN1718, SYN1719};
 use crate::expand_array_get::{CheckItem, ExpandEvidence, Spec, Src};
-use crate::row_check::{Answer, show, solve_bad};
+use crate::row_check::{Answer, show, solve_bad, sweep_bads};
 use crate::word::{WordRefinement, WordSubject};
 
 /// The check of the golden configuration of `expand_array_get` and `expand_shiftx`.
@@ -419,7 +419,23 @@ fn prove_item(it: &CheckItem, budget: Budget, job: &Job) -> Result<bool, Diagnos
     if bads.is_empty() {
         return Ok(true);
     }
-    match solve_bad(&aig, &names, &bads, budget, job, true)? {
+    let rest: Vec<_> = if budget.conflicts != Some(0) && bads.len() >= 16 {
+        let conflicts = budget.conflicts.unwrap_or(u64::MAX);
+        let (proved, _) = sweep_bads(&aig, &[bads.as_slice()], conflicts, job)?;
+        bads.iter()
+            .zip(&proved[0])
+            .filter(|(_, p)| !**p)
+            .map(|(l, _)| *l)
+            .collect()
+    } else {
+        bads
+    };
+    let ans = if rest.is_empty() {
+        Answer::Proved
+    } else {
+        solve_bad(&aig, &names, &rest, budget, job, true)?
+    };
+    match ans {
         Answer::Proved => Ok(true),
         Answer::Open => Ok(false),
         Answer::Differs(assign) => Err(Diagnostic::new(

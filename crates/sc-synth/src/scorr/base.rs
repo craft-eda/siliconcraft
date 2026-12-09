@@ -28,17 +28,17 @@
 //! parallel by `GoldBase::new`. Memory: threads times one task, whose size is `N` times the
 //! cones of its relations, plus the models of all modules of the golden side.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, NodeId};
 use sc_core::hier_name::{Form, HierPath};
 use sc_kernel::{Job, try_map, try_map_costed};
-use sc_sat::{BatSolver, Budget, Lit as SLit, SatResult, SatSolver, gates};
+use sc_sat::{Budget, Lit as SLit, SatResult, SatSolver};
 
 use super::check::Placement;
 use super::induct::{Rel, roots_of, tasks};
-use super::model::{Kind, Ll, Model};
+use super::model::{FrameEnc, Kind, Ll, Model, SatCkt, Visited, encode_next};
 
 /// The base of one module: the steps and the input nodes (local numbers) that are constants in
 /// the reset phase.
@@ -83,11 +83,12 @@ impl BaseCtx {
 pub(super) type Verdicts = (Vec<u32>, Vec<u32>);
 
 /// The registers that a step of the next-state function of `r` reads, `r` included (the hold of
-/// the enable reads the register itself).
-pub(super) fn cone_regs(m: &Model, r: usize) -> Vec<u32> {
-    let mut seen: HashSet<usize> = HashSet::new();
+/// the enable reads the register itself), reusing `seen` and `out`.
+pub(super) fn cone_regs_into(m: &Model, r: usize, seen: &mut Visited, out: &mut Vec<u32>) {
+    seen.clear();
+    out.clear();
+    out.push(u32::try_from(r).unwrap_or(u32::MAX));
     let mut stack: Vec<usize> = roots_of(m, r).collect();
-    let mut out = vec![u32::try_from(r).unwrap_or(u32::MAX)];
     while let Some(k) = stack.pop() {
         if !seen.insert(k) {
             continue;
@@ -112,61 +113,130 @@ pub(super) fn cone_regs(m: &Model, r: usize) -> Vec<u32> {
     }
     out.sort_unstable();
     out.dedup();
-    out
+}
+
+const BASE_SIM_WORDS: usize = 4;
+const BASE_SIM_SEED: u64 = 0x51C0_42BA_5E51_D001;
+
+/// `N`-step SIMD simulation from free start states (`Init::Free`) with listed resets active
+/// during steps `0..N`: any relation violated at step `N` fails the base without a SAT call.
+pub(super) struct BaseSim {
+    nr: usize,
+    vals: Vec<u64>,
+}
+
+impl BaseSim {
+    /// Simulates `ctx.steps` from free start states (`Init::Free`) with `ctx.forced` held active,
+    /// recording the next-state words of every register at step `N - 1`.
+    pub(super) fn compute(m: &Model, ctx: &BaseCtx, module_key: u32) -> Self {
+        let nr = m.regs.len();
+        if ctx.steps == 0 || nr == 0 {
+            return Self {
+                nr,
+                vals: Vec::new(),
+            };
+        }
+        let seq = super::sim::seq_of(m, &ctx.forced, true);
+        let seeds: Vec<u64> = (0..BASE_SIM_WORDS)
+            .map(|w| {
+                sc_sim::mix(
+                    BASE_SIM_SEED ^ sc_sim::mix(u64::from(module_key) + 1) ^ sc_sim::mix(w as u64),
+                )
+            })
+            .collect();
+        let stim = sc_sim::Stimulus {
+            src: sc_sim::Counter::new(seeds),
+            reset_steps: ctx.steps as usize,
+            minority: 0,
+        };
+        let steps = ctx.steps as usize;
+        let sched = sc_sim::Schedule {
+            steps,
+            sample_from: steps - 1,
+        };
+        let mut vals = vec![0u64; nr * BASE_SIM_WORDS];
+        let res = sc_sim::run(&seq, &stim, sched, BASE_SIM_WORDS, BASE_SIM_WORDS, |t| {
+            let sc_sim::Tick::Step { values, .. } = t else {
+                return sc_sim::Flow::Go;
+            };
+            for (r, reg) in seq.regs().iter().enumerate() {
+                let row = values.row(reg.next);
+                let flip = if reg.inv { !0 } else { 0 };
+                let dst = &mut vals[r * BASE_SIM_WORDS..(r + 1) * BASE_SIM_WORDS];
+                for (d, &s) in dst.iter_mut().zip(row) {
+                    *d = s ^ flip;
+                }
+            }
+            sc_sim::Flow::Stop
+        });
+        if let Err(e) = res {
+            panic!("base simulation: {e}");
+        }
+        Self { nr, vals }
+    }
+
+    fn row(&self, r: usize) -> &[u64] {
+        &self.vals[r * BASE_SIM_WORDS..(r + 1) * BASE_SIM_WORDS]
+    }
+
+    /// Whether free-start simulation witnesses a counterexample for `rel` on register `r`.
+    fn fails(&self, r: usize, rel: Rel) -> bool {
+        if self.vals.is_empty() {
+            return false;
+        }
+        let a = self.row(r);
+        match rel {
+            Rel::Keep => false,
+            Rel::Const(v) => {
+                let want = if v { !0 } else { 0 };
+                a.iter().any(|&x| x != want)
+            }
+            Rel::Eq { rep, inv } => {
+                let b = self.row(rep as usize);
+                let flip = if inv { !0 } else { 0 };
+                a.iter().zip(b).any(|(&x, &y)| (x ^ y) != flip)
+            }
+        }
+    }
+
+    /// Mixed 64-bit signature of register `r` after `N` steps (optionally inverted), or `None`
+    /// when `BaseSim` has no samples.
+    fn key(&self, r: usize, flip: bool) -> Option<u64> {
+        if self.vals.is_empty() || r >= self.nr {
+            return None;
+        }
+        let m = if flip { !0 } else { 0 };
+        let mut h = 0x9E37_79B9_7F4A_7C15u64;
+        for &w in self.row(r) {
+            h = sc_sim::mix(h ^ (w ^ m));
+        }
+        Some(h)
+    }
 }
 
 /// The encoder of one task: `steps` frames of the next-state functions from a free state.
 struct Unroll<'a> {
     m: &'a Model,
-    s: BatSolver,
-    tru: SLit,
+    ckt: SatCkt,
     forced: HashMap<u32, bool>,
     /// The literal of every gate and free source of each frame, made on demand.
     vals: Vec<HashMap<u32, SLit>>,
     /// The literal of each needed register at each step.
     regs: Vec<HashMap<u32, SLit>>,
+    seen: Visited,
 }
 
 impl<'a> Unroll<'a> {
     fn new(m: &'a Model, ctx: &BaseCtx) -> Unroll<'a> {
-        let mut s = BatSolver::new();
-        let v = s.new_var();
-        let tru = SLit::pos(v);
-        s.add_clause(&[tru]);
         let frames = ctx.steps as usize + 1;
         Unroll {
             m,
-            s,
-            tru,
+            ckt: SatCkt::new(),
             forced: ctx.forced.iter().copied().collect(),
             vals: vec![HashMap::new(); frames],
             regs: vec![HashMap::new(); frames],
+            seen: Visited::new(m.kind.len()),
         }
-    }
-
-    fn fresh(&mut self) -> SLit {
-        SLit::pos(self.s.new_var())
-    }
-
-    fn and(&mut self, a: SLit, b: SLit) -> SLit {
-        let v = self.fresh();
-        gates::add_and(&mut self.s, v, a, b);
-        v
-    }
-
-    fn xor(&mut self, a: SLit, b: SLit) -> SLit {
-        let v = self.fresh();
-        gates::add_xor(&mut self.s, v, a, b);
-        v
-    }
-
-    fn mux(&mut self, s: SLit, a: SLit, b: SLit) -> SLit {
-        let v = self.fresh();
-        self.s.add_clause(&[!s, !a, v]);
-        self.s.add_clause(&[!s, a, !v]);
-        self.s.add_clause(&[s, !b, v]);
-        self.s.add_clause(&[s, b, !v]);
-        v
     }
 
     /// The literal of a leaf (not a gate) at step `t`.
@@ -174,16 +244,17 @@ impl<'a> Unroll<'a> {
         if let Some(&l) = self.vals[t].get(&(k as u32)) {
             return l;
         }
+        let tru = self.ckt.tru;
         let l = match self.m.kind[k] {
-            Kind::Const => !self.tru,
+            Kind::Const => !tru,
             // A flop with an asynchronous control is an item (`cone`), so it is in `vals`; a
             // cut flop shows a free value (`Reg::cut`).
-            Kind::Reg if self.m.regs[self.m.reg_of[k] as usize].cut => self.fresh(),
+            Kind::Reg if self.m.regs[self.m.reg_of[k] as usize].cut => self.ckt.fresh(),
             Kind::Reg => self.reg_lit(t, self.m.reg_of[k]),
             _ => match self.forced.get(&(k as u32)) {
-                Some(true) => self.tru,
-                Some(false) => !self.tru,
-                None => self.fresh(),
+                Some(true) => tru,
+                Some(false) => !tru,
+                None => self.ckt.fresh(),
             },
         };
         self.vals[t].insert(k as u32, l);
@@ -195,86 +266,58 @@ impl<'a> Unroll<'a> {
         match self.regs[t].get(&r) {
             Some(&l) => l,
             // Not needed by construction; a free value is the safe side.
-            None => self.fresh(),
+            None => self.ckt.fresh(),
         }
     }
 
     fn lit(&mut self, t: usize, l: Ll) -> SLit {
-        let v = self.node(t, l.node());
+        let k = l.node();
+        let v = match self.vals[t].get(&(k as u32)) {
+            Some(&lit) => lit,
+            None => self.leaf(t, k),
+        };
         if l.neg() { !v } else { v }
-    }
-
-    fn node(&mut self, t: usize, k: usize) -> SLit {
-        if let Some(&l) = self.vals[t].get(&(k as u32)) {
-            return l;
-        }
-        self.leaf(t, k)
-    }
-
-    /// Encodes the gates below `roots` at step `t`, with an explicit stack.
-    fn cone(&mut self, t: usize, roots: &[Ll]) {
-        let mut stack: Vec<usize> = roots.iter().map(|r| r.node()).collect();
-        let mut gates: Vec<usize> = Vec::new();
-        let mut seen: HashSet<usize> = HashSet::new();
-        while let Some(k) = stack.pop() {
-            if self.vals[t].contains_key(&(k as u32)) || !seen.insert(k) {
-                continue;
-            }
-            if self.m.is_item(k) {
-                gates.push(k);
-                let [a, b] = self.m.item_reads(k);
-                stack.push(a);
-                stack.push(b);
-            }
-        }
-        gates.sort_by_key(|&g| self.m.pos[g]);
-        for g in gates {
-            if self.m.kind[g] == Kind::Reg {
-                // The asynchronous control is active in this step: the output shows its value.
-                let r = self.m.reg_of[g];
-                let c = self.m.regs[r as usize].asynch.unwrap_or((Ll(0), false));
-                let a = self.lit(t, c.0);
-                let val = if c.1 { self.tru } else { !self.tru };
-                let s = self.reg_lit(t, r);
-                let v = self.mux(a, val, s);
-                self.vals[t].insert(g as u32, v);
-                continue;
-            }
-            let [a, b] = self.m.fan[g];
-            let (x, y) = (self.lit(t, a), self.lit(t, b));
-            let v = if self.m.kind[g] == Kind::And {
-                self.and(x, y)
-            } else {
-                self.xor(x, y)
-            };
-            self.vals[t].insert(g as u32, v);
-        }
     }
 
     /// The value of register `r` at step `t + 1` from the frame `t`: asynchronous control over
     /// synchronous control over enable over data, as the induction computes it.
     fn next(&mut self, t: usize, r: usize) -> SLit {
-        let g = self.m.regs[r].clone();
-        let mut roots = vec![g.d];
-        roots.extend(g.en);
-        roots.extend(g.sync.map(|c| c.0));
-        roots.extend(g.asynch.map(|c| c.0));
-        self.cone(t, &roots);
-        let q = self.reg_lit(t, r as u32);
-        let d = self.lit(t, g.d);
-        let mut n = match g.en {
-            Some(e) => {
-                let e = self.lit(t, e);
-                self.mux(e, d, q)
-            }
-            None => d,
-        };
-        for c in [g.sync, g.asynch].into_iter().flatten() {
-            let a = self.lit(t, c.0);
-            let val = if c.1 { self.tru } else { !self.tru };
-            n = self.mux(a, val, n);
-        }
-        n
+        encode_next(&mut UnrollFrame { unroll: self, t }, r)
+    }
+}
+
+struct UnrollFrame<'a, 'b> {
+    unroll: &'a mut Unroll<'b>,
+    t: usize,
+}
+
+impl FrameEnc for UnrollFrame<'_, '_> {
+    fn model(&self) -> &Model {
+        self.unroll.m
+    }
+
+    fn ckt(&mut self) -> &mut SatCkt {
+        &mut self.unroll.ckt
+    }
+
+    fn seen_mut(&mut self) -> &mut Visited {
+        &mut self.unroll.seen
+    }
+
+    fn mapped(&self, k: u32) -> Option<SLit> {
+        self.unroll.vals[self.t].get(&k).copied()
+    }
+
+    fn set_mapped(&mut self, k: u32, v: SLit) {
+        self.unroll.vals[self.t].insert(k, v);
+    }
+
+    fn resolve_lit(&mut self, l: Ll) -> SLit {
+        self.unroll.lit(self.t, l)
+    }
+
+    fn reg_stored(&mut self, r: u32, _node: usize) -> SLit {
+        self.unroll.reg_lit(self.t, r)
     }
 }
 
@@ -300,14 +343,16 @@ fn run_task(
     need[n].sort_unstable();
     need[n].dedup();
     let mut cones: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut seen_regs = Visited::new(m.kind.len());
+    let mut reg_buf = Vec::new();
     for t in (1..=n).rev() {
         let mut prev: Vec<u32> = Vec::new();
         for &r in &need[t] {
-            let c = cones
-                .entry(r)
-                .or_insert_with(|| cone_regs(m, r as usize))
-                .clone();
-            prev.extend(c);
+            let c = cones.entry(r).or_insert_with(|| {
+                cone_regs_into(m, r as usize, &mut seen_regs, &mut reg_buf);
+                reg_buf.clone()
+            });
+            prev.extend(c.iter().copied());
         }
         prev.sort_unstable();
         prev.dedup();
@@ -315,7 +360,7 @@ fn run_task(
     }
     let mut u = Unroll::new(m, ctx);
     for &r in &need[0] {
-        let l = u.fresh();
+        let l = u.ckt.fresh();
         u.regs[0].insert(r, l);
     }
     for t in 0..n {
@@ -328,7 +373,7 @@ fn run_task(
     for &r in obligations {
         let x = u.reg_lit(n, r);
         let v = match rel[r as usize] {
-            Rel::Keep => !u.tru,
+            Rel::Keep => !u.ckt.tru,
             Rel::Const(v) => {
                 if v {
                     !x
@@ -339,7 +384,7 @@ fn run_task(
             Rel::Eq { rep, inv } => {
                 let y = u.reg_lit(n, rep);
                 let y = if inv { !y } else { y };
-                u.xor(x, y)
+                u.ckt.xor(x, y)
             }
         };
         viol.push(v);
@@ -351,10 +396,10 @@ fn run_task(
         if done[i] {
             continue;
         }
-        match u.s.solve(&[viol[i]], budget, job)? {
+        match u.ckt.s.solve(&[viol[i]], budget, job)? {
             SatResult::Unsat(_) => {
                 done[i] = true;
-                u.s.add_clause(&[!viol[i]]);
+                u.ckt.s.add_clause(&[!viol[i]]);
             }
             SatResult::Sat(model) => {
                 for (j, v) in viol.iter().enumerate() {
@@ -378,15 +423,45 @@ fn run_task(
 ///
 /// # Errors
 /// The errors of the job.
-pub(super) fn failing(
+pub(super) fn failing_with(
     m: &Model,
     rel: &[Rel],
     frozen: &[bool],
     ctx: &BaseCtx,
+    sim: Option<&BaseSim>,
     budget: Budget,
     job: &Job,
 ) -> Result<Verdicts, Diagnostic> {
-    let ts = tasks(m, rel, frozen);
+    if ctx.steps == 0 {
+        let failed: Vec<u32> = rel
+            .iter()
+            .enumerate()
+            .filter_map(|(r, x)| {
+                if *x == Rel::Keep || frozen[r] {
+                    return None;
+                }
+                if let Rel::Eq { rep, inv } = *x
+                    && rep as usize == r
+                    && !inv
+                {
+                    return None;
+                }
+                Some(u32::try_from(r).unwrap_or(u32::MAX))
+            })
+            .collect();
+        return Ok((failed, Vec::new()));
+    }
+    let mut failed = Vec::new();
+    let mut skip = frozen.to_vec();
+    if let Some(sim) = sim {
+        for (r, x) in rel.iter().enumerate() {
+            if !skip[r] && *x != Rel::Keep && sim.fails(r, *x) {
+                skip[r] = true;
+                failed.push(u32::try_from(r).unwrap_or(u32::MAX));
+            }
+        }
+    }
+    let ts = tasks(m, rel, &skip);
     let results = try_map_costed(
         &ts,
         |t| t.1,
@@ -395,7 +470,7 @@ pub(super) fn failing(
             run_task(m, rel, &t.0, ctx, budget, &child)
         },
     )?;
-    let (mut failed, mut undecided) = (Vec::new(), Vec::new());
+    let mut undecided = Vec::new();
     for ((f, u), work) in results {
         job.charge(work)?;
         failed.extend(f);
@@ -433,10 +508,21 @@ pub(crate) enum Status {
     NoModel,
 }
 
-/// One module of the golden side: its model and the base context.
+/// One module of the golden side: its model, base context, and lazy free-start simulation.
 struct ModBase {
     model: Option<Model>,
     ctx: BaseCtx,
+    sim: std::sync::OnceLock<BaseSim>,
+}
+
+impl ModBase {
+    fn sim(&self, module_key: u32) -> Option<&BaseSim> {
+        let model = self.model.as_ref()?;
+        Some(
+            self.sim
+                .get_or_init(|| BaseSim::compute(model, &self.ctx, module_key)),
+        )
+    }
 }
 
 /// The golden side as the lowering made it: the Bit IR before the hold step, before any relation
@@ -445,7 +531,7 @@ struct ModBase {
 pub struct GoldBase {
     ir: BitIr,
     modules: BTreeMap<String, BModuleId>,
-    names: HashMap<u32, BTreeMap<String, NodeId>>,
+    names: HashMap<u32, Vec<(String, NodeId)>>,
     per: HashMap<u32, ModBase>,
     occ: Option<Placement>,
     flat_module: Option<BModuleId>,
@@ -519,20 +605,32 @@ impl GoldBase {
         let flat_module =
             (matches!(occ, Some(Placement::Flat(_))) && mods.len() == 1).then(|| mods[0]);
         let built = try_map(&mods, |_, &m| {
-            let mut names = BTreeMap::new();
+            let mut names: Vec<(String, NodeId)> = Vec::new();
             for n in ir.nodes_of(m) {
                 if ir.is_alive(n)
                     && ir.node_kind(n) == sc_bit::NodeKind::Dff
                     && let Some((name, _)) = ir.leaf_label(n)
                 {
-                    names.insert(name.to_owned(), n);
+                    names.push((name.to_owned(), n));
                 }
+            }
+            if names.len() >= 16_384 {
+                sc_kernel::sort_by(&mut names, |a, b| a.0.cmp(&b.0));
+            } else {
+                names.sort_by(|a, b| a.0.cmp(&b.0));
             }
             let model = Model::new(&ir, m);
             let ctx = model.as_ref().map_or_else(BaseCtx::default, |x| {
                 BaseCtx::new(inputs, &facts, &ir, m, x)
             });
-            Ok((names, ModBase { model, ctx }))
+            Ok((
+                names,
+                ModBase {
+                    model,
+                    ctx,
+                    sim: std::sync::OnceLock::new(),
+                },
+            ))
         })?;
         let mut names = HashMap::new();
         let mut per = HashMap::new();
@@ -568,7 +666,69 @@ impl GoldBase {
 
     /// The flop `name` of module `m`.
     pub(crate) fn flop(&self, m: BModuleId, name: &str) -> Option<NodeId> {
-        self.names.get(&m.raw())?.get(name).copied()
+        let list = self.names.get(&m.raw())?;
+        let i = list.binary_search_by(|(s, _)| s.as_str().cmp(name)).ok()?;
+        Some(list[i].1)
+    }
+
+    /// Simulation hash key of `reg` at step `N` (from its first occurrence), or `None` when
+    /// `steps == 0` or the register does not resolve.
+    pub(crate) fn base_sim_key(
+        &self,
+        module: &str,
+        flat_row: bool,
+        reg: &str,
+        flip: bool,
+    ) -> Option<u64> {
+        if self.inputs.reset_steps == 0 {
+            return None;
+        }
+        let ts = self.targets(module, flat_row, reg, "").ok()?;
+        let &(gm, node, _) = ts.first()?;
+        let mb = self.per.get(&gm.raw())?;
+        let model = mb.model.as_ref()?;
+        let r = model.reg_index(node)?;
+        let sim = mb.sim(gm.raw())?;
+        sim.key(r as usize, flip)
+    }
+
+    /// Whether `reg == rep ^ inv` is already refuted by the free-start base simulation in some
+    /// occurrence on the golden side.
+    pub(crate) fn eq_fails_sim(
+        &self,
+        module: &str,
+        flat_row: bool,
+        reg: &str,
+        rep: &str,
+        inv: bool,
+    ) -> bool {
+        if self.inputs.reset_steps == 0 {
+            return true;
+        }
+        let Ok(ts) = self.targets(module, flat_row, reg, rep) else {
+            return false;
+        };
+        for (gm, node, repn) in ts {
+            let Some(rep_node) = repn else {
+                continue;
+            };
+            let Some(mb) = self.per.get(&gm.raw()) else {
+                continue;
+            };
+            let Some(model) = mb.model.as_ref() else {
+                continue;
+            };
+            let (Some(r), Some(q)) = (model.reg_index(node), model.reg_index(rep_node)) else {
+                continue;
+            };
+            if mb
+                .sim(gm.raw())
+                .is_some_and(|sim| sim.fails(r as usize, Rel::Eq { rep: q, inv }))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// The flat names that the register `reg` of module `module` has on the golden side, one
@@ -783,22 +943,16 @@ impl GoldBase {
                 let Some(model) = mb.model.as_ref() else {
                     return Ok(Vec::new());
                 };
-                let idx = |n: NodeId| -> Option<u32> {
-                    model
-                        .ids
-                        .binary_search(&n)
-                        .ok()
-                        .map(|k| model.reg_of[k])
-                        .filter(|&r| r != u32::MAX)
-                };
                 let mut rel = vec![Rel::Keep; model.regs.len()];
                 let mut at: HashMap<u32, usize> = HashMap::new();
                 for &i in &by_mod[&m] {
                     let (_, n, w) = &rows[i];
-                    let Some(r) = idx(*n) else { continue };
+                    let Some(r) = model.reg_index(*n) else {
+                        continue;
+                    };
                     let x = match w {
                         Want::Const(v) => Rel::Const(*v),
-                        Want::Eq { rep, inv } => match idx(*rep) {
+                        Want::Eq { rep, inv } => match model.reg_index(*rep) {
                             Some(q) if q != r => Rel::Eq { rep: q, inv: *inv },
                             _ => continue,
                         },
@@ -807,8 +961,13 @@ impl GoldBase {
                     at.insert(r, i);
                 }
                 let frozen = vec![false; rel.len()];
+                let any_active = rel.iter().any(|x| *x != Rel::Keep);
+                let sim = (mb.ctx.steps > 0 && any_active)
+                    .then(|| mb.sim(m))
+                    .flatten();
                 let child = job.child(None);
-                let (failed, undecided) = failing(model, &rel, &frozen, &mb.ctx, budget, &child)?;
+                let (failed, undecided) =
+                    failing_with(model, &rel, &frozen, &mb.ctx, sim, budget, &child)?;
                 let mut res: Vec<(usize, Status)> =
                     at.values().map(|&i| (i, Status::Holds)).collect();
                 for r in failed {
@@ -845,4 +1004,105 @@ pub(crate) enum Miss {
     Flat,
     /// A register or representative that is no live flop.
     Name,
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_bit::{BitIr, DffSpec, SetReset};
+    use sc_kernel::Job;
+    use sc_sat::Budget;
+
+    use super::{BaseCtx, BaseSim, failing_with};
+    use crate::scorr::induct::Rel;
+    use crate::scorr::model::Model;
+
+    #[test]
+    fn base_sim_matches_sat_and_zero_steps_fails_fast() {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let clk = ir.add_input(m, "clk", 0).unwrap();
+        let rst_n = ir.add_input(m, "rst_n", 0).unwrap();
+        let x = ir.add_input(m, "x", 0).unwrap();
+        let y = ir.add_input(m, "y", 0).unwrap();
+        let dff = |ir: &mut BitIr, name: &str, d, async_ctrl| {
+            ir.dff(
+                m,
+                DffSpec {
+                    clk,
+                    d,
+                    en: None,
+                    async_ctrl,
+                    sync_ctrl: None,
+                },
+                name,
+                None,
+            )
+            .unwrap()
+            .1
+        };
+        // r0: reset to 0 when rst_n=0; r1, r2: un-reset flops loading distinct inputs x, y.
+        let r0 = dff(&mut ir, "r0", x, Some((rst_n.not(), SetReset::Reset)));
+        let r1 = dff(&mut ir, "r1", x, None);
+        let r2 = dff(&mut ir, "r2", y, None);
+        ir.add_output(m, "y0", 0, r0).unwrap();
+        ir.add_output(m, "y1", 0, r1).unwrap();
+        ir.add_output(m, "y2", 0, r2).unwrap();
+
+        let model = Model::new(&ir, m).unwrap();
+        let rst_local = model.ids.iter().position(|&id| id == rst_n.node()).unwrap() as u32;
+        let ctx1 = BaseCtx {
+            steps: 1,
+            forced: vec![(rst_local, false)],
+        };
+        let rel = [
+            Rel::Const(false),
+            Rel::Const(false),
+            Rel::Eq { rep: 1, inv: false },
+        ];
+        let frozen = vec![false; 3];
+        let sim = BaseSim::compute(&model, &ctx1, 0);
+        // Free-start simulation refutes r1=0 and r2==r1 while r0=0 passes.
+        assert!(!sim.fails(0, rel[0]));
+        assert!(sim.fails(1, rel[1]));
+        assert!(sim.fails(2, rel[2]));
+
+        let with_sim = failing_with(
+            &model,
+            &rel,
+            &frozen,
+            &ctx1,
+            Some(&sim),
+            Budget::conflicts(100),
+            &Job::default(),
+        )
+        .unwrap();
+        let with_sat = failing_with(
+            &model,
+            &rel,
+            &frozen,
+            &ctx1,
+            None,
+            Budget::conflicts(100),
+            &Job::default(),
+        )
+        .unwrap();
+        assert_eq!(with_sim, with_sat);
+        assert_eq!(with_sim, (vec![1, 2], Vec::new()));
+
+        let ctx0 = BaseCtx {
+            steps: 0,
+            forced: vec![(rst_local, false)],
+        };
+        let zero = failing_with(
+            &model,
+            &rel,
+            &frozen,
+            &ctx0,
+            None,
+            Budget::conflicts(0),
+            &Job::default(),
+        )
+        .unwrap();
+        assert_eq!(zero, (vec![0, 1, 2], Vec::new()));
+    }
 }

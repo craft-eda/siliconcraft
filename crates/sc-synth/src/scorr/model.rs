@@ -8,6 +8,8 @@
 
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SetReset};
 use sc_check::LocalIndex;
+use sc_core::sorted::SortedMap;
+use sc_sat::{BatSolver, Lit as SLit, SatSolver, gates};
 
 /// A literal by local number: `node << 1 | complemented`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -265,4 +267,277 @@ impl Model {
         let g = &self.regs[r];
         (g.clk, g.async_key.0, false)
     }
+
+    /// Returns the register table index of `id` when `id` is a flop in this model.
+    pub(super) fn reg_index(&self, id: NodeId) -> Option<u32> {
+        self.ids
+            .binary_search(&id)
+            .ok()
+            .map(|k| self.reg_of[k])
+            .filter(|&r| r != u32::MAX)
+    }
+}
+
+/// Reusable bitset over local node indices, cleared in `O(|touched|)` between cone walks.
+pub(super) struct Visited {
+    words: Vec<u64>,
+    touched: Vec<usize>,
+}
+
+impl Visited {
+    /// Allocates a bitset covering `0..nodes`.
+    pub(super) fn new(nodes: usize) -> Self {
+        Self {
+            words: vec![0u64; nodes.div_ceil(64)],
+            touched: Vec::new(),
+        }
+    }
+
+    /// Marks `k` visited, returning `false` if it was already marked since the last `clear`.
+    pub(super) fn insert(&mut self, k: usize) -> bool {
+        let w = k >> 6;
+        let bit = 1u64 << (k & 63);
+        let slot = &mut self.words[w];
+        if *slot & bit != 0 {
+            return false;
+        }
+        if *slot == 0 {
+            self.touched.push(w);
+        }
+        *slot |= bit;
+        true
+    }
+
+    /// Resets every touched word back to zero in `O(|touched|)`.
+    pub(super) fn clear(&mut self) {
+        for w in self.touched.drain(..) {
+            self.words[w] = 0;
+        }
+    }
+}
+
+/// Shared SAT encoder with constant/identity simplification and structural hashing of AND/XOR.
+pub(super) struct SatCkt {
+    pub s: BatSolver,
+    pub tru: SLit,
+    and_map: SortedMap<(SLit, SLit), SLit>,
+    xor_map: SortedMap<(SLit, SLit), SLit>,
+}
+
+impl SatCkt {
+    /// Creates a solver with a unit-propagated constant `tru` literal.
+    pub(super) fn new() -> Self {
+        let mut s = BatSolver::new();
+        let v = s.new_var();
+        let tru = SLit::pos(v);
+        s.add_clause(&[tru]);
+        Self {
+            s,
+            tru,
+            and_map: SortedMap::new(),
+            xor_map: SortedMap::new(),
+        }
+    }
+
+    /// Allocates a fresh positive solver literal.
+    pub(super) fn fresh(&mut self) -> SLit {
+        SLit::pos(self.s.new_var())
+    }
+
+    /// Encodes `a & b`, folding constants/complements and hashing structurally equal pairs.
+    pub(super) fn and(&mut self, a: SLit, b: SLit) -> SLit {
+        if a == !self.tru || b == !self.tru || a == !b {
+            return !self.tru;
+        }
+        if a == self.tru || a == b {
+            return b;
+        }
+        if b == self.tru {
+            return a;
+        }
+        let key = if a <= b { (a, b) } else { (b, a) };
+        if let Some(&v) = self.and_map.get(&key) {
+            return v;
+        }
+        let v = self.fresh();
+        gates::add_and(&mut self.s, v, key.0, key.1);
+        self.and_map.insert(key, v);
+        v
+    }
+
+    /// Encodes `a ^ b`, folding constants/identities and hashing structurally equal variable pairs.
+    pub(super) fn xor(&mut self, a: SLit, b: SLit) -> SLit {
+        if a == !self.tru {
+            return b;
+        }
+        if b == !self.tru {
+            return a;
+        }
+        if a == self.tru {
+            return !b;
+        }
+        if b == self.tru {
+            return !a;
+        }
+        if a == b {
+            return !self.tru;
+        }
+        if a == !b {
+            return self.tru;
+        }
+        let inv = a.is_neg() ^ b.is_neg();
+        let (pa, pb) = (SLit::pos(a.var()), SLit::pos(b.var()));
+        let key = if pa <= pb { (pa, pb) } else { (pb, pa) };
+        let v = if let Some(&v) = self.xor_map.get(&key) {
+            v
+        } else {
+            let v = self.fresh();
+            gates::add_xor(&mut self.s, v, key.0, key.1);
+            self.xor_map.insert(key, v);
+            v
+        };
+        if inv { !v } else { v }
+    }
+
+    /// Encodes `c ? a : b`, delegating constant/symmetric arms to `and` and `xor`.
+    pub(super) fn mux(&mut self, c: SLit, a: SLit, b: SLit) -> SLit {
+        if c == self.tru || a == b {
+            return a;
+        }
+        if c == !self.tru {
+            return b;
+        }
+        if a == !b {
+            return self.xor(c, b);
+        }
+        if a == self.tru {
+            return !self.and(!c, !b);
+        }
+        if a == !self.tru {
+            return self.and(!c, b);
+        }
+        if b == self.tru {
+            return !self.and(c, !a);
+        }
+        if b == !self.tru {
+            return self.and(c, a);
+        }
+        let v = self.fresh();
+        self.s.add_clause(&[!c, !a, v]);
+        self.s.add_clause(&[!c, a, !v]);
+        self.s.add_clause(&[c, !b, v]);
+        self.s.add_clause(&[c, b, !v]);
+        v
+    }
+}
+
+/// Frame storage interface shared by [`base`](super::base) unrolling and
+/// [`induct`](super::induct) SAT encoding.
+pub(super) trait FrameEnc {
+    fn model(&self) -> &Model;
+    fn ckt(&mut self) -> &mut SatCkt;
+    fn seen_mut(&mut self) -> &mut Visited;
+    fn mapped(&self, k: u32) -> Option<SLit>;
+    fn set_mapped(&mut self, k: u32, v: SLit);
+    fn resolve_lit(&mut self, l: Ll) -> SLit;
+    fn reg_stored(&mut self, r: u32, node: usize) -> SLit;
+}
+
+/// Encodes the gate and async-item cones below `root` into `enc` in topological order.
+pub(super) fn encode_cone<E: FrameEnc>(enc: &mut E, root: Ll) {
+    enc.seen_mut().clear();
+    let mut stack = vec![root.node()];
+    let mut gates = Vec::new();
+    while let Some(k) = stack.pop() {
+        if enc.mapped(k as u32).is_some() || !enc.seen_mut().insert(k) {
+            continue;
+        }
+        let m = enc.model();
+        if m.is_item(k) {
+            gates.push(k);
+            let [a, b] = m.item_reads(k);
+            stack.push(a);
+            stack.push(b);
+        }
+    }
+    gates.sort_by_key(|&g| enc.model().pos[g]);
+    for g in gates {
+        let kind = enc.model().kind[g];
+        if kind == Kind::Reg {
+            let r = enc.model().reg_of[g];
+            let c = enc.model().regs[r as usize]
+                .asynch
+                .unwrap_or((Ll(0), false));
+            let a = enc.resolve_lit(c.0);
+            let tru = enc.ckt().tru;
+            let val = if c.1 { tru } else { !tru };
+            let v = if a == tru {
+                val
+            } else {
+                let s = enc.reg_stored(r, g);
+                enc.ckt().mux(a, val, s)
+            };
+            enc.set_mapped(g as u32, v);
+            continue;
+        }
+        let [a, b] = enc.model().fan[g];
+        let (x, y) = (enc.resolve_lit(a), enc.resolve_lit(b));
+        let v = if kind == Kind::And {
+            enc.ckt().and(x, y)
+        } else {
+            enc.ckt().xor(x, y)
+        };
+        enc.set_mapped(g as u32, v);
+    }
+}
+
+/// Encodes the next-state literal of register `r` with control-priority short-circuiting so
+/// overridden enable or data cones are skipped when an active control forces a constant.
+pub(super) fn encode_next<E: FrameEnc>(enc: &mut E, r: usize) -> SLit {
+    let g = enc.model().regs[r].clone();
+    let tru = enc.ckt().tru;
+    let asynch = if let Some((c, sets)) = g.asynch {
+        encode_cone(enc, c);
+        let a = enc.resolve_lit(c);
+        let val = if sets { tru } else { !tru };
+        if a == tru {
+            return val;
+        }
+        Some((a, val))
+    } else {
+        None
+    };
+    let sync = if let Some((c, sets)) = g.sync {
+        encode_cone(enc, c);
+        let s = enc.resolve_lit(c);
+        let val = if sets { tru } else { !tru };
+        if s == tru {
+            return match asynch {
+                Some((a, aval)) => enc.ckt().mux(a, aval, val),
+                None => val,
+            };
+        }
+        Some((s, val))
+    } else {
+        None
+    };
+    let mut n = if let Some(e) = g.en {
+        encode_cone(enc, e);
+        let ev = enc.resolve_lit(e);
+        let q = enc.reg_stored(r as u32, g.node);
+        if ev == !tru {
+            q
+        } else {
+            encode_cone(enc, g.d);
+            let d = enc.resolve_lit(g.d);
+            enc.ckt().mux(ev, d, q)
+        }
+    } else {
+        encode_cone(enc, g.d);
+        enc.resolve_lit(g.d)
+    };
+    for (c, val) in [sync, asynch].into_iter().flatten() {
+        n = enc.ckt().mux(c, val, n);
+    }
+    n
 }

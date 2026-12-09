@@ -608,3 +608,59 @@ fn a_flush_after_the_reset_is_no_constant_candidate_and_a_true_constant_stays() 
     // The run is long enough for the flush to end.
     assert!(s.sim_steps >= 512, "{s:?}");
 }
+
+/// One simulation class of many reset-to-0 members that hold distinct functions: one member
+/// stays distinct from every other under its enable and data cone, while a pair shares its
+/// expression. With counterexample splitting the module resolves in well under `RETRIES` (64)
+/// rounds and merges the true twin while leaving the distinct members apart.
+#[test]
+fn false_class_with_many_reset_members_resolves_via_cex_splitting() {
+    let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
+        let mut rare = en;
+        for k in 0..20 {
+            let ki = ir.add_input(m, &format!("k{k}"), 0).unwrap();
+            rare = ir.and(m, rare, ki, None).unwrap();
+        }
+        let mut inputs = vec![x];
+        for k in 0..10 {
+            inputs.push(ir.add_input(m, &format!("a{k}"), 0).unwrap());
+        }
+        // Build 40 distinct expressions `x ^ (rare & (a & !b))` reset to 0 on `rst`.
+        // Since `rare` stays 0 during simulation (`2^-21`) while `x` toggles, all 41 flops
+        // land in one non-constant merge class (`candidate_merge == 40`); SAT extracts
+        // `rare = 1` CEXes and `split_by_cex` separates them without O(K^2) retries.
+        let mut outs = Vec::new();
+        for i in 0..40 {
+            let a_idx = i % inputs.len();
+            let b_idx = (a_idx + 1 + i / inputs.len()) % inputs.len();
+            let g = ir.and(m, inputs[a_idx], inputs[b_idx].not(), None).unwrap();
+            let gated = ir.and(m, rare, g, None).unwrap();
+            let d = ir.xor(m, x, gated, None).unwrap();
+            let q = dff(
+                ir,
+                m,
+                &format!("d{i}"),
+                reset(clk, rst, d, None, SetReset::Reset),
+            );
+            outs.push(q);
+            if i == 17 {
+                let twin = dff(ir, m, "twin", reset(clk, rst, d, None, SetReset::Reset));
+                outs.push(twin);
+            }
+        }
+        outs
+    });
+    let r = run_steps(ir, m, 1);
+    let s = &r.pass.modules[0];
+    assert_eq!(
+        s.candidate_merge, 40,
+        "all 41 flops share one sim class: {s:?}"
+    );
+    assert_eq!(s.proved_merge, 1, "twin of d17 merged: {s:?}");
+    assert_eq!(s.proved_const, 0, "{s:?}");
+    assert!(
+        s.calls < 150,
+        "CEX splitting avoids O(K^2) retry calls: {s:?}"
+    );
+    assert_eq!(names(&r.s.ir, top_of(&r.s.ir)).len(), 40);
+}

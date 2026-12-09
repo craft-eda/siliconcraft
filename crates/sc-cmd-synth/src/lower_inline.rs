@@ -255,15 +255,22 @@ pub(super) fn inline_in(
         .map_err(Diagnostic::from)?;
     // An arithmetic region of a copy whose boundary signals did not all come across has no
     // ports: it is dissolved with its note, never kept half.
+    let mut bad_regions = Vec::new();
     for c in &copied {
         let (first, count, owner) = (c.first, c.made, c.parent);
         let Some(first) = first else { continue };
         for k in 0..count {
             let r = DpRegionId::new(first + k);
             if t.design().dp_regions.record(r).is_some() && flat.arith_ports(owner, r).is_empty() {
-                env.emit(t.dissolve_dp_region(r).map_err(Diagnostic::from)?);
+                bad_regions.push(r);
             }
         }
+    }
+    for n in t
+        .dissolve_dp_regions(&bad_regions)
+        .map_err(Diagnostic::from)?
+    {
+        env.emit(n);
     }
     Ok(out)
 }

@@ -288,19 +288,13 @@ fn commit(
     }
     // The regions that only merged modules used: no live row names them, so they end here, as
     // a region that lost its signals does in the stage `dce`.
-    let mut notes = Vec::new();
-    for &r in retired {
-        if r.raw() >= t.design().dp_regions.len() || !t.design().dp_regions.is_alive(r) {
-            continue;
+    let notes = match super::marks::dissolve_regions(&mut t, retired) {
+        Ok(n) => n,
+        Err(e) => {
+            drop(t);
+            return Err(e);
         }
-        match t.dissolve_dp_region(r) {
-            Ok(n) => notes.push(n),
-            Err(e) => {
-                drop(t);
-                return Err(Diagnostic::from(e));
-            }
-        }
-    }
+    };
     // The copy of the instances, last: it reads the regions as they stand after the merge.
     let (word, hier, libs) = inline;
     let inlined = match inline_in(
