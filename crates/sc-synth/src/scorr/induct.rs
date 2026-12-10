@@ -54,9 +54,10 @@ use std::collections::HashMap;
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Job, try_map_costed};
+use sc_logic::window::Marks;
 use sc_sat::{Budget, Lit as SLit, SatResult, SatSolver};
 
-use super::model::{FrameEnc, Kind, Ll, Model, SatCkt, Visited, encode_next};
+use super::model::{FrameEnc, Kind, Ll, Model, SatCkt, encode_next};
 
 /// The cost of the cones in one task, in gates counted once per task. Our own value.
 pub(super) const TASK_COST: u64 = 40_000;
@@ -233,7 +234,7 @@ struct Enc<'a> {
     free_lits: Vec<(u32, SLit)>,
     /// `Rel::Keep` register literals in creation order, for counterexample extraction.
     keep_lits: Vec<(u32, SLit)>,
-    seen: Visited,
+    seen: Marks,
 }
 
 impl<'a> Enc<'a> {
@@ -247,7 +248,7 @@ impl<'a> Enc<'a> {
             st: HashMap::new(),
             free_lits: Vec::new(),
             keep_lits: Vec::new(),
-            seen: Visited::new(m.kind.len()),
+            seen: Marks::new(),
         }
     }
 
@@ -350,7 +351,7 @@ impl FrameEnc for Enc<'_> {
         &mut self.ckt
     }
 
-    fn seen_mut(&mut self) -> &mut Visited {
+    fn seen_mut(&mut self) -> &mut Marks {
         &mut self.seen
     }
 
@@ -507,8 +508,8 @@ fn dependents(
         |_, t| {
             job.check()?;
             let mut out: Vec<(u32, Vec<u32>)> = Vec::with_capacity(t.0.len());
-            let mut seen_nodes = Visited::new(m.kind.len());
-            let mut seen_regs = Visited::new(rel.len());
+            let mut seen_nodes = Marks::new();
+            let mut seen_regs = Marks::new();
             let mut regs = Vec::new();
             let mut extra = Vec::new();
             let mut queue = Vec::new();
@@ -520,16 +521,17 @@ fn dependents(
                 }
                 regs.sort_unstable();
                 regs.dedup();
-                seen_regs.clear();
+                seen_regs.next();
                 queue.clear();
                 for &y in &regs {
-                    let _ = seen_regs.insert(y as usize);
+                    seen_regs.set(y);
                     queue.push(y);
                 }
                 while let Some(y) = queue.pop() {
                     if let Rel::Eq { rep, .. } = rel[y as usize]
-                        && seen_regs.insert(rep as usize)
+                        && !seen_regs.is_set(rep)
                     {
+                        seen_regs.set(rep);
                         regs.push(rep);
                         queue.push(rep);
                     }

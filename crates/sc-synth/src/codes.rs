@@ -430,6 +430,8 @@ pub const SYN1116: Code = Code::error("SYN1116");
 pub const SYN1117: Code = Code::error("SYN1117");
 /// The stage `lower` copied in one `hier.mode` and the check runs in the other.
 pub const SYN1118: Code = Code::error("SYN1118");
+/// The base simulation of the register correspondence failed to allocate its buffers.
+pub const SYN1119: Code = Code::error("SYN1119");
 /// Flops of the register correspondence whose asynchronous control reads their own output.
 pub const SYN1120: Code = Code::note("SYN1120");
 /// Register bits that share new clock gates by their enable.
@@ -1564,6 +1566,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1118,
         summary: "the copy that the stage `lower` made is not the one of hier.mode",
         explanation: "The stage `lower` records in the design what it copied: every instance into the top (`hier.mode = flat`) or every instance but those of the boundaries (`shared`). `synth.check` and the golden side of the stage `dce` make the same copy of the frozen Word IR from that record. Here the record names the other mode than `hier.mode` has now, so the two sides would not be the same circuit. The message names both. Set `hier.mode` as it was for the stage `lower`, or run the stage `lower` and the flow again. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1119,
+        summary: "the register correspondence simulation failed to allocate its buffers",
+        explanation: "The base simulation of the register correspondence (`BaseSim`) could not allocate the word or state buffers required to step a module on `sc-sim` (`TryReserveError`). The message names the module and the allocator refusal. The Bit IR is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1120,

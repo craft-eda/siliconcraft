@@ -537,20 +537,24 @@ pub(crate) fn analyse(
         for &r in &refuted {
             let lo = by_key.partition_point(|x| x.0 < cand.key[r]);
             let hi = by_key.partition_point(|x| x.0 <= cand.key[r]);
-            let base_buckets = sim_buckets.entry(lo).or_insert_with(|| {
+            if let std::collections::btree_map::Entry::Vacant(slot) = sim_buckets.entry(lo) {
                 let mut map: BTreeMap<Option<u64>, Vec<usize>> = BTreeMap::new();
                 for &(_, c) in &by_key[lo..hi] {
                     let c = c as usize;
-                    let k = reg_label(c).and_then(|name| {
-                        gold.base_sim_key(module_name, flat, name, cand.reference[c])
-                    });
+                    let k = match reg_label(c) {
+                        Some(name) => {
+                            gold.base_sim_key(module_name, flat, name, cand.reference[c])?
+                        }
+                        None => None,
+                    };
                     map.entry(k).or_default().push(c);
                 }
-                map
-            });
+                slot.insert(map);
+            }
+            let base_buckets = &sim_buckets[&lo];
             let buckets = class_ind.entry(lo).or_insert_with(|| {
                 let mut map: ClassBuckets = BTreeMap::new();
-                for (&bk, list) in &*base_buckets {
+                for (&bk, list) in base_buckets {
                     for &c in list {
                         map.entry((bk, ind_sig[c])).or_default().push(c);
                     }
@@ -560,36 +564,37 @@ pub(crate) fn analyse(
             let Some(my_name) = reg_label(r) else {
                 continue;
             };
-            let my_base = gold.base_sim_key(module_name, flat, my_name, cand.reference[r]);
-            let pick_from = |list: &[usize]| -> Option<usize> {
-                list.iter().copied().find(|&c| {
-                    c != r
+            let my_base = gold.base_sim_key(module_name, flat, my_name, cand.reference[r])?;
+            let pick_from = |list: &[usize]| -> Result<Option<usize>, Diagnostic> {
+                for &c in list {
+                    if c != r
                         && rel[c] == Rel::Keep
                         && !tried[r].contains(&(c as u32))
                         && (!refuted_mark[c] || c < r)
-                        && reg_label(c).is_some_and(|c_name| {
-                            !gold.eq_fails_sim(
-                                module_name,
-                                flat,
-                                my_name,
-                                c_name,
-                                cand.reference[r] ^ cand.reference[c],
-                            )
-                        })
-                })
-            };
-            let rep = buckets
-                .get(&(my_base, ind_sig[r]))
-                .and_then(|list| pick_from(list))
-                .or_else(|| {
-                    if my_base.is_some() {
-                        buckets
-                            .get(&(None, ind_sig[r]))
-                            .and_then(|list| pick_from(list))
-                    } else {
-                        None
+                        && let Some(c_name) = reg_label(c)
+                        && !gold.eq_fails_sim(
+                            module_name,
+                            flat,
+                            my_name,
+                            c_name,
+                            cand.reference[r] ^ cand.reference[c],
+                        )?
+                    {
+                        return Ok(Some(c));
                     }
-                });
+                }
+                Ok(None)
+            };
+            let mut rep = match buckets.get(&(my_base, ind_sig[r])) {
+                Some(list) => pick_from(list)?,
+                None => None,
+            };
+            if rep.is_none()
+                && my_base.is_some()
+                && let Some(list) = buckets.get(&(None, ind_sig[r]))
+            {
+                rep = pick_from(list)?;
+            }
             if let Some(m) = rep {
                 rel[r] = Rel::Eq {
                     rep: m as u32,
@@ -841,7 +846,7 @@ impl Scorr {
         "check",
         "sat",
     ])
-    .with_codes(&["SYN1101", "SYN1102", "SYN1103", "SYN1120"])
+    .with_codes(&["SYN1101", "SYN1102", "SYN1103", "SYN1119", "SYN1120"])
     .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
     .with_after(&["seq_constprop"])
     .with_gate("synth.scorr")

@@ -9,6 +9,7 @@
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SetReset};
 use sc_check::LocalIndex;
 use sc_core::sorted::SortedMap;
+use sc_logic::window::Marks;
 use sc_sat::{BatSolver, Lit as SLit, SatSolver, gates};
 
 /// A literal by local number: `node << 1 | complemented`.
@@ -278,44 +279,6 @@ impl Model {
     }
 }
 
-/// Reusable bitset over local node indices, cleared in `O(|touched|)` between cone walks.
-pub(super) struct Visited {
-    words: Vec<u64>,
-    touched: Vec<usize>,
-}
-
-impl Visited {
-    /// Allocates a bitset covering `0..nodes`.
-    pub(super) fn new(nodes: usize) -> Self {
-        Self {
-            words: vec![0u64; nodes.div_ceil(64)],
-            touched: Vec::new(),
-        }
-    }
-
-    /// Marks `k` visited, returning `false` if it was already marked since the last `clear`.
-    pub(super) fn insert(&mut self, k: usize) -> bool {
-        let w = k >> 6;
-        let bit = 1u64 << (k & 63);
-        let slot = &mut self.words[w];
-        if *slot & bit != 0 {
-            return false;
-        }
-        if *slot == 0 {
-            self.touched.push(w);
-        }
-        *slot |= bit;
-        true
-    }
-
-    /// Resets every touched word back to zero in `O(|touched|)`.
-    pub(super) fn clear(&mut self) {
-        for w in self.touched.drain(..) {
-            self.words[w] = 0;
-        }
-    }
-}
-
 /// Shared SAT encoder with constant/identity simplification and structural hashing of AND/XOR.
 pub(super) struct SatCkt {
     pub s: BatSolver,
@@ -436,7 +399,7 @@ impl SatCkt {
 pub(super) trait FrameEnc {
     fn model(&self) -> &Model;
     fn ckt(&mut self) -> &mut SatCkt;
-    fn seen_mut(&mut self) -> &mut Visited;
+    fn seen_mut(&mut self) -> &mut Marks;
     fn mapped(&self, k: u32) -> Option<SLit>;
     fn set_mapped(&mut self, k: u32, v: SLit);
     fn resolve_lit(&mut self, l: Ll) -> SLit;
@@ -445,13 +408,15 @@ pub(super) trait FrameEnc {
 
 /// Encodes the gate and async-item cones below `root` into `enc` in topological order.
 pub(super) fn encode_cone<E: FrameEnc>(enc: &mut E, root: Ll) {
-    enc.seen_mut().clear();
+    enc.seen_mut().next();
     let mut stack = vec![root.node()];
     let mut gates = Vec::new();
     while let Some(k) = stack.pop() {
-        if enc.mapped(k as u32).is_some() || !enc.seen_mut().insert(k) {
+        let k32 = u32::try_from(k).unwrap_or(u32::MAX);
+        if enc.mapped(k32).is_some() || enc.seen_mut().is_set(k32) {
             continue;
         }
+        enc.seen_mut().set(k32);
         let m = enc.model();
         if m.is_item(k) {
             gates.push(k);

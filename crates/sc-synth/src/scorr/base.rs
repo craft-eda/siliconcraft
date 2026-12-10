@@ -34,11 +34,13 @@ use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, NodeId};
 use sc_core::hier_name::{Form, HierPath};
 use sc_kernel::{Job, try_map, try_map_costed};
+use sc_logic::window::Marks;
 use sc_sat::{Budget, Lit as SLit, SatResult, SatSolver};
 
 use super::check::Placement;
 use super::induct::{Rel, roots_of, tasks};
-use super::model::{FrameEnc, Kind, Ll, Model, SatCkt, Visited, encode_next};
+use super::model::{FrameEnc, Kind, Ll, Model, SatCkt, encode_next};
+use crate::codes::SYN1119;
 
 /// The base of one module: the steps and the input nodes (local numbers) that are constants in
 /// the reset phase.
@@ -84,15 +86,17 @@ pub(super) type Verdicts = (Vec<u32>, Vec<u32>);
 
 /// The registers that a step of the next-state function of `r` reads, `r` included (the hold of
 /// the enable reads the register itself), reusing `seen` and `out`.
-pub(super) fn cone_regs_into(m: &Model, r: usize, seen: &mut Visited, out: &mut Vec<u32>) {
-    seen.clear();
+pub(super) fn cone_regs_into(m: &Model, r: usize, seen: &mut Marks, out: &mut Vec<u32>) {
+    seen.next();
     out.clear();
     out.push(u32::try_from(r).unwrap_or(u32::MAX));
     let mut stack: Vec<usize> = roots_of(m, r).collect();
     while let Some(k) = stack.pop() {
-        if !seen.insert(k) {
+        let k32 = u32::try_from(k).unwrap_or(u32::MAX);
+        if seen.is_set(k32) {
             continue;
         }
+        seen.set(k32);
         match m.kind[k] {
             Kind::And | Kind::Xor => {
                 let [a, b] = m.fan[k];
@@ -128,16 +132,45 @@ pub(super) struct BaseSim {
 impl BaseSim {
     /// Simulates `ctx.steps` from free start states (`Init::Free`) with `ctx.forced` held active,
     /// recording the next-state words of every register at step `N - 1`.
-    pub(super) fn compute(m: &Model, ctx: &BaseCtx, module_key: u32) -> Self {
+    pub(super) fn compute(
+        m: &Model,
+        ctx: &BaseCtx,
+        module_name: &str,
+        module_key: u32,
+    ) -> Result<Self, Diagnostic> {
+        Self::compute_words(m, ctx, module_name, module_key, BASE_SIM_WORDS)
+    }
+
+    fn compute_words(
+        m: &Model,
+        ctx: &BaseCtx,
+        module_name: &str,
+        module_key: u32,
+        words: usize,
+    ) -> Result<Self, Diagnostic> {
         let nr = m.regs.len();
         if ctx.steps == 0 || nr == 0 {
-            return Self {
+            return Ok(Self {
                 nr,
                 vals: Vec::new(),
-            };
+            });
+        }
+        let alloc_err = |e: std::collections::TryReserveError| {
+            Diagnostic::new(
+                SYN1119,
+                format!("base simulation of module {module_name} could not allocate: {e}"),
+            )
+        };
+        let mut vals: Vec<u64> = Vec::new();
+        match nr.checked_mul(words) {
+            Some(len) => {
+                vals.try_reserve_exact(len).map_err(alloc_err)?;
+                vals.resize(len, 0);
+            }
+            None => vals.try_reserve_exact(usize::MAX).map_err(alloc_err)?,
         }
         let seq = super::sim::seq_of(m, &ctx.forced, true);
-        let seeds: Vec<u64> = (0..BASE_SIM_WORDS)
+        let seeds: Vec<u64> = (0..words)
             .map(|w| {
                 sc_sim::mix(
                     BASE_SIM_SEED ^ sc_sim::mix(u64::from(module_key) + 1) ^ sc_sim::mix(w as u64),
@@ -154,25 +187,22 @@ impl BaseSim {
             steps,
             sample_from: steps - 1,
         };
-        let mut vals = vec![0u64; nr * BASE_SIM_WORDS];
-        let res = sc_sim::run(&seq, &stim, sched, BASE_SIM_WORDS, BASE_SIM_WORDS, |t| {
+        sc_sim::run(&seq, &stim, sched, words, words, |t| {
             let sc_sim::Tick::Step { values, .. } = t else {
                 return sc_sim::Flow::Go;
             };
             for (r, reg) in seq.regs().iter().enumerate() {
                 let row = values.row(reg.next);
                 let flip = if reg.inv { !0 } else { 0 };
-                let dst = &mut vals[r * BASE_SIM_WORDS..(r + 1) * BASE_SIM_WORDS];
+                let dst = &mut vals[r * words..(r + 1) * words];
                 for (d, &s) in dst.iter_mut().zip(row) {
                     *d = s ^ flip;
                 }
             }
             sc_sim::Flow::Stop
-        });
-        if let Err(e) = res {
-            panic!("base simulation: {e}");
-        }
-        Self { nr, vals }
+        })
+        .map_err(alloc_err)?;
+        Ok(Self { nr, vals })
     }
 
     fn row(&self, r: usize) -> &[u64] {
@@ -223,7 +253,7 @@ struct Unroll<'a> {
     vals: Vec<HashMap<u32, SLit>>,
     /// The literal of each needed register at each step.
     regs: Vec<HashMap<u32, SLit>>,
-    seen: Visited,
+    seen: Marks,
 }
 
 impl<'a> Unroll<'a> {
@@ -235,7 +265,7 @@ impl<'a> Unroll<'a> {
             forced: ctx.forced.iter().copied().collect(),
             vals: vec![HashMap::new(); frames],
             regs: vec![HashMap::new(); frames],
-            seen: Visited::new(m.kind.len()),
+            seen: Marks::new(),
         }
     }
 
@@ -300,7 +330,7 @@ impl FrameEnc for UnrollFrame<'_, '_> {
         &mut self.unroll.ckt
     }
 
-    fn seen_mut(&mut self) -> &mut Visited {
+    fn seen_mut(&mut self) -> &mut Marks {
         &mut self.unroll.seen
     }
 
@@ -343,7 +373,7 @@ fn run_task(
     need[n].sort_unstable();
     need[n].dedup();
     let mut cones: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut seen_regs = Visited::new(m.kind.len());
+    let mut seen_regs = Marks::new();
     let mut reg_buf = Vec::new();
     for t in (1..=n).rev() {
         let mut prev: Vec<u32> = Vec::new();
@@ -512,16 +542,21 @@ pub(crate) enum Status {
 struct ModBase {
     model: Option<Model>,
     ctx: BaseCtx,
-    sim: std::sync::OnceLock<BaseSim>,
+    sim: std::sync::OnceLock<Result<BaseSim, Diagnostic>>,
 }
 
 impl ModBase {
-    fn sim(&self, module_key: u32) -> Option<&BaseSim> {
-        let model = self.model.as_ref()?;
-        Some(
-            self.sim
-                .get_or_init(|| BaseSim::compute(model, &self.ctx, module_key)),
-        )
+    fn sim(&self, module_name: &str, module_key: u32) -> Result<Option<&BaseSim>, Diagnostic> {
+        let Some(model) = self.model.as_ref() else {
+            return Ok(None);
+        };
+        let res = self
+            .sim
+            .get_or_init(|| BaseSim::compute(model, &self.ctx, module_name, module_key));
+        match res {
+            Ok(sim) => Ok(Some(sim)),
+            Err(diag) => Err(diag.clone()),
+        }
     }
 }
 
@@ -673,27 +708,45 @@ impl GoldBase {
 
     /// Simulation hash key of `reg` at step `N` (from its first occurrence), or `None` when
     /// `steps == 0` or the register does not resolve.
+    ///
+    /// # Errors
+    /// [`SYN1119`](crate::codes::SYN1119) if initializing `BaseSim` runs out of memory.
     pub(crate) fn base_sim_key(
         &self,
         module: &str,
         flat_row: bool,
         reg: &str,
         flip: bool,
-    ) -> Option<u64> {
+    ) -> Result<Option<u64>, Diagnostic> {
         if self.inputs.reset_steps == 0 {
-            return None;
+            return Ok(None);
         }
-        let ts = self.targets(module, flat_row, reg, "").ok()?;
-        let &(gm, node, _) = ts.first()?;
-        let mb = self.per.get(&gm.raw())?;
-        let model = mb.model.as_ref()?;
-        let r = model.reg_index(node)?;
-        let sim = mb.sim(gm.raw())?;
-        sim.key(r as usize, flip)
+        let Ok(ts) = self.targets(module, flat_row, reg, "") else {
+            return Ok(None);
+        };
+        let Some(&(gm, node, _)) = ts.first() else {
+            return Ok(None);
+        };
+        let Some(mb) = self.per.get(&gm.raw()) else {
+            return Ok(None);
+        };
+        let Some(model) = mb.model.as_ref() else {
+            return Ok(None);
+        };
+        let Some(r) = model.reg_index(node) else {
+            return Ok(None);
+        };
+        let Some(sim) = mb.sim(self.ir.module_name(gm), gm.raw())? else {
+            return Ok(None);
+        };
+        Ok(sim.key(r as usize, flip))
     }
 
     /// Whether `reg == rep ^ inv` is already refuted by the free-start base simulation in some
     /// occurrence on the golden side.
+    ///
+    /// # Errors
+    /// [`SYN1119`](crate::codes::SYN1119) if initializing `BaseSim` runs out of memory.
     pub(crate) fn eq_fails_sim(
         &self,
         module: &str,
@@ -701,12 +754,12 @@ impl GoldBase {
         reg: &str,
         rep: &str,
         inv: bool,
-    ) -> bool {
+    ) -> Result<bool, Diagnostic> {
         if self.inputs.reset_steps == 0 {
-            return true;
+            return Ok(true);
         }
         let Ok(ts) = self.targets(module, flat_row, reg, rep) else {
-            return false;
+            return Ok(false);
         };
         for (gm, node, repn) in ts {
             let Some(rep_node) = repn else {
@@ -722,13 +775,13 @@ impl GoldBase {
                 continue;
             };
             if mb
-                .sim(gm.raw())
+                .sim(self.ir.module_name(gm), gm.raw())?
                 .is_some_and(|sim| sim.fails(r as usize, Rel::Eq { rep: q, inv }))
             {
-                return true;
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 
     /// The flat names that the register `reg` of module `module` has on the golden side, one
@@ -962,9 +1015,11 @@ impl GoldBase {
                 }
                 let frozen = vec![false; rel.len()];
                 let any_active = rel.iter().any(|x| *x != Rel::Keep);
-                let sim = (mb.ctx.steps > 0 && any_active)
-                    .then(|| mb.sim(m))
-                    .flatten();
+                let sim = if mb.ctx.steps > 0 && any_active {
+                    mb.sim(self.ir.module_name(BModuleId::new(m)), m)?
+                } else {
+                    None
+                };
                 let child = job.child(None);
                 let (failed, undecided) =
                     failing_with(model, &rel, &frozen, &mb.ctx, sim, budget, &child)?;
@@ -1060,7 +1115,7 @@ mod tests {
             Rel::Eq { rep: 1, inv: false },
         ];
         let frozen = vec![false; 3];
-        let sim = BaseSim::compute(&model, &ctx1, 0);
+        let sim = BaseSim::compute(&model, &ctx1, "top", 0).unwrap();
         // Free-start simulation refutes r1=0 and r2==r1 while r0=0 passes.
         assert!(!sim.fails(0, rel[0]));
         assert!(sim.fails(1, rel[1]));
@@ -1104,5 +1159,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(zero, (vec![0, 1, 2], Vec::new()));
+
+        // Oversized simulation buffer allocation returns SYN1119 instead of panicking.
+        let Err(err) = BaseSim::compute_words(&model, &ctx1, "top", 0, usize::MAX) else {
+            panic!("expected allocation refusal for usize::MAX words");
+        };
+        assert_eq!(err.code(), crate::codes::SYN1119);
+        assert_eq!(err.severity(), sc_api::diag::Severity::Error);
+        assert!(err.message.contains("top"), "{}", err.message);
     }
 }
