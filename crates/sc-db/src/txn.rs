@@ -4605,7 +4605,7 @@ mod tests {
             ) -> (Option<std::sync::Arc<dyn crate::Extension>>, Vec<bool>) {
                 let lookup = crate::DpRegionLookup::new(regions);
                 let mut hits = vec![false; regions.len()];
-                let edits = lookup.scan_column(&self.0.tags, &mut hits);
+                let edits = lookup.scan_column(&self.0.tags, None, &mut hits);
                 if edits.is_empty() {
                     return (None, hits);
                 }

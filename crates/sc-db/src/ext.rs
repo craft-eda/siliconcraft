@@ -54,13 +54,14 @@ impl<'a> DpRegionLookup<'a> {
     }
 
     /// Scans `col` in ascending row order, marking matching entries in `hits` and returning
-    /// sorted `(row, None)` edits ready for [`Column::set_sorted`].
+    /// sorted `(row, to)` edits ready for [`Column::set_sorted`].
     ///
     /// # Panics
     /// Debug-asserts and panics if `hits.len() < regions.len()`.
     pub fn scan_column(
         &self,
         col: &Column<Option<DpRegionId>>,
+        to: Option<DpRegionId>,
         hits: &mut [bool],
     ) -> Vec<(u32, Option<DpRegionId>)> {
         debug_assert!(hits.len() >= self.regions.len());
@@ -70,7 +71,7 @@ impl<'a> DpRegionLookup<'a> {
                 && let Some(idx) = self.find(r.raw())
             {
                 hits[idx] = true;
-                edits.push((u32::try_from(i).unwrap_or(u32::MAX), None));
+                edits.push((u32::try_from(i).unwrap_or(u32::MAX), to));
             }
         }
         edits

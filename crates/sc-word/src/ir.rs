@@ -2149,16 +2149,25 @@ impl WordIr {
         self.retag_ops(from, Some(into))
     }
 
-    fn retag_ops(&mut self, from: DpRegionId, to: Option<DpRegionId>) -> u32 {
-        if self.role == Role::Golden {
-            return 0;
+    fn scan_retag_ops(
+        &self,
+        regions: &[DpRegionId],
+        to: Option<DpRegionId>,
+    ) -> (Vec<bool>, Vec<(u32, Option<DpRegionId>)>) {
+        if self.role == Role::Golden || regions.is_empty() {
+            return (vec![false; regions.len()], Vec::new());
         }
-        let mut n = 0;
-        for i in 0..self.ops_dp_region.len() {
-            if *self.ops_dp_region.get(i) == Some(from) {
-                self.ops_dp_region.set(i, to);
-                n += 1;
-            }
+        let lookup = sc_db::DpRegionLookup::new(regions);
+        let mut hits = vec![false; regions.len()];
+        let edits = lookup.scan_column(&self.ops_dp_region, to, &mut hits);
+        (hits, edits)
+    }
+
+    fn retag_ops(&mut self, from: DpRegionId, to: Option<DpRegionId>) -> u32 {
+        let (_, edits) = self.scan_retag_ops(&[from], to);
+        let n = u32::try_from(edits.len()).unwrap_or(u32::MAX);
+        if !edits.is_empty() {
+            self.ops_dp_region.set_sorted(&edits);
         }
         n
     }
@@ -2169,12 +2178,7 @@ impl WordIr {
         &self,
         regions: &[DpRegionId],
     ) -> (Option<WordIr>, Vec<bool>) {
-        if self.role == Role::Golden || regions.is_empty() {
-            return (None, vec![false; regions.len()]);
-        }
-        let lookup = sc_db::DpRegionLookup::new(regions);
-        let mut hits = vec![false; regions.len()];
-        let edits = lookup.scan_column(&self.ops_dp_region, &mut hits);
+        let (hits, edits) = self.scan_retag_ops(regions, None);
         if edits.is_empty() {
             return (None, hits);
         }

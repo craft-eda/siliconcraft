@@ -2968,27 +2968,59 @@ impl BitIr {
         }
     }
 
-    fn retag_rows(&mut self, from: DpRegionId, to: Option<DpRegionId>) -> u32 {
-        let mut n = 0;
+    fn plan_retag<'a>(
+        &self,
+        regions: &'a [DpRegionId],
+        to: Option<DpRegionId>,
+    ) -> BitRetagPlan<'a> {
+        let lookup = sc_db::DpRegionLookup::new(regions);
+        let mut hits = vec![false; regions.len()];
+        if regions.is_empty() {
+            return BitRetagPlan {
+                lookup,
+                hits,
+                arith_removed: 0,
+                node_edits: Vec::new(),
+                cell_edits: Vec::new(),
+            };
+        }
+        let mut arith_removed = 0u32;
+        for &(_, r) in self.arith.keys() {
+            if let Some(idx) = lookup.find(r) {
+                hits[idx] = true;
+                arith_removed = arith_removed.saturating_add(1);
+            }
+        }
+        let node_edits = lookup.scan_column(&self.nodes.dp_region, to, &mut hits);
+        let cell_edits = lookup.scan_column(&self.cells.dp_region, to, &mut hits);
+        BitRetagPlan {
+            lookup,
+            hits,
+            arith_removed,
+            node_edits,
+            cell_edits,
+        }
+    }
+
+    fn apply_retag(&mut self, plan: &BitRetagPlan<'_>) -> u32 {
         // The roles of a dissolved or merged region go with it: the region it was is gone.
-        if self.arith.keys().any(|(_, r)| *r == from.raw()) {
-            let had = self.arith.len();
-            Arc::make_mut(&mut self.arith).retain(|(_, r), _| *r != from.raw());
-            n += u32::try_from(had - self.arith.len()).unwrap_or(u32::MAX);
+        if plan.arith_removed > 0 {
+            Arc::make_mut(&mut self.arith).retain(|(_, r), _| plan.lookup.find(*r).is_none());
         }
-        for i in 0..self.nodes.dp_region.len() {
-            if *self.nodes.dp_region.get(i) == Some(from) {
-                self.nodes.dp_region.set(i, to);
-                n += 1;
-            }
+        if !plan.node_edits.is_empty() {
+            self.nodes.dp_region.set_sorted(&plan.node_edits);
         }
-        for i in 0..self.cells.dp_region.len() {
-            if *self.cells.dp_region.get(i) == Some(from) {
-                self.cells.dp_region.set(i, to);
-                n += 1;
-            }
+        if !plan.cell_edits.is_empty() {
+            self.cells.dp_region.set_sorted(&plan.cell_edits);
         }
-        n
+        let rows = u32::try_from(plan.node_edits.len() + plan.cell_edits.len()).unwrap_or(u32::MAX);
+        plan.arith_removed.saturating_add(rows)
+    }
+
+    fn retag_rows(&mut self, from: DpRegionId, to: Option<DpRegionId>) -> u32 {
+        let regions = [from];
+        let plan = self.plan_retag(&regions, to);
+        self.apply_retag(&plan)
     }
 
     /// Clears every datapath region tag in `regions` in one pass over the IR, returning the
@@ -2997,34 +3029,13 @@ impl BitIr {
         &self,
         regions: &[DpRegionId],
     ) -> (Option<BitIr>, Vec<bool>) {
-        if regions.is_empty() {
-            return (None, Vec::new());
-        }
-        let lookup = sc_db::DpRegionLookup::new(regions);
-        let mut hits = vec![false; regions.len()];
-        let mut arith_hit = false;
-        for &(_, r) in self.arith.keys() {
-            if let Some(idx) = lookup.find(r) {
-                hits[idx] = true;
-                arith_hit = true;
-            }
-        }
-        let node_edits = lookup.scan_column(&self.nodes.dp_region, &mut hits);
-        let cell_edits = lookup.scan_column(&self.cells.dp_region, &mut hits);
-        if !arith_hit && node_edits.is_empty() && cell_edits.is_empty() {
-            return (None, hits);
+        let plan = self.plan_retag(regions, None);
+        if !plan.changed() {
+            return (None, plan.hits);
         }
         let mut out = self.clone();
-        if arith_hit {
-            Arc::make_mut(&mut out.arith).retain(|(_, r), _| lookup.find(*r).is_none());
-        }
-        if !node_edits.is_empty() {
-            out.nodes.dp_region.set_sorted(&node_edits);
-        }
-        if !cell_edits.is_empty() {
-            out.cells.dp_region.set_sorted(&cell_edits);
-        }
-        (Some(out), hits)
+        out.apply_retag(&plan);
+        (Some(out), plan.hits)
     }
 
     /// Whether a node or cell carries the tag `r`.
@@ -3622,5 +3633,20 @@ impl BitIr {
         self.probes.rows.add(1);
         let w = self.rows.get(module as usize)?.wire_owners.get(&key)?;
         Some(self.str(BStrId::new(*self.wires.name.get(*w))).to_owned())
+    }
+}
+
+/// Pre-scanned edits for clearing or retagging a slice of datapath regions in one pass.
+struct BitRetagPlan<'a> {
+    lookup: sc_db::DpRegionLookup<'a>,
+    hits: Vec<bool>,
+    arith_removed: u32,
+    node_edits: Vec<(u32, Option<DpRegionId>)>,
+    cell_edits: Vec<(u32, Option<DpRegionId>)>,
+}
+
+impl BitRetagPlan<'_> {
+    fn changed(&self) -> bool {
+        self.arith_removed > 0 || !self.node_edits.is_empty() || !self.cell_edits.is_empty()
     }
 }
