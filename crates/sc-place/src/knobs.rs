@@ -97,6 +97,10 @@ pub struct GlobalKnobs {
     /// The units per cell that `work_budget` was made from; 0 when it was not. Only the message
     /// of `PLC0408` reads it.
     pub work_per_cell: u64,
+    /// Whether mixed-size global placement runs a constructive macro legaliser when simulated
+    /// annealing ends with remaining macro overlap (`O_m > 0`). Default false (`place.global`
+    /// keeps `PLC0502`); set by the trial placement so buffering receives legal macro locations.
+    pub macro_legalize_fallback: bool,
     /// The knobs of routability-driven placement (namespace `place.routability`).
     pub routability: RoutabilityKnobs,
     /// The knobs of macro legalisation (namespace `place.mlg`).
@@ -140,6 +144,7 @@ impl Default for GlobalKnobs {
             filler_iters: 20,
             work_budget: 0,
             work_per_cell: 0,
+            macro_legalize_fallback: false,
             routability: RoutabilityKnobs::default(),
             mlg: MlgKnobs::default(),
         }
@@ -383,6 +388,7 @@ impl PlaceGlobalKnobs {
             filler_iters: count(self.filler_iters),
             work_budget: 0,
             work_per_cell: 0,
+            macro_legalize_fallback: false,
             routability: RoutabilityKnobs::default(),
             mlg: MlgKnobs::default(),
         }

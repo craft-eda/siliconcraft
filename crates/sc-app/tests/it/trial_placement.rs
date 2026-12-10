@@ -684,3 +684,131 @@ fn a_list_of_two_tap_cells_is_syn0709() {
         "parameter synth.wire.tap_master is a list of 2 names; it must be at most one"
     );
 }
+
+#[test]
+fn pad_limited_design_with_many_ports_runs_trial_without_pin0004() {
+    use std::fmt::Write as _;
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = new_ctx();
+    for d in WireTrialKnobs::defs() {
+        ctx.env.knobs.insert(d.name, d.default);
+    }
+    set(
+        &mut ctx,
+        "synth.wire.site",
+        KnobValue::List(vec!["unithd".into()]),
+    );
+    set(
+        &mut ctx,
+        "synth.wire.io_layers_horizontal",
+        KnobValue::List(vec!["met3".into()]),
+    );
+    set(
+        &mut ctx,
+        "synth.wire.io_layers_vertical",
+        KnobValue::List(vec!["met2".into(), "met4".into()]),
+    );
+    run(
+        &reg,
+        "lib.load",
+        &mut ctx,
+        json!({"corner": "tt", "sclib": [sclib(&reg)]}),
+    )
+    .unwrap();
+    let mut ports = String::from("clk");
+    let mut decls = String::from("  input clk;\n");
+    let mut assigns = String::new();
+    for k in 0..199 {
+        let _ = write!(ports, ", o{k}");
+        let _ = writeln!(decls, "  output o{k};");
+        let _ = writeln!(assigns, "  assign o{k} = q;");
+    }
+    let v = dir.path().join("padlim.v");
+    std::fs::write(
+        &v,
+        format!(
+            "module top ({ports});\n{decls}  wire q;\n  sky130_fd_sc_hd__dfxtp_1 ff (.CLK(clk), .D(q), .Q(q));\n{assigns}endmodule\n"
+        ),
+    )
+    .unwrap();
+    run(
+        &reg,
+        "io.read_verilog",
+        &mut ctx,
+        json!({"files": [v], "top": "top"}),
+    )
+    .unwrap();
+    let _ = ctx.env.events.take_sorted();
+    let k = WireTrialKnobs::from_values(&ctx.env.knobs).unwrap();
+    let snap = ctx.db.snapshot();
+    let t1 = run_at(1, || trial_placement(&snap, &k, &mut ctx.env).unwrap()).unwrap();
+    let t8 = run_at(8, || trial_placement(&snap, &k, &mut ctx.env).unwrap()).unwrap();
+    assert_eq!(t1.overlay.io().len(), 200);
+    assert_eq!(t1.overlay.die(), t8.overlay.die());
+    assert_eq!(t1.overlay.inst_places(), t8.overlay.inst_places());
+}
+
+#[test]
+fn many_macros_legalise_in_trial_even_when_sa_alone_would_leave_overlap() {
+    use std::fmt::Write as _;
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let lib = sclib_with_block(&reg, dir.path());
+    let mut insts = String::new();
+    for k in 0..16 {
+        let _ = writeln!(insts, "  tblock m{k} (.A(in{}));", k % 4);
+    }
+    let mut ctx = session_in(&reg, dir.path(), 1200, &lib, &insts);
+    set(
+        &mut ctx,
+        "synth.wire.tap_master",
+        KnobValue::List(vec!["sky130_fd_sc_hd__tapvpwrvgnd_1".into()]),
+    );
+    set(
+        &mut ctx,
+        "synth.wire.tap_distance_um",
+        KnobValue::Float(14.0),
+    );
+    set(&mut ctx, "place.mlg.outer_iters", KnobValue::Int(1));
+    set(&mut ctx, "place.mlg.sa_iters", KnobValue::Int(5));
+    let snap = ctx.db.snapshot();
+    let k = WireTrialKnobs::from_values(&ctx.env.knobs).unwrap();
+    let t1 = run_at(1, || trial_placement(&snap, &k, &mut ctx.env).unwrap()).unwrap();
+    let t8 = run_at(8, || trial_placement(&snap, &k, &mut ctx.env).unwrap()).unwrap();
+    assert_eq!(t1.overlay.inst_places(), t8.overlay.inst_places());
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    let core = t1.overlay.core();
+    let mut boxes = Vec::new();
+    for i in 0..d.insts.len() {
+        if *d.insts.alive.get(i)
+            && matches!(*d.insts.master.get(i), MasterRef::LibCell(c) if libs.master(c).name == "tblock")
+        {
+            let pl = t1.overlay.inst_place(InstId::new(i)).unwrap();
+            let b = sc_core::geom::Rect {
+                lo: pl.at,
+                hi: sc_core::geom::Point {
+                    x: pl.at.x + 40_000,
+                    y: pl.at.y + 54_400,
+                },
+            };
+            assert!(
+                b.lo.x >= core.lo.x
+                    && b.lo.y >= core.lo.y
+                    && b.hi.x <= core.hi.x
+                    && b.hi.y <= core.hi.y,
+                "macro out of core: {b:?}"
+            );
+            boxes.push(b);
+        }
+    }
+    assert_eq!(boxes.len(), 16);
+    for (i, a) in boxes.iter().enumerate() {
+        for b in &boxes[i + 1..] {
+            let apart =
+                a.hi.x <= b.lo.x || b.hi.x <= a.lo.x || a.hi.y <= b.lo.y || b.hi.y <= a.lo.y;
+            assert!(apart, "macros overlap: {a:?} and {b:?}");
+        }
+    }
+}

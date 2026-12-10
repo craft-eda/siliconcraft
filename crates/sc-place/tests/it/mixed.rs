@@ -998,3 +998,268 @@ fn a_budget_that_ends_the_prototype_is_plc0408() {
         notes[0].message
     );
 }
+
+#[test]
+fn mlg_constructive_fallback_resolves_heavy_overlap_deterministically() {
+    // 25 macros of varied sizes all starting stacked near the center of a 120 by 120 core, with
+    // stdcells on a shared high-fanout net. With only 1 outer iteration and 5 SA moves per macro,
+    // SA alone leaves overlap (`PLC0502`); enabling `macro_legalize_fallback` legalises every
+    // macro deterministically across thread counts.
+    let mut spec: Vec<(String, i32, i32, bool)> =
+        (0..100).map(|i| (format!("c{i}"), 2, 4, false)).collect();
+    let mut locs: Vec<(String, i32, i32, bool)> = (0..100)
+        .map(|i| (format!("c{i}"), (i % 10) * 10, (i / 10) * 8, false))
+        .collect();
+    for k in 0..25 {
+        let (w, h) = match k % 3 {
+            0 => (24, 16),
+            1 => (16, 12),
+            _ => (12, 8),
+        };
+        spec.push((format!("m{k}"), w, h, false));
+        locs.push((format!("m{k}"), 48, 48, false));
+    }
+    let spec_refs: Vec<(&str, i32, i32, bool)> = spec
+        .iter()
+        .map(|(n, w, h, f)| (n.as_str(), *w, *h, *f))
+        .collect();
+    let loc_refs: Vec<(&str, i32, i32, bool)> = locs
+        .iter()
+        .map(|(n, x, y, f)| (n.as_str(), *x, *y, *f))
+        .collect();
+    let mut high_fanout: Vec<(&str, f64, f64)> =
+        (0..100).map(|i| (spec[i].0.as_str(), 0.0, 0.0)).collect();
+    for k in 0..25 {
+        high_fanout.push((spec[100 + k].0.as_str(), 0.0, 0.0));
+    }
+    let parts = Parts {
+        nodes: nodes(&spec_refs),
+        nets: nets(&[&high_fanout]),
+        pl: pl(&loc_refs),
+        scl: rows(30, 120),
+    };
+    let m = model(&design(&parts)).0;
+    let strict = GlobalKnobs {
+        mlg: MlgKnobs {
+            outer_iters: 1,
+            sa_iters: 5,
+            ..MlgKnobs::default()
+        },
+        ..GlobalKnobs::default()
+    };
+    let (r_strict, _, _) = run(&m, &strict);
+    assert_eq!(r_strict.unwrap_err().code(), MACROS_OVERLAP);
+
+    let fallback = GlobalKnobs {
+        macro_legalize_fallback: true,
+        ..strict
+    };
+    let run_threads = |threads: usize| {
+        run_at(threads, || {
+            let (r, _, met) = run(&m, &fallback);
+            let r = r.unwrap();
+            assert_macros_legal(&m, &r.x, &r.y, 120.0, 120.0);
+            assert_eq!(*series(&met, "place.mlg.overlap").last().unwrap(), 0.0);
+            let pos: Vec<Point> =
+                r.x.iter()
+                    .zip(&r.y)
+                    .map(|(&x, &y)| Point {
+                        x: x.round() as i32,
+                        y: y.round() as i32,
+                    })
+                    .collect();
+            let (lg, orient, _) = legalize(&m, &pos, Scope::All, &Job::new(None)).unwrap();
+            assert!(check(&m, &lg, &orient).is_legal());
+            r.x.iter()
+                .chain(&r.y)
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
+    let one = run_threads(1);
+    assert_eq!(one, run_threads(8));
+}
+
+#[test]
+fn mlg_constructive_fallback_still_refuses_impossible_core_with_plc0502() {
+    // Two 6 by 8 macros (area 96 <= 112 free row area) in a 16 by 8 core with a fixed 4 by 4
+    // blockage at (5, 0): the left gap [0, 5) is narrower than 6 and the right gap [9, 16) fits
+    // only one macro, so even with constructive fallback enabled mLG must fail with PLC0502.
+    let parts = Parts {
+        nodes: nodes(&[
+            ("m0", 6, 8, false),
+            ("m1", 6, 8, false),
+            ("blk", 4, 4, true),
+        ]),
+        nets: nets(&[&[("m0", 0.0, 0.0), ("m1", 0.0, 0.0)]]),
+        pl: pl(&[
+            ("m0", 0, 0, false),
+            ("m1", 2, 0, false),
+            ("blk", 5, 0, true),
+        ]),
+        scl: rows(2, 16),
+    };
+    let m = model(&design(&parts)).0;
+    let k = GlobalKnobs {
+        macro_legalize_fallback: true,
+        mlg: MlgKnobs {
+            outer_iters: 2,
+            sa_iters: 10,
+            ..MlgKnobs::default()
+        },
+        ..GlobalKnobs::default()
+    };
+    let err = run(&m, &k).0.unwrap_err();
+    assert_eq!(err.code(), MACROS_OVERLAP);
+}
+
+#[test]
+fn mlg_fast_net_len_matches_bits_on_high_fanout_net() {
+    let mut spec: Vec<(String, i32, i32, bool)> =
+        (0..200).map(|i| (format!("c{i}"), 2, 4, false)).collect();
+    let mut locs: Vec<(String, i32, i32, bool)> = (0..200)
+        .map(|i| (format!("c{i}"), (i % 20) * 5, (i / 20) * 4, false))
+        .collect();
+    for k in 0..4 {
+        spec.push((format!("m{k}"), 12, 8, false));
+        locs.push((format!("m{k}"), 20 + k * 2, 8, false));
+    }
+    let spec_refs: Vec<(&str, i32, i32, bool)> = spec
+        .iter()
+        .map(|(n, w, h, f)| (n.as_str(), *w, *h, *f))
+        .collect();
+    let loc_refs: Vec<(&str, i32, i32, bool)> = locs
+        .iter()
+        .map(|(n, x, y, f)| (n.as_str(), *x, *y, *f))
+        .collect();
+    let mut net_all: Vec<(&str, f64, f64)> =
+        (0..204).map(|i| (spec[i].0.as_str(), 0.0, 0.0)).collect();
+    // Mix pin offsets across macro pins too.
+    net_all[200] = ("m0", 12.0, 8.0);
+    let parts = Parts {
+        nodes: nodes(&spec_refs),
+        nets: nets(&[&net_all]),
+        pl: pl(&loc_refs),
+        scl: rows(20, 120),
+    };
+    let m = model(&design(&parts)).0;
+    let x: Vec<f64> = m.objs.at.iter().map(|p| f64::from(p.x)).collect();
+    let y: Vec<f64> = m.objs.at.iter().map(|p| f64::from(p.y)).collect();
+    let mut e1 = env();
+    let r1 = legalize_macros(&m, &x, &y, 32, &MlgKnobs::default(), &mut e1).unwrap();
+    let mut e2 = env();
+    let r2 = legalize_macros(&m, &x, &y, 32, &MlgKnobs::default(), &mut e2).unwrap();
+    assert_eq!(r1.stats, r2.stats);
+    let bits = |r: &sc_place::mixed::mlg::MlgResult| -> Vec<u64> {
+        r.x.iter().chain(&r.y).map(|v| v.to_bits()).collect()
+    };
+    assert_eq!(bits(&r1), bits(&r2));
+    assert_macros_legal(&m, &r1.x, &r1.y, 120.0, 80.0);
+}
+
+#[test]
+fn mlg_constructive_fallback_exercises_pass_a_pass_b_and_pass_c() {
+    let tiny_sa = GlobalKnobs {
+        max_iters: 0,
+        filler_iters: 0,
+        macro_legalize_fallback: true,
+        mlg: MlgKnobs {
+            outer_iters: 1,
+            sa_iters: 1,
+            radius: 1e-6,
+            ..MlgKnobs::default()
+        },
+        ..GlobalKnobs::default()
+    };
+    let run_current = |m: &PlaceModel| {
+        let mut e = env();
+        let r = global(m, Init::Current, &tiny_sa, None, &mut e).unwrap();
+        let (_, met) = e.events.take_sorted();
+        (r, met)
+    };
+
+    // Pass A: keep currently legal macro (`m0` at (0, 0), `own == 0`) fixed, place overlapping
+    // `m1` (which overlaps fixed `blk` at (12, 0)) into [4, 12) or [16, 24).
+    let pa = Parts {
+        nodes: nodes(&[
+            ("m0", 4, 8, false),
+            ("m1", 4, 8, false),
+            ("blk", 4, 8, true),
+        ]),
+        nets: nets(&[&[("m0", 0.0, 0.0), ("m1", 0.0, 0.0)]]),
+        pl: pl(&[
+            ("m0", 0, 0, false),
+            ("m1", 12, 0, false),
+            ("blk", 12, 0, true),
+        ]),
+        scl: rows(2, 24),
+    };
+    let ma = model(&design(&pa)).0;
+    let (ra, met_a) = run_current(&ma);
+    let mix_a = ra.mixed.unwrap();
+    assert_eq!(mix_a.mlg.iters, 2);
+    assert_eq!(ra.x[0], 0.0, "Pass A keeps non-overlapping m0 fixed");
+    assert_eq!(ra.y[0], 0.0);
+    assert_macros_legal(&ma, &ra.x, &ra.y, 24.0, 8.0);
+    assert_eq!(*series(&met_a, "place.mlg.overlap").last().unwrap(), 0.0);
+    assert!(mix_a.mlg.hpwl_end.is_finite());
+
+    // Pass B: `m_small` (2x8) is already legal at (3, 0), stranding [0, 3) and [5, 8); `m_big`
+    // (6x8) overlaps `blk` at [8, 12). Pass A cannot keep `m_small` at (3, 0); Pass B re-places
+    // area-descending (`m_big` to [2, 8), `m_small` to [0, 2)).
+    let pb = Parts {
+        nodes: nodes(&[
+            ("m_small", 2, 8, false),
+            ("m_big", 6, 8, false),
+            ("blk", 4, 8, true),
+        ]),
+        nets: nets(&[&[("m_small", 0.0, 0.0), ("m_big", 0.0, 0.0)]]),
+        pl: pl(&[
+            ("m_small", 3, 0, false),
+            ("m_big", 8, 0, false),
+            ("blk", 8, 0, true),
+        ]),
+        scl: rows(2, 16),
+    };
+    let mb = model(&design(&pb)).0;
+    let (rb, met_b) = run_current(&mb);
+    assert_eq!(rb.mixed.unwrap().mlg.iters, 2);
+    assert_macros_legal(&mb, &rb.x, &rb.y, 16.0, 8.0);
+    assert_eq!(*series(&met_b, "place.mlg.overlap").last().unwrap(), 0.0);
+
+    // Pass C: `m0` (6x6, non-row-multiple height on row_h=4) starts at (5, 0) (`[5, 11)` legal),
+    // leaving [0, 5) and [11, 16) both narrower than `m1` (6x8) and `m2` (4x8) combined on one
+    // side! Pass A fails (`[5, 11)` blocks 6+4), Pass B fails (places `m1` or `m0` cleanly leaving
+    // two width-5 pockets), and Pass C packs [0, 6), [6, 12), [12, 16).
+    let pc = Parts {
+        nodes: nodes(&[
+            ("m0", 6, 6, false),
+            ("m1", 6, 8, false),
+            ("m2", 4, 8, false),
+        ]),
+        nets: nets(&[&[("m0", 0.0, 0.0), ("m1", 0.0, 0.0), ("m2", 0.0, 0.0)]]),
+        pl: pl(&[
+            ("m0", 5, 0, false),
+            ("m1", 5, 0, false),
+            ("m2", 12, 0, false),
+        ]),
+        scl: rows(2, 16),
+    };
+    let mc = model(&design(&pc)).0;
+    let (rc, met_c) = run_current(&mc);
+    let mix_c = rc.mixed.unwrap();
+    assert_eq!(mix_c.mlg.iters, 2);
+    assert_macros_legal(&mc, &rc.x, &rc.y, 16.0, 8.0);
+    assert_eq!(*series(&met_c, "place.mlg.overlap").last().unwrap(), 0.0);
+    let pos: Vec<Point> =
+        rc.x.iter()
+            .zip(&rc.y)
+            .map(|(&x, &y)| Point {
+                x: x.round() as i32,
+                y: y.round() as i32,
+            })
+            .collect();
+    let (lg, orient, _) = legalize(&mc, &pos, Scope::All, &Job::new(None)).unwrap();
+    assert!(check(&mc, &lg, &orient).is_legal());
+}

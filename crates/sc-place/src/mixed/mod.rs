@@ -169,7 +169,15 @@ pub(crate) fn run_with(
 
     // mLG: the macros, with the standard cells where mGP left them and no fillers.
     let phase = env.live.phase("mlg");
-    let legal = mlg::legalize_macros(m, &s.st.x, &s.st.y, s.density.bins(), &knobs.mlg, env)?;
+    let legal = mlg::legalize_macros_with(
+        m,
+        &s.st.x,
+        &s.st.y,
+        s.density.bins(),
+        &knobs.mlg,
+        knobs.macro_legalize_fallback,
+        env,
+    )?;
     for i in 0..m.objs.len() {
         if m.objs.movable[i] && m.objs.multi_row[i] {
             s.st.x[i] = legal.x[i];

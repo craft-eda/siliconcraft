@@ -153,7 +153,7 @@ fn macro_list(m: &PlaceModel) -> Vec<usize> {
         .collect()
 }
 
-/// The rows by `y`.
+/// The rows by `y`, with merged segment intervals for constructive macro legalisation.
 struct Rows {
     row_h: i64,
     /// The distinct row `y`, ascending.
@@ -161,6 +161,9 @@ struct Rows {
     /// Per `y`, the range of `PlaceModel::rows.rows` and of `PlaceModel::rows.segments`.
     row_runs: Vec<Range<usize>>,
     seg_runs: Vec<Range<usize>>,
+    /// Merged contiguous free `[x_lo, x_hi)` intervals per row `y` (range per `ys` entry).
+    merged: Vec<(i64, i64)>,
+    merged_runs: Vec<Range<usize>>,
     /// Per orientation that a first row at some `y` has, those `y`, ascending.
     by_orient: Vec<(Orient, Vec<i64>)>,
 }
@@ -195,12 +198,87 @@ impl Rows {
                 None => by_orient.push((o, vec![y])),
             }
         }
+        let mut merged: Vec<(i64, i64)> = Vec::with_capacity(m.rows.segments.len());
+        let mut merged_runs = Vec::with_capacity(ys.len());
+        for seg_run in &segs {
+            let start = merged.len();
+            for s in &m.rows.segments[seg_run.clone()] {
+                let (lo, hi) = (i64::from(s.x_lo), i64::from(s.x_hi));
+                if let Some(last) = merged[start..].last_mut()
+                    && lo <= last.1
+                {
+                    last.1 = last.1.max(hi);
+                } else if lo < hi {
+                    merged.push((lo, hi));
+                }
+            }
+            merged_runs.push(start..merged.len());
+        }
         Self {
             row_h: i64::from(m.rows.height),
             ys,
             row_runs: rows,
             seg_runs: segs,
+            merged,
+            merged_runs,
             by_orient,
+        }
+    }
+
+    /// Free `[x_lo, x_hi)` intervals of width at least `w` across all rows covered by
+    /// `[y, y + ceil_div(h, row_h) * row_h)`.
+    fn free_spans(
+        &self,
+        y: i64,
+        (w, h): (i64, i64),
+        out: &mut Vec<(i64, i64)>,
+        tmp: &mut Vec<(i64, i64)>,
+    ) {
+        out.clear();
+        let rows = ceil_div(h, self.row_h);
+        let Ok(first) = self.ys.binary_search(&y) else {
+            return;
+        };
+        for &(lo, hi) in &self.merged[self.merged_runs[first].clone()] {
+            if hi - lo >= w {
+                out.push((lo, hi));
+            }
+        }
+        if out.is_empty() {
+            return;
+        }
+        for r in 1..rows {
+            let ry = y + r * self.row_h;
+            let cand_idx = usize::try_from(r).ok().and_then(|ru| first.checked_add(ru));
+            let at = if cand_idx.is_some_and(|i| self.ys.get(i).copied() == Some(ry)) {
+                cand_idx.unwrap_or(0)
+            } else if let Ok(found) = self.ys.binary_search(&ry) {
+                found
+            } else {
+                out.clear();
+                return;
+            };
+            let b_slice = &self.merged[self.merged_runs[at].clone()];
+            tmp.clear();
+            let (mut i, mut j) = (0, 0);
+            while i < out.len() && j < b_slice.len() {
+                let (a0, a1) = out[i];
+                let (b0, b1) = b_slice[j];
+                let lo = a0.max(b0);
+                let hi = a1.min(b1);
+                if hi - lo >= w {
+                    tmp.push((lo, hi));
+                }
+                if a1 < b1 {
+                    i += 1;
+                } else {
+                    j += 1;
+                }
+            }
+            std::mem::swap(out, tmp);
+            if out.is_empty() {
+                return;
+            }
         }
     }
 
@@ -235,9 +313,9 @@ impl Rows {
     }
 }
 
-/// `ceil(a / b)` for `a >= 0` and `b > 0`.
+/// `ceil(a / b)` for any signed integer `a` and `b > 0`.
 fn ceil_div(a: i64, b: i64) -> i64 {
-    a / b + i64::from(a % b != 0)
+    -((-a).div_euclid(b))
 }
 
 /// A box with integer lower-left corner and size.
@@ -419,6 +497,32 @@ fn net_len(m: &PlaceModel, n: usize, x: &[f64], y: &[f64]) -> f64 {
     (x1 - x0) + (y1 - y0)
 }
 
+/// A pin of a movable macro on a macro net, with precomputed north/snapshot offset `/ 2.0`.
+#[derive(Clone, Copy)]
+struct MacroPin {
+    obj: u32,
+    ox: f64,
+    oy: f64,
+}
+
+/// Static bounding box (over non-macro pins) and slice of movable-macro pins of one macro net.
+struct MacroNet {
+    sx0: f64,
+    sx1: f64,
+    sy0: f64,
+    sy1: f64,
+    pins: Range<usize>,
+}
+
+/// Scratch vectors reused during constructive macro legalisation.
+#[derive(Default)]
+struct ConstructiveScratch {
+    spans: Vec<(i64, i64)>,
+    tmp: Vec<(i64, i64)>,
+    forb: Vec<(i64, i64)>,
+    ranges: Vec<(i64, i64, i64, i64)>,
+}
+
 /// The annealer state.
 struct Anneal<'a> {
     m: &'a PlaceModel,
@@ -431,6 +535,10 @@ struct Anneal<'a> {
     ycount: Vec<usize>,
     /// The nets of each macro, ascending, once each.
     nets: Vec<Vec<u32>>,
+    /// Index of each net in `macro_nets`, or `u32::MAX` for non-macro nets.
+    net_dense: Vec<u32>,
+    macro_nets: Vec<MacroNet>,
+    macro_pins: Vec<MacroPin>,
     /// Positions of every object.
     x: Vec<f64>,
     y: Vec<f64>,
@@ -448,6 +556,63 @@ struct Anneal<'a> {
 }
 
 impl<'a> Anneal<'a> {
+    fn build_macro_net_cache(
+        m: &PlaceModel,
+        macros: &[usize],
+        x: &[f64],
+        y: &[f64],
+    ) -> (Vec<Vec<u32>>, Vec<u32>, Vec<MacroNet>, Vec<MacroPin>) {
+        let mut slot = vec![usize::MAX; m.objs.len()];
+        for (k, &i) in macros.iter().enumerate() {
+            slot[i] = k;
+        }
+        let mut nets: Vec<Vec<u32>> = vec![Vec::new(); macros.len()];
+        let mut net_dense = vec![u32::MAX; m.net_count()];
+        let mut macro_nets = Vec::new();
+        let mut macro_pins = Vec::new();
+        for (net, dense_slot) in net_dense.iter_mut().enumerate() {
+            let pins = m.nets.row(net);
+            if pins.len() < 2 {
+                continue;
+            }
+            let id = u32::try_from(net).unwrap_or(u32::MAX);
+            let mut sx0 = f64::INFINITY;
+            let mut sx1 = f64::NEG_INFINITY;
+            let mut sy0 = f64::INFINITY;
+            let mut sy1 = f64::NEG_INFINITY;
+            let start = macro_pins.len();
+            for p in pins {
+                let obj = p.obj as usize;
+                let off = m.pin_off2(obj, p.slot as usize, m.objs.orient[obj]);
+                let (ox, oy) = (off[0] as f64 / 2.0, off[1] as f64 / 2.0);
+                let k = slot[obj];
+                if k == usize::MAX {
+                    let (px, py) = (x[obj] + ox, y[obj] + oy);
+                    sx0 = sx0.min(px);
+                    sx1 = sx1.max(px);
+                    sy0 = sy0.min(py);
+                    sy1 = sy1.max(py);
+                } else {
+                    if nets[k].last() != Some(&id) {
+                        nets[k].push(id);
+                    }
+                    macro_pins.push(MacroPin { obj: p.obj, ox, oy });
+                }
+            }
+            if macro_pins.len() > start {
+                *dense_slot = u32::try_from(macro_nets.len()).unwrap_or(u32::MAX);
+                macro_nets.push(MacroNet {
+                    sx0,
+                    sx1,
+                    sy0,
+                    sy1,
+                    pins: start..macro_pins.len(),
+                });
+            }
+        }
+        (nets, net_dense, macro_nets, macro_pins)
+    }
+
     fn new(m: &'a PlaceModel, x: &[f64], y: &[f64], grid: usize) -> Self {
         let n = m.objs.len();
         let macros = macro_list(m);
@@ -467,24 +632,8 @@ impl<'a> Anneal<'a> {
                     .map_or(0, |e| e.1.partition_point(|&yy| yy + h <= top)),
             );
         }
-        let mut slot = vec![usize::MAX; n];
-        for (k, &i) in macros.iter().enumerate() {
-            slot[i] = k;
-        }
-        let mut nets: Vec<Vec<u32>> = vec![Vec::new(); macros.len()];
-        for net in 0..m.net_count() {
-            let pins = m.nets.row(net);
-            if pins.len() < 2 {
-                continue;
-            }
-            let id = u32::try_from(net).unwrap_or(u32::MAX);
-            for p in pins {
-                let k = slot[p.obj as usize];
-                if k != usize::MAX && nets[k].last() != Some(&id) {
-                    nets[k].push(id);
-                }
-            }
-        }
+        let (nets, net_dense, macro_nets, macro_pins) =
+            Self::build_macro_net_cache(m, &macros, x, y);
         let mut a = Self {
             m,
             rows,
@@ -494,6 +643,9 @@ impl<'a> Anneal<'a> {
             ylist,
             ycount,
             nets,
+            net_dense,
+            macro_nets,
+            macro_pins,
             x: x[..n].to_vec(),
             y: y[..n].to_vec(),
             len: Vec::new(),
@@ -517,9 +669,7 @@ impl<'a> Anneal<'a> {
             a.x[i] = sx as f64;
             a.y[i] = sy as f64;
         }
-        a.len = (0..m.net_count())
-            .map(|net| net_len(m, net, &a.x, &a.y))
-            .collect();
+        a.len = (0..m.net_count()).map(|net| a.fast_net_len(net)).collect();
         a.cover = a.boxes.iter().map(|&b| a.raster.area(b)).collect();
         a.blk = a.boxes.iter().map(|&b| a.rows.blocked(m, b)).collect();
         let mut own = a.blk.clone();
@@ -539,6 +689,26 @@ impl<'a> Anneal<'a> {
             a.track(k);
         }
         a
+    }
+
+    /// The HPWL of net `net` using cached static pin bounds for macro nets.
+    fn fast_net_len(&self, net: usize) -> f64 {
+        let dense = self.net_dense[net];
+        if dense == u32::MAX {
+            return net_len(self.m, net, &self.x, &self.y);
+        }
+        let mn = &self.macro_nets[dense as usize];
+        let (mut x0, mut x1) = (mn.sx0, mn.sx1);
+        let (mut y0, mut y1) = (mn.sy0, mn.sy1);
+        for p in &self.macro_pins[mn.pins.clone()] {
+            let obj = p.obj as usize;
+            let (px, py) = (self.x[obj] + p.ox, self.y[obj] + p.oy);
+            x0 = x0.min(px);
+            x1 = x1.max(px);
+            y0 = y0.min(py);
+            y1 = y1.max(py);
+        }
+        (x1 - x0) + (y1 - y0)
     }
 
     /// Puts macro `k` into the active list or takes it out, by its share.
@@ -619,6 +789,301 @@ impl<'a> Anneal<'a> {
         }
         (0..n).filter(|&k| bad[k]).map(|k| self.macros[k]).collect()
     }
+
+    /// Legal site-aligned `x` intervals `[s_lo, s_hi]` on row `y` with `(origin, pitch)` where a
+    /// box of size `(w, h)` clears all row segments and `placed` macros.
+    fn legal_x_ranges(
+        &self,
+        y: i64,
+        (w, h): (i64, i64),
+        placed: &[Box2],
+        sc: &mut ConstructiveScratch,
+    ) {
+        sc.ranges.clear();
+        self.rows.free_spans(y, (w, h), &mut sc.spans, &mut sc.tmp);
+        if sc.spans.is_empty() {
+            return;
+        }
+        let Ok(y_idx) = self.rows.ys.binary_search(&y) else {
+            return;
+        };
+        sc.forb.clear();
+        for q in placed {
+            if q.y < y + h && y < q.y + q.h {
+                sc.forb.push((q.x - w, q.x + q.w));
+            }
+        }
+        sc.forb.sort_unstable();
+        let row_slice = &self.m.rows.rows[self.rows.row_runs[y_idx].clone()];
+        for &(s_lo, s_hi) in &sc.spans {
+            for r in row_slice {
+                let lo = s_lo.max(i64::from(r.x_lo));
+                let hi = s_hi.min(i64::from(r.x_hi));
+                let hi_x = hi - w;
+                if lo > hi_x {
+                    continue;
+                }
+                let origin = i64::from(r.x_lo);
+                let pitch = i64::from(r.site_w).max(1);
+                let mut cur = lo;
+                for &(fb_lo, fb_hi) in &sc.forb {
+                    if fb_hi <= cur {
+                        continue;
+                    }
+                    if cur <= fb_lo {
+                        let gap_hi = fb_lo.min(hi_x);
+                        let s0 = origin + ceil_div(cur - origin, pitch) * pitch;
+                        let s1 = origin + (gap_hi - origin).div_euclid(pitch) * pitch;
+                        if s0 <= s1 {
+                            sc.ranges.push((s0, s1, origin, pitch));
+                        }
+                    }
+                    cur = cur.max(fb_hi);
+                    if cur > hi_x {
+                        break;
+                    }
+                }
+                if cur <= hi_x {
+                    let s0 = origin + ceil_div(cur - origin, pitch) * pitch;
+                    let s1 = origin + (hi_x - origin).div_euclid(pitch) * pitch;
+                    if s0 <= s1 {
+                        sc.ranges.push((s0, s1, origin, pitch));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Nearest conflict-free legal box for macro `k` targeting `(tx, ty)`.
+    fn nearest_place(
+        &self,
+        k: usize,
+        (tx, ty): (i64, i64),
+        placed: &[Box2],
+        sc: &mut ConstructiveScratch,
+    ) -> Option<Box2> {
+        let b = self.boxes[k];
+        let (w, h) = (b.w, b.h);
+        let ys = &self.rows.by_orient[self.ylist[k]].1[..self.ycount[k]];
+        let mid = ys.partition_point(|&yy| yy <= ty);
+        let mut left = mid.checked_sub(1);
+        let mut right = (mid < ys.len()).then_some(mid);
+        let mut best: Option<(i128, i64, i64)> = None;
+        while left.is_some() || right.is_some() {
+            let take_left = match (left, right) {
+                (Some(l), Some(r)) => (ty - ys[l]).abs() <= (ys[r] - ty).abs(),
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => unreachable!(),
+            };
+            let y = if take_left {
+                let l = left.unwrap_or(0);
+                left = l.checked_sub(1);
+                ys[l]
+            } else {
+                let r = right.unwrap_or(0);
+                right = (r + 1 < ys.len()).then_some(r + 1);
+                ys[r]
+            };
+            let dy = i128::from(y - ty);
+            let dy2 = dy * dy;
+            if best.is_some_and(|(bd, _, _)| dy2 > bd) {
+                break;
+            }
+            self.legal_x_ranges(y, (w, h), placed, sc);
+            for &(s0, s1, origin, pitch) in &sc.ranges {
+                let kf = (tx - origin).div_euclid(pitch);
+                for cand in [
+                    (origin + kf * pitch).clamp(s0, s1),
+                    (origin + (kf + 1) * pitch).clamp(s0, s1),
+                ] {
+                    let dx = i128::from(cand - tx);
+                    let d2 = dx * dx + dy2;
+                    if best.is_none_or(|cur| (d2, y, cand) < cur) {
+                        best = Some((d2, y, cand));
+                    }
+                }
+            }
+        }
+        best.map(|(_, y, x)| Box2 { x, y, w, h })
+    }
+
+    /// Places `order` in sequence at each macro's nearest conflict-free legal slot (`NTUplace3`).
+    fn place_nearest_subset(
+        &self,
+        order: &[usize],
+        placed: &mut Vec<Box2>,
+        sc: &mut ConstructiveScratch,
+    ) -> Option<Vec<(usize, Box2)>> {
+        let mut out = Vec::with_capacity(order.len());
+        for &k in order {
+            let target = (self.boxes[k].x, self.boxes[k].y);
+            let chosen = self.nearest_place(k, target, placed, sc)?;
+            placed.push(chosen);
+            out.push((k, chosen));
+        }
+        Some(out)
+    }
+
+    /// Packs all macros bottom-left along legal rows in `order` (Baker, Coffman and Rivest 1980).
+    fn place_bottom_left(
+        &self,
+        order: &[usize],
+        sc: &mut ConstructiveScratch,
+    ) -> Option<Vec<Box2>> {
+        let mut placed = Vec::with_capacity(order.len());
+        let mut by_idx = vec![
+            Box2 {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0
+            };
+            self.boxes.len()
+        ];
+        for &k in order {
+            let b = self.boxes[k];
+            let ys = &self.rows.by_orient[self.ylist[k]].1[..self.ycount[k]];
+            let mut chosen: Option<Box2> = None;
+            for &y in ys {
+                self.legal_x_ranges(y, (b.w, b.h), &placed, sc);
+                if let Some(&(s0, _, _, _)) = sc.ranges.first() {
+                    chosen = Some(Box2 {
+                        x: s0,
+                        y,
+                        w: b.w,
+                        h: b.h,
+                    });
+                    break;
+                }
+            }
+            let box2 = chosen?;
+            placed.push(box2);
+            by_idx[k] = box2;
+        }
+        Some(by_idx)
+    }
+
+    /// Applies settled constructive positions only if all overlap and blocked area are zero,
+    /// refreshing `x`, `y`, `len`, `cover`, `blk`, `own`, `om` and leaving SA state intact otherwise.
+    fn commit_constructive(&mut self, next_boxes: Vec<Box2>) -> bool {
+        let blk: Vec<i128> = next_boxes
+            .iter()
+            .map(|&b| self.rows.blocked(self.m, b))
+            .collect();
+        if blk.iter().any(|&b| b > 0) {
+            return false;
+        }
+        for p in 0..next_boxes.len() {
+            for q in p + 1..next_boxes.len() {
+                if next_boxes[p].overlap(&next_boxes[q]) > 0 {
+                    return false;
+                }
+            }
+        }
+        self.boxes = next_boxes;
+        for (k, &b) in self.boxes.iter().enumerate() {
+            let i = self.macros[k];
+            self.x[i] = b.x as f64;
+            self.y[i] = b.y as f64;
+        }
+        for net in 0..self.m.net_count() {
+            if self.net_dense[net] != u32::MAX {
+                self.len[net] = self.fast_net_len(net);
+            }
+        }
+        self.cover = self.boxes.iter().map(|&b| self.raster.area(b)).collect();
+        self.blk = blk;
+        self.own.fill(0);
+        self.om = 0;
+        self.active.clear();
+        self.at.fill(usize::MAX);
+        true
+    }
+
+    /// Deterministic constructive macro legaliser:
+    /// 1) Keep currently non-overlapping SA macros fixed and place overlapping ones area-descending
+    ///    at nearest legal positions;
+    /// 2) Place all macros area-descending at nearest legal positions (`NTUplace3`);
+    /// 3) Pack all macros bottom-left in size-descending orders (Baker, Coffman and Rivest 1980).
+    fn constructive_legalize(&mut self) -> bool {
+        let nm = self.boxes.len();
+        let mut sc = ConstructiveScratch::default();
+
+        // Pass A: keep already-legal macros fixed and resolve the rest around them.
+        let mut overlapping: Vec<usize> = (0..nm).filter(|&k| self.own[k] > 0).collect();
+        if !overlapping.is_empty() && overlapping.len() < nm {
+            overlapping.sort_unstable_by_key(|&k| {
+                let b = self.boxes[k];
+                (
+                    std::cmp::Reverse(i128::from(b.w) * i128::from(b.h)),
+                    std::cmp::Reverse(b.w.max(b.h)),
+                    k,
+                )
+            });
+            let mut placed: Vec<Box2> = (0..nm)
+                .filter(|&k| self.own[k] == 0)
+                .map(|k| self.boxes[k])
+                .collect();
+            if let Some(moves) = self.place_nearest_subset(&overlapping, &mut placed, &mut sc) {
+                let mut next = self.boxes.clone();
+                for (k, b) in moves {
+                    next[k] = b;
+                }
+                if self.commit_constructive(next) {
+                    return true;
+                }
+            }
+        }
+
+        // Pass B: NTUplace3 area-descending minimum displacement over all macros.
+        let mut by_area: Vec<usize> = (0..nm).collect();
+        by_area.sort_unstable_by_key(|&k| {
+            let b = self.boxes[k];
+            (
+                std::cmp::Reverse(i128::from(b.w) * i128::from(b.h)),
+                std::cmp::Reverse(b.w.max(b.h)),
+                k,
+            )
+        });
+        let mut placed = Vec::with_capacity(nm);
+        if let Some(moves) = self.place_nearest_subset(&by_area, &mut placed, &mut sc) {
+            let mut next = self.boxes.clone();
+            for (k, b) in moves {
+                next[k] = b;
+            }
+            if self.commit_constructive(next) {
+                return true;
+            }
+        }
+
+        // Pass C: deterministic bottom-left packing for dense cores.
+        let mut orders: [Vec<usize>; 3] = [(0..nm).collect(), (0..nm).collect(), (0..nm).collect()];
+        orders[0].sort_unstable_by_key(|&k| {
+            let b = self.boxes[k];
+            (std::cmp::Reverse(b.h), std::cmp::Reverse(b.w), k)
+        });
+        orders[1].sort_unstable_by_key(|&k| {
+            let b = self.boxes[k];
+            (
+                std::cmp::Reverse(b.h.max(b.w)),
+                std::cmp::Reverse(i128::from(b.w) * i128::from(b.h)),
+                k,
+            )
+        });
+        orders[2].sort_unstable_by_key(|&k| {
+            let b = self.boxes[k];
+            (std::cmp::Reverse(b.w), std::cmp::Reverse(b.h), k)
+        });
+        for ord in &orders {
+            if let Some(next) = self.place_bottom_left(ord, &mut sc)
+                && self.commit_constructive(next)
+            {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// Legalises the movable macros of `m` from the positions `x`, `y` (one per object; entries
@@ -641,16 +1106,33 @@ impl<'a> Anneal<'a> {
 /// # Panics
 ///
 /// When `x` or `y` has fewer entries than the model has objects.
-#[allow(
-    clippy::too_many_lines,
-    reason = "one loop that follows Fig. 7 of ePlaceMS15 step by step"
-)]
 pub fn legalize_macros(
     m: &PlaceModel,
     x: &[f64],
     y: &[f64],
     grid: usize,
     knobs: &MlgKnobs,
+    env: &mut Env,
+) -> Result<MlgResult, Diagnostic> {
+    legalize_macros_with(m, x, y, grid, knobs, false, env)
+}
+
+/// [`legalize_macros`] with an optional constructive fallback when simulated annealing finishes
+/// with remaining overlap (`O_m > 0`).
+///
+/// # Errors
+/// Same as [`legalize_macros`].
+#[allow(
+    clippy::too_many_lines,
+    reason = "one loop that follows Fig. 7 of ePlaceMS15 step by step"
+)]
+pub(crate) fn legalize_macros_with(
+    m: &PlaceModel,
+    x: &[f64],
+    y: &[f64],
+    grid: usize,
+    knobs: &MlgKnobs,
+    allow_constructive: bool,
     env: &mut Env,
 ) -> Result<MlgResult, Diagnostic> {
     let n = m.objs.len();
@@ -738,7 +1220,7 @@ pub fn legalize_macros(
             moved.clear();
             let mut dh = 0.0;
             for &net in &a.nets[p] {
-                let l = net_len(m, net as usize, &a.x, &a.y);
+                let l = a.fast_net_len(net as usize);
                 dh += l - a.len[net as usize];
                 moved.push(l);
             }
@@ -785,6 +1267,16 @@ pub fn legalize_macros(
         if done {
             break;
         }
+    }
+    if a.om > 0 && allow_constructive && a.constructive_legalize() {
+        stats.iters += 1;
+        let it = u32::try_from(stats.iters).unwrap_or(u32::MAX);
+        env.events
+            .metric(Some(it), "place.mlg.overlap", a.om as f64);
+        env.events.metric(Some(it), "place.mlg.hpwl", a.hpwl());
+        env.events
+            .metric(Some(it), "place.mlg.covered", a.covered());
+        env.events.metric(Some(it), "place.mlg.accepted", 0.0);
     }
     if a.om > 0 {
         let bad = a.overlapping();

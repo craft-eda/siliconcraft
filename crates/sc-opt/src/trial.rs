@@ -30,7 +30,7 @@ use sc_floorplan::tap::TapParams;
 use sc_floorplan::{InitParams, IoPins, MacroMode, init_flat};
 use sc_kernel::{Backend, Env, round_dbu};
 use sc_pins::PinRequest;
-use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs};
+use sc_place::knobs::{GlobalKnobs, PlaceGlobalKnobs, PlaceMlgKnobs};
 use sc_place::{Init, ObjSrc, PlaceModel, global, global_with, hpwl};
 use sc_synth::WireTrialKnobs;
 
@@ -153,15 +153,7 @@ pub fn trial_placement(
     for n in notes {
         env.emit(n);
     }
-    let mut gk = PlaceGlobalKnobs::from_values(&env.knobs)?.global_knobs();
-    gk.mlg = PlaceMlgKnobs::from_values(&env.knobs)?.mlg_knobs();
-    gk.overflow_stop = k.overflow_stop;
-    // The trial stops on the overflow, or on the work budget; a mixed-size run takes the same
-    // stop for its second phase.
-    gk.cgp_overflow_stop = k.overflow_stop;
-    let per_cell = u64::try_from(k.work_per_cell).unwrap_or(u64::MAX);
-    gk.work_per_cell = per_cell;
-    gk.work_budget = trial_budget(per_cell, movable_cells(&model));
+    let gk = trial_global_knobs(k, &model, env)?;
     let mut late_rects: Vec<Rect> = Vec::new();
     let mut late_notes: Vec<Diagnostic> = Vec::new();
     let r = if let (Some((libs, p)), true) = (&rules, late) {
@@ -213,6 +205,24 @@ pub fn trial_placement(
         cells,
         taps,
     })
+}
+
+fn trial_global_knobs(
+    k: &WireTrialKnobs,
+    model: &PlaceModel,
+    env: &Env,
+) -> Result<GlobalKnobs, Diagnostic> {
+    let mut gk = PlaceGlobalKnobs::from_values(&env.knobs)?.global_knobs();
+    gk.mlg = PlaceMlgKnobs::from_values(&env.knobs)?.mlg_knobs();
+    gk.overflow_stop = k.overflow_stop;
+    // The trial stops on the overflow, or on the work budget; a mixed-size run takes the same
+    // stop for its second phase.
+    gk.cgp_overflow_stop = k.overflow_stop;
+    let per_cell = u64::try_from(k.work_per_cell).unwrap_or(u64::MAX);
+    gk.work_per_cell = per_cell;
+    gk.work_budget = trial_budget(per_cell, movable_cells(model));
+    gk.macro_legalize_fallback = true;
+    Ok(gk)
 }
 
 /// The tap rules of the trial: the library set and the parameters, or none without a tap master.
