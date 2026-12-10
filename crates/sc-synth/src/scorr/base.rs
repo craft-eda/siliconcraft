@@ -710,7 +710,7 @@ impl GoldBase {
     /// `steps == 0` or the register does not resolve.
     ///
     /// # Errors
-    /// [`SYN1119`](crate::codes::SYN1119) if initializing `BaseSim` runs out of memory.
+    /// [`SYN1119`] if initializing `BaseSim` runs out of memory.
     pub(crate) fn base_sim_key(
         &self,
         module: &str,
@@ -746,7 +746,7 @@ impl GoldBase {
     /// occurrence on the golden side.
     ///
     /// # Errors
-    /// [`SYN1119`](crate::codes::SYN1119) if initializing `BaseSim` runs out of memory.
+    /// [`SYN1119`] if initializing `BaseSim` runs out of memory.
     pub(crate) fn eq_fails_sim(
         &self,
         module: &str,
