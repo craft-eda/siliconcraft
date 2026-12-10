@@ -106,6 +106,28 @@ impl SlotRules {
     pub fn layer(&self, edge: Edge, layer: LayerId) -> Option<&EdgeLayer> {
         self.layers(edge).iter().find(|l| l.layer == layer)
     }
+
+    /// The number of slots on `edge` for `boundary`, without building a [`SlotGrid`].
+    #[must_use]
+    pub fn edge_count(&self, boundary: Rect, edge: Edge) -> u64 {
+        let (start, end) = if edge.along_x() {
+            (i64::from(boundary.lo.x), i64::from(boundary.hi.x))
+        } else {
+            (i64::from(boundary.lo.y), i64::from(boundary.hi.y))
+        };
+        self.layers(edge)
+            .iter()
+            .map(|l| layer_count(start, end, l, self.min_tracks))
+            .fold(0_u64, u64::saturating_add)
+    }
+
+    /// The total number of slots on `boundary`, without building a [`SlotGrid`].
+    #[must_use]
+    pub fn slot_count(&self, boundary: Rect) -> u64 {
+        self.edge_count(boundary, Edge::Bottom)
+            .saturating_add(self.edge_count(boundary, Edge::Left))
+            .saturating_mul(2)
+    }
 }
 
 /// One slot: its index in the grid, its point on the boundary, its edge and its layer.
@@ -121,6 +143,36 @@ pub struct Slot {
     pub layer: LayerId,
 }
 
+/// The inclusive slot index range `[lo, hi]` of one layer along an edge from `start` to `end`.
+fn layer_range(start: i64, end: i64, l: &EdgeLayer, min_tracks: i64) -> (i64, i64) {
+    if l.pitch <= 0 || min_tracks <= 0 || l.count <= 0 {
+        return (1, 0);
+    }
+    let step = i128::from(l.pitch) * i128::from(min_tracks);
+    let half = (i128::from(l.width) + 1) / 2;
+    let corner = -((-i128::from(l.keepout)).div_euclid(step));
+    let lo = -((-(i128::from(start) + half - i128::from(l.offset))).div_euclid(step));
+    let lo = lo.max(0) + corner;
+    let last = (i128::from(l.count) - 1).div_euclid(i128::from(min_tracks));
+    let hi = (i128::from(end) - half - i128::from(l.offset))
+        .div_euclid(step)
+        .min(last)
+        - corner;
+    match (i64::try_from(lo), i64::try_from(hi)) {
+        (Ok(lo), Ok(hi)) => (lo, hi),
+        _ => (1, 0),
+    }
+}
+
+fn layer_count(start: i64, end: i64, l: &EdgeLayer, min_tracks: i64) -> u64 {
+    let (lo, hi) = layer_range(start, end, l, min_tracks);
+    if hi < lo {
+        0
+    } else {
+        u64::try_from(i128::from(hi) - i128::from(lo) + 1).unwrap_or(u64::MAX)
+    }
+}
+
 /// The slot positions of one layer along an edge from `start` to `end`.
 fn layer_positions(
     start: i64,
@@ -128,14 +180,10 @@ fn layer_positions(
     l: &EdgeLayer,
     min_tracks: i64,
 ) -> impl Iterator<Item = i64> {
-    let step = l.pitch * min_tracks;
-    let half = (l.width + 1) / 2;
-    let corner = div_ceil(l.keepout, step);
-    let lo = div_ceil(start + half - l.offset, step).max(0) + corner;
-    let last = (l.count - 1).div_euclid(min_tracks);
-    let hi = (end - half - l.offset).div_euclid(step).min(last) - corner;
-    let offset = l.offset;
-    (lo..=hi).map(move |k| offset + k * step)
+    let (lo, hi) = layer_range(start, end, l, min_tracks);
+    let step = i128::from(l.pitch) * i128::from(min_tracks);
+    let offset = i128::from(l.offset);
+    (lo..=hi).map(move |k| i64::try_from(offset + i128::from(k) * step).unwrap_or(i64::MAX))
 }
 
 fn div_ceil(a: i64, b: i64) -> i64 {

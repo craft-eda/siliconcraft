@@ -522,3 +522,32 @@ fn a_library_without_layer_rules_gives_the_square() {
     assert_eq!(t.min_area(LayerId::new(0)), None);
     assert_eq!(t.min_depth(LayerId::new(0), 4), 4);
 }
+
+#[test]
+fn pin_rules_slot_count_matches_grid_len() {
+    let l = stack();
+    let req = PinRequest {
+        horizontal: names(&["met2", "met4"]),
+        vertical: names(&["met1", "met3"]),
+        min_spacing_tracks: Some(2),
+        corner_keepout_um: Some(0.05),
+        boundary: Some(PinBoundary::Die),
+    };
+    let r = resolve(&tech(&l), &req, &lef(&l)).unwrap();
+    for b in [
+        Rect {
+            lo: p(0, 0),
+            hi: p(50, 50),
+        },
+        Rect {
+            lo: p(0, 0),
+            hi: p(400, 600),
+        },
+        Rect {
+            lo: p(0, 0),
+            hi: p(10_000, 12_000),
+        },
+    ] {
+        assert_eq!(r.slot_count(b), r.grid(b).len(), "{b:?}");
+    }
+}

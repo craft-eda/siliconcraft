@@ -450,3 +450,158 @@ fn the_mirror_of_a_slot_is_across_the_boundary_at_the_same_position() {
     }
     assert_eq!(g.mirror(g.len()), None);
 }
+
+#[test]
+fn slot_count_matches_grid_len_without_allocating_a_grid() {
+    let cases = [
+        (rect(0, 0, 60, 80), rules(1, 0)),
+        (rect(0, 0, 60, 80), rules(2, 15)),
+        (rect(0, 0, 30, 30), rules(1, 20)),
+        (rect(-50, -30, 120, 90), rules(2, 10)),
+        (
+            rect(0, 0, 496_795, 496_795),
+            SlotRules {
+                vertical: vec![
+                    EdgeLayer {
+                        layer: LayerId::new(0),
+                        pitch: 460,
+                        offset: 230,
+                        count: 1080,
+                        width: 140,
+                        depth: 485,
+                        min_area: Some(67_600),
+                        keepout: 1000,
+                    },
+                    EdgeLayer {
+                        layer: LayerId::new(2),
+                        pitch: 920,
+                        offset: 460,
+                        count: 540,
+                        width: 300,
+                        depth: 800,
+                        min_area: Some(240_000),
+                        keepout: 1000,
+                    },
+                ],
+                horizontal: vec![EdgeLayer {
+                    layer: LayerId::new(1),
+                    pitch: 680,
+                    offset: 340,
+                    count: 730,
+                    width: 300,
+                    depth: 800,
+                    min_area: Some(240_000),
+                    keepout: 1000,
+                }],
+                min_tracks: 2,
+            },
+        ),
+        (
+            rect(0, 0, 100, 100),
+            SlotRules {
+                vertical: vec![EdgeLayer {
+                    count: 5,
+                    ..plain(10, 0)
+                }],
+                horizontal: vec![EdgeLayer {
+                    count: 3,
+                    ..plain(20, 5)
+                }],
+                min_tracks: 3,
+            },
+        ),
+    ];
+    for (b, r) in &cases {
+        let g = SlotGrid::new(*b, r);
+        assert_eq!(r.slot_count(*b), g.len(), "{b:?} {r:?}");
+        for edge in Edge::ALL {
+            assert_eq!(r.edge_count(*b, edge), g.count(edge), "{b:?} {edge:?}");
+        }
+    }
+}
+
+#[test]
+fn slot_count_handles_edge_cases_and_matches_grid() {
+    let near_max = rect(i32::MAX - 1_000, i32::MAX - 1_000, i32::MAX, i32::MAX);
+    let edge_cases = [
+        // Negative offset clamps first slot at >= start; offset past end gives 0 slots.
+        (
+            rect(0, 0, 100, 100),
+            SlotRules {
+                vertical: vec![EdgeLayer {
+                    offset: -30,
+                    ..plain(20, 0)
+                }],
+                horizontal: vec![EdgeLayer {
+                    offset: 500,
+                    ..plain(20, 0)
+                }],
+                min_tracks: 1,
+            },
+        ),
+        // Non-positive pitch, min_tracks or count yields 0 without panic/overflow.
+        (
+            rect(0, 0, 100, 100),
+            SlotRules {
+                vertical: vec![
+                    EdgeLayer {
+                        pitch: 0,
+                        ..plain(10, 0)
+                    },
+                    EdgeLayer {
+                        pitch: -5,
+                        ..plain(10, 0)
+                    },
+                    EdgeLayer {
+                        count: 0,
+                        ..plain(10, 0)
+                    },
+                ],
+                horizontal: vec![EdgeLayer {
+                    width: i64::MAX,
+                    ..plain(20, 0)
+                }],
+                min_tracks: 0,
+            },
+        ),
+        // Width i64::MAX on valid edge does not overflow `l.width + 1`.
+        (
+            rect(0, 0, 100, 100),
+            SlotRules {
+                vertical: vec![EdgeLayer {
+                    width: i64::MAX,
+                    ..plain(10, 0)
+                }],
+                horizontal: vec![EdgeLayer {
+                    offset: 10,
+                    ..plain(20, 0)
+                }],
+                min_tracks: 1,
+            },
+        ),
+        // Near i32::MAX boundary coordinates match SlotGrid without overflow.
+        (
+            near_max,
+            SlotRules {
+                vertical: vec![EdgeLayer {
+                    offset: i64::from(i32::MAX - 950),
+                    count: 100,
+                    ..plain(10, 0)
+                }],
+                horizontal: vec![EdgeLayer {
+                    offset: i64::from(i32::MAX - 900),
+                    count: 80,
+                    ..plain(15, 0)
+                }],
+                min_tracks: 2,
+            },
+        ),
+    ];
+    for (b, r) in &edge_cases {
+        let g = SlotGrid::new(*b, r);
+        assert_eq!(r.slot_count(*b), g.len(), "{b:?} {r:?}");
+        for edge in Edge::ALL {
+            assert_eq!(r.edge_count(*b, edge), g.count(edge), "{b:?} {edge:?}");
+        }
+    }
+}

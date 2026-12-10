@@ -497,6 +497,12 @@ impl PinRules {
         SlotGrid::new(boundary, &self.slots)
     }
 
+    /// The number of slots on `boundary` without building a [`SlotGrid`].
+    #[must_use]
+    pub fn slot_count(&self, boundary: Rect) -> u64 {
+        self.slots.slot_count(boundary)
+    }
+
     /// The slots of `n` pins spread evenly over the grid of `boundary` (see
     /// [`SlotGrid::spread`]).
     ///
