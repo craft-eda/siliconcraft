@@ -31,8 +31,9 @@
 //! check of the design (`design_rules`, parallel inside the timer) and the walk over its records,
 //! which is the violations; the scan of the names of the design, once, in proportion to its
 //! instances, nets and ports (then the rows of each commit only). With `max_wire_length_um` the
-//! Steiner length of every data net is read once, in parallel. The memory beyond the timer is one
-//! level of plans and, per thread, the arrays of the largest net.
+//! Steiner length of every data net is read once, in parallel. The design-sized state beyond the
+//! timer is [`clamp::ClampState`] (48 bytes per graph vertex), plus one level of plans and, per
+//! thread, the arrays of the largest net.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,7 +49,7 @@ use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::{DontUse, NetlistSubject};
 use sc_timing::cons::DrcClass;
 use sc_timing::drc::{DrcNets, LimitMargin};
-use sc_timing::{Rules, Scenario, Timing, TimingKey};
+use sc_timing::{Rules, Timing, TimingKey};
 
 use super::apply::{Applied, ApplyCx, apply};
 use super::elmore::shape_factor;
@@ -65,7 +66,7 @@ use crate::knobs::{OptBufferKnobs, OptKnobs, OptRepairDesignKnobs};
 use crate::names::Names;
 use crate::pass_placer::{Moved, PassPlacer};
 use crate::segment::HierDelta;
-use clamp::{ClampState, CommitDelta};
+use clamp::{ClampState, CommitDelta, EvalMemoEntry};
 use net::{Cx, DrvFaults, Facts, Params, Planned};
 
 mod clamp;
@@ -220,7 +221,7 @@ impl RepairDesign {
     .with_knobs(&["opt", "timing", "wire", "run.self_check"])
     .with_codes(&[
         "OPT0004", "OPT0025", "OPT0026", "OPT0027", "OPT0044", "OPT0117", "OPT0119", "OPT0128", "OPT0129",
-        "OPT0130",
+        "OPT0130", "OPT0135",
     ])
     .with_phases(&["repair"])
     .with_facts(
@@ -299,6 +300,8 @@ struct Drv<'a> {
     first_stall: Option<(NetId, wire::Stall)>,
     first_below: Option<(NetId, f64, f64)>,
     clamp: Option<ClampState>,
+    check_memo: Vec<Option<EvalMemoEntry>>,
+    no_clamp_propagate: bool,
 }
 
 fn wave_levels(
@@ -449,6 +452,8 @@ impl<'a> Drv<'a> {
             first_stall: None,
             first_below: None,
             clamp: None,
+            check_memo: Vec::new(),
+            no_clamp_propagate: armed(DrvFault::NoClampPropagate),
         })
     }
 
@@ -471,6 +476,7 @@ impl<'a> Drv<'a> {
         let faults = self.faults;
         let hier = &mut self.hier;
         let clamp = &mut self.clamp;
+        let no_propagate = self.no_clamp_propagate;
         with_drc_ready_at(&mut self.timing, self.db, at, self.env, pass.rules, |drc| {
             let rep = drc.design_rules(DrcNets::All);
             let count = |c: DrcClass| rep.of(c).count() as u64;
@@ -515,6 +521,7 @@ impl<'a> Drv<'a> {
                     &calc,
                     pass.slew_margin,
                     faults.no_clamp,
+                    no_propagate,
                 )?);
             }
             let marks = hier.marks(|| drc.timer().dont_touch());
@@ -560,7 +567,15 @@ impl<'a> Drv<'a> {
         let mut work = st.work;
         {
             let _p = self.env.live.clone().phase("repair");
+            // Waves pop in non-increasing level order and requeues only enter strictly lower levels
+            // (`l < lvl`), so `ClampState` updates never need to propagate above the wave's `max_lvl`.
+            let mut prev_lvl: Option<u32> = None;
             while let Some((lvl, set)) = work.pop_last() {
+                debug_assert!(
+                    prev_lvl.is_none_or(|prev| lvl <= prev),
+                    "waves must pop in non-increasing level order: {lvl} after {prev_lvl:?}"
+                );
+                prev_lvl = Some(lvl);
                 self.out.levels += 1;
                 let nets: Vec<NetId> = set.into_iter().collect();
                 let groups: Vec<Vec<NetId>> = if self.pass.serial {
@@ -695,13 +710,17 @@ impl<'a> Drv<'a> {
                 let mut v = Vec::new();
                 for &i in insts {
                     for q in design.pins_of(i) {
-                        let Some(lp) = tr.leaf_pin(Scenario(0), q, at) else {
+                        let Some(vid) = tr.pin_vertex(q) else {
+                            continue;
+                        };
+                        let vi = tr.vertex_info(vid);
+                        let Some(cell) = vi.cell else {
                             continue;
                         };
                         let out = libs
-                            .master(lp.cell)
+                            .master(cell)
                             .pins
-                            .get(usize::from(lp.lib_pin))
+                            .get(usize::from(vi.pin))
                             .is_some_and(|p| p.direction == PinDirection::Output);
                         if out && let Some(n) = *design.pins.net.get(q.raw()) {
                             v.push(n);
@@ -894,8 +913,9 @@ impl<'a> Drv<'a> {
         let blocked = guard.finish();
         self.hier.keep(hier, snap.epoch);
         self.hier.blocked.merge(blocked);
+        let left_out: BTreeSet<usize> = applied.left_out.iter().copied().collect();
         for (k, &net) in edit_nets.iter().enumerate() {
-            if applied.left_out.contains(&k) {
+            if left_out.contains(&k) {
                 if self.left_guard.insert(net) && self.out.first_left_guard.is_none() {
                     self.out.first_left_guard = Some(net);
                 }
@@ -909,6 +929,7 @@ impl<'a> Drv<'a> {
         let buffers: Vec<InstId> = applied.buffers.iter().map(|b| b.0).collect();
         let resized: Vec<InstId> = applied.resizes.iter().map(|r| r.inst).collect();
         self.place_on_overlay(&applied);
+        let mut moved_neighbours: Vec<InstId> = Vec::new();
         if let Some(pl) = self.placer.as_deref_mut() {
             pl.add(self.db, &buffers)?;
             let cells: Vec<InstId> = resized.iter().chain(&buffers).copied().collect();
@@ -922,9 +943,21 @@ impl<'a> Drv<'a> {
             if r.did {
                 self.hier.advance(epoch0, self.db.snapshot().epoch);
             }
+            for c in &r.neighbours {
+                if c.to != c.from || c.to_orient != c.from_orient {
+                    moved_neighbours.push(c.inst);
+                }
+            }
             self.moved.extend(r.cells);
         }
-        self.sync_clamp(lvl, nets, &edit_nets, &applied)?;
+        self.sync_clamp(
+            lvl,
+            nets,
+            &edit_nets,
+            &applied,
+            &left_out,
+            &moved_neighbours,
+        )?;
         Ok(Some(applied))
     }
 
@@ -934,6 +967,8 @@ impl<'a> Drv<'a> {
         nets: &[NetId],
         edit_nets: &[NetId],
         applied: &Applied,
+        left_out: &BTreeSet<usize>,
+        moved_neighbours: &[InstId],
     ) -> Result<(), Diagnostic> {
         let snap = self.db.snapshot();
         let Some(libs) = snap.design.libs.as_deref() else {
@@ -945,7 +980,9 @@ impl<'a> Drv<'a> {
             None => &committed,
         };
         let fallback = self.pass.rules.fanout_fallback;
+        let check = self.check;
         let clamp = &mut self.clamp;
+        let check_memo = &mut self.check_memo;
         let insts = || {
             applied
                 .buffers
@@ -976,12 +1013,17 @@ impl<'a> Drv<'a> {
                     &calc,
                     &CommitDelta {
                         edit_nets,
-                        left_out: &applied.left_out,
+                        left_out,
                         buffers: &applied.buffers,
                         resizes: &applied.resizes,
+                        moved: moved_neighbours,
                     },
                     max_lvl,
-                )
+                )?;
+                if check {
+                    clamp.check_matches(&rd, &calc, max_lvl, Some(check_memo))?;
+                }
+                Ok(())
             },
         )
     }

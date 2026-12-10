@@ -458,6 +458,11 @@ impl Timer {
         self.stage_calc_in(s, wire)
     }
 
+    /// The stage model of the timer (first scenario) using its wire setting.
+    pub(crate) fn stage(&self) -> Result<StageCalc<'_>, Diagnostic> {
+        self.stage_calc(Scenario(0), StageWire::of(!self.has_wire_model()))
+    }
+
     /// As [`Timer::stage_calc`] for the scenario `s` (an index of `sv`).
     pub(crate) fn stage_calc_in(
         &self,
@@ -719,6 +724,14 @@ pub struct StageCalc<'a> {
 pub struct DriverInputs<'a> {
     timer: &'a Timer,
     ix: DrcIndex<'a>,
+}
+
+impl<'a> DriverInputs<'a> {
+    /// The design-rule index built for these driver inputs.
+    #[must_use]
+    pub fn drc_index(&self) -> &DrcIndex<'a> {
+        &self.ix
+    }
 }
 
 impl std::fmt::Debug for DriverInputs<'_> {

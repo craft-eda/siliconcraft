@@ -73,6 +73,9 @@ pub enum DrvFault {
     NoDedupe,
     /// An input port has no fanout limit (`drv.port_no_fanout`).
     PortNoFanout,
+    /// Does not propagate clamped or updated slews downstream along cell fanout in the forward
+    /// clamp (`drv.no_clamp_propagate`).
+    NoClampPropagate,
 }
 
 /// A fault of the tree step (pass `buffer_trees`).
@@ -427,6 +430,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.cross_reuse_any",
     "drv.no_dedupe",
     "drv.port_no_fanout",
+    "drv.no_clamp_propagate",
     "remap.corrupt_splices",
     "trees.threshold_exclusive",
     "trees.corner_placed",
@@ -485,7 +489,7 @@ mod bit_tests {
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
-                Fault::Drv(DrvFault::PortNoFanout),
+                Fault::Drv(DrvFault::NoClampPropagate),
             ),
             (
                 Fault::Trees(TreesFault::ThresholdExclusive),
@@ -543,9 +547,9 @@ impl EngineFault {
 
 #[cfg(feature = "testing")]
 impl DrvFault {
-    /// The number of variants: the last one plus one. A variant added after `PortNoFanout` changes
+    /// The number of variants: the last one plus one. A variant added after `NoClampPropagate` changes
     /// this line.
-    const COUNT: u8 = DrvFault::PortNoFanout as u8 + 1;
+    const COUNT: u8 = DrvFault::NoClampPropagate as u8 + 1;
 }
 
 #[cfg(feature = "testing")]
