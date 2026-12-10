@@ -100,6 +100,14 @@ pub(super) enum Rule {
     Tristate,
     /// Every bit of the clock only.
     ClockGate,
+    /// Bit `j mod W` of operand `floor(j / W)`.
+    ArrayCreate,
+    /// Every bit of the index and bit `k * R + j` of every element `k`.
+    ArrayGet,
+    /// Every bit of the index, bit `j` of the array and bit `j mod W_v` of the element.
+    ArrayInject,
+    /// Bit `j + k` for a constant start `k`, else bits `j..W` of `a` and every bit of `start`.
+    Shiftx,
     /// The paths of the callee.
     Inst,
 }
@@ -123,6 +131,10 @@ impl Rule {
             Rule::OnehotMux => "onehot_mux",
             Rule::Tristate => "tristate",
             Rule::ClockGate => "clock_gate",
+            Rule::ArrayCreate => "array_create",
+            Rule::ArrayGet => "array_get",
+            Rule::ArrayInject => "array_inject",
+            Rule::Shiftx => "shiftx",
             Rule::Inst => "inst",
         }
     }
@@ -154,12 +166,12 @@ pub(super) const fn rule_of(kind: OpKind, library: bool) -> Rule {
         | OpKind::OrR
         | OpKind::XorR
         | OpKind::Icmp
-        | OpKind::ArrayCreate
-        | OpKind::ArrayGet
-        | OpKind::Shiftx
         | OpKind::Macc
-        | OpKind::ArrayInject
         | OpKind::ReadPort => Rule::All,
+        OpKind::ArrayCreate => Rule::ArrayCreate,
+        OpKind::ArrayGet => Rule::ArrayGet,
+        OpKind::ArrayInject => Rule::ArrayInject,
+        OpKind::Shiftx => Rule::Shiftx,
         OpKind::And | OpKind::Or | OpKind::Xor | OpKind::Not | OpKind::Freeze | OpKind::Bitcast => {
             Rule::Same
         }
@@ -848,15 +860,7 @@ impl<'a, 'b> Builder<'a, 'b> {
                     // `j` (left shift), and every bit of the amount.
                     let up = kind != OpKind::Shl;
                     self.chain(w, &[0], asl, up, r);
-                    if let Some(Some(s)) = asl.get(1) {
-                        let hub = self.node(r_owner(self, r));
-                        for b in 0..s.width {
-                            self.edge(s.base + b, hub);
-                        }
-                        for j in 0..w {
-                            self.edge(hub, r.base + j);
-                        }
-                    }
+                    self.fan_all(asl.get(1).copied().flatten(), r);
                 }
             }
             Rule::Prefix => {
@@ -875,15 +879,7 @@ impl<'a, 'b> Builder<'a, 'b> {
                         from(self, i, j, j);
                     }
                 }
-                if let Some(Some(s)) = asl.first() {
-                    let hub = self.node(r_owner(self, r));
-                    for b in 0..s.width {
-                        self.edge(s.base + b, hub);
-                    }
-                    for j in 0..w {
-                        self.edge(hub, r.base + j);
-                    }
-                }
+                self.fan_all(asl.first().copied().flatten(), r);
             }
             Rule::Tristate => {
                 if args.len() != 2 || known(0) != Some(1) || known(1) != Some(w) {
@@ -894,15 +890,96 @@ impl<'a, 'b> Builder<'a, 'b> {
                     from(self, 1, j, j);
                 }
             }
+            Rule::ArrayCreate => {
+                if args.is_empty() {
+                    return false;
+                }
+                let Some(ew) = known(0) else { return false };
+                if ew == 0
+                    || (0..args.len()).any(|i| known(i) != Some(ew))
+                    || u64::from(ew).saturating_mul(args.len() as u64) != u64::from(w)
+                {
+                    return false;
+                }
+                for i in 0..args.len() {
+                    let off = i as u32 * ew;
+                    for b in 0..ew {
+                        from(self, i, b, off + b);
+                    }
+                }
+            }
+            Rule::ArrayGet => {
+                let (Some(wa), Some(_)) = (known(0), known(1)) else {
+                    return false;
+                };
+                if args.len() != 2 || w == 0 || wa == 0 || !wa.is_multiple_of(w) {
+                    return false;
+                }
+                let n = wa / w;
+                for k in 0..n {
+                    let off = k * w;
+                    for j in 0..w {
+                        from(self, 0, off + j, j);
+                    }
+                }
+                self.fan_all(asl.get(1).copied().flatten(), r);
+            }
+            Rule::ArrayInject => {
+                let (Some(wa), Some(_), Some(wv)) = (known(0), known(1), known(2)) else {
+                    return false;
+                };
+                if args.len() != 3 || wa != w || wv == 0 || !w.is_multiple_of(wv) {
+                    return false;
+                }
+                for b in 0..w {
+                    from(self, 0, b, b);
+                    from(self, 2, b % wv, b);
+                }
+                self.fan_all(asl.get(1).copied().flatten(), r);
+            }
+            Rule::Shiftx => {
+                let (Some(wa), Some(&start)) = (known(0), args.get(1)) else {
+                    return false;
+                };
+                if args.len() != 2 || wa == 0 || w == 0 {
+                    return false;
+                }
+                if let Some(k) = const_amount(self.ctx, start) {
+                    for j in 0..w {
+                        if let Some(src) = u64::from(j)
+                            .checked_add(u64::from(k))
+                            .filter(|&s| s < u64::from(wa))
+                            .and_then(|s| u32::try_from(s).ok())
+                        {
+                            from(self, 0, src, j);
+                        }
+                    }
+                } else {
+                    self.chain(wa, &[0], asl, true, r);
+                    self.fan_all(asl.get(1).copied().flatten(), r);
+                }
+            }
             Rule::None | Rule::All | Rule::ClockGate | Rule::Inst => return false,
         }
         true
     }
 
+    /// One hub node from every bit of `src` to every bit of `dst`, when `src` is in scope.
+    fn fan_all(&mut self, src: Option<Slot>, dst: Slot) {
+        let Some(s) = src else { return };
+        let hub = self.node(r_owner(self, dst));
+        for b in 0..s.width {
+            self.edge(s.base + b, hub);
+        }
+        for j in 0..dst.width {
+            self.edge(hub, dst.base + j);
+        }
+    }
+
     /// A chain of `w` nodes for an op whose bit `j` reads the bits `0..=j` of its operands
     /// `ins` (`up` false) or the bits `j..w` of them (`up` true): node `j` reads the operand
-    /// bits `j` and the next node of the chain, and result bit `j` reads node `j`. All the
-    /// operands have the width `w`.
+    /// bits `j` and the next node of the chain, and result bit `j` reads node `j` (for `j <
+    /// r.width`). All the operands in `ins` have the width `w`.
     fn chain(&mut self, w: u32, ins: &[usize], asl: &[Option<Slot>], up: bool, r: Slot) {
         let owner = r_owner(self, r);
         let first = self.nodes as u32;
@@ -924,7 +1001,9 @@ impl<'a, 'b> Builder<'a, 'b> {
             } else if !up && j > 0 {
                 self.edge(c - 1, c);
             }
-            self.edge(c, r.base + j);
+            if j < r.width {
+                self.edge(c, r.base + j);
+            }
         }
     }
 

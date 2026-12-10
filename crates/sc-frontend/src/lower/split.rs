@@ -4,14 +4,14 @@
 //! `or` writes, so the word-level graph has a cycle, although each bit of `c` depends on the
 //! bit below it only. [`split_cycles`] finds the strongly connected sets of the bitwise ops
 //! (`and`, `or`, `xor`, `not`, `mux`, `onehot_mux` (per bit over its data operands, with every bit of its select), `extract`, `concat`, `replicate`, `zext`, `sext`, `bitcast`,
-//! `array_get` (bit `j` is the `array_get` of the array of the bits `j` of the elements, with every bit of the index) and a shift
+//! `array_create`, `array_get` (bit `j` is the `array_get` of the array of the bits `j` of the elements, with every bit of the index), `array_inject` (per bit lane, or the array's own bit when the injected element keeps `array_get(a, i)` at that bit), and a shift or `shiftx`
 //! by a constant) of a module
 //! and rewrites each set bit by bit: a bit of a bitwise op is a one-bit op of the same bits of
 //! its operands, and a bit of an `extract`, `concat`, `replicate`, extension or shift by a constant is the
 //! bit it selects, with no op. A set that nothing outside it reads is dead and is killed. A set
 //! whose results have more than [`MAX_SPLIT_BITS`] bits together is not split (note `RTL0233`).
 //! A bit of a `mux` whose two data bits are the same signal (the same one-bit value, or bits
-//! of one source seen through `extract`, `concat` and muxes whose two data bits are the same
+//! of one source seen through `extract`, `concat`, `bitcast` and muxes whose two data bits are the same
 //! signal) is that signal and does not read the select: the merge of a guarded write muxes a whole register, and the fields that the
 //! write leaves alone are equal in both arms.
 //! If the bit-level graph still has a cycle, the set is left as it is and
@@ -55,9 +55,11 @@ fn bitwise(ir: &WordIr, op: OpId) -> bool {
         | OpKind::Zext
         | OpKind::Sext
         | OpKind::Bitcast
-        | OpKind::ArrayGet => true,
-        // A shift by a constant selects bits.
-        OpKind::Shl | OpKind::ShrU | OpKind::ShrS => ir
+        | OpKind::ArrayCreate
+        | OpKind::ArrayGet
+        | OpKind::ArrayInject => true,
+        // A shift or `shiftx` by a constant selects bits.
+        OpKind::Shl | OpKind::ShrU | OpKind::ShrS | OpKind::Shiftx => ir
             .op_args(op)
             .get(1)
             .is_some_and(|a| ir.op_kind(ir.value_op(*a)) == OpKind::Const),
@@ -158,6 +160,15 @@ fn cyclic_sets(n: usize, offsets: &[usize], targets: &[u32]) -> Vec<Vec<usize>> 
     out
 }
 
+/// The bit of the first operand that bit `j` of a constant-start `shiftx` reads, or `None` when
+/// it is past the width `w`.
+fn shiftx_src(ir: &WordIr, op: OpId, w: u32, j: u32) -> Option<u32> {
+    u64::from(j)
+        .checked_add(u64::from(shift_amount(ir, op)))
+        .filter(|&s| s < u64::from(w))
+        .and_then(|s| u32::try_from(s).ok())
+}
+
 /// The bit of the operand that bit `j` of a shift by `k` of a `w`-bit value is, or `None` for a
 /// 0 that is shifted in. `kind` is a shift.
 fn shifted(kind: OpKind, k: u32, w: u32, j: u32) -> Option<u32> {
@@ -190,6 +201,31 @@ struct BitOps {
     roots: BTreeMap<(u32, u32), (u32, u32)>,
     /// Integer views of array values already cast by [`Self::extract_bit`].
     flats: BTreeMap<u32, ValueId>,
+    /// The flat integer of the one-bit-element `array_inject` made for lane `b` of an
+    /// `array_inject` result, per `(result, b)`.
+    injects: BTreeMap<(u32, u32), ValueId>,
+}
+
+/// Whether bit `b` of `v` is bit `b` of `array_get(a, i)` (seen through `root_bit`), so
+/// `array_inject(a, i, v)` leaves bit `b` of every element unchanged.
+fn unchanged_lane(
+    ir: &WordIr,
+    roots: &mut BTreeMap<(u32, u32), (u32, u32)>,
+    a: ValueId,
+    i: ValueId,
+    v: ValueId,
+    b: u32,
+) -> bool {
+    let (rv, rb) = root_bit(ir, roots, v, b);
+    if rb != b {
+        return false;
+    }
+    let op = ir.value_op(ValueId::new(rv));
+    if ir.op_kind(op) != OpKind::ArrayGet {
+        return false;
+    }
+    let gargs = ir.op_args(op);
+    gargs[0] == a && gargs[1] == i
 }
 
 /// The signal that bit `j` of `v` is, as a (value, bit) that is not made by an `extract`, a
@@ -221,6 +257,7 @@ pub(super) fn root_bit(
                 }
                 Vec::new()
             }
+            OpKind::Bitcast => vec![(args[0], j)],
             OpKind::Mux => vec![(args[1], j), (args[2], j)],
             _ => Vec::new(),
         }
@@ -280,6 +317,36 @@ fn make(cx: &mut Cx<'_>, spec: OpSpec<'_>, span: &Span3) -> Result<ValueId, Diag
     Ok(ValueId::new(cx.ir.op_results(op).start))
 }
 
+/// A stack step of [`BitOps::bit`].
+enum Step {
+    Enter(ValueId, u32),
+    Exit(ValueId, u32),
+    /// The operands of an opaque op are done.
+    ExitOp(OpId),
+    /// The data bits of a `mux` are done: its select is needed only if they differ.
+    MuxSelect(ValueId, u32),
+    /// The one-bit view of a result of an opaque op.
+    View(ValueId, u32),
+}
+
+/// Pushes bit `lane` of every element of `arr` (each `ew` bits) and every bit of `idx`.
+fn push_lane_steps(
+    ir: &WordIr,
+    steps: &mut Vec<Step>,
+    arr: ValueId,
+    idx: ValueId,
+    ew: u32,
+    lane: u32,
+) {
+    let n = ir.value_width(arr) / ew;
+    for m in 0..n {
+        steps.push(Step::Enter(arr, m * ew + lane));
+    }
+    for bit in 0..ir.value_width(idx) {
+        steps.push(Step::Enter(idx, bit));
+    }
+}
+
 impl BitOps {
     fn made(&mut self, cx: &Cx<'_>, v: ValueId) {
         self.created.push(cx.ir.value_op(v));
@@ -330,6 +397,46 @@ impl BitOps {
         Ok(b)
     }
 
+    /// Builds a 1-bit-element array for bit lane `b` of `a` (elements of width `ew`) and joins
+    /// the index bits of `i`, returning `None` if any bit is missing.
+    fn lane_array_and_index(
+        &mut self,
+        cx: &mut Cx<'_>,
+        a: ValueId,
+        i: ValueId,
+        ew: u32,
+        b: u32,
+        sp: &Span3,
+    ) -> Result<Option<(ValueId, ValueId)>, Diagnostic> {
+        let n = cx.ir.value_width(a) / ew;
+        let at = |me: &BitOps, v: ValueId, bit: u32| me.memo.get(&(v.raw(), bit)).copied();
+        let elems: Option<Vec<ValueId>> = (0..n).map(|m| at(self, a, m * ew + b)).collect();
+        let idx: Option<Vec<ValueId>> = (0..cx.ir.value_width(i))
+            .rev()
+            .map(|bit| at(self, i, bit))
+            .collect();
+        let (Some(elems), Some(idx)) = (elems, idx) else {
+            return Ok(None);
+        };
+        let arr = make(cx, OpSpec::ArrayCreate { args: &elems }, sp)?;
+        self.made(cx, arr);
+        let idx_v = if let [one] = idx.as_slice() {
+            *one
+        } else {
+            let c = make(
+                cx,
+                OpSpec::Nary {
+                    kind: OpKind::Concat,
+                    args: &idx,
+                },
+                sp,
+            )?;
+            self.made(cx, c);
+            c
+        };
+        Ok(Some((arr, idx_v)))
+    }
+
     /// The one-bit value of bit `j` of `v`, or `None` when the bits depend on themselves.
     #[allow(clippy::too_many_lines, reason = "one arm per kind of op")]
     fn bit(
@@ -340,16 +447,6 @@ impl BitOps {
         v0: ValueId,
         j0: u32,
     ) -> Result<Option<ValueId>, Diagnostic> {
-        enum Step {
-            Enter(ValueId, u32),
-            Exit(ValueId, u32),
-            /// The operands of an opaque op are done.
-            ExitOp(OpId),
-            /// The data bits of a `mux` are done: its select is needed only if they differ.
-            MuxSelect(ValueId, u32),
-            /// The one-bit view of a result of an opaque op.
-            View(ValueId, u32),
-        }
         let mut steps = vec![Step::Enter(v0, j0)];
         while let Some(step) = steps.pop() {
             match step {
@@ -447,14 +544,29 @@ impl BitOps {
                             }
                         }
                         OpKind::Bitcast => steps.push(Step::Enter(args[0], j)),
+                        OpKind::ArrayCreate => {
+                            let ew = wa(cx, 0);
+                            steps.push(Step::Enter(args[(j / ew) as usize], j % ew));
+                        }
+                        OpKind::Shiftx => {
+                            if let Some(src) = shiftx_src(cx.ir, op, wa(cx, 0), j) {
+                                steps.push(Step::Enter(args[0], src));
+                            }
+                        }
                         OpKind::ArrayGet => {
                             // Bit `j` of every element, and every bit of the index.
                             let ew = cx.ir.value_width(v);
-                            for k in 0..wa(cx, 0) / ew {
-                                steps.push(Step::Enter(args[0], k * ew + j));
-                            }
-                            for b in 0..wa(cx, 1) {
-                                steps.push(Step::Enter(args[1], b));
+                            push_lane_steps(cx.ir, &mut steps, args[0], args[1], ew, j);
+                        }
+                        OpKind::ArrayInject => {
+                            let ew = wa(cx, 2);
+                            let b = j % ew;
+                            if unchanged_lane(cx.ir, &mut self.roots, args[0], args[1], args[2], b)
+                            {
+                                steps.push(Step::Enter(args[0], j));
+                            } else {
+                                push_lane_steps(cx.ir, &mut steps, args[0], args[1], ew, b);
+                                steps.push(Step::Enter(args[2], b));
                             }
                         }
                         _ => steps.extend(args.iter().map(|a| Step::Enter(*a, j))),
@@ -519,6 +631,20 @@ impl BitOps {
                             Some(z)
                         }
                         OpKind::Zext | OpKind::Bitcast => at(self, args[0], j),
+                        OpKind::ArrayCreate => {
+                            let ew = cx.ir.value_width(args[0]);
+                            at(self, args[(j / ew) as usize], j % ew)
+                        }
+                        OpKind::Shiftx => {
+                            if let Some(src) = shiftx_src(cx.ir, op, cx.ir.value_width(args[0]), j)
+                            {
+                                at(self, args[0], src)
+                            } else {
+                                let u = make(cx, OpSpec::Undef { width: 1 }, &sp)?;
+                                self.made(cx, u);
+                                Some(u)
+                            }
+                        }
                         OpKind::Shl | OpKind::ShrU | OpKind::ShrS => {
                             let w = cx.ir.value_width(args[0]);
                             if let Some(src) = shifted(kind, shift_amount(cx.ir, op), w, j) {
@@ -533,36 +659,64 @@ impl BitOps {
                         OpKind::Sext => at(self, args[0], j.min(cx.ir.value_width(args[0]) - 1)),
                         OpKind::ArrayGet => {
                             let ew = cx.ir.value_width(v);
+                            if let Some((arr, i)) =
+                                self.lane_array_and_index(cx, args[0], args[1], ew, j, &sp)?
+                            {
+                                let g = make(cx, OpSpec::ArrayGet { a: arr, i }, &sp)?;
+                                self.made(cx, g);
+                                Some(g)
+                            } else {
+                                None
+                            }
+                        }
+                        OpKind::ArrayInject => {
+                            let ew = cx.ir.value_width(args[2]);
                             let n = cx.ir.value_width(args[0]) / ew;
-                            let elems: Option<Vec<ValueId>> =
-                                (0..n).map(|k| at(self, args[0], k * ew + j)).collect();
-                            let idx: Option<Vec<ValueId>> = (0..cx.ir.value_width(args[1]))
-                                .rev()
-                                .map(|b| at(self, args[1], b))
-                                .collect();
-                            match (elems, idx) {
-                                (Some(elems), Some(idx)) => {
-                                    let arr = make(cx, OpSpec::ArrayCreate { args: &elems }, &sp)?;
-                                    self.made(cx, arr);
-                                    let i = if let [one] = idx.as_slice() {
-                                        *one
-                                    } else {
-                                        let c = make(
+                            let (k, b) = (j / ew, j % ew);
+                            if unchanged_lane(cx.ir, &mut self.roots, args[0], args[1], args[2], b)
+                            {
+                                at(self, args[0], j)
+                            } else {
+                                let flat = if let Some(&cached) = self.injects.get(&(v.raw(), b)) {
+                                    Some(cached)
+                                } else if let (Some((arr, i)), Some(vb)) = (
+                                    self.lane_array_and_index(cx, args[0], args[1], ew, b, &sp)?,
+                                    at(self, args[2], b),
+                                ) {
+                                    let put =
+                                        make(cx, OpSpec::ArrayInject { a: arr, i, v: vb }, &sp)?;
+                                    self.made(cx, put);
+                                    let flat = make(
+                                        cx,
+                                        OpSpec::Bitcast {
+                                            a: put,
+                                            to: sc_word::Ty::Int(n),
+                                        },
+                                        &sp,
+                                    )?;
+                                    self.made(cx, flat);
+                                    self.injects.insert((v.raw(), b), flat);
+                                    Some(flat)
+                                } else {
+                                    None
+                                };
+                                match flat {
+                                    Some(flat) if n == 1 => Some(flat),
+                                    Some(flat) => {
+                                        let ex = make(
                                             cx,
-                                            OpSpec::Nary {
-                                                kind: OpKind::Concat,
-                                                args: &idx,
+                                            OpSpec::Extract {
+                                                a: flat,
+                                                low: k,
+                                                width: 1,
                                             },
                                             &sp,
                                         )?;
-                                        self.made(cx, c);
-                                        c
-                                    };
-                                    let g = make(cx, OpSpec::ArrayGet { a: arr, i }, &sp)?;
-                                    self.made(cx, g);
-                                    Some(g)
+                                        self.made(cx, ex);
+                                        Some(ex)
+                                    }
+                                    None => None,
                                 }
-                                _ => None,
                             }
                         }
                         OpKind::OnehotMux => {
@@ -759,6 +913,7 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
             same: BTreeSet::new(),
             roots: std::mem::take(&mut roots),
             flats: BTreeMap::new(),
+            injects: BTreeMap::new(),
         };
         let mut split = true;
         'values: for v in &needed {
@@ -769,12 +924,15 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
                 }
             }
         }
-        roots = std::mem::take(&mut bits.roots);
         if !split {
-            // The bits depend on themselves: the cycle is real and the verifier reports it.
+            // The bits depend on themselves: the cycle is real and the verifier reports it. Keep
+            // `roots`, since no live ops changed here.
+            roots = std::mem::take(&mut bits.roots);
             cx.ir.kill_ops(&bits.created)?;
             continue;
         }
+        // A split replaces and kills `set_ops`, so start `roots` fresh for later SCCs.
+        roots.clear();
         let mut map: BTreeMap<ValueId, ValueId> = BTreeMap::new();
         for v in &needed {
             let ty = cx.ir.value_ty(*v);
@@ -813,12 +971,12 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use sc_word::{OpKind, OpSpec, ValueId};
+    use sc_word::{Bits, OpKind, OpSpec, ValueId};
 
     use super::root_bit;
     use crate::exchange::build::ExBuilder;
     use crate::exchange::model::VarKind;
-    use crate::lower::{LowerOptions, lower};
+    use crate::lower::{Cx, LowerOptions, lower};
 
     /// `assign x = s ? x : y;` (two bits) is a loop through the data operand of a mux. The walk
     /// for the signal of its bits must end, and a bit that depends on itself is its own signal:
@@ -961,5 +1119,348 @@ mod tests {
             &VerifyOptions::structural(0),
         );
         assert!(report.diags.is_empty(), "{:#?}", report.diags);
+    }
+
+    fn build_const_shiftx_cycle(real_loop: bool) -> (sc_word::WordIr, sc_word::WModuleId) {
+        let mut ir = sc_word::WordIr::new();
+        let m = ir.add_module("top").unwrap();
+        let emit = |ir: &mut sc_word::WordIr, spec: OpSpec<'_>| -> ValueId {
+            let op = ir.add_op(m, spec, None, None).unwrap();
+            ValueId::new(ir.op_results(op).start)
+        };
+        let din = emit(
+            &mut ir,
+            OpSpec::Input {
+                name: "din",
+                width: 1,
+            },
+        );
+        let x0 = emit(
+            &mut ir,
+            OpSpec::Input {
+                name: "x0",
+                width: 1,
+            },
+        );
+        let x1 = emit(
+            &mut ir,
+            OpSpec::Input {
+                name: "x1",
+                width: 1,
+            },
+        );
+        let c1_bits = Bits::from_u64(4, 1).unwrap();
+        let c1 = emit(&mut ir, OpSpec::Const(&c1_bits));
+        let dummy2 = emit(&mut ir, OpSpec::Undef { width: 2 });
+        let y0_op = ir
+            .add_op(
+                m,
+                OpSpec::Extract {
+                    a: dummy2,
+                    low: 0,
+                    width: 1,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let y0v = ValueId::new(ir.op_results(y0_op).start);
+        let e0 = emit(
+            &mut ir,
+            OpSpec::Nary {
+                kind: OpKind::Concat,
+                args: &[if real_loop { y0v } else { x1 }, din],
+            },
+        );
+        let e1 = emit(
+            &mut ir,
+            OpSpec::Nary {
+                kind: OpKind::Concat,
+                args: &[y0v, x0],
+            },
+        );
+        let arr = emit(&mut ir, OpSpec::ArrayCreate { args: &[e0, e1] });
+        let flat = emit(
+            &mut ir,
+            OpSpec::Bitcast {
+                a: arr,
+                to: sc_word::Ty::Int(4),
+            },
+        );
+        let shv = emit(
+            &mut ir,
+            OpSpec::Shiftx {
+                a: flat,
+                start: c1,
+                width: 2,
+            },
+        );
+        ir.set_arg(y0_op, 0, shv).unwrap();
+        ir.add_op(
+            m,
+            OpSpec::Output {
+                name: "y",
+                value: shv,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        (ir, m)
+    }
+
+    fn run_split_cycles(mut ir: sc_word::WordIr, m: sc_word::WModuleId) -> sc_word::WordIr {
+        let mut b = ExBuilder::new();
+        let mb = b.module("top");
+        mb.done();
+        let ex = b.finish(&[0]);
+        let layouts = super::super::name::Layouts::new(&ex);
+        let mut fold = crate::fold::Fold::default();
+        let mut diags = Vec::new();
+        let opts = LowerOptions::defaults();
+        let mut cx = Cx {
+            ex: &ex,
+            md: &ex.modules[0],
+            ir: &mut ir,
+            m,
+            fold: &mut fold,
+            diags: &mut diags,
+            opts: &opts,
+            layouts: &layouts,
+            known: BTreeMap::new(),
+            known_expr: BTreeMap::new(),
+            roots: BTreeMap::new(),
+            kept: BTreeSet::new(),
+            x_reads: 0,
+            array_casts: Vec::new(),
+        };
+        super::split_cycles(&mut cx).unwrap();
+        assert!(diags.is_empty(), "{diags:?}");
+        ir
+    }
+
+    #[test]
+    fn split_cycles_splits_array_create_and_const_shiftx_width_cycle() {
+        let verify_ir = |ir: &sc_word::WordIr| {
+            sc_word::verify(
+                ir,
+                &sc_db::Design::new().dp_regions,
+                &sc_word::VerifyOptions::structural(0),
+            )
+            .diags
+        };
+
+        // Before split_cycles, the word cycle gives WRD0104.
+        let (before, _) = build_const_shiftx_cycle(false);
+        let before_diags = verify_ir(&before);
+        assert_eq!(before_diags.len(), 1, "{before_diags:#?}");
+        assert_eq!(before_diags[0].code().as_str(), "WRD0104");
+        assert!(
+            before_diags[0]
+                .message
+                .starts_with("combinational cycle in top: "),
+            "{before_diags:#?}"
+        );
+
+        // After split_cycles, the acyclic case splits cleanly and evaluates `{x0, x1}`.
+        let (raw, m) = build_const_shiftx_cycle(false);
+        let after = run_split_cycles(raw, m);
+        let after_diags = verify_ir(&after);
+        assert!(after_diags.is_empty(), "{after_diags:#?}");
+        let eval_built = super::super::eval::Built {
+            ir: after,
+            m,
+            reads: Vec::new(),
+            diags: Vec::new(),
+        };
+        for (din, x0, x1) in [(0, 0, 0), (1, 0, 1), (0, 1, 0), (1, 1, 1)] {
+            let out = super::super::eval::eval(
+                &eval_built,
+                &[("din", din), ("x0", x0), ("x1", x1)],
+                super::super::eval::Dc::Zero,
+            );
+            assert_eq!(out["y"], (x0 << 1) | x1);
+        }
+
+        // The real bit loop (`y0` in bit 1 = `flat[1]`, read by bit 0 of `shiftx(..., 1)`) stays WRD0104.
+        let (cyc_raw, cm) = build_const_shiftx_cycle(true);
+        let cyclic = run_split_cycles(cyc_raw, cm);
+        let cyc_diags = verify_ir(&cyclic);
+        assert_eq!(cyc_diags.len(), 1, "{cyc_diags:#?}");
+        assert_eq!(cyc_diags[0].code().as_str(), "WRD0104");
+        assert!(
+            cyc_diags[0]
+                .message
+                .starts_with("combinational cycle in top: "),
+            "{cyc_diags:#?}"
+        );
+    }
+
+    fn build_unchanged_lane_cycle(invert_lane1: bool) -> (sc_word::WordIr, sc_word::WModuleId) {
+        let mut ir = sc_word::WordIr::new();
+        let m = ir.add_module("top").unwrap();
+        let emit = |ir: &mut sc_word::WordIr, spec: OpSpec<'_>| -> ValueId {
+            let op = ir.add_op(m, spec, None, None).unwrap();
+            ValueId::new(ir.op_results(op).start)
+        };
+        let cat = |ir: &mut sc_word::WordIr, a, b| {
+            emit(
+                ir,
+                OpSpec::Nary {
+                    kind: OpKind::Concat,
+                    args: &[a, b],
+                },
+            )
+        };
+        let [s, sel, x0, x1, in0] = ["s", "sel", "x0", "x1", "in0"]
+            .map(|name| emit(&mut ir, OpSpec::Input { name, width: 1 }));
+        let z_bits = Bits::from_u64(1, 0).unwrap();
+        let z = emit(&mut ir, OpSpec::Const(&z_bits));
+        let dummy4 = emit(&mut ir, OpSpec::Undef { width: 4 });
+        let y11_op = ir
+            .add_op(
+                m,
+                OpSpec::Extract {
+                    a: dummy4,
+                    low: 3,
+                    width: 1,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let y11 = ValueId::new(ir.op_results(y11_op).start);
+        // elem 0 = {y11, in0}, elem 1 = {x1, 0}: only elem 0's lane 1 reads output elem 1's lane 1.
+        let e0 = cat(&mut ir, y11, in0);
+        let e1 = cat(&mut ir, x1, z);
+        let arr = emit(&mut ir, OpSpec::ArrayCreate { args: &[e0, e1] });
+        let got = emit(&mut ir, OpSpec::ArrayGet { a: arr, i: s });
+        let g_hi = emit(
+            &mut ir,
+            OpSpec::Extract {
+                a: got,
+                low: 1,
+                width: 1,
+            },
+        );
+        // Pass g_hi through a same-signal Mux (and Not when testing the broken case).
+        let lane1 = emit(
+            &mut ir,
+            OpSpec::Mux {
+                sel,
+                t: g_hi,
+                f: g_hi,
+            },
+        );
+        let lane1 = if invert_lane1 {
+            emit(
+                &mut ir,
+                OpSpec::Nary {
+                    kind: OpKind::Not,
+                    args: &[lane1],
+                },
+            )
+        } else {
+            lane1
+        };
+        let new_elem = cat(&mut ir, lane1, x0);
+        let put = emit(
+            &mut ir,
+            OpSpec::ArrayInject {
+                a: arr,
+                i: s,
+                v: new_elem,
+            },
+        );
+        let flat = emit(
+            &mut ir,
+            OpSpec::Bitcast {
+                a: put,
+                to: sc_word::Ty::Int(4),
+            },
+        );
+        ir.set_arg(y11_op, 0, flat).unwrap();
+        ir.add_op(
+            m,
+            OpSpec::Output {
+                name: "y",
+                value: flat,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        (ir, m)
+    }
+
+    #[test]
+    fn split_cycles_unchanged_lane_keeps_unwritten_field_acyclic() {
+        let verify_ir = |ir: &sc_word::WordIr| {
+            sc_word::verify(
+                ir,
+                &sc_db::Design::new().dp_regions,
+                &sc_word::VerifyOptions::structural(0),
+            )
+            .diags
+        };
+
+        // Before split_cycles, the word cycle gives WRD0104.
+        let (before, _) = build_unchanged_lane_cycle(false);
+        let before_diags = verify_ir(&before);
+        assert_eq!(before_diags.len(), 1, "{before_diags:#?}");
+        assert_eq!(before_diags[0].code().as_str(), "WRD0104");
+        assert!(
+            before_diags[0]
+                .message
+                .starts_with("combinational cycle in top: "),
+            "{before_diags:#?}"
+        );
+
+        // With unchanged lane 1 preserved via `unchanged_lane`, elem 1 lane 1 stays independent of
+        // elem 0 lane 1 (= out[1][1]), so split_cycles resolves the cycle and computes exact values.
+        let (raw, m) = build_unchanged_lane_cycle(false);
+        let after = run_split_cycles(raw, m);
+        let after_diags = verify_ir(&after);
+        assert!(after_diags.is_empty(), "{after_diags:#?}");
+        let eval_built = super::super::eval::Built {
+            ir: after,
+            m,
+            reads: Vec::new(),
+            diags: Vec::new(),
+        };
+        for s in 0..=1u128 {
+            for sel in 0..=1u128 {
+                for x0 in 0..=1u128 {
+                    for x1 in 0..=1u128 {
+                        for in0 in 0..=1u128 {
+                            let e0_lo = if s == 0 { x0 } else { in0 };
+                            let e1_lo = if s == 1 { x0 } else { 0 };
+                            // Both elements keep their original lane 1 (elem 1 -> x1, elem 0 -> y11 = x1).
+                            let want = (x1 << 3) | (e1_lo << 2) | (x1 << 1) | e0_lo;
+                            let out = super::super::eval::eval(
+                                &eval_built,
+                                &[("s", s), ("sel", sel), ("x0", x0), ("x1", x1), ("in0", in0)],
+                                super::super::eval::Dc::Zero,
+                            );
+                            assert_eq!(out["y"], want);
+                        }
+                    }
+                }
+            }
+        }
+
+        // If lane 1 is modified (`!g_hi`), `unchanged_lane` is false, lane 1 reads all elements,
+        // and the self-dependency on y[3] remains WRD0104.
+        let (cyc_raw, cm) = build_unchanged_lane_cycle(true);
+        let cyclic = run_split_cycles(cyc_raw, cm);
+        let cyc_diags = verify_ir(&cyclic);
+        assert_eq!(cyc_diags.len(), 1, "{cyc_diags:#?}");
+        assert_eq!(cyc_diags[0].code().as_str(), "WRD0104");
+        assert!(
+            cyc_diags[0]
+                .message
+                .starts_with("combinational cycle in top: "),
+            "{cyc_diags:#?}"
+        );
     }
 }

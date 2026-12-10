@@ -493,6 +493,87 @@ fn op_edges(
                 }
             }
         }
+        OpKind::ArrayCreate
+            if !args.is_empty()
+                && width(args[0]) > 0
+                && args.iter().all(|a| width(*a) == width(args[0]))
+                && u64::from(width(args[0])).saturating_mul(args.len() as u64) == u64::from(rw) =>
+        {
+            if let Some((base, _)) = r0.and_then(|r| b.result_bits(r)) {
+                let ew = width(args[0]);
+                for (i, a) in args.iter().enumerate() {
+                    let off = u32::try_from(i).unwrap_or(0) * ew;
+                    for k in 0..ew {
+                        if let Some(t) = b.bit(*a, k) {
+                            b.edge(base + off + k, t)?;
+                        }
+                    }
+                }
+            }
+        }
+        OpKind::ArrayGet
+            if args.len() == 2
+                && rw > 0
+                && width(args[0]) > 0
+                && width(args[0]).is_multiple_of(rw) =>
+        {
+            if let Some((base, w)) = r0.and_then(|r| b.result_bits(r)) {
+                let n = width(args[0]) / w;
+                let idx = b.all_of(args[1])?;
+                for j in 0..w {
+                    b.edge(base + j, idx)?;
+                    for k in 0..n {
+                        if let Some(t) = b.bit(args[0], k * w + j) {
+                            b.edge(base + j, t)?;
+                        }
+                    }
+                }
+            }
+        }
+        OpKind::ArrayInject
+            if args.len() == 3
+                && width(args[0]) == rw
+                && width(args[2]) > 0
+                && rw.is_multiple_of(width(args[2])) =>
+        {
+            if let Some((base, w)) = r0.and_then(|r| b.result_bits(r)) {
+                let wv = width(args[2]);
+                let idx = b.all_of(args[1])?;
+                for j in 0..w {
+                    b.edge(base + j, idx)?;
+                    if let Some(t) = b.bit(args[0], j) {
+                        b.edge(base + j, t)?;
+                    }
+                    if let Some(t) = b.bit(args[2], j % wv) {
+                        b.edge(base + j, t)?;
+                    }
+                }
+            }
+        }
+        OpKind::Shiftx if args.len() == 2 && width(args[0]) > 0 && rw > 0 => {
+            if let Some((base, w)) = r0.and_then(|r| b.result_bits(r)) {
+                if let Some(k) = const_sat(ir, args[1]) {
+                    for j in 0..w {
+                        if let Some(t) = u64::from(j)
+                            .checked_add(k)
+                            .and_then(|s| u32::try_from(s).ok())
+                            .and_then(|s| b.bit(args[0], s))
+                        {
+                            b.edge(base + j, t)?;
+                        }
+                    }
+                } else {
+                    let start = b.all_of(args[1])?;
+                    let chain = b.chain(args[0], false)?;
+                    for j in 0..w {
+                        b.edge(base + j, start)?;
+                        if let Some(&c) = chain.get(j as usize) {
+                            b.edge(base + j, c)?;
+                        }
+                    }
+                }
+            }
+        }
         OpKind::Inst => {
             let callee = WModuleId::new(ir.op_attr(op)[0]);
             let summary = summary_of(callee)?;
@@ -1165,6 +1246,158 @@ mod tests {
                 e[0].message.contains(&format!("({name})")),
                 "{name}: {}",
                 e[0].message
+            );
+        }
+    }
+
+    fn check_callee_loop(
+        callee_text: &str,
+        in_width: u32,
+        extra_widths: &[u32],
+        out_bit: u32,
+        in_bit: u32,
+    ) -> bool {
+        let mut ir = read_text(callee_text, "t.wir").unwrap().0;
+        let f = module(&ir, "f");
+        let top = ir.add_module("top").unwrap();
+        let x = add(
+            &mut ir,
+            top,
+            OpSpec::Input {
+                name: "x",
+                width: in_width,
+            },
+        );
+        let mut args = vec![x];
+        for (k, &w) in extra_widths.iter().enumerate() {
+            args.push(add(
+                &mut ir,
+                top,
+                OpSpec::Input {
+                    name: &format!("p{k}"),
+                    width: w,
+                },
+            ));
+        }
+        let inst = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee: f,
+                    name: "u",
+                    args: &args,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let y = result(&ir, inst);
+        let fb = add(
+            &mut ir,
+            top,
+            OpSpec::Extract {
+                a: y,
+                low: out_bit,
+                width: 1,
+            },
+        );
+        let parts: Vec<ValueId> = (0..in_width)
+            .rev()
+            .map(|b| {
+                if b == in_bit {
+                    fb
+                } else {
+                    add(
+                        &mut ir,
+                        top,
+                        OpSpec::Extract {
+                            a: x,
+                            low: b,
+                            width: 1,
+                        },
+                    )
+                }
+            })
+            .collect();
+        let joined = add(
+            &mut ir,
+            top,
+            OpSpec::Nary {
+                kind: OpKind::Concat,
+                args: &parts,
+            },
+        );
+        ir.set_arg(inst, 0, joined).unwrap();
+        !check(&ir, &[f, top]).is_empty()
+    }
+
+    #[test]
+    fn array_and_shiftx_ops_keep_independent_bits_acyclic() {
+        // array_create: y = bitcast(array_create(a[1:0], a[3:2])) -> bit 0 comes from a[0], bit 2 from a[2].
+        let array_create_txt = "sc.word 1\nmodule \"f\" {\n  %0 = input \"a\" : i4\n  %1 = extract %0, 0 : i2\n  \
+            %2 = extract %0, 2 : i2\n  %3 = array_create %1, %2 : !array<2 x i2>\n  \
+            %4 = bitcast %3 : i4\n  output \"y\" %4\n}\n";
+        for (out_bit, in_bit, cyclic) in [(0, 2, false), (0, 0, true), (2, 0, false), (3, 3, true)]
+        {
+            assert_eq!(
+                check_callee_loop(array_create_txt, 4, &[], out_bit, in_bit),
+                cyclic,
+                "array_create out={out_bit} in={in_bit}"
+            );
+        }
+
+        // array_get: y = array_get(bitcast(a[3:0]), i[1:0]) -> y[0] reads a[0], a[2], i[1:0], not a[1]/a[3].
+        let array_get_txt = "sc.word 1\nmodule \"f\" {\n  %0 = input \"a\" : i4\n  %1 = input \"i\" : i2\n  \
+            %2 = bitcast %0 : !array<2 x i2>\n  %3 = array_get %2, %1 : i2\n  \
+            output \"y\" %3\n}\n";
+        for (in_bit, cyclic) in [(1, false), (3, false), (0, true), (2, true)] {
+            assert_eq!(
+                check_callee_loop(array_get_txt, 4, &[2], 0, in_bit),
+                cyclic,
+                "array_get in={in_bit}"
+            );
+        }
+
+        // array_inject: y = bitcast(array_inject(bitcast(a[3:0]), i, v[1:0])) -> y[0] reads a[0], v[0], i.
+        let array_inject_txt = "sc.word 1\nmodule \"f\" {\n  %0 = input \"a\" : i4\n  %1 = input \"i\" : i1\n  \
+            %2 = input \"v\" : i2\n  %3 = bitcast %0 : !array<2 x i2>\n  \
+            %4 = array_inject %3, %1, %2 : !array<2 x i2>\n  %5 = bitcast %4 : i4\n  \
+            output \"y\" %5\n}\n";
+        for (in_bit, cyclic) in [(1, false), (2, false), (3, false), (0, true)] {
+            assert_eq!(
+                check_callee_loop(array_inject_txt, 4, &[1, 2], 0, in_bit),
+                cyclic,
+                "array_inject in={in_bit}"
+            );
+        }
+
+        // shiftx (variable start): y = shiftx(a[3:0], s[1:0]) -> y[1] reads s and a[1..3], not a[0].
+        let shiftx_txt = "sc.word 1\nmodule \"f\" {\n  %0 = input \"a\" : i4\n  %1 = input \"s\" : i2\n  \
+            %2 = shiftx %0, %1 : i2\n  output \"y\" %2\n}\n";
+        for (in_bit, cyclic) in [(0, false), (1, true), (3, true)] {
+            assert_eq!(
+                check_callee_loop(shiftx_txt, 4, &[2], 1, in_bit),
+                cyclic,
+                "shiftx in={in_bit}"
+            );
+        }
+
+        // shiftx (constant start, including j + k >= W): y = shiftx(a[2:0], 1) : i4 -> y[0] reads a[1] only;
+        // y[2] (1 + 2 = 3 >= 3) reads nothing.
+        let shiftx_const_txt = "sc.word 1\nmodule \"f\" {\n  %0 = input \"a\" : i3\n  %1 = const 0x1 : i2\n  \
+            %2 = shiftx %0, %1 : i4\n  output \"y\" %2\n}\n";
+        for (out_bit, in_bit, cyclic) in [
+            (0, 0, false),
+            (0, 1, true),
+            (0, 2, false),
+            (2, 0, false),
+            (2, 1, false),
+            (2, 2, false),
+        ] {
+            assert_eq!(
+                check_callee_loop(shiftx_const_txt, 3, &[], out_bit, in_bit),
+                cyclic,
+                "shiftx const out={out_bit} in={in_bit}"
             );
         }
     }

@@ -1,0 +1,35 @@
+sc.word 1
+module "responder" {
+  %0 = input "req_i" : i2 loc "cycle_array_get_inst.sv" 291..296
+  %1 = const 0x0 : i1 loc "cycle_array_get_inst.sv" 342..346
+  %2 = extract %0, 0 : i1 loc "cycle_array_get_inst.sv" 367..374
+  %3 = concat %1, %2 : i2 loc "cycle_array_get_inst.sv" 314..319
+  output "rsp_o" %3 loc "cycle_array_get_inst.sv" 314..319
+}
+module "demux_read" {
+  %0 = input "sel" : i1 loc "cycle_array_get_inst.sv" 100..103
+  %1 = input "mst_rsp_i" : i4 loc "cycle_array_get_inst.sv" 128..137
+  %2 = zext %0 : i3 loc "cycle_array_get_inst.sv" 198..212
+  %3 = const 0x1 : i3 loc "cycle_array_get_inst.sv" 198..212
+  %4 = icmp sle %2, %3 : i1 loc "cycle_array_get_inst.sv" 198..212
+  %5 = zext %0 : i8 loc "cycle_array_get_inst.sv" 198..212
+  %6 = bitcast %1 : !array<2 x i2> loc "cycle_array_get_inst.sv" 198..212
+  %7 = array_get %6, %5 : i2 loc "cycle_array_get_inst.sv" 198..212
+  %8 = extract %7, 1 : i1 loc "cycle_array_get_inst.sv" 198..214
+  %9 = const 0x0 : i1 loc "cycle_array_get_inst.sv" 239..243
+  %10 = concat %8, %9 : i2 loc "cycle_array_get_inst.sv" 162..171
+  output "slv_rsp_o" %10 loc "cycle_array_get_inst.sv" 162..171
+}
+module "cycle_array_get_inst" {
+  %0 = input "sel" : i1 loc "cycle_array_get_inst.sv" 433..436
+  %1 = input "in_b" : i1 loc "cycle_array_get_inst.sv" 454..458
+  %2 = const 0x0 : i1 loc "cycle_array_get_inst.sv" 589..593
+  %3 = extract %9, 1 : i1 loc "cycle_array_get_inst.sv" 620..629
+  %4 = const 0x1 : i1 loc "cycle_array_get_inst.sv" 735..739
+  %5 = concat %4, %1 : i2 loc "cycle_array_get_inst.sv" 730..749
+  %6 = concat %2, %3 : i2 loc "cycle_array_get_inst.sv" 665..676
+  %7 = inst "responder" "u_resp" (%6) : i2 loc "cycle_array_get_inst.sv" 644..706
+  %8 = concat %5, %7 : i4 loc "cycle_array_get_inst.sv" 813..820
+  %9 = inst "demux_read" "u_demux" (%0, %8) : i2 loc "cycle_array_get_inst.sv" 765..851
+  output "out_rsp" %9 loc "cycle_array_get_inst.sv" 476..483
+}

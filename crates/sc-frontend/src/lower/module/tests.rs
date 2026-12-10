@@ -2586,6 +2586,284 @@ fn a_field_that_reads_itself_through_an_instance_is_a_loop() {
     assert!(d[0].starts_with("combinational cycle in top: "), "{d:?}");
 }
 
+#[test]
+fn a_variable_start_shiftx_in_a_width_cycle_stays_wrd0104() {
+    // A `shiftx` whose start operand is not a literal constant stays opaque in `lower::split`
+    // (a variable-start shift or an expression such as `add(zext(const), 1)` left by
+    // `Drivers::resolve`), so a word cycle through it stays `WRD0104`.
+    let make = |wire_off: bool| -> Lowered {
+        let mut b = ExBuilder::new();
+        let t1 = b.bits(1, false, false);
+        let t2 = b.bits(2, false, false);
+        let t4 = b.bits(4, false, false);
+        let mut m = b.module("top");
+        let din = m.input("din", t1);
+        let x0 = m.input("x0", t1);
+        let x1 = m.input("x1", t1);
+        let s = m.input("s", t1);
+        let y = m.output("y", t2);
+        let v = m.var("v", VarKind::Wire, t4);
+        let off = m.var("off", VarKind::Wire, t1);
+        if wire_off {
+            let loff = m.refv(off);
+            let k1 = m.konst(t1, "1");
+            m.assign(loff, k1);
+        }
+        let y0 = bit(&mut m, y, 2, 0, false);
+        let rx0 = m.refv(x0);
+        let rx1 = m.refv(x1);
+        let rdin = m.refv(din);
+        let cat = m.expr(Expr::Concat {
+            items: vec![y0, rx0, rx1, rdin],
+            ty: t4,
+            span: span(),
+        });
+        let lv = m.refv(v);
+        m.assign(lv, cat);
+        let rv = m.refv(v);
+        let start = if wire_off { m.refv(off) } else { m.refv(s) };
+        let read = m.expr(Expr::Part {
+            base: rv,
+            start,
+            width: 2,
+            dir: crate::exchange::model::PartDir::Up,
+            left: 3,
+            right: 0,
+            elem: 1,
+            ty: t2,
+            span: span(),
+        });
+        let ly = m.refv(y);
+        m.assign(ly, read);
+        m.done();
+        lowered(&b.finish(&[0]))
+    };
+    let d1 = cycle_diags(&make(true));
+    assert_eq!(d1.len(), 1);
+    assert!(d1[0].starts_with("combinational cycle in top: "), "{d1:?}");
+    let d2 = cycle_diags(&make(false));
+    assert_eq!(d2.len(), 1);
+    assert!(d2[0].starts_with("combinational cycle in top: "), "{d2:?}");
+}
+
+#[test]
+fn an_array_inject_in_a_width_cycle_splits_and_real_loops_stay_wrd0104() {
+    // `arr[0] = {bv, in0}; arr[1] = 2'b00; arr[s] = {arr[0][0], 1'b1};` with `bv = arr[1][0]` is
+    // acyclic by bit; `arr[s] = {bv, 1'b1}` with `bv = arr[1][1]` is a real bit cycle (`WRD0104`).
+    let make = |real_loop: bool| -> Lowered {
+        let mut b = ExBuilder::new();
+        let t1 = b.bits(1, false, false);
+        let t2 = b.bits(2, false, false);
+        let at = b.array(t2, 1, 0);
+        let mut m = b.module("top");
+        let s = m.input("s", t1);
+        let in0 = m.input("in0", t1);
+        let y = m.output("y", t2);
+        let arr = m.var("arr", VarKind::Variable, at);
+        let bv = m.var("bv", VarKind::Wire, t1);
+        let t32 = m.bits(32, true, false);
+        let elem = |m: &mut ModBuilder<'_>, idx: u32| {
+            let base = m.refv(arr);
+            m.expr(Expr::Index {
+                base,
+                index: idx,
+                left: 1,
+                right: 0,
+                elem: 2,
+                ty: t2,
+                span: span(),
+            })
+        };
+        let rbv = m.refv(bv);
+        let rin0 = m.refv(in0);
+        let r0 = m.expr(Expr::Concat {
+            items: vec![rbv, rin0],
+            ty: t2,
+            span: span(),
+        });
+        let k0_a = m.konst(t32, "0");
+        let lhs0 = elem(&mut m, k0_a);
+        let w0 = m.stmt_assign(lhs0, r0, false);
+        let k1_a = m.konst(t32, "1");
+        let lhs1 = elem(&mut m, k1_a);
+        let z2 = m.konst(t2, "0");
+        let w1 = m.stmt_assign(lhs1, z2, false);
+        let k0_b = m.konst(t32, "0");
+        let arr0 = elem(&mut m, k0_b);
+        let k0_c = m.konst(t32, "0");
+        let arr0_0 = m.expr(Expr::Index {
+            base: arr0,
+            index: k0_c,
+            left: 1,
+            right: 0,
+            elem: 1,
+            ty: t1,
+            span: span(),
+        });
+        let hi_val = if real_loop { m.refv(bv) } else { arr0_0 };
+        let one1 = m.konst(t1, "1");
+        let rs_val = m.expr(Expr::Concat {
+            items: vec![hi_val, one1],
+            ty: t2,
+            span: span(),
+        });
+        let rs = m.refv(s);
+        let lhss = elem(&mut m, rs);
+        let ws = m.stmt_assign(lhss, rs_val, false);
+        let body = m.stmt_block(&[w0, w1, ws]);
+        m.proc_comb(body);
+        let k1_b = m.konst(t32, "1");
+        let arr1 = elem(&mut m, k1_b);
+        let b_idx = m.konst(t32, if real_loop { "1" } else { "0" });
+        let arr1_b = m.expr(Expr::Index {
+            base: arr1,
+            index: b_idx,
+            left: 1,
+            right: 0,
+            elem: 1,
+            ty: t1,
+            span: span(),
+        });
+        let lbv = m.refv(bv);
+        m.assign(lbv, arr1_b);
+        let k0_d = m.konst(t32, "0");
+        let arr0_out = elem(&mut m, k0_d);
+        let ly = m.refv(y);
+        m.assign(ly, arr0_out);
+        m.done();
+        lowered(&b.finish(&[0]))
+    };
+    let acyclic = make(false);
+    assert_eq!(
+        cycle_diags(&acyclic),
+        Vec::<String>::new(),
+        "{}",
+        text(&acyclic)
+    );
+    for (s, in0) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        // When s == 0: arr[1][0] = 0 => bv = 0; arr[0] = {in0, 1} => (in0 << 1) | 1.
+        // When s == 1: arr[1][0] = 1 => bv = 1; arr[0] = {1, in0} => 2 | in0.
+        let want = if s == 0 { (in0 << 1) | 1 } else { 2 | in0 };
+        assert_eq!(run(&acyclic, &[("s", s), ("in0", in0)])["y"], want);
+    }
+    let cyclic = make(true);
+    let d = cycle_diags(&cyclic);
+    assert_eq!(d.len(), 1, "{}", text(&cyclic));
+    assert!(d[0].starts_with("combinational cycle in top: "), "{d:?}");
+}
+
+#[test]
+fn a_partial_element_write_in_a_width_cycle_keeps_unwritten_field_acyclic() {
+    // `arr[0] = {bv, in0}; arr[1] = {x1, 1'b0}; arr[s][0] = 1'b1;` with `bv = arr[1][1]`:
+    // `stmt::write_elem` emits `array_inject(arr, s, {array_get(arr, s)[1], 1'b1})`, where
+    // lane 1 is unchanged (`unchanged_lane`) so `arr[1][1]` stays independent of `arr[0][1]` = `bv`.
+    let make = |real_loop: bool| -> Lowered {
+        let mut b = ExBuilder::new();
+        let t1 = b.bits(1, false, false);
+        let t2 = b.bits(2, false, false);
+        let at = b.array(t2, 1, 0);
+        let mut m = b.module("top");
+        let s = m.input("s", t1);
+        let in0 = m.input("in0", t1);
+        let x1 = m.input("x1", t1);
+        let y = m.output("y", t2);
+        let arr = m.var("arr", VarKind::Variable, at);
+        let bv = m.var("bv", VarKind::Wire, t1);
+        let t32 = m.bits(32, true, false);
+        let elem = |m: &mut ModBuilder<'_>, idx: u32| {
+            let base = m.refv(arr);
+            m.expr(Expr::Index {
+                base,
+                index: idx,
+                left: 1,
+                right: 0,
+                elem: 2,
+                ty: t2,
+                span: span(),
+            })
+        };
+        let rbv = m.refv(bv);
+        let rin0 = m.refv(in0);
+        let r0 = m.expr(Expr::Concat {
+            items: vec![rbv, rin0],
+            ty: t2,
+            span: span(),
+        });
+        let k0_a = m.konst(t32, "0");
+        let lhs0 = elem(&mut m, k0_a);
+        let w0 = m.stmt_assign(lhs0, r0, false);
+        let rx1 = m.refv(x1);
+        let z1 = m.konst(t1, "0");
+        let r1 = m.expr(Expr::Concat {
+            items: vec![rx1, z1],
+            ty: t2,
+            span: span(),
+        });
+        let k1_a = m.konst(t32, "1");
+        let lhs1 = elem(&mut m, k1_a);
+        let w1 = m.stmt_assign(lhs1, r1, false);
+        let rs = m.refv(s);
+        let arr_s = elem(&mut m, rs);
+        let k0_bit = m.konst(t32, "0");
+        let lhss_lo = m.expr(Expr::Index {
+            base: arr_s,
+            index: k0_bit,
+            left: 1,
+            right: 0,
+            elem: 1,
+            ty: t1,
+            span: span(),
+        });
+        let rhs_lo = if real_loop {
+            m.refv(bv)
+        } else {
+            m.konst(t1, "1")
+        };
+        let ws = m.stmt_assign(lhss_lo, rhs_lo, false);
+        let body = m.stmt_block(&[w0, w1, ws]);
+        m.proc_comb(body);
+        let k1_b = m.konst(t32, "1");
+        let arr1 = elem(&mut m, k1_b);
+        let b_idx = m.konst(t32, if real_loop { "0" } else { "1" });
+        let arr1_b = m.expr(Expr::Index {
+            base: arr1,
+            index: b_idx,
+            left: 1,
+            right: 0,
+            elem: 1,
+            ty: t1,
+            span: span(),
+        });
+        let lbv = m.refv(bv);
+        m.assign(lbv, arr1_b);
+        let k0_out = m.konst(t32, "0");
+        let arr0_out = elem(&mut m, k0_out);
+        let ly = m.refv(y);
+        m.assign(ly, arr0_out);
+        m.done();
+        lowered(&b.finish(&[0]))
+    };
+    let acyclic = make(false);
+    assert_eq!(
+        cycle_diags(&acyclic),
+        Vec::<String>::new(),
+        "{}",
+        text(&acyclic)
+    );
+    for (s, in0, x1) in [(0, 0, 0), (0, 1, 1), (1, 0, 1), (1, 1, 0)] {
+        let want_lo = if s == 0 { 1 } else { in0 };
+        let want = (x1 << 1) | want_lo;
+        assert_eq!(
+            run(&acyclic, &[("s", s), ("in0", in0), ("x1", x1)])["y"],
+            want
+        );
+    }
+    let cyclic = make(true);
+    let d = cycle_diags(&cyclic);
+    assert_eq!(d.len(), 1, "{}", text(&cyclic));
+    assert!(d[0].starts_with("combinational cycle in top: "), "{d:?}");
+}
+
 /// `v = {v[from] + x[0], x[1]}`: a cycle by width through an `add`, which is not a bitwise op.
 /// With `from` 0 bit 1 of `v` reads bit 0, which `x` drives, so no bit depends on itself; with
 /// `from` 1 bit 1 reads itself.
