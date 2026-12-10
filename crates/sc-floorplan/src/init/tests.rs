@@ -24,7 +24,7 @@ pub(super) fn site(name: &str, class: SiteClass) -> Site {
     site_sized(name, class, 10, 10)
 }
 
-fn site_sized(name: &str, class: SiteClass, width: i32, height: i32) -> Site {
+pub(super) fn site_sized(name: &str, class: SiteClass, width: i32, height: i32) -> Site {
     Site {
         name: name.into(),
         class,
@@ -154,7 +154,7 @@ pub(super) fn design_with(
 }
 
 /// A design with the library set `libs`, as [`design`].
-fn design_of(libs: LibSet, master: &str, cells: usize, ports: usize) -> Db {
+pub(super) fn design_of(libs: LibSet, master: &str, cells: usize, ports: usize) -> Db {
     let mut db = Db::new();
     let cell = libs.cell(master).unwrap();
     let mut t = db.begin();

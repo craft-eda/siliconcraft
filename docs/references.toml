@@ -325,7 +325,7 @@ volume = "27(7)"
 pages = "1228-1240"
 year = 2008
 doi = "10.1109/TCAD.2008.923063"
-summary = "An analytical placer for mixed-size designs whose detailed placement includes cell matching: pick cells that share no net and assign them to each other's places by a bipartite matching, which is fast below about 100 cells. `place.detailed` takes the independent-set rule and the set size from this part; the wirelength, density and legalisation parts of the placer are not used."
+summary = "An analytical placer for mixed-size designs whose detailed placement includes cell matching (pick cells that share no net and assign them to each other's places by bipartite matching) and whose macro legaliser places overlapping macros area-descending into the nearest conflict-free legal slots. `place.detailed` uses the independent-set matching rule and set size; `sc_place::mixed::mlg` uses the area-descending nearest-legal-slot order in its constructive trial fallback; the wirelength and density models are not used."
 
 [abcdplace20]
 authors = ["Yibo Lin", "Wuxi Li", "Jiaqi Gu", "Haoxing Ren", "Brucek Khailany", "David Z. Pan"]
@@ -4926,3 +4926,13 @@ pages = "238-246"
 year = 1980
 doi = "10.1137/0717021"
 summary = "Joins data points with a piecewise cubic Hermite curve that is monotone wherever the data are, by choosing the slope at each point inside a region that keeps every piece monotone (a harmonic mean of the two neighbouring secant slopes is inside it). The driving-point waveform of the waveform model joins its threshold points this way, so the sink pole sees no slope break at a threshold."
+
+[baker80]
+authors = ["Brenda S. Baker", "E. G. Coffman, Jr.", "Ronald L. Rivest"]
+title = "Orthogonal Packings in Two Dimensions"
+venue = "SIAM Journal on Computing"
+volume = "9(4)"
+pages = "846-855"
+year = 1980
+doi = "10.1137/0209064"
+summary = "Studies two-dimensional orthogonal packing on a strip using bottom-left decreasing rules, placing taller or wider rectangles first into the lowest conflict-free slot. `sc_floorplan::init_flat` and the constructive fallback of `sc_place::mixed::mlg` use bottom-left skyline packing over legal rows and sites to verify macro core fit and guarantee overlap-free trial macro placement."

@@ -237,27 +237,58 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
     };
     let areas = cell_area(d, libs, top, p.macros, scope)?;
     let area = areas.cells + areas.macros;
+    let ports = top_ports(d, top);
+    let (geometry, _) = p.pins.settled();
 
-    let geo = match &sizing {
+    let (geo, planned, track_notes, rules) = if let (
         Sizing::Area {
             utilisation,
             aspect_ratio,
             margin_um,
-        } => Geometry::new(
-            (*utilisation, *aspect_ratio, *margin_um),
-            libs.dbu_per_micron(),
+        },
+        Scope::Flat,
+    ) = (&sizing, scope)
+    {
+        let spec = FlatAreaSpec {
+            libs,
             site,
             site_name,
-            area,
-        )?,
-        Sizing::Explicit { die_um, core_um } => Geometry::explicit(
-            *die_um,
-            *core_um,
-            libs.dbu_per_micron(),
-            site,
-            site_name,
-            area,
-        )?,
+            track_rules: &track_rules,
+            pins: &p.pins,
+            areas: &areas,
+            port_count: ports.len(),
+            utilisation: *utilisation,
+            aspect_ratio: *aspect_ratio,
+            margin_um: *margin_um,
+        };
+        plan_flat_area(&spec)?
+    } else {
+        let geo = match &sizing {
+            Sizing::Area {
+                utilisation,
+                aspect_ratio,
+                margin_um,
+            } => Geometry::new(
+                (*utilisation, *aspect_ratio, *margin_um),
+                libs.dbu_per_micron(),
+                site,
+                site_name,
+                area,
+            )?,
+            Sizing::Explicit { die_um, core_um } => Geometry::explicit(
+                *die_um,
+                *core_um,
+                libs.dbu_per_micron(),
+                site,
+                site_name,
+                area,
+            )?,
+        };
+        let (planned, track_notes) = tracks::plan(libs, geo.die, &track_rules.rules);
+        let rules = sc_pins::resolve(&sc_pins::PinTech::of(libs), &p.pins, &|layer, dir| {
+            tracks::of_layer(&planned, layer, dir)
+        })?;
+        (geo, planned, track_notes, rules)
     };
     let fixed_pads = check_pads(d, libs, top, scope, geo.die, geo.core)?;
     let placed = if p.macros.is_some() {
@@ -265,12 +296,6 @@ fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Dia
     } else {
         Vec::new()
     };
-    let (planned, track_notes) = tracks::plan(libs, geo.die, &track_rules.rules);
-    let rules = sc_pins::resolve(&sc_pins::PinTech::of(libs), &p.pins, &|layer, dir| {
-        tracks::of_layer(&planned, layer, dir)
-    })?;
-    let ports = top_ports(d, top);
-    let (geometry, _) = p.pins.settled();
     let mut notes = rules.notes.clone();
     if scope == Scope::Committed {
         notes.extend(track_rules.notes);
@@ -417,21 +442,15 @@ struct Geometry {
 
 impl Geometry {
     fn new(
-        (utilisation, aspect_ratio, core_margin_um): (f64, f64, f64),
+        sizing: (f64, f64, f64),
         dbu_per_micron: u32,
         site: &Site,
         site_name: &str,
         area: i128,
     ) -> Result<Geometry, Diagnostic> {
-        let (site_w, site_h) = (i64::from(site.size.x), i64::from(site.size.y));
-        if site_w <= 0 || site_h <= 0 {
-            return Err(Diagnostic::new(
-                codes::SITE_SIZE,
-                format!(
-                    "site {site_name} has the size {site_w} by {site_h} DBU; a row needs a positive size"
-                ),
-            ));
-        }
+        let (utilisation, _, _) = sizing;
+        let (margin_x, margin_y, sites, rows) =
+            area_initial_grid(sizing, dbu_per_micron, site, site_name, area)?;
         let too_large = || {
             Diagnostic::new(
                 codes::TOO_LARGE,
@@ -440,51 +459,12 @@ impl Geometry {
                 ),
             )
         };
-        let margin = margin_dbu(core_margin_um, dbu_per_micron).ok_or_else(|| {
-            Diagnostic::new(
-                codes::MARGIN_RANGE,
-                format!(
-                    "core_margin_um {core_margin_um} is more than the largest coordinate at {dbu_per_micron} DBU per micron"
-                ),
-            )
-        })?;
-        let (margin_x, margin_y) = (
-            (margin + site_w - 1) / site_w * site_w,
-            (margin + site_h - 1) / site_h * site_h,
-        );
-
-        // The core size is the only step through f64. An f64 keeps 53 bits, so an area above
-        // 2^53 square DBU is rounded to a relative error of 2^-53, about 1e-16, far below
-        // one site in any core that fits the coordinate range.
-        #[allow(
-            clippy::cast_precision_loss,
-            reason = "the relative error 2^-53 is far below one site"
-        )]
-        let core_area = area as f64 / utilisation;
-        let width = (core_area / aspect_ratio).sqrt();
-        let height = width * aspect_ratio;
-        // A positive width and height give at least one site and one row.
-        let sites = whole((width / f64::from(site.size.x)).ceil()).ok_or_else(too_large)?;
-        let rows = whole((height / f64::from(site.size.y)).ceil()).ok_or_else(too_large)?;
-        check_rows(rows, area, aspect_ratio, utilisation)?;
-        let (core_hi_x, core_hi_y) = (margin_x + sites * site_w, margin_y + rows * site_h);
-        let core = Rect {
-            lo: Point {
-                x: fit(margin_x).ok_or_else(too_large)?,
-                y: fit(margin_y).ok_or_else(too_large)?,
-            },
-            hi: Point {
-                x: fit(core_hi_x).ok_or_else(too_large)?,
-                y: fit(core_hi_y).ok_or_else(too_large)?,
-            },
-        };
-        let die = Rect {
-            lo: Point { x: 0, y: 0 },
-            hi: Point {
-                x: fit(core_hi_x + margin_x).ok_or_else(too_large)?,
-                y: fit(core_hi_y + margin_y).ok_or_else(too_large)?,
-            },
-        };
+        let (core, die) = rect_for_grid(
+            (margin_x, margin_y),
+            (sites, rows),
+            (i64::from(site.size.x), i64::from(site.size.y)),
+            &too_large,
+        )?;
         let rows = make_rows(core, site, site_name, sites, rows)?;
         Ok(Geometry { core, die, rows })
     }
@@ -624,6 +604,595 @@ impl Geometry {
         let rows = make_rows(core, site, site_name, sites, rows)?;
         Ok(Geometry { core, die, rows })
     }
+}
+
+/// Core margin rounded up to whole sites and rows, and the initial `(sites, rows)` from
+/// `(area / utilisation, aspect_ratio)`.
+fn area_initial_grid(
+    (utilisation, aspect_ratio, core_margin_um): (f64, f64, f64),
+    dbu_per_micron: u32,
+    site: &Site,
+    site_name: &str,
+    area: i128,
+) -> Result<(i64, i64, i64, i64), Diagnostic> {
+    let (site_w, site_h) = (i64::from(site.size.x), i64::from(site.size.y));
+    if site_w <= 0 || site_h <= 0 {
+        return Err(Diagnostic::new(
+            codes::SITE_SIZE,
+            format!(
+                "site {site_name} has the size {site_w} by {site_h} DBU; a row needs a positive size"
+            ),
+        ));
+    }
+    let too_large = || {
+        Diagnostic::new(
+            codes::TOO_LARGE,
+            format!(
+                "the die for a cell area of {area} square DBU at utilisation {utilisation} does not fit the coordinate range"
+            ),
+        )
+    };
+    let margin = margin_dbu(core_margin_um, dbu_per_micron).ok_or_else(|| {
+        Diagnostic::new(
+            codes::MARGIN_RANGE,
+            format!(
+                "core_margin_um {core_margin_um} is more than the largest coordinate at {dbu_per_micron} DBU per micron"
+            ),
+        )
+    })?;
+    let (margin_x, margin_y) = (
+        ceil_div(margin, site_w) * site_w,
+        ceil_div(margin, site_h) * site_h,
+    );
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "the relative error 2^-53 is far below one site"
+    )]
+    let core_area = area as f64 / utilisation;
+    let width = (core_area / aspect_ratio).sqrt();
+    let height = width * aspect_ratio;
+    let sites = whole((width / f64::from(site.size.x)).ceil()).ok_or_else(too_large)?;
+    let rows = whole((height / f64::from(site.size.y)).ceil()).ok_or_else(too_large)?;
+    check_rows(rows, area, aspect_ratio, utilisation)?;
+    Ok((margin_x, margin_y, sites, rows))
+}
+
+/// Core and die rectangles for `sites` by `rows` with `(margin_x, margin_y)`.
+fn rect_for_grid(
+    (margin_x, margin_y): (i64, i64),
+    (sites, rows): (i64, i64),
+    (site_w, site_h): (i64, i64),
+    too_large: &dyn Fn() -> Diagnostic,
+) -> Result<(Rect, Rect), Diagnostic> {
+    let core_hi_x = margin_x
+        .checked_add(sites.checked_mul(site_w).ok_or_else(too_large)?)
+        .ok_or_else(too_large)?;
+    let core_hi_y = margin_y
+        .checked_add(rows.checked_mul(site_h).ok_or_else(too_large)?)
+        .ok_or_else(too_large)?;
+    let core = Rect {
+        lo: Point {
+            x: fit(margin_x).ok_or_else(too_large)?,
+            y: fit(margin_y).ok_or_else(too_large)?,
+        },
+        hi: Point {
+            x: fit(core_hi_x).ok_or_else(too_large)?,
+            y: fit(core_hi_y).ok_or_else(too_large)?,
+        },
+    };
+    let die = Rect {
+        lo: Point { x: 0, y: 0 },
+        hi: Point {
+            x: fit(core_hi_x + margin_x).ok_or_else(too_large)?,
+            y: fit(core_hi_y + margin_y).ok_or_else(too_large)?,
+        },
+    };
+    Ok((core, die))
+}
+
+/// `ceil(a / b)` for `a >= 0` and `b > 0`.
+fn ceil_div(a: i64, b: i64) -> i64 {
+    -((-a).div_euclid(b))
+}
+
+/// Minimum `(sites, rows)` needed to hold the widest and tallest block individually.
+fn macro_min_grid(blocks: &[Block], site_w: i64, row_h: i64) -> (i64, i64) {
+    let mut ms = 0_i64;
+    let mut mr = 0_i64;
+    for b in blocks {
+        ms = ms.max(ceil_div(i64::from(b.size.x), site_w));
+        mr = mr.max(ceil_div(i64::from(b.size.y), row_h));
+    }
+    (ms, mr)
+}
+
+/// Bottom-left skyline packing check (Baker, Coffman and Rivest 1980) for blocks of `Orient::N`
+/// inside `(core_w, core_h)` on alternating `(N, FS)` rows (even rows only for `y`) and sites,
+/// keeping at least `cell_area` of free row area outside snapped macro footprints.
+fn skyline_pack_order(
+    blocks: &[Block],
+    order: &[usize],
+    (core_w, core_h): (i64, i64),
+    (site_w, row_h): (i64, i64),
+) -> bool {
+    let y_step = row_h.saturating_mul(2);
+    let mut segs: Vec<(i64, i64, i64)> = vec![(0, core_w, 0)];
+    let mut next_segs: Vec<(i64, i64, i64)> = Vec::with_capacity(order.len() * 2 + 2);
+    for &idx in order {
+        let bw = i64::from(blocks[idx].size.x);
+        let bh = i64::from(blocks[idx].size.y);
+        if bw > core_w || bh > core_h {
+            return false;
+        }
+        let mut best: Option<(i64, i64)> = None;
+        for s in &segs {
+            let cand_x = ceil_div(s.0, site_w) * site_w;
+            if cand_x + bw > core_w {
+                continue;
+            }
+            let cand_hi = cand_x + bw;
+            let mut base_y = 0_i64;
+            for ov in &segs {
+                if ov.1 > cand_x && ov.0 < cand_hi {
+                    base_y = base_y.max(ov.2);
+                }
+            }
+            let cand_y = ceil_div(base_y, y_step) * y_step;
+            if cand_y + bh <= core_h && best.is_none_or(|b| (cand_y, cand_x) < b) {
+                best = Some((cand_y, cand_x));
+            }
+        }
+        let Some((py, px)) = best else {
+            return false;
+        };
+        let top = py + bh;
+        let rx = px + bw;
+        next_segs.clear();
+        let mut inserted = false;
+        for &(a, b, y) in &segs {
+            if b <= px || a >= rx {
+                if !inserted && a >= rx {
+                    next_segs.push((px, rx, top));
+                    inserted = true;
+                }
+                next_segs.push((a, b, y));
+            } else {
+                if a < px {
+                    next_segs.push((a, px, y));
+                }
+                if !inserted {
+                    next_segs.push((px, rx, top));
+                    inserted = true;
+                }
+                if b > rx {
+                    next_segs.push((rx, b, y));
+                }
+            }
+        }
+        if !inserted {
+            next_segs.push((px, rx, top));
+        }
+        segs.clear();
+        for seg in &next_segs {
+            if let Some(last) = segs.last_mut()
+                && last.1 == seg.0
+                && last.2 == seg.2
+            {
+                last.1 = seg.1;
+            } else {
+                segs.push(*seg);
+            }
+        }
+    }
+    true
+}
+
+/// True when all `blocks` pack cleanly inside `(core_w, core_h)` leaving room for `cell_area`.
+fn blocks_pack_in(
+    blocks: &[Block],
+    cell_area: i128,
+    (core_w, core_h): (i64, i64),
+    (site_w, row_h): (i64, i64),
+) -> bool {
+    if blocks.is_empty() {
+        return true;
+    }
+    let snapped_area: i128 = blocks
+        .iter()
+        .map(|b| {
+            let w = i128::from(ceil_div(i64::from(b.size.x), site_w) * site_w);
+            let h = i128::from(ceil_div(i64::from(b.size.y), row_h) * row_h);
+            w * h
+        })
+        .sum();
+    if i128::from(core_w) * i128::from(core_h) - snapped_area < cell_area {
+        return false;
+    }
+    let mut by_h: Vec<usize> = (0..blocks.len()).collect();
+    by_h.sort_unstable_by_key(|&i| {
+        (
+            std::cmp::Reverse(i64::from(blocks[i].size.y)),
+            std::cmp::Reverse(i64::from(blocks[i].size.x)),
+            i,
+        )
+    });
+    if skyline_pack_order(blocks, &by_h, (core_w, core_h), (site_w, row_h)) {
+        return true;
+    }
+    let mut by_side: Vec<usize> = (0..blocks.len()).collect();
+    by_side.sort_unstable_by_key(|&i| {
+        let w = i64::from(blocks[i].size.x);
+        let h = i64::from(blocks[i].size.y);
+        (std::cmp::Reverse(h.max(w)), std::cmp::Reverse(w * h), i)
+    });
+    skyline_pack_order(blocks, &by_side, (core_w, core_h), (site_w, row_h))
+}
+
+fn routing_layer_id(libs: &sc_db::LibSet, name: &str) -> Option<LayerId> {
+    let id = libs.layer(name)?;
+    (libs.layers()[id.index()].kind == sc_db::library::LayerKind::Routing).then_some(id)
+}
+
+/// True when every layer requested by `pins` has a valid default track rule in `track_rules`.
+fn all_pin_layers_have_rules(
+    libs: &sc_db::LibSet,
+    track_rules: &tracks::Rules,
+    pins: &PinRequest,
+) -> bool {
+    pins.vertical.iter().chain(&pins.horizontal).all(|name| {
+        routing_layer_id(libs, name)
+            .is_some_and(|id| track_rules.rules.iter().any(|(r, _)| r.layer == id))
+    })
+}
+
+/// Analytical seed (Weste & Harris core-limited vs pad-limited boundary) for the number of sites
+/// per row needed to hold `need` pin slots at `aspect_ratio`.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "analytical perimeter seed refined by exact binary search"
+)]
+fn pad_limited_seed(
+    libs: &sc_db::LibSet,
+    track_rules: &tracks::Rules,
+    pins: &PinRequest,
+    need: usize,
+    site_w: i64,
+    aspect_ratio: f64,
+) -> i64 {
+    let spacing = f64::from(
+        pins.min_spacing_tracks
+            .unwrap_or(sc_pins::DEFAULT_MIN_SPACING_TRACKS)
+            .max(1),
+    );
+    let mut inv_x = 0.0_f64;
+    for name in &pins.vertical {
+        if let Some(id) = routing_layer_id(libs, name)
+            && let Some((r, _)) = track_rules.rules.iter().find(|(r, _)| r.layer == id)
+            && r.x_pitch > 0
+        {
+            inv_x += 1.0 / (f64::from(r.x_pitch) * spacing);
+        }
+    }
+    let mut inv_y = 0.0_f64;
+    for name in &pins.horizontal {
+        if let Some(id) = routing_layer_id(libs, name)
+            && let Some((r, _)) = track_rules.rules.iter().find(|(r, _)| r.layer == id)
+            && r.y_pitch > 0
+        {
+            inv_y += 1.0 / (f64::from(r.y_pitch) * spacing);
+        }
+    }
+    let rate_per_site = 2.0 * site_w as f64 * (inv_x + aspect_ratio * inv_y);
+    if rate_per_site > 0.0 && rate_per_site.is_finite() {
+        (need as f64 / rate_per_site).ceil().max(1.0) as i64
+    } else {
+        1
+    }
+}
+
+struct FlatAreaSpec<'a> {
+    libs: &'a sc_db::LibSet,
+    site: &'a Site,
+    site_name: &'a str,
+    track_rules: &'a tracks::Rules,
+    pins: &'a PinRequest,
+    areas: &'a Areas,
+    port_count: usize,
+    utilisation: f64,
+    aspect_ratio: f64,
+    margin_um: f64,
+}
+
+impl FlatAreaSpec<'_> {
+    fn rows_for(
+        &self,
+        base_sites: i64,
+        base_rows: i64,
+        sites: i64,
+        too_large: &dyn Fn() -> Diagnostic,
+    ) -> Result<i64, Diagnostic> {
+        if sites == base_sites {
+            return Ok(base_rows);
+        }
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "f64 site scaling matches Geometry::new"
+        )]
+        let w = sites as f64 * f64::from(self.site.size.x);
+        let r = whole((w * self.aspect_ratio / f64::from(self.site.size.y)).ceil())
+            .ok_or_else(too_large)?;
+        Ok(base_rows.max(r))
+    }
+
+    fn build_tracks_and_pins(
+        &self,
+        die: Rect,
+    ) -> (
+        Vec<PlannedTracks>,
+        Vec<Diagnostic>,
+        Result<sc_pins::PinRules, Diagnostic>,
+    ) {
+        let tech = sc_pins::PinTech::of(self.libs);
+        let (planned, notes) = tracks::plan(self.libs, die, &self.track_rules.rules);
+        let rules = sc_pins::resolve(&tech, self.pins, &|l, d| tracks::of_layer(&planned, l, d));
+        (planned, notes, rules)
+    }
+
+    fn check_pin_fit(
+        &self,
+        core: Rect,
+        die: Rect,
+        rules_res: &Result<sc_pins::PinRules, Diagnostic>,
+    ) -> Result<(bool, bool), Diagnostic> {
+        let tiny_die_no_tracks = match rules_res {
+            Ok(_) => false,
+            Err(e)
+                if e.code().as_str() == "PIN0007"
+                    && all_pin_layers_have_rules(self.libs, self.track_rules, self.pins) =>
+            {
+                true
+            }
+            Err(e) => return Err(e.clone()),
+        };
+        let pins_ok = if tiny_die_no_tracks {
+            false
+        } else if self.port_count == 0 {
+            true
+        } else if let Ok(r) = rules_res {
+            let bnd = match r.boundary {
+                PinBoundary::Die => die,
+                PinBoundary::Core => core,
+            };
+            r.slot_count(bnd) >= u64::try_from(self.port_count).unwrap_or(u64::MAX)
+        } else {
+            false
+        };
+        Ok((pins_ok, tiny_die_no_tracks))
+    }
+
+    fn exceeds_caps(
+        &self,
+        margins: (i64, i64),
+        base: (i64, i64),
+        cand: i64,
+        too_large: &dyn Fn() -> Diagnostic,
+    ) -> bool {
+        let area = self.areas.cells + self.areas.macros;
+        let (site_w, site_h) = (i64::from(self.site.size.x), i64::from(self.site.size.y));
+        let Ok(r) = self.rows_for(base.0, base.1, cand, too_large) else {
+            return true;
+        };
+        check_rows(r, area, self.aspect_ratio, self.utilisation).is_err()
+            || rect_for_grid(margins, (cand, r), (site_w, site_h), too_large).is_err()
+    }
+
+    fn fits_at(
+        &self,
+        margins: (i64, i64),
+        base: (i64, i64),
+        cand: i64,
+        too_large: &dyn Fn() -> Diagnostic,
+    ) -> Result<bool, Diagnostic> {
+        let area = self.areas.cells + self.areas.macros;
+        let (site_w, site_h) = (i64::from(self.site.size.x), i64::from(self.site.size.y));
+        let rows = self.rows_for(base.0, base.1, cand, too_large)?;
+        check_rows(rows, area, self.aspect_ratio, self.utilisation)?;
+        let (core, die) = rect_for_grid(margins, (cand, rows), (site_w, site_h), too_large)?;
+        if !self.areas.blocks.is_empty()
+            && !blocks_pack_in(
+                &self.areas.blocks,
+                self.areas.cells,
+                (core.width(), core.height()),
+                (site_w, site_h),
+            )
+        {
+            return Ok(false);
+        }
+        let (_, _, rules) = self.build_tracks_and_pins(die);
+        let (pins_ok, tiny_no_tracks) = self.check_pin_fit(core, die, &rules)?;
+        Ok(pins_ok && !tiny_no_tracks)
+    }
+
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "f64 site scaling matches Geometry::new"
+    )]
+    fn search_sites(
+        &self,
+        margins: (i64, i64),
+        base: (i64, i64),
+        pins_ok_init: bool,
+        too_large: &dyn Fn() -> Diagnostic,
+    ) -> Result<i64, Diagnostic> {
+        let (base_sites, base_rows) = base;
+        let area = self.areas.cells + self.areas.macros;
+        let (site_w, site_h) = (i64::from(self.site.size.x), i64::from(self.site.size.y));
+        let max_sites_x = (i64::from(Dbu::MAX) - 2 * margins.0) / site_w;
+        let max_h = MAX_ROWS
+            .saturating_mul(site_h)
+            .min(i64::from(Dbu::MAX) - 2 * margins.1);
+        let max_rows_cap = (max_h / site_h).min(MAX_ROWS);
+        let max_w = (max_rows_cap.saturating_mul(site_h) as f64 / self.aspect_ratio).floor();
+        let max_sites_y = whole((max_w / site_w as f64).floor()).unwrap_or(max_sites_x);
+        let mut max_sites = max_sites_x.min(max_sites_y).max(base_sites);
+        while max_sites > base_sites && self.exceeds_caps(margins, base, max_sites, too_large) {
+            max_sites -= 1;
+        }
+
+        let mut lo = base_sites;
+        let mut hi: Option<i64> = None;
+        if !pins_ok_init && self.port_count > 0 {
+            let seed = pad_limited_seed(
+                self.libs,
+                self.track_rules,
+                self.pins,
+                self.port_count,
+                site_w,
+                self.aspect_ratio,
+            )
+            .clamp(base_sites, max_sites);
+            if seed > lo {
+                if self.fits_at(margins, base, seed, too_large)? {
+                    hi = Some(seed);
+                } else {
+                    lo = seed;
+                }
+            }
+        }
+        if hi.is_none() {
+            let mut step = (lo / 4).max(1);
+            while lo < max_sites {
+                let cand = lo.saturating_add(step).min(max_sites);
+                if self.fits_at(margins, base, cand, too_large)? {
+                    hi = Some(cand);
+                    break;
+                }
+                lo = cand;
+                step = step.saturating_mul(2);
+            }
+        }
+        let Some(mut hi) = hi else {
+            let r = self.rows_for(
+                base_sites,
+                base_rows,
+                max_sites.saturating_add(1),
+                too_large,
+            )?;
+            check_rows(r, area, self.aspect_ratio, self.utilisation)?;
+            let _ = rect_for_grid(
+                margins,
+                (max_sites.saturating_add(1), r),
+                (site_w, site_h),
+                too_large,
+            )?;
+            return Err(too_large());
+        };
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.fits_at(margins, base, mid, too_large)? {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        Ok(hi)
+    }
+}
+
+type FlatPlan = (
+    Geometry,
+    Vec<PlannedTracks>,
+    Vec<Diagnostic>,
+    sc_pins::PinRules,
+);
+
+/// Plans `Scope::Flat` geometry, tracks and pin rules for `Sizing::Area`: keeps the area-based
+/// grid whenever it fits all macros and ports, and enlarges proportionally at `aspect_ratio` when
+/// macro dimensions, macro packing or pin slots demand a larger die.
+fn plan_flat_area(spec: &FlatAreaSpec<'_>) -> Result<FlatPlan, Diagnostic> {
+    let areas = spec.areas;
+    let area = areas.cells + areas.macros;
+    let (site_w, site_h) = (i64::from(spec.site.size.x), i64::from(spec.site.size.y));
+    let (margin_x, margin_y, sites0, rows0) = area_initial_grid(
+        (spec.utilisation, spec.aspect_ratio, spec.margin_um),
+        spec.libs.dbu_per_micron(),
+        spec.site,
+        spec.site_name,
+        area,
+    )?;
+    let (min_m_sites, min_m_rows) = macro_min_grid(&areas.blocks, site_w, site_h);
+    let base_sites = sites0.max(min_m_sites).max(1);
+    let base_rows = rows0.max(min_m_rows).max(1);
+    check_rows(base_rows, area, spec.aspect_ratio, spec.utilisation)?;
+
+    let too_large = || {
+        Diagnostic::new(
+            codes::TOO_LARGE,
+            format!(
+                "the die for a cell area of {area} square DBU at utilisation {} does not fit the coordinate range",
+                spec.utilisation
+            ),
+        )
+    };
+    let (core_init, die_init) = rect_for_grid(
+        (margin_x, margin_y),
+        (base_sites, base_rows),
+        (site_w, site_h),
+        &too_large,
+    )?;
+    let (planned0, notes0, first_rules) = spec.build_tracks_and_pins(die_init);
+    let (pins_ok_init, tiny_die_no_tracks) =
+        spec.check_pin_fit(core_init, die_init, &first_rules)?;
+    let macros_ok_init = areas.blocks.is_empty()
+        || blocks_pack_in(
+            &areas.blocks,
+            areas.cells,
+            (core_init.width(), core_init.height()),
+            (site_w, site_h),
+        );
+
+    let (sites, rows, core, die, planned, track_notes, rules) =
+        if macros_ok_init && pins_ok_init && !tiny_die_no_tracks {
+            (
+                base_sites,
+                base_rows,
+                core_init,
+                die_init,
+                planned0,
+                notes0,
+                first_rules?,
+            )
+        } else {
+            let hi = spec.search_sites(
+                (margin_x, margin_y),
+                (base_sites, base_rows),
+                pins_ok_init,
+                &too_large,
+            )?;
+            let final_rows = spec.rows_for(base_sites, base_rows, hi, &too_large)?;
+            check_rows(final_rows, area, spec.aspect_ratio, spec.utilisation)?;
+            let (core, die) = rect_for_grid(
+                (margin_x, margin_y),
+                (hi, final_rows),
+                (site_w, site_h),
+                &too_large,
+            )?;
+            let (planned, track_notes, rules) = spec.build_tracks_and_pins(die);
+            (hi, final_rows, core, die, planned, track_notes, rules?)
+        };
+    let row_specs = make_rows(core, spec.site, spec.site_name, sites, rows)?;
+    Ok((
+        Geometry {
+            core,
+            die,
+            rows: row_specs,
+        },
+        planned,
+        track_notes,
+        rules,
+    ))
 }
 
 /// `rows` rows of `sites` sites from the bottom of the core, alternating `N` and `FS`.
