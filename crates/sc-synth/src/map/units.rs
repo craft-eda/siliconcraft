@@ -19,8 +19,14 @@
 //! it, and a unit only loses the merges that another unit found. An output is in exactly one
 //! unit ([`merge`] refuses anything else).
 
-use sc_bit::{BModuleId, BitIr, Lit, NodeKind};
-use sc_check::{CheckReport, LocalIndex, OutStatus, Pair};
+use sc_api::diag::Diagnostic;
+use sc_bit::{BModuleId, BitIr, Lit, NodeKind, name_key};
+use sc_check::{
+    CheckOpts, CheckReport, LocalIndex, OutStatus, Pair, PairIndex, Pairs, check_comb,
+    check_comb_outputs, comb_cut, pair,
+};
+use sc_kernel::{Job, try_map_costed};
+use sc_sat::BatSolver;
 
 /// The default target of a unit, in gates of the cones of both sides.
 pub const UNIT_COST: u64 = 50_000;
@@ -384,6 +390,131 @@ pub fn merge(
             .push(s.ok_or_else(|| "an output is in no unit".to_owned())?);
     }
     Ok(sum)
+}
+
+/// One module comparison prepared for parallel unit execution.
+pub struct PlannedCheck<'a> {
+    /// The first (reference/gold) circuit and module.
+    pub gold: (&'a BitIr, BModuleId),
+    /// The second (implementation) circuit and module.
+    pub imp: (&'a BitIr, BModuleId),
+    /// The paired cut points.
+    pub pairs: Pairs,
+    /// The partition of `pairs.outputs` into cone-bounded check units.
+    pub plan: Plan,
+    /// Input-pair index built only when split into multiple units.
+    pub index: Option<PairIndex>,
+}
+
+/// Pairs the combinational cuts of `gold` and `imp` by `sc_bit::name_key` and partitions
+/// their outputs into check units targeting `unit_cost` gates (one unit when there is at most one
+/// output or `job` carries a work budget).
+///
+/// # Errors
+/// `CHK0101` when a cut point lacks a partner, or cut/pair diagnostics.
+pub fn prepare_check<'a>(
+    gold: (&'a BitIr, BModuleId),
+    imp: (&'a BitIr, BModuleId),
+    unit_cost: u64,
+    job: &Job,
+) -> Result<PlannedCheck<'a>, Diagnostic> {
+    let pairs = pair(
+        &comb_cut(gold.0, gold.1),
+        &comb_cut(imp.0, imp.1),
+        &name_key(gold.0, gold.1),
+        &name_key(imp.0, imp.1),
+    )?;
+    let n = pairs.outputs.len();
+    let (plan, index) = if n <= 1 || job.remaining().is_some() {
+        let one = (0..n).collect();
+        (
+            Plan {
+                units: vec![one],
+                gates: 1,
+                duplicated: 0,
+                largest: 1,
+                sizes: vec![1],
+            },
+            None,
+        )
+    } else {
+        let pl = plan(gold, imp, &pairs.outputs, unit_cost);
+        let ix = (pl.units.len() > 1).then(|| PairIndex::new(&pairs));
+        (pl, ix)
+    };
+    Ok(PlannedCheck {
+        gold,
+        imp,
+        pairs,
+        plan,
+        index,
+    })
+}
+
+/// Runs all units of `checks` in a single cost-ordered parallel pass (or sequentially per module
+/// when `job` has a remaining work budget) and merges each module's unit reports in output order.
+///
+/// # Errors
+/// Check diagnostics (`CHK0102`..`CHK0106`, `KRN0002`, `KRN0003`) or `SYN0535` on an invalid
+/// unit partition.
+pub fn run_planned_checks(
+    checks: &[PlannedCheck<'_>],
+    opts: &CheckOpts,
+    job: &Job,
+) -> Result<Vec<CheckReport>, Diagnostic> {
+    if job.remaining().is_some() {
+        return checks
+            .iter()
+            .map(|c| check_comb(c.gold, c.imp, &c.pairs, opts, &mut BatSolver::new(), job))
+            .collect();
+    }
+    let flat: Vec<(usize, usize)> = checks
+        .iter()
+        .enumerate()
+        .flat_map(|(m, c)| (0..c.plan.units.len()).map(move |u| (m, u)))
+        .collect();
+    let done = try_map_costed(
+        &flat,
+        |&(m, u)| checks[m].plan.sizes[u].max(1),
+        |_, &(m, u)| {
+            let c = &checks[m];
+            let child = job.child(None);
+            let rep = if let Some(index) = &c.index {
+                let unit_opts = CheckOpts {
+                    escalation: c.plan.share(u, opts.escalation),
+                    ..*opts
+                };
+                check_comb_outputs(
+                    c.gold,
+                    c.imp,
+                    (&c.pairs, index, &c.plan.units[u]),
+                    (&unit_opts, &[]),
+                    &mut BatSolver::new(),
+                    &child,
+                )?
+            } else {
+                check_comb(c.gold, c.imp, &c.pairs, opts, &mut BatSolver::new(), &child)?
+            };
+            Ok((rep, child.progress().done))
+        },
+    )?;
+    let mut by_check: Vec<Vec<CheckReport>> = checks.iter().map(|_| Vec::new()).collect();
+    for (&(m, _), (rep, work)) in flat.iter().zip(done) {
+        job.charge(work)?;
+        by_check[m].push(rep);
+    }
+    checks
+        .iter()
+        .zip(by_check)
+        .map(|(c, reps)| {
+            if c.index.is_some() {
+                merge(&c.plan, &c.pairs.outputs, reps)
+                    .map_err(|e| Diagnostic::new(crate::codes::SYN0535, e))
+            } else {
+                Ok(reps.into_iter().next().unwrap_or_else(zero_report))
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

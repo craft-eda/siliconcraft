@@ -994,3 +994,182 @@ fn next_state_helpers_check_their_op() {
     let e = latch_next_lanes(&g.ir, input, &vals).unwrap_err();
     assert_eq!(e.code(), WRD0303, "{}", e.message);
 }
+
+#[test]
+fn wide_onehot_mux_agrees_with_reference_evaluator() {
+    for n in [64usize, 256, 2048] {
+        let mut ir = WordIr::new();
+        let m = ir.add_module("top").unwrap();
+        let sel = ir
+            .add_op(
+                m,
+                OpSpec::Input {
+                    name: "sel",
+                    width: n as u32,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let sel = ValueId::new(ir.op_results(sel).start);
+        let sel_dc = ir.add_op(m, OpSpec::Undef { width: n as u32 }, None, None).unwrap();
+        let sel_dc = ValueId::new(ir.op_results(sel_dc).start);
+        let mask = ir
+            .add_op(
+                m,
+                OpSpec::Input {
+                    name: "mask",
+                    width: n as u32,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let mask = ValueId::new(ir.op_results(mask).start);
+        let use_dc_op = ir
+            .add_op(m, OpSpec::Input { name: "use_dc", width: 1 }, None, None)
+            .unwrap();
+        let use_dc_val = ValueId::new(ir.op_results(use_dc_op).start);
+        let mux_sel = ir
+            .add_op(
+                m,
+                OpSpec::Mux {
+                    sel: use_dc_val,
+                    t: sel_dc,
+                    f: sel,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let mux_sel = ValueId::new(ir.op_results(mux_sel).start);
+        // Keep data deterministic per row with an extra don't-care bit on one lane.
+        let mut data = Vec::with_capacity(n);
+        let d_in = ir
+            .add_op(m, OpSpec::Input { name: "d", width: 4 }, None, None)
+            .unwrap();
+        let d_in = ValueId::new(ir.op_results(d_in).start);
+        for i in 0..n {
+            let k = Bits::from_u64(4, (i as u64) & 0xf).unwrap();
+            let c = ir.add_op(m, OpSpec::Const(&k), None, None).unwrap();
+            let c = ValueId::new(ir.op_results(c).start);
+            let x = ir
+                .add_op(
+                    m,
+                    OpSpec::Nary {
+                        kind: OpKind::Xor,
+                        args: &[d_in, c],
+                    },
+                    None,
+                    None,
+                )
+                .unwrap();
+            data.push(ValueId::new(ir.op_results(x).start));
+        }
+        let oh = ir
+            .add_op(
+                m,
+                OpSpec::OnehotMux {
+                    sel: mux_sel,
+                    data: &data,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let oh = ValueId::new(ir.op_results(oh).start);
+        let oh2 = ir
+            .add_op(
+                m,
+                OpSpec::OnehotMux {
+                    sel: mask,
+                    data: &data,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let oh2 = ValueId::new(ir.op_results(oh2).start);
+
+        let words_n = n.div_ceil(64);
+        let mut sel_planes = vec![0u64; n];
+        let mut mask_planes = vec![0u64; n];
+        // Lanes 0..n/2: exactly one bit hot; lane 60: 0 hot; lane 61: 2 hot; lane 62: don't care.
+        for lane in 0..64usize {
+            if lane < 58 {
+                let bit = (lane * 37) % n;
+                sel_planes[bit] |= 1u64 << lane;
+                mask_planes[bit] |= 1u64 << lane;
+            } else if lane == 61 {
+                sel_planes[0] |= 1u64 << lane;
+                sel_planes[n - 1] |= 1u64 << lane;
+                mask_planes[1] |= 1u64 << lane;
+            } else if lane == 62 {
+                sel_planes[2] |= 1u64 << lane;
+            }
+        }
+        let mut use_dc_plane = [0u64];
+        use_dc_plane[0] |= 1u64 << 62;
+        let d_planes = [0x0123_4567_89ab_cdefu64, 0xfedc_ba98_7654_3210u64, 0xaaaa_5555_aaaa_5555u64, 0x0f0f_f0f0_3333_ccccu64];
+
+        let par = ParallelEvaluator::new(&ir, m).unwrap();
+        let par_out = par
+            .eval(&[
+                (sel, &sel_planes),
+                (mask, &mask_planes),
+                (use_dc_val, &use_dc_plane),
+                (d_in, &d_planes),
+            ])
+            .unwrap();
+
+        let ref_ev = Evaluator::new(&ir, m).unwrap();
+        let mut got_vals = Vec::with_capacity(64);
+        let lane_bits = |planes: &[u64], lane: usize| -> Bits {
+            let mut ws = vec![0u32; planes.len().div_ceil(32)];
+            for (b, p) in planes.iter().enumerate() {
+                if (p >> lane) & 1 == 1 {
+                    ws[b / 32] |= 1u32 << (b % 32);
+                }
+            }
+            Bits::from_words(planes.len() as u32, &ws).unwrap()
+        };
+        let mut ref_oh_b = [0u64; 4];
+        let mut ref_oh_c = [0u64; 4];
+        let mut ref_oh2_b = [0u64; 4];
+        let mut ref_oh2_c = [0u64; 4];
+        for lane in 0..64usize {
+            let r = ref_ev
+                .eval(&[
+                    (sel, lane_bits(&sel_planes, lane)),
+                    (mask, lane_bits(&mask_planes, lane)),
+                    (use_dc_val, lane_bits(&use_dc_plane, lane)),
+                    (d_in, lane_bits(&d_planes, lane)),
+                ])
+                .unwrap();
+            let vo = &r.iter().find(|(id, _)| *id == oh).unwrap().1;
+            let vo2 = &r.iter().find(|(id, _)| *id == oh2).unwrap().1;
+            for k in 0..4usize {
+                if vo.bits.bit(k as u32) {
+                    ref_oh_b[k] |= 1u64 << lane;
+                }
+                if vo.care.bit(k as u32) {
+                    ref_oh_c[k] |= 1u64 << lane;
+                }
+                if vo2.bits.bit(k as u32) {
+                    ref_oh2_b[k] |= 1u64 << lane;
+                }
+                if vo2.care.bit(k as u32) {
+                    ref_oh2_c[k] |= 1u64 << lane;
+                }
+            }
+            got_vals.push(lane);
+        }
+        let _ = (words_n, got_vals);
+        let p_oh = par_out.get(oh).unwrap();
+        let p_oh2 = par_out.get(oh2).unwrap();
+        assert_eq!(p_oh.bits, &ref_oh_b, "n={n} oh bits");
+        assert_eq!(p_oh.care, &ref_oh_c, "n={n} oh care");
+        assert_eq!(p_oh2.bits, &ref_oh2_b, "n={n} oh2 bits");
+        assert_eq!(p_oh2.care, &ref_oh2_c, "n={n} oh2 care");
+    }
+}

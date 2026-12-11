@@ -178,17 +178,19 @@ fn propagate_constants(
     applied_names: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<Tops, Diagnostic> {
     let tops = tops_in(bit, word, design.ext::<Tops>(&TOPS));
-    let before = bit.clone();
+    let before = opts.map(|_| bit.clone());
     let tied = propagate_port_constants(bit, &tops, kept)
         .map_err(|d| fail(ctx, vec![d], "propagating the constants"))?;
     let report = sc_bit::verify_with(bit, regions, design.libs.as_deref());
     refuse(ctx, report.diags, SYN0001, "result")?;
     tied.verify_premises(bit, &tops, kept)
         .map_err(|d| fail(ctx, vec![d], "checking the constant propagation"))?;
-    if let Some(opts) = opts.filter(|_| !tied.modules.is_empty()) {
+    if let Some(opts) = opts.filter(|_| !tied.modules.is_empty())
+        && let Some(before) = before.as_ref()
+    {
         let _check = ctx.env.live.phase("propagation_check");
         let reference = tied
-            .reference(&before)
+            .reference(before)
             .map_err(|d| fail(ctx, vec![d], "checking the constant propagation"))?;
         if let Err(diags) = check_propagation(&reference, bit, &tied, opts, &ctx.env.job) {
             return Err(fail(ctx, diags, "checking the constant propagation"));

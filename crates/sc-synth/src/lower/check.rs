@@ -24,6 +24,7 @@
 //! This is a check of our own work and never the sign-off verdict.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
@@ -31,6 +32,7 @@ use sc_bit::{
     BInstId, BModuleId, BPortId, BitPortDir, CellId, Lit, NodeKind, SeqInfo, SetReset, TriId,
 };
 use sc_check::{CHK0001, Patterns, Values, comb_cut, patterns, simulate};
+use sc_kernel::try_map_costed;
 use sc_word::{
     OpId, OpKind, ParallelEvaluator, PlaneVals, StrId, ValueId, WModuleId, WordIr,
     latch_next_lanes, reg_next_lanes,
@@ -123,7 +125,7 @@ pub fn self_check_with(
     lowered: &Lowered,
     sim_words: u32,
     seed: u64,
-    progress: &dyn Fn(u64, u64),
+    progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
     self_check_live(word, lowered, sim_words, seed, progress, &Live::none())
 }
@@ -137,7 +139,7 @@ pub fn self_check_live(
     lowered: &Lowered,
     sim_words: u32,
     seed: u64,
-    progress: &dyn Fn(u64, u64),
+    progress: &(dyn Fn(u64, u64) + Sync),
     live: &Live,
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
     let _top = tracing::info_span!("self_check", sim_words).entered();
@@ -151,31 +153,40 @@ pub fn self_check_live(
                 .push(op);
         }
     }
-    let mut found = Vec::new();
-    let total = lowered.map.modules().count() as u64;
+    let modules: Vec<(WModuleId, BModuleId)> = lowered.map.modules().collect();
+    let total = modules.len() as u64;
     progress(0, total);
-    for (done, (wm, bm)) in lowered.map.modules().enumerate() {
-        if found.len() >= MAX_REPORTED {
-            break;
-        }
-        let ops = by_module.get(&wm.raw()).map_or(&[][..], Vec::as_slice);
-        let _unit = live.unit(word.module_name(wm));
-        let _m = tracing::info_span!(
-            "check_module",
-            module = word.module_name(wm),
-            ops = ops.len()
-        )
-        .entered();
-        Module {
-            word,
-            lowered,
-            wm,
-            bm,
-            ops,
-        }
-        .check(sim_words, seed, &mut found)?;
-        progress(done as u64 + 1, total);
-    }
+    let done_count = Mutex::new(0u64);
+    let per_module = try_map_costed(
+        &modules,
+        |(wm, _)| by_module.get(&wm.raw()).map_or(0, Vec::len) as u64 + 1,
+        |_, &(wm, bm)| {
+            let ops = by_module.get(&wm.raw()).map_or(&[][..], Vec::as_slice);
+            let _unit = live.unit(word.module_name(wm));
+            let _m = tracing::info_span!(
+                "check_module",
+                module = word.module_name(wm),
+                ops = ops.len()
+            )
+            .entered();
+            let mut local = Vec::new();
+            Module {
+                word,
+                lowered,
+                wm,
+                bm,
+                ops,
+            }
+            .check(sim_words, seed, &mut local)?;
+            let mut n = done_count
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *n += 1;
+            progress(*n, total);
+            Ok(local)
+        },
+    )?;
+    let mut found: Vec<Diagnostic> = per_module.into_iter().flatten().collect();
     found.truncate(MAX_REPORTED);
     Ok(found)
 }

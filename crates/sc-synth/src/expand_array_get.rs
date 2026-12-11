@@ -52,7 +52,7 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_bit::name_key;
-use sc_check::{CheckKnobs, CheckOpts, OutStatus, check_comb, comb_cut, pair};
+use sc_check::{CheckKnobs, CheckOpts, CheckReport, OutStatus, check_comb, comb_cut, pair};
 use sc_core::id::DpRegionId;
 use sc_db::LibSet;
 use sc_kernel::{Env, Job, try_map_costed};
@@ -66,7 +66,8 @@ use sc_word::{
 };
 
 use crate::codes::{SYN1704, SYN1706};
-use crate::lower::{LowerOpts, lower};
+use crate::lower::{LowerOpts, Lowered, lower};
+use crate::map::units::{UNIT_COST, prepare_check, run_planned_checks};
 use crate::matchlib::MatchLib;
 use crate::rewrite::{ExpandGen, ExpandTarget, RuleGen, resolve_chains};
 use crate::word::{WordRefinement, WordSubject};
@@ -812,12 +813,17 @@ impl Check<WordSubject> for ExpandRefinement {
     ) -> Result<Vec<Mismatch>, Diagnostic> {
         let sat = SatKnobs::from_values(&env.knobs)?;
         let check = CheckKnobs::from_values(&env.knobs)?;
-        let opts = crate::check_opts(env, &check, &sat);
-        let verdicts = try_map_costed(
-            &evidence.items,
-            |it| (it.mech.ops().len() + it.out.ops().len()) as u64 + 1,
-            |_, it| r4(it, &opts, &env.job),
-        )?;
+        // R4 uses `sat.inproc_conflicts` per query; escalation and local reduction belong to `map`
+        // and `synth.check` only (`sc-check/AGENTS.md`).
+        let opts = CheckOpts {
+            sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
+            budget: sc_sat::Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
+            escalation: 0,
+            members: sc_check::MEMBER_TRIES,
+            local: false,
+            seed: env.rng(sc_kernel::TaskKey(0)).next_u64(),
+        };
+        let verdicts = r4_all(&evidence.items, &opts, &env.job)?;
         let mut open = 0u32;
         let mut first = None;
         for (it, v) in evidence.items.iter().zip(verdicts) {
@@ -971,14 +977,13 @@ fn r4_side(
     Ok(())
 }
 
-/// R4 for one op: the mechanical form with its records and the output, each lowered by the real
-/// lowering of this crate (its fill of the free values on each side), compared by `check_comb`
-/// with the budget of `opts` (conflicts, never time). `true` when proved equal, `false` when the
-/// solver did not decide.
-///
-/// # Errors
-/// `SYN1704` when the two forms differ.
-fn r4(it: &CheckItem, opts: &CheckOpts, job: &Job) -> Result<bool, Diagnostic> {
+/// Word IR op threshold above which an R4 item splits its outputs across parallel check units
+/// (`UNIT_COST` gates per unit), keeping memory bounded to `HUGE_R4_BATCH` lowered items at once.
+const HUGE_R4_OPS: usize = 2_000;
+const HUGE_R4_BATCH: usize = 4;
+
+/// Lowers one `CheckItem` into the two modules (`mech`, `out`) of its scratch `BitIr`.
+fn lower_r4(it: &CheckItem) -> Result<Lowered, Diagnostic> {
     let mut inputs: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
     for (v, width) in it.mech.leaves().iter().chain(it.out.leaves()) {
         let n = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
@@ -999,18 +1004,12 @@ fn r4(it: &CheckItem, opts: &CheckOpts, job: &Job) -> Result<bool, Diagnostic> {
         corner: String::new(),
         libs: Vec::new(),
     };
-    let lowered = lower(&ir, &libs, &MatchLib::cellless(), &LowerOpts::default())
-        .map_err(|mut d| d.swap_remove(0))?;
-    let bit = &lowered.bit;
-    let mods = bit.modules();
-    let (a, b) = (mods[0], mods[1]);
-    let pairs = pair(
-        &comb_cut(bit, a),
-        &comb_cut(bit, b),
-        &name_key(bit, a),
-        &name_key(bit, b),
-    )?;
-    let rep = check_comb((bit, a), (bit, b), &pairs, opts, &mut BatSolver::new(), job)?;
+    lower(&ir, &libs, &MatchLib::cellless(), &LowerOpts::default())
+        .map_err(|mut d| d.swap_remove(0))
+}
+
+/// Converts a `CheckReport` for `it` into `true` (proved equal), `false` (undecided), or `SYN1704`.
+fn report_verdict(rep: &CheckReport, it: &CheckItem) -> Result<bool, Diagnostic> {
     let mut open = false;
     for (_, status) in &rep.outputs {
         match status {
@@ -1030,4 +1029,67 @@ fn r4(it: &CheckItem, opts: &CheckOpts, job: &Job) -> Result<bool, Diagnostic> {
         }
     }
     Ok(!open)
+}
+
+/// R4 for one small op: the mechanical form with its records and the output, each lowered and
+/// checked in one `check_comb` call.
+fn r4(it: &CheckItem, opts: &CheckOpts, job: &Job) -> Result<bool, Diagnostic> {
+    let lowered = lower_r4(it)?;
+    let bit = &lowered.bit;
+    let mods = bit.modules();
+    let (a, b) = (mods[0], mods[1]);
+    let pairs = pair(
+        &comb_cut(bit, a),
+        &comb_cut(bit, b),
+        &name_key(bit, a),
+        &name_key(bit, b),
+    )?;
+    let rep = check_comb((bit, a), (bit, b), &pairs, opts, &mut BatSolver::new(), job)?;
+    report_verdict(&rep, it)
+}
+
+/// Runs R4 over all items, parallelizing small items by item and splitting huge items into bounded
+/// output check units across all threads while preserving index-order error precedence.
+fn r4_all(items: &[CheckItem], opts: &CheckOpts, job: &Job) -> Result<Vec<bool>, Diagnostic> {
+    let cost = |it: &CheckItem| (it.mech.ops().len() + it.out.ops().len()) as u64 + 1;
+    let (small, huge): (Vec<usize>, Vec<usize>) = (0..items.len())
+        .partition(|&i| items[i].mech.ops().len() + items[i].out.ops().len() <= HUGE_R4_OPS);
+    let mut slots: Vec<Option<Result<bool, Diagnostic>>> =
+        (0..items.len()).map(|_| None).collect();
+    if !small.is_empty() {
+        let small_res = try_map_costed(
+            &small,
+            |&i| cost(&items[i]),
+            |_, &i| match r4(&items[i], opts, job) {
+                Err(d) if d.code().as_str() != SYN1704.as_str() => Err(d),
+                other => Ok(other),
+            },
+        )?;
+        for (i, res) in small.into_iter().zip(small_res) {
+            slots[i] = Some(res);
+        }
+    }
+    for batch in huge.chunks(HUGE_R4_BATCH) {
+        let lowered = try_map_costed(batch, |&i| cost(&items[i]), |_, &i| lower_r4(&items[i]))?;
+        let refs: Vec<&Lowered> = lowered.iter().collect();
+        let planned = try_map_costed(
+            &refs,
+            |l| u64::from(l.bit.node_count()) + 1,
+            |_, l| {
+                let mods = l.bit.modules();
+                prepare_check((&l.bit, mods[0]), (&l.bit, mods[1]), UNIT_COST, job)
+            },
+        )?;
+        let reports = run_planned_checks(&planned, opts, job)?;
+        for (&i, rep) in batch.iter().zip(reports) {
+            match report_verdict(&rep, &items[i]) {
+                Err(d) if d.code().as_str() != SYN1704.as_str() => return Err(d),
+                other => slots[i] = Some(other),
+            }
+        }
+    }
+    slots
+        .into_iter()
+        .map(|s| s.unwrap_or(Ok(true)))
+        .collect::<Result<Vec<bool>, Diagnostic>>()
 }

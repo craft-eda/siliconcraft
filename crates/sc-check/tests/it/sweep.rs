@@ -2347,3 +2347,134 @@ fn simulation_only_is_the_same_at_any_thread_count() {
             .any(|o| matches!(o.1, OutStatus::Differs(_)))
     );
 }
+
+/// Balanced tree of muxes selecting among `1 << sel_bits` 1-bit data inputs.
+fn mux_tree_1bit(sel_bits: u32) -> (BitIr, BModuleId) {
+    let n = 1usize << sel_bits;
+    let mut ir = BitIr::new();
+    let m = ir.add_module("mux");
+    let sel: Vec<Lit> = (0..sel_bits)
+        .map(|i| ir.add_input(m, "s", i).unwrap())
+        .collect();
+    let mut layer: Vec<Lit> = (0..n)
+        .map(|i| ir.add_input(m, "d", i as u32).unwrap())
+        .collect();
+    for s in sel {
+        let mut next = Vec::with_capacity(layer.len() / 2);
+        for pair in layer.chunks_exact(2) {
+            let t = ir.and(m, s, pair[1], None).unwrap();
+            let f = ir.and(m, s.not(), pair[0], None).unwrap();
+            next.push(or(&mut ir, m, t, f));
+        }
+        layer = next;
+    }
+    ir.add_output(m, "y", 0, layer[0]).unwrap();
+    (ir, m)
+}
+
+/// Balanced AND decoder (`eq(sel, k) & d[k]`) combined in a balanced OR tree over `1 << sel_bits` inputs.
+fn decoded_read_1bit(sel_bits: u32, reverse_decode: bool) -> (BitIr, BModuleId) {
+    let n = 1usize << sel_bits;
+    let mut ir = BitIr::new();
+    let m = ir.add_module("dec");
+    let sel: Vec<Lit> = (0..sel_bits)
+        .map(|i| ir.add_input(m, "s", i).unwrap())
+        .collect();
+    let data: Vec<Lit> = (0..n)
+        .map(|i| ir.add_input(m, "d", i as u32).unwrap())
+        .collect();
+    let mut terms = Vec::with_capacity(n);
+    for (k, &d) in data.iter().enumerate() {
+        let mut hit = Lit::TRUE;
+        if reverse_decode {
+            for b in (0..sel_bits as usize).rev() {
+                let bit = if (k >> b) & 1 == 1 {
+                    sel[b]
+                } else {
+                    sel[b].not()
+                };
+                hit = ir.and(m, hit, bit, None).unwrap();
+            }
+        } else {
+            for (b, &sb) in sel.iter().enumerate() {
+                let bit = if (k >> b) & 1 == 1 { sb } else { sb.not() };
+                hit = ir.and(m, hit, bit, None).unwrap();
+            }
+        }
+        terms.push(ir.and(m, hit, d, None).unwrap());
+    }
+    let mut layer = terms;
+    while layer.len() > 1 {
+        let mut next = Vec::with_capacity(layer.len() / 2);
+        for pair in layer.chunks_exact(2) {
+            next.push(or(&mut ir, m, pair[0], pair[1]));
+        }
+        layer = next;
+    }
+    ir.add_output(m, "y", 0, layer[0]).unwrap();
+    (ir, m)
+}
+
+#[test]
+fn a_sparse_decoded_read_does_not_flood_the_solver_with_constant_class_calls() {
+    // 12 index bits (4096 rows) leave thousands of decoded hits and AND terms in class 0
+    // (constant 0). Probing every member of class 0 with SAT would trigger >10,000 calls.
+    let mux = mux_tree_1bit(12);
+    let dec = decoded_read_1bit(12, false);
+    let dec_rev = decoded_read_1bit(12, true);
+    let check_case = |a: &(BitIr, BModuleId),
+                      b: &(BitIr, BModuleId),
+                      sim_words: u32,
+                      members: u32,
+                      max_calls: u64,
+                      label: &str| {
+        let o = CheckOpts {
+            sim_words,
+            budget: Budget::conflicts(200),
+            escalation: 0,
+            members,
+            local: false,
+            seed: 11,
+        };
+        let p = paired(a, b);
+        let mut solver = BatSolver::new();
+        let r =
+            check_comb((&a.0, a.1), (&b.0, b.1), &p, &o, &mut solver, &Job::default()).unwrap();
+        assert!(
+            !matches!(r.outputs[0].1, OutStatus::Differs(_)),
+            "{label}: equal circuits must not report Differs"
+        );
+        let calls = solver.stats().calls;
+        assert!(
+            calls < max_calls,
+            "{label}: sweep made too many SAT calls ({calls}) probing sparse class 0"
+        );
+    };
+    check_case(&mux, &dec, 1, MEMBER_TRIES, 500, "mux vs decoded (1 word)");
+    check_case(&mux, &dec, 4, MEMBER_TRIES, 500, "mux vs decoded (4 words)");
+    check_case(&dec, &dec_rev, 1, 1, 2_000, "decoded vs decoded (1 word)");
+}
+
+#[test]
+fn a_fully_hashed_check_with_local_skips_reduction_and_solver() {
+    let a = lanes(4, Adder::Ripple, &[]);
+    let b = lanes(4, Adder::Ripple, &[]);
+    let o = CheckOpts {
+        local: true,
+        members: MEMBER_TRIES,
+        ..opts()
+    };
+    let mut solver = BatSolver::new();
+    let r = check_comb(
+        (&a.0, a.1),
+        (&b.0, b.1),
+        &paired(&a, &b),
+        &o,
+        &mut solver,
+        &Job::default(),
+    )
+    .unwrap();
+    assert!(r.all_equal(), "{r:?}");
+    assert_eq!(r.rounds, 0, "{r:?}");
+    assert_eq!(solver.stats().calls, 0, "{r:?}");
+}

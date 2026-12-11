@@ -616,3 +616,43 @@ fn a_memory_that_is_removed_or_added_cannot_be_paired() {
     assert_eq!(err.code().as_str(), SYN0003.as_str());
     assert!(err.message.contains("is new"), "{}", err.message);
 }
+
+#[test]
+fn many_modules_mismatch_order_is_identical_at_one_and_eight_threads() {
+    let build = |swap_from: usize| {
+        let mut ir = WordIr::new();
+        for k in 0..24 {
+            let m = ir.add_module(&format!("m{k:02}")).unwrap();
+            let a = put(&mut ir, m, OpSpec::Input { name: "a", width: 8 });
+            let b = put(&mut ir, m, OpSpec::Input { name: "b", width: 8 });
+            let kind = if k >= swap_from && k % 5 == 0 {
+                OpKind::Or
+            } else {
+                OpKind::And
+            };
+            let y = put(&mut ir, m, OpSpec::Nary { kind, args: &[a, b] });
+            put(&mut ir, m, OpSpec::Output { name: "y", value: y });
+        }
+        WordSubject {
+            ir,
+            regions: DpRegionTable::default(),
+            onehot_conflicts: 1000,
+        }
+    };
+    let before = build(99);
+    let after = build(10);
+    let at = |threads| {
+        sc_kernel::run_at(threads, || {
+            WordRefinement
+                .check(&before, &after, &(), &env(), 64)
+                .unwrap()
+        })
+        .unwrap()
+    };
+    let one = at(1);
+    assert_eq!(
+        one.iter().map(|m| m.unit.as_str()).collect::<Vec<_>>(),
+        ["m10", "m15", "m20"]
+    );
+    assert_eq!(at(8), one);
+}

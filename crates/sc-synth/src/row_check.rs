@@ -172,21 +172,90 @@ impl SroaRefinement {
     }
 }
 
+/// Scalar values in module `m` whose cone reaches a packed array (`bitcast(array) -> int` before
+/// the pass, or its replacement `seeds` after the pass), propagating through bit-preserving
+/// container ops (`mux`, `freeze`, `bitcast`, `concat`). Only `extract`s over such values need
+/// slice decomposition; ordinary per-row sub-field `mux`es stay whole.
+fn packed_values(
+    ir: &WordIr,
+    m: WModuleId,
+    seeds: Option<&BTreeSet<u32>>,
+) -> BTreeSet<u32> {
+    let mut set = seeds.cloned().unwrap_or_default();
+    for op in ir.ops_of(m) {
+        let Some(res) = ir.op_results(op).next().map(ValueId::new) else {
+            continue;
+        };
+        if set.contains(&res.raw()) {
+            continue;
+        }
+        let args = ir.op_args(op);
+        let hit = match ir.op_kind(op) {
+            OpKind::Bitcast => {
+                if ir.value_ty(args[0]).is_array() {
+                    seeds.is_none() && !ir.value_ty(res).is_array()
+                } else {
+                    set.contains(&args[0].raw())
+                }
+            }
+            OpKind::Freeze => set.contains(&args[0].raw()),
+            OpKind::Mux if !ir.value_ty(res).is_array() => {
+                set.contains(&args[1].raw()) || set.contains(&args[2].raw())
+            }
+            OpKind::Concat => args.iter().any(|a| set.contains(&a.raw())),
+            _ => false,
+        };
+        if hit {
+            set.insert(res.raw());
+        }
+    }
+    set
+}
+
 /// What replaced each value of a module that the pass replaced, over all its webs: a read of one
 /// web may be the index or the enable of another.
 struct Replaced<'a> {
     /// Before-id of a replaced value to its replacement (an id after the module was put in order).
     map: BTreeMap<u32, ValueId>,
     remap: &'a Remap,
+    packed_before: BTreeSet<u32>,
+    packed_after: BTreeSet<u32>,
 }
 
 impl<'a> Replaced<'a> {
-    fn of(webs: &[&WebEvidence], remap: &'a Remap) -> Replaced<'a> {
-        let map = webs
+    fn of(
+        before: &WordIr,
+        after: &WordIr,
+        module: WModuleId,
+        webs: &[&WebEvidence],
+        remap: &'a Remap,
+    ) -> Replaced<'a> {
+        let map: BTreeMap<u32, ValueId> = webs
             .iter()
             .flat_map(|w| w.pairs.iter().map(|(o, n)| (o.raw(), *n)))
             .collect();
-        Replaced { map, remap }
+        let mut r = Replaced {
+            map,
+            remap,
+            packed_before: BTreeSet::new(),
+            packed_after: BTreeSet::new(),
+        };
+        let mut after_seeds = BTreeSet::new();
+        for w in webs {
+            for (old, _) in &w.pairs {
+                let op = before.value_op(*old);
+                if before.op_kind(op) == OpKind::Bitcast
+                    && before.value_ty(before.op_args(op)[0]).is_array()
+                {
+                    after_seeds.insert(r.fin(*old).raw());
+                }
+            }
+        }
+        r.packed_before = packed_values(before, module, None);
+        if !after_seeds.is_empty() {
+            r.packed_after = packed_values(after, module, Some(&after_seeds));
+        }
+        r
     }
 
     /// The value after the pass of the value `old` before it: its replacement with every chain
@@ -278,7 +347,6 @@ struct Side<'a> {
     memo: BTreeMap<u32, ValueId>,
     inputs: BTreeMap<String, (ValueId, u32)>,
     outs: Vec<(String, ValueId)>,
-    casts: BTreeMap<u32, ValueId>,
     module: &'a str,
     /// Where the ids of the module went (after side only).
     remap: &'a Remap,
@@ -286,8 +354,25 @@ struct Side<'a> {
     limit: u32,
     /// The reads that merge a write with its row (after side only), as scratch values.
     merges: Vec<Merge>,
-    /// The row of an array value of the after side, as a scratch value, by (array, row).
+    /// The row of an array value, as a scratch value, by `(array, row)`.
     row_memo: BTreeMap<(u32, u32), ValueId>,
+    /// Cached `eq(idx, k)` compares in `self.ir`, by `(scratch idx, row)`.
+    hits: BTreeMap<(u32, u32), ValueId>,
+    /// Cached bit-slices `(src_value, low, width)` in `self.ir`.
+    slices: BTreeMap<(u32, u32, u32), ValueId>,
+    /// Whether a source value's scalar cone reaches an `array_get` or `read_port`.
+    may_read_array: BTreeMap<u32, bool>,
+    /// Scalar values whose cone reaches a packed multi-row `bitcast(array) -> int`.
+    packed: Option<&'a BTreeSet<u32>>,
+}
+
+/// What a scratch cone asks to materialize on `Side`: a whole scalar value, a slice `[lo..lo+w)`,
+/// or row `k` (width `w`) of an array value on the `before` side without lowering whole arrays.
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+enum Demand {
+    Value(ValueId),
+    Slice { val: ValueId, lo: u32, w: u32 },
+    Row { arr: ValueId, k: u32, w: u32 },
 }
 
 /// A read that merges a write with its row, as the after side copies it: one free input stands
@@ -320,13 +405,20 @@ impl<'a> Side<'a> {
             memo: BTreeMap::new(),
             inputs: BTreeMap::new(),
             outs: Vec::new(),
-            casts: BTreeMap::new(),
             module,
             remap,
             limit,
             merges: Vec::new(),
             row_memo: BTreeMap::new(),
+            hits: BTreeMap::new(),
+            slices: BTreeMap::new(),
+            may_read_array: BTreeMap::new(),
+            packed: None,
         })
+    }
+
+    fn is_packed(&self, v: ValueId) -> bool {
+        self.packed.is_some_and(|p| p.contains(&v.raw()))
     }
 
     fn refuse(&self, why: &str) -> Diagnostic {
@@ -475,33 +567,7 @@ impl<'a> Side<'a> {
                 if let Some(free) = self.merged_read(res, a)? {
                     return Ok(free);
                 }
-                let Ty::Array { len, .. } = src.value_ty(src.op_args(op)[0]) else {
-                    return Err(self.refuse(&format!("{op} reads no array")));
-                };
-                let iw = src.value_width(src.op_args(op)[1]);
-                let get = self.add(OpSpec::ArrayGet { a: a[0], i: a[1] })?;
-                // An index of `iw` bits reaches `len` unless `len` is at least `2^iw`; a wider index
-                // always can (the count has at most 32 bits), so it is wrapped as well: the model
-                // gives each read a free value of its own past the end, and the two reads of the
-                // pair must share one.
-                if iw < 32 && u64::from(len) >= 1u64 << iw {
-                    return Ok(get);
-                }
-                // An index past the end is a free value, the one input of the pair of reads.
-                let key = self.free_key(res);
-                let free = self.input(&key, w)?;
-                let lim = Bits::from_u64(iw, u64::from(len))?;
-                let lim = self.add(OpSpec::Const(&lim))?;
-                let ok = self.add(OpSpec::Icmp {
-                    pred: sc_word::Pred::Ult,
-                    a: a[1],
-                    b: lim,
-                })?;
-                self.add(OpSpec::Mux {
-                    sel: ok,
-                    t: get,
-                    f: free,
-                })
+                self.make_array_get(res, a[0], a[1])
             }
             OpKind::ArrayInject => self.add(OpSpec::ArrayInject {
                 a: a[0],
@@ -514,6 +580,44 @@ impl<'a> Side<'a> {
             }),
             kind => self.add(OpSpec::Nary { kind, args: a }),
         }
+    }
+
+    /// Emits `array_get(arr, idx)` with out-of-range free-value wrapping matching `res`.
+    fn make_array_get(
+        &mut self,
+        res: ValueId,
+        arr: ValueId,
+        idx: ValueId,
+    ) -> Result<ValueId, Diagnostic> {
+        let op = self.src.value_op(res);
+        let Ty::Array { len, .. } = self.src.value_ty(self.src.op_args(op)[0]) else {
+            return Err(self.refuse(&format!("{op} reads no array")));
+        };
+        let w = self.src.value_width(res);
+        let iw = self.src.value_width(self.src.op_args(op)[1]);
+        let get = self.add(OpSpec::ArrayGet { a: arr, i: idx })?;
+        // An index of `iw` bits reaches `len` unless `len` is at least `2^iw`; a wider index
+        // always can (the count has at most 32 bits), so it is wrapped as well: the model
+        // gives each read a free value of its own past the end, and the two reads of the
+        // pair must share one.
+        if iw < 32 && u64::from(len) >= 1u64 << iw {
+            return Ok(get);
+        }
+        // An index past the end is a free value, the one input of the pair of reads.
+        let key = self.free_key(res);
+        let free = self.input(&key, w)?;
+        let lim = Bits::from_u64(iw, u64::from(len))?;
+        let lim = self.add(OpSpec::Const(&lim))?;
+        let ok = self.add(OpSpec::Icmp {
+            pred: sc_word::Pred::Ult,
+            a: idx,
+            b: lim,
+        })?;
+        self.add(OpSpec::Mux {
+            sel: ok,
+            t: get,
+            f: free,
+        })
     }
 
     /// Whether `kind` is copied with its operands (else the value is a source).
@@ -589,69 +693,830 @@ impl<'a> Side<'a> {
         }
     }
 
-    /// The scratch value of `root`, the cone copied down to the sources.
-    fn value(&mut self, root: ValueId) -> Result<ValueId, Diagnostic> {
+    /// Memoizes `eq(idx, k)` in this scratch module (`idx` already lives in `self.ir`).
+    fn row_hit(&mut self, idx: ValueId, iw: u32, k: u32) -> Result<ValueId, Diagnostic> {
+        if let Some(hit) = self.hits.get(&(idx.raw(), k)) {
+            return Ok(*hit);
+        }
+        let kc = Bits::from_u64(iw, u64::from(k))?;
+        let kc = self.add(OpSpec::Const(&kc))?;
+        let hit = self.add(OpSpec::Icmp {
+            pred: sc_word::Pred::Eq,
+            a: idx,
+            b: kc,
+        })?;
+        self.hits.insert((idx.raw(), k), hit);
+        Ok(hit)
+    }
+
+    /// Selects between `new(self)` when `idx_id == k` and `old` otherwise; skips the mux when `k`
+    /// is unreachable or `idx_id` is a constant. Shared by [`Self::resolve`] and
+    /// `MemoryMapRefinement`.
+    pub(super) fn row_inject_mux(
+        &mut self,
+        idx_id: ValueId,
+        k: u32,
+        old: ValueId,
+        new: impl FnOnce(&mut Self) -> Result<ValueId, Diagnostic>,
+    ) -> Result<ValueId, Diagnostic> {
+        let iw = self.src.value_width(idx_id);
+        if iw < 64 && u64::from(k) >= 1u64 << iw {
+            return Ok(old);
+        }
+        if self.cut_of(idx_id).is_none() {
+            let idx_op = self.src.value_op(idx_id);
+            if self.src.op_kind(idx_op) == OpKind::Const
+                && let Some(c) = sc_word::guards::const_u64(&self.src.const_bits(idx_op))
+            {
+                return if c == u64::from(k) {
+                    new(self)
+                } else {
+                    Ok(old)
+                };
+            }
+        }
+        let idx = self.value(idx_id)?;
+        let hit = self.row_hit(idx, iw, k)?;
+        let nv = new(self)?;
+        self.add(OpSpec::Mux {
+            sel: hit,
+            t: nv,
+            f: old,
+        })
+    }
+
+    /// The cached scratch value of demand `d`, if already materialized.
+    fn cached(&self, d: Demand) -> Option<ValueId> {
+        match d {
+            Demand::Value(v) => self.memo.get(&v.raw()).copied(),
+            Demand::Slice { val, lo, w } => self.slices.get(&(val.raw(), lo, w)).copied(),
+            Demand::Row { arr, k, .. } => self.row_memo.get(&(arr.raw(), k)).copied(),
+        }
+    }
+
+    fn record(&mut self, d: Demand, v: ValueId) {
+        match d {
+            Demand::Value(orig) => {
+                self.memo.insert(orig.raw(), v);
+            }
+            Demand::Slice { val, lo, w } => {
+                self.slices.insert((val.raw(), lo, w), v);
+            }
+            Demand::Row { arr, k, .. } => {
+                self.row_memo.insert((arr.raw(), k), v);
+            }
+        }
+    }
+
+    /// Constant value of `idx` if it fits `u64` and is not replaced by a port-operand cut.
+    fn const_val(&self, idx: ValueId) -> Option<u64> {
+        if self.cut_of(idx).is_some() {
+            return None;
+        }
+        let op = self.src.value_op(idx);
+        (self.src.op_kind(op) == OpKind::Const)
+            .then(|| sc_word::guards::const_u64(&self.src.const_bits(op)))
+            .flatten()
+    }
+
+    /// Whether the scalar logic cone of `root` reaches an `array_get` or `read_port` (stopping at
+    /// `array_get`/`read_port` or non-logic ops so array chains are never traversed).
+    fn reaches_array_read(&mut self, root: ValueId) -> bool {
+        if let Some(b) = self.may_read_array.get(&root.raw()) {
+            return *b;
+        }
         let mut stack = vec![root];
         while let Some(v) = stack.last().copied() {
-            if self.memo.contains_key(&v.raw()) {
-                stack.pop();
-                continue;
-            }
-            if let Some(named) = self.cut_of(v) {
-                let w = self.src.value_width(v);
-                let free = self.input(&format!("x{named}"), w)?;
-                self.memo.insert(v.raw(), free);
+            if self.may_read_array.contains_key(&v.raw()) {
                 stack.pop();
                 continue;
             }
             let op = self.src.value_op(v);
-            if !Self::is_logic(self.src.op_kind(op)) {
-                let l = self.leaf(v, op)?;
-                self.memo.insert(v.raw(), l);
+            let kind = self.src.op_kind(op);
+            if matches!(kind, OpKind::ArrayGet | OpKind::ReadPort) {
+                self.may_read_array.insert(v.raw(), true);
+                stack.pop();
+                continue;
+            }
+            if self.cut_of(v).is_some()
+                || !Self::is_logic(kind)
+                || (kind == OpKind::Bitcast && self.src.value_ty(self.src.op_args(op)[0]).is_array())
+            {
+                self.may_read_array.insert(v.raw(), false);
                 stack.pop();
                 continue;
             }
             let args = self.src.op_args(op);
-            // The operands that are copied: all, but the array of a read that merges a write with
-            // its row (the check of `memory_map`: the array of the memory is never copied).
-            let from = self.copied_from(v);
-            let missing: Vec<ValueId> = args[from..]
+            let missing: Vec<ValueId> = args
                 .iter()
                 .copied()
-                .filter(|a| !self.memo.contains_key(&a.raw()))
+                .filter(|a| !self.may_read_array.contains_key(&a.raw()))
                 .collect();
             if !missing.is_empty() {
                 stack.extend(missing);
                 continue;
             }
-            let mapped: Vec<ValueId> = args
-                .iter()
-                .enumerate()
-                .map(|(i, a)| if i < from { *a } else { self.memo[&a.raw()] })
-                .collect();
-            let made = self.make(op, &mapped)?;
-            self.memo.insert(v.raw(), made);
+            let any = args.iter().any(|a| self.may_read_array[&a.raw()]);
+            self.may_read_array.insert(v.raw(), any);
             stack.pop();
         }
-        Ok(self.memo[&root.raw()])
+        self.may_read_array[&root.raw()]
     }
 
-    /// Element `k` of the array value `arr` of `n` elements of `w` bits, as a scratch value: its
-    /// bits cut from the array read as an integer, so a row costs no read tree.
-    fn row(&mut self, arr: ValueId, n: u32, w: u32, k: u32) -> Result<ValueId, Diagnostic> {
-        let whole = if let Some(v) = self.casts.get(&arr.raw()) {
-            *v
+    /// Evaluates `root` with `array_get(target.0, target.1)` substituted by `row_val` throughout
+    /// scalar ops in `root`'s cone without polluting `self.memo`.
+    fn eval_with_get(
+        &mut self,
+        root: ValueId,
+        target: (ValueId, ValueId),
+        row_val: ValueId,
+    ) -> Result<ValueId, Diagnostic> {
+        if !self.reaches_array_read(root) {
+            return self.resolve(Demand::Value(root));
+        }
+        let mut local: BTreeMap<u32, Option<ValueId>> = BTreeMap::new();
+        let mut stack = vec![root];
+        while let Some(v) = stack.last().copied() {
+            if local.contains_key(&v.raw()) {
+                stack.pop();
+                continue;
+            }
+            if !self.reaches_array_read(v) {
+                local.insert(v.raw(), None);
+                stack.pop();
+                continue;
+            }
+            let op = self.src.value_op(v);
+            let kind = self.src.op_kind(op);
+            let args = self.src.op_args(op);
+            if matches!(kind, OpKind::ArrayGet | OpKind::ReadPort) {
+                if (args[0], args[1]) == target {
+                    local.insert(v.raw(), Some(row_val));
+                    stack.pop();
+                    continue;
+                }
+                if !local.contains_key(&args[1].raw()) {
+                    stack.push(args[1]);
+                    continue;
+                }
+                let Some(idx_sub) = local[&args[1].raw()] else {
+                    local.insert(v.raw(), None);
+                    stack.pop();
+                    continue;
+                };
+                let Ty::Array { len, elem } = self.src.value_ty(args[0]) else {
+                    return Err(self.refuse(&format!("{op} reads no array")));
+                };
+                let mut elems = Vec::with_capacity(len as usize);
+                for r in 0..len {
+                    elems.push(self.resolve(Demand::Row {
+                        arr: args[0],
+                        k: r,
+                        w: elem,
+                    })?);
+                }
+                let created = self.add(OpSpec::ArrayCreate { args: &elems })?;
+                let built = self.make_array_get(v, created, idx_sub)?;
+                local.insert(v.raw(), Some(built));
+                stack.pop();
+                continue;
+            }
+            if !Self::is_logic(kind) {
+                local.insert(v.raw(), None);
+                stack.pop();
+                continue;
+            }
+            let missing: Vec<ValueId> = args
+                .iter()
+                .copied()
+                .filter(|a| !local.contains_key(&a.raw()))
+                .collect();
+            if !missing.is_empty() {
+                stack.extend(missing);
+                continue;
+            }
+            if args
+                .iter()
+                .all(|a| local.get(&a.raw()).copied().flatten().is_none())
+            {
+                local.insert(v.raw(), None);
+                stack.pop();
+                continue;
+            }
+            let mut mapped = Vec::with_capacity(args.len());
+            for a in args {
+                match local.get(&a.raw()).copied().flatten() {
+                    Some(sv) => mapped.push(sv),
+                    None => mapped.push(self.resolve(Demand::Value(a))?),
+                }
+            }
+            let built = self.make(op, &mapped)?;
+            local.insert(v.raw(), Some(built));
+            stack.pop();
+        }
+        match local.get(&root.raw()).copied().flatten() {
+            Some(sv) => Ok(sv),
+            None => self.resolve(Demand::Value(root)),
+        }
+    }
+
+    fn resolved(&self, d: Demand) -> Result<ValueId, Diagnostic> {
+        self.cached(d)
+            .ok_or_else(|| self.refuse("internal error: missing cached demand"))
+    }
+
+    /// If `[lo .. lo + w)` lies completely within one operand of `Concat`, returns `(arg, sub_lo)`.
+    fn single_concat_slice(&self, args: &[ValueId], lo: u32, w: u32) -> Option<(ValueId, u32)> {
+        let mut pos = 0u32;
+        let end = lo + w;
+        for &a in args.iter().rev() {
+            let aw = self.src.value_width(a);
+            if lo >= pos && end <= pos + aw {
+                return Some((a, lo - pos));
+            }
+            pos += aw;
+        }
+        None
+    }
+
+    /// Sub-demands needed before a whole scalar value `v` can be materialized.
+    fn deps_value(&self, v: ValueId) -> Result<Vec<Demand>, Diagnostic> {
+        if self.cut_of(v).is_some() {
+            return Ok(Vec::new());
+        }
+        let op = self.src.value_op(v);
+        let kind = self.src.op_kind(op);
+        if !Self::is_logic(kind) {
+            return Ok(Vec::new());
+        }
+        let args = self.src.op_args(op);
+        if kind == OpKind::Extract {
+            if self.cut_of(args[0]).is_none() && self.is_packed(args[0]) {
+                return Ok(vec![Demand::Slice {
+                    val: args[0],
+                    lo: self.src.op_attr(op)[0],
+                    w: self.src.value_width(v),
+                }]);
+            }
+            return Ok(vec![Demand::Value(args[0])]);
+        }
+        if !self.after
+            && kind == OpKind::Bitcast
+            && self.src.value_ty(args[0]).is_array()
+            && !self.src.value_ty(v).is_array()
+        {
+            let Ty::Array { len, elem } = self.src.value_ty(args[0]) else {
+                return Err(self.refuse(&format!("{op} bitcasts no array")));
+            };
+            return Ok((0..len)
+                .map(|k| Demand::Row {
+                    arr: args[0],
+                    k,
+                    w: elem,
+                })
+                .collect());
+        }
+        if !self.after && matches!(kind, OpKind::ArrayGet | OpKind::ReadPort) {
+            let Ty::Array { len, elem } = self.src.value_ty(args[0]) else {
+                return Err(self.refuse(&format!("{op} reads no array")));
+            };
+            if let Some(c) = self.const_val(args[1])
+                && c < u64::from(len)
+                && let Ok(k) = u32::try_from(c)
+            {
+                return Ok(vec![Demand::Row {
+                    arr: args[0],
+                    k,
+                    w: elem,
+                }]);
+            }
+            let mut deps: Vec<Demand> = (0..len)
+                .map(|k| Demand::Row {
+                    arr: args[0],
+                    k,
+                    w: elem,
+                })
+                .collect();
+            deps.push(Demand::Value(args[1]));
+            return Ok(deps);
+        }
+        let from = self.copied_from(v);
+        Ok(args[from..].iter().copied().map(Demand::Value).collect())
+    }
+
+    /// Sub-demands needed before bit slice `[lo .. lo + w)` of `val` can be materialized.
+    fn deps_slice(&self, val: ValueId, lo: u32, w: u32) -> Result<Vec<Demand>, Diagnostic> {
+        if (lo == 0 && w == self.src.value_width(val) && !self.src.value_ty(val).is_array())
+            || self.cut_of(val).is_some()
+        {
+            return Ok(vec![Demand::Value(val)]);
+        }
+        let op = self.src.value_op(val);
+        let kind = self.src.op_kind(op);
+        let args = self.src.op_args(op);
+        match kind {
+            OpKind::Const => Ok(Vec::new()),
+            OpKind::Bitcast if !self.after && self.src.value_ty(args[0]).is_array() => {
+                let Ty::Array { elem: sw, .. } = self.src.value_ty(args[0]) else {
+                    return Err(self.refuse(&format!("{op} bitcasts no array")));
+                };
+                let s_lo = lo / sw;
+                let s_hi = (lo + w - 1) / sw;
+                Ok((s_lo..=s_hi)
+                    .map(|k| Demand::Row {
+                        arr: args[0],
+                        k,
+                        w: sw,
+                    })
+                    .collect())
+            }
+            _ if !self.is_packed(val) => Ok(vec![Demand::Value(val)]),
+            OpKind::Freeze => Ok(vec![Demand::Slice {
+                val: args[0],
+                lo,
+                w,
+            }]),
+            OpKind::Mux => Ok(vec![
+                Demand::Value(args[0]),
+                Demand::Slice {
+                    val: args[1],
+                    lo,
+                    w,
+                },
+                Demand::Slice {
+                    val: args[2],
+                    lo,
+                    w,
+                },
+            ]),
+            OpKind::Concat => {
+                if let Some((a, sub_lo)) = self.single_concat_slice(&args, lo, w) {
+                    Ok(vec![Demand::Slice {
+                        val: a,
+                        lo: sub_lo,
+                        w,
+                    }])
+                } else {
+                    Ok(vec![Demand::Value(val)])
+                }
+            }
+            OpKind::Bitcast if !self.src.value_ty(args[0]).is_array() => Ok(vec![Demand::Slice {
+                val: args[0],
+                lo,
+                w,
+            }]),
+            _ => Ok(vec![Demand::Value(val)]),
+        }
+    }
+
+    /// Sub-demands needed before row `k` (width `w`) of array `arr` on `before` can be built.
+    fn deps_row(&self, arr: ValueId, k: u32, w: u32) -> Result<Vec<Demand>, Diagnostic> {
+        let op = self.src.value_op(arr);
+        let kind = self.src.op_kind(op);
+        let args = self.src.op_args(op);
+        match kind {
+            OpKind::Reg | OpKind::Const => Ok(Vec::new()),
+            OpKind::ArrayCreate => {
+                let Some(&arg) = args.get(k as usize) else {
+                    return Err(self.refuse(&format!("{op} has no element {k}")));
+                };
+                Ok(vec![Demand::Value(arg)])
+            }
+            OpKind::Mux => Ok(vec![
+                Demand::Value(args[0]),
+                Demand::Row {
+                    arr: args[1],
+                    k,
+                    w,
+                },
+                Demand::Row {
+                    arr: args[2],
+                    k,
+                    w,
+                },
+            ]),
+            OpKind::Freeze => Ok(vec![Demand::Row {
+                arr: args[0],
+                k,
+                w,
+            }]),
+            OpKind::Bitcast => match self.src.value_ty(args[0]) {
+                Ty::Array { len: sn, elem: sw } => {
+                    let Ty::Array { len: n, elem: _ } = self.src.value_ty(arr) else {
+                        return Err(self.refuse(&format!("{op} does not yield an array")));
+                    };
+                    if (sn, sw) == (n, w) {
+                        Ok(vec![Demand::Row {
+                            arr: args[0],
+                            k,
+                            w,
+                        }])
+                    } else {
+                        let lo = k * w;
+                        let s_lo = lo / sw;
+                        let s_hi = (lo + w - 1) / sw;
+                        Ok((s_lo..=s_hi)
+                            .map(|s| Demand::Row {
+                                arr: args[0],
+                                k: s,
+                                w: sw,
+                            })
+                            .collect())
+                    }
+                }
+                Ty::Int(_) => Ok(vec![Demand::Slice {
+                    val: args[0],
+                    lo: k * w,
+                    w,
+                }]),
+            },
+            OpKind::ArrayInject => {
+                let iw = self.src.value_width(args[1]);
+                if (iw < 64 && u64::from(k) >= 1u64 << iw) || self.const_val(args[1]).is_some() {
+                    return Ok(vec![Demand::Row {
+                        arr: args[0],
+                        k,
+                        w,
+                    }]);
+                }
+                Ok(vec![
+                    Demand::Row {
+                        arr: args[0],
+                        k,
+                        w,
+                    },
+                    Demand::Value(args[1]),
+                ])
+            }
+            _ => Err(self.refuse(&format!(
+                "{op} ({}) makes an array that is no register of the web",
+                kind.name()
+            ))),
+        }
+    }
+
+    /// Joins cached source rows `s_lo..=s_hi` (width `sw`) and extracts `[lo .. lo + w)`.
+    fn extract_rows(
+        &mut self,
+        arr: ValueId,
+        sw: u32,
+        lo: u32,
+        w: u32,
+    ) -> Result<ValueId, Diagnostic> {
+        let s_lo = lo / sw;
+        let s_hi = (lo + w - 1) / sw;
+        if s_lo == s_hi && lo == s_lo * sw && w == sw {
+            return self.resolved(Demand::Row {
+                arr,
+                k: s_lo,
+                w: sw,
+            });
+        }
+        let mut elems = Vec::with_capacity((s_hi - s_lo + 1) as usize);
+        for s in (s_lo..=s_hi).rev() {
+            elems.push(self.resolved(Demand::Row { arr, k: s, w: sw })?);
+        }
+        let joined = if elems.len() == 1 {
+            elems[0]
         } else {
-            let ty = Ty::Int(n * w);
-            let v = self.add(OpSpec::Bitcast { a: arr, to: ty })?;
-            self.casts.insert(arr.raw(), v);
-            v
+            self.add(OpSpec::Nary {
+                kind: OpKind::Concat,
+                args: &elems,
+            })?
         };
-        self.add(OpSpec::Extract {
-            a: whole,
-            low: k * w,
-            width: w,
-        })
+        let offset = lo - s_lo * sw;
+        if offset == 0 && w == (s_hi - s_lo + 1) * sw {
+            Ok(joined)
+        } else {
+            self.add(OpSpec::Extract {
+                a: joined,
+                low: offset,
+                width: w,
+            })
+        }
+    }
+
+    fn build_value(&mut self, v: ValueId) -> Result<ValueId, Diagnostic> {
+        if let Some(named) = self.cut_of(v) {
+            let w = self.src.value_width(v);
+            return self.input(&format!("x{named}"), w);
+        }
+        let op = self.src.value_op(v);
+        let kind = self.src.op_kind(op);
+        if !Self::is_logic(kind) {
+            return self.leaf(v, op);
+        }
+        let args = self.src.op_args(op);
+        if kind == OpKind::Extract {
+            if self.cut_of(args[0]).is_none() && self.is_packed(args[0]) {
+                return self.resolved(Demand::Slice {
+                    val: args[0],
+                    lo: self.src.op_attr(op)[0],
+                    w: self.src.value_width(v),
+                });
+            }
+            let base = self.resolved(Demand::Value(args[0]))?;
+            return self.add(OpSpec::Extract {
+                a: base,
+                low: self.src.op_attr(op)[0],
+                width: self.src.value_width(v),
+            });
+        }
+        if !self.after
+            && kind == OpKind::Bitcast
+            && self.src.value_ty(args[0]).is_array()
+            && !self.src.value_ty(v).is_array()
+        {
+            let Ty::Array { len, elem } = self.src.value_ty(args[0]) else {
+                return Err(self.refuse(&format!("{op} bitcasts no array")));
+            };
+            let mut rev = Vec::with_capacity(len as usize);
+            for k in (0..len).rev() {
+                rev.push(self.resolved(Demand::Row {
+                    arr: args[0],
+                    k,
+                    w: elem,
+                })?);
+            }
+            return if rev.len() == 1 {
+                Ok(rev[0])
+            } else {
+                self.add(OpSpec::Nary {
+                    kind: OpKind::Concat,
+                    args: &rev,
+                })
+            };
+        }
+        if !self.after && matches!(kind, OpKind::ArrayGet | OpKind::ReadPort) {
+            let Ty::Array { len, elem } = self.src.value_ty(args[0]) else {
+                return Err(self.refuse(&format!("{op} reads no array")));
+            };
+            if let Some(c) = self.const_val(args[1])
+                && c < u64::from(len)
+                && let Ok(k) = u32::try_from(c)
+            {
+                return self.resolved(Demand::Row {
+                    arr: args[0],
+                    k,
+                    w: elem,
+                });
+            }
+            let mut elems = Vec::with_capacity(len as usize);
+            for k in 0..len {
+                elems.push(self.resolved(Demand::Row {
+                    arr: args[0],
+                    k,
+                    w: elem,
+                })?);
+            }
+            let created = self.add(OpSpec::ArrayCreate { args: &elems })?;
+            let idx_v = self.resolved(Demand::Value(args[1]))?;
+            return self.make_array_get(v, created, idx_v);
+        }
+        let from = self.copied_from(v);
+        let mut mapped = Vec::with_capacity(args.len());
+        for (i, a) in args.iter().enumerate() {
+            if i < from {
+                mapped.push(*a);
+            } else {
+                mapped.push(self.resolved(Demand::Value(*a))?);
+            }
+        }
+        self.make(op, &mapped)
+    }
+
+    fn build_slice(&mut self, val: ValueId, lo: u32, w: u32) -> Result<ValueId, Diagnostic> {
+        if lo == 0 && w == self.src.value_width(val) && !self.src.value_ty(val).is_array() {
+            return self.resolved(Demand::Value(val));
+        }
+        if self.cut_of(val).is_some() {
+            let base = self.resolved(Demand::Value(val))?;
+            return self.add(OpSpec::Extract {
+                a: base,
+                low: lo,
+                width: w,
+            });
+        }
+        let op = self.src.value_op(val);
+        let kind = self.src.op_kind(op);
+        let args = self.src.op_args(op);
+        match kind {
+            OpKind::Const => {
+                let bits = crate::sroa::slice(&self.src.const_bits(op), lo, w)?;
+                self.add(OpSpec::Const(&bits))
+            }
+            OpKind::Bitcast if !self.after && self.src.value_ty(args[0]).is_array() => {
+                let Ty::Array { elem: sw, .. } = self.src.value_ty(args[0]) else {
+                    return Err(self.refuse(&format!("{op} bitcasts no array")));
+                };
+                self.extract_rows(args[0], sw, lo, w)
+            }
+            _ if !self.is_packed(val) => {
+                let base = self.resolved(Demand::Value(val))?;
+                self.add(OpSpec::Extract {
+                    a: base,
+                    low: lo,
+                    width: w,
+                })
+            }
+            OpKind::Freeze => {
+                let a = self.resolved(Demand::Slice {
+                    val: args[0],
+                    lo,
+                    w,
+                })?;
+                self.add(OpSpec::Freeze { a })
+            }
+            OpKind::Mux => {
+                let sel = self.resolved(Demand::Value(args[0]))?;
+                let t = self.resolved(Demand::Slice {
+                    val: args[1],
+                    lo,
+                    w,
+                })?;
+                let f = self.resolved(Demand::Slice {
+                    val: args[2],
+                    lo,
+                    w,
+                })?;
+                self.add(OpSpec::Mux { sel, t, f })
+            }
+            OpKind::Concat => {
+                if let Some((a, sub_lo)) = self.single_concat_slice(&args, lo, w) {
+                    self.resolved(Demand::Slice {
+                        val: a,
+                        lo: sub_lo,
+                        w,
+                    })
+                } else {
+                    let base = self.resolved(Demand::Value(val))?;
+                    self.add(OpSpec::Extract {
+                        a: base,
+                        low: lo,
+                        width: w,
+                    })
+                }
+            }
+            OpKind::Bitcast if !self.src.value_ty(args[0]).is_array() => {
+                self.resolved(Demand::Slice {
+                    val: args[0],
+                    lo,
+                    w,
+                })
+            }
+            _ => {
+                let base = self.resolved(Demand::Value(val))?;
+                self.add(OpSpec::Extract {
+                    a: base,
+                    low: lo,
+                    width: w,
+                })
+            }
+        }
+    }
+
+    fn build_row(&mut self, arr: ValueId, k: u32, w: u32) -> Result<ValueId, Diagnostic> {
+        let op = self.src.value_op(arr);
+        let kind = self.src.op_kind(op);
+        let args = self.src.op_args(op);
+        match kind {
+            OpKind::Reg => {
+                let Some((reg, n, elem)) = self.rows.old.get(&arr.raw()).copied() else {
+                    return Err(self.refuse(&format!(
+                        "{op} (reg) makes an array that is no register of the web"
+                    )));
+                };
+                if k >= n || w != elem {
+                    return Err(self.refuse(&format!(
+                        "{op} row {k} (width {w}) is outside {n} x {elem}"
+                    )));
+                }
+                self.row_input(reg, k, w)
+            }
+            OpKind::Const => {
+                let Ty::Array { len, elem } = self.src.value_ty(arr) else {
+                    return Err(self.refuse(&format!("{op} is no constant array")));
+                };
+                if k >= len || w != elem {
+                    return Err(self.refuse(&format!(
+                        "{op} row {k} (width {w}) is outside {len} x {elem}"
+                    )));
+                }
+                let bits = crate::sroa::slice(&self.src.const_bits(op), k * elem, elem)?;
+                self.add(OpSpec::Const(&bits))
+            }
+            OpKind::ArrayCreate => self.resolved(Demand::Value(args[k as usize])),
+            OpKind::Mux => {
+                let sel = self.resolved(Demand::Value(args[0]))?;
+                let t = self.resolved(Demand::Row {
+                    arr: args[1],
+                    k,
+                    w,
+                })?;
+                let f = self.resolved(Demand::Row {
+                    arr: args[2],
+                    k,
+                    w,
+                })?;
+                self.add(OpSpec::Mux { sel, t, f })
+            }
+            OpKind::Freeze => {
+                let a = self.resolved(Demand::Row {
+                    arr: args[0],
+                    k,
+                    w,
+                })?;
+                self.add(OpSpec::Freeze { a })
+            }
+            OpKind::Bitcast => match self.src.value_ty(args[0]) {
+                Ty::Array { len: sn, elem: sw } => {
+                    let Ty::Array { len: n, elem: _ } = self.src.value_ty(arr) else {
+                        return Err(self.refuse(&format!("{op} does not yield an array")));
+                    };
+                    if (sn, sw) == (n, w) {
+                        self.resolved(Demand::Row {
+                            arr: args[0],
+                            k,
+                            w,
+                        })
+                    } else {
+                        self.extract_rows(args[0], sw, k * w, w)
+                    }
+                }
+                Ty::Int(_) => self.resolved(Demand::Slice {
+                    val: args[0],
+                    lo: k * w,
+                    w,
+                }),
+            },
+            OpKind::ArrayInject => {
+                let old = self.resolved(Demand::Row {
+                    arr: args[0],
+                    k,
+                    w,
+                })?;
+                let iw = self.src.value_width(args[1]);
+                if iw < 64 && u64::from(k) >= 1u64 << iw {
+                    return Ok(old);
+                }
+                if let Some(c) = self.const_val(args[1]) {
+                    return if c == u64::from(k) {
+                        self.eval_with_get(args[2], (args[0], args[1]), old)
+                    } else {
+                        Ok(old)
+                    };
+                }
+                let idx = self.resolved(Demand::Value(args[1]))?;
+                let hit = self.row_hit(idx, iw, k)?;
+                let new = self.eval_with_get(args[2], (args[0], args[1]), old)?;
+                self.add(OpSpec::Mux {
+                    sel: hit,
+                    t: new,
+                    f: old,
+                })
+            }
+            _ => Err(self.refuse(&format!(
+                "{op} ({}) makes an array that is no register of the web",
+                kind.name()
+            ))),
+        }
+    }
+
+    /// Materializes `root` on an explicit stack without deep Rust recursion.
+    fn resolve(&mut self, root: Demand) -> Result<ValueId, Diagnostic> {
+        let mut stack = vec![root];
+        while let Some(d) = stack.last().copied() {
+            if self.cached(d).is_some() {
+                stack.pop();
+                continue;
+            }
+            let deps = match d {
+                Demand::Value(v) => self.deps_value(v)?,
+                Demand::Slice { val, lo, w } => self.deps_slice(val, lo, w)?,
+                Demand::Row { arr, k, w } => self.deps_row(arr, k, w)?,
+            };
+            let missing: Vec<Demand> = deps
+                .into_iter()
+                .filter(|dep| self.cached(*dep).is_none())
+                .collect();
+            if !missing.is_empty() {
+                stack.extend(missing);
+                continue;
+            }
+            let made = match d {
+                Demand::Value(v) => self.build_value(v)?,
+                Demand::Slice { val, lo, w } => self.build_slice(val, lo, w)?,
+                Demand::Row { arr, k, w } => self.build_row(arr, k, w)?,
+            };
+            self.record(d, made);
+            stack.pop();
+        }
+        self.resolved(root)
+    }
+
+    /// The scratch value of `root`, the cone copied down to the sources.
+    pub(super) fn value(&mut self, root: ValueId) -> Result<ValueId, Diagnostic> {
+        self.resolve(Demand::Value(root))
     }
 
     fn output(&mut self, name: &str, v: ValueId) -> Result<(), Diagnostic> {
@@ -1280,12 +2145,15 @@ pub(crate) fn show(assign: &Assign) -> String {
 enum Spec {
     /// The data (`at` 1) or the reset value of row `k` of register `reg` of the web.
     Part { reg: usize, at: usize, k: u32 },
-    /// The replaced value of pair `i`.
+    /// Row `row` (`[row*w .. (row+1)*w)`) of replaced `bitcast(arr) : i(n*w)` pair `pair`.
+    PairRow { pair: usize, row: u32, w: u32 },
+    /// Any other replaced value of pair `i`.
     Pair(usize),
 }
 
-/// The units of a web, in a fixed order: the rows of each register (data, then reset value), then the
-/// replaced values that the structure did not show equal and that something reads.
+/// The units of a web, in a fixed order: the rows of each register (data, then reset value), then
+/// non-bitcast replaced values (`array_get`), then bitcast replaced values grouped by row so chunks
+/// touch one row at a time.
 fn unit_specs(
     before: &WordIr,
     after: &WordIr,
@@ -1306,27 +2174,168 @@ fn unit_specs(
             }
         }
     }
+    let mut bitcasts: Vec<(usize, u32, u32)> = Vec::new();
+    let mut max_rows = 0u32;
     for (i, (old, _)) in web.pairs.iter().enumerate() {
         // A replacement that nothing reads (the read was only inside rows) owes nothing.
-        if !proved[i] && after.is_alive(after.value_op(repl.fin(*old))) {
+        if proved[i] || !after.is_alive(after.value_op(repl.fin(*old))) {
+            continue;
+        }
+        let op = before.value_op(*old);
+        if before.op_kind(op) == OpKind::Bitcast
+            && let Ty::Array { len, elem } = before.value_ty(before.op_args(op)[0])
+        {
+            bitcasts.push((i, len, elem));
+            max_rows = max_rows.max(len);
+        } else {
             specs.push(Spec::Pair(i));
+        }
+    }
+    for k in 0..max_rows {
+        for &(i, len, w) in &bitcasts {
+            if k < len {
+                specs.push(Spec::PairRow { pair: i, row: k, w });
+            }
         }
     }
     specs
 }
 
-/// The values of the cone of `roots` in `ir`, down to the sources: what the copy of the cone
-/// into a scratch module holds (a source is one input).
-fn cone_values(ir: &WordIr, roots: &[ValueId]) -> u64 {
-    let mut seen: BTreeSet<u32> = BTreeSet::new();
-    let mut stack: Vec<ValueId> = roots.to_vec();
-    while let Some(v) = stack.pop() {
-        if !seen.insert(v.raw()) {
+/// Slice/row-aware cone size estimate on `ir` for cost accounting of a chunk of `Spec`s.
+fn cone_cost(ir: &WordIr, after: bool, packed: &BTreeSet<u32>, roots: &[Demand]) -> u64 {
+    let mut seen: BTreeSet<Demand> = BTreeSet::new();
+    let mut stack: Vec<Demand> = roots.to_vec();
+    while let Some(d) = stack.pop() {
+        if !seen.insert(d) {
             continue;
         }
-        let op = ir.value_op(v);
-        if Side::is_logic(ir.op_kind(op)) {
-            stack.extend(ir.op_args(op));
+        match d {
+            Demand::Value(v) => {
+                let op = ir.value_op(v);
+                let kind = ir.op_kind(op);
+                if kind == OpKind::Extract {
+                    let args = ir.op_args(op);
+                    if packed.contains(&args[0].raw()) {
+                        stack.push(Demand::Slice {
+                            val: args[0],
+                            lo: ir.op_attr(op)[0],
+                            w: ir.value_width(v),
+                        });
+                    } else {
+                        stack.push(Demand::Value(args[0]));
+                    }
+                } else if Side::is_logic(kind) {
+                    stack.extend(ir.op_args(op).into_iter().map(Demand::Value));
+                }
+            }
+            Demand::Slice { val, lo, w } => {
+                let op = ir.value_op(val);
+                let kind = ir.op_kind(op);
+                let args = ir.op_args(op);
+                match kind {
+                    OpKind::Const => {}
+                    OpKind::Bitcast if !after && ir.value_ty(args[0]).is_array() => {
+                        if let Ty::Array { elem: sw, .. } = ir.value_ty(args[0]) {
+                            for k in (lo / sw)..=((lo + w - 1) / sw) {
+                                stack.push(Demand::Row {
+                                    arr: args[0],
+                                    k,
+                                    w: sw,
+                                });
+                            }
+                        }
+                    }
+                    _ if !packed.contains(&val.raw()) => stack.push(Demand::Value(val)),
+                    OpKind::Freeze => stack.push(Demand::Slice { val: args[0], lo, w }),
+                    OpKind::Mux => {
+                        stack.push(Demand::Value(args[0]));
+                        stack.push(Demand::Slice { val: args[1], lo, w });
+                        stack.push(Demand::Slice { val: args[2], lo, w });
+                    }
+                    OpKind::Concat => {
+                        let mut pos = 0u32;
+                        let end = lo + w;
+                        let mut hit = None;
+                        for &a in args.iter().rev() {
+                            let aw = ir.value_width(a);
+                            if lo >= pos && end <= pos + aw {
+                                hit = Some((a, lo - pos));
+                                break;
+                            }
+                            pos += aw;
+                        }
+                        if let Some((a, sub_lo)) = hit {
+                            stack.push(Demand::Slice {
+                                val: a,
+                                lo: sub_lo,
+                                w,
+                            });
+                        } else {
+                            stack.push(Demand::Value(val));
+                        }
+                    }
+                    OpKind::Bitcast if !ir.value_ty(args[0]).is_array() => {
+                        stack.push(Demand::Slice { val: args[0], lo, w });
+                    }
+                    _ => stack.push(Demand::Value(val)),
+                }
+            }
+            Demand::Row { arr, k, w } => {
+                let op = ir.value_op(arr);
+                let args = ir.op_args(op);
+                match ir.op_kind(op) {
+                    OpKind::ArrayCreate => {
+                        if let Some(&arg) = args.get(k as usize) {
+                            stack.push(Demand::Value(arg));
+                        }
+                    }
+                    OpKind::Mux => {
+                        stack.push(Demand::Value(args[0]));
+                        stack.push(Demand::Row { arr: args[1], k, w });
+                        stack.push(Demand::Row { arr: args[2], k, w });
+                    }
+                    OpKind::Freeze => stack.push(Demand::Row { arr: args[0], k, w }),
+                    OpKind::Bitcast => match ir.value_ty(args[0]) {
+                        Ty::Array { elem: sw, .. } => {
+                            let lo = k * w;
+                            for s in (lo / sw)..=((lo + w - 1) / sw) {
+                                stack.push(Demand::Row {
+                                    arr: args[0],
+                                    k: s,
+                                    w: sw,
+                                });
+                            }
+                        }
+                        Ty::Int(_) => stack.push(Demand::Slice {
+                            val: args[0],
+                            lo: k * w,
+                            w,
+                        }),
+                    },
+                    OpKind::ArrayInject => {
+                        stack.push(Demand::Row { arr: args[0], k, w });
+                        stack.push(Demand::Value(args[1]));
+                        // Only scalars outside `array_get(a, i)` contribute once.
+                        if Side::is_logic(ir.op_kind(ir.value_op(args[2])))
+                            && !matches!(
+                                ir.op_kind(ir.value_op(args[2])),
+                                OpKind::ArrayGet | OpKind::ReadPort
+                            )
+                        {
+                            let vop = ir.value_op(args[2]);
+                            for a in ir.op_args(vop) {
+                                if !matches!(
+                                    ir.op_kind(ir.value_op(a)),
+                                    OpKind::ArrayGet | OpKind::ReadPort
+                                ) {
+                                    stack.push(Demand::Value(a));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
     seen.len() as u64
@@ -1336,51 +2345,103 @@ fn cone_values(ir: &WordIr, roots: &[ValueId]) -> u64 {
 /// and the free value of a read past the end, on both sides.
 const UNIT_OPS: u64 = 8;
 
-/// The cost of a web for the waves, the ops that the copy of its cones holds in the two scratch
-/// modules: the values of the cones of all its units on both sides (a node that several units
-/// read counts once, as it is copied once, but a cone that another web reads counts for each web
-/// that copies it), the ops of each unit beside them, and the bits of the registers (the free
-/// rows of an array register). It is an upper bound of the ops that `build_web` makes, so a wave
-/// holds at most its limit of them, or is one web.
-fn web_cost(
+/// Maximum units per chunk when splitting a large web (`Part`/`PairRow`).
+const CHUNK_MAX_UNITS: usize = 64;
+
+/// Maximum unit output bits per chunk when splitting a large web.
+const CHUNK_BITS: u64 = 16_384;
+
+/// Width in bits of a single spec unit (`Pair` of dynamic `array_get` uses its read array's bits).
+fn spec_bits(before: &WordIr, web: &WebEvidence, spec: Spec) -> u64 {
+    match spec {
+        Spec::Part { reg, .. } => u64::from(web.regs[reg].w),
+        Spec::PairRow { w, .. } => u64::from(w),
+        Spec::Pair(i) => {
+            let old = web.pairs[i].0;
+            let op = before.value_op(old);
+            let array_bits = before
+                .op_args(op)
+                .first()
+                .map_or(0, |a| u64::from(before.value_ty(*a).bits()));
+            array_bits.max(u64::from(before.value_width(old))).max(1)
+        }
+    }
+}
+
+/// Splits `specs` of one web into deterministic bounded slices.
+fn chunk_ranges(before: &WordIr, web: &WebEvidence, specs: &[Spec]) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut bits = 0u64;
+    for (i, &spec) in specs.iter().enumerate() {
+        let sb = spec_bits(before, web, spec);
+        if i > start && (i - start >= CHUNK_MAX_UNITS || bits + sb > CHUNK_BITS) {
+            out.push(start..i);
+            start = i;
+            bits = 0;
+        }
+        bits += sb;
+    }
+    if start < specs.len() {
+        out.push(start..specs.len());
+    }
+    out
+}
+
+/// The cost of a piece (`(web, specs)` slice) for wave batching: the estimated cone copies on both
+/// sides plus unit ops and unit register bits.
+fn piece_cost(
     before: &WordIr,
     after: &WordIr,
     web: &WebEvidence,
     specs: &[Spec],
     repl: &Replaced<'_>,
 ) -> u64 {
-    let (mut on_before, mut on_after): (Vec<ValueId>, Vec<ValueId>) = (Vec::new(), Vec::new());
+    let (mut on_before, mut on_after): (Vec<Demand>, Vec<Demand>) =
+        (Vec::with_capacity(specs.len()), Vec::with_capacity(specs.len()));
+    let mut bits = 0u64;
     for spec in specs {
         match *spec {
             Spec::Part { reg, at, k } => {
                 let r = &web.regs[reg];
-                on_before.push(before.op_args(r.old)[at]);
-                on_after.push(after.op_args(r.rows[k as usize])[at]);
+                on_before.push(Demand::Row {
+                    arr: before.op_args(r.old)[at],
+                    k,
+                    w: r.w,
+                });
+                on_after.push(Demand::Value(after.op_args(r.rows[k as usize])[at]));
+                bits += u64::from(r.w);
+            }
+            Spec::PairRow { pair: i, row: k, w } => {
+                let old = web.pairs[i].0;
+                let arr = before.op_args(before.value_op(old))[0];
+                on_before.push(Demand::Row { arr, k, w });
+                on_after.push(Demand::Slice {
+                    val: repl.fin(old),
+                    lo: k * w,
+                    w,
+                });
+                bits += u64::from(w);
             }
             Spec::Pair(i) => {
                 let old = web.pairs[i].0;
-                on_before.push(old);
-                on_after.push(repl.fin(old));
+                on_before.push(Demand::Value(old));
+                on_after.push(Demand::Value(repl.fin(old)));
+                bits += spec_bits(before, web, *spec);
             }
         }
     }
-    let bits: u64 = web
-        .regs
-        .iter()
-        .map(|r| u64::from(r.n) * u64::from(r.w))
-        .sum();
-    cone_values(before, &on_before)
-        + cone_values(after, &on_after)
+    cone_cost(before, false, &repl.packed_before, &on_before)
+        + cone_cost(after, true, &repl.packed_after, &on_after)
         + UNIT_OPS * specs.len() as u64
         + bits
         + 1
 }
 
-/// The cost of the webs that one wave holds at once: the miters of a wave are alive together, so
-/// the peak memory of the check is that of one wave (a web larger than this is a wave of its
-/// own). A fixed number, so that the waves, and with them the first error, do not depend on the
-/// thread count.
-const WAVE_COST: u64 = 1 << 20;
+/// The cost of the pieces that one wave holds at once: the miters of a wave are alive together, so
+/// the peak memory of the check is that of one wave. A fixed number, so that the waves, and with
+/// them the first error, do not depend on the thread count.
+const WAVE_COST: u64 = 1 << 14;
 
 /// The webs cut into waves in web order, each at most `limit` or one web.
 fn waves(costs: &[u64], limit: u64) -> Vec<std::ops::Range<usize>> {
@@ -1440,6 +2501,8 @@ fn build_web<'a>(
     let limit = before.value_count();
     let mut b = Side::new(before, rows, false, &web.name, remap, limit)?;
     let mut a = Side::new(after, rows, true, &web.name, remap, limit)?;
+    b.packed = Some(&repl.packed_before);
+    a.packed = Some(&repl.packed_after);
     let mut units: Vec<Unit> = Vec::with_capacity(specs.len());
     let mut cost: Vec<u64> = Vec::with_capacity(specs.len());
     let bits: u64 = web
@@ -1452,13 +2515,33 @@ fn build_web<'a>(
             Spec::Part { reg, at, k } => {
                 let r = &web.regs[reg];
                 let what = if at == 1 { "data" } else { "reset value" };
-                let arr = b.value(before.op_args(r.old)[at])?;
-                let bv = b.row(arr, r.n, r.w, k)?;
+                let bv = b.resolve(Demand::Row {
+                    arr: before.op_args(r.old)[at],
+                    k,
+                    w: r.w,
+                })?;
                 let row = r.rows[k as usize];
-                let av = a.value(after.op_args(row)[at])?;
+                let av = a.resolve(Demand::Value(after.op_args(row)[at]))?;
                 cost.push(u64::from(r.w) + 1);
                 units.push(Unit {
                     what: format!("{what} of element {k} of register {:?}", r.name),
+                    before: bv,
+                    after: av,
+                });
+            }
+            Spec::PairRow { pair: i, row: k, w } => {
+                let old = web.pairs[i].0;
+                let new = repl.fin(old);
+                let arr = before.op_args(before.value_op(old))[0];
+                let bv = b.resolve(Demand::Row { arr, k, w })?;
+                let av = a.resolve(Demand::Slice {
+                    val: new,
+                    lo: k * w,
+                    w,
+                })?;
+                cost.push(u64::from(w) + 1);
+                units.push(Unit {
+                    what: format!("element {k} of the replaced value {old}"),
                     before: bv,
                     after: av,
                 });
@@ -1771,6 +2854,7 @@ struct Run<'a> {
     rows: &'a Rows,
     webs: &'a [WebEvidence],
     specs: &'a [Vec<Spec>],
+    pieces: &'a [(usize, std::ops::Range<usize>)],
     costs: &'a [u64],
     repls: &'a BTreeMap<u32, Replaced<'a>>,
     budget: Budget,
@@ -1779,9 +2863,9 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
-    /// The verdicts of the units of the webs `wave`: the cones of each web are copied, mitered
-    /// and swept once (in parallel across the webs of the wave), then every unit of the wave is
-    /// one task on the miter of its web.
+    /// The verdicts of the units of the pieces `wave`: the cones of each piece are copied, mitered
+    /// and swept once (in parallel across the pieces of the wave), then every unit of the wave is
+    /// one task on the miter of its piece.
     fn wave(
         &self,
         wave: std::ops::Range<usize>,
@@ -1792,15 +2876,16 @@ impl Run<'_> {
         let ph = self.env.live.phase("build_web");
         let built = try_map_costed(
             &ids,
-            |wi| self.costs[*wi],
-            |_, wi| {
+            |pi| self.costs[*pi],
+            |_, pi| {
+                let (wi, range) = &self.pieces[*pi];
                 let w = &self.webs[*wi];
                 build_web(
                     self.before,
                     self.after,
                     self.rows,
                     w,
-                    &self.specs[*wi],
+                    &self.specs[*wi][range.clone()],
                     repl_of(w),
                 )
             },
@@ -1818,7 +2903,7 @@ impl Run<'_> {
             let conflicts = self.budget.conflicts.unwrap_or(u64::MAX);
             let swept = try_map_costed(
                 &ids,
-                |wi| self.costs[*wi],
+                |pi| self.costs[*pi],
                 |j, _| {
                     built[j]
                         .as_ref()
@@ -1848,7 +2933,8 @@ impl Run<'_> {
                 let Some(b) = &built[*j] else {
                     return Ok(Verdict::default());
                 };
-                let name = &self.webs[wave.start + *j].name;
+                let (wi, _) = &self.pieces[wave.start + *j];
+                let name = &self.webs[*wi].name;
                 let ctx = (self.budget, &self.env.job, self.hooks);
                 check_unit(b, name, *i, ctx)
             },
@@ -1886,7 +2972,13 @@ impl Check<WordSubject> for SroaRefinement {
             .map(|(m, ws)| {
                 (
                     *m,
-                    Replaced::of(ws, evidence.remaps.get(m).unwrap_or(&none)),
+                    Replaced::of(
+                        &before.ir,
+                        &after.ir,
+                        WModuleId::new(*m),
+                        ws,
+                        evidence.remaps.get(m).unwrap_or(&none),
+                    ),
                 )
             })
             .collect();
@@ -1915,16 +3007,32 @@ impl Check<WordSubject> for SroaRefinement {
             .enumerate()
             .map(|(wi, w)| unit_specs(&before.ir, &after.ir, w, &proofs[wi], repl_of(w)))
             .collect();
-        // Wave by wave: the cones of each web are copied and mitered once (in parallel across
-        // the webs of the wave), then every unit of the wave is one task on the miter of its web.
+        // Wave by wave: split large webs into bounded chunks, copy and miter each piece once (in
+        // parallel across the wave), then decide every unit of the wave on the miter of its piece.
         let mut verdicts: Vec<Verdict> = Vec::new();
-        let ids_all: Vec<usize> = (0..webs.len()).collect();
+        let mut pieces: Vec<(usize, std::ops::Range<usize>)> = Vec::new();
+        for (wi, w) in webs.iter().enumerate() {
+            for r in chunk_ranges(&before.ir, w, &specs[wi]) {
+                pieces.push((wi, r));
+            }
+        }
+        let ids_all: Vec<usize> = (0..pieces.len()).collect();
         let costs: Vec<u64> = try_map_costed(
             &ids_all,
-            |wi| specs[*wi].len() as u64 + 1,
-            |_, wi| {
+            |pi| {
+                let (_, range) = &pieces[*pi];
+                (range.end - range.start) as u64 + 1
+            },
+            |_, pi| {
+                let (wi, range) = &pieces[*pi];
                 let w = &webs[*wi];
-                Ok(web_cost(&before.ir, &after.ir, w, &specs[*wi], repl_of(w)))
+                Ok(piece_cost(
+                    &before.ir,
+                    &after.ir,
+                    w,
+                    &specs[*wi][range.clone()],
+                    repl_of(w),
+                ))
             },
         )?;
         drop(ph);
@@ -1935,6 +3043,7 @@ impl Check<WordSubject> for SroaRefinement {
             rows: &rows,
             webs,
             specs: &specs,
+            pieces: &pieces,
             costs: &costs,
             repls: &repls,
             budget,

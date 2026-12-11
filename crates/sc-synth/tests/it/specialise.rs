@@ -642,3 +642,42 @@ fn an_equality_that_points_forward_is_refused() {
     let e = got.verify_premises(&ir, &[], &[]).unwrap_err();
     assert_eq!(*e.code(), SYN0126, "{e:?}");
 }
+
+#[test]
+fn check_propagation_is_identical_at_one_and_eight_threads() {
+    let mut ir = BitIr::new();
+    let t = ir.add_module("top");
+    let p = ir.add_input(t, "p", 0).unwrap();
+    let mut fault_ports = Vec::new();
+    for k in 0..16 {
+        let m = ir.add_module(&format!("c{k:02}"));
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let de = ir.add_input(m, "de", 0).unwrap();
+        let g = ir.and(m, a, de, None).unwrap();
+        let out_p = ir.add_output(m, "o", 0, g).unwrap();
+        let (_, outs) = ir
+            .inst(t, m, &format!("u{k}"), &[p, Lit::FALSE])
+            .unwrap();
+        ir.add_output(t, &format!("r{k}"), 0, outs[0]).unwrap();
+        if k == 3 || k == 11 {
+            fault_ports.push((m, out_p));
+        }
+    }
+    let before = ir.clone();
+    let got = propagate_port_constants(&mut ir, &[], &[]).unwrap();
+    let reference = got.reference(&before).unwrap();
+    for (m, out_p) in fault_ports {
+        ir.set_port_driver(m, out_p, Lit::TRUE).unwrap();
+    }
+    let run = |threads| {
+        sc_kernel::run_at(threads, || {
+            check_propagation(&reference, &ir, &got, &opts(), &Job::default()).unwrap_err()
+        })
+        .unwrap()
+    };
+    let one = run(1);
+    assert_eq!(one.len(), 2);
+    assert!(one[0].message.starts_with("module c03:"), "{one:?}");
+    assert!(one[1].message.starts_with("module c11:"), "{one:?}");
+    assert_eq!(run(8), one);
+}

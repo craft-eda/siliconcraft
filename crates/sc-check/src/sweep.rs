@@ -458,7 +458,9 @@ impl Miter<'_> {
     /// Restarts the solver when it is due. Called before a query, never between encoding a
     /// query and asking it.
     fn restart_if_due(&mut self, s: &mut dyn SatSolver) {
-        if s.num_vars() > RESTART_VARS && self.calls >= RESTART_CALLS {
+        if s.num_vars() > RESTART_VARS
+            && (self.calls >= RESTART_CALLS || (self.calls > 0 && s.num_vars() > 16_384))
+        {
             s.reset();
             self.enc.forget();
             self.calls = 0;
@@ -737,6 +739,13 @@ fn replay(
     }
     Ok(())
 }
+
+/// The most consecutive candidate refutations on the constant class (`c == 0`) without an UNSAT
+/// proof before the sweep skips probing constant-class nodes. Sparse multi-bit decoders or wide
+/// ANDs put thousands of false constant-0 nodes into class 0 after random simulation
+/// (`reduce_first` skips class 0 for the same reason). Every output pair is still decided by
+/// `decide` and `escalate`.
+const CONST0_MISS_LIMIT: u32 = 128;
 
 /// The rounds of the sweep at most. A proposed bound, not a measured one: a round only asks
 /// the nodes that the round before refuted, so the rounds end early when the classes stop
@@ -1299,14 +1308,17 @@ fn check_once(
     let mut hashed = rehash(&mut miter, solver, Side::A, &ta, &mark_a);
     hashed += rehash(&mut miter, solver, Side::B, &tb, &mark_b);
     let mut merged = 0u32;
-    // With hints, the hinted gates are asked next, in topological order (each hashed again
-    // first: its fanins may have been merged by a hint): their cells close on cell inputs
-    // that are already merged, so most are proved by their truth tables. A gate is then swept
-    // only when a path from it to an output avoids every gate merged into the first circuit;
-    // the other gates are inside proved cells and are never encoded. The classes, the
-    // reduction of the first circuit and the class search see only the gates left.
+    let all_outputs_hashed = |enc: &Encoder| {
+        pairs.outputs.iter().all(|p| {
+            let kinds_differ = is_control(&p.a.0)
+                && is_control(&p.b.0)
+                && control_kind(ira, &p.a.0) != control_kind(irb, &p.b.0);
+            !kinds_differ && enc.canon_of(Side::A, p.a.1) == enc.canon_of(Side::B, p.b.1)
+        })
+    };
     let mut swept = mark_b.clone();
-    if !hint_table.rows.is_empty() {
+    let mut done_hashed = all_outputs_hashed(&miter.enc);
+    if !done_hashed && !hint_table.rows.is_empty() {
         for &n in tb.iter() {
             if !ix_b.get(n).is_some_and(|i| swept[i])
                 || !is_gate(irb, n)
@@ -1341,13 +1353,37 @@ fn check_once(
                 hinted += 1;
             }
         }
-        let enc = &miter.enc;
-        let reach = open_cone(irb, &ix_b, &tb, cut_b.outputs.iter().map(|o| o.1), enc);
-        for &n in tb.iter() {
-            if let Some(i) = ix_b.get(n) {
-                swept[i] = swept[i] && reach[i] && !enc.replaced(n);
+        done_hashed = all_outputs_hashed(&miter.enc);
+        if !done_hashed {
+            let enc = &miter.enc;
+            let reach = open_cone(irb, &ix_b, &tb, cut_b.outputs.iter().map(|o| o.1), enc);
+            for &n in tb.iter() {
+                if let Some(i) = ix_b.get(n) {
+                    swept[i] = swept[i] && reach[i] && !enc.replaced(n);
+                }
             }
         }
+    }
+    if done_hashed {
+        sweep_span.record("sat_calls", sat_calls);
+        sweep_span.record("hinted", hinted);
+        sweep_span.record("restarts", miter.restarts);
+        record_work(&sweep_span, solver.stats(), base);
+        drop(sweep_span);
+        solver.lift_decisions();
+        return Ok(CheckReport {
+            outputs: pairs
+                .outputs
+                .iter()
+                .map(|p| (p.a.0, OutStatus::Equal))
+                .collect(),
+            exhausted,
+            merged,
+            asked: u32::try_from(pairs.outputs.len()).unwrap_or(u32::MAX),
+            stopped: false,
+            hashed,
+            rounds: 0,
+        });
     }
     let mut classes = Classes::new(
         (&ix_a, &va, &ta, &mark_a),
@@ -1407,6 +1443,7 @@ fn check_once(
     // not leave an equal member unasked.
     let mut ask = vec![true; ix_b.len()];
     let mut rounds = 0u32;
+    let mut const0_misses = 0u32;
     while rounds < ROUNDS {
         rounds += 1;
         let mut again = vec![false; ix_b.len()];
@@ -1438,7 +1475,7 @@ fn check_once(
                 continue;
             }
             let (c, flip) = classes.of_b(n);
-            if c == NONE {
+            if c == NONE || (c == 0 && const0_misses >= CONST0_MISS_LIMIT) {
                 continue;
             }
             if opts.local && merge_local(&mut miter, solver, &fanouts, n) {
@@ -1484,6 +1521,13 @@ fn check_once(
                     SatResult::Sat(model) => {
                         cex.push(miter.witness(pairs, &model));
                         refuted = true;
+                        if c == 0 {
+                            const0_misses += 1;
+                            if const0_misses >= CONST0_MISS_LIMIT {
+                                refuted = false;
+                                break;
+                            }
+                        }
                     }
                     SatResult::Exhausted => {
                         // A hard pair: the next members would cost as much. Escalation asks
@@ -1663,6 +1707,9 @@ fn decide(
         return Ok(OutStatus::Differs(assignment(&|i| {
             pats.bit(u32::try_from(i).unwrap_or(0), pattern)
         })));
+    }
+    if miter.enc.canon_of(Side::A, la) == miter.enc.canon_of(Side::B, lb) {
+        return Ok(OutStatus::Equal);
     }
     let x = miter.lit(solver, Side::A, la);
     let y = miter.lit(solver, Side::B, lb);

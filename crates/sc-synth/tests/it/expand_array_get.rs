@@ -863,3 +863,47 @@ fn unread_array_scan_does_not_probe_scalar_operands() {
         s.ir.probes().sparse.get()
     );
 }
+
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "verifies bounded runtime on a large unit-split array read"
+)]
+fn a_large_decoded_array_read_self_check_respects_budget_and_finishes() {
+    let text = read_text(2047, 10, 12);
+    let run_one = |threads: usize, drop_record: bool| {
+        sc_kernel::run_at(threads, || {
+            let t = WordText::read(&text, "case").unwrap();
+            let mut env = host_env("test");
+            let mut pass = ExpandArrayGet::from_knobs(&env.knobs).unwrap();
+            if drop_record {
+                pass.cfg.fault = Some(sc_synth::ExpandFault::DropRecord);
+            }
+            let check = ExpandRefinement::default();
+            let mut s = subject(&t);
+            let res = run_pass(&mut env, &mut pass, &mut s, &check);
+            (res.map(|_| check.take_rest()), pass.counts)
+        })
+        .unwrap()
+    };
+    let t0 = std::time::Instant::now();
+    let (res1, counts1) = run_one(1, false);
+    let elapsed = t0.elapsed();
+    let rest1 = res1.unwrap();
+    assert_eq!(counts1.expanded, 1);
+    assert_eq!(counts1.decoded, 1);
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "2047x10 self-check took too long: {elapsed:?}"
+    );
+    assert_eq!(rest1.len(), 1, "{rest1:?}");
+    assert_eq!(rest1[0].code().as_str(), "SYN1706");
+    assert!(rest1[0].message.contains("1 array reads"), "{rest1:?}");
+    let (res4, counts4) = run_one(4, false);
+    assert_eq!(counts4, counts1);
+    assert_eq!(res4.unwrap()[0].message, rest1[0].message);
+    // A fault on the large unit-split item is still caught as SYN1704.
+    let err = run_one(4, true).0.unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN1704");
+    assert!(err.message.contains("anchor 0:"), "{}", err.message);
+}

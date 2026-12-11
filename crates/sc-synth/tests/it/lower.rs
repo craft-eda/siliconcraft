@@ -1904,4 +1904,45 @@ mod arrival {
             0
         );
     }
+
+    #[test]
+    fn self_check_with_many_modules_is_identical_at_one_and_eight_threads() {
+        let mut ir = WordIr::new();
+        for k in 0..24 {
+            let m = ir.add_module(&format!("m{k:02}")).unwrap();
+            let a = input(&mut ir, m, "a", 4);
+            let b = input(&mut ir, m, "b", 4);
+            let y = nary(&mut ir, m, OpKind::And, &[a, b]);
+            output(&mut ir, m, "y", y);
+        }
+        // Inject mismatches in modules 4 and 18 via a broken Bit IR edit on a shared lowering.
+        let l = lowered(&ir);
+        let mut broken = l.bit.clone();
+        for (idx, bm) in broken.modules().into_iter().enumerate() {
+            if idx == 4 || idx == 18 {
+                let first_out = broken
+                    .ports_of(bm)
+                    .into_iter()
+                    .find(|p| broken.port_info(*p).dir == sc_bit::BitPortDir::Out)
+                    .unwrap();
+                broken.set_port_driver(bm, first_out, Lit::TRUE).unwrap();
+            }
+        }
+        let broken_lowered = Lowered {
+            bit: broken,
+            diags: l.diags.clone(),
+            map: l.map.clone(),
+            regions: l.regions.clone(),
+            region_addends: l.region_addends.clone(),
+            tree_log: l.tree_log.clone(),
+        };
+        let run = |threads| {
+            sc_kernel::run_at(threads, || self_check(&ir, &broken_lowered, 2, 7).unwrap()).unwrap()
+        };
+        let one = run(1);
+        assert_eq!(one.len(), 2, "{one:?}");
+        assert!(one[0].message.contains("module m04:"), "{one:?}");
+        assert!(one[1].message.contains("module m18:"), "{one:?}");
+        assert_eq!(run(8), one);
+    }
 }

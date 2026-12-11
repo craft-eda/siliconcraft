@@ -476,16 +476,22 @@ fn step(n: &Node, a: &[Lanes<'_>], out: &mut Out) {
         OpKind::OnehotMux => {
             // With a don't-care select bit, some choice of it is not one-hot.
             let full = all_of(a[0].care);
-            for i in 0..wa[0].min(a.len() - 1) {
-                let only = a[0]
-                    .bits
-                    .iter()
-                    .enumerate()
-                    .fold(ALL, |s, (j, x)| s & if j == i { *x } else { !x });
-                let hot = full & only;
-                for k in 0..w {
-                    out.b[k] |= hot & a[i + 1].bits[k];
-                    out.c[k] |= hot & a[i + 1].care[k];
+            let mut seen_one = 0u64;
+            let mut two_plus = 0u64;
+            for &x in a[0].bits {
+                two_plus |= seen_one & x;
+                seen_one |= x;
+            }
+            let exact_one = full & seen_one & !two_plus;
+            if exact_one != 0 {
+                for i in 0..wa[0].min(a.len() - 1) {
+                    let hot = exact_one & a[0].bits[i];
+                    if hot != 0 {
+                        for k in 0..w {
+                            out.b[k] |= hot & a[i + 1].bits[k];
+                            out.c[k] |= hot & a[i + 1].care[k];
+                        }
+                    }
                 }
             }
         }

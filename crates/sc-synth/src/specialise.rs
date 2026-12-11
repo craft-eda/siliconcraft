@@ -58,11 +58,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BInstId, BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind, name_key};
-use sc_check::{CheckOpts, OutStatus, check_comb, comb_cut, pair};
-use sc_kernel::Job;
-use sc_sat::BatSolver;
+use sc_check::{CheckOpts, OutStatus};
+use sc_kernel::{Job, try_map_costed};
 
 use crate::codes::{SYN0120, SYN0121, SYN0122, SYN0123, SYN0124, SYN0125, SYN0126, SYN0127};
+use crate::map::units::{UNIT_COST, prepare_check, run_planned_checks};
 
 /// Why a node was replaced by a constant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1119,28 +1119,28 @@ pub fn check_propagation(
     opts: &CheckOpts,
     job: &Job,
 ) -> Result<(), Vec<Diagnostic>> {
+    let tasks: Vec<(BModuleId, u64)> = p
+        .modules
+        .iter()
+        .map(|mc| (mc.module, after.nodes_of(mc.module).len() as u64 + 1))
+        .collect();
+    let planned = try_map_costed(
+        &tasks,
+        |&(_, cost)| cost,
+        |_, &(m, _)| prepare_check((reference, m), (after, m), UNIT_COST, job),
+    )
+    .map_err(|d| vec![d])?;
+    let reports = run_planned_checks(&planned, opts, job).map_err(|d| vec![d])?;
     let mut errors = Vec::new();
-    for mc in &p.modules {
-        let m = mc.module;
+    for (&(m, _), rep) in tasks.iter().zip(reports) {
         let name = after.module_name(m);
-        let (ka, kb) = (name_key(reference, m), name_key(after, m));
-        let pairs =
-            pair(&comb_cut(reference, m), &comb_cut(after, m), &ka, &kb).map_err(|d| vec![d])?;
-        let rep = check_comb(
-            (reference, m),
-            (after, m),
-            &pairs,
-            opts,
-            &mut BatSolver::new(),
-            job,
-        )
-        .map_err(|d| vec![d])?;
         let differs = rep
             .outputs
             .iter()
             .filter(|(_, s)| matches!(s, OutStatus::Differs(_)))
             .count();
         if differs > 0 {
+            let ka = name_key(reference, m);
             let first = rep
                 .diagnostics(&ka)
                 .into_iter()

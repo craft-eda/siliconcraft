@@ -993,6 +993,147 @@ fn many_small_arrays_on_one_cone_copy_no_more_than_the_cost_of_a_wave() {
     );
 }
 
+/// Models Xiangshan's `buffer_7x514` write pattern: chained single-bit nonblocking writes via
+/// `bitcast` <-> `i(N*W)` + `mux` + `array_get` + `array_inject`.
+fn chained_bit_bitcast_writes(n: u32, w: u32) -> String {
+    let total = n * w;
+    let iw = (n - 1).bit_width().max(1);
+    let mut t = format!(
+        "sc.word 1\nmodule \"top\" {{\n  %0 = input \"clk\" : i1\n  %1 = input \"en\" : i1\n  %2 = input \"addr\" : i{iw}\n  %3 = input \"wdata\" : i{w}\n  %4 = input \"wmask\" : i{w}\n  %5 = input \"raddr\" : i{iw}\n"
+    );
+    let reg = 6u32;
+    let init_cast = 7u32;
+    let mut at = 8u32;
+    let mut cur_flat = init_cast;
+    let mut body = String::new();
+    let _ = writeln!(body, "  %{init_cast} = bitcast %{reg} : i{total}");
+    for j in 0..w {
+        let arr = at;
+        let get = at + 1;
+        let bit_d = at + 2;
+        let merged = if w == 1 {
+            bit_d
+        } else if j == 0 {
+            let hi = at + 3;
+            let cat = at + 4;
+            let _ = writeln!(body, "  %{arr} = bitcast %{cur_flat} : !array<{n} x i{w}>");
+            let _ = writeln!(body, "  %{get} = array_get %{arr}, %2 : i{w} anchor {j}");
+            let _ = writeln!(body, "  %{bit_d} = extract %3, {j} : i1");
+            let _ = writeln!(body, "  %{hi} = extract %{get}, 1 : i{}", w - 1);
+            let _ = writeln!(body, "  %{cat} = concat %{hi}, %{bit_d} : i{w}");
+            at += 5;
+            cat
+        } else if j + 1 == w {
+            let lo = at + 3;
+            let cat = at + 4;
+            let _ = writeln!(body, "  %{arr} = bitcast %{cur_flat} : !array<{n} x i{w}>");
+            let _ = writeln!(body, "  %{get} = array_get %{arr}, %2 : i{w} anchor {j}");
+            let _ = writeln!(body, "  %{bit_d} = extract %3, {j} : i1");
+            let _ = writeln!(body, "  %{lo} = extract %{get}, 0 : i{j}");
+            let _ = writeln!(body, "  %{cat} = concat %{bit_d}, %{lo} : i{w}");
+            at += 5;
+            cat
+        } else {
+            let lo = at + 3;
+            let hi = at + 4;
+            let cat = at + 5;
+            let _ = writeln!(body, "  %{arr} = bitcast %{cur_flat} : !array<{n} x i{w}>");
+            let _ = writeln!(body, "  %{get} = array_get %{arr}, %2 : i{w} anchor {j}");
+            let _ = writeln!(body, "  %{bit_d} = extract %3, {j} : i1");
+            let _ = writeln!(body, "  %{lo} = extract %{get}, 0 : i{j}");
+            let _ = writeln!(body, "  %{hi} = extract %{get}, {} : i{}", j + 1, w - j - 1);
+            let _ = writeln!(body, "  %{cat} = concat %{hi}, %{bit_d}, %{lo} : i{w}");
+            at += 6;
+            cat
+        };
+        if w == 1 {
+            let _ = writeln!(body, "  %{arr} = bitcast %{cur_flat} : !array<{n} x i{w}>");
+            let _ = writeln!(body, "  %{get} = array_get %{arr}, %2 : i{w} anchor {j}");
+            let _ = writeln!(body, "  %{bit_d} = extract %3, {j} : i1");
+            at += 3;
+        }
+        let inj = at;
+        let cast = at + 1;
+        let mbit = at + 2;
+        let cond = at + 3;
+        let mux = at + 4;
+        at += 5;
+        let _ = writeln!(
+            body,
+            "  %{inj} = array_inject %{arr}, %2, %{merged} : !array<{n} x i{w}>"
+        );
+        let _ = writeln!(body, "  %{cast} = bitcast %{inj} : i{total}");
+        let _ = writeln!(body, "  %{mbit} = extract %4, {j} : i1");
+        let _ = writeln!(body, "  %{cond} = and %1, %{mbit} : i1");
+        let _ = writeln!(body, "  %{mux} = mux %{cond}, %{cast}, %{cur_flat} : i{total}");
+        cur_flat = mux;
+    }
+    let reg_arr = at;
+    let rd = at + 1;
+    let _ = writeln!(t, "  %{reg} = reg \"m[0:{}][{}:0]\" %0, %{reg_arr} : !array<{n} x i{w}>", n - 1, w - 1);
+    t.push_str(&body);
+    let _ = writeln!(t, "  %{reg_arr} = bitcast %{cur_flat} : !array<{n} x i{w}>");
+    let _ = writeln!(t, "  %{rd} = array_get %{reg}, %5 : i{w} anchor 9999");
+    let _ = writeln!(t, "  output \"o\" %{rd}\n}}");
+    t
+}
+
+#[test]
+fn a_chained_masked_bitcast_write_is_checked_without_whole_array_aig() {
+    let text = chained_bit_bitcast_writes(7, 64);
+    let check = SroaRefinement::default();
+    run_with(&text, None, &check).unwrap();
+    assert_eq!(check.take_rest().len(), 0);
+    assert_eq!(check.take_undecided(), 0);
+    assert_eq!(check.take_solves(), 0);
+    assert!(check.take_units() >= 7);
+    let peak = check.take_peak_copy();
+    assert!(peak > 0 && peak <= 16_384, "peak_copy={peak}");
+    let d = fails(&text, SroaFault::SwapRows);
+    assert_eq!(d.code().as_str(), "SYN1701");
+}
+
+#[test]
+fn a_large_array_register_is_checked_in_bounded_row_chunks() {
+    let text = memory(2048, 8, 11);
+    let check = SroaRefinement::default();
+    run_with(&text, None, &check).unwrap();
+    assert_eq!(check.take_rest().len(), 0);
+    assert_eq!(check.take_undecided(), 0);
+    assert_eq!(check.take_units(), 2048);
+    // Each chunk copies only a bounded slice of rows, never all 2048 rows in one scratch IR.
+    let peak = check.take_peak_copy();
+    assert!(peak > 0 && peak <= 12_000, "peak_copy={peak}");
+    let d = fails(&text, SroaFault::SwapRows);
+    assert_eq!(d.code().as_str(), "SYN1701");
+}
+
+#[test]
+fn row_of_before_covers_reshaped_bitcast_and_mux_and_freeze() {
+    let text = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"sel\" : i1
+  %2 = input \"d\" : i8
+  %3 = reg \"p[0:3][1:0]\" %0, %8 : !array<4 x i2>
+  %4 = reg \"q[0:1][3:0]\" %0, %9 : !array<2 x i4>
+  %5 = bitcast %3 : !array<2 x i4>
+  %6 = bitcast %2 : !array<2 x i4>
+  %7 = mux %1, %5, %6 : !array<2 x i4>
+  %8 = bitcast %4 : !array<4 x i2>
+  %9 = freeze %7 : !array<2 x i4>
+  %10 = array_get %4, %1 : i4 anchor 0
+  output \"o\" %10
+}
+";
+    let check = SroaRefinement::default();
+    run_with(text, None, &check).unwrap();
+    assert_eq!(check.take_rest().len(), 0);
+    assert_eq!(check.take_undecided(), 0);
+    let d = fails(text, SroaFault::SwapRows);
+    assert_eq!(d.code().as_str(), "SYN1701");
+}
+
 // ---- the host and the mutation names ---------------------------------------------------------------
 
 #[test]
