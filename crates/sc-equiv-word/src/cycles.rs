@@ -1250,26 +1250,19 @@ mod tests {
         }
     }
 
+    /// Whether `top` has a cycle when output bit `out_bit` of an instance of `f` (inputs of
+    /// `widths`) is fed back into bit `in_bit` of its argument `arg`.
     fn check_callee_loop(
         callee_text: &str,
-        in_width: u32,
-        extra_widths: &[u32],
+        widths: &[u32],
         out_bit: u32,
-        in_bit: u32,
+        (arg, in_bit): (u32, u32),
     ) -> bool {
         let mut ir = read_text(callee_text, "t.wir").unwrap().0;
         let f = module(&ir, "f");
         let top = ir.add_module("top").unwrap();
-        let x = add(
-            &mut ir,
-            top,
-            OpSpec::Input {
-                name: "x",
-                width: in_width,
-            },
-        );
-        let mut args = vec![x];
-        for (k, &w) in extra_widths.iter().enumerate() {
+        let mut args = Vec::new();
+        for (k, &w) in widths.iter().enumerate() {
             args.push(add(
                 &mut ir,
                 top,
@@ -1279,6 +1272,8 @@ mod tests {
                 },
             ));
         }
+        let x = args[arg as usize];
+        let in_width = widths[arg as usize];
         let inst = ir
             .add_op(
                 top,
@@ -1319,20 +1314,24 @@ mod tests {
                 }
             })
             .collect();
-        let joined = add(
-            &mut ir,
-            top,
-            OpSpec::Nary {
-                kind: OpKind::Concat,
-                args: &parts,
-            },
-        );
-        ir.set_arg(inst, 0, joined).unwrap();
+        let joined = if in_width == 1 {
+            fb
+        } else {
+            add(
+                &mut ir,
+                top,
+                OpSpec::Nary {
+                    kind: OpKind::Concat,
+                    args: &parts,
+                },
+            )
+        };
+        ir.set_arg(inst, arg, joined).unwrap();
         !check(&ir, &[f, top]).is_empty()
     }
 
     #[test]
-    fn array_and_shiftx_ops_keep_independent_bits_acyclic() {
+    fn array_ops_keep_independent_bits_acyclic() {
         // array_create: y = bitcast(array_create(a[1:0], a[3:2])) -> bit 0 comes from a[0], bit 2 from a[2].
         let array_create_txt = "sc.word 1\nmodule \"f\" {\n  %0 = input \"a\" : i4\n  %1 = extract %0, 0 : i2\n  \
             %2 = extract %0, 2 : i2\n  %3 = array_create %1, %2 : !array<2 x i2>\n  \
@@ -1340,7 +1339,7 @@ mod tests {
         for (out_bit, in_bit, cyclic) in [(0, 2, false), (0, 0, true), (2, 0, false), (3, 3, true)]
         {
             assert_eq!(
-                check_callee_loop(array_create_txt, 4, &[], out_bit, in_bit),
+                check_callee_loop(array_create_txt, &[4], out_bit, (0, in_bit)),
                 cyclic,
                 "array_create out={out_bit} in={in_bit}"
             );
@@ -1350,11 +1349,19 @@ mod tests {
         let array_get_txt = "sc.word 1\nmodule \"f\" {\n  %0 = input \"a\" : i4\n  %1 = input \"i\" : i2\n  \
             %2 = bitcast %0 : !array<2 x i2>\n  %3 = array_get %2, %1 : i2\n  \
             output \"y\" %3\n}\n";
-        for (in_bit, cyclic) in [(1, false), (3, false), (0, true), (2, true)] {
+        // Argument 1 is the index: every bit of it is read.
+        for (arg, in_bit, cyclic) in [
+            (0, 1, false),
+            (0, 3, false),
+            (0, 0, true),
+            (0, 2, true),
+            (1, 0, true),
+            (1, 1, true),
+        ] {
             assert_eq!(
-                check_callee_loop(array_get_txt, 4, &[2], 0, in_bit),
+                check_callee_loop(array_get_txt, &[4, 2], 0, (arg, in_bit)),
                 cyclic,
-                "array_get in={in_bit}"
+                "array_get arg={arg} in={in_bit}"
             );
         }
 
@@ -1363,22 +1370,44 @@ mod tests {
             %2 = input \"v\" : i2\n  %3 = bitcast %0 : !array<2 x i2>\n  \
             %4 = array_inject %3, %1, %2 : !array<2 x i2>\n  %5 = bitcast %4 : i4\n  \
             output \"y\" %5\n}\n";
-        for (in_bit, cyclic) in [(1, false), (2, false), (3, false), (0, true)] {
+        // Argument 1 is the index (read by every bit), argument 2 the new element (bit `j mod 2`).
+        for (out_bit, arg, in_bit, cyclic) in [
+            (0, 0, 1, false),
+            (0, 0, 2, false),
+            (0, 0, 3, false),
+            (0, 0, 0, true),
+            (0, 1, 0, true),
+            (3, 1, 0, true),
+            (0, 2, 0, true),
+            (0, 2, 1, false),
+            (2, 2, 0, true),
+            (3, 2, 0, false),
+        ] {
             assert_eq!(
-                check_callee_loop(array_inject_txt, 4, &[1, 2], 0, in_bit),
+                check_callee_loop(array_inject_txt, &[4, 1, 2], out_bit, (arg, in_bit)),
                 cyclic,
-                "array_inject in={in_bit}"
+                "array_inject out={out_bit} arg={arg} in={in_bit}"
             );
         }
+    }
 
+    #[test]
+    fn shiftx_keeps_independent_bits_acyclic() {
         // shiftx (variable start): y = shiftx(a[3:0], s[1:0]) -> y[1] reads s and a[1..3], not a[0].
         let shiftx_txt = "sc.word 1\nmodule \"f\" {\n  %0 = input \"a\" : i4\n  %1 = input \"s\" : i2\n  \
             %2 = shiftx %0, %1 : i2\n  output \"y\" %2\n}\n";
-        for (in_bit, cyclic) in [(0, false), (1, true), (3, true)] {
+        // Argument 1 is the start: every bit of it is read.
+        for (arg, in_bit, cyclic) in [
+            (0, 0, false),
+            (0, 1, true),
+            (0, 3, true),
+            (1, 0, true),
+            (1, 1, true),
+        ] {
             assert_eq!(
-                check_callee_loop(shiftx_txt, 4, &[2], 1, in_bit),
+                check_callee_loop(shiftx_txt, &[4, 2], 1, (arg, in_bit)),
                 cyclic,
-                "shiftx in={in_bit}"
+                "shiftx arg={arg} in={in_bit}"
             );
         }
 
@@ -1395,9 +1424,41 @@ mod tests {
             (2, 2, false),
         ] {
             assert_eq!(
-                check_callee_loop(shiftx_const_txt, 3, &[], out_bit, in_bit),
+                check_callee_loop(shiftx_const_txt, &[3], out_bit, (0, in_bit)),
                 cyclic,
                 "shiftx const out={out_bit} in={in_bit}"
+            );
+        }
+
+        // shiftx (constant start of 2^35): every bit is past the width, nothing is read.
+        let shiftx_huge_txt = "sc.word 1\nmodule \"f\" {\n  %0 = input \"a\" : i3\n  \
+            %1 = const 0x800000000 : i40\n  %2 = shiftx %0, %1 : i4\n  output \"y\" %2\n}\n";
+        for out_bit in 0..4 {
+            for in_bit in 0..3 {
+                assert!(
+                    !check_callee_loop(shiftx_huge_txt, &[3], out_bit, (0, in_bit)),
+                    "shiftx huge out={out_bit} in={in_bit}"
+                );
+            }
+        }
+
+        // shiftx (variable start, result wider than `a`): y = shiftx(a[1:0], s) : i4. Bit 1 reads
+        // a[1] and s; bits 2 and 3 read only s.
+        let shiftx_wide_txt = "sc.word 1\nmodule \"f\" {\n  %0 = input \"a\" : i2\n  \
+            %1 = input \"s\" : i2\n  %2 = shiftx %0, %1 : i4\n  output \"y\" %2\n}\n";
+        for (out_bit, arg, in_bit, cyclic) in [
+            (1, 0, 0, false),
+            (1, 0, 1, true),
+            (2, 0, 0, false),
+            (2, 0, 1, false),
+            (3, 0, 1, false),
+            (3, 1, 0, true),
+            (3, 1, 1, true),
+        ] {
+            assert_eq!(
+                check_callee_loop(shiftx_wide_txt, &[2, 2], out_bit, (arg, in_bit)),
+                cyclic,
+                "shiftx wide out={out_bit} arg={arg} in={in_bit}"
             );
         }
     }

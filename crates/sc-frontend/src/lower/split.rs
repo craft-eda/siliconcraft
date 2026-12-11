@@ -318,6 +318,11 @@ fn make(cx: &mut Cx<'_>, spec: OpSpec<'_>, span: &Span3) -> Result<ValueId, Diag
     Ok(ValueId::new(cx.ir.op_results(op).start))
 }
 
+/// Whether an index of `iw` bits can hold the value `k`.
+fn holds(iw: u32, k: u32) -> bool {
+    iw >= 32 || k >> iw == 0
+}
+
 /// A stack step of [`BitOps::bit`].
 enum Step {
     Enter(ValueId, u32),
@@ -459,21 +464,18 @@ impl BitOps {
         Ok(Some(idx_v))
     }
 
-    /// Whether the index `i` is `k`, as a one-bit value made once per `(i, k)`: `Some(None)`
-    /// when `i` is too narrow to hold `k`, `None` if a bit of `i` is missing.
+    /// Whether the index `i` is `k`, as a one-bit value made once per `(i, k)`, or `None` if a
+    /// bit of `i` is missing. `i` holds `k` ([`holds`]).
     fn index_is(
         &mut self,
         cx: &mut Cx<'_>,
         i: ValueId,
         k: u32,
         sp: &Span3,
-    ) -> Result<Option<Option<ValueId>>, Diagnostic> {
+    ) -> Result<Option<ValueId>, Diagnostic> {
         let iw = cx.ir.value_width(i);
-        if iw < 32 && k >> iw != 0 {
-            return Ok(Some(None));
-        }
         if let Some(&e) = self.index_eq.get(&(i.raw(), k)) {
-            return Ok(Some(Some(e)));
+            return Ok(Some(e));
         }
         let Some(idx) = self.joined_index(cx, i, sp)? else {
             return Ok(None);
@@ -492,7 +494,7 @@ impl BitOps {
         )?;
         self.made(cx, eq);
         self.index_eq.insert((i.raw(), k), eq);
-        Ok(Some(Some(eq)))
+        Ok(Some(eq))
     }
 
     /// The one-bit value of bit `j` of `v`, or `None` when the bits depend on themselves.
@@ -743,15 +745,19 @@ impl BitOps {
                                 // `index == k ? e[b] : a[j]`: element `k` is `e` when the
                                 // index is `k`, and keeps `a` for every other index.
                                 match (at(self, args[0], j), at(self, args[2], b)) {
-                                    (Some(f), Some(t)) => match self.index_is(cx, args[1], k, &sp)? {
-                                        Some(Some(sel)) => {
-                                            let m = make(cx, OpSpec::Mux { sel, t, f }, &sp)?;
-                                            self.made(cx, m);
-                                            Some(m)
+                                    (Some(f), _) if !holds(cx.ir.value_width(args[1]), k) => {
+                                        Some(f)
+                                    }
+                                    (Some(f), Some(t)) => {
+                                        match self.index_is(cx, args[1], k, &sp)? {
+                                            Some(sel) => {
+                                                let m = make(cx, OpSpec::Mux { sel, t, f }, &sp)?;
+                                                self.made(cx, m);
+                                                Some(m)
+                                            }
+                                            None => None,
                                         }
-                                        Some(None) => Some(f),
-                                        None => None,
-                                    },
+                                    }
                                     _ => None,
                                 }
                             }
@@ -1561,6 +1567,126 @@ mod tests {
                             super::super::eval::Dc::Zero,
                         );
                         assert_eq!(out["y"], want, "s={s} x0={x0} x1={x1} in0={in0}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// `y = array_inject(array_create(x0, .., x(n-2), y[0]), i, v)` with one-bit elements and an
+    /// `iw`-bit index: the last element reads bit 0 of the result, a cycle by width only.
+    fn build_inject_index_cycle(n: u32, iw: u32) -> (sc_word::WordIr, sc_word::WModuleId) {
+        let mut ir = sc_word::WordIr::new();
+        let m = ir.add_module("top").unwrap();
+        let emit = |ir: &mut sc_word::WordIr, spec: OpSpec<'_>| -> ValueId {
+            let op = ir.add_op(m, spec, None, None).unwrap();
+            ValueId::new(ir.op_results(op).start)
+        };
+        let mut elems: Vec<ValueId> = (0..n - 1)
+            .map(|k| {
+                emit(
+                    &mut ir,
+                    OpSpec::Input {
+                        name: &format!("x{k}"),
+                        width: 1,
+                    },
+                )
+            })
+            .collect();
+        let i = emit(
+            &mut ir,
+            OpSpec::Input {
+                name: "i",
+                width: iw,
+            },
+        );
+        let v = emit(
+            &mut ir,
+            OpSpec::Input {
+                name: "v",
+                width: 1,
+            },
+        );
+        let dummy = emit(&mut ir, OpSpec::Undef { width: n });
+        let fb_op = ir
+            .add_op(
+                m,
+                OpSpec::Extract {
+                    a: dummy,
+                    low: 0,
+                    width: 1,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        elems.push(ValueId::new(ir.op_results(fb_op).start));
+        let arr = emit(&mut ir, OpSpec::ArrayCreate { args: &elems });
+        let put = emit(&mut ir, OpSpec::ArrayInject { a: arr, i, v });
+        let flat = emit(
+            &mut ir,
+            OpSpec::Bitcast {
+                a: put,
+                to: sc_word::Ty::Int(n),
+            },
+        );
+        ir.set_arg(fb_op, 0, flat).unwrap();
+        ir.add_op(
+            m,
+            OpSpec::Output {
+                name: "y",
+                value: flat,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        (ir, m)
+    }
+
+    /// The split of `array_inject` keeps every element that the index cannot name (too narrow
+    /// to hold it, or a value past the end) and writes the named one, on every input.
+    #[test]
+    fn split_inject_keeps_elements_the_index_does_not_name() {
+        for (n, iw) in [(4u32, 1u32), (3, 2)] {
+            let (raw, m) = build_inject_index_cycle(n, iw);
+            let after = run_split_cycles(raw, m);
+            let diags = sc_word::verify(
+                &after,
+                &sc_db::Design::new().dp_regions,
+                &sc_word::VerifyOptions::structural(0),
+            )
+            .diags;
+            assert!(diags.is_empty(), "n={n} iw={iw}: {diags:#?}");
+            let built = super::super::eval::Built {
+                ir: after,
+                m,
+                reads: Vec::new(),
+                diags: Vec::new(),
+            };
+            let names: Vec<String> = (0..n - 1).map(|k| format!("x{k}")).collect();
+            for xs in 0..1u128 << (n - 1) {
+                for i in 0..1u128 << iw {
+                    for v in 0..=1u128 {
+                        let mut ins: Vec<(&str, u128)> = names
+                            .iter()
+                            .enumerate()
+                            .map(|(k, s)| (s.as_str(), (xs >> k) & 1))
+                            .collect();
+                        ins.push(("i", i));
+                        ins.push(("v", v));
+                        // Element k is v where i == k, else its old value; the last element
+                        // is bit 0 of the result.
+                        let at = |k: u32, old: u128| if i == u128::from(k) { v } else { old };
+                        let y0 = at(0, xs & 1);
+                        let mut want = y0;
+                        for k in 1..n {
+                            let old = if k == n - 1 { y0 } else { (xs >> k) & 1 };
+                            want |= at(k, old) << k;
+                        }
+                        let out =
+                            super::super::eval::eval(&built, &ins, super::super::eval::Dc::Zero);
+                        assert_eq!(out["y"], want, "n={n} iw={iw} xs={xs} i={i} v={v}");
                     }
                 }
             }

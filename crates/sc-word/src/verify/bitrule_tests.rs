@@ -1559,7 +1559,19 @@ fn huge_shift(kind: OpKind, out: u32, bit: u32) -> usize {
     );
     let k = Bits::from_u64(40, 1 << 35).unwrap();
     let amount = add(&mut ir, c, OpSpec::Const(&k));
-    let y = nary(&mut ir, c, kind, &[x, amount]);
+    let y = if kind == OpKind::Shiftx {
+        add(
+            &mut ir,
+            c,
+            OpSpec::Shiftx {
+                a: x,
+                start: amount,
+                width: 40,
+            },
+        )
+    } else {
+        nary(&mut ir, c, kind, &[x, amount])
+    };
     add(
         &mut ir,
         c,
@@ -1582,4 +1594,9 @@ fn a_constant_amount_of_2_pow_32_or_more_shifts_every_bit_out() {
     assert_eq!(huge_shift(OpKind::ShrS, 0, 39), 1);
     assert_eq!(huge_shift(OpKind::ShrS, 0, 0), 0);
     assert_eq!(huge_shift(OpKind::ShrS, 39, 38), 0);
+    // A shiftx start past the width selects nothing: a start that is not known would let
+    // bit 0 read every bit.
+    assert_eq!(huge_shift(OpKind::Shiftx, 0, 0), 0);
+    assert_eq!(huge_shift(OpKind::Shiftx, 0, 39), 0);
+    assert_eq!(huge_shift(OpKind::Shiftx, 39, 39), 0);
 }
