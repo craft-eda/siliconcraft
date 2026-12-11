@@ -270,6 +270,15 @@ fn the_job_limits_the_solver_and_its_error_is_passed_up() {
         SweepError::Job(d) => assert_eq!(d.code().as_str(), "KRN0003"),
         SweepError::Sim(e) | SweepError::Stalled(e) => panic!("{e}"),
     }
+    // A network with no class pairs (0 SAT calls) must still stop during simulation_stage.
+    let mut x = IncAig::new(2);
+    let (a, b) = (x.input(0), x.input(1));
+    let y = x.and(a, b);
+    x.add_output(y);
+    match fraig(&x, &FraigParams::default(), &job).unwrap_err() {
+        SweepError::Job(d) => assert_eq!(d.code().as_str(), "KRN0003"),
+        SweepError::Sim(e) | SweepError::Stalled(e) => panic!("{e}"),
+    }
 }
 
 #[test]
