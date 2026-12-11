@@ -14,7 +14,7 @@ use sc_kernel::map_range;
 
 use crate::path::{Path, TNS_SCALE};
 use crate::scenario::Held;
-use crate::stage::{StageCalc, StageWire};
+use crate::stage::StageCalc;
 use crate::timer::Timer;
 use crate::types::{El, Scenario, VertexId};
 
@@ -70,8 +70,7 @@ impl<'a> TimingReady<'a> {
     /// # Errors
     /// What `Timer::stage_calc` reports.
     pub fn stage(&self) -> Result<StageCalc<'_>, Diagnostic> {
-        self.t
-            .stage_calc(Scenario(0), StageWire::of(!self.has_wire_model()))
+        self.t.stage()
     }
 
     /// The scenario the view reads.

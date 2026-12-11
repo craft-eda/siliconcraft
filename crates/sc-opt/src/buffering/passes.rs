@@ -181,7 +181,7 @@ impl BufferTrial {
         "OPT0045", "DEF0201", "DEF0202", "DEF0203", "DEF0205", "DEF0206", "DEF0207", "DEF0208",
         "DEF0210", "DEF0211", "DEF0212", "FLP0010", "FLP0040", "FLP0045", "FLP0047", "FLP0048",
         "IO0002", "TIM0419", "FLP0044", "KRN0002", "KRN0003", "OPT0025", "OPT0026", "OPT0027",
-        "OPT0044", "OPT0117", "OPT0119", "OPT0128", "OPT0129", "OPT0130", "OPT0134",
+        "OPT0044", "OPT0117", "OPT0119", "OPT0128", "OPT0129", "OPT0130", "OPT0134", "OPT0135",
     ])
     .with_phases(&["build", "verify", "commit", "repair"])
     .with_facts(

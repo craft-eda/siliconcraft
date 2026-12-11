@@ -123,12 +123,12 @@ impl SinkLimit {
     /// The smaller limit of the two edges.
     #[must_use]
     pub fn min_transition(&self) -> Option<f64> {
-        self.transition
-            .iter()
-            .flatten()
-            .map(|l| l.0)
-            .reduce(f64::min)
+        min_transition_of(&self.transition)
     }
+}
+
+pub(crate) fn min_transition_of(transition: &[Lim; 2]) -> Option<f64> {
+    transition.iter().flatten().map(|l| l.0).reduce(f64::min)
 }
 
 /// The SDC limits that apply to any driver of a net: the design and clock limits and the
@@ -471,20 +471,28 @@ impl Timer {
         clock_data: &mut Option<Vec<ClockId>>,
         pin_scope: bool,
     ) -> Tightest {
-        let on_clock = self.clk.members.contains(v);
+        let mut on_clock_cache: Option<bool> = None;
+        let mut is_on_clock =
+            || *on_clock_cache.get_or_insert_with(|| self.clk.members.contains(v));
         let mut best = Tightest(None);
         let ok = |l: &DrcLimit| l.class == class && l.rf[rf.idx()];
         let pin_limits = if pin_scope { ix.pin.get(&v) } else { None };
-        for ls in [pin_limits, ix.sinks.get(&v)].into_iter().flatten() {
+        // `redirect` puts only Capacitance and Fanout limits into `ix.sinks`.
+        let sink_limits = if class == DrcClass::Transition {
+            None
+        } else {
+            ix.sinks.get(&v)
+        };
+        for ls in [pin_limits, sink_limits].into_iter().flatten() {
             for l in ls.iter().filter(|l| ok(l)) {
                 best.offer(l.value, LimitSource::SdcPin);
             }
         }
-        for l in ix
-            .clock
-            .iter()
-            .filter(|l| ok(l) && path_applies(l.path, on_clock))
-        {
+        for l in ix.clock.iter().filter(|l| ok(l)) {
+            let on_clock = is_on_clock();
+            if !path_applies(l.path, on_clock) {
+                continue;
+            }
             let DrcScope::Clock(c) = l.scope else {
                 continue;
             };
@@ -499,18 +507,17 @@ impl Timer {
                 best.offer(l.value, LimitSource::SdcClock);
             }
         }
-        for l in ix
-            .design
-            .iter()
-            .filter(|l| ok(l) && path_applies(l.path, on_clock))
-        {
-            best.offer(l.value, LimitSource::SdcDesign);
+        for l in ix.design.iter().filter(|l| ok(l)) {
+            let applies = l.path == PathClass::Both || path_applies(l.path, is_on_clock());
+            if applies {
+                best.offer(l.value, LimitSource::SdcDesign);
+            }
         }
         best
     }
 
     /// The tightest limit of `class` on pin `v` for edge `rf`: the SDC limits, then the Liberty
-    /// limit of the pin.
+    /// limit of the pin, scaled by `self.limit_margin`.
     pub(crate) fn limit_of(
         &self,
         ix: &DrcIndex<'_>,
@@ -581,6 +588,10 @@ impl Timer {
         best.0.map(|(v, s)| (self.limit_margin.of(class, v), s))
     }
 
+    pub(crate) fn transition_limits(&self, ix: &DrcIndex<'_>, v: VertexId) -> [Lim; 2] {
+        Rf::ALL.map(|rf| self.limit_of(ix, DrcClass::Transition, v, rf))
+    }
+
     /// The driving cell of input port `v` for the late analysis and edge `rf` at the port
     /// (`set_driving_cell`) and the index of its output pin, if it has one.
     #[must_use]
@@ -603,8 +614,8 @@ impl Timer {
     }
 
     /// Sets what the transition and capacitance limits are multiplied by (the default is 1), for
-    /// a repair that overfixes. It counts for [`DrcReady::design_rules`] and [`DrcReady::net_limits`]
-    /// and for a rebuild of this timer; a timer of its own, as in `timing.drc`, reads the limits
+    /// a repair that overfixes. It counts for [`DrcReady::design_rules`], [`DrcReady::net_limits`],
+    /// and [`DrcReady::pin_transition_limit`], and for a rebuild of this timer; a timer of its own, as in `timing.drc`, reads the limits
     /// as they are.
     pub fn set_limit_margin(&mut self, margin: LimitMargin) {
         self.limit_margin = margin;
@@ -780,7 +791,6 @@ impl Timer {
             return None;
         }
         let dv = VertexId(d);
-        let both = |v: VertexId| Rf::ALL.map(|rf| self.limit_of(ix, DrcClass::Transition, v, rf));
         let mut cd = None;
         let m = self.limit_margin;
         let cap = self
@@ -817,7 +827,7 @@ impl Timer {
             net: n,
             driver_sdc,
             driver: dv,
-            driver_transition: both(dv),
+            driver_transition: self.transition_limits(ix, dv),
             cap: self.limit_of(ix, DrcClass::Capacitance, dv, Rf::Rise),
             fanout: self.limit_of(ix, DrcClass::Fanout, dv, Rf::Rise),
             sinks: self
@@ -829,7 +839,7 @@ impl Timer {
                 .map(|&s| SinkLimit {
                     vertex: VertexId(s),
                     src_pin: self.graph.vertex_src[s as usize].0,
-                    transition: both(VertexId(s)),
+                    transition: self.transition_limits(ix, VertexId(s)),
                 })
                 .collect(),
             generic: GenericLimits {
@@ -1428,17 +1438,11 @@ impl<'a> DrcReady<'a> {
         self.t.pin_limits(g, cell, pin)
     }
 
-    /// The tighter transition limit of pin `v` over both edges, with the timer's limit margin.
+    /// The tighter transition limit of pin `v` over both edges (resolved by `Timer::limit_of`,
+    /// which multiplies by the timer's limit margin).
     #[must_use]
     pub fn pin_transition_limit(&self, ix: &DrcIndex<'_>, v: VertexId) -> Option<f64> {
-        Rf::ALL
-            .iter()
-            .filter_map(|&rf| {
-                self.t
-                    .limit_of(ix, DrcClass::Transition, v, rf)
-                    .map(|l| l.0)
-            })
-            .reduce(f64::min)
+        min_transition_of(&self.t.transition_limits(ix, v))
     }
 
     /// The stage model of the timer (first scenario): the delay mode, the wire context and the
@@ -1446,11 +1450,8 @@ impl<'a> DrcReady<'a> {
     ///
     /// # Errors
     /// What `Timer::stage_calc` reports.
-    pub fn stage(&self) -> Result<crate::stage::StageCalc<'_>, Diagnostic> {
-        self.t.stage_calc(
-            Scenario(0),
-            crate::stage::StageWire::of(!self.has_wire_model()),
-        )
+    pub fn stage(&self) -> Result<crate::stage::StageCalc<'a>, Diagnostic> {
+        self.t.stage()
     }
 
     /// The drivers of data nets whose real load lies above the gain range of the fit of an arc, in net order.
@@ -1529,6 +1530,20 @@ impl DrcGuard<'_> {
     #[must_use]
     pub fn pin_limits(&self, g: &GenericLimits, cell: LibCellId, pin: u16) -> DriverLimits {
         self.ready().pin_limits(g, cell, pin)
+    }
+
+    /// As [`DrcReady::pin_transition_limit`].
+    #[must_use]
+    pub fn pin_transition_limit(&self, ix: &DrcIndex<'_>, v: VertexId) -> Option<f64> {
+        self.ready().pin_transition_limit(ix, v)
+    }
+
+    /// As [`DrcReady::stage`].
+    ///
+    /// # Errors
+    /// What [`DrcReady::stage`] reports.
+    pub fn stage(&self) -> Result<crate::stage::StageCalc<'_>, Diagnostic> {
+        self.timer().stage()
     }
 
     /// As [`DrcReady::gain_overloads`].

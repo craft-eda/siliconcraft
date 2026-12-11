@@ -41,11 +41,10 @@ pub struct Reader<'a> {
 }
 
 /// What a read of stages starts from: the limit index and the driver inputs of the timer, and
-/// what the stages are read against.
+/// what the stages are read against. Built in `O(|res.drc|)` (never `O(design)`).
 pub struct Basis<'a> {
     tr: TimingReady<'a>,
     pub drc: DrcReady<'a>,
-    pub ix: DrcIndex<'a>,
     inputs: DriverInputs<'a>,
     design: &'a Design,
     libs: &'a LibSet,
@@ -69,7 +68,6 @@ impl<'a> Basis<'a> {
         Ok(Basis {
             tr,
             drc,
-            ix: drc.drc_index(),
             inputs: drc.driver_inputs(),
             design,
             libs,
@@ -84,7 +82,7 @@ impl<'a> Basis<'a> {
         Reader {
             tr: self.tr,
             drc: self.drc,
-            ix: &self.ix,
+            ix: self.inputs.drc_index(),
             design: self.design,
             libs: self.libs,
             at: self.at,
@@ -113,10 +111,10 @@ pub struct DrcReader<'a> {
 }
 
 /// What a design-rule read starts from: the limit index and the driver inputs of the forward
-/// pass, without computing slacks or required times.
+/// pass, without computing slacks or required times. Built in `O(|res.drc|)` (the SDC design-rule
+/// limits only, never `O(design)`).
 pub struct DrcBasis<'a> {
     pub drc: DrcReady<'a>,
-    pub ix: DrcIndex<'a>,
     inputs: DriverInputs<'a>,
     design: &'a Design,
     libs: &'a LibSet,
@@ -137,7 +135,6 @@ impl<'a> DrcBasis<'a> {
     ) -> DrcBasis<'a> {
         DrcBasis {
             drc,
-            ix: drc.drc_index(),
             inputs: drc.driver_inputs(),
             design,
             libs,
@@ -151,7 +148,7 @@ impl<'a> DrcBasis<'a> {
     pub fn reader(&self) -> DrcReader<'_> {
         DrcReader {
             drc: self.drc,
-            ix: &self.ix,
+            ix: self.inputs.drc_index(),
             design: self.design,
             libs: self.libs,
             at: self.at,

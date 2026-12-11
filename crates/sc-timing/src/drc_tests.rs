@@ -1578,3 +1578,25 @@ fn the_check_of_some_nets_is_the_full_check_filtered_to_them() {
     }
     assert!(seen >= 2, "the subsets hold violations");
 }
+
+#[test]
+fn pin_transition_limit_matches_sink_min_transition_with_margin() {
+    let snap = fanout(libs_edit(|_| {}), 2);
+    let mut t = timer_of(&snap, "set_max_transition 100 [get_pins s0/A]");
+    let s0 = t.vertex("s0/A").unwrap();
+    let base = {
+        let g = t.drc_ready(crate::types::Scenario(0)).unwrap();
+        let ix = g.drc_index();
+        g.pin_transition_limit(&ix, s0).unwrap()
+    };
+    assert!((base - 100.0).abs() < 1e-9);
+    t.set_limit_margin(crate::drc::LimitMargin::of_percent(20.0, 0.0));
+    let g = t.drc_ready(crate::types::Scenario(0)).unwrap();
+    let ix = g.drc_index();
+    let margined = g.pin_transition_limit(&ix, s0).unwrap();
+    assert!((margined - 80.0).abs() < 1e-9);
+    let net = g.vertex_net(s0).unwrap();
+    let nl = g.net_limits(&ix, net).unwrap();
+    let sink = nl.sinks.iter().find(|s| s.vertex == s0).unwrap();
+    assert_eq!(sink.min_transition(), Some(margined));
+}

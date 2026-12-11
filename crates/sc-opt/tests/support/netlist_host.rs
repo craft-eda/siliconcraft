@@ -84,6 +84,8 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
         "engine.gasp_wns_only" => EngineFault::GaspWnsOnly.into(),
         "engine.never_better" => EngineFault::NeverBetter.into(),
         "drv.no_clamp" => DrvFault::NoClamp.into(),
+        "drv.no_clamp_propagate" => DrvFault::NoClampPropagate.into(),
+        "drv.clamp_no_update" => DrvFault::ClampNoUpdate.into(),
         "drv.resize_largest" => DrvFault::ResizeLargest.into(),
         "drv.no_slew_cap" => DrvFault::NoSlewCap.into(),
         "drv.fixed_shape" => DrvFault::FixedShape.into(),

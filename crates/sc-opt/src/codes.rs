@@ -226,6 +226,8 @@ pub const PHASES_EMPTY: Code = Code::error("OPT0132");
 pub const PHASE_PARAM_UNUSED: Code = Code::error("OPT0133");
 /// The stage `buffer` repairs on a trial placement and the topology is logical: there is none.
 pub const LOGICAL_NO_REPAIR: Code = Code::warning("OPT0134");
+/// The incremental forward clamp of `repair_design` differed from a fresh rebuild (`run.self_check`).
+pub const DRV_CLAMP_CHECK: Code = Code::error("OPT0135");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -735,6 +737,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "optimize has no phase to run",
         explanation: "`optimize` was given `phases = []`, so it would change nothing. Leave `phases` out to run the preset of `stage`, or name at least one of `unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`, `hold` and `recovery`. Severity: error.",
     },
+    CodeInfo {
+        code: DRV_CLAMP_CHECK,
+        summary: "forward clamp self-check mismatch",
+        explanation: "With `run.self_check` on, the incremental forward slew clamp state of `repair_design` differed from a fresh rebuild at a live vertex at or below the wave level bound. This is a bug in the tool, not in the input. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -757,6 +764,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 94);
+        assert_eq!(CODES.len(), 95);
     }
 }

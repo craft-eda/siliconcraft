@@ -260,12 +260,19 @@ fn input_slews(
     let g = rd.drc.graph();
     let m = cx.libs.master(cell);
     let active = active_cell_inputs(g, driver_v);
+    let tm = rd.drc.timer();
     let mut out = Vec::new();
     for q in d.pins_of(inst) {
-        let Some(lp) = rd.drc.leaf_pin(Scenario(0), q, rd.at) else {
+        let Some(vid) = tm.pin_vertex(q) else {
             continue;
         };
-        let Some(pin) = m.pins.get(usize::from(lp.lib_pin)) else {
+        let vi = tm.vertex_info(vid);
+        if vi.cell.is_none() {
+            continue;
+        }
+        let lib_pin = vi.pin;
+        let vertex = vid.0;
+        let Some(pin) = m.pins.get(usize::from(lib_pin)) else {
             continue;
         };
         if pin.direction != PinDirection::Input {
@@ -273,13 +280,13 @@ fn input_slews(
         }
         let net = *d.pins.net.get(q.raw());
         let flat_in = net.and_then(|n| rd.drc.flat_net(n));
-        let (raw, slew) = cx.clamp.slew(rd, lp.vertex)?;
+        let (raw, slew) = cx.clamp.slew(rd, vertex)?;
         out.push(InSlew {
             name: pin.name.clone(),
-            lib_pin: lp.lib_pin,
+            lib_pin,
             slew,
             over: !same(raw, slew),
-            has_arc: active.contains(&lp.vertex),
+            has_arc: active.contains(&vertex),
             net: net
                 .zip(flat_in)
                 .map(|(n, f)| (n, rd.drc.net_level(f).unwrap_or(0))),

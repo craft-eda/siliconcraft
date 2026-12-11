@@ -158,10 +158,7 @@ sdc set_output_delay 0 -clock clk [get_ports {y0 y1}]
     s
 }
 
-fn run_dag_with(sn: &str, threads: usize, overflow_rebuild: f64, no_clamp: bool) -> (String, u64) {
-    let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    let dir = Path::new(&root).join("tests/passes/repair_design");
-    let mut text = NetlistText::read(sn, "diamond_dag.sn", &dir).unwrap();
+fn opt_ctx(text: &mut NetlistText, self_check: bool, overflow_rebuild: f64) -> Ctx {
     let mut defs: Vec<KnobDef> = Vec::new();
     defs.extend(sc_opt::OptKnobs::defs());
     defs.extend(sc_opt::OptBufferKnobs::defs());
@@ -180,7 +177,7 @@ fn run_dag_with(sn: &str, threads: usize, overflow_rebuild: f64, no_clamp: bool)
     }
     ctx.env
         .knobs
-        .insert("run.self_check".to_owned(), KnobValue::Bool(true));
+        .insert("run.self_check".to_owned(), KnobValue::Bool(self_check));
     ctx.env.knobs.insert(
         "timing.overflow_rebuild".to_owned(),
         KnobValue::Float(overflow_rebuild),
@@ -193,17 +190,53 @@ fn run_dag_with(sn: &str, threads: usize, overflow_rebuild: f64, no_clamp: bool)
             .knobs
             .insert("wire.signal_c_ff_per_um".to_owned(), KnobValue::Float(c));
     }
+    ctx
+}
+
+fn run_pass_on_sn(
+    sn: &str,
+    path: &str,
+    threads: usize,
+    self_check: bool,
+    overflow_rebuild: f64,
+    slew_margin: Option<f64>,
+    fault: Option<sc_opt::hooks::DrvFault>,
+) -> (String, sc_opt::engine::drv::DrvOutcome) {
+    let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let dir = Path::new(&root).join("tests/passes/repair_design");
+    let mut text = NetlistText::read(sn, path, &dir).unwrap();
+    let mut ctx = opt_ctx(&mut text, self_check, overflow_rebuild);
+    if let Some(margin) = slew_margin {
+        ctx.env.knobs.insert(
+            "opt.buffer.slew_margin".to_owned(),
+            KnobValue::Float(margin),
+        );
+    }
     let mut pass = RepairDesign::from_knobs(&ctx.db, &ctx.env.knobs, false).unwrap();
     let (out, ctx) = sc_kernel::run_at(threads, || {
         sc_synth::with_subject(&mut ctx.db, |s| {
-            let _guard = no_clamp.then(|| sc_opt::hooks::arm(sc_opt::hooks::DrvFault::NoClamp));
+            let _guard = fault.map(sc_opt::hooks::arm);
             run_pass(&mut ctx.env, &mut pass, s, &NoCheck).unwrap();
         });
         (pass.out.clone(), ctx)
     })
     .unwrap();
     *text.db_mut() = ctx.db;
-    (text.print().unwrap(), out.forward_evals)
+    (text.print().unwrap(), out)
+}
+
+fn run_dag_with(sn: &str, threads: usize, overflow_rebuild: f64, no_clamp: bool) -> (String, u64) {
+    let fault = no_clamp.then_some(sc_opt::hooks::DrvFault::NoClamp);
+    let (printed, out) = run_pass_on_sn(
+        sn,
+        "diamond_dag.sn",
+        threads,
+        true,
+        overflow_rebuild,
+        None,
+        fault,
+    );
+    (printed, out.forward_evals)
 }
 
 fn run_dag(sn: &str, threads: usize) -> (String, u64) {
@@ -235,4 +268,202 @@ fn diamond_dag_clamp_matches_across_renumber_and_no_renumber() {
     let (no_renum, evals_no_renum) = run_dag_with(&sn, 1, 1.0, false);
     assert_eq!(with_renum, no_renum);
     assert_eq!(evals_renum, evals_no_renum);
+}
+
+#[test]
+fn two_hop_clamp_propagation_is_required() {
+    let (run, input, dir) = case("a_clamped_input_slew_propagates_through_two_stages.sn");
+    let ok = print_at(&format!("{run} threads=1"), &input, "two_hop.sn", &dir);
+    let fault = crate::netlist_host::print_with(
+        &format!("{run} threads=1"),
+        &input,
+        "two_hop.sn",
+        &dir,
+        Some("drv.no_clamp_propagate"),
+    );
+    assert!(
+        !ok.starts_with("error "),
+        "two-hop propagation normal run failed:\n{ok}"
+    );
+    assert!(
+        !fault.starts_with("error "),
+        "two-hop propagation fault run failed:\n{fault}"
+    );
+    assert_ne!(ok, fault, "two-hop propagation should alter repair:\n{ok}");
+    // Even without `run.self_check`, disabling propagation changes the repaired netlist.
+    let (ok_nocheck, _) = run_pass_on_sn(&input, "two_hop.sn", 1, false, 0.01, Some(60.0), None);
+    let (fault_nocheck, _) = run_pass_on_sn(
+        &input,
+        "two_hop.sn",
+        1,
+        false,
+        0.01,
+        Some(60.0),
+        Some(sc_opt::hooks::DrvFault::NoClampPropagate),
+    );
+    assert_ne!(
+        ok_nocheck, fault_nocheck,
+        "two-hop propagation must alter repair with self_check off:\n{ok_nocheck}"
+    );
+}
+
+/// A forward clamp that keeps its values after a commit is stale downstream of the edit, and the
+/// self-check of `run.self_check` rejects the step with `OPT0135`.
+#[test]
+fn a_stale_forward_clamp_fails_the_self_check() {
+    let (run, input, dir) = case("a_clamped_input_slew_propagates_through_two_stages.sn");
+    let ok = print_at(&format!("{run} threads=1"), &input, "two_hop.sn", &dir);
+    assert!(!ok.contains("OPT0135"), "{ok}");
+    let stale = crate::netlist_host::print_with(
+        &format!("{run} threads=1"),
+        &input,
+        "two_hop.sn",
+        &dir,
+        Some("drv.clamp_no_update"),
+    );
+    assert!(
+        stale.starts_with("error OPT0135: forward clamp self-check mismatch at vertex "),
+        "{stale}"
+    );
+    assert!(stale.contains("cached raw="), "{stale}");
+    assert!(stale.contains("fresh raw="), "{stale}");
+}
+
+fn legalized_neighbour_sn() -> (String, Vec<i32>) {
+    // `nb0` at 1_210_720, `nb1..nb14` packed inside [1_214_400 .. 1_233_720), and `nb15` at
+    // 1_238_320 leave only 5- and 10-site gaps (< 12 sites for `buf_8`) inside the window
+    // around the `w0` repeater site, so `PassPlacer` fits `g0` and displaces neighbours while
+    // `run.self_check=true` verifies `ClampState` on every wave.
+    let mut places = String::from("place d0 0 0\nplace s0 2000080 0\n");
+    let mut wires = String::from("  wire w0;\n");
+    let mut insts = String::from(
+        "  sky130_fd_sc_hd__inv_2 d0 (.A(a), .Y(w0));\n  sky130_fd_sc_hd__inv_1 s0 (.A(w0), .Y(y0));\n",
+    );
+    let mut orig = Vec::with_capacity(16);
+    orig.push(1_210_720);
+    for i in 0..14 {
+        orig.push(1_214_400 + i * 1380);
+    }
+    orig.push(1_238_320);
+    let mut prev_wire = String::from("b");
+    for (i, &x) in orig.iter().enumerate() {
+        let _ = writeln!(places, "place nb{i} {x} 0");
+        if i + 1 < orig.len() {
+            let w = format!("wn{i}");
+            let _ = writeln!(wires, "  wire {w};");
+            let _ = writeln!(
+                insts,
+                "  sky130_fd_sc_hd__inv_1 nb{i} (.A({prev_wire}), .Y({w}));"
+            );
+            prev_wire = w;
+        } else {
+            let _ = writeln!(
+                insts,
+                "  sky130_fd_sc_hd__inv_1 nb{i} (.A({prev_wire}), .Y(y1));"
+            );
+        }
+    }
+    let sn = format!(
+        "\
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.02 0.1
+sdc create_clock -name clk -period 10
+sdc set_input_delay 0 -clock clk [get_ports {{a b}}]
+sdc set_output_delay 0 -clock clk [get_ports {{y0 y1}}]
+die 0 0 2100000 2720
+pin a 0 0
+pin b 0 0
+pin y0 2000080 0
+pin y1 2000080 0
+{places}module top (a, b, y0, y1);
+  input a;
+  input b;
+  output y0;
+  output y1;
+{wires}{insts}endmodule
+"
+    );
+    (sn, orig)
+}
+
+fn run_legalized_case(sn: &str, nb_count: usize, threads: usize) -> (String, Vec<i32>) {
+    let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let dir = Path::new(&root).join("tests/passes/repair_design");
+    let mut text = NetlistText::read(sn, "legalized.sn", &dir).unwrap();
+    let mut txn = text.db_mut().begin();
+    txn.add_row(
+        "r0",
+        "unithd",
+        sc_core::geom::Point { x: 0, y: 0 },
+        sc_core::geom::Orient::N,
+        4500,
+        sc_core::geom::Point { x: 460, y: 0 },
+    );
+    let _ = txn.commit("row");
+
+    let mut ctx = opt_ctx(&mut text, true, 0.01);
+    let mut pass = RepairDesign::from_knobs(&ctx.db, &ctx.env.knobs, true).unwrap();
+    let (_out, ctx) = sc_kernel::run_at(threads, || {
+        sc_synth::with_subject(&mut ctx.db, |s| {
+            run_pass(&mut ctx.env, &mut pass, s, &NoCheck).unwrap();
+        });
+        (pass.out.clone(), ctx)
+    })
+    .unwrap();
+    let snap = ctx.db.snapshot();
+    let mut nb_xs = Vec::with_capacity(nb_count);
+    for i in 0..nb_count {
+        let name = format!("nb{i}");
+        let nb = (0..snap.design.insts.len())
+            .map(sc_core::id::InstId::new)
+            .find(|&id| {
+                snap.design.insts.is_alive(id)
+                    && snap
+                        .design
+                        .names
+                        .get(snap.design.insts.name.get(id.raw()).raw())
+                        .as_ref()
+                        == name
+            })
+            .unwrap();
+        nb_xs.push(*snap.design.insts.x.get(nb.raw()));
+    }
+    *text.db_mut() = ctx.db;
+    (text.print().unwrap(), nb_xs)
+}
+
+#[test]
+fn legalize_moved_neighbour_passes_clamp_self_check() {
+    let (sn, orig) = legalized_neighbour_sn();
+    let (out1, nb_x1) = run_legalized_case(&sn, orig.len(), 1);
+    let (out4, nb_x4) = run_legalized_case(&sn, orig.len(), 4);
+    assert_eq!(out1, out4);
+    assert!(
+        !out1.contains("PLC00"),
+        "expected legal start placement without legalization warning:\n{out1}"
+    );
+    assert_ne!(
+        nb_x1, orig,
+        "legalizer should displace at least one packed neighbour:\n{out1}"
+    );
+    assert_eq!(nb_x1, nb_x4);
 }
