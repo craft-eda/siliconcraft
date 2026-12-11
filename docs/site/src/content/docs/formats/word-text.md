@@ -346,7 +346,7 @@ A module has a combinational cycle (`WRD0104`) in exactly these cases, and a rea
 
 1. **Without instances.** Take the **word graph** of the module with every `inst` removed: one node for each value and an edge from each operand of an op to its result, except the operands of `reg` and `latch` (a `write_port` has no result and makes no edge) and the `en` and `te` operands of `clock_gate`. If this graph has a cycle, the module has a combinational cycle, also when no bit depends on itself: `%1 = extract %2, 0 : i4` with `%2 = concat %1, %0 : i8` is a cycle. A reader orders the ops of a module by value.
 2. **Through instances.** Otherwise, a cycle of the word graph that passes an `inst` (a result of an `inst` read by its own arguments, through ops and other instances) is a combinational cycle only if the **bit graph** has a cycle. The bit graph has one node for every bit of every value of the module and, for every result bit of every op, an edge from each operand bit that the result bit reads, by the table below. The graph does not look at values: a `mux` with a constant select reads both data operands.
-3. **Bounds.** The reference reader builds the bit graph only for the values on a cycle of the word graph, and stops, and reports the cycle of the word graph, when one bit graph has more than 2^27 nodes or when a summary of a callee (the bits of the inputs that each output bit reads, see below) needs more than 2^26 words of 8 bytes. The nodes are one per bit of those values, one per bit for each chain of an op of the rule `prefix` or of a variable `shift`, one extra node for each other op that reads all bits (`all`, the select of `onehot_mux`, the amount of a `shift`, `clock_gate`), and one for each class of an instance (the input bits that reach the same output bits); the words are the live bit sets of the summary and its lists of classes, two numbers to a word. A reader with other bounds may report a cycle for a module that the reference accepts, and must not accept a module that the reference reports for a bit cycle.
+3. **Bounds.** The reference reader builds the bit graph only for the values on a cycle of the word graph, and stops, and reports the cycle of the word graph, when one bit graph has more than 2^27 nodes or when a summary of a callee (the bits of the inputs that each output bit reads, see below) needs more than 2^26 words of 8 bytes. The nodes are one per bit of those values, one per bit for each chain of an op of the rule `prefix` or of a variable `shift`, one per bit of the first operand for the chain of a variable `shiftx`, one extra node for each other op that reads all bits (`all`, the select of `onehot_mux`, the amount of a `shift`, the index of `array_get` and `array_inject`, the start of a variable `shiftx`, `clock_gate`), and one for each class of an instance (the input bits that reach the same output bits); the words are the live bit sets of the summary and its lists of classes, two numbers to a word. A reader with other bounds may report a cycle for a module that the reference accepts, and must not accept a module that the reference reports for a bit cycle.
 
 `W` is the width of the first operand, `R` the width of the result, `j` a result bit.
 
@@ -359,9 +359,9 @@ A module has a combinational cycle (`WRD0104`) in exactly these cases, and a rea
 | `undef` | `none` | nothing |
 | `freeze` | `same` | bit `j` of the operand |
 | `bitcast` | `same` | bit `j` of the operand |
-| `array_create` | `all` | every bit of every operand |
-| `array_get` | `all` | every bit of both operands |
-| `array_inject` | `all` | every bit of the three operands |
+| `array_create` | `array_create` | bit `j mod W` of operand $\lfloor j / W \rfloor$ (element 0 is in the low bits) |
+| `array_get` | `array_get` | every bit of the index and bit `k * R + j` of the array for each element `k` ($0 \le k < W / R$) |
+| `array_inject` | `array_inject` | every bit of the index, bit `j` of the array and bit `j mod W_v` of the new element (`W_v` is its width) |
 | `memory` | `none` | nothing: a memory cuts every path |
 | `read_port` | `all` | every bit of both operands |
 | `write_port` | `none` | nothing (a write port has no result) |
@@ -385,7 +385,7 @@ A module has a combinational cycle (`WRD0104`) in exactly these cases, and a rea
 | `shru` | `shift` | see below |
 | `shrs` | `shift` | see below |
 | `extract` | `extract` | bit `L + j` of the operand |
-| `shiftx` | `all` | every bit of both operands |
+| `shiftx` | `shiftx` | see below |
 | `macc` | `all` | every bit of every operand |
 | `concat` | `concat` | the bit of the operand that it comes from: with operand `i` of width `Wi`, result bit `j` is bit `j - (sum of the widths after i)` of the operand `i` that holds it |
 | `replicate` | `replicate` | bit `j mod W` of the operand |
@@ -400,6 +400,7 @@ A module has a combinational cycle (`WRD0104`) in exactly these cases, and a rea
 | `inst` | `inst` | the bits of the arguments that the callee reads, see below |
 
 - **Shifts.** If the amount is a `const` of value `k`, the amount is not read, and result bit `j` reads bit `j - k` of the first operand for `shl` (nothing if `j < k`), bit `j + k` for `shru` (nothing if $j + k \ge W$) and bit $\min(j + k, W - 1)$ for `shrs`. Otherwise every bit of the amount is read, and `shl` reads bits `0` to `j` of the first operand, `shru` and `shrs` bits `j` to `W - 1`.
+- **Shiftx.** If the start is a `const` of value `k`, the start is not read, and result bit `j` reads bit `j + k` of the first operand (nothing if $j + k \ge W$). Otherwise every bit of the start is read, and result bit `j` reads bits `j` to `W - 1` of the first operand (nothing of the first operand if $j \ge W$).
 - **Instances.** The callee has its own bit graph. Result bit `j` of the `inst` reads argument bit `i` if output bit `j` of the callee is reachable from input bit `i` in the bit graph of the callee, with its own instances replaced the same way. A library module has no body: its output bit reads every bit of each input listed for it.
 - **Widths that break the rules.** An op whose operand widths break the width rule of its row (`WRD0101`) has the rule `all`, except `clock_gate`, which keeps `clock_gate`.
 

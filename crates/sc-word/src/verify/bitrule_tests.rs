@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::Ctx;
 use super::bit_tests::{add, callee, extract, nary, ring, run_cycles, val};
 use super::bitcycle::{LAST_SIZE, Memo, rule_of};
-use crate::{Bits, OpKind, OpSpec, ValueId, WModuleId, WordIr};
+use crate::{Bits, OpKind, OpSpec, Ty, ValueId, WModuleId, WordIr};
 
 const PAGE: &str = "/../../docs/site/src/content/docs/formats/word-text.md";
 
@@ -296,6 +296,150 @@ fn cases() -> Vec<Case> {
             }),
         });
     }
+    v.push(Case {
+        op: "array_create",
+        ins: vec![2, 2],
+        make: Box::new(|ir, m, x| {
+            let arr = add(ir, m, OpSpec::ArrayCreate { args: x });
+            add(
+                ir,
+                m,
+                OpSpec::Bitcast {
+                    a: arr,
+                    to: Ty::Int(4),
+                },
+            )
+        }),
+        reads: Box::new(|j| vec![(j as usize / 2, j % 2)]),
+    });
+    v.push(Case {
+        op: "array_get",
+        ins: vec![4, 2],
+        make: Box::new(|ir, m, x| {
+            let arr = add(
+                ir,
+                m,
+                OpSpec::Bitcast {
+                    a: x[0],
+                    to: Ty::array(2, 2).unwrap(),
+                },
+            );
+            add(ir, m, OpSpec::ArrayGet { a: arr, i: x[1] })
+        }),
+        reads: Box::new(|j| vec![(0, j), (0, 2 + j), (1, 0), (1, 1)]),
+    });
+    v.push(Case {
+        op: "array_inject",
+        ins: vec![4, 1, 2],
+        make: Box::new(|ir, m, x| {
+            let arr = add(
+                ir,
+                m,
+                OpSpec::Bitcast {
+                    a: x[0],
+                    to: Ty::array(2, 2).unwrap(),
+                },
+            );
+            let put = add(
+                ir,
+                m,
+                OpSpec::ArrayInject {
+                    a: arr,
+                    i: x[1],
+                    v: x[2],
+                },
+            );
+            add(
+                ir,
+                m,
+                OpSpec::Bitcast {
+                    a: put,
+                    to: Ty::Int(4),
+                },
+            )
+        }),
+        reads: Box::new(|j| vec![(0, j), (1, 0), (2, j % 2)]),
+    });
+    v.push(Case {
+        op: "shiftx.const",
+        ins: vec![4],
+        make: Box::new(|ir, m, x| {
+            let one = k(ir, m, 3, 1);
+            add(
+                ir,
+                m,
+                OpSpec::Shiftx {
+                    a: x[0],
+                    start: one,
+                    width: 2,
+                },
+            )
+        }),
+        reads: Box::new(|j| vec![(0, j + 1)]),
+    });
+    v.push(Case {
+        op: "shiftx.const.wide",
+        ins: vec![3],
+        make: Box::new(|ir, m, x| {
+            let one = k(ir, m, 3, 1);
+            add(
+                ir,
+                m,
+                OpSpec::Shiftx {
+                    a: x[0],
+                    start: one,
+                    width: 4,
+                },
+            )
+        }),
+        reads: Box::new(|j| {
+            if j + 1 < 3 {
+                vec![(0, j + 1)]
+            } else {
+                Vec::new()
+            }
+        }),
+    });
+    v.push(Case {
+        op: "shiftx.var",
+        ins: vec![3, 2],
+        make: Box::new(|ir, m, x| {
+            add(
+                ir,
+                m,
+                OpSpec::Shiftx {
+                    a: x[0],
+                    start: x[1],
+                    width: 2,
+                },
+            )
+        }),
+        reads: Box::new(|j| {
+            let mut r = bits(1, 2, |_| true);
+            r.extend(bits(0, 3, |b| b >= j));
+            r
+        }),
+    });
+    v.push(Case {
+        op: "shiftx.var.wide",
+        ins: vec![2, 2],
+        make: Box::new(|ir, m, x| {
+            add(
+                ir,
+                m,
+                OpSpec::Shiftx {
+                    a: x[0],
+                    start: x[1],
+                    width: 4,
+                },
+            )
+        }),
+        reads: Box::new(|j| {
+            let mut r = bits(1, 2, |_| true);
+            r.extend(bits(0, 2, |b| b >= j));
+            r
+        }),
+    });
     v
 }
 
@@ -946,6 +1090,108 @@ fn rings() -> Vec<Ring> {
         &[(1, 0, 1), (1, 0, 0)],
         &[(0, 0, 0)],
     ));
+    v.push(ring_case(
+        "array_create",
+        &[2, 2],
+        |ir, m, x| {
+            let arr = add(ir, m, OpSpec::ArrayCreate { args: x });
+            add(
+                ir,
+                m,
+                OpSpec::Bitcast {
+                    a: arr,
+                    to: Ty::Int(4),
+                },
+            )
+        },
+        &[(0, 0, 0), (3, 1, 1)],
+        &[(0, 1, 0), (2, 0, 1)],
+    ));
+    v.push(ring_case(
+        "array_get",
+        &[4, 2],
+        |ir, m, x| {
+            let arr = add(
+                ir,
+                m,
+                OpSpec::Bitcast {
+                    a: x[0],
+                    to: Ty::array(2, 2).unwrap(),
+                },
+            );
+            add(ir, m, OpSpec::ArrayGet { a: arr, i: x[1] })
+        },
+        &[(0, 0, 0), (0, 0, 2), (1, 1, 0)],
+        &[(0, 0, 1), (1, 0, 0)],
+    ));
+    v.push(ring_case(
+        "array_inject",
+        &[4, 1, 2],
+        |ir, m, x| {
+            let arr = add(
+                ir,
+                m,
+                OpSpec::Bitcast {
+                    a: x[0],
+                    to: Ty::array(2, 2).unwrap(),
+                },
+            );
+            let put = add(
+                ir,
+                m,
+                OpSpec::ArrayInject {
+                    a: arr,
+                    i: x[1],
+                    v: x[2],
+                },
+            );
+            add(
+                ir,
+                m,
+                OpSpec::Bitcast {
+                    a: put,
+                    to: Ty::Int(4),
+                },
+            )
+        },
+        &[(0, 0, 0), (2, 2, 0), (3, 0, 3), (0, 1, 0)],
+        &[(0, 0, 1), (0, 0, 2), (2, 0, 0), (1, 2, 0)],
+    ));
+    v.push(ring_case(
+        "shiftx.const",
+        &[4],
+        |ir, m, x| {
+            let one = k(ir, m, 3, 1);
+            add(
+                ir,
+                m,
+                OpSpec::Shiftx {
+                    a: x[0],
+                    start: one,
+                    width: 2,
+                },
+            )
+        },
+        &[(0, 0, 1), (1, 0, 2)],
+        &[(0, 0, 0), (0, 0, 2), (1, 0, 1)],
+    ));
+    v.push(ring_case(
+        "shiftx.var",
+        &[3, 2],
+        |ir, m, x| {
+            add(
+                ir,
+                m,
+                OpSpec::Shiftx {
+                    a: x[0],
+                    start: x[1],
+                    width: 2,
+                },
+            )
+        },
+        &[(0, 0, 2), (1, 1, 0)],
+        &[(1, 0, 0)],
+    ));
     v
 }
 
@@ -1313,7 +1559,19 @@ fn huge_shift(kind: OpKind, out: u32, bit: u32) -> usize {
     );
     let k = Bits::from_u64(40, 1 << 35).unwrap();
     let amount = add(&mut ir, c, OpSpec::Const(&k));
-    let y = nary(&mut ir, c, kind, &[x, amount]);
+    let y = if kind == OpKind::Shiftx {
+        add(
+            &mut ir,
+            c,
+            OpSpec::Shiftx {
+                a: x,
+                start: amount,
+                width: 40,
+            },
+        )
+    } else {
+        nary(&mut ir, c, kind, &[x, amount])
+    };
     add(
         &mut ir,
         c,
@@ -1336,4 +1594,9 @@ fn a_constant_amount_of_2_pow_32_or_more_shifts_every_bit_out() {
     assert_eq!(huge_shift(OpKind::ShrS, 0, 39), 1);
     assert_eq!(huge_shift(OpKind::ShrS, 0, 0), 0);
     assert_eq!(huge_shift(OpKind::ShrS, 39, 38), 0);
+    // A shiftx start past the width selects nothing: a start that is not known would let
+    // bit 0 read every bit.
+    assert_eq!(huge_shift(OpKind::Shiftx, 0, 0), 0);
+    assert_eq!(huge_shift(OpKind::Shiftx, 0, 39), 0);
+    assert_eq!(huge_shift(OpKind::Shiftx, 39, 39), 0);
 }
