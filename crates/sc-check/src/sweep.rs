@@ -818,6 +818,14 @@ fn replay(
 /// splitting; see the design page `equivalence`.
 const ROUNDS: u32 = 8;
 
+/// The solver refutations of a node against the class of the constant after which the sweep
+/// stops asking nodes of that class, for the rest of the check. A proposed bound, not a
+/// measured one. A sparse decoder or a wide AND puts many nodes that are 0 on every pattern
+/// into that class, and they are rarely equal to the constant (the reduction of the first
+/// circuit skips the class for the same reason). Only the probing stops: every output pair is
+/// still decided by [`decide`] and the escalation.
+const CONST0_MISS_LIMIT: u32 = 128;
+
 /// One word of patterns from the first 64 input assignments, assignment `k` in bit `k`. The
 /// bits after the last assignment are 0, which is an input assignment too.
 fn cex_patterns(cex: &[Vec<bool>], inputs: usize) -> Option<Patterns> {
@@ -1625,7 +1633,18 @@ fn check_once(
     // the other gates are inside proved cells and are never encoded. The classes, the
     // reduction of the first circuit and the class search see only the gates left.
     let mut swept = mark_b.clone();
-    if !hint_table.rows.is_empty() {
+    // Every output pair that hashing (and the hints) make one literal is proved; when that is
+    // every output, the classes, the reduction and the sweep have nothing left to do.
+    let all_outputs_hashed = |enc: &Encoder| {
+        pairs.outputs.iter().all(|p| {
+            let kinds_differ = is_control(&p.a.0)
+                && is_control(&p.b.0)
+                && control_kind(ira, &p.a.0) != control_kind(irb, &p.b.0);
+            !kinds_differ && enc.canon_of(Side::A, p.a.1) == enc.canon_of(Side::B, p.b.1)
+        })
+    };
+    let mut done = all_outputs_hashed(&miter.enc);
+    if !done && !hint_table.rows.is_empty() {
         for &n in tb.iter() {
             if !ix_b.get(n).is_some_and(|i| swept[i])
                 || !is_gate(irb, n)
@@ -1658,6 +1677,7 @@ fn check_once(
                 hinted += 1;
             }
         }
+        done = all_outputs_hashed(&miter.enc);
         let enc = &miter.enc;
         let reach = open_cone(irb, &ix_b, &tb, cut_b.outputs.iter().map(|o| o.1), enc);
         for &n in tb.iter() {
@@ -1665,6 +1685,27 @@ fn check_once(
                 swept[i] = swept[i] && reach[i] && !enc.replaced(n);
             }
         }
+    }
+    if done {
+        sweep_span.record("sat_calls", sat_calls);
+        sweep_span.record("hinted", hinted);
+        sweep_span.record("restarts", miter.restarts);
+        record_work(&sweep_span, solver.stats(), base);
+        drop(sweep_span);
+        solver.lift_decisions();
+        return Ok(CheckReport {
+            outputs: pairs
+                .outputs
+                .iter()
+                .map(|p| (p.a.0, OutStatus::Equal))
+                .collect(),
+            exhausted,
+            merged,
+            asked: u32::try_from(pairs.outputs.len()).unwrap_or(u32::MAX),
+            stopped: false,
+            hashed,
+            rounds: 0,
+        });
     }
     let mut classes = Classes::new(
         (&ix_a, &va, &ta, &mark_a),
@@ -1732,6 +1773,7 @@ fn check_once(
     // not leave an equal member unasked.
     let mut ask = vec![true; ix_b.len()];
     let mut rounds = 0u32;
+    let mut const0_misses = 0u32;
     while rounds < ROUNDS {
         rounds += 1;
         let mut again = vec![false; ix_b.len()];
@@ -1757,7 +1799,7 @@ fn check_once(
                 continue;
             }
             let (c, flip) = classes.of_b(n);
-            if c == NONE {
+            if c == NONE || (c == 0 && const0_misses >= CONST0_MISS_LIMIT) {
                 continue;
             }
             if opts.local && merge_local(&mut miter, solver, &fanouts, n) {
@@ -1772,7 +1814,7 @@ fn check_once(
             let mut tried = 0u32;
             let mut refuted = false;
             for t in 0..classes.members[c as usize].len() {
-                if tried >= opts.members {
+                if tried >= opts.members.max(1) {
                     break;
                 }
                 let ra = classes.members[c as usize][t];
@@ -1807,11 +1849,25 @@ fn check_once(
                     }
                     SatResult::Sat(model) => {
                         miter.cone_witness(pairs, &model, &mut pat);
-                        let rest: Vec<NodeId> = pend.iter().chain(&tb[k..]).copied().collect();
-                        let flushed =
-                            rolling.add_or_flush(&pat, &mut classes, &resim, (&ta, &rest))?;
                         refuted = true;
-                        if flushed {
+                        if c == 0 {
+                            const0_misses += 1;
+                            if const0_misses >= CONST0_MISS_LIMIT {
+                                // The class of the constant is no longer probed, so the node
+                                // is not asked again either.
+                                refuted = false;
+                            }
+                        }
+                        if !rolling.try_add(&pat) {
+                            // The buffer is full: its word splits the classes of the nodes
+                            // still to be asked, then this counterexample starts the next one.
+                            // The class of `n` is looked up again in the next round.
+                            let rest: Vec<NodeId> = pend.iter().chain(&tb[k..]).copied().collect();
+                            rolling.flush(&mut classes, &resim, (&ta, &rest))?;
+                            let _ = rolling.try_add(&pat);
+                            break;
+                        }
+                        if c == 0 && const0_misses >= CONST0_MISS_LIMIT {
                             break;
                         }
                     }
@@ -2007,6 +2063,11 @@ fn decide(
         && let Some(bit) = r.first_diff_bit(la, lb)
     {
         return Ok(OutStatus::Differs(r.assignment(pairs, bit)));
+    }
+    // Both sides stand for one literal after the merges: equal without a solver call, and
+    // without encoding the cones.
+    if miter.enc.canon_of(Side::A, la) == miter.enc.canon_of(Side::B, lb) {
+        return Ok(OutStatus::Equal);
     }
     let x = miter.lit(solver, Side::A, la);
     let y = miter.lit(solver, Side::B, lb);
@@ -2225,7 +2286,7 @@ fn reduce_first(
         let mut tries = 0u32;
         for t in 0..classes.members[c as usize].len() {
             let m = classes.members[c as usize][t];
-            if m.node() == x || tries >= opts.members {
+            if m.node() == x || tries >= opts.members.max(1) {
                 break;
             }
             if miter.enc.canon(m.node()).node() != m.node() {
