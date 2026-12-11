@@ -5652,6 +5652,7 @@ dependencies = [
  "sc-logic",
  "sc-sat",
  "sc-sim",
+ "tracing",
 ]
 
 [[package]]
@@ -5706,6 +5707,7 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+ "tracing",
 ]
 
 [[package]]
@@ -5715,6 +5717,7 @@ dependencies = [
  "sc-api",
  "sc-kernel",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]

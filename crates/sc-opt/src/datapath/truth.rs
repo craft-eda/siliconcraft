@@ -161,6 +161,7 @@ impl<'a> Truth<'a> {
         let cin = mine(spec.cin, &mut ir).map_err(|d| fail("inputs", &d))?;
         let need_cout = spec.want.iter().any(Option::is_none);
         let (sums, cout) = {
+            let _s = tracing::info_span!("rank_build_adder").entered();
             let mut s = BitSink::new(&mut ir, m, None);
             build_adder(&mut s, arch, &a, &b, cin, need_cout).map_err(|d| fail("build", &d))?
         };
@@ -284,28 +285,43 @@ impl<'a> Truth<'a> {
         let ir = Arc::new(ir);
         let mut db = Db::new();
         let mut t = db.begin();
-        t.set_libs(self.libs.clone())
-            .map_err(|e| fail("library", &Diagnostic::new(TRUTH_FAILED, format!("{e:?}"))))?;
-        let mapped = map_design(&ir, self.lib, self.libs, self.opts, &mut t).map_err(|d| {
-            fail(
-                "map",
-                d.first()
-                    .unwrap_or(&Diagnostic::new(TRUTH_FAILED, "no diagnostic")),
-            )
-        })?;
-        t.add_constraints("adder.sdc", "default", cmds)
-            .map_err(|e| {
+        {
+            let _s = tracing::info_span!("rank_set_libs").entered();
+            t.set_libs(self.libs.clone())
+                .map_err(|e| fail("library", &Diagnostic::new(TRUTH_FAILED, format!("{e:?}"))))?;
+        }
+        let mapped = {
+            let _s = tracing::info_span!("rank_map_design").entered();
+            map_design(&ir, self.lib, self.libs, self.opts, &mut t).map_err(|d| {
                 fail(
-                    "constraints",
-                    &Diagnostic::new(TRUTH_FAILED, format!("{e:?}")),
+                    "map",
+                    d.first()
+                        .unwrap_or(&Diagnostic::new(TRUTH_FAILED, "no diagnostic")),
                 )
-            })?;
+            })?
+        };
+        {
+            let _s = tracing::info_span!("rank_constraints").entered();
+            t.add_constraints("adder.sdc", "default", cmds)
+                .map_err(|e| {
+                    fail(
+                        "constraints",
+                        &Diagnostic::new(TRUTH_FAILED, format!("{e:?}")),
+                    )
+                })?;
+        }
         let _ = t.commit("truth");
         let snap = db.snapshot();
         let job = Job::new(None);
-        let (mut timer, _) = Timer::new_buffered(&snap, &self.tk, &self.wk, None, &job)
-            .map_err(|e| fail("timer", &e))?;
-        timer.update_full(&job).map_err(|e| fail("timer", &e))?;
+        let (mut timer, _) = {
+            let _s = tracing::info_span!("rank_timer_new").entered();
+            Timer::new_buffered(&snap, &self.tk, &self.wk, None, &job)
+                .map_err(|e| fail("timer", &e))?
+        };
+        {
+            let _s = tracing::info_span!("rank_timer_update").entered();
+            timer.update_full(&job).map_err(|e| fail("timer", &e))?;
+        }
 
         let (wns, _) = timer
             .wns_tns(Scenario(0), El::Late)

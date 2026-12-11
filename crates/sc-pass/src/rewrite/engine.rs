@@ -66,13 +66,17 @@ pub fn run_round<T: Target + Sync, G: Generator<T>>(
     dirty: Option<&[T::Site]>,
     cfg: &RoundCfg,
 ) -> Result<RoundOut<T::Site>, Fail> {
-    let mut seeds = g.seeds(target, dirty)?;
+    let mut seeds = {
+        let _s = tracing::info_span!("rw_seeds").entered();
+        g.seeds(target, dirty)?
+    };
     let layout = g.layout();
     if layout == Layout::Claims {
         // Priority first, then the site: the order of the claims. A stable parallel sort of the
         // kernel: the order does not depend on the thread count, and sites with the same priority
         // and key keep the order the generator gave them. Memory: the merge buffer of the sort,
         // one entry for each seed.
+        let _s = tracing::info_span!("rw_sort_seeds").entered();
         sc_kernel::sort_by(&mut seeds, |a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     }
     let per_wave = match layout {
@@ -99,7 +103,10 @@ pub fn run_round<T: Target + Sync, G: Generator<T>>(
     while done < sites.len() {
         let end = (done + per_wave).min(sites.len());
         let chunk = &sites[done..end];
-        let made = target.prepare(done, chunk)?;
+        let made = {
+            let _s = tracing::info_span!("rw_prepare").entered();
+            target.prepare(done, chunk)?
+        };
         let wave: Vec<(T::Site, T::Window)> = chunk
             .iter()
             .copied()
@@ -121,44 +128,50 @@ pub fn run_round<T: Target + Sync, G: Generator<T>>(
         out.windows += wave.len();
         let proposals = propose(g, &*target, live, &wave)?;
         out.proposed += proposals.iter().flatten().count();
-        let order = resolution_order(layout, &wave, &proposals);
+        let order = {
+            let _s = tracing::info_span!("rw_res_order").entered();
+            resolution_order(layout, &wave, &proposals)
+        };
         let mut proposals = proposals;
         let mut spliced: Vec<(usize, T::Spliced)> = Vec::new();
-        for k in order {
-            let Some(prop) = proposals[k].take() else {
-                continue;
-            };
-            let (site, win) = &wave[prop.at];
-            if layout == Layout::Claims {
-                let mut fp = Footprint::default();
-                g.footprint(win, &prop.replacement, &mut fp);
-                fp.normalise();
-                if index.conflicts(&fp) {
-                    out.conflicts += 1;
-                    if in_place {
-                        retry.push(*site);
-                    } else {
-                        lost.push(*site);
+        {
+            let _s = tracing::info_span!("rw_apply_wave").entered();
+            for k in order {
+                let Some(prop) = proposals[k].take() else {
+                    continue;
+                };
+                let (site, win) = &wave[prop.at];
+                if layout == Layout::Claims {
+                    let mut fp = Footprint::default();
+                    g.footprint(win, &prop.replacement, &mut fp);
+                    fp.normalise();
+                    if index.conflicts(&fp) {
+                        out.conflicts += 1;
+                        if in_place {
+                            retry.push(*site);
+                        } else {
+                            lost.push(*site);
+                        }
+                        continue;
                     }
-                    continue;
+                    if target.closes_cycle(win, &prop.replacement) {
+                        out.cycles += 1;
+                        lost.push(*site);
+                        continue;
+                    }
+                    index.accept(&fp);
                 }
-                if target.closes_cycle(win, &prop.replacement) {
-                    out.cycles += 1;
+                if let Some(done_splice) = target.splice(win, prop.replacement)? {
+                    if track {
+                        target.edits(&done_splice, &mut edits);
+                    }
+                    spliced.push((prop.at, done_splice));
+                } else {
+                    // Refused at the splice (what it read has changed): the site is seen again in
+                    // the next round, from the state the splices left.
+                    out.refused_at_splice += 1;
                     lost.push(*site);
-                    continue;
                 }
-                index.accept(&fp);
-            }
-            if let Some(done_splice) = target.splice(win, prop.replacement)? {
-                if track {
-                    target.edits(&done_splice, &mut edits);
-                }
-                spliced.push((prop.at, done_splice));
-            } else {
-                // Refused at the splice (what it read has changed): the site is seen again in
-                // the next round, from the state the splices left.
-                out.refused_at_splice += 1;
-                lost.push(*site);
             }
         }
         out.spliced += spliced.len();

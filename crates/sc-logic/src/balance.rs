@@ -256,16 +256,23 @@ pub fn balance_net(src: &crate::inc::IncAig, params: BalanceParams) -> crate::in
 /// of the size of the network that is read.
 pub fn balance_in<S: Storage>(s: &mut S, params: BalanceParams) {
     // `Abc_AigCleanup`, the first step of the command
-    s.cleanup();
+    {
+        let _s = tracing::info_span!("bal_cleanup").entered();
+        s.cleanup();
+    }
     let pins: Vec<u32> = s
         .pinned_nodes()
         .into_iter()
         .filter(|&p| s.is_live(p))
         .collect();
     let pin_roots = !s.aux().faults.rebuild_pins_not_roots;
-    let mut net = InPlace::start(s);
+    let mut net = {
+        let _s = tracing::info_span!("bal_start").entered();
+        InPlace::start(s)
+    };
     let (first, outs) = (net.first, net.outputs());
     let image = {
+        let _s = tracing::info_span!("bal_walk").entered();
         let mut run = Run::new(&mut net, params);
         for &o in &outs {
             run.balance_from(o.node());
@@ -277,6 +284,7 @@ pub fn balance_in<S: Storage>(s: &mut S, params: BalanceParams) {
         }
         run.copy
     };
+    let _s = tracing::info_span!("bal_finish_rebuild").entered();
     s.finish_rebuild(first, &image, &pins);
 }
 

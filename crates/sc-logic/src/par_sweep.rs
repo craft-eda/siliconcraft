@@ -320,6 +320,7 @@ fn run_shard(c: &ShardCtx<'_>, pairs: &[Pair], unbudgeted: bool) -> ShardOut {
         failed,
     } = *c;
     let mut out = ShardOut::default();
+    let _shard_span = tracing::info_span!("fraig_shard").entered();
     let mut opened: BTreeSet<u32> = BTreeSet::new();
     let mut memo: BTreeMap<u32, bool> = BTreeMap::new();
     let mut cnf = Cnf::with_fault(faults.sweep_encoder_shortens_clause);
@@ -372,7 +373,10 @@ fn run_shard(c: &ShardCtx<'_>, pairs: &[Pair], unbudgeted: bool) -> ShardOut {
         } else {
             p.fraig.conflicts
         };
-        match cnf.pair(&gate, pr.repr, pr.node, fcompl, conflicts, job) {
+        match {
+            let _s = tracing::info_span!("fraig_cnf_pair").entered();
+            cnf.pair(&gate, pr.repr, pr.node, fcompl, conflicts, job)
+        } {
             Err(e) => {
                 out.error = Some(e);
                 break;
@@ -776,6 +780,7 @@ impl Round<'_> {
         self.stats.rounds += 1;
         self.stats.shards += u32::try_from(shards.len()).unwrap_or(u32::MAX);
         let outs: Vec<ShardOut> = {
+            let _s = tracing::info_span!("fraig_shards_map").entered();
             let ctx = ShardCtx {
                 x: self.x,
                 to: &self.to,
@@ -800,6 +805,7 @@ impl Round<'_> {
             )
             .map_err(SweepError::Job)?
         };
+        let _sa = tracing::info_span!("fraig_apply").entered();
         self.apply(outs)
     }
 
@@ -937,6 +943,7 @@ pub fn par_fraig_in<S: Storage>(
 ) -> Result<ParStats, SweepError> {
     rebuild_sweep(s, |snap, tgt, faults| {
         let (to, phase, stats) = par_classes(snap, p, job, faults)?;
+        let _sr = tracing::info_span!("fraig_reduced_into").entered();
         Ok((reduced_into(snap, &to, &phase, tgt), stats))
     })
 }
@@ -1010,7 +1017,10 @@ fn par_classes(
     let (n, n_in) = (x.num_nodes(), x.num_inputs());
     let mut m = Man::new(x, fp)?;
     m.frozen_in_classes = faults.frozen_in_classes;
-    m.simulation_stage();
+    {
+        let _s = tracing::info_span!("fraig_sim_stage").entered();
+        m.simulation_stage();
+    }
     let phase: Vec<bool> = (0..n).map(|i| m.phase(i)).collect();
     let count = |f: &dyn Fn(u32) -> bool| {
         u32::try_from((0..n).filter(|&i| f(i)).count()).unwrap_or(u32::MAX)
@@ -1044,15 +1054,19 @@ fn par_classes(
         faults,
         stats: ParStats::default(),
     };
-    for i in 0..n_in {
-        r.val[i as usize + 1] = LocalLit::new(i + 1, false);
-    }
-    for i in n_in + 1..n {
-        if x.gate(i).is_some() {
-            r.settle(i);
+    {
+        let _s = tracing::info_span!("fraig_init_settle").entered();
+        for i in 0..n_in {
+            r.val[i as usize + 1] = LocalLit::new(i + 1, false);
+        }
+        for i in n_in + 1..n {
+            if x.gate(i).is_some() {
+                r.settle(i);
+            }
         }
     }
     let mut pending: Vec<u32> = {
+        let _s = tracing::info_span!("fraig_init_pending").entered();
         let (st, rep) = (&r.state, &r.m.repr);
         compact(n as usize, |i| {
             i > n_in as usize && st[i] == PENDING && rep[i] != NONE
@@ -1061,6 +1075,7 @@ fn par_classes(
     loop {
         // the nodes that still have a pair, and of them the pairs that are ready
         pending = {
+            let _s = tracing::info_span!("fraig_filter_pending").entered();
             let (st, rep, ids) = (&r.state, &r.m.repr, &pending);
             compact(ids.len(), |k| {
                 let i = ids[k] as usize;
@@ -1073,8 +1088,14 @@ fn par_classes(
         if pending.is_empty() {
             break;
         }
-        let ready = r.ready(&pending);
-        let (mut pairs, changed) = r.pairs_of(&ready, &cone_cost);
+        let ready = {
+            let _s = tracing::info_span!("fraig_ready").entered();
+            r.ready(&pending)
+        };
+        let (mut pairs, changed) = {
+            let _s = tracing::info_span!("fraig_pairs_of").entered();
+            r.pairs_of(&ready, &cone_cost)
+        };
         if pairs.is_empty() {
             // the lowest pending node has nothing pending below it, so a round with no ready
             // pair has changed a representative; none is a fault of the sweep
@@ -1084,13 +1105,16 @@ fn par_classes(
                     pending.len()
                 )));
             }
+            let _s = tracing::info_span!("fraig_drain").entered();
             r.drain();
             continue;
         }
         r.run_round(&mut pairs, &p, job)?;
         if r.reclassed {
+            let _s = tracing::info_span!("fraig_settle_moved").entered();
             r.settle_moved(&pending);
         }
+        let _s = tracing::info_span!("fraig_drain").entered();
         r.drain();
     }
     r.stats.sweep = r.m.stats;

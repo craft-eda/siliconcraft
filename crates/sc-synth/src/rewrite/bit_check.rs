@@ -69,9 +69,18 @@ pub(crate) fn simulate(
     let (b, a) = (&before.ir, &after.ir);
     let mut out = Vec::new();
     for (i, m) in b.modules().into_iter().enumerate() {
-        let pairs = pair(&comb_cut(b, m), &comb_cut(a, m), &id_key(b), &id_key(a))?;
-        extra(i, m, &pairs, &mut out);
-        let rep = check_simulated((b, m), (a, m), &pairs, &opts)?;
+        let pairs = {
+            let _s = tracing::info_span!("chk_comb_pair").entered();
+            pair(&comb_cut(b, m), &comb_cut(a, m), &id_key(b), &id_key(a))?
+        };
+        {
+            let _s = tracing::info_span!("chk_extra").entered();
+            extra(i, m, &pairs, &mut out);
+        }
+        let rep = {
+            let _s = tracing::info_span!("chk_sim").entered();
+            check_simulated((b, m), (a, m), &pairs, &opts)?
+        };
         for (point, status) in rep.outputs {
             if let OutStatus::Differs(_) = status {
                 let key = (id_key(b))(&point).unwrap_or_default();

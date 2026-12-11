@@ -214,6 +214,7 @@ pub fn map_design_live(
         early,
     } = {
         let _p = live.phase("flops");
+        let _s = tracing::info_span!("map_seq_stage").entered();
         seq_stage(ir, &modules, lib, opts, progress, steps, live)?
     };
     let mut merged = SeqMap {
@@ -260,11 +261,14 @@ pub fn map_design_live(
     } else {
         map_range(items.len(), |k| work_ref.nodes_of(items[k].0).len() as u64)
     };
-    let found: Vec<Found> = by_share(&costs, Some(live), task)
-        .map_err(|d| vec![d])?
-        .into_iter()
-        .collect::<Result<_, _>>()
-        .map_err(|d| vec![d])?;
+    let found: Vec<Found> = {
+        let _s = tracing::info_span!("map_by_share").entered();
+        by_share(&costs, Some(live), task)
+            .map_err(|d| vec![d])?
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .map_err(|d| vec![d])?
+    };
     if let Some(e) = early {
         return Err(e);
     }
@@ -303,6 +307,7 @@ pub fn map_design_live(
     ));
     let mut stats = {
         let _p = live.phase("write");
+        let _s = tracing::info_span!("map_write").entered();
         write(&work, &covers, &merged, libs, txn).map_err(|d| vec![d])?
     };
     let mut notes = merged.notes;
@@ -337,7 +342,10 @@ fn area_cover(
 ) -> Result<(Cover, multi::PairStats, [RoundStats; 2]), Diagnostic> {
     // The model is built once and ranks the cuts and prices the cover.
     let cost = MinArea::new(lib);
-    let (cuts, mut stats, groups) = area_cuts(ir, m, opts, lib, &cost, chunk_cost, live);
+    let (cuts, mut stats, groups) = {
+        let _s = tracing::info_span!("map_area_cuts").entered();
+        area_cuts(ir, m, opts, lib, &cost, chunk_cost, live)
+    };
     let mapper = engine::area_mapper_with(cost);
     let input = CoverInput {
         ir,
@@ -353,7 +361,10 @@ fn area_cover(
         live,
         chunk_cost,
     };
-    let result = mapper.cover(&input)?;
+    let result = {
+        let _s = tracing::info_span!("map_cover").entered();
+        mapper.cover(&input)?
+    };
     let cover = result.cover;
     stats.ties = result.stats.ties;
     let exact = result.stats.exact;
@@ -387,10 +398,14 @@ fn area_cuts<C: CostModel>(
 ) -> (Cuts, multi::PairStats, Vec<multi::Group>) {
     let cuts_phase = engine::state::phase(live, "cuts");
     let lim = (opts.cut_size, opts.priority_cuts, opts.multi_output);
-    let (cuts, _) = engine::cuts::priced(ir, m, &ir.nodes_of(m), lim, cost, chunk_cost);
+    let (cuts, _) = {
+        let _s = tracing::info_span!("map_cuts_priced").entered();
+        engine::cuts::priced(ir, m, &ir.nodes_of(m), lim, cost, chunk_cost)
+    };
     drop(cuts_phase);
     if opts.multi_output {
         let _pairs_phase = engine::state::phase(live, "pairs");
+        let _s = tracing::info_span!("map_multi_find").entered();
         let (groups, stats) = multi::find_in(ir, &cuts, lib, chunk_cost);
         (cuts, stats, groups)
     } else {
@@ -420,10 +435,16 @@ pub(crate) fn seq_stage(
     steps: u64,
     live: &Live,
 ) -> Result<SeqStage, Vec<Diagnostic>> {
-    let mut work = ir.clone();
+    let mut work = {
+        let _s = tracing::info_span!("map_seq_clone").entered();
+        ir.clone()
+    };
     let notes = take_clock_gates(&mut work, lib).map_err(|d| vec![d])?;
     progress(0, steps);
-    let (maps, early) = map_seq_windows(&mut work, modules, lib, opts, progress, steps, live)?;
+    let (maps, early) = {
+        let _s = tracing::info_span!("map_seq_windows").entered();
+        map_seq_windows(&mut work, modules, lib, opts, progress, steps, live)?
+    };
     Ok(SeqStage {
         work,
         notes,

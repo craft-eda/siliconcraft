@@ -31,6 +31,7 @@ sc-timing = { path = "../sc-timing" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
 schemars = "1.2.3"
+tracing = "0.1.44"
 
 # The fixtures of `rewrite::tests` for the tests of `sc-app`.
 [features]

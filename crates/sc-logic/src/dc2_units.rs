@@ -359,9 +359,17 @@ fn run_unit(cut: &Cut, params: Dc2Params, k: u32, faults: crate::Faults) -> Resu
         unit: k,
         message: format!("{step}: {m}"),
     };
-    let mut net = open_job(&cut.aig, job_faults(faults), ReadFaults::default())
-        .map_err(|e| fail(e.step, e.message))?;
-    dc2_in(&mut net, params);
+    let big = cut.aig.ands.len() >= 10_000;
+    let mut net = {
+        let _s = big.then(|| tracing::info_span!("dc2_big_open_job").entered());
+        open_job(&cut.aig, job_faults(faults), ReadFaults::default())
+            .map_err(|e| fail(e.step, e.message))?
+    };
+    {
+        let _s = big.then(|| tracing::info_span!("dc2_big_dc2_in").entered());
+        dc2_in(&mut net, params);
+    }
+    let _s = big.then(|| tracing::info_span!("dc2_big_aig_of").entered());
     aig_of(&net).map_err(|e| fail("answer", e.0))
 }
 
@@ -644,8 +652,14 @@ pub fn par_dc2_with<S: Storage + Sync>(
 ) -> Result<Dc2Stats, Dc2Error> {
     let faults = s.aux().faults;
     // `Abc_AigCleanup`: what nothing reads goes, so every gate of a unit leads to an output.
-    s.cleanup();
-    let units = find_units(&*s, faults.dc2_unit_crosses_tag);
+    {
+        let _s = tracing::info_span!("dc2_cleanup_in").entered();
+        s.cleanup();
+    }
+    let units = {
+        let _s = tracing::info_span!("dc2_find_units").entered();
+        find_units(&*s, faults.dc2_unit_crosses_tag)
+    };
     let mut stats = Dc2Stats {
         units: units.len() as u32,
         gates: units.gates.len() as u64,
@@ -672,7 +686,10 @@ pub fn par_dc2_with<S: Storage + Sync>(
         stats.retried += stale.len() as u32;
         todo = stale;
     }
-    s.cleanup();
+    {
+        let _s = tracing::info_span!("dc2_cleanup_out").entered();
+        s.cleanup();
+    }
     Ok(stats)
 }
 
@@ -702,6 +719,7 @@ fn run_round<S: Storage + Sync>(
         let chunk = &ids[range];
         // extract and run, in parallel, costliest unit first
         let cuts: Vec<Option<Cut>> = {
+            let _s = tracing::info_span!("dc2_extract").entered();
             let view = &*s;
             map_range(chunk.len(), |i| extract(view, units.of(chunk[i])))
         };
@@ -710,17 +728,21 @@ fn run_round<S: Storage + Sync>(
             .enumerate()
             .filter_map(|(i, c)| c.as_ref().map(|c| (chunk[i], c)))
             .collect();
-        let answers = try_map_costed(
-            &work,
-            |&(_, c)| c.aig.ands.len() as u64,
-            |_, &(k, c)| {
-                job.check()?;
-                let a = run_unit(c, params, k as u32, faults);
-                Ok(a)
-            },
-        )?;
+        let answers = {
+            let _s = tracing::info_span!("dc2_par_run").entered();
+            try_map_costed(
+                &work,
+                |&(_, c)| c.aig.ands.len() as u64,
+                |_, &(k, c)| {
+                    job.check()?;
+                    let a = run_unit(c, params, k as u32, faults);
+                    Ok(a)
+                },
+            )?
+        };
         // write back in unit order (the fault: in the order of their size, as small ones finish
         // first)
+        let _sw = tracing::info_span!("dc2_write_back").entered();
         let mut order: Vec<usize> = (0..work.len()).collect();
         if faults.dc2_units_completion_order {
             order.sort_by_key(|&i| (work[i].1.aig.ands.len(), i));

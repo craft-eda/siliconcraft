@@ -867,13 +867,22 @@ impl LogicCommand {
         // cones (what a role holds stays). The scan of the ids is parallel; the deletions are serial
         // and the size of the dead cones.
         let mut net = net;
-        Edit::cleanup(&mut net);
+        {
+            let _s = tracing::info_span!("lcmd_cleanup").entered();
+            Edit::cleanup(&mut net);
+        }
         // ABC's level rule: the reverse levels, kept current by every `replace` of the splice
-        net.start_reverse_levels();
+        {
+            let _s = tracing::info_span!("lcmd_rev_levels").entered();
+            net.start_reverse_levels();
+        }
         let target = BitTarget::from_net(net, module, BitCfg::default(), opened).without_cuts();
         // `refactor` makes the cut of each root in its decision and keeps no store of cuts
         let mut target = match hosted {
-            Hosted::Rewrite(_) => target.with_cut_bank().map_err(first)?,
+            Hosted::Rewrite(_) => {
+                let _s = tracing::info_span!("lcmd_cut_bank_fill").entered();
+                target.with_cut_bank().map_err(first)?
+            }
             Hosted::Refactor(_) | Hosted::Resub(_) => target,
         }
         .with_faults(self.faults.host);
@@ -882,7 +891,10 @@ impl LogicCommand {
             Hosted::Rewrite(params) => {
                 let mut generator = RewriteGen::new(params);
                 generator.completion_order = completion_order;
-                let out = Self::round(&mut target, &generator, completion_order, env)?;
+                let out = {
+                    let _s = tracing::info_span!("lcmd_round_rewrite").entered();
+                    Self::round(&mut target, &generator, completion_order, env)?
+                };
                 self.report.cuts_bad += generator.cuts_bad();
                 out
             }
@@ -897,6 +909,7 @@ impl LogicCommand {
                     )
                 })?;
                 generator.completion_order = completion_order;
+                let _s = tracing::info_span!("lcmd_round_refactor").entered();
                 Self::round(&mut target, &generator, completion_order, env)?
             }
             Hosted::Resub(params) => {
@@ -910,6 +923,7 @@ impl LogicCommand {
                     )
                 })?;
                 generator.completion_order = completion_order;
+                let _s = tracing::info_span!("lcmd_round_resub").entered();
                 Self::round(&mut target, &generator, completion_order, env)?
             }
         };
@@ -920,6 +934,7 @@ impl LogicCommand {
         rep.conflicts += out.conflicts as u64;
         rep.cycles += out.cycles as u64;
         rep.refused_at_splice += out.refused_at_splice as u64;
+        let _s = tracing::info_span!("lcmd_into_checked").entered();
         target.into_checked_net().map_err(first)
     }
 
@@ -1164,9 +1179,14 @@ impl Pass<BitSubject> for LogicCommand {
         for m in subject.ir.modules() {
             env.job.check()?;
             let name = subject.ir.module_name(m).to_owned();
-            let (mut net, open) =
-                BitNet::open_with(&mut subject.ir, m, &KernelPar, self.faults.session)?;
-            self.freeze(&mut net)?;
+            let (mut net, open) = {
+                let _s = tracing::info_span!("lcmd_open").entered();
+                BitNet::open_with(&mut subject.ir, m, &KernelPar, self.faults.session)?
+            };
+            {
+                let _s = tracing::info_span!("lcmd_freeze").entered();
+                self.freeze(&mut net)?;
+            }
             let net = if let Some(hosted) = self.hosted() {
                 self.run_host(net, m, open, hosted, &name, env)?
             } else {
@@ -1180,13 +1200,16 @@ impl Pass<BitSubject> for LogicCommand {
                 net
             };
             let no_hook = self.faults.no_hook;
-            let (_, done, (map, prune)) = net.commit_compact_hooked(&KernelPar, |ir, m| {
-                Ok(if no_hook {
-                    ModulePrune::default()
-                } else {
-                    prune_module(ir, m)
-                })
-            })?;
+            let (_, done, (map, prune)) = {
+                let _s = tracing::info_span!("lcmd_commit_compact").entered();
+                net.commit_compact_hooked(&KernelPar, |ir, m| {
+                    Ok(if no_hook {
+                        ModulePrune::default()
+                    } else {
+                        prune_module(ir, m)
+                    })
+                })?
+            };
             let dropped = self.dropped_note(&name, done.roles_dropped);
             let r = &mut self.report;
             r.modules += 1;

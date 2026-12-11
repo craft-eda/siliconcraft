@@ -38,26 +38,44 @@ pub(super) fn trial(
     libs: &LibSet,
     opts: &MapOpts,
 ) -> Result<Trial, Diagnostic> {
-    let mut fork = db.fork();
+    let mut fork = {
+        let _s = tracing::info_span!("dp_trial_fork").entered();
+        db.fork()
+    };
     let mut t = fork.begin();
-    let mapped = match map_design(bit, lib, libs, opts, &mut t) {
-        Ok(m) => m,
-        Err(diags) => {
-            drop(t);
-            return Err(fail_in(env, diags, "the trial map"));
+    let mapped = {
+        let _s = tracing::info_span!("dp_trial_map").entered();
+        match map_design(bit, lib, libs, opts, &mut t) {
+            Ok(m) => m,
+            Err(diags) => {
+                drop(t);
+                return Err(fail_in(env, diags, "the trial map"));
+            }
         }
     };
-    let _ = t.commit("synth.datapath trial");
+    {
+        let _s = tracing::info_span!("dp_trial_commit").entered();
+        let _ = t.commit("synth.datapath trial");
+    }
     // The timing remap of the flow runs on the trial, so the times are those of the netlist that
     // the flow reaches and not of the first cover (which is slower by the rounds of the remap).
-    crate::remap::run_rounds(&mut sc_kernel::Cx { db: &mut fork, env })?;
+    {
+        let _s = tracing::info_span!("dp_trial_remap").entered();
+        crate::remap::run_rounds(&mut sc_kernel::Cx { db: &mut fork, env })?;
+    }
     let nets = mapped.stats.lit_nets.clone();
     // The times are those of the step model of the flow (`step_model`: the delay of each arc
     // at its gain, a net above the gain target priced as an ideal buffer tree), not the tables
     // at the loads of a netlist that has no buffer trees and no sizing yet.
     let key = sc_timing::TimingKey::of(env)?;
-    let mut prov = an.lease::<Timing>(&fork, env, (), key)?;
-    prov.gain(&fork, env)?;
+    let mut prov = {
+        let _s = tracing::info_span!("dp_trial_lease").entered();
+        an.lease::<Timing>(&fork, env, (), key)?
+    };
+    {
+        let _s = tracing::info_span!("dp_trial_gain").entered();
+        prov.gain(&fork, env)?;
+    }
     Ok(Trial { prov, fork, nets })
 }
 
@@ -147,13 +165,16 @@ pub(super) fn site_times(
         // times are those of the nets (the required time is the least of all the readers).
         let leaf_nets: Vec<Option<NetId>> = inputs.iter().map(|&l| e.net(l)).collect();
         let root_nets: Vec<Option<NetId>> = outputs.iter().map(|&l| e.net(l)).collect();
-        let b = trial.prov.gain(&trial.fork, env)?.boundary(
-            e.module,
-            &[],
-            &leaf_nets,
-            &root_nets,
-            &env.job,
-        )?;
+        let b = {
+            let _s = tracing::info_span!("dp_site_boundary").entered();
+            trial.prov.gain(&trial.fork, env)?.boundary(
+                e.module,
+                &[],
+                &leaf_nets,
+                &root_nets,
+                &env.job,
+            )?
+        };
         let arrive = leaf_nodes
             .iter()
             .zip(&b.arrival)

@@ -899,7 +899,10 @@ pub fn check_simulated(
         ix_a,
         ix_b,
         ..
-    } = restrict(a, b, (pairs, None), &[])?;
+    } = {
+        let _s = tracing::info_span!("sim_restrict").entered();
+        restrict(a, b, (pairs, None), &[])?
+    };
     let pairs = &restricted;
     let cut_a = Cut {
         inputs: pairs.inputs.iter().map(|p| p.a).collect(),
@@ -910,39 +913,63 @@ pub fn check_simulated(
         outputs: pairs.outputs.iter().map(|p| p.b).collect(),
     };
     let n_in = u32::try_from(pairs.inputs.len()).unwrap_or(u32::MAX);
-    let pats: Patterns = patterns(opts.seed, n_in, opts.sim_words.max(1));
+    let pats: Patterns = {
+        let _s = tracing::info_span!("sim_patterns").entered();
+        patterns(opts.seed, n_in, opts.sim_words.max(1))
+    };
     let _span = tracing::info_span!("check_simulate", words = pats.words()).entered();
-    let ta = check_cut(ira, &ix_a, &cut_a, &pats)?;
-    let sim_a = SimGraph::new(&ix_a, ira, &ta, &cut_a)?;
-    let va = sim_a.run(&pats)?;
-    let tb = check_cut(irb, &ix_b, &cut_b, &pats)?;
-    let sim_b = SimGraph::new(&ix_b, irb, &tb, &cut_b)?;
-    let vb = sim_b.run(&pats)?;
+    let ta = {
+        let _s = tracing::info_span!("sim_check_cut_a").entered();
+        check_cut(ira, &ix_a, &cut_a, &pats)?
+    };
+    let sim_a = {
+        let _s = tracing::info_span!("sim_graph_a").entered();
+        SimGraph::new(&ix_a, ira, &ta, &cut_a)?
+    };
+    let va = {
+        let _s = tracing::info_span!("sim_run_a").entered();
+        sim_a.run(&pats)?
+    };
+    let tb = {
+        let _s = tracing::info_span!("sim_check_cut_b").entered();
+        check_cut(irb, &ix_b, &cut_b, &pats)?
+    };
+    let sim_b = {
+        let _s = tracing::info_span!("sim_graph_b").entered();
+        SimGraph::new(&ix_b, irb, &tb, &cut_b)?
+    };
+    let vb = {
+        let _s = tracing::info_span!("sim_run_b").entered();
+        sim_b.run(&pats)?
+    };
     let mut outputs = Vec::with_capacity(pairs.outputs.len());
     let mut fire = Vec::with_capacity(pairs.outputs.len());
-    for p in &pairs.outputs {
-        let kinds_differ = is_control(&p.a.0)
-            && is_control(&p.b.0)
-            && control_kind(ira, &p.a.0) != control_kind(irb, &p.b.0);
-        // A set control against a reset control needs a solver to ask whether one can be
-        // active; simulation leaves it open.
-        let shown = if kinds_differ {
-            None
-        } else {
-            first_difference(&va, &vb, p.a.1, p.b.1, pats.words())
-        };
-        let status = shown.map_or(OutStatus::Undecided, |pattern| {
-            OutStatus::Differs(
-                pairs
-                    .inputs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, q)| (q.a.0, pats.bit(u32::try_from(i).unwrap_or(0), pattern)))
-                    .collect(),
-            )
-        });
-        outputs.push((p.a.0, status));
-        fire.push(false);
+    {
+        let _s = tracing::info_span!("sim_compare_outputs").entered();
+        for p in &pairs.outputs {
+            let kinds_differ = is_control(&p.a.0)
+                && is_control(&p.b.0)
+                && control_kind(ira, &p.a.0) != control_kind(irb, &p.b.0);
+            // A set control against a reset control needs a solver to ask whether one can be
+            // active; simulation leaves it open.
+            let shown = if kinds_differ {
+                None
+            } else {
+                first_difference(&va, &vb, p.a.1, p.b.1, pats.words())
+            };
+            let status = shown.map_or(OutStatus::Undecided, |pattern| {
+                OutStatus::Differs(
+                    pairs
+                        .inputs
+                        .iter()
+                        .enumerate()
+                        .map(|(i, q)| (q.a.0, pats.bit(u32::try_from(i).unwrap_or(0), pattern)))
+                        .collect(),
+                )
+            });
+            outputs.push((p.a.0, status));
+            fire.push(false);
+        }
     }
     replay((&sim_a, &cut_a), (&sim_b, &cut_b), &outputs, &fire)?;
     Ok(CheckReport {

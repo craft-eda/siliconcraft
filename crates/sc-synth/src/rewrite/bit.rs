@@ -884,6 +884,7 @@ impl Target for BitTarget<'_> {
         if let Some(bank) = &mut self.bank
             && !(self.pending_gone.is_empty() && self.pending_new.is_empty())
         {
+            let _s = tracing::info_span!("bit_bank_refresh").entered();
             bank.refresh(&self.net, &self.pending_gone, &self.pending_new);
             self.pending_gone.clear();
             self.pending_new.clear();

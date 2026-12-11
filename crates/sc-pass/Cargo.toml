@@ -12,3 +12,4 @@ workspace = true
 sc-api = { path = "../sc-api" }
 sc-kernel = { path = "../sc-kernel" }
 serde_json = { workspace = true }
+tracing = "0.1.44"

@@ -395,7 +395,10 @@ impl Datapath<'_> {
             Err(diags) => return Err(fail_in(env, diags, "reading the usable library")),
         };
         let is_add = |r: DpRegionId| is_adder(&design.dp_regions, r);
-        let (sites, skipped) = adder_sites(bit, &is_add);
+        let (sites, skipped) = {
+            let _s = tracing::info_span!("dp_adder_sites").entered();
+            adder_sites(bit, &is_add)
+        };
         out.regions = (sites.len() + skipped.len()) as u64;
         out.sites = sites.len() as u64;
         for why in Skip::ALL {
@@ -450,8 +453,14 @@ impl Datapath<'_> {
 
         // The estimate: the trial map with the area-flow pass only, timed.
         let estimate = env.live.phase("estimate");
-        let mut first = trial(env, self.db, an, bit, &lib, libs, &map_opts(&map, 0))?;
-        let times = site_times(env, &mut first, &sites)?;
+        let mut first = {
+            let _s = tracing::info_span!("dp_est_trial").entered();
+            trial(env, self.db, an, bit, &lib, libs, &map_opts(&map, 0))?
+        };
+        let times = {
+            let _s = tracing::info_span!("dp_site_times").entered();
+            site_times(env, &mut first, &sites)?
+        };
         an.discard(first.prov);
         drop(estimate);
         out.trials = 1;
@@ -459,7 +468,10 @@ impl Datapath<'_> {
         // The ranking: each candidate mapped as the flow maps and timed at the times.
         let rank = env.live.phase("rank");
         let opts = map_opts(&map, 2);
-        let Some(truth) = Truth::new(libs, &lib, &opts, &tk, &wk, None) else {
+        let Some(truth) = ({
+            let _s = tracing::info_span!("dp_truth_new").entered();
+            Truth::new(libs, &lib, &opts, &tk, &wk, None)
+        }) else {
             return Err(Diagnostic::new(
                 SYN1406,
                 "the usable library has no inverter to drive the candidate adders",
@@ -476,8 +488,10 @@ impl Datapath<'_> {
             .collect();
         widths.sort_unstable();
         widths.dedup();
-        let lists =
-            sc_kernel::try_map(&widths, |_, &w| Ok(AdderArch::datapath_candidates(w, cap)))?;
+        let lists = {
+            let _s = tracing::info_span!("dp_candidates").entered();
+            sc_kernel::try_map(&widths, |_, &w| Ok(AdderArch::datapath_candidates(w, cap)))?
+        };
         let by_width: BTreeMap<usize, Vec<AdderArch>> = widths.into_iter().zip(lists).collect();
         let archs: Vec<Vec<AdderArch>> = sites
             .iter()
@@ -581,11 +595,21 @@ impl Datapath<'_> {
         let mut rebuilt = sc_synth::datapath::Rebuilt::default();
         if !picks.is_empty() {
             let judge = env.live.phase("judge");
-            let mut ir = bit.clone();
-            rebuilt = rebuild(&mut ir, &sites, &picks, seed, self_check)?;
-            let mut second = trial(env, self.db, an, &ir, &lib, libs, &map_opts(&map, 0))?;
+            let mut ir = {
+                let _s = tracing::info_span!("dp_judge_clone").entered();
+                bit.clone()
+            };
+            rebuilt = {
+                let _s = tracing::info_span!("dp_judge_rebuild").entered();
+                rebuild(&mut ir, &sites, &picks, seed, self_check)?
+            };
+            let mut second = {
+                let _s = tracing::info_span!("dp_judge_trial").entered();
+                trial(env, self.db, an, &ir, &lib, libs, &map_opts(&map, 0))?
+            };
             out.trials = 2;
             let mut undone: Vec<usize> = Vec::new();
+            let _js = tracing::info_span!("dp_judge_slack").entered();
             for (k, p) in picks.iter().enumerate() {
                 if ctl.force.contains_key(&p.site) {
                     continue;
