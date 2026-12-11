@@ -14,6 +14,9 @@
 //! 4 bytes per design pin/port plus the rebuilt vertex array (~96 bytes per vertex peak);
 //! `check_matches` (`run.self_check`, off in production) builds one temporary table up to the wave's
 //! level bound and keeps a net-indexed `EvalMemoEntry` cache across waves of the run.
+//! Its time is a scan of every vertex and net per check (once per commit and once per wave that
+//! reads above the last bound), so the check costs the vertex count times the waves; the memo is
+//! design-sized and kept for the run. Both are development costs only.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -137,6 +140,8 @@ pub(super) struct ClampState {
     margin_factor: f64,
     no_clamp: bool,
     no_propagate: bool,
+    /// Test fault `drv.clamp_no_update`: a commit keeps the cached values (stale state).
+    pub no_update: bool,
     pub evals: u64,
 }
 
@@ -171,6 +176,10 @@ impl DirtyQueue<'_> {
                         push_unique_tail(self.deferred.entry(out_lvl).or_default(), f_out);
                     }
                 } else if out_lvl > lvl
+                    // A cut arc goes back to a lower level; a loop through cut arcs (a register
+                    // whose output reaches its own clock pin) is followed at most twice per
+                    // update, so its values can depend on the order of the edits, and the
+                    // self-check may then report it (`OPT0135`).
                     || (self.g.arcs.cut[ai] && *self.visits.get(&f_out).unwrap_or(&0) < 2)
                 {
                     if out_lvl <= lvl {
@@ -249,6 +258,7 @@ impl ClampState {
             margin_factor,
             no_clamp,
             no_propagate,
+            no_update: false,
             evals: 0,
         };
         if no_clamp {
@@ -382,6 +392,9 @@ impl ClampState {
         for &(b, _) in delta.buffers {
             self.refresh_inst_pins(rd, g, tm, b, true)?;
         }
+        if self.no_update {
+            return Ok(());
+        }
 
         let mut seed_flats: Vec<u32> = Vec::new();
         for (k, &net) in delta.edit_nets.iter().enumerate() {
@@ -403,14 +416,19 @@ impl ClampState {
         seed_flats.sort_unstable();
         seed_flats.dedup();
         // Cutoff invariant: `Drv::run` pops waves in non-increasing level order and requeues
-        // only at strictly lower levels (`l < lvl`), so no remaining wave reads nets above
-        // `max_lvl` unless latches are present (`has_latches`). Any net skipped above
-        // `effective_max` stays in `deferred` and is drained if a later wave raises `effective_max`.
+        // only at strictly lower levels (`l < lvl`). A wave reads the input pins of the drivers
+        // of its nets, which sit below the nets, except the clock pins behind a register (a cut
+        // arc, left out of the levels). `max_lvl` (`wave_levels`) covers both for the nets of
+        // this commit, and `Drv::read` calls `catch_up` with the bound of the next wave before it
+        // reads. Any net skipped above `effective_max` stays in `deferred` until a bound reaches
+        // it. With latches there is no such bound (`has_latches`).
         let effective_max = if rd.drc.has_latches() {
             u32::MAX
         } else {
             max_lvl
         };
+        // A net that is not a data net (a propagated clock) is not timed again here but its sinks
+        // still take the slews of the timer, so it is seeded as well.
         let mut dirty: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         while let Some((&old_lvl, _)) = self.deferred.first_key_value() {
             if old_lvl > effective_max {
@@ -420,7 +438,7 @@ impl ClampState {
                 nets.sort_unstable();
                 nets.dedup();
                 for f in nets {
-                    if rd.drc.net_kind(f) != NetKind::Data || g.nets.driver[f as usize] == NONE {
+                    if g.nets.driver[f as usize] == NONE {
                         continue;
                     }
                     let cur_lvl = rd.drc.net_level(f).unwrap_or(0);
@@ -433,7 +451,7 @@ impl ClampState {
             }
         }
         for f in seed_flats {
-            if rd.drc.net_kind(f) != NetKind::Data || g.nets.driver[f as usize] == NONE {
+            if g.nets.driver[f as usize] == NONE {
                 continue;
             }
             let lvl = rd.drc.net_level(f).unwrap_or(0);
@@ -449,6 +467,43 @@ impl ClampState {
         self.propagate_dirty(rd, calc, dirty, effective_max)
     }
 
+    /// Brings the kept values up to the level bound `need` of a wave about to read: drains the
+    /// deferred nets at or below it and follows a graph change of the timer since the last
+    /// update. Returns whether it did any work.
+    pub(super) fn catch_up(
+        &mut self,
+        rd: &DrcReader<'_>,
+        calc: &StageCalc<'_>,
+        need: u32,
+    ) -> Result<bool, Diagnostic> {
+        if self.no_clamp {
+            return Ok(false);
+        }
+        let stats = rd.drc.incr_stats();
+        let bound = if rd.drc.has_latches() { u32::MAX } else { need };
+        let pending = stats.rebuilds != self.rebuilds
+            || stats.renumbers != self.renumbers
+            || rd.drc.graph().vlevel.len() != self.slots.len()
+            || self.deferred.first_key_value().is_some_and(|(&l, _)| l <= bound);
+        if !pending {
+            return Ok(false);
+        }
+        let empty = BTreeSet::new();
+        self.update_after_commit(
+            rd,
+            calc,
+            &CommitDelta {
+                edit_nets: &[],
+                left_out: &empty,
+                buffers: &[],
+                resizes: &[],
+                moved: &[],
+            },
+            need,
+        )?;
+        Ok(true)
+    }
+
     /// Rebuilds a fresh [`ClampState`] from the current timer state and verifies every live vertex
     /// at or below `max_lvl` (`u32::MAX` when latches are present) matches bit for bit (`OPT0135`).
     pub(super) fn check_matches(
@@ -458,6 +513,8 @@ impl ClampState {
         max_lvl: u32,
         memo: Option<&mut Vec<Option<EvalMemoEntry>>>,
     ) -> Result<(), Diagnostic> {
+        // `drv.no_clamp_propagate` breaks the rule in the initial build as well, so a fresh build
+        // differs by design and the check stays off; `drv.clamp_no_update` keeps it on.
         if self.no_clamp || self.no_propagate {
             return Ok(());
         }
@@ -573,9 +630,6 @@ impl ClampState {
             let mut stage_nets = Vec::new();
             let mut raw_nets = Vec::new();
             for f in nets {
-                if rd.drc.net_kind(f) != NetKind::Data {
-                    continue;
-                }
                 let d = g.nets.driver[f as usize];
                 if d == NONE {
                     continue;
@@ -589,7 +643,9 @@ impl ClampState {
                     self.slots[di].clamped = d_raw;
                     self.slots[di].changed = false;
                 }
-                if has_changed_input_in(&self.slots, g, d) {
+                // Only a data net is timed from clamped inputs; another net (a propagated clock)
+                // takes the slews of the timer at its sinks.
+                if rd.drc.net_kind(f) == NetKind::Data && has_changed_input_in(&self.slots, g, d) {
                     stage_nets.push(f);
                 } else {
                     raw_nets.push(f);
@@ -717,6 +773,7 @@ impl ClampState {
 
         self.slots = new_slots;
         self.renumbers = renumbers;
+        // A renumber keeps the levels (`Graph::renumber` copies them), so `deferred` stays keyed.
         Ok(())
     }
 
@@ -1453,6 +1510,9 @@ mod tests {
         )
         .unwrap();
         let mut memo = Vec::new();
+        // The restricted check (a finite level bound) sees the stale sink as well.
+        let err = st.check_matches(&rd, &calc, 2, None).unwrap_err();
+        assert_eq!(err.code().as_str(), "OPT0135", "{}", err.message);
         let err = st
             .check_matches(&rd, &calc, u32::MAX, Some(&mut memo))
             .unwrap_err();
@@ -1474,7 +1534,8 @@ mod tests {
         .unwrap();
         st.check_matches(&rd, &calc, u32::MAX, Some(&mut memo))
             .unwrap();
-        // Un-memoized fresh rebuild also matches bit for bit.
+        // Un-memoized fresh rebuild also matches bit for bit, also under a finite level bound.
         st.check_matches(&rd, &calc, u32::MAX, None).unwrap();
+        st.check_matches(&rd, &calc, 2, None).unwrap();
     }
 }

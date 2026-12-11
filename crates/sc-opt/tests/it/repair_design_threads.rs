@@ -307,6 +307,28 @@ fn two_hop_clamp_propagation_is_required() {
     );
 }
 
+/// A forward clamp that keeps its values after a commit is stale downstream of the edit, and the
+/// self-check of `run.self_check` rejects the step with `OPT0135`.
+#[test]
+fn a_stale_forward_clamp_fails_the_self_check() {
+    let (run, input, dir) = case("a_clamped_input_slew_propagates_through_two_stages.sn");
+    let ok = print_at(&format!("{run} threads=1"), &input, "two_hop.sn", &dir);
+    assert!(!ok.contains("OPT0135"), "{ok}");
+    let stale = crate::netlist_host::print_with(
+        &format!("{run} threads=1"),
+        &input,
+        "two_hop.sn",
+        &dir,
+        Some("drv.clamp_no_update"),
+    );
+    assert!(
+        stale.starts_with("error OPT0135: forward clamp self-check mismatch at vertex "),
+        "{stale}"
+    );
+    assert!(stale.contains("cached raw="), "{stale}");
+    assert!(stale.contains("fresh raw="), "{stale}");
+}
+
 fn legalized_neighbour_sn() -> (String, Vec<i32>) {
     // `nb0` at 1_210_720, `nb1..nb14` packed inside [1_214_400 .. 1_233_720), and `nb15` at
     // 1_238_320 leave only 5- and 10-site gaps (< 12 sites for `buf_8`) inside the window

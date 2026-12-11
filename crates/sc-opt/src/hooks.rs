@@ -76,6 +76,9 @@ pub enum DrvFault {
     /// Does not propagate clamped or updated slews downstream along cell fanout in the forward
     /// clamp (`drv.no_clamp_propagate`).
     NoClampPropagate,
+    /// The forward clamp keeps its values after a commit: no net is timed again, so the
+    /// self-check of `run.self_check` must find the stale state (`drv.clamp_no_update`).
+    ClampNoUpdate,
 }
 
 /// A fault of the tree step (pass `buffer_trees`).
@@ -431,6 +434,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "drv.no_dedupe",
     "drv.port_no_fanout",
     "drv.no_clamp_propagate",
+    "drv.clamp_no_update",
     "remap.corrupt_splices",
     "trees.threshold_exclusive",
     "trees.corner_placed",
@@ -489,7 +493,7 @@ mod bit_tests {
             ),
             (
                 Fault::Drv(DrvFault::NoClamp),
-                Fault::Drv(DrvFault::NoClampPropagate),
+                Fault::Drv(DrvFault::ClampNoUpdate),
             ),
             (
                 Fault::Trees(TreesFault::ThresholdExclusive),
@@ -547,9 +551,9 @@ impl EngineFault {
 
 #[cfg(feature = "testing")]
 impl DrvFault {
-    /// The number of variants: the last one plus one. A variant added after `NoClampPropagate` changes
+    /// The number of variants: the last one plus one. A variant added after `ClampNoUpdate` changes
     /// this line.
-    const COUNT: u8 = DrvFault::NoClampPropagate as u8 + 1;
+    const COUNT: u8 = DrvFault::ClampNoUpdate as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

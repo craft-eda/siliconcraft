@@ -302,6 +302,7 @@ struct Drv<'a> {
     clamp: Option<ClampState>,
     check_memo: Vec<Option<EvalMemoEntry>>,
     no_clamp_propagate: bool,
+    clamp_no_update: bool,
 }
 
 fn wave_levels(
@@ -323,6 +324,21 @@ fn wave_levels(
                 let vl = g.vlevel.get(s as usize).copied().unwrap_or(0);
                 if vl != sc_timing::graph::NONE {
                     max_v = max_v.max(vl);
+                }
+            }
+            // A cut arc into the driver (a register clock-to-output arc) is left out of the
+            // levels: its clock pin can sit above the net, and a read of the driver reads it.
+            let d = g.nets.driver[f as usize];
+            if d != sc_timing::graph::NONE && (d as usize) < g.fanin.rows() {
+                for &a in g.fanin.row(d as usize) {
+                    let ai = a.0 as usize;
+                    if g.arcs.cut[ai] && !g.arcs.disabled[ai] {
+                        let vl = g.vlevel.get(g.arcs.from[ai] as usize).copied().unwrap_or(0);
+                        if vl != sc_timing::graph::NONE {
+                            max_lvl = max_lvl.max(vl);
+                            max_v = max_v.max(vl);
+                        }
+                    }
                 }
             }
         }
@@ -454,6 +470,7 @@ impl<'a> Drv<'a> {
             clamp: None,
             check_memo: Vec::new(),
             no_clamp_propagate: armed(DrvFault::NoClampPropagate),
+            clamp_no_update: armed(DrvFault::ClampNoUpdate),
         })
     }
 
@@ -477,6 +494,7 @@ impl<'a> Drv<'a> {
         let hier = &mut self.hier;
         let clamp = &mut self.clamp;
         let no_propagate = self.no_clamp_propagate;
+        let no_update = self.clamp_no_update;
         with_drc_ready_at(&mut self.timing, self.db, at, self.env, pass.rules, |drc| {
             let rep = drc.design_rules(DrcNets::All);
             let count = |c: DrcClass| rep.of(c).count() as u64;
@@ -516,13 +534,10 @@ impl<'a> Drv<'a> {
             let calc = basis.model()?;
             let work = collect_start_work(drc, design, &rep.records, &rd, &calc, max_length);
             if !work.is_empty() {
-                *clamp = Some(ClampState::new(
-                    &rd,
-                    &calc,
-                    pass.slew_margin,
-                    faults.no_clamp,
-                    no_propagate,
-                )?);
+                let mut st =
+                    ClampState::new(&rd, &calc, pass.slew_margin, faults.no_clamp, no_propagate)?;
+                st.no_update = no_update;
+                *clamp = Some(st);
             }
             let marks = hier.marks(|| drc.timer().dont_touch());
             Ok(Start {
@@ -752,11 +767,13 @@ impl<'a> Drv<'a> {
             return Ok(Vec::new());
         };
         let fallback = pass.rules.fanout_fallback;
-        let Some(clamp) = self.clamp.as_ref() else {
+        let Some(clamp) = self.clamp.as_mut() else {
             return Ok(std::iter::repeat_with(Planned::default)
                 .take(nets.len())
                 .collect());
         };
+        let check = self.check;
+        let check_memo = &mut self.check_memo;
         let planned = with_drc_ready_until_at(
             &mut self.timing,
             self.db,
@@ -768,6 +785,13 @@ impl<'a> Drv<'a> {
                 let basis = DrcBasis::new(*drc, design, libs, at, fallback);
                 let rd = basis.reader();
                 let calc = basis.model()?;
+                // The commit before kept the values up to its own level bound; this wave may read
+                // higher (the clock pins behind its register drivers), so bring them up first.
+                let need = wave_levels(drc.timer(), design, 0, nets, []).0;
+                if clamp.catch_up(&rd, &calc, need)? && check {
+                    clamp.check_matches(&rd, &calc, need, Some(check_memo))?;
+                }
+                let clamp = &*clamp;
                 let cx = Cx {
                     rd: &rd,
                     calc: &calc,

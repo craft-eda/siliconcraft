@@ -508,11 +508,7 @@ impl Timer {
             }
         }
         for l in ix.design.iter().filter(|l| ok(l)) {
-            let applies = match l.path {
-                PathClass::Both => true,
-                PathClass::Clock => is_on_clock(),
-                PathClass::Data => !is_on_clock(),
-            };
+            let applies = l.path == PathClass::Both || path_applies(l.path, is_on_clock());
             if applies {
                 best.offer(l.value, LimitSource::SdcDesign);
             }

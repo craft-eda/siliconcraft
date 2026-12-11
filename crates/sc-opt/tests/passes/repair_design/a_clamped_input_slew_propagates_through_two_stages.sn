@@ -1,5 +1,6 @@
 # RUN: repair_design opt.buffer.slew_margin=60
 # MUTATE: drv.no_clamp_propagate
+# MUTATE: drv.clamp_no_update
 sc.netlist 1
 liberty ../../libs/sky130.lib
 tech_lef ../../libs/sky130.tlef
