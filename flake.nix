@@ -265,6 +265,13 @@
           # Yosys and rIC3 are set above; the other reference tools stay in the `ref` shell.
           SC_EQUIV_TOOLS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.equiv-tools}/equiv-tools.json";
         });
+        # The synth shell plus the recorder of the README demo (`cargo xtask screenshots`): VHS
+        # (MIT, with ttyd and a headless Chromium) records a scripted terminal session, ffmpeg
+        # (run as a process) sets it on its background, and JetBrains Mono (OFL) is the font.
+        demo = synth.overrideAttrs (old: {
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.vhs pkgs.ffmpeg ];
+          FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.jetbrains-mono ]; };
+        });
       });
     };
 }

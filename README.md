@@ -9,6 +9,8 @@
 SiliconCraft is an open-source chip implementation tool written in Rust. It turns your RTL into a
 placed, routed and timed layout, and proves every step right.
 
+![The live view of siliconcraft run on the Ibex RISC-V core: RTL to a routed layout in one flow](docs/site/public/demo/tui.gif)
+
 - **Stop hoping your netlist is right. Know it.** Every netlist is proven equivalent to your RTL.
   Independent solvers decide, and independent checkers verify every proof. No sampling, no
   "looks fine".

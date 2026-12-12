@@ -32,6 +32,7 @@ mod merge;
 mod ratchet;
 mod release;
 mod runner;
+mod screenshots;
 mod stack;
 mod targetsize;
 mod testcache;
@@ -264,6 +265,17 @@ pub enum Command {
         #[command(subcommand)]
         action: kit::Action,
     },
+    /// Make the images of the README and the docs again from fixed inputs: the terminal recording
+    /// (VHS, `docs/demo/tui.tape`) and the dark stills of the GUI (headless `sc-ui`). Runs in
+    /// `nix develop .#demo` and starts itself there.
+    Screenshots {
+        /// What to make.
+        #[arg(long, value_enum, default_value = "tui")]
+        only: screenshots::Only,
+        /// The folder of the images (default `docs/site/public/demo`).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Run the examples of the guide pages in a fresh example kit with the built `siliconcraft`
     /// first on `PATH`, and compare their output with the page. Needs `SC_SKY130_HD` (run
     /// inside `nix develop`).
@@ -447,6 +459,7 @@ fn run_command(cli: Cli) -> Result<()> {
         Command::Donor { action } => donor::run(&action),
         Command::ReleaseWorker { action } => release_worker(action),
         Command::ExampleKit { action } => kit::run(&workspace_root(), &action),
+        Command::Screenshots { only, out } => screenshots::run(&workspace_root(), only, out),
         Command::Examples { bless, only } => {
             examples::run(&workspace_root(), bless, only.as_deref())
         }
