@@ -1,36 +1,247 @@
 ---
 title: Detailed routing
 description: Route on tracks with rip-up and reroute until the design rules are met.
+requires: global-routing
 sidebar:
   order: 2
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-The detailed router works in windows, uses the pin access points and repairs violations found by the rule checker.
+The detailed router works in windows, uses the pin access points and repairs violations found by the rule checker. The core takes minutes to route in detail, so the examples route the counter of the kit, which takes seconds.
 
 ## Detailed routing
 
-<GuideSection id="detailed-routing">
-Routing on tracks with rip-up and reroute.
+<GuideSection id="detailed-routing" written>
+`route.detailed` turns the global route into wires and vias on tracks that meet the design rules. Run it after `route.global`, in the same flow or from a checkpoint made after it. It routes every net between the access points of its pins along the guides, then repairs the violations it finds, one iteration at a time, until none is left or a limit is reached. The design must have a global route and no regular wiring yet.
+
+This script takes the counter from RTL to a global route; it is the flow of the kit up to its `route` procedure, written out:
+
+```tcl write title="out/routing/counter.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources designs/counter/counter.sv -compilation_unit single
+elaborate -top counter
+io.read_sdc -files designs/counter/counter.sdc
+synthesize -buffering logical
+floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
+floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0
+floorplan.supply_nets -nets {
+    {name VPWR use power pins {VPWR VPB}}
+    {name VGND use ground pins {VGND VNB}}
+}
+floorplan.pdn_plan
+floorplan.pdn
+place.split_ties
+place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5
+floorplan.place_pins -method assign -anchor net
+place.global -init current -tile_um 6.9 -min_layer met1 -max_layer met5
+floorplan.place_pins -method assign -anchor net
+place.legalize -scope all
+place.detailed
+place.legalize -scope illegal
+knob set cts.cells {sky130_fd_sc_hd__clkbuf_4 sky130_fd_sc_hd__clkbuf_8}
+cts.build
+cts.refine
+route.global -min_layer met1 -max_layer met5 -tile_um 6.9
+checkpoint.save global
+```
+
+```sh run
+siliconcraft run out/routing/counter.tcl --run-dir out/routing-counter 2>out/routing-counter.log
+```
+
+Then route it in detail:
+
+```tcl write title="out/routing/counter-detailed.tcl"
+checkpoint.load out/routing-counter/checkpoints/global.sckpt
+route.detailed
+checkpoint.save detailed
+```
+
+```sh run
+siliconcraft run out/routing/counter-detailed.tcl --run-dir out/routing-detailed
+```
+
+```text out
+✓ route.detailed  route.detailed   violations 1 → 0   wire 0.000 → 0.000 m   1 iteration · stopped: no violation is left
+    iter   rerouted   violations   kinds       wire m   vias
+       0         28            1   spacing 1    0.000    162
+       1         28            0                0.000    164
+note[DRC0101]: layer `li1`: the rule `antenna` is not checked
+note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
+note[DRC0101]: layer `met1`: the rule `antenna` is not checked
+note: 27 more DRC0101 in the run record
+```
+
+The step line gives the violations of the first routes and of the last state, and the number of iterations. The table lists, for each iteration, the nets rerouted, the violations by kind, the wire in metres and the vias. Iteration 0 is the first routing of every clip of the grid; each later row repairs the clips that still hold a violation. The state with the fewest violations is the one stored, and the note `RTE0041` (or the line `stopped:`) says which rule ended the repair: no violation is left, or an iteration limit.
+
+On the Ibex core the same step starts with several thousand violations (shorts, spacing and minimum area) and repairs them in about ten iterations. It takes minutes, so it is not run here:
+
+```text
+siliconcraft run route.tcl --run-dir out/route
+```
+
+`route.tcl` of the kit loads the clock trees of `cts.tcl`, runs the `route` procedure (global routing, detailed routing, the antenna check and the filler cells) and writes the reports.
+
+The effort of the repair is one knob, `run.effort`: `low` ends after the sixteenth row of the repair table, `normal` (the default) and `high` run all rows. `route.detailed.iterations` sets the last row itself and wins over the effort; row 0 alone is the first routing with no repair:
+
+```tcl write title="out/routing/counter-row0.tcl"
+checkpoint.load out/routing-counter/checkpoints/global.sckpt
+route.detailed -knobs {route.detailed.iterations 0}
+```
+
+```sh run
+siliconcraft run out/routing/counter-row0.tcl --run-dir out/routing-row0
+```
+
+```text out
+✓ route.detailed  route.detailed   violations 1 → 1   wire 0.000 → 0.000 m   0 iterations · stopped: iteration limit reached
+    iter   rerouted   violations   kinds       wire m   vias
+       0         28            1   spacing 1    0.000    161
+note[DRC0101]: layer `li1`: the rule `antenna` is not checked
+note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
+note[DRC0101]: layer `met1`: the rule `antenna` is not checked
+note[RTE0041]: the repair stopped at iteration 0 by the rule `iterations` at effort `normal` with 1 violations
+note[DRC0090]: 1 rule violations after detailed routing: 1 metal_spacing
+note: 27 more DRC0101 in the run record
+```
+
+Here one spacing violation is left, because the repair did not run. `route.check` finds what is left in the stored state of a run, and is the test of a route:
+
+```tcl write title="out/routing/counter-check.tcl"
+checkpoint.load out/routing-detailed/checkpoints/detailed.sckpt
+route.check -scope routed -require report
+```
+
+```sh run
+siliconcraft run out/routing/counter-check.tcl --run-dir out/routing-check --print-output
+```
+
+```text out
+✓ route.check
+note[DRC0101]: layer `li1`: the rule `antenna` is not checked
+note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
+note[DRC0101]: layer `met1`: the rule `antenna` is not checked
+note: 12 more DRC0101 in the run record
+{
+  "shapes": 2358,
+  "polygons": 787,
+  "windows": 8,
+  "violations": 0,
+  "rules": [],
+  "layers": []
+}
+```
+
+`-scope routed` checks the regular wiring against everything around it, as the reference checker does; `wiring` adds the special wiring (power) and `all` every shape. `-require clean` turns each kind of violation into an error, so a flow stops on a dirty route; `-require report` reports the counts and goes on. `-violations_out <file>` writes every violation. The rules it checks and the code of each are on the [codes reference](/reference/codes/), and the checker is explained on [Rule checker](/design/routing/rule-checker/). Stopping a run with SIGINT or SIGTERM after the first iteration keeps the best state so far, reports it with the warning `RTE0051` and ends the run as cancelled. The method is on [Detailed routing](/design/routing/detailed-routing/).
 </GuideSection>
 
 ## Pin access
 
-<GuideSection id="pin-access">
-Which access points a pin has.
+<GuideSection id="pin-access" written>
+A pin can be reached only at places where a via or a short wire breaks no rule against the cell around it. `route.pin_access` finds these access points for every pin of the placed cells and chooses one per pin so that neighbouring pins do not conflict. `route.detailed` runs it first, so call it yourself only to look at the result, for example to see whether a library has pins that are hard to reach. It reads no routing and changes nothing:
+
+```tcl write title="out/routing/counter-access.tcl"
+checkpoint.load out/routing-counter/checkpoints/global.sckpt
+route.pin_access -min_layer met1 -max_layer met5
+```
+
+```sh run
+siliconcraft run out/routing/counter-access.tcl --run-dir out/routing-access --print-output
+```
+
+```text out
+✓ route.pin_access  pins_without_access 0  conflicts 0
+note[DRC0101]: layer `li1`: the rule `antenna` is not checked
+note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
+note[DRC0101]: layer `met1`: the rule `antenna` is not checked
+note[RTE0018]: 2 master pins have off-track points only; first: pin `C` of master `sky130_fd_sc_hd__and3_1`
+note: 12 more DRC0101 in the run record
+{
+  "instances": 48,
+  "unique_instances": 20,
+  "access_points": 209,
+  "patterns": 0,
+  "conflict_pairs": 32,
+  "clusters": 29,
+  "pins": 90,
+  "pins_with_net": 79,
+  "pins_without_access": 0,
+  "connected_without_access": 0,
+  "conflicts": 0,
+  "blocked": 0,
+  "cost": 5,
+  "sat_components": 0,
+  "sat_calls": 0
+}
+```
+
+Cells with the same master, orientation and offsets to the tracks share one analysis, so `unique_instances` is much smaller than `instances`. Read these fields:
+
+- `pins_without_access` must be 0. A pin with a net and no access point is an error (`RTE0012`) that names the instance, the pin and the reason.
+- `conflicts` counts pairs of chosen points that still conflict after the choice; `blocked` counts chosen points that a fixed shape blocks. Both should be 0.
+- The note `RTE0018` lists master pins that have access points only off the track grid. The router can use them, with a longer wire, so it is information for a library author.
+
+`-access_out <file>` writes the access data for the detailed router. The points are tried in a published order (on track, half track, shape centre) and a pin stops looking when it has `route.pin_access.points` of them. The method is on [Pin access](/design/routing/detailed-routing/#pin-access).
 </GuideSection>
 
 ## Search
 
-<GuideSection id="search">
-A maze search on dynamic tracks with access off the track.
+<GuideSection id="search" written>
+The router routes one net at a time through a graph of all the tracks of a clip, a window of a few GCells. A pin is not one point: the search may end at any of the access points that [pin access](#pin-access) stored for it, on a track or off it, and the via of the point it ends at becomes part of the route. A step along a layer costs its length, plus a price for each rule it would break (a short, a spacing mark, a fixed shape), a via costs four track pitches of its upper layer and a step outside the guide costs `route.detailed.outside_guide` times its length more (1 by default).
+
+Two knobs change what the search may do:
+
+- `route.detailed.access_points` (on by default) lets the search choose among all the stored access points of a pin. Off, each pin keeps the one point that pin access chose.
+- `route.detailed.wrong_way_factor` (12 by default) lets a path step against the direction of a layer, to the next track, and run short stubs from an off-track point to a track. 0 turns it off. The value does not change the price of a step; it switches it on or off, and the price is the one of the repair table.
+
+This run turns the wrong-way steps off and routes the counter again:
+
+```tcl write title="out/routing/counter-nowrongway.tcl"
+checkpoint.load out/routing-counter/checkpoints/global.sckpt
+route.detailed -knobs {route.detailed.wrong_way_factor 0}
+```
+
+```sh run
+siliconcraft run out/routing/counter-nowrongway.tcl --run-dir out/routing-nowrongway
+```
+
+```text out
+✓ route.detailed  route.detailed   violations 28 → 0   wire 0.000 → 0.000 m   22 iterations · stopped: no violation is left
+    iter   rerouted   violations   kinds                  wire m   vias
+       0         28           28   short 3 · spacing 25    0.000    189
+       2         35           19   spacing 19              0.000    192
+       4          0           11   spacing 11              0.000    193
+       7          0            5   spacing 5               0.000    194
+       9          0            5   spacing 5               0.000    194
+      12          0            5   spacing 5               0.000    194
+      14          0            5   spacing 5               0.000    194
+      17         34           15   spacing 15              0.000    186
+      19          3            5   spacing 5               0.000    193
+      22          1            0                           0.000    191
+    10 of 23 rows; all of them are in the run record
+note[DRC0101]: layer `li1`: the rule `antenna` is not checked
+note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
+note[DRC0101]: layer `met1`: the rule `antenna` is not checked
+note: 27 more DRC0101 in the run record
+```
+
+Compare it with the run of [Detailed routing](#detailed-routing): the first routes have more violations and the repair needs more iterations, since a path cannot jog around a neighbour. Keep the defaults; turn a knob off to find out which part of the search a violation comes from. The search is explained on [Detailed routing](/design/routing/detailed-routing/#row-0-and-the-search).
 </GuideSection>
 
 ## Negotiation
 
-<GuideSection id="negotiation">
-Cost per type of violation with decaying history, and what happens when a violation sticks or the run diverges.
+<GuideSection id="negotiation" written>
+After the first routes the repair works through the rows of a table, one per iteration, and each row reroutes the nets in or near the clips that hold a violation. A reroute does not forbid a conflict, it prices it: a path that meets the metal of another net, a marker (a violation found earlier) or a fixed shape pays more per unit of length, and the price of a marker decays after each reroute, so a net may pass a place where an old violation was. The rows differ in the size of the clips, the number of times a net may be tried in a clip, the prices and which nets are ripped: the owners of the violations, the nets near them or every net of the clip.
+
+Read the table of a run for what this does. The run with no wrong-way steps from the [last section](#search) has the typical shape of a hard repair:
+
+- The violations fall quickly, then stay at a plateau (5 in rows 7 to 14 of that run). The rows on the plateau reroute few nets or none: with a hundred violations or fewer the repair works on windows around each one, not on every clip of the die, and a row with nothing to run counts as an iteration.
+- A row can raise the violations (row 17 there). A clip is written back only when it holds no more violations than at its start, but a row that rips every net may accept a few more, as the later rows then fix them. This is why the state kept is the one with the fewest violations, whatever the last row left.
+- It ends at 0 or at the last row. The note `RTE0041` names the rule that stopped it.
+
+You do not set the prices; they are the table of the reference router, which makes results comparable with it. What you set is how far the table runs: `run.effort` or `route.detailed.iterations`, as in [Detailed routing](#detailed-routing). A repair that you want to continue from a late row does not need to start again: `route.detailed.save_rows` with `-rows_out <file>` saves the state after each row, and a later run with `route.detailed.start_row` and `-rows_in <file>` continues at that row with the routes and counts of the run that saved it. `-violations_out <file>` writes the violations that are left, and `-anatomy_out <file>` the distance of each to the nearest pin and whether a supply wire is involved. The scheme is explained on [Detailed routing](/design/routing/detailed-routing/#repair-of-violations).
 </GuideSection>
 
 ## Stopping early
@@ -41,6 +252,24 @@ A learned decision to stop.
 
 ## Parallel runs and hot spots
 
-<GuideSection id="parallel-runs-and-hot-spots">
-Partitions that alternate, and local re-route of dense areas.
+<GuideSection id="parallel-runs-and-hot-spots" written>
+The router cuts the die into clips on a grid whose offset moves from row to row, so a violation at the edge of a clip in one row is inside a clip in the next. Clips that are two apart in the grid have a clip between them and read and write no common shape, so they run at the same time; the grid is routed in four colours, one after the other. The clips are handed out from one shared queue, the costliest first, because a dense clip takes thousands of times longer than an empty one. The routes are the same at any thread count: set `run.threads` with `--set` and compare.
+
+```sh run
+siliconcraft run out/routing/counter-row0.tcl --run-dir out/routing-row0-t1 --set run.threads=1
+```
+
+```text out
+✓ route.detailed  route.detailed   violations 1 → 1   wire 0.000 → 0.000 m   0 iterations · stopped: iteration limit reached
+    iter   rerouted   violations   kinds       wire m   vias
+       0         28            1   spacing 1    0.000    161
+note[DRC0101]: layer `li1`: the rule `antenna` is not checked
+note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
+note[DRC0101]: layer `met1`: the rule `antenna` is not checked
+note[RTE0041]: the repair stopped at iteration 0 by the rule `iterations` at effort `normal` with 1 violations
+note[DRC0090]: 1 rule violations after detailed routing: 1 metal_spacing
+note: 27 more DRC0101 in the run record
+```
+
+This is the output of the run of [Detailed routing](#detailed-routing) with its default threads, to the digit: the thread count changes the run time only. Dense areas show up as the plateau and the rows that work on few nets, described in [Negotiation](#negotiation): when few violations are left, the repair stops tiling the die and works on windows around each one. For a large design, look at the load: the time of a row is that of its densest clip, so the cores are busy at its start and fewer at its end. [Threads](/guide/working/threads/) shows how to choose the count. The structure and its measured balance are explained on [Detailed routing](/design/routing/detailed-routing/#clips-and-parallelism).
 </GuideSection>

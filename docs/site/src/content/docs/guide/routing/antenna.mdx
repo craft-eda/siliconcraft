@@ -1,6 +1,7 @@
 ---
 title: Antenna
 description: Check and repair the charge collected by wires during manufacturing.
+requires: detailed-routing
 sidebar:
   order: 6
 ---
@@ -11,8 +12,75 @@ Antenna rules limit the metal area connected to a gate during manufacturing.
 
 ## Antenna check
 
-<GuideSection id="antenna-check">
-Finding nets that charge a gate during manufacture.
+<GuideSection id="antenna-check" written>
+While a chip is made, each metal layer is etched in a plasma, and a wire that touches a gate and no diffusion collects charge that can damage the gate oxide. The library gives, per layer, the largest ratio of wire area to gate area it allows. `route.antenna_check` computes these ratios for every gate of every routed net and compares them with the limits. Run it after `route.detailed`; it changes nothing:
+
+```tcl write title="out/routing/counter-antenna.tcl"
+checkpoint.load out/routing-detailed/checkpoints/detailed.sckpt
+route.antenna_check -require report
+```
+
+```sh run
+siliconcraft run out/routing/counter-antenna.tcl --run-dir out/routing-antenna --print-output
+```
+
+```text out
+✓ route.antenna_check
+note[DRC0212]: 11 routed nets reach top-level pins, which are not gates; first: net clk
+{
+  "nets_checked": 28,
+  "nets_without_gates": 0,
+  "violations": 0,
+  "kinds": [],
+  "layers": [
+    {
+      "layer": "li1",
+      "violations": 0,
+      "worst_ratio_over_limit": 0.04984126984126984
+    },
+    {
+      "layer": "mcon",
+      "violations": 0,
+      "worst_ratio_over_limit": 0.07645502645502646
+    },
+    {
+      "layer": "met1",
+      "violations": 0,
+      "worst_ratio_over_limit": 0.13246069182389936
+    },
+    {
+      "layer": "via",
+      "violations": 0,
+      "worst_ratio_over_limit": 0.04716981132075471
+    },
+    {
+      "layer": "met2",
+      "violations": 0,
+      "worst_ratio_over_limit": 0.025512152777777776
+    },
+    {
+      "layer": "via2",
+      "violations": 0,
+      "worst_ratio_over_limit": 0.041928721174004195
+    },
+    {
+      "layer": "met3",
+      "violations": 0,
+      "worst_ratio_over_limit": 0.17270440251572328
+    }
+  ]
+}
+```
+
+Read the result:
+
+- `nets_checked` counts the nets with a gate. A net with no gate has nothing to damage and is counted in `nets_without_gates`.
+- `violations` is the number of gates and layers over a limit, and `kinds` splits them: the ratio of the metal area (partial), the ratio of its side area, and the same two summed over the layers below the gate (cumulative). The codes are `DRC0201` to `DRC0206`; see the [codes reference](/reference/codes/).
+- `worst_ratio_over_limit` per layer is the largest ratio divided by its limit. Under 1 means every gate has room. This is the number to watch: a design at 0.9 is within 10 percent of a violation on that layer.
+
+The ratios are those of the partial net: the metal connected to the gate up to the layer, which is what the plasma sees while that layer is etched. A gate that sits next to a diffusion has a larger limit, which the check takes from the library. The wire of the top-level pins and the power wiring are not counted; the note `DRC0212` says how many routed nets reach a top-level pin, which is not a gate.
+
+`-require clean` makes each kind of violation an error, so a flow stops on an antenna violation; `-require report`, as above, reports and goes on. The method and the open points of the rule are on [Antenna check](/design/routing/antenna-check/).
 </GuideSection>
 
 ## Antenna repair
@@ -23,6 +91,24 @@ Diodes and jumpers.
 
 ## Antenna reports
 
-<GuideSection id="antenna-reports">
-What the report lists.
+<GuideSection id="antenna-reports" written>
+The check writes two files on request, both tab-separated text with a header line and sorted by net, layer, oxide model and gate, so two runs compare with a text diff.
+
+`-violations_out <file>` lists the violations only, one per line:
+
+```text
+code	kind	net	layer	oxide	gate	ratio	limit	over_limit
+```
+
+`code` is the rule code and `kind` its name; `gate` is the instance and pin; `over_limit` is the ratio divided by the limit. The file has only the header when the design is clean.
+
+`-ratios_out <file>` lists the ratios of every gate on every layer, clean or not, so you can see how much room a layer has:
+
+```text
+net	layer	oxide	gate	gate_um2	diff_um2	par	par_limit	psr	psr_limit	car	car_limit	csr	csr_limit
+```
+
+`gate_um2` and `diff_um2` are the gate area and the diffusion area of the partial net. `par` and `psr` are its partial area and side area ratios and `car` and `csr` the cumulative ones, each followed by its limit. A limit of 0 means the layer has no rule for that ratio, and a `-` a ratio that does not exist for the layer (a cut layer has no side area). Sort by `par` over `par_limit` to find the nets closest to a limit.
+
+The output of the step gives the counts of the same violations; the files give the detail. The [workstation](/guide/working/gui/) shows the layout of a net.
 </GuideSection>

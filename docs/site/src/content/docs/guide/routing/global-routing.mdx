@@ -1,24 +1,222 @@
 ---
 title: Global routing
 description: Estimate and plan routes on a coarse grid.
+requires: commands-and-flows
 sidebar:
   order: 1
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-The global router assigns each net a route of grid cells and layers under capacity limits.
+The global router assigns each net a route of grid cells and layers under capacity limits. The examples route the Ibex core of the kit; its placement and clock trees come first.
 
 ## Global routing
 
-<GuideSection id="global-routing">
-Routing nets on a coarse grid with negotiated congestion and layer assignment.
+<GuideSection id="global-routing" written>
+Global routing decides, for every net, which grid cells (GCells) and layers its wire crosses, so that no GCell edge carries more wire than it has tracks. Run it after clock tree synthesis and before detailed routing, which follows its routes. It starts from the routes of the [estimate](#congestion-estimation), then rips up the nets that cross an overflowed edge and routes them again until no overflow is left.
+
+First bring the core to the state before routing. `synth.tcl` of the kit synthesizes it, and two scripts of your own place it and build its clock trees. They are the steps of the kit's `place` and `clock_tree` procedures, written out so that each step has its own run directory:
+
+```sh run
+siliconcraft run synth.tcl --run-dir out/routing-synth 2>out/routing-synth.log
+```
+
+```tcl write title="out/routing/ibex-place.tcl"
+checkpoint.load out/routing-synth/checkpoints/synth.sckpt
+knob set place.global.target_density 0.6
+knob set place.routability.enabled true
+floorplan.init -utilisation 0.5 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
+floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0
+floorplan.supply_nets -nets {
+    {name VPWR use power pins {VPWR VPB}}
+    {name VGND use ground pins {VGND VNB}}
+}
+floorplan.pdn_plan
+floorplan.pdn
+place.split_ties
+place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5
+floorplan.place_pins -method assign -anchor net
+place.global -init current -tile_um 6.9 -min_layer met1 -max_layer met5
+floorplan.place_pins -method assign -anchor net
+place.legalize -scope all
+place.detailed
+optimize -legalize_changed true
+place.legalize -scope illegal
+checkpoint.save placed
+```
+
+```tcl write title="out/routing/ibex-cts.tcl"
+checkpoint.load out/routing-place/checkpoints/placed.sckpt
+knob set cts.cells {sky130_fd_sc_hd__clkbuf_4 sky130_fd_sc_hd__clkbuf_8}
+cts.build
+cts.refine
+timing.set_io_latency
+optimize -stage post_cts -phases {design_rules setup hold} -legalize_changed true
+place.check -require legal
+checkpoint.save before_route
+```
+
+```sh run
+siliconcraft run out/routing/ibex-place.tcl --run-dir out/routing-place 2>out/routing-place.log
+siliconcraft run out/routing/ibex-cts.tcl --run-dir out/routing-cts 2>out/routing-cts.log
+```
+
+[Floorplanning](/guide/floorplanning/), [Placement and optimisation](/guide/placement/) and [Clock tree synthesis](/guide/clock-tree/) explain these steps. Now route the core:
+
+```tcl write title="out/routing/ibex-global.tcl"
+checkpoint.load out/routing-cts/checkpoints/before_route.sckpt
+route.global -min_layer met1 -max_layer met5 -tile_um 6.9
+io.write_guides -out out/ibex.guides
+checkpoint.save global
+```
+
+```sh run
+siliconcraft run out/routing/ibex-global.tcl --run-dir out/routing-global
+```
+
+```text out
+✓ route.global  route.global   overflow 16 133.0 → 0.0 um   demand 0.617 → 0.624 m   26 iterations · stopped: no overflow is left
+    iter   overflow um   demand m     vias
+       0      16 133.0      0.617   95 445
+       5         853.3      0.620   98 114
+      10         346.7      0.621   98 563
+      15         173.0      0.622   99 022
+      20          64.9      0.623   99 488
+      25          35.5      0.624   99 824
+      26           0.0      0.624   99 769
+    7 of 27 rows; all of them are in the run record
+note[RTE0007]: pins are taken on `li1`, the lowest routing layer of the library
+note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
+note[RTE0011]: rip-up and reroute: the main stage ends at a share 0.0002 of overflowed edge and layer pairs or after 50 iterations, the refinement stage after 10 more; the cost of NTHU-Route 2.0, box margin 2 GCells growing by 4 per reroute up to 40 (by 10 per iteration in the refinement stage), at most 4000000 nodes per search, a search within 16 GCells more than the net's margin, regions of 32 GCells doubling per level up to boxes of 16, bulk batches of 16 nets
+note[RTE0045]: wire ratio 0.5112 (HPWL 519762 um), demand ratio 0.6135 (demand 623682 um), detour factor 1.1999, over usable capacity 1016670 um (raw 1696486 um)
+note[RTE0046]: met1 (h): demand 135486 um over usable 244289 um (raw 626226) is 0.5546, GCell use p95 0.959 peak 1.000, overflow 0.0 um in 0 GCells
+note[RTE0046]: met2 (v): demand 204416 um over usable 353534 um (raw 462862) is 0.5782, GCell use p95 0.926 peak 1.000, overflow 0.0 um in 0 GCells
+note[RTE0046]: met3 (h): demand 158852 um over usable 218761 um (raw 313113) is 0.7261, GCell use p95 0.972 peak 0.987, overflow 0.0 um in 0 GCells
+note: 2 more RTE0046 in the run record
+✓ io.write_guides
+```
+
+`-min_layer` and `-max_layer` name the routing layers the router may use, and `-tile_um` the side of a GCell. The kit uses 6.9 µm in global placement and in global routing. Read the result in three places:
+
+- The step line gives the overflow before and after, in µm of wire above capacity, and why the router stopped. `no overflow is left` is the goal. The table under it lists the overflow, the wire demand (in metres) and the vias at some of the iterations.
+- The note `RTE0045` compares the routes with the placement. The detour factor is the demand over the half-perimeter wire length of the placement: 1.2 means the routes carry 20 percent more wire than the placement's estimate of the shortest wire. The wire ratio is that wire length over the usable capacity, the share of the tracks the placement needs at the least.
+- The notes `RTE0046` give each layer's demand over its capacity, the 95th percentile and the peak use of its GCells, and its remaining overflow.
+
+If overflow is left, the step ends with the warning `RTE0009` and keeps the best state it saw. The first remedies are a placement with more room (a lower utilisation or the routability knobs of [global placement](/guide/placement/global-placement/)) and more iterations (`route.global.iterations`, 50 by default, and `route.global.refine_iterations`, 10). The next run stops after three iterations on purpose and shows the warning:
+
+```tcl write title="out/routing/ibex-short.tcl"
+checkpoint.load out/routing-cts/checkpoints/before_route.sckpt
+route.global -min_layer met1 -max_layer met5 -tile_um 6.9 \
+    -knobs {route.global.iterations 3 route.global.refine_iterations 0}
+```
+
+```sh run
+siliconcraft run out/routing/ibex-short.tcl --run-dir out/routing-short
+```
+
+```text out
+✓ route.global  route.global   overflow 16 133.0 → 1 400.4 um   demand 0.617 → 0.619 m   3 iterations · stopped: iteration limit reached with overflow left
+    iter   overflow um   demand m     vias
+       0      16 133.0      0.617   95 445
+       3       1 400.4      0.619   97 931
+    2 of 4 rows; all of them are in the run record
+note[RTE0007]: pins are taken on `li1`, the lowest routing layer of the library
+note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
+note[RTE0011]: rip-up and reroute: the main stage ends at a share 0.0002 of overflowed edge and layer pairs or after 3 iterations, the refinement stage after 0 more; the cost of NTHU-Route 2.0, box margin 2 GCells growing by 4 per reroute up to 40 (by 10 per iteration in the refinement stage), at most 4000000 nodes per search, a search within 16 GCells more than the net's margin, regions of 32 GCells doubling per level up to boxes of 16, bulk batches of 16 nets
+note[RTE0045]: wire ratio 0.5112 (HPWL 519762 um), demand ratio 0.6090 (demand 619201 um), detour factor 1.1913, over usable capacity 1016670 um (raw 1696486 um)
+note[RTE0046]: met1 (h): demand 132303 um over usable 244289 um (raw 626226) is 0.5416, GCell use p95 0.982 peak 1.457, overflow 261.6 um in 77 GCells
+note[RTE0046]: met2 (v): demand 200539 um over usable 353534 um (raw 462862) is 0.5672, GCell use p95 0.940 peak 1.111, overflow 157.2 um in 59 GCells
+note[RTE0046]: met3 (h): demand 159557 um over usable 218761 um (raw 313113) is 0.7294, GCell use p95 0.972 peak 1.249, overflow 528.3 um in 103 GCells
+warning[RTE0009]: global routing kept 1400403 DBU of overflow in 393 edge and layer pairs after 3 iterations (the main stage reached `route.global.iterations`, the refinement stage reached `route.global.refine_iterations`); the state of iteration 3 is kept
+note: 2 more RTE0046 in the run record
+```
+
+The size of the GCell is a choice. A tile of 13.8 µm gives a grid with a quarter of the cells, each cell holds more of the placement and hides more of its hot spots:
+
+```tcl write title="out/routing/ibex-coarse.tcl"
+checkpoint.load out/routing-cts/checkpoints/before_route.sckpt
+route.global -min_layer met1 -max_layer met5 -tile_um 13.8
+```
+
+```sh run
+siliconcraft run out/routing/ibex-coarse.tcl --run-dir out/routing-coarse
+```
+
+```text out
+✓ route.global  route.global   overflow 54 731.1 → 20 351.8 um   demand 0.612 → 0.662 m   11 iterations · stopped: the overflow stopped falling with overflow left
+    iter   overflow um   demand m     vias
+       0      54 731.1      0.612   95 559
+       5      20 827.6      0.654   91 795
+      10      24 097.2      0.668   90 988
+      11      20 351.8      0.662   93 670
+    4 of 12 rows; all of them are in the run record
+note[RTE0007]: pins are taken on `li1`, the lowest routing layer of the library
+note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
+note[RTE0011]: rip-up and reroute: the main stage ends at a share 0.0002 of overflowed edge and layer pairs or after 50 iterations, the refinement stage after 10 more; the cost of NTHU-Route 2.0, box margin 2 GCells growing by 4 per reroute up to 40 (by 10 per iteration in the refinement stage), at most 4000000 nodes per search, a search within 16 GCells more than the net's margin, regions of 32 GCells doubling per level up to boxes of 16, bulk batches of 16 nets
+note[RTE0045]: wire ratio 0.6333 (HPWL 519762 um), demand ratio 0.8070 (demand 662341 um), detour factor 1.2743, over usable capacity 820728 um (raw 1696486 um)
+note[RTE0046]: met1 (h): demand 83370 um over usable 92531 um (raw 626226) is 0.9010, GCell use p95 1.250 peak 2.000, overflow 5818.5 um in 365 GCells
+note[RTE0046]: met2 (v): demand 255583 um over usable 348334 um (raw 462862) is 0.7337, GCell use p95 1.064 peak 1.203, overflow 2848.3 um in 202 GCells
+note[RTE0046]: met3 (h): demand 169539 um over usable 182713 um (raw 313113) is 0.9279, GCell use p95 1.222 peak 1.444, overflow 9438.8 um in 487 GCells
+warning[RTE0009]: global routing kept 20351812 DBU of overflow in 1711 edge and layer pairs after 11 iterations (the refinement stage found no better state in `route.global.refine_patience` iterations); the state of iteration 7 is kept
+note: 2 more RTE0046 in the run record
+```
+
+The coarse grid is faster but worse here: 20 000 µm of overflow is left, the router stops with the warning `RTE0009` and the detour factor is 1.27 against 1.20. Keep the tile you used in global placement unless you have a reason; a result on another grid is not comparable.
+
+`io.write_guides` writes the routes as route guides, one block per net: its name, then one rectangle `x1 y1 x2 y2 layer` in database units for every GCell the net crosses on a layer, in parentheses. Detailed routers of other tools read this format:
+
+```text
+clk
+(
+0 20700 6900 27600 met1
+0 27600 6900 34500 met1
+0 20700 6900 27600 met2
+)
+```
+
+This is the start of the guide file of the counter. `io.read_guides -guides <file> -min_layer <layer> -max_layer <layer> -tile_um <side>` goes the other way: it stores the guides of another router as the global route, so that `route.detailed` follows them on the same placement. Every rectangle must cover whole GCells of the `tile_um` you give. The options are on the reference pages of [`route.global`](/reference/commands/route-global/), [`io.write_guides`](/reference/commands/io-write_guides/) and [`io.read_guides`](/reference/commands/io-read_guides/); the method is on [Global routing](/design/routing/global-routing/).
 </GuideSection>
 
 ### Maze search
 
-<GuideSection id="maze-search">
-A bounded search with integer costs.
+<GuideSection id="maze-search" written>
+A net that crosses an overflowed edge is routed again by a search over the GCells and layers of a box around its pins. The box starts at the pins plus `route.global.margin` GCells (2 by default) and grows by `route.global.margin_growth` (4) each time the same net is routed again, up to `route.global.margin_max` (40). A search of a net with several pins starts at the tree built so far and may leave the box of its start and aim by `route.global.search_margin` GCells (16). Each step has a whole-number cost, and the same input gives the same routes at any thread count.
+
+A box is never larger than `route.maze.max_nodes` nodes (GCells times layers, 4 000 000 by default). A net whose pins alone span more keeps its route and is counted in the note `RTE0010`. This run sets a tiny bound to show the note:
+
+```tcl write title="out/routing/ibex-bound.tcl"
+checkpoint.load out/routing-cts/checkpoints/before_route.sckpt
+route.global -min_layer met1 -max_layer met5 -tile_um 6.9 -knobs {route.maze.max_nodes 5000}
+```
+
+```sh run
+siliconcraft run out/routing/ibex-bound.tcl --run-dir out/routing-bound
+```
+
+```text out
+✓ route.global  route.global   overflow 16 133.0 → 0.0 um   demand 0.617 → 0.625 m   30 iterations · stopped: no overflow is left
+    iter   overflow um   demand m      vias
+       0      16 133.0      0.617    95 445
+       5       1 038.9      0.620    97 781
+      10         353.5      0.621    98 323
+      15         200.5      0.622    98 848
+      20          61.7      0.623    99 183
+      25          21.1      0.624    99 830
+      30           0.0      0.625   100 261
+    7 of 31 rows; all of them are in the run record
+note[RTE0007]: pins are taken on `li1`, the lowest routing layer of the library
+note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
+note[RTE0011]: rip-up and reroute: the main stage ends at a share 0.0002 of overflowed edge and layer pairs or after 50 iterations, the refinement stage after 10 more; the cost of NTHU-Route 2.0, box margin 2 GCells growing by 4 per reroute up to 40 (by 10 per iteration in the refinement stage), at most 5000 nodes per search, a search within 16 GCells more than the net's margin, regions of 32 GCells doubling per level up to boxes of 16, bulk batches of 16 nets
+note[RTE0045]: wire ratio 0.5112 (HPWL 519762 um), demand ratio 0.6148 (demand 625047 um), detour factor 1.2026, over usable capacity 1016670 um (raw 1696486 um)
+note[RTE0046]: met1 (h): demand 137658 um over usable 244289 um (raw 626226) is 0.5635, GCell use p95 0.967 peak 1.000, overflow 0.0 um in 0 GCells
+note[RTE0046]: met2 (v): demand 205303 um over usable 353534 um (raw 462862) is 0.5807, GCell use p95 0.909 peak 1.000, overflow 0.0 um in 0 GCells
+note[RTE0046]: met3 (h): demand 157865 um over usable 218761 um (raw 313113) is 0.7216, GCell use p95 0.972 peak 0.987, overflow 0.0 um in 0 GCells
+note[RTE0010]: 10 nets on overflow span more than `route.maze.max_nodes` nodes and kept their route
+note: 2 more RTE0046 in the run record
+```
+
+The note names the nets that could not be searched. The router still reaches its goal on the others; compare the iteration count and the detour factor with the run of [Global routing](#global-routing). The defaults suit most designs. Change a knob when the router leaves the same nets overflowed: a larger margin lets them detour further, at the price of a longer search. Each knob is set per call with `-knobs`, as above, and described by `siliconcraft help knob <name>`. The search, its costs and its limits are explained on [Global routing](/design/routing/global-routing/).
 </GuideSection>
 
 ### Congestion cost
@@ -41,14 +239,79 @@ Phased rip-up and partitions that route in parallel.
 
 ### Capacity and detailed routability
 
-<GuideSection id="capacity-and-detailed-routability">
-Capacity that reflects what detailed routing can do.
+<GuideSection id="capacity-and-detailed-routability" written>
+The capacity of a GCell edge is the number of tracks that cross it, less the tracks that blockages, cell obstructions and power wiring take, and the router plans with a part of it, so that the detailed router has room for pin access and local wires. The step prints both numbers: the raw capacity, the tracks inside the core before anything is taken out, and the usable capacity the router plans with. They are in the notes after the step line, the total and one for each layer.
+
+Two rules shape the usable capacity. The pads of special vias are taken out of the tracks whole. Each pin access takes half a track on the layer above the pin layer. The other layers keep a share of their tracks, `route.estimate.reserve_max` (0.9 by default, so the router plans with 90 percent). The note `RTE0034` names the layers and the share. `route.estimate.reserve_min` lets the share fall where pins and wires are dense, and `route.estimate.reserve_layers` limits the reserve to some layers; by default the share is the same in every GCell.
+
+To see what the reserve does, estimate the core with no reserve and compare its usable capacity with the one of the first run of [Global routing](#global-routing):
+
+```tcl write title="out/routing/ibex-noreserve.tcl"
+checkpoint.load out/routing-cts/checkpoints/before_route.sckpt
+route.estimate -min_layer met1 -max_layer met5 -tile_um 6.9 \
+    -knobs {route.estimate.reserve_max 1 route.estimate.reserve_min 1}
+```
+
+```sh run
+siliconcraft run out/routing/ibex-noreserve.tcl --run-dir out/routing-noreserve
+```
+
+```text out
+✓ route.estimate  wirelength_um 618 439.61  overflow_um 9 409.52
+note[RTE0007]: pins are taken on `li1`, the lowest routing layer of the library
+note[RTE0045]: wire ratio 0.4715 (HPWL 519762 um), demand ratio 0.5598 (demand 617041 um), detour factor 1.1872, over usable capacity 1102247 um (raw 1696486 um)
+note[RTE0046]: met1 (h): demand 123532 um over usable 244289 um (raw 626226) is 0.5057, GCell use p95 1.200 peak 39.724, overflow 4517.4 um in 462 GCells
+note[RTE0046]: met2 (v): demand 204323 um over usable 392692 um (raw 462862) is 0.5203, GCell use p95 1.000 peak 1.500, overflow 2497.8 um in 208 GCells
+note[RTE0046]: met3 (h): demand 164967 um over usable 242985 um (raw 313113) is 0.6789, GCell use p95 1.000 peak 1.625, overflow 724.5 um in 81 GCells
+note: 2 more RTE0046 in the run record
+```
+
+With no reserve the usable capacity grows from 1 016 670 µm to 1 102 247 µm and the overflow of the estimate falls from 16 133 µm to 9 410 µm, but the detailed router has less room for the access to the pins. Keep the default reserve and change it only if detailed routing shows many violations at the pins or the global router leaves overflow you can trace to it. [Pin access](/guide/routing/detailed-routing/#pin-access) shows the analysis the detailed router uses. The model is explained on [Grid and capacity](/design/routing/grid-and-capacity/).
 </GuideSection>
 
 ## Congestion estimation
 
-<GuideSection id="congestion-estimation">
-A fast route used to estimate congestion.
+<GuideSection id="congestion-estimation" written>
+To find out whether a placement can be routed, measure its congestion before routing. Three commands give a map of the placement, from the cheapest to the dearest:
+
+- `place.rudy` spreads the wire of each net evenly over the box of its pins. It needs no layers and no capacity.
+- `place.congestion` does the same, and compares it with the capacity of each tile on the layers you name. It reports overflow.
+- `route.estimate` routes every net as a Steiner tree with L and Z shapes and chooses the layers. It reports overflow per layer.
+
+All three leave the design as it is. This script runs them on the core before routing, on the same 6.9 µm tiles:
+
+```tcl write title="out/routing/ibex-estimate.tcl"
+checkpoint.load out/routing-cts/checkpoints/before_route.sckpt
+place.rudy -tile_um 6.9
+place.congestion -min_layer met1 -max_layer met5 -tile_um 6.9
+route.estimate -min_layer met1 -max_layer met5 -tile_um 6.9
+```
+
+```sh run
+siliconcraft run out/routing/ibex-estimate.tcl --run-dir out/routing-estimate
+```
+
+```text out
+✓ place.rudy  peak 5.80  top_1 4.83
+✓ place.congestion  overflow_um 1 230.55  peak_utilisation 1.44
+note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
+✓ route.estimate  wirelength_um 618 435.39  overflow_um 16 132.95
+note[RTE0007]: pins are taken on `li1`, the lowest routing layer of the library
+note[RTE0045]: wire ratio 0.5112 (HPWL 519762 um), demand ratio 0.6070 (demand 617068 um), detour factor 1.1872, over usable capacity 1016670 um (raw 1696486 um)
+note[RTE0046]: met1 (h): demand 138273 um over usable 244289 um (raw 626226) is 0.5660, GCell use p95 1.304 peak 39.724, overflow 6258.9 um in 636 GCells
+note[RTE0046]: met2 (v): demand 212684 um over usable 353534 um (raw 462862) is 0.6016, GCell use p95 1.111 peak 1.666, overflow 4474.7 um in 444 GCells
+note[RTE0046]: met3 (h): demand 149926 um over usable 218761 um (raw 313113) is 0.6853, GCell use p95 0.972 peak 1.805, overflow 1339.8 um in 206 GCells
+note: 2 more RTE0046 in the run record
+1 repeated diagnostic not shown; it is in the run record
+```
+
+Read each line:
+
+- `place.rudy` gives the peak density in µm of wire per µm² and the mean of the densest 1 percent of tiles. It says where the wire concentrates, not whether it fits.
+- `place.congestion` gives the overflow (wire above the free track length, summed over the tiles) and the peak utilisation, the demand of the worst tile over its capacity. A peak above 1 means a tile that cannot take its wire.
+- `route.estimate` gives the wire length and the overflow after layer choice, and the notes `RTE0045` and `RTE0046` of the [last section](#global-routing). Its overflow is the best guide to what `route.global` will have to repair; here the global router starts from the same routes and removes it.
+
+`-map_out <file>` of `place.rudy`, `place.congestion` and `route.estimate` writes the map of every tile as a table, to plot or to compare two placements. A cheap estimate is for deciding; run `route.global` before you trust a number. The routability passes of global placement use these maps ([Global placement](/guide/placement/global-placement/)). The method and its agreement with a reference global router are on [Routing estimate](/design/routing/estimate/).
 </GuideSection>
 
 ### Coarse estimate
@@ -59,8 +322,8 @@ An even faster estimate for maps.
 
 ### Choosing an estimator
 
-<GuideSection id="choosing-an-estimator">
-Every congestion map comes from one of three estimators: `rudy` (the wire of each net spread over its box, the map of `place.rudy`), `pattern` (the routing estimate of `route.estimate`) and `global` (the maze router). The routability passes of `place.global` read `rudy`; `route.estimate` reads `pattern`. To compare two maps on one placement, run `place.congestion` (RUDY) and `route.estimate` (pattern routes) with the same `tile_um` and layers, and compare their overflow and top utilisation. A step that needs more than its estimator gives is refused with an error that names both; see [congestion model](/design/routing/congestion-model/) for what each estimator keeps and costs.
+<GuideSection id="choosing-an-estimator" written>
+Every congestion map comes from one of three estimators: `rudy` (the wire of each net spread over its box, the map of `place.rudy`), `pattern` (the routing estimate of `route.estimate`) and `global` (the maze router). The routability passes of `place.global` read `rudy`; `route.estimate` reads `pattern`. To compare two maps on one placement, run `place.congestion` (RUDY) and `route.estimate` (pattern routes) with the same `tile_um` and layers, and compare their overflow and top utilisation. A step that needs more than its estimator gives is refused with an error that names both; see [congestion model](/design/routing/congestion-model/) for what each estimator keeps and costs. The script of [Congestion estimation](#congestion-estimation) is such a comparison: its three lines use the same tiles and layers, and RUDY and the pattern estimate differ in the overflow they report because they count different things (wire over a box, and routed wire on edges).
 </GuideSection>
 
 ### Smoothed scoring
@@ -71,8 +334,10 @@ Scoring congestion with a kernel.
 
 ## Track assignment
 
-<GuideSection id="track-assignment">
-Placing segments on tracks before detailed routing.
+<GuideSection id="track-assignment" written>
+Track assignment gives each wire of the global route a track of its layer before the detailed router starts. It is the first part of `route.detailed` and has no command or option of its own; run [detailed routing](/guide/routing/detailed-routing/) and it runs. The wires are placed in strips of the grid, in batches of strips that run in parallel, and the result is the same at any thread count. The first routes of the detailed router start from these tracks, so a better assignment means fewer violations to repair.
+
+Its numbers are in the metrics of the step, `route.detailed.ta.*`: the wires, the wires placed in each of its two iterations, the overlap cost after each, the wires that found no track and the strips. A wire with no track is the note `RTE0044`. [Metrics of a run](/guide/working/diagnostics-and-logs/#metrics-of-a-run) shows how to read them. The assignment follows the published method of the reference router and is explained on [Detailed routing](/design/routing/detailed-routing/#track-assignment).
 </GuideSection>
 
 ## Several dies
