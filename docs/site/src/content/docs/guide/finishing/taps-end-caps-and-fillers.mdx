@@ -1,28 +1,178 @@
 ---
 title: Taps, end caps and fillers
-description: Well taps, row end caps and filler cells.
+description: Put well taps in the rows, fill the free row sites with filler and decap cells, and check that no site is empty and no cell is far from a tap.
+requires: commands-and-flows
 sidebar:
   order: 1
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-Taps tie the wells to the supply, end caps close the rows and fillers fill the gaps between cells.
+Taps tie the wells to the supply, end caps close the rows and fillers fill the gaps between cells. The examples use the counter of the example kit. They start from its netlist, which this script saves as a checkpoint:
+
+```tcl write title="out/finish/netlist.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources designs/counter/counter.sv -compilation_unit single
+elaborate -top counter
+io.read_sdc -files designs/counter/counter.sdc
+synthesize -buffering logical
+checkpoint.save netlist
+```
+
+```sh run
+siliconcraft run out/finish/netlist.tcl --run-dir out/finish-netlist 2>out/finish-netlist.log
+```
 
 ## Well taps and end caps
 
-<GuideSection id="well-taps-and-end-caps">
-Taps at a pitch and caps at row ends.
+<GuideSection id="well-taps-and-end-caps" written>
+Taps are cells that connect the wells of the rows to the supply, so that no cell is far from one. Put them in right after the floorplan and before placement: they are fixed cells, and placement then keeps clear of them. `floorplan.tapcells` needs the floorplan, the library and the netlist.
+
+```tcl write title="out/finish/taps.tcl"
+checkpoint.load out/finish-netlist/checkpoints/netlist.sckpt
+floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
+floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0
+design.find -kind instance -name TAP_* -count true
+```
+
+```sh run
+siliconcraft run out/finish/taps.tcl --run-dir out/finish-taps --print-output 2>out/finish-taps.log
+```
+
+```json out
+{
+  "items": [],
+  "next": null,
+  "count": 14
+}
+```
+
+`design.find` counts the instances named `TAP_*`: the counter gets 14 taps. A tap is named `TAP_<row>_<k>`, and an end cap `ENDCAP_<row>_L` or `ENDCAP_<row>_R`.
+
+The choices:
+
+- `-tap_master` is the well tap cell of the library, a cell of class `CORE WELLTAP` on the site of the rows.
+- `-distance_um` is the tap distance of the library: the farthest a cell may be from a tap. Taps of one row are twice this far apart (once on the bottom and top rows), rounded down to whole tap widths, and the taps of neighbouring rows are offset, like a checkerboard. Twice the distance gives about half the taps. The command stores the distance in the design, so [the check](#checking-the-result) judges the taps by it. The kit uses 14 um, the value for its library.
+- `-endcap_master` puts an end cap at both ends of every row. The library of the kit has no end cap cell, so the kit leaves it out.
+- `-cover fixed` is for taps put in after macros are placed: a tap may then land on a movable cell, which `place.legalize -scope illegal` moves away.
+
+Where a macro or a hard blockage cuts a row, the command adds taps so that every free site has one in reach. A note counts the sites that stay unserved. The full list of options is on the [`floorplan.tapcells`](/reference/commands/floorplan-tapcells/) page, and the [chip floorplan](/design/floorplan/chip-floorplan/) page explains why the floorplan holds the taps.
 </GuideSection>
 
 ## Fillers and decaps
 
-<GuideSection id="fillers-and-decaps">
-Cells that fill empty sites.
+<GuideSection id="fillers-and-decaps" written>
+Fillers fill the free sites of the rows, so that the wells and the power rails of every row are continuous. Decap cells do the same and add decoupling capacitance. Run `finish.fillers` after the last step that moves cells, since a cell that is placed after it may overlap a filler.
+
+The example first builds a legal placement of the counter with taps. The steps are those of the kit's `floorplan` and `place` procedures:
+
+```tcl write title="out/finish/placed.tcl"
+checkpoint.load out/finish-netlist/checkpoints/netlist.sckpt
+floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
+floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0
+place.split_ties
+place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5 -label coarse
+floorplan.place_pins -method assign -anchor net
+place.global -init current -tile_um 6.9 -min_layer met1 -max_layer met5 -label global
+place.legalize -scope all
+checkpoint.save placed
+```
+
+```sh run
+siliconcraft run out/finish/placed.tcl --run-dir out/finish-placed 2>out/finish-placed.log
+```
+
+Then the fill. It names the filler cells and the decap cells of the library, and checks that every site is covered:
+
+```tcl write title="out/finish/fill.tcl"
+checkpoint.load out/finish-placed/checkpoints/placed.sckpt
+finish.fillers \
+    -filler_masters {sky130_fd_sc_hd__fill_1 sky130_fd_sc_hd__fill_2 \
+                     sky130_fd_sc_hd__fill_4 sky130_fd_sc_hd__fill_8} \
+    -decap_masters {sky130_fd_sc_hd__decap_4 sky130_fd_sc_hd__decap_8}
+place.check -require legal -require_filled true
+```
+
+```sh run
+siliconcraft run out/finish/fill.tcl --run-dir out/finish-fill --print-output 2>out/finish-fill.log
+```
+
+```json out
+{
+  "hpwl_dbu": 342120.0,
+  "hpwl_um": 342.12,
+  "hpwl_m": 0.00034212,
+  "hpwl_m_per_mm2": 0.3255160759956156,
+  "hpwl_mean_net_um": 13.15846153846154,
+  "utilisation_with_taps": 1.0,
+  "wire": null,
+  "objects": 153,
+  "nets": 26,
+  "violations": [],
+  "row_gaps": 0,
+  "row_double": 0,
+  "tap_far": 0
+}
+```
+
+`row_gaps` and `row_double` count the sites covered by no cell and by two cells, and `tap_far` the cells with no tap in reach. All three are 0 after the fill, and `violations` is empty. The fill goes from the left end of each free span: the decap cells first, widest first, then the filler cells, widest first. So a row has few cells, and the decoupling capacitance sits where there is room. A span narrower than the smallest master stays empty and is a warning, so give a filler of one site.
+
+The choices:
+
+- `-filler_masters` lists the filler cells of the library. There is no default. Include the one-site cell, so that no gap is left.
+- `-decap_masters` lists the decap cells. LEF has no class for them, so you name them. Without it the rows hold fillers only.
+- A second run fills the gaps that a later change left.
+
+The options are on the [`finish.fillers`](/reference/commands/finish-fillers/) page.
 </GuideSection>
 
 ## Checking the result
 
-<GuideSection id="checking-the-result">
-Reports on tap spacing and gaps.
+<GuideSection id="checking-the-result" written>
+`place.check` with `-require_filled true` checks the rows and the taps on top of the legality check. It fails the step in these cases:
+
+- a site that no cell covers, or that two cells cover (`row_gaps`, `row_double`);
+- a standard cell with no tap within the tap distance (`tap_far`), measured between the cell centres in the same or an adjacent row.
+
+On the placement before the fill, the check finds the empty sites:
+
+```tcl write title="out/finish/gaps.tcl"
+checkpoint.load out/finish-placed/checkpoints/placed.sckpt
+place.check -require legal -require_filled true
+```
+
+```sh run exit=1
+siliconcraft run out/finish/gaps.tcl --run-dir out/finish-gaps 2>&1
+```
+
+```text out
+✗ place.check  failed  place.hpwl.dbu 342 120  place.violations.truncated 0
+note[PLC0113]: HPWL 0.000342 m, 0.3255 m/mm2 of core, mean net 13.16 um, utilisation with taps 0.3119
+note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
+error[PLC0108]: 578 row sites are covered by no cell; first: row ROW_0 x 5060..18860; row ROW_0 x 19320..32660; row ROW_0 x 33120..37260; row ROW_1 x 5060..32660; row ROW_1 x 33120..37260; row ROW_2 x 5060..18860; row ROW_2 x 19320..37260; row ROW_3 x 5060..9200; row ROW_3 x 32200..32660; row ROW_3 x 33120..37260
+```
+
+The error names the number of empty sites and the first spans, by row and x range in database units. Run `finish.fillers` and check again.
+
+The tap distance is the one that `floorplan.tapcells` stored. A design that came from a DEF file has none, so give the distance of the library with `-tap_distance_um`; without both, no tap check is made and a note says so. The check on the finished counter with a distance that is too tight for its taps:
+
+```tcl write title="out/finish/tap-distance.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+place.check -require legal -require_filled true -tap_distance_um 8
+```
+
+```sh run exit=1
+siliconcraft run out/finish/tap-distance.tcl --run-dir out/finish-tap-distance 2>&1
+```
+
+```text out
+✗ place.check  failed  place.hpwl.dbu 363 500  place.violations.truncated 0
+note[PLC0113]: HPWL 0.000363 m, 0.3459 m/mm2 of core, mean net 12.98 um, utilisation with taps 1.0000
+note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
+error[PLC0110]: 3 standard cells have no well tap cell within 8 um; first: count_reg[1], clock_gate_0_reg, g12
+```
+
+The error counts the cells that are too far from a tap and names the first ones. With `-require report` the tap check is a note and the step succeeds, which is useful in the middle of a flow; the check of the rows stays an error. The options are on the [`place.check`](/reference/commands/place-check/) page.
 </GuideSection>

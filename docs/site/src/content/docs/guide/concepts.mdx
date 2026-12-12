@@ -24,8 +24,77 @@ The [terminal UI](/design/tools-and-ui/terminal-ui/) and [command recovery](/des
 
 ### Regions, groups, ports and buses
 
-<GuideSection id="regions-groups-ports-and-buses">
-The kinds of object in the database and how they relate.
+<GuideSection id="regions-groups-ports-and-buses" written>
+Besides cells and nets, the database holds the objects that give a design its shape:
+
+- **Ports** are the pins of the top module. A vector is one port for each bit, named `count[3]`: a bus bit is a name plus a bit number, so the port `count[3]` and a scalar port that happens to be called `count[3]` never clash. `design.find -kind port` lists them.
+- **Buses** are the declared ranges of the vectors, such as `[7:0]`. A format that has no bus declarations loses them: the DEF writer writes the bits as `name[bit]` and says so in the note `DEF0212`.
+- **Regions and groups** come from DEF. A region is a rectangle or a set of them, with a type (fence, guide or inclusive), and a group is a list of cells that belong to a region. They are stored and written back to DEF.
+- **Blockages** are areas where cells or routing may not go. They come from DEF, or from `floorplan.blockage` and `floorplan.macro_halos`.
+
+The 8-bit counter has eight ports for its bus `count`:
+
+```tcl write title="out/concepts/ports.tcl"
+checkpoint.load out/counter/checkpoints/counter.sckpt
+design.find -kind port -name count* -count true
+```
+
+```sh run
+siliconcraft run out/concepts/ports.tcl --run-dir out/concepts-ports --print-output 2>out/concepts-ports.log
+```
+
+```json out
+{
+  "items": [],
+  "next": null,
+  "count": 8
+}
+```
+
+A step uses these objects or says that it cannot. This DEF has a fence region with the group `g0` in it and a blockage:
+
+```text write title="out/concepts/region.def"
+VERSION 5.8 ;
+DIVIDERCHAR "/" ;
+BUSBITCHARS "[]" ;
+DESIGN top ;
+UNITS DISTANCE MICRONS 1000 ;
+DIEAREA ( 0 0 ) ( 5520 5440 ) ;
+ROW ROW_0 unithd 0 0 N DO 12 BY 1 STEP 460 0 ;
+COMPONENTS 2 ;
+    - u0 sky130_fd_sc_hd__inv_1 + PLACED ( 920 0 ) N ;
+    - u1 sky130_fd_sc_hd__inv_1 + PLACED ( 3220 0 ) N ;
+END COMPONENTS
+REGIONS 1 ;
+    - r0 ( 0 0 ) ( 2760 5440 ) + TYPE FENCE ;
+END REGIONS
+GROUPS 1 ;
+    - g0 u0 u1 + REGION r0 ;
+END GROUPS
+BLOCKAGES 1 ;
+    - PLACEMENT RECT ( 3680 0 ) ( 5520 2720 ) ;
+END BLOCKAGES
+END DESIGN
+```
+
+```tcl write title="out/concepts/region.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+io.read_def -def out/concepts/region.def
+place.check -require legal
+```
+
+```sh run exit=1
+siliconcraft run out/concepts/region.tcl --run-dir out/concepts-region 2>&1
+```
+
+```text out
+✓ lib.load
+✓ io.read_def
+✗ place.check  failed
+error[PLC0004]: region `r0` has members, for example `u0` (2 in all); placement does not support regions
+```
+
+The read keeps the region, the group and the blockage in the database. The placement check refuses a design whose fence region has members, and names the region and the first member, so the design is never placed with a constraint that is silently dropped. The [blockages and halos](/guide/floorplanning/blockages-and-halos/) page shows the blockages that placement and routing do use, and [Names and buses](/design/platform/names-and-buses/) explains how names and bits are stored.
 </GuideSection>
 
 ### One database from logic to layout

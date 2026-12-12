@@ -153,6 +153,21 @@ The DRC panel runs the rule check of `route.check` on the served design, once, a
 
 ## Headless rendering
 
-<GuideSection id="headless-rendering">
-Rendering views without a window, for golden images.
+<GuideSection id="headless-rendering" written>
+The workstation program `sc-ui` can draw a view into a PNG file without opening a window, for a report or a picture that you compare from run to run. It opens the design the way the window does, with `--local` (it starts `siliconcraft serve` on a checkpoint), `--socket` (a server that runs) or `--remote`, and it draws the tiles of the canvas:
+
+```sh
+sc-ui --local out/counter-run/checkpoints/counter.sckpt --snapshot out/counter-route.png \
+    --size 1024x1024 --overlay route --route-mode overflow --route-layers met2,met3
+```
+
+These commands are not run when the docs are built, since the program needs the workstation, which the release archives do not hold.
+
+The choices:
+
+- `--size WxH` is the size of the picture in pixels; the default is 1024x1024.
+- `--overlay` is what to draw over the placement: `none`, `route` (the congestion map of the stored global route), `drc` (the markers of the rule check) or `hier` (the colours of the hierarchy). `--route-mode` takes `use`, `overflow` or `demand`, and `--route-layers` limits the map to some layers.
+- `--theme` (`dark`, `medium-dark`, `medium-light` or `light`), `--scheme` (`generated` or `classic`) and `--preset` set the look. Without them the picture has the look that a new window has; the saved settings of your window are read only with `--window-settings`.
+
+The picture holds the layers of the canvas only, not the panels and the menus, and it is drawn on any graphics adapter. A test can render a served design this way and compare the pixels with a stored picture, a golden image. The design of the snapshot is on the [native workstation](/design/tools-and-ui/native-workstation/) page.
 </GuideSection>

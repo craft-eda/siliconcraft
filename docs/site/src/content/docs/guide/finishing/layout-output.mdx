@@ -1,30 +1,99 @@
 ---
 title: Layout output
 description: Write the finished design as DEF, Verilog, SDF, GDS or OASIS.
+requires: commands-and-flows
 sidebar:
   order: 5
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-The outputs of the flow are the files that other tools and the foundry read.
+The outputs of the flow are the files that other tools and the foundry read. The examples start from the routed counter of [Flows and steps](/guide/working/commands-and-flows/#flows-and-steps).
 
 ## DEF with routing shapes
 
-<GuideSection id="def-with-routing-shapes">
-Reading and writing routed shapes in DEF.
+<GuideSection id="def-with-routing-shapes" written>
+DEF is the file that carries the layout to other tools: the die, the rows, the cells with their placement, the pins and the nets. After routing it holds the wires and vias too: the signal wires in `NETS`, the power grid in `SPECIALNETS`, the via definitions in `VIAS` and the routing grid in `GCELLGRID`. The kit flow writes it as the last step of `reports`; this script does the same on its own:
+
+```tcl write title="out/finish/write-def.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+io.write_def -def_version 5.8 -out out/finish/counter.def
+```
+
+```sh run
+siliconcraft run out/finish/write-def.tcl --run-dir out/finish-write-def --print-output 2>out/finish-write-def.log
+```
+
+```json out
+{
+  "out": "out/finish/counter.def"
+}
+```
+
+`-def_version` is required: `5.8` is read by most tools, `6.0` is the newer text. `-special_via_form` sets how a via of the power grid is written, as a `+ VIA` statement (the default) or as a point of a routed path. Both forms are DEF 5.8, and the reader gives the same design for both. A design with scan chains also gets a `SCANCHAINS` section. What DEF cannot hold is reported as a note: the counter has the note `DEF0212`, because DEF has no bus declarations and the bits are written as `name[bit]`.
+
+The file is read back into the same design. Start from the library and read the DEF with `io.read_placed_def`, which also fails when a cell is not placed. The rule check then runs on the wires of the file:
+
+```tcl write title="out/finish/read-def.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+io.read_placed_def -def out/finish/counter.def
+route.check -require clean -scope routed
+```
+
+```sh run
+siliconcraft run out/finish/read-def.tcl --run-dir out/finish-read-def --print-output 2>out/finish-read-def.log
+```
+
+```json out
+{
+  "shapes": 3003,
+  "polygons": 749,
+  "windows": 8,
+  "violations": 0,
+  "rules": [],
+  "layers": []
+}
+```
+
+The check finds 3003 shapes and no violation, the same counts as the check of the checkpoint of the run ([Physical verification](/guide/finishing/physical-verification/#design-rules-on-routed-shapes)). So the wires and vias made the round trip. Read a DEF of another tool the same way, with the library of its cells loaded first. `-net_conflict file` takes the connections of the file when a net differs from the netlist, which `io.read_def` also accepts. The [DEF format page](/formats/def/) lists what the reader does with every statement, and the [DEF import](/design/formats-and-io/def-import/) page explains the choices.
 </GuideSection>
 
 ## Layout streams
 
-<GuideSection id="layout-streams">
-GDS and OASIS output.
+<GuideSection id="layout-streams" written>
+A GDSII stream is the layout in the form that mask tools and viewers read. `io.write_gds` writes it for a placed and routed design. It holds one reference for each placed cell (fillers, decaps and taps too), a boundary for each wire segment, a via structure for each via, the die outline and the I/O pins with their labels. The structures of the cells themselves come from the stream files of the library, which the command copies into the output, so the file is self-contained.
+
+It needs two inputs: the stream files of the cells (`-cells`, a list) and a layer map (`-layer_map`, [the next section](#layer-map)). The library supplies both; `layers.lyt` and `cells.gds` stand for its files:
+
+```tcl
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+io.write_gds -out out/counter.gds.gz -layer_map layers.lyt -cells {cells.gds}
+```
+
+This script is not run: the example kit holds no stream files of the cells and no layer map.
+
+The result lists what the stream holds, in the same fields for every design: `bytes`, `cell_structures` (the cells in use and the via structures), `instances`, `wires`, `vias` and `pins`, and `chunks`. Compare `instances` with the number of cells of the design, which includes the taps and fillers, and `pins` with the number of ports.
+
+The choices:
+
+- A name that ends in `.gz` gives a gzip file, any other name a plain stream. The file is the same at any thread count.
+- `-top` names the top structure and the library. Without it, it is the name of the top module.
+- The database units of the cell files must be those of the design, else the step fails.
+
+Write the stream after the last step that changes the design: fillers, antenna repair and the final route. The step does not change the design. The options are on the [`io.write_gds`](/reference/commands/io-write_gds/) page, the format on the [GDS page](/formats/gds/), and the design choices on [GDS stream out](/design/formats-and-io/gds-stream-out/).
 </GuideSection>
 
 ### Layer map
 
-<GuideSection id="layer-map">
-Mapping layers to stream numbers.
+<GuideSection id="layer-map" written>
+The stream numbers each layer and each purpose of a layer: a metal has one number for its wires, one for its via shapes, one for its pins and one for its labels. The layer map says which. It is a KLayout technology file, as the platforms of the library publish it, and the command reads it as it is. Two parts of it matter:
+
+- the `layer_map(...)` string, which names the stream layer and datatype of each layer and purpose;
+- the suffixes of the `lefdef` options, which add to the LEF name of a layer for each purpose. A layer is looked up as its LEF name plus the suffix of the purpose, for example `met1` plus the suffix of wires.
+
+A layer or purpose that the design uses and the map lacks is an error that names it, so a map that does not fit the library shows at once. Elements of the file that carry no layer data are ignored with one note that lists them, and an element the reader does not know is an error. A layer number above 32767 cannot be stored in a stream and is an error.
+
+The map is the one place that depends on the library. The cell stream files and the map must come from the same release of the library. The [GDS page](/formats/gds/) lists how the reader classifies each element of the file.
 </GuideSection>
 
 ## Delay files
@@ -32,23 +101,55 @@ Mapping layers to stream numbers.
 <GuideSection id="delay-files" written>
 A gate-level simulator reads delays and timing checks from an SDF file. `io.write_sdf` writes them for the netlist that `io.write_verilog` writes, with the same instance and pin names, so the simulator finds every cell. The file holds the delays and limits the timer computes. See the [SDF format page](/formats/sdf/) and the [SDF writer design page](/design/formats-and-io/sdf-writer/).
 
-Write the netlist and the delays in the same flow, after the step that last changes the design:
+Write the netlist and the delays in the same flow, after the step that last changes the design. This script does it for the routed counter, with the wires of the placement as Steiner trees:
 
-```toml
-[[step]]
-path = "netlist"
-command = "io.write_verilog"
-params = { out = "out/top.v", hierarchy = "stored" }
-
-[[step]]
-path = "sdf"
-command = "io.write_sdf"
-params = { path = "out/top.sdf", min_corner = "ff", typ_corner = "tt", max_corner = "ss" }
+```tcl write title="out/finish/write-sdf.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+knob set timing.wire steiner
+io.write_verilog -hierarchy stored -out out/finish/counter.v
+io.write_sdf -path out/finish/counter.sdf
 ```
 
-Choose the corners first. Each value in the file is `min:typ:max`. `min_corner` fills the first place from the early side of that corner, `typ_corner` and `max_corner` fill the others from the late side. A simulator that runs a hold-critical test reads the minimum and one that runs a setup-critical test the maximum. The corners are those of the scenarios of the mode. With one corner or none the file has single values of the late side. With several modes, name the mode and write one file for each.
+```sh run
+siliconcraft run out/finish/write-sdf.tcl --run-dir out/finish-write-sdf --print-output 2>out/finish-write-sdf.log
+```
 
-For real interconnect delays set `timing.wire = steiner` on a placed design, or read extracted parasitics first (`route.extract`, `io.read_spef`); with `timing.wire = none` the net delays are zero. The knob `sdf.divider` sets the character between the levels of a hierarchical name and `sdf.timescale` the unit of the file.
+```json out
+{
+  "path": "out/finish/counter.sdf",
+  "mode": "default",
+  "corners": {
+    "min": null,
+    "typ": null,
+    "max": "tt"
+  },
+  "single_values": true,
+  "cells": 22,
+  "iopaths": 51,
+  "checks": 42,
+  "interconnects": 51,
+  "net_source": "estimate",
+  "nets": {
+    "stored": 0,
+    "estimated": 24,
+    "unusable": 0
+  },
+  "unexpressed": {
+    "TIM0821": 9
+  },
+  "untimed": {
+    "arcs": 12,
+    "checks": 0,
+    "nets": 11
+  }
+}
+```
+
+With more corners loaded, pass them as `-min_corner`, `-typ_corner` and `-max_corner`, for example `io.write_sdf -path out/top.sdf -min_corner ff -typ_corner tt -max_corner ss`. The kit counter has the corner `tt` only.
+
+Choose the corners first. Each value in the file is `min:typ:max`. `min_corner` fills the first place from the early side of that corner, `typ_corner` and `max_corner` fill the others from the late side. A simulator that runs a hold-critical test reads the minimum and one that runs a setup-critical test the maximum. The corners are those of the scenarios of the mode. With one corner or none the file has single values of the late side, as in the output above (`single_values`). With several modes, name the mode and write one file for each.
+
+For real interconnect delays set `timing.wire` to `steiner` on a placed design, as above, or read extracted parasitics first (`route.extract`, `io.read_spef`); with `none` the net delays are zero and `net_source` says `none`. The knob `sdf.divider` sets the character between the levels of a hierarchical name and `sdf.timescale` the unit of the file.
 
 Read the output counts. `iopaths`, `checks` and `interconnects` are what the file holds, and `net_source` says where the interconnect delays come from. `unexpressed` lists what the file leaves out because SDF cannot hold it, by code; the simulator keeps the value of its own cell model for those. `untimed` counts what the timer had no value for. Every count with a warning names the cells and arcs. Run the simulation with the file as the annotation of the top instance and check that the simulator reports no unmatched instance.
 </GuideSection>

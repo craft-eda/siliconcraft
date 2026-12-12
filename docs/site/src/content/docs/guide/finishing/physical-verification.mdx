@@ -1,18 +1,88 @@
 ---
 title: Physical verification
 description: Design-rule and layout-versus-schematic checks.
+requires: commands-and-flows
 sidebar:
   order: 4
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-Physical verification checks the layout against the rules of the process and against the netlist.
+Physical verification checks the layout against the rules of the process and against the netlist. The examples use the routed counter of [Flows and steps](/guide/working/commands-and-flows/#flows-and-steps).
 
 ## Design rules on routed shapes
 
-<GuideSection id="design-rules-on-routed-shapes">
-The rule data and the checker.
+<GuideSection id="design-rules-on-routed-shapes" written>
+`route.check` checks the shapes of the design against the routing rules of the library: shorts, width, spacing, end of line, cuts and their enclosure, area and step, and the extra rules the library states for the layers. Run it on the finished layout, after the last step that changes wires or cells.
+
+```tcl write title="out/finish/check.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+route.check -require clean -scope routed
+```
+
+```sh run
+siliconcraft run out/finish/check.tcl --run-dir out/finish-check --print-output 2>out/finish-check.log
+```
+
+```json out
+{
+  "shapes": 3003,
+  "polygons": 749,
+  "windows": 8,
+  "violations": 0,
+  "rules": [],
+  "layers": []
+}
+```
+
+`violations` is the number to read: 0 is clean. `shapes` and `polygons` say how much the check looked at, and `windows` how many parts it cut the die into; each part is checked by itself, in parallel. When there are violations, `rules` lists each kind with its code, its count and the layers, and `layers` counts the violations per layer. The notes `DRC0101` in the log name the rules that the library states and the check does not do; read them once.
+
+The choices:
+
+- `-require clean` makes each rule kind with violations an error, so the step fails. `-require report` gives one note with the counts and the step succeeds. Use `clean` at the end of a flow and `report` while you are still fixing.
+- `-scope` says which shapes are checked: `routed` the regular wiring against everything near it, `wiring` the regular and the power wiring, `all` every shape, the pins and obstructions of the cells too. Start with `routed`; use `all` when the placement or the power grid may be the cause.
+- `-violations_out` writes one line for each violation (code, rule, layer, rectangle in database units and owners), for a script or a viewer. `-anatomy_out` and `-instances_out` add the gap to the nearest cell pin and the cell under each violation, to see whether a cell or a route causes it.
+
+A design with a violation fails with the rule kinds and the first rectangles. Two inverters on top of each other show it:
+
+```text write title="out/finish/overlap.def"
+VERSION 5.8 ;
+DIVIDERCHAR "/" ;
+BUSBITCHARS "[]" ;
+DESIGN top ;
+UNITS DISTANCE MICRONS 1000 ;
+DIEAREA ( 0 0 ) ( 5520 5440 ) ;
+ROW ROW_0 unithd 0 0 N DO 12 BY 1 STEP 460 0 ;
+COMPONENTS 2 ;
+    - u0 sky130_fd_sc_hd__inv_1 + PLACED ( 920 0 ) N ;
+    - u1 sky130_fd_sc_hd__inv_1 + PLACED ( 1380 0 ) N ;
+END COMPONENTS
+END DESIGN
+```
+
+```tcl write title="out/finish/overlap.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+io.read_placed_def -def out/finish/overlap.def
+route.check -require clean -scope all -violations_out out/finish/overlap.txt
+```
+
+```sh run exit=1
+siliconcraft run out/finish/overlap.tcl --run-dir out/finish-overlap 2>&1
+```
+
+```text out
+✓ lib.load
+✓ io.read_placed_def
+✗ route.check  failed
+note[DRC0101]: layer `li1`: the rule `antenna` is not checked
+note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
+note[DRC0101]: layer `met1`: the rule `antenna` is not checked
+error[DRC0001]: 5 short violations; first: li1 (1700, 255) (1930, 885), li1 (1720, 1495) (1930, 2465), li1 (1740, 255) (1930, 905), li1 (1740, 1075) (1970, 1315), li1 (1740, 1495) (1930, 2465)
+error[DRC0004]: 3 metal_spacing violations; first: li1 (1570, 1075) (1700, 1315), li1 (1970, 255) (2100, 885), li1 (1970, 1485) (2100, 2465)
+note: 12 more DRC0101 in the run record
+```
+
+Each rule kind is one error with its count and the first rectangles. The list of the codes is on the [codes reference](/reference/codes/), and `siliconcraft explain DRC0004` explains one. [Rule check markers](/guide/working/querying-the-design/#rule-check-markers) shows how to list and inspect each violation, and the [workstation](/guide/working/gui/#rule-check-markers) draws them on the layout. How the checker works is on the [rule checker](/design/routing/rule-checker/) page, and the options are on the [`route.check`](/reference/commands/route-check/) page.
 </GuideSection>
 
 ## Layout versus schematic

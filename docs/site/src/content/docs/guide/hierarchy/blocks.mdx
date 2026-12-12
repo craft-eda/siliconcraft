@@ -1,6 +1,7 @@
 ---
 title: Blocks
 description: Keep, flatten and uniquify the hierarchy of a design.
+requires: commands-and-flows
 sidebar:
   order: 1
 ---
@@ -11,14 +12,144 @@ The design keeps its modules or expands them into one body. Uniquify gives each 
 
 ## Uniquify and flat view
 
-<GuideSection id="uniquify-and-flat-view">
-One module per instance, and a flat view of the hierarchy.
+<GuideSection id="uniquify-and-flat-view" written>
+Floorplan, placement and timing work on one flat set of cells and nets. `design.flatten` makes it: every cell of every module instance becomes a cell of the top module, named by the path of instance names and its own name, such as `u_inc/q_reg[0]`. The hierarchy is not lost. It stays in the design as a record, and a hierarchical netlist can be written back from the flat design. The examples use a small design with two modules below the top, written for this page:
+
+```text write title="out/hier/pipe.sv"
+module inc (
+  input  logic       clk,
+  input  logic [3:0] d,
+  output logic [3:0] q
+);
+  always_ff @(posedge clk) q <= d + 4'd1;
+endmodule
+
+module dbl (
+  input  logic       clk,
+  input  logic [3:0] d,
+  output logic [3:0] q
+);
+  always_ff @(posedge clk) q <= {d[2:0], 1'b0};
+endmodule
+
+module pipe (
+  input  logic       clk,
+  input  logic [3:0] a,
+  output logic [3:0] y
+);
+  logic [3:0] m;
+  inc u_inc (.clk(clk), .d(a), .q(m));
+  dbl u_dbl (.clk(clk), .d(m), .q(y));
+endmodule
+```
+
+```text write title="out/hier/pipe.sdc"
+create_clock -name clk -period 10 [get_ports clk]
+```
+
+This script synthesizes the design and flattens it. `design.find` with the kind `hier_node` lists the recorded tree of instances:
+
+```tcl write title="out/hier/flat.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources out/hier/pipe.sv -compilation_unit single
+elaborate -top pipe
+io.read_sdc -files out/hier/pipe.sdc
+synthesize -buffering logical
+design.flatten
+design.find -kind hier_node
+```
+
+```sh run
+siliconcraft run out/hier/flat.tcl --run-dir out/hier-flat --print-output 2>out/hier-flat.log
+```
+
+```json out
+{
+  "items": [
+    {
+      "kind": "hier_node",
+      "id": 0,
+      "name": "pipe",
+      "ref": "hier:0",
+      "module": "pipe"
+    },
+    {
+      "kind": "hier_node",
+      "id": 1,
+      "name": "u_inc",
+      "ref": "hier:1",
+      "module": "inc"
+    },
+    {
+      "kind": "hier_node",
+      "id": 2,
+      "name": "u_dbl",
+      "ref": "hier:2",
+      "module": "dbl"
+    }
+  ],
+  "next": null
+}
+```
+
+Each node has an `id` (the number that `hier:<id>` refers to), the instance `name` and the `module` it is an instance of. Node 0 is the top. Patterns in constraints, such as `u_inc/*`, match the flat names, so they find the same cells before and after the flatten.
+
+`view.select` and `view.colour` choose the hierarchies that the viewer highlights and colours. `view.select -pattern 'u_*' -op set` selects the nodes whose instance or module name matches, and the answer lists the selected nodes and the number of cells they hold. The workstation keeps the selection for its Hierarchy panel ([the workstation](/guide/working/gui/#the-workstation)); a script sees it for the call only.
+
+A module that the design uses more than once is a problem for steps that edit cells, since one cell is in two places. The stage `uniquify` of `synthesize` gives each use its own copy of the module and records the module each copy came from. `design.flatten` also expands a shared module once for each instance, so it does not need uniquify first. The [hierarchy record](/design/platform/hierarchy-record/) page explains how the record keeps the tree.
 </GuideSection>
 
 ## Boundary optimisation and ungrouping
 
-<GuideSection id="boundary-optimisation-and-ungrouping">
-Optimising across a boundary and removing levels.
+<GuideSection id="boundary-optimisation-and-ungrouping" written>
+By default, `synthesize` works on one flat body: the stage `lower` inlines every module, and the logic optimisation then works across the old boundaries. The knob `hier.mode` chooses what happens to the modules:
+
+- `flat` (the default) inlines every module. Constants, equal signals and unread logic cross the old boundaries. The instance tree stays in the record.
+- `shared` merges the modules with equal content after the lowering and works once for each distinct content. A module that stays shared is a boundary: no constant or equality crosses its ports.
+
+`hier.share_min_gates` is the smallest merged module, in AND and XOR gates, that stays shared; a smaller one is copied into its parents. `siliconcraft help knob hier.mode` shows both knobs.
+
+To keep one module apart whatever its size, make it a block with `design.block -module <name>`, by the name of the module in the RTL, before `synthesize`. A block is not crossed: no constant or equality passes its ports, the optimisation works inside it as in any module, and `design.flatten` does not expand it. It stays one cell of the flat view, and its module with its inside stays in the design. A block needs `hier.mode` to be `shared`; with `flat`, a block below the top is an error at the stage `lower`.
+
+```tcl write title="out/hier/block.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources out/hier/pipe.sv -compilation_unit single
+elaborate -top pipe
+io.read_sdc -files out/hier/pipe.sdc
+knob set hier.mode shared
+design.block -module inc
+synthesize -buffering logical
+design.flatten
+design.find -kind module
+```
+
+```sh run
+siliconcraft run out/hier/block.tcl --run-dir out/hier-block --print-output 2>out/hier-block.log
+```
+
+```json out
+{
+  "items": [
+    {
+      "kind": "module",
+      "id": 0,
+      "name": "inc",
+      "ref": "module:inc",
+      "module": null
+    },
+    {
+      "kind": "module",
+      "id": 1,
+      "name": "pipe",
+      "ref": "module:pipe",
+      "module": null
+    }
+  ],
+  "next": null
+}
+```
+
+The design has the top `pipe` and the block `inc`. The module `dbl` is gone, since it was inlined into the top: it is no block. How the boundaries limit the optimisation is on the [hierarchy record](/design/platform/hierarchy-record/) page. The reference pages [`design.block`](/reference/commands/design-block/) and [`design.flatten`](/reference/commands/design-flatten/) list the options and the codes.
 </GuideSection>
 
 ## Routing across hierarchy
