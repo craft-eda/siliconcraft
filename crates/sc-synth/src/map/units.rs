@@ -19,8 +19,12 @@
 //! it, and a unit only loses the merges that another unit found. An output is in exactly one
 //! unit ([`merge`] refuses anything else).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeKind};
 use sc_check::{CheckReport, LocalIndex, OutStatus, Pair};
+use sc_kernel::{Job, try_map};
 
 /// The default target of a unit, in gates of the cones of both sides.
 pub const UNIT_COST: u64 = 50_000;
@@ -384,6 +388,49 @@ pub fn merge(
             .push(s.ok_or_else(|| "an output is in no unit".to_owned())?);
     }
     Ok(sum)
+}
+
+/// Runs every unit of every plan of `plans` in one parallel pass and returns the
+/// reports of the units of each plan, in unit order. `unit(task, u, child)` checks unit `u` of
+/// plan `task` on the child job it is given; the work of each child is charged to `job`
+/// afterwards, in plan and unit order. `done(task)` is called when the last unit of `task` has
+/// run (progress ticks). The caller makes the plans with [`plan`] and merges the reports of a
+/// plan with [`merge`]. A caller with a work budget on `job` runs its checks one after the other
+/// itself, as the budget needs.
+///
+/// Memory: threads times the largest unit; the plans and reports are held by the caller.
+///
+/// # Errors
+/// The first error of `unit` in plan and unit order, and `KRN0002` or `KRN0003` of the job.
+pub fn run_plans<R: Send>(
+    plans: &[Plan],
+    job: &Job,
+    unit: impl Fn(usize, usize, &Job) -> R + Sync,
+    done: impl Fn(usize) + Sync,
+) -> Result<Vec<Vec<R>>, Diagnostic> {
+    let flat: Vec<(usize, usize)> = plans
+        .iter()
+        .enumerate()
+        .flat_map(|(t, pl)| (0..pl.units.len()).map(move |u| (t, u)))
+        .collect();
+    let left: Vec<AtomicUsize> = plans
+        .iter()
+        .map(|pl| AtomicUsize::new(pl.units.len()))
+        .collect();
+    let finished = try_map(&flat, |_, &(t, u)| {
+        let child = job.child(None);
+        let r = unit(t, u, &child);
+        if left[t].fetch_sub(1, Ordering::AcqRel) == 1 {
+            done(t);
+        }
+        Ok((r, child.progress().done))
+    })?;
+    let mut by_plan: Vec<Vec<R>> = plans.iter().map(|_| Vec::new()).collect();
+    for (&(t, _), (r, work)) in flat.iter().zip(finished) {
+        job.charge(work)?;
+        by_plan[t].push(r);
+    }
+    Ok(by_plan)
 }
 
 #[cfg(test)]

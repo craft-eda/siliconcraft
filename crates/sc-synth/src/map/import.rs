@@ -32,7 +32,6 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sc_api::diag::Diagnostic;
@@ -3183,36 +3182,21 @@ fn check_all(
     let hints = try_map(tasks, |_, p| {
         Ok((hints_of(ctx, gold, p.gm, p.im), PairIndex::new(&p.pairs)))
     })?;
-    let flat: Vec<(usize, usize)> = plans
-        .iter()
-        .enumerate()
-        .flat_map(|(t, pl)| (0..pl.units.len()).map(move |u| (t, u)))
-        .collect();
-    let left: Vec<AtomicUsize> = plans
-        .iter()
-        .map(|pl| AtomicUsize::new(pl.units.len()))
-        .collect();
-    let done = try_map(&flat, |_, &(t, u)| {
-        let _unit = progress.unit(gold.module_name(tasks[t].gm));
-        let child = ctx.job.child(None);
-        let r = check_module(
-            ctx,
-            (gold, imp),
-            (tasks[t], &hints[t].0, &hints[t].1),
-            (&plans[t].units[u], plans[t].share(u, ctx.opts.escalation)),
-            &child,
-        );
-        if left[t].fetch_sub(1, Ordering::AcqRel) == 1 {
-            tick();
-        }
-        Ok((r, child.progress().done))
-    })?;
-    let mut by_task: Vec<Vec<Result<CheckReport, Diagnostic>>> =
-        plans.iter().map(|_| Vec::new()).collect();
-    for (&(t, _), (r, work)) in flat.iter().zip(done) {
-        ctx.job.charge(work)?;
-        by_task[t].push(r);
-    }
+    let by_task = units::run_plans(
+        &plans,
+        ctx.job,
+        |t, u, child| {
+            let _unit = progress.unit(gold.module_name(tasks[t].gm));
+            check_module(
+                ctx,
+                (gold, imp),
+                (tasks[t], &hints[t].0, &hints[t].1),
+                (&plans[t].units[u], plans[t].share(u, ctx.opts.escalation)),
+                child,
+            )
+        },
+        |_| tick(),
+    )?;
     let mut stats = UnitStats::default();
     let mut out = Vec::with_capacity(tasks.len());
     for ((pl, results), p) in plans.iter().zip(by_task).zip(tasks) {
