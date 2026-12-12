@@ -144,8 +144,14 @@ pub struct Solved {
     /// The case: [`Case::Capacitive`] for a pi without resistance or far capacitance, else
     /// [`Case::Pi`].
     pub case: Case,
-    /// The effective capacitance of the piece that ends at the output threshold, fF.
+    /// The effective capacitance of the piece that ends at the output threshold, fF (the slew and
+    /// the shape read the pieces).
     pub c_eff: f64,
+    /// The cumulative effective capacitance the delay was read at, fF: the charge into the pi up
+    /// to the output threshold over its voltage (the total capacitance for a capacitor).
+    pub c_delay: f64,
+    /// The rounds of the cumulative solve (0 for a capacitor).
+    pub cum_rounds: u32,
     /// The effective capacitance of each piece, fF; the pieces end at [`Solved::frac`].
     pub c_region: [f64; PIECES],
     /// The times of the thresholds, ps on the time axis of the record.
@@ -201,6 +207,8 @@ struct Raw {
     cap_time: f64,
     below: bool,
     above: bool,
+    /// The positions of the thresholds on the levels of the record.
+    pos: [LevelPos; MAX_THRESHOLDS],
 }
 
 impl Raw {
@@ -272,6 +280,15 @@ fn next_trial(step: u32, c: f64, c_prev: f64, h: f64, h_prev: f64, f: f64, c2: f
     }
 }
 
+/// The failure of a lookup of the record: a load whose continuation is no waveform is
+/// [`WaveFail::Extrapolation`], any other is [`WaveFail::Range`].
+fn lookup_fail(e: WaveError) -> WaveFail {
+    match e {
+        WaveError::Extrapolated { .. } => WaveFail::Extrapolation(e),
+        _ => WaveFail::Range(e),
+    }
+}
+
 /// The solve over the thresholds `v` (fractions of the swing, strictly increasing, in (0, 1)),
 /// `steps` steps.
 fn solve_raw(
@@ -284,10 +301,7 @@ fn solve_raw(
 ) -> Result<Raw, WaveFail> {
     let n = v.len();
     debug_assert!((1..=MAX_THRESHOLDS).contains(&n));
-    let range = |e: WaveError| match e {
-        WaveError::Extrapolated { .. } => WaveFail::Extrapolation(e),
-        _ => WaveFail::Range(e),
-    };
+    let range = lookup_fail;
     let (mut below, mut above) = (false, false);
     let mut note = |c: &WaveCell<'_>| match c.extrapolated() {
         Some(Extrapolated::Below) => below = true,
@@ -298,6 +312,7 @@ fn solve_raw(
     for (p, x) in pos.iter_mut().zip(v) {
         *p = lib.wave_level(w, *x).map_err(range)?;
     }
+    let pos_all = pos;
     let pos = &pos[..n];
     let ctot = pi.total();
     let cell = lib.wave_cell(w, in_slew, ctot).map_err(range)?;
@@ -314,6 +329,7 @@ fn solve_raw(
         cap_time: f64::NAN,
         below: false,
         above: false,
+        pos: pos_all,
     };
     for r in 0..n {
         raw.dur[r] = piece(lib, w, &cell, pos, v, r).map_err(range)?;
@@ -390,15 +406,32 @@ fn solve_raw(
 /// The most rounds of the cumulative solve.
 const CUM_ROUNDS: u32 = 30;
 
+/// The result of [`cumulative_time`].
+struct Cum {
+    /// The time of the last threshold, ps on the time axis of the record.
+    time: f64,
+    /// The capacitance it was read at, fF.
+    c: f64,
+    /// The largest `|G(C) - C| / C` of the last round.
+    residual: f64,
+    /// The rounds made.
+    rounds: u32,
+    /// Whether a lookup of the last round continued the load axis below and above.
+    below: bool,
+    above: bool,
+}
+
 /// The time of the last of the thresholds `v` (fractions of the swing, at least two) read on the
 /// record at its absolute time, at the effective capacitance of the charge into the pi from 0 to
 /// that threshold under the solved waveform (Qian, Pullela and Pillage 1994, Dartu, Menezes and
 /// Pileggi 1996: `Ceff` is the capacitor that takes the same charge to the same voltage in the
 /// same time). The time of each threshold is the record at its own cumulative capacitance and the
 /// waveform is the line through those times from the time of `v = 0` (the two first thresholds
-/// extended); the capacitances are iterated together, half way to the charge of the last round,
-/// from the total capacitance until they move by less than a millionth or after [`CUM_ROUNDS`].
-/// Returns the time and whether a lookup continued the load axis below and above.
+/// extended). The capacitances are the fixed point of `C -> G(C)`, the charge over the voltage
+/// of each threshold for the times read at `C`: a plain step from the total capacitance, and half
+/// steps once a round has not cut the residual `|G(C) - C| / C` to 0.7 of the one before. The
+/// result is the times read at the capacitances whose residual is at most [`WAVE_TOLERANCE`]
+/// (the tolerance of the pieces); after `rounds` rounds without it the solve did not converge.
 fn cumulative_time(
     lib: &PackedLib,
     w: &WaveRef,
@@ -406,66 +439,63 @@ fn cumulative_time(
     pi: Pi,
     v: &[f64],
     pos: &[LevelPos],
-) -> Result<(f64, bool, bool), WaveFail> {
+    rounds: u32,
+) -> Result<Cum, WaveFail> {
     let n = v.len();
     debug_assert!((2..=MAX_THRESHOLDS).contains(&n));
-    let range = |e: WaveError| match e {
-        WaveError::Extrapolated { .. } => WaveFail::Extrapolation(e),
-        _ => WaveFail::Range(e),
-    };
     let bad = WaveFail::NoConverge { residual: f64::NAN };
-    let (mut below, mut above) = (false, false);
     let mut c = [pi.total(); MAX_THRESHOLDS];
-    let mut t = [0.0; MAX_THRESHOLDS];
-    for round in 0..=CUM_ROUNDS {
+    let mut residual = f64::NAN;
+    let mut previous = f64::INFINITY;
+    let mut relax = 1.0;
+    for round in 1..=rounds {
+        let (mut below, mut above) = (false, false);
+        let mut t = [0.0; MAX_THRESHOLDS];
+        let mut slope = 0.0;
         for k in 0..n {
-            let cell = lib.wave_cell(w, in_slew, c[k]).map_err(range)?;
+            let cell = lib.wave_cell(w, in_slew, c[k]).map_err(lookup_fail)?;
             match cell.extrapolated() {
                 Some(Extrapolated::Below) => below = true,
                 Some(Extrapolated::Above) => above = true,
                 None => {}
             }
-            t[k] = cell.time_at(pos[k]).map_err(range)?;
-        }
-        if round == CUM_ROUNDS {
-            break;
-        }
-        let cell = lib.wave_cell(w, in_slew, c[0]).map_err(range)?;
-        let slope = (cell.time_at(pos[1]).map_err(range)? - cell.time_at(pos[0]).map_err(range)?)
-            / (v[1] - v[0]);
-        let (mut d, mut v_a, mut t_a, mut q) = (0.0, 0.0, t[0] - v[0] * slope, 0.0);
-        let mut moved = 0.0_f64;
-        for k in 0..n {
-            let dt = (t[k] - t_a).max(1e-9);
-            let (dq, d_end) = advance(pi, v[k] - v_a, dt, d);
-            q += dq;
-            let next = f64::midpoint(c[k], q / v[k]);
-            if !(next.is_finite() && next > 0.0) {
-                return Err(bad);
+            t[k] = cell.time_at(pos[k]).map_err(lookup_fail)?;
+            if k == 0 {
+                slope = (cell.time_at(pos[1]).map_err(lookup_fail)? - t[0]) / (v[1] - v[0]);
             }
-            moved = moved.max(((next - c[k]) / c[k]).abs());
-            c[k] = next;
+        }
+        let (mut d, mut v_a, mut t_a, mut q) = (0.0, 0.0, t[0] - v[0] * slope, 0.0);
+        let mut g = [0.0; MAX_THRESHOLDS];
+        residual = 0.0;
+        for k in 0..n {
+            let (dq, d_end) = advance(pi, v[k] - v_a, (t[k] - t_a).max(1e-9), d);
+            q += dq;
+            g[k] = q / v[k];
+            residual = residual.max(((g[k] - c[k]) / c[k]).abs());
             (d, v_a, t_a) = (d_end, v[k], t[k]);
         }
-        if moved < 1e-6 {
-            // The times are read once more at the capacitances just found.
-            for k in 0..n {
-                let cell = lib.wave_cell(w, in_slew, c[k]).map_err(range)?;
-                match cell.extrapolated() {
-                    Some(Extrapolated::Below) => below = true,
-                    Some(Extrapolated::Above) => above = true,
-                    None => {}
-                }
-                t[k] = cell.time_at(pos[k]).map_err(range)?;
-            }
-            break;
+        if !(residual.is_finite() && g[..n].iter().all(|x| x.is_finite() && *x > 0.0)) {
+            return Err(bad);
+        }
+        if residual <= WAVE_TOLERANCE {
+            return Ok(Cum {
+                time: t[n - 1],
+                c: c[n - 1],
+                residual,
+                rounds: round,
+                below,
+                above,
+            });
+        }
+        if residual > 0.7 * previous {
+            relax = 0.5;
+        }
+        previous = residual;
+        for k in 0..n {
+            c[k] += relax * (g[k] - c[k]);
         }
     }
-    if t[n - 1].is_finite() {
-        Ok((t[n - 1], below, above))
-    } else {
-        Err(bad)
-    }
+    Err(WaveFail::NoConverge { residual })
 }
 
 /// The waveform solve for arc `arc` of `lib`, output edge `out`, input slew `in_slew` and load
@@ -482,10 +512,11 @@ pub fn solve(
     in_slew: f64,
     pi: Pi,
 ) -> Result<Solved, WaveFail> {
-    solve_steps(lib, arc, thr, out, in_slew, pi, WAVE_STEPS)
+    solve_with(lib, arc, thr, out, in_slew, pi, WAVE_STEPS, CUM_ROUNDS)
 }
 
-/// [`solve`] with the number of steps given.
+/// [`solve`] with the number of steps of each piece given.
+#[cfg(test)]
 pub(crate) fn solve_steps(
     lib: &PackedLib,
     arc: &ArcRec,
@@ -494,6 +525,25 @@ pub(crate) fn solve_steps(
     in_slew: f64,
     pi: Pi,
     steps: u32,
+) -> Result<Solved, WaveFail> {
+    solve_with(lib, arc, thr, out, in_slew, pi, steps, CUM_ROUNDS)
+}
+
+/// [`solve`] with the number of steps of each piece and the most rounds of the cumulative solve
+/// given.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the solve and the two limits under test"
+)]
+pub(crate) fn solve_with(
+    lib: &PackedLib,
+    arc: &ArcRec,
+    thr: &PinThr,
+    out: Rf,
+    in_slew: f64,
+    pi: Pi,
+    steps: u32,
+    rounds: u32,
 ) -> Result<Solved, WaveFail> {
     let w = arc.wave[out.idx()].as_ref().ok_or(WaveFail::NoWave)?;
     let fr = progress(thr, out);
@@ -522,17 +572,14 @@ pub(crate) fn solve_steps(
     let time: [f64; PIECES] = std::array::from_fn(|r| raw.time(r));
     // The delay is the output threshold at its cumulative effective capacitance; a capacitor is
     // the lookup at the total load.
-    let time_out = if raw.capacitive {
-        time[TH]
+    let (time_out, c_delay, cum_rounds) = if raw.capacitive {
+        (time[TH], pi.total(), 0)
     } else {
-        let mut pos = [LevelPos { k: 0, f: 0.0 }; PIECES];
-        for (p, x) in pos.iter_mut().zip(&frac) {
-            *p = lib.wave_level(w, *x).map_err(WaveFail::Range)?;
-        }
-        let (t, below, above) = cumulative_time(lib, w, in_slew, pi, &frac[..=TH], &pos[..=TH])?;
-        raw.below |= below;
-        raw.above |= above;
-        t
+        let cum = cumulative_time(lib, w, in_slew, pi, &frac[..=TH], &raw.pos[..=TH], rounds)?;
+        raw.below |= cum.below;
+        raw.above |= cum.above;
+        raw.residual = raw.residual.max(cum.residual);
+        (cum.time, cum.c, cum.rounds)
     };
     let c_region: [f64; PIECES] = std::array::from_fn(|r| raw.c[r]);
     let solved = Solved {
@@ -544,6 +591,8 @@ pub(crate) fn solve_steps(
             Case::Pi
         },
         c_eff: c_region[TH],
+        c_delay,
+        cum_rounds,
         c_region,
         time,
         t_zero: raw.t0 - raw.dur[0],
