@@ -629,6 +629,7 @@ impl<B: BorrowMut<BitIr> + Sync> Storage for BitNet<B> {
 
     #[inline]
     fn fanout_push(&mut self, of: u32, reader: Reader) {
+        self.aux.reader_noted(of, reader, true);
         self.body.reader_push(of, reader.pack());
     }
 
@@ -636,6 +637,7 @@ impl<B: BorrowMut<BitIr> + Sync> Storage for BitNet<B> {
     fn fanout_remove(&mut self, of: u32, reader: Reader) {
         // the removal scans the list: the probe of the cost tests counts the entries it may read
         self.aux.open_work += self.body.readers(of).len() as u64;
+        self.aux.reader_noted(of, reader, false);
         self.body.reader_remove(of, reader.pack());
     }
 
@@ -716,6 +718,7 @@ impl<B: BorrowMut<BitIr> + Sync> Storage for BitNet<B> {
                 return None;
             }
             for l in ops {
+                self.aux.reader_noted(l.node(), Reader::Gate(row), true);
                 self.body.reader_push(l.node(), pack_gate(row));
             }
             if prov.frozen == 0 {
@@ -737,10 +740,12 @@ impl<B: BorrowMut<BitIr> + Sync> Storage for BitNet<B> {
             self.body.table_remove(&cur);
         }
         for x in f {
+            self.aux.reader_noted(x >> 1, Reader::Gate(fo), false);
             self.body.reader_remove(x >> 1, pack_gate(fo));
         }
         self.body.set_fanins(fo, ops.map(raw));
         for l in ops {
+            self.aux.reader_noted(l.node(), Reader::Gate(fo), true);
             self.body.reader_push(l.node(), pack_gate(fo));
         }
         if !frozen_fo {

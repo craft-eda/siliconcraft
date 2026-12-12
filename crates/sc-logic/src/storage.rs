@@ -301,6 +301,11 @@ pub struct Faults {
     pub frozen_in_classes: bool,
     /// `functional_reduction_in` replaces a frozen node, or by a frozen node.
     pub frozen_functional_merge: bool,
+    /// The highest reverse level among the readers of a node with many readers is scanned again
+    /// for each update (the reference of [`Aux::reverse_scan_work`]), and not counted.
+    pub reader_max_scanned: bool,
+    /// The counted maximum does not follow a reader that is removed.
+    pub reader_max_keeps_removed: bool,
 }
 
 /// The state the algorithms keep for each node and between calls: levels, reverse levels, the
@@ -349,6 +354,13 @@ pub struct Aux {
     /// is the number of ids at the place the object sat, so [`Storage::abc_id`] counts it like an
     /// output slot. Empty after [`Aux::permute`] (`Abc_NtkReassignIds` closes the gaps).
     pub(crate) ghosts: Vec<u32>,
+    /// For a node with many readers, the highest reverse level among its readers and how many
+    /// readers have it, kept while readers are added, removed and change their reverse level
+    /// (`reader_max` of `algo.rs`); made when the first update asks, so the update of a node with
+    /// a million readers costs the edit and not the fan-out. Empty after [`Aux::permute`].
+    pub(crate) reader_max: std::collections::BTreeMap<u32, (u32, u32)>,
+    /// The reader entries the reverse-level update read ([`Aux::reverse_scan_work`]).
+    pub(crate) scan_work: u64,
     /// The frozen nodes ([`crate::frozen`]); they follow the nodes through [`Aux::permute`].
     pub frozen: Frozen,
     /// The faults of the tests (see [`Faults`]); kept by [`Aux::permute`].
@@ -370,6 +382,8 @@ impl Default for Aux {
             levels_b: Vec::new(),
             pops: 0,
             open_work: 0,
+            reader_max: std::collections::BTreeMap::new(),
+            scan_work: 0,
             stack_old: Vec::new(),
             stack_new: Vec::new(),
             bufs: Vec::new(),
@@ -457,6 +471,80 @@ impl Aux {
     #[must_use]
     pub fn level(&self, node: u32) -> u32 {
         self.level[node as usize]
+    }
+
+    /// The reverse level of `node`.
+    #[must_use]
+    pub fn reverse_level(&self, node: u32) -> u32 {
+        self.rlevel[node as usize]
+    }
+
+    /// The reader entries the update of the reverse levels read.
+    #[must_use]
+    pub fn reverse_scan_work(&self) -> u64 {
+        self.scan_work
+    }
+
+    /// Readers from which a node keeps its highest reverse level counted.
+    pub(crate) const MANY_READERS: usize = 256;
+
+    /// A reader entry of `of` is added (`add`) or removed: the counted maximum follows it.
+    #[inline]
+    pub(crate) fn reader_noted(&mut self, of: u32, r: Reader, add: bool) {
+        if self.reader_max.is_empty() {
+            return;
+        }
+        let v = match r {
+            Reader::Gate(g) => self.rlevel.get(g as usize).copied().unwrap_or(0),
+            Reader::Out(_) => 0,
+        };
+        self.reader_max_moved(of, None, v, add);
+    }
+
+    /// The entry of a reader of `of` goes from `old` to `new` (`old` is `None` for a reader that
+    /// is added or removed, with `new` its level).
+    fn reader_max_moved(&mut self, of: u32, old: Option<u32>, new: u32, add: bool) {
+        let keep_removed = self.faults.reader_max_keeps_removed;
+        let Some(e) = self.reader_max.get_mut(&of) else {
+            return;
+        };
+        let drop_level = |e: &mut (u32, u32), v: u32| {
+            if v == e.0 {
+                e.1 = e.1.saturating_sub(1);
+            }
+        };
+        let gain = |e: &mut (u32, u32), v: u32| {
+            if v > e.0 {
+                *e = (v, 1);
+            } else if v == e.0 {
+                e.1 += 1;
+            }
+        };
+        match old {
+            Some(o) => {
+                drop_level(e, o);
+                gain(e, new);
+            }
+            None if add => gain(e, new),
+            None if keep_removed => {}
+            None => drop_level(e, new),
+        }
+        if e.1 == 0 {
+            // the highest reader left: the next update counts again
+            self.reader_max.remove(&of);
+        }
+    }
+
+    /// The reverse level of a gate row changes: the counted maximum of each of its fanins follows.
+    #[inline]
+    pub(crate) fn rlevel_moved(&mut self, id: u32, fanins: Option<[LocalLit; 2]>, new: u32) {
+        let old = self.rlevel[id as usize];
+        if old != new && !self.reader_max.is_empty() {
+            for f in fanins.into_iter().flatten() {
+                self.reader_max_moved(f.node(), Some(old), new, false);
+            }
+        }
+        self.rlevel[id as usize] = new;
     }
 
     /// Makes room for `n` nodes at once, each at level 0 (a storage that opens on `n` nodes).

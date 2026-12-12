@@ -309,11 +309,13 @@ impl Storage for IncAig {
 
     #[inline]
     fn fanout_push(&mut self, of: u32, reader: Reader) {
+        self.aux.reader_noted(of, reader, true);
         self.fanouts[of as usize].push(reader.pack());
     }
 
     #[inline]
     fn fanout_remove(&mut self, of: u32, reader: Reader) {
+        self.aux.reader_noted(of, reader, false);
         self.fanouts[of as usize].remove_first(reader.pack());
     }
 

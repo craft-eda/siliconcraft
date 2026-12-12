@@ -29,7 +29,7 @@ pub mod aigpkg;
 
 use crate::net::Kind;
 use crate::network::{LocalLit, OutSlot, Reader};
-use crate::storage::{Obj, Prov, Special, Storage, is_input_node, row_fanins};
+use crate::storage::{Aux, Obj, Prov, Special, Storage, is_input_node, row_fanins};
 use crate::strash::{Fold, StrashKey, fold_xor};
 
 fn sorted(a: LocalLit, b: LocalLit) -> (LocalLit, LocalLit) {
@@ -330,6 +330,7 @@ pub trait AigOps: Storage {
         aux.reverse = true;
         aux.levels_a.clear();
         aux.levels_b.clear();
+        aux.reader_max.clear();
     }
 
     /// `Aig_ManStopReverseLevels`.
@@ -843,6 +844,40 @@ fn cascade_hit<S: Edit + ?Sized>(s: &S, fo: u32, a: LocalLit, b: LocalLit) -> Op
     s.and_lookup_in(a, b, s.tag(fo)).filter(|_| merges)
 }
 
+/// An output that read `old` reads `new`: the new node takes the reverse level of the old one
+/// when the reverse levels are kept, the edge phase of the driver stays.
+fn reroute_output<S: Edit + ?Sized>(
+    s: &mut S,
+    old: u32,
+    new: LocalLit,
+    update_level: bool,
+    slot: OutSlot,
+    r: Reader,
+) {
+    let d = s.output(slot.0);
+    let f1 = new.node();
+    let reverse = s.aux().reverse;
+    let ci = is_input_node(s, f1);
+    let fins = row_fanins(&*s, f1);
+    let aux = s.aux_mut();
+    if aux.mark_b[f1 as usize] {
+        aux.mark_b[f1 as usize] = false;
+        remove_level(&mut aux.levels_b, aux.rlevel[f1 as usize], f1);
+    }
+    if update_level && reverse {
+        let v = aux.rlevel[old as usize];
+        aux.rlevel_moved(f1, fins, v);
+        if !ci {
+            aux.mark_b[f1 as usize] = true;
+            push_level(&mut aux.levels_b, aux.rlevel[f1 as usize], f1);
+        }
+    }
+    // patch the driver: the new node takes the place, the edge phase is kept
+    s.set_driver(slot, new.not_if(d.is_compl()));
+    s.fanout_remove(old, r);
+    s.fanout_push(f1, r);
+}
+
 fn replace_int<S: Edit + ?Sized>(s: &mut S, old: u32, new: LocalLit, update_level: bool) {
     // the packed entries are copied as they are stored: the lists change while the cascade runs
     s.note_replace(old, new);
@@ -854,26 +889,7 @@ fn replace_int<S: Edit + ?Sized>(s: &mut S, old: u32, new: LocalLit, update_leve
         let r = Reader::unpack(p);
         let fo = match r {
             Reader::Out(slot) => {
-                let d = s.output(slot.0);
-                let f1 = new.node();
-                let reverse = s.aux().reverse;
-                let ci = is_input_node(s, f1);
-                let aux = s.aux_mut();
-                if aux.mark_b[f1 as usize] {
-                    aux.mark_b[f1 as usize] = false;
-                    remove_level(&mut aux.levels_b, aux.rlevel[f1 as usize], f1);
-                }
-                if update_level && reverse {
-                    aux.rlevel[f1 as usize] = aux.rlevel[old as usize];
-                    if !ci {
-                        aux.mark_b[f1 as usize] = true;
-                        push_level(&mut aux.levels_b, aux.rlevel[f1 as usize], f1);
-                    }
-                }
-                // patch the driver: the new node takes the place, the edge phase is kept
-                s.set_driver(slot, new.not_if(d.is_compl()));
-                s.fanout_remove(old, r);
-                s.fanout_push(f1, r);
+                reroute_output(s, old, new, update_level, slot, r);
                 continue;
             }
             Reader::Gate(g) => g,
@@ -1067,6 +1083,42 @@ fn update_level_int<S: Storage + ?Sized>(s: &mut S) {
     s.aux_mut().levels_a.clear();
 }
 
+/// The highest reverse level among the readers of `n` (an output reads at 0). A node with many
+/// readers keeps it counted ([`Aux::reader_max`]): the first call scans the list, later calls read
+/// the count, which the changes of the readers keep up to date, so the update after a splice costs
+/// the splice and not the fan-out. A scan is counted in [`Aux::reverse_scan_work`].
+fn reader_max<S: Storage + ?Sized>(s: &mut S, n: u32) -> u32 {
+    let many = s.fanouts(n).len() >= Aux::MANY_READERS && !s.aux().faults.reader_max_scanned;
+    if many && let Some(&(m, _)) = s.aux().reader_max.get(&n) {
+        debug_assert_eq!(
+            m,
+            s.fanouts(n)
+                .iter()
+                .map(|x| s.rlevel_of(x))
+                .max()
+                .unwrap_or(0),
+            "the counted maximum of node {n}"
+        );
+        return m;
+    }
+    let (mut best, mut count) = (0u32, 0u32);
+    let len = s.fanouts(n).len();
+    for x in s.fanouts(n) {
+        let v = s.rlevel_of(x);
+        if v > best {
+            (best, count) = (v, 1);
+        } else if v == best {
+            count += 1;
+        }
+    }
+    let aux = s.aux_mut();
+    aux.scan_work += len as u64;
+    if many && count > 0 {
+        aux.reader_max.insert(n, (best, count));
+    }
+    best
+}
+
 fn update_level_r_int<S: Storage + ?Sized>(s: &mut S) {
     let mut at = 0;
     while at < s.aux().levels_b.len() {
@@ -1081,12 +1133,7 @@ fn update_level_r_int<S: Storage + ?Sized>(s: &mut S) {
                 if is_input_node(s, n) {
                     continue;
                 }
-                let new = 1 + s
-                    .fanouts(n)
-                    .iter()
-                    .map(|x| s.rlevel_of(x))
-                    .max()
-                    .unwrap_or(0);
+                let new = 1 + reader_max(s, n);
                 let aux = s.aux_mut();
                 if aux.rlevel[n as usize] == new {
                     continue;
@@ -1095,7 +1142,9 @@ fn update_level_r_int<S: Storage + ?Sized>(s: &mut S) {
                     aux.mark_b[n as usize] = false;
                     remove_level(&mut aux.levels_b, aux.rlevel[n as usize], n);
                 }
-                aux.rlevel[n as usize] = new;
+                let fins = row_fanins(&*s, n);
+                let aux = s.aux_mut();
+                aux.rlevel_moved(n, fins, new);
                 aux.mark_b[n as usize] = true;
                 push_level(&mut aux.levels_b, new, n);
             }

@@ -52,6 +52,7 @@ mod refactor;
 mod refactor_session;
 mod reopen_parity;
 mod resub;
+mod reverse_scan;
 mod rewrite_scale;
 mod rewrite_session;
 mod rwr;

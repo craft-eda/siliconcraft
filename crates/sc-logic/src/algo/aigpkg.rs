@@ -105,7 +105,8 @@ pub trait AigPackage: Edit {
         self.aux_mut().level[old as usize] = level_old;
         self.aig_update_level(old);
         if update_level {
-            self.aux_mut().rlevel[old as usize] = 0;
+            let fins = row_fanins(&*self, old);
+            self.aux_mut().rlevel_moved(old, fins, 0);
             self.aig_update_reverse_level(old);
         }
     }
@@ -165,7 +166,8 @@ pub trait AigPackage: Edit {
                 if new as usize == lev {
                     continue;
                 }
-                self.aux_mut().rlevel[t as usize] = new;
+                let fins = row_fanins(&*self, t);
+                self.aux_mut().rlevel_moved(t, fins, new);
                 let req = if new as usize > lev {
                     new
                 } else {
