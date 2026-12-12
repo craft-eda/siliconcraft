@@ -23,6 +23,8 @@ sc-verilog = { path = "../sc-verilog" }
 blake3 = "1.8.7"
 # Pure-Rust ln and pow, so fits give the same bits on every host.
 libm = { workspace = true }
+# The fit of the rows of an arc runs in parallel (`driver_fit.rs`).
+rayon = "1.12.0"
 serde_json = { workspace = true }
 
 [features]
@@ -33,7 +35,6 @@ testing = ["sc-liberty/testing"]
 sc-io = { path = "../sc-io" }
 sc-testdata = { path = "../sc-testdata" }
 sc-liberty = { path = "../sc-liberty", features = ["testing"] }
-rayon = "1.12.0"
 proptest = "1.12.0"
 
 [[test]]

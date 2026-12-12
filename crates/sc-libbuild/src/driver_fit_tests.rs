@@ -6,7 +6,7 @@
     reason = "test code; the values are exact by construction or compared with a stated tolerance"
 )]
 
-use super::{Ecs, Marks, fit, fit_point, slope};
+use super::{Ecs, Marks, STEPS, Solved, fit, fit_point, slope, solve_x_steps};
 use crate::ccs::{Edge, marks};
 use sc_db::library::{Table, TableVar, Thresholds, WaveSource};
 
@@ -274,4 +274,76 @@ fn a_table_below_the_current_source_limit_is_fitted_and_exact_at_every_grid_poin
         close((at(k(c)) - at(k(a))) / th.slew_derate, s.values[p], "slew");
         assert!(w.current[p * w.levels.len()] > 0.0);
     }
+}
+
+fn solved(m: &Marks, r: f64, steps: u32) -> Option<u64> {
+    match solve_x_steps(m, r, steps) {
+        Solved::At(x) => Some(x.to_bits()),
+        _ => None,
+    }
+}
+
+/// The steps of the bisection are the ones that reach the last bit: for ratios from the
+/// resolved edge near `x = c` to a current source, over the usual thresholds, the result of
+/// `STEPS` steps equals that of 200 in every bit, and 5 steps fewer do not.
+#[test]
+fn the_bisection_has_no_steps_to_spare() {
+    let mut fewer_differ = false;
+    for (a, b, c) in [
+        (0.1, 0.5, 0.9),
+        (0.2, 0.5, 0.8),
+        (0.3, 0.5, 0.7),
+        (0.1, 0.4, 0.9),
+    ] {
+        let m = m(a, b, c);
+        let limit = (c - a) / b;
+        for k in 0..2000 {
+            // Ratios from just above the limit to far up the curve, log spaced.
+            let r = limit * (1.0 + 1e-9) * 10f64.powf(f64::from(k) * 9.0 / 2000.0);
+            let long = solved(&m, r, 200);
+            assert_eq!(
+                solved(&m, r, STEPS),
+                long,
+                "ratio {r}, thresholds {a} {b} {c}"
+            );
+            fewer_differ |= solved(&m, r, STEPS - 5) != long;
+        }
+    }
+    assert!(
+        fewer_differ,
+        "5 steps fewer give the same bits, so STEPS is too high"
+    );
+}
+
+/// A slope that is not a number is no constant current: the point has no solution.
+#[test]
+fn a_slope_that_is_not_a_number_has_no_solution() {
+    let m = m(0.1, 0.5, 0.9);
+    assert!(fit_point(&m, 2.0, 30.0, 40.0, 5.0, f64::NAN).is_none());
+    assert!(fit_point(&m, 2.0, 30.0, 40.0, f64::NAN, 5.0).is_none());
+    assert!(fit_point(&m, 2.0, 30.0, 40.0, 5.0, f64::INFINITY).is_none());
+    assert!(fit_point(&m, 2.0, 30.0, 40.0, 5.0, 5.0).is_some());
+}
+
+/// The rows are fitted in parallel and joined in order: one thread and four give equal bits.
+#[test]
+fn the_fit_is_the_same_at_any_thread_count() {
+    let th = thresholds();
+    let (d, t) = tables(3.0, 2.0, 1.5, &th, Edge::Rise);
+    let run = |n: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap()
+            .install(|| fit(&th, Edge::Rise, &d, &t, 0.7).unwrap())
+    };
+    let (one, four) = (run(1), run(4));
+    let bits = |w: &sc_db::library::DriverWaves| -> Vec<u64> {
+        w.time
+            .iter()
+            .chain(&w.current)
+            .map(|v| v.to_bits())
+            .collect()
+    };
+    assert_eq!(bits(&one), bits(&four));
 }

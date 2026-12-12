@@ -40,8 +40,10 @@
 //! keeping the delay slope are ours.
 //!
 //! A grid point that has no solution even so fails the whole arc and edge (never half of the
-//! points): the slope of the delay is not positive, the slew is not positive, the capacitance
-//! `C + Co` is not positive, or the thresholds are not `0 < a < b < c < 1`.
+//! points): the slope of the delay is not positive or not finite, the slew is not positive, the
+//! slope of the slew is not finite, `kt / kd` is above the ratio at `x = c (1 + 1e-12)` (no `x`
+//! resolves it in double precision), the capacitance `C + Co` is not positive, or the
+//! thresholds are not `0 < a < b < c < 1`.
 
 #![allow(
     clippy::many_single_char_names,
@@ -49,6 +51,7 @@
 )]
 
 use libm::log1p;
+use rayon::prelude::*;
 use sc_db::library::{DriverWaves, Table, Thresholds, WaveSource};
 
 use crate::ccs::{Edge, grid, levels, marks};
@@ -60,8 +63,11 @@ const X_MAX: f64 = 1e6;
 /// The lowest `x` the bisection looks at, over the upper slew threshold.
 const X_MIN_REL: f64 = 1e-12;
 
-/// The steps of the bisection. Fixed, so the fit does not depend on the data.
-const STEPS: u32 = 200;
+/// The steps of the bisection. Fixed, so the fit does not depend on the data. The interval is
+/// at most `X_MAX` wide and the result needs the last bit of an `x` of order 1, which
+/// `log2(X_MAX / 2^-52) = 72` halvings reach; the test `the_bisection_has_no_steps_to_spare`
+/// finds the result of this many steps equal in every bit to that of 200.
+const STEPS: u32 = 75;
 
 /// The thresholds of an edge as fractions of the swing made.
 #[derive(Clone, Copy, Debug)]
@@ -150,6 +156,11 @@ enum Solved {
 
 /// The `x` whose ratio is `r`, by bisection.
 fn solve_x(m: &Marks, r: f64) -> Solved {
+    solve_x_steps(m, r, STEPS)
+}
+
+/// [`solve_x`] with a number of bisection steps.
+fn solve_x_steps(m: &Marks, r: f64, steps: u32) -> Solved {
     let limit = (m.c - m.a) / m.b;
     if r.is_nan() || r.is_infinite() {
         return Solved::None;
@@ -166,7 +177,7 @@ fn solve_x(m: &Marks, r: f64) -> Solved {
     if ratio(m, lo) < r {
         return Solved::None;
     }
-    for _ in 0..STEPS {
+    for _ in 0..steps {
         let mid = f64::midpoint(lo, hi);
         if ratio(m, mid) > r {
             lo = mid;
@@ -182,13 +193,26 @@ fn solve_x(m: &Marks, r: f64) -> Solved {
 /// constant current (or a `kt` that is not positive) gives the constant current that keeps the
 /// delay slope. `None` when there is no solution.
 pub(crate) fn fit_point(m: &Marks, c: f64, td: f64, tt: f64, kd: f64, kt: f64) -> Option<Ecs> {
-    if !(m.usable() && c.is_finite() && td.is_finite() && tt > 0.0 && kd > 0.0) {
+    if !(m.usable()
+        && c.is_finite()
+        && td.is_finite()
+        && tt.is_finite()
+        && tt > 0.0
+        && kd.is_finite()
+        && kd > 0.0
+        && kt.is_finite())
+    {
         return None;
     }
-    let (x, rg, kt) = match solve_x(m, kt / kd) {
-        Solved::At(x) if kt > 0.0 => (x, kd / -log1p(-m.b / x), kt),
-        Solved::None if kt > 0.0 => return None,
-        _ => (f64::INFINITY, kd / m.b, (m.c - m.a) * kd / m.b),
+    let constant = (f64::INFINITY, kd / m.b, (m.c - m.a) * kd / m.b);
+    let (x, rg, kt) = if kt <= 0.0 {
+        constant
+    } else {
+        match solve_x(m, kt / kd) {
+            Solved::At(x) => (x, kd / -log1p(-m.b / x), kt),
+            Solved::BelowLimit => constant,
+            Solved::None => return None,
+        }
     };
     let co = tt / kt - c;
     let to = td - kd * (c + co);
@@ -223,26 +247,37 @@ pub(crate) fn points(
     {
         return Err((0, 0));
     }
+    // The rows of input slew are independent: one task each, joined in row order, so the first
+    // grid point without a solution and every value are those of a serial run at any thread
+    // count. A task holds one row of slews and sources (`2 n` values and `n` sources), so the
+    // peak is threads times one row of the table.
+    let rows: Vec<Result<Vec<Ecs>, usize>> = (0..slews.len())
+        .into_par_iter()
+        .map(|i| {
+            let drow = &delay.values[i * n..(i + 1) * n];
+            // The measured time between the thresholds.
+            let trow: Vec<f64> = slew.values[i * n..(i + 1) * n]
+                .iter()
+                .map(|s| s * th.slew_derate)
+                .collect();
+            (0..n)
+                .map(|j| {
+                    fit_point(
+                        &m,
+                        loads[j],
+                        drow[j],
+                        trow[j],
+                        slope(loads, drow, j),
+                        slope(loads, &trow, j),
+                    )
+                    .ok_or(j)
+                })
+                .collect()
+        })
+        .collect();
     let mut out = Vec::with_capacity(nv);
-    for i in 0..slews.len() {
-        let drow = &delay.values[i * n..(i + 1) * n];
-        // The measured time between the thresholds.
-        let trow: Vec<f64> = slew.values[i * n..(i + 1) * n]
-            .iter()
-            .map(|s| s * th.slew_derate)
-            .collect();
-        for j in 0..n {
-            let e = fit_point(
-                &m,
-                loads[j],
-                drow[j],
-                trow[j],
-                slope(loads, drow, j),
-                slope(loads, &trow, j),
-            )
-            .ok_or((i, j))?;
-            out.push(e);
-        }
+    for (i, row) in rows.into_iter().enumerate() {
+        out.extend(row.map_err(|j| (i, j))?);
     }
     Ok(out)
 }
