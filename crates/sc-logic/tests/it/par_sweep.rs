@@ -950,3 +950,17 @@ fn the_network_is_simulated_when_the_pattern_words_are_full() {
     let every = run(true);
     assert!(every.flushes > 10 * ok.flushes, "{ok:?} {every:?}");
 }
+
+#[test]
+fn par_fraig_stops_in_simulation_stage_when_job_is_cancelled() {
+    let mut x = IncAig::new(2);
+    let (a, b) = (x.input(0), x.input(1));
+    let y = x.and(a, b);
+    x.add_output(y);
+    let job = Job::default();
+    job.cancel();
+    match par_with(&x, &ParParams::default(), &job).unwrap_err() {
+        SweepError::Job(d) => assert_eq!(d.code().as_str(), "KRN0003"),
+        SweepError::Sim(e) | SweepError::Stalled(e) => panic!("{e}"),
+    }
+}

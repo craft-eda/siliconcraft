@@ -2248,15 +2248,11 @@ fn restricting_the_decisions_does_not_change_a_verdict() {
             r.outputs.iter().map(|x| kind(&x.1)).collect()
         };
         assert_eq!(kinds(&with), kinds(&without), "{name}");
-        // Within the budget the same pairs are proved, so the same nodes are merged.
+        // Within the budget the same pairs are proved, so the same nodes are merged and hashed;
+        // different decision orders may emit different counterexamples and take another round.
         assert_eq!(
-            (with.merged, with.hashed, with.rounds, with.exhausted),
-            (
-                without.merged,
-                without.hashed,
-                without.rounds,
-                without.exhausted
-            ),
+            (with.merged, with.hashed, with.exhausted),
+            (without.merged, without.hashed, without.exhausted),
             "{name}"
         );
         for r in [&with, &without] {
@@ -2346,4 +2342,229 @@ fn simulation_only_is_the_same_at_any_thread_count() {
             .iter()
             .any(|o| matches!(o.1, OutStatus::Differs(_)))
     );
+}
+
+/// A 64-bit mux bank enabled by a 16-input rare AND: `(rare & d[k]) | (!rare & q[k])` against
+/// `q[k] ^ (rare & (d[k] ^ q[k]))` with a tree-structured `rare` on the second side. With `plant`
+/// set, output `k` has `d[k]` inverted on the second side so that bit differs only when `rare`
+/// holds.
+fn rare_enable_bank(plant: Option<usize>) -> ((BitIr, BModuleId), (BitIr, BModuleId)) {
+    let build = |xor_form: bool, plant: Option<usize>| {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("bank");
+        let e: Vec<Lit> = (0..16).map(|i| ir.add_input(m, "e", i).unwrap()).collect();
+        let d: Vec<Lit> = (0..64).map(|i| ir.add_input(m, "d", i).unwrap()).collect();
+        let q: Vec<Lit> = (0..64).map(|i| ir.add_input(m, "q", i).unwrap()).collect();
+        let rare = if xor_form {
+            let mut layer = e;
+            while layer.len() > 1 {
+                layer = layer
+                    .chunks(2)
+                    .map(|c| {
+                        if c.len() == 2 {
+                            ir.and(m, c[0], c[1], None).unwrap()
+                        } else {
+                            c[0]
+                        }
+                    })
+                    .collect();
+            }
+            layer[0]
+        } else {
+            e[1..]
+                .iter()
+                .fold(e[0], |acc, &x| ir.and(m, acc, x, None).unwrap())
+        };
+        for k in 0..64 {
+            let dk = if plant == Some(k) { d[k].not() } else { d[k] };
+            let y = if xor_form {
+                let diff = ir.xor(m, dk, q[k], None).unwrap();
+                let gated = ir.and(m, rare, diff, None).unwrap();
+                ir.xor(m, q[k], gated, None).unwrap()
+            } else {
+                let hi = ir.and(m, rare, dk, None).unwrap();
+                let lo = ir.and(m, rare.not(), q[k], None).unwrap();
+                or(&mut ir, m, hi, lo)
+            };
+            ir.add_output(m, "y", k as u32, y).unwrap();
+        }
+        (ir, m)
+    };
+    (build(false, None), build(true, plant))
+}
+
+#[test]
+fn rare_enable_bank_resimulates_counterexamples_before_more_sat_calls() {
+    // One word of random patterns misses `rare`, so the muxes and intermediate gates fall into
+    // the classes of `q[k]` and constant `0`. Without immediate cone resimulation each of the 64
+    // bits repeats the same SAT refutation against every member (hundreds of calls).
+    let (a, b) = rare_enable_bank(None);
+    let o = CheckOpts {
+        sim_words: 1,
+        local: true,
+        members: MEMBER_TRIES,
+        ..opts()
+    };
+    let (r, calls) = run_calls(&a, &b, &o);
+    assert!(r.all_equal(), "{r:?}");
+    assert!(
+        calls < 180,
+        "expected resimulation to prune false pairs, got {calls} SAT calls"
+    );
+
+    // A planted bug inside the rare bank is still found and replayed.
+    let (a, b) = rare_enable_bank(Some(42));
+    let pairs = paired(&a, &b);
+    let (r, _) = run_calls(&a, &b, &o);
+    let bad = port(&a, "y", 42);
+    for (k, (p, st)) in r.outputs.iter().enumerate() {
+        if *p == bad {
+            let OutStatus::Differs(cex) = st else {
+                panic!("y[42] should differ: {st:?}");
+            };
+            assert!(replay_differs(&a, &b, &pairs, k, cex));
+        } else {
+            assert_eq!(*st, OutStatus::Equal, "{p:?}");
+        }
+    }
+}
+
+/// Balanced tree of muxes selecting among `1 << sel_bits` 1-bit data inputs.
+fn mux_tree_1bit(sel_bits: u32) -> (BitIr, BModuleId) {
+    let n = 1usize << sel_bits;
+    let mut ir = BitIr::new();
+    let m = ir.add_module("mux");
+    let sel: Vec<Lit> = (0..sel_bits)
+        .map(|i| ir.add_input(m, "s", i).unwrap())
+        .collect();
+    let mut layer: Vec<Lit> = (0..n)
+        .map(|i| ir.add_input(m, "d", u32::try_from(i).unwrap()).unwrap())
+        .collect();
+    for s in sel {
+        let mut next = Vec::with_capacity(layer.len() / 2);
+        for pair in layer.as_chunks::<2>().0 {
+            let t = ir.and(m, s, pair[1], None).unwrap();
+            let f = ir.and(m, s.not(), pair[0], None).unwrap();
+            next.push(or(&mut ir, m, t, f));
+        }
+        layer = next;
+    }
+    ir.add_output(m, "y", 0, layer[0]).unwrap();
+    (ir, m)
+}
+
+/// A decoder (`sel == k`, an AND chain over the select bits, in either order) gating each of
+/// `1 << sel_bits` data inputs, the terms combined by a balanced OR tree.
+fn decoded_read_1bit(sel_bits: u32, reverse_decode: bool) -> (BitIr, BModuleId) {
+    let n = 1usize << sel_bits;
+    let mut ir = BitIr::new();
+    let m = ir.add_module("dec");
+    let sel: Vec<Lit> = (0..sel_bits)
+        .map(|i| ir.add_input(m, "s", i).unwrap())
+        .collect();
+    let data: Vec<Lit> = (0..n)
+        .map(|i| ir.add_input(m, "d", u32::try_from(i).unwrap()).unwrap())
+        .collect();
+    let mut terms = Vec::with_capacity(n);
+    for (k, &d) in data.iter().enumerate() {
+        let mut order: Vec<usize> = (0..sel.len()).collect();
+        if reverse_decode {
+            order.reverse();
+        }
+        let mut hit = Lit::TRUE;
+        for b in order {
+            let bit = if (k >> b) & 1 == 1 {
+                sel[b]
+            } else {
+                sel[b].not()
+            };
+            hit = ir.and(m, hit, bit, None).unwrap();
+        }
+        terms.push(ir.and(m, hit, d, None).unwrap());
+    }
+    let mut layer = terms;
+    while layer.len() > 1 {
+        let mut next = Vec::with_capacity(layer.len() / 2);
+        for pair in layer.as_chunks::<2>().0 {
+            next.push(or(&mut ir, m, pair[0], pair[1]));
+        }
+        layer = next;
+    }
+    ir.add_output(m, "y", 0, layer[0]).unwrap();
+    (ir, m)
+}
+
+#[test]
+fn a_sparse_decoded_read_does_not_flood_the_solver_with_constant_class_calls() {
+    // 12 select bits (4096 rows) leave thousands of decoded hits and AND terms in the class of
+    // the constant. Asking each of them against the constant would take more than 10,000 calls;
+    // after `CONST0_MISS_LIMIT` refutations the class is no longer probed. The output is still
+    // decided by its own query and is never reported as a difference.
+    let mux = mux_tree_1bit(12);
+    let dec = decoded_read_1bit(12, false);
+    let dec_rev = decoded_read_1bit(12, true);
+    let check_case = |a: &(BitIr, BModuleId),
+                      b: &(BitIr, BModuleId),
+                      sim_words: u32,
+                      members: u32,
+                      max_calls: u64,
+                      label: &str| {
+        let o = CheckOpts {
+            sim_words,
+            budget: Budget::conflicts(200),
+            escalation: 0,
+            members,
+            local: false,
+            seed: 11,
+        };
+        let p = paired(a, b);
+        let mut solver = BatSolver::new();
+        let r = check_comb(
+            (&a.0, a.1),
+            (&b.0, b.1),
+            &p,
+            &o,
+            &mut solver,
+            &Job::default(),
+        )
+        .unwrap();
+        assert!(
+            !matches!(r.outputs[0].1, OutStatus::Differs(_)),
+            "{label}: equal circuits must not report Differs: {r:?}"
+        );
+        let calls = solver.stats().calls;
+        assert!(
+            calls < max_calls,
+            "{label}: the sweep made {calls} SAT calls probing the class of the constant"
+        );
+    };
+    check_case(&mux, &dec, 1, MEMBER_TRIES, 500, "mux vs decoded (1 word)");
+    check_case(&mux, &dec, 4, MEMBER_TRIES, 500, "mux vs decoded (4 words)");
+    check_case(&dec, &dec_rev, 1, 1, 2_000, "decoded vs decoded (1 word)");
+}
+
+#[test]
+fn a_check_whose_outputs_are_all_hashed_skips_the_sweep() {
+    // Two copies: hashing makes every output pair one literal, so no class is built, no round
+    // runs and the solver is never called.
+    let a = lanes(4, Adder::Ripple, &[]);
+    let b = lanes(4, Adder::Ripple, &[]);
+    let o = CheckOpts {
+        local: true,
+        members: MEMBER_TRIES,
+        ..opts()
+    };
+    let mut solver = BatSolver::new();
+    let r = check_comb(
+        (&a.0, a.1),
+        (&b.0, b.1),
+        &paired(&a, &b),
+        &o,
+        &mut solver,
+        &Job::default(),
+    )
+    .unwrap();
+    assert!(r.all_equal(), "{r:?}");
+    assert_eq!(r.rounds, 0, "{r:?}");
+    assert_eq!(solver.stats().calls, 0, "{r:?}");
 }

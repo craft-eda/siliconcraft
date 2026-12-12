@@ -57,7 +57,7 @@ use crate::hash::Strash;
 use crate::index::LocalIndex;
 use crate::local::{Fanouts, local_match, table_equal};
 use crate::patterns::{Patterns, patterns};
-use crate::sim::{SimGraph, Values, check_cut};
+use crate::sim::{CONST, SRC, SimGraph, Values, XOR_BIT, check_cut};
 
 /// The settings of one check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -287,6 +287,32 @@ fn can_differ(
     r
 }
 
+/// [`can_differ`] that avoids allocating a query variable when either side is the encoded constant
+/// literal: testing equality with false needs only `[y]` and equality with true needs only `[!y]`.
+fn can_differ_pair(
+    s: &mut dyn SatSolver,
+    (x, y): (sc_sat::Lit, sc_sat::Lit),
+    konst: Option<sc_sat::Lit>,
+    budget: Budget,
+    job: &Job,
+) -> Result<SatResult, Diagnostic> {
+    if let Some(k) = konst {
+        if x == k {
+            return s.solve(&[y], budget, job);
+        }
+        if x == !k {
+            return s.solve(&[!y], budget, job);
+        }
+        if y == k {
+            return s.solve(&[x], budget, job);
+        }
+        if y == !k {
+            return s.solve(&[!x], budget, job);
+        }
+    }
+    can_differ(s, (x, y), budget, job)
+}
+
 /// Asks whether the control `x` or the control `y` can be active (1). The query variable is
 /// fixed false afterwards.
 fn can_fire(
@@ -358,6 +384,11 @@ const RESTART_VARS: u32 = 2_000;
 /// queries that follow each other are loaded once.
 const RESTART_CALLS: u32 = 50;
 
+/// Maximum calls before resetting a solver whose loaded variables match the active cone size,
+/// bounding learnt-clause and query-variable accumulation across thousands of queries on large
+/// cones (matches `fraig.rs` `recycle_calls`).
+const RECYCLE_CALLS: u32 = 500;
+
 /// The counterexamples of candidate pairs that are collected, one pattern each, before they
 /// are simulated to split the classes.
 const CEX_BATCH: usize = 64;
@@ -371,14 +402,32 @@ struct Miter<'a> {
     enc: Encoder,
     /// Calls since the last restart.
     calls: u32,
+    /// Largest active cone size (variables) observed since the last restart.
+    max_cone: u32,
     /// The restarts so far.
     restarts: u32,
     /// The variables of the cones of the last call, a scratch list.
     cone: Vec<sc_sat::Var>,
+    /// Local indices on `Side::A` of the source leaves reached by the last call's cones.
+    cone_leaves: Vec<u32>,
+    /// Pair index into `pairs.inputs` for each `Side::A` local node (`NONE` when not a paired input).
+    pair_of_a: Arc<[u32]>,
     /// The gates of both circuits by their structure.
     hash: Strash,
     /// Per node of each circuit (by local number): its place in the topological order.
     pos: (Vec<u32>, Vec<u32>),
+}
+
+fn pair_map(pairs: &Pairs, ix_a: &LocalIndex) -> Arc<[u32]> {
+    let mut map = vec![NONE; ix_a.len()];
+    for (i, p) in pairs.inputs.iter().enumerate() {
+        if let Some(k) = ix_a.get(p.a.1.node())
+            && k != 0
+        {
+            map[k] = u32::try_from(i).unwrap_or(NONE);
+        }
+    }
+    Arc::from(map)
 }
 
 /// Per node of a module (by local number in `ix`): its place in `order`, `u32::MAX` for a
@@ -458,10 +507,14 @@ impl Miter<'_> {
     /// Restarts the solver when it is due. Called before a query, never between encoding a
     /// query and asking it.
     fn restart_if_due(&mut self, s: &mut dyn SatSolver) {
-        if s.num_vars() > RESTART_VARS && self.calls >= RESTART_CALLS {
+        let var_limit = RESTART_VARS.max(self.max_cone.saturating_mul(2));
+        let too_many_vars = s.num_vars() > var_limit && self.calls >= RESTART_CALLS;
+        let too_many_calls = s.num_vars() > RESTART_VARS && self.calls >= RECYCLE_CALLS;
+        if too_many_vars || too_many_calls {
             s.reset();
             self.enc.forget();
             self.calls = 0;
+            self.max_cone = 0;
             self.restarts += 1;
         }
     }
@@ -472,8 +525,30 @@ impl Miter<'_> {
     fn call(&mut self, s: &mut dyn SatSolver, roots: [(Side, Lit); 2]) {
         self.calls += 1;
         self.cone.clear();
-        self.enc.cone_vars(self.irs, roots, &mut self.cone);
+        self.cone_leaves.clear();
+        self.enc
+            .cone_vars_with_leaves(self.irs, roots, &mut self.cone, &mut self.cone_leaves);
+        self.max_cone = self
+            .max_cone
+            .max(u32::try_from(self.cone.len()).unwrap_or(u32::MAX));
         s.restrict_decisions(&self.cone);
+    }
+
+    /// The value of each paired input reached by the last `call` cones under `model`.
+    fn cone_witness(&self, pairs: &Pairs, model: &sc_sat::Model, out: &mut Vec<(u32, bool)>) {
+        out.clear();
+        for &ka in &self.cone_leaves {
+            let i = self.pair_of_a[ka as usize];
+            if i == NONE {
+                continue;
+            }
+            let compl = pairs.inputs[i as usize].a.1.is_compl();
+            let val = self
+                .enc
+                .var_local_a(ka as usize)
+                .is_some_and(|v| model.lit_value(v) != compl);
+            out.push((i, val));
+        }
     }
 
     /// The value of each paired input under `model`, by the point of the first circuit. An
@@ -743,74 +818,13 @@ fn replay(
 /// splitting; see the design page `equivalence`.
 const ROUNDS: u32 = 8;
 
-/// One word of patterns for the refinement of the classes from up to 64 counterexamples:
-/// the counterexamples, then their distance-1 neighbours (one input flipped each, Mishchenko
-/// et al. 2006, "Improvements to Combinational Equivalence Checking", section 3.1) in the
-/// bits that are left, so the word splits more classes at no further cost. The paper flips
-/// the inputs in the support of the pair; here the flipped input is a fixed spread of all
-/// inputs, which needs no cone walk.
-fn refine_patterns(cex: &[Vec<bool>], inputs: usize) -> Option<Patterns> {
-    let cex = &cex[..cex.len().min(CEX_BATCH)];
-    if inputs == 0 || cex.is_empty() {
-        return cex_patterns(cex, inputs);
-    }
-    // Slot `k` below the counterexamples is counterexample `k`; slot `k` above is
-    // counterexample `k % len` with input `flip(k)` flipped.
-    let len = cex.len();
-    let flip = |j: usize| (j.wrapping_mul(0x9E37_79B9) >> 7) % inputs;
-    let mut rows: Vec<u64> = (0..inputs)
-        .map(|i| (0..CEX_BATCH).fold(0u64, |w, k| w | (u64::from(cex[k % len][i]) << k)))
-        .collect();
-    for k in len..CEX_BATCH {
-        rows[flip(k - len)] ^= 1u64 << k;
-    }
-    Patterns::from_rows(1, rows)
-}
-
-/// Splits the classes by the counterexamples `cex`, 64 a word ([`refine_patterns`]): the
-/// nodes of the first circuit in `ta` and of the second in `rest`. A node refuted against
-/// several members can leave more than 64, and every one of them is used.
-///
-/// # Errors
-/// The errors of the simulation.
-fn split(
-    classes: &mut Classes,
-    resim: &Resim<'_>,
-    (ta, rest): (&[NodeId], &[NodeId]),
-    cex: &[Vec<bool>],
-    inputs: usize,
-) -> Result<(), Diagnostic> {
-    for chunk in cex.chunks(CEX_BATCH) {
-        if let Some(word) = refine_patterns(chunk, inputs) {
-            let (wa, wb) = resim(&word)?;
-            classes.refine(&wa, &wb, ta, rest);
-        }
-    }
-    Ok(())
-}
-
-/// Splits the classes by the first 64 counterexamples of `cex`, one word for each 64, and
-/// keeps the rest for the next word: a member search can leave a few more than 64, and a
-/// word of them alone would cost a whole simulation for a few patterns.
-///
-/// # Errors
-/// The errors of the simulation.
-fn split_full(
-    classes: &mut Classes,
-    resim: &Resim<'_>,
-    (ta, rest): (&[NodeId], &[NodeId]),
-    cex: &mut Vec<Vec<bool>>,
-    inputs: usize,
-) -> Result<(), Diagnostic> {
-    while cex.len() >= CEX_BATCH {
-        if let Some(word) = cex_patterns(&cex[..CEX_BATCH], inputs) {
-            let (wa, wb) = resim(&word)?;
-            classes.refine(&wa, &wb, ta, rest);
-        }
-        cex.drain(..CEX_BATCH);
-    }
-    Ok(())
-}
+/// The solver refutations of a node against the class of the constant after which the sweep
+/// stops asking nodes of that class, for the rest of the check. A proposed bound, not a
+/// measured one. A sparse decoder or a wide AND puts many nodes that are 0 on every pattern
+/// into that class, and they are rarely equal to the constant (the reduction of the first
+/// circuit skips the class for the same reason). Only the probing stops: every output pair is
+/// still decided by [`decide`] and the escalation.
+const CONST0_MISS_LIMIT: u32 = 128;
 
 /// One word of patterns from the first 64 input assignments, assignment `k` in bit `k`. The
 /// bits after the last assignment are 0, which is an input assignment too.
@@ -824,6 +838,311 @@ fn cex_patterns(cex: &[Vec<bool>], inputs: usize) -> Option<Patterns> {
         })
         .collect();
     Patterns::from_rows(1, rows)
+}
+
+/// Sentinel stamp for constant 0 and source leaves whose values live directly in `word`.
+const ALWAYS: u32 = u32::MAX;
+
+/// Bit-parallel 1-word rolling counterexample buffer with lazy stamped cone resimulation
+/// (Mishchenko et al. 2006, section 3.1; ported along the lines of `sc-logic/src/fraig.rs`).
+///
+/// The 64 pattern slots start from word 0 of the initial patterns so inputs outside a query's
+/// cone retain diverse random values. As SAT counterexamples arrive, their cone assignments and
+/// distance-1 cone neighbours are packed immediately into free slots and gates in queried cones
+/// are lazily re-evaluated before subsequent solver queries. Once a batch of 64 fills (or slots
+/// collide), one whole-module simulation splits the candidate classes.
+struct RollingCex<'a> {
+    ix_a: Arc<LocalIndex>,
+    ix_b: Arc<LocalIndex>,
+    edges_a: &'a [[u32; 2]],
+    edges_b: &'a [[u32; 2]],
+    word: Vec<u64>,
+    present: Vec<u64>,
+    input_map: Vec<(usize, bool, usize, bool)>,
+    cursor: usize,
+    packed: usize,
+    val_a: Vec<u64>,
+    val_b: Vec<u64>,
+    stamp_a: Vec<u32>,
+    stamp_b: Vec<u32>,
+    epoch: u32,
+    stack: Vec<u32>,
+}
+
+impl<'a> RollingCex<'a> {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "initializes both circuit slices from the simulation state"
+    )]
+    fn new(
+        pairs: &Pairs,
+        ix_a: &Arc<LocalIndex>,
+        ix_b: &Arc<LocalIndex>,
+        edges_a: &'a [[u32; 2]],
+        edges_b: &'a [[u32; 2]],
+        (va, vb, pats): (&Values, &Values, &Patterns),
+    ) -> RollingCex<'a> {
+        let word: Vec<u64> = (0..pairs.inputs.len())
+            .map(|i| pats.row(u32::try_from(i).unwrap_or(0))[0])
+            .collect();
+        let present = vec![0u64; pairs.inputs.len()];
+        let input_map: Vec<(usize, bool, usize, bool)> = pairs
+            .inputs
+            .iter()
+            .map(|p| {
+                (
+                    ix_a.get(p.a.1.node()).unwrap_or(0),
+                    p.a.1.is_compl(),
+                    ix_b.get(p.b.1.node()).unwrap_or(0),
+                    p.b.1.is_compl(),
+                )
+            })
+            .collect();
+        let init_side = |len: usize, edges: &[[u32; 2]], vals: &Values| {
+            let mut out = vec![0u64; len];
+            let mut stamp = vec![1u32; len];
+            for k in 0..len {
+                out[k] = vals.word_by_local(k, 0);
+                if k == 0 || edges[k][0] == SRC || edges[k][0] == CONST {
+                    stamp[k] = ALWAYS;
+                }
+            }
+            (out, stamp)
+        };
+        let (val_a, stamp_a) = init_side(ix_a.len(), edges_a, va);
+        let (val_b, stamp_b) = init_side(ix_b.len(), edges_b, vb);
+        RollingCex {
+            ix_a: Arc::clone(ix_a),
+            ix_b: Arc::clone(ix_b),
+            edges_a,
+            edges_b,
+            word,
+            present,
+            input_map,
+            cursor: CEX_BATCH - 1,
+            packed: 0,
+            val_a,
+            val_b,
+            stamp_a,
+            stamp_b,
+            epoch: 1,
+            stack: Vec::new(),
+        }
+    }
+
+    fn packed(&self) -> usize {
+        self.packed
+    }
+
+    fn set_input_bit(&mut self, i: usize, bit: usize, val: bool) {
+        let mask = 1u64 << bit;
+        if val {
+            self.word[i] |= mask;
+        } else {
+            self.word[i] &= !mask;
+        }
+        let &(ka, ca, kb, cb) = &self.input_map[i];
+        if ka != 0 {
+            if val ^ ca {
+                self.val_a[ka] |= mask;
+            } else {
+                self.val_a[ka] &= !mask;
+            }
+        }
+        if kb != 0 {
+            if val ^ cb {
+                self.val_b[kb] |= mask;
+            } else {
+                self.val_b[kb] &= !mask;
+            }
+        }
+    }
+
+    fn pack_try(&mut self, bit: usize, pat: &[(u32, bool)]) -> bool {
+        let mask = 1u64 << bit;
+        for &(idx, val) in pat {
+            let i = idx as usize;
+            if (self.present[i] & mask != 0) && (((self.word[i] >> bit) & 1 != 0) != val) {
+                return false;
+            }
+        }
+        for &(idx, val) in pat {
+            let i = idx as usize;
+            self.set_input_bit(i, bit, val);
+            self.present[i] |= mask;
+        }
+        true
+    }
+
+    fn pack_neighbours(&mut self, bit: usize, pat: &[(u32, bool)]) {
+        let limit = pat.len().min(CEX_BATCH - 1);
+        for k in 0..limit {
+            let local = (bit + k + 1) & (CEX_BATCH - 1);
+            let mask = 1u64 << local;
+            let flip_at = (k * pat.len()) / limit;
+            for (pos, &(idx, val)) in pat.iter().enumerate() {
+                let i = idx as usize;
+                if self.present[i] & mask == 0 {
+                    self.set_input_bit(i, local, val ^ (pos == flip_at));
+                }
+            }
+        }
+    }
+
+    fn bump_epoch(&mut self) {
+        self.epoch += 1;
+        if self.epoch >= ALWAYS - 1 {
+            for s in &mut self.stamp_a {
+                if *s != ALWAYS {
+                    *s = 0;
+                }
+            }
+            for s in &mut self.stamp_b {
+                if *s != ALWAYS {
+                    *s = 0;
+                }
+            }
+            self.epoch = 1;
+        }
+    }
+
+    /// Packs `pat` and its distance-1 cone neighbours into the rolling buffer. Returns `false`
+    /// when 64 counterexamples are already waiting or every slot collides on pinned inputs.
+    fn try_add(&mut self, pat: &[(u32, bool)]) -> bool {
+        if self.packed >= CEX_BATCH {
+            return false;
+        }
+        if self.word.is_empty() {
+            return true;
+        }
+        for _ in 0..CEX_BATCH {
+            self.cursor = (self.cursor + 1) & (CEX_BATCH - 1);
+            if self.pack_try(self.cursor, pat) {
+                self.pack_neighbours(self.cursor, pat);
+                self.bump_epoch();
+                self.packed += 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Evaluates literal `lit` on `side` over all 64 patterns in the rolling buffer, updating
+    /// only stale gates in its cone.
+    fn eval(&mut self, side: Side, lit: Lit) -> u64 {
+        if lit.node().raw() == 0 {
+            return if lit.is_compl() { u64::MAX } else { 0 };
+        }
+        let Some(root_k) = (match side {
+            Side::A => self.ix_a.get(lit.node()),
+            Side::B => self.ix_b.get(lit.node()),
+        }) else {
+            return 0;
+        };
+        let (edges, val, stamp) = match side {
+            Side::A => (self.edges_a, &mut self.val_a, &mut self.stamp_a),
+            Side::B => (self.edges_b, &mut self.val_b, &mut self.stamp_b),
+        };
+        if stamp[root_k] < self.epoch {
+            self.stack.clear();
+            self.stack.push(u32::try_from(root_k).unwrap_or(0));
+            while let Some(&top) = self.stack.last() {
+                let k = top as usize;
+                if stamp[k] >= self.epoch {
+                    self.stack.pop();
+                    continue;
+                }
+                let [e0, e1] = edges[k];
+                let k0 = (e0 >> 1) as usize;
+                let k1 = ((e1 & !XOR_BIT) >> 1) as usize;
+                let s0 = stamp[k0] < self.epoch;
+                let s1 = stamp[k1] < self.epoch;
+                if s0 || s1 {
+                    if s0 {
+                        self.stack.push(u32::try_from(k0).unwrap_or(0));
+                    }
+                    if s1 && k1 != k0 {
+                        self.stack.push(u32::try_from(k1).unwrap_or(0));
+                    }
+                    continue;
+                }
+                let a = if e0 & 1 != 0 { !val[k0] } else { val[k0] };
+                let b = if e1 & 1 != 0 { !val[k1] } else { val[k1] };
+                val[k] = if e1 & XOR_BIT != 0 { a ^ b } else { a & b };
+                stamp[k] = self.epoch;
+                self.stack.pop();
+            }
+        }
+        let w = val[root_k];
+        if lit.is_compl() { !w } else { w }
+    }
+
+    fn same(&mut self, a: (Side, Lit), b: (Side, Lit)) -> bool {
+        self.eval(a.0, a.1) == self.eval(b.0, b.1)
+    }
+
+    fn first_diff_bit(&mut self, la: Lit, lb: Lit) -> Option<u32> {
+        let d = self.eval(Side::A, la) ^ self.eval(Side::B, lb);
+        (d != 0).then(|| d.trailing_zeros())
+    }
+
+    fn assignment(&self, pairs: &Pairs, bit: u32) -> Vec<(CutPoint, bool)> {
+        let b = bit as usize;
+        pairs
+            .inputs
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.a.0, (self.word[i] >> b) & 1 == 1))
+            .collect()
+    }
+
+    fn flush(
+        &mut self,
+        classes: &mut Classes,
+        resim: &Resim<'_>,
+        (ta, rest): (&[NodeId], &[NodeId]),
+    ) -> Result<(), Diagnostic> {
+        if self.packed == 0 {
+            return Ok(());
+        }
+        if let Some(word) = Patterns::from_rows(1, self.word.clone()) {
+            let (wa, wb) = resim(&word)?;
+            classes.refine(&wa, &wb, ta, rest);
+            for k in 0..self.val_a.len() {
+                self.val_a[k] = wa.word_by_local(k, 0);
+                if self.stamp_a[k] != ALWAYS {
+                    self.stamp_a[k] = self.epoch;
+                }
+            }
+            for k in 0..self.val_b.len() {
+                self.val_b[k] = wb.word_by_local(k, 0);
+                if self.stamp_b[k] != ALWAYS {
+                    self.stamp_b[k] = self.epoch;
+                }
+            }
+        }
+        self.present.fill(0);
+        self.packed = 0;
+        Ok(())
+    }
+
+    /// Adds a counterexample, flushing the current batch to split `classes` first when the
+    /// rolling buffer is full. Reports whether `classes` was split (so any class index held
+    /// by the caller must be looked up again).
+    fn add_or_flush(
+        &mut self,
+        pat: &[(u32, bool)],
+        classes: &mut Classes,
+        resim: &Resim<'_>,
+        (ta, rest): (&[NodeId], &[NodeId]),
+    ) -> Result<bool, Diagnostic> {
+        if self.try_add(pat) {
+            return Ok(false);
+        }
+        self.flush(classes, resim, (ta, rest))?;
+        let _ = self.try_add(pat);
+        Ok(true)
+    }
 }
 
 /// Compares module `a.1` of `a.0` with module `b.1` of `b.0` at the paired points.
@@ -1263,8 +1582,11 @@ fn check_once(
         irs: (ira, irb),
         enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
         calls: 0,
+        max_cone: 0,
         restarts: 0,
         cone: Vec::new(),
+        cone_leaves: Vec::new(),
+        pair_of_a: pair_map(pairs, &ix_a),
         hash: Strash::new(),
         pos: (places(&ix_a, &ta), places(&ix_b, &tb)),
     };
@@ -1292,7 +1614,15 @@ fn check_once(
     let mut sat_calls = 0u32;
     let mut hinted = 0u32;
     let hint_table = HintTable::new(hints, &ix_a, &ix_b, irb);
-    let mut cex: Vec<Vec<bool>> = Vec::new();
+    let mut rolling = RollingCex::new(
+        pairs,
+        &ix_a,
+        &ix_b,
+        ta.edges(),
+        tb.edges(),
+        (&va, &vb, &pats),
+    );
+    let mut pat: Vec<(u32, bool)> = Vec::new();
     let mut open: Vec<Open> = Vec::new();
     // Both circuits are hashed first, the first, then the second onto it: a gate of the
     // second with the structure of a gate of the first needs no candidate.
@@ -1306,7 +1636,18 @@ fn check_once(
     // the other gates are inside proved cells and are never encoded. The classes, the
     // reduction of the first circuit and the class search see only the gates left.
     let mut swept = mark_b.clone();
-    if !hint_table.rows.is_empty() {
+    // Every output pair that hashing (and the hints) make one literal is proved; when that is
+    // every output, the classes, the reduction and the sweep have nothing left to do.
+    let all_outputs_hashed = |enc: &Encoder| {
+        pairs.outputs.iter().all(|p| {
+            let kinds_differ = is_control(&p.a.0)
+                && is_control(&p.b.0)
+                && control_kind(ira, &p.a.0) != control_kind(irb, &p.b.0);
+            !kinds_differ && enc.canon_of(Side::A, p.a.1) == enc.canon_of(Side::B, p.b.1)
+        })
+    };
+    let mut done = all_outputs_hashed(&miter.enc);
+    if !done && !hint_table.rows.is_empty() {
         for &n in tb.iter() {
             if !ix_b.get(n).is_some_and(|i| swept[i])
                 || !is_gate(irb, n)
@@ -1326,21 +1667,20 @@ fn check_once(
                 solver: &mut *solver,
                 sim: (&va, &vb, &pats),
                 pairs,
+                rolling: Some(&mut rolling),
                 budget: opts.budget,
                 job,
             };
             let h = ask_hints(&mut q, &hint_table, n)?;
             sat_calls += h.calls;
             exhausted |= h.exhausted;
-            // The counterexamples split the classes when the sweep starts; one batch is kept.
-            cex.extend(h.cex);
-            cex.truncate(CEX_BATCH);
             open.extend(h.open);
             if h.merged {
                 merged += 1;
                 hinted += 1;
             }
         }
+        done = all_outputs_hashed(&miter.enc);
         let enc = &miter.enc;
         let reach = open_cone(irb, &ix_b, &tb, cut_b.outputs.iter().map(|o| o.1), enc);
         for &n in tb.iter() {
@@ -1348,6 +1688,27 @@ fn check_once(
                 swept[i] = swept[i] && reach[i] && !enc.replaced(n);
             }
         }
+    }
+    if done {
+        sweep_span.record("sat_calls", sat_calls);
+        sweep_span.record("hinted", hinted);
+        sweep_span.record("restarts", miter.restarts);
+        record_work(&sweep_span, solver.stats(), base);
+        drop(sweep_span);
+        solver.lift_decisions();
+        return Ok(CheckReport {
+            outputs: pairs
+                .outputs
+                .iter()
+                .map(|p| (p.a.0, OutStatus::Equal))
+                .collect(),
+            exhausted,
+            merged,
+            asked: u32::try_from(pairs.outputs.len()).unwrap_or(u32::MAX),
+            stopped: false,
+            hashed,
+            rounds: 0,
+        });
     }
     let mut classes = Classes::new(
         (&ix_a, &va, &ta, &mark_a),
@@ -1378,7 +1739,10 @@ fn check_once(
         .copied()
         .filter(|&n| ix_b.get(n).is_some_and(|i| meets[i]))
         .collect();
-    let (reduced, again) = {
+    if rolling.packed() >= CEX_BATCH {
+        rolling.flush(&mut classes, &resim, (&ta, &open_b))?;
+    }
+    let (reduced, again, reduce_calls) = {
         let _s = tracing::info_span!("reduce_first", open = open_b.len()).entered();
         reduce_first(
             &mut miter,
@@ -1386,14 +1750,19 @@ fn check_once(
             (ira, &ta, &mark_a),
             &open_b,
             &resim,
+            &mut rolling,
             &mut classes,
             pairs,
             opts,
             job,
         )?
     };
+    sat_calls += reduce_calls;
     merged += reduced;
     hashed += again;
+    if rolling.packed() > 0 {
+        rolling.flush(&mut classes, &resim, (&ta, &tb))?;
+    }
     let fanouts = if opts.local {
         Fanouts::new(ira, &ta, &mark_a, &miter.enc)
     } else {
@@ -1407,6 +1776,7 @@ fn check_once(
     // not leave an equal member unasked.
     let mut ask = vec![true; ix_b.len()];
     let mut rounds = 0u32;
+    let mut const0_misses = 0u32;
     while rounds < ROUNDS {
         rounds += 1;
         let mut again = vec![false; ix_b.len()];
@@ -1414,15 +1784,9 @@ fn check_once(
         // the nodes whose classes a split must keep.
         let mut pend: Vec<NodeId> = Vec::new();
         for (k, &n) in tb.iter().enumerate() {
-            if cex.len() >= CEX_BATCH {
+            if rolling.packed() >= CEX_BATCH {
                 let rest: Vec<NodeId> = pend.iter().chain(&tb[k..]).copied().collect();
-                split_full(
-                    &mut classes,
-                    &resim,
-                    (&ta, &rest),
-                    &mut cex,
-                    pairs.inputs.len(),
-                )?;
+                rolling.flush(&mut classes, &resim, (&ta, &rest))?;
             }
             let Some(i) = ix_b.get(n).filter(|&i| swept[i]) else {
                 continue;
@@ -1438,7 +1802,7 @@ fn check_once(
                 continue;
             }
             let (c, flip) = classes.of_b(n);
-            if c == NONE {
+            if c == NONE || (c == 0 && const0_misses >= CONST0_MISS_LIMIT) {
                 continue;
             }
             if opts.local && merge_local(&mut miter, solver, &fanouts, n) {
@@ -1461,16 +1825,21 @@ fn check_once(
                     continue;
                 }
                 tried += 1;
+                let node_lit = Lit::new(n, flip);
+                if !rolling.same((Side::A, ra), (Side::B, node_lit)) {
+                    refuted = true;
+                    continue;
+                }
                 miter.restart_if_due(solver);
                 let x = miter.lit(solver, Side::A, ra);
-                let y = miter.lit(solver, Side::B, Lit::new(n, flip));
+                let y = miter.lit(solver, Side::B, node_lit);
                 if x == y {
                     refuted = false;
                     break;
                 }
                 sat_calls += 1;
-                miter.call(solver, [(Side::A, ra), (Side::B, Lit::new(n, flip))]);
-                match can_differ(solver, (x, y), opts.budget, job)? {
+                miter.call(solver, [(Side::A, ra), (Side::B, node_lit)]);
+                match can_differ_pair(solver, (x, y), miter.enc.konst(), opts.budget, job)? {
                     SatResult::Unsat(_) => {
                         merge(solver, x, y);
                         // Node `n` is `ra` complemented by `flip`: later cones read the first
@@ -1482,8 +1851,28 @@ fn check_once(
                         break;
                     }
                     SatResult::Sat(model) => {
-                        cex.push(miter.witness(pairs, &model));
+                        miter.cone_witness(pairs, &model, &mut pat);
                         refuted = true;
+                        if c == 0 {
+                            const0_misses += 1;
+                            if const0_misses >= CONST0_MISS_LIMIT {
+                                // The class of the constant is no longer probed, so the node
+                                // is not asked again either.
+                                refuted = false;
+                            }
+                        }
+                        if !rolling.try_add(&pat) {
+                            // The buffer is full: its word splits the classes of the nodes
+                            // still to be asked, then this counterexample starts the next one.
+                            // The class of `n` is looked up again in the next round.
+                            let rest: Vec<NodeId> = pend.iter().chain(&tb[k..]).copied().collect();
+                            rolling.flush(&mut classes, &resim, (&ta, &rest))?;
+                            let _ = rolling.try_add(&pat);
+                            break;
+                        }
+                        if c == 0 && const0_misses >= CONST0_MISS_LIMIT {
+                            break;
+                        }
                     }
                     SatResult::Exhausted => {
                         // A hard pair: the next members would cost as much. Escalation asks
@@ -1505,8 +1894,7 @@ fn check_once(
             break;
         }
         // The counterexamples of the round split the classes of the nodes asked next.
-        split(&mut classes, &resim, (&ta, &pend), &cex, pairs.inputs.len())?;
-        cex.clear();
+        rolling.flush(&mut classes, &resim, (&ta, &pend))?;
         ask = again;
     }
 
@@ -1545,7 +1933,7 @@ fn check_once(
             } else {
                 first_difference(&va, &vb, p.a.1, p.b.1, pats.words())
             };
-            let status = shown.map_or(OutStatus::Undecided, |pattern| {
+            let status = if let Some(pattern) = shown {
                 OutStatus::Differs(
                     pairs
                         .inputs
@@ -1554,7 +1942,11 @@ fn check_once(
                         .map(|(i, q)| (q.a.0, pats.bit(u32::try_from(i).unwrap_or(0), pattern)))
                         .collect(),
                 )
-            });
+            } else if !kinds_differ && let Some(bit) = rolling.first_diff_bit(p.a.1, p.b.1) {
+                OutStatus::Differs(rolling.assignment(pairs, bit))
+            } else {
+                OutStatus::Undecided
+            };
             outputs.push((p.a.0, status));
             fire.push(kinds_differ);
             continue;
@@ -1566,6 +1958,7 @@ fn check_once(
             pairs,
             (p.a.1, p.b.1, kinds_differ),
             sim,
+            Some(&mut rolling),
             opts.budget,
             job,
         )?;
@@ -1627,12 +2020,17 @@ fn record_work(span: &tracing::Span, now: sc_sat::SatStats, base: sc_sat::SatSta
 /// first (a differing pattern is a counterexample), then the solver. With `kinds_differ` (a
 /// set control against a reset control) the solver is first asked whether one of the two
 /// controls can be active. `Undecided` when a call used its budget.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "check state, simulation, rolling CEX buffer and budget"
+)]
 fn decide(
     miter: &mut Miter<'_>,
     solver: &mut dyn SatSolver,
     pairs: &Pairs,
     (la, lb, kinds_differ): (Lit, Lit, bool),
     (va, vb, pats): Sim<'_>,
+    mut rolling: Option<&mut RollingCex<'_>>,
     budget: Budget,
     job: &Job,
 ) -> Result<OutStatus, Diagnostic> {
@@ -1664,23 +2062,40 @@ fn decide(
             pats.bit(u32::try_from(i).unwrap_or(0), pattern)
         })));
     }
+    if let Some(r) = rolling.as_deref_mut()
+        && let Some(bit) = r.first_diff_bit(la, lb)
+    {
+        return Ok(OutStatus::Differs(r.assignment(pairs, bit)));
+    }
+    // Both sides stand for one literal after the merges: equal without a solver call, and
+    // without encoding the cones.
+    if miter.enc.canon_of(Side::A, la) == miter.enc.canon_of(Side::B, lb) {
+        return Ok(OutStatus::Equal);
+    }
     let x = miter.lit(solver, Side::A, la);
     let y = miter.lit(solver, Side::B, lb);
     if x == y {
         return Ok(OutStatus::Equal);
     }
     miter.call(solver, [(Side::A, la), (Side::B, lb)]);
-    Ok(match can_differ(solver, (x, y), budget, job)? {
-        SatResult::Unsat(_) => {
-            merge(solver, x, y);
-            OutStatus::Equal
-        }
-        SatResult::Sat(model) => {
-            let w = miter.witness(pairs, &model);
-            OutStatus::Differs(assignment(&|i| w[i]))
-        }
-        SatResult::Exhausted => OutStatus::Undecided,
-    })
+    Ok(
+        match can_differ_pair(solver, (x, y), miter.enc.konst(), budget, job)? {
+            SatResult::Unsat(_) => {
+                merge(solver, x, y);
+                OutStatus::Equal
+            }
+            SatResult::Sat(model) => {
+                if let Some(r) = rolling {
+                    let mut pat = Vec::new();
+                    miter.cone_witness(pairs, &model, &mut pat);
+                    let _ = r.try_add(&pat);
+                }
+                let w = miter.witness(pairs, &model);
+                OutStatus::Differs(assignment(&|i| w[i]))
+            }
+            SatResult::Exhausted => OutStatus::Undecided,
+        },
+    )
 }
 
 /// The members of a candidate class that the stage `map` and `synth.check` ask a node against,
@@ -1748,6 +2163,7 @@ fn escalate(
                 pairs,
                 (p.a.1, p.b.1, fire[k]),
                 sim,
+                None,
                 Budget::conflicts(budget),
                 job,
             )?;
@@ -1836,17 +2252,18 @@ fn reduce_first(
     (ira, ta, mark_a): (&BitIr, &[NodeId], &[bool]),
     tb: &[NodeId],
     resim: &Resim<'_>,
+    rolling: &mut RollingCex<'_>,
     classes: &mut Classes,
     pairs: &Pairs,
     opts: &CheckOpts,
     job: &Job,
-) -> Result<(u32, u32), Diagnostic> {
-    let (mut merged, mut hashed) = (0u32, 0u32);
-    let mut cex: Vec<Vec<bool>> = Vec::new();
+) -> Result<(u32, u32, u32), Diagnostic> {
+    let (mut merged, mut hashed, mut calls) = (0u32, 0u32, 0u32);
+    let mut pat: Vec<(u32, bool)> = Vec::new();
     let mut met = classes.met(tb);
     for &x in ta {
-        if cex.len() >= CEX_BATCH {
-            split_full(classes, resim, (ta, tb), &mut cex, pairs.inputs.len())?;
+        if rolling.packed() >= CEX_BATCH {
+            rolling.flush(classes, resim, (ta, tb))?;
             met = classes.met(tb);
         }
         let Some(i) = classes.a(x).filter(|&i| mark_a[i]) else {
@@ -1871,8 +2288,9 @@ fn reduce_first(
             continue;
         }
         let fx = classes.flip_a[i];
-        let mut tries = 0;
-        for &m in &classes.members[c as usize] {
+        let mut tries = 0u32;
+        for t in 0..classes.members[c as usize].len() {
+            let m = classes.members[c as usize][t];
             if m.node() == x || tries >= opts.members.max(1) {
                 break;
             }
@@ -1880,14 +2298,19 @@ fn reduce_first(
                 continue;
             }
             tries += 1;
+            let node_lit = Lit::new(x, fx);
+            if !rolling.same((Side::A, m), (Side::A, node_lit)) {
+                continue;
+            }
             miter.restart_if_due(solver);
             let a = miter.lit(solver, Side::A, m);
-            let b = miter.lit(solver, Side::A, Lit::new(x, fx));
+            let b = miter.lit(solver, Side::A, node_lit);
             if a == b {
                 break;
             }
-            miter.call(solver, [(Side::A, m), (Side::A, Lit::new(x, fx))]);
-            match can_differ(solver, (a, b), opts.budget, job)? {
+            calls += 1;
+            miter.call(solver, [(Side::A, m), (Side::A, node_lit)]);
+            match can_differ_pair(solver, (a, b), miter.enc.konst(), opts.budget, job)? {
                 SatResult::Unsat(_) => {
                     merge(solver, a, b);
                     // `x` complemented by `fx` is `m`.
@@ -1896,13 +2319,19 @@ fn reduce_first(
                     merged += 1;
                     break;
                 }
-                SatResult::Sat(model) => cex.push(miter.witness(pairs, &model)),
+                SatResult::Sat(model) => {
+                    miter.cone_witness(pairs, &model, &mut pat);
+                    if rolling.add_or_flush(&pat, classes, resim, (ta, tb))? {
+                        met = classes.met(tb);
+                        break;
+                    }
+                }
                 // A hard pair: the next members would cost as much.
                 SatResult::Exhausted => break,
             }
         }
     }
-    Ok((merged, hashed))
+    Ok((merged, hashed, calls))
 }
 
 /// Hashes every gate of `side` in a cone of an output (`mark`) that is not replaced, in the
@@ -2008,11 +2437,12 @@ impl HintTable {
 }
 
 /// What asking the hints of one node needs.
-struct Ask<'a, 'b> {
+struct Ask<'a, 'b, 'r> {
     miter: &'a mut Miter<'b>,
     solver: &'a mut dyn SatSolver,
     sim: Sim<'a>,
     pairs: &'a Pairs,
+    rolling: Option<&'a mut RollingCex<'r>>,
     budget: Budget,
     job: &'a Job,
 }
@@ -2026,8 +2456,6 @@ struct Asked {
     calls: u32,
     /// Whether a call used its budget without an answer.
     exhausted: bool,
-    /// The counterexamples of the refuted hints.
-    cex: Vec<Vec<bool>>,
     /// The hints that the budget left open, for the escalation.
     open: Vec<Open>,
 }
@@ -2038,15 +2466,21 @@ struct Asked {
 /// boundaries; equal tables prove the pair), then the solver within the budget of a call when
 /// there is no table or the tables differ (over points that depend on each other, equal
 /// functions can have different tables).
-fn ask_hints(ask: &mut Ask<'_, '_>, table: &HintTable, n: NodeId) -> Result<Asked, Diagnostic> {
+fn ask_hints(ask: &mut Ask<'_, '_, '_>, table: &HintTable, n: NodeId) -> Result<Asked, Diagnostic> {
     let hints = table.of(n);
     let mut out = Asked::default();
     let (va, vb, pats) = ask.sim;
+    let mut pat = Vec::new();
     for &(_, l) in hints {
         // The node of the first circuit that `l` stands for after the reduction.
         let c = ask.miter.enc.canon(l.node());
         let target = if l.is_compl() { c.not() } else { c };
         if first_difference(va, vb, l, Lit::new(n, false), pats.words()).is_some() {
+            continue;
+        }
+        if let Some(r) = ask.rolling.as_deref_mut()
+            && !r.same((Side::A, l), (Side::B, Lit::new(n, false)))
+        {
             continue;
         }
         // Different tables prove nothing (the points can depend on each other), so they go to
@@ -2065,10 +2499,19 @@ fn ask_hints(ask: &mut Ask<'_, '_>, table: &HintTable, n: NodeId) -> Result<Aske
                 ask.solver,
                 [(Side::A, target), (Side::B, Lit::new(n, false))],
             );
-            match can_differ(ask.solver, (x, y), ask.budget, ask.job)? {
+            match can_differ_pair(
+                ask.solver,
+                (x, y),
+                ask.miter.enc.konst(),
+                ask.budget,
+                ask.job,
+            )? {
                 SatResult::Unsat(_) => merge(ask.solver, x, y),
                 SatResult::Sat(model) => {
-                    out.cex.push(ask.miter.witness(ask.pairs, &model));
+                    if let Some(r) = ask.rolling.as_deref_mut() {
+                        ask.miter.cone_witness(ask.pairs, &model, &mut pat);
+                        let _ = r.try_add(&pat);
+                    }
                     continue;
                 }
                 SatResult::Exhausted => {
@@ -2104,7 +2547,7 @@ fn prove_open(
         SatResult::Unsat(Vec::new())
     } else {
         miter.call(solver, [(Side::A, o.ra), (Side::B, Lit::new(o.n, o.flip))]);
-        can_differ(solver, (x, y), budget, job)?
+        can_differ_pair(solver, (x, y), miter.enc.konst(), budget, job)?
     };
     if let SatResult::Unsat(_) = r {
         merge(solver, x, y);
@@ -2246,8 +2689,11 @@ mod tests {
                 irs: (&a.0, &b.0),
                 enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
                 calls: 0,
+                max_cone: 0,
                 restarts: 0,
                 cone: Vec::new(),
+                cone_leaves: Vec::new(),
+                pair_of_a: pair_map(&pairs, &ix_a),
                 hash: Strash::new(),
                 pos: (
                     places(&ix_a, &check_cut(&a.0, &ix_a, &cut(0), &pats).unwrap()),
@@ -2268,6 +2714,7 @@ mod tests {
                 solver: &mut solver,
                 sim: (&va, &vb, &pats),
                 pairs: &pairs,
+                rolling: None,
                 budget: Budget::conflicts(conflicts),
                 job: &job,
             };
@@ -2340,8 +2787,11 @@ mod tests {
             irs: (&ia, &ib),
             enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
             calls: 0,
+            max_cone: 0,
             restarts: 0,
             cone: Vec::new(),
+            cone_leaves: Vec::new(),
+            pair_of_a: pair_map(&pairs, &ix_a),
             hash: Strash::new(),
             pos: (
                 places(&ix_a, &check_cut(&ia, &ix_a, &cut(0), &pats).unwrap()),
@@ -2364,6 +2814,7 @@ mod tests {
             solver: &mut solver,
             sim: (&va, &vb, &pats),
             pairs: &pairs,
+            rolling: None,
             budget: Budget::conflicts(1000),
             job: &job,
         };

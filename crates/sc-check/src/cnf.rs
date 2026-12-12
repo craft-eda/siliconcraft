@@ -91,6 +91,9 @@ pub struct Encoder {
     /// walk first reaches the node ([`UNSET`] before, [`SOURCE`] for a node that is no gate).
     fan_a: Vec<[u32; 2]>,
     fan_b: Vec<[u32; 2]>,
+    /// Scratch stacks reused across [`Encoder::cone_vars`] and [`Encoder::lit`] walks.
+    walk_stack: Vec<u32>,
+    enc_stack: Vec<(Side, NodeId)>,
 }
 
 /// A local number as a `u32`. [`Encoder::new`] refuses a module whose numbers do not fit in 31
@@ -140,6 +143,8 @@ impl Encoder {
             walk: 0,
             fan_a: vec![[UNSET; 2]; na],
             fan_b: vec![[UNSET; 2]; nb],
+            walk_stack: Vec::new(),
+            enc_stack: Vec::new(),
         }
     }
 
@@ -307,9 +312,32 @@ impl Encoder {
     /// Panics when a node is not in the module of its side.
     pub fn cone_vars(
         &mut self,
+        irs: (&BitIr, &BitIr),
+        roots: [(Side, Lit); 2],
+        out: &mut Vec<sc_sat::Var>,
+    ) {
+        self.cone_walk(irs, roots, out, None);
+    }
+
+    /// As [`Encoder::cone_vars`], and appends to `leaves_a` the local number on `Side::A` of each
+    /// reached source leaf (excluding node 0). Because every paired input on `Side::B` is replaced
+    /// onto `Side::A`, this covers all paired inputs read by either cone.
+    pub(crate) fn cone_vars_with_leaves(
+        &mut self,
+        irs: (&BitIr, &BitIr),
+        roots: [(Side, Lit); 2],
+        out: &mut Vec<sc_sat::Var>,
+        leaves_a: &mut Vec<u32>,
+    ) {
+        self.cone_walk(irs, roots, out, Some(leaves_a));
+    }
+
+    fn cone_walk(
+        &mut self,
         (ira, irb): (&BitIr, &BitIr),
         roots: [(Side, Lit); 2],
         out: &mut Vec<sc_sat::Var>,
+        mut leaves_a: Option<&mut Vec<u32>>,
     ) {
         // A walk is told from the walks before it by its number, so the marks are never cleared.
         self.walk = self.walk.wrapping_add(1);
@@ -320,11 +348,12 @@ impl Encoder {
         }
         // A stack entry is a local number times two, plus one for the second circuit.
         let enter = |s: Side, k: usize| local_u32(k) << 1 | u32::from(s == Side::B);
-        let mut stack: Vec<u32> = roots
-            .iter()
-            .map(|&(s, l)| enter(s, self.at(s, l.node())))
-            .collect();
-        while let Some(e) = stack.pop() {
+        self.walk_stack.clear();
+        for &(s, l) in &roots {
+            let k = self.at(s, l.node());
+            self.walk_stack.push(enter(s, k));
+        }
+        while let Some(e) = self.walk_stack.pop() {
             let side = if e & 1 == 1 { Side::B } else { Side::A };
             let (sd, k) = self.canon_k(side, (e >> 1) as usize);
             let seen = if sd == Side::A {
@@ -370,11 +399,30 @@ impl Encoder {
                 };
             }
             let [f0, f1] = fan[k];
-            if f0 != SOURCE {
-                stack.push(enter(sd, f0 as usize));
-                stack.push(enter(sd, f1 as usize));
+            if f0 == SOURCE {
+                if sd == Side::A
+                    && k != 0
+                    && let Some(leaves) = leaves_a.as_deref_mut()
+                {
+                    leaves.push(local_u32(k));
+                }
+            } else {
+                self.walk_stack.push(enter(sd, f0 as usize));
+                self.walk_stack.push(enter(sd, f1 as usize));
             }
         }
+    }
+
+    /// The solver variable of local number `k` on `Side::A`, if encoded.
+    #[must_use]
+    pub(crate) fn var_local_a(&self, k: usize) -> Option<sc_sat::Lit> {
+        self.var_a[k]
+    }
+
+    /// The solver literal representing constant 0, if encoded.
+    #[must_use]
+    pub(crate) fn konst(&self) -> Option<sc_sat::Lit> {
+        self.konst
     }
 
     /// The solver variable of node `n` of `side`, if it is encoded.
@@ -432,7 +480,9 @@ impl Encoder {
         side: Side,
         l: Lit,
     ) -> sc_sat::Lit {
-        let mut stack = vec![(side, l.node())];
+        let mut stack = std::mem::take(&mut self.enc_stack);
+        stack.clear();
+        stack.push((side, l.node()));
         while let Some(&(sd, n)) = stack.last() {
             if self.var(sd, n).is_some() {
                 stack.pop();
@@ -502,6 +552,7 @@ impl Encoder {
             }
             stack.pop();
         }
+        self.enc_stack = stack;
         self.edge(side, l)
     }
 

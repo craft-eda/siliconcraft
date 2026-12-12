@@ -690,7 +690,7 @@ impl Man<'_> {
 
     /// `Cec4_ManGeneratePatterns`: patterns that tell a node from its representative; `true`
     /// while it is worth another round.
-    fn generate(&mut self) -> bool {
+    fn generate(&mut self, job: &Job) -> Result<bool, SweepError> {
         let words = self.sim.words();
         let n_pats = 100 * 64 * words;
         let (mut count, mut tries) = (0usize, n_pats);
@@ -698,6 +698,9 @@ impl Man<'_> {
         self.clear_present();
         let mut pat = Vec::new();
         for i in 0..n_pats {
+            if i.trailing_zeros() >= 10 {
+                job.check()?;
+            }
             let c = self.cand_next();
             if c == 0 {
                 continue;
@@ -718,15 +721,17 @@ impl Man<'_> {
             }
         }
         self.stats.guided += u32::try_from(count).unwrap_or(u32::MAX);
-        count >= tries / self.p.iters_max.max(1)
+        Ok(count >= tries / self.p.iters_max.max(1))
     }
 
     /// The simulation of `Cec4_ManPerformSweeping`: one round makes the classes, `rounds` more
     /// split them, then the guided rounds.
-    pub(crate) fn simulation_stage(&mut self) {
+    pub(crate) fn simulation_stage(&mut self, job: &Job) -> Result<(), SweepError> {
+        job.check()?;
         self.simulate_inputs();
         self.init_classes();
         for _ in 0..self.p.rounds {
+            job.check()?;
             self.simulate_inputs();
             self.simulate();
         }
@@ -736,12 +741,14 @@ impl Man<'_> {
             if !go {
                 break;
             }
+            job.check()?;
             self.simulate_inputs();
-            go = self.generate();
+            go = self.generate(job)?;
             self.simulate();
         }
         self.pats = 0;
         self.clear_present();
+        Ok(())
     }
 
     /// The rows are those of the current input bits (`Cec4_ManSimulate_rec` for the whole graph).
@@ -970,7 +977,7 @@ fn sweep_into<T: Target>(
         seen: Vec::new(),
         stamp: 0,
     };
-    s.m.simulation_stage();
+    s.m.simulation_stage(job)?;
     let phase: Vec<bool> = (0..n).map(|i| s.m.phase(i)).collect();
     let count = |f: &dyn Fn(u32) -> bool| {
         u32::try_from((0..n).filter(|&i| f(i)).count()).unwrap_or(u32::MAX)
@@ -984,6 +991,9 @@ fn sweep_into<T: Target>(
     }
     let tag = |i: u32| x.gate(i).map_or(0, |g| g.tag);
     for i in n_in + 1..n {
+        if i.trailing_zeros() >= 14 {
+            job.check()?;
+        }
         let Some(g) = x.gate(i) else { continue };
         let a = val[g.fanins[0].node() as usize].not_if(g.fanins[0].is_compl());
         let b = val[g.fanins[1].node() as usize].not_if(g.fanins[1].is_compl());

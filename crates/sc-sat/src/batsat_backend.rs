@@ -51,8 +51,12 @@ pub struct BatSolver {
     stats: SatStats,
     /// Whether the decisions are restricted to `eligible` ([`SatSolver::restrict_decisions`]).
     restricted: bool,
-    /// The variables that may be decided on while restricted.
+    /// The unique variables that may be decided on while restricted.
     eligible: Vec<u32>,
+    /// Per variable index: 1 while in `eligible` (2 or 3 transiently during restriction update).
+    in_eligible: Vec<u8>,
+    /// Reused scratch buffer for rebuilding `eligible` across restrictions.
+    next_eligible: Vec<u32>,
     /// The variables that existed at the last restriction.
     known: u32,
 }
@@ -98,6 +102,8 @@ impl BatSolver {
             stats: SatStats::default(),
             restricted: false,
             eligible: Vec::new(),
+            in_eligible: Vec::new(),
+            next_eligible: Vec::new(),
             known: 0,
         }
     }
@@ -156,8 +162,11 @@ impl SatSolver for BatSolver {
         // here as `KRN0002`, and a cancellation as `KRN0003`.
         job.charge(used.saturating_add(1))?;
         if res == lbool::TRUE {
-            let model = (0..self.inner.num_vars())
-                .map(|i| self.inner.value_var(BVar::from_index(i as usize)) == lbool::TRUE)
+            let model = self
+                .inner
+                .get_model()
+                .iter()
+                .map(|&v| v == lbool::TRUE)
                 .collect();
             Ok(SatResult::Sat(Model(model)))
         } else if res == lbool::FALSE {
@@ -181,33 +190,67 @@ impl SatSolver for BatSolver {
         self.inner = engine();
         self.restricted = false;
         self.eligible.clear();
+        self.in_eligible.clear();
+        self.next_eligible.clear();
         self.known = 0;
     }
 
     fn restrict_decisions(&mut self, vars: &[Var]) {
-        // The variables of the last restriction and those made since lose the flag, then the
-        // new set gains it: the work is the two sets, not the solver.
-        for &v in &self.eligible {
-            self.inner
-                .set_decision_var(BVar::from_index(v as usize), false);
+        // Diff against the previous restricted set so variables shared by consecutive cone
+        // queries stay enabled without re-touching their heap entries.
+        let nvars = self.inner.num_vars();
+        if self.in_eligible.len() < nvars as usize {
+            self.in_eligible.resize(nvars as usize, 0);
         }
-        for v in self.known..self.inner.num_vars() {
-            self.inner
-                .set_decision_var(BVar::from_index(v as usize), false);
-        }
-        self.eligible.clear();
-        for &v in vars {
-            debug_assert!(
-                v.0 < self.inner.num_vars(),
-                "a decision variable that does not exist"
-            );
-            if v.0 < self.inner.num_vars() {
-                self.inner
-                    .set_decision_var(BVar::from_index(v.0 as usize), true);
-                self.eligible.push(v.0);
+        self.next_eligible.clear();
+        if self.restricted {
+            for &v in vars {
+                debug_assert!(v.0 < nvars, "a decision variable that does not exist");
+                if v.0 < nvars {
+                    let flag = &mut self.in_eligible[v.0 as usize];
+                    if *flag < 2 {
+                        if *flag == 0 {
+                            self.inner
+                                .set_decision_var(BVar::from_index(v.0 as usize), true);
+                        }
+                        *flag += 2;
+                        self.next_eligible.push(v.0);
+                    }
+                }
+            }
+            for &v in &self.eligible {
+                if self.in_eligible[v as usize] == 1 {
+                    self.inner
+                        .set_decision_var(BVar::from_index(v as usize), false);
+                }
+                self.in_eligible[v as usize] = 0;
+            }
+            for v in self.known..nvars {
+                if self.in_eligible[v as usize] < 2 {
+                    self.inner
+                        .set_decision_var(BVar::from_index(v as usize), false);
+                }
+            }
+            for &v in &self.next_eligible {
+                self.in_eligible[v as usize] = 1;
+            }
+        } else {
+            for &v in vars {
+                debug_assert!(v.0 < nvars, "a decision variable that does not exist");
+                if v.0 < nvars && self.in_eligible[v.0 as usize] == 0 {
+                    self.in_eligible[v.0 as usize] = 1;
+                    self.next_eligible.push(v.0);
+                }
+            }
+            for v in 0..nvars {
+                if self.in_eligible[v as usize] == 0 {
+                    self.inner
+                        .set_decision_var(BVar::from_index(v as usize), false);
+                }
             }
         }
-        self.known = self.inner.num_vars();
+        std::mem::swap(&mut self.eligible, &mut self.next_eligible);
+        self.known = nvars;
         self.restricted = true;
     }
 
@@ -217,6 +260,11 @@ impl SatSolver for BatSolver {
                 self.inner
                     .set_decision_var(BVar::from_index(v as usize), true);
             }
+            for &v in &self.eligible {
+                if let Some(slot) = self.in_eligible.get_mut(v as usize) {
+                    *slot = 0;
+                }
+            }
             self.restricted = false;
             self.eligible.clear();
         }
@@ -224,10 +272,7 @@ impl SatSolver for BatSolver {
 
     fn decision_vars(&self) -> u32 {
         if self.restricted {
-            let mut set = self.eligible.clone();
-            set.sort_unstable();
-            set.dedup();
-            u32::try_from(set.len()).unwrap_or(u32::MAX)
+            u32::try_from(self.eligible.len()).unwrap_or(u32::MAX)
         } else {
             self.inner.num_vars()
         }
@@ -412,5 +457,68 @@ mod tests {
         assert_eq!(err.code().as_str(), "KRN0003");
         let used = s.stats().last_conflicts;
         assert!((20..200).contains(&used), "used {used} conflicts");
+    }
+
+    #[test]
+    fn differential_restriction_and_readd_keep_decision_vars_exact() {
+        let job = Job::default();
+        let mut s = BatSolver::new();
+        let vars: Vec<Var> = (0..12).map(|_| s.new_var()).collect();
+        // Repeated overlapping sets with duplicates: `decision_vars` stays deduplicated and the
+        // unconstrained search decides on exactly those variables.
+        s.restrict_decisions(&[vars[0], vars[1], vars[2], vars[1], vars[3]]);
+        assert_eq!(s.decision_vars(), 4);
+        let before = s.stats().decisions;
+        assert!(matches!(
+            s.solve(&[], Budget::UNLIMITED, &job).unwrap(),
+            SatResult::Sat(_)
+        ));
+        assert_eq!(s.stats().decisions - before, 4);
+
+        // Drop vars[1] and vars[2], keep vars[0] and vars[3], add vars[4] and a new var made while
+        // restricted. Solving pops removed vars lazily from the heap.
+        let late_kept = s.new_var();
+        let late_ignored = s.new_var();
+        s.restrict_decisions(&[vars[3], vars[4], vars[0], late_kept]);
+        assert_eq!(s.decision_vars(), 4);
+        let before = s.stats().decisions;
+        assert!(matches!(
+            s.solve(&[], Budget::UNLIMITED, &job).unwrap(),
+            SatResult::Sat(_)
+        ));
+        assert_eq!(s.stats().decisions - before, 4);
+
+        // Re-add previously dropped vars[1] and verify it returns to decision eligibility.
+        s.restrict_decisions(&[vars[1], late_kept, vars[0]]);
+        assert_eq!(s.decision_vars(), 3);
+        let before = s.stats().decisions;
+        assert!(matches!(
+            s.solve(&[], Budget::UNLIMITED, &job).unwrap(),
+            SatResult::Sat(_)
+        ));
+        assert_eq!(s.stats().decisions - before, 3);
+
+        // An implicit variable created by add_clause while restricted is not kept if left out of
+        // the next restriction.
+        let implicit = Lit::pos(Var(late_ignored.0 + 1));
+        s.add_clause(&[implicit, !implicit]);
+        s.restrict_decisions(&[vars[0]]);
+        assert_eq!(s.decision_vars(), 1);
+        let before = s.stats().decisions;
+        assert!(matches!(
+            s.solve(&[], Budget::UNLIMITED, &job).unwrap(),
+            SatResult::Sat(_)
+        ));
+        assert_eq!(s.stats().decisions - before, 1);
+
+        // Lifting re-enables all variables, including ones skipped while restricted.
+        s.lift_decisions();
+        assert_eq!(s.decision_vars(), s.num_vars());
+        let before = s.stats().decisions;
+        assert!(matches!(
+            s.solve(&[], Budget::UNLIMITED, &job).unwrap(),
+            SatResult::Sat(_)
+        ));
+        assert_eq!(s.stats().decisions - before, u64::from(s.num_vars()));
     }
 }

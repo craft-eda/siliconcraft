@@ -19,10 +19,10 @@ use crate::cut::Cut;
 use crate::index::LocalIndex;
 use crate::patterns::Patterns;
 
-const ABSENT: u32 = u32::MAX;
-const SRC: u32 = u32::MAX;
-const CONST: u32 = u32::MAX - 1;
-const XOR_BIT: u32 = 1 << 31;
+pub(crate) const ABSENT: u32 = u32::MAX;
+pub(crate) const SRC: u32 = u32::MAX;
+pub(crate) const CONST: u32 = u32::MAX - 1;
+pub(crate) const XOR_BIT: u32 = 1 << 31;
 
 /// The value of every live node of a module under a set of patterns.
 ///
@@ -50,6 +50,14 @@ impl Values {
     pub fn node(&self, n: NodeId) -> Option<&[u64]> {
         let k = self.index.get(n)?;
         Some(self.rows.row(*self.slots.get(k)? as usize))
+    }
+
+    /// Word `w` of local number `k`, or 0 when out of range.
+    #[must_use]
+    pub(crate) fn word_by_local(&self, k: usize, w: u32) -> u64 {
+        self.slots
+            .get(k)
+            .map_or(0, |&s| self.rows.row(s as usize)[w as usize])
     }
 
     /// Word `w` of the value of `l`, complement applied. `None` for a node that was not
@@ -84,6 +92,13 @@ pub(crate) struct Topo {
     /// The nodes on each level that get a row of their own: the sources and gates, and one row
     /// for node 0 and every constant node on level 0.
     counts: Vec<u32>,
+}
+
+impl Topo {
+    /// Per local number: `[SRC, 0]`, `[CONST, 0]`, or `[f0 << 1 | c0, f1 << 1 | c1 | xor]`.
+    pub(crate) fn edges(&self) -> &[[u32; 2]] {
+        &self.edges
+    }
 }
 
 impl Deref for Topo {

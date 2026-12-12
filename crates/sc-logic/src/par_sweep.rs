@@ -1010,7 +1010,7 @@ fn par_classes(
     let (n, n_in) = (x.num_nodes(), x.num_inputs());
     let mut m = Man::new(x, fp)?;
     m.frozen_in_classes = faults.frozen_in_classes;
-    m.simulation_stage();
+    m.simulation_stage(job)?;
     let phase: Vec<bool> = (0..n).map(|i| m.phase(i)).collect();
     let count = |f: &dyn Fn(u32) -> bool| {
         u32::try_from((0..n).filter(|&i| f(i)).count()).unwrap_or(u32::MAX)
@@ -1048,6 +1048,9 @@ fn par_classes(
         r.val[i as usize + 1] = LocalLit::new(i + 1, false);
     }
     for i in n_in + 1..n {
+        if i.trailing_zeros() >= 14 {
+            job.check()?;
+        }
         if x.gate(i).is_some() {
             r.settle(i);
         }
@@ -1059,6 +1062,7 @@ fn par_classes(
         })
     };
     loop {
+        job.check()?;
         // the nodes that still have a pair, and of them the pairs that are ready
         pending = {
             let (st, rep, ids) = (&r.state, &r.m.repr, &pending);
