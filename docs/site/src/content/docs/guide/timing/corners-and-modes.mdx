@@ -26,7 +26,7 @@ siliconcraft lib build --liberty sky130hd/sky130_fd_sc_hd__ss_100C_1v60.lib \
 
 ```json out
 {
-  "digest": "blake3:472af19a02222a9649d4cd8300a69f6dcb9ecc4ca8b3e1546631ee285b920843",
+  "digest": "blake3:b84adbdcaa80b4faa1d658743c727d94ac59673287f983b39fcd18789f7750bd",
   "input_hash": "<hash>",
   "out": "out/ss.sclib"
 }
@@ -41,7 +41,7 @@ siliconcraft lib build --liberty sky130hd/sky130_fd_sc_hd__ff_n40C_1v95.lib \
 
 ```json out
 {
-  "digest": "blake3:eff69ae1eb9ba8723528c3499e936ee3e122816aabac8847fdeb5c617e30b27c",
+  "digest": "blake3:e74096d6cdaed08ece4268766b1dd6c8e0241c665289e6061652bdfb062edb5b",
   "input_hash": "<hash>",
   "out": "out/ff.sclib"
 }
@@ -63,7 +63,7 @@ siliconcraft run out/flows/corners.tcl --run-dir out/corners-run --print-output 
   "corner": "tt",
   "cells": 437,
   "libraries": [
-    "blake3:68c3ed9795ee19df69133c5f42c1030a1b8f93f4a2869cfa91b5d1ea18fc3ab8"
+    "blake3:8d70b33b4fad4671c2a32cc0f4afe0cffbe8c05767efc28d7550e4a0a823a09e"
   ],
   "corners": [
     {
@@ -71,7 +71,7 @@ siliconcraft run out/flows/corners.tcl --run-dir out/corners-run --print-output 
       "rc": "ss",
       "missing": 0,
       "libraries": [
-        "blake3:472af19a02222a9649d4cd8300a69f6dcb9ecc4ca8b3e1546631ee285b920843"
+        "blake3:b84adbdcaa80b4faa1d658743c727d94ac59673287f983b39fcd18789f7750bd"
       ]
     },
     {
@@ -79,7 +79,7 @@ siliconcraft run out/flows/corners.tcl --run-dir out/corners-run --print-output 
       "rc": "ff",
       "missing": 0,
       "libraries": [
-        "blake3:eff69ae1eb9ba8723528c3499e936ee3e122816aabac8847fdeb5c617e30b27c"
+        "blake3:e74096d6cdaed08ece4268766b1dd6c8e0241c665289e6061652bdfb062edb5b"
       ]
     }
   ]

@@ -211,12 +211,12 @@ siliconcraft --set timing.wire=steiner --set timing.delay_calc=correlate \
 {
   "pin": "count_reg[7]/D",
   "setup": {
-    "rise": 8686.963454152728,
-    "fall": 8694.88950113315
+    "rise": 8687.57059664167,
+    "fall": 8695.532956886433
   },
   "hold": {
-    "rise": 474.7790577413914,
-    "fall": 441.94956255279476
+    "rise": 474.76997075765956,
+    "fall": 441.915966878953
   }
 }
 ```
@@ -228,7 +228,7 @@ siliconcraft explain TIM0425
 ```text out
 TIM0425: arcs and output edges without a CCS current waveform
 
-The library has no `output_current_rise` or `output_current_fall` vectors for these arcs and output edges (an arc and an edge with a delay table), so they have no current waveform of the library. The message gives the count and names the first three, as cell, arc and output edge. It is given once when the timer is built with the waveform model. Severity: note.
+The library has no `output_current_rise` or `output_current_fall` vectors for these arcs and output edges (an arc and an edge with a delay table), so they have no current waveform of the library and are timed with a fitted driver (a current source fitted to the delay and slew tables) where the tables allow one, otherwise with the effective capacitance model. The message gives the count and names the first three, as cell, arc and output edge. It is given once when the timer is built with the waveform model. Severity: note.
 ```
 
 Look for the note in `out/slack-waveform.log` before you rely on the result: if it counts every arc of the library, the setting changed nothing. Use `waveform` with a Liberty library that has current-source data.
