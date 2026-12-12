@@ -387,7 +387,13 @@ fn asap7_files(root: &Path) -> Result<KitFiles> {
         pin_layers,
         tech_lef,
         cell_lefs: e.cell_lefs.iter().map(|c| dir.join(c)).collect(),
-        libertys: e.liberty.iter().map(|l| dir.join(l)).collect(),
+        // The reference tool reads the NLDM files of the same cells: the `_ccs_` files carry the
+        // same tables.
+        libertys: e
+            .liberty
+            .iter()
+            .map(|l| dir.join(l.replace("_ccs_", "_nldm_")))
+            .collect(),
         site,
     })
 }

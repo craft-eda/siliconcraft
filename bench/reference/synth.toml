@@ -219,20 +219,21 @@ fanout = 4
 # such runs at the same time. The outputs are first proved by a register correspondence (src/sec/induct.rs):
 # `cone_jobs` combinational checks at the same time, `cone_group` goals in one check (a check that
 # fails is split), `cone_s` seconds for one check, `cone_engine` the engine for the step checks (`abc`: ABC `sat` on the miter, `ric3`: rIC3 `kind`).
-# The ASAP7 kit of `cargo xtask bench corpus synth --kit asap7`: asap7sc7p5t RVT TT NLDM from
+# The ASAP7 kit of `cargo xtask bench corpus synth --kit asap7`: asap7sc7p5t RVT TT CCS from
 # The-OpenROAD-Project/asap7sc7p5t_28 at commit f970bd3c3292b79ae4d022a3ec80533534614066
-# (BSD-3-Clause; `nix/asap7.nix`). The files are relative to SC_ASAP7; the five Liberty files are
-# built into one library (`lib.build` with `extra_liberty`) with the tech LEF and the cell LEF.
+# (BSD-3-Clause; `nix/asap7-ccs.nix`). The Liberty files are relative to SC_ASAP7_CCS (they carry
+# the NLDM tables and the current waveforms), the LEF files to SC_ASAP7 (`nix/asap7.nix`); the five
+# Liberty files are built into one library (`lib.build` with `extra_liberty`) with the tech LEF and the cell LEF.
 [kit.asap7]
 # The target density of both global placements of `bench corpus pnr`: 0.7. On ibex.minimal 0.6
 # gave no fewer detailed-route violations at iteration 8 (690 against 682) for 6.2 % more HPWL.
 place_density = 0.7
 liberty = [
-  "asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib",
-  "asap7sc7p5t_SIMPLE_RVT_TT_nldm_211120.lib",
-  "asap7sc7p5t_AO_RVT_TT_nldm_211120.lib",
-  "asap7sc7p5t_OA_RVT_TT_nldm_211120.lib",
-  "asap7sc7p5t_SEQ_RVT_TT_nldm_220123.lib",
+  "asap7sc7p5t_INVBUF_RVT_TT_ccs_220122.lib",
+  "asap7sc7p5t_SIMPLE_RVT_TT_ccs_211120.lib",
+  "asap7sc7p5t_AO_RVT_TT_ccs_211120.lib",
+  "asap7sc7p5t_OA_RVT_TT_ccs_211120.lib",
+  "asap7sc7p5t_SEQ_RVT_TT_ccs_220123.lib",
 ]
 tech_lef = "asap7_tech_1x_201209.lef"
 cell_lefs = ["asap7sc7p5t_28_R_1x_220121a.lef"]
@@ -514,8 +515,8 @@ via_arrays = [
 ]
 
 # The ASAP7 kit in the three Vt classes of one site (`cargo xtask bench corpus pnr --kit asap7-mvt`):
-# the cell LEF files and the TT NLDM Liberty files of R (RVT), L (LVT) and SL (SLVT) from the same
-# library repository and commit as `kit.asap7` (`nix/asap7.nix`, relative to SC_ASAP7). Those cell
+# the cell LEF files and the TT CCS Liberty files of R (RVT), L (LVT) and SL (SLVT) from the same
+# library repository and commit as `kit.asap7` (`nix/asap7.nix` and `nix/asap7-ccs.nix`). Those cell
 # LEF files have no implant layers and the Liberty files no `threshold_voltage_group`, so the class
 # of a cell is declared by `vt_classes`: one label for each Liberty file, in file order. Every other
 # value is that of `kit.asap7` (`extends`): the same RVT files and the clock buffers (R cells), and
@@ -571,21 +572,21 @@ buffers = [
 synth_vt_classes = ["R"]
 vt_cell_pattern = "*_75t_{}"
 liberty = [
-  "asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib",
-  "asap7sc7p5t_SIMPLE_RVT_TT_nldm_211120.lib",
-  "asap7sc7p5t_AO_RVT_TT_nldm_211120.lib",
-  "asap7sc7p5t_OA_RVT_TT_nldm_211120.lib",
-  "asap7sc7p5t_SEQ_RVT_TT_nldm_220123.lib",
-  "asap7sc7p5t_INVBUF_LVT_TT_nldm_220122.lib",
-  "asap7sc7p5t_SIMPLE_LVT_TT_nldm_211120.lib",
-  "asap7sc7p5t_AO_LVT_TT_nldm_211120.lib",
-  "asap7sc7p5t_OA_LVT_TT_nldm_211120.lib",
-  "asap7sc7p5t_SEQ_LVT_TT_nldm_220123.lib",
-  "asap7sc7p5t_INVBUF_SLVT_TT_nldm_220122.lib",
-  "asap7sc7p5t_SIMPLE_SLVT_TT_nldm_211120.lib",
-  "asap7sc7p5t_AO_SLVT_TT_nldm_211120.lib",
-  "asap7sc7p5t_OA_SLVT_TT_nldm_211120.lib",
-  "asap7sc7p5t_SEQ_SLVT_TT_nldm_220123.lib",
+  "asap7sc7p5t_INVBUF_RVT_TT_ccs_220122.lib",
+  "asap7sc7p5t_SIMPLE_RVT_TT_ccs_211120.lib",
+  "asap7sc7p5t_AO_RVT_TT_ccs_211120.lib",
+  "asap7sc7p5t_OA_RVT_TT_ccs_211120.lib",
+  "asap7sc7p5t_SEQ_RVT_TT_ccs_220123.lib",
+  "asap7sc7p5t_INVBUF_LVT_TT_ccs_220122.lib",
+  "asap7sc7p5t_SIMPLE_LVT_TT_ccs_211120.lib",
+  "asap7sc7p5t_AO_LVT_TT_ccs_211120.lib",
+  "asap7sc7p5t_OA_LVT_TT_ccs_211120.lib",
+  "asap7sc7p5t_SEQ_LVT_TT_ccs_220123.lib",
+  "asap7sc7p5t_INVBUF_SLVT_TT_ccs_220122.lib",
+  "asap7sc7p5t_SIMPLE_SLVT_TT_ccs_211120.lib",
+  "asap7sc7p5t_AO_SLVT_TT_ccs_211120.lib",
+  "asap7sc7p5t_OA_SLVT_TT_ccs_211120.lib",
+  "asap7sc7p5t_SEQ_SLVT_TT_ccs_220123.lib",
 ]
 cell_lefs = [
   "asap7sc7p5t_28_R_1x_220121a.lef",

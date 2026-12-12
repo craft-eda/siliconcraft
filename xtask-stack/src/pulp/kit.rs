@@ -18,10 +18,9 @@ use crate::ref_synth::{CONFIG, Config};
 pub(crate) enum Kit {
     /// `sky130_fd_sc_hd`, TT 025C 1v80 (`SC_SKY130_HD`).
     Sky130,
-    /// asap7sc7p5t RVT TT NLDM (`SC_ASAP7`).
+    /// asap7sc7p5t RVT TT CCS (`SC_ASAP7_CCS`; the LEF files of `SC_ASAP7`).
     Asap7,
-    /// asap7sc7p5t in the three Vt classes R, L and SL on one site, TT NLDM, from the platform
-    /// files of `SC_ASAP7_ISPD26`. `[kit.asap7_mvt]` of `bench/reference/synth.toml` lists what
+    /// asap7sc7p5t in the three Vt classes R, L and SL on one site, TT CCS. `[kit.asap7_mvt]` of `bench/reference/synth.toml` lists what
     /// differs from `[kit.asap7]`.
     #[value(name = "asap7-mvt")]
     Asap7Mvt,
@@ -883,12 +882,13 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
         Kit::Asap7 | Kit::Asap7Mvt => {
             let e = entry(&text, kit.entry_name())?;
             let dir = env_dir("SC_ASAP7")?;
+            let lib_dir = env_dir("SC_ASAP7_CCS")?;
             if e.liberty.is_empty() {
                 bail!("{CONFIG}: kit `{}` has no Liberty file", kit.entry_name());
             }
             let tech = dir.join(&e.tech_lef);
             let cells: Vec<PathBuf> = e.cell_lefs.iter().map(|c| dir.join(c)).collect();
-            let libertys: Vec<PathBuf> = e.liberty.iter().map(|l| dir.join(l)).collect();
+            let libertys: Vec<PathBuf> = e.liberty.iter().map(|l| lib_dir.join(l)).collect();
             let sclibs = vec![build_kit(
                 root,
                 match kit {
@@ -1041,58 +1041,6 @@ pub(crate) fn tech_rc(text: &str, kit: Kit) -> Result<sc_libbuild::TechRc> {
         }
     }
     Ok(rc)
-}
-
-/// The ASAP7 library of the three Vt classes built from the `_ccs_` Liberty files of
-/// `SC_ASAP7_CCS` (the files of `[kit.asap7_mvt]` with `_nldm_` replaced by `_ccs_`; the LEF files,
-/// the Vt classes and the wire RC are the kit's; it holds the RVT cells of `[kit.asap7]` too), in
-/// this process, as `out/designs/asap7sc7p5t_mvt_tt_ccs.sclib`. The NLDM tables of those files
-/// are those of the NLDM files, so the library differs by the current waveforms only.
-///
-/// # Errors
-/// `SC_ASAP7` or `SC_ASAP7_CCS` is not set, a file is missing or the build fails.
-pub(crate) fn asap7_ccs_sclib(root: &Path) -> Result<PathBuf> {
-    let text = std::fs::read_to_string(root.join(CONFIG)).with_context(|| CONFIG.to_owned())?;
-    let e = entry(&text, Kit::Asap7Mvt.entry_name())?;
-    let base = env_dir("SC_ASAP7")?;
-    let ccs = env_dir("SC_ASAP7_CCS")?;
-    let libertys: Vec<PathBuf> = e
-        .liberty
-        .iter()
-        .map(|l| {
-            if !l.contains("_nldm_") {
-                bail!("{CONFIG}: `{l}` has no `_nldm_` to replace by `_ccs_`");
-            }
-            Ok(ccs.join(l.replace("_nldm_", "_ccs_")))
-        })
-        .collect::<Result<_>>()?;
-    let (first, more) = libertys.split_first().context("no Liberty file")?;
-    let cells: Vec<PathBuf> = e.cell_lefs.iter().map(|c| base.join(c)).collect();
-    let dir = root.join("out/designs");
-    std::fs::create_dir_all(&dir)?;
-    let out = dir.join("asap7sc7p5t_mvt_tt_ccs.sclib");
-    sc_libbuild::build_files_multi(
-        first,
-        more,
-        &base.join(&e.tech_lef),
-        &cells,
-        &out,
-        &sc_libbuild::FitKnobs::default(),
-        &tech_rc(&text, Kit::Asap7Mvt)?,
-        &e.vt_classes,
-        env!("CARGO_PKG_VERSION"),
-    )
-    .map_err(|d| {
-        anyhow::anyhow!(
-            "building {}: {}",
-            out.display(),
-            d.iter()
-                .map(|d| format!("{} {}", d.code().as_str(), d.message))
-                .collect::<Vec<_>>()
-                .join("; ")
-        )
-    })?;
-    Ok(out)
 }
 
 /// `siliconcraft lib build` of the Liberty files of a kit (the first as `--liberty`, the others as
