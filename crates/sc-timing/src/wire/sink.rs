@@ -34,6 +34,8 @@
 //! - An Elmore delay below `1e-3` of the driver slew gives wire delay = Elmore delay and the
 //!   driver slew (the shortcut of `OpenSTA`, a behavioural reference only).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::Fallback;
 use super::ceff::{Response, progress};
 use super::pi::Pi;
@@ -139,6 +141,19 @@ pub struct Drive {
 /// growth of the span between the slew thresholds of the sink pin, and the delay is the crossing of
 /// the input threshold of the sink pin at the sink less that of the output threshold of the driver
 /// pin at the driving point. `None` when a crossing is not finite.
+/// Whether the sink slew of a waveform is at least the driver slew (the default). A measurement
+/// switch of the rescore harness (`bench timing-spice --rescore --no-sink-floor`), never a knob:
+/// a far end whose span is shorter than the near end's then shows its own slew. It is process
+/// state, set once before any timing runs.
+static SINK_FLOOR: AtomicBool = AtomicBool::new(true);
+
+/// Sets whether the sink slew of a waveform is floored at the driver slew (see [`SINK_FLOOR`]).
+/// For the rescore harness only.
+#[doc(hidden)]
+pub fn set_sink_floor(on: bool) {
+    SINK_FLOOR.store(on, Ordering::Relaxed);
+}
+
 fn sink_shaped(
     elmore: f64,
     drv_slew: f64,
@@ -154,7 +169,12 @@ fn sink_shaped(
     let point_span = shape.crossing(s.hi) - shape.crossing(s.lo);
     let span = at_sink.crossing(s.hi) - at_sink.crossing(s.lo);
     let base = drv_slew * slew_scale(drv, sink, rf);
-    let slew = (base + (span - point_span) / sink.derate).max(base);
+    let grown = base + (span - point_span) / sink.derate;
+    let slew = if SINK_FLOOR.load(Ordering::Relaxed) {
+        grown.max(base)
+    } else {
+        grown
+    };
     let delay = at_sink.crossing(s.inp) - shape.crossing(d.out);
     (delay.is_finite() && slew.is_finite()).then_some((delay, slew))
 }

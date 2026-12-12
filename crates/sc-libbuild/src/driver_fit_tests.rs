@@ -116,12 +116,34 @@ fn the_slope_is_central_inside_and_one_sided_at_the_ends() {
 }
 
 #[test]
-fn a_ratio_below_the_current_source_limit_has_no_solution() {
+fn a_ratio_below_the_current_source_limit_takes_the_constant_current_that_keeps_the_delay_slope() {
     // kt / kd = 1.5 against the limit (0.9 - 0.1) / 0.5 = 1.6.
-    assert!(fit_point(&m(0.1, 0.5, 0.9), 2.0, 10.0, 6.0, 2.0, 3.0).is_none());
-    // A slope that is not positive.
-    assert!(fit_point(&m(0.1, 0.5, 0.9), 2.0, 10.0, 6.0, -2.0, 3.0).is_none());
-    assert!(fit_point(&m(0.1, 0.5, 0.9), 2.0, 10.0, 6.0, 2.0, 0.0).is_none());
+    let mk = m(0.1, 0.5, 0.9);
+    let (c, td, tt, kd, kt) = (2.0, 10.0, 6.0, 2.0, 3.0);
+    let e = fit_point(&mk, c, td, tt, kd, kt).unwrap();
+    assert!(e.constant_current());
+    // The delay slope is kept: Ig = b swing / kd, so Rg = kd / b.
+    close(e.rg * mk.b, kd, "delay slope");
+    // The slew slope is the limit, Co from the slew and To from the delay.
+    let kt_cs = (mk.c - mk.a) * kd / mk.b;
+    close(e.co, tt / kt_cs - c, "co");
+    close(e.to, td - kd * (c + e.co), "to");
+    // Exact at the grid point.
+    close(e.time(c, mk.b), td, "delay");
+    close(e.time(c, mk.c) - e.time(c, mk.a), tt, "slew");
+    // A slope of the slew that is not positive takes the same case.
+    let e = fit_point(&mk, c, td, tt, kd, -1.0).unwrap();
+    assert!(e.constant_current());
+    // No solution: a delay slope that is not positive, or a slew that is not positive.
+    assert!(fit_point(&mk, c, td, tt, -2.0, kt).is_none());
+    assert!(fit_point(&mk, c, td, tt, 0.0, kt).is_none());
+    assert!(fit_point(&mk, c, td, 0.0, kd, kt).is_none());
+}
+
+#[test]
+fn a_ratio_at_or_above_the_limit_is_not_the_constant_current_case() {
+    let e = fit_point(&m(0.1, 0.5, 0.9), 2.0, 10.0, 6.0, 2.0, 3.4).unwrap();
+    assert!(!e.constant_current() && e.x.is_finite());
 }
 
 fn thresholds() -> Thresholds {
@@ -184,11 +206,11 @@ fn the_current_of_the_fit_is_the_load_share_of_the_source_current() {
 fn a_failing_point_names_the_first_failing_grid_point() {
     let th = thresholds();
     let (mut d, s) = tables(2.0, 1.5, 0.6, &th, Edge::Rise);
-    // Row 1: the delay of the last load is below that of the one before. The point before the
-    // last takes its central slope from it, so that point is the first that fails, and the
-    // point (0, *) of the row above is untouched.
-    d.values[4 + 3] = d.values[4 + 2] - 1.0;
-    assert_eq!(fit(&th, Edge::Rise, &d, &s, 1.0).unwrap_err(), (1, 2));
+    // Row 1: the delay of the last load is below that of the one before: its one-sided slope
+    // is negative. The point before it reads the delay of the last through its central slope,
+    // which stays positive, so (1, 3) is the first that has no solution.
+    d.values[4 + 3] = d.values[4 + 2] - 0.1;
+    assert_eq!(fit(&th, Edge::Rise, &d, &s, 1.0).unwrap_err(), (1, 3));
 }
 
 #[test]
@@ -218,4 +240,38 @@ fn the_current_scales_with_the_swing_and_the_times_do_not() {
         close(*a, 0.7 * b, "current");
     }
     assert!(fit(&th, Edge::Rise, &d, &s, 0.0).is_err());
+}
+
+#[test]
+fn a_table_below_the_current_source_limit_is_fitted_and_exact_at_every_grid_point() {
+    let th = thresholds();
+    let (d, _) = tables(2.0, 1.5, 0.6, &th, Edge::Rise);
+    // A slew that grows in the load at 0.8 of the constant current limit of the delay slope.
+    let (a, b, c) = marks(&th, Edge::Rise);
+    let limit = (c - a) / b;
+    let s = table(
+        d.values
+            .chunks(LOADS.len())
+            .flat_map(|row| {
+                let kd = (row[LOADS.len() - 1] - row[0]) / (LOADS[3] - LOADS[0]);
+                LOADS
+                    .iter()
+                    .map(move |l| 0.8 * limit * kd * (l + 0.5) / 0.5)
+                    .collect::<Vec<_>>()
+            })
+            .collect(),
+    );
+    let w = fit(&th, Edge::Rise, &d, &s, 1.0).unwrap();
+    let k = |p: f64| {
+        w.levels
+            .iter()
+            .position(|l| (*l - p).abs() < 1e-12)
+            .unwrap()
+    };
+    for p in 0..SLEWS.len() * LOADS.len() {
+        let at = |level: usize| w.time[p * w.levels.len() + level];
+        close(at(k(b)), d.values[p], "delay");
+        close((at(k(c)) - at(k(a))) / th.slew_derate, s.values[p], "slew");
+        assert!(w.current[p * w.levels.len()] > 0.0);
+    }
 }

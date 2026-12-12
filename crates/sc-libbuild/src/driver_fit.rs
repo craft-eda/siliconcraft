@@ -30,9 +30,18 @@
 //! table is already measured from the input threshold. The fit never uses data of a pin other
 //! than the two tables.
 //!
-//! A grid point that has no solution fails the whole arc and edge (never half of the points):
-//! the slope of the delay or of the slew in the load is not positive, `kt / kd` is below the
-//! current source limit (no `x`), or the thresholds are not `0 < a < b < c < 1`.
+//! Where `kt / kd` is below the limit `(c - a) / b` of a constant current no `x` exists: the
+//! current of the driver is still rising while the output switches (a multi-stage cell, a slow
+//! input), and no static source reaches the point. The point then takes the saturation case of
+//! the model, a constant current (`1 / Rg = 0`, Korshak and Lee eq. 3 and 6, p. 297). The
+//! current keeps the delay slope, `Ig = b swing / kd`, so the slew slope is the limit
+//! `kt = (c - a) kd / b`; `Co = tt / kt - C` and `To` from the delay as before. The point is
+//! exact at its grid point and is counted by `Ecs::constant_current`; applying it per point and
+//! keeping the delay slope are ours.
+//!
+//! A grid point that has no solution even so fails the whole arc and edge (never half of the
+//! points): the slope of the delay is not positive, the slew is not positive, the capacitance
+//! `C + Co` is not positive, or the thresholds are not `0 < a < b < c < 1`.
 
 #![allow(
     clippy::many_single_char_names,
@@ -47,6 +56,9 @@ use crate::ccs::{Edge, grid, levels, marks};
 /// The largest `x` the bisection looks at: a ratio at or beyond the value of `x` here is a
 /// current source for every purpose of the table.
 const X_MAX: f64 = 1e6;
+
+/// The lowest `x` the bisection looks at, over the upper slew threshold.
+const X_MIN_REL: f64 = 1e-12;
 
 /// The steps of the bisection. Fixed, so the fit does not depend on the data.
 const STEPS: u32 = 200;
@@ -71,14 +83,43 @@ impl Marks {
 /// The effective current source of one grid point.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Ecs {
-    /// `Ig Rg` over the swing.
+    /// `Ig Rg` over the swing; infinite for the constant current (see the module notes).
     pub x: f64,
-    /// The resistance in kOhm (fF kOhm = ps).
+    /// The resistance in kOhm (fF kOhm = ps). For the constant current, `kd / b`: the time of a
+    /// fraction `v` of the swing is `To + Rg (C + Co) v` and the current is `swing / Rg`.
     pub rg: f64,
     /// The output capacitance in fF.
     pub co: f64,
     /// The offset of the time axis in ps.
     pub to: f64,
+}
+
+impl Ecs {
+    /// Whether the point is the saturation case (constant current).
+    pub(crate) fn constant_current(&self) -> bool {
+        self.x.is_infinite()
+    }
+
+    /// The time at which the output has made the fraction `v` of the swing, at the load `c`.
+    pub(crate) fn time(&self, c: f64, v: f64) -> f64 {
+        let tau = self.rg * (c + self.co);
+        if self.constant_current() {
+            self.to + tau * v
+        } else {
+            self.to - tau * log1p(-v / self.x)
+        }
+    }
+
+    /// The current into the load `c` at the fraction `v` of the swing, for a swing of `swing` V
+    /// (the sign of a rising output).
+    pub(crate) fn current(&self, c: f64, v: f64, swing: f64) -> f64 {
+        let share = c / (c + self.co);
+        if self.constant_current() {
+            share * swing / self.rg
+        } else {
+            share * swing * (self.x - v) / self.rg
+        }
+    }
 }
 
 /// The slope of `v` over `axis` at index `j`: central difference inside the axis, one-sided at
@@ -97,18 +138,34 @@ fn ratio(m: &Marks, x: f64) -> f64 {
     (log1p(-m.a / x) - log1p(-m.c / x)) / -log1p(-m.b / x)
 }
 
-/// The `x` in `(c, X_MAX]` whose ratio is `r`, by bisection; `None` when `r` is below the
-/// current source limit `(c - a) / b` or not finite.
-fn solve_x(m: &Marks, r: f64) -> Option<f64> {
+/// What the bisection found.
+enum Solved {
+    /// The `x` in `(c, X_MAX]` whose ratio is `r`.
+    At(f64),
+    /// `r` is below the current source limit `(c - a) / b`: there is no `x`.
+    BelowLimit,
+    /// `r` is not finite, or above the ratio at the lowest `x` looked at.
+    None,
+}
+
+/// The `x` whose ratio is `r`, by bisection.
+fn solve_x(m: &Marks, r: f64) -> Solved {
     let limit = (m.c - m.a) / m.b;
-    if !r.is_finite() || r < limit {
-        return None;
+    if r.is_nan() || r.is_infinite() {
+        return Solved::None;
+    }
+    if r < limit {
+        return Solved::BelowLimit;
     }
     if ratio(m, X_MAX) >= r {
-        return Some(X_MAX);
+        return Solved::At(X_MAX);
     }
-    // The ratio falls with `x`: it is infinite at `c`.
-    let (mut lo, mut hi) = (m.c, X_MAX);
+    // The ratio falls with `x`: it is infinite at `c`. A ratio above that at the lowest `x`
+    // looked at has no solution in double precision.
+    let (mut lo, mut hi) = (m.c * (1.0 + X_MIN_REL), X_MAX);
+    if ratio(m, lo) < r {
+        return Solved::None;
+    }
     for _ in 0..STEPS {
         let mid = f64::midpoint(lo, hi);
         if ratio(m, mid) > r {
@@ -117,18 +174,22 @@ fn solve_x(m: &Marks, r: f64) -> Option<f64> {
             hi = mid;
         }
     }
-    Some(f64::midpoint(lo, hi))
+    Solved::At(f64::midpoint(lo, hi))
 }
 
 /// The source at the load `c` fF with the delay `td` and the slew `tt` (between the slew
-/// thresholds, ps) and their slopes `kd` and `kt` in the load. `None` when there is no
-/// solution.
+/// thresholds, ps) and their slopes `kd` and `kt` in the load. A `kt / kd` below the limit of a
+/// constant current (or a `kt` that is not positive) gives the constant current that keeps the
+/// delay slope. `None` when there is no solution.
 pub(crate) fn fit_point(m: &Marks, c: f64, td: f64, tt: f64, kd: f64, kt: f64) -> Option<Ecs> {
-    if !(m.usable() && c.is_finite() && td.is_finite() && tt > 0.0 && kd > 0.0 && kt > 0.0) {
+    if !(m.usable() && c.is_finite() && td.is_finite() && tt > 0.0 && kd > 0.0) {
         return None;
     }
-    let x = solve_x(m, kt / kd)?;
-    let rg = kd / -log1p(-m.b / x);
+    let (x, rg, kt) = match solve_x(m, kt / kd) {
+        Solved::At(x) if kt > 0.0 => (x, kd / -log1p(-m.b / x), kt),
+        Solved::None if kt > 0.0 => return None,
+        _ => (f64::INFINITY, kd / m.b, (m.c - m.a) * kd / m.b),
+    };
     let co = tt / kt - c;
     let to = td - kd * (c + co);
     (rg.is_finite() && rg > 0.0 && co.is_finite() && to.is_finite() && c + co > 0.0)
@@ -214,11 +275,9 @@ pub(crate) fn fit(
     let mut current = Vec::with_capacity(sources.len() * levels.len());
     for (k, e) in sources.iter().enumerate() {
         let load = loads[k % loads.len()];
-        let tau = e.rg * (load + e.co);
-        let share = load / (load + e.co);
         for &v in &levels {
-            time.push(e.to - tau * log1p(-v / e.x));
-            current.push(sign * share * swing * (e.x - v) / e.rg);
+            time.push(e.time(load, v));
+            current.push(sign * e.current(load, v, swing));
         }
     }
     let mut wave = DriverWaves {

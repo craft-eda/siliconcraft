@@ -470,6 +470,11 @@ pub enum Suite {
         /// `--sclib` the library is built from the CCS files of `SC_ASAP7_CCS`.
         #[arg(long, value_enum, default_value_t = crate::spice::run::NetModel::Ceff)]
         net_model: crate::spice::run::NetModel,
+        /// With `--rescore`: do not floor the sink slew of the waveform model at the driver
+        /// slew (`wire::sink::sink_shaped`), to compare the floor against SPICE. A measurement
+        /// switch of the harness, not a knob of the timer.
+        #[arg(long, requires = "rescore")]
+        no_sink_floor: bool,
         /// Write the case folder `--case` from this placed DEF (our SPEF and the path dump of
         /// the timer; needs `--sdc` and `--sclib`) and stop.
         #[arg(long, value_name = "FILE", requires_all = ["case", "sdc"])]
@@ -1735,6 +1740,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             replay,
             rescore,
             net_model,
+            no_sink_floor,
             prepare_def,
             sdc,
             propagated,
@@ -1744,6 +1750,9 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             }
             let sclibs = crate::spice::run::libs(root, *pdk, sclibs, sc.as_deref(), *net_model)?;
             if let Some(dir) = rescore {
+                if *no_sink_floor {
+                    sc_timing::wire::sink::set_sink_floor(false);
+                }
                 let opts = crate::spice::run::Options {
                     net_model: *net_model,
                     case: case.clone(),

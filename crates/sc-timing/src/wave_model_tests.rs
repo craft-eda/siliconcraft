@@ -33,7 +33,9 @@ fn wave_libs_on(load_lo: f64, on: &[(&str, usize)], bend: f64) -> LibSet {
         for c in loads {
             for v in levels {
                 time.push(7.0 + 0.1 * s + 4.0 * c * (v + bend * s * v * v));
-                current.push(1.0);
+                // i = C dv/dt of the time above, so the hold resistance of the tail is the one
+                // the times imply.
+                current.push(1.0 / (4.0 * (1.0 + 2.0 * bend * s * v)));
             }
         }
     }
@@ -615,4 +617,223 @@ fn an_input_slew_that_leaves_the_merged_slew_still_moves_the_shape() {
             "{el:?}"
         );
     }
+}
+
+/// The hand library with a second inverter `INVB` whose delay and slew tables are three times
+/// those of `INV`, and the gate `AND2` with the waveform on its first arc (`A`), curved by the
+/// input slew (bend 0.004: with no bend the shape does not depend on the input slew at all).
+fn libs_with_invb() -> LibSet {
+    let mut s = wave_libs_on(1.0, &[("AND2", 1)], 0.004);
+    let l = std::sync::Arc::make_mut(&mut s.libs[0].library);
+    let mut m = l.masters.iter().find(|m| m.name == "INV").unwrap().clone();
+    "INVB".clone_into(&mut m.name);
+    for a in &mut m.arcs {
+        let t = std::sync::Arc::make_mut(&mut a.tables);
+        for tab in [
+            &mut t.cell_rise,
+            &mut t.cell_fall,
+            &mut t.rise_transition,
+            &mut t.fall_transition,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            tab.values.iter_mut().for_each(|v| *v *= 3.0);
+        }
+    }
+    l.masters.push(m);
+    l.masters.sort_by(|a, b| a.name.cmp(&b.name));
+    s
+}
+
+/// The wire of the layout of the marking tests: a sink 150 um away, steiner wires.
+fn marking_knobs() -> (TimingKnobs, crate::knobs::WireKnobs) {
+    (
+        TimingKnobs {
+            wire: "steiner".to_owned(),
+            check_full: false,
+            ..model("waveform")
+        },
+        crate::knobs::WireKnobs {
+            signal_r_kohm_per_um: 0.005,
+            signal_c_ff_per_um: 0.2,
+            ..crate::knobs::WireKnobs::default()
+        },
+    )
+}
+
+/// The cone of a resize marks the sinks of a gate behind a cell arc whose input slew moved
+/// (`Timer::push_targets`): `u_inv1` takes `INVB`, the slew at the input `A` of the gate changes,
+/// the input `B` (190 ps late, 3 ps early) holds the merged slew of the output of the gate, and the
+/// shape its sink reads is that of the arc of `A`, which depends on the slew at `A`. The change
+/// of the slack at the sink `D` is that of the commit, bit for bit. Without the marking the sink
+/// takes the stored shape and the change differs (by 0.07 ps). Mutation: drop the
+/// marking of the sinks in `push_targets`.
+#[test]
+fn the_cone_moves_the_sinks_behind_a_gate_whose_input_slew_moved_alone() {
+    use crate::Move;
+    use crate::para::Estimator;
+    use crate::timer::tests::{SC, at};
+    use sc_db::DesignPlacement;
+    let mut db = design_db_in(
+        libs_with_invb(),
+        &[
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_d"), ("Q", "n_q")],
+            ),
+            ("u_driver", "INV", &[("A", "n_q"), ("Y", "n_ia")]),
+            (
+                "u_and",
+                "AND2",
+                &[("A", "n_ia"), ("B", "n_ib"), ("Y", "n_y")],
+            ),
+            (
+                "u_ff2",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_y"), ("Q", "n_d")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("pb", PortDir::Input, "n_ib"),
+        ],
+    );
+    let (k, wk) = marking_knobs();
+    let sdc = format!(
+        "{HEAD}set_input_delay 0 -clock clk [get_ports pb]\n\
+         set_input_transition -max 190 [get_ports pb]\n\
+         set_input_transition -min 3 [get_ports pb]\n"
+    );
+    let mut cons = db.begin();
+    cons.add_constraints("t.sdc", "default", crate::timer::tests::parse(&sdc).cmds)
+        .unwrap();
+    let _ = cons.commit("sdc");
+    place_pin(&mut db, "pb");
+    place_inst(&mut db, "u_ff2", 150_000);
+    let job = sc_kernel::Job::new(None);
+    let snap = db.snapshot();
+    let mut para = Estimator::new();
+    let (mut t, _) = crate::Timer::from_db(
+        &db,
+        &DesignPlacement::of(db.id(), &snap),
+        &mut para,
+        &k,
+        &wk,
+        &job,
+    )
+    .unwrap();
+    t.update(&job).unwrap();
+    let d = at(&mut t, "u_ff2/D");
+    let before = t.slack(d, SC, El::Late).unwrap().unwrap();
+    let big_inv = snap.design.libs.as_ref().unwrap().cell("INVB").unwrap();
+    let driver = (0..snap.design.insts.len())
+        .map(sc_core::id::InstId::new)
+        .find(|&i| db.name(*snap.design.insts.name.get(i.raw())) == "u_driver")
+        .unwrap();
+    let delta = t
+        .evaluate(
+            &Move::Resize {
+                inst: driver,
+                to: big_inv,
+            },
+            SC,
+            u32::MAX,
+            &DesignPlacement::of(db.id(), &snap),
+            &mut para,
+            &job,
+        )
+        .unwrap();
+    let change = delta
+        .endpoints
+        .iter()
+        .find(|(v, _)| *v == d)
+        .expect("the cone reached the sink")
+        .1;
+    let mut x = db.begin();
+    x.set_master(driver, sc_db::MasterRef::LibCell(big_inv))
+        .unwrap();
+    let _ = x.commit("resize");
+    let snap = db.snapshot();
+    t.sync(&db, &DesignPlacement::of(db.id(), &snap), &mut para, &job)
+        .unwrap();
+    t.update(&job).unwrap();
+    let d = at(&mut t, "u_ff2/D");
+    let after = t.slack(d, SC, El::Late).unwrap().unwrap();
+    let committed = [after[0] - before[0], after[1] - before[1]];
+    assert_ne!(committed, [0.0, 0.0]);
+    assert_eq!(
+        change.map(f64::to_bits),
+        committed.map(f64::to_bits),
+        "{change:?} against {committed:?}"
+    );
+}
+
+/// The sweep of the untimed slews computes the sinks behind a gate whose untimed input got its
+/// slew (`leads_of`): the input `A` of the gate has an input transition and no launch, the input
+/// `B` is timed and holds the slew of the output, so the output of the gate keeps its slew and
+/// only the marking leads on to its sink `D`, which reads the shape of the arc of `A`. The sweep
+/// computes five pins. Mutation: drop the marking of the sinks in
+/// `leads_of`: it computes one pin fewer.
+#[test]
+fn the_untimed_sweep_computes_the_sinks_behind_a_gate_whose_input_slew_was_found() {
+    use crate::timer::tests::at;
+    let mut db = design_db_in(
+        libs_with_invb(),
+        &[
+            (
+                "u_and",
+                "AND2",
+                &[("A", "n_ia"), ("B", "n_ib"), ("Y", "n_y")],
+            ),
+            (
+                "u_ff2",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_y"), ("Q", "n_q")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("pa", PortDir::Input, "n_ia"),
+            ("pb", PortDir::Input, "n_ib"),
+        ],
+    );
+    let (k, wk) = marking_knobs();
+    let sdc = format!(
+        "{HEAD}set_input_delay 0 -clock clk [get_ports pb]\n\
+         set_input_transition -max 190 [get_ports pb]\n\
+         set_input_transition -min 3 [get_ports pb]\n\
+         set_input_transition 20 [get_ports pa]\n"
+    );
+    let mut cons = db.begin();
+    cons.add_constraints("t.sdc", "default", crate::timer::tests::parse(&sdc).cmds)
+        .unwrap();
+    let _ = cons.commit("sdc");
+    place_pin(&mut db, "pa");
+    place_pin(&mut db, "pb");
+    place_inst(&mut db, "u_ff2", 150_000);
+    let job = sc_kernel::Job::new(None);
+    let (mut t, _) = crate::Timer::from_db_committed(&db, &k, &wk, &job).unwrap();
+    t.forward_ready(&job).unwrap();
+    let (a, y, d) = (
+        at(&mut t, "u_and/A").0 as usize,
+        at(&mut t, "u_and/Y").0 as usize,
+        at(&mut t, "u_ff2/D").0 as usize,
+    );
+    let vals = &t.sv[0].vals;
+    let timed = |v: usize| {
+        crate::types::Rf::ALL.map(|rf| vals.slew[crate::graph::Values::slew_ix(v, El::Late, rf)])
+    };
+    // The set-up: A has no timed slew, the output of the gate and the sink have.
+    assert!(timed(a).iter().all(|x| x.is_nan()));
+    assert!(timed(y).iter().all(|x| x.is_finite()));
+    assert!(timed(d).iter().all(|x| x.is_finite()));
+    let u = crate::prop::untimed::untimed_slews(&t.env(), vals, 1);
+    assert!(u.slew[a].iter().all(|x| x.is_finite()));
+    // The output keeps the slew of the timer: the arc of B holds it.
+    assert_eq!(u.slew[y].map(f64::to_bits), timed(y).map(f64::to_bits));
+    // Computed: the port pa and A (the pins with no timed slew), A again (the lead of pa), the
+    // output (a lead of A) and the sink (the lead behind the cell arc): five, four without it.
+    assert_eq!(u.evaluated, 5);
 }

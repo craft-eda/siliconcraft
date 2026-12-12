@@ -56,6 +56,7 @@ fn stats(name: &str, lib: &Library) {
     let mut xs: Vec<f64> = Vec::new();
     let (mut edges, mut fitted, mut failed, mut skipped) = (0, 0, 0, 0);
     let mut tally = Tally::default();
+    let (mut cs, mut all_points) = (0_usize, 0_usize);
     let mut first = Vec::new();
     for m in &lib.masters {
         for a in &m.arcs {
@@ -90,7 +91,9 @@ fn stats(name: &str, lib: &Library) {
                         if let Some(s) = s
                             && let Ok(p) = crate::driver_fit::points(&lib.thresholds, edge, d, s)
                         {
-                            xs.extend(p.iter().map(|e| e.x));
+                            cs += p.iter().filter(|e| e.constant_current()).count();
+                            all_points += p.len();
+                            xs.extend(p.iter().filter(|e| !e.constant_current()).map(|e| e.x));
                         }
                     }
                     (None, Some(WaveAbsent::FitNoSolution { slew, load })) => {
@@ -123,8 +126,9 @@ fn stats(name: &str, lib: &Library) {
     let share =
         |f: &dyn Fn(f64) -> bool| xs.iter().filter(|x| f(**x)).count() as f64 / xs.len() as f64;
     eprintln!(
-        "{name}: arc edges {edges}, fitted {fitted}, no solution {failed} (first {first:?}), skipped {skipped}; points {}",
-        xs.len()
+        "{name}: arc edges {edges}, fitted {fitted} (coverage {:.4}), no solution {failed} (first {first:?}), skipped {skipped}; points {all_points}, constant current (clamped) {cs} ({:.3})",
+        f64::from(fitted) / f64::from(edges),
+        cs as f64 / all_points as f64
     );
     eprintln!(
         "{name}: x p1 {:.3} p5 {:.3} p25 {:.3} p50 {:.3} p75 {:.3} p95 {:.3} p99 {:.3}; share x < 1: {:.3}, x > 10: {:.3}, x >= 1e6: {:.3}",
