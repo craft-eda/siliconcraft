@@ -29,6 +29,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryR
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::run::Front;
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Rect, Size};
 use ratatui::style::{Modifier, Style};
@@ -37,7 +38,6 @@ use ratatui::widgets::Paragraph;
 use sc_api::diag::Diagnostic;
 use sc_api::event::{Event, Metric};
 use sc_app::Registry;
-use sc_app::run::Invocation;
 use sc_app::session::CancelHandle;
 use sc_app::sink::Sink;
 use sc_app::stream::file::StreamWriter;
@@ -124,7 +124,8 @@ pub(crate) enum Exit {
 pub(crate) struct Request {
     pub reg: Arc<Registry>,
     pub cat: Arc<Catalog>,
-    pub inv: Invocation,
+    /// The front end that drives the session: the steps of a flow, or a script.
+    pub front: Front,
     /// Stay at the prompt after the flow (or with no flow).
     pub interactive: bool,
     pub print_output: bool,
@@ -882,8 +883,16 @@ impl Drop for SetOnDrop {
 }
 
 /// The thread count a run uses: `run.threads` of the flow and `--set`, 0 meaning the cores.
-fn run_threads(reg: &Registry, inv: &Invocation) -> u32 {
-    let set = sc_app::resolve::resolve(reg, &inv.flow, &inv.opts.set)
+fn run_threads(reg: &Registry, front: &Front) -> u32 {
+    let empty = sc_app::flow::Flow {
+        knobs: toml::Table::new(),
+        steps: Vec::new(),
+    };
+    let (flow, set) = match front {
+        Front::Flow(inv) => (&inv.flow, &inv.opts.set),
+        Front::Script(inv) => (&empty, &inv.opts.set),
+    };
+    let set = sc_app::resolve::resolve(reg, flow, set)
         .ok()
         .and_then(|r| match r.global().get("run.threads") {
             Some(sc_api::knob::KnobValue::Int(n)) => u32::try_from(*n).ok(),
@@ -933,29 +942,93 @@ fn session(req: Request, env: EngineEnv) {
         gone: _,
         live_dropped: env_dropped,
     } = env;
-    let threads = run_threads(&req.reg, &req.inv);
+    let threads = run_threads(&req.reg, &req.front);
     let mut out = UiOut(tx.clone(), plain.is_none() && req.color);
     let fail = |out: &mut UiOut, d: Diagnostic| {
         out.diag(d);
         let _ = tx.send(UiMsg::Done(1));
     };
-    let mut extra: Vec<Box<dyn Sink>> = Vec::new();
-    #[cfg(test)]
-    if let Some(make) = req.test_sink {
-        extra.push(make());
-    }
-    let mut live: Vec<Arc<dyn StreamListener>> = Vec::new();
-    if let Some(w) = plain {
-        extra.push(Box::new(PlainOut::new(w, req.color, View::new(&req.reg))));
+    // The output is the same for every front end: the live view when drawn, the plain lines else.
+    let drawn = plain.is_none();
+    let live: Vec<Arc<dyn StreamListener>> = if drawn {
+        vec![Arc::new(UiLive::new(tx.clone(), Arc::clone(&env_dropped)))]
     } else {
-        extra.push(Box::new(UiSink(tx.clone())));
-        live.push(Arc::new(UiLive::new(tx.clone(), Arc::clone(&env_dropped))));
-    }
+        Vec::new()
+    };
+    let make_sinks = {
+        let (reg, tx, color) = (Arc::clone(&req.reg), tx.clone(), req.color);
+        #[cfg(test)]
+        let test_sink = req.test_sink;
+        move || {
+            let mut extra: Vec<Box<dyn Sink>> = Vec::new();
+            #[cfg(test)]
+            if let Some(make) = test_sink {
+                extra.push(make());
+            }
+            match plain {
+                Some(w) => extra.push(Box::new(PlainOut::new(w, color, View::new(&reg)))),
+                None => extra.push(Box::new(UiSink(tx))),
+            }
+            extra
+        }
+    };
+    let inv = match req.front {
+        Front::Flow(inv) => inv,
+        Front::Script(inv) => {
+            let root = inv.run_dir.clone();
+            if let Some(root) = &root {
+                let also = trace.map(|t| Box::new(t) as Box<dyn Write + Send>);
+                if let Err(d) = start_recording(root, req.trace.as_deref(), also) {
+                    return fail(&mut out, d);
+                }
+            }
+            // The writer of `stream.jsonl` goes to the loop, which adds the live samples of the
+            // running step to it, as for a flow.
+            let opened = {
+                let (tx, run_dir) = (tx.clone(), root.as_ref().map(|p| p.display().to_string()));
+                move |live| {
+                    let _ = tx.send(UiMsg::Opened {
+                        live,
+                        run_dir,
+                        threads,
+                    });
+                }
+            };
+            let done = sc_tcl::execute_with(
+                Arc::clone(&req.reg),
+                inv,
+                make_sinks,
+                live,
+                cancel,
+                sc_tcl::TclLimits::default(),
+                opened,
+            );
+            if let Err(w) = sc_app::phases::write_run(root.as_deref()) {
+                out.diag(w);
+            }
+            let code = match done {
+                Ok((report, _)) => {
+                    if req.print_output
+                        && let Some(text) = crate::run::last_output_text(&report)
+                    {
+                        out.text(&text);
+                    }
+                    i32::from(report.error.is_some())
+                }
+                Err(d) => {
+                    out.diag(d);
+                    1
+                }
+            };
+            let _ = tx.send(UiMsg::Done(code));
+            return;
+        }
+    };
     let opened = match Engine::open(
         Arc::clone(&req.reg),
         Arc::clone(&req.cat),
-        req.inv,
-        extra,
+        inv,
+        make_sinks(),
         live,
         cancel,
     ) {
@@ -1301,6 +1374,7 @@ mod tests {
     use sc_app::flow::Flow;
     use sc_app::knobs::{DiagKnobs, RunKnobs};
     use sc_app::prepare::RunOptions;
+    use sc_app::run::Invocation;
     use sc_cmd_base::BuildId;
     use sc_kernel::Ctx;
     use sc_worker::Workers;
@@ -1441,7 +1515,7 @@ mod tests {
         Request {
             reg: Arc::clone(reg),
             cat: Arc::new(Catalog::new(reg, &build())),
-            inv: Invocation {
+            front: Front::Flow(Invocation {
                 flow: Flow {
                     knobs: toml::Table::new(),
                     steps: Vec::new(),
@@ -1459,13 +1533,27 @@ mod tests {
                 input_run: None,
                 sarif: None,
                 notes: Vec::new(),
-            },
+            }),
             interactive: true,
             print_output: false,
             color: false,
             trace: None,
             build: build().text,
             test_sink: None,
+        }
+    }
+
+    fn flow_of(req: Request) -> Invocation {
+        match req.front {
+            Front::Flow(i) => i,
+            Front::Script(_) => unreachable!(),
+        }
+    }
+
+    fn flow_mut(req: &mut Request) -> &mut Invocation {
+        match &mut req.front {
+            Front::Flow(i) => i,
+            Front::Script(_) => unreachable!(),
         }
     }
 
@@ -2300,12 +2388,16 @@ mod tests {
     fn the_header_has_the_threads_of_the_run() {
         let reg = registry(&Arc::new(AtomicBool::new(false)));
         let dir = tempfile::tempdir().unwrap();
-        let mut inv = request(&reg, dir.path()).inv;
+        let mut inv = flow_of(request(&reg, dir.path()));
         let cores =
             std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap());
-        assert_eq!(run_threads(&reg, &inv), cores, "0 is all cores");
+        assert_eq!(
+            run_threads(&reg, &Front::Flow(flow_of(request(&reg, dir.path())))),
+            cores,
+            "0 is all cores"
+        );
         inv.opts.set = vec![sc_cmd_base::parse_set("run.threads=3").unwrap()];
-        assert_eq!(run_threads(&reg, &inv), 3);
+        assert_eq!(run_threads(&reg, &Front::Flow(inv)), 3);
     }
 
     #[test]
@@ -2662,7 +2754,7 @@ mod tests {
         let flow = Flow::parse(text, "f.toml", &reg).unwrap();
         let ui = dir.path().join("ui");
         let mut req = request(&reg, &ui);
-        req.inv.flow = flow.clone();
+        flow_mut(&mut req).flow = flow.clone();
         req.interactive = false;
         let mut surface = Script::new(&release, Vec::new());
         let (code, _, diags) = run_app(
@@ -2676,7 +2768,7 @@ mod tests {
         );
         assert_eq!(code, 0, "{diags:?}");
         let plain = dir.path().join("plain");
-        let mut inv = request(&reg, &plain).inv;
+        let mut inv = flow_of(request(&reg, &plain));
         inv.flow = flow;
         let mut io = crate::Io {
             out: Box::new(io::sink()),
@@ -2817,7 +2909,7 @@ mod tests {
         let flow = Flow::parse(text, "f.toml", &reg).unwrap();
         for drawn in [true, false] {
             let mut req = request(&reg, &dir.path().join(format!("run-{drawn}")));
-            req.inv.flow = flow.clone();
+            flow_mut(&mut req).flow = flow.clone();
             req.interactive = false;
             req.test_sink = Some(panic_sink);
             let mut script = Script::new(&release, Vec::new());
@@ -2844,6 +2936,196 @@ mod tests {
             assert!(
                 shown.contains("APP0421") && shown.contains("the sink broke"),
                 "drawn {drawn}: {shown}"
+            );
+        }
+    }
+
+    /// The request that runs `t.quick` once as a TOML flow (`script` false) or as a Tcl script.
+    fn quick_request(reg: &Arc<Registry>, root: &std::path::Path, script: bool) -> Request {
+        let mut req = request(reg, &root.join("run"));
+        req.interactive = false;
+        let flow = Front::Flow(flow_of(request(reg, &root.join("unused"))));
+        let Front::Flow(mut inv) = flow else {
+            unreachable!()
+        };
+        inv.flow = Flow::parse(
+            "[[step]]\npath = \"t.quick\"\ncommand = \"t.quick\"\n",
+            "f.toml",
+            reg,
+        )
+        .unwrap();
+        inv.run_dir = Some(root.join("run"));
+        req.front = if script {
+            let file = root.join("flow.tcl");
+            std::fs::write(&file, "t.quick\n").unwrap();
+            Front::Script(sc_app::script::ScriptInvocation {
+                script: file,
+                libraries: Vec::new(),
+                opts: inv.opts,
+                run_dir: inv.run_dir,
+                sarif: None,
+                notes: Vec::new(),
+                limits: sc_app::script::ScriptLimits::default(),
+            })
+        } else {
+            Front::Flow(inv)
+        };
+        req
+    }
+
+    /// The same flow as TOML and as Tcl gets the live view when drawn: the header, the live
+    /// area and the finished step in the scrollback.
+    #[test]
+    fn a_flow_and_a_script_both_draw_the_live_view() {
+        let mut seen = Vec::new();
+        for script in [false, true] {
+            let release = Arc::new(AtomicBool::new(true));
+            let reg = registry(&release);
+            let dir = tempfile::tempdir().unwrap();
+            let mut surface = Script::new(&release, Vec::new());
+            let (code, _, diags) = run_app(
+                quick_request(&reg, dir.path(), script),
+                &mut surface,
+                None,
+                Ext { input: false },
+                &CancelHandle::default(),
+                None,
+                &NoSignals,
+            );
+            assert_eq!(code, 0, "script={script}: {diags:?}");
+            let inserted = surface.inserted();
+            assert!(
+                inserted.contains("\u{2713} t.quick"),
+                "script={script}: {inserted}"
+            );
+            assert!(
+                inserted.contains("threads"),
+                "script={script}: no header was drawn: {inserted}"
+            );
+            seen.push(inserted);
+        }
+        // The scrollback of a script has the same step line as the flow's.
+        let marks = |t: &str| {
+            t.lines()
+                .filter(|l| l.starts_with('\u{2713}'))
+                .map(|l| l.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(marks(&seen[0]), marks(&seen[1]));
+    }
+
+    /// Without a terminal both front ends print the same plain lines and end with the same code.
+    #[test]
+    fn a_flow_and_a_script_print_the_same_plain_lines() {
+        let mut plain = Vec::new();
+        for script in [false, true] {
+            let release = Arc::new(AtomicBool::new(true));
+            let reg = registry(&release);
+            let dir = tempfile::tempdir().unwrap();
+            let buf = Shared::default();
+            let (code, out, diags) = run_app(
+                quick_request(&reg, dir.path(), script),
+                &mut Headless,
+                Some(Box::new(buf.clone())),
+                Ext { input: false },
+                &CancelHandle::default(),
+                None,
+                &NoSignals,
+            );
+            assert_eq!(code, 0, "script={script}: {diags:?}");
+            assert!(out.is_empty(), "{out:?}");
+            let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+            assert!(text.contains("\u{2713} t.quick"), "script={script}: {text}");
+            assert!(
+                !text.contains('\u{1b}'),
+                "no escapes without a terminal: {text}"
+            );
+            plain.push(text);
+        }
+        assert_eq!(plain[0], plain[1]);
+    }
+
+    /// A script that ends in an error ends the run with exit 1 through the same loop.
+    #[test]
+    fn a_script_error_ends_the_drawn_run_with_exit_1() {
+        let release = Arc::new(AtomicBool::new(true));
+        let reg = registry(&release);
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = quick_request(&reg, dir.path(), true);
+        let Front::Script(inv) = &req.front else {
+            unreachable!()
+        };
+        std::fs::write(&inv.script, "t.quick\nerror boom\n").unwrap();
+        req.interactive = false;
+        let mut surface = Script::new(&release, Vec::new());
+        let (code, _, _) = run_app(
+            req,
+            &mut surface,
+            None,
+            Ext { input: false },
+            &CancelHandle::default(),
+            None,
+            &NoSignals,
+        );
+        assert_eq!(code, 1);
+    }
+
+    /// A script run writes the live samples of its running step to `stream.jsonl`, as a flow
+    /// does, so `siliconcraft watch` shows them.
+    #[test]
+    fn a_script_run_writes_live_samples_to_the_stream_file() {
+        for script in [false, true] {
+            let release = Arc::new(AtomicBool::new(false));
+            let reg = registry(&release);
+            let dir = tempfile::tempdir().unwrap();
+            let mut req = quick_request(&reg, dir.path(), script);
+            match &mut req.front {
+                Front::Script(inv) => std::fs::write(&inv.script, "t.wait\n").unwrap(),
+                Front::Flow(inv) => {
+                    inv.flow = Flow::parse(
+                        "[[step]]\npath = \"t.wait\"\ncommand = \"t.wait\"\n",
+                        "f.toml",
+                        &reg,
+                    )
+                    .unwrap();
+                }
+            }
+            let file = dir.path().join("run").join("stream.jsonl");
+            // Hold the step for a while so the loop samples it, then let it end.
+            let mut since = None;
+            let steps: Vec<Step> = vec![Box::new({
+                let release = Arc::clone(&release);
+                move |app, _| {
+                    if app.view.running().is_none() {
+                        return (Vec::new(), false);
+                    }
+                    let t = *since.get_or_insert_with(Instant::now);
+                    let over = t.elapsed() > Duration::from_millis(500);
+                    if over {
+                        release.store(true, Ordering::SeqCst);
+                    }
+                    (Vec::new(), over)
+                }
+            })];
+            let mut surface = Script::new(&release, steps);
+            let (code, _, diags) = run_app(
+                req,
+                &mut surface,
+                None,
+                Ext { input: false },
+                &CancelHandle::default(),
+                None,
+                &NoSignals,
+            );
+            assert_eq!(code, 0, "script={script}: {diags:?}");
+            assert!(
+                surface.steps.is_empty(),
+                "script={script}: the step never ran"
+            );
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(
+                text.contains("\"kind\":\"work\""),
+                "script={script}: no sample reached stream.jsonl: {text}"
             );
         }
     }

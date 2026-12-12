@@ -1016,7 +1016,26 @@ pub fn execute_script(
     live: Vec<Arc<dyn StreamListener>>,
     cancel: CancelHandle,
 ) -> Result<ScriptReport, Diagnostic> {
-    let (run, _writer) = ScriptRun::open(reg, inv, front_end.info(), extra, live, cancel)?;
+    execute_script_with(reg, inv, front_end, extra, live, cancel, |_| {})
+}
+
+/// [`execute_script`] that hands the writer of `stream.jsonl` (none without a run directory)
+/// to `opened` once the run is open and before the script starts, so the caller can add the
+/// live samples of the running step to it, as for a flow.
+///
+/// # Errors
+/// As [`execute_script`].
+pub fn execute_script_with(
+    reg: Arc<Registry>,
+    inv: ScriptInvocation,
+    front_end: &mut dyn FrontEnd,
+    extra: Vec<Box<dyn Sink>>,
+    live: Vec<Arc<dyn StreamListener>>,
+    cancel: CancelHandle,
+    opened: impl FnOnce(Option<Arc<StreamWriter>>),
+) -> Result<ScriptReport, Diagnostic> {
+    let (run, writer) = ScriptRun::open(reg, inv, front_end.info(), extra, live, cancel)?;
+    opened(writer);
     let (run, result) = front_end.run(run);
     run.finish(result)
 }

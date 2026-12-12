@@ -237,9 +237,8 @@ fn run_script(
     run_tcl(reg, build, workers, m, host, notes, file, io)
 }
 
-/// Runs the Tcl flow script `file` with plain output, like [`run_plain`]: the run directory,
-/// the trace and `phases.json`. The exit code is 1 if an error ended the script, else 0: a
-/// failed call that the script caught does not fail the run.
+/// Runs the Tcl flow script `file` through [`start`], like a flow. The exit code is 1 if an error
+/// ended the script, else 0: a failed call that the script caught does not fail the run.
 #[allow(
     clippy::too_many_arguments,
     clippy::needless_pass_by_value,
@@ -283,19 +282,6 @@ fn run_tcl(
         },
         (None, None) => (None, false),
     };
-    let installed = match (trace.as_deref(), &run_dir) {
-        (Some(filter), Some(root)) => {
-            sc_app::trace::init_subscriber(Some(filter), Some(&root.join("trace.log")), false)
-        }
-        (None, Some(_)) => sc_app::trace::init_subscriber(None, None, false),
-        _ => Ok(()),
-    };
-    if let Err(d) = installed {
-        return io.fail(d);
-    }
-    if run_dir.is_some() {
-        sc_app::phases::begin_run();
-    }
     let inv = sc_app::script::ScriptInvocation {
         script: PathBuf::from(file),
         libraries: Vec::new(),
@@ -313,56 +299,61 @@ fn run_tcl(
         notes,
         limits: sc_app::script::ScriptLimits::default(),
     };
-    let reg = Arc::new(reg);
-    let (err, color, view_reg) = (io.err.clone(), io.color, Arc::clone(&reg));
-    let plain = move || {
-        vec![Box::new(PlainOut::new(err, color, View::new(&view_reg)))
-            as Box<dyn sc_app::sink::Sink>]
-    };
-    let cancel = CancelHandle::default();
-    let signalled = if host.process {
-        match cancel_on_signals(&cancel) {
-            Ok(s) => Some(s),
-            Err(d) => return io.fail(d),
-        }
-    } else {
-        None
-    };
-    let done = sc_tcl::execute(
-        reg,
-        inv,
-        plain,
-        Vec::new(),
-        cancel,
-        sc_tcl::TclLimits::default(),
-    );
-    if let Err(w) = sc_app::phases::write_run(run_dir.as_deref()) {
-        io.print(w);
-    }
-    let code = match done {
-        Ok((report, _)) => print_last(io, &report, m.get_flag("print_output"))
-            .unwrap_or_else(|| i32::from(report.error.is_some())),
-        Err(d) => io.fail(d),
-    };
+    let print = m.get_flag("print_output");
+    let code = start(reg, Front::Script(inv), false, print, trace, host, io);
     if claimed && let Some(d) = &run_dir {
         remove_if_empty(d);
     }
-    // A script ended by a signal exits with `128 + signal`, as a flow does.
-    match signalled.map(|s| s.load(std::sync::atomic::Ordering::SeqCst)) {
-        Some(sig) if sig > 0 => 128 + sig,
-        _ => code,
+    code
+}
+
+/// What drives a session: the steps of a TOML flow or a script. Everything after that (the
+/// output, the run directory, the exit code, the signals) is the same for both.
+pub(crate) enum Front {
+    Flow(Invocation),
+    Script(sc_app::script::ScriptInvocation),
+}
+
+impl Front {
+    #[cfg(feature = "tui")]
+    fn build(&self) -> BuildId {
+        match self {
+            Front::Flow(i) => i.opts.build.clone(),
+            Front::Script(i) => i.opts.build.clone(),
+        }
     }
 }
 
-/// With `--print-output`, the output of the last call of a script, as JSON (as for a flow:
-/// nothing if that call produced none, also when it was refused or its step could not start).
-/// Gives the exit code when the write failed.
-fn print_last(io: &mut Io, report: &sc_app::script::ScriptReport, print: bool) -> Option<i32> {
-    let (_, value) = report.last_output.as_ref().filter(|_| print)?;
-    let pretty = serde_json::to_string_pretty(value).ok()?;
-    io.write_out(format!("{pretty}\n").as_bytes()).err()
+/// How a run shows its progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Output {
+    /// The live view on the terminal.
+    Drawn,
+    /// Plain lines.
+    Plain,
 }
 
+/// The one choice of output for every front end: drawn when the host is a terminal (standard
+/// input and output) and the scroll region probe passes (`regions`, run only then); plain
+/// otherwise.
+pub(crate) fn output_mode(host: &Host, regions: impl FnOnce() -> bool) -> Output {
+    if host.interactive && regions() {
+        Output::Drawn
+    } else {
+        Output::Plain
+    }
+}
+
+/// The output of the last call of a script as the JSON text `--print-output` prints (none if
+/// that call produced none, also when it was refused or its step could not start).
+pub(crate) fn last_output_text(report: &sc_app::script::ScriptReport) -> Option<String> {
+    let (_, value) = report.last_output.as_ref()?;
+    serde_json::to_string_pretty(value)
+        .ok()
+        .map(|p| format!("{p}\n"))
+}
+
+#[cfg(not(feature = "tui"))]
 /// SIGINT and SIGTERM of a script run: the first cancels the running command (the script then
 /// stops with `APP1317`, and a step that keeps what it reached, like `route.detailed`, writes
 /// it first), the next one leaves at once with `128 + signal`. One small thread turns the flags
@@ -520,7 +511,7 @@ pub(crate) fn run(
         notes,
     };
     let print = flag("print_output");
-    let code = start(reg, inv, interactive, print, trace, host, io);
+    let code = start(reg, Front::Flow(inv), interactive, print, trace, host, io);
     if claimed && let Some(d) = &run_dir {
         remove_if_empty(d);
     }
@@ -535,14 +526,92 @@ pub(crate) fn run(
 )]
 fn start(
     reg: Registry,
-    inv: Invocation,
+    front: Front,
     _interactive: bool,
     print: bool,
     trace: Option<String>,
-    _host: &Host,
+    host: &Host,
     io: &mut Io,
 ) -> i32 {
-    run_plain(reg, inv, trace.as_deref(), PrintOutput::Flag(print), io)
+    let _ = output_mode(host, || false);
+    match front {
+        Front::Flow(inv) => run_plain(reg, inv, trace.as_deref(), PrintOutput::Flag(print), io),
+        Front::Script(inv) => run_script_plain(reg, inv, trace.as_deref(), print, host, io),
+    }
+}
+
+/// A script with plain output (the build without the terminal UI): the run directory, the
+/// trace and `phases.json`, and the first SIGINT or SIGTERM cancels the running command.
+#[cfg(not(feature = "tui"))]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the registry is shared by value, as for a flow"
+)]
+fn run_script_plain(
+    reg: Registry,
+    inv: sc_app::script::ScriptInvocation,
+    trace: Option<&str>,
+    print: bool,
+    host: &Host,
+    io: &mut Io,
+) -> i32 {
+    let run_dir = inv.run_dir.clone();
+    let installed = match (trace, &run_dir) {
+        (Some(filter), Some(root)) => {
+            sc_app::trace::init_subscriber(Some(filter), Some(&root.join("trace.log")), false)
+        }
+        (None, Some(_)) => sc_app::trace::init_subscriber(None, None, false),
+        _ => Ok(()),
+    };
+    if let Err(d) = installed {
+        return io.fail(d);
+    }
+    if run_dir.is_some() {
+        sc_app::phases::begin_run();
+    }
+    let reg = Arc::new(reg);
+    let (err, color, view_reg) = (io.err.clone(), io.color, Arc::clone(&reg));
+    let plain = move || {
+        vec![Box::new(PlainOut::new(err, color, View::new(&view_reg)))
+            as Box<dyn sc_app::sink::Sink>]
+    };
+    let cancel = CancelHandle::default();
+    let signalled = if host.process {
+        match cancel_on_signals(&cancel) {
+            Ok(s) => Some(s),
+            Err(d) => return io.fail(d),
+        }
+    } else {
+        None
+    };
+    let done = sc_tcl::execute(
+        reg,
+        inv,
+        plain,
+        Vec::new(),
+        cancel,
+        sc_tcl::TclLimits::default(),
+    );
+    if let Err(w) = sc_app::phases::write_run(run_dir.as_deref()) {
+        io.print(w);
+    }
+    let code = match done {
+        Ok((report, _)) => {
+            if print
+                && let Some(text) = last_output_text(&report)
+                && let Err(code) = io.write_out(text.as_bytes())
+            {
+                return code;
+            }
+            i32::from(report.error.is_some())
+        }
+        Err(d) => io.fail(d),
+    };
+    // A script ended by a signal exits with `128 + signal`, as a flow does.
+    match signalled.map(|s| s.load(std::sync::atomic::Ordering::SeqCst)) {
+        Some(sig) if sig > 0 => 128 + sig,
+        _ => code,
+    }
 }
 
 #[cfg(feature = "tui")]
@@ -552,7 +621,7 @@ fn start(
 )]
 fn start(
     reg: Registry,
-    inv: Invocation,
+    front: Front,
     interactive: bool,
     print: bool,
     trace: Option<String>,
@@ -579,7 +648,7 @@ fn start(
         Ok(g)
     };
 
-    let drawn = host.interactive && crate::tui::scroll_regions_work();
+    let drawn = output_mode(host, crate::tui::scroll_regions_work) == Output::Drawn;
     if drawn {
         crate::tui::set_look(crate::tui::braille_works());
     }
@@ -590,13 +659,13 @@ fn start(
              draw; `siliconcraft run FLOW` prints plain lines on it",
         ));
     }
-    let build = inv.opts.build.clone();
+    let build = front.build();
     let reg = Arc::new(reg);
     let cat = Arc::new(Catalog::new(&reg, &build));
     let req = Request {
         reg,
         cat,
-        inv,
+        front,
         interactive,
         print_output: print,
         color: io.color,
@@ -660,4 +729,54 @@ fn start(
     }
     let _ = std::io::Write::flush(&mut io.err);
     code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host(interactive: bool) -> Host {
+        Host {
+            color_auto: false,
+            help_color_auto: false,
+            width: 80,
+            interactive,
+            runs: None,
+            process: false,
+        }
+    }
+
+    #[test]
+    fn output_is_drawn_only_on_a_terminal_that_passes_the_probe() {
+        assert_eq!(output_mode(&host(true), || true), Output::Drawn);
+        assert_eq!(output_mode(&host(true), || false), Output::Plain);
+        let mut probed = false;
+        let mode = output_mode(&host(false), || {
+            probed = true;
+            true
+        });
+        assert_eq!(mode, Output::Plain);
+        assert!(!probed, "the probe runs only on a terminal");
+    }
+
+    /// The scroll region probe is read in one place of `run.rs`, behind `output_mode`, which
+    /// both flow languages reach through `start`; the script front end picks no sink of its own.
+    #[test]
+    fn one_function_chooses_the_output_for_every_front_end() {
+        let src = include_str!("run.rs");
+        let code = &src[..src.find("#[cfg(test)]\nmod tests").unwrap()];
+        assert_eq!(code.matches("scroll_regions_work").count(), 1);
+        let start = code.find("fn run_tcl(").unwrap();
+        let end = code.find("pub(crate) enum Front").unwrap();
+        let tcl = &code[start..end];
+        assert!(
+            !tcl.contains("PlainOut"),
+            "run_tcl picks no output of its own"
+        );
+        assert!(
+            !tcl.contains("sc_tcl::execute"),
+            "run_tcl does not run the script itself"
+        );
+        assert_eq!(tcl.matches("start(").count(), 1);
+    }
 }

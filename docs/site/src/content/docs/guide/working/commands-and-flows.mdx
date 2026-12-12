@@ -171,7 +171,7 @@ siliconcraft run out/flows/no_gating.tcl --run-dir out/no-gating --print-output 
 ## Watching a run
 
 <GuideSection id="watching-a-run" written>
-In a terminal, `siliconcraft watch` draws the running step of a run: its phases, a progress bar, and for a step that loops (placement, repair, routing) a table and a chart of its main number per iteration. When the step ends, its result line and a short table of the iterations stay on the screen. `siliconcraft run` of a Tcl script prints the same result lines as plain text, in a terminal or not. `siliconcraft watch` follows a run from another terminal, or from the same one with the run in the background. It reads `events.jsonl` of the run directory and shows the steps and the diagnostics; it only reads, so it never slows the run:
+In a terminal, `siliconcraft run` draws the running step, for a flow and for a Tcl script alike: its phases, a progress bar, and for a step that loops (placement, repair, routing) a table and a chart of its main number per iteration. When the step ends, its result line and a short table of the iterations stay on the screen. Without a terminal it prints the same result lines as plain text. `siliconcraft watch` follows a run from another terminal, or from the same one with the run in the background. It reads `events.jsonl` of the run directory and shows the steps and the diagnostics; it only reads, so it never slows the run:
 
 ```sh
 siliconcraft watch out/counter-run

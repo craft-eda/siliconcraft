@@ -21,11 +21,13 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_app::Registry;
 use sc_app::script::{
-    FrontEnd, FrontEndInfo, ScriptError, ScriptInvocation, ScriptReport, ScriptRun, execute_script,
+    FrontEnd, FrontEndInfo, ScriptError, ScriptInvocation, ScriptReport, ScriptRun,
+    execute_script_with,
 };
 use sc_app::session::CancelHandle;
 use sc_app::sink::Sink;
 use sc_app::stream::StreamListener;
+use sc_app::stream::file::StreamWriter;
 
 pub use convert::{from_tcl, knob_from_tcl, to_tcl};
 pub use coverage::{CONSTRUCTS, OURS, refused, row};
@@ -108,12 +110,30 @@ pub fn execute(
     cancel: CancelHandle,
     limits: TclLimits,
 ) -> Result<(ScriptReport, StackUse), Diagnostic> {
+    execute_with(reg, inv, extra, live, cancel, limits, |_| {})
+}
+
+/// [`execute`] that calls `opened` on the script thread with the writer of `stream.jsonl`
+/// once the run is open and before the script starts.
+///
+/// # Errors
+/// As [`execute`].
+pub fn execute_with(
+    reg: Arc<Registry>,
+    inv: ScriptInvocation,
+    extra: impl FnOnce() -> Vec<Box<dyn Sink>> + Send + 'static,
+    live: Vec<Arc<dyn StreamListener>>,
+    cancel: CancelHandle,
+    limits: TclLimits,
+    opened: impl FnOnce(Option<Arc<StreamWriter>>) + Send + 'static,
+) -> Result<(ScriptReport, StackUse), Diagnostic> {
     let started = sc_tclcore::run_on_stack(STACK_BYTES, move || {
         let mut front = Tcl {
             limits,
             used: StackUse::default(),
         };
-        execute_script(reg, inv, &mut front, extra(), live, cancel).map(|r| (r, front.used))
+        execute_script_with(reg, inv, &mut front, extra(), live, cancel, opened)
+            .map(|r| (r, front.used))
     });
     started.map_err(|e| {
         Diagnostic::new(

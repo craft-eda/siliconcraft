@@ -124,11 +124,13 @@ Entry points:
 | Command | Terminal | Does |
 | --- | --- | --- |
 | `siliconcraft run` | required | interactive session on a new run directory |
-| `siliconcraft run FLOW` | optional | runs the flow and exits with its status; plain lines without a terminal |
-| `siliconcraft run SCRIPT.tcl` | optional | runs the Tcl script with plain lines, also in a terminal; `siliconcraft watch RUN` on its run directory draws the live view |
+| `siliconcraft run FLOW` | optional | runs the flow and exits with its status; drawn live on a terminal, plain lines without one |
+| `siliconcraft run SCRIPT.tcl` | optional | runs the Tcl script and exits with its status; output as for a flow |
 | `siliconcraft run -i FLOW` | required | runs the flow, then stays at the prompt with its steps in the session |
 | `siliconcraft <command> ...` | optional | a run of one step |
 | `siliconcraft watch RUN` | required | the same view of a run directory, live or finished, with no input |
+
+The flow language picks only the front end that drives the session (the steps of a TOML flow, a Tcl script, the interactive composer); all of them run on the engine thread of the loop and feed the same sink and live listener. One function (`run::output_mode`) chooses the output for every front end: drawn when standard input and output are a terminal and the scroll region probe passes, plain otherwise or with `--color never`. A script that ends in an error exits 1; a failed call that the script caught leaves the exit code 0. Signals are those of the loop for both: the first SIGINT cancels the running step or call and the run ends cancelled, a second one exits 130, and SIGTERM exits 143. A script run writes the live samples to `stream.jsonl` like a flow, so `siliconcraft watch` shows them.
 
 A missing terminal where one is required is `APP0405` (`APP0418` if the terminal fails the scroll region probe). A flow file with no step is `APP0419`. Every mode writes a run directory: `--run-dir DIR`, else the next number under `./.sc/runs/` (`001`, `002`, ..., claimed with `create_dir`). A run that fails its check before the claim leaves no folder. The entry point `run` writes no default run directory and starts no interactive command by itself; `main_with` passes the real terminal state, so tests do not depend on the terminal or the working directory.
 
@@ -196,6 +198,7 @@ Studied 2026-10-30 on crates.io and in OpenAI Codex `codex-rs/tui`. `cargo deny 
 - Loop, threads and signals: `queued_line_runs_after_the_step`, `live_events_wait_while_the_loop_lags`, `a_flood_of_metrics_goes_through_the_bounded_channel`, `cancel_of_a_step_that_never_checks_keeps_the_ui_alive`, `a_second_cancel_while_cancelling_exits_130`, `sigint_cancels_and_a_second_exits_130`, `sigterm_restores_and_exits_143`, `panic_in_the_ui_restores_and_exits_in_bounded_time`, `a_panic_in_a_command_leaves_the_terminal_and_the_session_alone`, `a_panic_of_the_session_is_printed_and_fails_the_run`, `a_panic_on_another_thread_touches_no_terminal` (child processes where a process must end).
 - Watch: `watch_shows_live_phases_from_stream_jsonl`, `missing_or_truncated_stream_jsonl_shows_the_record`, `a_record_without_live_lines_has_no_elapsed_time`, and the tail tests `one_poll_reads_a_bounded_amount`, `fifo_is_refused_without_blocking`, `following_leaves_the_directory_untouched`.
 - Session: `lines_run_as_steps_and_print_the_output`, `undo_redo_use_run_directory_checkpoints`, `save_replays_to_the_same_step_hashes`, `typed_lines_append_to_one_record`.
+- One path for both flow languages (`tui/app.rs`, `run.rs`): `a_flow_and_a_script_both_draw_the_live_view`, `a_flow_and_a_script_print_the_same_plain_lines`, `a_script_run_writes_live_samples_to_the_stream_file`, `a_script_error_ends_the_drawn_run_with_exit_1`, `output_is_drawn_only_on_a_terminal_that_passes_the_probe`, `one_function_chooses_the_output_for_every_front_end`.
 - Entry points (`tests/it/cli.rs`): `run_without_flow_and_terminal_is_app0405`, `watch_without_terminal_is_app0405`, `a_flow_without_steps_is_app0419`, `run_flow_writes_the_run_directory` (`.sc/runs/001`, then `002`), `trace_needs_a_run_dir_and_a_good_filter`, `flow_run_and_shell_subcommands_are_gone`.
 - Mutation checks: dropping the live copy of a recorded metric fails `metric_is_sent_live_and_still_recorded`; dropping the collapse on step end fails `step_collapses_into_result_line_on_end`; dropping the queue fails `queued_line_runs_after_the_step`; ignoring `stream.jsonl` fails `watch_shows_live_phases_from_stream_jsonl`.
 
