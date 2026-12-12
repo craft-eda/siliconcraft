@@ -40,7 +40,7 @@ mkdir -p out
 siliconcraft run counter.tcl --run-dir out/counter 2>out/counter.log
 ```
 
-It takes a few seconds. `--run-dir` names the run directory; without it, a run takes the next free number below `.sc/runs/`. The run prints one line per step and the diagnostics of each step. In a terminal they are drawn live; here `2>out/counter.log` puts them in a file in `out/`, the folder the scripts of the kit write to. Leave it out to see them on the screen. These are some of the lines:
+It takes a few seconds. `--run-dir` names the run directory; without it, a run takes the next free number below `.sc/runs/`. The run prints one line per step and the diagnostics of each step. Here `2>out/counter.log` puts them in a file in `out/`, the folder the scripts of the kit write to. Leave it out to see them on the screen. These are some of the lines:
 
 ```text
 ✓ load_library.build

@@ -45,6 +45,12 @@ const VHS_TRIES: u32 = 3;
 const MP4_FPS: u32 = 25;
 /// The width of the GIF, in pixels (the canvas is scaled to it).
 const GIF_WIDTH: u32 = 860;
+/// The thresholds of the filter that drops frames that do not change. The defaults of ffmpeg
+/// (`hi=768:lo=320:frac=0.33`) also drop the frames where only a counter, the shimmer of the
+/// running step or a point of the chart moved, which is all the live view does between two
+/// steps; with these, a frame is dropped only when no block of 8 by 8 pixels changed by more than
+/// a few levels.
+const DECIMATE: &str = "mpdecimate=hi=64:lo=32:frac=0.0";
 /// The size limit of one image, in bytes.
 pub const LIMIT: u64 = 500 * 1024;
 /// The limit that the recording is aimed at, in bytes.
@@ -254,7 +260,7 @@ pub fn compose_filter(speedup: Option<(f64, f64)>, gif: bool) -> String {
         (MP4_FPS, "format=yuv420p".to_owned())
     };
     format!(
-        "[0:v]{speed},fps={fps},mpdecimate,setpts=N/{fps}/TB,format=rgba[w];[3:v]format=gray[m];[w][m]alphamerge=shortest=1[win];\
+        "[0:v]{speed},fps={fps},{DECIMATE},setpts=N/{fps}/TB,format=rgba[w];[3:v]format=gray[m];[w][m]alphamerge=shortest=1[win];\
          [1:v][2:v]overlay=0:0[bs];[bs][win]overlay={PAD}:{PAD}:shortest=1,tpad=stop_mode=clone:stop_duration=2,{tail}"
     )
 }
@@ -548,6 +554,8 @@ mod tests {
         }
         let mp4 = compose_filter(None, false);
         assert!(mp4.ends_with("format=yuv420p") && !mp4.contains("palettegen"));
+        // Small changes of the live view (a counter, a chart point) are not duplicates.
+        assert!(gif.contains("mpdecimate=hi=64:lo=32:frac=0.0,"), "{gif}");
     }
 
     #[test]
