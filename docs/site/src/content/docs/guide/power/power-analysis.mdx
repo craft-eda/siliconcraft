@@ -124,7 +124,6 @@ note[PWR0053]: 1 entries reach a net that an earlier usable entry owns with the 
 note[PWR0035]: 15 of 26 nets have no entry in the file and take propagation from the annotated nets; the first: q[3], q[2], q[1], q[0], y
 ✓ power
 note[PWR0050]: the activity of 11 nets is read from the SAIF file crates/sc-app/help/data/flat.saif at the scope `top` (annotated); 0 of them are replaced by `activity`; the other nets take propagation from them
-note[TIM0433]: timing.net_model = waveform needs timing.delay_calc = correlate, not estimate: the drivers are timed with the effective capacitance model
 note[TIM0111]: constants disable 11 cell arcs and 3 net arcs: 2 nets became constant through logic or case analysis and 0 sink pins took a case analysis value
 note[TIM0275]: 1 endpoints are reached only from constant nets and are not timed; first: `y`
 note[TIM0509]: 4 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`, `f1/CLK`, `f2/CLK`, `f3/CLK`
@@ -298,7 +297,6 @@ target/debug/siliconcraft run out/power-uniform.toml --run-dir out/power-uniform
 ✓ netlist
 ✓ constraints
 ✓ power
-note[TIM0433]: timing.net_model = waveform needs timing.delay_calc = correlate, not estimate: the drivers are timed with the effective capacitance model
 note[TIM0111]: constants disable 11 cell arcs and 3 net arcs: 2 nets became constant through logic or case analysis and 0 sink pins took a case analysis value
 note[TIM0275]: 1 endpoints are reached only from constant nets and are not timed; first: `y`
 note[TIM0509]: 4 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`, `f1/CLK`, `f2/CLK`, `f3/CLK`
@@ -399,7 +397,6 @@ target/debug/siliconcraft run out/power-user.toml --run-dir out/power-user --pri
 ✓ netlist
 ✓ constraints
 ✓ power
-note[TIM0433]: timing.net_model = waveform needs timing.delay_calc = correlate, not estimate: the drivers are timed with the effective capacitance model
 note[TIM0111]: constants disable 11 cell arcs and 3 net arcs: 2 nets became constant through logic or case analysis and 0 sink pins took a case analysis value
 note[TIM0275]: 1 endpoints are reached only from constant nets and are not timed; first: `y`
 note[TIM0509]: 4 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`, `f1/CLK`, `f2/CLK`, `f3/CLK`
