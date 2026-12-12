@@ -1335,9 +1335,9 @@ guide = "timing/timing-analysis#current-source-models"
 name = "Current-source delay calculation"
 need = "CCS/ECSM driver models"
 reference = "OpenSTA"
-status = "in-progress"
+status = "done"
 issues = [1028]
-note = "`timing.net_model = waveform` times a driver with a CCS current waveform on the pi model of its net (arcs without one take the effective capacitance model, with a note; an input slew or a load outside the axes of the waveform is continued linearly, with a note) and gives its sinks the driving-point waveform through the pole of each sink, in the timer and in the stage calculation of the optimisation alike; `bench timing-spice --net-model waveform` scores it against SPICE; `ceff` stays the default"
+note = "`timing.net_model = waveform`, the default, times a driver with the CCS current waveform of its library on the pi model of its net (arcs without one take a fitted driver, then the effective capacitance model; an input slew or a load outside the axes of the waveform is continued linearly; each with a counted note) and gives its sinks the driving-point waveform through the pole of each sink, in the timer, the reports and the stage calculation of the optimisation alike; the ASAP7 kit lists the library files with current waveforms; `ceff` and `lumped` stay selectable; `bench timing-spice` scores it against SPICE"
 
 [[capability]]
 guide = "timing/correlation#calibrating-delay-estimates"

@@ -141,6 +141,7 @@ siliconcraft run out/cts/check-fail.tcl --run-dir out/cts-check-fail 2>&1
 
 ```text out
 ✗ cts.check  failed  errors 1  sinks 9
+note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
 error[CTS0001]: `cts.cells` is empty: name the clock buffers clock tree synthesis may use
 ```
 
@@ -196,9 +197,9 @@ siliconcraft run out/cts/build.tcl --run-dir out/cts-build --print-output 2>out/
   "area_um2": 27.5264,
   "wire_dbu": 85555,
   "detour_dbu": 0,
-  "model_latency_max_ps": 375.5805266330329,
-  "model_latency_min_ps": 281.02623691267104,
-  "model_skew_ps": 0.4573227183614108,
+  "model_latency_max_ps": 371.5050494951944,
+  "model_latency_min_ps": 277.48241821192687,
+  "model_skew_ps": 0.45818232253526503,
   "legal_max_disp_dbu": 5309.538963036244,
   "buffer_levels": 2,
   "per_tree": [
@@ -207,41 +208,41 @@ siliconcraft run out/cts/build.tcl --run-dir out/cts-build --print-output 2>out/
       "sinks": 8,
       "buffers": 1,
       "clusters": 1,
-      "model_latency_min_ps": 281.02623691267104,
-      "model_latency_max_ps": 281.48355963103245,
+      "model_latency_min_ps": 277.48241821192687,
+      "model_latency_max_ps": 277.94060053446213,
       "gated": true,
       "need_ps": 0.0,
       "achieved_ps": 0.0,
-      "residual_ps": 0.5925065122271462,
-      "resolution_ps": 0.2790072536552941,
+      "residual_ps": 0.5960098133292036,
+      "resolution_ps": 0.2828396067405663,
       "in_gap": true,
-      "snap_shift_ps": -0.01151198703401235,
-      "snap_shift_own_ps": 0.051717204661358096,
+      "snap_shift_ps": -0.043924783128431955,
+      "snap_shift_own_ps": 0.01755036178667524,
       "stem_um": 11.102,
-      "stem_ps": 140.95522218315614
+      "stem_ps": 139.10963744209468
     },
     {
       "root": "clk",
       "sinks": 1,
       "buffers": 1,
       "clusters": 0,
-      "model_latency_min_ps": 375.5805266330329,
-      "model_latency_max_ps": 375.5805266330329,
+      "model_latency_min_ps": 371.5050494951944,
+      "model_latency_max_ps": 371.5050494951944,
       "gated": false,
       "need_ps": 0.0,
       "achieved_ps": 0.0,
       "residual_ps": 0.0,
       "resolution_ps": 0.0,
       "in_gap": false,
-      "snap_shift_ps": -0.06322919169537045,
-      "snap_shift_own_ps": -0.06322919169537045,
+      "snap_shift_ps": -0.061475144915107194,
+      "snap_shift_own_ps": -0.061475144915107194,
       "stem_um": 6.942,
       "stem_ps": 0.16551046193688085
     }
   ],
-  "model_global_skew_balanced_ps": 0.47213893521660566,
-  "model_global_skew_ps": 0.4573227183614108,
-  "model_global_skew_needs_met_ps": 0.4573227183614108
+  "model_global_skew_balanced_ps": 0.4730457548544109,
+  "model_global_skew_ps": 0.45818232253526503,
+  "model_global_skew_needs_met_ps": 0.45818232253526503
 }
 ```
 
@@ -310,9 +311,9 @@ siliconcraft run out/cts/clusters.tcl --run-dir out/cts-clusters --print-output 
   "area_um2": 110.1056,
   "wire_dbu": 121619,
   "detour_dbu": 1074,
-  "model_latency_max_ps": 583.5481491620933,
-  "model_latency_min_ps": 489.3403185214987,
-  "model_skew_ps": 1.8531565232403295,
+  "model_latency_max_ps": 575.2194259246652,
+  "model_latency_min_ps": 480.84963871452237,
+  "model_skew_ps": 2.1037640440071073,
   "legal_max_disp_dbu": 6503.958794457419,
   "buffer_levels": 3,
   "per_tree": [
@@ -321,41 +322,41 @@ siliconcraft run out/cts/clusters.tcl --run-dir out/cts-clusters --print-output 
       "sinks": 8,
       "buffers": 7,
       "clusters": 4,
-      "model_latency_min_ps": 489.3403185214987,
-      "model_latency_max_ps": 491.19347504473905,
+      "model_latency_min_ps": 480.84963871452237,
+      "model_latency_max_ps": 482.9534027585295,
       "gated": true,
       "need_ps": 0.0,
       "achieved_ps": 0.0,
-      "residual_ps": 1.5117856776987537,
+      "residual_ps": 1.5112269523102668,
       "resolution_ps": 0.0,
       "in_gap": true,
-      "snap_shift_ps": 1.5975781481479459,
-      "snap_shift_own_ps": 1.6608109515300669,
+      "snap_shift_ps": 1.5414275079344435,
+      "snap_shift_own_ps": 1.6028969008132705,
       "stem_um": 10.642,
-      "stem_ps": 140.67563817562188
+      "stem_ps": 138.8257708225039
     },
     {
       "root": "clk",
       "sinks": 1,
       "buffers": 1,
       "clusters": 0,
-      "model_latency_min_ps": 583.5481491620933,
-      "model_latency_max_ps": 583.5481491620933,
+      "model_latency_min_ps": 575.2194259246652,
+      "model_latency_max_ps": 575.2194259246652,
       "gated": false,
       "need_ps": 0.0,
       "achieved_ps": 0.0,
       "residual_ps": 0.0,
       "resolution_ps": 0.0,
       "in_gap": false,
-      "snap_shift_ps": -0.0632328033821068,
-      "snap_shift_own_ps": -0.0632328033821068,
+      "snap_shift_ps": -0.06146939287884834,
+      "snap_shift_own_ps": -0.06146939287884834,
       "stem_um": 6.942,
       "stem_ps": 0.16551046193688085
     }
   ],
-  "model_global_skew_balanced_ps": 1.5762761831574608,
-  "model_global_skew_ps": 1.8531565232402727,
-  "model_global_skew_needs_met_ps": 1.8531565232402727
+  "model_global_skew_balanced_ps": 1.576417929911372,
+  "model_global_skew_ps": 2.1037640440069936,
+  "model_global_skew_needs_met_ps": 2.1037640440069936
 }
 ```
 

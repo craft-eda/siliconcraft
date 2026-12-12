@@ -89,6 +89,7 @@ siliconcraft run out/mac/lgtiming.tcl --run-dir out/mac/lgtiming 2>&1
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
 note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0433]: timing.net_model = waveform needs timing.delay_calc = correlate, not estimate: the drivers are timed with the effective capacitance model
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
@@ -98,7 +99,7 @@ note[APP1316]: place.lg.timing false: 0 cells weighted, HPWL 11696543 dbu, WNS -
 ✓ lg2  place.lg.disp.max 7 873.24  place.hpwl.dbu 11 696 542.50
 ✓ sum2
 note[APP1316]: place.lg.timing true: 142 cells weighted, HPWL 11696543 dbu, WNS -108 ps, TNS -544 ps
-16 repeated diagnostics not shown; all are in the run record
+18 repeated diagnostics not shown; all are in the run record
 ```
 
 142 cells carry a weight above 1, and the result is the same to the last unit: no cell moves differently. The weights act only where cells compete for the same space in a row, and the placement of this unit leaves little of that to decide. Read the notes of such a run before you trust a knob: constraints without placed pins, or a timer that sees no negative slack, leave every weight at 1.
@@ -169,6 +170,7 @@ siliconcraft run out/mac/detailed.tcl --run-dir out/mac/detailed 2>&1
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
 note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0433]: timing.net_model = waveform needs timing.delay_calc = correlate, not estimate: the drivers are timed with the effective capacitance model
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
@@ -182,7 +184,7 @@ note[APP1316]: place.dp.timing false: 6 passes, 243 moves, gain 269395 dbu, HPWL
 ✓ legal  place.hpwl.dbu 11 427 147.50  place.violations.truncated 0
 note[PLC0113]: HPWL 0.011427 m, 0.9675 m/mm2 of core, mean net 15.50 um, utilisation with taps 0.5136
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
-16 repeated diagnostics not shown; all are in the run record
+18 repeated diagnostics not shown; all are in the run record
 ```
 
 With the weights, the step makes 4 passes and 192 moves, and takes 0.19 mm off the wire (1.6 percent); the worst slack is -102 ps. Without them it makes 6 passes and 243 moves, takes 0.27 mm off (2.3 percent) and ends at 11.43 mm, with -107 ps. The weights cost 0.7 percent of wire and buy 5 ps on the worst path.

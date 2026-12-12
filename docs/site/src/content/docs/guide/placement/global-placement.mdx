@@ -447,6 +447,7 @@ siliconcraft run out/mac/timing.tcl --run-dir out/mac/timing 2>&1
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
 note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0433]: timing.net_model = waveform needs timing.delay_calc = correlate, not estimate: the drivers are timed with the effective capacitance model
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
@@ -461,7 +462,7 @@ note[APP1316]: place.timing.enabled false: HPWL 9413611 dbu, WNS -126 ps, TNS -8
     3 of 190 rows; all of them are in the run record
 ✓ sum2
 note[APP1316]: place.timing.enabled true: HPWL 10241633 dbu, WNS -74 ps, TNS -254 ps
-16 repeated diagnostics not shown; all are in the run record
+18 repeated diagnostics not shown; all are in the run record
 ```
 
 With the weights off the unit has a worst setup slack of -126 ps and a TNS of -805 ps at an HPWL of 9.41 mm. With them on, it has -74 ps and -254 ps at 10.24 mm: the wire is 8.8 percent longer in total, and the worst slack is 52 ps better.
@@ -511,6 +512,7 @@ siliconcraft run out/mac/weights.tcl --run-dir out/mac/weights 2>&1
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
 note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0433]: timing.net_model = waveform needs timing.delay_calc = correlate, not estimate: the drivers are timed with the effective capacitance model
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
@@ -534,7 +536,7 @@ note[APP1316]: weight_max 3: HPWL 10231792 dbu, WNS -73 ps, TNS -237 ps
     3 of 199 rows; all of them are in the run record
 ✓ sum3
 note[APP1316]: weight_max 8: HPWL 11983656 dbu, WNS -74 ps, TNS -207 ps
-40 repeated diagnostics not shown; all are in the run record
+45 repeated diagnostics not shown; all are in the run record
 ```
 
 A bound of 1 is the run without weights: -133 ps and -862 ps. A bound of 3 gives -73 ps and -237 ps for 10.23 mm of wire. A bound of 8 gives the same worst slack (-74 ps) and a TNS of -207 ps, for 11.98 mm: 17 percent more wire than at 3 for a little less TNS. The default 3 is the knee of this curve.

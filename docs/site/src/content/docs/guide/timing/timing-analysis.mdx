@@ -190,7 +190,7 @@ The choices:
 
 - Without `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um` the unit values come from the technology, as the mean over the routing layers of signal nets. `wire.signal_layer_range` limits the layers, as two layer names, for example `["met2","met4"]`. Set both values or neither (`TIM0413`). `wire.clock_*` are the same for the nets of the clock.
 - `timing.pd_degree` and `timing.pd_alpha` choose the tree: nets with more pins than the degree get a Prim-Dijkstra tree, smaller ones a FLUTE tree. Keep the defaults unless you compare trees.
-- `timing.net_model waveform` is for libraries with current-source data (see [Current-source models](#current-source-models)).
+- `timing.net_model` is `waveform` by default: the driver is read through its current waveform (see [Current-source models](#current-source-models)). `ceff` uses the effective capacitance of the tables and `lumped` the total capacitance.
 
 The wires of a routed design come from `route.extract` or from a SPEF file instead; see [Extraction](/guide/timing/extraction/). The models and their error are on the [timing engine](/design/timing/timing-engine/) page.
 </GuideSection>
@@ -198,13 +198,13 @@ The wires of a routed design come from `route.extract` or from a SPEF file inste
 ### Current-source models
 
 <GuideSection id="current-source-models" written>
-A library can carry a current waveform for each arc besides its delay tables. With `timing.net_model waveform` the timer drives the pi model of each net with that waveform instead of an effective capacitance, which follows the shape of the output better on a long wire. An arc without a waveform takes the effective-capacitance model, and the timer counts those arcs in a note.
+A library can carry a current waveform for each arc besides its delay tables (CCS). The default `timing.net_model waveform` drives the pi model of each net with that waveform instead of an effective capacitance, which follows the shape of the output better on a long wire. The ASAP7 kit lists the library files with current waveforms, so it needs no setting. An arc without a waveform is timed with a current source fitted to its delay and slew tables, and where no fit is possible with the effective-capacitance model; the timer counts those arcs in notes.
 
-The sky130 library of the example kit has no such data, so every arc falls back and the slack is the one of `ceff`:
+The sky130 library of the example kit has no current waveforms, so every arc takes the fitted source:
 
 ```sh run
 siliconcraft --set timing.wire=steiner --set timing.delay_calc=correlate \
-  --set timing.net_model=waveform run out/flows/slack.tcl --run-dir out/slack-waveform --print-output 2>out/slack-waveform.log
+  run out/flows/slack.tcl --run-dir out/slack-waveform --print-output 2>out/slack-waveform.log
 ```
 
 ```json out
@@ -231,7 +231,7 @@ TIM0425: arcs and output edges without a CCS current waveform
 The library has no `output_current_rise` or `output_current_fall` vectors for these arcs and output edges (an arc and an edge with a delay table), so they have no current waveform of the library and are timed with a fitted driver (a current source fitted to the delay and slew tables) where the tables allow one, otherwise with the effective capacitance model. The message gives the count and names the first three, as cell, arc and output edge. It is given once when the timer is built with the waveform model. Severity: note.
 ```
 
-Look for the note in `out/slack-waveform.log` before you rely on the result: if it counts every arc of the library, the setting changed nothing. Use `waveform` with a Liberty library that has current-source data.
+Look for the notes in `out/slack-waveform.log`: they count the arcs that were not timed from a library waveform. Set `timing.net_model=ceff` to time every driver with the effective capacitance of the tables.
 </GuideSection>
 
 ### Learned acceleration
