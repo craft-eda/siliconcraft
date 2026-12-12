@@ -12,6 +12,7 @@ use sc_api::diag::Severity;
 use sc_db::library::{DriverWaves, WaveSource};
 use sc_db::{LibSet, PortDir, Snapshot};
 
+use crate::delay::DelayMode::{Correlate, Estimate};
 use crate::knobs::TimingKnobs;
 use crate::timer::tests::{HEAD, SC, at, design_db_in, knobs, libs_edit, timer_with};
 use crate::types::El;
@@ -1246,7 +1247,6 @@ fn a_stage_calculation_reads_the_waveform_only_in_correlate_mode() {
             .unwrap()
             .reads_waveform()
     };
-    use crate::delay::DelayMode::{Correlate, Estimate};
     assert!(reads(&correlate, &cctx, Correlate));
     // The timer of the check, the mode of the flow.
     assert!(!reads(&correlate, &ectx, Estimate));
