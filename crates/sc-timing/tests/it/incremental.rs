@@ -1816,12 +1816,15 @@ fn estimate_incremental_equals_full_after_edits() {
     }
 }
 
-/// Estimate mode with Steiner wires and the Ceff model: 30 local edits on 5000 cells give the
+/// Estimate mode with Steiner wires and the default net model: 30 local edits on 5000 cells give the
 /// same bits at 1, 8 and 16 threads, and those of a fresh timer.
 #[test]
 fn estimate_incremental_bit_identical_1_8_16() {
     let k = knobs("estimate");
-    assert_eq!((k.wire.as_str(), k.net_model.as_str()), ("steiner", "ceff"));
+    assert_eq!(
+        (k.wire.as_str(), k.net_model.as_str()),
+        ("steiner", "waveform")
+    );
     let run = |threads: usize| {
         run_at(threads, || {
             let mut d = design(5_000, 59, libs());

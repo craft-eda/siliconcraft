@@ -372,7 +372,8 @@ fn endpoint_slack_hash(t: &mut Timer) -> u64 {
 /// Paths that start at an input port and paths that start inside the design have tags of their
 /// own, so an endpoint reached by both has two slots. Its slack is the minimum over the slots,
 /// which is the slack the merged slot gave: every endpoint slack of the design is what it was.
-/// The hash was recorded with the origin left out of the tag (all tags `Internal`).
+/// The hash was recorded with the origin left out of the tag (all tags `Internal`); the
+/// `correlate` value is that of the default net model.
 #[test]
 fn the_origin_of_a_tag_leaves_every_endpoint_slack_as_it_was() {
     let snap = netlist(20_000, 20_261_027);
@@ -384,7 +385,7 @@ fn the_origin_of_a_tag_leaves_every_endpoint_slack_as_it_was() {
         let (mut t, _) = Timer::new(&snap, &knobs, &WireKnobs::default(), &Job::new(None)).unwrap();
         let want = match mode {
             "estimate" => 13_984_220_620_866_963_160,
-            _ => 17_513_665_108_057_702_668,
+            _ => 17_681_354_113_277_899_773,
         };
         assert_eq!(endpoint_slack_hash(&mut t), want, "{mode}");
     }
