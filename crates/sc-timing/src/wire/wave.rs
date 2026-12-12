@@ -439,7 +439,7 @@ fn cumulative_time(
             let dt = (t[k] - t_a).max(1e-9);
             let (dq, d_end) = advance(pi, v[k] - v_a, dt, d);
             q += dq;
-            let next = 0.5 * (c[k] + q / v[k]);
+            let next = f64::midpoint(c[k], q / v[k]);
             if !(next.is_finite() && next > 0.0) {
                 return Err(bad);
             }
