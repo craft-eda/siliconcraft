@@ -1,6 +1,7 @@
 ---
 title: Buffering and repair
 description: Buffer trees, design-rule repair, sizing and hold repair.
+requires: global-placement
 sidebar:
   order: 2
 ---
@@ -9,10 +10,212 @@ import GuideSection from "../../../../components/GuideSection.astro";
 
 These steps change the netlist on a placement to meet the design rules and the timing: buffers, resizing and delay cells.
 
+They are phases of one command, `optimize`, and they run in a fixed order: `unbuffer`, `trees`, `design_rules`, `rebuffer`, `setup`, `hold` and `recovery`. `-stage placed` (the default) runs `design_rules` and `setup`; `-phases` names the phases to run instead. Each phase is its own pass with its own result, and every edit is checked before it is kept. The command works on a legal placement and legalises the cells that it adds or resizes, with `-legalize_changed true`. [`optimize`](/reference/commands/optimize/) lists the options.
+
+The examples use the unit of [Global placement](/guide/placement/global-placement/). This script places it, legalises it and runs detailed placement, which the next page explains, and saves the result:
+
+```tcl write title="out/mac/placed.tcl"
+checkpoint.load out/mac/solver/checkpoints/pinned.sckpt
+place.global -init center -label global
+place.legalize -scope all -label legalize
+place.detailed -label detailed
+checkpoint.save placed
+```
+
+```sh run
+siliconcraft run out/mac/placed.tcl --run-dir out/mac/placed 2>out/mac/placed.log
+```
+
 ## Buffering
 
-<GuideSection id="buffering">
-Inserting buffers on long and heavily loaded nets.
+<GuideSection id="buffering" written>
+A net with many loads, a long wire or a weak driver breaks the limits of the library or of the constraints: a slew or capacitance above the maximum, a fanout above the limit. The phase `design_rules` repairs them from the outputs of the design towards its inputs, net by net. It puts a buffer tree on the Steiner tree of the net, with the sinks grouped by their position, and resizes the driver or the buffers where that is enough.
+
+The unit has limits in the library only, and it meets them. To see a repair, this file asks for less: a slew of at most 0.25 ns and a fanout of at most 6.
+
+```text write title="out/mac/limits.sdc"
+set_units -time ns
+set_max_transition 0.25 [current_design]
+set_max_fanout 6 [current_design]
+```
+
+The script counts the violations with `timing.drc`, repairs them, counts again and checks that the placement is still legal:
+
+```tcl write title="out/mac/drc.tcl"
+checkpoint.load out/mac/placed/checkpoints/placed.sckpt
+io.read_sdc -files out/mac/limits.sdc -label limits
+proc drc {stage} {
+    set r [timing.drc -max_violations 1 -label $stage]
+    puts "$stage: [dict get $r transition violations] slew and [dict get $r fanout violations] fanout violations"
+}
+drc before
+optimize -phases design_rules -legalize_changed true -label design_rules
+drc after
+place.check -require legal -label legal
+```
+
+```sh run
+siliconcraft run out/mac/drc.tcl --run-dir out/mac/drc 2>&1
+```
+
+```text out
+✓ limits
+✓ drc.before
+note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
+note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
+note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0303]: 1298 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
+note[TIM0309]: 96 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
+warning[TIM0708]: 54 pins above their transition limit; worst: `g321/Y` (rise edge) value 454.33984826645207 ps, limit 250 ps (sdc_design)
+warning[TIM0710]: 30 nets above their fanout limit; worst: `g497/X` value 15, limit 6 (sdc_design)
+note[TIM0715]: 28 sink terminals of checked drivers have no `fanout_load` (an output port, or a pin whose library gives neither `fanout_load` nor `default_fanout_load`); each counts 1
+note[TIM0714]: 2 nets of the ideal clock network are not checked for design rules; `nets = clock` checks them
+note[APP1316]: before: 54 slew and 30 fanout violations
+✓ design_rules
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[PLC0605]: 2 changed cells needed a window of twice the width
+note[PLC0608]: 2 changed cells were still over the limit or without room on the grown window and went to the nearest free site
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
+note[PLC0608]: 3 changed cells were still over the limit or without room on the grown window and went to the nearest free site
+note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `g284` of width 1840 fits in no row segment of its window: the cells that are not named must be legal
+note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `g243` of width 7360 fits in no row segment of its window: the cells that are not named must be legal
+note[OPT0044]: 86 of 112 cells the repair inserted or resized moved to the nearest free sites: median 6.0 um, largest 26.4 um (`g508`)
+note[OPT0130]: repaired 63 nets over 10 levels: 78 buffers, 34 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 442 -> 4, capacitance 0 -> 0, fanout 30 -> 1
+note: 7 more PLC0605 in the run record
+note: 3 more PLC0608 in the run record
+✓ drc.after
+warning[TIM0710]: 1 nets above their fanout limit; worst: `q_reg[24]/Q` value 7, limit 6 (sdc_design)
+note[APP1316]: after: 0 slew and 1 fanout violations
+✓ legal  place.hpwl.dbu 16 529 722.50  place.violations.truncated 0
+note[PLC0113]: HPWL 0.016530 m, 1.3995 m/mm2 of core, mean net 20.28 um, utilisation with taps 0.5846
+note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
+16 repeated diagnostics not shown; all are in the run record
+```
+
+Before the repair the unit has 54 slew and 30 fanout violations. The repair works on 63 nets over 10 levels, puts in 78 buffers and resizes 34 cells, and the check after it finds no slew violation and one fanout violation. The wire grows: the legal result has an HPWL of 16.5 mm against 11.5 mm before, because the limits asked for here are tight and every buffer tree adds wire.
+
+The note `OPT0130` of the repair says what it did and what is left. The cells that the repair adds are not on a site; `-legalize_changed true` moves them to the nearest free sites, and the notes `OPT0044` and `PLC0605` say how far. `optimize -phases design_rules` also takes the limits of the library into account when it runs without such a file.
+
+**Buffering in synthesis.** The stage `buffer` of `synthesize` does the same before any floorplan, on a trial placement ([Coarse placement](/guide/placement/global-placement/#coarse-placement)): it builds the buffer trees of the high-fanout nets and repairs the design rules there. It runs with `-buffering full`. The default of `synthesize` is `full`; the kit scripts use `logical`, which builds the trees from the logic only and needs no placement. The trial needs the layers of the I/O pins and the site:
+
+```tcl write title="out/mac/full.tcl"
+checkpoint.load out/mac/floorplan/checkpoints/rtl.sckpt
+io.read_sdc -files out/mac/mac.sdc -label constraints
+synthesize -buffering full -label full -knobs {
+    synth.wire.io_layers_horizontal {met3}
+    synth.wire.io_layers_vertical {met2}
+    synth.wire.site {unithd}
+}
+```
+
+```sh run
+siliconcraft run out/mac/full.tcl --run-dir out/mac/full 2>&1
+```
+
+```text out
+✓ constraints
+✓ full  synthesize   DRV 0 → 0   area +0.09 %   1 iteration · stopped: no design-rule violation is left
+    iter   nets_fixed   buffers   DRV   area µm²   moves
+       0            0         0     0      5 867
+       1            0         1     0      5 872   resize 1 · buffer 1
+    3 more loops in the run record
+note[SYN0005]: pass retype_array_reg was not compared with its input
+note[SYN0005]: pass csa_merge was not compared with its input
+note[SYN0005]: pass lower was not compared with its input
+note[SYN0130]: module mac: 28 register bits keep their enable on the flop for clock gating, and no library flop carries it, so the mapping builds it as logic in front of the data pin (q[0], q[1], q[2], q[3], q[4], ...)
+note[SYN0903]: `equiv.resets` is empty: no register is claimed to hold its reset value
+note[SYN1201]: module mac: 28 register bits share 1 new clock gates by their enable (q[0], q[1], q[2], q[3], q[4], ...)
+note[SYN1203]: module mac: 24 register bits have no enable, so no gate stops their clock (ra[0], ra[1], ra[2], ra[3], ra[4], ...)
+note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
+note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
+note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0307]: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
+note[TIM0110]: 82 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
+note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.critical = wns_range` is 69.98536044174534 ps, the registered `map.critical_range` of 0.1 times the worst slack
+note[OPT0082]: the remap stopped at `opt.remap_timing.rounds` = 4 with the worst slack -9.545 ps, still improving
+note[TIM0307]: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
+note[TIM0110]: 82 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
+note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.critical = wns_range` is 9.049008136598514 ps, the registered `map.critical_range` of 0.1 times the worst slack
+note[OPT0080]: round 1 of the remap was undone: worst slack -90.490 -> -112.063 ps
+note[TIM0307]: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
+note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
+note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.critical = wns_range` is 17.913451771894472 ps, the registered `map.critical_range` of 0.1 times the worst slack
+note[OPT0080]: round 1 of the remap was undone: worst slack -179.135 -> -231.462 ps
+note[SYN1604]: pass insert_ties was not compared with its input
+note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
+note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
+note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
+note[OPT0130]: repaired 2 nets over 1 levels: 1 buffers, 1 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 1 -> 0
+note: 20 more SYN0005 in the run record
+note: 12 more TIM0304 in the run record
+note: 2 more TIM0110 in the run record
+note: 2 more TIM0209 in the run record
+note: 2 more TIM0509 in the run record
+```
+
+The step line says that no design-rule violation is left, after one iteration and 0.09 percent of area. Only 2 nets needed a repair on the trial placement: one buffer and one resize (`OPT0130`).
+
+**Taking buffers out and building them again.** Three more phases work on the buffers of a placed design.
+
+- `unbuffer` removes the buffers that a design-rule repair inserted. With `-unbuffer_scope all` it removes every plain buffer that the checks leave to the removal. It keeps buffers on ports, on the clock network and on nets that a constraint names.
+- `trees` builds buffer trees for the nets over a load threshold, on the committed placement.
+- `rebuffer` removes the buffers of every net and builds each tree again for the best required time at its driver. Then it gives back part of that time for less buffer area. It keeps the old tree where it wins.
+
+None of the three is in the default list, because they do not always help. Measure each one: this script runs `rebuffer` on the placed unit, legalises the new buffers, and times the result before and after.
+
+```tcl write title="out/mac/rebuffer.tcl"
+checkpoint.load out/mac/placed/checkpoints/placed.sckpt
+knob set timing.wire steiner
+proc wns {label} {
+    set s [timing.summary -label $label]
+    set clk [lindex [dict get $s clocks] 0]
+    return "WNS [expr {round([dict get $clk setup wns])}] ps, TNS [expr {round([dict get $clk setup tns])}] ps"
+}
+puts "before: [wns before]"
+optimize -phases rebuffer -legalize_changed true -label rebuffer
+place.legalize -scope illegal -label legalize
+puts "after: [wns after]"
+```
+
+```sh run
+siliconcraft run out/mac/rebuffer.tcl --run-dir out/mac/rebuffer 2>&1
+```
+
+```text out
+✓ wns.before
+note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
+note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
+note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0303]: 890 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
+note[TIM0309]: 96 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
+note[APP1316]: before: WNS -102 ps, TNS -440 ps
+✓ rebuffer
+note[OPT0010]: 2 nets driven from the clock network are not rebuffered
+note[OPT0098]: 26 input ports have no driving cell, such as `rst_n`; their nets are not rebuffered
+note[OPT0099]: 28 nets drive an output port, such as `q`; they are not rebuffered
+note[OPT0097]: 36 roots rebuffered, 641 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 56 nets left out for other reasons; 0 buffers out, 45 in; largest gains in the slack frame: `n287` 189.4 ps, `qn6` 110.4 ps, `qn9` 107.0 ps, `qn10` 92.9 ps, `qn15` 78.9 ps, `qn14` 78.4 ps, `qn18` 74.0 ps, `qn17` 73.8 ps, `n314` 60.0 ps, `qn20` 58.9 ps
+✓ legalize  place.lg.disp.max 15 047.71  place.hpwl.dbu 12 613 407.50
+✓ wns.after
+note[APP1316]: after: WNS -173 ps, TNS -1515 ps
+20 repeated diagnostics not shown; all are in the run record
+```
+
+The step rebuilt 36 trees (`OPT0097`) and kept 641. The result is worse. The worst slack falls from -102 ps to -173 ps and the TNS from -440 ps to -1515 ps, and the legaliser moves a cell up to 15 micrometres to make room for the new buffers. This does not hold for every design: it says that `rebuffer` does not pay on this unit, with this clock. Run it as above and keep it only if the slack gets better. In a session, `undo` takes the step back.
+
+The design page [Buffering and repair](/design/frontend-and-synthesis/timing-driven/sizing-and-buffering/) has the methods and the measurements.
 </GuideSection>
 
 ### High-fanout nets before placement
@@ -35,8 +238,46 @@ Repair per class of violation, with timing-protected variants.
 
 ### Load-delay model
 
-<GuideSection id="load-delay-model">
-A delay model that accounts for later buffering.
+<GuideSection id="load-delay-model" written>
+The timer times a net as it is: a driver, a wire and its loads. A net with a large load gets its buffers in a later step, so until then its delay is too pessimistic. The knob `timing.buffered` (`off` by default) switches on a model for the nets that an optimal buffering would buffer. The model gives them the delay and load of a buffered net, fitted to the stage delay calculation. Hold is not timed with the model on.
+
+The model changes only the nets that it selects. This script times the placed unit with the model off and on:
+
+```tcl write title="out/mac/model.tcl"
+checkpoint.load out/mac/placed/checkpoints/placed.sckpt
+knob set timing.wire steiner
+foreach mode {off on} {
+    set s [timing.summary -knobs "timing.buffered $mode" -label model_$mode]
+    set clk [lindex [dict get $s clocks] 0]
+    puts "timing.buffered $mode: WNS [expr {round([dict get $clk setup wns])}] ps, TNS [expr {round([dict get $clk setup tns])}] ps, [dict get $clk setup failing] failing endpoints"
+}
+```
+
+```sh run
+siliconcraft run out/mac/model.tcl --run-dir out/mac/model 2>&1
+```
+
+```text out
+✓ model_off
+note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
+note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
+note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0303]: 890 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
+note[TIM0309]: 96 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
+note[APP1316]: timing.buffered off: WNS -102 ps, TNS -440 ps, 11 failing endpoints
+✓ model_on
+note[TIM0421]: no net is timed with the buffered-net model
+warning[TIM0516]: the hold checks of 133 endpoints are not timed: `timing.buffered` is on, and hold is not timed on a timer with the buffered-net model
+note[APP1316]: timing.buffered on: WNS -102 ps, TNS -440 ps, 11 failing endpoints
+8 repeated diagnostics not shown; all are in the run record
+```
+
+The worst slack is -102 ps with 11 failing endpoints, with the model off and on.
+
+The numbers are the same, because no net on the failing paths of this unit is one that the model buffers. On a design with long, heavily loaded nets on its critical paths, they differ, and the repair steps that read the knob then see the buffered delay. The reference page [`timing.buffered`](/reference/knobs/) lists the knobs of the model.
 </GuideSection>
 
 ### Router in the loop
@@ -47,14 +288,149 @@ Using global routing results in buffering.
 
 ## Sizing and threshold voltage
 
-<GuideSection id="sizing-and-threshold-voltage">
-Choosing cell sizes and threshold classes.
+<GuideSection id="sizing-and-threshold-voltage" written>
+When a path misses its clock, the phase `setup` of `optimize` makes it faster. It walks the endpoints with a setup slack below the margin, worst first, and for each one edits the cells on its worst path. It sizes a driver up to the next stronger cell of its footprint, swaps it to a faster threshold-voltage class, swaps pins, buffers and splits a load. An edit is kept when the worst slack, then the slack of the endpoint, gets better. [Greedy sizer](#greedy-sizer) shows the rounds.
+
+The unit misses its clock after placement by a little. This script times it, runs the phase, and times it again with the same wire model:
+
+```tcl write title="out/mac/setup.tcl"
+checkpoint.load out/mac/placed/checkpoints/placed.sckpt
+knob set timing.wire steiner
+proc wns {label} {
+    set s [timing.summary -label $label]
+    set clk [lindex [dict get $s clocks] 0]
+    return "WNS [expr {round([dict get $clk setup wns])}] ps, TNS [expr {round([dict get $clk setup tns])}] ps, [dict get $clk setup failing] failing"
+}
+puts "before: [wns before]"
+optimize -phases setup -legalize_changed true -label setup
+puts "after: [wns after]"
+```
+
+```sh run
+siliconcraft run out/mac/setup.tcl --run-dir out/mac/setup 2>&1
+```
+
+```text out
+✓ wns.before
+note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
+note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
+note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0303]: 890 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
+note[TIM0309]: 96 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
+note[APP1316]: before: WNS -102 ps, TNS -440 ps, 11 failing
+✓ setup  optimize   WNS −0.102 → 0.009 ns   TNS −0.44 → 0.00 ns   violators 11 → 0   area +1.47 %   26 iterations · stopped: every endpoint meets the setup margin
+    iter   accepted   WNS ns   TNS ns   violators   area µm²   moves
+       0          0   −0.102    −0.44          11      5 882
+       2          1   −0.086    −0.39          11      5 888   upsize 1
+       5          1   −0.064    −0.17           7      5 898   downsize 1
+       8          0   −0.051    −0.10           6      5 907   upsize 1
+      11          0   −0.067    −0.12           5      5 918   upsize 1
+      14          1   −0.018    −0.06           6      5 922   downsize 1
+      17          1   −0.015    −0.05           6      5 933   upsize 1
+      20          0   −0.022    −0.03           4      5 944   upsize 1
+      23          0   −0.008    −0.01           3      5 957   upsize 1
+      26          1    0.009     0.00           0      5 968   upsize 1
+    10 of 27 rows; all of them are in the run record
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
+note[OPT0044]: 8 of 19 cells the repair inserted or resized moved to the nearest free sites: median 0.0 um, largest 31.7 um (`g379`)
+note: 6 more PLC0605 in the run record
+note: 3 more PLC0608 in the run record
+✓ wns.after
+note[APP1316]: after: WNS 9 ps, TNS 0 ps, 0 failing
+22 repeated diagnostics not shown; all are in the run record
+```
+
+The worst slack goes from -102 ps to +9 ps and the 11 failing endpoints to none, with 1.47 percent more area, in 26 iterations. The step line stops at `every endpoint meets the setup margin`.
+
+The step line of `optimize` says it in one line: the WNS and TNS before and after, the violating endpoints, the area added and why it stopped. `stopped: every endpoint meets the setup margin` is the goal. A run that ends with `no move is left` has used every edit it has, and the slack that is left needs a different fix: a change of the logic, a better placement, or a looser clock.
+
+`opt.repair_timing.setup_margin` is the slack below which an endpoint is repaired; the default is 0. A margin above 0 leaves room for what the clock tree and the routes add later. The sizing choices are limited by the library, not by a knob: a cell is a candidate when it has the same footprint and function, and stronger cells within four times the area and leakage. The swap to another threshold-voltage class needs a library that has more than one class; the kit's library has one, so the examples do no swap.
+
+The step line of the phase is also the place to look for the cost: the area went up by the sizing. Read it against the slack that it bought.
 </GuideSection>
 
 ### Greedy sizer
 
-<GuideSection id="greedy-sizer">
-Modes, weights and acceptance of the sizer.
+<GuideSection id="greedy-sizer" written>
+The phase `setup` is a greedy search. Each round makes one edit at the best-ranked driver of the worst path of one endpoint and times the design. It keeps the edit when the worst slack, then the slack of the endpoint, gets better. A round that does not improve is undone. After 51 rounds without progress the endpoint goes back to its last checkpoint. The search stops when every endpoint meets the margin, when the rate of the total negative slack no longer pays, or when no move is left. The result lists every round.
+
+This script prints the first eight rounds of the run of the page before: the move that it tried, the verdict and the worst slack before and after.
+
+```tcl write title="out/mac/rounds.tcl"
+checkpoint.load out/mac/placed/checkpoints/placed.sckpt
+knob set timing.wire steiner
+set r [optimize -phases setup -legalize_changed true -label setup]
+set p [dict get [lindex [dict get $r phases] 0] setup]
+set i 0
+foreach x [dict get $p rounds] {
+    incr i
+    if {$i > 8} break
+    set from [expr {round([dict get $x before setup_wns_ps])}]
+    set to [expr {round([dict get $x after setup_wns_ps])}]
+    puts "round $i: [dict get $x move], [dict get $x verdict], WNS $from -> $to ps"
+}
+```
+
+```sh run
+siliconcraft run out/mac/rounds.tcl --run-dir out/mac/rounds 2>&1
+```
+
+```text out
+✓ setup  optimize   WNS −0.102 → 0.009 ns   TNS −0.44 → 0.00 ns   violators 11 → 0   area +1.47 %   26 iterations · stopped: every endpoint meets the setup margin
+    iter   accepted   WNS ns   TNS ns   violators   area µm²   moves
+       0          0   −0.102    −0.44          11      5 882
+       2          1   −0.086    −0.39          11      5 888   upsize 1
+       5          1   −0.064    −0.17           7      5 898   downsize 1
+       8          0   −0.051    −0.10           6      5 907   upsize 1
+      11          0   −0.067    −0.12           5      5 918   upsize 1
+      14          1   −0.018    −0.06           6      5 922   downsize 1
+      17          1   −0.015    −0.05           6      5 933   upsize 1
+      20          0   −0.022    −0.03           4      5 944   upsize 1
+      23          0   −0.008    −0.01           3      5 957   upsize 1
+      26          1    0.009     0.00           0      5 968   upsize 1
+    10 of 27 rows; all of them are in the run record
+note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
+note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
+note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0303]: 890 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
+note[TIM0309]: 96 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
+note[OPT0044]: 8 of 19 cells the repair inserted or resized moved to the nearest free sites: median 0.0 um, largest 31.7 um (`g379`)
+note: 3 more TIM0304 in the run record
+note: 6 more PLC0605 in the run record
+note: 3 more PLC0608 in the run record
+note[APP1316]: round 1: size_up, better, WNS -102 -> -95 ps
+note[APP1316]: round 2: size_up, better, WNS -95 -> -86 ps
+note[APP1316]: round 3: size_up, better, WNS -86 -> -81 ps
+note[APP1316]: round 4: size_up, worse, WNS -81 -> -90 ps
+note[APP1316]: round 5: size_up, better, WNS -90 -> -64 ps
+note[APP1316]: round 6: size_up, better, WNS -64 -> -60 ps
+note[APP1316]: round 7: size_up, better, WNS -60 -> -51 ps
+note[APP1316]: round 8: size_up, worse, WNS -51 -> -51 ps
+```
+
+Six of the eight rounds are kept and make the slack better, from -102 ps to -51 ps. Rounds 4 and 8 are worse and undone. All eight are sizes: a driver on the worst path gets the next stronger cell.
+
+A round that is `worse` is undone, so the design only gets better; the search tries the next candidate from the same state. The result of the phase also counts the rounds that it kept and undid, the cells it sized up and down, the loads it split and the pins it swapped. It is the only mode of the sizer: it does not trade area or leakage against delay, and it has no mode for total slack or power.
 </GuideSection>
 
 ### Candidate cache
@@ -89,11 +465,137 @@ A learned policy proposes sizes.
 
 ## Hold repair
 
-<GuideSection id="hold-repair">
-Fixing hold violations.
+<GuideSection id="hold-repair" written>
+A hold violation is a path that is too fast: the data of a launch arrives at a register before its clock edge has finished capturing the previous data. The phase `hold` of `optimize` repairs them. In each round it takes every endpoint with a hold slack below zero, worst first, and gives each one move. The move is a delay buffer in front of the sink pin, of the smallest delay that covers the deficit. When that pin already has a buffer that this phase inserted, the move is a slower cell for it. When no buffer fits the slew and capacitance limits, the move is a smaller launch register. A round is kept only when the hold slack gets better, and no setup endpoint falls below zero and below its slack at the start of the phase.
+
+Hold repair is a phase of the flow after the clock tree, with the clocks propagated. To show it on a small design, this constraint file asks for a hold margin of 0.45 ns on the ideal clock, so that the register paths of the unit are too fast. The clock is relaxed to 6 ns, so the setup slack leaves the repair room:
+
+```text write title="out/mac/hold.sdc"
+set_units -time ns -capacitance pF
+create_clock -name clk -period 6.0 -waveform {0 3.0} [get_ports clk]
+set_clock_uncertainty -hold 0.45 [get_clocks clk]
+set_input_delay 0.5 -clock clk [get_ports {en a* b* rst_n}]
+set_input_transition 0.1 [get_ports {en a* b* rst_n}]
+set_output_delay 0.5 -clock clk [all_outputs]
+set_load 0.01 [all_outputs]
+```
+
+```tcl write title="out/mac/hold.tcl"
+checkpoint.load out/mac/floorplan/checkpoints/rtl.sckpt
+io.read_sdc -files out/mac/hold.sdc -label constraints
+synthesize -buffering logical
+floorplan.init -utilisation 0.5 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
+floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0
+place.global -init center -label coarse
+floorplan.place_pins -method assign -anchor net -label pins
+place.global -init center -label global
+place.legalize -scope all -label legalize
+place.detailed -label detailed
+knob set timing.wire steiner
+proc hold {label} {
+    set s [timing.summary -label $label]
+    set h [dict get [lindex [dict get $s clocks] 0] hold]
+    return "hold WNS [expr {round([dict get $h wns])}] ps, TNS [expr {round([dict get $h tns])}] ps, [dict get $h failing] failing"
+}
+puts "before: [hold before]"
+optimize -phases hold -legalize_changed true -label hold
+puts "after: [hold after]"
+```
+
+```sh run
+siliconcraft run out/mac/hold.tcl --run-dir out/mac/hold 2>&1
+```
+
+```text out
+✓ constraints
+✓ synthesize  synthesize   WNS 1.088 → 1.088 ns   TNS 0.00 → 0.00 ns   area +0.00 %   0 iterations · stopped: the worst slack is met
+    iter   kept   WNS ns   TNS ns   area µm²   moves
+       0      1    1.088     0.00      5 345
+    1 more loop in the run record
+note[SYN0005]: pass retype_array_reg was not compared with its input
+note[SYN0005]: pass csa_merge was not compared with its input
+note[SYN0005]: pass lower was not compared with its input
+note[SYN0130]: module mac: 28 register bits keep their enable on the flop for clock gating, and no library flop carries it, so the mapping builds it as logic in front of the data pin (q[0], q[1], q[2], q[3], q[4], ...)
+note[SYN0903]: `equiv.resets` is empty: no register is claimed to hold its reset value
+note[SYN1201]: module mac: 28 register bits share 1 new clock gates by their enable (q[0], q[1], q[2], q[3], q[4], ...)
+note[SYN1203]: module mac: 24 register bits have no enable, so no gate stops their clock (ra[0], ra[1], ra[2], ra[3], ra[4], ...)
+note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
+note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
+note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0307]: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
+note[TIM0110]: 82 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
+note[OPT0081]: the worst setup slack under the step model is 900.146 ps: nothing is remapped
+note[TIM0307]: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
+note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
+note[OPT0081]: the worst setup slack under the step model is 1087.762 ps: nothing is remapped
+note[SYN1604]: pass insert_ties was not compared with its input
+note[OPT0015]: `logical_trees`: every sink is taken at its driver and loads are the sum of the pin capacitances
+note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
+note[OPT0088]: 1 nets need more than one stage of `sky130_fd_sc_hd__buf_16`; the 1 of the largest load: `rst_n`: 52 sinks, 188.552 fF, the pin load 188.55200000000005 fF is above the limit 57.232 fF
+note[OPT0005]: net `rst_n`: 4 buffers in 1 levels, 8.764 fF left on the driver
+note: 20 more SYN0005 in the run record
+note: 6 more TIM0304 in the run record
+✓ floorplan.init
+note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
+note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
+note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
+note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
+note[FLP0159]: utilisation 0.4860 with 0 blocks of 0.0 um2, standard cell utilisation 0.4860 of the core without them
+note[FLP0160]: raw routing capacity 111917.3 um (tracks in the core times the core length): li1 (v) 23974.1 um, met1 (h) 32435.5 um, met2 (v) 23974.1 um, met3 (h) 16217.8 um, met4 (v) 12093.1 um, met5 (h) 3222.8 um
+✓ floorplan.tapcells
+✓ coarse  place.global   overflow 0.984 → 0.099   HPWL 1.62 → 6.20 mm   209 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.984      1.62        2.2e−14
+     100      0.440      5.39        2.9e−12
+     200      0.117      6.16        2.8e−10
+     209      0.099      6.20        4.1e−10
+    4 of 210 rows; all of them are in the run record
+note[PLC0006]: 55 connected ports have no placed I/O pin and are left out
+note[PLC0808]: `place.timing.enabled` is on and 55 connected ports have no placed I/O pin and are left out: placed without timing weights; place the I/O pins (floorplan.place_pins) before place.global to weight the nets, or set place.timing.enabled to false
+✓ pins
+note[PIN0037]: section_slots is not given: 200 (the section size of the reference pin placer)
+note[PIN0037]: max_move_um is not given: a pin may move any distance
+✓ global  place.global   overflow 0.984 → 0.098   HPWL 5.26 → 7.53 mm   177 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.984      5.26        9.4e−14
+     100      0.294      6.98        1.1e−11
+     177      0.098      7.53        4.1e−10
+    3 of 178 rows; all of them are in the run record
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[PLC0804]: place.timing.enabled times the placement with the steiner wire model; timing.wire is none and is not used here
+note[TIM0303]: 603 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
+note[TIM0309]: 96 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
+warning[PLC0806]: 9 timing updates saw a worst setup slack of at least 1238.606300299044 ps, so no net was weighted: either the design meets timing at this placement, or the timer has no wire resistance and capacitance (the `wire.*` knobs of the step) and sees shorter delays than the steps that judge the placement
+✓ legalize  place.lg.disp.max 8 034.07  place.hpwl.dbu 8 985 127.50
+✓ detailed  place.dp.gain.dbu 269 955  place.hpwl.dbu 8 715 172.50
+warning[PLC0811]: `place.dp.timing` is on and the worst slack is 1191.905165971777 ps: every timing weight is 1
+✓ hold.before
+note[APP1316]: before: hold WNS -136 ps, TNS -6355 ps, 52 failing
+✓ hold  optimize   WNS −0.136 → 0.001 ns   TNS −6.36 → 0.00 ns   violators 52 → 0   area +14.87 %   1 iteration · stopped: no endpoint violates hold
+    iter   accepted   WNS ns   TNS ns   violators   area µm²   moves
+       0          0   −0.136    −6.36          52      5 360
+       1         52    0.001     0.00           0      6 157   buffer 52
+note[PLC0605]: 7 changed cells needed a window of twice the width
+note[PLC0608]: 7 changed cells were still over the limit or without room on the grown window and went to the nearest free site
+note[OPT0044]: 52 of 52 cells the repair inserted or resized moved to the nearest free sites: median 5.8 um, largest 12.4 um (`g405`)
+✓ hold.after
+note[APP1316]: after: hold WNS 1 ps, TNS 0 ps, 0 failing
+37 repeated diagnostics not shown; all are in the run record
+```
+
+The unit starts with 52 endpoints that fail hold, a worst hold slack of -136 ps and a TNS of -6355 ps. One round of the phase gives each of them a delay buffer: the worst hold slack is then +1 ps and none fails. It costs 14.87 percent of area, the cells that the repair added.
+
+The repair spends area on delay cells: the step line gives the area added. It cannot fix a path that has no setup slack to give, which is why a hold repair belongs after the setup repair, with a margin. `opt.repair_timing.hold_rounds` bounds the rounds, and the new buffers carry a mark, so that the design-rule repair and `unbuffer` leave them alone.
 </GuideSection>
 
-## Area and leakage recovery
+### Area and leakage recovery
 
 <GuideSection id="area-and-leakage-recovery">
 Giving back area and leakage where slack allows.
@@ -113,8 +615,155 @@ Recovery limited to a region.
 
 ## Restructuring and relocation
 
-<GuideSection id="restructuring-and-relocation">
-Changes beyond sizing.
+<GuideSection id="restructuring-and-relocation" written>
+Sizing is not the only edit of the phase `setup`. When a size change does not help, it tries other edits. It swaps two input pins of a gate that are logically the same, to the pin with the fastest arc. It splits the load of a driver that has more than 8 loads, by moving the half with the most slack behind a buffer. It clones a combinational gate with more than 8 loads onto a copy that takes half of them. A buffer on the worst path goes when the driver in front can take over its loads. Each of these edits is made as one round and kept only when the slack gets better, like a size change.
+
+A clock of 4.0 ns is hard for the unit, so the search needs more than sizing. This script runs the flow of the page before with that clock and prints what the phase did:
+
+```text write title="out/mac/hard.sdc"
+set_units -time ns -capacitance pF
+create_clock -name clk -period 4.0 -waveform {0 2.0} [get_ports clk]
+set_input_delay 0.5 -clock clk [get_ports {en a* b* rst_n}]
+set_input_transition 0.1 [get_ports {en a* b* rst_n}]
+set_output_delay 0.5 -clock clk [all_outputs]
+set_load 0.01 [all_outputs]
+```
+
+```tcl write title="out/mac/hard.tcl"
+checkpoint.load out/mac/floorplan/checkpoints/rtl.sckpt
+io.read_sdc -files out/mac/hard.sdc -label constraints
+synthesize -buffering logical
+floorplan.init -utilisation 0.5 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
+floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0
+place.global -init center -label coarse
+floorplan.place_pins -method assign -anchor net -label pins
+place.global -init center -label global
+place.legalize -scope all -label legalize
+place.detailed -label detailed
+knob set timing.wire steiner
+set r [optimize -phases setup -legalize_changed true -label setup]
+set p [dict get [lindex [dict get $r phases] 0] setup]
+puts "sized up [dict get $p upsized], loads split [dict get $p split_loads], pins swapped [dict get $p swapped_pins]"
+puts "rounds kept [dict get $p kept_rounds], undone [dict get $p undone_rounds], stop: [dict get $p stop]"
+```
+
+```sh run
+siliconcraft run out/mac/hard.tcl --run-dir out/mac/hard 2>&1
+```
+
+```text out
+✓ constraints
+✓ synthesize  synthesize   WNS −0.579 → −0.579 ns   TNS −7.52 → −7.52 ns   area +0.00 %   1 iteration · stopped: a round did not improve the worst slack and was undone
+    iter   kept   WNS ns   TNS ns   area µm²   moves
+       0      1   −0.579    −7.52      5 867
+       1      0   −0.579    −7.52      5 867   regions 1 · replaced 108 · created 242 · resized 26 · two_output 41
+    2 more loops in the run record
+note[SYN0005]: pass retype_array_reg was not compared with its input
+note[SYN0005]: pass csa_merge was not compared with its input
+note[SYN0005]: pass lower was not compared with its input
+note[SYN0130]: module mac: 28 register bits keep their enable on the flop for clock gating, and no library flop carries it, so the mapping builds it as logic in front of the data pin (q[0], q[1], q[2], q[3], q[4], ...)
+note[SYN0903]: `equiv.resets` is empty: no register is claimed to hold its reset value
+note[SYN1201]: module mac: 28 register bits share 1 new clock gates by their enable (q[0], q[1], q[2], q[3], q[4], ...)
+note[SYN1203]: module mac: 24 register bits have no enable, so no gate stops their clock (ra[0], ra[1], ra[2], ra[3], ra[4], ...)
+note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
+note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
+note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0307]: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
+note[TIM0110]: 82 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
+note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.critical = wns_range` is 109.98536044174534 ps, the registered `map.critical_range` of 0.1 times the worst slack
+note[OPT0082]: the remap stopped at `opt.remap_timing.rounds` = 4 with the worst slack -413.631 ps, still improving
+note[TIM0307]: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
+note[TIM0110]: 82 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
+note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.critical = wns_range` is 49.04900813659856 ps, the registered `map.critical_range` of 0.1 times the worst slack
+note[OPT0080]: round 2 of the remap was undone: worst slack -437.676 -> -441.587 ps
+note[TIM0307]: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
+note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
+note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.critical = wns_range` is 57.913451771894486 ps, the registered `map.critical_range` of 0.1 times the worst slack
+note[OPT0080]: round 1 of the remap was undone: worst slack -579.135 -> -627.288 ps
+note[SYN1604]: pass insert_ties was not compared with its input
+note[OPT0015]: `logical_trees`: every sink is taken at its driver and loads are the sum of the pin capacitances
+note[OPT0088]: 1 nets need more than one stage of `sky130_fd_sc_hd__buf_16`; the 1 of the largest load: `rst_n`: 52 sinks, 188.552 fF, the pin load 188.55200000000005 fF is above the limit 57.232 fF
+note[OPT0005]: net `rst_n`: 4 buffers in 1 levels, 8.764 fF left on the driver
+note: 20 more SYN0005 in the run record
+note: 9 more TIM0304 in the run record
+note: 1 more TIM0110 in the run record
+note: 1 more TIM0209 in the run record
+note: 1 more TIM0509 in the run record
+✓ floorplan.init
+note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
+note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
+note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
+note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
+note[FLP0159]: utilisation 0.4980 with 0 blocks of 0.0 um2, standard cell utilisation 0.4980 of the core without them
+note[FLP0160]: raw routing capacity 119883.5 um (tracks in the core times the core length): li1 (v) 25676.8 um, met1 (h) 34739.2 um, met2 (v) 25676.8 um, met3 (h) 17369.6 um, met4 (v) 12947.2 um, met5 (h) 3473.9 um
+✓ floorplan.tapcells
+✓ coarse  place.global   overflow 0.992 → 0.099   HPWL 1.77 → 7.86 mm   212 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      1.77        3.5e−14
+     100      0.453      6.57        4.6e−12
+     200      0.120      7.78        5.6e−10
+     212      0.099      7.86         1.0e−9
+    4 of 213 rows; all of them are in the run record
+note[PLC0006]: 55 connected ports have no placed I/O pin and are left out
+note[PLC0808]: `place.timing.enabled` is on and 55 connected ports have no placed I/O pin and are left out: placed without timing weights; place the I/O pins (floorplan.place_pins) before place.global to weight the nets, or set place.timing.enabled to false
+✓ pins
+note[PIN0037]: section_slots is not given: 200 (the section size of the reference pin placer)
+note[PIN0037]: max_move_um is not given: a pin may move any distance
+✓ global  place.global   overflow 0.992 → 0.099   HPWL 5.85 → 10.26 mm   199 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      5.85        1.4e−13
+     100      0.365      9.23        1.5e−11
+     199      0.099     10.26         1.8e−9
+    3 of 200 rows; all of them are in the run record
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[PLC0804]: place.timing.enabled times the placement with the steiner wire model; timing.wire is none and is not used here
+note[TIM0303]: 650 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
+note[TIM0309]: 96 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
+✓ legalize  place.lg.disp.max 23 140  place.hpwl.dbu 11 750 772.50
+✓ detailed  place.dp.gain.dbu 286 662.50  place.hpwl.dbu 11 464 110
+✓ setup  optimize   WNS −0.521 → −0.326 ns   TNS −6.93 → −4.24 ns   violators 18 → 17   area +13.91 %   628 iterations · stopped: no move is left in the total phase
+    iter   accepted   WNS ns   TNS ns   violators   area µm²   moves
+       0          0   −0.521    −6.93          18      5 882
+      68          0   −0.411    −5.53          18      6 125   upsize 1
+     137          0   −0.388    −5.15          18      6 155   upsize 1
+     206          0   −0.399    −5.15          18      6 257   upsize 1
+     276          0   −0.403    −4.45          18      6 380   upsize 1
+     346          0   −0.331    −4.49          18      6 541
+     417          0   −0.331    −4.36          18      6 596
+     488          0   −0.330    −4.39          19      6 630   upsize 1
+     559          0   −0.373    −5.10          19      6 769
+     628          1   −0.326    −4.24          17      6 700   upsize 1
+    10 of 629 rows; all of them are in the run record
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
+note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `g384` of width 1380 fits in no row segment of its window: the cells that are not named must be legal
+note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
+note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `g150` of width 7360 fits in no row segment of its window: the cells that are not named must be legal
+note[OPT0056]: window result not legal, placed with only the changed cells: PLC0601: cell `g406` of width 1380 fits in no row segment of its window: the cells that are not named must be legal
+note[OPT0125]: 2 endpoints were left after 51 passes that did not improve, the first is endpoint 1
+note[OPT0126]: 15 endpoints have no move at any driver of their worst path, the first is endpoint 3
+note[OPT0044]: 110 of 137 cells the repair inserted or resized moved to the nearest free sites: median 3.2 um, largest 63.9 um (`g358`)
+note: 183 more PLC0605 in the run record
+note: 92 more PLC0608 in the run record
+note: 18 more OPT0056 in the run record
+note[APP1316]: sized up 123, loads split 11, pins swapped 32
+note[APP1316]: rounds kept 66, undone 35, stop: no_gain
+27 repeated diagnostics not shown; all are in the run record
+```
+
+The phase sizes up 123 cells, splits the loads of 11 drivers and swaps the pins of 32 gates. It keeps 66 rounds and undoes 35, and it ends because no move gains any more (`no_gain`). The step line has the result. The worst slack goes from -521 ps to -326 ps, the TNS from -6.93 ns to -4.24 ns, 17 endpoints still fail (18 at the start), and the area grows by 13.9 percent. At 4.0 ns the search does not close the paths, although it used every kind of edit it has.
+
+The counts say which edits paid. A search that sizes up only is the usual case; a search that swaps pins and splits loads has run out of sizes. The design that is left is the one to look at: the paths that the search could not fix are where the logic, not the placement, sets the limit.
 </GuideSection>
 
 ### Placement-aware restructuring
