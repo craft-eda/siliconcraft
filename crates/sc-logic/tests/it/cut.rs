@@ -146,7 +146,7 @@ fn every_table_is_the_function_over_its_leaves() {
         let s = enumerate(&x, params);
         for n in 5..x.num_ids() {
             // an XOR row is a leaf of the cuts of its readers and has none of its own
-            for c in s.get(n).unwrap_or_default() {
+            for c in s.get(n).unwrap_or_default().iter() {
                 assert!(c.num_leaves() <= usize::from(params.k));
                 assert!(c.leaves().windows(2).all(|w| w[0] < w[1]));
                 for r in 0..(1u32 << c.num_leaves()) {
@@ -258,8 +258,8 @@ fn a_sparse_store_gives_the_cuts_of_a_dense_one_and_keeps_only_its_nodes() {
     }
     for n in 0..=6 {
         assert_eq!(
-            dense.get(n).map(<[sc_logic::cut::Cut]>::to_vec),
-            sparse.get(n).map(<[sc_logic::cut::Cut]>::to_vec),
+            dense.get(n).map(|c| c.to_vec()),
+            sparse.get(n).map(|c| c.to_vec()),
             "{n}"
         );
     }
@@ -353,4 +353,50 @@ fn random_networks_have_irredundant_cuts_with_exact_tables() {
             }
         }
     }
+}
+
+/// A random network of `gates` gates over `inputs` inputs, the same on every run.
+fn random_net(inputs: u32, gates: u32) -> impl sc_logic::Storage {
+    let mut s = 0x2545_F491_4F6C_DD1Du64;
+    let mut rnd = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    let mut m = Mod::new(inputs);
+    let mut lits: Vec<LocalLit> = (0..inputs).map(|i| m.input(i)).collect();
+    for _ in 0..gates {
+        // the fanins come from the last 24 literals, so the cones overlap and the cut sets are large
+        let lo = lits.len().saturating_sub(24);
+        let pick = |r: u64| lo + (r % (lits.len() - lo) as u64) as usize;
+        let a = lits[pick(rnd())].not_if(rnd() & 1 == 1);
+        let b = lits[pick(rnd())].not_if(rnd() & 1 == 1);
+        let g = m.and(a, b);
+        lits.push(g);
+    }
+    m.net()
+}
+
+#[test]
+fn a_cut_of_the_dense_store_of_four_leaves_takes_20_bytes() {
+    let x = random_net(12, 600);
+    let st = enumerate(&x, CutParams::abc_rewrite());
+    let (mut cuts, mut sets) = (0u64, 0u64);
+    for n in 0..x.num_ids() {
+        if let Some(c) = st.get(n) {
+            cuts += c.len() as u64;
+            sets += 1;
+        }
+    }
+    // the sets must be the many cuts of a real cone, or the bound below says nothing
+    assert!(cuts > 8 * sets, "{cuts} cuts in {sets} sets");
+    let fp = st.footprint();
+    // the table of the sets (one 16-byte slot for each id) and 20 bytes for each cut
+    let bound = cuts * 20 + u64::from(x.num_ids()) * 16;
+    assert!(
+        fp.used <= bound,
+        "{} bytes for {cuts} cuts in {sets} sets, bound {bound}",
+        fp.used
+    );
 }

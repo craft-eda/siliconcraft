@@ -144,11 +144,53 @@ impl CutParams {
 /// The mockturtle cut set holds this many cuts while merging (`network_cuts::max_cut_num`).
 const MT_CAPACITY: usize = 26;
 
+/// A cut of at most [`PACKED_LEAVES`] leaves, as a dense store of such cuts keeps it: 20 bytes
+/// where a [`Cut`] takes 48. The signature is made again from the leaves when the cut is read.
+#[derive(Copy, Clone, Debug)]
+struct Packed {
+    leaves: [u32; PACKED_LEAVES],
+    tt: u16,
+    len: u8,
+}
+
+const _: () = assert!(std::mem::size_of::<Packed>() == 20);
+
+/// The most leaves of a cut that a dense store keeps packed.
+const PACKED_LEAVES: usize = 4;
+
+impl Packed {
+    fn pack(c: &Cut) -> Packed {
+        debug_assert!(
+            c.tt >> 16 == 0,
+            "a cut of at most four leaves has a 16-bit table"
+        );
+        let mut leaves = [0; PACKED_LEAVES];
+        leaves[..c.leaves().len()].copy_from_slice(c.leaves());
+        Packed {
+            leaves,
+            // a cut of at most four leaves has a table of at most 16 bits
+            tt: u16::try_from(c.tt).unwrap_or(0),
+            len: c.len,
+        }
+    }
+
+    fn unpack(&self) -> Cut {
+        Cut::new(&self.leaves[..usize::from(self.len)], u64::from(self.tt))
+    }
+}
+
 /// The cuts of the nodes of a network.
+///
+/// Memory: a dense store with `k` of at most [`PACKED_LEAVES`] (the rewrite bank holds a set for
+/// every node of a body) keeps 20 bytes for each cut and 16 for each node; the sets of a larger
+/// `k` and of a sparse store are plain [`Cut`]s.
 #[derive(Clone, Debug)]
 pub struct CutStore {
     params: CutParams,
-    sets: Vec<Option<Vec<Cut>>>,
+    /// The sets of a dense store with `k` above [`PACKED_LEAVES`], by node.
+    sets: Vec<Option<Box<[Cut]>>>,
+    /// The sets of a dense store with `k` of at most [`PACKED_LEAVES`], by node.
+    packed: Vec<Option<Box<[Packed]>>>,
     /// The sets of a sparse store ([`CutStore::sparse`]), by node.
     sparse: Option<std::collections::BTreeMap<u32, Vec<Cut>>>,
     limit_hits: u64,
@@ -168,6 +210,7 @@ impl CutStore {
         CutStore {
             params,
             sets: Vec::new(),
+            packed: Vec::new(),
             sparse: None,
             limit_hits: 0,
         }
@@ -186,15 +229,21 @@ impl CutStore {
         s
     }
 
-    /// Stores the set of `node` and gives it back.
-    fn put(&mut self, node: u32, set: Vec<Cut>) -> &[Cut] {
-        if self.sparse.is_some() {
-            let m = self
-                .sparse
-                .get_or_insert_with(std::collections::BTreeMap::new);
-            return m.entry(node).insert_entry(set).into_mut();
+    /// Whether a dense store keeps its sets packed.
+    fn is_packed(&self) -> bool {
+        usize::from(self.params.k) <= PACKED_LEAVES
+    }
+
+    /// Stores the set of `node`.
+    fn put(&mut self, node: u32, set: Vec<Cut>) {
+        if let Some(m) = &mut self.sparse {
+            m.insert(node, set);
+        } else if self.is_packed() {
+            let packed: Box<[Packed]> = set.iter().map(Packed::pack).collect();
+            *Self::slot(&mut self.packed, node) = Some(packed);
+        } else {
+            *Self::slot(&mut self.sets, node) = Some(set.into_boxed_slice());
         }
-        self.slot(node).insert(set)
     }
 
     /// The parameters.
@@ -209,31 +258,66 @@ impl CutStore {
         self.limit_hits
     }
 
-    fn slot(&mut self, node: u32) -> &mut Option<Vec<Cut>> {
+    fn slot<T>(table: &mut Vec<Option<Box<[T]>>>, node: u32) -> &mut Option<Box<[T]>> {
         let i = node as usize;
-        if self.sets.len() <= i {
-            self.sets.resize(i + 1, None);
+        if table.len() <= i {
+            table.resize_with(i + 1, || None);
         }
-        &mut self.sets[i]
+        &mut table[i]
     }
 
     /// The cuts of `node`, `None` when they are not computed (or the node is a constant in the
-    /// ABC order).
+    /// ABC order). Borrowed from the store, except in a dense store of packed cuts, where the
+    /// list is made from the packed cuts.
     #[must_use]
-    pub fn get(&self, node: u32) -> Option<&[Cut]> {
+    pub fn get(&self, node: u32) -> Option<Cow<'_, [Cut]>> {
         if let Some(m) = &self.sparse {
-            return m.get(&node).map(Vec::as_slice);
+            return m.get(&node).map(|v| Cow::Borrowed(v.as_slice()));
         }
-        self.sets.get(node as usize)?.as_deref()
+        if self.is_packed() {
+            let p = self.packed.get(node as usize)?.as_deref()?;
+            return Some(Cow::Owned(p.iter().map(Packed::unpack).collect()));
+        }
+        self.sets.get(node as usize)?.as_deref().map(Cow::Borrowed)
+    }
+
+    /// Whether `node` has cuts: [`CutStore::get`] without making the list.
+    #[must_use]
+    pub fn has(&self, node: u32) -> bool {
+        if let Some(m) = &self.sparse {
+            m.contains_key(&node)
+        } else if self.is_packed() {
+            self.packed.get(node as usize).is_some_and(Option::is_some)
+        } else {
+            self.sets.get(node as usize).is_some_and(Option::is_some)
+        }
+    }
+
+    /// Whether the cuts of `node` are `set`, without making the list.
+    #[must_use]
+    pub fn holds(&self, node: u32, set: &[Cut]) -> bool {
+        if self.is_packed() && self.sparse.is_none() {
+            return self
+                .packed
+                .get(node as usize)
+                .and_then(|p| p.as_deref())
+                .is_some_and(|p| {
+                    p.len() == set.len() && p.iter().zip(set).all(|(a, b)| a.unpack() == *b)
+                });
+        }
+        self.get(node).as_deref() == Some(set)
     }
 
     /// The bytes of the cut sets: the table of sets and the cuts of every set (in use and
     /// allocated), for the measurements of memory.
     #[must_use]
     pub fn footprint(&self) -> sc_bit::Bytes {
-        let mut b = sc_bit::Bytes::of_vec(&self.sets);
+        let mut b = sc_bit::Bytes::of_vec(&self.sets) + sc_bit::Bytes::of_vec(&self.packed);
         for set in self.sets.iter().flatten() {
-            b += sc_bit::Bytes::of_vec(set);
+            b += sc_bit::Bytes::exact(std::mem::size_of_val(&**set) as u64);
+        }
+        for set in self.packed.iter().flatten() {
+            b += sc_bit::Bytes::exact(std::mem::size_of_val(&**set) as u64);
         }
         if let Some(m) = &self.sparse {
             for set in m.values() {
@@ -260,6 +344,10 @@ impl CutStore {
     pub fn forget(&mut self, node: u32) {
         if let Some(m) = &mut self.sparse {
             m.remove(&node);
+        } else if self.is_packed() {
+            if let Some(s) = self.packed.get_mut(node as usize) {
+                *s = None;
+            }
         } else if let Some(s) = self.sets.get_mut(node as usize) {
             *s = None;
         }
@@ -270,13 +358,12 @@ impl CutStore {
     ///
     /// # Panics
     /// When `node` is not a gate of `g`.
-    pub fn compute<G: Network>(&mut self, g: &G, node: u32) -> &[Cut] {
-        let Some((set, hits)) = self.compute_set(g, node) else {
-            // Not a gate: the cuts it has, if any, stay as they are.
-            return self.get(node).unwrap_or_default();
-        };
-        self.limit_hits += hits;
-        self.put(node, set)
+    pub fn compute<G: Network>(&mut self, g: &G, node: u32) {
+        // Not a gate: the cuts it has, if any, stay as they are.
+        if let Some((set, hits)) = self.compute_set(g, node) {
+            self.limit_hits += hits;
+            self.put(node, set);
+        }
     }
 
     /// The set of cuts of the gate `node` from the sets of its fanins that this store holds, and
@@ -291,14 +378,14 @@ impl CutStore {
         let tag = g.cut_tag(node);
         let cross = f.map(|l| g.cut_tag(l.node()) != tag || g.cut_barrier(l.node()));
         let have = (
-            cross[0] || get(f[0].node()).is_some(),
-            cross[1] || get(f[1].node()).is_some(),
+            cross[0] || self.has(f[0].node()),
+            cross[1] || self.has(f[1].node()),
         );
         let pick = |i: usize| -> Cow<'_, [Cut]> {
             if cross[i] {
                 Cow::Owned(vec![Cut::new(&[f[i].node()], 0b10)])
             } else {
-                Cow::Borrowed(get(f[i].node()).unwrap_or_default())
+                get(f[i].node()).unwrap_or_default()
             }
         };
         let (l0, l1) = (pick(0), pick(1));
@@ -334,7 +421,7 @@ impl CutStore {
         // Post-order with an explicit stack: (node, fanins pushed).
         let mut stack = vec![(node, false)];
         while let Some((n, expanded)) = stack.pop() {
-            if self.get(n).is_some() {
+            if self.has(n) {
                 continue;
             }
             let Some((_, f)) = g.cut_gate(n) else {

@@ -502,7 +502,11 @@ impl Scratch {
     }
 
     /// The cut sets of `node` as the serial loop makes them: at the first visit, and kept after it.
-    pub fn cut_set<S: Storage>(&mut self, aig: &S, node: u32) -> Option<&[crate::cut::Cut]> {
+    pub fn cut_set<S: Storage>(
+        &mut self,
+        aig: &S,
+        node: u32,
+    ) -> Option<std::borrow::Cow<'_, [crate::cut::Cut]>> {
         self.cuts.compute_recursive_in(aig, node);
         self.cuts.get(node)
     }
@@ -586,7 +590,7 @@ impl crate::cut_bank::CutSets for RwrSets {
     }
 
     fn has(&self, id: u32) -> bool {
-        self.cuts.get(id).is_some()
+        self.cuts.has(id)
     }
 
     fn compute_set<S: Storage>(&self, aig: &S, id: u32) -> Option<Self::Set> {
@@ -594,7 +598,7 @@ impl crate::cut_bank::CutSets for RwrSets {
     }
 
     fn changed(&self, id: u32, new: &Self::Set) -> bool {
-        self.cuts.get(id) != Some(&new.0[..])
+        !self.cuts.holds(id, &new.0)
     }
 
     fn store(&mut self, id: u32, set: Self::Set) {
@@ -609,7 +613,7 @@ impl crate::cut_bank::CutSets for RwrSets {
 impl CutBank {
     /// The sets of `node`, `None` when it has none.
     #[must_use]
-    pub fn get(&self, node: u32) -> Option<&[crate::cut::Cut]> {
+    pub fn get(&self, node: u32) -> Option<std::borrow::Cow<'_, [crate::cut::Cut]>> {
         self.sets().cuts.get(node)
     }
 }

@@ -234,8 +234,8 @@ impl<'a> Generator<BitTarget<'a>> for SetsEqualFill {
         for id in 0..net.num_ids() {
             if net.is_live(id) && net.cut_gate(id).is_some() {
                 assert_eq!(
-                    bank.get(id).map(<[_]>::to_vec),
-                    fill.get(id).map(<[_]>::to_vec),
+                    bank.get(id).map(|c| c.to_vec()),
+                    fill.get(id).map(|c| c.to_vec()),
                     "the cut sets of node {id} before the decision of root {}",
                     w.root
                 );

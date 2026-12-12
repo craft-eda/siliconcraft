@@ -36,8 +36,8 @@ fn same_sets<S: Storage>(net: &S, bank: &CutBank, want: &CutBank, what: &str) {
     for id in 0..net.num_ids() {
         if net.is_live(id) && net.cut_gate(id).is_some() {
             assert_eq!(
-                bank.get(id).map(<[_]>::to_vec),
-                want.get(id).map(<[_]>::to_vec),
+                bank.get(id).map(|c| c.to_vec()),
+                want.get(id).map(|c| c.to_vec()),
                 "{what}: the cut sets of node {id}"
             );
         }
@@ -53,8 +53,8 @@ fn the_parallel_fill_gives_the_sets_of_the_serial_walk() {
         for id in 0..net.num_ids() {
             if net.is_live(id) && net.cut_gate(id).is_some() {
                 assert_eq!(
-                    bank.get(id).map(<[_]>::to_vec),
-                    serial.cut_set(&net, id).map(<[_]>::to_vec),
+                    bank.get(id).map(|c| c.to_vec()),
+                    serial.cut_set(&net, id).map(|c| c.to_vec()),
                     "node {id}"
                 );
             }
@@ -112,7 +112,7 @@ fn after_edits_the_refreshed_bank_equals_a_fill_of_the_body_and_the_stale_one_do
             let differs = (0..net.num_ids()).any(|n| {
                 net.is_live(n)
                     && net.cut_gate(n).is_some()
-                    && stale.get(n).map(<[_]>::to_vec) != fresh.get(n).map(<[_]>::to_vec)
+                    && stale.get(n).map(|c| c.to_vec()) != fresh.get(n).map(|c| c.to_vec())
             });
             stale_differs += usize::from(differs);
         }
