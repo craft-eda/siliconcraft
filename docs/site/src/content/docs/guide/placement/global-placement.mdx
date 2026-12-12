@@ -1,6 +1,7 @@
 ---
 title: Global placement
 description: Analytic placement of all cells, with timing and congestion terms.
+requires: commands-and-flows
 sidebar:
   order: 1
 ---
@@ -9,28 +10,316 @@ import GuideSection from "../../../../components/GuideSection.astro";
 
 The global placer spreads the cells to minimise wirelength under a density target, with optional timing weights and congestion handling.
 
+The examples of this chapter place a small multiply-accumulate unit. The counter of the kit is too small for placement to matter, and the Ibex core takes minutes. The unit has 554 cells, a 12 by 12 multiplier and a 28-bit accumulator, so it has long paths and nets with about 50 loads, and it runs in seconds. This script writes its RTL and its constraints, a clock of 4.4 ns:
+
+```verilog write title="out/mac/mac.sv"
+module mac (
+    input  logic        clk,
+    input  logic        rst_n,
+    input  logic        en,
+    input  logic [11:0] a,
+    input  logic [11:0] b,
+    output logic [27:0] q
+);
+  logic [11:0] ra, rb;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      ra <= '0;
+      rb <= '0;
+      q  <= '0;
+    end else begin
+      ra <= a;
+      rb <= b;
+      if (en) q <= q + ra * rb;
+    end
+  end
+endmodule
+```
+
+```text write title="out/mac/mac.sdc"
+set_units -time ns -capacitance pF
+create_clock -name clk -period 4.4 -waveform {0 2.2} [get_ports clk]
+set_input_delay 0.5 -clock clk [get_ports {en a* b* rst_n}]
+set_input_transition 0.1 [get_ports {en a* b* rst_n}]
+set_output_delay 0.5 -clock clk [all_outputs]
+set_load 0.01 [all_outputs]
+```
+
+Placement starts from a floorplan. This flow script loads the library that [Commands and flows](/guide/working/commands-and-flows/) compiled and synthesizes the unit. Then it makes a core at a utilisation of 0.5 with well taps. It saves a checkpoint after the elaboration, after the synthesis and after the floorplan. [Die, rows and tracks](/guide/floorplanning/die-rows-and-tracks/) explains the floorplan commands.
+
+```tcl write title="out/mac/floorplan.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources out/mac/mac.sv -compilation_unit single
+elaborate -top mac
+checkpoint.save rtl
+io.read_sdc -files out/mac/mac.sdc -label constraints
+synthesize -buffering logical
+checkpoint.save synth
+floorplan.init -utilisation 0.5 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
+floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0
+checkpoint.save floorplan
+```
+
+```sh run
+siliconcraft run out/mac/floorplan.tcl --run-dir out/mac/floorplan 2>out/mac/floorplan.log
+```
+
+The next scripts load `out/mac/floorplan/checkpoints/floorplan.sckpt` and place from there. Later pages of the chapter go on from the checkpoints that these examples save.
+
 ## The placement model
 
-<GuideSection id="the-placement-model">
-Cells, nets and positions, the exact wirelength and the legality checker.
+<GuideSection id="the-placement-model" written>
+Placement works on a model of the design: the cells and the ports with a position, the nets, and the rows with their sites. A cell is placed when it sits on a site of a row, inside the core, in the orientation of the row, and overlaps no other cell. `place.check` measures a placement against this model. It gives the wirelength and lists what is not legal. It changes nothing.
+
+The wirelength is the half perimeter of the box around the pins of each net (HPWL), summed over the nets. It is exact: positions are in database units and the sum does not depend on the number of threads. Every other figure in this chapter that says HPWL means this one.
+
+This script checks the floorplan as it is, then after global placement and after legalisation. `-require report` accepts an illegal placement and reports it; `-require legal` fails the step on one. The loop prints the kinds of violation for each check:
+
+```tcl write title="out/mac/check.tcl"
+checkpoint.load out/mac/floorplan/checkpoints/floorplan.sckpt
+proc show {stage r} {
+    set kinds {}
+    foreach v [dict get $r violations] {
+        lappend kinds "[dict get $v code] x [dict get $v count]"
+    }
+    puts "$stage: HPWL [expr {round([dict get $r hpwl_um])}] um, violations: $kinds"
+}
+show floorplan [place.check -require report -label floorplan]
+place.global -init center -label global
+show global [place.check -require report -label rough]
+place.legalize -scope all -label legalize
+show legal [place.check -require legal -label legal]
+```
+
+```sh run
+siliconcraft run out/mac/check.tcl --run-dir out/mac/check 2>&1
+```
+
+```text out
+✓ floorplan  place.hpwl.dbu 2 214 862.50  place.violations.truncated 0
+note[PLC0006]: 55 connected ports have no placed I/O pin and are left out
+note[PLC0113]: HPWL 0.002215 m, 0.1875 m/mm2 of core, mean net 3.11 um, utilisation with taps 0.5136
+note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
+note[PLC0107]: placement not legal yet: outside_rows 554, overlap 153181
+note[APP1316]: floorplan: HPWL 2215 um, violations: {PLC0102 x 554} {PLC0104 x 153181}
+✓ global  place.global   overflow 0.992 → 0.100   HPWL 1.77 → 7.87 mm   211 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      1.77        3.5e−14
+     100      0.450      6.56        4.6e−12
+     200      0.123      7.79        5.6e−10
+     211      0.100      7.87        9.6e−10
+    4 of 212 rows; all of them are in the run record
+note[PLC0808]: `place.timing.enabled` is on and 55 connected ports have no placed I/O pin and are left out: placed without timing weights; place the I/O pins (floorplan.place_pins) before place.global to weight the nets, or set place.timing.enabled to false
+✓ rough  place.hpwl.dbu 7 871 723.50  place.violations.truncated 0
+note[PLC0107]: placement not legal yet: off_grid 554, overlap 901, orientation 278
+note[APP1316]: global: HPWL 7872 um, violations: {PLC0103 x 554} {PLC0104 x 901} {PLC0105 x 278}
+✓ legalize  place.lg.disp.max 7 938.41  place.hpwl.dbu 9 198 277.50
+✓ legal  place.hpwl.dbu 9 198 277.50  place.violations.truncated 0
+note[APP1316]: legal: HPWL 9198 um, violations: 
+8 repeated diagnostics not shown; all are in the run record
+```
+
+Read the three checks in turn. At the floorplan no cell has a position, so all 554 sit at the origin: they are outside the rows (`PLC0102`) and they overlap in 153 181 pairs (`PLC0104`). After global placement the cells are inside the rows but not on them: 554 off the row boundary or site (`PLC0103`), 901 overlaps and 278 in the wrong orientation (`PLC0105`). The HPWL has grown from 2.2 mm to 7.9 mm, because the cells are now spread over the core. After legalisation the list is empty, and `-require legal` passes; the wire is 9.2 mm. A step line `✓ legal` means the placement is legal. A note `PLC0107` lists what is not, with the count of each kind, and the step still succeeds with `-require report`.
+
+The notes about ports and pins tell you that the I/O pins are not placed yet: the 55 ports are left out of the model, and the placer cannot weight nets by timing without them.
+
+The design page [Placement model](/design/placement/placement-model/) says how the model is built and what each kind of violation means. The [codes reference](/reference/codes/) lists the codes.
 </GuideSection>
 
 ## The solver
 
-<GuideSection id="the-solver">
-Nesterov descent on a smooth wirelength with an electrostatic density.
+<GuideSection id="the-solver" written>
+`place.global` places the movable cells. It minimises a smooth form of the wirelength plus a penalty for cells that crowd the same area, with Nesterov's method, and it stops when the density overflow falls to a target. `-init center` starts every cell at the centre of the core; `-init current` starts from the positions in the design.
+
+The flow of the kit places twice. The first run has no pins to pull the cells, because the I/O pins of the design are not placed yet. `floorplan.place_pins` then puts each pin next to the cells that it connects to, and a second run places the cells again with the pins fixed. This script does the first two steps and saves the result:
+
+```tcl write title="out/mac/solver.tcl"
+checkpoint.load out/mac/floorplan/checkpoints/floorplan.sckpt
+place.global -init center -label coarse
+floorplan.place_pins -method assign -anchor net -label pins
+checkpoint.save pinned
+```
+
+```sh run
+siliconcraft run out/mac/solver.tcl --run-dir out/mac/solver 2>&1
+```
+
+```text out
+✓ coarse  place.global   overflow 0.992 → 0.099   HPWL 1.77 → 7.86 mm   212 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      1.77        3.5e−14
+     100      0.453      6.57        4.6e−12
+     200      0.120      7.78        5.6e−10
+     212      0.099      7.86         1.0e−9
+    4 of 213 rows; all of them are in the run record
+note[PLC0006]: 55 connected ports have no placed I/O pin and are left out
+note[PLC0808]: `place.timing.enabled` is on and 55 connected ports have no placed I/O pin and are left out: placed without timing weights; place the I/O pins (floorplan.place_pins) before place.global to weight the nets, or set place.timing.enabled to false
+✓ pins
+note[PIN0037]: section_slots is not given: 200 (the section size of the reference pin placer)
+note[PIN0037]: max_move_um is not given: a pin may move any distance
+```
+
+The step line of `place.global` has the figures to read: the overflow at the start and at the end (0.992 to 0.099), the HPWL at the start and at the end, the iterations (212) and why it stopped. `stopped: overflow at its target` is the normal end. A run that ends at `place.global.max_iters` says so instead, and the placement is then not spread enough to legalise well. The table under the line shows the overflow, the HPWL and the density penalty at a few iterations. The overflow falls while the wire grows, because spreading the cells costs wire. The HPWL of the start is small, since every cell is at the centre.
+
+The two notes say that the run did not weight the nets by timing, for want of pins. The step `pins` puts each of the 55 pins on the die edge, near the cells it connects to, and the checkpoint `pinned` holds the result.
+
+The knobs that matter, with a sensible first value:
+
+- `place.global.overflow_stop` (0.1) is the overflow at which the run stops. A lower value spreads the cells further and costs more iterations. The loop below shows the trade.
+- `place.global.max_iters` (3000) bounds the run. A run that ends there, not at its target, says so.
+- `place.global.target_density` (1.0) is how full a region of the core may get. [Density model](#density-model) shows its effect.
+
+```tcl write title="out/mac/overflow.tcl"
+checkpoint.load out/mac/solver/checkpoints/pinned.sckpt
+set n 0
+foreach stop {0.2 0.1 0.05} {
+    incr n
+    set r [place.global -init center -label stop$n \
+        -knobs "place.timing.enabled false place.global.overflow_stop $stop"]
+    puts "overflow_stop $stop: [dict get $r iters] iterations, HPWL [expr {round([dict get $r hpwl_dbu])}] dbu"
+}
+```
+
+```sh run
+siliconcraft run out/mac/overflow.tcl --run-dir out/mac/overflow 2>&1
+```
+
+```text out
+✓ stop1  place.global   overflow 0.992 → 0.198   HPWL 5.84 → 9.06 mm   137 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      5.84        1.4e−13
+     100      0.319      8.74        1.6e−11
+     137      0.198      9.06        9.5e−11
+    3 of 138 rows; all of them are in the run record
+note[APP1316]: overflow_stop 0.2: 137 iterations, HPWL 9059206 dbu
+✓ stop2  place.global   overflow 0.992 → 0.099   HPWL 5.84 → 9.40 mm   185 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      5.84        1.4e−13
+     100      0.317      8.74        1.7e−11
+     185      0.099      9.40         1.0e−9
+    3 of 186 rows; all of them are in the run record
+note[APP1316]: overflow_stop 0.1: 185 iterations, HPWL 9403116 dbu
+✓ stop3  place.global   overflow 0.992 → 0.049   HPWL 5.85 → 9.71 mm   230 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      5.85        1.4e−13
+     100      0.322      8.73        1.6e−11
+     200      0.078      9.50         2.0e−9
+     230      0.049      9.71         8.5e−9
+    4 of 231 rows; all of them are in the run record
+note[APP1316]: overflow_stop 0.05: 230 iterations, HPWL 9710590 dbu
+```
+
+The three runs stop at 0.198, 0.099 and 0.049, after 137, 185 and 230 iterations, with a wire of 9.06, 9.40 and 9.71 mm. A looser stop saves time and wire, and leaves the cells closer together, so the legaliser has more to move. The default 0.1 is the value of the method and a good first choice; go lower when the legaliser moves cells a long way.
+
+The [command reference](/reference/commands/place-global/) lists every option and knob. The design page [Global placement](/design/placement/global-placement/) has the method and its sources.
 </GuideSection>
 
 ### Wirelength model
 
-<GuideSection id="wirelength-model">
-Weighted-average wirelength and its schedule.
+<GuideSection id="wirelength-model" written>
+The solver cannot use the HPWL directly, because it has corners where the gradient is not defined. It uses a smooth model instead, the weighted average of the pin coordinates of a net. The model is close to the HPWL, and it is close by a margin that scales with one parameter, `gamma`. A small `gamma` follows the HPWL more closely but makes the solver stiffer; a large one is smooth but looser.
+
+`place.global.gamma_scale` (8) scales `gamma`. The run follows a schedule, so `gamma` falls as the cells spread, and the knob only moves the whole schedule. A value near the default is a good choice. This script places the pinned unit with three values:
+
+```tcl write title="out/mac/gamma.tcl"
+checkpoint.load out/mac/solver/checkpoints/pinned.sckpt
+set n 0
+foreach g {2 8 32} {
+    incr n
+    set r [place.global -init center -label gamma$n \
+        -knobs "place.timing.enabled false place.global.gamma_scale $g"]
+    puts "gamma_scale $g: [dict get $r iters] iterations, HPWL [expr {round([dict get $r hpwl_dbu])}] dbu"
+}
+```
+
+```sh run
+siliconcraft run out/mac/gamma.tcl --run-dir out/mac/gamma 2>&1
+```
+
+```text out
+✓ gamma1  place.global   overflow 0.992 → 0.098   HPWL 5.85 → 9.39 mm   174 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      5.85        4.3e−13
+     100      0.281      8.67        5.5e−11
+     174      0.098      9.39         2.0e−9
+    3 of 175 rows; all of them are in the run record
+note[APP1316]: gamma_scale 2: 174 iterations, HPWL 9393436 dbu
+✓ gamma2  place.global   overflow 0.992 → 0.100   HPWL 5.85 → 9.40 mm   184 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      5.85        1.4e−13
+     100      0.317      8.74        1.7e−11
+     184      0.100      9.40        9.7e−10
+    3 of 185 rows; all of them are in the run record
+note[APP1316]: gamma_scale 8: 184 iterations, HPWL 9397274 dbu
+✓ gamma3  place.global   overflow 0.992 → 0.099   HPWL 5.85 → 9.93 mm   192 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      5.85        3.6e−14
+     100      0.348      9.60        4.4e−12
+     192      0.099      9.93        3.5e−10
+    3 of 193 rows; all of them are in the run record
+note[APP1316]: gamma_scale 32: 192 iterations, HPWL 9928745 dbu
+```
+
+The wire is the same for 2 and 8 (9.39 and 9.40 mm) and 6 percent longer at 32 (9.93 mm), at about the same iteration count. The knob has little reach near the default; leave it, and look at the density and the timing weights first.
+
+The design page [Global placement](/design/placement/global-placement/) says how the model and its schedule are built.
 </GuideSection>
 
 ### Density model
 
-<GuideSection id="density-model">
-Electrostatic density, fillers and overflow, and how the target density follows the run.
+<GuideSection id="density-model" written>
+The density term keeps the cells from piling up. The core is cut into bins. Each cell is a charge, the charges make a density map, and the solver pushes cells down the field of that map. The field comes from a fast spectral solution, so the cost grows with the number of bins and cells, not with their product. The bin count follows the cell count and is capped by `place.global.bins_max` (1024 per side).
+
+Fillers are cells with no pins, added so that the cells and fillers together fill the core up to the target density. Without them the solver would spread the real cells over the whole core. The overflow is the share of the cell area that sits above its target in a bin. It is the number that the run prints and the one that stops it.
+
+`place.global.target_density` (1.0) is the main knob. At 1.0 the cells may fill every region. Below it, they stay spread, which leaves room for later steps: buffers, resized cells and routes. The price is wirelength. This script places the pinned unit at three values:
+
+```tcl write title="out/mac/density.tcl"
+checkpoint.load out/mac/solver/checkpoints/pinned.sckpt
+set n 0
+foreach d {1.0 0.8 0.7} {
+    incr n
+    set r [place.global -init center -label density$n \
+        -knobs "place.timing.enabled false place.global.target_density $d"]
+    puts "target_density $d: [dict get $r iters] iterations, HPWL [expr {round([dict get $r hpwl_dbu])}] dbu"
+}
+```
+
+```sh run
+siliconcraft run out/mac/density.tcl --run-dir out/mac/density 2>&1
+```
+
+```text out
+✓ density1  place.global   overflow 0.992 → 0.099   HPWL 5.85 → 9.41 mm   184 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      5.85        1.4e−13
+     100      0.314      8.76        1.7e−11
+     184      0.099      9.41         1.0e−9
+    3 of 185 rows; all of them are in the run record
+note[APP1316]: target_density 1.0: 184 iterations, HPWL 9408364 dbu
+✓ density2  place.global   overflow 0.984 → 0.098   HPWL 5.85 → 9.75 mm   140 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.984      5.85        1.2e−13
+     100      0.224      9.29        1.5e−11
+     140      0.098      9.75        1.0e−10
+    3 of 141 rows; all of them are in the run record
+note[APP1316]: target_density 0.8: 140 iterations, HPWL 9746633 dbu
+✓ density3  place.global   overflow 0.984 → 0.098   HPWL 5.84 → 9.99 mm   125 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.984      5.84        1.6e−13
+     100      0.177      9.63        2.0e−11
+     125      0.098      9.99        6.7e−11
+    3 of 126 rows; all of them are in the run record
+note[APP1316]: target_density 0.7: 125 iterations, HPWL 9989714 dbu
+```
+
+The wire grows as the density target falls: 9.41 mm at 1.0, 9.75 mm (3.6 percent more) at 0.8 and 9.99 mm (6 percent more) at 0.7. The run is also shorter, 184, 140 and 125 iterations, since a lower target is reached sooner. Choose the value from what the later steps need: a design that gets many buffers and resized cells wants room, one that is already tight on wire does not.
+
+The value cannot go lower than the free area allows. The unit is at a utilisation of 0.5 with taps, so 0.5 would stop with an error that says the movable area is over the capacity. The kit sets 0.6 for the Ibex core in `designs/ibex/design.tcl`, which leaves the global router room.
+
+A cell with many signal pins is also grown in the density model when the routability passes are on, so that it takes the area its pins need. [Routability](#routability) covers it. The design page [Global placement](/design/placement/global-placement/) has the model.
 </GuideSection>
 
 ### Preconditioning
@@ -59,8 +348,38 @@ Starting from an earlier placement.
 
 ### Coarse placement
 
-<GuideSection id="coarse-placement">
-A fast placement for estimates and floorplan search.
+<GuideSection id="coarse-placement" written>
+Before a floorplan exists, `place.trial` places the whole synthesized design coarsely. It plans a floorplan for the cell area, places the taps, and runs the global placer to a loose overflow. The result lives in a private overlay: the design gets no die, no rows, no pins and no positions. The command exists to give an estimate of wire length and of the shape of the core, as `synthesize -buffering full` and the floorplan search do.
+
+The trial needs the layers of the I/O pins and the site, because it plans a floorplan on its own. The knobs `synth.wire.*` hold them, and the other trial knobs (`utilisation`, `aspect_ratio`, `overflow_stop`) have defaults. This script runs it on the synthesized unit:
+
+```tcl write title="out/mac/trial.tcl"
+checkpoint.load out/mac/floorplan/checkpoints/synth.sckpt
+set r [place.trial -label trial -knobs {
+    synth.wire.io_layers_horizontal {met3}
+    synth.wire.io_layers_vertical {met2}
+    synth.wire.site {unithd}
+}]
+puts "trial: [dict get $r cells] cells, [dict get $r iters] iterations, overflow [expr {round([dict get $r overflow] * 1000) / 1000.0}], HPWL [expr {round([dict get $r hpwl_dbu])}] dbu"
+puts "core: [dict get $r core_width_dbu] by [dict get $r core_height_dbu] dbu, [dict get $r rows] rows"
+```
+
+```sh run
+siliconcraft run out/mac/trial.tcl --run-dir out/mac/trial 2>&1
+```
+
+```text out
+✓ trial
+note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
+note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
+note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
+note[APP1316]: trial: 554 cells, 105 iterations, overflow 0.298, HPWL 10622630 dbu
+note[APP1316]: core: 108560 by 108800 dbu, 40 rows
+```
+
+The trial places the 554 cells in 105 iterations and stops at an overflow of 0.298, the loose stop of the trial, with an HPWL of 10.6 mm for a core of 108.6 by 108.8 micrometres in 40 rows. The notes `PIN0001` say that the pins took the defaults of the pin rules. The placed design above, at an overflow of 0.1, has 9.4 mm: the trial is a little long, as a coarse placement is.
+
+The trial is cheap, so use it to compare options before a floorplan: the utilisation, the aspect ratio or a change of the netlist. Do not use it to judge a final placement: it stops early, at a loose overflow, and the positions are not legal.
 </GuideSection>
 
 ### Temporary bounds
@@ -71,8 +390,12 @@ Limiting cells to a window for one run.
 
 ## Macros, regions and fences
 
-<GuideSection id="macros-regions-and-fences">
-Mixed-size designs and constrained cells.
+<GuideSection id="macros-regions-and-fences" written>
+A movable object that is taller than a row is a macro. `place.global` places a design with macros in mixed size, with no extra option. It places all objects together first, then legalises the macros by annealing and fixes them. It places the fillers alone for a few iterations, and then places the standard cells again around the macros. The macros end on rows and on sites. [Macro placement](/guide/floorplanning/macro-placement/) shows how to place a macro by hand, or to fix it so that `place.global` treats it as an obstruction.
+
+The knobs of the annealing step are `place.mlg.*`. The knobs `place.global.cgp_overflow_stop` (0.07) and `place.global.filler_iters` (20) set the stop of the second placement of the cells and the filler-only iterations in between. The run says so when the macros still overlap after the annealing, or when a macro cannot sit on the rows. Then give the macros more room (a lower utilisation) or place them by hand.
+
+The kit has no macro, so this section has no example to run. A design that holds macros is run the same way as the unit above: `place.global -init center`, then the steps of the later pages. The design page [Global placement](/design/placement/global-placement/) has the method and its sources.
 </GuideSection>
 
 ### Region and fence constraints
@@ -89,14 +412,134 @@ Staged handling of blocked corners.
 
 ## Timing-driven placement
 
-<GuideSection id="timing-driven-placement">
-Shortening the nets that limit the clock period.
+<GuideSection id="timing-driven-placement" written>
+Wirelength is not timing. A short net on a path with plenty of slack does not matter, and a longer net on the worst path does. With `place.timing.enabled` (on by default) the solver asks the timer for the slack of every net a few times during the run. It gives the nets on the worst paths more weight in the wirelength. These nets get shorter at the cost of others.
+
+The timer needs two things. The design must have constraints, and every connected port needs a placed I/O pin, which is why the kit flow places the pins after the first run. Without them the run places without weights and says so in a note. It also needs a wire model: place.global times the placement with Steiner trees. The delay of a wire comes from its resistance and capacitance, the layer average by default (see [Kits and libraries](/guide/preparing/kits-and-libraries/)).
+
+This script places the pinned unit twice, with the weights off and on, and times each result with the same wire model:
+
+```tcl write title="out/mac/timing.tcl"
+checkpoint.load out/mac/solver/checkpoints/pinned.sckpt
+knob set timing.wire steiner
+set n 0
+foreach on {false true} {
+    incr n
+    set r [place.global -init center -knobs "place.timing.enabled $on" -label td$n]
+    set s [timing.summary -label sum$n]
+    set clk [lindex [dict get $s clocks] 0]
+    puts "place.timing.enabled $on: HPWL [expr {round([dict get $r hpwl_dbu])}] dbu, WNS [expr {round([dict get $clk setup wns])}] ps, TNS [expr {round([dict get $clk setup tns])}] ps"
+}
+```
+
+```sh run
+siliconcraft run out/mac/timing.tcl --run-dir out/mac/timing 2>&1
+```
+
+```text out
+✓ td1  place.global   overflow 0.992 → 0.098   HPWL 5.85 → 9.41 mm   185 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      5.85        1.4e−13
+     100      0.313      8.76        1.7e−11
+     185      0.098      9.41         1.0e−9
+    3 of 186 rows; all of them are in the run record
+✓ sum1
+note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
+note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
+note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0303]: 802 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
+note[TIM0309]: 96 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
+note[APP1316]: place.timing.enabled false: HPWL 9413611 dbu, WNS -126 ps, TNS -805 ps
+✓ td2  place.global   overflow 0.992 → 0.100   HPWL 5.85 → 10.24 mm   189 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      5.85        1.4e−13
+     100      0.324      9.23        1.6e−11
+     189      0.100     10.24         1.3e−9
+    3 of 190 rows; all of them are in the run record
+✓ sum2
+note[APP1316]: place.timing.enabled true: HPWL 10241633 dbu, WNS -74 ps, TNS -254 ps
+16 repeated diagnostics not shown; all are in the run record
+```
+
+With the weights off the unit has a worst setup slack of -126 ps and a TNS of -805 ps at an HPWL of 9.41 mm. With them on, it has -74 ps and -254 ps at 10.24 mm: the wire is 8.8 percent longer in total, and the worst slack is 52 ps better.
+
+Read the result as a trade. The weights lengthen the wire in total and shorten the wire on the paths that fail. If the worst slack is already positive at the placement, no weight changes: the run warns that no net was weighted. If the placement ends with no iteration at the start overflow of the timer, it warns too. The kit flow does this for the Ibex core: its second global placement starts below the stop overflow and runs no iteration. To weight the nets, run `place.global -init center` again after the pins, as the script above does.
+
+The design page [Timing-driven placement](/design/placement/timing-driven-placement/) has the method, the measurements and the bound on a weight.
 </GuideSection>
 
 ### Net weights
 
-<GuideSection id="net-weights">
-Timing and clock terms in the wirelength.
+<GuideSection id="net-weights" written>
+A net weight multiplies the wirelength of a net in the objective. The weight of a net is 1 until a timing update finds it on a path with negative slack. Then its weight grows with each update by a momentum that mixes the old step with the criticality of the net, up to `place.timing.weight_max` (3). A net on a path with positive slack keeps its weight.
+
+The knobs that shape the weights:
+
+- `place.timing.weight_max` (3) is the largest weight. 1 keeps every weight at 1. A higher value pulls the critical nets tighter and costs more wirelength.
+- `place.timing.alpha` (0.5) is the share of the earlier step in the next step. Higher is slower to change.
+- `place.timing.interval` (15) is the number of iterations between two updates, and `place.timing.start_overflow` (0.5) is the overflow below which the first update runs. Before that, the cells are too uneven for the timing to mean anything.
+
+This script sets the bound to 1, 3 and 8:
+
+```tcl write title="out/mac/weights.tcl"
+checkpoint.load out/mac/solver/checkpoints/pinned.sckpt
+knob set timing.wire steiner
+set n 0
+foreach w {1 3 8} {
+    incr n
+    set r [place.global -init center -knobs "place.timing.weight_max $w" -label w$n]
+    set s [timing.summary -label sum$n]
+    set clk [lindex [dict get $s clocks] 0]
+    puts "weight_max $w: HPWL [expr {round([dict get $r hpwl_dbu])}] dbu, WNS [expr {round([dict get $clk setup wns])}] ps, TNS [expr {round([dict get $clk setup tns])}] ps"
+}
+```
+
+```sh run
+siliconcraft run out/mac/weights.tcl --run-dir out/mac/weights 2>&1
+```
+
+```text out
+✓ w1  place.global   overflow 0.992 → 0.100   HPWL 5.85 → 9.40 mm   185 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      5.85        1.3e−13
+     100      0.323      8.72        1.6e−11
+     185      0.100      9.40        9.4e−10
+    3 of 186 rows; all of them are in the run record
+note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
+note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
+note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
+note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0303]: 640 delay queries lay outside the fit range of their arc: the gain was clamped and the slew clipped to the range
+note[TIM0309]: 96 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
+✓ sum1
+note[APP1316]: weight_max 1: HPWL 9399072 dbu, WNS -133 ps, TNS -862 ps
+✓ w2  place.global   overflow 0.992 → 0.099   HPWL 5.84 → 10.23 mm   186 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      5.84        1.5e−13
+     100      0.314      9.26        1.8e−11
+     186      0.099     10.23         1.2e−9
+    3 of 187 rows; all of them are in the run record
+✓ sum2
+note[APP1316]: weight_max 3: HPWL 10231792 dbu, WNS -73 ps, TNS -237 ps
+✓ w3  place.global   overflow 0.992 → 0.099   HPWL 5.84 → 11.98 mm   198 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      5.84        1.4e−13
+     100      0.330      9.90        1.6e−11
+     198      0.099     11.98         1.9e−9
+    3 of 199 rows; all of them are in the run record
+✓ sum3
+note[APP1316]: weight_max 8: HPWL 11983656 dbu, WNS -74 ps, TNS -207 ps
+40 repeated diagnostics not shown; all are in the run record
+```
+
+A bound of 1 is the run without weights: -133 ps and -862 ps. A bound of 3 gives -73 ps and -237 ps for 10.23 mm of wire. A bound of 8 gives the same worst slack (-74 ps) and a TNS of -207 ps, for 11.98 mm: 17 percent more wire than at 3 for a little less TNS. The default 3 is the knee of this curve.
+
+The weights come from the timer; they do not model the clock tree or its gates, and no term in the wirelength tells the placer to keep the registers of a clock together. A value of 3 is the default because it gave the most slack for the wire on the designs measured; the design page has the numbers.
 </GuideSection>
 
 ### Buffer-aware delay
@@ -119,47 +562,96 @@ Different delay models per class of net.
 
 ## Routability
 
-<GuideSection id="routability">
-Keeping the placement routable.
+<GuideSection id="routability" written>
+A placement can have short wires and still be hard to route, because the wires crowd in a few tiles. With `place.routability.enabled` (off by default) `place.global` measures the congestion in the middle of the run. The solver pauses at `place.routability.check_overflow` (0.3), estimates the routes with the pattern estimate of the global router on the routing grid, and turns the congestion into a figure RC. RC at or below `place.routability.target_rc` (1.01) means the tiles have room, and nothing changes. Above it, the cells in congested tiles are inflated, the target density under them is lowered, and the run goes on. This repeats in rounds, up to `place.routability.max_rounds` (50), and the round with the lowest routing cost is kept.
+
+The estimate needs the grid of the router: `-tile_um`, `-min_layer` and `-max_layer`, the same values as `route.global` in the flow of the kit. With the passes on, the solver also grows a cell that has many signal pins to the area its pins need. It does so in the density model only. The legaliser and the wire model use the real size.
+
+This script places the unit with the passes on, and measures the congestion after:
+
+```tcl write title="out/mac/routability.tcl"
+checkpoint.load out/mac/solver/checkpoints/pinned.sckpt
+set r [place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5 \
+    -knobs {place.timing.enabled false place.routability.enabled true} -label inflate]
+puts "iterations [dict get $r iters], overflow of the estimate [dict get $r congestion_overflow] um"
+set r [place.congestion -tile_um 6.9 -min_layer met1 -max_layer met5 -label congestion]
+puts "peak utilisation [expr {round([dict get $r peak_utilisation] * 100)}] percent, overflowed tiles [dict get $r overflow_tiles]"
+```
+
+```sh run
+siliconcraft run out/mac/routability.tcl --run-dir out/mac/routability 2>&1
+```
+
+```text out
+✓ inflate  place.global   overflow 0.992 → 0.099   HPWL 5.85 → 9.65 mm   186 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.992      5.85        1.3e−13
+     100      0.323      8.92        1.6e−11
+     186      0.099      9.65         1.1e−9
+    3 of 187 rows; all of them are in the run record
+note[PLC0414]: 523 cells changed size, 2.23 percent of the movable area added
+note[PLC0412]: 1 inflation passes, pass 1 kept (routing cost 11899640 square DBU), RC 0.733 to 0.733, added area 0.00 percent of the movable area, target density 1.0000, ended at target; RC by pass 0.733; routing cost by pass 11899640
+note[PLC0416]: wire ratio (HPWL over usable capacity of 87783 um) by pass 0.1025
+note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
+note[APP1316]: iterations 186, overflow of the estimate 0.0 um
+✓ congestion  overflow_um 0  peak_utilisation 0.508
+note[APP1316]: peak utilisation 51 percent, overflowed tiles 0
+1 repeated diagnostic not shown; it is in the run record
+```
+
+On this unit nothing is congested. The estimate gives an RC of 0.733, below the target of 1.01, so the run makes one pass and inflates no cell; the note `PLC0412` says so. `PLC0414` says that 523 cells changed size, which is the pin density adjustment: 2.23 percent of the movable area. The congestion of the result is low: no tile overflows, and the busiest tile is at 51 percent of its capacity.
+
+The notes `PLC0412` and `PLC0414` give the number of passes, the RC before and after, the area the passes added and why they stopped. They also give the number of cells whose size changed. On the Ibex core of the kit, which sets the knob in `designs/ibex/design.tcl`, the passes run. The note reads 23 passes, RC from 2.149 to 1.182, 29.83 percent of the movable area added, ended at stall. The global route then finishes with no overflow. This is an excerpt of a run that is not part of these examples.
+
+The passes change the wirelength and the shape of the placement, so turn them on when the global route overflows, or when `place.check` and `place.congestion` show a wire ratio or a utilisation near the capacity. Turn them off for a design with room, as here, since they cost time and the grown cells cost area. The design page [Global placement](/design/placement/global-placement/) has the method.
 </GuideSection>
 
 ### Demand and capacity
 
 <GuideSection id="demand-and-capacity" written>
-Wire-demand map and routing capacity of a placement.
-</GuideSection>
+To see how much wire a placement needs against what the routing layers can carry, give `place.check` the grid and the layers of the router, and run `place.rudy` and `place.congestion` on the same grid. This script does it on the placement of the pinned unit. The placement is rough and the cells overlap, but the wire is what it measures.
 
-To see how much wire a placement needs against what the routing layers can
-carry, give `place.check` the grid and the layers of the router:
-
-```toml
-[[step]]
-path = "check"
-command = "place.check"
-params = { require = "legal", tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
+```tcl write title="out/mac/demand.tcl"
+checkpoint.load out/mac/solver/checkpoints/pinned.sckpt
+set r [place.check -require report -tile_um 6.9 -min_layer met1 -max_layer met5 -label check]
+set w [dict get $r wire]
+puts "HPWL [expr {round([dict get $r hpwl_um])}] um, [expr {round([dict get $r hpwl_m_per_mm2] * 100) / 100.0}] m per mm2 of core"
+puts "wire ratio [expr {round([dict get $w wire_ratio] * 1000) / 1000.0}]: horizontal [expr {round([dict get $w wire_ratio_h] * 1000) / 1000.0}], vertical [expr {round([dict get $w wire_ratio_v] * 1000) / 1000.0}]"
+set r [place.rudy -tile_um 6.9 -label rudy]
+puts "RUDY: peak density [expr {round([dict get $r peak] * 100) / 100.0}] um of wire per um2, in [dict get $r columns] by [dict get $r rows] tiles"
+set r [place.congestion -tile_um 6.9 -min_layer met1 -max_layer met5 -label congestion]
+puts "capacity [expr {round([dict get $r capacity_um])}] um, demand [expr {round([dict get $r demand_um])}] um, overflow [dict get $r overflow_um] um"
+puts "peak utilisation of a tile [expr {round([dict get $r peak_utilisation] * 100)}] percent"
 ```
 
-The result has the HPWL in metres and in metres per square millimetre of
-core, the mean net length and the utilisation with taps. It also has the
-**wire ratio**: the HPWL over the usable capacity, the free track length that
-`route.global` works on. The horizontal and vertical ratios count the widths
-and the heights of the net boxes against the horizontal and the vertical
-layers. A ratio near 1 means the placement alone needs about all the wire that
-the layers hold.
+```sh run
+siliconcraft run out/mac/demand.tcl --run-dir out/mac/demand 2>&1
+```
 
-`route.global` prints the same capacity again with the **demand ratio**
-(the demand of the routes over the usable capacity), the **detour factor**
-(demand over HPWL) and for each layer the use of its GCells: the 95th
-percentile, the peak and the overflow. A demand ratio far above the wire
-ratio means long detours. `floorplan.init` and `floorplan.tracks` print the
-raw capacity of each layer, and `floorplan.init` the utilisation of the
-standard cells next to the utilisation with blocks. The netlist statistics
-of the synthesis steps give the area share of flop arrays and the share of
-nets with a fanout above 32, the two usual causes of long nets. The columns
-`wire_ratio` and `demand_ratio` of the corpus tables carry the two ratios of
-each design. The commands list the lines and the metrics:
-[`place.check`](/reference/commands/place-check/),
-[`route.global`](/reference/commands/route-global/).
+```text out
+✓ check  place.hpwl.dbu 9 504 974  place.violations.truncated 0
+note[PLC0113]: HPWL 0.009505 m, 0.8047 m/mm2 of core, mean net 12.90 um, utilisation with taps 0.5136
+note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
+note[PLC0114]: wire ratio 0.1075 (horizontal 0.0964, vertical 0.1214): HPWL 9505 um over usable capacity 88418 um (horizontal 49126, vertical 39292), raw 94207 um
+note[PLC0107]: placement not legal yet: off_grid 554, overlap 889, orientation 284
+note[APP1316]: HPWL 9505 um, 0.8 m per mm2 of core
+note[APP1316]: wire ratio 0.108: horizontal 0.096, vertical 0.121
+✓ rudy  peak 3.22  top_1 2.99
+note[APP1316]: RUDY: peak density 3.22 um of wire per um2, in 18 by 18 tiles
+✓ congestion  overflow_um 0  peak_utilisation 0.694
+note[APP1316]: capacity 96407 um, demand 9505 um, overflow 0.0 um
+note[APP1316]: peak utilisation of a tile 69 percent
+1 repeated diagnostic not shown; it is in the run record
+```
+
+For the unit the HPWL is 9505 micrometres, 0.80 metres per square millimetre of core. The wire ratio is 0.1075, 0.096 over the horizontal layers and 0.121 over the vertical ones: the placement needs about a tenth of the wire that the layers hold. The RUDY peak is 3.2 micrometres of wire per square micrometre in one of the 18 by 18 tiles. The capacity is 96 407 micrometres, the demand 9505, no overflow, and the busiest tile is at 69 percent of its capacity.
+
+`place.check` gives the HPWL in metres per square millimetre of core, the mean net length and the utilisation with taps. With the grid it also gives the **wire ratio**: the HPWL over the usable capacity, the free track length that `route.global` works on. The horizontal and vertical ratios count the widths and the heights of the net boxes against the horizontal and the vertical layers. A ratio near 1 means the placement alone needs about all the wire that the layers hold.
+
+`place.rudy` spreads the wire of each net over the box of its pins and reports the densest tiles. `place.congestion` counts the free tracks of each layer in each tile, minus what blockages and power wiring take, and reports the overflow: the demand of a tile above its capacity. The peak utilisation is the demand over the capacity of the worst tile; 1 means a full tile.
+
+`route.global` prints the same capacity again with the **demand ratio** (the demand of the routes over the usable capacity) and the **detour factor** (demand over HPWL). For each layer it gives the use of its tiles: the 95th percentile, the peak and the overflow. A demand ratio far above the wire ratio means long detours. `floorplan.init` and `floorplan.tracks` print the raw capacity of each layer. The netlist statistics of the synthesis steps give the area share of flop arrays and the share of nets with a fanout above 32, the two usual causes of long nets. The commands list their lines and metrics: [`place.check`](/reference/commands/place-check/), [`place.rudy`](/reference/commands/place-rudy/), [`place.congestion`](/reference/commands/place-congestion/), [`route.global`](/reference/commands/route-global/).
+</GuideSection>
 
 ### Cell inflation
 
@@ -182,40 +674,18 @@ Swapping equivalent inputs to relieve congestion.
 ## Scan chain reorder
 
 <GuideSection id="scan-chain-reorder" written>
-Shortening the scan wires of the chains by the placement.
-</GuideSection>
+Once the cells are placed, the scan chains that the `scan` stage of `synthesize` made can be reordered so that each chain runs through cells that are near each other. Run `dft.reorder` after the pin placement and before the first repair, so the repair buffers the final scan wires. The design must be flat. The unit of this chapter has no scan chain, so the script is not run:
 
-Once the cells are placed, the scan chains that the `scan` stage of `synthesize` made can be
-reordered so that each chain runs through cells that are near each other.
-Run `dft.reorder` after the pin placement and before the first repair, so
-the repair buffers the final scan wires. The design must be flat.
-
-```toml
-[[step]]
-path = "reorder"
-command = "dft.reorder"
-
-[[step]]
-path = "check"
-command = "dft.check"
+```tcl
+dft.reorder -label reorder
+dft.check -label check
 ```
 
-The step moves cells between the chains of one clock and edge, orders each
-chain from its scan in port to its scan out port, and reconnects the scan
-pins. The chain lengths do not change. A chain keeps its order unless the
-new order is shorter. Falling-edge cells that come first in a chain, and
-the cell in front of a shared scan out, stay where they are.
+This script is not run.
 
-`dft.reorder = false` turns the step into a measurement: it changes
-nothing and reports the scan wirelength. `dft.reorder_rebalance = false`
-keeps the cells in their chains and only orders them.
+The step moves cells between the chains of one clock and edge, orders each chain from its scan in port to its scan out port, and reconnects the scan pins. The chain lengths do not change. A chain keeps its order unless the new order is shorter. Falling-edge cells that come first in a chain, and the cell in front of a shared scan out, stay where they are.
 
-**Reading the result.** The output gives the scan wirelength before and
-after in micrometres, for all chains and for each chain, the cells that
-moved to another chain, the links that were reconnected and the buffers
-that were removed from them. `dft.report` prints the same lengths from the
-record at any time, with the ends of each chain, its inversions and the
-registers that are not scanned. Run `dft.check` after the reorder: it
-proves every link again. `io.write_def` writes the chains as `SCANCHAINS`.
-The design page has the method:
-[Scan insertion](/design/frontend-and-synthesis/scan-insertion/).
+`dft.reorder = false` turns the step into a measurement: it changes nothing and reports the scan wirelength. `dft.reorder_rebalance = false` keeps the cells in their chains and only orders them.
+
+**Reading the result.** The output gives the scan wirelength before and after in micrometres, for all chains and for each chain. It also gives the cells that moved to another chain, the links that were reconnected and the buffers that were removed from them. `dft.report` prints the same lengths from the record at any time, with the ends of each chain, its inversions and the registers that are not scanned. Run `dft.check` after the reorder: it proves every link again. `io.write_def` writes the chains as `SCANCHAINS`. The design page has the method: [Scan insertion](/design/frontend-and-synthesis/scan-insertion/).
+</GuideSection>
