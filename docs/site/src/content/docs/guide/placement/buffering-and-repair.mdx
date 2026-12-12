@@ -122,7 +122,7 @@ siliconcraft run out/mac/full.tcl --run-dir out/mac/full 2>&1
     iter   nets_fixed   buffers   DRV   area µm²   moves
        0            0         0     0      5 867
        1            0         1     0      5 872   resize 1 · buffer 1
-    3 more loops in the run record
+    2 more loops in the run record
 note[SYN0005]: pass retype_array_reg was not compared with its input
 note[SYN0005]: pass csa_merge was not compared with its input
 note[SYN0005]: pass lower was not compared with its input
@@ -140,12 +140,6 @@ note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does no
 note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.critical = wns_range` is 69.98536044174534 ps, the registered `map.critical_range` of 0.1 times the worst slack
 note[OPT0082]: the remap stopped at `opt.remap_timing.rounds` = 4 with the worst slack -9.545 ps, still improving
 note[TIM0307]: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
-note[TIM0110]: 82 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
-note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
-note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
-note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.critical = wns_range` is 9.049008136598514 ps, the registered `map.critical_range` of 0.1 times the worst slack
-note[OPT0080]: round 1 of the remap was undone: worst slack -90.490 -> -112.063 ps
-note[TIM0307]: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
@@ -155,12 +149,15 @@ note[SYN1604]: pass insert_ties was not compared with its input
 note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
 note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
 note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
+note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
 note[OPT0130]: repaired 2 nets over 1 levels: 1 buffers, 1 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 1 -> 0
 note: 20 more SYN0005 in the run record
-note: 12 more TIM0304 in the run record
-note: 2 more TIM0110 in the run record
-note: 2 more TIM0209 in the run record
-note: 2 more TIM0509 in the run record
+note: 9 more TIM0304 in the run record
+note: 1 more TIM0110 in the run record
+note: 1 more TIM0209 in the run record
+note: 1 more TIM0509 in the run record
 ```
 
 The step line says that no design-rule violation is left, after one iteration and 0.09 percent of area. Only 2 nets needed a repair on the trial placement: one buffer and one resize (`OPT0130`).
@@ -658,7 +655,7 @@ siliconcraft run out/mac/hard.tcl --run-dir out/mac/hard 2>&1
     iter   kept   WNS ns   TNS ns   area µm²   moves
        0      1   −0.579    −7.52      5 867
        1      0   −0.579    −7.52      5 867   regions 1 · replaced 108 · created 242 · resized 26 · two_output 41
-    2 more loops in the run record
+    1 more loop in the run record
 note[SYN0005]: pass retype_array_reg was not compared with its input
 note[SYN0005]: pass csa_merge was not compared with its input
 note[SYN0005]: pass lower was not compared with its input
@@ -676,12 +673,6 @@ note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does no
 note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.critical = wns_range` is 109.98536044174534 ps, the registered `map.critical_range` of 0.1 times the worst slack
 note[OPT0082]: the remap stopped at `opt.remap_timing.rounds` = 4 with the worst slack -413.631 ps, still improving
 note[TIM0307]: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
-note[TIM0110]: 82 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
-note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
-note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
-note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.critical = wns_range` is 49.04900813659856 ps, the registered `map.critical_range` of 0.1 times the worst slack
-note[OPT0080]: round 2 of the remap was undone: worst slack -437.676 -> -441.587 ps
-note[TIM0307]: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
@@ -689,13 +680,13 @@ note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.c
 note[OPT0080]: round 1 of the remap was undone: worst slack -579.135 -> -627.288 ps
 note[SYN1604]: pass insert_ties was not compared with its input
 note[OPT0015]: `logical_trees`: every sink is taken at its driver and loads are the sum of the pin capacitances
+note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
+note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
 note[OPT0088]: 1 nets need more than one stage of `sky130_fd_sc_hd__buf_16`; the 1 of the largest load: `rst_n`: 52 sinks, 188.552 fF, the pin load 188.55200000000005 fF is above the limit 57.232 fF
 note[OPT0005]: net `rst_n`: 4 buffers in 1 levels, 8.764 fF left on the driver
 note: 20 more SYN0005 in the run record
-note: 9 more TIM0304 in the run record
-note: 1 more TIM0110 in the run record
-note: 1 more TIM0209 in the run record
-note: 1 more TIM0509 in the run record
+note: 6 more TIM0304 in the run record
 ✓ floorplan.init
 note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
 note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
