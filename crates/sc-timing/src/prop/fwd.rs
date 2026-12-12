@@ -128,8 +128,11 @@ pub(super) fn eval_cell(
         in_slew,
         out_rf,
     );
-    for f in fb.into_iter().flatten() {
-        out.fallbacks.push((f.0, n, f.1));
+    // The notes count nets: a driver on no net has none to name.
+    if n != NONE {
+        for f in fb.into_iter().flatten() {
+            out.fallbacks.push((f.0, n, f.1));
+        }
     }
     r
 }
