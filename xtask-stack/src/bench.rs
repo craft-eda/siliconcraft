@@ -465,10 +465,9 @@ pub enum Suite {
         /// key). Prints the stored model and this build side by side per class.
         #[arg(long, value_name = "DIR", requires = "case")]
         rescore: Option<PathBuf>,
-        /// The driver model of the timer side: `ceff` (the tables) or `waveform` (the current
-        /// waveform of the arc and its shape at the sinks). With `waveform` on ASAP7 and no
-        /// `--sclib` the library is built from the CCS files of `SC_ASAP7_CCS`.
-        #[arg(long, value_enum, default_value_t = crate::spice::run::NetModel::Ceff)]
+        /// The driver model of the timer side: `waveform` (the current waveform of the arc and
+        /// its shape at the sinks, the default) or `ceff` (the tables).
+        #[arg(long, value_enum, default_value_t = crate::spice::run::NetModel::Waveform)]
         net_model: crate::spice::run::NetModel,
         /// With `--rescore`: do not floor the sink slew of the waveform model at the driver
         /// slew (`wire::sink::sink_shaped`), to compare the floor against SPICE. A measurement
@@ -1748,7 +1747,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             if let Some(dir) = replay {
                 return crate::spice::replay::run(dir);
             }
-            let sclibs = crate::spice::run::libs(root, *pdk, sclibs, sc.as_deref(), *net_model)?;
+            let sclibs = crate::spice::run::libs(root, *pdk, sclibs, sc.as_deref())?;
             if let Some(dir) = rescore {
                 let opts = crate::spice::run::Options {
                     net_model: *net_model,

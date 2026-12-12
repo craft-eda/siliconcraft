@@ -46,9 +46,9 @@ pub enum Mode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, Serialize)]
 pub enum NetModel {
     /// The effective capacitance of the tables.
-    #[default]
     Ceff,
     /// The current waveform of the arc through the pi, and its shape at the sinks.
+    #[default]
     Waveform,
 }
 
@@ -2088,25 +2088,15 @@ pub fn prepare_case(
     })
 }
 
-/// The compiled libraries of the kit: those given, or (ASAP7 with the waveform model) the library of
-/// the CCS files of `SC_ASAP7_CCS`, or built with the `siliconcraft` binary `siliconcraft`
-/// (default `target/release/siliconcraft`) into `out/designs/`.
+/// The compiled libraries of the kit: those given, or built with the `siliconcraft` binary
+/// `siliconcraft` (default `target/release/siliconcraft`) into `out/designs/`. The ASAP7 kit lists
+/// the CCS files, so its library carries the current waveforms.
 ///
 /// # Errors
 /// The build fails.
-pub fn libs(
-    root: &Path,
-    pdk: Kind,
-    given: &[PathBuf],
-    sc: Option<&Path>,
-    net_model: NetModel,
-) -> Result<Vec<PathBuf>> {
+pub fn libs(root: &Path, pdk: Kind, given: &[PathBuf], sc: Option<&Path>) -> Result<Vec<PathBuf>> {
     if !given.is_empty() {
         return Ok(given.to_vec());
-    }
-    // The waveform model reads the CCS files of the kit, built in this process.
-    if pdk == Kind::Asap7 && net_model == NetModel::Waveform {
-        return Ok(vec![crate::pulp::kit::asap7_ccs_sclib(root)?]);
     }
     let kit = match pdk {
         Kind::Sky130 => crate::pulp::kit::Kit::Sky130,
