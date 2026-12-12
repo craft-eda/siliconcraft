@@ -70,9 +70,10 @@ pub struct Untimed {
     /// The pins still to recompute when the sweeps stopped at their limit: their slews may be
     /// below the settled ones. 0 when the sweeps settled.
     pub unsettled: u64,
-    /// The pins the sweeps computed (a pin counts once for each time it was computed): the work
-    /// of the sweeps, which a test reads to see which pins a change of slew leads to.
-    pub evaluated: u64,
+    /// The vertices the sweeps computed, in the order computed (a vertex once for each time it
+    /// was computed): which pins a change of slew leads to. Kept for the tests only.
+    #[cfg(test)]
+    pub computed: Vec<u32>,
 }
 
 impl Untimed {
@@ -362,7 +363,8 @@ pub(crate) fn untimed_slews_within(
     let mut work: Vec<Vec<u32>> = vec![Vec::new(); g.levels()];
     let mut active: BTreeSet<u32> = BTreeSet::new();
     let mut sweeps = 0_usize;
-    let mut evaluated = 0_u64;
+    #[cfg(test)]
+    let mut computed: Vec<u32> = Vec::new();
     while !seeds.is_empty() {
         if sweeps == most {
             break;
@@ -379,7 +381,8 @@ pub(crate) fn untimed_slews_within(
             let mut verts = std::mem::take(&mut work[level as usize]);
             sort_by_key(&mut verts, |&v| v);
             verts.dedup();
-            evaluated += verts.len() as u64;
+            #[cfg(test)]
+            computed.extend(verts.iter().copied());
             let res: Vec<Option<VRes>> = {
                 let check_ref = &check;
                 let at = move |u: usize| check_ref[u];
@@ -433,21 +436,18 @@ pub(crate) fn untimed_slews_within(
     }
     seeds.sort_unstable();
     seeds.dedup();
-    finish(check, seeds.len() as u64, evaluated, store)
+    let out = finish(check, seeds.len() as u64, store);
+    #[cfg(test)]
+    let out = Untimed { computed, ..out };
+    out
 }
 
 /// The result of the sweeps: the check slews, the pins still to recompute and the extras of the
 /// pins in vertex order (an entry left empty by a later computation adds nothing).
-fn finish(
-    check: Vec<[f64; 2]>,
-    unsettled: u64,
-    evaluated: u64,
-    mut store: Vec<(u32, Fallbacks, u32)>,
-) -> Untimed {
+fn finish(check: Vec<[f64; 2]>, unsettled: u64, mut store: Vec<(u32, Fallbacks, u32)>) -> Untimed {
     let mut out = Untimed {
         slew: check,
         unsettled,
-        evaluated,
         ..Untimed::default()
     };
     sort_by_key(&mut store, |e| e.0);

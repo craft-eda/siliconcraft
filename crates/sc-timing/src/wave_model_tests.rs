@@ -774,8 +774,8 @@ fn the_cone_moves_the_sinks_behind_a_gate_whose_input_slew_moved_alone() {
 /// slew (`leads_of`): the input `A` of the gate has an input transition and no launch, the input
 /// `B` is timed and holds the slew of the output, so the output of the gate keeps its slew and
 /// only the marking leads on to its sink `D`, which reads the shape of the arc of `A`. The sweep
-/// computes five pins. Mutation: drop the marking of the sinks in
-/// `leads_of`: it computes one pin fewer.
+/// computes five pins, among them the sink. Mutation: mark the driver pin again in place of the
+/// sinks in `leads_of`: the sink is not computed.
 #[test]
 fn the_untimed_sweep_computes_the_sinks_behind_a_gate_whose_input_slew_was_found() {
     use crate::timer::tests::at;
@@ -833,7 +833,16 @@ fn the_untimed_sweep_computes_the_sinks_behind_a_gate_whose_input_slew_was_found
     assert!(u.slew[a].iter().all(|x| x.is_finite()));
     // The output keeps the slew of the timer: the arc of B holds it.
     assert_eq!(u.slew[y].map(f64::to_bits), timed(y).map(f64::to_bits));
-    // Computed: the port pa and A (the pins with no timed slew), A again (the lead of pa), the
-    // output (a lead of A) and the sink (the lead behind the cell arc): five, four without it.
-    assert_eq!(u.evaluated, 5);
+    // Computed: two pins before A, A itself, the output (a lead of A) and the sink (the lead
+    // behind the cell arc). The sink is named: without the marking of the sinks it is not computed.
+    assert_eq!(u.computed.len(), 5, "{:?}", u.computed);
+    let count = |v: usize| u.computed.iter().filter(|&&c| c as usize == v).count();
+    assert_eq!(count(a), 1, "{:?}", u.computed);
+    assert_eq!(count(y), 1, "the output is a lead of A: {:?}", u.computed);
+    assert_eq!(
+        count(d),
+        1,
+        "the sink behind the gate is a lead: {:?}",
+        u.computed
+    );
 }
