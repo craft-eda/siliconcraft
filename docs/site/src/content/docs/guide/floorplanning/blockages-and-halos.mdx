@@ -1,7 +1,7 @@
 ---
 title: Blockages and halos
 description: Areas where cells or wires may not go, and keep-out margins around macros.
-requires: commands-and-flows
+requires: macro-placement
 sidebar:
   order: 5
 ---
@@ -17,11 +17,10 @@ A hard placement blockage keeps standard cells out of an area. The halo of [`flo
 
 Give each area as `[xlo, ylo, xhi, yhi]` in microns. Every rectangle must lie inside the die; the command does not clip. A blockage that the design already has is not added again, so a second run changes nothing.
 
-This flow reads the netlist of the counter flow of [Commands and flows](/guide/working/commands-and-flows/), makes a floorplan and blocks a square of 4 by 4 um inside the core, 1 um from its lower left corner (the margin of the core is 5 um):
+This flow loads the counter that [Die, rows and tracks](/guide/floorplanning/die-rows-and-tracks/) synthesized, makes a floorplan and blocks a square of 4 by 4 um inside the core, 1 um from its lower left corner (the margin of the core is 5 um):
 
 ```tcl write title="out/blockage/flow.tcl"
-lib.load -corner tt -sclib out/tt.sclib
-io.read_verilog -files out/counter.v
+checkpoint.load out/fp-synth/checkpoints/counter_synth.sckpt
 floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
     -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
 floorplan.blockage -rects_um {{6.0 6.0 10.0 10.0}}
@@ -42,12 +41,110 @@ siliconcraft run out/blockage/flow.tcl --run-dir out/blockage-run --print-output
 
 ## Halos around macros
 
-<GuideSection id="halos-around-macros">
-Keep-out space around a macro.
+<GuideSection id="halos-around-macros" written>
+A halo keeps standard cells away from a macro, so the cells do not sit on its pins and the routes keep room to reach them. `floorplan.macro_halos` fixes every placed macro and adds one hard blockage for each: its outline grown by `-halo_um` on every side and clipped to the die. Run it after the macro placement, on the macros of [Macro placement](/guide/floorplanning/macro-placement/):
+
+```tcl write title="out/macro/halo.tcl"
+lib.load -corner tt -sclib out/macro/tt.sclib
+io.read_verilog -files out/macro/top.v -top top
+floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none -macros movable
+floorplan.place_macros -placer hier -channel_um {10.0 10.0} -halo_um 2.0 -label place
+floorplan.macro_halos -halo_um 2.0 -label halos
+checkpoint.save macros
+```
+
+```sh run
+siliconcraft run out/macro/halo.tcl --run-dir out/macro-halo --print-output 2>out/macro-halo.log
+```
+
+```text out
+{
+  "macros": 2,
+  "fixed": 0,
+  "blockages": 2
+}
+```
+
+`macros` counts the placed macros, `fixed` the ones this command had to fix (none here, because the macro placer fixed them) and `blockages` the blockages it added. `place.legalize` moves standard cells out of a halo, and detailed placement keeps them out. Use the same width as the `-halo_um` of the macro placer, so the halo of the placer and the blockage agree.
+
+A blockage that the design already has is not added again, so a second run changes nothing:
+
+```tcl write title="out/macro/halo-again.tcl"
+checkpoint.load out/macro-halo/checkpoints/macros.sckpt
+floorplan.macro_halos -halo_um 2.0 -label halos_again
+```
+
+```sh run
+siliconcraft run out/macro/halo-again.tcl --run-dir out/macro-halo-again --print-output 2>out/macro-halo-again.log
+```
+
+```text out
+{
+  "macros": 2,
+  "fixed": 0,
+  "blockages": 0
+}
+```
 </GuideSection>
 
 ## Blockages in placement and routing
 
-<GuideSection id="blockages-in-placement-and-routing">
-How the engines honour a blockage.
+<GuideSection id="blockages-in-placement-and-routing" written>
+Global placement spreads the cells without regard to a blockage. `place.legalize` then moves every cell out of it, and detailed placement keeps the cells out. The cost shows in the displacement that `place.legalize` reports. This flow places the counter and legalises it with no blockage:
+
+```tcl write title="out/floorplan/legal-free.tcl"
+checkpoint.load out/fp-synth/checkpoints/counter_synth.sckpt
+floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none -label init
+place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5 -label global
+place.legalize -scope all -label legalize
+```
+
+```sh run
+siliconcraft run out/floorplan/legal-free.tcl --run-dir out/fp-legal-free --print-output 2>out/fp-legal-free.log
+```
+
+```text out
+{
+  "cells": 21,
+  "grown": 0,
+  "fallbacks": 0,
+  "cells_moved": 21,
+  "mean_disp_dbu": 1372.483645950488,
+  "max_disp_dbu": 2841.2071378201204,
+  "hpwl_dbu": 221542.5,
+  "timing": null
+}
+```
+
+The second flow adds a blockage of 16 by 16 um in the middle of the core before the placement:
+
+```tcl write title="out/floorplan/legal-blocked.tcl"
+checkpoint.load out/fp-synth/checkpoints/counter_synth.sckpt
+floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none -label init
+floorplan.blockage -rects_um {{14.0 14.0 30.0 30.0}} -label blockage
+place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5 -label global
+place.legalize -scope all -label legalize
+```
+
+```sh run
+siliconcraft run out/floorplan/legal-blocked.tcl --run-dir out/fp-legal-blocked --print-output 2>out/fp-legal-blocked.log
+```
+
+```text out
+{
+  "cells": 21,
+  "grown": 0,
+  "fallbacks": 0,
+  "cells_moved": 21,
+  "mean_disp_dbu": 4138.731944112444,
+  "max_disp_dbu": 11312.642883075554,
+  "hpwl_dbu": 349140.0,
+  "timing": null
+}
+```
+
+Compare `max_disp_dbu` and `hpwl_dbu` of the two outputs. The cells of the second run have moved further, and the wirelength is longer, because the middle of the core is closed. A blockage costs wirelength, so keep it as small as the keep-out needs.
 </GuideSection>

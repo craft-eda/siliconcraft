@@ -1,28 +1,246 @@
 ---
 title: Power grid
 description: Rings, stripes, rails and via arrays for the supply nets.
+requires: die-rows-and-tracks
 sidebar:
   order: 6
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-The power grid is built from strategies that name the layers, widths and pitches of each supply net.
+The power grid is built from strategies that name the layers, widths and pitches of each supply net. The examples use the checkpoint of the counter that [Die, rows and tracks](/guide/floorplanning/die-rows-and-tracks/) saved.
 
 ## Rings, stripes and rails
 
-<GuideSection id="rings-stripes-and-rails">
-Synthesising the grid from a pitch and a width.
+<GuideSection id="rings-stripes-and-rails" written>
+The grid takes three steps, each a command:
+
+1. `floorplan.supply_nets` declares the power and ground nets and the pins of the cells that belong to each. A pin belongs to the first net whose pattern matches its name. The rule is kept with the plan; the netlist does not change.
+2. `floorplan.pdn_plan` stores the plan: patterns (the geometry of rails, straps, rings) and strategies (a pattern bound to nets, a region and via rules).
+3. `floorplan.pdn` builds the strategies as special wiring, with a stack of vias at every crossing of two shapes of one net.
+
+With no patterns and no strategies, the plan is the default plan of the `pdn` knobs: rails along every row on the lowest layer of the cell rail pins, vertical straps and horizontal straps on the layers of `pdn.layers`. This flow builds it for the counter at a utilisation of 0.3:
+
+```tcl write title="out/floorplan/grid.tcl"
+checkpoint.load out/fp-synth/checkpoints/counter_synth.sckpt
+floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none -label init
+floorplan.supply_nets -label supply -nets {
+    {name VPWR use power pins {VPWR VPB}}
+    {name VGND use ground pins {VGND VNB}}
+}
+floorplan.pdn_plan -label pdn_plan
+floorplan.pdn -label pdn
+checkpoint.save grid
+```
+
+```sh run
+siliconcraft run out/floorplan/grid.tcl --run-dir out/fp-grid --print-output 2>out/fp-grid.log
+```
+
+```text out
+{
+  "built": [
+    {
+      "name": "rails",
+      "segments": 13,
+      "vias": 0
+    },
+    {
+      "name": "straps_v",
+      "segments": 2,
+      "vias": 39
+    },
+    {
+      "name": "straps_h",
+      "segments": 2,
+      "vias": 2
+    }
+  ],
+  "straps": 17,
+  "vias": 41,
+  "via_defs": 4,
+  "replaced": []
+}
+```
+
+Each entry of `built` is one strategy: its wire segments and the vias it made. `straps` and `vias` are the totals. The note `FLP0035` in the log lists the pitch, width and offset of the default plan. These are the knobs to change:
+
+- `pdn.layers` sets the layers of the rails and of the vertical and horizontal straps.
+- `pdn.v_pitch_um`, `pdn.v_width_um`, `pdn.v_offset_um` and `pdn.v_spacing_um` set the vertical straps. The `pdn.h_` knobs set the horizontal ones. The spacing is the gap between the straps of one group, half the pitch less the width.
+
+A denser vertical grid on the same design:
+
+```tcl write title="out/floorplan/grid-dense.tcl"
+checkpoint.load out/fp-synth/checkpoints/counter_synth.sckpt
+floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none -label init
+knob set pdn.v_pitch_um 13.0
+knob set pdn.v_spacing_um 4.9
+floorplan.supply_nets -label supply -nets {
+    {name VPWR use power pins {VPWR VPB}}
+    {name VGND use ground pins {VGND VNB}}
+}
+floorplan.pdn_plan -label pdn_plan
+floorplan.pdn -label pdn
+```
+
+```sh run
+siliconcraft run out/floorplan/grid-dense.tcl --run-dir out/fp-grid-dense --print-output 2>out/fp-grid-dense.log
+```
+
+```text out
+{
+  "built": [
+    {
+      "name": "rails",
+      "segments": 13,
+      "vias": 0
+    },
+    {
+      "name": "straps_v",
+      "segments": 3,
+      "vias": 57
+    },
+    {
+      "name": "straps_h",
+      "segments": 2,
+      "vias": 3
+    }
+  ],
+  "straps": 18,
+  "vias": 60,
+  "via_defs": 4,
+  "replaced": []
+}
+```
+
+The vertical strategy now has more segments and vias. For a core ring, strategies of your own and the rest of the plan, see the [command reference](/reference/commands/floorplan-pdn_plan/); the [design page](/design/floorplan/power-grid/) explains how the grid is built. To remove a built strategy, run `floorplan.pdn_remove`, and `floorplan.pdn -replace true` builds it again.
 </GuideSection>
 
 ## Via arrays
 
-<GuideSection id="via-arrays">
-Connections between grid layers.
+<GuideSection id="via-arrays" written>
+Where a horizontal and a vertical shape of one net on different layers cross, `floorplan.pdn` puts a stack of vias through every routing layer between them, centred in the overlap. Each via comes from a generate rule of the technology with as many cuts as fit, so the numbers of cuts follow from the widths of the shapes. The `vias` figure of the output of `floorplan.pdn` counts the stacks, and `via_defs` the different via definitions that the grid used:
+
+```text
+  "straps": 17,
+  "vias": 41,
+  "via_defs": 4,
+```
+
+A crossing with a blockage on one layer of its stack, or with too little overlap for one cut, gets no via. `floorplan.pdn_check` finds such a crossing (`missing_vias` and `blocked_crossings`), see below.
+
+Two options of `floorplan.pdn_plan` change how the layers connect:
+
+- `-connects` lists the layer pairs to connect. Without it every crossing gets a stack. With it only these pairs do, and two parallel shapes of a listed pair that overlap get a via along the overlap.
+- `-via_arrays` gives a via by its numbers (cut size, cut pitch, rows, columns and enclosures) for a layer pair that has no generate rule that fits. Such a via replaces the rule in every stack.
+
+The generate rules of the library are enough for the sky130 examples of this chapter, so none of them sets `-via_arrays`. The [command reference](/reference/commands/floorplan-pdn_plan/) has the fields.
 </GuideSection>
 
 ## Checking the grid
 
-<GuideSection id="checking-the-grid">
-Reports on the grid and its coverage.
+<GuideSection id="checking-the-grid" written>
+`floorplan.pdn_check` checks the special wiring of the supply nets: every pin of a placed cell reaches a shape of its net, every crossing has its vias, and the wires of each net form one piece. It changes nothing. `-require clean` fails the step on a finding; `-require report` gives a note with the counts and the first findings and the step succeeds.
+
+This flow checks the grid built above:
+
+```tcl write title="out/floorplan/grid-check.tcl"
+checkpoint.load out/fp-grid/checkpoints/grid.sckpt
+floorplan.pdn_check -require clean -label pdn_check
+```
+
+```sh run
+siliconcraft run out/floorplan/grid-check.tcl --run-dir out/fp-grid-check --print-output 2>out/fp-grid-check.log
+```
+
+```text out
+{
+  "pins": 0,
+  "unreached_pins": 0,
+  "crossings": 15,
+  "missing_vias": 0,
+  "blocked_crossings": 0,
+  "left_out_stacks": 0,
+  "floating_shapes": 0,
+  "vias": 41,
+  "unconnected_vias": 0,
+  "floating": [],
+  "missing": [],
+  "unconnected": [],
+  "pads": 0,
+  "unreached_pads": 0,
+  "unreached_pad_list": [],
+  "pad_straps": 0,
+  "open_straps": 0,
+  "open_strap_list": [],
+  "loose_straps": 0,
+  "loose_strap_list": [],
+  "rings": 0,
+  "open_rings": [],
+  "ring_pieces": [],
+  "shorts": 0,
+  "short_list": [],
+  "polarity": []
+}
+```
+
+Read the counts: `floating_shapes`, `missing_vias` and `unconnected_vias` are 0, so the grid is one piece with a via at every crossing. A small core can fail the check. The same flow on a core at a utilisation of 0.5 is about 25 um wide, and the straps of the default plan (pitch 27 um) do not reach every rail. The check reports what it finds:
+
+```tcl write title="out/floorplan/grid-small.tcl"
+checkpoint.load out/fp-synth/checkpoints/counter_synth.sckpt
+floorplan.init -utilisation 0.5 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none -label init
+floorplan.supply_nets -label supply -nets {
+    {name VPWR use power pins {VPWR VPB}}
+    {name VGND use ground pins {VGND VNB}}
+}
+floorplan.pdn_plan -label pdn_plan
+floorplan.pdn -label pdn
+floorplan.pdn_check -require report -label pdn_check
+```
+
+```sh run
+siliconcraft run out/floorplan/grid-small.tcl --run-dir out/fp-grid-small --print-output 2>out/fp-grid-small.log
+```
+
+```text out
+{
+  "pins": 0,
+  "unreached_pins": 0,
+  "crossings": 6,
+  "missing_vias": 0,
+  "blocked_crossings": 0,
+  "left_out_stacks": 0,
+  "floating_shapes": 5,
+  "vias": 16,
+  "unconnected_vias": 0,
+  "floating": [
+    "VGND met1 (5060, 10640)",
+    "VGND met1 (5060, 16080)",
+    "VGND met1 (5060, 21520)",
+    "VGND met1 (5060, 26960)",
+    "VGND met1 (5060, 32400)"
+  ],
+  "missing": [],
+  "unconnected": [],
+  "pads": 0,
+  "unreached_pads": 0,
+  "unreached_pad_list": [],
+  "pad_straps": 0,
+  "open_straps": 0,
+  "open_strap_list": [],
+  "loose_straps": 0,
+  "loose_strap_list": [],
+  "rings": 0,
+  "open_rings": [],
+  "ring_pieces": [],
+  "shorts": 0,
+  "short_list": [],
+  "polarity": []
+}
+```
+
+`floating_shapes` is 5, and `floating` lists the shapes that no strap reaches, each with its net, layer and position: the ground rails. Fix this with a smaller pitch, as in the dense example, or with a larger core.
 </GuideSection>

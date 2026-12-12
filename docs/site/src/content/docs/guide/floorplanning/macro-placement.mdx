@@ -1,24 +1,265 @@
 ---
 title: Macro placement
 description: Place macros by hand or with a placer.
+requires: die-rows-and-tracks
 sidebar:
   order: 4
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-A macro is placed once and stays fixed for the later steps.
+A macro is placed once and stays fixed for the later steps. Place the macros after `floorplan.init`, before the standard cells.
+
+The kit has no macro, so the examples make a small one: a block of 40 by 54.4 um with an input pin `A` and an output pin `Z`. A LEF file describes it, and a netlist puts two of them between two flops:
+
+```text write title="out/macro/tblk.lef"
+VERSION 5.8 ;
+MACRO tblk
+  CLASS BLOCK ;
+  ORIGIN 0 0 ;
+  SIZE 40 BY 54.4 ;
+  SYMMETRY X Y ;
+  PIN A
+    DIRECTION INPUT ;
+    PORT
+      LAYER met2 ;
+        RECT 10 0 10.28 0.28 ;
+    END
+  END A
+  PIN Z
+    DIRECTION OUTPUT ;
+    PORT
+      LAYER met2 ;
+        RECT 30 0 30.28 0.28 ;
+    END
+  END Z
+END tblk
+END LIBRARY
+```
+
+```text write title="out/macro/top.v"
+module top (clk, d, q);
+  input clk, d;
+  output q;
+  wire n1, n2, n3;
+  sky130_fd_sc_hd__dfxtp_1 f0 (.CLK(clk), .D(d), .Q(n1));
+  tblk m0 (.A(n1), .Z(n2));
+  tblk m1 (.A(n2), .Z(n3));
+  sky130_fd_sc_hd__dfxtp_1 f1 (.CLK(clk), .D(n3), .Q(q));
+endmodule
+```
+
+A macro is a cell of the library, so build it into the library next to the standard cells: its LEF file is one more of `--cell-lefs`. This line builds the library of the tt corner with the macro, in `out/macro/tt.sclib`:
+
+```sh run
+siliconcraft lib build --liberty sky130hd/sky130_fd_sc_hd__tt_025C_1v80.lib --tech-lef sky130hd/sky130_fd_sc_hd__nom.tlef --cell-lefs sky130hd/cells/*.lef out/macro/tblk.lef --out out/macro/tt.sclib 2>out/macro/build.log
+```
+
+```text out
+{
+  "digest": "blake3:0d7674a8858eb55ac8872f00ece1014b792343ce4f4219eb6eff3bd4ae5afb68",
+  "input_hash": "<hash>",
+  "out": "out/macro/tt.sclib"
+}
+```
+
+The macro has no Liberty cell here, because the examples only place it. A macro of a real design brings a Liberty file too; see [Macros and black boxes](/guide/preparing/macros-and-black-boxes/).
 
 ## Manual placement
 
-<GuideSection id="manual-placement">
-Fixing a macro at a position and an orientation.
+<GuideSection id="manual-placement" written>
+`floorplan.place_macro` puts macros where you say. Each entry names an instance, the lower-left corner of its outline in microns and an orientation. The command chooses nothing and checks what you gave: the orientation must be one the macro's symmetry allows, the corner must be on the manufacturing grid, the outline must lie inside the core, and no two macros may overlap. A failed check changes nothing. `-status` is `fixed` (the later steps never move the macro) or `placed`.
+
+Set `-macros movable` in `floorplan.init`, so the macros count in the core area. Then place them:
+
+```tcl write title="out/macro/manual.tcl"
+lib.load -corner tt -sclib out/macro/tt.sclib
+io.read_verilog -files out/macro/top.v -top top
+floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none -macros movable
+floorplan.place_macro -status fixed -macros {
+    {instance m0 at_um {10.0 10.0} orient N}
+    {instance m1 at_um {10.0 70.0} orient FS}
+}
+design.find -kind instance -name m* -fields {master status orientation x y}
+```
+
+```sh run
+siliconcraft run out/macro/manual.tcl --run-dir out/macro-manual --print-output 2>out/macro-manual.log
+```
+
+```text out
+{
+  "items": [
+    {
+      "kind": "instance",
+      "id": 1,
+      "name": "m0",
+      "ref": "inst:m0",
+      "module": "top",
+      "fields": [
+        {
+          "name": "master",
+          "value": "tblk"
+        },
+        {
+          "name": "status",
+          "value": "fixed"
+        },
+        {
+          "name": "orientation",
+          "value": "N"
+        },
+        {
+          "name": "x",
+          "value": "10000"
+        },
+        {
+          "name": "y",
+          "value": "10000"
+        }
+      ]
+    },
+    {
+      "kind": "instance",
+      "id": 2,
+      "name": "m1",
+      "ref": "inst:m1",
+      "module": "top",
+      "fields": [
+        {
+          "name": "master",
+          "value": "tblk"
+        },
+        {
+          "name": "status",
+          "value": "fixed"
+        },
+        {
+          "name": "orientation",
+          "value": "FS"
+        },
+        {
+          "name": "x",
+          "value": "10000"
+        },
+        {
+          "name": "y",
+          "value": "70000"
+        }
+      ]
+    }
+  ],
+  "next": null
+}
+```
+
+`x` and `y` are the lower-left corner in database units, so `10000` is 10 um. `m1` is mirrored (`FS`), which puts its pins on the top side of the macro. Instead of a list, `-file` reads a small TOML file with the same fields and `-def` reads the locations of a placed DEF file; give exactly one of the three.
 </GuideSection>
 
 ## Automatic placement
 
-<GuideSection id="automatic-placement">
-Searching positions for all macros.
+<GuideSection id="automatic-placement" written>
+`floorplan.place_macros` places every macro that is not fixed, inside the core, and fixes it. Two values keep the macros apart and have no default, because they depend on the technology:
+
+- `-channel_um` is the room that two macros leave between the sides that hold pins, for the routes. It takes a value for x and one for y.
+- `-halo_um` is the space on the other sides.
+
+`-placer` chooses the algorithm. `hier` groups the macros by the logical hierarchy and searches the arrangement of the groups. `re2map` places the macros in rounds from a mixed-size placement of the cells and the macros. Both give the same result at any thread count.
+
+```tcl write title="out/macro/auto.tcl"
+lib.load -corner tt -sclib out/macro/tt.sclib
+io.read_verilog -files out/macro/top.v -top top
+floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none -macros movable
+floorplan.place_macros -placer hier -channel_um {10.0 10.0} -halo_um 2.0
+design.find -kind instance -name m* -fields {master status orientation x y}
+```
+
+```sh run
+siliconcraft run out/macro/auto.tcl --run-dir out/macro-auto --print-output 2>&1
+```
+
+```text out
+✓ lib.load
+✓ io.read_verilog
+✓ floorplan.init
+note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
+note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
+note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
+note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
+note[FLP0159]: utilisation 0.2955 with 2 blocks of 4352.0 um2, standard cell utilisation 0.0038 of the core without them
+note[FLP0160]: raw routing capacity 150855.8 um (tracks in the core times the core length): li1 (v) 32313.6 um, met1 (h) 43718.4 um, met2 (v) 32313.6 um, met3 (h) 21859.2 um, met4 (v) 16279.2 um, met5 (h) 4371.8 um
+✓ floorplan.place_macros
+note[PLC0006]: 3 connected ports have no placed I/O pin and are left out
+note[MAC0007]: 1 clusters (1 with standard cells), 1 macro tiles; thresholds 1000 to 5000 cells and 1 to 5 macros; dead space 0.35, run 0 of 10, cost 168.5124
+✓ design.find
+{
+  "items": [
+    {
+      "kind": "instance",
+      "id": 1,
+      "name": "m0",
+      "ref": "inst:m0",
+      "module": "top",
+      "fields": [
+        {
+          "name": "master",
+          "value": "tblk"
+        },
+        {
+          "name": "status",
+          "value": "fixed"
+        },
+        {
+          "name": "orientation",
+          "value": "FN"
+        },
+        {
+          "name": "x",
+          "value": "49060"
+        },
+        {
+          "name": "y",
+          "value": "73440"
+        }
+      ]
+    },
+    {
+      "kind": "instance",
+      "id": 2,
+      "name": "m1",
+      "ref": "inst:m1",
+      "module": "top",
+      "fields": [
+        {
+          "name": "master",
+          "value": "tblk"
+        },
+        {
+          "name": "status",
+          "value": "fixed"
+        },
+        {
+          "name": "orientation",
+          "value": "N"
+        },
+        {
+          "name": "x",
+          "value": "5060"
+        },
+        {
+          "name": "y",
+          "value": "73440"
+        }
+      ]
+    }
+  ],
+  "next": null
+}
+```
+
+Read the result like the manual one: both macros are `fixed` and have a corner inside the core. The note `MAC0007` summarises the search. The placer keeps the halo free of other macros only; to keep standard cells out of it too, add the blockages of [Halos around macros](/guide/floorplanning/blockages-and-halos/#halos-around-macros).
 </GuideSection>
 
 ### Seeded search
