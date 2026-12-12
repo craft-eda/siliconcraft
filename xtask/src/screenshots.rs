@@ -363,6 +363,18 @@ fn shell_args(only: Only, out: Option<&Path>) -> Vec<&str> {
     a
 }
 
+/// `LD_LIBRARY_PATH` without the entries inside `target`. `cargo run` puts the target folders
+/// (`<target>/<profile>/deps`, which holds the shared libraries of proc macros) first on it, and
+/// VHS's `ttyd` or browser then loads one of them in place of a system library and never starts
+/// (`ERR_CONNECTION_REFUSED`).
+pub fn library_path_outside(value: &str, target: &Path) -> String {
+    std::env::split_paths(value)
+        .filter(|p| !p.starts_with(target))
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
 /// The `PATH` with `dir` first.
 fn path_with(dir: &Path) -> String {
     let old = std::env::var("PATH").unwrap_or_default();
@@ -375,7 +387,12 @@ fn tui(root: &Path, bin: &Path, kit_dir: &Path, work: &Path, out_dir: &Path) -> 
     // The recording of a run that starts cold shows the one-off build of the library; the run
     // before it fills the caches, so the recorded run is the steady one.
     let path = path_with(bin);
-    let env = [("PATH", path.as_str())];
+    let target = bin.parent().context("the binary folder has a parent")?;
+    let libs = library_path_outside(
+        &std::env::var("LD_LIBRARY_PATH").unwrap_or_default(),
+        target,
+    );
+    let env = [("PATH", path.as_str()), ("LD_LIBRARY_PATH", libs.as_str())];
     // VHS sometimes cannot reach the `ttyd` it has just started ("ERR_CONNECTION_REFUSED"); the
     // recording has not begun then, so a second start is the same recording.
     let mut tries = 0;
@@ -491,6 +508,18 @@ fn find_checkpoint(dir: &Path) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_library_path_of_vhs_leaves_out_the_target_folders() {
+        let target = std::path::Path::new("/w/target");
+        let value =
+            "/w/target/release/deps:/w/target/release:/nix/store/x-vulkan/lib:/w/targetx/lib";
+        assert_eq!(
+            super::library_path_outside(value, target),
+            "/nix/store/x-vulkan/lib:/w/targetx/lib"
+        );
+        assert_eq!(super::library_path_outside("", target), "");
+    }
+
     use super::*;
 
     #[test]

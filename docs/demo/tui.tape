@@ -28,6 +28,6 @@ Sleep 500ms
 Type "siliconcraft run flow.tcl"
 Sleep 500ms
 Enter
-# The status line of the last step; the run ends by itself.
-Wait@10m /34\/34 reports\.def/
+# The prompt after the run: the live view clears its status line when the run ends.
+Wait@10m /^\$ ?$/
 Sleep 4s
