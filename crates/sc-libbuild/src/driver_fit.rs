@@ -329,6 +329,29 @@ pub(crate) fn fit(
     Ok(wave)
 }
 
+/// The fitted waveform of the output edge `rise` of a delay and a slew table on one grid of
+/// input slew and load, for a swing of `swing` V: the record the library build fits for an edge
+/// with no CCS waveform, for a caller that has new tables (a characterisation) and needs the
+/// record of the same source.
+///
+/// # Errors
+/// `Err((i, j))` as for [`points`]: the first grid point (row-major) with no solution; tables
+/// that are not on one grid of input slew and load, or a swing that is not positive, fail at
+/// `(0, 0)`.
+pub fn fit_tables(
+    th: &Thresholds,
+    rise: bool,
+    delay: &Table,
+    slew: &Table,
+    swing: f64,
+) -> Result<DriverWaves, (usize, usize)> {
+    if grid(delay).is_none() || grid(delay) != grid(slew) {
+        return Err((0, 0));
+    }
+    let edge = if rise { Edge::Rise } else { Edge::Fall };
+    fit(th, edge, delay, slew, swing)
+}
+
 #[cfg(test)]
 #[path = "driver_fit_tests.rs"]
 mod tests;

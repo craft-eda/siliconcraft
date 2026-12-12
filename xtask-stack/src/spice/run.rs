@@ -578,7 +578,7 @@ fn stage_inner(
             .tables
             .get(&key)
             .with_context(|| format!("no characterisation of {}", key.text()))?;
-        patched = char::patch(ctx.lib, ac.arc, stage.out_edge(), t)?;
+        patched = char::patch(ctx.lib, ac.arc, stage.out_edge(), t, &ac.out_thr)?;
         &patched
     } else {
         ctx.lib
@@ -1649,7 +1649,7 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
                 dropped.push(format!("{} (no cached arc {})", r.name, key.text()));
                 continue;
             };
-            patched = char::patch(&lib, ac.arc, stage.out_edge(), table)?;
+            patched = char::patch(&lib, ac.arc, stage.out_edge(), table, &ac.out_thr)?;
             &patched
         };
         let o = ours(&ctx, used, stage, load, ac.arc)?;
@@ -1959,7 +1959,7 @@ fn check_cells(ctx: &Ctx<'_>, opts: &Options, char_dir: &Path) -> Result<()> {
             let out = if key.out_rise { Rf::Rise } else { Rf::Fall };
             let patched;
             let lib: &PackedLib = if opts.mode == Mode::SelfChar {
-                patched = char::patch(ctx.lib, ac.arc, out, &tables[key])?;
+                patched = char::patch(ctx.lib, ac.arc, out, &tables[key], &ac.out_thr)?;
                 &patched
             } else {
                 ctx.lib

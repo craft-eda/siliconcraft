@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use sc_db::library::TableVar;
 use sc_timing::Rf;
-use sc_timing::delay::{PackedLib, TableRef};
+use sc_timing::delay::{PackedLib, PinThr, TableRef};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -153,12 +153,32 @@ pub fn write(dir: &Path, digest: &str, t: &Table) -> Result<()> {
     Ok(())
 }
 
-/// A library whose arc `arc`, for output edge `out`, has the tables `t` on the axes it had.
-/// The new values are appended to the data, so a table another arc shares is not touched.
+/// The thresholds of the output pin as the fit of the library build takes them.
+fn thresholds(thr: &PinThr) -> sc_db::library::Thresholds {
+    sc_db::library::Thresholds {
+        input_rise_pct: thr.input[0],
+        input_fall_pct: thr.input[1],
+        output_rise_pct: thr.output[0],
+        output_fall_pct: thr.output[1],
+        slew_lower_rise_pct: thr.slew_lower[0],
+        slew_lower_fall_pct: thr.slew_lower[1],
+        slew_upper_rise_pct: thr.slew_upper[0],
+        slew_upper_fall_pct: thr.slew_upper[1],
+        slew_derate: thr.derate,
+    }
+}
+
+/// A library whose arc `arc`, for output edge `out`, has the tables `t` on the axes it had, and,
+/// when the arc had a driver waveform, the waveform fitted to those tables by the fit of the
+/// library build (`sc_libbuild::fit_tables`, the thresholds `thr` of the output pin, the swing of
+/// the old record): the delay, the slew and the waveform of the arc come from one source, never
+/// the kit's CCS or its fit of the kit tables. A fit with no solution leaves the arc without a
+/// waveform and with the reason, as the library build does. The new values are appended to the
+/// data, so a table another arc shares is not touched.
 ///
 /// # Errors
 /// The grid of `t` is not the grid of the arc.
-pub fn patch(lib: &PackedLib, arc: usize, out: Rf, t: &Table) -> Result<PackedLib> {
+pub fn patch(lib: &PackedLib, arc: usize, out: Rf, t: &Table, thr: &PinThr) -> Result<PackedLib> {
     let (slews, loads) = axes(lib, arc, out)?;
     if slews != t.slews || loads != t.loads {
         bail!("the characterised grid is not the grid of the library");
@@ -178,6 +198,36 @@ pub fn patch(lib: &PackedLib, arc: usize, out: Rf, t: &Table) -> Result<PackedLi
             patched.arcs[arc].delay[out.idx()] = Some(new);
         } else {
             patched.arcs[arc].slew[out.idx()] = Some(new);
+        }
+    }
+    if let Some(old) = &lib.arcs[arc].wave[out.idx()] {
+        let table = |values: &[f64]| sc_db::library::Table {
+            var_1: Some(TableVar::InputSlewPs),
+            index_1: t.slews.clone(),
+            var_2: Some(TableVar::LoadFf),
+            index_2: t.loads.clone(),
+            values: values.to_vec(),
+        };
+        match sc_libbuild::fit_tables(
+            &thresholds(thr),
+            out == Rf::Rise,
+            &table(&t.delay),
+            &table(&t.slew),
+            old.swing,
+        ) {
+            Ok(w) => patched
+                .set_wave(arc, out, &w)
+                .map_err(anyhow::Error::msg)
+                .context("the fitted waveform of the characterised tables")?,
+            Err((i, j)) => {
+                patched.arcs[arc].wave[out.idx()] = None;
+                patched.arcs[arc].wave_why[out.idx()] =
+                    Some(sc_db::library::WaveAbsent::FitNoSolution {
+                        slew: u16::try_from(i).unwrap_or(u16::MAX),
+                        load: u16::try_from(j).unwrap_or(u16::MAX),
+                    });
+                patched.id = sc_timing::delay::LibId::default();
+            }
         }
     }
     Ok(patched)
@@ -231,6 +281,89 @@ mod tests {
         lib
     }
 
+    fn thr() -> PinThr {
+        PinThr {
+            input: [50.0; 2],
+            output: [50.0; 2],
+            slew_lower: [20.0; 2],
+            slew_upper: [80.0; 2],
+            derate: 1.0,
+        }
+    }
+
+    /// The kit's waveform record of the arc of `tiny`: a CCS record that is not the fit of
+    /// any table.
+    fn kit_wave() -> sc_db::library::DriverWaves {
+        sc_db::library::DriverWaves {
+            slew: vec![10.0, 20.0],
+            load: vec![1.0, 2.0],
+            levels: vec![0.2, 0.5, 0.8],
+            time: vec![1.0, 2.0, 3.0, 1.5, 2.5, 3.5, 2.0, 3.0, 4.0, 2.5, 3.5, 4.5],
+            current: vec![0.1; 12],
+            reference: vec![0.0, 0.0],
+            swing: 0.7,
+            source: sc_db::library::WaveSource::Ccs,
+        }
+    }
+
+    /// The record of an arc as the lookup reads it.
+    fn wave_of(lib: &PackedLib, arc: usize, out: Rf) -> sc_db::library::DriverWaves {
+        let w = lib.arcs[arc].wave[out.idx()].as_ref().unwrap();
+        let r = |x: &std::ops::Range<u32>| lib.data[x.start as usize..x.end as usize].to_vec();
+        let (slew, load, levels) = (r(&w.slew), r(&w.load), r(&w.levels));
+        let n = slew.len() * load.len() * levels.len();
+        let at = |s: u32| lib.data[s as usize..s as usize + n].to_vec();
+        sc_db::library::DriverWaves {
+            reference: r(&w.reference),
+            time: at(w.t),
+            current: at(w.i),
+            slew,
+            load,
+            levels,
+            swing: w.swing,
+            source: w.source,
+        }
+    }
+
+    /// In `self` mode the waveform of the arc is the fit of the characterised tables, whatever
+    /// record the kit had, and the library takes a new identity.
+    #[test]
+    fn a_patched_arc_has_the_waveform_fitted_to_its_new_tables() {
+        let mut lib = tiny();
+        lib.set_wave(0, Rf::Rise, &kit_wave()).unwrap();
+        let t = Table {
+            slews: vec![10.0, 20.0],
+            loads: vec![1.0, 2.0],
+            delay: vec![10.0, 14.0, 12.0, 16.0],
+            slew: vec![8.0, 12.0, 9.0, 13.0],
+        };
+        let p = patch(&lib, 0, Rf::Rise, &t, &thr()).unwrap();
+        let table = |values: &[f64]| sc_db::library::Table {
+            var_1: Some(TableVar::InputSlewPs),
+            index_1: t.slews.clone(),
+            var_2: Some(TableVar::LoadFf),
+            index_2: t.loads.clone(),
+            values: values.to_vec(),
+        };
+        let want = sc_libbuild::fit_tables(
+            &sc_db::library::Thresholds::default(),
+            true,
+            &table(&t.delay),
+            &table(&t.slew),
+            0.7,
+        )
+        .unwrap();
+        let got = wave_of(&p, 0, Rf::Rise);
+        assert_eq!(got.source, sc_db::library::WaveSource::Fit);
+        assert_eq!(got, want);
+        // The kit's record is not the fit, and the old library keeps it.
+        assert_ne!(wave_of(&lib, 0, Rf::Rise), want);
+        assert_eq!(wave_of(&lib, 0, Rf::Rise), kit_wave());
+        assert_ne!(p.id.0, lib.id.0);
+        // An edge with no waveform stays without one.
+        assert!(p.arcs[0].wave[Rf::Fall.idx()].is_none());
+    }
+
     #[test]
     fn a_patched_arc_reads_the_new_values_and_leaves_the_old_ones() {
         let lib = tiny();
@@ -242,7 +375,7 @@ mod tests {
             delay: vec![50.0, 60.0, 70.0, 80.0],
             slew: vec![0.5, 0.6, 0.7, 0.8],
         };
-        let p = patch(&lib, 0, Rf::Rise, &t).unwrap();
+        let p = patch(&lib, 0, Rf::Rise, &t, &thr()).unwrap();
         let at = |lib: &PackedLib, table: &Option<TableRef>| {
             sc_timing::delay::nldm::lookup(table.as_ref().unwrap(), &lib.data, 20.0, 2.0)
         };
@@ -254,7 +387,7 @@ mod tests {
         // A grid that is not the library's is refused.
         let mut bad = t;
         bad.loads = vec![1.0, 3.0];
-        assert!(patch(&lib, 0, Rf::Rise, &bad).is_err());
+        assert!(patch(&lib, 0, Rf::Rise, &bad, &thr()).is_err());
     }
 
     #[test]

@@ -25,7 +25,7 @@ use sc_api::diag::Diagnostic;
 use sc_db::library::Sense;
 
 pub use packed::{
-    ArcRec, CellRec, LibLimit, PackedLib, PinFunc, PinLimits, PinRec, PinThr, TableRef,
+    ArcRec, CellRec, LibId, LibLimit, PackedLib, PinFunc, PinLimits, PinRec, PinThr, TableRef,
 };
 pub use packed_build::{
     AdmittedPacked, PackedAdmissionError, PackedBuildBounds, PackedBuildPlan, PackedFailureRef,

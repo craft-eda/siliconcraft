@@ -844,6 +844,44 @@ impl PackedLib {
         })
     }
 
+    /// Gives output edge `out` of arc `arc` the record `w`, appended to the data (the samples of
+    /// the old record stay, so a record another arc shares is not touched), and no reason for an
+    /// absent waveform. The library takes a new [`LibId`]: its waveforms changed.
+    ///
+    /// # Errors
+    /// The record is not a waveform the lookup can read (shape, order or non-finite values).
+    pub fn set_wave(&mut self, arc: usize, out: Rf, w: &DriverWaves) -> Result<(), String> {
+        if let Some(why) = wave_problem(w) {
+            return Err(format!("the driver waveform {why}"));
+        }
+        let mut put = |v: &[f64]| -> Result<Range<u32>, String> {
+            let s = to_u32(self.data.len()).map_err(|_| "the data array is too large")?;
+            self.data.extend_from_slice(v);
+            let e = to_u32(self.data.len()).map_err(|_| "the data array is too large")?;
+            Ok(s..e)
+        };
+        let slew = put(&w.slew)?;
+        let load = put(&w.load)?;
+        let levels = put(&w.levels)?;
+        let reference = put(&w.reference)?;
+        let t = put(&w.time)?.start;
+        let i = put(&w.current)?.start;
+        let a = &mut self.arcs[arc];
+        a.wave[out.idx()] = Some(WaveRef {
+            slew,
+            load,
+            levels,
+            reference,
+            t,
+            i,
+            swing: w.swing,
+            source: w.source,
+        });
+        a.wave_why[out.idx()] = None;
+        self.id = LibId::default();
+        Ok(())
+    }
+
     /// Copies the two driver waveforms of the arc into the data array.
     fn pack_waves(
         &mut self,
