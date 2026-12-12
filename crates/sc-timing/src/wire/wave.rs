@@ -42,7 +42,7 @@
 //!   pis; the secant takes 4 to 5.)
 //! - Delay: the time of the output threshold less the reference time of the input slew, with the
 //!   threshold read on the record at its absolute time at the effective capacitance of the charge
-//!   into the pi from 0 to that threshold under the solved waveform ([`cumulative_time`]; the
+//!   into the pi from 0 to that threshold under the solved waveform (`cumulative_time`; the
 //!   definition of Qian, Pullela and Pillage 1994 and Dartu, Menezes and Pileggi 1996). The
 //!   chained pieces put every threshold early when the driver current still rises in time, so
 //!   they serve the slew and the shape only. Slew: the time between the slew thresholds of the

@@ -335,7 +335,7 @@ pub(crate) fn fit(
 /// record of the same source.
 ///
 /// # Errors
-/// `Err((i, j))` as for [`points`]: the first grid point (row-major) with no solution; tables
+/// `Err((i, j))`: the first grid point (row-major) with no solution; tables
 /// that are not on one grid of input slew and load, or a swing that is not positive, fail at
 /// `(0, 0)`.
 pub fn fit_tables(
