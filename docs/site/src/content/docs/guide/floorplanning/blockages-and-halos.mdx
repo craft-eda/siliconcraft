@@ -1,6 +1,7 @@
 ---
 title: Blockages and halos
 description: Areas where cells or wires may not go, and keep-out margins around macros.
+requires: commands-and-flows
 sidebar:
   order: 5
 ---
@@ -11,8 +12,32 @@ A blockage or a halo keeps cells or wires out of an area.
 
 ## Blockages in the database
 
-<GuideSection id="blockages-in-the-database">
-Placement and routing blockages next to regions, groups, ports and buses.
+<GuideSection id="blockages-in-the-database" written>
+A hard placement blockage keeps standard cells out of an area. The halo of [`floorplan.macro_halos`](/reference/commands/floorplan-macro_halos/) adds one around each macro, all of the same width. To keep cells out of another area, such as the opening of a channel next to a macro corner, add a blockage with [`floorplan.blockage`](/reference/commands/floorplan-blockage/) and leave the halo as it is.
+
+Give each area as `[xlo, ylo, xhi, yhi]` in microns. Every rectangle must lie inside the die; the command does not clip. A blockage that the design already has is not added again, so a second run changes nothing.
+
+This flow reads the netlist of the counter flow of [Commands and flows](/guide/working/commands-and-flows/), makes a floorplan and blocks a square of 4 by 4 um inside the core, 1 um from its lower left corner (the margin of the core is 5 um):
+
+```tcl write title="out/blockage/flow.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+io.read_verilog -files out/counter.v
+floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
+floorplan.blockage -rects_um {{6.0 6.0 10.0 10.0}}
+```
+
+```sh run
+siliconcraft run out/blockage/flow.tcl --run-dir out/blockage-run --print-output 2>out/blockage-run.log
+```
+
+```text out
+{
+  "blockages": 1
+}
+```
+
+`place.legalize` then moves the cells out of the blockage, and detailed placement keeps them out.
 </GuideSection>
 
 ## Halos around macros

@@ -104,6 +104,7 @@ need = "Placement regions, groups, blockages and bus-aware names"
 reference = "odb"
 status = "done"
 issues = []
+note = "`floorplan.blockage` adds hard placement blockages from rectangles in microns."
 
 [[capability]]
 guide = "floorplanning/die-rows-and-tracks#mixed-height-rows-and-multi-row-cells"
