@@ -68,7 +68,8 @@ enum ImageAction {
 #[derive(Subcommand)]
 enum VmAction {
     /// Create the VM and wait for the insert. With no capacity, write `created=false` and
-    /// `cause=stockout` to `GITHUB_OUTPUT` and exit 0; on success `created=true`.
+    /// `cause=stockout` to `GITHUB_OUTPUT` and exit 0; on success `created=true` and the
+    /// model used as `provisioning=`.
     Create {
         #[arg(long)]
         project: String,
@@ -85,6 +86,9 @@ enum VmAction {
         /// Overrides the provisioning model of the profile.
         #[arg(long, value_enum)]
         provisioning: Option<Provisioning>,
+        /// The model to try once more, in the same call, when the first has no capacity.
+        #[arg(long, value_enum)]
+        fallback: Option<Provisioning>,
         /// A file with the JIT config of the runner.
         #[arg(long, value_name = "FILE")]
         jit_config_file: PathBuf,
@@ -137,21 +141,25 @@ fn main() -> Result<()> {
                 label,
                 profile,
                 provisioning,
+                fallback,
                 jit_config_file,
             } => {
                 let jit_config = std::fs::read_to_string(&jit_config_file)
                     .with_context(|| format!("cannot read {}", jit_config_file.display()))?
                     .trim()
                     .to_owned();
-                vm::create(&VmSpec {
-                    profile,
-                    project,
-                    zone,
-                    name,
-                    label,
-                    provisioning: provisioning.unwrap_or(profile.provisioning),
-                    jit_config,
-                })
+                vm::create(
+                    &VmSpec {
+                        profile,
+                        project,
+                        zone,
+                        name,
+                        label,
+                        provisioning: provisioning.unwrap_or(profile.provisioning),
+                        jit_config,
+                    },
+                    fallback,
+                )
                 .await
             }
             VmAction::Delete {

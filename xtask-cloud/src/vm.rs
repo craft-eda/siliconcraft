@@ -203,13 +203,37 @@ pub fn stale_holders(users: &[String], prefix: &str) -> Result<Vec<String>> {
     Ok(names.into_iter().map(str::to_owned).collect())
 }
 
-/// The lines `create` appends to `GITHUB_OUTPUT`.
+/// What one attempt to create the VM ended with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Created,
+    Stockout,
+    /// The profile is at its cap; no attempt was made.
+    Cap,
+}
+
+/// The provisioning model to try next, if any. Only a stockout falls back, and only to a model
+/// other than the one just tried.
 #[must_use]
-pub fn create_output(created: bool) -> String {
-    if created {
-        "created=true\n".to_owned()
-    } else {
-        "created=false\ncause=stockout\n".to_owned()
+pub fn next_attempt(
+    tried: Provisioning,
+    fallback: Option<Provisioning>,
+    outcome: Outcome,
+) -> Option<Provisioning> {
+    match outcome {
+        Outcome::Stockout => fallback.filter(|f| *f != tried),
+        Outcome::Created | Outcome::Cap => None,
+    }
+}
+
+/// The lines `create` appends to `GITHUB_OUTPUT`: the model of the VM when it was created, else
+/// the stockout.
+#[must_use]
+pub fn create_output(created: Option<Provisioning>) -> String {
+    match created {
+        Some(Provisioning::Spot) => "created=true\nprovisioning=spot\n".to_owned(),
+        Some(Provisioning::Standard) => "created=true\nprovisioning=standard\n".to_owned(),
+        None => "created=false\ncause=stockout\n".to_owned(),
     }
 }
 
@@ -326,11 +350,13 @@ fn append_github_output(text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Creates the VM. A stockout is `created=false` and success; any other error fails.
+/// Creates the VM. A stockout is `created=false` and success; any other error fails. After a
+/// stockout, `fallback` (when it differs from the model of `spec`) is tried once, with the same
+/// name, label and JIT config.
 ///
 /// # Errors
 /// Any failure other than a stockout.
-pub async fn create(spec: &VmSpec) -> Result<()> {
+pub async fn create(spec: &VmSpec, fallback: Option<Provisioning>) -> Result<()> {
     let c = clients().await?;
     spec.profile.check_name(&spec.name)?;
     if spec.profile.cache_disk {
@@ -365,6 +391,10 @@ pub async fn create(spec: &VmSpec) -> Result<()> {
         .collect();
     if let Err(full) = profile::check_cap(spec.profile, &active, &spec.name) {
         eprintln!("{}", full.message(spec.profile));
+        debug_assert_eq!(
+            next_attempt(spec.provisioning, fallback, Outcome::Cap),
+            None
+        );
         return append_github_output(profile::cap_output());
     }
     let family_has_image = match spec.profile.boot {
@@ -388,29 +418,46 @@ pub async fn create(spec: &VmSpec) -> Result<()> {
     if let Some(note) = note {
         println!("note: {note}");
     }
+    let mut spec = spec.clone();
+    loop {
+        let outcome = insert(&c, &spec, &boot_image).await?;
+        if outcome == Outcome::Stockout {
+            eprintln!("no capacity in {}", spec.zone);
+        }
+        if let Some(next) = next_attempt(spec.provisioning, fallback, outcome) {
+            println!(
+                "fallback: no {:?} capacity, trying {next:?}",
+                spec.provisioning
+            );
+            spec.provisioning = next;
+            continue;
+        }
+        let used = (outcome == Outcome::Created).then_some(spec.provisioning);
+        return append_github_output(&create_output(used));
+    }
+}
+
+/// One insert of the instance; waits for the operation.
+async fn insert(c: &Clients, spec: &VmSpec, boot_image: &str) -> Result<Outcome> {
     let (instances, zones) = (&c.instances, &c.zones);
     let op = instances
         .insert()
         .set_project(&spec.project)
         .set_zone(&spec.zone)
-        .set_body(instance(spec, &boot_image))
+        .set_body(instance(spec, boot_image))
         .send()
         .await;
     let op = match op {
         Ok(op) => op,
-        Err(e) if error_stockout(&e) => {
-            eprintln!("no capacity in {}", spec.zone);
-            return append_github_output(&create_output(false));
-        }
+        Err(e) if error_stockout(&e) => return Ok(Outcome::Stockout),
         Err(e) => return Err(e).context("cannot insert the instance"),
     };
     let op = finish(zones, &spec.project, &spec.zone, op).await?;
     if operation_stockout(&op) {
-        eprintln!("no capacity in {}", spec.zone);
-        return append_github_output(&create_output(false));
+        return Ok(Outcome::Stockout);
     }
     match op.to_result() {
-        Ok(_) => append_github_output(&create_output(true)),
+        Ok(_) => Ok(Outcome::Created),
         Err(e) => bail!("the insert failed: {e}"),
     }
 }
@@ -771,7 +818,26 @@ mod tests {
 
     #[test]
     fn create_output_lines() {
-        assert_eq!(create_output(true), "created=true\n");
-        assert_eq!(create_output(false), "created=false\ncause=stockout\n");
+        assert_eq!(
+            create_output(Some(Provisioning::Spot)),
+            "created=true\nprovisioning=spot\n"
+        );
+        assert_eq!(
+            create_output(Some(Provisioning::Standard)),
+            "created=true\nprovisioning=standard\n"
+        );
+        assert_eq!(create_output(None), "created=false\ncause=stockout\n");
+    }
+
+    #[test]
+    fn only_a_stockout_falls_back_to_another_model() {
+        use Provisioning::{Spot, Standard};
+        let n = next_attempt;
+        assert_eq!(n(Spot, Some(Standard), Outcome::Stockout), Some(Standard));
+        assert_eq!(n(Spot, None, Outcome::Stockout), None);
+        assert_eq!(n(Spot, Some(Spot), Outcome::Stockout), None);
+        assert_eq!(n(Standard, Some(Standard), Outcome::Stockout), None);
+        assert_eq!(n(Spot, Some(Standard), Outcome::Cap), None);
+        assert_eq!(n(Spot, Some(Standard), Outcome::Created), None);
     }
 }

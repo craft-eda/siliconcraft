@@ -276,9 +276,9 @@ Without `force`, a run with no changed input reports that and creates no VM.
 
 ## CI VMs
 
-`ci.yml` (push to `main`, merge queue, manual) and `nightly.yml` run the gate on spot VMs of the project above. The three jobs `launch`, `ci` and `cleanup` have one task each:
+`ci.yml` (push to `main`, merge queue, manual) and `nightly.yml` run the gate on VMs of the project above, spot first. The three jobs `launch`, `ci` and `cleanup` have one task each:
 
-- `launch` (hosted runner, workload identity) asks GitHub for a JIT runner config with the label `gce-ci-<run id>-<attempt>` (the App token of the benchmark workflow), runs `cargo xtask cloud vm create --profile ci` and waits for the runner to register. A stockout or the cap (below) stops the run with a message; a re-run later starts a new VM.
+- `launch` (hosted runner, workload identity) asks GitHub for a JIT runner config with the label `gce-ci-<run id>-<attempt>` (the App token of the benchmark workflow), runs `cargo xtask cloud vm create --profile ci --fallback standard` and waits for the runner to register. When spot has no capacity, `create` tries one standard VM in the same call and writes the model used as `provisioning=` to `GITHUB_OUTPUT`. A stockout of both models or the cap (below) stops the run with a message; a re-run later starts a new VM.
 - `ci` runs on the VM, which takes this one job and shuts down.
 - `cleanup` (hosted runner, `if: always()`) runs `cargo xtask cloud vm delete`. The maximum run duration of the profile (90 minutes) deletes a VM that `cleanup` missed.
 

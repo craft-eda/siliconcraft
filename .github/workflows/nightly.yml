@@ -71,10 +71,12 @@ jobs:
           service_account: sc-ci-launcher@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
       - id: create
         run: >
-          nix develop -c cargo xtask cloud vm create --profile ci
+          nix develop -c cargo xtask cloud vm create --profile ci --fallback standard
           --project "$GCP_PROJECT" --zone "$GCP_ZONE"
           --name "$VM_NAME" --label "$RUNNER_LABEL"
           --jit-config-file "$RUNNER_TEMP/jit-config"
+      # `create` tries a spot VM first and a standard VM after a spot stockout. It exits 0 with
+      # `created=false` for a stockout of both models and for the cap.
       - name: Stop when there is no VM
         if: steps.create.outputs.created != 'true'
         env:
