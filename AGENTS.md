@@ -4,7 +4,7 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 
 ## Rules
 
-- Private repo. Never make it public.
+- Public repo (Apache-2.0): nothing private in code, docs, data, issues or commits (no NDA material, secrets, private hosts).
 - Conventional Commits: `type(scope): summary`, scope = area (`db`, `place`, ...).
 - No AI attribution in commits or files. No em dashes.
 - Algorithms and defaults from published sources only. No vendor product names or proprietary terms; use `GLOSSARY.md`.

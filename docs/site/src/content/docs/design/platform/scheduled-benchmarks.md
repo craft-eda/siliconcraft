@@ -49,7 +49,7 @@ With `GITHUB_OUTPUT` set it writes `run`, one `<subcommand>=true|false` per targ
 
 ### Runners
 
-`plan`, `cleanup` and the job of `bench-merge` run on the runner scale set `home`; `bench` runs on the VM. The scale set starts one runner per job, so these short jobs do not queue behind `ci` on a single host runner. Every step takes its tools, `gh` included, from `nix develop`.
+`plan`, `cleanup` and the job of `bench-merge` run on GitHub-hosted runners; `bench` runs on the VM. `plan` keeps the build of the xtask stack in the Actions cache, written only by scheduled and manual runs on `main`. Every step takes its tools, `gh` included, from `nix develop`.
 
 ### Start time
 
