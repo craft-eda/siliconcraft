@@ -23,7 +23,8 @@
 //!    `SYN1114`.
 //! 3. The base, on the golden side before any substitution, with nothing assumed (`base.rs`):
 //!    every row must hold at the end of the reset phase whatever the start (`SYN1110`); a row
-//!    not decided within the budget is dropped with `SYN1112`.
+//!    not decided within the budget and its escalation is assumed and reported with
+//!    `SYN1112`.
 //! 4. Chains: each row is followed to its root through later and earlier rows with the parity
 //!    of the path (a constant ends a path). A cycle is `SYN1108`. A register that the hold step
 //!    replaced is no obligation and a root it replaced by `c` turns each member into the
@@ -32,10 +33,13 @@
 //!    dropping what fails and proving the rest again until a round drops nothing
 //!    (`induct::fixed_point`). Only the set of that closing round is substituted, so no
 //!    relation is applied that was proved assuming one that was dropped; no row is
-//!    substituted before it is proved, in any step. A failure of the first round is the hard
+//!    substituted before it is proved, in any step, except the rows that stay open after the
+//!    escalation (assumed, frozen). A failure of the first round is the hard
 //!    error `SYN1111` only when every claim of the hold step was proved and no row was dropped
 //!    before the round; otherwise it is a dependent, dropped and counted in `SYN1104`. A
-//!    dropped register stays on the golden side and ends as `SYN0530`.
+//!    refuted register stays on the golden side and ends as `SYN0530`. A call that the budget
+//!    leaves open is asked again with the budget doubled (`check.escalation_conflicts`); a
+//!    relation still open is assumed as the pass has it and reported (`SYN1112`, `SYN1122`).
 //!
 //! Soundness: the argument is on the design page "Register correspondence" ("What is claimed").
 //! Every removed gold flop has a root, a constant or a kept flop; give it the start its
@@ -70,7 +74,7 @@ use super::induct::{self, Rel, Why};
 use super::model::Model;
 use crate::codes::{
     SYN1104, SYN1106, SYN1107, SYN1108, SYN1109, SYN1110, SYN1111, SYN1112, SYN1113, SYN1114,
-    SYN1115,
+    SYN1115, SYN1122,
 };
 use crate::seq_constprop::HoldInputs;
 use crate::stored::{RelationKind, RelationRow};
@@ -125,6 +129,9 @@ pub enum Placement {
 pub struct Merged {
     /// The registers substituted (constants and merged).
     pub registers: u64,
+    /// The registers among them that were substituted on the word of the pass because the
+    /// budget and its escalation left them open (`SYN1122`): the verdict is then open.
+    pub assumed: u64,
     /// The notes: `SYN1104` per module, and the warning `SYN1112`.
     pub notes: Vec<Diagnostic>,
 }
@@ -216,6 +223,8 @@ struct ModuleOut {
     errors: Vec<Diagnostic>,
     notes: Vec<Diagnostic>,
     pairs: Vec<(Lit, Lit)>,
+    /// The relations of `pairs` that are assumed, not proved.
+    assumed: u32,
 }
 
 /// The model of a module after the hold step, or the reason it has none, and the key guard.
@@ -385,9 +394,26 @@ pub(crate) fn seq_golden(
         .iter()
         .map(|k| (module_of[&k.0], NodeId::new(k.1), items[k].want.clone()))
         .collect();
-    let status = base.failing(&rows, opts.budget, job).map_err(one)?;
+    let mut status = base.failing(&rows, opts.budget, job).map_err(one)?;
+    // A row that the budget leaves open is asked again with the budget doubled, within the
+    // allowance of the check.
+    let mut ladder = induct::Ladder::new(opts.budget, opts.escalation);
+    loop {
+        let open: Vec<usize> = (0..rows.len())
+            .filter(|&i| status[i] == Status::Undecided)
+            .collect();
+        let Some(more) = ladder.next(open.len()) else {
+            break;
+        };
+        let again: Vec<_> = open.iter().map(|&i| rows[i].clone()).collect();
+        let answers = base.failing(&again, more, job).map_err(one)?;
+        for (i, a) in open.into_iter().zip(answers) {
+            status[i] = a;
+        }
+    }
     let mut undecided_by_module: BTreeMap<String, u32> = BTreeMap::new();
     let mut dropped_early: BTreeSet<Key> = BTreeSet::new();
+    let mut early_nodes: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     for (k, st) in asked.iter().zip(status) {
         let item = &items[k];
         match st {
@@ -404,6 +430,7 @@ pub(crate) fn seq_golden(
                     .entry(ir.module_name(module_of[&k.0]).to_owned())
                     .or_default() += 1;
                 dropped_early.insert(*k);
+                early_nodes.entry(k.0).or_default().insert(k.1);
             }
             Status::NoModel => errors.push(Diagnostic::new(
                 SYN1114,
@@ -417,9 +444,9 @@ pub(crate) fn seq_golden(
     if !errors.is_empty() {
         return Err(errors);
     }
-    for k in &dropped_early {
-        items.remove(k);
-    }
+    // A row the base leaves open after the escalation stays in the set, frozen in the step: it
+    // is assumed as the pass has it, so that the comparison is not made against a register the
+    // netlist lacks, and reported (`SYN1112`).
     // 4. The chains.
     let mut memo: HashMap<Key, Res> = HashMap::new();
     let mut resolved: BTreeMap<Key, Res> = BTreeMap::new();
@@ -467,16 +494,13 @@ pub(crate) fn seq_golden(
         |x| x.1,
         |_, &(m, _)| {
             let child = job.child(None);
-            let early = undecided_by_module
-                .get(ir.module_name(m))
-                .copied()
-                .unwrap_or(0);
+            let early = early_nodes.get(&m.raw()).cloned().unwrap_or_default();
             prove_module(
                 ir,
                 m,
                 &models[&m.raw()],
                 &per_module[&m.raw()],
-                (rows_of.get(&m.raw()).copied().unwrap_or(0), early),
+                (rows_of.get(&m.raw()).copied().unwrap_or(0), &early),
                 hold_complete && undecided_by_module.is_empty(),
                 (opts, &child),
             )
@@ -489,7 +513,7 @@ pub(crate) fn seq_golden(
         merged.notes.push(Diagnostic::new(
             SYN1112,
             format!(
-                "module {name}: {n} recorded relations were not decided at the reference point within the conflict budget"
+                "module {name}: {n} recorded relations were not decided at the reference point within the budget and its escalation; they are assumed as the pass has them, and the check is no proof of them"
             ),
         ));
     }
@@ -497,7 +521,12 @@ pub(crate) fn seq_golden(
         errors.extend(out.errors);
         merged.notes.extend(out.notes);
         pairs.extend(out.pairs);
+        merged.assumed += u64::from(out.assumed);
     }
+    merged.assumed += undecided_by_module
+        .values()
+        .map(|&n| u64::from(n))
+        .sum::<u64>();
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -508,19 +537,75 @@ pub(crate) fn seq_golden(
     Ok(merged)
 }
 
+/// `SYN1122` for `n` relations of a module that the budget and its escalation left open.
+fn open_note(module: &str, n: u32) -> Diagnostic {
+    Diagnostic::new(
+        SYN1122,
+        format!(
+            "module {module}: {n} recorded relations were not decided in the step within the budget and its escalation; they are assumed as the pass has them, and the check is no proof of them"
+        ),
+    )
+    .with_payload(serde_json::json!({ "module": module, "relations": n }))
+}
+
+/// The fixed point of `rel`, with the relations that stay open after the escalation assumed: they
+/// stay in the set, frozen (not asked), and the rest is proved again with them, so that a
+/// relation that rests on an open one is judged as it would be if the open one held. `frozen`
+/// starts with the rows that the base left open. A relation that a run refuted is never frozen.
+/// One ladder serves all runs, so the allowance is the one of the module. Gives the closing set,
+/// the last outcome and the number of relations that this step froze.
+fn close_assuming(
+    model: &Model,
+    rel: &[Rel],
+    mut frozen: Vec<bool>,
+    (opts, job): (&CheckOpts, &Job),
+) -> Result<(Vec<Rel>, induct::Outcome, u32), Diagnostic> {
+    let mut ladder = induct::Ladder::new(opts.budget, opts.escalation);
+    let before = frozen.iter().filter(|f| **f).count();
+    let mut refuted = vec![false; rel.len()];
+    loop {
+        let (closing, outcome) =
+            induct::fixed_point(model, rel.to_vec(), &frozen, opts.budget, &mut ladder, job)?;
+        for d in &outcome.dropped {
+            if d.why == Why::Refuted {
+                refuted[d.reg as usize] = true;
+            }
+        }
+        let open: Vec<u32> = outcome
+            .dropped
+            .iter()
+            .filter(|d| d.why == Why::Undecided && !refuted[d.reg as usize])
+            .map(|d| d.reg)
+            .collect();
+        if open.is_empty() {
+            let now = frozen.iter().filter(|f| **f).count();
+            return Ok((
+                closing,
+                outcome,
+                u32::try_from(now - before).unwrap_or(u32::MAX),
+            ));
+        }
+        for r in open {
+            frozen[r as usize] = true;
+        }
+    }
+}
+
 /// The step of the induction for the relations of one module.
 fn prove_module(
     ir: &BitIr,
     m: BModuleId,
     model: &Model,
     set: &[(NodeId, Res)],
-    (total, early): (u32, u32),
+    (total, early_nodes): (u32, &BTreeSet<u32>),
     clean: bool,
     (opts, job): (&CheckOpts, &Job),
 ) -> Result<ModuleOut, Diagnostic> {
-    let mut out = ModuleOut::default();
-    let name = ir.module_name(m).to_owned();
-    let nr = model.regs.len();
+    let (mut out, name, nr) = (
+        ModuleOut::default(),
+        ir.module_name(m).to_owned(),
+        model.regs.len(),
+    );
     let mut rel = vec![Rel::Keep; nr];
     let idx = |n: NodeId| -> Option<usize> {
         model
@@ -545,14 +630,15 @@ fn prove_module(
         };
     }
     let label = |r: u32| {
-        format!(
-            "{name}.{}",
-            ir.leaf_label(model.regs[r as usize].id)
-                .map_or("?", |l| l.0)
-        )
+        let reg = ir.leaf_label(model.regs[r as usize].id);
+        format!("{name}.{}", reg.map_or("?", |l| l.0))
     };
-    let frozen = vec![false; nr];
-    let (closing, outcome) = induct::fixed_point(model, rel, &frozen, opts.budget, job)?;
+    let early = early_nodes.len() as u32;
+    let mut frozen0 = vec![false; nr];
+    for r in early_nodes.iter().filter_map(|&n| idx(NodeId::new(n))) {
+        frozen0[r] = true;
+    }
+    let (closing, outcome, assumed) = close_assuming(model, &rel, frozen0, (opts, job))?;
     let mut dependents = 0u32;
     let mut undecided = early;
     for d in &outcome.dropped {
@@ -570,7 +656,16 @@ fn prove_module(
             Why::Undecided | Why::Capped => undecided += 1,
         }
     }
-    let proved = closing.iter().filter(|x| **x != Rel::Keep).count();
+    undecided += assumed;
+    out.assumed = assumed;
+    if assumed > 0 {
+        out.notes.push(open_note(&name, assumed));
+    }
+    let proved = closing
+        .iter()
+        .filter(|x| **x != Rel::Keep)
+        .count()
+        .saturating_sub(assumed as usize);
     for (r, x) in closing.iter().enumerate() {
         let id = model.regs[r].id;
         match *x {

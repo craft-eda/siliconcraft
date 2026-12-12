@@ -2529,6 +2529,9 @@ pub(crate) struct Compared {
     pub duplicated: u64,
     /// The outputs that the check left open within its budgets: neither proved nor different.
     pub unproved: u64,
+    /// The recorded relations that the check assumed because its budget and escalation left
+    /// them open (`SYN1112`, `SYN1122`); they count in `unproved`.
+    pub assumed: u64,
     /// The test ports held at their functional value on both sides, `module.port = value`
     /// ([`hold_shared_ports`], `SYN1310`).
     pub held_ports: Vec<String>,
@@ -3377,6 +3380,7 @@ pub(crate) fn compare_netlist(
             };
             let merged = crate::scorr::check::seq_golden(&mut gold, base, &given, opts, job)?;
             done.held += merged.registers;
+            done.assumed = merged.assumed;
             done.notes.extend(merged.notes);
         }
     }
@@ -3546,7 +3550,7 @@ pub(crate) fn compare_netlist(
     // An output that is not decided is not a failure: the netlist is used, the outputs are
     // reported one by one and counted.
     let n = undecided.len();
-    done.unproved = n as u64;
+    done.unproved = n as u64 + done.assumed;
     done.notes.extend(undecided);
     if n > 0 {
         let (code, other) = match pass {

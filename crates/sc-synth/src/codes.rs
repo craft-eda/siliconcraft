@@ -436,6 +436,8 @@ pub const SYN1119: Code = Code::error("SYN1119");
 pub const SYN1120: Code = Code::note("SYN1120");
 /// Relations of the register correspondence that its self-check did not decide again.
 pub const SYN1121: Code = Code::warning("SYN1121");
+/// Recorded relations that `synth.check` could not decide after the escalation and assumed.
+pub const SYN1122: Code = Code::warning("SYN1122");
 /// Register bits that share new clock gates by their enable.
 pub const SYN1201: Code = Code::note("SYN1201");
 /// Register bits that joined the gate of an enable that their own enable implies.
@@ -1537,7 +1539,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1112,
         summary: "recorded relations not decided on the budget",
-        explanation: "`synth.check` could not decide a recorded relation within `sat.inproc_conflicts` conflicts, or the rounds of the induction reached their cap. The relation is dropped and its register stays on the golden side, so the check ends with `SYN0530` for it: it is unproved for lack of budget, not shown wrong. The message names the module and the count. Severity: warning.",
+        explanation: "`synth.check` could not decide a recorded relation at the reference point (the base) within `sat.inproc_conflicts` conflicts and the escalation of `check.escalation_conflicts` (the budget doubled while the allowance lasts). The relation is not refuted. It stays in the set as the pass has it, assumed and not asked in the step, and the check is no proof of it: the count joins the open results of the check. A relation that is open in the step is `SYN1122`; one that is refuted is `SYN1110` or `SYN1111`. The message names the module and the count. Severity: warning.",
     },
     CodeInfo {
         code: SYN1113,
@@ -1583,6 +1585,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1121,
         summary: "register correspondence relations not decided again by the self-check",
         explanation: "Per module, the relations that `synth.scorr` proved and applied, and that the self-check of the pass, asking every one of them once more on the input, could not decide within `sat.inproc_conflicts` conflicts. The pass proved each of them itself in its own rounds, and the self-check is a second check with another packing of the calls: an answer that the budget stops is counted and the result is kept. A relation that the self-check refutes is `SYN1103`. The message names the module, the count and the first register. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN1122,
+        summary: "recorded relations assumed by synth.check after the escalation",
+        explanation: "`synth.check` could not decide a recorded relation in the step of the induction within `sat.inproc_conflicts` conflicts and the escalation of `check.escalation_conflicts` (the budget doubled while the allowance lasts). The relation is not refuted. It is assumed as the pass has it, not asked again, and the rest of the set is proved with it, so the comparison is made against the netlist and not against a register that the netlist lacks; the check is no proof of the relation, and the count joins the open results of the check. A relation that is open at the reference point is `SYN1112`; one that is refuted is `SYN1111`. The message names the module and the count. Severity: warning.",
     },
     CodeInfo {
         code: SYN1201,

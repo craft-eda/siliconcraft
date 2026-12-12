@@ -740,3 +740,206 @@ fn a_row_that_is_not_proved_is_never_assumed_for_another() {
     assert!(bad.iter().any(|m| m.contains("top.p")), "{bad:?}");
     assert!(bad.iter().any(|m| m.contains("top.q")), "{bad:?}");
 }
+
+/// `top(clk, rst, x0..x13)`: `a`, `b` and `c` load the same parity of the inputs, summed in a
+/// chain, in a tree and in a reversed chain (an asynchronous reset to 0 with `reset`). Only the
+/// first `kept` of them exist, the others are the register `a`.
+fn parity_ir(kept: usize, reset: bool) -> WordIr {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let input = |ir: &mut WordIr, name: &str| {
+        let op = ir
+            .add_op(m, OpSpec::Input { name, width: 1 }, None, None)
+            .unwrap();
+        value(ir, op)
+    };
+    let clk = input(&mut ir, "clk");
+    let rst = input(&mut ir, "rst");
+    let xs: Vec<ValueId> = (0..14).map(|i| input(&mut ir, &format!("x{i}"))).collect();
+    let xor = |ir: &mut WordIr, a, b| {
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Nary {
+                    kind: OpKind::Xor,
+                    args: &[a, b],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        value(ir, op)
+    };
+    let chain = |ir: &mut WordIr, order: Vec<ValueId>| {
+        let mut acc = order[0];
+        for &x in &order[1..] {
+            acc = xor(ir, acc, x);
+        }
+        acc
+    };
+    let d_chain = chain(&mut ir, xs.clone());
+    let d_rev = chain(&mut ir, xs.iter().rev().copied().collect());
+    let mut level = xs.clone();
+    while level.len() > 1 {
+        let mut next = Vec::new();
+        for c in level.chunks(2) {
+            next.push(if let [a, b] = c {
+                xor(&mut ir, *a, *b)
+            } else {
+                c[0]
+            });
+        }
+        level = next;
+    }
+    let zero = {
+        let bits = Bits::from_u64(1, 0).unwrap();
+        let op = ir.add_op(m, OpSpec::Const(&bits), None, None).unwrap();
+        value(&ir, op)
+    };
+    let reg = |ir: &mut WordIr, name: &str, d| {
+        let reset = reset.then_some(sc_word::Reset {
+            kind: sc_word::ResetKind::Async,
+            signal: rst,
+            value: zero,
+        });
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Reg {
+                    name,
+                    clk,
+                    d,
+                    en: None,
+                    reset,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        value(ir, op)
+    };
+    let a = reg(&mut ir, "a", d_chain);
+    let b = if kept > 1 {
+        reg(&mut ir, "b", level[0])
+    } else {
+        a
+    };
+    let c = if kept > 2 {
+        reg(&mut ir, "c", d_rev)
+    } else {
+        a
+    };
+    for (name, v) in [("oa", a), ("ob", b), ("oc", c)] {
+        ir.add_op(m, OpSpec::Output { name, value: v }, None, None)
+            .unwrap();
+    }
+    ir
+}
+
+fn check_budget(
+    golden: &WordIr,
+    db: &Db,
+    inputs: &HoldInputs,
+    (budget, escalation): (u64, u64),
+) -> Result<Checked, Vec<Diagnostic>> {
+    let snap = db.snapshot();
+    let mut o = opts(budget);
+    o.escalation = escalation;
+    check_golden_hooked(
+        &golden.golden(),
+        &snap.design,
+        (libs(), match_lib()),
+        DatapathKnobs::default(),
+        None,
+        (&o, UNIT_COST, Some(inputs), &[]),
+        &Job::default(),
+        &|_, _| {},
+    )
+}
+
+/// No reset: the base is a parity question; with a reset the base is easy and the step hard.
+fn parity_inputs(reset: bool) -> HoldInputs {
+    HoldInputs {
+        resets: if reset {
+            vec![("rst".to_owned(), true)]
+        } else {
+            Vec::new()
+        },
+        scorr: true,
+        reset_steps: 1,
+        skip_hold: true,
+        ..HoldInputs::default()
+    }
+}
+
+/// The netlist of `parity_ir(1, reset)` with the rows `b == a` and, when `chain`, `c == b`.
+fn parity_db(reset: bool, chain: bool) -> Db {
+    let (db, _, _) = mapped_with(&parity_ir(1, reset), 0, &parity_inputs(reset));
+    let mut rows = vec![row(0, "b", RelationKind::Equal, "a")];
+    if chain {
+        rows.push(row(0, "c", RelationKind::Equal, "b"));
+    }
+    with_record(db, record_of(&rows))
+}
+
+fn codes_of(notes: &[Diagnostic]) -> Vec<&str> {
+    notes.iter().map(|d| d.code().as_str()).collect()
+}
+
+#[test]
+fn a_base_the_budget_leaves_open_is_asked_again_with_more() {
+    let golden = parity_ir(2, false);
+    let db = parity_db(false, false);
+    let inputs = parity_inputs(false);
+    let checked = check_budget(&golden, &db, &inputs, (8, 1_000_000)).unwrap();
+    assert_eq!(checked.unproved, 0, "{:?}", checked.notes);
+    let note = checked
+        .notes
+        .iter()
+        .find(|d| d.code().as_str() == "SYN1104")
+        .unwrap();
+    assert_eq!(note.payload["proved"], 1, "{note:?}");
+}
+
+#[test]
+fn a_base_that_stays_open_is_assumed_and_never_syn0530() {
+    let golden = parity_ir(2, false);
+    let db = parity_db(false, false);
+    let checked = check_budget(&golden, &db, &parity_inputs(false), (8, 0)).unwrap();
+    assert_eq!(checked.unproved, 1, "{:?}", checked.notes);
+    let codes = codes_of(&checked.notes);
+    assert!(codes.contains(&"SYN1112"), "{codes:?}");
+    assert!(!codes.contains(&"SYN0530"), "{codes:?}");
+}
+
+#[test]
+fn a_step_that_stays_open_is_assumed_and_never_syn0530() {
+    // The reset makes the base easy: both registers are 0 after the reset phase. The step is
+    // the parity question.
+    let golden = parity_ir(2, true);
+    let db = parity_db(true, false);
+    let inputs = parity_inputs(true);
+    let checked = check_budget(&golden, &db, &inputs, (8, 0)).unwrap();
+    assert_eq!(checked.unproved, 1, "{:?}", checked.notes);
+    let codes = codes_of(&checked.notes);
+    assert!(codes.contains(&"SYN1122"), "{codes:?}");
+    assert!(
+        !codes.contains(&"SYN1112") && !codes.contains(&"SYN0530"),
+        "{codes:?}"
+    );
+    // With the escalation the step is decided.
+    let checked = check_budget(&golden, &db, &inputs, (8, 1_000_000)).unwrap();
+    assert_eq!(checked.unproved, 0, "{:?}", checked.notes);
+}
+
+#[test]
+fn an_open_row_in_a_chain_is_followed_to_its_root_and_assumed() {
+    // `c == b` and `b == a` with `b` open at the base: the chain is resolved, so `c` and `b`
+    // are both replaced by `a` (no register is replaced and used as a replacement).
+    let golden = parity_ir(3, false);
+    let db = parity_db(false, true);
+    let checked = check_budget(&golden, &db, &parity_inputs(false), (8, 0)).unwrap();
+    assert_eq!(checked.unproved, 2, "{:?}", checked.notes);
+    let codes = codes_of(&checked.notes);
+    assert!(!codes.contains(&"SYN0530"), "{codes:?}");
+}

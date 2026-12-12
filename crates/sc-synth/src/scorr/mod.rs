@@ -497,7 +497,15 @@ pub(crate) fn analyse(
         for r in failed.iter().chain(&undecided) {
             rel[*r as usize] = Rel::Keep;
         }
-        let (next, out) = induct::fixed_point(&model, rel.clone(), &frozen, opts.budget, job)?;
+        let (next, out) = induct::fixed_point(
+            &model,
+            rel.clone(),
+            &frozen,
+            opts.budget,
+            // The pass never escalates: what it keeps is what the plain budget decides.
+            &mut induct::Ladder::new(opts.budget, 0),
+            job,
+        )?;
         total.rounds += out.rounds;
         total.refuted += out.refuted;
         total.undecided += out.undecided;

@@ -88,6 +88,41 @@ pub(super) struct Cex {
     pub regs: Vec<(u32, bool)>,
 }
 
+/// The escalation of a call that its budget left open (`check.escalation_conflicts`): asked
+/// again with the budget doubled in each round, as the escalation of the sweep of `sc-check`
+/// does, while the allowance lasts. Unlike that sweep it counts a round of `n` open calls as
+/// `n` times its budget, whatever the calls used, all or nothing, so the allowance and the
+/// answers do not depend on the order of the calls. One ladder is made for each module and
+/// shared by every run of the fixed point on it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Ladder {
+    budget: u64,
+    left: u64,
+}
+
+impl Ladder {
+    /// The ladder above `first` with `allowance` conflicts in total; none when `first` has no
+    /// limit.
+    pub(super) fn new(first: Budget, allowance: u64) -> Ladder {
+        Ladder {
+            budget: first.conflicts.unwrap_or(0).max(1),
+            left: allowance,
+        }
+    }
+
+    /// The budget of the next round for `open` calls, or `None` when the allowance is spent.
+    pub(super) fn next(&mut self, open: usize) -> Option<Budget> {
+        let budget = self.budget.saturating_mul(2);
+        let cost = budget.saturating_mul(open as u64);
+        if open == 0 || cost > self.left {
+            return None;
+        }
+        self.budget = budget;
+        self.left -= cost;
+        Some(Budget::conflicts(budget))
+    }
+}
+
 /// What a fixed point did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Outcome {
@@ -569,6 +604,7 @@ pub(super) fn fixed_point(
     mut rel: Vec<Rel>,
     frozen: &[bool],
     budget: Budget,
+    ladder: &mut Ladder,
     job: &Job,
 ) -> Result<(Vec<Rel>, Outcome), Diagnostic> {
     let mut out = Outcome::default();
@@ -578,7 +614,18 @@ pub(super) fn fixed_point(
     loop {
         job.check()?;
         out.rounds += 1;
-        let (failed, undecided) = round(m, &rel, &skip, budget, job, &mut out)?;
+        let (mut failed, mut undecided) = round(m, &rel, &skip, budget, job, &mut out)?;
+        // What the budget left open is asked again with more, before it is dropped.
+        while let Some(more) = ladder.next(undecided.len()) {
+            let mut only = vec![true; rel.len()];
+            for &r in &undecided {
+                only[r as usize] = false;
+            }
+            let (f, u) = round(m, &rel, &only, more, job, &mut out)?;
+            failed.extend(f);
+            undecided = u;
+        }
+        failed.sort_unstable();
         if failed.is_empty() && undecided.is_empty() {
             return Ok((rel, out));
         }
@@ -695,7 +742,7 @@ mod tests {
     use sc_kernel::Job;
     use sc_sat::Budget;
 
-    use super::{MAX_ROUNDS, Rel, TASK_COST, Why, fixed_point, tasks};
+    use super::{Ladder, MAX_ROUNDS, Rel, TASK_COST, Why, fixed_point, tasks};
     use crate::scorr::model::Model;
 
     /// A flop with an asynchronous control that is a chain of `depth` gates, read by `readers`
@@ -779,6 +826,7 @@ mod tests {
             rel,
             &frozen,
             Budget::conflicts(1000),
+            &mut Ladder::new(Budget::conflicts(1000), 0),
             &Job::default(),
         )
         .unwrap();
@@ -828,6 +876,7 @@ mod tests {
             rel,
             &frozen,
             Budget::conflicts(1000),
+            &mut Ladder::new(Budget::conflicts(1000), 0),
             &Job::default(),
         )
         .unwrap();
@@ -871,6 +920,7 @@ mod tests {
             rel,
             &frozen,
             Budget::conflicts(1000),
+            &mut Ladder::new(Budget::conflicts(1000), 0),
             &Job::default(),
         )
         .unwrap();
@@ -906,5 +956,74 @@ mod tests {
             "shared oversized cone must pack into one task"
         );
         assert_eq!(out[0].0.len(), 4);
+    }
+
+    /// Two registers that load one parity of 14 inputs summed in a chain and in a tree: equal,
+    /// and a question for a solver that needs search.
+    fn parity_pair() -> (BitIr, Model) {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let clk = ir.add_input(m, "clk", 0).unwrap();
+        let xs: Vec<Lit> = (0..14)
+            .map(|i| ir.add_input(m, &format!("x{i}"), 0).unwrap())
+            .collect();
+        let mut chain = xs[0];
+        for &x in &xs[1..] {
+            chain = ir.xor(m, chain, x, None).unwrap();
+        }
+        let mut level = xs.clone();
+        while level.len() > 1 {
+            level = level
+                .chunks(2)
+                .map(|c| match c {
+                    [a, b] => ir.xor(m, *a, *b, None).unwrap(),
+                    _ => c[0],
+                })
+                .collect();
+        }
+        let a = ir.dff(m, plain(clk, chain), "a", None).unwrap().1;
+        let b = ir.dff(m, plain(clk, level[0]), "b", None).unwrap().1;
+        ir.add_output(m, "ya", 0, a).unwrap();
+        ir.add_output(m, "yb", 0, b).unwrap();
+        let model = Model::new(&ir, m).unwrap();
+        (ir, model)
+    }
+
+    /// An obligation that the budget leaves open is asked again with the budget doubled, within
+    /// the allowance; with no allowance it is dropped as before.
+    #[test]
+    fn an_open_obligation_is_asked_again_with_more_budget_within_the_allowance() {
+        let (_ir, model) = parity_pair();
+        let rel = vec![Rel::Keep, Rel::Eq { rep: 0, inv: false }];
+        let frozen = vec![false; 2];
+        let run = |allowance| {
+            fixed_point(
+                &model,
+                rel.clone(),
+                &frozen,
+                Budget::conflicts(8),
+                &mut Ladder::new(Budget::conflicts(8), allowance),
+                &Job::default(),
+            )
+            .unwrap()
+        };
+        let (out, o) = run(0);
+        assert_eq!(out[1], Rel::Keep, "no allowance: dropped");
+        assert_eq!(o.undecided, 1);
+        let (out, o) = run(1_000_000);
+        assert_eq!(out[1], rel[1], "escalated: proved");
+        assert_eq!(o.undecided, 0);
+        // An allowance that cannot pay the first round (2 x 8 conflicts) changes nothing.
+        let (out, _) = run(15);
+        assert_eq!(out[1], Rel::Keep);
+    }
+
+    #[test]
+    fn the_ladder_doubles_and_stops_when_the_allowance_is_spent() {
+        let mut l = Ladder::new(Budget::conflicts(10), 20 * 2 + 40 * 2);
+        assert_eq!(l.next(2), Some(Budget::conflicts(20)));
+        assert_eq!(l.next(2), Some(Budget::conflicts(40)));
+        assert_eq!(l.next(2), None, "80 x 2 is more than is left");
+        assert_eq!(l.next(0), None);
     }
 }
