@@ -115,7 +115,7 @@ The `cloud` commands are the package `xtask-cloud`, forwarded by the driver like
 
 The upload uses `rclone` (MIT, release 1.75, maintained, in nixpkgs; the dev shell `nix develop .#nightly` adds it and `tailscale`). It takes a custom endpoint, path-style addressing and plain HTTP, honours `HTTP_PROXY`, and uploads large files as multipart streams: with 4 files at a time, 4 parts in flight and 16 MiB parts, its memory is at most about 256 MiB however large a checkpoint is. The remote is a connection string and the key comes in the environment, so there is no config file and no secret in the command line. The Rust crates for S3 (`aws-sdk-s3`, `rust-s3`) would add an async runtime, a TLS stack and our own multipart and proxy code to `xtask-stack` for the same result.
 
-A stockout shows on the finished insert operation, not on the call. `create` then writes `created=false` and `cause=stockout` to `GITHUB_OUTPUT` and exits 0. With `--fallback <model>` (the CI workflows pass `standard`), a stockout of a different first model is followed by one more attempt with the fallback, same name, label and JIT config; the cap and other errors never fall back. A created VM writes `provisioning=<spot|standard>`. The benchmark workflow passes no fallback and retries across runs.
+A stockout shows on the finished insert operation, not on the call. `create` then writes `created=false` and `cause=stockout` to `GITHUB_OUTPUT` and exits 0. With `--fallback <model>`, a stockout of a different first model is followed by one more attempt with the fallback, same name, label and JIT config; the cap and other errors never fall back. A created VM writes `provisioning=<spot|standard>`. The benchmark workflow passes no fallback and retries across runs.
 
 ## Evidence
 

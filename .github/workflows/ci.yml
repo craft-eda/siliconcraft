@@ -1,6 +1,6 @@
 name: ci
 
-# The gate. It runs on a spot VM of Compute Engine that lives for this run only (profile `ci` of
+# The gate. It runs on a standard VM of Compute Engine that lives for this run only (profile `ci` of
 # `cargo xtask cloud vm create`), for pushes to main and for the merge queue. A pull request runs
 # `pr.yml` on a hosted runner. `launch` (hosted) creates the VM with a JIT runner config, `ci`
 # runs on it, `cleanup` (hosted) deletes it. Setup of the project and the variables is on the
@@ -74,12 +74,11 @@ jobs:
           service_account: sc-ci-launcher@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
       - id: create
         run: >
-          nix develop -c cargo xtask cloud vm create --profile ci --fallback standard
+          nix develop -c cargo xtask cloud vm create --profile ci
           --project "$GCP_PROJECT" --zone "$GCP_ZONE"
           --name "$VM_NAME" --label "$RUNNER_LABEL"
           --jit-config-file "$RUNNER_TEMP/jit-config"
-      # `create` tries a spot VM and, when spot has no capacity, one standard VM. It exits 0 for
-      # a stockout of both models and for the cap, with `created=false`. The run cannot go on:
+      # `create` exits 0 for a stockout and for the cap, with `created=false`. The run cannot go on:
       # `ci` would wait for a runner that never comes.
       - name: Stop when there is no VM
         if: steps.create.outputs.created != 'true'
