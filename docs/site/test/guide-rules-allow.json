@@ -2,7 +2,5 @@
   "finishing/layout-output.mdx",
   "placement/global-placement.mdx",
   "power/power-analysis.mdx",
-  "power/power-from-simulation.mdx",
-  "timing/corners-and-modes.mdx",
-  "timing/extraction.mdx"
+  "power/power-from-simulation.mdx"
 ]
