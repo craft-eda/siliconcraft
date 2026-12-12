@@ -20,7 +20,8 @@ const href = build && `https://github.com/craft-eda/siliconcraft/commit/${build.
 {
   build && (
     <p class="build-line">
-      Built from <a href={href}>{build.short}</a>{build.dirty ? "+dirty" : ""}{build.suffix}
+      Built from <a href={href}>{build.short}</a>{build.dirty ? "+dirty" : ""}{build.suffix} ·{" "}
+      <a href="mailto:hello@craft-eda.org">hello@craft-eda.org</a>
     </p>
   )
 }

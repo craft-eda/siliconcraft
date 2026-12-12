@@ -77,6 +77,11 @@ SiliconCraft builds on published research, cited on every design page, and is ch
 open tools: OpenROAD, OpenSTA, Yosys, ABC, slang, CaDiCaL, certifaiger and others
 (see [THIRD_PARTY.md](THIRD_PARTY.md)).
 
+## Contact
+
+Questions go to Discussions and bugs to issues. For anything else, write to
+[hello@craft-eda.org](mailto:hello@craft-eda.org).
+
 ## Licence
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE); third-party code and data keep their
