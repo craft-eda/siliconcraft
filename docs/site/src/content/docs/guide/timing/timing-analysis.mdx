@@ -1,36 +1,237 @@
 ---
 title: Timing analysis
 description: "The timer: graph, delays, checks, reports and incremental updates."
+requires: commands-and-flows
 sidebar:
   order: 1
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-The timer builds a levelised graph of the netlist, computes arrival, required time and slack and reports paths and histograms.
+The timer builds a levelised graph of the netlist, computes arrival, required time and slack and reports paths and histograms. The examples on this page run on the routed counter of [Flows and steps](/guide/working/commands-and-flows/#flows-and-steps), which `counter.tcl` of the example kit writes as `out/counter-run/checkpoints/counter.sckpt`. A timing command builds the timer from the design it finds, changes nothing and returns its answer as data.
 
 ## The timing graph
 
-<GuideSection id="the-timing-graph">
-A levelised graph built from a netlist.
+<GuideSection id="the-timing-graph" written>
+The timer reads the netlist, the library and the constraints and builds one graph of pins and arcs, with every register and port as the start or the end of a path. You do not build it: every timing command does, and a step that edits the design updates it. Read the summary to see how many endpoints the timer found and how many it could time.
+
+`timing.report` has no default for its options, so this script keeps them in one procedure, which the other examples on this page use too:
+
+```tcl write title="out/flows/report.tcl"
+# The timing summary of the design, written to the folder `dir`, with no path report.
+proc summary {dir} {
+    timing.report -out_dir $dir -summary true -paths_txt false -paths_json false \
+        -paths 0 -paths_per_endpoint 1 -points false -digits 1 -fanout false \
+        -cap false -nets false -endpoint_slacks none -slack_bins {0 1000}
+}
+```
+
+```tcl write title="out/flows/graph.tcl"
+source report.tcl
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+summary out/graph
+```
+
+```sh run
+siliconcraft run out/flows/graph.tcl --run-dir out/graph-run --print-output 2>out/graph-run.log
+```
+
+```json out
+{
+  "out_dir": "out/graph",
+  "files": [
+    "summary.txt"
+  ],
+  "endpoints": 25,
+  "timed_setup": 25,
+  "timed_hold": 25,
+  "setup_paths": 0,
+  "hold_paths": 0,
+  "points": 0,
+  "walks": 2,
+  "setup_wns_ps": 7613.547895997025,
+  "setup_tns_ps": 0.0,
+  "violating": 0,
+  "hold_wns_ps": 420.5378983446076,
+  "hold_tns_ps": 0.0,
+  "hold_violating": 0
+}
+```
+
+`endpoints` is what the timer found: the data pins of registers, the pins of clock gates and the output ports. `timed_setup` and `timed_hold` are the endpoints that have a path for each check. An endpoint that is not timed has a diagnostic that names the reason, such as `TIM0501` for an endpoint with no capture clock. `setup_wns_ps` is the worst setup slack and `setup_tns_ps` the sum of the negative ones, both in ps; `violating` counts the endpoints with a negative slack. A positive slack meets the check.
+
+The notes in `out/graph-run.log` say what the graph leaves out. The arcs of checks that the timer does not do, such as minimum pulse width, are counted there with `TIM0304`. The timer needs a uniquified design. How the graph is built is on the [timing graph](/design/timing/timing-graph/) page.
 </GuideSection>
 
 ## Delays
 
-<GuideSection id="delays">
-Cell delay from tables and a fitted estimate.
+<GuideSection id="delays" written>
+The delay of a cell arc comes from the library tables or from a fit of them. The knob `timing.delay_calc` chooses:
+
+- `estimate` (the default) reads a fitted plane of the delay and of the output slew of each arc and clamps it to the range of the fit. It is fast, so the optimisation steps use it.
+- `correlate` reads the library tables and extrapolates linearly outside them. Use it for the reports that you compare with another timer.
+- `gain` times a netlist before buffering, with an ideal buffer tree on each net.
+
+This script reads the setup and hold slack of one pin:
+
+```tcl write title="out/flows/slack.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+timing.slack -pin {count_reg[7]/D}
+```
+
+The knob is set in front of the command. With the default:
+
+```sh run
+siliconcraft run out/flows/slack.tcl --run-dir out/slack-estimate --print-output 2>out/slack-estimate.log
+```
+
+```json out
+{
+  "pin": "count_reg[7]/D",
+  "setup": {
+    "rise": 8720.7522503189,
+    "fall": 8734.935146252014
+  },
+  "hold": {
+    "rise": 463.25972374894894,
+    "fall": 426.79836324145606
+  }
+}
+```
+
+and with the tables:
+
+```sh run
+siliconcraft --set timing.delay_calc=correlate run out/flows/slack.tcl --run-dir out/slack-correlate --print-output 2>out/slack-correlate.log
+```
+
+```json out
+{
+  "pin": "count_reg[7]/D",
+  "setup": {
+    "rise": 8727.902515150747,
+    "fall": 8732.975336040443
+  },
+  "hold": {
+    "rise": 455.61394911321463,
+    "fall": 423.75339529609994
+  }
+}
+```
+
+The two differ by under 10 ps on this short path. A query of `estimate` that lies outside the fit range counts as `TIM0303`, and a path that passes such a pin gets `TIM0718`: its slack is not a bound. Time such a design with `correlate` before you trust a small positive slack. The error of both modes against a reference timer is on the [timing engine](/design/timing/timing-engine/) page.
 </GuideSection>
 
 ### Wire delay and driver model
 
-<GuideSection id="wire-delay-and-driver-model">
-Elmore delay and an effective-capacitance driver.
+<GuideSection id="wire-delay-and-driver-model" written>
+Wire delay needs wires. `timing.wire` says where they come from: `none` times the cells with no wire, and `steiner` builds a Steiner tree for each net of the placed design and gives it a resistance and a capacitance per um. The delay along a tree is the Elmore delay [@elmore48]. The driver sees the net through `timing.net_model`: `lumped` is the total capacitance, `ceff` (the default) the effective capacitance of the pi model of the net.
+
+The same pin as above, with no wires, with Steiner trees and with a wire resistance and capacitance of your own:
+
+```sh run
+siliconcraft --set timing.wire=none run out/flows/slack.tcl --run-dir out/slack-none --print-output 2>out/slack-none.log
+```
+
+```json out
+{
+  "pin": "count_reg[7]/D",
+  "setup": {
+    "rise": 8720.7522503189,
+    "fall": 8734.935146252014
+  },
+  "hold": {
+    "rise": 463.25972374894894,
+    "fall": 426.79836324145606
+  }
+}
+```
+
+```sh run
+siliconcraft --set timing.wire=steiner run out/flows/slack.tcl --run-dir out/slack-steiner --print-output 2>out/slack-steiner.log
+```
+
+```json out
+{
+  "pin": "count_reg[7]/D",
+  "setup": {
+    "rise": 8688.557927966076,
+    "fall": 8704.541721868145
+  },
+  "hold": {
+    "rise": 480.15283135582536,
+    "fall": 443.1716836707085
+  }
+}
+```
+
+```sh run
+siliconcraft --set timing.wire=steiner --set wire.signal_r_kohm_per_um=0.01 \
+  --set wire.signal_c_ff_per_um=0.4 run out/flows/slack.tcl --run-dir out/slack-rc --print-output 2>out/slack-rc.log
+```
+
+```json out
+{
+  "pin": "count_reg[7]/D",
+  "setup": {
+    "rise": 8603.782712192184,
+    "fall": 8627.124144394507
+  },
+  "hold": {
+    "rise": 522.2774413244609,
+    "fall": 483.52191811009754
+  }
+}
+```
+
+The Steiner trees take setup slack and add hold slack, since a longer wire delays the data and the clock. A design must be placed for `steiner` (`TIM0404`).
+
+The choices:
+
+- Without `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um` the unit values come from the technology, as the mean over the routing layers of signal nets. `wire.signal_layer_range` limits the layers, as two layer names, for example `["met2","met4"]`. Set both values or neither (`TIM0413`). `wire.clock_*` are the same for the nets of the clock.
+- `timing.pd_degree` and `timing.pd_alpha` choose the tree: nets with more pins than the degree get a Prim-Dijkstra tree, smaller ones a FLUTE tree. Keep the defaults unless you compare trees.
+- `timing.net_model waveform` is for libraries with current-source data (see [Current-source models](#current-source-models)).
+
+The wires of a routed design come from `route.extract` or from a SPEF file instead; see [Extraction](/guide/timing/extraction/). The models and their error are on the [timing engine](/design/timing/timing-engine/) page.
 </GuideSection>
 
 ### Current-source models
 
-<GuideSection id="current-source-models">
-Delay from current-source data.
+<GuideSection id="current-source-models" written>
+A library can carry a current waveform for each arc besides its delay tables. With `timing.net_model waveform` the timer drives the pi model of each net with that waveform instead of an effective capacitance, which follows the shape of the output better on a long wire. An arc without a waveform takes the effective-capacitance model, and the timer counts those arcs in a note.
+
+The sky130 library of the example kit has no such data, so every arc falls back and the slack is the one of `ceff`:
+
+```sh run
+siliconcraft --set timing.wire=steiner --set timing.delay_calc=correlate \
+  --set timing.net_model=waveform run out/flows/slack.tcl --run-dir out/slack-waveform --print-output 2>out/slack-waveform.log
+```
+
+```json out
+{
+  "pin": "count_reg[7]/D",
+  "setup": {
+    "rise": 8686.963454152728,
+    "fall": 8694.88950113315
+  },
+  "hold": {
+    "rise": 474.7790577413914,
+    "fall": 441.94956255279476
+  }
+}
+```
+
+```sh run
+siliconcraft explain TIM0425
+```
+
+```text out
+TIM0425: arcs and output edges without a CCS current waveform
+
+The library has no `output_current_rise` or `output_current_fall` vectors for these arcs and output edges (an arc and an edge with a delay table), so they have no current waveform of the library. The message gives the count and names the first three, as cell, arc and output edge. It is given once when the timer is built with the waveform model. Severity: note.
+```
+
+Look for the note in `out/slack-waveform.log` before you rely on the result: if it counts every arc of the library, the setting changed nothing. Use `waveform` with a Liberty library that has current-source data.
 </GuideSection>
 
 ### Learned acceleration
@@ -41,14 +242,167 @@ A model that speeds up delay calculation.
 
 ## Slack and checks
 
-<GuideSection id="slack-and-checks">
-Arrival, required time and slack.
+<GuideSection id="slack-and-checks" written>
+The timer propagates the arrival of data forward and the required time backward, and the slack of a pin is their difference: a positive slack meets the check. Setup checks the data against the next clock edge, hold against the same edge. Latches borrow time from the next phase. Every figure is in ps.
+
+`timing.slack` gives the setup and hold slack of one pin, for the rising and the falling edge. A pin that is no endpoint has the slack of the worst endpoint that it feeds, so you can ask for the slack of a net on the way. This is the output pin of a register:
+
+```tcl write title="out/flows/slack-q.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+timing.slack -pin {count_reg[7]/Q}
+```
+
+```sh run
+siliconcraft run out/flows/slack-q.tcl --run-dir out/slack-pin --print-output 2>out/slack-pin.log
+```
+
+```json out
+{
+  "pin": "count_reg[7]/Q",
+  "setup": {
+    "rise": 7686.637860635629,
+    "fall": 7652.793551676179
+  },
+  "hold": {
+    "rise": 426.79836324145606,
+    "fall": 518.6714350754137
+  }
+}
+```
+
+An edge that no constrained path reaches has the slack `null`: that pin has no constraint there, which is not a pass. `timing.summary` gives the worst slack (WNS), the total negative slack (TNS) and the failing endpoints for the whole design and for each capture clock, and `timing.paths` gives the paths. This script returns the worst setup path, without its points:
+
+```tcl write title="out/flows/worst.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+timing.paths -check setup -count 1 -points false
+```
+
+```sh run
+siliconcraft run out/flows/worst.tcl --run-dir out/worst-run --print-output 2>out/worst-run.log
+```
+
+```json out
+{
+  "check": "setup",
+  "paths": [
+    {
+      "check": "setup",
+      "endpoint": "count[0]",
+      "edge": "fall",
+      "tag": 0,
+      "slack": 7613.547895997025,
+      "arrival": 386.4521040029745,
+      "required": 8000.0,
+      "launch": {
+        "clock": "clk",
+        "edge": "rise",
+        "kind": "register",
+        "start": "count_reg[0]/CLK",
+        "name": "count_reg[0]",
+        "cell": "sky130_fd_sc_hd__dfrbp_1",
+        "clock_time": 0.0,
+        "latency": 0.0,
+        "ext_delay": null,
+        "borrow": null
+      },
+      "capture": {
+        "clock": "clk",
+        "edge": "rise",
+        "kind": "output_port",
+        "name": "count[0]",
+        "cell": null,
+        "check": "output_delay",
+        "edge_time": 10000.0,
+        "latency": 0.0,
+        "check_delta": -2000.0,
+        "uncertainty_delta": 0.0
+      },
+      "points": [],
+      "estimated_macros": [],
+      "depth": 1,
+      "delay": 386.4521040029745
+    }
+  ]
+}
+```
+
+Read `slack`, `arrival` and `required` first: for setup the slack is the required time minus the arrival, and for hold the opposite. `launch` says where the data starts, here a register with its clock, and `capture` where it is checked, with the edge and its time, and the setup or output-delay term in `check_delta`. `uncertainty_delta` is the clock uncertainty of the constraints. With `-points true` the path lists every pin and net with its slew and delay. Use `-check hold` for hold paths, and `-endpoint` or `-through` to ask about one pin.
+
+The slack of a design with several corners and modes is that of each scenario and the worst of them; see [Corners and modes](/guide/timing/corners-and-modes/). How the timer treats the exceptions of the constraints, such as false paths and multicycle paths, is on the [constraint model](/design/timing/constraint-model/) page.
 </GuideSection>
 
 ### Recovery, removal and pulse width
 
-<GuideSection id="recovery-removal-and-pulse-width">
-Checks beside setup and hold. The deassertion of an asynchronous clear or preset, usually from a reset synchroniser, is timed against the clock of the register that it resets: the recovery check is like a setup check and the removal check like a hold check. Give the reset an input delay or let it come from a register, and the pin of the register appears in `timing.report` with the endpoint kind `async_pin` and the rows `library recovery time` and `library removal time`. The slack counts in the setup and hold figures. The paths from the reset pin through the clear arc to the output are not timed unless `timing.preset_clear_arcs` is set. Minimum pulse width is not checked; a note lists its pins.
+<GuideSection id="recovery-removal-and-pulse-width" written>
+The deassertion of an asynchronous clear or preset, usually from a reset synchroniser, is timed against the clock of the register that it resets: the recovery check is like a setup check and the removal check like a hold check. Give the reset an input delay, as the constraints of the counter do for `rst_n`, or let it come from a register, and the pin of the register gets a check with the endpoint kind `async_pin`. The slack counts in the setup and hold figures. This script asks for the removal path of one reset pin:
+
+```tcl write title="out/flows/removal.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+timing.paths -check hold -endpoint {count_reg[0]/RESET_B} -count 1 -points false
+```
+
+```sh run
+siliconcraft run out/flows/removal.tcl --run-dir out/removal-run --print-output 2>out/removal-run.log
+```
+
+```json out
+{
+  "check": "hold",
+  "paths": [
+    {
+      "check": "hold",
+      "endpoint": "count_reg[0]/RESET_B",
+      "edge": "rise",
+      "tag": 2,
+      "slack": 1704.43433515202,
+      "arrival": 2000.0,
+      "required": 295.56566484798003,
+      "launch": {
+        "clock": "clk",
+        "edge": "rise",
+        "kind": "input_port",
+        "start": "rst_n",
+        "name": "rst_n",
+        "cell": null,
+        "clock_time": 0.0,
+        "latency": 0.0,
+        "ext_delay": 2000.0,
+        "borrow": null
+      },
+      "capture": {
+        "clock": "clk",
+        "edge": "rise",
+        "kind": "async_pin",
+        "name": "count_reg[0]",
+        "cell": "sky130_fd_sc_hd__dfrbp_1",
+        "check": "lib_removal",
+        "edge_time": 0.0,
+        "latency": 0.0,
+        "check_delta": 295.56566484798003,
+        "uncertainty_delta": 0.0
+      },
+      "points": [],
+      "estimated_macros": [],
+      "depth": 1,
+      "delay": 2000.0
+    }
+  ]
+}
+```
+
+The `capture` block names the check: `lib_removal` for a hold path and `lib_recovery` for a setup path, with the time that the library asks for in `check_delta`. The path starts at the input port `rst_n` and ends at the reset pin. It is not timed on through the clear arc to the output unless `timing.preset_clear_arcs` is set, and the note `TIM0110` counts those arcs.
+
+Minimum pulse width is not checked. The note `TIM0509` lists the pins that have such a check in the library:
+
+```sh run
+siliconcraft explain TIM0509
+```
+
+```text out
+TIM0509: pins with checks the timer does not do
+
+These pins have library checks of a kind the timer does not do: recovery and removal, or minimum pulse width and non-sequential checks. The checks are not done, so the pins are not checked and never count as passing. One message per kind names the kind, gives the count and names the first ten pins. Severity: note.
+```
 </GuideSection>
 
 ### Tri-state buses
@@ -59,14 +413,171 @@ Timing across tri-state drivers.
 
 ## Clocks in the analysis
 
-<GuideSection id="clocks-in-the-analysis">
-Propagated clocks and common-path pessimism removal.
+<GuideSection id="clocks-in-the-analysis" written>
+A clock is ideal until you say otherwise: its latency is 0, or what `set_clock_latency` gives. After clock tree synthesis, time the clock through its tree. Either put `set_propagated_clock [get_clocks clk]` into the constraints, or set `timing.clocks propagated` for the run, which overrides the constraints. `ideal` does the opposite, and the default `sdc` follows the constraints. The `reports` procedure of the kit uses the knob.
+
+`timing.clock_latency` gives the arrival of the clock at each register pin and `timing.clock_skew` the skew. This script reports the skew of the counter with the clock through its tree:
+
+```tcl write title="out/flows/skew.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+knob set timing.clocks propagated
+knob set timing.wire steiner
+timing.clock_skew
+```
+
+```sh run
+siliconcraft run out/flows/skew.tcl --run-dir out/skew-run --print-output 2>out/skew-run.log
+```
+
+```json out
+{
+  "clocks": [
+    {
+      "clock": "clk",
+      "rise": {
+        "min_latency": 342.2550549873671,
+        "min_pin": "count_reg[7]/CLK",
+        "max_latency": 342.9813990544485,
+        "max_pin": "count_reg[4]/CLK",
+        "skew": 0.7263440670814134
+      },
+      "fall": {
+        "min_latency": 355.9011731875685,
+        "min_pin": "count_reg[7]/CLK",
+        "max_latency": 356.5709794039054,
+        "max_pin": "count_reg[4]/CLK",
+        "skew": 0.6698062163369514
+      },
+      "setup": {
+        "launch": "count_reg[4]/CLK",
+        "launch_edge": "rise",
+        "capture": "count_reg[7]/CLK",
+        "capture_edge": "rise",
+        "launch_latency": 342.9813990544485,
+        "capture_latency": 342.2550549873671,
+        "uncertainty": 0.0,
+        "skew": 0.7263440670814134
+      },
+      "hold": {
+        "launch": "count_reg[4]/CLK",
+        "launch_edge": "rise",
+        "capture": "count_reg[7]/CLK",
+        "capture_edge": "rise",
+        "launch_latency": 342.9813990544485,
+        "capture_latency": 342.2550549873671,
+        "uncertainty": 0.0,
+        "skew": 0.7263440670814134
+      }
+    }
+  ]
+}
+```
+
+For each clock the output gives the smallest and the largest latency of each edge with the pins that set them, and the skew of the register pair that matters for setup and for hold: the launching register, the capturing register and their latencies. The skew here is below 1 ps, since the clock buffers of this small tree sit close together. A large skew between two registers with a short path between them is a hold risk. The timer does not remove the pessimism of the part of the clock path that launch and capture share, so slacks and skews are a little pessimistic. `timing.set_io_latency` sets the latency of the clocks at the ports to the latency of the tree, as `clock_tree` in `steps.tcl` of the kit does.
+
+The tree itself is in [Clock tree synthesis](/guide/clock-tree/).
 </GuideSection>
 
 ## Incremental timing
 
-<GuideSection id="incremental-timing">
-Updating after an edit.
+<GuideSection id="incremental-timing" written>
+A step that edits the design does not make the timer start again. The timer notes which cells and nets changed and computes again only what the next query needs, and the answer is the one of a full update. Optimisation steps rely on this: they resize a cell, ask for the new slack and go on.
+
+You see it in a flow that edits the design and then asks. The example needs a design before routing, so this script places the counter first:
+
+```tcl write title="out/flows/placed.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources designs/counter/counter.sv -compilation_unit single
+elaborate -top counter
+io.read_sdc -files designs/counter/counter.sdc
+synthesize -buffering logical
+floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
+place.split_ties
+place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5
+floorplan.place_pins -method assign -anchor net
+place.global -init current -tile_um 6.9 -min_layer met1 -max_layer met5
+place.legalize -scope all
+checkpoint.save placed
+```
+
+```sh run
+siliconcraft run out/flows/placed.tcl --run-dir out/placed-run --print-output 2>out/placed-run.log
+```
+
+```json out
+{
+  "cells": 21,
+  "grown": 0,
+  "fallbacks": 0,
+  "cells_moved": 21,
+  "mean_disp_dbu": 1223.823189769258,
+  "max_disp_dbu": 3545.057545372148,
+  "hpwl_dbu": 362497.5,
+  "timing": null
+}
+```
+
+A tighter constraint makes the path from one counter register to the next fail:
+
+```text write title="out/tight.sdc"
+set_max_delay 1.3 -from [get_pins count_reg*/CLK] -to [get_pins count_reg*/D]
+```
+
+```tcl write title="out/flows/before.tcl"
+checkpoint.load out/placed-run/checkpoints/placed.sckpt
+io.read_sdc -files out/tight.sdc
+knob set timing.wire steiner
+timing.slack -pin {count_reg[7]/D}
+```
+
+```sh run
+siliconcraft run out/flows/before.tcl --run-dir out/before-run --print-output 2>out/before-run.log
+```
+
+```json out
+{
+  "pin": "count_reg[7]/D",
+  "setup": {
+    "rise": -10.83302539094825,
+    "fall": 5.201977303336889
+  },
+  "hold": {
+    "rise": 481.0868672760409,
+    "fall": 444.1251079559575
+  }
+}
+```
+
+Now repair setup and ask for the same pin again. The repair resizes cells and times each trial on the changed cone only, and the last query gets the slack of the edited design:
+
+```tcl write title="out/flows/after.tcl"
+checkpoint.load out/placed-run/checkpoints/placed.sckpt
+io.read_sdc -files out/tight.sdc
+knob set timing.wire steiner
+optimize -phases setup -legalize_changed true -label repair
+timing.slack -pin {count_reg[7]/D}
+```
+
+```sh run
+siliconcraft run out/flows/after.tcl --run-dir out/after-run --print-output 2>out/after-run.log
+```
+
+```json out
+{
+  "pin": "count_reg[7]/D",
+  "setup": {
+    "rise": 2.296167913899126,
+    "fall": 18.33185539579813
+  },
+  "hold": {
+    "rise": 481.0868672760409,
+    "fall": 444.1251079559575
+  }
+}
+```
+
+The setup slack went from negative to positive. The timer builds again, and not locally, when the library, the constraints or the ports of the top module change. Set `timing.check_full` to make every incremental update check itself against a full one. It is a debug switch and slows the run, so use it to test a flow of your own that edits the design. The rules are on the [incremental timing](/design/timing/incremental-timing/) page.
 </GuideSection>
 
 ### Subgraph what-if
@@ -89,8 +600,71 @@ Limiting the analysis to switching windows.
 
 ## Paths and reports
 
-<GuideSection id="paths-and-reports">
-Path reports and slack histograms.
+<GuideSection id="paths-and-reports" written>
+`timing.report` writes the files of a report into a folder: `summary.txt` (the worst slack, the total negative slack and the violating endpoints per capture clock and class of path, and a slack histogram), `paths.txt` and `paths.json` (the worst paths) and `endpoint_slacks.tsv` (the worst slack of every endpoint). Each file is written only when you select it. The options have no defaults, so name every one; `-slack_bins` are the edges of the histogram in ps. This script writes the summary, the endpoint slacks and the two worst paths of each check, with the clock through its tree:
+
+```tcl write title="out/flows/report-full.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+knob set timing.clocks propagated
+knob set timing.wire steiner
+timing.report -out_dir out/report -summary true -paths_txt true -paths_json false \
+    -paths 2 -paths_per_endpoint 1 -points true -digits 1 -fanout false -cap false \
+    -nets false -endpoint_slacks setup_hold -slack_bins {0 500 1000 2000 5000 10000}
+```
+
+```sh run
+siliconcraft run out/flows/report-full.tcl --run-dir out/report-run --print-output 2>out/report-run.log
+```
+
+```json out
+{
+  "out_dir": "out/report",
+  "files": [
+    "summary.txt",
+    "paths.txt",
+    "endpoint_slacks.tsv"
+  ],
+  "endpoints": 25,
+  "timed_setup": 25,
+  "timed_hold": 25,
+  "setup_paths": 2,
+  "hold_paths": 2,
+  "points": 19,
+  "walks": 4,
+  "setup_wns_ps": 7241.449099321823,
+  "setup_tns_ps": 0.0,
+  "violating": 0,
+  "hold_wns_ps": 431.5960706568434,
+  "hold_tns_ps": 0.0,
+  "hold_violating": 0
+}
+```
+
+```sh run
+ls out/report
+```
+
+```text out
+endpoint_slacks.tsv
+paths.txt
+summary.txt
+```
+
+The command prints the counts and the worst slack; the files hold the detail. `summary.txt` starts with the table of the setup check. These lines are copied from the file as the run wrote it:
+
+```text
+Setup
+Group    Class         WNS (ps)    TNS (ps)   Violators
+clk      all             7241.4         0.0           0
+clk      reg_to_reg      8678.4         0.0           0
+clk      in_to_reg       7974.7         0.0           0
+clk      reg_to_out      7241.4         0.0           0
+(total)  all             7241.4         0.0           0
+```
+
+A row counts an endpoint once, with its worst slack in that class: `reg_to_reg`, `in_to_reg`, `reg_to_out` and `in_to_out`. The histogram below the table counts the endpoints in each bin of `-slack_bins`: a bar left of 0 is a violation, and a design with many endpoints close to 0 has little room for the next change. `paths.txt` has each path as a table of its points, with the cell, the slew and the delay of each step and the slack at the end; `paths.json` has the same with exact values, and `timing.paths` returns them as data in a flow. For the slack of every endpoint, for example to plot it, select `endpoint_slacks`.
+
+With `points false` no pin of a path is built, which is much faster on a large design. The estimate warning `TIM0718` is raised for the paths that were walked.
 </GuideSection>
 
 ### Path-based analysis
@@ -101,8 +675,42 @@ Timing a path rather than a graph node.
 
 ## Speed and use by optimisers
 
-<GuideSection id="speed-and-use-by-optimisers">
-Timing data that steers other steps.
+<GuideSection id="speed-and-use-by-optimisers" written>
+The steps that change the design call the timer many times, so it is built to be called often. It runs in parallel over the levels of the graph, and `timing.grain` sets the size of a chunk of work; the result does not depend on the thread count. The steps that run a timer inside them name the knobs in their help. For example, `place.global` weights the nets by their slack while it places (`place.timing.enabled`, on by default), and `optimize`, the refinement of the clock trees and the mapper read the slack of the design as well:
+
+```sh run
+siliconcraft help knob place.timing.enabled
+```
+
+```text out
+NAME
+    place.timing.enabled - Whether place.global weights nets by timing
+    criticality. Needs constraints (PLC0807 is the note without them: the run is
+    untimed). Needs a placed I/O pin for every connected port (PLC0808 is the
+    note without them: the run is untimed). On by default.
+
+PROPERTIES
+    type        bool
+    default     true
+    provenance  proposed
+    stability   experimental
+    class       semantic: it can change results and is part of the step hash
+
+USED BY
+    place.global
+
+USAGE
+    On the command line:
+
+        siliconcraft --set place.timing.enabled=true <command> ...
+
+    In a flow file:
+
+        [knobs]
+        "place.timing.enabled" = true
+```
+
+The timing knobs (`timing.wire`, `timing.delay_calc`, `timing.net_model`) apply to the timer inside such a step as they do to a report. A step that needs wires, as `place.global` does for its weights, uses the Steiner model whatever `timing.wire` says and notes it. The measured speed and the targets are on the [timing speed](/design/timing/timing-speed/) page.
 </GuideSection>
 
 ### GPU propagation
