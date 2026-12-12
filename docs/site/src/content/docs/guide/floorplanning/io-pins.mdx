@@ -1,30 +1,228 @@
 ---
 title: I/O pins
 description: Place the pins of a block on its edges by rules, by hand or by wirelength.
+requires: die-rows-and-tracks
 sidebar:
   order: 2
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-Each port of the design becomes a pin on the die edge, on a track slot of a layer.
+Each port of the design becomes a pin on the die edge, on a track slot of a layer. The pin steps use the checkpoint of the counter that [Die, rows and tracks](/guide/floorplanning/die-rows-and-tracks/) saved.
 
 ## Placing pins
 
-<GuideSection id="placing-pins">
-Where the pins of the block go on its edge.
+<GuideSection id="placing-pins" written>
+`floorplan.init` can place the pins as part of the floorplan. It needs the layers the pins may use: `-io_layers_horizontal` for the left and right edges and `-io_layers_vertical` for the bottom and top edges. Each list holds routing layers whose preferred direction runs along the edge. With `-pins even` (the default) the command puts one pin on each port, in port order, spread evenly over the free slots. `-pins none` places none, which leaves the pins to the later steps on this page.
+
+A slot is a track of a pin layer on an edge. Three settings shape the slots:
+
+- `-io_edge` puts the pins on the `die` edge (the default) or on the `core` edge.
+- `-io_min_spacing_tracks` is the number of tracks between two pins of one layer. The default is 2.
+- `-io_corner_keepout_um` keeps pins out of the corners. The default is 15 tracks, at most 1 um.
+
+This flow floorplans the counter with the default `-pins even` and checks the pins with `floorplan.pin_check`:
+
+```tcl write title="out/floorplan/pins-init.tcl"
+checkpoint.load out/fp-synth/checkpoints/counter_synth.sckpt
+floorplan.init -utilisation 0.5 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins even -label init
+floorplan.pin_check -require clean -label pin_check
+```
+
+```sh run
+siliconcraft run out/floorplan/pins-init.tcl --run-dir out/fp-pins-init --print-output 2>out/fp-pins-init.log
+```
+
+```text out
+{
+  "ports": 11,
+  "pins": 11,
+  "violations": []
+}
+```
+
+`pin_check` lists the ports and the pins it found, and every violation with its code. An empty `violations` list means that every port has a pin on a track slot of its layer, with the spacing held and outside the corners. With `-require clean` a violation fails the step; with `-require report` it gives a note and the step goes on.
+
+Evenly spread pins ignore where the cells are. The next section places the pins by the cells.
 </GuideSection>
 
 ### Wirelength-driven placement
 
-<GuideSection id="wirelength-driven-placement">
-Pin positions that shorten the nets to the cells.
+<GuideSection id="wirelength-driven-placement" written>
+Pins that sit close to the cells they connect to give shorter nets. `floorplan.place_pins` takes the current placement of the cells and gives each port the free slot with the lowest half-perimeter wirelength (HPWL) of its net. The order of a flow is: place the cells without pins, place the pins, place the cells again.
+
+- `-method assign` cuts the free slots of each edge into sections and solves each section exactly. It is the choice for a real design. `-method nearest` gives each port in turn its cheapest free slot, which is faster and less good.
+- `-anchor net` measures the cost on the box of the other pins of the net. The other anchors (`centroid`, `crossing`, `registers`) pull a pin towards other points; see the [command reference](/reference/commands/floorplan-place_pins/).
+- `-max_move_um` keeps a pin near the one it replaces, so a second run refines the first.
+
+The counter has few cells, so the effect shows in the total wirelength after legalisation. The first flow keeps the evenly spread pins of `floorplan.init`:
+
+```tcl write title="out/floorplan/pins-even.tcl"
+checkpoint.load out/fp-synth/checkpoints/counter_synth.sckpt
+floorplan.init -utilisation 0.5 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins even -label init
+place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5 -label global
+place.legalize -scope all -label legalize
+place.check -require legal -label check
+```
+
+```sh run
+siliconcraft run out/floorplan/pins-even.tcl --run-dir out/fp-pins-even --print-output 2>out/fp-pins-even.log
+```
+
+```text out
+{
+  "hpwl_dbu": 378595.0,
+  "hpwl_um": 378.595,
+  "hpwl_m": 0.000378595,
+  "hpwl_m_per_mm2": 0.5501554870960242,
+  "hpwl_mean_net_um": 14.561346153846156,
+  "utilisation_with_taps": 0.4509090909090909,
+  "wire": null,
+  "objects": 32,
+  "nets": 26,
+  "violations": [],
+  "row_gaps": 0,
+  "row_double": 0,
+  "tap_far": 0
+}
+```
+
+The second flow places the cells without pins, then places the pins, then places the cells again:
+
+```tcl write title="out/floorplan/pins-placed.tcl"
+checkpoint.load out/fp-synth/checkpoints/counter_synth.sckpt
+floorplan.init -utilisation 0.5 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none -label init
+place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5 -label coarse
+floorplan.place_pins -method assign -anchor net -label pins
+place.global -init current -tile_um 6.9 -min_layer met1 -max_layer met5 -label global
+place.legalize -scope all -label legalize
+place.check -require legal -label check
+```
+
+```sh run
+siliconcraft run out/floorplan/pins-placed.tcl --run-dir out/fp-pins-placed --print-output 2>out/fp-pins-placed.log
+```
+
+```text out
+{
+  "hpwl_dbu": 314150.0,
+  "hpwl_um": 314.15,
+  "hpwl_m": 0.00031414999999999997,
+  "hpwl_m_per_mm2": 0.45650720762613345,
+  "hpwl_mean_net_um": 12.082692307692307,
+  "utilisation_with_taps": 0.4509090909090909,
+  "wire": null,
+  "objects": 32,
+  "nets": 26,
+  "violations": [],
+  "row_gaps": 0,
+  "row_double": 0,
+  "tap_far": 0
+}
+```
+
+Compare `hpwl_um` of the two outputs: the pins of the second flow give the shorter total wirelength. In the second flow the first `place.global` has no pins to hold the I/O nets and leaves those ports out (note `PLC0006` in its log); the second `place.global` places with the pins in view. The kit flows (`steps.tcl`, procedure `place`) use this order.
 </GuideSection>
 
 ## Pin rules
 
-<GuideSection id="pin-rules">
-Manual rules for sides, order and spacing.
+<GuideSection id="pin-rules" written>
+Some pins must sit where the rest of the chip needs them: a bus in order on one edge, a clock on the left. A pin rule file states this, and `floorplan.pin_rules` stores it. The rules are:
+
+- a `group`: ports that go together on one edge, in list order when `ordered` is true,
+- a `region`: an interval of an edge that holds given ports or groups,
+- a `mirror`: two ports on opposite edges at the same position,
+- an `exclude`: an interval of an edge that holds no pin,
+- a `layer`: the layers a port or group may use.
+
+Positions are microns from the lower-left corner of the pin boundary. Names may use `*` and `?`. The [pin rule file reference](/formats/pin-rules/) has every key.
+
+This file keeps the count bus in order on the top edge and the control inputs on the left edge:
+
+```text write title="out/floorplan/pins.toml"
+[[group]]
+name = "count"
+ports = ["count[*]"]
+ordered = true
+
+[[region]]
+groups = ["count"]
+edge = "top"
+from_um = 4.0
+to_um = 31.0
+
+[[region]]
+ports = ["clk", "rst_n", "en"]
+edge = "left"
+from_um = 10.0
+to_um = 28.0
+```
+
+The rules only describe; they place nothing. `floorplan.place_pins` then places the pins inside them, and `floorplan.pin_check` checks the result against the rules and the geometry. The last two steps place the pin of `en` by hand with `floorplan.place_pin`, at a point that is off the tracks and outside its interval, and check again with `-require report`:
+
+```tcl write title="out/floorplan/pin-rules.tcl"
+checkpoint.load out/fp-synth/checkpoints/counter_synth.sckpt
+floorplan.init -utilisation 0.5 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none -label init
+place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5 -label coarse
+floorplan.pin_rules -file out/floorplan/pins.toml -label rules
+floorplan.place_pins -method assign -anchor net -label pins
+floorplan.pin_check -require clean -label pin_check
+floorplan.place_pin -port en -layer met3 -at_um {0.0 5.0} -label by_hand
+floorplan.pin_check -require report -label pin_check_again
+```
+
+```sh run
+siliconcraft run out/floorplan/pin-rules.tcl --run-dir out/fp-pin-rules --print-output 2>&1
+```
+
+```text out
+✓ init
+note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
+note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
+note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
+note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
+note[FLP0159]: utilisation 0.4509 with 0 blocks of 0.0 um2, standard cell utilisation 0.4509 of the core without them
+note[FLP0160]: raw routing capacity 6992.0 um (tracks in the core times the core length): li1 (v) 1496.0 um, met1 (h) 2024.0 um, met2 (v) 1496.0 um, met3 (h) 1012.0 um, met4 (v) 761.6 um, met5 (h) 202.4 um
+✓ coarse  place.global   overflow 0.723 → 0.095   HPWL 0.09 → 0.16 mm   161 iterations · stopped: overflow at its target
+    iter   overflow   HPWL mm   density pen.
+       0      0.723      0.09        2.1e−13
+     100      0.285      0.15        2.5e−11
+     161      0.095      0.16        3.4e−10
+    3 of 162 rows; all of them are in the run record
+note[PLC0006]: 11 connected ports have no placed I/O pin and are left out
+note[PLC0808]: `place.timing.enabled` is on and 11 connected ports have no placed I/O pin and are left out: placed without timing weights; place the I/O pins (floorplan.place_pins) before place.global to weight the nets, or set place.timing.enabled to false
+✓ rules
+✓ pins
+note[PIN0037]: section_slots is not given: 200 (the section size of the reference pin placer)
+note[PIN0037]: max_move_um is not given: a pin may move any distance
+✓ pin_check
+✓ by_hand
+note[PIN0020]: size_um is not given: the pin of en is 300 by 800 DBU on met3: the layer width along the edge and the depth that meets its area
+✓ pin_check_again
+note[PIN0034]: I/O pins of 11 ports, 11 pins: 1 pins are not on a track of their layer (PIN0025), 1 pins are outside their edge interval (PIN0028)
+{
+  "ports": 11,
+  "pins": 11,
+  "violations": [
+    {
+      "code": "PIN0025",
+      "count": 1
+    },
+    {
+      "code": "PIN0028",
+      "count": 1
+    }
+  ]
+}
+```
+
+The first `pin_check` passes: the rules and the pins agree. The second one finds two violations. `PIN0025` is a pin off the tracks of its layer, `PIN0028` a pin outside its edge interval; the note and the output give the count of each. A pin placed by hand is fixed, so `floorplan.place_pins` keeps it. `floorplan.remove_pins -status placed` removes the pins that are not fixed, and `-status all` removes every pin.
+
+To keep a result, `floorplan.write_pin_rules -out FILE` writes the rules with every pin at the place it has. `floorplan.pin_rules` reads that file back, and `floorplan.place_pins` puts every pin where it was.
 </GuideSection>
 
 ## Route-aware pins and feedthroughs

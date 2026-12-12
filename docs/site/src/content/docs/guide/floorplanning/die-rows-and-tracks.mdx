@@ -13,7 +13,7 @@ The floorplan is the first physical step: `floorplan.init` sizes the core from t
 ## Before you start
 
 <GuideSection id="before-you-start" written>
-You need a loaded library and a flat netlist of standard cells, plus the macros if the design has any. The examples on this page use the sky130 library `out/tt.sclib` and the netlist of [Getting started](/guide/getting-started/).
+You need a loaded library and a flat netlist of standard cells, plus the macros if the design has any. The examples on this page use the library `out/tt.sclib` that [Getting started](/guide/getting-started/) built, and the 8-bit counter of the example kit.
 
 Decide four values before you start, because the command has no defaults for them:
 
@@ -21,6 +21,23 @@ Decide four values before you start, because the command has no defaults for the
 - the aspect ratio,
 - the margin around the core,
 - the layers of the I/O pins.
+
+The floorplan needs the netlist, so synthesize the counter first and save the result. All the pages of this chapter start from this checkpoint:
+
+```tcl write title="out/floorplan/synth.tcl"
+lib.load -corner tt -sclib out/tt.sclib
+read -sources designs/counter/counter.sv -compilation_unit single
+elaborate -top counter
+io.read_sdc -files designs/counter/counter.sdc -label constraints
+synthesize -buffering logical
+checkpoint.save counter_synth
+```
+
+```sh run
+siliconcraft run out/floorplan/synth.tcl --run-dir out/fp-synth 2>out/fp-synth.log
+```
+
+The run writes the checkpoint `out/fp-synth/checkpoints/counter_synth.sckpt`.
 </GuideSection>
 
 ## Make a floorplan
@@ -28,65 +45,52 @@ Decide four values before you start, because the command has no defaults for the
 <GuideSection id="make-a-floorplan" written>
 Set the size of the core with two values:
 
-- `utilisation` is the share of the core that the cells fill. A lower value leaves more room for buffers and routing.
-- `aspect_ratio` is the height of the core over its width. `1.0` gives a square core.
+- `-utilisation` is the share of the core that the cells fill. A lower value leaves more room for buffers and routing.
+- `-aspect_ratio` is the height of the core over its width. `1.0` gives a square core.
 
-`floorplan.init` rounds both sides up to whole sites and whole rows, so the utilisation you get is a little lower than the one you ask for. `core_margin_um` adds space between the core and the die on each side.
+`floorplan.init` rounds both sides up to whole sites and whole rows, so the utilisation you get is a little lower than the one you ask for. `-core_margin_um` adds space between the core and the die on each side.
 
-The rows fill the core from the bottom and alternate between the orientations `N` and `FS`, so that neighbouring rows share their power rail. All rows use one site; if the library has more than one core site, choose it with `site`. The sky130 library has `unithd` and the double-height `unithddbl`, so the examples use `unithd`.
+The rows fill the core from the bottom and alternate between the orientations `N` and `FS`, so that neighbouring rows share their power rail. All rows use one site; if the library has more than one core site, choose it with `-site`. The sky130 library has `unithd` and the double-height `unithddbl`, so the examples use `unithd`.
 
-This flow loads the library, reads the netlist and makes a floorplan at 50 % utilisation with a square core. `pins = "none"` leaves the I/O pins to the pin steps (see [I/O pins](/guide/floorplanning/io-pins/)):
+This flow loads the checkpoint and makes a floorplan at 50 % utilisation with a square core and 5 um of margin. `-pins none` leaves the I/O pins to the pin steps (see [I/O pins](/guide/floorplanning/io-pins/)):
 
-```toml write title="out/floorplan.toml"
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/tt.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", pins = "none", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
+```tcl write title="out/floorplan/init.tcl"
+checkpoint.load out/fp-synth/checkpoints/counter_synth.sckpt
+floorplan.init -utilisation 0.5 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
 ```
 
 ```sh run
-target/debug/siliconcraft run out/floorplan.toml --run-dir out/floorplan --print-output
+siliconcraft run out/floorplan/init.tcl --run-dir out/fp-init --print-output
 ```
 
 ```text out
-✓ load
-✓ netlist
-✓ floorplan
+✓ floorplan.init
 note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
 note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
 note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
 note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
-note[FLP0159]: utilisation 0.4579 with 0 blocks of 0.0 um2, standard cell utilisation 0.4579 of the core without them
-note[FLP0160]: raw routing capacity 3462.6 um (tracks in the core times the core length): li1 (v) 742.6 um, met1 (h) 1004.6 um, met2 (v) 742.6 um, met3 (h) 502.3 um, met4 (v) 380.8 um, met5 (h) 89.7 um
+note[FLP0159]: utilisation 0.4509 with 0 blocks of 0.0 um2, standard cell utilisation 0.4509 of the core without them
+note[FLP0160]: raw routing capacity 6992.0 um (tracks in the core times the core length): li1 (v) 1496.0 um, met1 (h) 2024.0 um, met2 (v) 1496.0 um, met3 (h) 1012.0 um, met4 (v) 761.6 um, met5 (h) 202.4 um
 {
   "die": {
     "x0": 0,
     "y0": 0,
-    "x1": 22540,
-    "y1": 24480
+    "x1": 35420,
+    "y1": 38080
   },
   "core": {
-    "x0": 2300,
-    "y0": 2720,
-    "x1": 20240,
-    "y1": 21760
+    "x0": 5060,
+    "y0": 5440,
+    "x1": 30360,
+    "y1": 32640
   },
   "site": "unithd",
-  "rows": 7,
-  "sites_per_row": 39,
-  "sites": 273,
-  "die_area_um2": 551.7792,
-  "core_area_um2": 341.5776,
+  "rows": 10,
+  "sites_per_row": 55,
+  "sites": 550,
+  "die_area_um2": 1348.7936,
+  "core_area_um2": 688.16,
   "io_pins": 0,
   "fixed_pins": 0,
   "track_patterns": 12,
@@ -96,43 +100,43 @@ note[FLP0160]: raw routing capacity 3462.6 um (tracks in the core times the core
   "io_layers_vertical": [
     "met2"
   ],
-  "cell_area_um2": 156.4,
+  "cell_area_um2": 310.2976,
   "pads": 0,
   "macros": 0,
   "macro_area_um2": 0.0,
   "estimated_macros": [],
-  "utilisation": 0.45787545787545786,
-  "cell_utilisation": 0.45787545787545786,
+  "utilisation": 0.4509090909090909,
+  "cell_utilisation": 0.4509090909090909,
   "raw_capacity": [
     {
       "layer": "li1",
       "direction": "vertical",
-      "um": 742.56
+      "um": 1496.0
     },
     {
       "layer": "met1",
       "direction": "horizontal",
-      "um": 1004.64
+      "um": 2024.0
     },
     {
       "layer": "met2",
       "direction": "vertical",
-      "um": 742.56
+      "um": 1496.0
     },
     {
       "layer": "met3",
       "direction": "horizontal",
-      "um": 502.32
+      "um": 1012.0
     },
     {
       "layer": "met4",
       "direction": "vertical",
-      "um": 380.8
+      "um": 761.6
     },
     {
       "layer": "met5",
       "direction": "horizontal",
-      "um": 89.7
+      "um": 202.4
     }
   ]
 }
@@ -143,11 +147,12 @@ note[FLP0160]: raw routing capacity 3462.6 um (tracks in the core times the core
 - `die` and `core` are rectangles in database units.
 - `rows` and `sites_per_row` give the row grid.
 - `utilisation` is the share of the core that the cells fill after rounding.
+- `raw_capacity` is the length of the tracks of each layer inside the core, the first measure of how much room the router has.
 
 The lines that start with `note` show the values that `floorplan.init` chose for you, because the flow does not set them:
 
 - The first three are settings for the I/O pins. The pin steps use them later; see [I/O pins](/guide/floorplanning/io-pins/).
-- The last one lists the tracks of each routing layer; see [Set the routing tracks](#set-the-routing-tracks).
+- The `FLP0045` note lists the tracks of each routing layer; see [Set the routing tracks](#set-the-routing-tracks).
 
 Set a value in the flow, and its note goes away.
 </GuideSection>
@@ -184,44 +189,20 @@ Use `floorplan.tracks` to replace the tracks of some layers while the other laye
 
 This flow adds one step that puts met2 on twice its LEF pitch:
 
-```toml write title="out/floorplan-tracks.toml"
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/tt.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "floorplan"
-command = "floorplan.init"
-params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", pins = "none", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
-
-[[step]]
-path = "tracks"
-command = "floorplan.tracks"
-params = { tracks = [{ layer = "met2", x_offset_um = 0.23, x_pitch_um = 0.92, y_offset_um = 0.23, y_pitch_um = 0.92 }] }
+```tcl write title="out/floorplan/tracks.tcl"
+checkpoint.load out/fp-synth/checkpoints/counter_synth.sckpt
+floorplan.init -utilisation 0.5 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
+floorplan.tracks -tracks {
+    {layer met2 x_offset_um 0.23 x_pitch_um 0.92 y_offset_um 0.23 y_pitch_um 0.92}
+}
 ```
 
 ```sh run
-target/debug/siliconcraft run out/floorplan-tracks.toml --run-dir out/floorplan-tracks --print-output
+siliconcraft run out/floorplan/tracks.tcl --run-dir out/fp-tracks --print-output 2>out/fp-tracks.log
 ```
 
 ```text out
-✓ load
-✓ netlist
-✓ floorplan
-note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
-note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
-note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
-note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
-note[FLP0159]: utilisation 0.4579 with 0 blocks of 0.0 um2, standard cell utilisation 0.4579 of the core without them
-note[FLP0160]: raw routing capacity 3462.6 um (tracks in the core times the core length): li1 (v) 742.6 um, met1 (h) 1004.6 um, met2 (v) 742.6 um, met3 (h) 502.3 um, met4 (v) 380.8 um, met5 (h) 89.7 um
-✓ tracks
-1 repeated diagnostic not shown; it is in the run record
 {
   "removed": 2,
   "patterns": [
@@ -229,14 +210,14 @@ note[FLP0160]: raw routing capacity 3462.6 um (tracks in the core times the core
       "layer": "met2",
       "dir": "X",
       "start": 230,
-      "count": 25,
+      "count": 39,
       "step": 920
     },
     {
       "layer": "met2",
       "dir": "Y",
       "start": 230,
-      "count": 27,
+      "count": 42,
       "step": 920
     }
   ],
@@ -244,32 +225,32 @@ note[FLP0160]: raw routing capacity 3462.6 um (tracks in the core times the core
     {
       "layer": "li1",
       "direction": "vertical",
-      "um": 742.56
+      "um": 1496.0
     },
     {
       "layer": "met1",
       "direction": "horizontal",
-      "um": 1004.64
+      "um": 2024.0
     },
     {
       "layer": "met2",
       "direction": "vertical",
-      "um": 361.76
+      "um": 734.4
     },
     {
       "layer": "met3",
       "direction": "horizontal",
-      "um": 502.32
+      "um": 1012.0
     },
     {
       "layer": "met4",
       "direction": "vertical",
-      "um": 380.8
+      "um": 761.6
     },
     {
       "layer": "met5",
       "direction": "horizontal",
-      "um": 89.7
+      "um": 202.4
     }
   ]
 }
