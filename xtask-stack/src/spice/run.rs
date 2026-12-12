@@ -20,7 +20,7 @@ use sc_timing::delay::{DelayMode, PackedLib, calc, out_edges};
 use sc_timing::wire::ceff::{arc_resistance, ceff};
 use sc_timing::wire::elmore::elmore;
 use sc_timing::wire::shape_cache::arc_shape;
-use sc_timing::wire::sink::{Drive, sink_ceff};
+use sc_timing::wire::sink::{Drive, sink_ceff_with};
 use sc_timing::wire::wave::{self, WaveFail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -86,6 +86,8 @@ pub struct Options {
     /// Save the driver-pin and sink waveforms, the RC tree and the pin capacitances of every
     /// stage run to `<out>/waves/<tag>/`.
     pub save_waves: bool,
+    /// Whether the sink slew of a waveform is floored at the driver slew, as the timer does.
+    pub sink_floor: bool,
 }
 
 /// `f` over `items` on `jobs` threads; the results are in the order of `items`.
@@ -131,6 +133,7 @@ struct Ctx<'a> {
     set: &'a LibSet,
     lib: &'a PackedLib,
     net_model: NetModel,
+    sink_floor: bool,
 }
 
 /// The load of a deck, what is measured on it and how long the run lasts.
@@ -424,7 +427,7 @@ fn ours(
     let mut sinks = Vec::new();
     for s in &load.net.sinks {
         let sthr = sink_thr(ctx, lib, thr, s)?;
-        let r = sink_ceff(
+        let r = sink_ceff_with(
             el[of[s.node] as usize],
             o.drv_slew,
             || {
@@ -437,6 +440,7 @@ fn ours(
             &thr,
             &sthr,
             out,
+            ctx.sink_floor,
         );
         sinks.push((r.delay, r.slew));
     }
@@ -1221,6 +1225,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         set: &set,
         lib: &lib,
         net_model: opts.net_model,
+        sink_floor: opts.sink_floor,
     };
     let cpu0 = cpu_seconds();
     if !opts.check_cells.is_empty() {
@@ -1573,6 +1578,7 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
         set: &set,
         lib: &lib,
         net_model: opts.net_model,
+        sink_floor: opts.sink_floor,
     };
     let text = std::fs::read_to_string(dir.join("rows.json"))
         .with_context(|| format!("{}/rows.json", dir.display()))?;

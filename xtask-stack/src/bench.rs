@@ -1750,9 +1750,6 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             }
             let sclibs = crate::spice::run::libs(root, *pdk, sclibs, sc.as_deref(), *net_model)?;
             if let Some(dir) = rescore {
-                if *no_sink_floor {
-                    sc_timing::wire::sink::set_sink_floor(false);
-                }
                 let opts = crate::spice::run::Options {
                     net_model: *net_model,
                     case: case.clone(),
@@ -1769,6 +1766,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     worst_paths: *worst_paths,
                     only: Vec::new(),
                     save_waves: false,
+                    sink_floor: !*no_sink_floor,
                 };
                 return crate::spice::run::rescore(root, &opts, dir);
             }
@@ -1801,6 +1799,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     worst_paths: *worst_paths,
                     only: only.clone(),
                     save_waves: *save_waves,
+                    sink_floor: true,
                 },
             );
         }

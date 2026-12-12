@@ -34,8 +34,6 @@
 //! - An Elmore delay below `1e-3` of the driver slew gives wire delay = Elmore delay and the
 //!   driver slew (the shortcut of `OpenSTA`, a behavioural reference only).
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use super::Fallback;
 use super::ceff::{Response, progress};
 use super::pi::Pi;
@@ -141,19 +139,6 @@ pub struct Drive {
 /// growth of the span between the slew thresholds of the sink pin, and the delay is the crossing of
 /// the input threshold of the sink pin at the sink less that of the output threshold of the driver
 /// pin at the driving point. `None` when a crossing is not finite.
-/// Whether the sink slew of a waveform is at least the driver slew (the default). A measurement
-/// switch of the rescore harness (`bench timing-spice --rescore --no-sink-floor`), never a knob:
-/// a far end whose span is shorter than the near end's then shows its own slew. It is process
-/// state, set once before any timing runs.
-static SINK_FLOOR: AtomicBool = AtomicBool::new(true);
-
-/// Sets whether the sink slew of a waveform is floored at the driver slew (see [`SINK_FLOOR`]).
-/// For the rescore harness only.
-#[doc(hidden)]
-pub fn set_sink_floor(on: bool) {
-    SINK_FLOOR.store(on, Ordering::Relaxed);
-}
-
 fn sink_shaped(
     elmore: f64,
     drv_slew: f64,
@@ -161,6 +146,7 @@ fn sink_shaped(
     drv: &PinThr,
     sink: &PinThr,
     rf: Rf,
+    floor: bool,
 ) -> Option<(f64, f64)> {
     let (d, s) = (progress(drv, rf), progress(sink, rf));
     let want = drv_slew * drv.derate;
@@ -170,11 +156,7 @@ fn sink_shaped(
     let span = at_sink.crossing(s.hi) - at_sink.crossing(s.lo);
     let base = drv_slew * slew_scale(drv, sink, rf);
     let grown = base + (span - point_span) / sink.derate;
-    let slew = if SINK_FLOOR.load(Ordering::Relaxed) {
-        grown.max(base)
-    } else {
-        grown
-    };
+    let slew = if floor { grown.max(base) } else { grown };
     let delay = at_sink.crossing(s.inp) - shape.crossing(d.out);
     (delay.is_finite() && slew.is_finite()).then_some((delay, slew))
 }
@@ -193,6 +175,23 @@ pub fn sink_ceff(
     drv: &PinThr,
     sink: &PinThr,
     rf: Rf,
+) -> SinkOut {
+    sink_ceff_with(elmore, drv_slew, drive, drv, sink, rf, true)
+}
+
+/// [`sink_ceff`] with the choice of the floor of the sink slew of a waveform: with `floor` the
+/// slew is at least the driver slew (what the timer does); without it a far end whose span is
+/// shorter than that of the driving point shows its own slew. For measurement harnesses; the
+/// timer never calls it with `false`.
+#[must_use]
+pub fn sink_ceff_with(
+    elmore: f64,
+    drv_slew: f64,
+    drive: impl FnOnce() -> Result<Drive, (Drive, Fallback)>,
+    drv: &PinThr,
+    sink: &PinThr,
+    rf: Rf,
+    floor: bool,
 ) -> SinkOut {
     // The driver slew in the table convention of the sink.
     let base = drv_slew * slew_scale(drv, sink, rf);
@@ -213,7 +212,7 @@ pub fn sink_ceff(
             // The ideal driver: the ramp of `Rd = 0`.
             drive.rd = 0.0;
         } else {
-            return match sink_shaped(elmore, drv_slew, &shape, drv, sink, rf) {
+            return match sink_shaped(elmore, drv_slew, &shape, drv, sink, rf, floor) {
                 Some((delay, slew)) => SinkOut {
                     delay,
                     slew,
