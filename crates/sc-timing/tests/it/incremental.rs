@@ -94,11 +94,16 @@ const EXC_SDC: &str = "set_units -time ps -capacitance fF\n\
                        set_multicycle_path 3 -setup -from [get_cells f2*9]\n\
                        set_max_delay 1500 -from [get_clocks clk] -to [get_ports out1*]\n";
 
+/// The clock `clk` propagated: the flops read the slew of the clock net at their clock pins.
+const PROP_SDC: &str = "set_propagated_clock [get_clocks clk]\n";
+
 /// What a test design holds besides gates and flops on `clk`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Extra {
     /// Nothing.
     None,
+    /// The clock `clk` propagated (`PROP_SDC`), no latch.
+    Propagated,
     /// One cell in ten a latch on `lclk`.
     Latches,
     /// The latches, a generated clock on half of the flops, clock groups and a tie cell whose
@@ -148,7 +153,7 @@ fn design(cells: usize, seed: u64, libs: LibSet) -> Design {
 /// `LATCH_SDC`) and the clock constructs of [`Extra::Clocks`].
 #[allow(clippy::too_many_lines, reason = "one netlist, built in order")]
 fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
-    let latches = extra != Extra::None;
+    let latches = !matches!(extra, Extra::None | Extra::Propagated);
     let clocks = matches!(extra, Extra::Clocks | Extra::All | Extra::Mixed);
     let gate_ids: Vec<_> = GATES.iter().map(|g| libs.cell(g.0).unwrap()).collect();
     let flop = libs.cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
@@ -206,6 +211,28 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
             Point { x: 0, y: 20 },
         ));
         n
+    } else {
+        clk_net
+    };
+    // The clock of the flops: with a propagated clock behind three buffers, so that the clock
+    // pins are above the sinks of the flop outputs in the levels.
+    let flop_clock = if extra == Extra::Propagated {
+        let mut prev = clk_net;
+        for i in 0..3 {
+            let inst = t
+                .add_inst(&format!("cb{i}"), top, MasterRef::LibCell(gate_ids[1]))
+                .unwrap();
+            let n = t.add_net(&format!("n_cb{i}"), top).unwrap();
+            for (p, net) in [("A", prev), ("X", n)] {
+                let pin = t.add_pin(inst, p).unwrap();
+                t.connect(pin, Some(net)).unwrap();
+            }
+            let x = 1_000 * (i + 1);
+            t.place(inst, Point { x, y: 0 }, Orient::N, PlaceStatus::Placed)
+                .unwrap();
+            prev = n;
+        }
+        prev
     } else {
         clk_net
     };
@@ -284,12 +311,12 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
             } else if i % 20 == 19 {
                 gclk_net
             } else {
-                clk_net
+                flop_clock
             };
             for (p, n) in [("CLK", ck), ("D", d), ("Q", out)] {
                 let pin = t.add_pin(inst, p).unwrap();
                 t.connect(pin, Some(n)).unwrap();
-                if p == "CLK" && ck == clk_net {
+                if p == "CLK" && ck == flop_clock {
                     clock_pins.push(pin);
                 }
             }
@@ -328,6 +355,10 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         .unwrap();
     if latches {
         t.add_constraints("l.sdc", "default", common::sdc(LATCH_SDC, "l.sdc"))
+            .unwrap();
+    }
+    if extra == Extra::Propagated {
+        t.add_constraints("p.sdc", "default", common::sdc(PROP_SDC, "p.sdc"))
             .unwrap();
     }
     if clocks {
@@ -658,11 +689,26 @@ fn libs() -> LibSet {
     common::sky130().clone()
 }
 
-/// Runs `edits` on a design of `cells` cells from `seed`. After each edit the timer syncs and
-/// answers one lazy query, which leaves the rest of the frontier pending for the next sync.
-/// After every `every`th edit, and after the last, the query is compared with a fresh timer
-/// and so is every stored value; at the end every value through the readers too.
-fn run_edits(
+/// The knobs of a drawn case: the delay mode, the wires and the net model.
+#[derive(Clone, Copy)]
+struct Setup {
+    correlate: bool,
+    wires: bool,
+    net_model: &'static str,
+}
+
+/// A setup with the waveform model or the default one (`ceff`).
+fn setup(correlate: bool, wires: bool, waveform: bool) -> Setup {
+    Setup {
+        correlate,
+        wires,
+        net_model: if waveform { "waveform" } else { "ceff" },
+    }
+}
+
+/// [`run_edits`] under the default net model (`ceff`) and, with the delay mode `correlate`, the
+/// waveform model (in estimate mode it is the same as `ceff`, with a note).
+fn run_models(
     cells: usize,
     edits: &[Edit],
     seed: u64,
@@ -671,10 +717,40 @@ fn run_edits(
     every: usize,
     extra: Extra,
 ) {
+    run_edits(
+        cells,
+        edits,
+        seed,
+        setup(correlate, wires, false),
+        every,
+        extra,
+    );
+    if correlate {
+        run_edits(
+            cells,
+            edits,
+            seed,
+            setup(correlate, wires, true),
+            every,
+            extra,
+        );
+    }
+}
+
+/// Runs `edits` on a design of `cells` cells from `seed`. After each edit the timer syncs and
+/// answers one lazy query, which leaves the rest of the frontier pending for the next sync.
+/// After every `every`th edit, and after the last, the query is compared with a fresh timer
+/// and so is every stored value; at the end every value through the readers too.
+fn run_edits(cells: usize, edits: &[Edit], seed: u64, setup: Setup, every: usize, extra: Extra) {
     // Without wires the loads of the nets set the delays; with them the wire model does.
     let k = TimingKnobs {
-        wire: if wires { "steiner" } else { "none" }.to_owned(),
-        ..knobs(if correlate { "correlate" } else { "estimate" })
+        wire: if setup.wires { "steiner" } else { "none" }.to_owned(),
+        net_model: setup.net_model.to_owned(),
+        ..knobs(if setup.correlate {
+            "correlate"
+        } else {
+            "estimate"
+        })
     };
     let mut d = design_with(cells, seed, libs(), extra);
     let (mut t, notes) = crate::from_db(&d.db, &k, &WireKnobs::default(), &Job::new(None)).unwrap();
@@ -772,7 +848,7 @@ proptest! {
         correlate in any::<bool>(),
         wires in any::<bool>(),
     ) {
-        run_edits(2_000, &edits, seed, correlate, wires, 5, Extra::None);
+        run_models(2_000, &edits, seed, correlate, wires, 5, Extra::None);
     }
 }
 
@@ -788,7 +864,7 @@ proptest! {
         correlate in any::<bool>(),
         wires in any::<bool>(),
     ) {
-        run_edits(2_000, &edits, seed, correlate, wires, 5, Extra::Latches);
+        run_models(2_000, &edits, seed, correlate, wires, 5, Extra::Latches);
     }
 }
 
@@ -807,7 +883,23 @@ proptest! {
         correlate in any::<bool>(),
         wires in any::<bool>(),
     ) {
-        run_edits(2_000, &edits, seed, correlate, wires, 5, Extra::Clocks);
+        run_models(2_000, &edits, seed, correlate, wires, 5, Extra::Clocks);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 4, ..ProptestConfig::default() })]
+
+    /// The same with the clock propagated (`Extra::Propagated`): the clock-to-output arcs read
+    /// the slew of the clock pins from the clock pre-pass, and with the waveform model so does
+    /// the shape of the sinks of the outputs.
+    #[test]
+    fn incremental_equals_full_with_a_propagated_clock(
+        edits in prop::collection::vec(arb_edit(), 30),
+        seed in any::<u64>(),
+    ) {
+        // The case where the clock slew matters: wires, correlate and both net models.
+        run_models(2_000, &edits, seed, true, true, 5, Extra::Propagated);
     }
 }
 
@@ -824,7 +916,7 @@ proptest! {
         correlate in any::<bool>(),
         wires in any::<bool>(),
     ) {
-        run_edits(2_000, &edits, seed, correlate, wires, 5, Extra::Exceptions);
+        run_models(2_000, &edits, seed, correlate, wires, 5, Extra::Exceptions);
     }
 }
 
@@ -840,7 +932,7 @@ proptest! {
         correlate in any::<bool>(),
         wires in any::<bool>(),
     ) {
-        run_edits(5_000, &edits, seed, correlate, wires, 1, Extra::None);
+        run_models(5_000, &edits, seed, correlate, wires, 1, Extra::None);
     }
 }
 
@@ -1713,7 +1805,14 @@ fn incremental_bit_identical_1_8_16_on_20k() {
 #[test]
 fn estimate_incremental_equals_full_after_edits() {
     for wires in [false, true] {
-        run_edits(2_000, &edits(59, 40), 59, false, wires, 4, Extra::None);
+        run_edits(
+            2_000,
+            &edits(59, 40),
+            59,
+            setup(false, wires, false),
+            4,
+            Extra::None,
+        );
     }
 }
 

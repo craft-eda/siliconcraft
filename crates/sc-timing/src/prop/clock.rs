@@ -607,7 +607,7 @@ impl Pass<'_> {
                                 el,
                                 rf,
                                 s_in,
-                                &|w, el, rf| {
+                                &|_, w, el, rf| {
                                     self.slew_at(
                                         ct,
                                         VertexId(u32::try_from(w).unwrap_or(NONE)),

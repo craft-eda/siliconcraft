@@ -161,7 +161,7 @@ impl<C: Fn(usize) -> [f64; 2]> Sweep<'_, C> {
                         let (_, slew, fb) = if ideal_arc(env, u, v) {
                             (0.0, 0.0, None)
                         } else {
-                            net_eval(env, n.0, sink, u, v, El::Late, rf, s_in, &|w, _, rf| {
+                            net_eval(env, n.0, sink, u, v, El::Late, rf, s_in, &|_, w, _, rf| {
                                 (self.check)(w)[rf.idx()]
                             })
                         };

@@ -989,3 +989,28 @@ fn the_early_side_starts_at_the_opening_edge() {
         [inv_d(true, 0.0, 2.0), inv_d(false, 0.0, 2.0)],
     );
 }
+
+/// The stage of a latch output (`Timer::driver_in_slews`, which the stage calculation reads)
+/// takes the input slew of the data-to-output arc as the timer does: the slew held for the
+/// round, not the stored slew of the data pin. The held slews are set apart from the stored ones.
+#[test]
+fn the_stage_of_a_latch_output_reads_the_held_data_slew() {
+    let mut t = pipeline();
+    t.update(&Job::new(None)).unwrap();
+    let l = t
+        .latches
+        .iter()
+        .find(|l| t.sv[0].seeds.contains_key(&l.d.0))
+        .expect("a latch has a seed")
+        .clone();
+    let (d, q) = (l.d, l.outs[0]);
+    let cell = t.info[q.0 as usize].cell.unwrap();
+    let (from, out) = (t.info[d.0 as usize].pin, t.info[q.0 as usize].pin);
+    let seed = t.sv[0].seeds.get_mut(&d.0).unwrap();
+    seed.slew = [[111.0, 112.0], [221.0, 222.0]];
+    let ix = t.drc_index();
+    for el in crate::types::El::ALL {
+        let got = t.driver_in_slews(&ix, q, cell, from, out, el).unwrap();
+        assert_eq!(got, t.sv[0].seeds[&d.0].slew[el.idx()], "{el:?}");
+    }
+}

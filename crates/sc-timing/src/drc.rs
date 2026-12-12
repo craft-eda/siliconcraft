@@ -912,6 +912,10 @@ impl Timer {
         let name = self.lib_pin_name(cell, from_pin);
         // The input vertex of that name, and whether any of its arcs into the driver is timed.
         let mut input: Option<(VertexId, bool)> = None;
+        // What the arcs from that pin read as their input: a cut arc starts a path and reads the
+        // held slew of a latch or the clock slew, as the timer does (`prop::fwd::InKind`).
+        let mut kind = crate::prop::fwd::InKind::Pin;
+        let env = self.env();
         if let Some(cur) = self.info[driver.0 as usize].cell {
             for a in g.fanin.row(driver.0 as usize) {
                 let ai = a.0 as usize;
@@ -923,6 +927,17 @@ impl Timer {
                     continue;
                 }
                 let on = !g.arcs.disabled[ai];
+                if g.arcs.cut[ai] {
+                    let crate::graph::ArcKind::Cell(m) = g.arcs.kind[ai] else {
+                        continue;
+                    };
+                    kind = match env.rec(m).map(|r| r.kind) {
+                        Some(sc_db::library::ArcKind::Combinational) => {
+                            crate::prop::fwd::InKind::Data
+                        }
+                        _ => crate::prop::fwd::InKind::Clock,
+                    };
+                }
                 input = Some((VertexId(v), input.is_some_and(|(_, o)| o) || on));
             }
         }
@@ -935,9 +950,12 @@ impl Timer {
         if !on {
             return None;
         }
-        let slews = Rf::ALL.map(|rf| {
-            self.sv[self.cur].vals.slew[crate::graph::Values::slew_ix(v.0 as usize, el, rf)]
-        });
+        let read = crate::prop::fwd::timer_slews(&env, &self.sv[self.cur].vals);
+        let slews = Rf::ALL.map(|rf| read(kind, v.0 as usize, el, rf));
+        if kind == crate::prop::fwd::InKind::Data && slews.iter().all(|s| s.is_nan()) {
+            // A latch with no seed gives its output no arc, as the timer gives it none.
+            return None;
+        }
         let worst = slews
             .iter()
             .copied()

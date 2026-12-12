@@ -595,7 +595,8 @@ impl Timer {
         let rd =
             |rf: Rf, slew: f64, ctot: f64| drive_resistance(&env, v as usize, el, rf, slew, ctot);
         // A port reads the arcs of its driving cell at the slew of the constraint.
-        let shape = |rf: Rf, pi: Pi| drive_shape(&env, v as usize, el, rf, pi, &|_, _, _| f64::NAN);
+        let shape =
+            |rf: Rf, pi: Pi| drive_shape(&env, v as usize, el, rf, pi, &|_, _, _, _| f64::NAN);
         let calc = self.stage_calc_in(s, StageWire::of(lumped))?.on_side(el);
         Ok(Some(calc.detail_with(
             None,

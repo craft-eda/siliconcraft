@@ -1016,14 +1016,31 @@ impl Timer {
     /// Takes the borrows `next` and marks the outputs of the latches whose borrow changed.
     fn reseed(&mut self, next: Seeds) {
         let moved = changed(&self.sv[self.cur].seeds, &next);
+        let slew_bits =
+            |s: Option<&crate::checks::latch::Seed>| s.map(|s| s.slew.map(|r| r.map(f64::to_bits)));
         let mut outs = Vec::new();
+        let mut sinks = Vec::new();
         for l in &self.latches {
-            if moved.binary_search(&l.d.0).is_ok() {
-                outs.extend(l.outs.iter().map(|q| q.0));
+            if moved.binary_search(&l.d.0).is_err() {
+                continue;
+            }
+            outs.extend(l.outs.iter().map(|q| q.0));
+            // With the waveform model the sinks of the outputs read the held slew of the data
+            // pin through the shape of the driver (`prop::fwd::InKind::Data`): they are marked
+            // when that slew moved, not when the times alone did.
+            if self.wave
+                && slew_bits(self.sv[self.cur].seeds.get(&l.d.0)) != slew_bits(next.get(&l.d.0))
+            {
+                for q in &l.outs {
+                    sinks.extend(self.graph.net_sinks_of(q.0 as usize));
+                }
             }
         }
         for q in outs {
             self.mark_fwd(q);
+        }
+        for t in sinks {
+            self.mark_fwd(t);
         }
         self.sv[self.cur].seeds = next;
     }
@@ -1272,7 +1289,8 @@ impl Timer {
             .map(|ai| self.graph.arcs.to[ai])
             .collect();
         // The delays of the arcs out of `v` read its slew, never its arrivals. With the waveform
-        // model the sinks of the net behind a cell arc read the slew at its input as well.
+        // model the sinks of the net behind a cell arc read the slew at its input as well, except
+        // behind a cut arc, whose input is not the stored slew (`prop::fwd::InKind`).
         let behind: Vec<u32> = if slew_changed && self.wave {
             self.graph
                 .fanout
@@ -1281,6 +1299,7 @@ impl Timer {
                 .map(|a| a.0 as usize)
                 .filter(|&ai| {
                     !self.graph.arcs.disabled[ai]
+                        && !self.graph.arcs.cut[ai]
                         && matches!(self.graph.arcs.kind[ai], ArcKind::Cell(_))
                 })
                 .flat_map(|ai| self.graph.net_sinks_of(self.graph.arcs.to[ai] as usize))

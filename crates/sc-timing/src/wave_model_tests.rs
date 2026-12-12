@@ -463,14 +463,14 @@ fn the_timer_reads_the_shape_at_the_input_slew_of_the_arc() {
         c2: 4.0,
     };
     // The inverter is negative unate: the output edge rise comes from the input edge fall.
-    let ins = |_: usize, _: El, rf: Rf| if rf == Rf::Fall { 37.0 } else { 120.0 };
+    let ins = |_, _: usize, _: El, rf: Rf| if rf == Rf::Fall { 37.0 } else { 120.0 };
     let got = drive_shape(&env, u, El::Late, Rf::Rise, pi, &ins).unwrap();
     let at_input = arc_shape(env.lib, rec, thr, Rf::Rise, 37.0, pi).unwrap().1;
     assert_eq!(got, at_input);
     // Another input slew is another shape, and an input without a slew gives no shape.
-    let other = drive_shape(&env, u, El::Late, Rf::Rise, pi, &|_, _, _| 90.0).unwrap();
+    let other = drive_shape(&env, u, El::Late, Rf::Rise, pi, &|_, _, _, _| 90.0).unwrap();
     assert_ne!(other, got);
-    let none = drive_shape(&env, u, El::Late, Rf::Rise, pi, &|x, _, _| {
+    let none = drive_shape(&env, u, El::Late, Rf::Rise, pi, &|_, x, _, _| {
         assert_eq!(x, w);
         f64::NAN
     });
@@ -845,4 +845,250 @@ fn the_untimed_sweep_computes_the_sinks_behind_a_gate_whose_input_slew_was_found
         "the sink behind the gate is a lead: {:?}",
         u.computed
     );
+}
+
+/// A flop whose clock is propagated through two inverters (the clock pin is deeper than the sinks
+/// of the output) and whose output drives an inverter over a Steiner wire, with the waveform on
+/// the inverters and the flops.
+fn propagated_flop_db() -> sc_db::Db {
+    design_db_in(
+        wave_libs_on(1.0, &[("INV", usize::MAX), ("DFF", usize::MAX)], 0.0),
+        &[
+            ("u_ci1", "INV", &[("A", "n_clk"), ("Y", "n_k1")]),
+            ("u_ci2", "INV", &[("A", "n_k1"), ("Y", "n_ck")]),
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_ck"), ("D", "n_b"), ("Q", "n_a")],
+            ),
+            ("u_inv1", "INV", &[("A", "n_a"), ("Y", "n_c")]),
+            (
+                "u_ff2",
+                "DFF",
+                &[("CK", "n_ck"), ("D", "n_c"), ("Q", "n_d")],
+            ),
+            ("u_inv2", "INV", &[("A", "n_d"), ("Y", "n_b")]),
+        ],
+        &[("clk", PortDir::Input, "n_clk")],
+    )
+}
+
+const PROPAGATED: &str = "set_propagated_clock [get_clocks clk]\n";
+
+/// The sinks of a flop output read the shape of its clock-to-output arc at the slew the clock
+/// pre-pass gives the clock pin, which is what the delay of the arc reads, not the stored slew of
+/// the clock pin (the pin is above its sinks in the levels, a cut arc is no edge of the levels).
+/// Moving the inverter behind the flop makes the incremental update read the pin where a full
+/// update has not computed it yet.
+#[test]
+fn the_shape_behind_a_flop_reads_the_slew_of_the_propagated_clock() {
+    use crate::timer::tests::{SC, at};
+    use sc_core::geom::{Orient, Point};
+    let mut db = propagated_flop_db();
+    place_pin(&mut db, "clk");
+    let k = TimingKnobs {
+        wire: "steiner".to_owned(),
+        check_full: true,
+        ..model("waveform")
+    };
+    let mut cons = db.begin();
+    cons.add_constraints(
+        "t.sdc",
+        "default",
+        crate::timer::tests::parse(&format!("{HEAD}{PROPAGATED}")).cmds,
+    )
+    .unwrap();
+    let _ = cons.commit("sdc");
+    let job = sc_kernel::Job::new(None);
+    let wk = crate::knobs::WireKnobs::default();
+    let (mut t, _) = crate::Timer::from_db_committed(&db, &k, &wk, &job).unwrap();
+    t.update(&job).unwrap();
+    let inv1 = {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        (0..d.insts.len())
+            .map(sc_core::id::InstId::new)
+            .find(|&i| db.name(*d.insts.name.get(i.raw())) == "u_inv1")
+            .unwrap()
+    };
+    let v = at(&mut t, "u_ff2/D");
+    let before = t.slack(v, SC, El::Late).unwrap();
+    let mut x = db.begin();
+    x.place(
+        inv1,
+        Point { x: 150_000, y: 0 },
+        Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = x.commit("move");
+    t.sync_db(&db, &job).unwrap();
+    t.update(&job).unwrap();
+    let v = at(&mut t, "u_ff2/D");
+    let after = t.slack(v, SC, El::Late).unwrap();
+    assert_ne!(before, after);
+    let (mut f, _) = crate::Timer::from_db_committed(&db, &k, &wk, &job).unwrap();
+    let fv = at(&mut f, "u_ff2/D");
+    assert_eq!(after, f.slack(fv, SC, El::Late).unwrap());
+}
+
+/// A latch behind two inverters (its data pin is above the sinks of its output in the levels) whose
+/// output drives an inverter over a Steiner wire, with the waveform on the inverters and the latch.
+/// `data` gives `din` an input delay on the latch clock, so that the latch has a seed; with none the
+/// data pin has a slew and no arrival.
+fn latch_shape_check(data: bool) {
+    use crate::timer::tests::{SC, at};
+    use sc_core::geom::{Orient, Point};
+    let mut db = design_db_in(
+        wave_libs_on(1.0, &[("INV", usize::MAX), ("LAT", usize::MAX)], 0.0),
+        &[
+            ("u_a", "INV", &[("A", "n_in"), ("Y", "n_1")]),
+            ("u_b", "INV", &[("A", "n_1"), ("Y", "n_2")]),
+            ("u_l", "LAT", &[("D", "n_2"), ("G", "n_clk"), ("Q", "n_q")]),
+            ("u_s", "INV", &[("A", "n_q"), ("Y", "n_o")]),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_in"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    );
+    for p in ["clk", "din", "dout"] {
+        place_pin(&mut db, p);
+    }
+    let delay = if data {
+        "set_input_delay 400 -clock clk [get_ports din]\n"
+    } else {
+        ""
+    };
+    let sdc = format!(
+        "{HEAD}{delay}set_input_transition 20 [get_ports din]\n\
+         set_output_delay 100 -clock clk [get_ports dout]\n\
+         set_load 4 [get_ports dout]\n"
+    );
+    let k = TimingKnobs {
+        wire: "steiner".to_owned(),
+        check_full: true,
+        ..model("waveform")
+    };
+    let mut cons = db.begin();
+    cons.add_constraints("t.sdc", "default", crate::timer::tests::parse(&sdc).cmds)
+        .unwrap();
+    let _ = cons.commit("sdc");
+    let job = sc_kernel::Job::new(None);
+    let wk = crate::knobs::WireKnobs::default();
+    let (mut t, _) = crate::Timer::from_db_committed(&db, &k, &wk, &job).unwrap();
+    t.update(&job).unwrap();
+    // The data pin is above the sinks of the output, and the latch has a seed or has none.
+    let d = at(&mut t, "u_l/D");
+    let s = at(&mut t, "u_s/A");
+    assert!(t.graph().vlevel[d.0 as usize] > t.graph().vlevel[s.0 as usize]);
+    assert_eq!(t.sv[0].seeds.contains_key(&d.0), data);
+    let inv = {
+        let snap = db.snapshot();
+        let dd = &snap.design;
+        (0..dd.insts.len())
+            .map(sc_core::id::InstId::new)
+            .find(|&i| db.name(*dd.insts.name.get(i.raw())) == "u_s")
+            .unwrap()
+    };
+    let mut x = db.begin();
+    x.place(
+        inv,
+        Point { x: 150_000, y: 0 },
+        Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = x.commit("move");
+    // `check_full` compares the values with a fresh timer at the sync.
+    t.sync_db(&db, &job).unwrap();
+    t.update(&job).unwrap();
+    let (mut f, _) = crate::Timer::from_db_committed(&db, &k, &wk, &job).unwrap();
+    let (v, fv) = (at(&mut t, "dout"), at(&mut f, "dout"));
+    assert_eq!(
+        t.slack(v, SC, El::Late).unwrap(),
+        f.slack(fv, SC, El::Late).unwrap()
+    );
+}
+
+/// The sinks of a latch output read the shape of its data-to-output arc at the slew held for the
+/// round (the seed `borrow` reads), not at the stored slew of the data pin, which a full update
+/// has not computed when it reaches the sinks.
+#[test]
+fn the_shape_behind_a_latch_reads_the_held_data_slew() {
+    latch_shape_check(true);
+}
+
+/// A latch with no departure at its data pin has no seed and no data-to-output arc for the shape,
+/// whatever slew its data pin has.
+#[test]
+fn the_shape_behind_a_latch_without_a_seed_reads_no_data_slew() {
+    latch_shape_check(false);
+}
+
+/// The forward pass gives the same bits whatever the number of vertices of a level it computes at
+/// once, with the waveform model and a propagated clock: the clock pin of a flop is in the level of
+/// the sinks of its output, and the shape of those sinks reads the clock slew of the pre-pass, not
+/// a slew of the level that is computed in the same piece or in another one.
+#[test]
+fn the_shape_behind_a_flop_does_not_depend_on_the_piece_size() {
+    let mut db = design_db_in(
+        wave_libs_on(1.0, &[("INV", usize::MAX), ("DFF", usize::MAX)], 0.0),
+        &[
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_b"), ("Q", "n_a")],
+            ),
+            ("u_inv1", "INV", &[("A", "n_a"), ("Y", "n_c")]),
+            (
+                "u_ff2",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_c"), ("Q", "n_d")],
+            ),
+            ("u_inv2", "INV", &[("A", "n_d"), ("Y", "n_b")]),
+        ],
+        &[("clk", PortDir::Input, "n_clk")],
+    );
+    place_pin(&mut db, "clk");
+    let k = TimingKnobs {
+        wire: "steiner".to_owned(),
+        ..model("waveform")
+    };
+    let mut cons = db.begin();
+    cons.add_constraints(
+        "t.sdc",
+        "default",
+        crate::timer::tests::parse(&format!("{HEAD}{PROPAGATED}")).cmds,
+    )
+    .unwrap();
+    let _ = cons.commit("sdc");
+    let job = sc_kernel::Job::new(None);
+    let wk = crate::knobs::WireKnobs::default();
+    let (mut t, _) = crate::Timer::from_db_committed(&db, &k, &wk, &job).unwrap();
+    t.update(&job).unwrap();
+    let run = |piece: usize| {
+        let mut vals = t.sv[0].vals.clone();
+        let mut tags = crate::prop::tags::TagTable::new();
+        let out = crate::prop::fwd::forward_in_pieces(
+            &t.env(),
+            &mut vals,
+            &mut tags,
+            t.grain,
+            piece,
+            &job,
+        )
+        .unwrap();
+        let bits = |x: &[f64]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        let delays: Vec<u64> = out
+            .arc_delay
+            .iter()
+            .flat_map(|d| d.into_iter().flatten().flatten().map(f64::to_bits))
+            .collect();
+        (bits(&vals.slew), bits(&vals.arrival), delays)
+    };
+    let whole = run(usize::MAX);
+    assert_eq!(run(1), whole);
+    assert_eq!(run(2), whole);
 }

@@ -66,6 +66,7 @@ use crate::para::{Estimator, Placed};
 use crate::path::{Acc, TNS_SCALE};
 use crate::prop::fwd::{
     cell_hop, drive_resistance, drive_shape, eval_reusing_into, id_row, sink_hop_with, slots,
+    timer_slews,
 };
 use crate::prop::wire::{HypoPin, NetWire, hypothetical_net, sink_caps};
 use crate::prop::{ArcDelay, Arr, NAN_ARR, NetLoad, VInfo, VOut, exc, merge_into, out_edges};
@@ -1091,8 +1092,13 @@ impl Timer {
             } else {
                 held = true;
             }
-            // With the waveform model the sinks behind a cell arc read the slew at its input.
-            if slew_changed && self.wave && matches!(self.graph.arcs.kind[ai], ArcKind::Cell(_)) {
+            // With the waveform model the sinks behind a cell arc read the slew at its input,
+            // unless the arc is cut (`prop::fwd::InKind`).
+            if slew_changed
+                && self.wave
+                && !self.graph.arcs.cut[ai]
+                && matches!(self.graph.arcs.kind[ai], ArcKind::Cell(_))
+            {
                 for s in self.graph.net_sinks_of(t as usize) {
                     if self.graph.is_live(s)
                         && self.graph.vlevel[s as usize] > self.graph.vlevel[v as usize]
@@ -1200,9 +1206,7 @@ impl Timer {
                     (
                         |c| drive_resistance(&env, d, el, rf, s_in, c),
                         env.wave.then_some(|pi: Pi| {
-                            drive_shape(&env, d, el, rf, pi, &|w, el, rf| {
-                                vals.slew[Values::slew_ix(w, el, rf)]
-                            })
+                            drive_shape(&env, d, el, rf, pi, &timer_slews(&env, vals))
                         }),
                     ),
                 );

@@ -325,11 +325,66 @@ pub(super) fn net_eval(
     )
 }
 
-/// The slew at vertex `w` for analysis kind `el` and edge `rf`, as the pass that asks reads it
-/// (the timer's values, the clock pre-pass or the slews of the design-rule check): the input
-/// slews of the arcs of a driver, for the driving-point waveform of its sinks ([`drive_shape`]).
-/// NaN where there is none.
-pub(crate) type InSlew<'a> = &'a dyn Fn(usize, El, Rf) -> f64;
+/// What an input pin of a driver arc is, which says where the delay of the arc reads its input
+/// slew: a plain arc reads the slew of its pin, the data-to-output arc of a latch the slew held
+/// for the round (`borrow`), and the clock-to-output arc of a register the slew of the clock
+/// pin (`launch`). The last two are cut from the levels, so the pin may be computed after the
+/// sinks of the output, and its stored slew is not the input of the arc.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InKind {
+    /// The pin of a combinational arc.
+    Pin,
+    /// The data pin of a latch.
+    Data,
+    /// The clock pin of a register or latch.
+    Clock,
+}
+
+/// The slew at vertex `w` for the kind of input `kind`, analysis kind `el` and edge `rf`, as the
+/// pass that asks reads it (the timer's values, the clock pre-pass or the slews of the
+/// design-rule check): the input slews of the arcs of a driver, for the driving-point waveform of
+/// its sinks ([`drive_shape`]), each as the delay of its arc reads it. NaN where there is none.
+pub(crate) type InSlew<'a> = &'a dyn Fn(InKind, usize, El, Rf) -> f64;
+
+/// The seed of the latch whose data pin is vertex `w`, if the iteration gave it one.
+pub(crate) fn seed_of<'e>(env: &'e Env<'_>, w: usize) -> Option<&'e crate::checks::latch::Seed> {
+    env.seeds.get(&u32::try_from(w).unwrap_or(NONE))
+}
+
+/// The slew of a seed for analysis kind `el` and edge `in_rf` as the data-to-output arc reads
+/// it: NaN where the slew is none or no tag of the seed leaves at that edge (`borrow` times no
+/// such pair). Early it is the top of the slew range that the delay is minimised over.
+pub(crate) fn seed_slew(seed: &crate::checks::latch::Seed, el: El, in_rf: Rf) -> f64 {
+    let s = seed.slew[el.idx()][in_rf.idx()];
+    if !s.is_finite()
+        || seed
+            .tags
+            .iter()
+            .all(|t| t.at[el.idx()][in_rf.idx()].is_nan())
+    {
+        f64::NAN
+    } else {
+        s
+    }
+}
+
+/// The input slews of the timer: its stored slews, the held slews of the latches and the slews
+/// of the clock pins as the clock pre-pass gives them. The one source of the forward pass, the
+/// cone of a move and the update of a net behind a buffer.
+pub(crate) fn timer_slews<'a>(
+    env: &'a Env<'_>,
+    vals: &'a Values,
+) -> impl Fn(InKind, usize, El, Rf) -> f64 + 'a {
+    move |kind, w, el, rf| match kind {
+        InKind::Pin => vals.slew[Values::slew_ix(w, el, rf)],
+        InKind::Data => seed_of(env, w).map_or(f64::NAN, |s| seed_slew(s, el, rf)),
+        InKind::Clock => {
+            env.clocks()
+                .clock_slew(VertexId(u32::try_from(w).unwrap_or(NONE)), el, rf)
+                .0
+        }
+    }
+}
 
 /// The input edges of arc `rec` that it times: a clock-to-output arc only its clock edge, every
 /// other arc both (`launch` and `comb`).
@@ -438,8 +493,15 @@ fn each_drive_arc(
                     None => each(rec, thr, slew),
                     Some(ins) => {
                         let w = g.arcs.from[ai] as usize;
+                        // The slew the delay of the arc reads: a cut arc starts a path, so its
+                        // input is not the stored slew of its pin.
+                        let kind = match (g.arcs.cut[ai], rec.kind) {
+                            (false, _) => InKind::Pin,
+                            (true, LibArcKind::Combinational) => InKind::Data,
+                            (true, _) => InKind::Clock,
+                        };
                         for &in_rf in arc_in_edges(rec) {
-                            let s = ins(w, el, in_rf);
+                            let s = ins(kind, w, el, in_rf);
                             if out_edges(rec.sense, in_rf).contains(&rf) && s.is_finite() {
                                 each(rec, thr, s);
                             }
@@ -888,9 +950,7 @@ fn compute_vertex(
                         let (d, s, fb) = if ideal_arc(env, u, vi) {
                             (0.0, 0.0, None)
                         } else {
-                            net_eval(env, n.0, sink, u, vi, el, rf, s_in, &|w, el, rf| {
-                                vals.slew[Values::slew_ix(w, el, rf)]
-                            })
+                            net_eval(env, n.0, sink, u, vi, el, rf, s_in, &timer_slews(env, vals))
                         };
                         ad[el.idx()][rf.idx()][rf.idx()] = d;
                         merge_into(el, &mut out.slew[el.idx()][rf.idx()], s);
@@ -1100,7 +1160,7 @@ fn borrow(
     out: &mut VOut,
 ) {
     let mut ad = NAN_DELAY;
-    if let Some(seed) = env.seeds.get(&u32::try_from(u).unwrap_or(NONE)) {
+    if let Some(seed) = seed_of(env, u) {
         let g = env.graph;
         let mut pins: Vec<u32> = g
             .fanin
@@ -1125,13 +1185,8 @@ fn borrow(
         }
         for el in El::ALL {
             for in_rf in Rf::ALL {
-                let s_in = seed.slew[el.idx()][in_rf.idx()];
-                if !s_in.is_finite()
-                    || seed
-                        .tags
-                        .iter()
-                        .all(|t| t.at[el.idx()][in_rf.idx()].is_nan())
-                {
+                let s_in = seed_slew(seed, el, in_rf);
+                if s_in.is_nan() {
                     continue;
                 }
                 for &out_rf in out_edges(rec.sense, in_rf) {
