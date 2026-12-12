@@ -402,17 +402,17 @@ fn the_buffers_keep_their_points_and_the_cells_they_land_on_move() {
     let fell_back = message_of(&sink, "CTS0025");
     assert!(fell_back.is_none(), "{fell_back:?}");
     let note = message_of(&sink, "CTS0028").expect("the note of the moves");
-    // 13 of the 21 buffers take the sites at their points and 8 move up to 6.4 um, off points
+    // 12 of the 21 buffers take the sites at their points and 9 move up to 4.1 um, off points
     // that other buffers of the plan share (the old placement, which moved the placed cells
     // only to make room near a buffer, left them a median 4.1 um and at most 21.8 um away).
     // The placed cells give way: the note counts every placed cell that moved.
     assert_eq!(
         note,
         format!(
-            "13 of 21 clock cells took the site at their planned points (median move 2.0 um), 8 moved farther than a row where their point has no site: largest 6.4 um (`g1364`); {moved} other cells moved to make room: median 6.0 um, p95 66.8 um, largest 131.2 um"
+            "12 of 21 clock cells took the site at their planned points (median move 1.8 um), 9 moved farther than a row where their point has no site: largest 4.1 um (`g1368`); {moved} other cells moved to make room: median 6.4 um, p95 35.6 um, largest 84.6 um"
         )
     );
-    assert_eq!(moved, 420);
+    assert_eq!(moved, 280);
 }
 
 /// A clock cell past `cts.max_buffer_move_um` is the error `CTS0029` (not `CTS0021`, the bound
@@ -1530,4 +1530,27 @@ fn written_def_marks_the_clock_nets_and_no_signal_net() {
     }
     assert_eq!(got, want);
     assert!(signals > 100, "{signals}");
+}
+
+/// `timing.net_model = waveform` with a delay mode that reads no waveform is one note for the
+/// run (`TIM0433`), however many steps read the timer, and only when the flow gives the knob.
+#[test]
+fn the_waveform_note_of_another_delay_mode_is_given_once_and_only_when_asked() {
+    let tail = [
+        step("first", "timing.drc", &serde_json::json!({"nets": "all"})),
+        step("second", "timing.drc", &serde_json::json!({"nets": "all"})),
+    ]
+    .concat();
+    let count = |knobs: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ok, sink) = run(&flow_text(dir.path(), knobs, &tail));
+        assert!(ok, "{:?}", codes(&sink));
+        codes(&sink).iter().filter(|c| *c == "TIM0433").count()
+    };
+    assert_eq!(count(""), 0);
+    assert_eq!(count("\"timing.net_model\" = \"waveform\"\n"), 1);
+    assert_eq!(
+        count("\"timing.net_model\" = \"waveform\"\n\"timing.delay_calc\" = \"correlate\"\n"),
+        0
+    );
 }

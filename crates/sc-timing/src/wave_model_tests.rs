@@ -327,24 +327,31 @@ fn the_build_gives_the_source_notes_in_the_waveform_model_only() {
 }
 
 /// The waveform model reads the tables of correlate mode; with another delay mode the drivers
-/// are timed as with `ceff` and the build says so.
+/// are timed as with `ceff`. The note of it (`TIM0433`) is the runner's, once for a run, so the
+/// timer says nothing.
 #[test]
-fn the_waveform_model_with_estimate_mode_says_it_is_not_used() {
+fn the_waveform_model_with_estimate_mode_is_timed_as_ceff_and_says_nothing() {
     let snap = wave_loop(1.0);
     let k = TimingKnobs {
         delay_calc: "estimate".to_owned(),
         ..model("waveform")
     };
-    let (_, diags) = timer_with(&snap, HEAD, &k).unwrap();
-    let n: Vec<_> = diags
-        .iter()
-        .filter(|d| d.code().as_str() == "TIM0433")
-        .collect();
-    assert_eq!(n.len(), 1, "{diags:?}");
+    let (mut t, diags) = timer_with(&snap, HEAD, &k).unwrap();
+    assert!(
+        diags
+            .iter()
+            .all(|d| !["TIM0425", "TIM0433"].contains(&d.code().as_str())),
+        "{diags:?}"
+    );
+    let c = TimingKnobs {
+        delay_calc: "estimate".to_owned(),
+        ..model("ceff")
+    };
+    let (mut e, _) = timer_with(&snap, HEAD, &c).unwrap();
+    let (v, w) = (at(&mut t, "u_inv1/Y"), at(&mut e, "u_inv1/Y"));
     assert_eq!(
-        n[0].message,
-        "timing.net_model = waveform needs timing.delay_calc = correlate, not estimate: the \
-         drivers are timed with the effective capacitance model"
+        t.slew(v, SC).unwrap()[El::Late.idx()].map(f64::to_bits),
+        e.slew(w, SC).unwrap()[El::Late.idx()].map(f64::to_bits)
     );
 }
 
@@ -1210,4 +1217,40 @@ fn the_shape_behind_a_flop_does_not_depend_on_the_piece_size() {
     let whole = run(usize::MAX);
     assert_eq!(run(1), whole);
     assert_eq!(run(2), whole);
+}
+
+/// A stage calculation reads the waveforms only in correlate mode, whatever the mode of the
+/// timer it comes from: `cts.build` makes its timer in correlate mode and takes the stage
+/// calculation of the delay mode of the flow, so a flow in estimate mode must get the rule of
+/// an estimate-mode timer.
+#[test]
+fn a_stage_calculation_reads_the_waveform_only_in_correlate_mode() {
+    let snap = wave_loop(1.0);
+    let libs = snap.design.libs.as_deref().unwrap();
+    let built_in = |mode: &str| {
+        let k = TimingKnobs {
+            delay_calc: mode.to_owned(),
+            ..model("waveform")
+        };
+        let (t, _) = timer_with(&snap, HEAD, &k).unwrap();
+        (t, k)
+    };
+    let (correlate, ck) = built_in("correlate");
+    let (estimate, ek) = built_in("estimate");
+    let wk = crate::knobs::WireKnobs::default();
+    let cctx = crate::para::wire_ctx(libs, &ck, &wk).unwrap();
+    let ectx = crate::para::wire_ctx(libs, &ek, &wk).unwrap();
+    let wire = crate::stage::StageWire::Lumped;
+    let reads = |t: &crate::timer::Timer, ctx, mode| {
+        t.stage_calc_on(SC, wire, ctx, mode)
+            .unwrap()
+            .reads_waveform()
+    };
+    use crate::delay::DelayMode::{Correlate, Estimate};
+    assert!(reads(&correlate, &cctx, Correlate));
+    // The timer of the check, the mode of the flow.
+    assert!(!reads(&correlate, &ectx, Estimate));
+    assert!(!reads(&estimate, &ectx, Estimate));
+    // And a timer of the flow's mode asked for correlate stages.
+    assert!(reads(&estimate, &cctx, Correlate));
 }

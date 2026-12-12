@@ -499,7 +499,11 @@ impl Timer {
         mode: DelayMode,
     ) -> Result<StageCalc<'a>, Diagnostic> {
         Ok(StageCalc::new(&self.sv[s].lib, ctx, wire, mode)?
-            .with_net_model(self.ceff, self.wave, self.iters)
+            .with_net_model(
+                self.ceff,
+                self.wave_model && mode == DelayMode::Correlate,
+                self.iters,
+            )
             .with_strip_bound(self.para_bound))
     }
 
@@ -839,6 +843,13 @@ impl<'a> StageCalc<'a> {
             strip: terminals,
             ..self
         }
+    }
+
+    /// Whether the driver is read through its waveform (`timing.net_model = waveform` in
+    /// correlate mode).
+    #[must_use]
+    pub fn reads_waveform(&self) -> bool {
+        self.rules.wave
     }
 
     /// This calculation with the net model of a timer: `wave` for `timing.net_model = waveform`

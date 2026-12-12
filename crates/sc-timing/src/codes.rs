@@ -91,7 +91,7 @@ pub const WAVE_SLEW_BELOW: Code = Code::note("TIM0439");
 pub const WAVE_SLEW_ABOVE: Code = Code::note("TIM0440");
 /// Nets whose continuation of the slew axis is no waveform: timed with the effective capacitance model.
 pub const WAVE_SLEW_EXTRAPOLATION: Code = Code::note("TIM0441");
-/// The waveform model needs `timing.delay_calc = correlate`: the effective capacitance model is used.
+/// The waveform model needs `timing.delay_calc = correlate`: the fitted planes carry no waveform data, so the effective capacitance model is used.
 pub const WAVE_NEEDS_CORRELATE: Code = Code::note("TIM0433");
 
 /// A module has more than one instance, so the flat netlist is not unique.
@@ -1148,7 +1148,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAVE_NEEDS_CORRELATE,
         summary: "waveform model needs the tables of correlate mode",
-        explanation: "`timing.net_model = waveform` reads the current waveforms of the library, which only `timing.delay_calc = correlate` uses (the tables of the library). With estimate or gain mode the drivers are timed with the effective capacitance model. The note is given once when the timer is built. Severity: note.",
+        explanation: "`timing.net_model = waveform` reads the current waveforms of the library, which only `timing.delay_calc = correlate` uses together with the tables of the library. With estimate or gain mode the delay and slew of a driver come from the fitted planes of the arc, which carry no waveform data (the wires of the net are modelled in every mode), so the drivers are timed with the effective capacitance model. The note is given once for a run, and only when the flow or the command line gives `timing.net_model`; the default of the knob gives none. Severity: note.",
     },
     CodeInfo {
         code: DRIVE_RES,

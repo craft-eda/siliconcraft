@@ -149,6 +149,9 @@ pub struct Timer {
     pub(crate) ceff: bool,
     /// `timing.net_model = waveform` in correlate mode.
     pub(crate) wave: bool,
+    /// `timing.net_model = waveform`, whatever the mode: a stage calculation in correlate mode
+    /// reads the waveforms (`Timer::stage_calc_on` takes the mode of its caller).
+    pub(crate) wave_model: bool,
     pub(crate) iters: u32,
     pub(crate) grain: usize,
     pub(crate) paths_per_endpoint: usize,
@@ -641,18 +644,9 @@ impl Timer {
         }
         // The waveform model reads the waves of the arcs: one note for each reason an arc has
         // none (`TIM0425` to `TIM0428`). It needs the tables of correlate mode.
-        if knobs.net_model == "waveform" {
-            if mode == DelayMode::Correlate {
-                diags.extend(lib.wave_notes());
-            } else {
-                diags.push(Diagnostic::new(
-                    crate::codes::WAVE_NEEDS_CORRELATE,
-                    format!(
-                        "timing.net_model = waveform needs timing.delay_calc = correlate, not {}: the drivers are timed with the effective capacitance model",
-                        knobs.delay_calc
-                    ),
-                ));
-            }
+        // The note of the other modes (`TIM0433`) is the runner's, once for a run.
+        if knobs.net_model == "waveform" && mode == DelayMode::Correlate {
+            diags.extend(lib.wave_notes());
         }
         if mode == DelayMode::Gain {
             let (buffer, note) = reference_buffer(libs, "")?;
@@ -1103,6 +1097,7 @@ impl Timer {
             mode,
             ceff: knobs.net_model != "lumped",
             wave: knobs.net_model == "waveform" && mode == DelayMode::Correlate,
+            wave_model: knobs.net_model == "waveform",
             iters: u32::try_from(knobs.ceff_iterations).unwrap_or(1),
             grain: usize::try_from(knobs.grain).unwrap_or(1),
             paths_per_endpoint: usize::try_from(knobs.paths_per_endpoint).unwrap_or(1),

@@ -706,8 +706,8 @@ fn setup(correlate: bool, wires: bool, waveform: bool) -> Setup {
     }
 }
 
-/// [`run_edits`] under the default net model (`ceff`) and, with the delay mode `correlate`, the
-/// waveform model (in estimate mode it is the same as `ceff`, with a note).
+/// [`run_edits`] under the `ceff` net model and, with the delay mode `correlate`, the `waveform`
+/// model (estimate mode does not read it).
 fn run_models(
     cells: usize,
     edits: &[Edit],
@@ -1816,7 +1816,7 @@ fn estimate_incremental_equals_full_after_edits() {
     }
 }
 
-/// Estimate mode with Steiner wires and the default net model: 30 local edits on 5000 cells give the
+/// Estimate mode with Steiner wires (the default net model, `waveform`, is inert there): 30 local edits on 5000 cells give the
 /// same bits at 1, 8 and 16 threads, and those of a fresh timer.
 #[test]
 fn estimate_incremental_bit_identical_1_8_16() {
