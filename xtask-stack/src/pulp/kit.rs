@@ -20,8 +20,8 @@ pub(crate) enum Kit {
     Sky130,
     /// asap7sc7p5t RVT TT CCS (`SC_ASAP7_CCS`; the LEF files of `SC_ASAP7`).
     Asap7,
-    /// asap7sc7p5t in the three Vt classes R, L and SL on one site, TT CCS. `[kit.asap7_mvt]` of `bench/reference/synth.toml` lists what
-    /// differs from `[kit.asap7]`.
+    /// asap7sc7p5t in the three Vt classes R, L and SL on one site, TT CCS.
+    /// `[kit.asap7_mvt]` of `bench/reference/synth.toml` lists what differs from `[kit.asap7]`.
     #[value(name = "asap7-mvt")]
     Asap7Mvt,
 }
@@ -751,8 +751,19 @@ impl BufferingKit {
     }
 }
 
+/// The plain (NLDM) Liberty files of the cells of an ASAP7 entry, relative to `base`
+/// (`SC_ASAP7`). The entry lists the `_ccs_` files, which carry the same delay and slew tables;
+/// the reference tools (the reference judge, Yosys and ABC, OpenROAD) read these.
+pub(crate) fn reference_libertys(base: &Path, e: &KitEntry) -> Vec<PathBuf> {
+    e.liberty
+        .iter()
+        .map(|l| base.join(l.replace("_ccs_", "_nldm_")))
+        .collect()
+}
+
 /// The files of a kit, ready for a sweep.
 pub(crate) struct KitFiles {
+    /// The Liberty files the reference tools read.
     pub libertys: Vec<PathBuf>,
     pub sclibs: Vec<PathBuf>,
     /// The library of the result file: the Liberty file names without extension, joined by
@@ -888,14 +899,17 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
             }
             let tech = dir.join(&e.tech_lef);
             let cells: Vec<PathBuf> = e.cell_lefs.iter().map(|c| dir.join(c)).collect();
-            let libertys: Vec<PathBuf> = e.liberty.iter().map(|l| lib_dir.join(l)).collect();
+            // The library of the kit is built from the CCS files; every reference tool reads the
+            // plain files of the same cells (`reference_libertys`).
+            let ccs: Vec<PathBuf> = e.liberty.iter().map(|l| lib_dir.join(l)).collect();
+            let libertys = reference_libertys(&dir, &e);
             let sclibs = vec![build_kit(
                 root,
                 match kit {
                     Kit::Asap7Mvt => "asap7sc7p5t_mvt_tt",
                     _ => "asap7sc7p5t_rvt_tt",
                 },
-                &libertys,
+                &ccs,
                 &tech,
                 &cells,
                 (&e.layer_rc, &e.via_rc, &e.vt_classes),
