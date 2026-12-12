@@ -32,6 +32,7 @@ mod finish_io;
 mod finish_rows;
 mod flatten_sky130;
 mod flatten_writeback;
+mod floorplan_blockage;
 mod floorplan_tracks;
 mod frontend_commands;
 mod fuse_drift;

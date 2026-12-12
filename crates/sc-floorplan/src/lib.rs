@@ -4,6 +4,7 @@
 //! `floorplan.init` in `sc-app` applies the plan in one transaction. The power grid steps
 //! ([`pdn`]) and [`tap::tapcells`] work the same way.
 
+pub mod blockage;
 pub mod codes;
 pub mod finish;
 pub mod halo;

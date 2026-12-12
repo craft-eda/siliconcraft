@@ -14,6 +14,7 @@ use sc_pins::{PinBoundary, PinRecord, PinRequest};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod blockage;
 pub mod finish_io;
 pub mod halo;
 mod intent;
@@ -34,6 +35,7 @@ pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     pdn::add(reg);
     pins::add(reg);
     place_pins::add(reg);
+    blockage::add(reg);
     halo::add(reg);
     macro_place::add(reg);
     place_macros::add(reg);

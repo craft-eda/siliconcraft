@@ -27,7 +27,7 @@ TRACKS Y 1700 DO 146 STEP 3400 LAYER met5 ;
 ";
 
 /// The 20-cell sky130 DEF on the `serial_link` die, without its `TRACKS`.
-fn def_text(die: i32) -> String {
+pub(super) fn def_text(die: i32) -> String {
     let base = std::fs::read_to_string(
         std::path::Path::new(crate::manifest_dir()).join("../sc-io/testdata/def/sky130_flat.def"),
     )
@@ -44,7 +44,7 @@ fn def_text(die: i32) -> String {
         .collect()
 }
 
-fn read(dir: &std::path::Path, text: &str) -> sc_kernel::Ctx {
+pub(super) fn read(dir: &std::path::Path, text: &str) -> sc_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     run(

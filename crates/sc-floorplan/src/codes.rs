@@ -319,6 +319,16 @@ pub const DOMAIN_NO_TOP_SUPPLY: Code = Code::note("FLP0158");
 pub const CELL_UTILISATION: Code = Code::note("FLP0159");
 /// The raw routing capacity of each layer: the track length inside the core.
 pub const RAW_CAPACITY: Code = Code::note("FLP0160");
+/// `floorplan.blockage` is given no rectangle.
+pub const BLOCKAGE_NONE: Code = Code::error("FLP0161");
+/// A rectangle of `floorplan.blockage` has a value that is not finite, or is not a box.
+pub const BLOCKAGE_RECT: Code = Code::error("FLP0162");
+/// A rectangle of `floorplan.blockage` is not inside the die.
+pub const BLOCKAGE_OUTSIDE: Code = Code::error("FLP0163");
+/// A rectangle of `floorplan.blockage` does not fit the database units.
+pub const BLOCKAGE_DBU: Code = Code::error("FLP0164");
+/// `floorplan.blockage` needs a die.
+pub const BLOCKAGE_NO_DIE: Code = Code::error("FLP0165");
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1080,5 +1090,30 @@ pub const CODES: &[CodeInfo] = &[
         code: RAW_CAPACITY,
         summary: "raw routing capacity of the layers",
         explanation: "`floorplan.tracks` made the tracks. The message gives, for each routing layer with tracks, its direction and its raw capacity in um: the tracks that lie inside the core times the core length along them, which is the core area over the track pitch. It is the capacity before blockers and the reserve of the global router; the usable capacity is counted by `place.check` and `route.global`. Severity: note.",
+    },
+    CodeInfo {
+        code: BLOCKAGE_NONE,
+        summary: "no rectangle for the blockage step",
+        explanation: "`floorplan.blockage` adds one placement blockage per rectangle of `rects_um`, so the list must hold at least one rectangle. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCKAGE_RECT,
+        summary: "a blockage rectangle is not a box",
+        explanation: "A rectangle of `rects_um` is `[xlo, ylo, xhi, yhi]` in microns. Every value must be finite, and after rounding to database units `xlo` must be below `xhi` and `ylo` below `yhi`. The message gives the index of the rectangle and its values. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCKAGE_OUTSIDE,
+        summary: "a blockage rectangle is not inside the die",
+        explanation: "`floorplan.blockage` does not clip: every rectangle of `rects_um` must lie inside the die. The message gives the index of the rectangle, its corners and the die in database units. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCKAGE_DBU,
+        summary: "a blockage value does not fit the database units",
+        explanation: "A value of a rectangle of `rects_um` is not a whole number of database units that fits the coordinate range, or the library set has no valid database unit. The message gives the index of the rectangle and the unit error. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCKAGE_NO_DIE,
+        summary: "the blockage step needs a die",
+        explanation: "`floorplan.blockage` checks each rectangle against the die, so the design needs one: run `floorplan.init` or read a DEF with a `DIEAREA` first. Severity: error.",
     },
 ];
