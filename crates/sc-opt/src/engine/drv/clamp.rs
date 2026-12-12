@@ -1435,8 +1435,8 @@ mod tests {
         reason = "one scenario: the edit, the stale state and the check that catches it"
     )]
     fn update_after_commit_seeds_moved_neighbour_nets_and_self_check_catches_stale() {
-        let dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/passes/repair_design");
+        let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+        let dir = std::path::Path::new(&root).join("tests/passes/repair_design");
         let sn = std::fs::read_to_string(dir.join("a_long_wire_gets_repeaters.sn")).unwrap();
         let text: String = sn
             .lines()
