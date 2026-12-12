@@ -1,24 +1,175 @@
 ---
 title: Extraction
 description: Wire parasitics from placement and from routes.
+requires: timing-analysis
 sidebar:
   order: 3
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-Extraction turns wires into resistance and capacitance for the timer.
+Extraction turns wires into resistance and capacitance for the timer. The examples run on the routed counter of [Flows and steps](/guide/working/commands-and-flows/#flows-and-steps) and on the placed counter of [Incremental timing](/guide/timing/timing-analysis/#incremental-timing).
 
 ## Wire trees
 
-<GuideSection id="wire-trees">
-Steiner trees for the nets.
+<GuideSection id="wire-trees" written>
+The timer needs the shape of a net before it can give it a delay. With `timing.wire steiner` it builds a Steiner tree for each net of a placed design: a tree on the pins of the net, as short as the tree finder gets it, whose edges are the wire pieces. A net with up to `timing.pd_degree` pins (11 by default) gets a tree from the FLUTE tables [@flute08], a larger net a Prim-Dijkstra tree [@pd18] whose weight `timing.pd_alpha` trades wire length (0) against the length of the path from the driver (1). The defaults suit most designs.
+
+You can look at the knobs of the trees with the help of the tool:
+
+```sh run
+siliconcraft help knob timing.pd_degree
+```
+
+```text out
+NAME
+    timing.pd_degree - Nets with more pins than this get a Prim-Dijkstra tree;
+    smaller nets get a FLUTE tree. Proposed: placed Ibex and a stand-in
+    placement do not separate 11 from nearby values, see the design page.
+
+PROPERTIES
+    type        integer, 2 to 9223372036854775807
+    default     11
+    provenance  proposed
+    stability   experimental
+    class       semantic: it can change results and is part of the step hash
+
+USED BY
+    cts.adopt
+    cts.build
+    cts.check
+    cts.refine
+    cts.report
+    io.write_sdf
+    io.write_spef
+    optimize
+    place.detailed
+    place.global
+    place.legalize
+    power.report
+    route.estimate
+    route.global
+    synthesize
+    timing.clock_latency
+    timing.clock_skew
+    timing.drc
+    timing.paths
+    timing.report
+    timing.set_io_latency
+    timing.slack
+    timing.summary
+
+USAGE
+    On the command line:
+
+        siliconcraft --set timing.pd_degree=11 <command> ...
+
+    In a flow file:
+
+        [knobs]
+        "timing.pd_degree" = 11
+```
+
+The same trees are the wires of the estimate of the timer, the congestion estimate of `route.estimate` and the SPEF file of [Writing SPEF](#writing-spef), which has one resistor for each tree edge. The delay model that uses them is in [Timing analysis](/guide/timing/timing-analysis/#wire-delay-and-driver-model), and the choice of the trees and their error are on the [Steiner trees](/design/timing/steiner-trees/) page.
 </GuideSection>
 
 ## Estimating RC from placement
 
-<GuideSection id="estimating-rc-from-placement">
-Layer RC on the trees of a placed design.
+<GuideSection id="estimating-rc-from-placement" written>
+Before routing, the timer gives each Steiner tree a resistance and a capacitance for each um of wire, from the technology: for each direction the mean over the routing layers that signal nets use. Clock nets have their own pair, since they use wider wires. A placed design is enough: run any timing command with `timing.wire steiner`.
+
+The choices are the layers and the values:
+
+- `wire.signal_layer_range` takes two layer names, the lowest and the highest layer that signal nets use. The unit values are the mean over the layers between them. Without it every routing layer counts.
+- `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um` set the values and replace the technology, both or neither (`TIM0413`). `wire.clock_layer_range`, `wire.clock_r_kohm_per_um` and `wire.clock_c_ff_per_um` are the same for the nets of the clock.
+
+`io.write_spef` prints the unit values that the estimate used, so you can read them before you time. This script writes the SPEF file of the placed counter, and the runs below set the layers:
+
+```tcl write title="out/flows/units.tcl"
+checkpoint.load out/placed-run/checkpoints/placed.sckpt
+io.write_spef -path out/spef/units.spef
+```
+
+```sh run
+siliconcraft run out/flows/units.tcl --run-dir out/units-all --print-output 2>out/units-all.log
+```
+
+```json out
+{
+  "path": "out/spef/units.spef",
+  "nets": 24,
+  "stored": 0,
+  "estimated": 24,
+  "unusable": 0,
+  "ports_without_node": 0,
+  "resistors": 70,
+  "capacitors": 94,
+  "horizontal": {
+    "r_kohm_per_um": 0.00035577876984126984,
+    "c_ff_per_um": 0.08608261799999999
+  },
+  "vertical": {
+    "r_kohm_per_um": 0.025447880485527544,
+    "c_ff_per_um": 0.08048275166666667
+  }
+}
+```
+
+```sh run
+siliconcraft --set 'wire.signal_layer_range=["met1","met2"]' \
+  run out/flows/units.tcl --run-dir out/units-lower --print-output 2>out/units-lower.log
+```
+
+```json out
+{
+  "path": "out/spef/units.spef",
+  "nets": 24,
+  "stored": 0,
+  "estimated": 24,
+  "unusable": 0,
+  "ports_without_node": 0,
+  "resistors": 70,
+  "capacitors": 94,
+  "horizontal": {
+    "r_kohm_per_um": 0.0008928571428571428,
+    "c_ff_per_um": 0.084742976
+  },
+  "vertical": {
+    "r_kohm_per_um": 0.0008928571428571428,
+    "c_ff_per_um": 0.077889922
+  }
+}
+```
+
+```sh run
+siliconcraft --set 'wire.signal_layer_range=["met4","met5"]' \
+  run out/flows/units.tcl --run-dir out/units-upper --print-output 2>out/units-upper.log
+```
+
+```json out
+{
+  "path": "out/spef/units.spef",
+  "nets": 24,
+  "stored": 0,
+  "estimated": 24,
+  "unusable": 0,
+  "ports_without_node": 0,
+  "resistors": 70,
+  "capacitors": 94,
+  "horizontal": {
+    "r_kohm_per_um": 0.0000178125,
+    "c_ff_per_um": 0.087815008
+  },
+  "vertical": {
+    "r_kohm_per_um": 0.0001566666666666667,
+    "c_ff_per_um": 0.075876611
+  }
+}
+```
+
+`horizontal` and `vertical` give the resistance in kOhm and the capacitance in fF for each um of wire. The upper layers are wide, so their resistance is a small fraction of that of the lower layers, while the capacitance stays about the same. Without a range the thin lowest layers raise the mean resistance. The range changes the delay of every long net.
+
+Pick the range that your router uses, since the estimate cannot know it: a design that routes its long nets high and is timed with the lowest layers is pessimistic about them. The design page [Extraction](/design/timing/extraction/) shows how close the estimate gets to routed values.
 </GuideSection>
 
 ### Early estimates
@@ -60,18 +211,18 @@ Updating the estimator as results arrive, with diagnostics.
 ## Extraction from routed shapes
 
 <GuideSection id="extraction-from-routed-shapes" written>
-`route.extract` builds an RC network for each routed net from its wires and vias, and stores it for an RC corner. Run it on a routed design with the extraction rules file of the technology:
+After routing, `route.extract` builds an RC network for each routed net from its wires and vias and stores it for an RC corner. Run it on a routed design with the OpenRCX extraction rules file of the technology, which comes with the technology and is not part of the example kit:
 
-```toml
-[[step]]
-path = "extract"
-command = "route.extract"
-params = { rules = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules" }
+```tcl
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+route.extract -rules rcx_patterns.rules -label extract
 ```
 
-The rules file must be the one of the technology of the loaded library: the library needs as many routing layers as the rules have metals. Supply and special wires count as neighbours of the signal wires, so declare the supply nets and read the power grid into the design before you extract.
+This script is not run here, because the kit has no rules file.
 
-The output counts the nets, the nodes, the resistors and the capacitance to ground. The result says that coupling is added to the capacitance to ground. Once a net has a stored network, the timer uses it in place of its estimate, whatever `timing.wire` says; a net without one keeps the estimate. An edit that changes the connections or the routed shapes of a net drops its stored network.
+The rules file must be the one of the technology of the loaded library: the library needs as many routing layers as the rules have metals (`APP1434`). Supply and special wires count as neighbours of the signal wires, so declare the supply nets and read the power grid into the design before you extract.
+
+The output counts the nets, the nodes, the resistors and the capacitance to ground. Coupling capacitance is added to the capacitance to ground, and a note (`EXT0108`) says so. Once a net has a stored network the timer uses it in place of its estimate, whatever `timing.wire` says; a net without one keeps the estimate. An edit that changes the connections or the routed shapes of a net drops its stored network. To see which nets the timer times from a stored network, read the note `TIM0424` in the log of the next timing command.
 
 For the choices and the accuracy against a reference extractor see [Extraction](/design/timing/extraction/). The command is in the [command reference](/reference/commands/route-extract/).
 </GuideSection>
@@ -91,37 +242,84 @@ Partitions that extract in parallel and update.
 ## SPEF
 
 <GuideSection id="spef" written>
-SPEF carries the parasitics of nets between tools. `io.read_spef` stores a file as RC networks and `io.write_spef` writes the parasitics that the timer uses. The format is described on the [SPEF format page](/formats/spef/).
+SPEF carries the parasitics of nets between tools. `io.write_spef` writes the parasitics that the timer uses, and `io.read_spef` stores a file as RC networks. The format is described on the [SPEF format page](/formats/spef/).
 </GuideSection>
 
 ### Writing SPEF
 
 <GuideSection id="writing-spef" written>
-`io.write_spef` writes one file for the design. A net with a stored network is written from it; every other net has its Steiner tree and the unit RC. The output counts the nets of each source, so you see how much of the file comes from extraction:
+`io.write_spef` writes one file for the design, which must be placed. A net with a stored network is written from it; every other net has its Steiner tree and the unit RC of the estimate. This script writes the SPEF file of the placed counter, so the whole file is an estimate:
 
-```toml
-[[step]]
-path = "spef"
-command = "io.write_spef"
-params = { path = "out/extracted.spef" }
+```tcl write title="out/flows/spef-write.tcl"
+checkpoint.load out/placed-run/checkpoints/placed.sckpt
+io.write_spef -path out/spef/counter.spef
 ```
 
-Read the counts first. `stored` are the nets written from a network and `estimated` the nets written from the estimate. `unusable` are the nets whose stored network the timer cannot use; they are written from the estimate too. Hand a file with all nets `stored` to another timer when you compare results.
+```sh run
+siliconcraft run out/flows/spef-write.tcl --run-dir out/spef-write --print-output 2>out/spef-write.log
+```
+
+```json out
+{
+  "path": "out/spef/counter.spef",
+  "nets": 24,
+  "stored": 0,
+  "estimated": 24,
+  "unusable": 0,
+  "ports_without_node": 0,
+  "resistors": 70,
+  "capacitors": 94,
+  "horizontal": {
+    "r_kohm_per_um": 0.00035577876984126984,
+    "c_ff_per_um": 0.08608261799999999
+  },
+  "vertical": {
+    "r_kohm_per_um": 0.025447880485527544,
+    "c_ff_per_um": 0.08048275166666667
+  }
+}
+```
+
+Read the counts first. `stored` are the nets written from a network and `estimated` the nets written from the estimate; here all of them are estimated. `unusable` are the nets whose stored network the timer cannot use; they are written from the estimate too. `resistors` and `capacitors` count the elements of the file, and `horizontal` and `vertical` give the unit resistance and capacitance of the estimate, in kOhm and fF per um. Hand a file with all nets `stored`, from `route.extract`, to another timer when you compare results. Nets of the clock network are not written from the estimate, since the timer keeps the clock ideal. Capacitances are in fF and resistances in kOhm, whatever the units of the design.
 </GuideSection>
 
 ### Reading SPEF
 
 <GuideSection id="reading-spef" written>
-`io.read_spef` reads a SPEF file of the design, for example one from an external extractor, and stores one network per net:
+`io.read_spef` reads a SPEF file of the design, for example one from an external extractor, and stores one network for each net. This script reads the file of the last example into the placed counter, and writes the file again:
 
-```toml
-[[step]]
-path = "read"
-command = "io.read_spef"
-params = { file = "out/extracted.spef" }
+```tcl write title="out/flows/spef-read.tcl"
+checkpoint.load out/placed-run/checkpoints/placed.sckpt
+io.read_spef -file out/spef/counter.spef -label read
+io.write_spef -path out/spef/again.spef
 ```
 
-The names in the file must be the names of the design: the net, the instance and its pin, or a port of the top module. A net that the design names after its port is found by the port. Coupling capacitors are added to the capacitance to ground of their node.
+```sh run
+siliconcraft run out/flows/spef-read.tcl --run-dir out/spef-read --print-output 2>out/spef-read.log
+```
 
-Read the output counts. `nets` is what the file holds and `stored` what went into the database. `skipped` are the nets left out; each has a warning that names the net and the reason. `kept` are the nets of the RC corner that the file does not cover; they keep the network they had.
+```json out
+{
+  "path": "out/spef/again.spef",
+  "nets": 24,
+  "stored": 24,
+  "estimated": 0,
+  "unusable": 0,
+  "ports_without_node": 0,
+  "resistors": 70,
+  "capacitors": 94,
+  "horizontal": {
+    "r_kohm_per_um": 0.00035577876984126984,
+    "c_ff_per_um": 0.08608261799999999
+  },
+  "vertical": {
+    "r_kohm_per_um": 0.025447880485527544,
+    "c_ff_per_um": 0.08048275166666667
+  }
+}
+```
+
+The names in the file must be the names of the design: the net, the instance and its pin, or a port of the top module. A net that the design names after its port is found by the port. Coupling capacitors are added to the capacitance to ground of their node (`APP1432`).
+
+Read the counts of the read. `nets` is what the file holds and `stored` what went into the database. `skipped` are the nets left out; each has a warning that names the net and the reason. `kept` are the nets of the RC corner that the file does not cover; they keep the network they had. The write after the read gives `stored` for every net now: the timer times them from the file, whatever `timing.wire` says.
 </GuideSection>
