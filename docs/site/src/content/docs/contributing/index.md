@@ -287,7 +287,7 @@ The profiles are a table in `xtask-cloud/src/profile.rs` (the command takes `--p
 | Profile | Machine | Boot disk | Cache disk | Run limit | VMs at once |
 | --- | --- | --- | --- | --- | --- |
 | `bench` | `n4d-standard-16`, spot | Debian 13 | `sc-bench-cache` | 4 h | 1 |
-| `ci` | `n4d-standard-32`, standard | the newest image of the family `sc-ci-cache`, else Debian 13 (a note says so) | none | 90 min | 3 |
+| `ci` | `n4d-highcpu-32`, standard | the newest image of the family `sc-ci-cache`, else Debian 13 (a note says so) | none | 90 min | 3 |
 
 `create` lists the VMs with the label `profile=<name>` and refuses (`created=false`, `cause=cap` in `GITHUB_OUTPUT`) when the profile has its maximum running. A stopped VM does not count. The boot disk of a CI VM is deleted with it: nothing a run writes survives it, except through the image.
 

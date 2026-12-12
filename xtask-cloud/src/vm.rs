@@ -676,7 +676,7 @@ mod tests {
         let i = instance(&spec("ci", Provisioning::Spot), img);
         assert_eq!(
             i.machine_type.as_deref(),
-            Some("zones/us-east1-b/machineTypes/n4d-standard-32")
+            Some("zones/us-east1-b/machineTypes/n4d-highcpu-32")
         );
         assert_eq!(i.disks.len(), 1);
         let boot = &i.disks[0];

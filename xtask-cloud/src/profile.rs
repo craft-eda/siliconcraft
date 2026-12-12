@@ -61,7 +61,7 @@ pub const KEEP_IMAGES: usize = 3;
 
 /// The profiles. `bench` first: it is the default.
 ///
-/// `ci` takes `n4d-standard-32`, standard provisioning (a reclaimed spot VM fails the run): the family of the benchmark VM, so the zone, the Hyperdisk
+/// `ci` takes `n4d-highcpu-32` (64 GB), standard provisioning (a reclaimed spot VM fails the run): the family of the benchmark VM, so the zone, the Hyperdisk
 /// boot disk and the quota the owner already set up apply; 32 vCPU as decided in the issue.
 /// Three of them at once need 96 vCPU of N4D quota in the region, next to the 16 of the
 /// benchmark VM.
@@ -80,7 +80,7 @@ pub const PROFILES: [Profile; 2] = [
     },
     Profile {
         name: "ci",
-        machine_type: "n4d-standard-32",
+        machine_type: "n4d-highcpu-32",
         provisioning: Provisioning::Standard,
         boot: BootSource::ProjectFamily {
             family: "sc-ci-cache",
@@ -278,7 +278,7 @@ mod tests {
     #[test]
     fn ci_is_a_32_vcpu_standard_vm_without_a_cache_disk() {
         let p = ci();
-        assert_eq!(p.machine_type, "n4d-standard-32");
+        assert_eq!(p.machine_type, "n4d-highcpu-32");
         assert_eq!(p.provisioning, Provisioning::Standard);
         assert!(!p.cache_disk);
         assert_eq!(p.max_run_seconds, 5400);
