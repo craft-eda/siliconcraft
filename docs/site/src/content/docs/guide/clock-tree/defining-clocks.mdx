@@ -1,28 +1,220 @@
 ---
 title: Defining clocks
 description: How clocks, their roots and their sinks are named for the tree builder.
+requires: commands-and-flows
 sidebar:
   order: 1
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-The clock tree builder starts from the clocks of the constraints and finds their cells and sinks.
+The clock tree builder starts from the clocks of the constraints and finds their cells and sinks. The examples use the counter of the example kit and its constraints, `designs/counter/counter.sdc`: one clock, `clk`, with a period of 10 ns.
 
 ## Generated clocks, groups and ideal clocks
 
-<GuideSection id="generated-clocks-groups-and-ideal-clocks">
-Clocks derived from other clocks, groups that are not related, and clocks without a network.
+<GuideSection id="generated-clocks-groups-and-ideal-clocks" written>
+A clock that another clock makes, two clocks that must not be timed against each other, and a clock that has no network yet: all three are constraints, and the tree builder reads them from the SDC files of the design. This file adds a clock `clk_div2` that is `clk` divided by two at the output of the last counter bit, puts the two clocks in different asynchronous groups, and makes `clk` propagated:
+
+```tcl write title="out/cts/clocks.sdc"
+create_generated_clock -name clk_div2 -source [get_ports clk] -divide_by 2 [get_pins {count_reg[7]/Q}]
+set_clock_groups -asynchronous -group clk -group clk_div2
+set_propagated_clock [get_clocks clk]
+```
+
+The net of this clock only feeds the logic of the counter, so the clock is not useful for timing; it shows how the tree sees a generated clock. The flow reads both files and places the counter, the same steps as `counter.tcl` up to the placement, written out in one script. The notes of the timer that do not matter here are dropped with `diag.policy`:
+
+```tcl write title="out/cts/placed.tcl"
+knob set diag.policy {
+    TIM0110 allow TIM0207 allow TIM0209 allow TIM0210 allow TIM0215 allow
+    TIM0303 allow TIM0304 allow TIM0309 allow TIM0509 allow
+}
+lib.load -corner tt -sclib out/tt.sclib
+read -sources designs/counter/counter.sv -compilation_unit single
+elaborate -top counter
+io.read_sdc -files {designs/counter/counter.sdc out/cts/clocks.sdc}
+synthesize -buffering logical
+floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
+floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0
+place.split_ties
+place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5
+floorplan.place_pins -method assign -anchor net
+place.global -init current -tile_um 6.9 -min_layer met1 -max_layer met5
+place.legalize -scope all
+place.detailed
+checkpoint.save placed
+```
+
+```sh run
+mkdir -p out
+siliconcraft run out/cts/placed.tcl --run-dir out/cts-clocks-placed 2>out/cts-clocks-placed.log
+```
+
+`cts.adopt` reads the clock network of the placed design into the clock tree record, and `cts.report` shows the first tree:
+
+```tcl write title="out/cts/generated.tcl"
+checkpoint.load out/cts-clocks-placed/checkpoints/placed.sckpt
+cts.adopt
+cts.report -tree 0 -figures_only true
+```
+
+```sh run
+siliconcraft run out/cts/generated.tcl --run-dir out/cts-clocks-generated --print-output 2>out/cts-clocks-generated.log
+```
+
+```json out
+{
+  "trees": [
+    {
+      "tree": 0,
+      "target_skew_ps": null,
+      "root": "count_reg[7]/Q",
+      "clocks": [
+        "clk_div2"
+      ],
+      "parent_gate": null,
+      "builder": "adopted",
+      "levels": 1,
+      "sinks": 1,
+      "gates": 1,
+      "buffers": 0,
+      "inverters": 0,
+      "owned": 0,
+      "nets": 1,
+      "wire_dbu": 15088,
+      "max_path_dbu": 8593,
+      "min_path_dbu": 6495,
+      "latency": []
+    }
+  ],
+  "buffer_levels": 1,
+  "insertion_delay_max_ps": null
+}
+```
+
+Tree 0 starts at `count_reg[7]/Q`, the source pin of `clk_div2`, and `clocks` names `clk_div2`. A generated clock gets a tree of its own from its source pin; the build gives it the note `CTS0015` and does not balance it against its master. The latency between the two is in the reports of [Checking trees](/guide/clock-tree/checking-trees/#tree-reports).
+
+The other two constraints work in the timer, not in the tree builder:
+
+- `set_clock_groups` tells the timer that the paths between the clocks of different groups are not timed. A group does not change the tree.
+- A clock is ideal until it is propagated. An ideal clock has no network: every sink has the latency of the constraints (0, or `set_clock_latency`), and a tree built for it cannot be measured. `cts.report` says so with the note `CTR0310` and leaves the histogram out. `set_propagated_clock` on a clock, or the knob `timing.clocks` set to `propagated` for the whole run, times the clock through its buffers, gates and wires. Set it before you read a skew or a latency.
+
+`set_ideal_latency` and `set_ideal_transition` are not applied. The [SDC coverage](/coverage/sdc/) lists what the reader does with every command, and [Timing constraints](/guide/preparing/timing-constraints/#clocks) shows how to define clocks.
 </GuideSection>
 
 ## Clock roots and sinks
 
-<GuideSection id="clock-roots-and-sinks">
-Where a clock starts and what it reaches.
+<GuideSection id="clock-roots-and-sinks" written>
+A clock starts at the pin or port named in `create_clock`. The tree follows its net through buffers and inverters; every other load ends the tree. A register clock pin is a sink, and a clock gate (or any other gate) is a gate whose output starts a tree of its own. `cts.adopt` does this trace and counts what it finds, on the design of the section above with its two clocks:
+
+```tcl write title="out/cts/roots.tcl"
+checkpoint.load out/cts-clocks-placed/checkpoints/placed.sckpt
+cts.adopt
+```
+
+```sh run
+siliconcraft run out/cts/roots.tcl --run-dir out/cts-roots --print-output 2>out/cts-roots.log
+```
+
+```json out
+{
+  "trees": 4,
+  "nodes": 16,
+  "sinks": 10,
+  "gates": 2,
+  "repeaters": 0
+}
+```
+
+Four trees: the clock `clk` from its port to the clock gate, the tree below the clock gate with the eight counter registers, and two trees of `clk_div2`, one from its source pin and one below the gate that its net drives. `nodes` counts the pins of all trees, `sinks` the pins where a tree ends, `gates` the cells whose output starts another tree and `repeaters` the buffers and inverters the trace passed. A design that came from another tool has its buffers counted here: with `cts.adopt` they are in the record, and `cts.remove` can take them out ([The clock tree record](/guide/clock-tree/building-trees/#the-clock-tree-record)).
+
+A clock with no source object (a virtual clock), or a clock on an output port, has no tree and gets a note. A design with no clock that has a source cannot be adopted. If a register is on no tree, `cts.check` counts it as `unclocked` and warns with `CTS0008`: name its clock in the constraints.
 </GuideSection>
 
 ## Clock constraints in the flow
 
-<GuideSection id="clock-constraints-in-the-flow">
-Latency, uncertainty and transition.
+<GuideSection id="clock-constraints-in-the-flow" written>
+Latency and uncertainty come from the SDC file and apply in the timer. `set_clock_latency` gives an ideal clock the latency it has at its sinks, and `set_clock_uncertainty` takes margin off the setup and hold checks. This file sets 0.3 ns of latency and 0.1 ns of uncertainty on `clk`:
+
+```tcl write title="out/cts/latency.sdc"
+set_clock_latency 0.3 [get_clocks clk]
+set_clock_uncertainty 0.1 [get_clocks clk]
+```
+
+`timing.clock_latency` reports the latency of the clock pins. `-pins` limits it to the pins you ask for. After synthesis the clock is still ideal, so the latency is the constant of the constraints:
+
+```tcl write title="out/cts/latency.tcl"
+knob set diag.policy {
+    TIM0110 allow TIM0207 allow TIM0209 allow TIM0210 allow TIM0215 allow
+    TIM0303 allow TIM0304 allow TIM0309 allow TIM0509 allow
+}
+lib.load -corner tt -sclib out/tt.sclib
+read -sources designs/counter/counter.sv -compilation_unit single
+elaborate -top counter
+io.read_sdc -files {designs/counter/counter.sdc out/cts/latency.sdc}
+synthesize -buffering logical
+timing.clock_latency -pins {count_reg[0]/CLK}
+```
+
+```sh run
+siliconcraft run out/cts/latency.tcl --run-dir out/cts-latency --print-output 2>out/cts-latency.log
+```
+
+```json out
+{
+  "sinks": [
+    {
+      "pin": "count_reg[0]/CLK",
+      "clock": "clk",
+      "kind": "register",
+      "polarity": "rise",
+      "propagated": false,
+      "source": {
+        "rise": {
+          "early": 0.0,
+          "late": 0.0
+        },
+        "fall": {
+          "early": 0.0,
+          "late": 0.0
+        }
+      },
+      "network": {
+        "rise": {
+          "early": 300.0,
+          "late": 300.0
+        },
+        "fall": {
+          "early": 300.0,
+          "late": 300.0
+        }
+      },
+      "latency": {
+        "rise": {
+          "early": 300.0,
+          "late": 300.0
+        },
+        "fall": {
+          "early": 300.0,
+          "late": 300.0
+        }
+      },
+      "slew": {
+        "rise": {
+          "early": 0.0,
+          "late": 0.0
+        },
+        "fall": {
+          "early": 0.0,
+          "late": 0.0
+        }
+      }
+    }
+  ]
+}
+```
+
+`"propagated": false` and `network` of 300 ps say that the clock is ideal and that the value is the latency of the constraints (the library time unit is ns). The slew of an ideal clock is 0. With `set_propagated_clock` or `timing.clocks` set to `propagated` the network latency is the delay through the cells and wires of the tree, and the constraint latency is no longer used at the sinks.
+
+After a tree is built, `timing.set_io_latency` gives the clock latency at the ports of the design: it takes the median latency of the register clock pins, so that an input delay counts from the clock at the registers and not from the port. The kit does this after `cts.refine` ([Commands and flows](/guide/working/commands-and-flows/#flows-and-steps)). `set_clock_transition` is not applied.
 </GuideSection>

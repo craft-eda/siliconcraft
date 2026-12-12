@@ -1,18 +1,55 @@
 ---
 title: Checking trees
 description: Check clock cells, limits, sinks and generated clocks.
+requires: building-trees
 sidebar:
   order: 3
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-The check finds clock cells and sinks that the builder cannot handle and reports each one.
+The check finds clock cells and sinks that the builder cannot handle and reports each one. The examples use the counter with the tree that `cts.build` made on [Building trees](/guide/clock-tree/building-trees/#checking-and-building).
 
 ## Tree checks
 
-<GuideSection id="tree-checks">
-Rules a built tree must meet.
+<GuideSection id="tree-checks" written>
+`cts.check` reads the design and changes nothing. Run it before `cts.build`, which runs the same checks and stops at the first error, and after a change to the cells list or the constraints. Every finding is a coded diagnostic; the result counts them:
+
+```tcl write title="out/cts/tree-check.tcl"
+checkpoint.load out/cts-build/checkpoints/built.sckpt
+knob set cts.cells {sky130_fd_sc_hd__clkbuf_4 sky130_fd_sc_hd__clkbuf_8}
+cts.check
+```
+
+```sh run
+siliconcraft run out/cts/tree-check.tcl --run-dir out/cts-tree-check --print-output 2>out/cts-tree-check.log
+```
+
+```json out
+{
+  "cells": [
+    "sky130_fd_sc_hd__clkbuf_4",
+    "sky130_fd_sc_hd__clkbuf_8"
+  ],
+  "max_slew_ps": 1508.34,
+  "trees": 2,
+  "sinks": 9,
+  "repeaters": 2,
+  "unclocked": 0,
+  "errors": 0
+}
+```
+
+`errors` is 0 and `unclocked` is 0, so a build can start. `trees` and `sinks` count what the build finds: two trees (the port to the clock gate, and the gate to the registers) and nine sinks (the eight registers and the clock gate). This design already has a tree, so `repeaters` is 2, and the note `CTS0009` in the log says that a build takes them out and builds the trees again. The note `CTS0010` gives the slew limit with its source and the delay and slew of each cell in its load, which the builder uses.
+
+The check covers four groups of things, and each has its own codes:
+
+- The list of cells, `cts.cells`: empty, a name that is no cell, a cell that is no buffer, a cell marked `dont_use`, or a cell with no capacitance limit or area.
+- The limits: a slew limit from the knob `cts.max_slew_ps` or the library.
+- The sinks: a register clock pin on no tree gives the warning `CTS0008`, and a design with no sink gives an error.
+- The trace of the trees: a clock with no source or on an output port has no tree, a generated clock gets its own tree (`CTS0015`), and buffers or inverters already on the tree are taken out by the build (`CTS0009`), except an inverter that keeps the clock sense of its sinks (`CTS0019`).
+
+A warning or a note does not stop a build. `siliconcraft explain <code>` says what each code means and what to do, and the [codes reference](/reference/codes/) lists them. Make the warning `CTS0008` an error in your flow with `knob set diag.policy {CTS0008 deny}`.
 </GuideSection>
 
 ## Rule-risk prediction
@@ -23,6 +60,297 @@ A model flags trees likely to break a rule.
 
 ## Tree reports
 
-<GuideSection id="tree-reports">
-What the report of a tree lists.
+<GuideSection id="tree-reports" written>
+`cts.report` gives the figures of each tree of the record: its root, its clocks, its levels, the sinks, gates, buffers and inverters, the wire, and for each clock the smallest and largest latency of its sinks. With propagated clocks the latency is measured by the timer; set the knob `timing.clocks` to `propagated` for the report, or use `set_propagated_clock` in the constraints ([Defining clocks](/guide/clock-tree/defining-clocks/#generated-clocks-groups-and-ideal-clocks)):
+
+```tcl write title="out/cts/report.tcl"
+checkpoint.load out/cts-build/checkpoints/built.sckpt
+knob set timing.clocks propagated
+cts.report
+```
+
+```sh run
+siliconcraft run out/cts/report.tcl --run-dir out/cts-report --print-output 2>out/cts-report.log
+```
+
+```json out
+{
+  "trees": [
+    {
+      "tree": 0,
+      "target_skew_ps": 0.0,
+      "root": "clock_gate_0_reg/GCLK",
+      "clocks": [
+        "clk"
+      ],
+      "parent_gate": "clock_gate_0_reg/CLK",
+      "builder": "level_cluster 1",
+      "levels": 1,
+      "sinks": 8,
+      "gates": 0,
+      "buffers": 1,
+      "inverters": 0,
+      "owned": 1,
+      "nets": 2,
+      "wire_dbu": 68133,
+      "max_path_dbu": 27165,
+      "min_path_dbu": 22959,
+      "steiner_wire_dbu": 56922,
+      "repeater_area_um2": 13.7632,
+      "latency": [
+        {
+          "clock": "clk",
+          "propagated": true,
+          "sinks": 8,
+          "rise": {
+            "min_latency": 352.20178873512,
+            "min_pin": "count_reg[0]/CLK",
+            "max_latency": 352.20178873512,
+            "max_pin": "count_reg[0]/CLK",
+            "skew": 0.0
+          },
+          "fall": {
+            "min_latency": 360.1563978731101,
+            "min_pin": "count_reg[0]/CLK",
+            "max_latency": 360.1563978731101,
+            "max_pin": "count_reg[0]/CLK",
+            "skew": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "tree": 1,
+      "target_skew_ps": 0.0,
+      "root": "clk",
+      "clocks": [
+        "clk"
+      ],
+      "parent_gate": null,
+      "builder": "level_cluster 1",
+      "levels": 2,
+      "sinks": 0,
+      "gates": 1,
+      "buffers": 1,
+      "inverters": 0,
+      "owned": 1,
+      "nets": 2,
+      "wire_dbu": 14684,
+      "max_path_dbu": 14684,
+      "min_path_dbu": 14684,
+      "steiner_wire_dbu": 11822,
+      "repeater_area_um2": 13.7632,
+      "latency": [
+        {
+          "clock": "clk",
+          "propagated": false,
+          "sinks": 0,
+          "rise": null,
+          "fall": null
+        }
+      ]
+    }
+  ],
+  "buffer_levels": 2,
+  "insertion_delay_max_ps": 360.1563978731101,
+  "attribution": [
+    {
+      "clock": "clk",
+      "latest_pin": "count_reg[0]/CLK",
+      "latency_ps": 352.20178873512,
+      "start_ps": 0.0,
+      "roles": [
+        {
+          "role": "port",
+          "cells": 0,
+          "area_um2": 0.0,
+          "stages": 1,
+          "latency_ps": 0.0
+        },
+        {
+          "role": "cluster",
+          "cells": 1,
+          "area_um2": 13.7632,
+          "stages": 1,
+          "latency_ps": 133.75883463556355
+        },
+        {
+          "role": "line",
+          "cells": 0,
+          "area_um2": 0.0,
+          "stages": 0,
+          "latency_ps": 0.0
+        },
+        {
+          "role": "delay",
+          "cells": 0,
+          "area_um2": 0.0,
+          "stages": 0,
+          "latency_ps": 0.0
+        },
+        {
+          "role": "tune",
+          "cells": 0,
+          "area_um2": 0.0,
+          "stages": 0,
+          "latency_ps": 0.0
+        },
+        {
+          "role": "root",
+          "cells": 1,
+          "area_um2": 13.7632,
+          "stages": 1,
+          "latency_ps": 93.50517042010591
+        },
+        {
+          "role": "gate",
+          "cells": 1,
+          "area_um2": 17.5168,
+          "stages": 2,
+          "latency_ps": 124.93778367945052
+        },
+        {
+          "role": "unknown",
+          "cells": 0,
+          "area_um2": 0.0,
+          "stages": 0,
+          "latency_ps": 0.0
+        }
+      ]
+    }
+  ]
+}
+```
+
+Read it in three parts.
+
+- Each entry of `trees` is one tree. `root` is where it starts, `parent_gate` the gate that feeds it, and `levels` the most buffers and gates from the root to a leaf. `wire_dbu` is the planned wire, and `steiner_wire_dbu` the wire of a Steiner tree over the same pins, which does not depend on how the tree was made.
+- `latency` of a tree is the early and late latency of its register sinks, rising and falling edge, with the pin of the smallest and the largest. `skew` is their difference. Here the eight registers have the same latency, 352 ps at the rising edge, so the skew of the timer is 0, where the model of the builder said 0.46 ps. The tree from the port has the clock gate as its only sink and no register, so it has no latency of its own.
+- `attribution` splits the latency of the latest sink of each clock by the role of the cell that causes it: the buffer at the root, the buffer of the cluster, the clock gate, the lines, delays and tuning buffers that the build added. The roles add up to `latency_ps`. Use it to see where the latency of the tree is spent.
+
+`histogram_bins` adds the distribution of the sink latencies of a tree, with the worst sink of each kind. `-tree` limits the report to one tree and `-figures_only true` gives the figures of the record without the timer. `network` reports the trees of one clock from its source as one network, joined at the clock gates. When a clock is ideal at the sinks the report says so with the note `CTR0310` and leaves the latency and the histogram out.
+
+Two commands of the timer give the same numbers from the constraints and the netlist, with any design. `timing.clock_skew` gives the global skew of each clock and the worst launch and capture pair for setup and hold:
+
+```tcl write title="out/cts/skew.tcl"
+checkpoint.load out/cts-build/checkpoints/built.sckpt
+timing.clock_skew -knobs {timing.clocks propagated}
+```
+
+```sh run
+siliconcraft run out/cts/skew.tcl --run-dir out/cts-skew --print-output 2>out/cts-skew.log
+```
+
+```json out
+{
+  "clocks": [
+    {
+      "clock": "clk",
+      "rise": {
+        "min_latency": 352.20178873512,
+        "min_pin": "count_reg[0]/CLK",
+        "max_latency": 352.20178873512,
+        "max_pin": "count_reg[0]/CLK",
+        "skew": 0.0
+      },
+      "fall": {
+        "min_latency": 360.1563978731101,
+        "min_pin": "count_reg[0]/CLK",
+        "max_latency": 360.1563978731101,
+        "max_pin": "count_reg[0]/CLK",
+        "skew": 0.0
+      },
+      "setup": {
+        "launch": "count_reg[0]/CLK",
+        "launch_edge": "rise",
+        "capture": "count_reg[0]/CLK",
+        "capture_edge": "rise",
+        "launch_latency": 352.20178873512,
+        "capture_latency": 352.20178873512,
+        "uncertainty": 0.0,
+        "skew": 0.0
+      },
+      "hold": {
+        "launch": "count_reg[0]/CLK",
+        "launch_edge": "rise",
+        "capture": "count_reg[0]/CLK",
+        "capture_edge": "rise",
+        "launch_latency": 352.20178873512,
+        "capture_latency": 352.20178873512,
+        "uncertainty": 0.0,
+        "skew": 0.0
+      }
+    }
+  ]
+}
+```
+
+The global skew is the largest late latency minus the smallest early latency over the register clock pins. The skew of a pair is the one of the usual clock skew report: for setup, the late latency of the launch pin plus the uncertainty, minus the early latency of the capture pin; for hold, the other way. A pair is a register that launches data and the register that captures it. The common path of the two clocks is not removed.
+
+`timing.clock_latency` gives the latency of single pins, with the part from the source and the part from the network, early and late, rising and falling, and the slew. `-pins` names the pins:
+
+```tcl write title="out/cts/latency-pins.tcl"
+checkpoint.load out/cts-build/checkpoints/built.sckpt
+timing.clock_latency -pins {clock_gate_0_reg/CLK} -knobs {timing.clocks propagated}
+```
+
+```sh run
+siliconcraft run out/cts/latency-pins.tcl --run-dir out/cts-latency-pins --print-output 2>out/cts-latency-pins.log
+```
+
+```json out
+{
+  "sinks": [
+    {
+      "pin": "clock_gate_0_reg/CLK",
+      "clock": "clk",
+      "kind": "gate",
+      "polarity": "rise",
+      "propagated": true,
+      "source": {
+        "rise": {
+          "early": 0.0,
+          "late": 0.0
+        },
+        "fall": {
+          "early": 0.0,
+          "late": 0.0
+        }
+      },
+      "network": {
+        "rise": {
+          "early": 93.50517042010591,
+          "late": 93.50517042010591
+        },
+        "fall": {
+          "early": 109.69024338272285,
+          "late": 109.69024338272285
+        }
+      },
+      "latency": {
+        "rise": {
+          "early": 93.50517042010591,
+          "late": 93.50517042010591
+        },
+        "fall": {
+          "early": 109.69024338272285,
+          "late": 109.69024338272285
+        }
+      },
+      "slew": {
+        "rise": {
+          "early": 27.644803618038626,
+          "late": 27.644803618038626
+        },
+        "fall": {
+          "early": 24.223430412934327,
+          "late": 24.223430412934327
+        }
+      }
+    }
+  ]
+}
+```
+
+The clock gate input has 93.5 ps of latency, the buffer from the port; the registers below it have 352 ps. `kind` says whether the pin is a register, a latch or a gate. `timing.clock_latency -network` adds the pins of the buffers and wires of the network. Both commands take `-clock` for one clock and `-scenario` for one scenario. How to use the latency in the timing flow is on [Timing analysis](/guide/timing/timing-analysis/#clocks-in-the-analysis).
 </GuideSection>

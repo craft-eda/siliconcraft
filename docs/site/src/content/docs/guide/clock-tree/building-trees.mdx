@@ -1,24 +1,261 @@
 ---
 title: Building trees
 description: Build, refine and report clock trees, and schedule skew.
+requires: commands-and-flows
 sidebar:
   order: 2
 ---
 
 import GuideSection from "../../../../components/GuideSection.astro";
 
-A clock tree is built from the clock root to the sinks under limits on slew and capacitance, then refined with the timer.
+A clock tree is built from the clock root to the sinks under limits on slew and capacitance, then refined with the timer. The examples use the counter of the example kit, placed but with no clock tree. This script makes it, with the same steps as `counter.tcl` up to the placement, and saves it. `diag.policy` drops notes of the timer that do not matter for the examples:
+
+```tcl write title="out/cts/build-placed.tcl"
+knob set diag.policy {
+    TIM0110 allow TIM0207 allow TIM0209 allow TIM0210 allow TIM0215 allow
+    TIM0303 allow TIM0304 allow TIM0309 allow TIM0509 allow
+}
+lib.load -corner tt -sclib out/tt.sclib
+read -sources designs/counter/counter.sv -compilation_unit single
+elaborate -top counter
+io.read_sdc -files designs/counter/counter.sdc
+synthesize -buffering logical
+floorplan.init -utilisation 0.3 -aspect_ratio 1.0 -core_margin_um 5.0 -site unithd \
+    -io_layers_horizontal met3 -io_layers_vertical met2 -pins none
+floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0
+place.split_ties
+place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5
+floorplan.place_pins -method assign -anchor net
+place.global -init current -tile_um 6.9 -min_layer met1 -max_layer met5
+place.legalize -scope all
+place.detailed
+checkpoint.save placed
+```
+
+```sh run
+mkdir -p out
+siliconcraft run out/cts/build-placed.tcl --run-dir out/cts-build-placed 2>out/cts-build-placed.log
+```
 
 ## The clock tree record
 
-<GuideSection id="the-clock-tree-record">
-A tree as data: adopt, remove and report.
+<GuideSection id="the-clock-tree-record" written>
+The clock tree record is the data of the trees in the design: for each tree its root, its sinks, its gates and the buffers that belong to it, each with a place and the net it drives. The commands that build, check and report trees work on it, and edits of the design keep it up to date: a resize, a move, a repeater added or a sink that comes or goes. A step that changes the whole placement (global placement, detailed placement, legalisation of every cell) drops the trees with a note, and `cts.adopt` makes them again.
+
+`cts.adopt` derives the record from the clock network of the netlist, for a tree that is already there or that another tool built. The routed counter of the run in [Commands and flows](/guide/working/commands-and-flows/#flows-and-steps) has a tree from the kit's own flow:
+
+```tcl write title="out/cts/adopt.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+cts.adopt
+```
+
+```sh run
+siliconcraft run out/cts/adopt.tcl --run-dir out/cts-adopt --print-output 2>out/cts-adopt.log
+```
+
+```json out
+{
+  "trees": 2,
+  "nodes": 13,
+  "sinks": 8,
+  "gates": 1,
+  "repeaters": 2
+}
+```
+
+Two trees with eight register sinks: the clock `clk` from its port down to the clock gate, and the tree below the gate. Of the 13 nodes, two are `repeaters` (the buffers of the tree), which the record marks as owned. `cts.remove` takes the owned repeaters out of the netlist and puts every pin behind them on the net of the nearest driver that stays. Gates, sinks and cells the record does not own stay. It refuses, and changes nothing, when a sink would see the clock inverted:
+
+```tcl write title="out/cts/remove.tcl"
+checkpoint.load out/counter-run/checkpoints/counter.sckpt
+cts.remove
+```
+
+```sh run
+siliconcraft run out/cts/remove.tcl --run-dir out/cts-remove --print-output 2>out/cts-remove.log
+```
+
+```json out
+{
+  "repeaters": 2,
+  "nets": 2,
+  "moved": 9
+}
+```
+
+`moved` counts the cells that legalisation moved to make room. The edits are one transaction, so `undo` brings the tree back ([Checkpoints and undo](/guide/working/checkpoints-and-undo/#undo-and-redo-in-a-session)). After `cts.remove` the record holds no trees, and `cts.report` fails until you adopt or build again.
+
+Three commands put your own data on the record, by pin name (`instance/pin`, or a port name):
+
+- `cts.group -name N -pins {...}` names a skew group, the sinks that are balanced together, with an optional `-target_skew_ps`. A group of the same name is replaced.
+- `cts.balance_point -pin P -offset_ps X` makes a pin a sink that needs `X` ps of latency on top of the tree, for example a macro with its own clock latency inside.
+- `cts.exclude -pins {...}` lists pins that the tree reaches but does not balance.
+
+```tcl write title="out/cts/user-data.tcl"
+checkpoint.load out/cts-build-placed/checkpoints/placed.sckpt
+cts.adopt
+cts.exclude -pins {count_reg[7]/CLK}
+cts.balance_point -pin {count_reg[2]/CLK} -offset_ps 20
+cts.group -name low -pins {count_reg[0]/CLK count_reg[1]/CLK} -target_skew_ps 5
+```
+
+```sh run
+siliconcraft run out/cts/user-data.tcl --run-dir out/cts-user-data --print-output 2>out/cts-user-data.log
+```
+
+```json out
+{
+  "groups": 1,
+  "balance_points": 1,
+  "exclude": 1
+}
+```
+
+The result counts what the record holds. The data stays on the record when the trees are dropped or removed, and it is part of the hash of every step after it. A name that is no pin of the design is an error and nothing changes. The tree builder of today does not read this data: `cts.build` gives the same tree with and without it.
+
+The commands are in the [command reference](/reference/commands/), and [Clock tree synthesis](/design/cts/) explains the record and its hooks. How to read the figures of the trees is on [Checking trees](/guide/clock-tree/checking-trees/#tree-reports).
 </GuideSection>
 
 ## Checking and building
 
-<GuideSection id="checking-and-building">
-Checking a tree and building one.
+<GuideSection id="checking-and-building" written>
+The builder needs to know which cells it may use as clock buffers. The library marks none, so the knob `cts.cells` has no default, and an empty list is an error. The kit's `steps.tcl` sets two buffers:
+
+```tcl
+knob set cts.cells {sky130_fd_sc_hd__clkbuf_4 sky130_fd_sc_hd__clkbuf_8}
+```
+
+`cts.check` runs the checks of the build and changes nothing, so run it first. Without the knob it fails, the run ends and exits with status 1. The error is the last line:
+
+```tcl write title="out/cts/check-fail.tcl"
+knob set diag.policy {
+    TIM0110 allow TIM0207 allow TIM0209 allow TIM0210 allow TIM0215 allow
+    TIM0303 allow TIM0304 allow TIM0309 allow TIM0509 allow
+}
+checkpoint.load out/cts-build-placed/checkpoints/placed.sckpt
+cts.check
+```
+
+```sh run exit=1
+siliconcraft run out/cts/check-fail.tcl --run-dir out/cts-check-fail 2>&1
+```
+
+```text out
+✗ cts.check  failed  errors 1  sinks 9
+error[CTS0001]: `cts.cells` is empty: name the clock buffers clock tree synthesis may use
+```
+
+`siliconcraft explain CTS0001` says what to do. With the cells named, the check passes and counts the trees and sinks:
+
+```tcl write title="out/cts/check.tcl"
+checkpoint.load out/cts-build-placed/checkpoints/placed.sckpt
+knob set cts.cells {sky130_fd_sc_hd__clkbuf_4 sky130_fd_sc_hd__clkbuf_8}
+cts.check
+```
+
+```sh run
+siliconcraft run out/cts/check.tcl --run-dir out/cts-check --print-output 2>out/cts-check.log
+```
+
+```json out
+{
+  "cells": [
+    "sky130_fd_sc_hd__clkbuf_4",
+    "sky130_fd_sc_hd__clkbuf_8"
+  ],
+  "max_slew_ps": 1508.34,
+  "trees": 2,
+  "sinks": 9,
+  "repeaters": 0,
+  "unclocked": 0,
+  "errors": 0
+}
+```
+
+`max_slew_ps` is the slew limit the tree must meet: the tighter of the knob `cts.max_slew_ps` and the `max_transition` of the cells. `unclocked` counts register clock pins that are on no tree; it should be 0. The [tree checks](/guide/clock-tree/checking-trees/#tree-checks) say what else the check finds.
+
+`cts.build` builds the trees. It first runs the checks and fails on the first error without changing anything. It splits the sinks of each tree into clusters, drives each cluster with a buffer chosen from `cts.cells`, adds buffers from the clusters up to the root, delays the faster branches so that all sinks get the same latency, and places the buffers on free sites. A clock gate drives the tree below it, and the tree above it sees the gate input as one sink. All of it is one transaction. Save the result for the next examples:
+
+```tcl write title="out/cts/build.tcl"
+checkpoint.load out/cts-build-placed/checkpoints/placed.sckpt
+knob set cts.cells {sky130_fd_sc_hd__clkbuf_4 sky130_fd_sc_hd__clkbuf_8}
+cts.build
+checkpoint.save built
+```
+
+```sh run
+siliconcraft run out/cts/build.tcl --run-dir out/cts-build --print-output 2>out/cts-build.log
+```
+
+```json out
+{
+  "trees": 2,
+  "sinks": 9,
+  "buffers": 2,
+  "removed": 0,
+  "clusters": 1,
+  "area_um2": 27.5264,
+  "wire_dbu": 85555,
+  "detour_dbu": 0,
+  "model_latency_max_ps": 375.5805266330329,
+  "model_latency_min_ps": 281.02623691267104,
+  "model_skew_ps": 0.4573227183614108,
+  "legal_max_disp_dbu": 5309.538963036244,
+  "buffer_levels": 2,
+  "per_tree": [
+    {
+      "root": "clock_gate_0_reg/GCLK",
+      "sinks": 8,
+      "buffers": 1,
+      "clusters": 1,
+      "model_latency_min_ps": 281.02623691267104,
+      "model_latency_max_ps": 281.48355963103245,
+      "gated": true,
+      "need_ps": 0.0,
+      "achieved_ps": 0.0,
+      "residual_ps": 0.5925065122271462,
+      "resolution_ps": 0.2790072536552941,
+      "in_gap": true,
+      "snap_shift_ps": -0.01151198703401235,
+      "snap_shift_own_ps": 0.051717204661358096,
+      "stem_um": 11.102,
+      "stem_ps": 140.95522218315614
+    },
+    {
+      "root": "clk",
+      "sinks": 1,
+      "buffers": 1,
+      "clusters": 0,
+      "model_latency_min_ps": 375.5805266330329,
+      "model_latency_max_ps": 375.5805266330329,
+      "gated": false,
+      "need_ps": 0.0,
+      "achieved_ps": 0.0,
+      "residual_ps": 0.0,
+      "resolution_ps": 0.0,
+      "in_gap": false,
+      "snap_shift_ps": -0.06322919169537045,
+      "snap_shift_own_ps": -0.06322919169537045,
+      "stem_um": 6.942,
+      "stem_ps": 0.16551046193688085
+    }
+  ],
+  "model_global_skew_balanced_ps": 0.47213893521660566,
+  "model_global_skew_ps": 0.4573227183614108,
+  "model_global_skew_needs_met_ps": 0.4573227183614108
+}
+```
+
+Read the top numbers first. `buffers` and `area_um2` are the cost of the tree, `buffer_levels` its depth, and `model_skew_ps` the skew that the builder's own delay model predicts over all sinks; here it is under half a picosecond. `per_tree` has one entry for each tree. The tree below the clock gate (`gated`) has the eight register sinks and one buffer; the tree from the port has the clock gate as its only sink. `model_latency_min_ps` and `model_latency_max_ps` are the earliest and latest sink of the model. They come from the model and not from the timer: the timer measures the built tree with propagated clocks, as [Checking trees](/guide/clock-tree/checking-trees/#tree-reports) shows.
+
+The choices are knobs:
+
+- `cts.builder`: `level_cluster` (default) clusters the buffers of each level again up to the root; `greedy_dme` merges clusters pair by pair. Try both on your design and compare the skew and the latency in the report.
+- `cts.max_slew_ps` and `cts.limit_share`: the slew limit of the clock nets and the share of it (0.9) that a stage may use. Lower the share to get more buffers and a faster edge.
+- `cts.max_detour_um` and `cts.skew_target_ps`: how much wire a merge may add to balance its two sides (50 um), and how much skew it may leave instead (0, zero skew).
+- `cts.max_buffer_move_um`: the farthest a clock cell may move from its planned point where that point has no site (no bound).
+- `cts.cluster.size` and `cts.cluster.diameter_um`: see [Sink clustering](#sink-clustering).
+
+`siliconcraft help cts.build` lists every knob with its default and the codes it can raise. [Tree building](/design/cts/tree-building/) explains the builders and why `level_cluster` is the default.
 </GuideSection>
 
 ## Light clock trees
@@ -47,8 +284,82 @@ Balanced trees by merging segments or an H-tree.
 
 ### Sink clustering
 
-<GuideSection id="sink-clustering">
-Clusters within the electrical limits, repaired after a change.
+<GuideSection id="sink-clustering" written>
+The sinks of a tree are split into leaf clusters, and each cluster gets one buffer. A cluster is as large as the limits allow: at most `cts.cluster.size` sinks (32), within a rectilinear diameter of `cts.cluster.diameter_um` (60 um), and within the capacitance and slew limits of the buffer. A cluster that breaks a limit is split in two until it fits. Fewer, larger clusters save buffers and area; more, smaller clusters give each buffer a lighter load and a faster edge.
+
+The eight registers of the counter fit one cluster, which is why the build above has a single buffer under the gate. A limit of three sinks splits them:
+
+```tcl write title="out/cts/clusters.tcl"
+checkpoint.load out/cts-build-placed/checkpoints/placed.sckpt
+knob set cts.cells {sky130_fd_sc_hd__clkbuf_4 sky130_fd_sc_hd__clkbuf_8}
+knob set cts.cluster.size 3
+cts.build
+```
+
+```sh run
+siliconcraft run out/cts/clusters.tcl --run-dir out/cts-clusters --print-output 2>out/cts-clusters.log
+```
+
+```json out
+{
+  "trees": 2,
+  "sinks": 9,
+  "buffers": 8,
+  "removed": 0,
+  "clusters": 4,
+  "area_um2": 110.1056,
+  "wire_dbu": 121619,
+  "detour_dbu": 1074,
+  "model_latency_max_ps": 583.5481491620933,
+  "model_latency_min_ps": 489.3403185214987,
+  "model_skew_ps": 1.8531565232403295,
+  "legal_max_disp_dbu": 6503.958794457419,
+  "buffer_levels": 3,
+  "per_tree": [
+    {
+      "root": "clock_gate_0_reg/GCLK",
+      "sinks": 8,
+      "buffers": 7,
+      "clusters": 4,
+      "model_latency_min_ps": 489.3403185214987,
+      "model_latency_max_ps": 491.19347504473905,
+      "gated": true,
+      "need_ps": 0.0,
+      "achieved_ps": 0.0,
+      "residual_ps": 1.5117856776987537,
+      "resolution_ps": 0.0,
+      "in_gap": true,
+      "snap_shift_ps": 1.5975781481479459,
+      "snap_shift_own_ps": 1.6608109515300669,
+      "stem_um": 10.642,
+      "stem_ps": 140.67563817562188
+    },
+    {
+      "root": "clk",
+      "sinks": 1,
+      "buffers": 1,
+      "clusters": 0,
+      "model_latency_min_ps": 583.5481491620933,
+      "model_latency_max_ps": 583.5481491620933,
+      "gated": false,
+      "need_ps": 0.0,
+      "achieved_ps": 0.0,
+      "residual_ps": 0.0,
+      "resolution_ps": 0.0,
+      "in_gap": false,
+      "snap_shift_ps": -0.0632328033821068,
+      "snap_shift_own_ps": -0.0632328033821068,
+      "stem_um": 6.942,
+      "stem_ps": 0.16551046193688085
+    }
+  ],
+  "model_global_skew_balanced_ps": 1.5762761831574608,
+  "model_global_skew_ps": 1.8531565232402727,
+  "model_global_skew_needs_met_ps": 1.8531565232402727
+}
+```
+
+`clusters` is 4 where the build with the default limits has 1, and `buffers` and `area_um2` grow with it. `buffer_levels` is 3: the clusters are driven by buffers of a second level, below a buffer at the root. The model skew rises too, because eight sinks do not split evenly into clusters of three. Look at `clusters`, `buffers` and `model_skew_ps` when you change a limit; on a design with thousands of sinks the same knobs set the balance between clock power and the load of each stage. The clustering has no limit on fanout, and a cluster is not repaired after the buffers are placed.
 </GuideSection>
 
 ## Skew
@@ -77,8 +388,81 @@ Schedules that weigh hold and clock power, with undo.
 
 ### Relocation and resizing
 
-<GuideSection id="relocation-and-resizing">
-Moving and resizing cells after construction.
+<GuideSection id="relocation-and-resizing" written>
+After the build, `cts.refine` improves the tree against the timer. It runs with propagated clocks on the wire model of the timer, whatever the knobs of the run say, so its numbers are those of the timer and not of the builder's model. Each round tries four passes: sizing the buffers for lower latency, moving each buffer toward the centroid of its loads, adding repeaters (off by default), and sizing for area. Each pass is one transaction that the timer judges: it is kept when it lowers the skew over the sinks of all trees or the tracking error (the difference between the latency of a sink and the median of its clock), within the slew limit, and undone otherwise.
+
+```tcl write title="out/cts/refine.tcl"
+checkpoint.load out/cts-build/checkpoints/built.sckpt
+knob set cts.cells {sky130_fd_sc_hd__clkbuf_4 sky130_fd_sc_hd__clkbuf_8}
+cts.refine
+```
+
+```sh run
+siliconcraft run out/cts/refine.tcl --run-dir out/cts-refine --print-output 2>out/cts-refine.log
+```
+
+```json out
+{
+  "before": {
+    "latency_max_ps": 366.7493280923335,
+    "skew_ps": 0.5587060160436863,
+    "slew_max_ps": 67.86707380297126,
+    "buffers": 2,
+    "area_um2": 27.5264,
+    "track_worst_ps": 0.28345285472283877,
+    "track_p95_ps": 0.28345285472283877
+  },
+  "after": {
+    "latency_max_ps": 366.7493280923335,
+    "skew_ps": 0.5587060160436863,
+    "slew_max_ps": 67.86707380297126,
+    "buffers": 2,
+    "area_um2": 27.5264,
+    "track_worst_ps": 0.28345285472283877,
+    "track_p95_ps": 0.28345285472283877
+  },
+  "max_skew_ps": 0.5587060160436863,
+  "max_slew_ps": 1508.34,
+  "passes": [
+    {
+      "round": 1,
+      "pass": "relocate",
+      "moves": 2,
+      "kept": false,
+      "predicted": {
+        "latency_max_ps": 364.2411634494093,
+        "skew_ps": 0.44751437902772295
+      },
+      "after": {
+        "latency_max_ps": 364.2411634494093,
+        "skew_ps": 0.44751437902772295,
+        "slew_max_ps": 65.65151482385332,
+        "buffers": 2,
+        "area_um2": 27.5264,
+        "track_worst_ps": 0.3015998651006271,
+        "track_p95_ps": 0.3015998651006271
+      }
+    }
+  ],
+  "restored": false,
+  "detour_removed_dbu": 2862,
+  "timer_rebuilds": 0,
+  "timer_rebuilds_clock_network": 0,
+  "timer_clock_passes": 2
+}
+```
+
+`before` and `after` are the state of the tree at the start and the end: the latest latency, the skew, the worst slew, the buffers and the area, and the tracking error of the worst sink and of the 95th percentile. `passes` lists each pass the refinement ran. Here the relocation of two buffers is predicted to lower the latency, but the timer does not keep it (`"kept": false`), so the tree stays as it was and `after` equals `before`. A skew of half a picosecond leaves little to gain on this small tree. On a larger design you see passes that are kept and an `after` that is lower.
+
+The knobs that matter:
+
+- `cts.refine.iterations`: the most rounds (3). Refinement also stops after a round that keeps nothing or that takes less than `cts.refine.min_round_gain` (10 %) of the worst tracking error off.
+- `cts.refine.max_skew_ps`: how far below the latest latency a pass may leave a subtree. The default, -1, is the global skew of the trees when the command starts.
+- `cts.refine.relocate_points`: how many places each buffer tries on its way to the centroid of its loads (4); 0 turns relocation off.
+- `cts.refine.repeater_step_um`: the spacing of the candidate places of a repeater; 0 (default) turns repeaters off, because they were never kept on the designs measured.
+- `cts.refine.remove_detours`: clear the planned detours at the end when the skew is within the bound (on).
+
+The kit calls `cts.refine` after `cts.build`, then `timing.set_io_latency`, then the repair of design rules, setup and hold with the propagated clocks (`clock_tree` in `steps.tcl`). [Refinement and useful skew](/design/cts/refinement-and-useful-skew/) explains the passes and the check by the timer.
 </GuideSection>
 
 ### Clock and data together
