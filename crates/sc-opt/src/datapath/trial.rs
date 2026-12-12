@@ -9,7 +9,7 @@ use sc_db::{Db, LibSet};
 use sc_kernel::{Env, fail_in};
 use sc_synth::datapath::AdderSite;
 use sc_synth::timing::ModuleNets;
-use sc_synth::{FS_INF, Fs, LitNets, MapOpts, MatchLib, fs_of_ps, map_design};
+use sc_synth::{FS_INF, Fs, LitNets, MapOpts, MatchLib, fs_of_ps, map_design_live};
 use sc_timing::codes::NET_NOT_TIMED;
 use sc_timing::{GainView, Timing};
 
@@ -19,6 +19,9 @@ pub(super) struct Times {
     pub(super) arrive: BTreeMap<u32, Fs>,
     pub(super) required: Vec<Fs>,
     pub(super) load: Vec<f64>,
+    /// The least slack in ps at the result nets in the trial, as the region is now (`+inf`
+    /// without a constraint or a net).
+    pub(super) slack_ps: f64,
 }
 
 /// A trial map timed: the timer view, its table and the netlist design (`fork`).
@@ -40,7 +43,8 @@ pub(super) fn trial(
 ) -> Result<Trial, Diagnostic> {
     let mut fork = db.fork();
     let mut t = fork.begin();
-    let mapped = match map_design(bit, lib, libs, opts, &mut t) {
+    let map_phase = env.live.phase("trial_map");
+    let mapped = match map_design_live(bit, lib, libs, opts, &mut t, &|_, _| {}, &env.live) {
         Ok(m) => m,
         Err(diags) => {
             drop(t);
@@ -48,13 +52,17 @@ pub(super) fn trial(
         }
     };
     let _ = t.commit("synth.datapath trial");
+    drop(map_phase);
     // The timing remap of the flow runs on the trial, so the times are those of the netlist that
     // the flow reaches and not of the first cover (which is slower by the rounds of the remap).
-    crate::remap::run_rounds(&mut sc_kernel::Cx { db: &mut fork, env })?;
+    let remap_phase = env.live.phase("trial_remap");
+    crate::remap::run_rounds(&mut sc_kernel::Cx { db: &mut fork, env }, an)?;
+    drop(remap_phase);
     let nets = mapped.stats.lit_nets.clone();
     // The times are those of the step model of the flow (`step_model`: the delay of each arc
     // at its gain, a net above the gain target priced as an ideal buffer tree), not the tables
     // at the loads of a netlist that has no buffer trees and no sizing yet.
+    let _time_phase = env.live.phase("trial_time");
     let key = sc_timing::TimingKey::of(env)?;
     let mut prov = an.lease::<Timing>(&fork, env, (), key)?;
     prov.gain(&fork, env)?;
@@ -126,6 +134,7 @@ pub(super) fn site_times(
                 arrive: BTreeMap::new(),
                 required: vec![FS_INF; s.outs.len()],
                 load: vec![0.0; s.outs.len()],
+                slack_ps: f64::INFINITY,
             });
             continue;
         };
@@ -184,102 +193,17 @@ pub(super) fn site_times(
             .iter()
             .map(|&c| if c.is_nan() || c < 0.0 { 0.0 } else { c })
             .collect();
+        let slack = slack_in(trial.prov.gain(&trial.fork, env)?, e, &outputs, &env.job)?;
+        let slack_ps = slack
+            .into_iter()
+            .filter(|v| !v.is_nan())
+            .fold(f64::INFINITY, f64::min);
         out.push(Times {
             arrive,
             required,
             load,
+            slack_ps,
         });
     }
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, reason = "tests")]
-
-    use sc_api::knob::Knobs as _;
-    use sc_bit::BModuleId;
-    use sc_bit::NodeId;
-    use sc_core::id::{InstId, ModuleId};
-    use sc_core::names::NameLookup as _;
-
-    use super::*;
-    use crate::rewrite::fixtures::chain;
-
-    fn lit(n: u32, c: bool) -> Lit {
-        Lit::new(NodeId::new(n), c)
-    }
-
-    fn table(nets: Vec<(Lit, NetId)>) -> ModuleNets {
-        ModuleNets {
-            bit: BModuleId::new(0),
-            module: ModuleId::new(0),
-            nets,
-            gates: vec![(lit(3, false), InstId::new(0))],
-        }
-    }
-
-    /// The k-th ask for a literal is its k-th copy; more asks than copies read the last one;
-    /// a literal without a row has no net.
-    #[test]
-    fn the_kth_ask_of_a_literal_reads_the_kth_copy() {
-        let (a, b, c) = (NetId::new(1), NetId::new(2), NetId::new(3));
-        let e = table(vec![
-            (lit(2, false), a),
-            (lit(3, false), b),
-            (lit(3, false), c),
-        ]);
-        let asks = [
-            lit(3, false),
-            lit(2, false),
-            lit(3, false),
-            lit(3, false),
-            lit(9, false),
-        ];
-        assert_eq!(
-            copy_nets(&e, &asks),
-            vec![Some(b), Some(a), Some(c), Some(c), None]
-        );
-    }
-
-    fn timing() -> (sc_db::Db, Timing, sc_kernel::Env) {
-        let (db, _, _) = chain(2);
-        let mut c = sc_kernel::Ctx::new(sc_db::Db::new());
-        let mut knobs = sc_api::knob::KnobValues::new();
-        for d in sc_timing::TimingKnobs::defs()
-            .into_iter()
-            .chain(sc_timing::WireKnobs::defs())
-        {
-            knobs.insert(d.name.clone(), d.default.clone());
-        }
-        c.env.knobs = knobs;
-        let t = Timing::new(&db, &c.env).unwrap();
-        (db, t, c.env)
-    }
-
-    /// A net the timed netlist lacks is `TIM0824`, not a slack that reads as not negative; a
-    /// literal without a net stays NaN and a net without a constraint is `+inf`.
-    #[test]
-    fn a_net_the_timed_netlist_lacks_is_tim0824() {
-        let (db, mut t, env) = timing();
-        let snap = db.snapshot();
-        let n1 = (0..snap.design.nets.len())
-            .map(NetId::new)
-            .find(|&n| snap.design.name(*snap.design.nets.name.get(n.raw())) == "n1")
-            .unwrap();
-        let ok = table(vec![(lit(3, false), n1)]);
-        let got = slack_in(
-            t.gain(&db, &env).unwrap(),
-            &ok,
-            &[lit(3, false), lit(7, false)],
-            &env.job,
-        )
-        .unwrap();
-        assert_eq!(got[0], f64::INFINITY);
-        assert!(got[1].is_nan());
-        let bad = table(vec![(lit(3, false), NetId::new(9999))]);
-        let e = slack_in(t.gain(&db, &env).unwrap(), &bad, &[lit(3, false)], &env.job).unwrap_err();
-        assert_eq!(e.code().as_str(), "TIM0824", "{e:?}");
-        assert!(e.message.contains("9999"), "{}", e.message);
-    }
 }

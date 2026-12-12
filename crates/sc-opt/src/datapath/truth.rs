@@ -60,6 +60,72 @@ pub struct Spec<'a> {
     pub load: &'a [f64],
 }
 
+/// Everything [`Truth::rank`] reads from an architecture and a [`Spec`], with the leaves named by
+/// their first use: two ranks with equal keys are equal, so the work is done once for them.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RankKey {
+    arch: u32,
+    /// For each literal of `a`, `b` and `cin`: its leaf (`u32::MAX` for a constant) and polarity.
+    shape: Vec<(u32, bool)>,
+    want: Vec<Option<u32>>,
+    /// The arrival of each distinct leaf, in order of first use.
+    arrive: Vec<Fs>,
+    required: Vec<Fs>,
+    /// The bits of the load of each output as the rank reads it (0 for none of its own).
+    load: Vec<u64>,
+}
+
+impl Spec<'_> {
+    /// The key of the rank of `arch` for this spec.
+    #[must_use]
+    pub fn key(&self, arch: AdderArch) -> RankKey {
+        let mut leaves: Vec<u32> = Vec::new();
+        let mut arrive: Vec<Fs> = Vec::new();
+        let mut shape: Vec<(u32, bool)> = Vec::with_capacity(self.a.len() + self.b.len() + 1);
+        for &l in self
+            .a
+            .iter()
+            .chain(self.b)
+            .chain(std::iter::once(&self.cin))
+        {
+            if l.node().raw() == 0 {
+                shape.push((u32::MAX, l.is_compl()));
+                continue;
+            }
+            let k = leaves
+                .iter()
+                .position(|&n| n == l.node().raw())
+                .unwrap_or_else(|| {
+                    leaves.push(l.node().raw());
+                    arrive.push((self.arrive)(Lit::new(l.node(), false)));
+                    leaves.len() - 1
+                });
+            shape.push((u32::try_from(k).unwrap_or(u32::MAX - 1), l.is_compl()));
+        }
+        let n = self.want.len();
+        RankKey {
+            arch: arch.code(),
+            shape,
+            want: self.want.to_vec(),
+            arrive,
+            required: (0..n)
+                .map(|k| self.required.get(k).copied().unwrap_or(FS_INF))
+                .collect(),
+            load: (0..n)
+                .map(|k| {
+                    let c = self
+                        .load
+                        .get(k)
+                        .copied()
+                        .filter(|c| *c > 0.0)
+                        .unwrap_or(0.0);
+                    c.to_bits()
+                })
+                .collect(),
+        }
+    }
+}
+
 impl<'a> Truth<'a> {
     /// The ground truth for `libs`, mapped with `opts`, the leaves driven by the cell `driver`
     /// (an inverter; the smallest inverter of the usable library without one). `None` for a
@@ -440,5 +506,128 @@ impl BenchTruth {
             .map_err(|d| d.message)?
             .ok_or_else(|| "a constant output".to_owned())?;
         Ok((r.0 as f64 / 1000.0, r.1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_bit::NodeId;
+
+    use super::*;
+
+    fn lit(n: u32, c: bool) -> Lit {
+        Lit::new(NodeId::new(n), c)
+    }
+
+    /// The key of a 2-bit adder over the leaves `leaves` (a0 a1 b0 b1), arriving at `at`.
+    fn key_of(leaves: [u32; 4], at: &[(u32, Fs)], required: &[Fs], load: &[f64]) -> RankKey {
+        let a = [lit(leaves[0], false), lit(leaves[1], false)];
+        let b = [lit(leaves[2], false), lit(leaves[3], false)];
+        let want = [Some(0), Some(1), None];
+        let arrive = |l: Lit| {
+            at.iter()
+                .find(|(n, _)| *n == l.node().raw())
+                .map_or(0, |x| x.1)
+        };
+        Spec {
+            a: &a,
+            b: &b,
+            cin: lit(0, false),
+            want: &want,
+            arrive: &arrive,
+            required,
+            load,
+        }
+        .key(AdderArch::BrentKung)
+    }
+
+    /// The key of the 2-bit adder of `arch` with the given polarity of a0, the carry-in, and the outputs.
+    fn key_with(arch: AdderArch, a0_compl: bool, cin: Lit, want: &[Option<u32>]) -> RankKey {
+        let a = [lit(2, a0_compl), lit(3, false)];
+        let b = [lit(4, false), lit(5, false)];
+        let arrive = |_: Lit| 10;
+        Spec {
+            a: &a,
+            b: &b,
+            cin,
+            want,
+            arrive: &arrive,
+            required: &REQ,
+            load: &LOAD,
+        }
+        .key(arch)
+    }
+
+    /// The architecture, the polarity of an operand, the carry-in and the outputs asked for are
+    /// each part of the key.
+    #[test]
+    fn the_architecture_polarity_carry_in_and_outputs_are_part_of_the_key() {
+        let all = [Some(0), Some(1), None];
+        let base = key_with(AdderArch::BrentKung, false, lit(0, false), &all);
+        let others = [
+            key_with(AdderArch::KoggeStone, false, lit(0, false), &all),
+            key_with(AdderArch::BrentKung, true, lit(0, false), &all),
+            key_with(AdderArch::BrentKung, false, lit(0, true), &all),
+            key_with(AdderArch::BrentKung, false, lit(6, false), &all),
+            key_with(
+                AdderArch::BrentKung,
+                false,
+                lit(0, false),
+                &[Some(0), Some(1), Some(1)],
+            ),
+        ];
+        for other in others {
+            assert_ne!(base, other);
+        }
+    }
+
+    const REQ: [Fs; 3] = [900, 900, 900];
+    const LOAD: [f64; 3] = [0.0, 2.0, 0.0];
+
+    /// Two regions with other leaf nodes and the same times have the same rank, so one key.
+    #[test]
+    fn regions_with_the_same_shape_and_times_have_one_key() {
+        let one = key_of(
+            [2, 3, 4, 5],
+            &[(2, 10), (3, 20), (4, 10), (5, 20)],
+            &REQ,
+            &LOAD,
+        );
+        let two = key_of(
+            [12, 13, 14, 15],
+            &[(12, 10), (13, 20), (14, 10), (15, 20)],
+            &REQ,
+            &LOAD,
+        );
+        assert_eq!(one, two);
+    }
+
+    /// A different arrival, required time, load or leaf sharing is another rank.
+    #[test]
+    fn a_different_time_or_shape_is_another_key() {
+        let at = [(2, 10), (3, 20), (4, 10), (5, 20)];
+        let base = key_of([2, 3, 4, 5], &at, &REQ, &LOAD);
+        let later = key_of(
+            [2, 3, 4, 5],
+            &[(2, 10), (3, 21), (4, 10), (5, 20)],
+            &REQ,
+            &LOAD,
+        );
+        let tighter = key_of([2, 3, 4, 5], &at, &[900, 899, 900], &LOAD);
+        let loaded = key_of([2, 3, 4, 5], &at, &REQ, &[0.0, 3.0, 0.0]);
+        let shared = key_of([2, 3, 2, 5], &[(2, 10), (3, 20), (5, 20)], &REQ, &LOAD);
+        for other in [later, tighter, loaded, shared] {
+            assert_ne!(base, other);
+        }
+    }
+
+    /// A load of 0 and a missing load are the same to the rank.
+    #[test]
+    fn no_load_is_the_same_as_a_load_of_zero() {
+        let at = [(2, 10), (3, 20), (4, 10), (5, 20)];
+        assert_eq!(
+            key_of([2, 3, 4, 5], &at, &REQ, &LOAD),
+            key_of([2, 3, 4, 5], &at, &REQ, &[0.0, 2.0])
+        );
     }
 }

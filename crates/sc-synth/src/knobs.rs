@@ -104,7 +104,7 @@ sc_api::knobs! {
         /// (as the `region` field of the stage `datapath` report gives it) and the
         /// architecture by its name (`brent_kung`, `sklansky`, `kogge_stone`, `ripple`,
         /// `tax_l<l>_f<f>`, `sparse<n>`, `min_size_f<n>`, `min_size_bw_f<n>`). A forced region takes that architecture whatever
-        /// the ranking says and is not put back by the second trial. Empty: none is forced.
+        /// the ranking says. Empty: none is forced.
         force: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// Leaves adder regions as they are, a diagnostic: each entry is the name of a
         /// datapath region record. An excluded region is neither ranked nor rebuilt; its

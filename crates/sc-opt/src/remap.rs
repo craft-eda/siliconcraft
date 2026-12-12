@@ -337,7 +337,7 @@ pub fn run(cx: &mut Cx<'_>, an: &mut Analyses) -> Result<RemapTimingOut, Diagnos
     let mut rows = Rows::new(0);
     // The commits of the rounds, to take back when the command fails.
     let start = an.mark(cx.db, &mut []);
-    match body(cx, an, &mut rows) {
+    match body(cx, an, &mut rows, true) {
         Ok(o) => an.release(cx.db, start, &mut []).map(|()| o),
         Err(mut e) => {
             rows.fail(cx);
@@ -419,15 +419,15 @@ impl Pass<NetlistSubject> for RemapTiming {
 }
 
 /// The remap of the critical region on the design of `cx`, rounds included, for a caller that
-/// reads the times of the result.
+/// reads the times of the result. The gate state of the rounds is dropped at the end; the timer view is leased from `an`, so a caller that leases it
+/// again from `an` for the same design finds it built and follows the edits of the rounds
+/// (`Timer::sync`) instead of building a second one.
 ///
 /// # Errors
 /// The errors of the remap rounds.
-pub fn run_rounds(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
-    // The database may be a scratch one that goes after the call, so nothing is kept for the step.
-    let mut an = Analyses::new();
+pub fn run_rounds(cx: &mut Cx<'_>, an: &mut Analyses) -> Result<(), Diagnostic> {
     let mut rows = Rows::new(0);
-    body(cx, &mut an, &mut rows).map(|_| ())
+    body(cx, an, &mut rows, false).map(|_| ())
 }
 
 /// The rows of the loop (`remap_timing.iter`): the start as iteration 0, one row per round and
@@ -535,6 +535,7 @@ fn body(
     ctx: &mut Cx<'_>,
     an: &mut Analyses,
     rows: &mut Rows,
+    keep_state: bool,
 ) -> Result<RemapTimingOut, Diagnostic> {
     let rk = OptRemapTimingKnobs::from_values(&ctx.env.knobs)?;
     let map = MapKnobs::from_values(&ctx.env.knobs)?;
@@ -797,7 +798,12 @@ fn body(
         .map(|(k, v)| (k.to_owned(), v))
         .collect();
     rows.finish(ctx, stop, &cur);
-    an.give_back(ctx.db, st);
+    // The gate state of a scratch run goes with it; the timer stays in the store for the caller.
+    if keep_state {
+        an.give_back(ctx.db, st);
+    } else {
+        an.discard(st);
+    }
     an.give_back(ctx.db, prov);
     Ok(out)
 }

@@ -9,15 +9,17 @@
 //! nets. The ranking is the ground truth of `adder_truth.rs`: each candidate of
 //! `AdderArch::datapath_candidates` (the pruned catalogue without the ripple adder) is built alone, mapped as the flow maps and timed at those times. The
 //! rule is the least area that meets the required times, else the best worst slack. The regions
-//! are chosen against times that assume the other regions stay as they are, so one more trial
-//! (on the Bit IR with the choices made) undoes each region that moved to a slower adder and
-//! then misses a required time. The regions that stay are rebuilt in one batch
+//! are chosen against times that assume the other regions stay as they are; the architecture a
+//! region has competes with its candidates, timed the same way. A region that moved to a prefix
+//! graph with more levels goes back when its slack in the estimate less the cost of the move
+//! (the difference of the two ranks) is negative: no second trial map. The regions that stay
+//! changed are rebuilt in one batch
 //! (`sc_synth::datapath::rebuild`): one index, one replacement, one removal.
 //!
 //! Parallel: the candidates of all regions are one list of tasks by cost (`try_map_costed`);
 //! the trial map and the timer build are parallel as they are in the stage `map`; the reads of the
 //! times of the regions are serial (the timer view takes `&mut self`), one call for each region
-//! sized by its own gates; the undo decision is one comparison per region. Memory: threads
+//! sized by its own gates. Memory: threads
 //! times the largest candidate module, plus one netlist in a fork of the database while a trial
 //! is timed.
 
@@ -49,6 +51,7 @@ fn metrics(ctx: &mut Ctx, out: &Datapath) {
         ("kept".to_owned(), out.kept as f64),
         ("undone".to_owned(), out.undone as f64),
         ("timed".to_owned(), out.timed as f64),
+        ("distinct".to_owned(), out.distinct as f64),
         ("gates_made".to_owned(), out.gates_made as f64),
         ("gates_killed".to_owned(), out.gates_killed as f64),
         ("trials".to_owned(), out.trials as f64),
@@ -84,7 +87,7 @@ impl Command<Ctx> for DatapathCmd {
         .with_description(
             "Chooses the prefix architecture of every adder region of the Bit IR from the arrival times at its operands and the required times at its results, and rebuilds the region as that architecture. The step runs on the flat Bit IR after the stage `logic_opt` and `io.read_sdc` and before the stage `map`, and does nothing when `datapath.select` is off.\n\n\
             The estimate is a trial map of the whole Bit IR with the area-flow pass only (no exact pass, no check), followed by the timing remap of the flow (the stage `remap` of `synthesize`, its rounds), timed with the step model of the flow (`step_model`, the one the stage `remap` of `synthesize` uses: the delay of each arc at its gain, an ideal buffer tree on a net above the gain target) with the constraints of the design and no wire; the tables at the real loads of a netlist with no buffer trees and no sizing read several ns too slow on the late paths. Each adder region reads from it the arrival at its operand role nets and the required time and load at its result role nets. Each candidate of the region, at most `datapath.max_candidates` of the catalogue of prefix graphs (the Pareto set by levels, fanout, tracks and cells, with Brent-Kung always in, and the minimum-size graphs of fanout 4, 8 and 16), is built alone, mapped as the stage `map` maps and timed by the netlist timer with those times at its operands and results. The region takes the candidate of least area that meets every required time, else the one with the best worst slack, ties by area and then by the order of the catalogue. A region without a constraint takes the smallest candidate.\n\n\
-            The regions are chosen against times that assume the others stay as they are, so a second trial map judges the choice: a region that moved to an architecture with more levels than the one it had and then misses a required time at its results goes back to its architecture. The regions that change are rebuilt in one batch: the new adders are built in the Bit IR with the region tag, with `run.self_check` on, each is compared with the region it replaces by simulation on the operand role nodes (all zeros, all ones, full propagate, a carry generated or killed at each bit, and random patterns; a difference is `SYN1401` and the design is as it was), the readers of the old results move to the new ones and the old gates are removed. A region whose boundary is not intact is left as lowered and counted by reason (`SYN1402`): the boundary check requires that every gate of the region reads only gates of the region, operand role nodes or constants, and that the logic outside reads only its sum and carry-out role nodes.\n\n\
+            The regions are chosen against times that assume the others stay as they are, so the architecture a region has competes with its candidates, timed the same way, and a judgement follows with no second trial map: a region that moved to an architecture with more levels than the one it had goes back when its slack at the results in the estimate, less what the move costs in the ranking (the difference of the two ranks, timed alone at the same boundary times), is negative. The regions that change are rebuilt in one batch: the new adders are built in the Bit IR with the region tag, with `run.self_check` on, each is compared with the region it replaces by simulation on the operand role nodes (all zeros, all ones, full propagate, a carry generated or killed at each bit, and random patterns; a difference is `SYN1401` and the design is as it was), the readers of the old results move to the new ones and the old gates are removed. A region whose boundary is not intact is left as lowered and counted by reason (`SYN1402`): the boundary check requires that every gate of the region reads only gates of the region, operand role nodes or constants, and that the logic outside reads only its sum and carry-out role nodes.\n\n\
             The command fails on any error and leaves the design as it was. It does not map the design: the stage `map` does, from the Bit IR this step leaves.",
         )
         .with_see_also(&["synthesize", "io.read_sdc"])
@@ -94,7 +97,12 @@ impl Command<Ctx> for DatapathCmd {
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["estimate", "rank", "judge", "rebuild"])
-        .with_optional_phases(&["verify"])
+        .with_optional_phases(&[
+            "verify", "trial_map", "trial_remap", "trial_time", "region_gates", "bounds", "grow",
+            "import", "cover", "splice", "flops", "flop_price", "demands", "cuts", "pairs",
+            "candidates", "flow", "references", "emit", "write", "check", "size", "sync",
+            "recover",
+        ])
         .with_summary(&["synth.datapath.sites", "synth.datapath.chosen"])
         .with_facts(
             contract("synth.datapath").requires,

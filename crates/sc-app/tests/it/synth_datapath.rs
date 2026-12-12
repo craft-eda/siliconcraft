@@ -134,7 +134,7 @@ fn a_tight_period_rebuilds_the_ripple_adder_as_a_prefix_adder_with_the_same_func
     assert_eq!(out["sites"], 1, "{out}");
     assert_eq!(out["chosen"], 1, "{out}");
     assert_eq!(chosen(&out, "ripple"), 0, "{out}");
-    assert_eq!(out["trials"], 2, "{out}");
+    assert_eq!(out["trials"], 1, "{out}");
     assert!(out["timed"].as_u64().unwrap() > 1, "{out}");
     let after = bit(&c);
     assert!(same_function(&before, &after));
@@ -362,9 +362,10 @@ fn force_takes_an_architecture_the_ranking_would_not_and_keeps_the_function() {
 }
 
 #[test]
-fn a_forced_slower_adder_is_not_put_back_by_the_second_trial() {
-    // The ripple adder of the region is the slowest; forcing Brent-Kung (more levels than
-    // Kogge-Stone) at a tight period must stay as forced.
+fn a_forced_slower_adder_is_not_put_back_by_the_judgement() {
+    // A forced architecture stays as forced at a tight period (the ripple adder of the region
+    // is the architecture it has; the judgement of deeper picks is tested on its own in
+    // `sc-opt`).
     let mut c = marked(&sdc(400), true);
     list(&mut c, "datapath.force", &["top.add0=brent_kung"]);
     let out = datapath(&mut c, 1);
@@ -549,15 +550,15 @@ fn stats(c: &Ctx, name: &str) -> sc_kernel::Stats {
         .unwrap_or_default()
 }
 
-/// Each trial map leases its timer view from the manager and drops it once its times are
-/// read, so the step holds none after it.
+/// The trial map leases its timer view from the manager and drops it once its times are read,
+/// so the step holds none after it.
 #[test]
-fn each_trial_map_leases_its_timer_view_and_drops_it_after_its_times_are_read() {
+fn the_trial_map_leases_its_timer_view_and_drops_it_after_its_times_are_read() {
     let mut c = marked(&sdc(400), true);
     let out = datapath(&mut c, 1);
-    assert_eq!(out["trials"], 2, "{out}");
+    assert_eq!(out["trials"], 1, "{out}");
     let s = stats(&c, "timing");
-    assert_eq!(s.builds, 2, "{s:?}");
+    assert_eq!(s.builds, 1, "{s:?}");
     assert!(
         !c.env.analyses.held().contains(&"timing"),
         "{:?}",
@@ -566,23 +567,23 @@ fn each_trial_map_leases_its_timer_view_and_drops_it_after_its_times_are_read() 
 }
 
 /// The trial maps are timed in the gain regime, which fixes `timing.buffered`: a value given for
-/// it is the note `APP1439` once for each trial map (the rounds of the timing remap of a trial
+/// it is the note `APP1439` once for the trial map (the rounds of the timing remap of the trial
 /// raise the notes of its timer view).
 #[test]
-fn a_given_timing_buffered_is_app1439_for_each_trial_map() {
+fn a_given_timing_buffered_is_app1439_for_the_trial_map() {
     let mut c = marked(&sdc(400), true);
     knob(&mut c, "timing.buffered", KnobValue::Str("on".into()));
     c.env.knobs.mark_given("timing.buffered");
     let _ = emitted(&mut c);
     let out = datapath(&mut c, 1);
-    assert_eq!(out["trials"], 2, "{out}");
+    assert_eq!(out["trials"], 1, "{out}");
     let notes: Vec<String> = emitted(&mut c)
         .into_iter()
         .filter(|d| d.code().as_str() == "APP1439")
         .map(|d| d.message)
         .collect();
     let one = "the step times with the model `m1`, which fixes `timing.buffered` at \"off\"; the value `on` given for the step is not used";
-    assert_eq!(notes, [one, one]);
+    assert_eq!(notes, [one]);
 }
 
 /// A step that fails after it leased a timer view leaves none behind.

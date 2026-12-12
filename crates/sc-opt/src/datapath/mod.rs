@@ -47,7 +47,7 @@ use sc_timing::{TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use self::trial::{site_times, slack_in, trial, with_net};
+use self::trial::{Times, Trial, site_times, trial};
 use self::truth::{Spec, Truth};
 
 /// The output of the stage `datapath`.
@@ -64,11 +64,12 @@ pub struct DatapathOut {
     pub chosen: u64,
     /// The regions that keep the architecture they had.
     pub kept: u64,
-    /// The regions moved to a slower architecture by the first choice and put back by the second
-    /// trial.
+    /// The regions moved to a slower architecture by the ranking and put back by the judgement.
     pub undone: u64,
-    /// The candidate adders mapped and timed.
+    /// The candidate adders mapped and timed (with the repeats, which are made once).
     pub timed: u64,
+    /// The distinct candidates among them that were mapped and timed.
+    pub distinct: u64,
     /// The regions left as lowered, by reason.
     pub skipped: BTreeMap<String, u64>,
     /// The regions of each architecture family after the step.
@@ -77,7 +78,7 @@ pub struct DatapathOut {
     pub gates_made: u64,
     /// The gates of the old adders that were removed.
     pub gates_killed: u64,
-    /// The trial maps made (1, or 2 with a choice to judge).
+    /// The trial maps made: 1 (the estimate), 0 without a site.
     pub trials: u64,
     /// One entry for each adder region, in region order: what the step read, timed and chose.
     pub report: Vec<RegionReport>,
@@ -114,7 +115,7 @@ pub struct RegionReport {
     /// The operand width.
     pub width: u32,
     /// `skipped`, `excluded`, `forced`, `chosen` (another architecture than it had), `undone`
-    /// (put back by the second trial) or `kept`.
+    /// (put back by the judgement) or `kept`.
     pub status: String,
     /// The reason of a skipped region (the reasons of `SYN1402`).
     pub skip: Option<String>,
@@ -257,6 +258,82 @@ fn controls(
         c.exclude.insert(k);
     }
     Ok(c)
+}
+
+/// The architectures ranked for one region: the catalogue list of its width, the forced
+/// architecture when there is one, else the architecture the region has now, so a region moves
+/// only to an adder that beats the one it has under the same times. The ripple adder is never
+/// added (it is not offered).
+fn candidates_of(
+    mut list: Vec<AdderArch>,
+    base: AdderArch,
+    force: Option<AdderArch>,
+) -> Vec<AdderArch> {
+    match force {
+        Some(a) => {
+            if !list.contains(&a) {
+                list.push(a);
+            }
+        }
+        None => {
+            // First, so a tie in the rule keeps the architecture the region has.
+            if base != AdderArch::Ripple && !list.contains(&base) {
+                list.insert(0, base);
+            }
+        }
+    }
+    list
+}
+
+/// Whether a region that moved to a slower adder misses a required time. `slack_ps` is the
+/// least slack at its results in the estimate, with the architecture it has; `base` and `pick`
+/// are the ranks of that architecture and of the new one, timed alone at the same boundary
+/// times, so the slack after the move is `slack_ps` plus their difference. A region with no
+/// constraint, or one of the two not ranked, or a pick that ranks no worse than the base, is not
+/// put back.
+fn misses(slack_ps: f64, base: Option<(Fs, f64)>, pick: Option<(Fs, f64)>) -> bool {
+    let (Some(b), Some(p)) = (base, pick) else {
+        return false;
+    };
+    if !slack_ps.is_finite() || b.0 == FS_INF || p.0 == FS_INF {
+        return false;
+    }
+    // A pick the ranking finds no slower than the architecture the region has is no loss.
+    p.0 < b.0 && slack_ps + ps(p.0 - b.0) < 0.0
+}
+
+/// Puts back each pick that moved a region to an adder with more levels than it had and then
+/// misses a required time (see [`misses`]); a forced region stays. Returns the sites put back.
+fn judge_picks(
+    picks: &mut Vec<Pick>,
+    sites: &[AdderSite],
+    base: &[AdderArch],
+    archs: &[Vec<AdderArch>],
+    ranks: &[Vec<Option<(Fs, f64)>>],
+    times: &[Times],
+    ctl: &Controls,
+) -> BTreeSet<usize> {
+    let rank_of = |k: usize, a: AdderArch| -> Option<(Fs, f64)> {
+        let at = archs[k].iter().position(|x| *x == a)?;
+        ranks[k][at]
+    };
+    let mut undone: BTreeSet<usize> = BTreeSet::new();
+    picks.retain(|p| {
+        let live = sites[p.site].live();
+        let slower = p.arch.graph(live).depth() > base[p.site].graph(live).depth();
+        let back = slower
+            && !ctl.force.contains_key(&p.site)
+            && misses(
+                times[p.site].slack_ps,
+                rank_of(p.site, base[p.site]),
+                rank_of(p.site, p.arch),
+            );
+        if back {
+            undone.insert(p.site);
+        }
+        !back
+    });
+    undone
 }
 
 /// The map options of the flow from the knobs, with `exact` exact passes.
@@ -452,7 +529,11 @@ impl Datapath<'_> {
         let estimate = env.live.phase("estimate");
         let mut first = trial(env, self.db, an, bit, &lib, libs, &map_opts(&map, 0))?;
         let times = site_times(env, &mut first, &sites)?;
-        an.discard(first.prov);
+        // The netlist of the estimate and its timer go before the ranking: nothing reads them
+        // again, and the rank (and a rebuilt copy of the Bit IR) need the memory.
+        let Trial { prov, fork, nets } = first;
+        an.discard(prov);
+        drop((fork, nets));
         drop(estimate);
         out.trials = 1;
 
@@ -465,6 +546,25 @@ impl Datapath<'_> {
                 "the usable library has no inverter to drive the candidate adders",
             ));
         };
+        // The architecture each region has now: the stored one, the canonical adder of the lowering
+        // for a region the step has not touched.
+        let mut base: Vec<AdderArch> = Vec::with_capacity(sites.len());
+        for s in &sites {
+            let code = design
+                .dp_regions
+                .record(s.region)
+                .map_or(AdderArch::CANONICAL.code(), |r| r.arch);
+            let Some(a) = AdderArch::from_code(code) else {
+                return Err(Diagnostic::new(
+                    SYN1407,
+                    format!(
+                        "region {} holds the architecture code {code}, which no adder has",
+                        s.region.raw()
+                    ),
+                ));
+            };
+            base.push(a);
+        }
         let cap = usize::try_from(knobs.max_candidates).unwrap_or(8);
         // The candidates of a width are made once for the step, not once for each region of
         // that width: one task for each distinct width, kept by width.
@@ -486,13 +586,11 @@ impl Datapath<'_> {
                 if ctl.exclude.contains(&k) {
                     return Vec::new();
                 }
-                let mut v = by_width.get(&s.live()).cloned().unwrap_or_default();
-                if let Some(a) = ctl.force.get(&k)
-                    && !v.contains(a)
-                {
-                    v.push(*a);
-                }
-                v
+                candidates_of(
+                    by_width.get(&s.live()).cloned().unwrap_or_default(),
+                    base[k],
+                    ctl.force.get(&k).copied(),
+                )
             })
             .collect();
         let tasks: Vec<(usize, AdderArch)> = archs
@@ -501,12 +599,42 @@ impl Datapath<'_> {
             .flat_map(|(k, v)| v.iter().map(move |a| (k, *a)))
             .collect();
         out.timed = tasks.len() as u64;
-        let ranks = sc_kernel::try_map_costed(
-            &tasks,
-            |t| sites[t.0].a.len() as u64,
-            |_, &(k, arch)| {
-                let (s, t) = (&sites[k], &times[k]);
-                let arrive = |l: Lit| t.arrive.get(&l.node().raw()).copied().unwrap_or(0);
+        let spec_of = |k: usize| {
+            let (s, t) = (&sites[k], &times[k]);
+            let arrive = move |l: Lit| t.arrive.get(&l.node().raw()).copied().unwrap_or(0);
+            (s, t, arrive)
+        };
+        // Regular designs repeat a region with the same operand times, so the ranks are made once
+        // for each distinct (architecture, shape, times): the first task of each key runs, in
+        // task order, and the rest take its result.
+        let mut first: BTreeMap<truth::RankKey, usize> = BTreeMap::new();
+        let mut run: Vec<usize> = Vec::new();
+        let mut of_task: Vec<usize> = Vec::with_capacity(tasks.len());
+        for (i, &(k, arch)) in tasks.iter().enumerate() {
+            let (s, t, arrive) = spec_of(k);
+            let key = Spec {
+                a: &s.a,
+                b: &s.b,
+                cin: s.cin,
+                want: &s.want,
+                arrive: &arrive,
+                required: &t.required,
+                load: &t.load,
+            }
+            .key(arch);
+            let slot = *first.entry(key).or_insert_with(|| {
+                run.push(i);
+                run.len() - 1
+            });
+            of_task.push(slot);
+        }
+        out.distinct = run.len() as u64;
+        let done = sc_kernel::try_map_costed(
+            &run,
+            |&i| sites[tasks[i].0].a.len() as u64,
+            |_, &i| {
+                let (k, arch) = tasks[i];
+                let (s, t, arrive) = spec_of(k);
                 let spec = Spec {
                     a: &s.a,
                     b: &s.b,
@@ -519,28 +647,10 @@ impl Datapath<'_> {
                 truth.rank(arch, &spec)
             },
         )?;
+        let ranks: Vec<Option<(Fs, f64)>> = of_task.iter().map(|&s| done[s]).collect();
         drop(rank);
         // The choice of each region: the first of the candidates that none beats.
         let mut at = 0usize;
-        // The architecture each region has now: the stored one, the canonical adder of the lowering
-        // for a region the step has not touched.
-        let mut base: Vec<AdderArch> = Vec::with_capacity(sites.len());
-        for s in &sites {
-            let code = design
-                .dp_regions
-                .record(s.region)
-                .map_or(AdderArch::CANONICAL.code(), |r| r.arch);
-            let Some(a) = AdderArch::from_code(code) else {
-                return Err(Diagnostic::new(
-                    SYN1407,
-                    format!(
-                        "region {} holds the architecture code {code}, which no adder has",
-                        s.region.raw()
-                    ),
-                ));
-            };
-            base.push(a);
-        }
         let mut chosen: Vec<AdderArch> = Vec::with_capacity(sites.len());
         let mut site_ranks: Vec<Vec<Option<(Fs, f64)>>> = Vec::with_capacity(sites.len());
         for (k, v) in archs.iter().enumerate() {
@@ -572,65 +682,24 @@ impl Datapath<'_> {
             .filter(|(k, a)| **a != base[*k])
             .map(|(site, &arch)| Pick { site, arch })
             .collect();
+        // The judgement: a region that moved to a slower adder goes back when its slack in the
+        // estimate, less what the move costs in the ranking, is negative.
+        let judge = env.live.phase("judge");
+        let undone_sites =
+            judge_picks(&mut picks, &sites, &base, &archs, &site_ranks, &times, &ctl);
+        out.undone = undone_sites.len() as u64;
+        drop(judge);
         let seed = env.rng(TaskKey(7)).next_u64();
         let self_check = sc_synth::self_check_on(&env.knobs)?;
 
-        // The judgement: a second trial on the Bit IR with the choices made.
+        // The rebuild of the regions that stay changed, in one batch.
         let mut result: Option<BitIr> = None;
-        let mut undone_sites: BTreeSet<usize> = BTreeSet::new();
         let mut rebuilt = sc_synth::datapath::Rebuilt::default();
         if !picks.is_empty() {
-            let judge = env.live.phase("judge");
+            let _rebuild = env.live.phase("rebuild");
             let mut ir = bit.clone();
             rebuilt = rebuild(&mut ir, &sites, &picks, seed, self_check)?;
-            let mut second = trial(env, self.db, an, &ir, &lib, libs, &map_opts(&map, 0))?;
-            out.trials = 2;
-            let mut undone: Vec<usize> = Vec::new();
-            for (k, p) in picks.iter().enumerate() {
-                if ctl.force.contains_key(&p.site) {
-                    continue;
-                }
-                let s = &sites[p.site];
-                let live = s.live();
-                let slower = p.arch.graph(live).depth() > base[p.site].graph(live).depth();
-                if !slower {
-                    continue;
-                }
-                let Some(e) = second.nets.module(s.module) else {
-                    continue;
-                };
-                // The result literals of the rebuilt region: the roles followed the replacement.
-                let ports = ir.arith_ports(s.module, s.region);
-                let results: Vec<Lit> = s
-                    .want
-                    .iter()
-                    .filter_map(|w| {
-                        let role = w.map_or(sc_db::Role::Cout, sc_db::Role::Sum);
-                        ports.iter().find(|p| p.0 == role).map(|p| with_net(e, p.1))
-                    })
-                    .collect();
-                let slack = slack_in(second.prov.gain(&second.fork, env)?, e, &results, &env.job)?;
-                if slack.iter().any(|&v| !v.is_nan() && v < 0.0) {
-                    undone.push(k);
-                }
-            }
-            drop(judge);
-            an.discard(second.prov);
-            out.undone = undone.len() as u64;
-            undone_sites = undone.iter().map(|&k| picks[k].site).collect();
-            if undone.is_empty() {
-                result = Some(ir);
-            } else {
-                for &k in undone.iter().rev() {
-                    picks.remove(k);
-                }
-                if !picks.is_empty() {
-                    let _rebuild = env.live.phase("rebuild");
-                    let mut ir = bit.clone();
-                    rebuilt = rebuild(&mut ir, &sites, &picks, seed, self_check)?;
-                    result = Some(ir);
-                }
-            }
+            result = Some(ir);
         }
         out.chosen = picks.len() as u64;
         out.kept = (sites.len() - picks.len()) as u64;
@@ -783,8 +852,14 @@ pub fn is_adder(regions: &sc_db::DpRegionTable, r: DpRegionId) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_adder;
+    use super::{
+        AdderArch, AdderSite, BTreeMap, Controls, FS_INF, Fs, Pick, Times, candidates_of, is_adder,
+        judge_picks, misses,
+    };
     use sc_db::{ArithKind, ArithRecord, Db};
+
+    const BK: AdderArch = AdderArch::BrentKung;
+    const KS: AdderArch = AdderArch::KoggeStone;
 
     /// Only an `Add` region is rebuilt as an adder; the sum region around it is not.
     /// Mutation: `ArithKind::Sum` taken as an adder fails the first loop.
@@ -808,6 +883,148 @@ mod tests {
         assert!(is_adder(&d.dp_regions, add));
         for r in [sum, carry, array, plain] {
             assert!(!is_adder(&d.dp_regions, r), "{r}");
+        }
+    }
+
+    #[test]
+    fn the_architecture_a_region_has_competes_when_the_list_lacks_it() {
+        assert_eq!(candidates_of(vec![BK], KS, None), vec![KS, BK]);
+    }
+
+    #[test]
+    fn the_architecture_a_region_has_is_not_added_twice() {
+        assert_eq!(candidates_of(vec![BK, KS], KS, None), vec![BK, KS]);
+    }
+
+    #[test]
+    fn the_ripple_adder_is_never_offered() {
+        assert_eq!(candidates_of(vec![BK], AdderArch::Ripple, None), vec![BK]);
+    }
+
+    #[test]
+    fn a_forced_architecture_joins_the_list_and_the_base_does_not() {
+        assert_eq!(
+            candidates_of(vec![BK], KS, Some(AdderArch::Sklansky)),
+            vec![BK, AdderArch::Sklansky]
+        );
+    }
+
+    /// A rank in fs and um2: the slack is `ps` ps.
+    fn rank(ps: i64) -> (Fs, f64) {
+        (ps * 1000, 1.0)
+    }
+
+    /// The move costs the difference of the ranks and the region goes back when what the estimate
+    /// leaves is less than that. Mutation: a cost that is not taken (`loss = 0`) keeps the first
+    /// case, one with the sign flipped puts the second back.
+    #[test]
+    fn a_region_goes_back_when_the_slack_does_not_cover_the_cost_of_the_move() {
+        assert!(misses(30.0, Some(rank(50)), Some(rank(0))));
+        assert!(!misses(60.0, Some(rank(50)), Some(rank(0))));
+        assert!(!misses(50.0, Some(rank(50)), Some(rank(0))));
+    }
+
+    /// A pick the ranking finds faster than the base is never put back, even in a region that
+    /// misses with the base (the move helps it).
+    #[test]
+    fn a_pick_that_ranks_faster_stays_even_in_a_region_that_misses() {
+        assert!(!misses(10.0, Some(rank(0)), Some(rank(50))));
+        assert!(!misses(-1.0, Some(rank(0)), Some(rank(50))));
+        assert!(!misses(-100.0, Some(rank(-20)), Some(rank(-10))));
+    }
+
+    /// A region with a base `base_arch` that has `slack` ps in the estimate, whose pick `pick` and
+    /// base rank `base_ps` and `pick_ps` ps, forced or not, as `judge_picks` reads it.
+    fn judged(
+        base_arch: AdderArch,
+        pick: AdderArch,
+        (slack, base_ps, pick_ps): (f64, i64, i64),
+        forced: bool,
+    ) -> (usize, Vec<usize>) {
+        use sc_bit::{BModuleId, Lit, NodeId};
+        use sc_core::id::DpRegionId;
+        let lits = |from: u32| -> Vec<Lit> {
+            (0..8)
+                .map(|k| Lit::new(NodeId::new(from + k), false))
+                .collect()
+        };
+        let site = AdderSite {
+            module: BModuleId::new(0),
+            region: DpRegionId::new(0),
+            a: lits(2),
+            b: lits(20),
+            cin: Lit::new(NodeId::new(0), false),
+            want: vec![Some(0)],
+            outs: vec![Lit::new(NodeId::new(40), false)],
+            gates: Vec::new(),
+        };
+        let times = [Times {
+            arrive: BTreeMap::new(),
+            required: vec![0],
+            load: vec![0.0],
+            slack_ps: slack,
+        }];
+        let archs = vec![vec![base_arch, pick]];
+        let ranks = vec![vec![Some(rank(base_ps)), Some(rank(pick_ps))]];
+        let mut ctl = Controls::default();
+        if forced {
+            ctl.force.insert(0, pick);
+        }
+        let mut picks = vec![Pick {
+            site: 0,
+            arch: pick,
+        }];
+        let undone = judge_picks(
+            &mut picks,
+            &[site],
+            &[base_arch],
+            &archs,
+            &ranks,
+            &times,
+            &ctl,
+        );
+        (picks.len(), undone.into_iter().collect())
+    }
+
+    /// A pick with more levels whose slack does not cover its cost goes back; with the slack, or
+    /// forced, or with fewer levels, it stays. Mutations: dropping the `slower` gate puts the
+    /// third case back, dropping the force guard puts the fourth back.
+    #[test]
+    fn the_judgement_puts_back_a_deeper_pick_that_misses_and_nothing_else() {
+        // Kogge-Stone is the base, Brent-Kung (more levels) the pick, 50 ps slower in the rank.
+        assert_eq!(judged(KS, BK, (30.0, 50, 0), false), (0, vec![0]));
+        assert_eq!(judged(KS, BK, (60.0, 50, 0), false), (1, vec![]));
+        // Fewer levels: the move from Brent-Kung to Kogge-Stone is never judged.
+        assert_eq!(judged(BK, KS, (-100.0, 50, 0), false), (1, vec![]));
+        // Forced: stays whatever the slack.
+        assert_eq!(judged(KS, BK, (30.0, 50, 0), true), (1, vec![]));
+    }
+
+    /// No constraint (slack or a rank without a required time) or a candidate that was not ranked
+    /// never puts a region back.
+    #[test]
+    fn a_region_without_a_constraint_or_a_rank_stays() {
+        assert!(!misses(f64::INFINITY, Some(rank(50)), Some(rank(-500))));
+        assert!(!misses(-10.0, Some((FS_INF, 1.0)), Some(rank(-500))));
+        assert!(!misses(-10.0, Some(rank(50)), Some((FS_INF, 1.0))));
+        assert!(!misses(-10.0, None, Some(rank(-500))));
+        assert!(!misses(-10.0, Some(rank(50)), None));
+    }
+
+    /// A region of the lowering has Brent-Kung, and no candidate of the catalogue the stage
+    /// ranks has more levels, so from the lowering the judgement never has a region to put back:
+    /// it acts on a rerun, which starts from the stored architecture.
+    #[test]
+    fn no_candidate_of_the_catalogue_is_deeper_than_the_adder_of_the_lowering() {
+        for w in 2..=128 {
+            let bk = BK.graph(w).depth();
+            for a in AdderArch::datapath_candidates(w, usize::MAX) {
+                assert!(
+                    a.graph(w).depth() <= bk,
+                    "width {w}: {} has more levels",
+                    a.name()
+                );
+            }
         }
     }
 }

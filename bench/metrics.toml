@@ -16951,18 +16951,27 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "datapath.timed"
+stage = "synth"
+label = "datapath: candidate adders asked for (with repeats)"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 10 }
+
+[[metric]]
 key = "datapath.undone"
 stage = "synth"
-label = "datapath: adder regions put back by the second trial"
+label = "datapath: adder regions put back by the judgement"
 unit = ""
 digits = 0
 better = "lower"
 change = { abs = 1 }
 
 [[metric]]
-key = "datapath.timed"
+key = "datapath.distinct"
 stage = "synth"
-label = "datapath: candidate adders mapped and timed alone"
+label = "datapath: distinct candidate adders mapped and timed alone"
 unit = ""
 digits = 0
 better = "lower"
