@@ -529,8 +529,7 @@ pub(crate) fn solve_steps(
         for (p, x) in pos.iter_mut().zip(&frac) {
             *p = lib.wave_level(w, *x).map_err(WaveFail::Range)?;
         }
-        let (t, below, above) =
-            cumulative_time(lib, w, in_slew, pi, &frac[..=TH], &pos[..=TH])?;
+        let (t, below, above) = cumulative_time(lib, w, in_slew, pi, &frac[..=TH], &pos[..=TH])?;
         raw.below |= below;
         raw.above |= above;
         t
