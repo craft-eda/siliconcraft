@@ -118,7 +118,7 @@ pub enum WaveFail {
     /// the load has no axis cell to read it from: the slew and the levels are never extrapolated.
     Range(WaveError),
     /// The load of a piece lies outside the load axis and the linear continuation of the last
-    /// cell is no waveform (times not positive and increasing with the level).
+    /// cell is no waveform (times not increasing with the level).
     Extrapolation(WaveError),
     /// The iteration ended with a residual above [`WAVE_TOLERANCE`], or a capacitance or a time
     /// of it was not finite or not positive. The residual is NaN in the second case.

@@ -1082,7 +1082,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAVE_FIT_NO_SOLUTION,
         summary: "fitted driver with no solution at a grid point",
-        explanation: "These arcs and output edges have no usable CCS current waveform, so the library build fitted an effective current source to the delay and slew tables at every grid point, and the fit has no solution at a grid point: the slope of the delay or of the transition in the load is not positive (a load axis of one point has no slope), the ratio of the two slopes is below the limit of a current source, or the thresholds of the library are not `0 < lower slew < output < upper slew < 1`. The arc has no waveform at all, never half of its points, so `timing.net_model = waveform` times it with the effective capacitance model of the tables. The message gives the count and names the first three, as cell, arc, output edge and the grid point (input slew and load). It is given once when the timer is built with the waveform model. Severity: note.",
+        explanation: "These arcs and output edges have no usable CCS current waveform, so the library build fitted an effective current source to the delay and slew tables at every grid point, and the fit has no solution at a grid point: the slope of the delay in the load is not positive or not finite (a load axis of one point has no slope), the slew or the capacitance of the source is not positive, the slope of the transition is not finite, the ratio of the transition slope to the delay slope is so large that no source resolves it in double precision, or the thresholds of the library are not `0 < lower slew < output < upper slew < 1`. A ratio below the limit of a current source is no failure: that point takes a constant current. The arc has no waveform at all, never half of its points, so `timing.net_model = waveform` times it with the effective capacitance model of the tables. The message gives the count and names the first three, as cell, arc, output edge and the grid point (input slew and load). It is given once when the timer is built with the waveform model. Severity: note.",
     },
     CodeInfo {
         code: WAVE_NO_WAVE,
@@ -1107,7 +1107,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAVE_EXTRAPOLATION,
         summary: "continuation of the driver waveform beyond the load axis is no waveform, timed with the effective capacitance model",
-        explanation: "With `timing.net_model = waveform` a load outside the load axis of the waveform is read by the linear continuation of the end cell of the table. For these nets the continuation gives times at the levels that are not positive and increasing with the level, so it is no waveform and is not used: the driver is timed with the effective capacitance model of the tables. The message gives the count of nets and names the first three. It is given once at the end of an update. Severity: note.",
+        explanation: "With `timing.net_model = waveform` a load outside the load axis of the waveform is read by the linear continuation of the end cell of the table. For these nets the continuation gives times at the levels that are not increasing with the level, so it is no waveform and is not used: the driver is timed with the effective capacitance model of the tables. The message gives the count of nets and names the first three. It is given once at the end of an update. Severity: note.",
     },
     CodeInfo {
         code: WAVE_NO_CONVERGE,

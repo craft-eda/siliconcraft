@@ -83,7 +83,7 @@ pub enum Fallback {
     /// A lookup of the waveform solve continued the load axis above its last point; the result
     /// is used (`TIM0437`).
     WaveAbove = 15,
-    /// The continuation of the load axis is no waveform (times not positive and increasing with
+    /// The continuation of the load axis is no waveform (times not increasing with
     /// the level): the effective capacitance model times the driver (`TIM0438`).
     WaveExtrapolation = 16,
 }

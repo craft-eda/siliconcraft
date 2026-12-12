@@ -9,7 +9,7 @@
 //! fixed voltage is affine in the load of an effective current source), so the bilinear form is
 //! the right one, and outside the load axis the two end points of the last cell continue it
 //! linearly ([`Extrapolated`]); the caller counts every extrapolated use. A slew outside its axis
-//! is an error, and so is a load whose extrapolated times are not positive and increasing with
+//! is an error, and so is a load whose extrapolated times are not increasing with
 //! the level ([`WaveError::Extrapolated`]); the caller takes its fallback.
 //!
 //! Memory: the packed size of a record is `DriverWaves::elements() * 8` bytes, that is
@@ -84,7 +84,7 @@ pub enum WaveError {
         hi: f64,
     },
     /// The load is outside the load axis `[lo, hi]` and the linear continuation of the last cell
-    /// gives times at the levels that are not positive and strictly increasing with the level,
+    /// gives times at the levels that are not strictly increasing with the level,
     /// so it is no waveform.
     Extrapolated {
         /// The load asked for, fF.
@@ -131,7 +131,7 @@ impl fmt::Display for WaveError {
             Self::Extrapolated { value, lo, hi } => {
                 write!(
                     f,
-                    "load {value} fF, extrapolated from the waveform axis [{lo}, {hi}], gives times that are not positive and increasing"
+                    "load {value} fF, extrapolated from the waveform axis [{lo}, {hi}], gives times that are not increasing with the level"
                 )
             }
             Self::Level { index, count } => {
@@ -315,7 +315,7 @@ impl PackedLib {
     /// [`WaveError::Slew`] when the slew is outside its axis (never extrapolated);
     /// [`WaveError::Load`] for a load that is not a number or a load axis of one point;
     /// [`WaveError::Extrapolated`] when the load is outside its axis and the continuation of the
-    /// last cell gives times that are not positive and increasing with the level.
+    /// last cell gives times that are not increasing with the level.
     pub fn wave_cell<'a>(
         &'a self,
         w: &'a WaveRef,
@@ -354,7 +354,9 @@ impl PackedLib {
             extrapolated,
         };
         if extrapolated.is_some() {
-            let mut last = 0.0;
+            // Only the order of the levels decides: a time may be negative, because the reference
+            // of a fitted record is the input threshold and the low levels lie before it.
+            let mut last = f64::NEG_INFINITY;
             for k in 0..count {
                 let t = cell.time(k)?;
                 if !(t.is_finite() && t > last) {
@@ -664,7 +666,7 @@ mod tests {
             }
         );
         assert!(e.to_string().contains(
-            "load -50 fF, extrapolated from the waveform axis [1, 12], gives times that are not positive and increasing"
+            "load -50 fF, extrapolated from the waveform axis [1, 12], gives times that are not increasing with the level"
         ));
         // Three levels with slopes 3, 2 and 1 in the load: in order on the axis, crossed beyond it.
         let loads = [1.0, 2.0, 3.0];
@@ -702,6 +704,45 @@ mod tests {
             p.time_at(&r, 40.0, 5.0, 0),
             Err(WaveError::Extrapolated { .. })
         ));
+    }
+
+    /// A fitted record has the reference 0 at the input threshold, so its low levels can lie
+    /// before it. A negative time is a waveform when the times still rise with the level.
+    #[test]
+    fn a_continuation_with_a_negative_time_that_rises_with_the_level_is_a_waveform() {
+        let loads = [1.0, 2.0, 3.0];
+        let mut w = ecs();
+        w.load = loads.to_vec();
+        w.time.clear();
+        w.current.clear();
+        for _ in SLEW {
+            for c in loads {
+                for (base, slope) in [(-20.0, 1.0), (-5.0, 1.5), (4.0, 2.0)] {
+                    w.time.push(base + slope * c);
+                    w.current.push(1.0);
+                }
+            }
+        }
+        let t = table(
+            TableVar::InputSlewPs,
+            &[10.0, 100.0],
+            TableVar::LoadFf,
+            &[1.0, 3.0],
+            &[1.0, 2.0, 3.0, 4.0],
+        );
+        let mut n = nldm(t.clone(), t);
+        n.rise_wave = Some(w);
+        let lib = one(vec![master(
+            "INV",
+            a_y(1.0),
+            vec![arc(Sense::Negative, None, n, None)],
+        )]);
+        let p = PackedLib::build(&lib).unwrap().0;
+        let r = rise_of(&p);
+        let c = p.wave_cell(&r, 40.0, 5.0).unwrap();
+        assert_eq!(c.extrapolated(), Some(Extrapolated::Above));
+        assert!((c.time(0).unwrap() - -15.0).abs() < 1e-9);
+        assert!(c.time(0).unwrap() < c.time(1).unwrap());
     }
 
     #[test]
