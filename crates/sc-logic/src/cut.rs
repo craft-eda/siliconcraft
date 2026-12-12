@@ -181,7 +181,7 @@ impl Packed {
 
 /// The cuts of the nodes of a network.
 ///
-/// Memory: a dense store with `k` of at most [`PACKED_LEAVES`] (the rewrite bank holds a set for
+/// Memory: a dense store with `k` of at most four (the rewrite bank holds a set for
 /// every node of a body) keeps 20 bytes for each cut and 16 for each node; the sets of a larger
 /// `k` and of a sparse store are plain [`Cut`]s.
 #[derive(Clone, Debug)]
