@@ -215,10 +215,11 @@ fn at_threads(n: usize, d: &Design, period: u32, client: Client, rc: Option<i64>
 }
 
 /// The digest of each case. The cases of `map` with a scope time in the gain regime of the timer view.
+/// The cases of `remap_timing` read the timer at its default net model.
 const BASELINE: &[(&str, &str)] = &[
     (
         "ripple.tight.remap_timing",
-        "c46480c90aa28b1409ab1687d33be498c05d529d821a9db55a88387abaaaeed7",
+        "576601f68cfb1c7eae6cd4d78146cc12a037beb855a949f7a6862a86f122a419",
     ),
     (
         "ripple.tight.map_critical",
@@ -230,7 +231,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "ripple.relaxed.remap_timing",
-        "1794d1424d15b1bb9432127dd2e3e305c9012606b15d71c586473c61009e6569",
+        "484c4f9edb2b046f38381d0d69d3ecfc5c001713d8bafc560ab41ab2a9b422b1",
     ),
     (
         "ripple.relaxed.map_critical",
@@ -242,7 +243,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "chain.tight.remap_timing",
-        "15761d2f14685e949c65479bd8adb8f80612a33233ec9a42e4b6fcbee8b6ec99",
+        "0650418e85a7c3b163a31ca74d60f2db238d923a36b93f43b0df7070e1c2dc56",
     ),
     (
         "chain.tight.map_critical",
@@ -254,7 +255,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "chain.relaxed.remap_timing",
-        "cde40981bd5a07d06196e2c41abe07ec83c744ebf15e427f61c6f8c614525df0",
+        "348f02939b6650f164b2fdc8c2efec101cd45b223dc54574f55a14ec1c5cc4ab",
     ),
     (
         "chain.relaxed.map_critical",
@@ -266,7 +267,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "ripple_constant.tight.remap_timing",
-        "fde6e9c0ca1336489ba460d65485730c73fbbbb8f249bd01e54f075524c9bbf3",
+        "1cd8c856c6b5a6a8f6bd1e3a5904c8ffeef866313a09df8e3609235387f539ee",
     ),
     (
         "ripple_constant.tight.map_critical",
@@ -278,7 +279,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "ripple_constant.relaxed.remap_timing",
-        "bbceca8eeed61a1defe4629b4d36d4f88c35c87109c09104aaabcbf40d22e6dd",
+        "a5b459e01e706148ec7a33363980ebfc5e23daf55cfe3dbc4a0a50cccca01ce8",
     ),
     (
         "ripple_constant.relaxed.map_critical",
@@ -290,7 +291,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "parallel.tight.remap_timing",
-        "28a554774aeed794a4c9b8b9f9dc814180682a33222caa4dfff70c1c4fd6e00b",
+        "dd32ff16499dab95b3077fc121d745db98acb775e401081d36943078e1c359cc",
     ),
     (
         "parallel.tight.map_critical",
@@ -302,7 +303,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "parallel.relaxed.remap_timing",
-        "ce493a7b388be822915d0ae84abe1ee3610d77b037bac5abd0f6ed3596f05a38",
+        "c7131506f9a5ac0cd9ee175462b3acdc7af0ed5f7f504f63e644937d179dc617",
     ),
     (
         "parallel.relaxed.map_critical",
@@ -314,7 +315,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "parallel.tight.remap_timing.small_regions",
-        "8f6864d7bce1cb7707b5f79232627eefdd3121c4551315475f94b6e35ed4e6e9",
+        "047e0d7b1ced37bb819bfb25c3a4f3b166a18253579f64e4819af7d7fc9646f4",
     ),
     (
         "parallel.tight.map_critical.small_regions",

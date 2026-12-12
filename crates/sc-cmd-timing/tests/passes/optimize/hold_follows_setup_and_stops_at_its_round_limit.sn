@@ -84,12 +84,14 @@ endmodule
 # CHECK-NEXT: // phase hold ran=true
 # CHECK-NEXT: // hold kept_rounds=1 buffers_inserted=1 stop="round_limit"
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0433: timing.net_model = waveform needs timing.delay_calc = correlate, not estimate: the drivers are timed with the effective capacitance model
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 # CHECK-NEXT: // diag TIM0210: 1 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: z)
 # CHECK-NEXT: // diag TIM0509: 1 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0433: timing.net_model = waveform needs timing.delay_calc = correlate, not estimate: the drivers are timed with the effective capacitance model
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
@@ -97,6 +99,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0509: 1 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`
 # CHECK-NEXT: // diag TIM0309: 4 clock-to-output delay queries read the slew 0 of an ideal clock pin, below the fit range of their arc: the slew was clipped to the range
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0433: timing.net_model = waveform needs timing.delay_calc = correlate, not estimate: the drivers are timed with the effective capacitance model
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)

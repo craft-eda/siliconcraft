@@ -717,8 +717,11 @@ endmodule
 # CHECK-NEXT: endmodule
 # CHECK-NEXT: // diag OPT0015: `logical_trees`: every sink is taken at its driver and loads are the sum of the pin capacitances
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0425: 78 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__buf_1: A -> X rise, sky130_fd_sc_hd__buf_1: A -> X fall, sky130_fd_sc_hd__buf_2: A -> X rise)
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
+# CHECK-NEXT: // diag TIM0431: 61 nets have an input slew or an effective capacitance outside the axes of the driver waveform and were timed with the effective capacitance model; first: w, z0, z1
+# CHECK-NEXT: // diag TIM0436: 60 nets have a driver waveform read below the first load point of the library and continued linearly; first: z0, z1, z2
 # CHECK-NEXT: // diag OPT0088: 1 nets need more than one stage of `sky130_fd_sc_hd__buf_8`; the 1 of the largest load: `w`: 60 sinks, 564.480 fF, the pin load 564.4800000000002 fF is above the limit 29.348 fF
 # CHECK-NEXT: // diag OPT0005: net `w`: 22 buffers in 2 levels, 4.382 fF left on the driver

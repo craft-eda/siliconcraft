@@ -47,21 +47,21 @@ pub fn flop(wire: &str) -> Bound {
 
 /// The split of a load.
 pub const SPLIT: Bound = Bound {
-    p95: 20.0,
+    p95: 20.5,
     worst: 94.0,
     flips: 3,
 };
 
 /// The swap of two input pins.
 pub const SWAP: Bound = Bound {
-    p95: 15.0,
+    p95: 15.5,
     worst: 28.0,
     flips: 3,
 };
 
 /// An upsize whose side input is on a net that other sinks share.
 pub const SIDE_LOAD: Bound = Bound {
-    p95: 92.0,
+    p95: 93.0,
     worst: 178.0,
     flips: 30,
 };

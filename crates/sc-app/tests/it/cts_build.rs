@@ -402,17 +402,17 @@ fn the_buffers_keep_their_points_and_the_cells_they_land_on_move() {
     let fell_back = message_of(&sink, "CTS0025");
     assert!(fell_back.is_none(), "{fell_back:?}");
     let note = message_of(&sink, "CTS0028").expect("the note of the moves");
-    // 12 of the 21 buffers take the sites at their points and 9 move up to 4.1 um, off points
+    // 13 of the 21 buffers take the sites at their points and 8 move up to 6.4 um, off points
     // that other buffers of the plan share (the old placement, which moved the placed cells
     // only to make room near a buffer, left them a median 4.1 um and at most 21.8 um away).
     // The placed cells give way: the note counts every placed cell that moved.
     assert_eq!(
         note,
         format!(
-            "12 of 21 clock cells took the site at their planned points (median move 1.8 um), 9 moved farther than a row where their point has no site: largest 4.1 um (`g1368`); {moved} other cells moved to make room: median 6.4 um, p95 35.6 um, largest 84.6 um"
+            "13 of 21 clock cells took the site at their planned points (median move 2.0 um), 8 moved farther than a row where their point has no site: largest 6.4 um (`g1364`); {moved} other cells moved to make room: median 6.0 um, p95 66.8 um, largest 131.2 um"
         )
     );
-    assert_eq!(moved, 280);
+    assert_eq!(moved, 420);
 }
 
 /// A clock cell past `cts.max_buffer_move_um` is the error `CTS0029` (not `CTS0021`, the bound
