@@ -854,20 +854,34 @@ impl PackedLib {
         if let Some(why) = wave_problem(w) {
             return Err(format!("the driver waveform {why}"));
         }
-        let mut put = |v: &[f64]| -> Result<Range<u32>, String> {
-            let s = to_u32(self.data.len()).map_err(|_| "the data array is too large")?;
-            self.data.extend_from_slice(v);
-            let e = to_u32(self.data.len()).map_err(|_| "the data array is too large")?;
+        let wave = self.append_wave(w, |this, v| -> Result<Range<u32>, String> {
+            let large = |_| "the data array is too large".to_owned();
+            let s = to_u32(this.data.len()).map_err(large)?;
+            this.data.extend_from_slice(v);
+            let e = to_u32(this.data.len()).map_err(large)?;
             Ok(s..e)
-        };
-        let slew = put(&w.slew)?;
-        let load = put(&w.load)?;
-        let levels = put(&w.levels)?;
-        let reference = put(&w.reference)?;
-        let t = put(&w.time)?.start;
-        let i = put(&w.current)?.start;
+        })?;
         let a = &mut self.arcs[arc];
-        a.wave[out.idx()] = Some(WaveRef {
+        a.wave[out.idx()] = Some(wave);
+        a.wave_why[out.idx()] = None;
+        self.id = LibId::default();
+        Ok(())
+    }
+
+    /// Appends the axes and samples of `w` with `put` (which appends a slice to the data and
+    /// says where) and gives their place: the one layout of a record in the data array.
+    fn append_wave<E>(
+        &mut self,
+        w: &DriverWaves,
+        mut put: impl FnMut(&mut Self, &[f64]) -> Result<Range<u32>, E>,
+    ) -> Result<WaveRef, E> {
+        let slew = put(self, &w.slew)?;
+        let load = put(self, &w.load)?;
+        let levels = put(self, &w.levels)?;
+        let reference = put(self, &w.reference)?;
+        let t = put(self, &w.time)?.start;
+        let i = put(self, &w.current)?.start;
+        Ok(WaveRef {
             slew,
             load,
             levels,
@@ -876,10 +890,7 @@ impl PackedLib {
             i,
             swing: w.swing,
             source: w.source,
-        });
-        a.wave_why[out.idx()] = None;
-        self.id = LibId::default();
-        Ok(())
+        })
     }
 
     /// Copies the two driver waveforms of the arc into the data array.
@@ -921,28 +932,12 @@ impl PackedLib {
             ));
         }
         let limit = allocation.bounds.map_or(0, |b| b.counts.data);
-        let put = |this: &mut Self, v: &[f64]| -> Result<Range<u32>, BuildFailure> {
+        self.append_wave(w, |this, v| {
             let s = to_u32(this.data.len())?;
             allocation.room(this.data.len(), v.len(), limit, "data")?;
             this.data.extend_from_slice(v);
             allocation.checkpoint(job, "packed.copy.after")?;
             Ok(s..to_u32(this.data.len())?)
-        };
-        let slew = put(self, &w.slew)?;
-        let load = put(self, &w.load)?;
-        let levels = put(self, &w.levels)?;
-        let reference = put(self, &w.reference)?;
-        let t = put(self, &w.time)?.start;
-        let i = put(self, &w.current)?.start;
-        Ok(WaveRef {
-            slew,
-            load,
-            levels,
-            reference,
-            t,
-            i,
-            swing: w.swing,
-            source: w.source,
         })
     }
 
