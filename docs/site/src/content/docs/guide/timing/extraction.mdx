@@ -13,7 +13,7 @@ Extraction turns wires into resistance and capacitance for the timer. The exampl
 ## Wire trees
 
 <GuideSection id="wire-trees" written>
-The timer needs the shape of a net before it can give it a delay. With `timing.wire steiner` it builds a Steiner tree for each net of a placed design: a tree on the pins of the net, as short as the tree finder gets it, whose edges are the wire pieces. A net with up to `timing.pd_degree` pins (11 by default) gets a tree from the FLUTE tables [@flute08], a larger net a Prim-Dijkstra tree [@pd18] whose weight `timing.pd_alpha` trades wire length (0) against the length of the path from the driver (1). The defaults suit most designs.
+The timer needs the shape of a net before it can give it a delay. With `timing.wire steiner` it builds a Steiner tree for each net of a placed design: a tree on the pins of the net, as short as the tree finder gets it, whose edges are the wire pieces. A net with up to `timing.pd_degree` pins (11 by default) gets a tree from the FLUTE tables, a larger net a Prim-Dijkstra tree whose weight `timing.pd_alpha` trades wire length (0) against the length of the path from the driver (1). The defaults suit most designs.
 
 You can look at the knobs of the trees with the help of the tool:
 

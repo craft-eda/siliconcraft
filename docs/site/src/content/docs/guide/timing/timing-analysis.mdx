@@ -125,7 +125,7 @@ The two differ by under 10 ps on this short path. A query of `estimate` that lie
 ### Wire delay and driver model
 
 <GuideSection id="wire-delay-and-driver-model" written>
-Wire delay needs wires. `timing.wire` says where they come from: `none` times the cells with no wire, and `steiner` builds a Steiner tree for each net of the placed design and gives it a resistance and a capacitance per um. The delay along a tree is the Elmore delay [@elmore48]. The driver sees the net through `timing.net_model`: `lumped` is the total capacitance, `ceff` (the default) the effective capacitance of the pi model of the net.
+Wire delay needs wires. `timing.wire` says where they come from: `none` times the cells with no wire, and `steiner` builds a Steiner tree for each net of the placed design and gives it a resistance and a capacitance per um. The delay along a tree is the Elmore delay. The driver sees the net through `timing.net_model`: `lumped` is the total capacitance, `ceff` (the default) the effective capacitance of the pi model of the net.
 
 The same pin as above, with no wires, with Steiner trees and with a wire resistance and capacitance of your own:
 
