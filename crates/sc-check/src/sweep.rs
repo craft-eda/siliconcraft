@@ -870,10 +870,6 @@ struct RollingCex<'a> {
 }
 
 impl<'a> RollingCex<'a> {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "initializes both circuit slices from the simulation state"
-    )]
     fn new(
         pairs: &Pairs,
         ix_a: &Arc<LocalIndex>,
@@ -1958,8 +1954,10 @@ fn check_once(
             pairs,
             (p.a.1, p.b.1, kinds_differ),
             sim,
-            Some(&mut rolling),
-            opts.budget,
+            Limits {
+                rolling: Some(&mut rolling),
+                budget: opts.budget,
+            },
             job,
         )?;
         asked += 1;
@@ -2016,24 +2014,30 @@ fn record_work(span: &tracing::Span, now: sc_sat::SatStats, base: sc_sat::SatSta
     span.record("decisions", now.decisions.saturating_sub(base.decisions));
 }
 
-/// Decides one output pair `(la, lb)` within `budget` conflicts a solver call: simulation
-/// first (a differing pattern is a counterexample), then the solver. With `kinds_differ` (a
-/// set control against a reset control) the solver is first asked whether one of the two
-/// controls can be active. `Undecided` when a call used its budget.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "check state, simulation, rolling CEX buffer and budget"
-)]
+/// What [`decide`] may use besides the circuits: the rolling counterexample buffer, when the
+/// check keeps one, and the conflict budget of each solver call.
+struct Limits<'r, 'c> {
+    rolling: Option<&'r mut RollingCex<'c>>,
+    budget: Budget,
+}
+
+/// Decides one output pair `(la, lb)` within `limits.budget` conflicts a solver call:
+/// simulation first (a differing pattern is a counterexample), then the solver. With
+/// `kinds_differ` (a set control against a reset control) the solver is first asked whether
+/// one of the two controls can be active. `Undecided` when a call used its budget.
 fn decide(
     miter: &mut Miter<'_>,
     solver: &mut dyn SatSolver,
     pairs: &Pairs,
     (la, lb, kinds_differ): (Lit, Lit, bool),
     (va, vb, pats): Sim<'_>,
-    mut rolling: Option<&mut RollingCex<'_>>,
-    budget: Budget,
+    limits: Limits<'_, '_>,
     job: &Job,
 ) -> Result<OutStatus, Diagnostic> {
+    let Limits {
+        mut rolling,
+        budget,
+    } = limits;
     let assignment = |values: &dyn Fn(usize) -> bool| -> Vec<(CutPoint, bool)> {
         pairs
             .inputs
@@ -2163,8 +2167,10 @@ fn escalate(
                 pairs,
                 (p.a.1, p.b.1, fire[k]),
                 sim,
-                None,
-                Budget::conflicts(budget),
+                Limits {
+                    rolling: None,
+                    budget: Budget::conflicts(budget),
+                },
                 job,
             )?;
             *left = left.saturating_sub(solver.stats().conflicts.saturating_sub(before));
