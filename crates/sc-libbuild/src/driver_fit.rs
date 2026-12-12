@@ -329,27 +329,41 @@ pub(crate) fn fit(
     Ok(wave)
 }
 
+/// Why [`fit_tables`] gave no record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FitFail {
+    /// The tables are not on one grid of input slew and load.
+    NoGrid,
+    /// The swing is not known or not positive.
+    NoSwing,
+    /// The first grid point (row-major) with no solution: the indices on the input slew and the
+    /// load axis.
+    NoSolution(usize, usize),
+}
+
 /// The fitted waveform of the output edge `rise` of a delay and a slew table on one grid of
-/// input slew and load, for a swing of `swing` V: the record the library build fits for an edge
-/// with no CCS waveform, for a caller that has new tables (a characterisation) and needs the
-/// record of the same source.
+/// input slew and load: the record the library build fits for an edge with no CCS waveform, for
+/// a caller that has new tables (a characterisation) and needs the record of the same source.
+/// `swing` gives the swing in V, asked for after the grid is checked (the library build says
+/// that it is missing once for a file, and only for an edge it can fit).
 ///
 /// # Errors
-/// `Err((i, j))`: the first grid point (row-major) with no solution; tables
-/// that are not on one grid of input slew and load, or a swing that is not positive, fail at
-/// `(0, 0)`.
+/// [`FitFail`].
 pub fn fit_tables(
     th: &Thresholds,
     rise: bool,
     delay: &Table,
     slew: &Table,
-    swing: f64,
-) -> Result<DriverWaves, (usize, usize)> {
+    swing: impl FnOnce() -> Option<f64>,
+) -> Result<DriverWaves, FitFail> {
     if grid(delay).is_none() || grid(delay) != grid(slew) {
-        return Err((0, 0));
+        return Err(FitFail::NoGrid);
     }
+    let swing = swing()
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .ok_or(FitFail::NoSwing)?;
     let edge = if rise { Edge::Rise } else { Edge::Fall };
-    fit(th, edge, delay, slew, swing)
+    fit(th, edge, delay, slew, swing).map_err(|(i, j)| FitFail::NoSolution(i, j))
 }
 
 #[cfg(test)]

@@ -213,13 +213,13 @@ pub fn patch(lib: &PackedLib, arc: usize, out: Rf, t: &Table, thr: &PinThr) -> R
             out == Rf::Rise,
             &table(&t.delay),
             &table(&t.slew),
-            old.swing,
+            || Some(old.swing),
         ) {
             Ok(w) => patched
                 .set_wave(arc, out, &w)
                 .map_err(anyhow::Error::msg)
                 .context("the fitted waveform of the characterised tables")?,
-            Err((i, j)) => {
+            Err(sc_libbuild::FitFail::NoSolution(i, j)) => {
                 patched.arcs[arc].wave[out.idx()] = None;
                 patched.arcs[arc].wave_why[out.idx()] =
                     Some(sc_db::library::WaveAbsent::FitNoSolution {
@@ -228,6 +228,7 @@ pub fn patch(lib: &PackedLib, arc: usize, out: Rf, t: &Table, thr: &PinThr) -> R
                     });
                 patched.id = sc_timing::delay::LibId::default();
             }
+            Err(e) => bail!("the characterised tables cannot be fitted: {e:?}"),
         }
     }
     Ok(patched)
@@ -350,7 +351,7 @@ mod tests {
             true,
             &table(&t.delay),
             &table(&t.slew),
-            0.7,
+            || Some(0.7),
         )
         .unwrap();
         let got = wave_of(&p, 0, Rf::Rise);

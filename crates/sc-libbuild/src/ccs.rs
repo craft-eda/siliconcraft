@@ -26,6 +26,7 @@ use sc_liberty::{CurrentVector, Library, OutputCurrent, Timing};
 
 use crate::codes::{LB0161, LB0162, LB0163};
 use crate::ctx::Ctx;
+use crate::driver_fit::FitFail;
 use crate::units::LibertyUnits;
 
 /// The fraction of the swing every integrated vector must reach: the top level of the grid.
@@ -207,15 +208,12 @@ fn fitted(
     let Some(slew) = slew else {
         return Fitted::Skipped;
     };
-    if grid(delay).is_none() || grid(delay) != grid(slew) {
-        return Fitted::Skipped;
-    }
-    let Some(swing) = swing(src, ctx) else {
-        return Fitted::Skipped;
-    };
-    match crate::driver_fit::fit(src.thresholds, edge, delay, slew, swing) {
+    match crate::driver_fit::fit_tables(src.thresholds, edge == Edge::Rise, delay, slew, || {
+        swing(src, ctx)
+    }) {
         Ok(w) => Fitted::Wave(w),
-        Err((i, j)) => Fitted::NoSolution {
+        Err(FitFail::NoGrid | FitFail::NoSwing) => Fitted::Skipped,
+        Err(FitFail::NoSolution(i, j)) => Fitted::NoSolution {
             slew: u16::try_from(i).unwrap_or(u16::MAX),
             load: u16::try_from(j).unwrap_or(u16::MAX),
         },

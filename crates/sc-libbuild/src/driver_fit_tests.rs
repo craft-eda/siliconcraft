@@ -6,7 +6,7 @@
     reason = "test code; the values are exact by construction or compared with a stated tolerance"
 )]
 
-use super::{Ecs, Marks, STEPS, Solved, fit, fit_point, slope, solve_x_steps};
+use super::{Ecs, FitFail, Marks, STEPS, Solved, fit, fit_point, fit_tables, slope, solve_x_steps};
 use crate::ccs::{Edge, marks};
 use sc_db::library::{Table, TableVar, Thresholds, WaveSource};
 
@@ -346,4 +346,25 @@ fn the_fit_is_the_same_at_any_thread_count() {
             .collect()
     };
     assert_eq!(bits(&one), bits(&four));
+}
+
+/// The public form of the fit checks the grid, then asks for the swing, and gives what `fit`
+/// gives.
+#[test]
+fn the_fit_of_tables_checks_the_grid_before_it_asks_for_the_swing() {
+    let th = Thresholds::default();
+    let (d, s) = tables(1.5, 3.0, 1.0, &th, Edge::Rise);
+    let want = fit(&th, Edge::Rise, &d, &s, 0.7).unwrap();
+    assert_eq!(fit_tables(&th, true, &d, &s, || Some(0.7)).unwrap(), want);
+    // Tables on two grids: no swing is asked for.
+    let mut other = s.clone();
+    other.index_2.pop();
+    other.values.truncate(other.values.len() - 3);
+    assert_eq!(
+        fit_tables(&th, true, &d, &other, || panic!("asked for the swing")),
+        Err(FitFail::NoGrid)
+    );
+    for bad in [None, Some(0.0), Some(f64::NAN)] {
+        assert_eq!(fit_tables(&th, true, &d, &s, || bad), Err(FitFail::NoSwing));
+    }
 }
