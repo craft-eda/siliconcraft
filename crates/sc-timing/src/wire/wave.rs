@@ -40,8 +40,13 @@
 //!   of a piece; above [`WAVE_TOLERANCE`] the solve did not converge. (Iterating all pieces
 //!   together from the total capacitance, as the paper does, takes 6 to 10 steps on the test
 //!   pis; the secant takes 4 to 5.)
-//! - Delay: the time of the output threshold less the reference time of the input slew. Slew:
-//!   the time between the slew thresholds over the derate. The 50 to 90 percent span scaled to
+//! - Delay: the time of the output threshold less the reference time of the input slew, with the
+//!   threshold read on the record at its absolute time at the effective capacitance of the charge
+//!   into the pi from 0 to that threshold under the solved waveform ([`cumulative_time`]; the
+//!   definition of Qian, Pullela and Pillage 1994 and Dartu, Menezes and Pileggi 1996). The
+//!   chained pieces put every threshold early when the driver current still rises in time, so
+//!   they serve the slew and the shape only. Slew: the time between the slew thresholds of the
+//!   chained pieces over the derate. The 50 to 90 percent span scaled to
 //!   the slew thresholds was measured against it on the ASAP7 CCS data and is worse (design page
 //!   "Delay calculation", "Waveform model").
 //! - A pi with `R = 0` or `C1 = 0` is a capacitor: every piece reads the record at the total
@@ -382,6 +387,87 @@ fn solve_raw(
     Ok(raw)
 }
 
+/// The most rounds of the cumulative solve.
+const CUM_ROUNDS: u32 = 30;
+
+/// The time of the last of the thresholds `v` (fractions of the swing, at least two) read on the
+/// record at its absolute time, at the effective capacitance of the charge into the pi from 0 to
+/// that threshold under the solved waveform (Qian, Pullela and Pillage 1994, Dartu, Menezes and
+/// Pileggi 1996: `Ceff` is the capacitor that takes the same charge to the same voltage in the
+/// same time). The time of each threshold is the record at its own cumulative capacitance and the
+/// waveform is the line through those times from the time of `v = 0` (the two first thresholds
+/// extended); the capacitances are iterated together, half way to the charge of the last round,
+/// from the total capacitance until they move by less than a millionth or after [`CUM_ROUNDS`].
+/// Returns the time and whether a lookup continued the load axis below and above.
+fn cumulative_time(
+    lib: &PackedLib,
+    w: &WaveRef,
+    in_slew: f64,
+    pi: Pi,
+    v: &[f64],
+    pos: &[LevelPos],
+) -> Result<(f64, bool, bool), WaveFail> {
+    let n = v.len();
+    debug_assert!((2..=MAX_THRESHOLDS).contains(&n));
+    let range = |e: WaveError| match e {
+        WaveError::Extrapolated { .. } => WaveFail::Extrapolation(e),
+        _ => WaveFail::Range(e),
+    };
+    let bad = WaveFail::NoConverge { residual: f64::NAN };
+    let (mut below, mut above) = (false, false);
+    let mut c = [pi.total(); MAX_THRESHOLDS];
+    let mut t = [0.0; MAX_THRESHOLDS];
+    for round in 0..=CUM_ROUNDS {
+        for k in 0..n {
+            let cell = lib.wave_cell(w, in_slew, c[k]).map_err(range)?;
+            match cell.extrapolated() {
+                Some(Extrapolated::Below) => below = true,
+                Some(Extrapolated::Above) => above = true,
+                None => {}
+            }
+            t[k] = cell.time_at(pos[k]).map_err(range)?;
+        }
+        if round == CUM_ROUNDS {
+            break;
+        }
+        let cell = lib.wave_cell(w, in_slew, c[0]).map_err(range)?;
+        let slope = (cell.time_at(pos[1]).map_err(range)? - cell.time_at(pos[0]).map_err(range)?)
+            / (v[1] - v[0]);
+        let (mut d, mut v_a, mut t_a, mut q) = (0.0, 0.0, t[0] - v[0] * slope, 0.0);
+        let mut moved = 0.0_f64;
+        for k in 0..n {
+            let dt = (t[k] - t_a).max(1e-9);
+            let (dq, d_end) = advance(pi, v[k] - v_a, dt, d);
+            q += dq;
+            let next = 0.5 * (c[k] + q / v[k]);
+            if !(next.is_finite() && next > 0.0) {
+                return Err(bad);
+            }
+            moved = moved.max(((next - c[k]) / c[k]).abs());
+            c[k] = next;
+            (d, v_a, t_a) = (d_end, v[k], t[k]);
+        }
+        if moved < 1e-6 {
+            // The times are read once more at the capacitances just found.
+            for k in 0..n {
+                let cell = lib.wave_cell(w, in_slew, c[k]).map_err(range)?;
+                match cell.extrapolated() {
+                    Some(Extrapolated::Below) => below = true,
+                    Some(Extrapolated::Above) => above = true,
+                    None => {}
+                }
+                t[k] = cell.time_at(pos[k]).map_err(range)?;
+            }
+            break;
+        }
+    }
+    if t[n - 1].is_finite() {
+        Ok((t[n - 1], below, above))
+    } else {
+        Err(bad)
+    }
+}
+
 /// The waveform solve for arc `arc` of `lib`, output edge `out`, input slew `in_slew` and load
 /// `pi`; `thr` are the thresholds of the output pin.
 ///
@@ -423,7 +509,7 @@ pub(crate) fn solve_steps(
         fr.out + 2.0 * third,
         fr.hi,
     ];
-    let raw = solve_raw(lib, w, in_slew, pi, &frac, steps)?;
+    let mut raw = solve_raw(lib, w, in_slew, pi, &frac, steps)?;
     if raw.residual > WAVE_TOLERANCE {
         return Err(WaveFail::NoConverge {
             residual: raw.residual,
@@ -434,9 +520,24 @@ pub(crate) fn solve_steps(
         .arc(lib, arc, in_slew, pi.total(), out)
         .ok_or(WaveFail::NoWave)?;
     let time: [f64; PIECES] = std::array::from_fn(|r| raw.time(r));
+    // The delay is the output threshold at its cumulative effective capacitance; a capacitor is
+    // the lookup at the total load.
+    let time_out = if raw.capacitive {
+        time[TH]
+    } else {
+        let mut pos = [LevelPos { k: 0, f: 0.0 }; PIECES];
+        for (p, x) in pos.iter_mut().zip(&frac) {
+            *p = lib.wave_level(w, *x).map_err(WaveFail::Range)?;
+        }
+        let (t, below, above) =
+            cumulative_time(lib, w, in_slew, pi, &frac[..=TH], &pos[..=TH])?;
+        raw.below |= below;
+        raw.above |= above;
+        t
+    };
     let c_region: [f64; PIECES] = std::array::from_fn(|r| raw.c[r]);
     let solved = Solved {
-        delay: time[TH] - reference,
+        delay: time_out - reference,
         slew: (time[HI] - time[LO]) / thr.derate,
         case: if raw.capacitive {
             Case::Capacitive

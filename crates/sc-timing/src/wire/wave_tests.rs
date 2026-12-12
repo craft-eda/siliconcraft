@@ -301,10 +301,14 @@ fn the_solve_on_a_pi_follows_the_integration_of_the_same_source() {
             // 3.0 percent). The pieces are straight lines, so the error falls with their number.
             // The record has the levels of the inner vertices (0.35, 0.6 and 0.7), so the solve
             // reads them and does not interpolate: the slew error falls from 2.4 to 1.3 percent.
+            // The delay is read at the cumulative capacitance: on this source, whose current
+            // falls in time, it is up to 4.7 percent early on the shielded pis and 1.1 percent on
+            // the mild ones (the chained pieces were within 1.2 and 0.3 percent); on the records of drivers whose current still
+            // rises in time it is the other way round (design page "Delay calculation").
             let (bd, bs) = if pi.r < 0.6 {
-                (0.005, 0.005)
+                (0.012, 0.005)
             } else {
-                (0.015, 0.015)
+                (0.05, 0.015)
             };
             assert!(
                 ed.abs() < bd && es.abs() < bs,
@@ -748,4 +752,58 @@ fn a_shielded_pi_scales_the_table_slew_by_the_wire_effect() {
     let want = tab.delay + (o.delay - cap.delay);
     assert_eq!(o.anchored_delay().to_bits(), want.to_bits());
     assert_eq!(o.as_ceff().drv_delay.to_bits(), want.to_bits());
+}
+
+/// The delay is the time of the output threshold read on the record at its absolute time, at the
+/// effective capacitance of the charge of the pi from 0 to that threshold (Qian-Pullela-Pillage
+/// and Dartu-Menezes-Pileggi), not the sum of pieces each read at its own capacitance. The values
+/// are those of the reference solve of the analysis (a Python copy of the stage solve with the
+/// cumulative rule, run on this record); the chained sum is earlier by up to 0.04 ps.
+#[test]
+fn the_delay_is_read_at_the_cumulative_effective_capacitance() {
+    for (s, pi, cum, chained) in [
+        (
+            40.0,
+            Pi {
+                c1: 6.0,
+                r: 3.0,
+                c2: 2.0,
+            },
+            14.939_758_103_612_228,
+            14.980_193_999_152_338,
+        ),
+        (
+            10.0,
+            Pi {
+                c1: 10.0,
+                r: 6.0,
+                c2: 1.0,
+            },
+            11.982_502_424_217_559,
+            11.990_031_047_054_554,
+        ),
+    ] {
+        let o = solve_ecs(s, pi, WAVE_STEPS).unwrap();
+        assert!((o.delay - cum).abs() < 1e-4, "{} vs {cum}", o.delay);
+        assert!(
+            (o.delay - chained).abs() > 1e-3,
+            "the delay is the chained one"
+        );
+        // The chained pieces stay the time axis of the slew and the shape.
+        let reference = 0.25 * s;
+        assert!((o.time[TH] - reference - chained).abs() < 1e-6);
+    }
+}
+
+/// A pi without resistance reads the record at the total load: the cumulative rule is the
+/// lookup, and the anchored delay is the table delay bit for bit.
+#[test]
+fn the_cumulative_delay_of_a_capacitor_is_the_lookup() {
+    let o = solve_ecs(25.0, Pi::lumped(8.0), WAVE_STEPS).unwrap();
+    assert_eq!(o.delay.to_bits(), o.delay_cap.to_bits());
+    assert_eq!(o.time[TH].to_bits(), (o.delay + 0.25 * 25.0).to_bits());
+    assert_eq!(
+        o.anchored_delay().to_bits(),
+        table_at(25.0, 8.0).delay.to_bits()
+    );
 }
