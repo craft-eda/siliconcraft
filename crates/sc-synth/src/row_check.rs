@@ -1013,10 +1013,6 @@ impl<'a> Side<'a> {
     /// first (so [`Self::resolve`] has them on its own stack, and a chain of writes costs no Rust
     /// recursion) and a count of the ops the build makes. With `build` true every demand is
     /// cached, and the result is the scratch value.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one walk of the cone that collects the demands or builds the copy, so the two cannot differ"
-    )]
     fn stored_pass(
         &mut self,
         inj: ValueId,
@@ -1034,111 +1030,50 @@ impl<'a> Side<'a> {
             k,
             w: elem,
         };
-        let mut deps = vec![old_row];
-        let mut ops = 0u64;
         // The placeholder of a value that a collecting pass would have made.
         let ph = ValueId::new(0);
         let row_val = if build { self.resolved(old_row)? } else { ph };
-        let mut local: BTreeMap<u32, Option<ValueId>> = BTreeMap::new();
+        let mut cone = StoredCone {
+            target,
+            build,
+            row_val,
+            placeholder: ph,
+            local: BTreeMap::new(),
+            deps: vec![old_row],
+            ops: 0,
+        };
         let mut stack = vec![root];
         while let Some(v) = stack.last().copied() {
-            if local.contains_key(&v.raw()) {
+            if cone.local.contains_key(&v.raw()) {
                 stack.pop();
                 continue;
             }
             if !self.reaches_array_read(v) {
-                local.insert(v.raw(), None);
+                cone.local.insert(v.raw(), None);
                 stack.pop();
                 continue;
             }
             let op = self.src.value_op(v);
             let kind = self.src.op_kind(op);
             let args = self.src.op_args(op);
-            if matches!(kind, OpKind::ArrayGet | OpKind::ReadPort) {
-                if (args[0], args[1]) == target {
-                    local.insert(v.raw(), Some(row_val));
-                    stack.pop();
-                    continue;
-                }
-                if !local.contains_key(&args[1].raw()) {
-                    stack.push(args[1]);
-                    continue;
-                }
-                let Some(idx_sub) = local[&args[1].raw()] else {
-                    local.insert(v.raw(), None);
-                    stack.pop();
-                    continue;
-                };
-                let Ty::Array { len, elem } = self.src.value_ty(args[0]) else {
-                    return Err(self.refuse(&format!("{op} reads no array")));
-                };
-                let rows = (0..len).map(|r| Demand::Row {
-                    arr: args[0],
-                    k: r,
-                    w: elem,
-                });
-                if build {
-                    let mut elems = Vec::with_capacity(len as usize);
-                    for d in rows {
-                        elems.push(self.resolved(d)?);
-                    }
-                    let created = self.add(OpSpec::ArrayCreate { args: &elems })?;
-                    let read = self.make_array_get(v, created, idx_sub)?;
-                    local.insert(v.raw(), Some(read));
-                } else {
-                    deps.extend(rows);
-                    ops += 6;
-                    local.insert(v.raw(), Some(ph));
-                }
-                stack.pop();
-                continue;
-            }
-            if !Self::is_logic(kind) {
-                local.insert(v.raw(), None);
-                stack.pop();
-                continue;
-            }
-            let missing: Vec<ValueId> = args
-                .iter()
-                .copied()
-                .filter(|a| !local.contains_key(&a.raw()))
-                .collect();
-            if !missing.is_empty() {
-                stack.extend(missing);
-                continue;
-            }
-            if args
-                .iter()
-                .all(|a| local.get(&a.raw()).copied().flatten().is_none())
-            {
-                local.insert(v.raw(), None);
-                stack.pop();
-                continue;
-            }
-            if build {
-                let mut mapped = Vec::with_capacity(args.len());
-                for a in args {
-                    match local.get(&a.raw()).copied().flatten() {
-                        Some(sv) => mapped.push(sv),
-                        None => mapped.push(self.resolved(Demand::Value(a))?),
-                    }
-                }
-                let copy = self.make(op, &mapped)?;
-                local.insert(v.raw(), Some(copy));
+            let step = if matches!(kind, OpKind::ArrayGet | OpKind::ReadPort) {
+                self.stored_read(&mut cone, v, op, &args)?
+            } else if Self::is_logic(kind) {
+                self.stored_logic(&mut cone, v, op, kind, &args)?
             } else {
-                ops += copy_ops(kind, args.len());
-                for a in args {
-                    if local.get(&a.raw()).copied().flatten().is_none() {
-                        deps.push(Demand::Value(a));
-                    }
+                cone.local.insert(v.raw(), None);
+                Step::Done
+            };
+            match step {
+                Step::Done => {
+                    stack.pop();
                 }
-                local.insert(v.raw(), Some(ph));
+                Step::Need(missing) => stack.extend(missing),
             }
-            stack.pop();
         }
-        let top = local.get(&root.raw()).copied().flatten();
+        let top = cone.local.get(&root.raw()).copied().flatten();
         if top.is_none() {
-            deps.push(Demand::Value(root));
+            cone.deps.push(Demand::Value(root));
         }
         let made = if build {
             Some(match top {
@@ -1148,7 +1083,100 @@ impl<'a> Side<'a> {
         } else {
             None
         };
-        Ok((deps, ops, made))
+        Ok((cone.deps, cone.ops, made))
+    }
+
+    /// One step of the cone walk of [`Self::stored_pass`] at an array read `v` (`array_get` or
+    /// `read_port`). The read of the written array at its own index is the old row; a read of
+    /// another index or array is built (or counted) from the rows of its array.
+    fn stored_read(
+        &mut self,
+        cone: &mut StoredCone,
+        v: ValueId,
+        op: OpId,
+        args: &[ValueId],
+    ) -> Result<Step, Diagnostic> {
+        if (args[0], args[1]) == cone.target {
+            cone.local.insert(v.raw(), Some(cone.row_val));
+            return Ok(Step::Done);
+        }
+        if !cone.local.contains_key(&args[1].raw()) {
+            return Ok(Step::Need(vec![args[1]]));
+        }
+        let Some(idx_sub) = cone.local[&args[1].raw()] else {
+            cone.local.insert(v.raw(), None);
+            return Ok(Step::Done);
+        };
+        let Ty::Array { len, elem } = self.src.value_ty(args[0]) else {
+            return Err(self.refuse(&format!("{op} reads no array")));
+        };
+        let rows = (0..len).map(|r| Demand::Row {
+            arr: args[0],
+            k: r,
+            w: elem,
+        });
+        if cone.build {
+            let mut elems = Vec::with_capacity(len as usize);
+            for d in rows {
+                elems.push(self.resolved(d)?);
+            }
+            let created = self.add(OpSpec::ArrayCreate { args: &elems })?;
+            let read = self.make_array_get(v, created, idx_sub)?;
+            cone.local.insert(v.raw(), Some(read));
+        } else {
+            cone.deps.extend(rows);
+            cone.ops += 6;
+            cone.local.insert(v.raw(), Some(cone.placeholder));
+        }
+        Ok(Step::Done)
+    }
+
+    /// One step of the cone walk of [`Self::stored_pass`] at a logic op `v` (see
+    /// [`Self::is_logic`]). Its copy is made when `build` is set, else its cost and the
+    /// demands it needs are counted.
+    fn stored_logic(
+        &mut self,
+        cone: &mut StoredCone,
+        v: ValueId,
+        op: OpId,
+        kind: OpKind,
+        args: &[ValueId],
+    ) -> Result<Step, Diagnostic> {
+        let missing: Vec<ValueId> = args
+            .iter()
+            .copied()
+            .filter(|a| !cone.local.contains_key(&a.raw()))
+            .collect();
+        if !missing.is_empty() {
+            return Ok(Step::Need(missing));
+        }
+        if args
+            .iter()
+            .all(|a| cone.local.get(&a.raw()).copied().flatten().is_none())
+        {
+            cone.local.insert(v.raw(), None);
+            return Ok(Step::Done);
+        }
+        if cone.build {
+            let mut mapped = Vec::with_capacity(args.len());
+            for &a in args {
+                match cone.local.get(&a.raw()).copied().flatten() {
+                    Some(sv) => mapped.push(sv),
+                    None => mapped.push(self.resolved(Demand::Value(a))?),
+                }
+            }
+            let copy = self.make(op, &mapped)?;
+            cone.local.insert(v.raw(), Some(copy));
+        } else {
+            cone.ops += copy_ops(kind, args.len());
+            for &a in args {
+                if cone.local.get(&a.raw()).copied().flatten().is_none() {
+                    cone.deps.push(Demand::Value(a));
+                }
+            }
+            cone.local.insert(v.raw(), Some(cone.placeholder));
+        }
+        Ok(Step::Done)
     }
 
     fn resolved(&self, d: Demand) -> Result<ValueId, Diagnostic> {
@@ -2396,6 +2424,32 @@ fn copy_ops(kind: OpKind, n: usize) -> u64 {
         OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => 4,
         _ => 1,
     }
+}
+
+/// The state of one cone walk of [`Side::stored_pass`]. One walk serves both modes: with
+/// `build` unset it only collects the demands and the cost, with it set it builds the copy.
+struct StoredCone {
+    /// The array and the index of the write being replaced.
+    target: (ValueId, ValueId),
+    /// Whether the walk builds the copy (`true`) or only collects (`false`).
+    build: bool,
+    /// The old row `k` of the array, when building; the placeholder otherwise.
+    row_val: ValueId,
+    /// The value a collecting walk records in place of a built one.
+    placeholder: ValueId,
+    /// The value of each visited op: `None` when it does not depend on the array read.
+    local: BTreeMap<u32, Option<ValueId>>,
+    /// The demands the walk needs before it can build.
+    deps: Vec<Demand>,
+    /// The ops the copy makes (a count of the cost when not building).
+    ops: u64,
+}
+
+/// What one step of the cone walk asks for: the value is done, or the walk first needs these
+/// values on its stack.
+enum Step {
+    Done,
+    Need(Vec<ValueId>),
 }
 
 impl Side<'_> {
