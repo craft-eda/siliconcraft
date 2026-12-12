@@ -17,7 +17,6 @@ use sc_check::{ConeSim, Patterns};
 use sc_core::id::DpRegionId;
 use sc_db::{Db, Role};
 use sc_logic::frozen::{ACTIVE_EDIT, EDIT};
-use sc_logic::rwr::CutBank;
 use sc_logic::rwr::RewriteParams;
 use sc_logic::{AigOps as _, KernelPar, Network, Storage};
 use sc_pass::Pass;
@@ -127,7 +126,7 @@ fn the_result_is_the_same_text_at_1_8_and_16_threads() {
 fn round(ir: &mut BitIr, m: BModuleId, wave: usize) -> RoundOut<u32> {
     let mut t = BitTarget::open(ir, m, BitCfg::default(), &[]).unwrap();
     t.net_mut().start_reverse_levels();
-    let mut t = t.without_cuts().with_cut_bank().unwrap();
+    let mut t = t.without_cuts().with_cut_bank();
     let g = RewriteGen::new(RewriteParams::default());
     let o = run_round(
         &mut t,
@@ -195,14 +194,43 @@ fn a_frozen_region_is_left_alone_by_the_host_and_rewritten_without_the_guards() 
     // `sc-logic` `tests/it/frozen.rs`; the host adds no layer of its own that a result shows
 }
 
-/// Delegates to `RewriteGen` and, before each decision, requires the cut sets of the target to be
-/// those of a fill of the session as it is: after every wave the refreshed bank is the fill.
-struct SetsEqualFill {
+/// The value of `n` over the assignment of the leaves: the cone of the node ends at the leaves.
+fn cone_value(
+    net: &impl Storage,
+    n: u32,
+    leaves: &[(u32, bool)],
+    memo: &mut std::collections::BTreeMap<u32, bool>,
+) -> bool {
+    if let Some(&(_, v)) = leaves.iter().find(|&&(l, _)| l == n) {
+        return v;
+    }
+    if n == 0 {
+        return false;
+    }
+    if let Some(&v) = memo.get(&n) {
+        return v;
+    }
+    let (kind, f) = net
+        .cut_gate(n)
+        .unwrap_or_else(|| panic!("node {n} is no gate and no leaf of the cut"));
+    let [a, b] = f.map(|l| cone_value(net, l.node(), leaves, memo) ^ l.is_compl());
+    let v = match kind {
+        sc_logic::Kind::And => a & b,
+        sc_logic::Kind::Xor => a ^ b,
+    };
+    memo.insert(n, v);
+    v
+}
+
+/// Delegates to `RewriteGen` and, before each decision, requires every cut of the set the target
+/// holds for the root, whose leaves are all alive, to have the function of the root over its
+/// leaves, and the set to be the one a fresh walk of the body as it is makes (the set of a fill).
+struct SetsAreSound {
     inner: RewriteGen,
     looked: std::sync::atomic::AtomicUsize,
 }
 
-impl<'a> Generator<BitTarget<'a>> for SetsEqualFill {
+impl<'a> Generator<BitTarget<'a>> for SetsAreSound {
     fn layout(&self) -> Layout {
         self.inner.layout()
     }
@@ -230,15 +258,41 @@ impl<'a> Generator<BitTarget<'a>> for SetsEqualFill {
     ) -> Result<Option<(BitRepl, Gain)>, Diagnostic> {
         let net = t.net();
         let bank = t.cut_bank().unwrap();
-        let fill = CutBank::fill(net).unwrap();
-        for id in 0..net.num_ids() {
-            if net.is_live(id) && net.cut_gate(id).is_some() {
-                assert_eq!(
-                    bank.get(id).map(|c| c.to_vec()),
-                    fill.get(id).map(|c| c.to_vec()),
-                    "the cut sets of node {id} before the decision of root {}",
-                    w.root
-                );
+        if net.is_live(w.root) && net.cut_gate(w.root).is_some() {
+            let Some(set) = bank.get(w.root) else {
+                panic!("the root {} has no set when it is decided", w.root);
+            };
+            let fresh = sc_logic::rwr::Scratch::new(net)
+                .cut_set(net, w.root)
+                .map(|c| c.to_vec());
+            assert_eq!(
+                Some(set.to_vec()),
+                fresh,
+                "the set of the root {} is not the one of a fresh walk",
+                w.root
+            );
+            for cut in set
+                .iter()
+                .filter(|c| c.leaves().iter().all(|&l| net.is_live(l)))
+            {
+                let k = cut.num_leaves();
+                for row in 0..1u32 << k {
+                    let leaves: Vec<(u32, bool)> = cut
+                        .leaves()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &l)| (l, row >> i & 1 == 1))
+                        .collect();
+                    let v =
+                        cone_value(net, w.root, &leaves, &mut std::collections::BTreeMap::new());
+                    assert_eq!(
+                        cut.truth() >> row & 1 == 1,
+                        v,
+                        "root {} cut {:?} row {row}",
+                        w.root,
+                        cut.leaves()
+                    );
+                }
             }
         }
         self.looked
@@ -302,7 +356,7 @@ fn module_with_xors_and_a_frozen_region(seed: u64) -> (BitIr, BModuleId) {
 }
 
 #[test]
-fn after_every_wave_the_cut_sets_are_those_of_a_fill_of_the_body() {
+fn every_cut_of_a_decided_root_with_live_leaves_has_the_function_of_the_root() {
     let mut edits = 0;
     for seed in 1..=60u64 {
         let (mut ir, m) = module_with_xors_and_a_frozen_region(seed);
@@ -311,8 +365,8 @@ fn after_every_wave_the_cut_sets_are_those_of_a_fill_of_the_body() {
         t.net_mut().set_frozen_active(ACTIVE_EDIT);
         let tag = sc_bit::hash::tag_of(Some(DpRegionId::new(0)));
         t.net_mut().freeze_marks(&KernelPar, &[(tag, EDIT)]);
-        let mut t = t.without_cuts().with_cut_bank().unwrap();
-        let g = SetsEqualFill {
+        let mut t = t.without_cuts().with_cut_bank();
+        let g = SetsAreSound {
             inner: RewriteGen::new(RewriteParams::default()),
             looked: std::sync::atomic::AtomicUsize::new(0),
         };
@@ -324,10 +378,10 @@ fn after_every_wave_the_cut_sets_are_those_of_a_fill_of_the_body() {
 
 /// `r = (a & b) & x` is `a & b & c & d` as `e = a & (b & x)` is, with `x = c & d` shared: the best
 /// graph of `r` is the one `e` already is, so the root is replaced by an existing gate and builds
-/// none. The reader `q` of `r`, a gate of a frozen region, reads `e` after the splice, and its cut
-/// sets name `r` until they are made again.
+/// none. The reader `q` of `r`, a gate of a frozen region, reads `e` after the splice, and its set
+/// is made again from the sets of its fanins, so no cut of it names `r`.
 #[test]
-fn a_replacement_by_an_existing_gate_makes_the_sets_of_its_readers_again() {
+fn a_replacement_by_an_existing_gate_leaves_no_cut_that_names_it_in_use() {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let i: Vec<Lit> = (0..5).map(|k| ir.add_input(m, "i", k).unwrap()).collect();
@@ -346,8 +400,8 @@ fn a_replacement_by_an_existing_gate_makes_the_sets_of_its_readers_again() {
     t.net_mut().set_frozen_active(ACTIVE_EDIT);
     let tag = sc_bit::hash::tag_of(Some(DpRegionId::new(0)));
     t.net_mut().freeze_marks(&KernelPar, &[(tag, EDIT)]);
-    let mut t = t.without_cuts().with_cut_bank().unwrap();
-    let g = SetsEqualFill {
+    let mut t = t.without_cuts().with_cut_bank();
+    let g = SetsAreSound {
         inner: RewriteGen::new(RewriteParams::default()),
         looked: std::sync::atomic::AtomicUsize::new(0),
     };

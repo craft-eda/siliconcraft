@@ -221,6 +221,12 @@ pub enum HookSwitch {
     SweepBudgetDropped,
     /// A unit of `dc2` may hold gates of several region tags.
     Dc2UnitCrossesTag,
+    /// The cut bank of `rewrite` keeps the set of a node that an edit took out of the table.
+    BankKeepsGone,
+    /// The cut bank of `rewrite` frees the set of a site as soon as it is made.
+    BankFreesMadeSites,
+    /// The cut bank of `rewrite` keeps the set of a node above an edit as it was.
+    BankKeepsStale,
     /// `dc2` writes the answers of its units back in the order the units finish (the small ones
     /// first), not in unit order.
     Dc2UnitsInCompletionOrder,
@@ -233,12 +239,15 @@ pub enum HookSwitch {
 
 impl HookSwitch {
     /// Every fault, in a fixed order.
-    pub const ALL: [HookSwitch; 10] = [
+    pub const ALL: [HookSwitch; 13] = [
         HookSwitch::PairById,
         HookSwitch::SkipLeafAlive,
         HookSwitch::SkipDivisorAlive,
         HookSwitch::SkipReprice,
         HookSwitch::CompletionOrder,
+        HookSwitch::BankKeepsGone,
+        HookSwitch::BankFreesMadeSites,
+        HookSwitch::BankKeepsStale,
         HookSwitch::SweepBudgetDropped,
         HookSwitch::Dc2UnitCrossesTag,
         HookSwitch::Dc2UnitsInCompletionOrder,
@@ -284,6 +293,12 @@ pub enum RewriteFault {
     SkipReprice,
     /// The host applies the decisions of a wave in the order they finish.
     CompletionOrder,
+    /// The cut bank keeps the set of a node that an edit took out of the table.
+    BankKeepsGone,
+    /// The cut bank frees the set of a site as soon as it is made.
+    BankFreesMadeSites,
+    /// The cut bank keeps the set of a node above an edit as it was.
+    BankKeepsStale,
 }
 
 impl RewriteFault {
@@ -292,6 +307,9 @@ impl RewriteFault {
         RewriteFault::SkipLeafAlive,
         RewriteFault::SkipReprice,
         RewriteFault::CompletionOrder,
+        RewriteFault::BankKeepsGone,
+        RewriteFault::BankFreesMadeSites,
+        RewriteFault::BankKeepsStale,
     ];
 
     /// The name of the fault in the `MUTATE:` line.
@@ -301,6 +319,9 @@ impl RewriteFault {
             RewriteFault::SkipLeafAlive => "skip_leaf_alive",
             RewriteFault::SkipReprice => "skip_reprice",
             RewriteFault::CompletionOrder => "completion_order",
+            RewriteFault::BankKeepsGone => "bank_keeps_gone",
+            RewriteFault::BankFreesMadeSites => "bank_frees_made_sites",
+            RewriteFault::BankKeepsStale => "bank_keeps_stale",
         }
     }
 
@@ -311,6 +332,9 @@ impl RewriteFault {
             RewriteFault::SkipLeafAlive => HookSwitch::SkipLeafAlive,
             RewriteFault::SkipReprice => HookSwitch::SkipReprice,
             RewriteFault::CompletionOrder => HookSwitch::CompletionOrder,
+            RewriteFault::BankKeepsGone => HookSwitch::BankKeepsGone,
+            RewriteFault::BankFreesMadeSites => HookSwitch::BankFreesMadeSites,
+            RewriteFault::BankKeepsStale => HookSwitch::BankKeepsStale,
         }
     }
 }
@@ -561,6 +585,27 @@ impl From<HookSwitch> for StepFaults {
             },
             HookSwitch::CompletionOrder => StepFaults {
                 completion_order: true,
+                ..StepFaults::default()
+            },
+            HookSwitch::BankKeepsGone => StepFaults {
+                host: BitFaults {
+                    bank_keeps_gone: true,
+                    ..BitFaults::default()
+                },
+                ..StepFaults::default()
+            },
+            HookSwitch::BankFreesMadeSites => StepFaults {
+                host: BitFaults {
+                    bank_frees_made_sites: true,
+                    ..BitFaults::default()
+                },
+                ..StepFaults::default()
+            },
+            HookSwitch::BankKeepsStale => StepFaults {
+                host: BitFaults {
+                    bank_keeps_stale: true,
+                    ..BitFaults::default()
+                },
                 ..StepFaults::default()
             },
             HookSwitch::SweepBudgetDropped => StepFaults {
@@ -873,7 +918,7 @@ impl LogicCommand {
         let target = BitTarget::from_net(net, module, BitCfg::default(), opened).without_cuts();
         // `refactor` makes the cut of each root in its decision and keeps no store of cuts
         let mut target = match hosted {
-            Hosted::Rewrite(_) => target.with_cut_bank().map_err(first)?,
+            Hosted::Rewrite(_) => target.with_cut_bank(),
             Hosted::Refactor(_) | Hosted::Resub(_) => target,
         }
         .with_faults(self.faults.host);

@@ -546,18 +546,18 @@ fn is_root<S: Storage>(aig: &S, root: u32) -> bool {
     aig.is_and(root) && aig.num_fanouts(root) <= 1000 && !dec::skips_root(aig, root)
 }
 
-/// The cut sets of every node of a body, made once and read by every root: ABC's store of the
-/// cut manager of `rewrite` (`Abc_NtkStartCutManForRewrite`, `src/base/abci/abcRewrite.c` lines
-/// 219 and 220: 4 leaves, 250 cuts kept at a node), shared by the roots of a walk. The serial
-/// loop makes the sets of a node at its first visit ([`Scratch`]); the bank makes them all
-/// before the walk, in parallel by level ([`CutBank::fill`]), and is read-only while the
-/// decisions of a wave are made ([`evaluate_in`]).
+/// The cut sets that the roots of a walk read: ABC's store of the cut manager of `rewrite`
+/// (`Abc_NtkStartCutManForRewrite`, `src/base/abci/abcRewrite.c` lines 219 and 220: 4 leaves, 250
+/// cuts kept at a node), shared by the roots of a wave. The serial loop makes the sets of a node
+/// at its first visit ([`Scratch`]); the bank makes the sets of the sites of a wave before the
+/// wave, in parallel by level ([`CutBank::prepare`]), and is read-only while the decisions of the
+/// wave are made ([`evaluate_in`]).
 ///
 /// It is the one bank of [`crate::cut_bank`] over the store [`RwrSets`]. After the edits of a
-/// wave the bank follows the serial loop ([`CutBank::refresh`]): the sets of the nodes out of the
-/// table of gates are dropped (`Abc_AigAndDelete`) and the sets that name nodes the edits removed
-/// are made again from their fanins, as the lazy computation at the next visit does
-/// (`Abc_NodeGetCutsRecursive`). The work follows the edits.
+/// wave the bank follows the serial loop ([`CutBank::note_splice`]): the sets of the nodes out of
+/// the table of gates are dropped (`Abc_AigAndDelete`) and the nodes above them that were made
+/// before are marked stale: a set that a decision reads is the one a fill of the body as it is
+/// makes, made again from what is stale when it is read. The work follows the edits and the reads.
 pub type CutBank = crate::cut_bank::Bank<RwrSets>;
 
 /// The store of the rewrite bank: a [`CutStore`] with the parameters of ABC `rewrite`.
@@ -595,10 +595,6 @@ impl crate::cut_bank::CutSets for RwrSets {
 
     fn compute_set<S: Storage>(&self, aig: &S, id: u32) -> Option<Self::Set> {
         self.cuts.compute_set(aig, id)
-    }
-
-    fn changed(&self, id: u32, new: &Self::Set) -> bool {
-        !self.cuts.holds(id, &new.0)
     }
 
     fn store(&mut self, id: u32, set: Self::Set) {

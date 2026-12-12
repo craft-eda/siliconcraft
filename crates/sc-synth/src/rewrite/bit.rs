@@ -349,6 +349,26 @@ pub struct BitFaults {
     /// The fanout limit of the port is not asked again at the splice of a `refactor` or `resub`
     /// decision (a test builds it; the text of a case cannot hold 1000 readers).
     pub skip_fanout_limit: bool,
+    /// The cut bank keeps the set of a node that an edit took out of the table.
+    pub bank_keeps_gone: bool,
+    /// The cut bank frees the set of a site as soon as it is made, when no gate reads it.
+    pub bank_frees_made_sites: bool,
+    /// The cut bank keeps the set of a node above an edit as it was.
+    pub bank_keeps_stale: bool,
+}
+
+impl BitFaults {
+    /// The faults of the cut bank.
+    #[must_use]
+    pub fn bank(self) -> sc_logic::cut_bank::BankFaults {
+        sc_logic::cut_bank::BankFaults {
+            keep_gone: self.bank_keeps_gone,
+            free_made_sites: self.bank_frees_made_sites,
+            never_free: false,
+            keep_stale: self.bank_keeps_stale,
+            ..sc_logic::cut_bank::BankFaults::default()
+        }
+    }
 }
 
 /// One module of a [`BitIr`] as the target of a round: a session on the stored body.
@@ -360,12 +380,12 @@ pub struct BitTarget<'a> {
     /// Whether a window holds the cuts of its root (a generator that makes its own cuts, as the
     /// `rewrite` port does, takes none).
     cuts: bool,
-    /// The cut sets of every gate, for a generator that decides over them
-    /// ([`BitTarget::with_cut_bank`]); kept up to date by the splices.
+    /// The cut sets of the walk, for a generator that decides over them
+    /// ([`BitTarget::with_cut_bank`]); made before each wave, dropped by the splices.
     bank: Option<CutBank>,
     /// What the splices of the wave left for the store: the nodes they took out of the table (the
     /// rewired gates among them) and the nodes they made, the build and the cascade of `replace`
-    /// included ([`CutBank::refresh`], before the next wave).
+    /// included ([`CutBank::note_splice`], before the next wave).
     pending_gone: Vec<u32>,
     pending_new: Vec<u32>,
     faults: BitFaults,
@@ -429,16 +449,13 @@ impl<'a> BitTarget<'a> {
         self
     }
 
-    /// The target with the cut sets of every gate of the session made once, in parallel by
-    /// level ([`CutBank::fill`]), and kept up to date by each splice with the rule of the serial
-    /// loop: the sets of the nodes the edit took out of the table are dropped and the nodes it
-    /// made get theirs, in work the size of the edit.
-    ///
-    /// # Errors
-    /// The error of the parallel fill.
-    pub fn with_cut_bank(mut self) -> Result<BitTarget<'a>, Fail> {
-        self.bank = Some(CutBank::fill(&self.net).map_err(|d| vec![d])?);
-        Ok(self)
+    /// The target with an empty bank of cut sets ([`CutBank::new`]): before each wave the bank
+    /// makes the sets the sites of the wave lack, and after each splice the sets of the nodes the
+    /// edit took out of the table are dropped, in work the size of the edit.
+    #[must_use]
+    pub fn with_cut_bank(mut self) -> BitTarget<'a> {
+        self.bank = Some(CutBank::new(&self.net));
+        self
     }
 
     /// The cut sets of the session, when [`BitTarget::with_cut_bank`] made them.
@@ -881,12 +898,12 @@ impl Target for BitTarget<'_> {
 
     fn prepare(&mut self, _first: usize, sites: &[u32]) -> Result<Vec<Option<BitWindow>>, Fail> {
         // the sets the edits of the wave made stale, made again before the decisions of this one
-        if let Some(bank) = &mut self.bank
-            && !(self.pending_gone.is_empty() && self.pending_new.is_empty())
-        {
-            bank.refresh(&self.net, &self.pending_gone, &self.pending_new);
+        if let Some(bank) = &mut self.bank {
+            bank.set_faults(self.faults.bank());
+            bank.note_splice(&self.net, &self.pending_gone, &self.pending_new);
             self.pending_gone.clear();
             self.pending_new.clear();
+            bank.prepare(&self.net, sites).map_err(|d| vec![d])?;
         }
         if !self.cuts {
             // the generator decides over the store and refuses what is no root: one parallel map

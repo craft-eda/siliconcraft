@@ -6,15 +6,18 @@
 //! the subgraph choice: `rewrite` here only chooses the node a decision is asked for, in which
 //! wave, and what is applied.
 //!
-//! **View.** A root sees its whole cone. The cut sets of every gate are one store, made once
-//! before the first wave in parallel by level and read by every decision
-//! ([`sc_logic::rwr::CutBank`], the cut manager of ABC's `rewrite` shared by its roots); the
-//! MFFC is walked above each cut, and the price reads the whole session (a gate that exists is
-//! reused wherever it is). Windows and waves are scheduling: a wave is `RoundCfg::claim_wave`
-//! roots in id order, decided in parallel on the session and the store as the wave starts, and
-//! applied one by one. After each splice the store follows the rule of the serial loop: the sets
-//! of nodes the edit took out of the table are dropped, the nodes it made get theirs
-//! ([`BitTarget::with_cut_bank`]), and a cut whose leaf died is skipped when it is used.
+//! **View.** A root sees its whole cone. The cut sets are one store ([`sc_logic::rwr::CutBank`],
+//! the cut manager of ABC's `rewrite` shared by its roots), made lazily: before a wave the bank
+//! makes the sets that the sites of the wave lack, down to the sets it holds, by level in parallel,
+//! and the decisions of the wave only read; after each splice the sets of the nodes the edit took
+//! out of the table are dropped and the sets above it are marked stale, made again from what is
+//! stale when a site reads them, so every set a decision reads is the one a fill of the body as it
+//! is makes ([`BitTarget::with_cut_bank`]). A
+//! set is freed when every gate that reads the node has a set and the node is below the first site
+//! of the wave. The MFFC is walked above each cut, and the price reads the whole session (a gate
+//! that exists is reused wherever it is). Windows and waves are scheduling: a wave is
+//! `RoundCfg::claim_wave` roots in id order, decided in parallel on the session and the store as
+//! the wave starts, and applied one by one.
 //!
 //! **Level rule.** The rule is ABC's: a replacement may not put the root above its required level
 //! (`Abc_ObjRequiredLevel`). The session starts its reverse levels before the round
@@ -26,8 +29,8 @@
 //!
 //! **Named departures from the serial loop** (design page "Bit optimisation"):
 //!
-//! - the sets of a node are made before the walk, from the body as it starts, and not at the first
-//!   visit of a root above it, so a set does not show the edits the walk made before that visit;
+//! - the sets are made before the wave and read-only while it is decided, so a set shows the edits
+//!   of the waves before it and not those of the roots before it in the same wave;
 //! - the order of the edits: ABC visits the nodes in id order and each decision sees the edits of
 //!   the nodes before it. Here the decisions of a wave see the session as the wave starts, the
 //!   edits of a wave go in the order gain descending and then root id, a decision whose
@@ -38,11 +41,12 @@
 //! **Footprints.** A decision reads the leaves of its cut and writes its root and the MFFC above
 //! the leaves, so two decisions meet only when one frees what the other reads or frees.
 //!
-//! **Cost.** Parallel: the fill of the store and the decisions (`sc_kernel::try_map`). Serial: the
-//! seeds (one scan of the ids), the claims, the splices and the update of the store after each,
-//! each edit-sized. Memory: the session, the store (one set for each gate, as the serial loop
-//! holds after its walk) and, per thread at work, one MFFC scratch sized by the cone it walks,
-//! and the replacements of one wave.
+//! **Cost.** Parallel: the sets of a wave by level and the decisions (`sc_kernel::try_map`). Serial:
+//! the seeds (one scan of the ids), the claims, the splices, the walk that finds the nodes whose
+//! sets are made (one visit for each node made) and the update of the store after each splice,
+//! each edit-sized. Memory: the session, the sets of the frontier of the walk (the nodes with a
+//! reader above the first site of the wave) and, per thread at work, one MFFC scratch sized by the
+//! cone it walks, and the replacements of one wave.
 
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 

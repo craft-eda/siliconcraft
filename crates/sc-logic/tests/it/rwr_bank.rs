@@ -1,18 +1,23 @@
 //! The bank of cut sets of the driver host (`CutBank`) against the store of the serial loop
-//! (`Scratch`) and against a fill of the body as it is: the parallel fill gives the sets of the
-//! serial walk, and after edits `refresh` gives the sets a fill of the edited body gives, so a
-//! set never names a node an edit removed, and the same decisions follow. Without the refresh the
-//! stale sets differ from the fill, so the test can fail.
+//! (`Scratch`): the sets it makes before a wave are those of the serial walk, after edits every
+//! set it holds that a site reads is the one a fresh walk of the edited body makes, the marks
+//! above an edit stay at the edit, and what it holds follows the frontier of the walk, not the
+//! body. Each rule has a fault of `BankFaults` that a test fails on.
 
+#![allow(clippy::unwrap_used, reason = "a failed unwrap is a failed test")]
+
+use super::build::Mod;
 use sc_bit::BitIr;
 use sc_bit::aiger::aig_to_module;
 use sc_bit::flat::Serial;
+use sc_logic::cut_bank::BankFaults;
 use sc_logic::net::from_aig;
 use sc_logic::parity::rewrite_inputs;
 use sc_logic::prelude::*;
 use sc_logic::rwr::{self, CutBank, RewriteParams, RewriteStats, Scratch};
 use sc_logic::window::MffcScratch;
-use sc_logic::{BitNet, Faults, Reader};
+use sc_logic::{BitNet, Faults, Kind, LocalLit};
+use std::collections::BTreeMap;
 
 const P: RewriteParams = RewriteParams {
     update_level: true,
@@ -32,26 +37,76 @@ pub(super) fn modules() -> Vec<(BitIr, sc_bit::BModuleId)> {
         .collect()
 }
 
-fn same_sets<S: Storage>(net: &S, bank: &CutBank, want: &CutBank, what: &str) {
-    for id in 0..net.num_ids() {
-        if net.is_live(id) && net.cut_gate(id).is_some() {
+fn gates<S: Storage>(net: &S) -> Vec<u32> {
+    (0..net.num_ids())
+        .filter(|&id| net.is_live(id) && net.cut_gate(id).is_some())
+        .collect()
+}
+
+/// The value of `n` over the assignment of the leaves of a cut.
+fn value<S: Storage>(
+    net: &S,
+    n: u32,
+    leaves: &[(u32, bool)],
+    memo: &mut BTreeMap<u32, bool>,
+) -> bool {
+    if let Some(&(_, v)) = leaves.iter().find(|&&(l, _)| l == n) {
+        return v;
+    }
+    if n == 0 {
+        return false;
+    }
+    if let Some(&v) = memo.get(&n) {
+        return v;
+    }
+    let Some((kind, f)) = net.cut_gate(n) else {
+        panic!("node {n} is no gate and no leaf of the cut");
+    };
+    let [a, b] = f.map(|l| value(net, l.node(), leaves, memo) ^ l.is_compl());
+    let v = if kind == Kind::And { a & b } else { a ^ b };
+    memo.insert(n, v);
+    v
+}
+
+/// Every cut of the set of `n` whose leaves are alive has the function of `n` over its leaves.
+fn assert_sound<S: Storage>(net: &S, bank: &CutBank, n: u32) -> usize {
+    let Some(set) = bank.get(n) else { return 0 };
+    let mut checked = 0;
+    for cut in set
+        .iter()
+        .filter(|c| c.leaves().iter().all(|&l| net.is_live(l)))
+    {
+        for row in 0..1u32 << cut.num_leaves() {
+            let leaves: Vec<(u32, bool)> = cut
+                .leaves()
+                .iter()
+                .enumerate()
+                .map(|(i, &l)| (l, row >> i & 1 == 1))
+                .collect();
+            let v = value(net, n, &leaves, &mut BTreeMap::new());
             assert_eq!(
-                bank.get(id).map(|c| c.to_vec()),
-                want.get(id).map(|c| c.to_vec()),
-                "{what}: the cut sets of node {id}"
+                cut.truth() >> row & 1 == 1,
+                v,
+                "node {n} cut {:?}",
+                cut.leaves()
             );
         }
+        checked += 1;
     }
+    checked
 }
 
 #[test]
-fn the_parallel_fill_gives_the_sets_of_the_serial_walk() {
+fn before_any_edit_the_sets_are_those_of_the_serial_walk() {
     for (mut ir, m) in modules() {
         let (net, _) = BitNet::open_scratch_with(&mut ir, m, &Serial, Faults::default()).unwrap();
-        let bank = CutBank::fill(&net).unwrap();
-        let mut serial = Scratch::new(&net);
-        for id in 0..net.num_ids() {
-            if net.is_live(id) && net.cut_gate(id).is_some() {
+        let mut bank = CutBank::new(&net);
+        // the sites of a wave are made, a node of the cone below them too
+        let all = gates(&net);
+        for wave in all.chunks(7) {
+            bank.prepare(&net, wave).unwrap();
+            let mut serial = Scratch::new(&net);
+            for &id in wave {
                 assert_eq!(
                     bank.get(id).map(|c| c.to_vec()),
                     serial.cut_set(&net, id).map(|c| c.to_vec()),
@@ -62,64 +117,344 @@ fn the_parallel_fill_gives_the_sets_of_the_serial_walk() {
     }
 }
 
-/// Edits one root at a time, as the host does a wave of one root: the bank refreshed after the edit
-/// equals a fill of the edited body, and decides as that fill does. The bank that is not
-/// refreshed differs from the fill after some edit.
+/// Edits one root at a time, as the host does a wave of one root. The set of a site is the one a
+/// fresh walk of the edited body makes, so every cut of it has the function of the site over live
+/// leaves.
 #[test]
-fn after_edits_the_refreshed_bank_equals_a_fill_of_the_body_and_the_stale_one_does_not() {
-    let (mut edits, mut stale_differs) = (0, 0);
+fn after_edits_every_cut_with_live_leaves_has_the_function_of_its_node() {
+    let (mut edits, mut checked) = (0, 0);
     for (mut ir, m) in modules() {
         let (mut net, _) =
             BitNet::open_scratch_with(&mut ir, m, &Serial, Faults::default()).unwrap();
         net.start_reverse_levels();
-        let mut bank = CutBank::fill(&net).unwrap();
-        // the bank that no edit updates
-        let stale = CutBank::fill(&net).unwrap();
+        let mut bank = CutBank::new(&net);
         for id in 0..net.num_ids() {
+            if !net.is_live(id) || net.cut_gate(id).is_none() {
+                continue;
+            }
+            bank.prepare(&net, &[id]).unwrap();
+            checked += assert_sound(&net, &bank, id);
+            assert_eq!(
+                bank.get(id).map(|c| c.to_vec()),
+                Scratch::new(&net).cut_set(&net, id).map(|c| c.to_vec()),
+                "node {id}"
+            );
             let mut mffc = MffcScratch::new();
             let Some(c) =
                 rwr::evaluate_in(&net, id, P, &bank, &mut mffc, &mut RewriteStats::default())
             else {
                 continue;
             };
-            let readers: Vec<u32> = net
-                .fanouts(id)
-                .iter()
-                .filter_map(|r| match r {
-                    Reader::Gate(g) => Some(g),
-                    Reader::Out(_) => None,
-                })
-                .collect();
-            let mark = net.body().touched_mark();
             let before = net.num_ids();
             rwr::apply(&mut net, &c);
             let gone = net.take_unhashed();
-            let mut frontier = readers;
-            frontier.extend(net.body().touched_since(mark));
-            frontier.extend(before..net.num_ids());
-            bank.refresh(&net, &gone, &frontier);
+            let new: Vec<u32> = (before..net.num_ids()).collect();
+            bank.note_splice(&net, &gone, &new);
             edits += 1;
-            let fresh = CutBank::fill(&net).unwrap();
-            same_sets(&net, &bank, &fresh, "refreshed");
-            // the decisions over the refreshed bank are those over the fill
-            let mut m2 = MffcScratch::new();
-            for n in 0..net.num_ids() {
-                let a =
-                    rwr::evaluate_in(&net, n, P, &bank, &mut mffc, &mut RewriteStats::default());
-                let b = rwr::evaluate_in(&net, n, P, &fresh, &mut m2, &mut RewriteStats::default());
-                assert_eq!(format!("{a:?}"), format!("{b:?}"), "node {n}");
-            }
-            let differs = (0..net.num_ids()).any(|n| {
-                net.is_live(n)
-                    && net.cut_gate(n).is_some()
-                    && stale.get(n).map(|c| c.to_vec()) != fresh.get(n).map(|c| c.to_vec())
-            });
-            stale_differs += usize::from(differs);
         }
     }
     assert!(edits > 0, "no edit: the test would pass on nothing");
+    assert!(checked > 0);
+}
+
+/// `c0 = a & b`, `y = c0 & a` (equal to `c0`), `z = y & c`, then a chain of `LEN` gates over `z`.
+const LEN: u32 = 2000;
+
+fn chain() -> (Mod, [LocalLit; 3], LocalLit) {
+    let mut m = Mod::new(3 + LEN);
+    let (a, b, c) = (m.input(0), m.input(1), m.input(2));
+    let c0 = m.and(a, b);
+    let y = m.and(c0, a);
+    let z = m.and(y, c);
+    let mut top = z;
+    for k in 0..LEN {
+        top = m.and(top, m.input(3 + k));
+    }
+    m.add_output(top);
+    m.add_output(y);
+    (m, [c0, y, z], top)
+}
+
+/// The edit `y -> c0` rewires `z`; the gates above it are the readers of `z`. Every gate asked for
+/// after the edit has the set of a fresh walk of the edited body (the set of the exact bank of a
+/// fill), also a gate whose set was held before the edit and one that reads the edit through a node
+/// whose set was freed.
+type Sets = Vec<Vec<sc_logic::cut::Cut>>;
+
+fn stale_run(faults: BankFaults) -> (Vec<u32>, Sets, Sets) {
+    let (m, [c0, y, z], _) = chain();
+    let mut net = m.net();
+    net.start_reverse_levels();
+    let mut bank = CutBank::new(&net);
+    bank.set_faults(faults);
+    let all = gates(&net);
+    bank.prepare(&net, &all).unwrap();
+    // the second gate above z holds its set; the sets below it are freed
+    let g2 = all.iter().copied().find(|&g| g > z.node()).unwrap() + 1;
+    bank.prepare(&net, &[g2]).unwrap();
+    net.replace(y.node(), c0, true);
+    let gone = net.take_unhashed();
+    bank.note_splice(&net, &gone, &[]);
+    let sites = [z.node(), g2 - 1, g2, g2 + 1, g2 + 2];
+    bank.prepare(&net, &sites).unwrap();
+    let mut serial = Scratch::new(&net);
+    let held = sites
+        .iter()
+        .map(|&n| bank.get(n).unwrap().to_vec())
+        .collect();
+    let fresh = sites
+        .iter()
+        .map(|&n| serial.cut_set(&net, n).unwrap().to_vec())
+        .collect();
+    (sites.to_vec(), held, fresh)
+}
+
+#[test]
+fn after_an_edit_the_sets_above_it_are_those_of_a_fresh_walk() {
+    let (sites, held, fresh) = stale_run(BankFaults::default());
+    for (i, n) in sites.iter().enumerate() {
+        assert_eq!(held[i], fresh[i], "node {n}");
+    }
+}
+
+#[test]
+fn a_set_above_an_edit_that_is_kept_names_the_dead_node() {
+    let (sites, held, fresh) = stale_run(BankFaults {
+        keep_stale: true,
+        ..BankFaults::default()
+    });
+    assert_ne!(held, fresh, "the sets above the edit are not made again");
+    // g2 (the middle site) keeps the cut over the dead node that its fresh set does not have
+    let (_, [_, y, _], _) = chain();
     assert!(
-        stale_differs > 0,
-        "the sets never went stale: the test would pass without the refresh"
+        held[2].iter().any(|c| c.leaves().contains(&y.node())),
+        "the kept set of {} names the dead y",
+        sites[2]
     );
+    assert!(fresh[2].iter().all(|c| !c.leaves().contains(&y.node())));
+}
+
+/// An edit marks the nodes above it up to the nodes that were never made: a long chain above an
+/// edit costs the sets that are asked for and the stale ones below them, once.
+#[test]
+fn an_edit_makes_the_stale_sets_below_a_site_once() {
+    let (m, [c0, y, _], top) = chain();
+    let mut net = m.net();
+    net.start_reverse_levels();
+    let mut bank = CutBank::new(&net);
+    bank.prepare(&net, &gates(&net)).unwrap();
+    net.replace(y.node(), c0, true);
+    let gone = net.take_unhashed();
+    bank.note_splice(&net, &gone, &[]);
+    let made = bank.stats().made;
+    bank.prepare(&net, &[top.node()]).unwrap();
+    let after = bank.stats().made - made;
+    assert!(after <= u64::from(LEN) + 3, "{after} sets made");
+    bank.prepare(&net, &[top.node()]).unwrap();
+    assert_eq!(
+        bank.stats().made - made,
+        after,
+        "a clean set is not made again"
+    );
+}
+
+#[test]
+fn a_set_of_a_node_an_edit_took_out_of_the_table_is_dropped() {
+    let run = |faults| {
+        let (m, [c0, y, z], _) = chain();
+        let mut net = m.net();
+        net.start_reverse_levels();
+        let mut bank = CutBank::new(&net);
+        bank.set_faults(faults);
+        bank.prepare(&net, &gates(&net)).unwrap();
+        net.replace(y.node(), c0, true);
+        let gone = net.take_unhashed();
+        assert!(gone.contains(&z.node()), "z is rewired");
+        bank.note_splice(&net, &gone, &[]);
+        bank.prepare(&net, &[z.node()]).unwrap();
+        bank.get(z.node()).unwrap().to_vec()
+    };
+    let fresh = run(BankFaults::default());
+    let kept = run(BankFaults {
+        keep_gone: true,
+        ..BankFaults::default()
+    });
+    assert_ne!(fresh, kept, "the set of the rewired gate is made again");
+    // the set of the rewired gate is what the serial store makes after the same edit
+    let (m, [c0, y, z], _) = chain();
+    let mut net = m.net();
+    net.replace(y.node(), c0, true);
+    let mut serial = Scratch::new(&net);
+    assert_eq!(
+        fresh,
+        serial.cut_set(&net, z.node()).unwrap().to_vec(),
+        "same cuts as the lazy serial loop"
+    );
+}
+
+#[test]
+fn a_gate_that_an_edit_rewires_is_a_reader_of_its_fanins_without_a_set() {
+    let run = |faults| {
+        let (m, [c0, y, z], _) = chain();
+        let mut net = m.net();
+        net.start_reverse_levels();
+        let mut bank = CutBank::new(&net);
+        bank.set_faults(faults);
+        // every set is made, then the walk is above c0 and the sets below it are freed
+        bank.prepare(&net, &gates(&net)).unwrap();
+        net.replace(y.node(), c0, true);
+        let gone = net.take_unhashed();
+        bank.note_splice(&net, &gone, &[]);
+        bank.prepare(&net, &[z.node()]).unwrap();
+        bank.stats().made_again
+    };
+    // `z` now reads `c0`, which the readers of before no longer hold: its set is kept for it
+    let counted = run(BankFaults::default());
+    let not_counted = run(BankFaults {
+        readers_not_counted: true,
+        ..BankFaults::default()
+    });
+    assert_eq!(counted, 1, "only the dropped set of z is made again");
+    assert!(
+        not_counted > counted,
+        "c0 was freed under the gate that reads it"
+    );
+}
+
+#[test]
+fn a_site_keeps_its_set_for_its_decision() {
+    let run = |faults| {
+        let (m, _, top) = chain();
+        let net = m.net();
+        let mut bank = CutBank::new(&net);
+        bank.set_faults(faults);
+        bank.prepare(&net, &[top.node()]).unwrap();
+        bank.get(top.node()).is_some()
+    };
+    assert!(
+        run(BankFaults::default()),
+        "the top is read by an output only"
+    );
+    assert!(
+        !run(BankFaults {
+            free_made_sites: true,
+            ..BankFaults::default()
+        }),
+        "freed at once, the decision finds no set"
+    );
+}
+
+/// `depth` layers of `width` gates, each reading two of the layer below; the sites are the gates
+/// in id order, 16 in a wave, as a walk over the body.
+fn layered(width: u32, depth: u32) -> Mod {
+    let mut m = Mod::new(width);
+    let mut layer: Vec<LocalLit> = (0..width).map(|i| m.input(i)).collect();
+    for l in 0..depth {
+        let next: Vec<LocalLit> = (0..width as usize)
+            .map(|i| {
+                let a = layer[i].not_if(l % 2 == 1);
+                m.and(a, layer[(i + 1) % width as usize])
+            })
+            .collect();
+        layer = next;
+    }
+    for &l in &layer {
+        m.add_output(l);
+    }
+    m
+}
+
+fn held_peak(width: u32, depth: u32, faults: BankFaults) -> u64 {
+    let m = layered(width, depth);
+    let net = m.net();
+    let mut bank = CutBank::new(&net);
+    bank.set_faults(faults);
+    for wave in gates(&net).chunks(16) {
+        bank.prepare(&net, wave).unwrap();
+    }
+    bank.stats().held_peak
+}
+
+/// What the bank holds follows the width of the frontier of the walk, not the number of gates:
+/// four times the depth holds about the same sets. With no freeing it holds one for each gate.
+#[test]
+fn the_sets_held_follow_the_frontier_and_not_the_body() {
+    let w = 64;
+    let (d1, d4) = (
+        held_peak(w, 40, BankFaults::default()),
+        held_peak(w, 160, BankFaults::default()),
+    );
+    assert!(d1 <= u64::from(w) * 6, "{d1} sets held for width {w}");
+    assert!(
+        d4 <= d1 + u64::from(w),
+        "{d4} sets at 4 times the depth, {d1} at 1"
+    );
+    let never = held_peak(
+        w,
+        160,
+        BankFaults {
+            never_free: true,
+            ..BankFaults::default()
+        },
+    );
+    assert!(
+        never > u64::from(w) * 100,
+        "{never} sets held when none is freed"
+    );
+}
+
+/// The layered body walked in waves of 16 with edits between the waves: every few waves a gate
+/// ahead of the walk is replaced by an input, which rewires its readers and takes the cone it
+/// alone read out of the table. A gate that is counted twice, or counted and then dead, would
+/// keep the sets of its fanins for good; the sets held stay within the frontier.
+#[test]
+fn edits_do_not_pin_the_sets_below_the_walk() {
+    let width = 64u32;
+    let m = layered(width, 160);
+    let mut net = m.net();
+    net.start_reverse_levels();
+    let mut bank = CutBank::new(&net);
+    let all = gates(&net);
+    for (i, wave) in all.chunks(16).enumerate() {
+        bank.prepare(&net, wave).unwrap();
+        if i % 3 == 0 {
+            let ahead = all[(i * 16 + 40 * width as usize / 8).min(all.len() - 1)];
+            if net.is_live(ahead) && net.num_fanouts(ahead) > 0 {
+                let before = net.num_ids();
+                net.replace(ahead, m.input(u32::try_from(i).unwrap() % width), true);
+                let gone = net.take_unhashed();
+                let new: Vec<u32> = (before..net.num_ids()).collect();
+                bank.note_splice(&net, &gone, &new);
+            }
+        }
+    }
+    let held = bank.stats().held_peak;
+    assert!(
+        held <= u64::from(width) * 6,
+        "{held} sets held for width {width} with edits"
+    );
+}
+
+/// The marks of an edit stay at the edit: a chain whose upper part was never made costs the readers
+/// of the nodes made, and none above them.
+#[test]
+fn the_marks_of_an_edit_stop_at_the_nodes_that_were_never_made() {
+    let (m, [c0, y, z], top) = chain();
+    let mut net = m.net();
+    net.start_reverse_levels();
+    let mut bank = CutBank::new(&net);
+    // only the gates up to z are made
+    let low: Vec<u32> = gates(&net).into_iter().filter(|&g| g <= z.node()).collect();
+    bank.prepare(&net, &low).unwrap();
+    net.replace(y.node(), c0, true);
+    let gone = net.take_unhashed();
+    bank.note_splice(&net, &gone, &[]);
+    let s = bank.stats();
+    assert!(
+        s.marked <= 2 && s.scanned <= 16,
+        "{} marked, {} readers looked at under {LEN} gates that were never made",
+        s.marked,
+        s.scanned
+    );
+    bank.prepare(&net, &[top.node()]).unwrap();
 }

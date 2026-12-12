@@ -1,0 +1,65 @@
+# RUN: bit(rewrite)
+# MUTATE: rewrite.bank_keeps_stale
+sc.bit 1
+module "top" {
+  %1 = input "i0" 0
+  %2 = input "i1" 0
+  %3 = input "i2" 0
+  %4 = input "i3" 0
+  %5 = input "i4" 0
+  %6 = input "i5" 0
+  %7 = and %2, %3
+  %8 = and ~%3, %6
+  %9 = and %4, %8
+  %10 = and ~%6, ~%8
+  %11 = and %1, %9
+  %12 = xor %1, %7
+  %13 = and %1, ~%12
+  %14 = and ~%5, %10
+  %15 = and ~%2, %10
+  %16 = and ~%13, %14
+  %17 = and ~%2, %8
+  %18 = and %13, %15
+  %19 = and %4, %10
+  %20 = and %9, ~%10
+  %21 = and %11, %16
+  %22 = and %4, ~%10
+  %23 = and ~%3, ~%7
+  %24 = and ~%6, %10
+  %25 = xor %2, %15
+  %26 = and %19, %21
+  %27 = and %1, %18
+  %28 = xor %16, %22
+  %29 = and ~%15, %20
+  %30 = and ~%24, %26
+  %31 = and %13, %21
+  %32 = xor %8, %17
+  %33 = and %12, %17
+  output "o0" 0 %33
+  output "o1" 0 ~%32
+  output "o2" 0 %31
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "i0" 0
+# CHECK-NEXT:   %2 = input "i1" 0
+# CHECK-NEXT:   %3 = input "i2" 0
+# CHECK-NEXT:   %4 = input "i3" 0
+# CHECK-NEXT:   %5 = input "i4" 0
+# CHECK-NEXT:   %6 = input "i5" 0
+# CHECK-NEXT:   %7 = and %2, %3
+# CHECK-NEXT:   %8 = and ~%3, %6
+# CHECK-NEXT:   %9 = and %4, %8
+# CHECK-NEXT:   %10 = xor %1, %7
+# CHECK-NEXT:   %11 = and %1, ~%10
+# CHECK-NEXT:   %12 = and ~%2, %8
+# CHECK-NEXT:   %13 = xor %8, %12
+# CHECK-NEXT:   %14 = and %10, %12
+# CHECK-NEXT:   %15 = and ~%5, ~%6
+# CHECK-NEXT:   %16 = and ~%11, %15
+# CHECK-NEXT:   %17 = and %9, %16
+# CHECK-NEXT:   %18 = and %11, %17
+# CHECK-NEXT:   output "o0" 0 %14
+# CHECK-NEXT:   output "o1" 0 ~%13
+# CHECK-NEXT:   output "o2" 0 %18
+# CHECK-NEXT: }

@@ -1,17 +1,43 @@
-//! The one cut bank: the cut sets of every node of a body, filled by level in parallel and
-//! refreshed before each wave of edits. It is generic over the store that holds the sets
-//! ([`CutSets`]): the rewrite bank ([`crate::rwr::CutBank`], the cut store of ABC `rewrite`) is its
-//! only store; the serial loop of `dc2` keeps its own sets ([`crate::dar_cut::Cuts`]).
+//! The one cut bank: the cut sets of a body that the roots of a walk read, made when a root needs
+//! them and freed when no reader needs them any more. It is generic over the store that holds the
+//! sets ([`CutSets`]): the rewrite bank ([`crate::rwr::CutBank`], the cut store of ABC `rewrite`)
+//! is its only store; the serial loop of `dc2` keeps its own sets ([`crate::dar_cut::Cuts`]).
 //!
-//! The serial loops make the set of a node at its visit, from the sets of its fanins as the edits
-//! before it left them. A bank makes the sets before the wave, in parallel, and follows the edits of
-//! the wave before the next one. What a store computes is a pure function of the sets of the fanins
-//! and the network ([`CutSets::compute_set`]), so the serial loop and the bank call the same code.
+//! **Model.** The serial loop of ABC `rewrite` makes the cuts of a node at its visit, from the
+//! cuts its fanins hold at that time (`Abc_NodeGetCutsRecursive`, `abcCut.c`), and drops the cuts
+//! of every node an edit takes out of the table (`Abc_AigAndDelete`, `abcAig.c`). The bank keeps
+//! every set equal to the one a fill of the body as it is makes (the exact bank of the round): the
+//! sets of the sites of a wave are made before the wave, down to the sets it holds that no edit
+//! has touched, by level in parallel ([`Bank::prepare`]); the decisions of the wave only read.
+//!
+//! **Edits.** After the splices of a wave ([`Bank::note_splice`]) the sets of the nodes the edits
+//! took out of the table are dropped, and every node above an edit that was made before is marked
+//! stale, without making a set: the mark goes up through the readers that were made before (a node
+//! whose set is freed too, because a set above it was made from its set) and stops at a node that
+//! was never made, which no set above can read. A stale set is made again when a site needs it or
+//! a set above it that a site needs, from the sets below it that are not stale, so every set a
+//! decision reads is the one a fill makes. A node is marked once until its set is made again, and
+//! each mark looks at every reader of the node (made or not), so the work of the marks is the
+//! readers of the nodes marked and of the nodes an edit set or made ([`BankStats::scanned`]), each
+//! mark paid for by the make of the node before; the work of the sets is the sets a site needs.
+//!
+//! **Memory.** ABC bounds the cuts of a network that it does not edit with the fanout counts of
+//! the nodes (`fDrop`, `Cut_NodeTryDroppingCuts`, `cutApi.c`): a node frees its cuts when every
+//! reader has made its own. The bank keeps for each gate the number of readers that have no set
+//! yet; a set is freed when that count is 0 and the node is below the first site of the wave (its
+//! decision is made). A gate that an edit makes, or whose operands an edit sets, is a reader of
+//! its fanins without a set. The sets held are the sets of the walk's frontier (the nodes with a
+//! reader above the walk), not of the body.
+//!
+//! **Cost.** The sets of a wave are made in parallel, one task for each node of a level
+//! (`sc_kernel::try_map`) once a level has 16 nodes or more; the walk that finds the nodes to make
+//! is serial and costs the nodes made. A splice costs its edit and the marks above it.
 
-use crate::network::Reader;
+use crate::network::{LocalLit, Reader};
 use crate::storage::Storage;
 use sc_api::diag::Diagnostic;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 /// What a node is for the bank.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -47,10 +73,6 @@ pub trait CutSets: Sync + Sized {
     /// is no gate.
     fn compute_set<S: Storage>(&self, aig: &S, id: u32) -> Option<Self::Set>;
 
-    /// Whether `new` differs, for the readers of `id`, from the set the store holds (no set counts as
-    /// different). A refresh makes the readers of a node again only when this is true.
-    fn changed(&self, id: u32, new: &Self::Set) -> bool;
-
     /// Keeps the set of `id`.
     fn store(&mut self, id: u32, set: Self::Set);
 
@@ -58,125 +80,343 @@ pub trait CutSets: Sync + Sized {
     fn forget(&mut self, id: u32);
 }
 
-/// The cut sets of every node of a body in the store `T`.
-///
-/// Memory: one set for each gate and leaf (the work of the walk) and, while a level is made, the
-/// sets of that level; the store states its own size per node. The bank lives for the steps of one
-/// pass over the body and is dropped with it.
+/// The counters of a bank.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BankStats {
+    /// Sets made.
+    pub made: u64,
+    /// Sets made for a node that had a set before (freed or dropped, and needed again).
+    pub made_again: u64,
+    /// Sets freed because every reader had its own.
+    pub freed: u64,
+    /// Sets dropped because an edit took the node out of the table.
+    pub dropped: u64,
+    /// Readers looked at by the marks of the stale sets (the readers of every node marked and of
+    /// every node an edit set or made).
+    pub scanned: u64,
+    /// Nodes marked stale.
+    pub marked: u64,
+    /// Sets held now.
+    pub held: u64,
+    /// The most sets held at any time.
+    pub held_peak: u64,
+}
+
+/// The faults of the tests, all off by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each fault is its own independent switch of the tests"
+)]
+pub struct BankFaults {
+    /// A set is not dropped when an edit takes its node out of the table.
+    pub keep_gone: bool,
+    /// A gate an edit makes or rewires is not counted as a reader of its fanins.
+    pub readers_not_counted: bool,
+    /// The sets of the sites of a wave are freed as soon as they are made, when no gate reads
+    /// them (the decision finds none).
+    pub free_made_sites: bool,
+    /// No set is ever freed by the reader counts.
+    pub never_free: bool,
+    /// The nodes above an edit are not marked: a set above it is kept as it was.
+    pub keep_stale: bool,
+}
+
+/// The marker of a gate that is not counted on a fanin.
+const NONE: [u32; 2] = [u32::MAX; 2];
+
+/// The cut sets of the nodes of a body in the store `T`, made when the sites of a wave need them.
 pub struct Bank<T: CutSets> {
     sets: T,
+    /// For each node, the gate readers that have no set yet.
+    unmade: Vec<u32>,
+    /// For each gate that is counted in `unmade`, the fanins it is counted on (`NONE` for a gate
+    /// that is not counted: it has a set, or it is dead, or the walk is past it).
+    counted_on: Vec<[u32; 2]>,
+    /// The lowest site of the latest wave: a gate below it that an edit rewires is not counted,
+    /// because the walk does not come back to make its set.
+    walk: u32,
+    /// For each node, whether a set was made for it before.
+    seen: Vec<bool>,
+    /// For each node, whether an edit may have changed what a fresh make of its set gives: a node
+    /// that was made before and has a node an edit set or made in its cone. The set it holds (if
+    /// any) is made again when a site needs it.
+    stale: Vec<bool>,
+    /// The visit stamp of the walk that finds the nodes to make.
+    stamp_of: Vec<u32>,
+    stamp: u32,
+    /// The nodes whose count fell to 0, lowest first.
+    freeable: BinaryHeap<Reverse<u32>>,
+    stats: BankStats,
+    faults: BankFaults,
 }
 
 impl<T: CutSets> Bank<T> {
-    /// The sets of every gate of `aig`: the leaves get the set of themselves, then the gates of each
-    /// level are made in parallel from the sets of the levels below (a gate reads only fanins of a
-    /// lower level) and stored in id order, so the bank does not depend on the thread count.
+    /// A bank of `aig` with no set: every live gate is a reader of its fanins that has none.
+    #[must_use]
+    pub fn new<S: Storage>(aig: &S) -> Bank<T> {
+        let n = aig.num_ids() as usize;
+        let mut unmade = vec![0u32; n];
+        let mut counted_on = vec![NONE; n];
+        for id in 0..aig.num_ids() {
+            if T::role(aig, id) == Role::Gate
+                && aig.is_live(id)
+                && let Some((_, f)) = aig.cut_gate(id)
+            {
+                counted_on[id as usize] = f.map(LocalLit::node);
+                for l in f {
+                    unmade[l.node() as usize] += 1;
+                }
+            }
+        }
+        Bank {
+            sets: T::start(aig),
+            unmade,
+            counted_on,
+            walk: 0,
+            seen: vec![false; n],
+            stale: vec![false; n],
+            stamp_of: vec![0; n],
+            stamp: 0,
+            freeable: BinaryHeap::new(),
+            stats: BankStats::default(),
+            faults: BankFaults::default(),
+        }
+    }
+
+    /// The bank with the faults of a test.
+    pub fn set_faults(&mut self, faults: BankFaults) {
+        self.faults = faults;
+    }
+
+    fn fit(&mut self, n: usize) {
+        if self.unmade.len() < n {
+            self.unmade.resize(n, 0);
+            self.counted_on.resize(n, NONE);
+            self.seen.resize(n, false);
+            self.stale.resize(n, false);
+            self.stamp_of.resize(n, 0);
+        }
+    }
+
+    /// Follows the edits of a wave without making a set: the sets of `gone`, the nodes the edits
+    /// took out of the table of gates (the removed cone and the gates whose operands were set), are
+    /// dropped (`Abc_AigAndDelete`), and each live gate of `gone` and `new` (the gates the edits
+    /// made) is a reader without a set of its fanins.
+    pub fn note_splice<S: Storage>(&mut self, aig: &S, gone: &[u32], new: &[u32]) {
+        self.fit(aig.num_ids() as usize);
+        let mut all: Vec<u32> = gone.iter().chain(new).copied().collect();
+        all.sort_unstable();
+        all.dedup();
+        for &n in gone {
+            if self.sets.has(n) && !self.faults.keep_gone {
+                self.sets.forget(n);
+                self.stats.dropped += 1;
+                self.stats.held -= 1;
+            }
+            // the gate is counted on the fanins it had; it is counted again on the ones it has
+            self.uncount(n);
+        }
+        if !self.faults.keep_stale {
+            self.mark_stale(aig, &all);
+        }
+        if self.faults.readers_not_counted {
+            return;
+        }
+        for n in all {
+            if n >= self.walk
+                && aig.is_live(n)
+                && !self.sets.has(n)
+                && T::role(aig, n) == Role::Gate
+                && let Some((_, f)) = aig.cut_gate(n)
+            {
+                self.counted_on[n as usize] = f.map(LocalLit::node);
+                for l in f {
+                    self.unmade[l.node() as usize] += 1;
+                }
+            }
+        }
+    }
+
+    /// Marks the nodes above the nodes `seeds`, which an edit set or made, that were made before:
+    /// what a fresh make of their set gives may differ from the set they hold, or held. The mark
+    /// goes up through the nodes that were made before (also those whose set is freed, a set above
+    /// them was made from theirs) and stops at a node that has none, which no set above can read;
+    /// a node is marked once until its set is made again, so the work is the nodes marked.
+    fn mark_stale<S: Storage>(&mut self, aig: &S, seeds: &[u32]) {
+        let mut stack: Vec<u32> = seeds.to_vec();
+        while let Some(n) = stack.pop() {
+            for r in aig.fanouts(n) {
+                self.stats.scanned += 1;
+                if let Reader::Gate(g) = r
+                    && self.seen[g as usize]
+                    && !self.stale[g as usize]
+                {
+                    self.stale[g as usize] = true;
+                    self.stats.marked += 1;
+                    stack.push(g);
+                }
+            }
+        }
+    }
+
+    /// `n` is no longer a reader without a set of the fanins it was counted on.
+    fn uncount(&mut self, n: u32) {
+        let on = std::mem::replace(&mut self.counted_on[n as usize], NONE);
+        for m in on {
+            if m != u32::MAX {
+                self.lose_reader(m);
+            }
+        }
+    }
+
+    fn lose_reader(&mut self, m: u32) {
+        let c = &mut self.unmade[m as usize];
+        if *c > 0 {
+            *c -= 1;
+            if *c == 0 {
+                self.freeable.push(Reverse(m));
+            }
+        }
+    }
+
+    /// Makes the sets the `sites` of a wave need and do not have, exactly from the sets of their
+    /// fanins, down to the sets that exist; a missing set of a fanin is made the same way. The
+    /// nodes below the lowest site whose readers all have a set are freed first.
     ///
     /// # Errors
-    /// The error of the parallel map (none is raised by the computation itself).
-    pub fn fill<S: Storage>(aig: &S) -> Result<Bank<T>, Diagnostic> {
-        let mut sets = T::start(aig);
-        let mut by_level: Vec<Vec<u32>> = Vec::new();
-        for id in 0..aig.num_ids() {
-            match T::role(aig, id) {
-                Role::Gate => {
-                    if aig.is_live(id) {
-                        let l = aig.level(id) as usize;
-                        if by_level.len() <= l {
-                            by_level.resize_with(l + 1, Vec::new);
-                        }
-                        by_level[l].push(id);
-                    }
+    /// The error of the parallel map.
+    pub fn prepare<S: Storage>(&mut self, aig: &S, sites: &[u32]) -> Result<(), Diagnostic> {
+        self.fit(aig.num_ids() as usize);
+        let first = sites.iter().copied().min().unwrap_or(0);
+        self.walk = self.walk.max(first);
+        while let Some(&Reverse(n)) = self.freeable.peek() {
+            if n >= first {
+                break;
+            }
+            self.freeable.pop();
+            self.free_if_unread(n);
+        }
+        let needed = self.walk(aig, sites);
+        self.make(aig, &needed)?;
+        if self.faults.free_made_sites {
+            for &s in sites {
+                if self.unmade[s as usize] == 0 {
+                    self.free_if_unread(s);
                 }
+            }
+        }
+        self.stats.held_peak = self.stats.held_peak.max(self.stats.held);
+        Ok(())
+    }
+
+    fn free_if_unread(&mut self, n: u32) {
+        if self.unmade[n as usize] == 0 && !self.faults.never_free && self.sets.has(n) {
+            self.sets.forget(n);
+            self.stats.freed += 1;
+            self.stats.held -= 1;
+        }
+    }
+
+    /// The gates of the cones of `sites` that have no set, by (level, id): an explicit stack down
+    /// to the sets that exist, leaves get the set of themselves. Nodes of another region and
+    /// barriers are leaves of their readers' cuts (`CutStore::compute_set`) and need no walk.
+    fn walk<S: Storage>(&mut self, aig: &S, sites: &[u32]) -> Vec<u32> {
+        self.stamp += 1;
+        let stamp = self.stamp;
+        let mut stack: Vec<u32> = sites.iter().rev().copied().collect();
+        let mut needed = Vec::new();
+        while let Some(n) = stack.pop() {
+            if self.stamp_of[n as usize] == stamp {
+                continue;
+            }
+            self.stamp_of[n as usize] = stamp;
+            if !aig.is_live(n) || (self.sets.has(n) && !self.stale[n as usize]) {
+                continue;
+            }
+            match T::role(aig, n) {
                 Role::Leaf => {
-                    if aig.is_live(id) {
-                        sets.set_input(aig, id);
+                    self.sets.set_input(aig, n);
+                    self.stats.held += 1;
+                }
+                Role::Gate => {
+                    needed.push(n);
+                    if let Some((_, f)) = aig.cut_gate(n) {
+                        let tag = aig.cut_tag(n);
+                        for l in f {
+                            let m = l.node();
+                            if aig.cut_tag(m) == tag && !aig.cut_barrier(m) {
+                                stack.push(m);
+                            }
+                        }
                     }
                 }
                 Role::Other => {}
             }
         }
-        for ids in by_level {
-            let made = sc_kernel::try_map(&ids, |_, &n| Ok(sets.compute_set(aig, n)))?;
-            for (&n, set) in ids.iter().zip(made) {
-                if let Some(set) = set {
-                    sets.store(n, set);
-                }
-            }
-        }
-        Ok(Bank { sets })
+        needed.sort_unstable_by_key(|&n| (aig.level(n), n));
+        needed
     }
 
-    /// Follows the edits of a wave. `gone` are the nodes they took out of the table of gates and
-    /// `frontier` the nodes whose operands they set or that they made (the readers of a replaced
-    /// root, the gates the cascade rewired, every node the build and the cascade made, XOR rows
-    /// included).
-    ///
-    /// The sets of `gone` are dropped, a leaf without a set gets the set of itself, and the gates of
-    /// the frontier, the live nodes of `gone` and, from them upward, the readers of every gate whose
-    /// set changed ([`CutSets::changed`]) are made again from the sets of their fanins, in order of
-    /// level. A set names a removed node only in the closure of those gates (a cut of a gate has a
-    /// leaf of a fanin's cut, so the first gates that name a leaf are its readers), so afterwards no
-    /// set names a removed node.
-    ///
-    /// For a store whose sets do not read references (the rewrite store), every set is then the one
-    /// a fill of the body as it is would make.
-    ///
-    /// Serial, and edit-sized: a gate is made again only if a set below it changed, so the work
-    /// follows the edits of the wave and never the body. Returns the gates made again, in the order
-    /// they were made.
-    pub fn refresh<S: Storage>(&mut self, aig: &S, gone: &[u32], frontier: &[u32]) -> Vec<u32> {
-        for &n in gone {
-            self.sets.forget(n);
+    /// Makes the sets of `needed` (by level, a gate reads only fanins of a lower level) and stores
+    /// them in order, so the bank does not depend on the thread count.
+    fn make<S: Storage>(&mut self, aig: &S, needed: &[u32]) -> Result<(), Diagnostic> {
+        let mut i = 0;
+        while i < needed.len() {
+            let level = aig.level(needed[i]);
+            let end = i + needed[i..]
+                .iter()
+                .take_while(|&&n| aig.level(n) == level)
+                .count();
+            let ids = &needed[i..end];
+            debug_assert!(
+                ids.iter().all(|&n| aig
+                    .cut_gate(n)
+                    .is_some_and(|(_, f)| f.iter().all(|l| aig.level(l.node()) < level))),
+                "a gate reads a fanin of its own level: the levels are not kept"
+            );
+            let made: Vec<Option<T::Set>> = if ids.len() < 16 {
+                ids.iter().map(|&n| self.sets.compute_set(aig, n)).collect()
+            } else {
+                let sets = &self.sets;
+                sc_kernel::try_map(ids, |_, &n| Ok(sets.compute_set(aig, n)))?
+            };
+            for (&n, set) in ids.iter().zip(made) {
+                if let Some(set) = set {
+                    self.stored(n, set);
+                }
+            }
+            i = end;
         }
-        let mut work: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
-        let readers_of = |n: u32, work: &mut BTreeMap<u32, BTreeSet<u32>>| {
-            for r in aig.fanouts(n) {
-                if let Reader::Gate(g) = r
-                    && T::role(aig, g) == Role::Gate
-                    && aig.is_live(g)
-                {
-                    work.entry(aig.level(g)).or_default().insert(g);
-                }
-            }
-        };
-        for &n in frontier.iter().chain(gone) {
-            if !aig.is_live(n) {
-                continue;
-            }
-            match T::role(aig, n) {
-                Role::Gate => {
-                    work.entry(aig.level(n)).or_default().insert(n);
-                }
-                Role::Leaf if !self.sets.has(n) => {
-                    // a leaf made or taken out of the table: its set is itself again, and its
-                    // readers change
-                    self.sets.set_input(aig, n);
-                    readers_of(n, &mut work);
-                }
-                _ => {}
-            }
+        Ok(())
+    }
+
+    /// Stores the set of `n`: each fanin has one reader less without a set.
+    fn stored(&mut self, n: u32, set: T::Set) {
+        if !self.sets.has(n) {
+            self.stats.held += 1;
         }
-        let mut redone = Vec::new();
-        while let Some((_, nodes)) = work.pop_first() {
-            for n in nodes {
-                let Some(set) = self.sets.compute_set(aig, n) else {
-                    continue;
-                };
-                let changed = self.sets.changed(n, &set);
-                self.sets.store(n, set);
-                redone.push(n);
-                if changed {
-                    readers_of(n, &mut work);
-                }
-            }
+        self.stale[n as usize] = false;
+        self.sets.store(n, set);
+        self.stats.made += 1;
+        if std::mem::replace(&mut self.seen[n as usize], true) {
+            self.stats.made_again += 1;
         }
-        redone
+        self.uncount(n);
+        if self.unmade[n as usize] == 0 {
+            self.freeable.push(Reverse(n));
+        }
     }
 
     /// The store, to read its sets.
     #[must_use]
     pub fn sets(&self) -> &T {
         &self.sets
+    }
+
+    /// The counters.
+    #[must_use]
+    pub fn stats(&self) -> BankStats {
+        self.stats
     }
 }
