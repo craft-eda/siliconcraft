@@ -664,3 +664,88 @@ fn false_class_with_many_reset_members_resolves_via_cex_splitting() {
     );
     assert_eq!(names(&r.s.ir, top_of(&r.s.ir)).len(), 40);
 }
+
+/// Two registers without a reset that load the same parity of `n` inputs, summed in a chain and
+/// in a balanced tree: equal by induction, and a hard question for a solver with no conflicts.
+fn parity_pair(n: usize) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let xs: Vec<Lit> = (0..n)
+        .map(|i| ir.add_input(m, &format!("x{i}"), 0).unwrap())
+        .collect();
+    let mut chain = xs[0];
+    for &x in &xs[1..] {
+        chain = ir.xor(m, chain, x, None).unwrap();
+    }
+    let mut level = xs.clone();
+    while level.len() > 1 {
+        level = level
+            .chunks(2)
+            .map(|c| match c {
+                [a, b] => ir.xor(m, *a, *b, None).unwrap(),
+                [a] => *a,
+                _ => unreachable!(),
+            })
+            .collect();
+    }
+    let a = dff(&mut ir, m, "a", plain(clk, chain, None));
+    let b = dff(&mut ir, m, "b", plain(clk, level[0], None));
+    ir.add_output(m, "ya", 0, a).unwrap();
+    ir.add_output(m, "yb", 0, b).unwrap();
+    (ir, m)
+}
+
+/// The pass on `ir` with the budget of `opts()` and its self-check with `starved`.
+fn run_with_reproof(
+    ir: BitIr,
+    top: BModuleId,
+    starved: Budget,
+) -> (Scorr, sc_synth::SeqRefinement) {
+    run_with_budgets(ir, top, Budget::conflicts(2000), starved)
+}
+
+/// The pass with `budget` and its self-check with `reproof`.
+fn run_with_budgets(
+    ir: BitIr,
+    top: BModuleId,
+    budget: Budget,
+    reproof: Budget,
+) -> (Scorr, sc_synth::SeqRefinement) {
+    let gold = std::sync::Arc::new(GoldBase::new(ir.clone(), &inputs(1), &[], None).unwrap());
+    let mut s = BitSubject {
+        ir,
+        regions: DpRegionTable::default(),
+        libs: None,
+        tops: vec![top],
+        kept: vec![],
+    };
+    let (mut pass, refinement) = Scorr::new(CheckOpts { budget, ..opts() }, gold, false);
+    let refinement = refinement.with_budget(reproof);
+    run_pass(&mut env(), &mut pass, &mut s, &refinement).unwrap();
+    (pass, refinement)
+}
+
+#[test]
+fn a_relation_the_self_check_cannot_decide_again_is_a_warning_and_a_count() {
+    let (ir, m) = parity_pair(14);
+    let (pass, check) = run_with_reproof(ir, m, Budget::conflicts(0));
+    assert_eq!(pass.merged(), 1, "the pass proved the pair itself");
+    assert_eq!(check.undecided(), 1);
+    let notes = check.notes();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].code().as_str(), "SYN1121");
+    assert!(
+        notes[0].message.contains("module top: 1 of the relations"),
+        "{}",
+        notes[0].message
+    );
+}
+
+#[test]
+fn a_relation_the_self_check_decides_again_is_no_note() {
+    let (ir, m) = parity_pair(14);
+    let (pass, check) = run_with_reproof(ir, m, Budget::conflicts(2000));
+    assert_eq!(pass.merged(), 1);
+    assert_eq!((check.undecided(), check.notes().len()), (0, 0));
+}

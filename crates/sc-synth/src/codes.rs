@@ -434,6 +434,8 @@ pub const SYN1118: Code = Code::error("SYN1118");
 pub const SYN1119: Code = Code::error("SYN1119");
 /// Flops of the register correspondence whose asynchronous control reads their own output.
 pub const SYN1120: Code = Code::note("SYN1120");
+/// Relations of the register correspondence that its self-check did not decide again.
+pub const SYN1121: Code = Code::warning("SYN1121");
 /// Register bits that share new clock gates by their enable.
 pub const SYN1201: Code = Code::note("SYN1201");
 /// Register bits that joined the gate of an enable that their own enable implies.
@@ -1495,7 +1497,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1103,
         summary: "the register correspondence result does not refine its input",
-        explanation: "The self-check of `synth.scorr` proved the final set of relations again on the input and rebuilt the result from the input and the set. Either a relation is not closed under the step (or not decided again), or the result is not the input with the proved registers replaced. The pass is wrong. The Bit IR is as it was. Severity: error.",
+        explanation: "The self-check of `synth.scorr` proved the final set of relations again on the input and rebuilt the result from the input and the set. Either a relation is not closed under the step or does not hold at the reference point, or the result is not the input with the proved registers replaced. The pass is wrong. The Bit IR is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1104,
@@ -1576,6 +1578,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1120,
         summary: "flops whose asynchronous control reads their own output",
         explanation: "Per module, the flops of the register correspondence whose asynchronous reset or set depends on logic that reads the flop's own output, directly or through a ring of such flops (a self-clearing flop, `always_ff @(posedge clk or posedge clr)` with `clr` computed from the flop). The output of such a flop shows its reset value in the step where the control is active, and the control reads the output, so the two have no order. The pass reads the output of each flop it cuts as a free value in every step instead: every relation it proves stays sound, and only the relations that need the exact value of that output are lost. The flop itself and every other flop of the module go through the pass as before. The message names the module, the count and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1121,
+        summary: "register correspondence relations not decided again by the self-check",
+        explanation: "Per module, the relations that `synth.scorr` proved and applied, and that the self-check of the pass, asking every one of them once more on the input, could not decide within `sat.inproc_conflicts` conflicts. The pass proved each of them itself in its own rounds, and the self-check is a second check with another packing of the calls: an answer that the budget stops is counted and the result is kept. A relation that the self-check refutes is `SYN1103`. The message names the module, the count and the first register. Severity: warning.",
     },
     CodeInfo {
         code: SYN1201,

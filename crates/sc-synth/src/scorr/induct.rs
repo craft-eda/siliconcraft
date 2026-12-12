@@ -632,32 +632,45 @@ pub(super) fn fixed_point(
     }
 }
 
-/// Proves a set again, with no search: every obligation must hold in one round.
+/// What proving a set again found.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Verified {
+    /// Every obligation was proved.
+    Proved,
+    /// An obligation does not hold; the message names the first.
+    Failed(String),
+    /// No obligation fails but some were not decided within the budget: their registers.
+    Open(Vec<u32>),
+}
+
+/// Proves a set again, with no search: every obligation is asked once, in one round. A
+/// refutation is `Failed`; a call that the budget stops is `Open`, never a failure, because the
+/// budget counts conflicts of one call and a second packing of the obligations can spend it
+/// differently from the round that proved the set.
 ///
 /// # Errors
-/// The message of the first obligation that is not proved.
+/// A stopped job.
 pub(super) fn verify(
     m: &Model,
     rel: &[Rel],
     budget: Budget,
     job: &Job,
-) -> Result<Result<(), String>, Diagnostic> {
+) -> Result<Verified, Diagnostic> {
     let mut out = Outcome::default();
     let (failed, undecided) = round(m, rel, &vec![false; rel.len()], budget, job, &mut out)?;
+    let name = |r: u32| m.ids[m.regs[r as usize].node];
     if let Some(&r) = failed.first() {
-        return Ok(Err(format!(
+        return Ok(Verified::Failed(format!(
             "register {} is not {} in the next state",
-            m.ids[m.regs[r as usize].node],
+            name(r),
             describe(rel[r as usize])
         )));
     }
-    if let Some(&r) = undecided.first() {
-        return Ok(Err(format!(
-            "register {} is not decided again within the budget",
-            m.ids[m.regs[r as usize].node]
-        )));
-    }
-    Ok(Ok(()))
+    Ok(if undecided.is_empty() {
+        Verified::Proved
+    } else {
+        Verified::Open(undecided)
+    })
 }
 
 fn describe(r: Rel) -> String {

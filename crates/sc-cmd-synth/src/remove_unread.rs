@@ -164,9 +164,14 @@ fn scorr(ctx: &mut Ctx, subject: &mut BitSubject, flat: bool) -> Result<SeqRun, 
         conflicts: pass.total(|m| m.conflicts),
         async_loops: sum(|m| m.async_loops),
     };
-    for d in pass.notes() {
+    for d in pass.notes().into_iter().chain(refinement.notes()) {
         ctx.env.emit(d);
     }
+    ctx.env.events.metric(
+        None,
+        "synth.remove_unread.seq_reproof_undecided",
+        f64::from(refinement.undecided()),
+    );
     let run = ctx
         .db
         .snapshot()
@@ -390,7 +395,7 @@ impl Command<Ctx> for RemoveUnreadCmd {
             "SYN0001", "SYN0002", "SYN0005", "SYN0006", "SYN0601", "SYN0602", "SYN0603", "SYN0604",
             "SYN0605", "SYN0606", "SYN0607", "SYN0608", "SYN0901", "SYN0902", "SYN0903", "SYN0904", "SYN0905", "SYN0906", "SYN0907", "SYN0908",
             "SYN0909", "SYN0910", "SYN0911", "SYN0912", "SYN0913", "SYN0914", "SYN0915", "SYN0132", "SYN0133", "SYN1721", "SYN1722", "SYN1723", "WRD0140",
-            "SYN0130", "SYN0139", "SYN0916", "SYN1101", "SYN1102", "SYN1103", "SYN1119", "SYN1120", "SYN0110", "SYN1116", "SYN1118", "APP1002",
+            "SYN0130", "SYN0139", "SYN0916", "SYN1101", "SYN1102", "SYN1103", "SYN1119", "SYN1120", "SYN1121", "SYN0110", "SYN1116", "SYN1118", "APP1002",
         ])
         .with_undoable(true)
         .with_cancellable(true)

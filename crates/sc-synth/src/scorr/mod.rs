@@ -54,7 +54,7 @@ mod model;
 mod sim;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId};
@@ -62,9 +62,9 @@ use sc_check::CheckOpts;
 use sc_kernel::{Env, Job, try_map, try_map_costed};
 
 use self::base::{GoldBase, Status, Want};
-use self::induct::Rel;
+use self::induct::{Rel, Verified};
 use self::model::{Kind, Model};
-use crate::codes::{SYN1101, SYN1102, SYN1103, SYN1120};
+use crate::codes::{SYN1101, SYN1102, SYN1103, SYN1120, SYN1121};
 use crate::dce::BitSubject;
 use crate::stored::{RelationKind, RelationRow};
 use sc_api::fact::Fact;
@@ -715,7 +715,7 @@ impl Scorr {
                 rows: Vec::new(),
                 modules: Vec::new(),
             },
-            SeqRefinement { opts, gold, flat },
+            SeqRefinement::new(opts, gold, flat),
         )
     }
 
@@ -846,7 +846,9 @@ impl Scorr {
         "check",
         "sat",
     ])
-    .with_codes(&["SYN1101", "SYN1102", "SYN1103", "SYN1119", "SYN1120"])
+    .with_codes(&[
+        "SYN1101", "SYN1102", "SYN1103", "SYN1119", "SYN1120", "SYN1121",
+    ])
     .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
     .with_after(&["seq_constprop"])
     .with_gate("synth.scorr")
@@ -944,6 +946,75 @@ pub struct SeqRefinement {
     opts: CheckOpts,
     gold: Arc<GoldBase>,
     flat: bool,
+    /// What the last check could not decide again, by module in module order.
+    open: Mutex<Vec<Open>>,
+}
+
+/// The relations that the re-proof left open in one module.
+#[derive(Clone, Debug)]
+struct Open {
+    module: String,
+    count: u32,
+    first: String,
+}
+
+impl SeqRefinement {
+    fn new(opts: CheckOpts, gold: Arc<GoldBase>, flat: bool) -> SeqRefinement {
+        SeqRefinement {
+            opts,
+            gold,
+            flat,
+            open: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The same check with another conflict budget for the proofs it asks again.
+    #[must_use]
+    pub fn with_budget(mut self, budget: sc_sat::Budget) -> SeqRefinement {
+        self.opts.budget = budget;
+        self
+    }
+
+    fn open_rows(&self) -> Vec<Open> {
+        self.open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// `SYN1121` per module with relations that the last check did not decide again within
+    /// the budget, in module order (empty when none).
+    #[must_use]
+    pub fn notes(&self) -> Vec<Diagnostic> {
+        let c = self
+            .opts
+            .budget
+            .conflicts
+            .map_or_else(|| "an unlimited number of".to_owned(), |c| c.to_string());
+        self.open_rows()
+            .iter()
+            .map(|o| {
+                Diagnostic::new(
+                    SYN1121,
+                    format!(
+                        "module {}: {} of the relations the pass applied were not decided again within {c} conflicts ({})",
+                        o.module, o.count, o.first
+                    ),
+                )
+                .with_payload(serde_json::json!({
+                    "module": o.module,
+                    "relations": o.count,
+                    "first": o.first,
+                }))
+            })
+            .collect()
+    }
+
+    /// The relations that the last check did not decide again.
+    #[must_use]
+    pub fn undecided(&self) -> u32 {
+        self.open_rows().iter().map(|o| o.count).sum()
+    }
 }
 
 /// The relations of `set` as a table over the registers of `model`, or the first ID that is
@@ -1003,19 +1074,43 @@ impl Check<BitSubject> for SeqRefinement {
                 self.opts.budget,
                 &child,
             )?;
-            if let Some(&r) = failed.first().or(undecided.first()) {
+            let name = |r: u32| model.ids[model.regs[r as usize].node];
+            if let Some(&r) = failed.first() {
                 return Ok(Err(format!(
                     "module {}: register {} does not hold at the reference point",
                     before.ir.module_name(*m),
-                    model.ids[model.regs[r as usize].node]
+                    name(r)
                 )));
             }
-            let v = induct::verify(&model, &rel, self.opts.budget, &child)?;
-            Ok(v.map_err(|e| format!("module {}: {e}", before.ir.module_name(*m))))
+            let mut open = undecided;
+            match induct::verify(&model, &rel, self.opts.budget, &child)? {
+                Verified::Proved => {}
+                Verified::Failed(e) => {
+                    return Ok(Err(format!("module {}: {e}", before.ir.module_name(*m))));
+                }
+                Verified::Open(more) => open.extend(more),
+            }
+            // A register that the base and the step both left open counts once.
+            open.sort_unstable();
+            open.dedup();
+            Ok(Ok(open.first().map(|&r| Open {
+                module: before.ir.module_name(*m).to_owned(),
+                count: u32::try_from(open.len()).unwrap_or(u32::MAX),
+                first: format!("register {}", name(r)),
+            })))
         })?;
-        if let Some(Err(why)) = verdicts.into_iter().find(Result::is_err) {
-            return fail(format!("the final set is not proved again: {why}"));
+        let mut rows = Vec::new();
+        for v in verdicts {
+            match v {
+                Err(why) => return fail(format!("the final set is not proved again: {why}")),
+                Ok(Some(o)) => rows.push(o),
+                Ok(None) => {}
+            }
         }
+        *self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = rows;
         let mut expect = before.ir.clone();
         expect.replace_uses_many(&pairs_of(sets))?;
         if !expect.content_eq(&after.ir) {
