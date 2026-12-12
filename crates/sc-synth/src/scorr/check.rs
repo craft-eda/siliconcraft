@@ -397,7 +397,7 @@ pub(crate) fn seq_golden(
     let mut status = base.failing(&rows, opts.budget, job).map_err(one)?;
     // A row that the budget leaves open is asked again with the budget doubled, within the
     // allowance of the check.
-    let mut ladder = induct::Ladder::new(opts.budget, opts.escalation);
+    let mut ladder = induct::ladder(opts.budget, opts.escalation);
     loop {
         let open: Vec<usize> = (0..rows.len())
             .filter(|&i| status[i] == Status::Undecided)
@@ -560,7 +560,7 @@ fn close_assuming(
     mut frozen: Vec<bool>,
     (opts, job): (&CheckOpts, &Job),
 ) -> Result<(Vec<Rel>, induct::Outcome, u32), Diagnostic> {
-    let mut ladder = induct::Ladder::new(opts.budget, opts.escalation);
+    let mut ladder = induct::ladder(opts.budget, opts.escalation);
     let before = frozen.iter().filter(|f| **f).count();
     let mut refuted = vec![false; rel.len()];
     loop {

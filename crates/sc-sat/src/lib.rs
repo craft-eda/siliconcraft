@@ -17,11 +17,13 @@ pub mod benchset;
 pub mod codes;
 pub mod gates;
 pub mod knobs;
+pub mod ladder;
 pub mod solver;
 pub mod types;
 
 pub use batsat_backend::BatSolver;
 pub use codes::CODES;
 pub use knobs::SatKnobs;
+pub use ladder::{ESCALATE_FACTOR, Ladder};
 pub use solver::{Budget, SatResult, SatSolver, SatStats};
 pub use types::{Lit, Model, Var};

@@ -512,7 +512,9 @@ fn check_adder(bit: &BitIr, t: &TreeLog, budget: TreeProof, job: &Job) -> Verdic
         diffs.push(xor_gate(&mut s, su, r));
     }
     s.add_clause(&diffs);
+    let mut ladder = sc_sat::Ladder::new(budget.conflicts, budget.escalation);
     let mut call = budget.conflicts;
+    let mut spent = 0;
     loop {
         match s.solve(&[], Budget::conflicts(call), job) {
             Ok(SatResult::Unsat(_)) => return Verdict::Proved,
@@ -522,9 +524,10 @@ fn check_adder(bit: &BitIr, t: &TreeLog, budget: TreeProof, job: &Job) -> Verdic
             Ok(SatResult::Exhausted) => {
                 // The escalation of the check: the budget of a call doubles while the call fits
                 // in the conflicts left.
-                let left = budget.escalation.saturating_sub(s.stats().conflicts);
-                call = call.saturating_mul(2);
-                if call == 0 || call > left {
+                ladder.charge(s.stats().conflicts - spent);
+                spent = s.stats().conflicts;
+                call = ladder.double();
+                if call == 0 || !ladder.fits(1) {
                     return Verdict::Unproved(format!(
                         "the final adder is not decided within {} conflicts",
                         s.stats().conflicts

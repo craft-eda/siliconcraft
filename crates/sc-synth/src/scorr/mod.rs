@@ -503,7 +503,7 @@ pub(crate) fn analyse(
             &frozen,
             opts.budget,
             // The pass never escalates: what it keeps is what the plain budget decides.
-            &mut induct::Ladder::new(opts.budget, 0),
+            &mut induct::ladder(opts.budget, 0),
             job,
         )?;
         total.rounds += out.rounds;

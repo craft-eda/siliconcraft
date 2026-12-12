@@ -55,7 +55,7 @@ use std::collections::HashMap;
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Job, try_map_costed};
 use sc_logic::window::Marks;
-use sc_sat::{Budget, Lit as SLit, SatResult, SatSolver};
+use sc_sat::{Budget, Ladder, Lit as SLit, SatResult, SatSolver};
 
 use super::model::{FrameEnc, Kind, Ll, Model, SatCkt, encode_next};
 
@@ -88,39 +88,11 @@ pub(super) struct Cex {
     pub regs: Vec<(u32, bool)>,
 }
 
-/// The escalation of a call that its budget left open (`check.escalation_conflicts`): asked
-/// again with the budget doubled in each round, as the escalation of the sweep of `sc-check`
-/// does, while the allowance lasts. Unlike that sweep it counts a round of `n` open calls as
-/// `n` times its budget, whatever the calls used, all or nothing, so the allowance and the
-/// answers do not depend on the order of the calls. One ladder is made for each module and
-/// shared by every run of the fixed point on it.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Ladder {
-    budget: u64,
-    left: u64,
-}
-
-impl Ladder {
-    /// The ladder above `first` with `allowance` conflicts in total; none when `first` has no
-    /// limit.
-    pub(super) fn new(first: Budget, allowance: u64) -> Ladder {
-        Ladder {
-            budget: first.conflicts.unwrap_or(0).max(1),
-            left: allowance,
-        }
-    }
-
-    /// The budget of the next round for `open` calls, or `None` when the allowance is spent.
-    pub(super) fn next(&mut self, open: usize) -> Option<Budget> {
-        let budget = self.budget.saturating_mul(2);
-        let cost = budget.saturating_mul(open as u64);
-        if open == 0 || cost > self.left {
-            return None;
-        }
-        self.budget = budget;
-        self.left -= cost;
-        Some(Budget::conflicts(budget))
-    }
+/// The ladder of the escalation of a fixed point: the first rung is above `first`, with
+/// `allowance` conflicts in total (`check.escalation_conflicts`; 0 for the pass, which never
+/// escalates). One ladder serves all runs on a module.
+pub(super) fn ladder(first: Budget, allowance: u64) -> Ladder {
+    Ladder::new(first.conflicts.unwrap_or(0).max(1), allowance)
 }
 
 /// What a fixed point did.
@@ -742,7 +714,7 @@ mod tests {
     use sc_kernel::Job;
     use sc_sat::Budget;
 
-    use super::{Ladder, MAX_ROUNDS, Rel, TASK_COST, Why, fixed_point, tasks};
+    use super::{MAX_ROUNDS, Rel, TASK_COST, Why, fixed_point, ladder, tasks};
     use crate::scorr::model::Model;
 
     /// A flop with an asynchronous control that is a chain of `depth` gates, read by `readers`
@@ -826,7 +798,7 @@ mod tests {
             rel,
             &frozen,
             Budget::conflicts(1000),
-            &mut Ladder::new(Budget::conflicts(1000), 0),
+            &mut ladder(Budget::conflicts(1000), 0),
             &Job::default(),
         )
         .unwrap();
@@ -876,7 +848,7 @@ mod tests {
             rel,
             &frozen,
             Budget::conflicts(1000),
-            &mut Ladder::new(Budget::conflicts(1000), 0),
+            &mut ladder(Budget::conflicts(1000), 0),
             &Job::default(),
         )
         .unwrap();
@@ -920,7 +892,7 @@ mod tests {
             rel,
             &frozen,
             Budget::conflicts(1000),
-            &mut Ladder::new(Budget::conflicts(1000), 0),
+            &mut ladder(Budget::conflicts(1000), 0),
             &Job::default(),
         )
         .unwrap();
@@ -1002,7 +974,7 @@ mod tests {
                 rel.clone(),
                 &frozen,
                 Budget::conflicts(8),
-                &mut Ladder::new(Budget::conflicts(8), allowance),
+                &mut ladder(Budget::conflicts(8), allowance),
                 &Job::default(),
             )
             .unwrap()
@@ -1016,14 +988,5 @@ mod tests {
         // An allowance that cannot pay the first round (2 x 8 conflicts) changes nothing.
         let (out, _) = run(15);
         assert_eq!(out[1], Rel::Keep);
-    }
-
-    #[test]
-    fn the_ladder_doubles_and_stops_when_the_allowance_is_spent() {
-        let mut l = Ladder::new(Budget::conflicts(10), 20 * 2 + 40 * 2);
-        assert_eq!(l.next(2), Some(Budget::conflicts(20)));
-        assert_eq!(l.next(2), Some(Budget::conflicts(40)));
-        assert_eq!(l.next(2), None, "80 x 2 is more than is left");
-        assert_eq!(l.next(0), None);
     }
 }

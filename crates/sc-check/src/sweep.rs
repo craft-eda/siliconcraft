@@ -48,7 +48,7 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_kernel::Job;
-use sc_sat::{Budget, SatResult, SatSolver};
+use sc_sat::{Budget, Ladder, SatResult, SatSolver};
 
 use crate::cnf::{Encoder, Side, SideLit};
 use crate::codes::{CHK0001, CHK0002, CHK0003, CHK0103};
@@ -2107,11 +2107,6 @@ fn decide(
 /// calls after a refutation; see the design page `equivalence`.
 pub const MEMBER_TRIES: u32 = 16;
 
-/// The factor by which the budget of a solver call grows from one escalation round to the
-/// next. Doubling keeps the conflicts of all rounds of an output below twice those of its
-/// last round, so an output costs at most about four times the conflicts it needs.
-const ESCALATE_FACTOR: u64 = 2;
-
 /// A candidate pair of the sweep that the budget left open: node `n` of the second circuit,
 /// complemented by `flip`, against `ra` of the first.
 struct Open {
@@ -2147,16 +2142,45 @@ fn escalate(
     (opts, left, merged, hashed): (&CheckOpts, &mut u64, &mut u32, &mut u32),
     job: &Job,
 ) -> Result<u32, Diagnostic> {
-    let mut budget = opts.budget.conflicts.unwrap_or(0).max(1);
+    let mut ladder = Ladder::new(opts.budget.conflicts.unwrap_or(0).max(1), *left);
+    let decided = escalate_in(
+        miter,
+        solver,
+        (pairs, outputs, fire),
+        (irb, ix_b, tb, mark_b, open, fanouts),
+        sim,
+        (opts, &mut ladder, merged, hashed),
+        job,
+    );
+    *left = ladder.left();
+    decided
+}
+
+fn escalate_in(
+    miter: &mut Miter<'_>,
+    solver: &mut dyn SatSolver,
+    (pairs, outputs, fire): (&Pairs, &mut [(CutPoint, OutStatus)], &[bool]),
+    (irb, ix_b, tb, mark_b, open, fanouts): (
+        &BitIr,
+        &LocalIndex,
+        &[NodeId],
+        &[bool],
+        &mut Vec<Open>,
+        &Fanouts,
+    ),
+    sim: Sim<'_>,
+    (opts, ladder, merged, hashed): (&CheckOpts, &mut Ladder, &mut u32, &mut u32),
+    job: &Job,
+) -> Result<u32, Diagnostic> {
     let mut decided = 0u32;
     while outputs.iter().any(|o| o.1 == OutStatus::Undecided) {
-        budget = budget.saturating_mul(ESCALATE_FACTOR);
+        let budget = ladder.double();
         // The undecided outputs first, so that each gets the budget of every round.
         for (k, p) in pairs.outputs.iter().enumerate() {
             if outputs[k].1 != OutStatus::Undecided {
                 continue;
             }
-            if budget > *left {
+            if !ladder.fits(1) {
                 return Ok(decided);
             }
             miter.restart_if_due(solver);
@@ -2173,7 +2197,7 @@ fn escalate(
                 },
                 job,
             )?;
-            *left = left.saturating_sub(solver.stats().conflicts.saturating_sub(before));
+            ladder.charge(solver.stats().conflicts.saturating_sub(before));
             if status != OutStatus::Undecided {
                 decided += 1;
             }
@@ -2206,7 +2230,7 @@ fn escalate(
                 kept.push(o);
                 continue;
             }
-            if budget > *left {
+            if !ladder.fits(1) {
                 kept.push(o);
                 break;
             }
@@ -2217,7 +2241,7 @@ fn escalate(
             } else {
                 prove_open(miter, solver, &o, Budget::conflicts(budget), job)?
             };
-            *left = left.saturating_sub(solver.stats().conflicts.saturating_sub(before));
+            ladder.charge(solver.stats().conflicts.saturating_sub(before));
             match r {
                 SatResult::Exhausted => kept.push(o),
                 SatResult::Unsat(_) => *merged += 1,
@@ -2228,7 +2252,7 @@ fn escalate(
         *open = kept;
         // The pairs merged in this round are hashed into their fanouts.
         *hashed += rehash(miter, solver, Side::B, tb, mark_b);
-        if budget > *left {
+        if !ladder.fits(1) {
             return Ok(decided);
         }
     }
