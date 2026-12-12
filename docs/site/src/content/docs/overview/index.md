@@ -3,7 +3,7 @@ title: Overview
 description: What the repository contains.
 ---
 
-The repository is private. Today it contains:
+The repository is public, under the Apache-2.0 licence. It contains:
 
 - `crates/`: the workspace crates, one page each under [Crates](/crates/). To try the tool, see [Getting started](/guide/getting-started/).
 - `xtask`: the repository helpers, run as `cargo xtask <command>`. See the command reference under Reference.
