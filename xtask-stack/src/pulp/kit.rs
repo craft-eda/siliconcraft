@@ -753,7 +753,7 @@ impl BufferingKit {
 
 /// The plain (NLDM) Liberty files of the cells of an ASAP7 entry, relative to `base`
 /// (`SC_ASAP7`). The entry lists the `_ccs_` files, which carry the same delay and slew tables;
-/// the reference tools (the reference judge, Yosys and ABC, OpenROAD) read these.
+/// the reference tools (the reference judge, Yosys and ABC, `OpenROAD`) read these.
 pub(crate) fn reference_libertys(base: &Path, e: &KitEntry) -> Vec<PathBuf> {
     e.liberty
         .iter()
