@@ -1176,6 +1176,231 @@ fn many_small_arrays_on_one_cone_copy_no_more_than_the_cost_of_a_wave() {
     );
 }
 
+/// Models Xiangshan's `buffer_7x514` write pattern: chained single-bit nonblocking writes via
+/// `bitcast` <-> `i(N*W)` + `mux` + `array_get` + `array_inject`.
+fn chained_bit_bitcast_writes(n: u32, w: u32) -> String {
+    let total = n * w;
+    let iw = (n - 1).bit_width().max(1);
+    let mut t = format!(
+        "sc.word 1\nmodule \"top\" {{\n  %0 = input \"clk\" : i1\n  %1 = input \"en\" : i1\n  %2 = input \"addr\" : i{iw}\n  %3 = input \"wdata\" : i{w}\n  %4 = input \"wmask\" : i{w}\n  %5 = input \"raddr\" : i{iw}\n"
+    );
+    let reg = 6u32;
+    let init_cast = 7u32;
+    let mut at = 8u32;
+    let mut cur_flat = init_cast;
+    let mut body = String::new();
+    let _ = writeln!(body, "  %{init_cast} = bitcast %{reg} : i{total}");
+    for j in 0..w {
+        let arr = at;
+        let get = at + 1;
+        let bit_d = at + 2;
+        let merged = if w == 1 {
+            bit_d
+        } else if j == 0 {
+            let hi = at + 3;
+            let cat = at + 4;
+            let _ = writeln!(body, "  %{arr} = bitcast %{cur_flat} : !array<{n} x i{w}>");
+            let _ = writeln!(body, "  %{get} = array_get %{arr}, %2 : i{w} anchor {j}");
+            let _ = writeln!(body, "  %{bit_d} = extract %3, {j} : i1");
+            let _ = writeln!(body, "  %{hi} = extract %{get}, 1 : i{}", w - 1);
+            let _ = writeln!(body, "  %{cat} = concat %{hi}, %{bit_d} : i{w}");
+            at += 5;
+            cat
+        } else if j + 1 == w {
+            let lo = at + 3;
+            let cat = at + 4;
+            let _ = writeln!(body, "  %{arr} = bitcast %{cur_flat} : !array<{n} x i{w}>");
+            let _ = writeln!(body, "  %{get} = array_get %{arr}, %2 : i{w} anchor {j}");
+            let _ = writeln!(body, "  %{bit_d} = extract %3, {j} : i1");
+            let _ = writeln!(body, "  %{lo} = extract %{get}, 0 : i{j}");
+            let _ = writeln!(body, "  %{cat} = concat %{bit_d}, %{lo} : i{w}");
+            at += 5;
+            cat
+        } else {
+            let lo = at + 3;
+            let hi = at + 4;
+            let cat = at + 5;
+            let _ = writeln!(body, "  %{arr} = bitcast %{cur_flat} : !array<{n} x i{w}>");
+            let _ = writeln!(body, "  %{get} = array_get %{arr}, %2 : i{w} anchor {j}");
+            let _ = writeln!(body, "  %{bit_d} = extract %3, {j} : i1");
+            let _ = writeln!(body, "  %{lo} = extract %{get}, 0 : i{j}");
+            let _ = writeln!(body, "  %{hi} = extract %{get}, {} : i{}", j + 1, w - j - 1);
+            let _ = writeln!(body, "  %{cat} = concat %{hi}, %{bit_d}, %{lo} : i{w}");
+            at += 6;
+            cat
+        };
+        if w == 1 {
+            let _ = writeln!(body, "  %{arr} = bitcast %{cur_flat} : !array<{n} x i{w}>");
+            let _ = writeln!(body, "  %{get} = array_get %{arr}, %2 : i{w} anchor {j}");
+            let _ = writeln!(body, "  %{bit_d} = extract %3, {j} : i1");
+            at += 3;
+        }
+        let inj = at;
+        let cast = at + 1;
+        let mbit = at + 2;
+        let cond = at + 3;
+        let mux = at + 4;
+        at += 5;
+        let _ = writeln!(
+            body,
+            "  %{inj} = array_inject %{arr}, %2, %{merged} : !array<{n} x i{w}>"
+        );
+        let _ = writeln!(body, "  %{cast} = bitcast %{inj} : i{total}");
+        let _ = writeln!(body, "  %{mbit} = extract %4, {j} : i1");
+        let _ = writeln!(body, "  %{cond} = and %1, %{mbit} : i1");
+        let _ = writeln!(
+            body,
+            "  %{mux} = mux %{cond}, %{cast}, %{cur_flat} : i{total}"
+        );
+        cur_flat = mux;
+    }
+    let reg_arr = at;
+    let rd = at + 1;
+    let _ = writeln!(
+        t,
+        "  %{reg} = reg \"m[0:{}][{}:0]\" %0, %{reg_arr} : !array<{n} x i{w}>",
+        n - 1,
+        w - 1
+    );
+    t.push_str(&body);
+    let _ = writeln!(t, "  %{reg_arr} = bitcast %{cur_flat} : !array<{n} x i{w}>");
+    let _ = writeln!(t, "  %{rd} = array_get %{reg}, %5 : i{w} anchor 9999");
+    let _ = writeln!(t, "  output \"o\" %{rd}\n}}");
+    t
+}
+
+#[test]
+fn a_chained_masked_bitcast_write_is_checked_without_whole_array_aig() {
+    let text = chained_bit_bitcast_writes(7, 64);
+    let check = SroaRefinement::default();
+    run_with(&text, None, &check).unwrap();
+    assert_eq!(check.take_rest().len(), 0);
+    assert_eq!(check.take_undecided(), 0);
+    assert_eq!(check.take_solves(), 0);
+    assert!(check.take_units() >= 7);
+    let peak = check.take_peak_copy();
+    assert!(peak > 0 && peak <= 16_384, "peak_copy={peak}");
+    let d = fails(&text, SroaFault::SwapRows);
+    assert_eq!(d.code().as_str(), "SYN1701");
+}
+
+#[test]
+fn a_large_array_register_is_checked_in_bounded_row_chunks() {
+    let text = memory(2048, 8, 11);
+    let check = SroaRefinement::default();
+    run_with(&text, None, &check).unwrap();
+    assert_eq!(check.take_rest().len(), 0);
+    assert_eq!(check.take_undecided(), 0);
+    assert_eq!(check.take_units(), 2048);
+    // Each chunk copies only a bounded slice of rows, never all 2048 rows in one scratch IR.
+    let peak = check.take_peak_copy();
+    assert!(peak > 0 && peak <= 12_000, "peak_copy={peak}");
+    let d = fails(&text, SroaFault::SwapRows);
+    assert_eq!(d.code().as_str(), "SYN1701");
+}
+
+#[test]
+fn row_of_before_covers_reshaped_bitcast_and_mux_and_freeze() {
+    let text = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"sel\" : i1
+  %2 = input \"d\" : i8
+  %3 = reg \"p[0:3][1:0]\" %0, %8 : !array<4 x i2>
+  %4 = reg \"q[0:1][3:0]\" %0, %9 : !array<2 x i4>
+  %5 = bitcast %3 : !array<2 x i4>
+  %6 = bitcast %2 : !array<2 x i4>
+  %7 = mux %1, %5, %6 : !array<2 x i4>
+  %8 = bitcast %4 : !array<4 x i2>
+  %9 = freeze %7 : !array<2 x i4>
+  %10 = array_get %4, %1 : i4 anchor 0
+  output \"o\" %10
+}
+";
+    let check = SroaRefinement::default();
+    run_with(text, None, &check).unwrap();
+    assert_eq!(check.take_rest().len(), 0);
+    assert_eq!(check.take_undecided(), 0);
+    let d = fails(text, SroaFault::SwapRows);
+    assert_eq!(d.code().as_str(), "SYN1701");
+}
+
+/// A register of 4 rows of 8 bits and `steps` writes in a row, each of the form
+/// `a = array_inject(a, i, array_get(a, g) + d)`. `g` is the index of the write itself (`same`)
+/// or a second value, equal to it but not the same value (`!same`), so the read is not the row
+/// that the write replaces. With `konst` the writes go to the constant row 2 and read it by the
+/// same constant.
+fn inject_chain(steps: u32, same: bool, konst: bool) -> String {
+    let mut t = String::from(
+        "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"i\" : i2
+  %2 = input \"d\" : i8
+  %3 = const 0x0 : i2
+  %4 = reg \"m[0:3][7:0]\" %0, %LAST : !array<4 x i8>
+  %5 = const 0x2 : i2
+  %6 = input \"ra\" : i2
+",
+    );
+    let mut cur = 4u32;
+    let mut at = 7u32;
+    for j in 0..steps {
+        let idx = if konst { 5 } else { 1 };
+        let g = if konst || same {
+            idx
+        } else {
+            let g = at;
+            at += 1;
+            let _ = writeln!(t, "  %{g} = or %1, %3 : i2");
+            g
+        };
+        let (get, sum, inj) = (at, at + 1, at + 2);
+        at += 3;
+        let _ = writeln!(t, "  %{get} = array_get %{cur}, %{g} : i8 anchor {j}");
+        let _ = writeln!(t, "  %{sum} = add %{get}, %2 : i8");
+        let _ = writeln!(
+            t,
+            "  %{inj} = array_inject %{cur}, %{idx}, %{sum} : !array<4 x i8>"
+        );
+        cur = inj;
+    }
+    let rd = at;
+    let _ = writeln!(t, "  %{rd} = array_get %4, %6 : i8 anchor 9999");
+    let _ = writeln!(t, "  output \"o\" %{rd}\n}}");
+    t.replace("%LAST", &format!("%{cur}"))
+}
+
+#[test]
+fn a_chain_of_writes_that_read_another_index_value_is_checked() {
+    // Each write reads the array that the write before it made at an index value that is not
+    // its own: the read is built from the rows of that array, one demand after the other on
+    // the one stack of `Side::resolve`.
+    let text = inject_chain(300, false, false);
+    let check = SroaRefinement::default();
+    run_with(&text, None, &check).unwrap();
+    assert_eq!(check.take_rest().len(), 0);
+    assert_eq!(check.take_undecided(), 0);
+}
+
+#[test]
+fn a_chain_of_writes_that_read_the_row_they_write_is_checked_by_row() {
+    for (same, konst) in [(true, false), (true, true), (false, false)] {
+        let text = inject_chain(6, same, konst);
+        let check = SroaRefinement::default();
+        run_with(&text, None, &check).unwrap();
+        assert_eq!(check.take_rest().len(), 0, "{same} {konst}");
+        assert_eq!(check.take_undecided(), 0, "{same} {konst}");
+        let d = fails(&text, SroaFault::SwapRows);
+        assert_eq!(
+            d.code().as_str(),
+            "SYN1701",
+            "{same} {konst}: {}",
+            d.message
+        );
+    }
+}
+
 // ---- the host and the mutation names ---------------------------------------------------------------
 
 #[test]

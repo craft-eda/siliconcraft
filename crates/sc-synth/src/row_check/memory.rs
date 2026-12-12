@@ -425,26 +425,8 @@ impl Side<'_> {
                 self.add(OpSpec::Mux { sel, t, f })?
             }
             OpKind::ArrayInject => {
-                let iw = src.value_width(args[1]);
                 let old = self.row_of(args[0], k, w)?;
-                if iw < 64 && u64::from(k) >= 1u64 << iw {
-                    old
-                } else {
-                    let idx = self.value(args[1])?;
-                    let kc = Bits::from_u64(iw, u64::from(k))?;
-                    let kc = self.add(OpSpec::Const(&kc))?;
-                    let hit = self.add(OpSpec::Icmp {
-                        pred: sc_word::Pred::Eq,
-                        a: idx,
-                        b: kc,
-                    })?;
-                    let new = self.value(args[2])?;
-                    self.add(OpSpec::Mux {
-                        sel: hit,
-                        t: new,
-                        f: old,
-                    })?
-                }
+                self.row_inject_mux(args[1], k, old, |s| s.value(args[2]))?
             }
             kind => {
                 return Err(Diagnostic::new(

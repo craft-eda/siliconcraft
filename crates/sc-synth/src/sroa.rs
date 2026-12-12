@@ -456,7 +456,7 @@ fn const_index(ir: &WordIr, idx: ValueId) -> Option<u64> {
 }
 
 /// The `w` bits from bit `lo` of `bits`.
-fn slice(bits: &Bits, lo: u32, w: u32) -> Result<Bits, Diagnostic> {
+pub(crate) fn slice(bits: &Bits, lo: u32, w: u32) -> Result<Bits, Diagnostic> {
     let mut words = vec![0u32; (w as usize).div_ceil(32)];
     for i in 0..w {
         if bits.bit(lo + i) {
