@@ -1984,6 +1984,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "check.relations_assumed"
+stage = "synth"
+label = "check: recorded relations assumed (open after the escalation)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "check.outputs_different"
 stage = "synth"
 label = "check: outputs different"
@@ -11615,6 +11623,14 @@ better = "none"
 key = "sweep.seq.async_loops"
 stage = "synth"
 label = "sweep: flops with a looping asynchronous control"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.seq.reproof_undecided"
+stage = "synth"
+label = "sweep: relations the self-check could not decide again"
 unit = ""
 digits = 0
 better = "none"

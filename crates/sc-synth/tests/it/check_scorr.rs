@@ -892,7 +892,12 @@ fn a_base_the_budget_leaves_open_is_asked_again_with_more() {
     let db = parity_db(false, false);
     let inputs = parity_inputs(false);
     let checked = check_budget(&golden, &db, &inputs, (8, 1_000_000)).unwrap();
-    assert_eq!(checked.unproved, 0, "{:?}", checked.notes);
+    assert_eq!(
+        (checked.unproved, checked.assumed),
+        (0, 0),
+        "{:?}",
+        checked.notes
+    );
     let note = checked
         .notes
         .iter()
@@ -906,7 +911,12 @@ fn a_base_that_stays_open_is_assumed_and_never_syn0530() {
     let golden = parity_ir(2, false);
     let db = parity_db(false, false);
     let checked = check_budget(&golden, &db, &parity_inputs(false), (8, 0)).unwrap();
-    assert_eq!(checked.unproved, 1, "{:?}", checked.notes);
+    assert_eq!(
+        (checked.unproved, checked.assumed),
+        (0, 1),
+        "{:?}",
+        checked.notes
+    );
     let codes = codes_of(&checked.notes);
     assert!(codes.contains(&"SYN1112"), "{codes:?}");
     assert!(!codes.contains(&"SYN0530"), "{codes:?}");
@@ -920,7 +930,12 @@ fn a_step_that_stays_open_is_assumed_and_never_syn0530() {
     let db = parity_db(true, false);
     let inputs = parity_inputs(true);
     let checked = check_budget(&golden, &db, &inputs, (8, 0)).unwrap();
-    assert_eq!(checked.unproved, 1, "{:?}", checked.notes);
+    assert_eq!(
+        (checked.unproved, checked.assumed),
+        (0, 1),
+        "{:?}",
+        checked.notes
+    );
     let codes = codes_of(&checked.notes);
     assert!(codes.contains(&"SYN1122"), "{codes:?}");
     assert!(
@@ -929,7 +944,12 @@ fn a_step_that_stays_open_is_assumed_and_never_syn0530() {
     );
     // With the escalation the step is decided.
     let checked = check_budget(&golden, &db, &inputs, (8, 1_000_000)).unwrap();
-    assert_eq!(checked.unproved, 0, "{:?}", checked.notes);
+    assert_eq!(
+        (checked.unproved, checked.assumed),
+        (0, 0),
+        "{:?}",
+        checked.notes
+    );
 }
 
 #[test]
@@ -939,7 +959,12 @@ fn an_open_row_in_a_chain_is_followed_to_its_root_and_assumed() {
     let golden = parity_ir(3, false);
     let db = parity_db(false, true);
     let checked = check_budget(&golden, &db, &parity_inputs(false), (8, 0)).unwrap();
-    assert_eq!(checked.unproved, 2, "{:?}", checked.notes);
+    assert_eq!(
+        (checked.unproved, checked.assumed),
+        (0, 2),
+        "{:?}",
+        checked.notes
+    );
     let codes = codes_of(&checked.notes);
     assert!(!codes.contains(&"SYN0530"), "{codes:?}");
 }

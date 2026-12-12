@@ -102,6 +102,9 @@ pub(crate) struct SeqSweep {
     pub conflicts: u64,
     /// The flops whose asynchronous control reads their own output, read as a free value.
     pub async_loops: u32,
+    /// The applied relations that the self-check (`run.self_check`) could not decide again
+    /// within the budget (`SYN1121`); the result is kept. 0 when the self-check is off.
+    pub reproof_undecided: u32,
 }
 
 /// The counts, the relations applied and the golden side of a run of the correspondence.
@@ -163,15 +166,11 @@ fn scorr(ctx: &mut Ctx, subject: &mut BitSubject, flat: bool) -> Result<SeqRun, 
         calls: pass.total(|m| m.calls),
         conflicts: pass.total(|m| m.conflicts),
         async_loops: sum(|m| m.async_loops),
+        reproof_undecided: refinement.undecided(),
     };
     for d in pass.notes().into_iter().chain(refinement.notes()) {
         ctx.env.emit(d);
     }
-    ctx.env.events.metric(
-        None,
-        "synth.remove_unread.seq_reproof_undecided",
-        f64::from(refinement.undecided()),
-    );
     let run = ctx
         .db
         .snapshot()
@@ -198,6 +197,7 @@ fn seq_metrics(ctx: &mut Ctx, seq: &SeqSweep) {
         ("seq_rounds", f64::from(seq.rounds)),
         ("seq_calls", seq.calls as f64),
         ("seq_conflicts", seq.conflicts as f64),
+        ("seq_reproof_undecided", f64::from(seq.reproof_undecided)),
     ] {
         ctx.env
             .events
