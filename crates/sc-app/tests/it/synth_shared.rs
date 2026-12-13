@@ -986,6 +986,49 @@ fn a_pin_of_a_dissolved_scope_is_told_apart_from_a_name_that_matches_nothing() {
     assert_eq!(e.code().as_str(), "TIM0201", "{}", e.message);
 }
 
+/// A pin that the stored constraints name keeps its port bit as a kept buffer when flat
+/// synthesis dissolves its scope; the same pin of the other instance, which no constraint names,
+/// has none. The stage records the kept bit once, the step reports the count and the area, and
+/// the clock the SDC names is on a pin of a real cell.
+#[test]
+fn a_pin_that_a_constraint_names_stays_a_kept_buffer() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &[], reg_design());
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("d.sdc");
+    std::fs::write(
+        &file,
+        "create_clock -name clk -period 10 [get_ports clk]\n\
+         create_generated_clock -name g -source [get_ports clk] -divide_by 1 [get_pins u0/y]\n",
+    )
+    .unwrap();
+    call(&reg, &mut c, "io.read_sdc", json!({"files": [file]})).unwrap();
+    let out = lower(&reg, &mut c).unwrap();
+    assert_eq!(out["inline"]["held_pins"], 1, "{out}");
+    assert!(out["inline"]["held_pin_area_um2"].as_f64().unwrap() > 0.0, "{out}");
+    // The record holds the kept bit: the output bit 0 of the module of `u0`.
+    let snap = c.db.snapshot();
+    let tops = snap
+        .design
+        .ext::<Tops>(&TOPS)
+        .unwrap();
+    assert_eq!(tops.pins().len(), 1, "{:?}", tops.pins());
+    assert_eq!(tops.pins()[0].1, 1, "output bit 0 is code 1");
+    drop(snap);
+    steps(&reg, &mut c, &["map"]);
+    let names = cell_names(&c);
+    assert!(names.iter().any(|n| n == "u0/y$pin"), "{names:?}");
+    assert!(!names.iter().any(|n| n.starts_with("u1/y$pin")), "{names:?}");
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let kept: Vec<String> = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i) && d.insts.keep_of(sc_core::id::InstId::new(i)))
+        .map(|i| sc_core::names::NameLookup::name(d, *d.insts.name.get(i)).to_owned())
+        .filter(|n| n.contains("$pin"))
+        .collect();
+    assert_eq!(kept, ["u0/y$pin"]);
+}
+
 /// `small(a, b) = a + b` (two bits); `mid(a, b)` holds one `small` and a few gates of its own;
 /// `blk(a, b)` holds two `mid` (`m1`, `m2`) and one `small` (`s`); `top` holds two `blk`.
 fn two_parents() -> (WordIr, WModuleId) {

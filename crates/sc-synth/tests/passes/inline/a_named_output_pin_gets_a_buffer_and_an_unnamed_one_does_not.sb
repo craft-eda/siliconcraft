@@ -1,0 +1,31 @@
+# RUN: bit(inline{pins=["u/y"]})
+# MUTATE: inline.buffer_not_made
+# MUTATE: inline.buffer_beside_binding
+sc.bit 1
+module "leaf" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = and %1, %2
+  output "y" 0 %3
+  output "z" 0 %1
+}
+module "top" {
+  %1 = input "x1" 0
+  %2 = input "x2" 0
+  %3, %4 = inst "leaf" "u" (%1, %2)
+  %5, %6 = inst "leaf" "v" (%1, %2)
+  output "o1" 0 %3
+  output "o2" 0 %4
+  output "o3" 0 %5
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" scopes 3 {
+# CHECK-NEXT:   %1 = input "x1" 0
+# CHECK-NEXT:   %2 = input "x2" 0
+# CHECK-NEXT:   %3 = and %1, %2 scope 1
+# CHECK-NEXT:   %4 = and %1, %2 scope 2
+# CHECK-NEXT:   %5 = fixed lib 91 "u/y$pin" (0 %3) -> (5) scope 1
+# CHECK-NEXT:   output "o1" 0 %5
+# CHECK-NEXT:   output "o2" 0 %1
+# CHECK-NEXT:   output "o3" 0 %4
+# CHECK-NEXT: }

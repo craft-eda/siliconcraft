@@ -572,8 +572,21 @@ pub fn golden_bit(
         design.ext::<crate::tops::Tops>(&crate::tops::TOPS),
     );
     let before = check.map(|_| lowered.bit.clone());
-    let tied = crate::specialise::propagate_port_constants(&mut lowered.bit, &tops, &kept)
-        .map_err(|d| vec![d])?;
+    // The port bits that carry a boundary pin take no fact: the record of the stage `lower` says
+    // which, and the golden side never derives them again from the constraints.
+    let pins = crate::tops::pins_in(
+        &lowered.bit,
+        golden,
+        design.ext::<crate::tops::Tops>(&crate::tops::TOPS),
+    );
+    let tied = crate::specialise::propagate_port_constants_keeping(
+        &mut lowered.bit,
+        &tops,
+        &kept,
+        &[],
+        &pins,
+    )
+    .map_err(|d| vec![d])?;
     if let (Some(opts), Some(before)) = (check, before) {
         tied.verify_premises(&lowered.bit, &tops, &kept)
             .map_err(|d| vec![d])?;

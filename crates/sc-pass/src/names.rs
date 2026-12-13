@@ -25,6 +25,9 @@ pub const PASS_NAMES: &[&str] = &[
     "csa_merge",
     // The Word IR to the Bit IR.
     "lower",
+    // The Bit IR, structural: every instance copied into the top, with a buffer on each
+    // hierarchy pin that a constraint names.
+    "inline",
     // The Bit IR, sequential. `legalize_dff` puts into the data the register controls that no
     // usable flop carries.
     "legalize_dff",

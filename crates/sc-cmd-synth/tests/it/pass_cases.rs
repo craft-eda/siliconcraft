@@ -87,6 +87,13 @@ struct FaultEnum {
 
 const FAULT_ENUMS: &[FaultEnum] = &[
     FaultEnum {
+        name: "PinFault",
+        file: "crates/sc-synth/src/inline.rs",
+        group: "inline",
+        prefix: "",
+        pass: "inline",
+    },
+    FaultEnum {
         name: "EditFault",
         file: "crates/sc-opt/src/hooks.rs",
         group: "repair_design",

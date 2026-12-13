@@ -349,6 +349,39 @@ pub fn common(
 /// The cut points that both sides have (a register that the pass removed is in the cut of the
 /// input only), paired by name and proved equal one output at a time (`check_comb`). Every
 /// output port bit of the input must be in both.
+/// The function of the inline with boundary pins: the flat copy without pins is the reference, and
+/// the result with the output of each pin buffer replaced by its input must equal it (a buffer
+/// does not change a function; the structure is what the `CHECK` lines guard).
+pub fn inline_same_function(before: &BitIr, after: &BitIr) -> Res<()> {
+    let top = *before.roots().first().ok_or("the input has no root module")?;
+    let (plain, _) = sc_synth::inline::inline_flat(before, top, &[]).map_err(|d| show(&d))?;
+    let mut stripped = after.clone();
+    let m = *after
+        .modules()
+        .first()
+        .ok_or("the result has no module")?;
+    // One buffer after the other, each read from the value as it stands: a buffer may read the
+    // output of another.
+    for c in after.cells_of(m) {
+        if after.pin_cell_of(c).is_none() {
+            continue;
+        }
+        let out = after
+            .nodes_of(m)
+            .into_iter()
+            .find(|&n| {
+                after.node_kind(n) == sc_bit::NodeKind::CellOut
+                    && after.fanins(n)[0].raw() == c.raw()
+            })
+            .ok_or("a pin buffer has no output node")?;
+        let input = stripped.cell_inputs(c)[0];
+        stripped
+            .replace_uses(sc_bit::Lit::new(out, false), input)
+            .map_err(|d| show(&d))?;
+    }
+    bit_same_function(&plain, &stripped, false)
+}
+
 pub fn bit_same_function(before: &BitIr, after: &BitIr, gating: bool) -> Res<()> {
     let (b, a) = (before, after);
     for m in b.modules() {

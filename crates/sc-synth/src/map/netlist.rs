@@ -59,6 +59,8 @@ pub struct NetlistStats {
     pub clock_gates: u32,
     /// The fixed cells: library cells that the RTL instantiates.
     pub fixed_cells: u32,
+    /// The buffers on the hierarchy pins that a constraint names (counted in `fixed_cells`).
+    pub pin_cells: u32,
     /// The tri-state cells, one per tri-state port bit.
     pub tri_cells: u32,
     /// The instances of modules.
@@ -1197,6 +1199,12 @@ impl Mw<'_> {
                 ir.cell_dp_region(c),
                 stats,
             )?;
+            // A buffer on a hierarchy pin that a constraint names is kept as it is: no later
+            // step removes, merges or resizes it away, so the constraint keeps its pin.
+            if ir.pin_cell_of(c).is_some() {
+                txn.set_inst_keep(inst, true)?;
+                stats.pin_cells += 1;
+            }
             let master = self.libs.master(cell);
             stats.fixed_cells += 1;
             for (k, (pin, lit)) in in_pins.iter().zip(ir.cell_inputs(c)).enumerate() {

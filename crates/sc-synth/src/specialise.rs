@@ -567,12 +567,19 @@ struct Index {
     instouts: BTreeMap<(u32, u32), NodeId>,
 }
 
+/// The port bits that carry a boundary pin of a constraint: (module, output, position among the
+/// input bits or the output bits of the module). No fact is applied to such a bit, and no
+/// equality of two bits that has one of them as a member.
+pub type PinKeep = BTreeSet<(BModuleId, bool, usize)>;
+
 /// The state of the worklist.
 struct Engine<'a> {
     ir: &'a BitIr,
     tops: BTreeSet<BModuleId>,
     /// Keep boundaries: no fact crosses their ports in either direction.
     kept: BTreeSet<BModuleId>,
+    /// The port bits that carry a boundary pin ([`PinKeep`]).
+    pins: PinKeep,
     rep: BTreeMap<NodeId, Lit>,
     queue: VecDeque<(BModuleId, NodeId)>,
     index: BTreeMap<BModuleId, Index>,
@@ -593,11 +600,12 @@ struct Engine<'a> {
 }
 
 impl<'a> Engine<'a> {
-    fn new(ir: &'a BitIr, tops: &[BModuleId], kept: &[BModuleId]) -> Engine<'a> {
+    fn new(ir: &'a BitIr, tops: &[BModuleId], kept: &[BModuleId], pins: &PinKeep) -> Engine<'a> {
         Engine {
             ir,
             tops: tops.iter().copied().collect(),
             kept: kept.iter().copied().collect(),
+            pins: pins.clone(),
             rep: BTreeMap::new(),
             queue: VecDeque::new(),
             index: BTreeMap::new(),
@@ -747,7 +755,7 @@ impl<'a> Engine<'a> {
 
     /// Replaces input bit `pin` of `c` when every instance ties it to the same constant.
     fn tied(&mut self, c: BModuleId, pin: usize) {
-        if self.tops.contains(&c) || self.kept.contains(&c) {
+        if self.tops.contains(&c) || self.kept.contains(&c) || self.pins.contains(&(c, false, pin)) {
             return;
         }
         let total = self.users.get(&c).map_or(0, Vec::len);
@@ -766,7 +774,7 @@ impl<'a> Engine<'a> {
 
     /// Makes output `k` of every instance of `m` the constant `value`.
     fn expose(&mut self, m: BModuleId, k: usize, value: bool) {
-        if self.kept.contains(&m) {
+        if self.kept.contains(&m) || self.pins.contains(&(m, true, k)) {
             return;
         }
         let users = self.users.get(&m).cloned().unwrap_or_default();
@@ -855,7 +863,7 @@ impl<'a> Engine<'a> {
         // uncomplemented. Pins already replaced are left out.
         let mut groups: BTreeMap<Vec<u32>, Vec<(usize, bool)>> = BTreeMap::new();
         for (k, l) in nodes.iter().enumerate() {
-            if self.rep.contains_key(&l.node()) {
+            if self.rep.contains_key(&l.node()) || self.pins.contains(&(c, false, k)) {
                 continue;
             }
             let mut key = Vec::with_capacity(users.len());
@@ -907,6 +915,9 @@ impl<'a> Engine<'a> {
         let drivers: Vec<Lit> = self.output_lits(m).to_vec();
         let mut groups: BTreeMap<NodeId, Vec<(usize, bool)>> = BTreeMap::new();
         for (k, &d) in drivers.iter().enumerate() {
+            if self.pins.contains(&(m, true, k)) {
+                continue;
+            }
             let d = self.resolve(d);
             if d.node() != NodeId::new(0) {
                 groups.entry(d.node()).or_default().push((k, d.is_compl()));
@@ -1092,8 +1103,24 @@ pub fn propagate_port_constants_in(
     kept: &[BModuleId],
     fold_in: &[BModuleId],
 ) -> Result<Propagated, Diagnostic> {
+    propagate_port_constants_keeping(ir, tops, kept, fold_in, &PinKeep::new())
+}
+
+/// [`propagate_port_constants_in`] that applies no fact to the port bits in `pins` (the bits
+/// that carry a boundary pin of a constraint, see [`PinKeep`]): no constant, and no equality
+/// of two input bits or two output bits that has one of them as a member.
+///
+/// # Errors
+/// The errors of [`BitIr::replace_uses_many`]; the Bit IR is then as it was.
+pub fn propagate_port_constants_keeping(
+    ir: &mut BitIr,
+    tops: &[BModuleId],
+    kept: &[BModuleId],
+    fold_in: &[BModuleId],
+    pins: &PinKeep,
+) -> Result<Propagated, Diagnostic> {
     let (done, pairs) = {
-        let mut e = Engine::new(ir, tops, kept);
+        let mut e = Engine::new(ir, tops, kept, pins);
         e.fold_in = fold_in.to_vec();
         e.run();
         e.finish()

@@ -25,13 +25,13 @@ use sc_synth::{
     ExpandShiftx, FfExtract, HierKnobs, Lower, LowerOpts, LowerRefinement, MatchLib, MemoryMap,
     MemoryMapRefinement, RetypeArrayReg, RetypeRefinement, Sroa, SroaRefinement, TOPS, Tops,
     WordPassKnobs, WordRefinement, WordSubject, blocks_in, check_propagation, has_unknown,
-    propagate_port_constants, registers_of, tops_in, word_ids_of,
+    pin_rows, propagate_port_constants_keeping, registers_of, tops_in, word_ids_of,
 };
 use sc_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::lower_inline::{InlineIn, Inlining, inline_in};
+use super::lower_inline::{BoundaryPins, InlineIn, Inlining, find_boundary_pins, inline_in};
 use super::rtl::contract;
 use super::scan_probe::{AreaCtx, ScanReport, probe};
 use sc_kernel::fail;
@@ -176,10 +176,11 @@ fn propagate_constants(
     opts: Option<&CheckOpts>,
     kept: &[sc_bit::BModuleId],
     applied_names: Option<&std::collections::BTreeSet<String>>,
+    pins: &sc_synth::PinKeep,
 ) -> Result<Tops, Diagnostic> {
     let tops = tops_in(bit, word, design.ext::<Tops>(&TOPS));
     let before = bit.clone();
-    let tied = propagate_port_constants(bit, &tops, kept)
+    let tied = propagate_port_constants_keeping(bit, &tops, kept, &[], pins)
         .map_err(|d| fail(ctx, vec![d], "propagating the constants"))?;
     let report = sc_bit::verify_with(bit, regions, design.libs.as_deref());
     refuse(ctx, report.diags, SYN0001, "result")?;
@@ -223,7 +224,8 @@ fn propagate_constants(
         .ext::<Tops>(&TOPS)
         .cloned()
         .unwrap_or_default()
-        .with_applied(&ids))
+        .with_applied(&ids)
+        .with_pins(&pin_rows(bit, word, pins)))
 }
 
 /// Commits the Bit IR, the record of the applied boundaries and the inlining in one transaction,
@@ -242,6 +244,7 @@ fn commit(
     retired: &[sc_core::id::DpRegionId],
     records: &[UndefRecord],
     inline: (&WordIr, &HierKnobs, Option<&sc_db::LibSet>),
+    pins: Option<&BoundaryPins>,
 ) -> Result<(Vec<Diagnostic>, Inlining), Diagnostic> {
     let hwm = ctx.db.high_water().dp_regions;
     let mut t = ctx.db.begin();
@@ -307,6 +310,7 @@ fn commit(
             hier,
             libs,
             hwm,
+            pins,
         },
     ) {
         Ok(i) => i,
@@ -374,14 +378,14 @@ impl Command<Ctx> for LowerCmd {
             "SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119", "SYN0137",
             "SYN1701", "SYN1702", "SYN1703", "SYN1704", "SYN1705", "SYN1706", "SYN1707", "SYN1708", "SYN1709", "SYN1710", "SYN1711", "SYN1712", "SYN1713", "SYN1723",
             "SYN0303", "SYN0304", "SYN1002", "SYN1003", "SYN1004", "SYN1005", "SYN1006", "SYN1007",
-            "SYN1008", "SYN1009", "SYN1011", "SYN1012", "SYN1013",
+            "SYN1008", "SYN1009", "SYN1011", "SYN1012", "SYN1013", "SYN1014", "SYN1015", "SYN1016", "SYN1017",
             "BIT0128",
             "CHK0001",
         ])
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["lower", "commit"])
-        .with_optional_phases(&["memory_map", "retype_array_reg", "sroa", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "csa_merge", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "inline_plan", "inline_build", "inline_verify", "scans", "scan", "plan", "apply", "structure", "specs", "build_web", "sweep", "units"])
+        .with_optional_phases(&["memory_map", "retype_array_reg", "sroa", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "csa_merge", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_verify", "scans", "scan", "plan", "apply", "structure", "specs", "build_web", "sweep", "units"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -697,6 +701,14 @@ impl Command<Ctx> for LowerCmd {
             local: check.local_match,
             seed: ctx.env.rng(TaskKey(1)).next_u64(),
         });
+        // The hierarchy pins that a constraint names (flat only): found on the tree before the
+        // facts of the ports, because a kept bit takes none.
+        let pins = if hier.mode == "flat" {
+            find_boundary_pins(&mut ctx.env, &bit, design, word, &kept, &lib)?
+        } else {
+            None
+        };
+        let keep = pins.as_ref().map(|p| p.keep.clone()).unwrap_or_default();
         let tops_rec = propagate_constants(
             ctx,
             &mut bit,
@@ -706,6 +718,7 @@ impl Command<Ctx> for LowerCmd {
             check_opts.as_ref(),
             &kept,
             applied.as_ref(),
+            &keep,
         )?
         .with_csa(csa_rec);
         if applied.is_some() {
@@ -730,6 +743,7 @@ impl Command<Ctx> for LowerCmd {
             &retired,
             &records,
             (word, &hier, design.libs.as_deref()),
+            pins.as_ref(),
         )?;
         // A refusal of the copy leaves the design as it was, so what the command reports comes
         // after the commit.
@@ -747,6 +761,8 @@ impl Command<Ctx> for LowerCmd {
             ("regions", f64::from(out.inline.regions)),
             ("nodes_before", f64::from(out.inline.nodes_before)),
             ("nodes_after", f64::from(out.inline.nodes_after)),
+            ("pins_kept", f64::from(out.inline.held_pins)),
+            ("pins_area_um2", out.inline.held_pin_area_um2),
         ] {
             ctx.env
                 .events

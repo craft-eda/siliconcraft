@@ -33,6 +33,16 @@ pub static TOPS: ExtensionDef = ExtensionDef {
             doc: "What the stage `lower` did with the pass `csa_merge`: one row (no row in a design that holds none), 0 when the pass was not in the pipeline of the stage; else 1 plus 2 when the pattern set `trees` was on plus 4 when `exact_extensions` was on. `synth.check` and the stage `dce` read it to run the same merge on the golden side.",
         },
         SectionDoc {
+            name: "tops.pin_code",
+            kind: ElemKind::U32,
+            doc: "The kept port bits (boundary pins that the constraints name), each as `position * 2 + 1` for an output bit and `position * 2` for an input bit, the position counted among the input bits or among the output bits of the module (the port order of its instances); parallel to `tops.pin_module`, ascending by (module, code). The stage `lower` records them once; the port facts of `lower` and of the golden side of `synth.check` read this list and never derive it again from the constraints.",
+        },
+        SectionDoc {
+            name: "tops.pin_module",
+            kind: ElemKind::U32,
+            doc: "The Word IR module of each kept port bit, parallel to `tops.pin_code`.",
+        },
+        SectionDoc {
             name: "tops.module",
             kind: ElemKind::U32,
             doc: "The Word IR module of each top; strictly ascending.",
@@ -48,6 +58,8 @@ pub struct Tops {
     applied: Column<u32>,
     copied: Column<u32>,
     csa: Column<u32>,
+    pin_module: Column<u32>,
+    pin_code: Column<u32>,
 }
 
 /// What the stage `lower` did with the pass `csa_merge` (see [`Tops::csa`]).
@@ -129,6 +141,8 @@ impl Tops {
         s.copied = Column::default();
         s.csa = Column::default();
         s.applied = Column::default();
+        s.pin_module = Column::default();
+        s.pin_code = Column::default();
         for m in sorted {
             s.applied.push(m);
         }
@@ -154,6 +168,33 @@ impl Tops {
         s.csa = Column::default();
         s.csa.push(rec.code());
         s
+    }
+
+    /// `self` with the kept port bits that the stage `lower` recorded: (Word IR module, code) rows,
+    /// see the section `tops.pin_code`. Put in order and without repeats here.
+    #[must_use]
+    pub fn with_pins(&self, rows: &[(u32, u32)]) -> Tops {
+        let mut sorted = rows.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let mut s = self.clone();
+        s.pin_module = Column::default();
+        s.pin_code = Column::default();
+        for (m, c) in sorted {
+            s.pin_module.push(m);
+            s.pin_code.push(c);
+        }
+        s
+    }
+
+    /// The kept port bits as (Word IR module, code) rows, ascending.
+    #[must_use]
+    pub fn pins(&self) -> Vec<(u32, u32)> {
+        self.pin_module
+            .iter()
+            .copied()
+            .zip(self.pin_code.iter().copied())
+            .collect()
     }
 
     /// What the stage `lower` did with the pass `csa_merge`, `None` when no record is held.
@@ -191,7 +232,17 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         applied: r.column("tops.applied", Some::<u32>)?,
         copied: r.column("tops.copied", Some::<u32>)?,
         csa: r.column("tops.csa", Some::<u32>)?,
+        pin_module: r.column("tops.pin_module", Some::<u32>)?,
+        pin_code: r.column("tops.pin_code", Some::<u32>)?,
     };
+    if s.pin_module.len() != s.pin_code.len() {
+        return Err(r.malformed("tops.pin_code", "not as long as tops.pin_module"));
+    }
+    if (1..s.pin_module.len()).any(|k| {
+        (s.pin_module.get(k - 1), s.pin_code.get(k - 1)) >= (s.pin_module.get(k), s.pin_code.get(k))
+    }) {
+        return Err(r.malformed("tops.pin_code", "the bits do not ascend strictly"));
+    }
     if s.csa.len() > 1 || s.csa.iter().any(|&v| CsaRecord::of_code(v).is_none()) {
         return Err(r.malformed("tops.csa", "no row, or one row from 0 to 7"));
     }
@@ -218,6 +269,8 @@ impl Extension for Tops {
             RawSection::pod("tops.copied", ElemKind::U32, &self.copied),
             RawSection::pod("tops.csa", ElemKind::U32, &self.csa),
             RawSection::pod("tops.module", ElemKind::U32, &self.module),
+            RawSection::pod("tops.pin_code", ElemKind::U32, &self.pin_code),
+            RawSection::pod("tops.pin_module", ElemKind::U32, &self.pin_module),
         ])
     }
 
@@ -231,6 +284,9 @@ impl Extension for Tops {
                 && self.copied.iter().eq(o.copied.iter())
                 && self.csa.len() == o.csa.len()
                 && self.csa.iter().eq(o.csa.iter())
+                && self.pin_module.len() == o.pin_module.len()
+                && self.pin_module.iter().eq(o.pin_module.iter())
+                && self.pin_code.iter().eq(o.pin_code.iter())
         })
     }
 
@@ -296,6 +352,61 @@ pub fn applied_in(
     bit.modules()
         .into_iter()
         .filter(|&m| names.contains(bit.module_name(m)))
+        .collect()
+}
+
+/// The kept port bits that `tops` records, as the Bit IR modules and positions that
+/// [`crate::specialise::propagate_port_constants_keeping`] reads. A module that `bit` does not have
+/// is left out.
+#[must_use]
+pub fn pins_in(
+    bit: &sc_bit::BitIr,
+    word: &sc_word::WordIr,
+    tops: Option<&Tops>,
+) -> crate::specialise::PinKeep {
+    let Some(tops) = tops else {
+        return crate::specialise::PinKeep::new();
+    };
+    let rows = tops.pins();
+    if rows.is_empty() {
+        return crate::specialise::PinKeep::new();
+    }
+    let names: std::collections::BTreeMap<u32, &str> = word
+        .modules()
+        .into_iter()
+        .map(|m| (m.raw(), word.module_name(m)))
+        .collect();
+    let by_name: std::collections::BTreeMap<&str, sc_bit::BModuleId> = bit
+        .modules()
+        .into_iter()
+        .map(|m| (bit.module_name(m), m))
+        .collect();
+    rows.into_iter()
+        .filter_map(|(w, c)| {
+            let m = *by_name.get(names.get(&w)?)?;
+            Some((m, c & 1 == 1, (c >> 1) as usize))
+        })
+        .collect()
+}
+
+/// The rows of [`Tops::with_pins`] for the kept port bits `keep`: the Word IR module of each
+/// (found by name; a module the Word IR does not have is left out) and the code of the bit.
+#[must_use]
+pub fn pin_rows(
+    bit: &sc_bit::BitIr,
+    word: &sc_word::WordIr,
+    keep: &crate::specialise::PinKeep,
+) -> Vec<(u32, u32)> {
+    let ids: std::collections::BTreeMap<&str, u32> = word
+        .modules()
+        .into_iter()
+        .map(|m| (word.module_name(m), m.raw()))
+        .collect();
+    keep.iter()
+        .filter_map(|&(m, out, pos)| {
+            let w = *ids.get(bit.module_name(m))?;
+            Some((w, u32::try_from(pos).ok()? * 2 + u32::from(out)))
+        })
         .collect()
 }
 

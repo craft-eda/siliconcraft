@@ -11,11 +11,13 @@ use sc_api::diag::{Diagnostic, Severity};
 use sc_bit::BitIr;
 use sc_core::id::DpRegionId;
 use sc_kernel::Env;
-use sc_synth::codes::SYN0001;
+use sc_bit::flat::{PinBuffer, PinPick};
+use sc_synth::codes::{SYN0001, SYN1017};
 use sc_synth::inline::{
-    Copied, arc_notes, build_flat, copy_shared, plan_flat, reaches_boundary, single_top,
+    Copied, arc_notes, build_flat, copy_shared, find_pins, hold_pins, inout_warnings, pin_buffer,
+    pin_keep, plan_flat, reaches_boundary, single_top,
 };
-use sc_synth::{CopyMode, HierKnobs, Tops, applied_in, tops_in};
+use sc_synth::{CopyMode, HierKnobs, MatchLib, PinKeep, Tops, applied_in, tops_in};
 use sc_word::WordIr;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -31,6 +33,10 @@ pub(crate) struct Inlining {
     pub occurrences: u64,
     /// The datapath regions the copy created: one for each region tag of each occurrence.
     pub regions: u32,
+    /// The port bits of scopes that a constraint names and the copy keeps as buffers.
+    pub held_pins: u32,
+    /// The area of those buffers, in square microns.
+    pub held_pin_area_um2: f64,
     /// The modules of the Bit IR before the copy.
     pub modules_before: u32,
     /// The modules of the Bit IR after the copy.
@@ -121,6 +127,70 @@ fn add_regions(
     Ok((first, made))
 }
 
+/// The hierarchy pins that the stored constraints name and the copy keeps (flat copy only): the
+/// port bits of the occurrences, the buffer that holds each and the port bits that take no fact.
+pub(super) struct BoundaryPins {
+    /// The port bits, by occurrence of the tree and row of the port.
+    pub picks: Vec<PinPick>,
+    /// The buffer cell.
+    pub buffer: PinBuffer,
+    /// The port bits that take no fact of the propagation of constants.
+    pub keep: PinKeep,
+    /// The area of one buffer, in square microns.
+    pub area_um2: f64,
+}
+
+/// Finds the pins of scopes that the stored constraints name, on the tree of the Bit IR before
+/// the propagation of the constants (the plan of the copy numbers the occurrences the same way
+/// before and after it). `None` when no pin query of the constraints names a port bit of a
+/// scope; then the copy is the copy without pins, byte for byte. The notes and warnings of the
+/// search are emitted here.
+///
+/// # Errors
+/// The refusals of the plan (`SYN1002` to `SYN1013`) and `SYN1015` when the library has no
+/// usable buffer.
+pub(super) fn find_boundary_pins(
+    env: &mut Env,
+    bit: &BitIr,
+    design: &sc_db::Design,
+    word: &WordIr,
+    kept: &[sc_bit::BModuleId],
+    lib: &MatchLib,
+) -> Result<Option<BoundaryPins>, Diagnostic> {
+    let wanted = sc_timing::cons::pin_patterns(&design.constraints);
+    if wanted.skipped > 0 {
+        env.emit(Diagnostic::new(
+            SYN1017,
+            format!(
+                "{} pin queries of the constraints have a shape (-regexp, -filter, -of_objects) that cannot name a pin of a dissolved scope",
+                wanted.skipped
+            ),
+        ));
+    }
+    if wanted.patterns.is_empty() {
+        return Ok(None);
+    }
+    let _phase = env.live.phase("pins");
+    let tops_rec = design.ext::<Tops>(&sc_synth::TOPS);
+    let top = single_top(&tops_in(bit, word, tops_rec))?;
+    let plan = plan_flat(bit, top, kept, &[], design.libs.as_deref())?;
+    let found = find_pins(&plan, &wanted.patterns)?;
+    for w in inout_warnings(&plan, &found) {
+        env.emit(w);
+    }
+    if found.picks.is_empty() {
+        return Ok(None);
+    }
+    let buffer = pin_buffer(lib)?;
+    let keep = pin_keep(&plan, &found.picks);
+    Ok(Some(BoundaryPins {
+        picks: found.picks,
+        buffer,
+        keep,
+        area_um2: lib.cell_area(buffer.cell).unwrap_or(0.0),
+    }))
+}
+
 /// What the inlining needs of the stage `lower`, besides the transaction.
 pub(super) struct InlineIn<'a> {
     pub word: &'a WordIr,
@@ -128,6 +198,8 @@ pub(super) struct InlineIn<'a> {
     pub libs: Option<&'a sc_db::LibSet>,
     /// The high-water mark of the region IDs, before the transaction began.
     pub hwm: u32,
+    /// The hierarchy pins to keep as buffers (flat copy only).
+    pub pins: Option<&'a BoundaryPins>,
 }
 
 /// Copies the instances of the Bit IR `bit` (set in `t` by the caller) into their parents as
@@ -153,6 +225,7 @@ pub(super) fn inline_in(
         hier,
         libs,
         hwm,
+        pins,
     } = *inp;
     env.job.check()?;
     let before = (n32(bit.modules().len()), bit.node_count());
@@ -185,7 +258,10 @@ pub(super) fn inline_in(
             add_regions(t, &regions, plan, hwm)
         })?
     } else {
-        let plan = plan_flat(bit, top, &kept, &[], libs)?;
+        let mut plan = plan_flat(bit, top, &kept, &[], libs)?;
+        if let Some(p) = pins {
+            plan = hold_pins(plan, &p.picks, p.buffer, libs)?;
+        }
         drop(phase);
         let _build = env.live.phase("inline_build");
         let (first, made) = add_regions(t, &regions, &plan, hwm)?;
@@ -242,6 +318,8 @@ pub(super) fn inline_in(
         inlined: true,
         occurrences: copied.iter().map(|c| c.occurrences).sum(),
         regions: regions_made,
+        held_pins: pins.map_or(0, |p| n32(p.picks.len())),
+        held_pin_area_um2: pins.map_or(0.0, |p| p.area_um2 * f64::from(n32(p.picks.len()))),
         modules_before: before.0,
         modules_after: n32(flat.modules().len()),
         nodes_before: before.1,

@@ -14,7 +14,9 @@
 use std::collections::BTreeSet;
 
 use sc_api::diag::{Code, Diagnostic};
-use sc_bit::flat::{FlatError, FlatPlan, FlatRefusal, FlatStats, Par};
+use sc_bit::flat::{
+    FlatError, FlatPlan, FlatRefusal, FlatStats, Par, PinBuffer, PinMatches, PinPick,
+};
 use sc_bit::{BModuleId, BitIr};
 use sc_db::LibSet;
 
@@ -23,7 +25,7 @@ pub use sc_logic::KernelPar;
 
 use crate::codes::{
     SYN1002, SYN1003, SYN1004, SYN1005, SYN1006, SYN1007, SYN1008, SYN1009, SYN1011, SYN1012,
-    SYN1013,
+    SYN1013, SYN1014, SYN1015, SYN1016,
 };
 
 /// The code of a refusal of the copy.
@@ -38,6 +40,7 @@ pub fn refusal_code(r: FlatRefusal) -> Code {
         FlatRefusal::Loop => SYN1009,
         FlatRefusal::Wire => SYN1011,
         FlatRefusal::Segment => SYN1013,
+        FlatRefusal::Pin => SYN1016,
     }
 }
 
@@ -251,6 +254,209 @@ pub fn arc_notes(ir: &BitIr, top: BModuleId, libs: Option<&LibSet>) -> Vec<Diagn
         .collect()
 }
 
+// ---- the boundary pins of the constraints -------------------------------------------------------
+//
+// A hierarchy pin that a constraint names keeps its port bit as a buffer, so the constraint has
+// an object after the hierarchy is dissolved. These functions are the whole of the choice: they
+// find the matched port bits of a plan, pick the buffer, say which port bits take no fact and
+// put the buffers into the plan. A pass calls them in this order.
+
+/// The patterns of the pin queries as one index: the patterns by their literal prefix.
+struct PinIndex {
+    pats: Vec<sc_text::glob::Pattern>,
+    /// The patterns by the text they start with, up to the first wildcard.
+    by_lit: std::collections::BTreeMap<String, Vec<usize>>,
+    /// The distinct lengths (in bytes) of those prefixes.
+    lens: BTreeSet<usize>,
+}
+
+impl PinIndex {
+    fn new(patterns: &[String]) -> Self {
+        let mut ix = PinIndex {
+            pats: Vec::with_capacity(patterns.len()),
+            by_lit: std::collections::BTreeMap::new(),
+            lens: BTreeSet::new(),
+        };
+        for (i, t) in patterns.iter().enumerate() {
+            let p = sc_text::glob::Pattern::parse(t);
+            let lit = p.literal_prefix();
+            ix.lens.insert(lit.len());
+            ix.by_lit.entry(lit).or_default().push(i);
+            ix.pats.push(p);
+        }
+        ix
+    }
+
+    /// Whether some pin below the scope `path` can match: a prefix of the scope text is the
+    /// start of a pattern, or a pattern starts with the scope text.
+    fn scope_ok(&self, path: &str) -> bool {
+        let dir = format!("{path}/");
+        if self
+            .by_lit
+            .range(dir.clone()..)
+            .next()
+            .is_some_and(|(k, _)| k.starts_with(&dir))
+        {
+            return true;
+        }
+        self.lens
+            .iter()
+            .any(|&l| l <= dir.len() && dir.is_char_boundary(l) && self.by_lit.contains_key(&dir[..l]))
+    }
+
+    /// Whether a pattern matches the pin text. A match that runs out of its steps takes the pin
+    /// (a wrong extra match costs a buffer, never a wrong answer).
+    fn pin_ok(&self, pin: &str) -> bool {
+        self.lens.iter().any(|&l| {
+            l <= pin.len()
+                && pin.is_char_boundary(l)
+                && self.by_lit.get(&pin[..l]).is_some_and(|v| {
+                    v.iter().any(|&i| {
+                        let mut steps = 1u64 << 20;
+                        self.pats[i].matches(pin, &mut steps).unwrap_or(true)
+                    })
+                })
+        })
+    }
+}
+
+/// The port bits of the occurrences of `plan` that a pin pattern of the constraints matches
+/// (`sc_timing::cons::pin_patterns`). A pattern may match more than a lookup of the same query
+/// finds; it never matches less. Parallel by block of occurrences, the same at any thread count.
+///
+/// # Errors
+/// The refusals of the pool (a lost task) as [`diag`] gives them.
+pub fn find_pins(plan: &FlatPlan<'_>, patterns: &[String]) -> Result<PinMatches, Diagnostic> {
+    if patterns.is_empty() {
+        return Ok(PinMatches::default());
+    }
+    let ix = PinIndex::new(patterns);
+    plan.pin_matches(&KernelPar, &|p| ix.scope_ok(p), &|p| ix.pin_ok(p))
+        .map_err(diag)
+}
+
+/// The `inout` bits that a pin pattern matched, one warning for each: no buffer can stand on a
+/// bidirectional port, so the constraint finds no pin there.
+#[must_use]
+pub fn inout_warnings(plan: &FlatPlan<'_>, matches: &PinMatches) -> Vec<Diagnostic> {
+    matches
+        .inouts
+        .iter()
+        .map(|p| {
+            Diagnostic::new(
+                SYN1014,
+                format!(
+                    "the pin {} of a constraint is an `inout` port bit: no buffer can keep it",
+                    plan.pin_label(p)
+                ),
+            )
+        })
+        .collect()
+}
+
+/// The buffer of the boundary pins: the smallest usable buffer of the library under
+/// `synth.dont_use` (`MatchLib::buffer`).
+///
+/// # Errors
+/// `SYN1015` when no usable cell is a buffer.
+pub fn pin_buffer(lib: &crate::matchlib::MatchLib) -> Result<PinBuffer, Diagnostic> {
+    lib.buffer()
+        .map(|b| PinBuffer {
+            cell: b.cell,
+            input: b.input,
+            output: b.output,
+        })
+        .ok_or_else(|| {
+            Diagnostic::new(
+                SYN1015,
+                "a constraint names pins of a hierarchy, and the library has no usable buffer to keep them",
+            )
+        })
+}
+
+/// The port bits of `picks` that take no fact in the propagation of the constants: the module,
+/// whether the port is an output and its position among the inputs or the outputs.
+#[must_use]
+pub fn pin_keep(plan: &FlatPlan<'_>, picks: &[PinPick]) -> crate::specialise::PinKeep {
+    picks
+        .iter()
+        .filter_map(|p| plan.pin_place(p))
+        .map(|(m, out, ord)| (m, out, ord as usize))
+        .collect()
+}
+
+/// `plan` with a buffer on each port bit of `picks`.
+///
+/// # Errors
+/// `SYN1016` for a pick that has no binding at its occurrence, `SYN1007` for a name that another
+/// cell has, `BIT0002` for a copy that would be too large.
+pub fn hold_pins<'a>(
+    plan: FlatPlan<'a>,
+    picks: &[PinPick],
+    buffer: PinBuffer,
+    libs: Option<&LibSet>,
+) -> Result<FlatPlan<'a>, Diagnostic> {
+    plan.hold_pins(picks, buffer, libs).map_err(diag)
+}
+
+/// The step of the flat inline as a pass description: the facts of the ports of the instances,
+/// the plan and the copy with a buffer on each hierarchy pin that a constraint names. The stage
+/// `lower` runs the same functions in its transaction; the text cases run them through the
+/// host (`inline{pins=[..]}`).
+pub struct Inline;
+
+impl Inline {
+    /// The description of the pass.
+    pub const META: sc_pass::PassMeta = sc_pass::PassMeta::new(
+        "inline",
+        "Copy every instance into the top, keeping a buffer on each hierarchy pin that a constraint names",
+        sc_pass::IrKind::Bit,
+    )
+    .with_codes(&[
+        "SYN1002", "SYN1003", "SYN1004", "SYN1005", "SYN1006", "SYN1007", "SYN1008", "SYN1009",
+        "SYN1011", "SYN1012", "SYN1013", "SYN1014", "SYN1015", "SYN1016", "SYN1017",
+    ])
+    .with_check(sc_pass::CheckKind::Exempt {
+        reason: "the result goes through the verifier, and the text cases compare it with the plain copy",
+    });
+}
+
+/// A test-only fault of the boundary pins, by rule (a `MUTATE:` line of a pass case).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinFault {
+    /// A matched port bit gets no buffer.
+    BufferNotMade,
+    /// The buffer stands beside the binding: its readers keep the unbuffered value.
+    BufferBesideBinding,
+    /// A kept port bit takes the facts of the ports like any other bit.
+    KeptBitTakesFact,
+}
+
+impl PinFault {
+    /// Every fault, in a fixed order.
+    pub const ALL: [PinFault; 3] = [
+        PinFault::BufferNotMade,
+        PinFault::BufferBesideBinding,
+        PinFault::KeptBitTakesFact,
+    ];
+
+    /// The name of the fault, as a `MUTATE:` line writes it after `inline.`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            PinFault::BufferNotMade => "buffer_not_made",
+            PinFault::BufferBesideBinding => "buffer_beside_binding",
+            PinFault::KeptBitTakesFact => "kept_bit_takes_fact",
+        }
+    }
+
+    /// The fault called `name`.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<PinFault> {
+        PinFault::ALL.into_iter().find(|f| f.name() == name)
+    }
+}
+
 /// The flat body of a plan, with the region tags carried as the regions from `region_base` on,
 /// or with none.
 ///
@@ -296,6 +502,7 @@ mod tests {
             (FlatRefusal::Loop, "SYN1009"),
             (FlatRefusal::Wire, "SYN1011"),
             (FlatRefusal::Segment, "SYN1013"),
+            (FlatRefusal::Pin, "SYN1016"),
         ];
         for (r, code) in all {
             let c = refusal_code(r);

@@ -42,7 +42,8 @@
 mod case_checks;
 
 use case_checks::{
-    bit_same_function, failure, has_pass, lib_set, lower_same_function, netlist_same_function,
+    bit_same_function, failure, has_pass, inline_same_function, lib_set, lower_same_function,
+    netlist_same_function,
     read_failure, word_same_function,
 };
 use std::fmt::Write as _;
@@ -137,7 +138,8 @@ fn bit_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
     let text = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
     let gating = has_pass(&case.run, "clock_gating");
     let legalize = has_pass(&case.run, "legalize_dff");
-    let libs = (gating || legalize || has_pass(&case.run, "logic_opt")).then(lib_set);
+    let inline = has_pass(&case.run, "inline");
+    let libs = (gating || legalize || inline || has_pass(&case.run, "logic_opt")).then(lib_set);
     let IrText::Bit(text) =
         run_text(IrText::Bit(text), &case.run, mutation, libs).map_err(|d| failure(&d))?
     else {
@@ -148,7 +150,10 @@ fn bit_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
         });
     };
     Ok(Outcome {
-        function: if legalize {
+        function: if inline {
+            // The inline makes one module of the tree: it is compared with the plain copy.
+            inline_same_function(&before.ir, &text.ir)
+        } else if legalize {
             // The pass moves controls between the pins of a flop and its data: the next state of
             // each flop is what is compared.
             unfolded(&before.ir)

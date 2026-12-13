@@ -397,6 +397,14 @@ pub const SYN1011: Code = Code::error("SYN1011");
 pub const SYN1012: Code = Code::note("SYN1012");
 /// A name of an instance, element or fixed cell holds the hierarchy separator.
 pub const SYN1013: Code = Code::error("SYN1013");
+/// A pin of a constraint is an `inout` port bit, which no buffer can keep.
+pub const SYN1014: Code = Code::warning("SYN1014");
+/// A constraint names pins of a hierarchy and the library has no usable buffer.
+pub const SYN1015: Code = Code::error("SYN1015");
+/// A port bit that a constraint names has no binding at its occurrence.
+pub const SYN1016: Code = Code::error("SYN1016");
+/// Pin queries of the constraints have a shape that cannot name a pin of a dissolved scope.
+pub const SYN1017: Code = Code::note("SYN1017");
 /// Register bits replaced by a constant or merged into another register.
 pub const SYN1101: Code = Code::note("SYN1101");
 /// Register correspondence candidates dropped on the conflict budget or the round cap.
@@ -1485,6 +1493,26 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1013,
         summary: "a name in the flat copy holds the hierarchy separator",
         explanation: "The name of an instance, or of a sequential element or a fixed cell in a module below the top, holds `/`, for example an escaped RTL identifier `a/b`. The flat copy joins instance names with `/`, so the flat name would read back as two names and could pair with another object. The copy refuses the name even when no other object has the same flat name (`SYN1007` is the case of two objects with one flat name). The message names the object, its name and the module. Rename the object in the source. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1014,
+        summary: "a pin of a constraint is an `inout` port bit",
+        explanation: "A hierarchy pin that a constraint names keeps its port bit as a buffer, so the constraint still has an object when the flat copy dissolves the scope. A pattern matched the bit of an `inout` port: no buffer can stand on a bidirectional port, so the bit is not kept and the constraint finds no pin there (the timing commands report it as `TIM0241`). The message names the pin. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN1015,
+        summary: "a constraint names pins of a hierarchy and the library has no usable buffer",
+        explanation: "The flat copy keeps each hierarchy pin that a constraint names as the smallest usable buffer of the library (under `synth.dont_use`), chosen by its function. The library set has no usable cell that is a buffer, so no pin can be kept. Load a library with a buffer, or drop the cells of `synth.dont_use` that hold the buffers. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1016,
+        summary: "a port bit that a constraint names has no binding at its occurrence",
+        explanation: "The flat copy was asked to keep a port bit as a buffer, and the bit is no input or output of the module of its occurrence, or the occurrence is the top: no value crosses it, so the buffer has nothing to hold. The message gives the row of the port and the occurrence. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1017,
+        summary: "pin queries of the constraints cannot name a pin of a dissolved scope",
+        explanation: "A pin query with `-regexp`, `-filter` or `-of_objects` has no pattern that can be matched against the names of the ports before the netlist exists, so the flat copy keeps no pin for it: the query finds only the pins of the netlist. The message gives the number of such queries. Severity: note.",
     },
     CodeInfo {
         code: SYN1101,
