@@ -481,7 +481,7 @@ view = { name = "v4", words = 4, bits = 8, ports = "1rw", write_mask = 0 }
 "#;
 
     fn repo_root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("..")
     }
 
     /// Only `cva6.default` on sky130 has a hand floorplan; its DEF is a file of the repository

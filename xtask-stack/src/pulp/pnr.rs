@@ -6170,7 +6170,7 @@ mod tests {
     /// rectangles, before the tap cells.
     #[test]
     fn a_hand_floorplan_gives_the_die_the_macros_and_the_blockages() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
         let fp = hand_fp(&root);
         assert_eq!(fp.macro_flow(), MacroFlow::Hand);
         let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
@@ -6229,7 +6229,7 @@ mod tests {
     /// both global placements, next to the knobs of the harness.
     #[test]
     fn a_hand_floorplan_gives_pin_rules_pin_method_and_density() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
         let fp = hand_fp(&root);
         let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
         let step = |path: &str| {
@@ -6278,7 +6278,7 @@ mod tests {
     /// target density, and has none of its steps.
     #[test]
     fn without_hand_data_the_flow_is_the_one_of_the_placer() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
         let mut fp = hand_fp(&root);
         fp.hand = None;
         fp.macros.as_mut().unwrap().placement = None;
