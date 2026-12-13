@@ -398,10 +398,11 @@ impl Judge {
                 "set n 0\ncatch {{ set n [llength [get_property [get_clocks {c}] sources]] }}\nputs \"{MARK_GENCLK}{c} $n\""
             );
         }
-        // The violation counts and the power of the placed design, with the same parasitics.
+        // The violation counts, the violating pins of the slew and capacitance limits and the power of the placed design, with the same parasitics.
         let _ = writeln!(
             t,
             "if {{[catch {{ puts \"{MARK_DRV}[sta::max_slew_violation_count] [sta::max_capacitance_violation_count] [sta::max_fanout_violation_count]\" }} msg]}} {{ puts \"{MARK_DRV_ERR}$msg\" }}\n\
+             if {{[catch {{ report_check_types -max_slew -max_capacitance -violators -digits 3 }} msg]}} {{ puts \"{MARK_DRV_ERR}$msg\" }}\n\
              puts \"{MARK_POWER_BEGIN}\"\n\
              if {{[catch {{ report_power }} msg]}} {{ puts \"{MARK_POWER_ERR}$msg\" }}\n\
              puts \"{MARK_POWER_END}\""
