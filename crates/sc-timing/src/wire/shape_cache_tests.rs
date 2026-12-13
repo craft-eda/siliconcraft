@@ -100,3 +100,92 @@ fn the_shape_of_a_solve_is_smooth_through_its_thresholds() {
         "slopes {before} {after}"
     );
 }
+
+/// The delay of an arc and its shape are one solve: the timer asks for the delay of the driver
+/// (`cell_hop_with`) and then each sink asks for the shape, in either order, and the arc is solved
+/// once for the key. The delay is the bits of a fresh solve.
+#[test]
+fn the_delay_and_the_shape_of_an_arc_are_one_solve() {
+    use crate::prop::fwd::{Rules, cell_hop_with};
+    clear();
+    let (p, id) = setup();
+    let a = &p.arcs_of(id)[0];
+    let thr = p.pins_of(id)[1].thresholds;
+    let rules = Rules {
+        ceff: true,
+        wave: true,
+        iters: 8,
+    };
+    let calc = crate::delay::calc(crate::delay::DelayMode::Correlate);
+    let fresh = crate::wire::wave::solve(&p, a, &thr, Rf::Rise, 40.0, PI).unwrap();
+    let before = solves();
+    let (hop, _) = cell_hop_with(
+        rules,
+        &p,
+        calc,
+        a,
+        Some(&thr),
+        Some(PI),
+        12.0,
+        40.0,
+        Rf::Rise,
+    );
+    let hop = hop.unwrap();
+    assert_eq!(hop.delay.to_bits(), fresh.anchored_delay().to_bits());
+    assert_eq!(hop.slew.to_bits(), fresh.anchored_slew().to_bits());
+    assert_eq!(solves() - before, 1);
+    // The shape of the same key is a hit.
+    let want = solve_once(&p, a, &thr, Rf::Rise, 40.0, PI).unwrap();
+    let before = solves();
+    let got = arc_shape(&p, a, &thr, Rf::Rise, 40.0, PI).unwrap();
+    assert_eq!(got.0.to_bits(), want.0.to_bits());
+    assert_eq!(got.1, want.1);
+    assert_eq!(solves() - before, 0);
+    // The other way round: the shape first, then the delay.
+    clear();
+    let before = solves();
+    arc_shape(&p, a, &thr, Rf::Rise, 41.0, PI).unwrap();
+    let (hop, _) = cell_hop_with(
+        rules,
+        &p,
+        calc,
+        a,
+        Some(&thr),
+        Some(PI),
+        12.0,
+        41.0,
+        Rf::Rise,
+    );
+    let fresh = crate::wire::wave::solve(&p, a, &thr, Rf::Rise, 41.0, PI).unwrap();
+    assert_eq!(
+        hop.unwrap().delay.to_bits(),
+        fresh.anchored_delay().to_bits()
+    );
+    assert_eq!(solves() - before, 1);
+}
+
+/// A failed solve is kept with its reason for the delay as well, so the note of the fallback does
+/// not change.
+#[test]
+fn a_failed_solve_keeps_its_reason_for_the_delay() {
+    clear();
+    let (p, id) = setup();
+    let a = &p.arcs_of(id)[0];
+    let thr = p.pins_of(id)[1].thresholds;
+    let before = solves();
+    for _ in 0..5 {
+        assert!(matches!(
+            arc_solve(&p, a, &thr, Rf::Rise, f64::NAN, PI),
+            Err(crate::wire::wave::WaveFail::Range(_))
+        ));
+    }
+    assert_eq!(solves() - before, 1);
+}
+
+/// The memory of the cache is bounded by the threads times the entries: an entry is a key, a
+/// solve and a shape, and a thread holds `SHAPE_CACHE` of them.
+#[test]
+fn the_cache_of_a_thread_is_bounded() {
+    let bytes = SHAPE_CACHE * std::mem::size_of::<Entry>();
+    assert!(bytes < 4 << 20, "{bytes} bytes per thread");
+}

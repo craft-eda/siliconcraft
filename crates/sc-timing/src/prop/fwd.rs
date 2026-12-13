@@ -52,9 +52,9 @@ use crate::wire::ceff::arc_resistance;
 use crate::wire::ceff::ceff;
 use crate::wire::pi::Pi;
 use crate::wire::shape::Shape;
-use crate::wire::shape_cache::arc_shape;
+use crate::wire::shape_cache::{arc_shape, arc_solve};
 use crate::wire::sink::{Drive, SinkOut, ramp_shift, sink_ceff, sink_lumped, slew_scale};
-use crate::wire::wave::{self, WaveFail};
+use crate::wire::wave::WaveFail;
 
 /// The fallbacks of the wire model that one vertex found: the kind, the net and the residual
 /// of a solve.
@@ -223,7 +223,7 @@ pub(crate) fn cell_hop_with(
     if rules.wave
         && let Some(thr) = thr
     {
-        match wave::solve(
+        match arc_solve(
             lib,
             rec,
             thr,

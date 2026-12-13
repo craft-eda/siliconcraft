@@ -267,9 +267,10 @@ impl ArcRec {
 }
 
 /// The identity of a packed library for the per-thread caches of results that depend on its
-/// waveforms (`wire::shape_cache`): a new one for every `PackedLib::default()`, that is every build,
-/// kept by a clone. It is never part of a comparison. A copy that edits the waveform samples or
-/// axes must take a new one (`LibId::default()`).
+/// waveforms and on the delay and slew tables of its arcs (`wire::shape_cache`: the solve reads the
+/// tables for its anchors): a new one for every `PackedLib::default()`, that is every build, kept by
+/// a clone. It is never part of a comparison. A copy that edits the waveform samples or axes, or
+/// the delay or slew tables, must take a new one (`LibId::default()`).
 #[derive(Clone, Copy, Debug)]
 pub struct LibId(pub u64);
 

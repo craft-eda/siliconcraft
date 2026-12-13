@@ -10,15 +10,18 @@
 //!   the waveform in it, the edge, the input slew, the pi, and the thresholds and derate of the
 //!   driver pin. The result is a pure function of the key, so a hit gives the bits of a fresh
 //!   solve, at any thread count and in any order. A failure is cached as well.
-//! - The cache has `SHAPE_CACHE` entries per thread (about 2 MB), so the memory is bounded by the
-//!   threads times that, and it is made on first use.
+//! - The delay of the driver (`cell_hop_with`, through [`arc_solve`]) and the shape of its sinks
+//!   are one solve: the entry holds the solve and, once asked, the shape read from it.
+//! - The cache has `SHAPE_CACHE` entries per thread (an entry is the key, the solve and the shape,
+//!   under 4 MB in all), so the memory is bounded by the threads times that, and it is made on
+//!   first use.
 
 use std::cell::RefCell;
 
 use super::ceff::progress;
 use super::pi::Pi;
 use super::shape::Shape;
-use super::wave::{hold_resistance, solve};
+use super::wave::{Solved, WaveFail, hold_resistance, solve};
 use crate::delay::{ArcRec, PackedLib, PinThr};
 use crate::types::Rf;
 
@@ -38,7 +41,17 @@ impl Key {
     }
 }
 
-type Entry = Option<(Key, Option<(f64, Shape)>)>;
+/// What a key holds: the solve (or why it failed) and, once a sink has asked, the shape read from
+/// it.
+#[derive(Clone, Copy)]
+struct Cached {
+    solved: Result<Solved, WaveFail>,
+    /// Whether a sink has asked for the shape; `shape` is then its answer.
+    shaped: bool,
+    shape: Option<(f64, Shape)>,
+}
+
+type Entry = Option<(Key, Cached)>;
 
 thread_local! {
     static CACHE: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
@@ -59,22 +72,18 @@ pub(crate) fn clear() {
     CACHE.with(|c| c.borrow_mut().clear());
 }
 
-/// The slew and the driving-point waveform of arc `rec` for output edge `rf`, input slew
-/// `in_slew` and load `pi`: the waveform solve with the shape of its result and its hold
-/// resistance. `None` when the arc has no waveform, the solve fails or the hold resistance is not
-/// usable. Solved once for each key on a thread.
-#[must_use]
-pub fn arc_shape(
+/// The key of an arc solve, or `None` when the arc has no waveform for the edge (no entry).
+fn key_of(
     lib: &PackedLib,
     rec: &ArcRec,
     thr: &PinThr,
     rf: Rf,
     in_slew: f64,
     pi: Pi,
-) -> Option<(f64, Shape)> {
+) -> Option<Key> {
     let wave = rec.wave[rf.idx()].as_ref()?;
     let fr = progress(thr, rf);
-    let key = Key([
+    Some(Key([
         lib.id.0,
         u64::from(wave.t),
         rf.idx() as u64,
@@ -86,26 +95,104 @@ pub fn arc_shape(
         fr.out.to_bits(),
         fr.hi.to_bits(),
         thr.derate.to_bits(),
-    ]);
+    ]))
+}
+
+/// Runs `f` on the entry of `key`, solved first when the entry is not there.
+fn with_entry<R>(
+    key: Key,
+    solve_it: impl FnOnce() -> Result<Solved, WaveFail>,
+    f: impl FnOnce(&mut Cached) -> R,
+) -> R {
     let i = key.slot();
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         if c.is_empty() {
             c.resize(SHAPE_CACHE, None);
         }
-        if let Some((k, v)) = c[i]
-            && k == key
-        {
-            return v;
+        if !matches!(&c[i], Some((k, _)) if *k == key) {
+            #[cfg(test)]
+            SOLVES.with(|n| n.set(n.get() + 1));
+            c[i] = Some((
+                key,
+                Cached {
+                    solved: solve_it(),
+                    shaped: false,
+                    shape: None,
+                },
+            ));
         }
-        #[cfg(test)]
-        SOLVES.with(|n| n.set(n.get() + 1));
-        let v = solve_once(lib, rec, thr, rf, in_slew, pi);
-        c[i] = Some((key, v));
-        v
+        match &mut c[i] {
+            Some((_, e)) => f(e),
+            None => unreachable!("the entry was just made"),
+        }
     })
 }
 
+/// The waveform solve of arc `rec` for output edge `rf`, input slew `in_slew` and load `pi`, kept
+/// for the key: the delay of the driver and the shape its sinks see read one solve. The result is
+/// the bits of [`solve`].
+///
+/// # Errors
+/// [`WaveFail`] as [`solve`] gives it; an arc with no waveform for the edge is
+/// [`WaveFail::NoWave`] and has no entry.
+pub fn arc_solve(
+    lib: &PackedLib,
+    rec: &ArcRec,
+    thr: &PinThr,
+    rf: Rf,
+    in_slew: f64,
+    pi: Pi,
+) -> Result<Solved, WaveFail> {
+    let Some(key) = key_of(lib, rec, thr, rf, in_slew, pi) else {
+        return Err(WaveFail::NoWave);
+    };
+    with_entry(key, || solve(lib, rec, thr, rf, in_slew, pi), |e| e.solved)
+}
+
+/// The slew and the driving-point waveform of arc `rec` for output edge `rf`, input slew
+/// `in_slew` and load `pi`: the waveform solve with the shape of its result and its hold
+/// resistance. `None` when the arc has no waveform, the solve fails or the hold resistance is not
+/// usable. Solved once for each key on a thread, shared with [`arc_solve`].
+#[must_use]
+pub fn arc_shape(
+    lib: &PackedLib,
+    rec: &ArcRec,
+    thr: &PinThr,
+    rf: Rf,
+    in_slew: f64,
+    pi: Pi,
+) -> Option<(f64, Shape)> {
+    let key = key_of(lib, rec, thr, rf, in_slew, pi)?;
+    with_entry(
+        key,
+        || solve(lib, rec, thr, rf, in_slew, pi),
+        |e| {
+            let Ok(solved) = e.solved else {
+                return None;
+            };
+            if !e.shaped {
+                e.shape = shape_of(lib, rec, rf, in_slew, &solved);
+                e.shaped = true;
+            }
+            e.shape
+        },
+    )
+}
+
+fn shape_of(
+    lib: &PackedLib,
+    rec: &ArcRec,
+    rf: Rf,
+    in_slew: f64,
+    solved: &Solved,
+) -> Option<(f64, Shape)> {
+    let hold = hold_resistance(lib, rec, rf, in_slew, solved)?;
+    Some((solved.anchored_slew(), Shape::of(solved, hold)?))
+}
+
+/// A fresh solve with its shape, for the tests.
+#[cfg(test)]
 fn solve_once(
     lib: &PackedLib,
     rec: &ArcRec,
@@ -115,8 +202,7 @@ fn solve_once(
     pi: Pi,
 ) -> Option<(f64, Shape)> {
     let solved = solve(lib, rec, thr, rf, in_slew, pi).ok()?;
-    let hold = hold_resistance(lib, rec, rf, in_slew, &solved)?;
-    Some((solved.anchored_slew(), Shape::of(&solved, hold)?))
+    shape_of(lib, rec, rf, in_slew, &solved)
 }
 
 #[cfg(test)]
