@@ -51,6 +51,8 @@ pub struct DrvFaults {
     pub no_clamp: bool,
     /// A resize takes the largest cell.
     pub resize_largest: bool,
+    /// A resize judges a cell by its table slew only.
+    pub resize_table_only: bool,
     /// No capacitance limit from a slew a resize left.
     pub no_slew_cap: bool,
     /// The shape factor of the 10/90 thresholds, not the library's.
@@ -524,6 +526,21 @@ fn in_slew_of(n: &Net, name: &str) -> [f64; 2] {
         .map_or([f64::NAN; 2], |i| i.slew)
 }
 
+/// The slews at the output pin `out_pin` of `cell` standing for the driver of `n`, per edge, as
+/// [`facts`] reads the present cell without a clamped input: the stage of the net with its wire
+/// and the driver waveform, at the input slews of the timer.
+fn stage_slews(
+    cx: &Cx<'_>,
+    n: &Net,
+    cell: LibCellId,
+    out_pin: u16,
+) -> Result<Vec<f64>, Diagnostic> {
+    let d = cx
+        .calc
+        .driver_stage_detail(cell, out_pin, n.nl.driver.0, n.at, &n.ns.sinks)?;
+    Ok(d.out_slew_ps.into_iter().filter(|s| !s.is_nan()).collect())
+}
+
 /// The resize of the driver for its output slew: of every swappable cell, the one with the least
 /// violation at the present load, ties by area (`repairDriverSlew`); every arc to every output
 /// of the cell counts.
@@ -546,27 +563,40 @@ pub fn plan_resize(cx: &Cx<'_>, n: &Net, f: &Facts) -> Result<Planned, Diagnosti
     let out_name = &cx.libs.master(n.cell).pins[usize::from(n.out_pin)].name;
     let cands: Vec<Cand> = list
         .iter()
-        .map(|&c| {
+        .map(|&c| -> Result<Cand, Diagnostic> {
             let m = cx.libs.master(c);
             let pin = m.pins.iter().position(|p| &p.name == out_name);
             let lim = pin
                 .and_then(|p| u16::try_from(p).ok())
                 .and_then(|p| cx.rd.drc.pin_limits(&n.nl.driver_sdc, c, p).max_transition);
-            Cand {
+            let out_pin = pin.and_then(|p| u16::try_from(p).ok());
+            // The arcs at the lumped load, and the driven pin as the timer reads it (the stage
+            // with its wire and the waveform of the driver), the figure that decided the net
+            // violates: a cell that either one puts over the limit is not taken. With a clamped
+            // input the stage is that of a slew no timer has, and the arcs stay the only reading.
+            let mut arc_slews = cx.calc.arc_slews_ps(
+                c,
+                |from| {
+                    m.pins
+                        .get(usize::from(from))
+                        .map_or([f64::NAN; 2], |p| in_slew_of(n, &p.name))
+                },
+                f.load_ff,
+            );
+            if let (Some(p), false, false) = (
+                out_pin,
+                n.inputs.iter().any(|i| i.over && i.has_arc),
+                cx.p.faults.resize_table_only,
+            ) {
+                arc_slews.extend(stage_slews(cx, n, c, p)?);
+            }
+            Ok(Cand {
                 area: m.area_um2.unwrap_or(0.0),
                 limit: lim,
-                arc_slews: cx.calc.arc_slews_ps(
-                    c,
-                    |from| {
-                        m.pins
-                            .get(usize::from(from))
-                            .map_or([f64::NAN; 2], |p| in_slew_of(n, &p.name))
-                    },
-                    f.load_ff,
-                ),
-            }
+                arc_slews,
+            })
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     let best = if cx.p.faults.resize_largest {
         cands
             .iter()

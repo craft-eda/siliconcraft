@@ -443,6 +443,7 @@ impl<'a> Drv<'a> {
                 no_dedupe: armed(DrvFault::NoDedupe),
                 port_no_fanout: armed(DrvFault::PortNoFanout),
                 resize_largest: armed(DrvFault::ResizeLargest),
+                resize_table_only: armed(DrvFault::ResizeTableOnly),
                 no_slew_cap: armed(DrvFault::NoSlewCap),
                 fixed_shape: armed(DrvFault::FixedShape),
                 region_flat: armed(DrvFault::RegionFlat),

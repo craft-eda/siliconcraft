@@ -39,6 +39,9 @@ pub enum DrvFault {
     /// A driver resize takes the largest cell, not the one of least violation
     /// (`drv.resize_largest`).
     ResizeLargest,
+    /// A driver resize judges a cell by its table slew at the lumped load only, not also by
+    /// the stage the timer times (`drv.resize_table_only`).
+    ResizeTableOnly,
     /// A driver whose slew a resize does not fix gets no capacitance limit from the slew left
     /// (`drv.no_slew_cap`).
     NoSlewCap,
@@ -420,6 +423,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.never_better",
     "drv.no_clamp",
     "drv.resize_largest",
+    "drv.resize_table_only",
     "drv.no_slew_cap",
     "drv.fixed_shape",
     "drv.junction_other",
