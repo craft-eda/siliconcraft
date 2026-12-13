@@ -120,7 +120,7 @@ impl Command<Ctx> for BufferCmd {
         .with_phases(&["build", "verify", "commit", "repair"])
         .with_optional_phases(&[
             "trial", "density", "global", "mlg", "filler", "cgp", "timing", "classify", "trees",
-            "rules", "propose", "resolve", "edit",
+            "rules", "propose", "resolve", "edit", "read", "sync", "update", "clamp",
         ])
         .with_progress(&[
             ("trees", "nets"),

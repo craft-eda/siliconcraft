@@ -66,7 +66,7 @@ use crate::knobs::{OptBufferKnobs, OptKnobs, OptRepairDesignKnobs};
 use crate::names::Names;
 use crate::pass_placer::{Moved, PassPlacer};
 use crate::segment::HierDelta;
-use clamp::{ClampState, CommitDelta, EvalMemoEntry};
+use clamp::{ClampState, CommitDelta};
 use net::{Cx, DrvFaults, Facts, Params, Planned};
 
 mod clamp;
@@ -109,6 +109,9 @@ pub struct DrvOutcome {
     pub syncs: u64,
     /// The net evaluations run by the forward slew clamp.
     pub forward_evals: u64,
+    /// The fresh builds of the forward clamp that `run.self_check` compared the kept values
+    /// with: one at the end of the run, none with the check off or with no clamp to compare.
+    pub clamp_checks: u64,
     /// The segments the walk gave up.
     pub stalls: u64,
     /// The limits below what the strongest buffer meets.
@@ -223,7 +226,7 @@ impl RepairDesign {
         "OPT0004", "OPT0025", "OPT0026", "OPT0027", "OPT0044", "OPT0117", "OPT0119", "OPT0128", "OPT0129",
         "OPT0130", "OPT0135",
     ])
-    .with_phases(&["repair"])
+    .with_phases(&["repair", "rules", "read", "edit", "sync", "update", "clamp", "verify"])
     .with_facts(
         &[
             sc_api::fact::Fact::Library,
@@ -300,7 +303,6 @@ struct Drv<'a> {
     first_stall: Option<(NetId, wire::Stall)>,
     first_below: Option<(NetId, f64, f64)>,
     clamp: Option<ClampState>,
-    check_memo: Vec<Option<EvalMemoEntry>>,
     no_clamp_propagate: bool,
     clamp_no_update: bool,
 }
@@ -468,7 +470,6 @@ impl<'a> Drv<'a> {
             first_stall: None,
             first_below: None,
             clamp: None,
-            check_memo: Vec::new(),
             no_clamp_propagate: armed(DrvFault::NoClampPropagate),
             clamp_no_update: armed(DrvFault::ClampNoUpdate),
         })
@@ -476,6 +477,7 @@ impl<'a> Drv<'a> {
 
     /// Reads the violations, the levels, the buffers and the limits of the run.
     fn start(&mut self) -> Result<Start, Diagnostic> {
+        let _rules = self.env.live.clone().phase("rules");
         let snap = self.db.snapshot();
         let design = &snap.design;
         let Some(libs) = design.libs.as_deref() else {
@@ -606,6 +608,10 @@ impl<'a> Drv<'a> {
         self.out.end = self.count()?;
         self.out.nets = self.repaired.len() as u64;
         self.out.forward_evals = self.clamp.as_ref().map_or(0, |c| c.evals);
+        if self.check {
+            self.check_clamp()?;
+            self.out.clamp_checks = self.clamp.as_ref().map_or(0, |c| c.checks);
+        }
         self.out.left_module = self.left_module.len() as u64;
         self.out.left_guard = self.left_guard.len() as u64;
         if let Some(pl) = self.placer.as_deref() {
@@ -636,6 +642,7 @@ impl<'a> Drv<'a> {
     }
 
     fn count(&mut self) -> Result<Counts, Diagnostic> {
+        let _rules = self.env.live.clone().phase("rules");
         let snap = self.db.snapshot();
         let committed = DesignPlacement::of(self.db.id(), &snap);
         let at: &dyn PlacementView = match &self.overlay {
@@ -665,6 +672,43 @@ impl<'a> Drv<'a> {
                     cap: count(DrcClass::Capacitance),
                     fanout: count(DrcClass::Fanout),
                 })
+            },
+        )
+    }
+
+    /// The self-check of the forward clamp (`run.self_check`), once at the end: the kept values,
+    /// brought up to the end of the graph, equal a fresh build from the final timer state. A
+    /// check after every commit would rebuild the whole graph each time, in proportion to the
+    /// design and not to the edit.
+    fn check_clamp(&mut self) -> Result<(), Diagnostic> {
+        let _verify = self.env.live.clone().phase("verify");
+        let snap = self.db.snapshot();
+        let design = &snap.design;
+        let Some(libs) = design.libs.as_deref() else {
+            return Ok(());
+        };
+        let committed = DesignPlacement::of(self.db.id(), &snap);
+        let at: &dyn PlacementView = match &self.overlay {
+            Some(o) => o,
+            None => &committed,
+        };
+        let fallback = self.pass.rules.fanout_fallback;
+        let clamp = &mut self.clamp;
+        with_drc_ready_at(
+            &mut self.timing,
+            self.db,
+            at,
+            self.env,
+            self.pass.rules,
+            |drc| {
+                let Some(clamp) = clamp.as_mut() else {
+                    return Ok(());
+                };
+                let basis = DrcBasis::new(*drc, design, libs, at, fallback);
+                let rd = basis.reader();
+                let calc = basis.model()?;
+                clamp.catch_up(&rd, &calc, u32::MAX)?;
+                clamp.check_matches(&rd, &calc, u32::MAX)
             },
         )
     }
@@ -749,6 +793,8 @@ impl<'a> Drv<'a> {
 
     /// Reads and plans the nets of one sub-wave in parallel, in net order.
     fn read(&mut self, kind: Kind, nets: &[NetId]) -> Result<Vec<Planned>, Diagnostic> {
+        let live = self.env.live.clone();
+        let _read = live.phase("read");
         let snap = self.db.snapshot();
         let design = &snap.design;
         let Some(libs) = design.libs.as_deref() else {
@@ -772,8 +818,6 @@ impl<'a> Drv<'a> {
                 .take(nets.len())
                 .collect());
         };
-        let check = self.check;
-        let check_memo = &mut self.check_memo;
         let planned = with_drc_ready_until_at(
             &mut self.timing,
             self.db,
@@ -788,9 +832,9 @@ impl<'a> Drv<'a> {
                 // The commit before kept the values up to its own level bound; this wave may read
                 // higher (the clock pins behind its register drivers), so bring them up first.
                 let need = wave_levels(drc.timer(), design, 0, nets, []).0;
-                if clamp.catch_up(&rd, &calc, need)? && check {
-                    clamp.check_matches(&rd, &calc, need, Some(check_memo))?;
-                }
+                let clamp_phase = live.phase("clamp");
+                clamp.catch_up(&rd, &calc, need)?;
+                drop(clamp_phase);
                 let clamp = &*clamp;
                 let cx = Cx {
                     rd: &rd,
@@ -890,6 +934,7 @@ impl<'a> Drv<'a> {
         if edits.is_empty() {
             return Ok(None);
         }
+        let _edit = self.env.live.clone().phase("edit");
         let snap = self.db.snapshot();
         let design = &snap.design;
         let Some(libs) = design.libs.as_deref() else {
@@ -938,15 +983,7 @@ impl<'a> Drv<'a> {
         self.hier.keep(hier, snap.epoch);
         self.hier.blocked.merge(blocked);
         let left_out: BTreeSet<usize> = applied.left_out.iter().copied().collect();
-        for (k, &net) in edit_nets.iter().enumerate() {
-            if left_out.contains(&k) {
-                if self.left_guard.insert(net) && self.out.first_left_guard.is_none() {
-                    self.out.first_left_guard = Some(net);
-                }
-            } else {
-                self.repaired.insert(net);
-            }
-        }
+        self.note_edited(&edit_nets, &left_out);
         self.out.buffers += applied.buffers.len() as u64;
         self.out.resizes += applied.resizes.len() as u64;
         self.out.syncs += 1;
@@ -985,6 +1022,20 @@ impl<'a> Drv<'a> {
         Ok(Some(applied))
     }
 
+    /// Records the nets of a commit: the repaired ones, and the ones the guard of the marked
+    /// objects left out.
+    fn note_edited(&mut self, edit_nets: &[NetId], left_out: &BTreeSet<usize>) {
+        for (k, &net) in edit_nets.iter().enumerate() {
+            if left_out.contains(&k) {
+                if self.left_guard.insert(net) && self.out.first_left_guard.is_none() {
+                    self.out.first_left_guard = Some(net);
+                }
+            } else {
+                self.repaired.insert(net);
+            }
+        }
+    }
+
     fn sync_clamp(
         &mut self,
         lvl: u32,
@@ -994,6 +1045,8 @@ impl<'a> Drv<'a> {
         left_out: &BTreeSet<usize>,
         moved_neighbours: &[InstId],
     ) -> Result<(), Diagnostic> {
+        let live = self.env.live.clone();
+        let _clamp = live.phase("clamp");
         let snap = self.db.snapshot();
         let Some(libs) = snap.design.libs.as_deref() else {
             return Ok(());
@@ -1004,9 +1057,7 @@ impl<'a> Drv<'a> {
             None => &committed,
         };
         let fallback = self.pass.rules.fanout_fallback;
-        let check = self.check;
         let clamp = &mut self.clamp;
-        let check_memo = &mut self.check_memo;
         let insts = || {
             applied
                 .buffers
@@ -1044,9 +1095,6 @@ impl<'a> Drv<'a> {
                     },
                     max_lvl,
                 )?;
-                if check {
-                    clamp.check_matches(&rd, &calc, max_lvl, Some(check_memo))?;
-                }
                 Ok(())
             },
         )

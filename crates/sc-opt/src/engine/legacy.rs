@@ -1643,10 +1643,14 @@ pub(super) fn with_drc_ready_until_at<T>(
     end_of: impl FnOnce(&sc_timing::Timer) -> u32,
     f: impl FnOnce(&sc_timing::drc::DrcReady<'_>) -> Result<T, Diagnostic>,
 ) -> Result<T, Diagnostic> {
+    let sync = env.live.phase("sync");
     let view = placed_view(timing, db, at, env, rules)?;
+    drop(sync);
     let tm = view.timer();
     let end = end_of(tm);
+    let update = env.live.phase("update");
     tm.forward_partial_until(end, &Timing::meter(&env.job))?;
+    drop(update);
     let guard = tm.drc_ready(Scenario(0))?;
     f(&guard.ready())
 }

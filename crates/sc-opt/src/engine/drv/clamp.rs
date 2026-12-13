@@ -12,19 +12,17 @@
 //! Memory: this is a design-sized table of 48 bytes per graph vertex (`VertexSlot`: `raw` 16,
 //! `lim` 8, `clamped` 16, `key` 4, `changed` 1, padding 3); `remap_on_renumber` temporarily holds
 //! 4 bytes per design pin/port plus the rebuilt vertex array (~96 bytes per vertex peak);
-//! `check_matches` (`run.self_check`, off in production) builds one temporary table up to the wave's
-//! level bound and keeps a net-indexed `EvalMemoEntry` cache across waves of the run.
-//! Its time is a scan of every vertex and net per check (once per commit and once per wave that
-//! reads above the last bound), so the check costs the vertex count times the waves; the memo is
-//! design-sized and kept for the run. Both are development costs only.
+//! `check_matches` (`run.self_check`, off in production) builds one temporary table, once, at the
+//! end of the run: its cost is a scan of every vertex and net, in proportion to the design, so it
+//! must not run per commit. Development cost only.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, LibCellId, NetId, PinId};
+use sc_core::id::{InstId, LibCellId, NetId};
+use sc_db::Design;
 use sc_db::library::PinDirection;
-use sc_db::{Design, MasterRef, OverlayPlace};
 use sc_kernel::{for_chunks_mut, map_range, try_map_costed};
 use sc_timing::Scenario;
 use sc_timing::drc::NetKind;
@@ -70,34 +68,10 @@ impl VertexSlot {
     }
 }
 
-struct MemoSink {
-    vertex: u32,
-    pin: PinId,
-    inst: InstId,
-    cell: LibCellId,
-    lib_pin: u16,
-    place: Option<OverlayPlace>,
-}
-
-struct MemoInput {
-    vertex: u32,
-    pin: PinId,
+/// One active input of a driver: its library pin and the clamped slew it is timed at.
+struct StageInput {
     lib_pin: u16,
     slew: [f64; 2],
-}
-
-/// Cached pure output of `eval_stage_nets` for one net, used only by `run.self_check`.
-pub(super) struct EvalMemoEntry {
-    drv_vertex: u32,
-    drv_pin: PinId,
-    drv_inst: InstId,
-    drv_cell: LibCellId,
-    drv_out_pin: u16,
-    drv_place: OverlayPlace,
-    sinks: Vec<MemoSink>,
-    inputs: Vec<MemoInput>,
-    sink_vertices: Arc<[u32]>,
-    slews: Arc<[[f64; 2]]>,
 }
 
 enum EvalOut {
@@ -143,6 +117,8 @@ pub(super) struct ClampState {
     /// Test fault `drv.clamp_no_update`: a commit keeps the cached values (stale state).
     pub no_update: bool,
     pub evals: u64,
+    /// The fresh builds `check_matches` compared the kept values with.
+    pub checks: u64,
 }
 
 struct DirtyQueue<'a> {
@@ -235,7 +211,6 @@ impl ClampState {
             no_clamp,
             no_propagate,
             u32::MAX,
-            None,
         )
     }
 
@@ -246,7 +221,6 @@ impl ClampState {
         no_clamp: bool,
         no_propagate: bool,
         check_lvl: u32,
-        memo: Option<&mut Vec<Option<EvalMemoEntry>>>,
     ) -> Result<Self, Diagnostic> {
         let margin_factor = 1.0 - timer_slew_margin / 100.0;
         let mut st = ClampState {
@@ -260,13 +234,14 @@ impl ClampState {
             no_propagate,
             no_update: false,
             evals: 0,
+            checks: 0,
         };
         if no_clamp {
             let stats = rd.drc.incr_stats();
             st.rebuilds = stats.rebuilds;
             st.renumbers = stats.renumbers;
         } else {
-            st.rebuild_until(rd, calc, check_lvl, memo)?;
+            st.rebuild_until(rd, calc, check_lvl)?;
         }
         Ok(st)
     }
@@ -293,7 +268,7 @@ impl ClampState {
         rd: &DrcReader<'_>,
         calc: &StageCalc<'_>,
     ) -> Result<(), Diagnostic> {
-        self.rebuild_until(rd, calc, u32::MAX, None)
+        self.rebuild_until(rd, calc, u32::MAX)
     }
 
     fn rebuild_until(
@@ -301,7 +276,6 @@ impl ClampState {
         rd: &DrcReader<'_>,
         calc: &StageCalc<'_>,
         check_lvl: u32,
-        memo: Option<&mut Vec<Option<EvalMemoEntry>>>,
     ) -> Result<(), Diagnostic> {
         let g = rd.drc.graph();
         let n_verts = g.vlevel.len();
@@ -343,7 +317,7 @@ impl ClampState {
                 }
             }
         }
-        self.propagate_dirty_with(rd, calc, dirty, prop_max, memo)?;
+        self.propagate_dirty(rd, calc, dirty, prop_max)?;
 
         let stats = rd.drc.incr_stats();
         self.rebuilds = stats.rebuilds;
@@ -469,15 +443,15 @@ impl ClampState {
 
     /// Brings the kept values up to the level bound `need` of a wave about to read: drains the
     /// deferred nets at or below it and follows a graph change of the timer since the last
-    /// update. Returns whether it did any work.
+    /// update.
     pub(super) fn catch_up(
         &mut self,
         rd: &DrcReader<'_>,
         calc: &StageCalc<'_>,
         need: u32,
-    ) -> Result<bool, Diagnostic> {
+    ) -> Result<(), Diagnostic> {
         if self.no_clamp {
-            return Ok(false);
+            return Ok(());
         }
         let stats = rd.drc.incr_stats();
         let bound = if rd.drc.has_latches() { u32::MAX } else { need };
@@ -489,7 +463,7 @@ impl ClampState {
                 .first_key_value()
                 .is_some_and(|(&l, _)| l <= bound);
         if !pending {
-            return Ok(false);
+            return Ok(());
         }
         let empty = BTreeSet::new();
         self.update_after_commit(
@@ -503,18 +477,16 @@ impl ClampState {
                 moved: &[],
             },
             need,
-        )?;
-        Ok(true)
+        )
     }
 
     /// Rebuilds a fresh [`ClampState`] from the current timer state and verifies every live vertex
     /// at or below `max_lvl` (`u32::MAX` when latches are present) matches bit for bit (`OPT0135`).
     pub(super) fn check_matches(
-        &self,
+        &mut self,
         rd: &DrcReader<'_>,
         calc: &StageCalc<'_>,
         max_lvl: u32,
-        memo: Option<&mut Vec<Option<EvalMemoEntry>>>,
     ) -> Result<(), Diagnostic> {
         // `drv.no_clamp_propagate` breaks the rule in the initial build as well, so a fresh build
         // differs by design and the check stays off; `drv.clamp_no_update` keeps it on.
@@ -526,15 +498,9 @@ impl ClampState {
         } else {
             max_lvl
         };
-        let fresh = ClampState::new_until(
-            rd,
-            calc,
-            self.timer_slew_margin,
-            false,
-            false,
-            check_lvl,
-            memo,
-        )?;
+        self.checks += 1;
+        let fresh =
+            ClampState::new_until(rd, calc, self.timer_slew_margin, false, false, check_lvl)?;
         let g = rd.drc.graph();
         let tm = rd.drc.timer();
         if self.slots.len() != fresh.slots.len() {
@@ -605,17 +571,6 @@ impl ClampState {
         dirty: BTreeMap<u32, Vec<u32>>,
         effective_max: u32,
     ) -> Result<(), Diagnostic> {
-        self.propagate_dirty_with(rd, calc, dirty, effective_max, None)
-    }
-
-    fn propagate_dirty_with(
-        &mut self,
-        rd: &DrcReader<'_>,
-        calc: &StageCalc<'_>,
-        dirty: BTreeMap<u32, Vec<u32>>,
-        effective_max: u32,
-        mut memo: Option<&mut Vec<Option<EvalMemoEntry>>>,
-    ) -> Result<(), Diagnostic> {
         let g = rd.drc.graph();
         let tm = rd.drc.timer();
         let mut queue = DirtyQueue {
@@ -656,8 +611,7 @@ impl ClampState {
             }
 
             if !stage_nets.is_empty() {
-                let stage_out =
-                    eval_stage_nets(rd, calc, &self.slots, &stage_nets, memo.as_deref_mut())?;
+                let stage_out = eval_stage_nets(rd, calc, &self.slots, &stage_nets)?;
                 self.evals += stage_nets.len() as u64;
                 for (&f, out) in stage_nets.iter().zip(stage_out) {
                     match out {
@@ -854,35 +808,13 @@ fn eval_stage_nets(
     calc: &StageCalc<'_>,
     slots: &[VertexSlot],
     nets: &[u32],
-    memo: Option<&mut Vec<Option<EvalMemoEntry>>>,
 ) -> Result<Vec<EvalOut>, Diagnostic> {
     let g = rd.drc.graph();
-    let memo_ref = memo.as_deref().map(Vec::as_slice);
-    let results = try_map_costed(
+    try_map_costed(
         nets,
         |&f| rd.drc.net_sinks(f) as u64 + 1,
-        |_, &f| eval_one_stage_net(rd, calc, g, slots, memo_ref, f),
-    )?;
-    let mut out = Vec::with_capacity(results.len());
-    if let Some(m) = memo {
-        let need = rd.drc.net_count() as usize;
-        if m.len() < need {
-            m.resize_with(need, || None);
-        }
-        for (&f, (ev, entry)) in nets.iter().zip(results) {
-            out.push(ev);
-            if let Some(e) = entry
-                && let Some(slot) = m.get_mut(f as usize)
-            {
-                *slot = Some(e);
-            }
-        }
-    } else {
-        for (ev, _) in results {
-            out.push(ev);
-        }
-    }
-    Ok(out)
+        |_, &f| eval_one_stage_net(rd, calc, g, slots, f),
+    )
 }
 
 fn has_cut_fanout_to(g: &Graph, vi: usize, check_lvl: u32) -> bool {
@@ -897,116 +829,14 @@ fn has_cut_fanout_to(g: &Graph, vi: usize, check_lvl: u32) -> bool {
         })
 }
 
-fn try_memo_hit(
-    rd: &DrcReader<'_>,
-    g: &Graph,
-    slots: &[VertexSlot],
-    hit: &EvalMemoEntry,
-    f: u32,
-) -> Option<EvalOut> {
-    let tm = rd.drc.timer();
-    let drv = g.nets.driver[f as usize];
-    if drv == NONE || drv != hit.drv_vertex {
-        return None;
-    }
-    let di = tm.vertex_info(VertexId(drv));
-    if di.cell != Some(hit.drv_cell) || di.pin != hit.drv_out_pin {
-        return None;
-    }
-    let drv_pin = tm.vertex_pin(VertexId(drv))?;
-    if drv_pin != hit.drv_pin
-        || drv_pin.raw() >= rd.design.pins.len()
-        || !*rd.design.pins.alive.get(drv_pin.raw())
-    {
-        return None;
-    }
-    let drv_inst = *rd.design.pins.inst.get(drv_pin.raw());
-    if drv_inst != hit.drv_inst
-        || drv_inst.raw() >= rd.design.insts.len()
-        || !*rd.design.insts.alive.get(drv_inst.raw())
-        || *rd.design.insts.master.get(drv_inst.raw()) != MasterRef::LibCell(hit.drv_cell)
-        || rd.at.inst_place(drv_inst) != Some(hit.drv_place)
-    {
-        return None;
-    }
-
-    let row = g.nets.sinks.row(f as usize);
-    if row.len() != hit.sinks.len() {
-        return None;
-    }
-    for (&sv, hs) in row.iter().zip(&hit.sinks) {
-        if sv != hs.vertex {
-            return None;
-        }
-        let si = tm.vertex_info(VertexId(sv));
-        if si.cell != Some(hs.cell) || si.pin != hs.lib_pin {
-            return None;
-        }
-        let sp = tm.vertex_pin(VertexId(sv))?;
-        if sp != hs.pin || sp.raw() >= rd.design.pins.len() || !*rd.design.pins.alive.get(sp.raw())
-        {
-            return None;
-        }
-        let sinst = *rd.design.pins.inst.get(sp.raw());
-        if sinst != hs.inst
-            || sinst.raw() >= rd.design.insts.len()
-            || !*rd.design.insts.alive.get(sinst.raw())
-            || *rd.design.insts.master.get(sinst.raw()) != MasterRef::LibCell(hs.cell)
-            || rd.at.inst_place(sinst) != hs.place
-        {
-            return None;
-        }
-    }
-
-    if drv as usize >= g.fanin.rows() {
-        return None;
-    }
-    let mut seen: u64 = 0;
-    for &a in g.fanin.row(drv as usize) {
-        let ai = a.0 as usize;
-        if matches!(g.arcs.kind[ai], ArcKind::Cell(_)) && !g.arcs.disabled[ai] {
-            let from_v = g.arcs.from[ai];
-            let pos = hit.inputs.iter().position(|mi| mi.vertex == from_v)?;
-            seen |= 1_u64 << pos;
-        }
-    }
-    let want = (1_u64 << hit.inputs.len()) - 1;
-    if seen != want {
-        return None;
-    }
-    for mi in &hit.inputs {
-        let slot = slots.get(mi.vertex as usize)?;
-        if !same(slot.clamped, mi.slew) {
-            return None;
-        }
-        let p = tm.vertex_pin(VertexId(mi.vertex))?;
-        if p != mi.pin
-            || p.raw() >= rd.design.pins.len()
-            || !*rd.design.pins.alive.get(p.raw())
-            || *rd.design.pins.inst.get(p.raw()) != hit.drv_inst
-        {
-            return None;
-        }
-        let vi = tm.vertex_info(VertexId(mi.vertex));
-        if vi.cell != Some(hit.drv_cell) || vi.pin != mi.lib_pin {
-            return None;
-        }
-    }
-
-    Some(EvalOut::Values {
-        sinks: Arc::clone(&hit.sink_vertices),
-        slews: Arc::clone(&hit.slews),
-    })
-}
-
-fn collect_memo_inputs(
+fn collect_inputs(
     rd: &DrcReader<'_>,
     g: &Graph,
     slots: &[VertexSlot],
     inst: InstId,
     cell: LibCellId,
     drv: u32,
-) -> Vec<MemoInput> {
+) -> Vec<StageInput> {
     let active = active_cell_inputs(g, drv);
     if active.is_empty() {
         return Vec::new();
@@ -1031,9 +861,7 @@ fn collect_memo_inputs(
         let Some(slot) = slots.get(vid.0 as usize) else {
             continue;
         };
-        inputs.push(MemoInput {
-            vertex: vid.0,
-            pin: q,
+        inputs.push(StageInput {
             lib_pin: vinfo.pin,
             slew: slot.clamped,
         });
@@ -1046,30 +874,22 @@ fn eval_one_stage_net(
     calc: &StageCalc<'_>,
     g: &Graph,
     slots: &[VertexSlot],
-    memo: Option<&[Option<EvalMemoEntry>]>,
     f: u32,
-) -> Result<(EvalOut, Option<EvalMemoEntry>), Diagnostic> {
-    if let Some(m) = memo
-        && let Some(Some(hit)) = m.get(f as usize)
-        && let Some(ev) = try_memo_hit(rd, g, slots, hit, f)
-    {
-        return Ok((ev, None));
-    }
-
+) -> Result<EvalOut, Diagnostic> {
     let Some(ns) = rd.drc.net_stage(f, rd.at) else {
-        return Ok((EvalOut::UseRaw, None));
+        return Ok(EvalOut::UseRaw);
     };
     let (Some((pin, cell, out_pin)), Some(at)) = (ns.driver, ns.at) else {
-        return Ok((EvalOut::UseRaw, None));
+        return Ok(EvalOut::UseRaw);
     };
     let drv = g.nets.driver[f as usize];
     if drv == NONE {
-        return Ok((EvalOut::UseRaw, None));
+        return Ok(EvalOut::UseRaw);
     }
     let inst = *rd.design.pins.inst.get(pin.raw());
-    let inputs = collect_memo_inputs(rd, g, slots, inst, cell, drv);
+    let inputs = collect_inputs(rd, g, slots, inst, cell, drv);
     if inputs.is_empty() {
-        return Ok((EvalOut::UseRaw, None));
+        return Ok(EvalOut::UseRaw);
     }
     let tm = rd.drc.timer();
 
@@ -1090,28 +910,8 @@ fn eval_one_stage_net(
         }
     }
     if sink_slews.iter().all(|s| s.iter().all(|x| x.is_nan())) {
-        return Ok((EvalOut::UseRaw, None));
+        return Ok(EvalOut::UseRaw);
     }
-    let pure_ok = memo.is_some()
-        && inputs.len() < 64
-        && !inputs.iter().any(|mi| mi.slew.iter().any(|x| x.is_nan()))
-        && !sink_slews.iter().any(|s| s.iter().any(|x| x.is_nan()));
-    let memo_sinks = if pure_ok {
-        build_memo_sinks(rd, tm, &ns.sink_vertex)
-    } else {
-        None
-    };
-    let drv_place = if pure_ok {
-        rd.at.inst_place(inst)
-    } else {
-        None
-    };
-    let pure_slews: Option<Arc<[[f64; 2]]>> = if memo_sinks.is_some() && drv_place.is_some() {
-        Some(Arc::from(sink_slews.as_slice()))
-    } else {
-        None
-    };
-
     // Fill any sink that stays NaN with its raw timer slew so it is never NaN unless raw was.
     for (sr, &sv) in sink_slews.iter_mut().zip(&ns.sink_vertex) {
         if sr.iter().any(|x| x.is_nan()) {
@@ -1123,54 +923,10 @@ fn eval_one_stage_net(
             }
         }
     }
-    let sink_vertices: Arc<[u32]> = Arc::from(ns.sink_vertex);
-    let slews: Arc<[[f64; 2]]> = Arc::from(sink_slews);
-    let entry =
-        memo_sinks
-            .zip(drv_place)
-            .zip(pure_slews)
-            .map(|((sinks, drv_place), pure_slews)| EvalMemoEntry {
-                drv_vertex: drv,
-                drv_pin: pin,
-                drv_inst: inst,
-                drv_cell: cell,
-                drv_out_pin: out_pin,
-                drv_place,
-                sinks,
-                inputs,
-                sink_vertices: Arc::clone(&sink_vertices),
-                slews: pure_slews,
-            });
-    Ok((
-        EvalOut::Values {
-            sinks: sink_vertices,
-            slews,
-        },
-        entry,
-    ))
-}
-
-fn build_memo_sinks(
-    rd: &DrcReader<'_>,
-    tm: &sc_timing::Timer,
-    sink_vertex: &[u32],
-) -> Option<Vec<MemoSink>> {
-    let mut sinks = Vec::with_capacity(sink_vertex.len());
-    for &sv in sink_vertex {
-        let sp = tm.vertex_pin(VertexId(sv))?;
-        let si = tm.vertex_info(VertexId(sv));
-        let cell = si.cell?;
-        let sinst = *rd.design.pins.inst.get(sp.raw());
-        sinks.push(MemoSink {
-            vertex: sv,
-            pin: sp,
-            inst: sinst,
-            cell,
-            lib_pin: si.pin,
-            place: rd.at.inst_place(sinst),
-        });
-    }
-    Some(sinks)
+    Ok(EvalOut::Values {
+        sinks: Arc::from(ns.sink_vertex),
+        slews: Arc::from(sink_slews),
+    })
 }
 
 fn fill_slots_parallel(
@@ -1516,13 +1272,10 @@ mod tests {
             u32::MAX,
         )
         .unwrap();
-        let mut memo = Vec::new();
         // The restricted check (a finite level bound) sees the stale sink as well.
-        let err = st.check_matches(&rd, &calc, 2, None).unwrap_err();
+        let err = st.check_matches(&rd, &calc, 2).unwrap_err();
         assert_eq!(err.code().as_str(), "OPT0135", "{}", err.message);
-        let err = st
-            .check_matches(&rd, &calc, u32::MAX, Some(&mut memo))
-            .unwrap_err();
+        let err = st.check_matches(&rd, &calc, u32::MAX).unwrap_err();
         assert_eq!(err.code().as_str(), "OPT0135", "{}", err.message);
 
         // Passing `moved_inst` updates the moved neighbour's net so self-check matches bit for bit.
@@ -1539,10 +1292,8 @@ mod tests {
             u32::MAX,
         )
         .unwrap();
-        st.check_matches(&rd, &calc, u32::MAX, Some(&mut memo))
-            .unwrap();
-        // Un-memoized fresh rebuild also matches bit for bit, also under a finite level bound.
-        st.check_matches(&rd, &calc, u32::MAX, None).unwrap();
-        st.check_matches(&rd, &calc, 2, None).unwrap();
+        // The fresh rebuild also matches bit for bit under a finite level bound.
+        st.check_matches(&rd, &calc, u32::MAX).unwrap();
+        st.check_matches(&rd, &calc, 2).unwrap();
     }
 }

@@ -261,6 +261,22 @@ fn diamond_dag_forward_clamp_scales_linearly_and_is_thread_deterministic() {
     assert_ne!(clamped_out, no_clamp_out);
 }
 
+/// The self-check compares the kept clamp with one fresh build of the end state, not one per
+/// commit: a build per commit is in proportion to the design, not to the edit.
+#[test]
+fn the_clamp_self_check_builds_once_however_many_commits_there_are() {
+    let sn = diamond_dag_sn(12);
+    let (_, out) = run_pass_on_sn(&sn, "diamond_dag.sn", 1, true, 0.01, None, None);
+    assert!(
+        out.syncs > 1,
+        "the case must commit more than once: {}",
+        out.syncs
+    );
+    assert_eq!(out.clamp_checks, 1, "{} commits", out.syncs);
+    let (_, off) = run_pass_on_sn(&sn, "diamond_dag.sn", 1, false, 0.01, None, None);
+    assert_eq!(off.clamp_checks, 0);
+}
+
 #[test]
 fn diamond_dag_clamp_matches_across_renumber_and_no_renumber() {
     let sn = diamond_dag_sn(12);
@@ -333,7 +349,7 @@ fn legalized_neighbour_sn() -> (String, Vec<i32>) {
     // `nb0` at 1_210_720, `nb1..nb14` packed inside [1_214_400 .. 1_233_720), and `nb15` at
     // 1_238_320 leave only 5- and 10-site gaps (< 12 sites for `buf_8`) inside the window
     // around the `w0` repeater site, so `PassPlacer` fits `g0` and displaces neighbours while
-    // `run.self_check=true` verifies `ClampState` on every wave.
+    // `run.self_check=true` verifies `ClampState` at the end of the run.
     let mut places = String::from("place d0 0 0\nplace s0 2000080 0\n");
     let mut wires = String::from("  wire w0;\n");
     let mut insts = String::from(

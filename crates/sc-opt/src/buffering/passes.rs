@@ -183,7 +183,9 @@ impl BufferTrial {
         "IO0002", "TIM0419", "FLP0044", "KRN0002", "KRN0003", "OPT0025", "OPT0026", "OPT0027",
         "OPT0044", "OPT0117", "OPT0119", "OPT0128", "OPT0129", "OPT0130", "OPT0134", "OPT0135",
     ])
-    .with_phases(&["build", "verify", "commit", "repair"])
+    .with_phases(&[
+        "build", "verify", "commit", "repair", "rules", "read", "edit", "sync", "update", "clamp",
+    ])
     .with_facts(
         &[Fact::Library, Fact::Netlist, Fact::Constraints],
         &[],
