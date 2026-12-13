@@ -120,7 +120,7 @@ use crate::kind::{BitPortDir, CellKind, NodeKind};
 use crate::lit::Lit;
 use crate::verify::{
     Comb, ReadsAll, cell_kind_name, comb_from, comb_inputs, comb_mask, comb_why, loop_path,
-    node_kind_name,
+    master_comb, node_kind_name,
 };
 use crate::wires::{Wire, WireMember};
 
@@ -152,6 +152,9 @@ pub enum FlatRefusal {
     /// A wire the copy cannot keep: an instance of a module drives it (the driver would be a
     /// node of the logic of the callee), or one of its members has no copy.
     Wire,
+    /// A boundary pin that names a port bit the occurrence does not have, or one that is no
+    /// input or output of its module.
+    Pin,
 }
 
 /// The error of the flat copy.
@@ -891,6 +894,59 @@ fn occs_path(src: &BitIr, occs: &[Occ], mut o: u32) -> Result<HierPath, SegError
     })
 }
 
+/// The buffer cell of the boundary pins: its library cell and the pin indices (of the master) of
+/// its input and output.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PinBuffer {
+    /// The library cell.
+    pub cell: LibCellId,
+    /// The input pin.
+    pub input: u16,
+    /// The output pin.
+    pub output: u16,
+}
+
+/// A port bit of one occurrence that the copy keeps as a buffer ([`FlatPlan::hold_pins`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PinPick {
+    /// The occurrence (its scope in the copy); never the top.
+    pub occ: u32,
+    /// The row of the port in the source.
+    pub port: crate::ids::BPortId,
+    /// The port is a scalar of its module (one bit, bit 0, no declared range).
+    pub scalar: bool,
+}
+
+/// The port bits that [`FlatPlan::pin_matches`] found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PinMatches {
+    /// The input and output bits, in occurrence order and port order.
+    pub picks: Vec<PinPick>,
+    /// The `inout` bits: no buffer can stand there. (A tri-state port is refused by the layout.)
+    pub inouts: Vec<PinPick>,
+}
+
+/// One kept port bit as the copy builds it.
+#[derive(Clone, Debug)]
+struct PinRow {
+    pick: PinPick,
+    out: bool,
+    /// The place among the input ports, or among the output ports, of the module.
+    ord: u32,
+}
+
+/// The boundary pins of a plan: their rows and where a walk meets them.
+#[derive(Clone, Debug, Default)]
+struct PinSet {
+    rows: Vec<PinRow>,
+    buffer: Option<PinBuffer>,
+    in_at: BTreeMap<(u32, u32), u32>,
+    out_at: BTreeMap<(u32, u32), u32>,
+    /// A test fault: the buffer stands beside the binding (the readers keep the unbuffered
+    /// value).
+    beside: bool,
+}
+
 /// The flat copy of a module, laid out and checked, before any row of it is made.
 pub struct FlatPlan<'a> {
     src: &'a BitIr,
@@ -921,6 +977,9 @@ pub struct FlatPlan<'a> {
     max_chain: u32,
     /// What the outputs of the fixed cells read ([`comb_inputs`]); empty without a library set.
     comb: Comb,
+    /// The boundary pins: with some, each base table above has one more entry, the rows of the
+    /// buffers after those of the last occurrence (a pseudo-occurrence numbered `occs.len()`).
+    pins: PinSet,
 }
 
 fn prefix(sizes: impl Iterator<Item = u32>, what: &str) -> Result<Vec<u32>, FlatError> {
@@ -1140,6 +1199,7 @@ impl<'a> FlatPlan<'a> {
             top_inputs,
             max_chain,
             comb,
+            pins: PinSet::default(),
         })
     }
 
@@ -1198,6 +1258,205 @@ impl<'a> FlatPlan<'a> {
         self.occs.iter().map(|o| o.parent).collect()
     }
 
+    /// The port bits of the occurrences below the top whose pin the caller wants: `scope_ok` is
+    /// asked once for the path of each occurrence and says whether any pin of it can match (a
+    /// cheap test, so the ports of the other occurrences are not looked at), and `pin_ok` for
+    /// the flat text of each pin of an accepted occurrence (`path/port`, or `path/port[bit]` for
+    /// a vector port). The matches are in occurrence order and port order. Parallel by block of
+    /// occurrences, the same at any thread count.
+    ///
+    /// # Errors
+    /// [`FlatError::Build`] when a task is lost.
+    pub fn pin_matches<P: Par>(
+        &self,
+        par: &P,
+        scope_ok: &(dyn Fn(&str) -> bool + Sync),
+        pin_ok: &(dyn Fn(&str) -> bool + Sync),
+    ) -> Result<PinMatches, FlatError> {
+        const BLOCK: u32 = 256;
+        let n = count(self.occs.len())?;
+        let parts = run(par, nblocks(n, BLOCK), |blk| {
+            let mut out = PinMatches::default();
+            for o in span(blk, n, BLOCK) {
+                if o == 0 {
+                    continue;
+                }
+                let path = self.path(o);
+                if !scope_ok(&path) {
+                    continue;
+                }
+                let m = self.layout_of(o).module;
+                let mut ports = self.src.ports_of(m);
+                ports.extend(self.src.inouts_of(m));
+                let mut groups: BTreeMap<u32, (u32, u32, bool)> = BTreeMap::new();
+                for &p in &ports {
+                    let g = groups
+                        .entry(*self.src.ports.name.get(p.raw()))
+                        .or_insert((0, 0, false));
+                    g.0 += 1;
+                    g.1 = g.1.max(*self.src.ports.bit.get(p.raw()));
+                    g.2 |= *self.src.ports.vector.get(p.raw()) != 0;
+                }
+                for p in ports {
+                    let (name_id, bit) = (
+                        *self.src.ports.name.get(p.raw()),
+                        *self.src.ports.bit.get(p.raw()),
+                    );
+                    let name = self.src.strings.get(name_id);
+                    let scalar = groups
+                        .get(&name_id)
+                        .is_some_and(|g| g.0 == 1 && g.1 == 0 && !g.2);
+                    let local = if scalar {
+                        name.to_string()
+                    } else {
+                        format!("{name}[{bit}]")
+                    };
+                    if !pin_ok(&hier_name::object_parts(&path, &local).concat()) {
+                        continue;
+                    }
+                    let pick = PinPick {
+                        occ: o,
+                        port: p,
+                        scalar,
+                    };
+                    match self.src.ports.dir.get(p.raw()) {
+                        BitPortDir::In | BitPortDir::Out => out.picks.push(pick),
+                        _ => out.inouts.push(pick),
+                    }
+                }
+            }
+            Ok(out)
+        })?;
+        let mut all = PinMatches::default();
+        for mut part in parts {
+            all.picks.append(&mut part.picks);
+            all.inouts.append(&mut part.inouts);
+        }
+        Ok(all)
+    }
+
+    /// The flat text of the pin `pick` (`path/port` or `path/port[bit]`).
+    #[must_use]
+    pub fn pin_label(&self, pick: &PinPick) -> String {
+        let name = self.src.strings.get(*self.src.ports.name.get(pick.port.raw()));
+        let local = if pick.scalar {
+            name.to_string()
+        } else {
+            format!("{name}[{}]", self.src.ports.bit.get(pick.port.raw()))
+        };
+        hier_name::object_parts(&self.path(pick.occ), &local).concat()
+    }
+
+    /// The module of the occurrence of `pick`, whether the port is an output, and its place among
+    /// the input ports or the output ports of the module (the position that the facts of the
+    /// ports use). `None` when the pick is no input or output of the module of its occurrence.
+    #[must_use]
+    pub fn pin_place(&self, pick: &PinPick) -> Option<(BModuleId, bool, u32)> {
+        let m = self.layouts.get(self.occs.get(pick.occ as usize)?.layout as usize)?.module;
+        let row = pick.port.raw();
+        if row >= self.src.ports.dir.len() || *self.src.ports.module.get(row) != m.raw() {
+            return None;
+        }
+        let dir = *self.src.ports.dir.get(row);
+        if !matches!(dir, BitPortDir::In | BitPortDir::Out) {
+            return None;
+        }
+        let ord = self
+            .src
+            .ports_of(m)
+            .into_iter()
+            .take_while(|p| p.raw() != row)
+            .filter(|p| self.src.ports.dir.get(p.raw()) == &dir)
+            .count();
+        Some((m, dir == BitPortDir::Out, ord as u32))
+    }
+
+    /// Keeps the port bits `picks` as buffers of the copy: each is a fixed cell of `buffer` named
+    /// by [`hier_name::boundary_pin_local`] in the scope of its occurrence, which stands where the
+    /// value crosses the port (on the output of the child, or on the input of the child). The
+    /// walk from a literal stops at the buffer. The picks are put in order and repeats dropped.
+    /// With `libs` the arcs of the buffer are known to the loop checks.
+    ///
+    /// # Errors
+    /// [`FlatRefusal::Pin`] for a pick that is no input or output of the module of its occurrence
+    /// or is the top, [`FlatError::Build`] when the copy would be too large.
+    pub fn hold_pins(
+        mut self,
+        picks: &[PinPick],
+        buffer: PinBuffer,
+        libs: Option<&LibSet>,
+    ) -> Result<Self, FlatError> {
+        let mut sorted = picks.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let mut set = PinSet {
+            buffer: Some(buffer),
+            ..PinSet::default()
+        };
+        for pick in sorted {
+            let place = if pick.occ == 0 { None } else { self.pin_place(&pick) };
+            let Some((_, out, ord)) = place else {
+                return refuse(
+                    FlatRefusal::Pin,
+                    format!(
+                        "the port row {} has no binding at the occurrence {}",
+                        pick.port.raw(),
+                        pick.occ
+                    ),
+                );
+            };
+            let j = count(set.rows.len())?;
+            let map = if out { &mut set.out_at } else { &mut set.in_at };
+            map.insert((pick.occ, ord), j);
+            set.rows.push(PinRow { pick, out, ord });
+        }
+        if set.rows.is_empty() {
+            return Ok(self);
+        }
+        let n = count(set.rows.len())?;
+        let last = |v: &[u32]| v.last().copied().unwrap_or(0);
+        let nodes = last(&self.node_base)
+            .checked_add(n)
+            .ok_or_else(|| too_big("nodes"))?;
+        if nodes > MAX_NODES {
+            return Err(too_big("nodes"));
+        }
+        self.node_base.push(nodes);
+        self.cell_base.push(last(&self.cell_base) + n);
+        self.pin_base.push(last(&self.pin_base) + n);
+        self.master_base.push(last(&self.master_base) + 2 * n);
+        if let Some(l) = libs
+            && buffer.cell.raw() < l.cell_count()
+        {
+            self.comb
+                .entry(buffer.cell.raw())
+                .or_insert_with(|| master_comb(l.master(buffer.cell)));
+        }
+        self.pins = set;
+        Ok(self)
+    }
+
+    /// A test hook: the buffers are made but the walk does not go through them, so the readers
+    /// of a port bit keep the unbuffered value (a buffer beside the binding, not in it).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn buffers_beside_the_binding(mut self) -> Self {
+        self.pins.beside = true;
+        self
+    }
+
+    /// The number of boundary pins the copy holds.
+    #[must_use]
+    pub fn held_pins(&self) -> usize {
+        self.pins.rows.len()
+    }
+
+    /// The index of the pseudo-occurrence that holds the rows of the pin buffers (the number of
+    /// occurrences), meaningful only with pins.
+    fn tail(&self) -> u32 {
+        self.occs.len() as u32
+    }
+
     /// The module that the plan is for.
     #[must_use]
     pub fn top(&self) -> BModuleId {
@@ -1219,6 +1478,10 @@ impl<'a> FlatPlan<'a> {
                 return format!("input {v} of the top");
             }
             let o = Self::occ_of(&self.node_base, v);
+            if o == self.tail() {
+                let pick = self.pins.rows[(v - self.node_base[o as usize]) as usize].pick;
+                return format!("{} (boundary pin)", self.pin_label(&pick));
+            }
             let l = self.layout_of(o);
             let rank = v - self.node_base[o as usize];
             let g = l.gates.len() as u32;
@@ -1248,7 +1511,10 @@ impl<'a> FlatPlan<'a> {
                 )
             }
         };
-        let cell = ring.iter().find(|&&v| nodes.get(v).0 == NodeKind::CellOut);
+        let cell = ring.iter().find(|&&v| {
+            nodes.get(v).0 == NodeKind::CellOut
+                && Self::occ_of(&self.node_base, v) != self.tail()
+        });
         let lead = cell.map_or(String::new(), |&v| {
             let o = Self::occ_of(&self.node_base, v);
             let l = self.layout_of(o);
@@ -1373,6 +1639,20 @@ impl<'a> FlatPlan<'a> {
         }
         let empty = st.intern("");
         let names = self.names(&mut st, empty)?;
+        let mut pin_rows = crate::ir::PinCellMap::new();
+        for (row, &name) in self.pins.rows.iter().zip(&names.pin) {
+            let port = row.pick.port.raw();
+            let port_id = st.intern(src.strings.get(*src.ports.name.get(port)));
+            pin_rows.insert(
+                name,
+                crate::ir::PinCell {
+                    scope: row.pick.occ,
+                    port: port_id,
+                    bit: *src.ports.bit.get(port),
+                    output: row.out,
+                },
+            );
+        }
         let scope_modules: Vec<u32> = (0..count(self.occs.len())?)
             .map(|o| st.intern(src.module_name(self.layout_of(o).module)))
             .collect();
@@ -1585,6 +1865,7 @@ impl<'a> FlatPlan<'a> {
         );
         // A copy counts into the counters of its source.
         ir.set_probes(src.probes().clone());
+        ir.set_pin_cells(pin_rows);
         // The scope tree: one scope for each occurrence, parents first.
         for (o, occ) in self.occs.iter().enumerate() {
             let _ = o;
@@ -1865,6 +2146,27 @@ impl<'a> FlatPlan<'a> {
                 out.inst.push(id);
             }
         }
+        for row in &self.pins.rows {
+            let port = row.pick.port.raw();
+            let bit = *src.ports.bit.get(port);
+            let local = hier_name::boundary_pin_local(
+                src.strings.get(*src.ports.name.get(port)),
+                (!row.pick.scalar).then_some(bit),
+            );
+            let path = occs_path(src, &self.occs, row.pick.occ).map_err(|e| {
+                FlatError::Refused(FlatRefusal::Segment, format!("an instance path: {e}"))
+            })?;
+            let name = path.object(&local);
+            let (id, fresh) = st.use_name(&name, 2);
+            if !fresh {
+                return refuse(
+                    FlatRefusal::Name,
+                    format!("the boundary pin buffer {name} gets a flat name that another cell has"),
+                );
+            }
+            out.pin.push(id);
+            out.cell.push(id);
+        }
         Ok(out)
     }
 
@@ -1896,8 +2198,14 @@ impl<'a> FlatPlan<'a> {
                 );
                 continue;
             }
-            if o == u32::MAX || r >= self.node_base[o as usize + 1] {
+            if o == u32::MAX || (o != self.tail() && r >= self.node_base[o as usize + 1]) {
                 o = Self::occ_of(&self.node_base, r);
+            }
+            if o == self.tail() && !self.pins.rows.is_empty() {
+                // The output of the buffer of a boundary pin.
+                let j = r - self.node_base[o as usize];
+                b.push(NodeKind::CellOut, [self.cell_base[o as usize] + j, 0], None, 0);
+                continue;
             }
             let l = self.layout_of(o);
             let rank = r - self.node_base[o as usize];
@@ -1991,8 +2299,24 @@ impl<'a> FlatPlan<'a> {
         let mut b = CellBlock::default();
         let mut o = Self::occ_of(&self.cell_base, rows.start);
         for r in rows {
-            while r >= self.cell_base[o as usize + 1] {
+            while o != self.tail() && r >= self.cell_base[o as usize + 1] {
                 o += 1;
+            }
+            if o == self.tail() && !self.pins.rows.is_empty() {
+                let j = r - self.cell_base[o as usize];
+                let row = &self.pins.rows[j as usize];
+                b.alive.push(true);
+                b.kind.push(CellKind::Fixed);
+                b.libcell
+                    .push(self.pins.buffer.map_or(0, |x| x.cell.raw()));
+                b.module.push(0);
+                b.n_out.push(1);
+                b.name.push(names[r as usize]);
+                b.pins.push([self.pin_base[o as usize] + j, 1]);
+                b.dp.push(None);
+                b.origin.push(row.pick.occ);
+                b.master_start.push(self.master_base[o as usize] + 2 * j);
+                continue;
             }
             let l = self.layout_of(o);
             let ci = (r - self.cell_base[o as usize]) as usize;
@@ -2024,8 +2348,23 @@ impl<'a> FlatPlan<'a> {
         let walk = Walk { p: self };
         let mut o = Self::occ_of(&self.pin_base, rows.start);
         for r in rows {
-            while r >= self.pin_base[o as usize + 1] {
+            while o != self.tail() && r >= self.pin_base[o as usize + 1] {
                 o += 1;
+            }
+            if o == self.tail() && !self.pins.rows.is_empty() {
+                // The value that crosses the port: the driver of an output in the child, the
+                // literal on the pin of the instance in the parent.
+                let row = &self.pins.rows[(r - self.pin_base[o as usize]) as usize];
+                let occ = self.occs[row.pick.occ as usize];
+                if row.out {
+                    let d = self.layout_of(row.pick.occ).outs[row.ord as usize];
+                    v.push(walk.resolve(row.pick.occ, Lit::from_raw(d))?);
+                } else {
+                    let [start, _] = *src.insts.pins.get(occ.inst);
+                    let pin = Lit::from_raw(*src.insts.pin_lit.get(start + row.ord));
+                    v.push(walk.resolve(occ.parent, pin)?);
+                }
+                continue;
             }
             let l = self.layout_of(o);
             let j = r - self.pin_base[o as usize];
@@ -2089,8 +2428,21 @@ impl<'a> FlatPlan<'a> {
         let mut v = Vec::with_capacity((rows.end - rows.start) as usize);
         let mut o = Self::occ_of(&self.master_base, rows.start);
         for r in rows {
-            while r >= self.master_base[o as usize + 1] {
+            while o != self.tail() && r >= self.master_base[o as usize + 1] {
                 o += 1;
+            }
+            if o == self.tail() && !self.pins.rows.is_empty() {
+                let b = self.pins.buffer.unwrap_or(PinBuffer {
+                    cell: LibCellId::new(0),
+                    input: 0,
+                    output: 0,
+                });
+                v.push(if (r - self.master_base[o as usize]) % 2 == 0 {
+                    b.input
+                } else {
+                    b.output
+                });
+                continue;
             }
             let l = self.layout_of(o);
             let j = r - self.master_base[o as usize];
@@ -2152,6 +2504,8 @@ struct Names {
     cell: Vec<u32>,
     /// The flat names of the stopped instances, in row order.
     inst: Vec<u32>,
+    /// The flat names of the boundary pin buffers, in pin order.
+    pin: Vec<u32>,
 }
 
 /// The walk from a literal of an occurrence to the node that holds its value: it follows
@@ -2240,6 +2594,9 @@ impl Walk<'_, '_> {
                     if ord >= n_in {
                         return self.no_copy(o, n);
                     }
+                    if let Some(&j) = p.pins.in_at.get(&(o, ord)).filter(|_| !p.pins.beside) {
+                        return Ok((p.node_base[p.tail() as usize] + j) << 1 | u32::from(compl));
+                    }
                     let pin = Lit::from_raw(*src.insts.pin_lit.get(start + ord));
                     compl ^= pin.is_compl();
                     n = pin.node();
@@ -2268,6 +2625,9 @@ impl Walk<'_, '_> {
                             );
                         }
                         return Ok(at(l.stop_rank() + l.stop_out[si] + k));
+                    }
+                    if let Some(&j) = p.pins.out_at.get(&(child, k)).filter(|_| !p.pins.beside) {
+                        return Ok((p.node_base[p.tail() as usize] + j) << 1 | u32::from(compl));
                     }
                     let cl = p.layout_of(child);
                     let Some(&d) = cl.outs.get(k as usize) else {

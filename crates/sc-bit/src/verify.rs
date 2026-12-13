@@ -19,7 +19,7 @@ use sc_db::library::{
 use crate::codes::{
     BIT0101, BIT0102, BIT0103, BIT0104, BIT0105, BIT0106, BIT0107, BIT0108, BIT0109, BIT0110,
     BIT0111, BIT0112, BIT0113, BIT0115, BIT0116, BIT0117, BIT0118, BIT0119, BIT0120, BIT0121,
-    BIT0123, BIT0124, BIT0128, BIT0402, BIT0403, BIT0404, BIT0405,
+    BIT0123, BIT0124, BIT0128, BIT0129, BIT0402, BIT0403, BIT0404, BIT0405,
 };
 use crate::ids::{BInstId, BModuleId, BPortId, CellId, NONE, NodeId, SeqId, TriId};
 use crate::ir::BitIr;
@@ -96,6 +96,7 @@ pub fn verify_with(ir: &BitIr, dp_regions: &DpRegionTable, libs: Option<&LibSet>
     v.cells();
     v.master_pins();
     v.cell_names();
+    v.pin_cells();
     v.insts();
     v.ports();
     v.tris();
@@ -517,7 +518,7 @@ impl PinState {
 ///   it is registered and reads nothing; if it has no timing arcs at all it is `NoArcs` (cut in
 ///   the definite loop checks, warned with `BIT0128` if a cycle crosses it); otherwise it is
 ///   `NotClockOnly`.
-fn master_comb(master: &Master) -> Vec<Reads> {
+pub(crate) fn master_comb(master: &Master) -> Vec<Reads> {
     let n = master.pins.len();
     if !master.has_liberty {
         return vec![Reads::All(ReadsAll::NoLiberty); n];
@@ -1130,6 +1131,49 @@ impl<'a> Verifier<'a> {
             self.err(BIT0402, Obj::Cell, last, || {
                 format!("the fixed cells own {next} master pin rows, but the pool has {pool}")
             });
+        }
+    }
+
+    /// Every row of the boundary pin cell table has a live fixed cell of its name, and its scope
+    /// is a scope of the module of the cell.
+    fn pin_cells(&mut self) {
+        let ir = self.ir;
+        if ir.pin_cells.is_empty() {
+            return;
+        }
+        let mut found: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        for c in 0..ir.cells.alive.len() {
+            if !*ir.cells.alive.get(c) || *ir.cells.kind.get(c) != CellKind::Fixed {
+                continue;
+            }
+            let Some(p) = ir.pin_cells.get(ir.cells.name.get(c)) else {
+                continue;
+            };
+            found.insert(*ir.cells.name.get(c));
+            let m = BModuleId::new(*ir.cells.module.get(c));
+            if p.scope >= ir.module_scopes(m) {
+                self.err(BIT0129, Obj::Cell, c, || {
+                    format!(
+                        "{}: the pin cell of {}[{}] is in scope {}, which {m} does not have",
+                        CellId::new(c),
+                        ir.strings.get(p.port),
+                        p.bit,
+                        p.scope
+                    )
+                });
+            }
+        }
+        for (name, p) in ir.pin_cells.iter() {
+            if !found.contains(name) {
+                self.err(BIT0129, Obj::Module, 0, || {
+                    format!(
+                        "the pin cell `{}` of {}[{}] is no live fixed cell",
+                        ir.strings.get(*name),
+                        ir.strings.get(p.port),
+                        p.bit
+                    )
+                });
+            }
         }
     }
 

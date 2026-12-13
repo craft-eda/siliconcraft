@@ -80,6 +80,8 @@ pub const BIT0126: Code = Code::error("BIT0126");
 pub const BIT0127: Code = Code::error("BIT0127");
 /// A possible loop through logic across a fixed cell whose output lacks function and timing arcs.
 pub const BIT0128: Code = Code::warning("BIT0128");
+/// A boundary pin cell row names no live fixed cell, or a scope its module does not have.
+pub const BIT0129: Code = Code::error("BIT0129");
 
 /// The circuit cannot be converted.
 pub const BIT0302: Code = Code::error("BIT0302");
@@ -319,6 +321,11 @@ pub const CODES: &[CodeInfo] = &[
         code: BIT0128,
         summary: "possible loop through logic across fixed cell without arcs",
         explanation: "A cycle in the graph passes through an output of a fixed cell whose Liberty view gives neither a `function` nor any timing arcs (`NoArcs`), or through an instance whose callee summary reaches such an output. The cell may break the cycle internally or have a combinational path; without function or arc data the verifier cannot decide, so the flat copy cuts at the uncharacterized output and warns instead of rejecting the design. The message names the node, the module and the cycle path. Severity: warning.",
+    },
+    CodeInfo {
+        code: BIT0129,
+        summary: "a boundary pin cell row names no live fixed cell or a scope that does not exist",
+        explanation: "The table of the boundary pin cells (the buffers that the inline of flat synthesis puts on the port bits of scopes that a constraint names) is keyed by the name of the cell. A row has no live fixed cell of that name, or its scope is not a scope of the module of the cell. The message names the port bit. Nothing but a pass that removes or renames such a cell makes this. Severity: error.",
     },
     CodeInfo {
         code: BIT0302,

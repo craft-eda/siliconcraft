@@ -364,6 +364,17 @@ pub fn object_parts<'a>(scope: &'a str, local: &'a str) -> [&'a str; 3] {
     [scope, if scope.is_empty() { "" } else { SEP_STR }, local]
 }
 
+/// The local name of the boundary buffer on the port bit `port[bit]` of a scope that a constraint
+/// names (`bit` is `None` for a scalar port): `port[bit]$pin`, or `port$pin`. The flat name of the
+/// cell is [`object_parts`] of the scope path and this name. This is the one place that makes it.
+#[must_use]
+pub fn boundary_pin_local(port: &str, bit: Option<u32>) -> String {
+    match bit {
+        Some(b) => format!("{port}[{b}]$pin"),
+        None => format!("{port}$pin"),
+    }
+}
+
 /// The pieces of the scope prefix of the instance `name` under the scope with prefix `parent`:
 /// `parent`, `name` and a trailing separator (`""` is the top's prefix, `u1/` the prefix of
 /// the instance `u1` of the top). Unchecked text.

@@ -1,0 +1,216 @@
+#![allow(
+    clippy::many_single_char_names,
+    reason = "literals and ids read best as a, b, c, m, n"
+)]
+//! Tests of the boundary pins of the flat copy: a port bit that a constraint names stays a buffer.
+
+use crate::flat::{FlatError, FlatPlan, FlatRefusal, PinBuffer, PinPick, Serial};
+use crate::*;
+use sc_core::id::LibCellId;
+
+const BUF: PinBuffer = PinBuffer {
+    cell: LibCellId::new(7),
+    input: 0,
+    output: 1,
+};
+
+/// `leaf(a, b)` has `y = a & b` and `z = a`; `top(x1, x2)` has the instances `u` and `v` of it
+/// and the outputs `o1 = u.y`, `o2 = u.z`, `o3 = v.y`.
+fn design() -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let a = ir.add_input(leaf, "a", 0).unwrap();
+    let b = ir.add_input(leaf, "b", 0).unwrap();
+    let y = ir.and(leaf, a, b, None).unwrap();
+    ir.add_output(leaf, "y", 0, y).unwrap();
+    ir.add_output(leaf, "z", 0, a).unwrap();
+    let top = ir.add_module("top");
+    let x1 = ir.add_input(top, "x1", 0).unwrap();
+    let x2 = ir.add_input(top, "x2", 0).unwrap();
+    let (_, u) = ir.inst(top, leaf, "u", &[x1, x2]).unwrap();
+    let (_, v) = ir.inst(top, leaf, "v", &[x1, x2]).unwrap();
+    ir.add_output(top, "o1", 0, u[0]).unwrap();
+    ir.add_output(top, "o2", 0, u[1]).unwrap();
+    ir.add_output(top, "o3", 0, v[0]).unwrap();
+    (ir, top)
+}
+
+fn pins_of(plan: &FlatPlan<'_>, want: &[&str]) -> Vec<PinPick> {
+    let m = plan
+        .pin_matches(
+            &Serial,
+            &|_| true,
+            &|t| want.contains(&t),
+        )
+        .unwrap();
+    assert!(m.inouts.is_empty());
+    m.picks
+}
+
+/// The driver literal of the output port `name` of the flat module.
+fn out_driver(ir: &BitIr, name: &str) -> Lit {
+    let m = ir.modules()[0];
+    let p = ir
+        .ports_of(m)
+        .into_iter()
+        .find(|&p| ir.str(ir.port_info(p).name) == name)
+        .unwrap();
+    Lit::from_raw(ir.port_info(p).driver)
+}
+
+/// The fixed cell that drives `l`, with its name.
+fn cell_of(ir: &BitIr, l: Lit) -> Option<(CellId, String)> {
+    (ir.node_kind(l.node()) == NodeKind::CellOut).then(|| {
+        let c = CellId::new(ir.fanins(l.node())[0].raw());
+        (c, ir.str(ir.cell_name(c)).to_owned())
+    })
+}
+
+#[test]
+fn a_named_output_gets_a_buffer_and_an_unnamed_one_does_not() {
+    let (ir, top) = design();
+    let plan = FlatPlan::new(&ir, top, &Serial).unwrap();
+    let picks = pins_of(&plan, &["u/y"]);
+    assert_eq!(picks.len(), 1);
+    let plan = plan.hold_pins(&picks, BUF, None).unwrap();
+    let flat = plan.build(&Serial, None).unwrap();
+    assert!(verify(&flat, &sc_db::DpRegionTable::default()).is_ok(), "{:?}", verify(&flat, &sc_db::DpRegionTable::default()).diags);
+    // o1 reads the buffer of u/y, whose input is the AND of the inputs.
+    let (c, name) = cell_of(&flat, out_driver(&flat, "o1")).expect("o1 is a buffer");
+    assert_eq!(name, "u/y$pin");
+    let inner = flat.cell_inputs(c)[0];
+    assert_eq!(flat.node_kind(inner.node()), NodeKind::And);
+    // The same output of the other instance and the other output of this one are not kept.
+    assert_eq!(flat.node_kind(out_driver(&flat, "o3").node()), NodeKind::And);
+    assert_eq!(flat.node_kind(out_driver(&flat, "o2").node()), NodeKind::Input);
+    assert_eq!(flat.cells_of(flat.modules()[0]).len(), 1);
+    // The table names the cell by scope, port, bit and direction.
+    let row = flat.pin_cell_of(c).unwrap();
+    assert_eq!((row.scope, row.bit, row.output), (1, 0, true));
+    assert_eq!(flat.pin_cell_port(row), "y");
+    assert_eq!(flat.cell_origin(c), 1);
+}
+
+#[test]
+fn an_input_bit_is_a_buffer_in_front_of_the_logic_of_the_scope() {
+    let (ir, top) = design();
+    let plan = FlatPlan::new(&ir, top, &Serial).unwrap();
+    let picks = pins_of(&plan, &["u/a"]);
+    assert_eq!(picks.len(), 1);
+    let flat = plan
+        .hold_pins(&picks, BUF, None)
+        .unwrap()
+        .build(&Serial, None)
+        .unwrap();
+    assert!(verify(&flat, &sc_db::DpRegionTable::default()).is_ok(), "{:?}", verify(&flat, &sc_db::DpRegionTable::default()).diags);
+    // o2 = u.z = u.a is the buffer, driven by the input x1 of the top.
+    let (c, name) = cell_of(&flat, out_driver(&flat, "o2")).expect("o2 is a buffer");
+    assert_eq!(name, "u/a$pin");
+    assert_eq!(flat.node_kind(flat.cell_inputs(c)[0].node()), NodeKind::Input);
+    // o1 = u.a & u.b reads the buffer, and v reads x1 directly.
+    let and = out_driver(&flat, "o1");
+    assert!(flat.fanins(and.node()).iter().any(|l| l.node() == out_driver(&flat, "o2").node()));
+    let row = flat.pin_cell_of(c).unwrap();
+    assert!(!row.output);
+    let v = flat.fanins(out_driver(&flat, "o3").node());
+    assert!(v.iter().all(|l| flat.node_kind(l.node()) == NodeKind::Input));
+}
+
+#[test]
+fn a_wildcard_keeps_exactly_its_matches() {
+    let (ir, top) = design();
+    let plan = FlatPlan::new(&ir, top, &Serial).unwrap();
+    // Every pin of `v` and no pin of `u`.
+    let picks = pins_of(&plan, &["v/a", "v/b", "v/y", "v/z"]);
+    assert_eq!(picks.len(), 4);
+    let flat = plan
+        .hold_pins(&picks, BUF, None)
+        .unwrap()
+        .build(&Serial, None)
+        .unwrap();
+    let mut names: Vec<String> = flat
+        .cells_of(flat.modules()[0])
+        .into_iter()
+        .map(|c| flat.str(flat.cell_name(c)).to_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["v/a$pin", "v/b$pin", "v/y$pin", "v/z$pin"]);
+    assert_eq!(flat.pin_cell_count(), 4);
+}
+
+#[test]
+fn a_build_with_pins_is_the_same_at_any_block_size() {
+    let (ir, top) = design();
+    let plan = FlatPlan::new(&ir, top, &Serial).unwrap();
+    let picks = pins_of(&plan, &["u/y", "u/a", "v/b"]);
+    let plan = plan.hold_pins(&picks, BUF, None).unwrap();
+    let one = plan.build_blocks(&Serial, None, 1).unwrap();
+    let big = plan.build_blocks(&Serial, None, 64).unwrap();
+    assert!(one.content_eq(&big));
+}
+
+#[test]
+fn a_pick_with_no_binding_is_refused() {
+    let (ir, top) = design();
+    let plan = FlatPlan::new(&ir, top, &Serial).unwrap();
+    let mut picks = pins_of(&plan, &["u/y"]);
+    // The top has no occurrence below it to bind to.
+    picks[0].occ = 0;
+    let e = plan.hold_pins(&picks, BUF, None).err().unwrap();
+    assert!(matches!(e, FlatError::Refused(FlatRefusal::Pin, _)), "{e:?}");
+}
+
+#[test]
+fn no_pins_is_the_copy_without_pins() {
+    let (ir, top) = design();
+    let plan = FlatPlan::new(&ir, top, &Serial).unwrap();
+    let plain = plan.build(&Serial, None).unwrap();
+    let held = FlatPlan::new(&ir, top, &Serial)
+        .unwrap()
+        .hold_pins(&[], BUF, None)
+        .unwrap()
+        .build(&Serial, None)
+        .unwrap();
+    assert!(plain.content_eq(&held));
+    assert_eq!(held.pin_cell_count(), 0);
+}
+
+#[test]
+fn a_pin_cell_row_whose_cell_is_gone_or_whose_scope_does_not_exist_is_bit0129() {
+    let (ir, top) = design();
+    let plan = FlatPlan::new(&ir, top, &Serial).unwrap();
+    let picks = pins_of(&plan, &["u/y"]);
+    let mut flat = plan
+        .hold_pins(&picks, BUF, None)
+        .unwrap()
+        .build(&Serial, None)
+        .unwrap();
+    let dp = sc_db::DpRegionTable::default();
+    assert!(verify(&flat, &dp).is_ok());
+    let m = flat.modules()[0];
+    let c = flat.cells_of(m)[0];
+    // A scope the module does not have.
+    let mut bad = flat.clone();
+    bad.add_pin_cell(c, 9, "y", 0, true);
+    let codes: Vec<_> = verify(&bad, &dp)
+        .diags
+        .iter()
+        .map(|d| d.code().as_str().to_owned())
+        .collect();
+    assert_eq!(codes, ["BIT0129"], "{codes:?}");
+    // A cell that was removed.
+    let x = flat.add_input(m, "x", 0).unwrap();
+    let (ghost, _) = flat
+        .fixed_cell(m, LibCellId::new(7), "ghost$pin", &[(0, x)], &[1], None)
+        .unwrap();
+    flat.add_pin_cell(ghost, 0, "g", 0, true);
+    assert!(verify(&flat, &dp).is_ok());
+    flat.kill_cell(ghost).unwrap();
+    let diags = verify(&flat, &dp).diags;
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code().as_str() == "BIT0129" && d.message.contains("ghost$pin")),
+        "{diags:?}"
+    );
+}

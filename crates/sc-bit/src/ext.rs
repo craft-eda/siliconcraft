@@ -199,6 +199,31 @@ pub static BIT: ExtensionDef = ExtensionDef {
             "The scope each node comes from, below the scope count of its module. An output of a cell or instance stores 0 and has the origin of its row.",
         ),
         sd(
+            "bit.pin_cells.bit",
+            ElemKind::U32,
+            "The bit of the port of each boundary pin cell.",
+        ),
+        sd(
+            "bit.pin_cells.name",
+            ElemKind::U32,
+            "The name of each boundary pin cell as a string ID, the key of the row; strictly ascending.",
+        ),
+        sd(
+            "bit.pin_cells.output",
+            ElemKind::U32,
+            "1 when the port of the boundary pin cell is an output of its scope, 0 for an input.",
+        ),
+        sd(
+            "bit.pin_cells.port",
+            ElemKind::U32,
+            "The name of the port of each boundary pin cell as a string ID.",
+        ),
+        sd(
+            "bit.pin_cells.scope",
+            ElemKind::U32,
+            "The scope whose port bit each boundary pin cell holds.",
+        ),
+        sd(
             "bit.ports.bit",
             ElemKind::U32,
             "The bit index of each port.",
@@ -889,6 +914,42 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
             .or_default()
             .push((role, Lit::from_raw(l)));
     }
+    // The boundary pin cells.
+    let p_bit = words(r, "bit.pin_cells.bit")?;
+    let p_name = words(r, "bit.pin_cells.name")?;
+    let p_out = words(r, "bit.pin_cells.output")?;
+    let p_port = words(r, "bit.pin_cells.port")?;
+    let p_scope = words(r, "bit.pin_cells.scope")?;
+    let n_pc = r.same_len(&[
+        ("bit.pin_cells.bit", p_bit.len()),
+        ("bit.pin_cells.name", p_name.len()),
+        ("bit.pin_cells.output", p_out.len()),
+        ("bit.pin_cells.port", p_port.len()),
+        ("bit.pin_cells.scope", p_scope.len()),
+    ])?;
+    let mut last_name: Option<u32> = None;
+    for i in 0..n_pc {
+        let (name, port) = (*p_name.get(i), *p_port.get(i));
+        if name >= n_str || port >= n_str || *p_out.get(i) > 1 {
+            return Err(r.malformed(
+                "bit.pin_cells.name",
+                "a boundary pin cell names a string that does not exist or a direction that is not 0 or 1",
+            ));
+        }
+        if last_name.is_some_and(|l| l >= name) {
+            return Err(r.malformed("bit.pin_cells.name", "the rows do not ascend strictly"));
+        }
+        last_name = Some(name);
+        Arc::make_mut(&mut ir.pin_cells).insert(
+            name,
+            crate::ir::PinCell {
+                scope: *p_scope.get(i),
+                port,
+                bit: *p_bit.get(i),
+                output: *p_out.get(i) == 1,
+            },
+        );
+    }
     Ok(Arc::new(ir))
 }
 
@@ -920,6 +981,11 @@ impl Extension for BitIr {
             .flat_map(|(&(m, r), p)| p.iter().map(move |&(role, l)| (m, r, role, l.raw())))
             .collect();
         let col = |f: &dyn Fn(&ArithRow) -> u32| -> Vec<u32> { rows.iter().map(f).collect() };
+        let pc: Vec<(u32, crate::ir::PinCell)> =
+            self.pin_cells.iter().map(|(&n, &p)| (n, p)).collect();
+        let pcol = |f: &dyn Fn(&(u32, crate::ir::PinCell)) -> u32| -> Vec<u32> {
+            pc.iter().map(f).collect()
+        };
         let all = vec![
             RawSection::words("bit.arith.lit", &col(&|x| x.3)),
             RawSection::words("bit.arith.module", &col(&|x| x.0)),
@@ -959,6 +1025,11 @@ impl Extension for BitIr {
             RawSection::mapped("bit.nodes.kind", ElemKind::U8, &nodes.kind, |k| k.code()),
             u32s("bit.nodes.module", &nodes.module),
             u32s("bit.nodes.origin", &nodes.origin),
+            RawSection::words("bit.pin_cells.bit", &pcol(&|x| x.1.bit)),
+            RawSection::words("bit.pin_cells.name", &pcol(&|x| x.0)),
+            RawSection::words("bit.pin_cells.output", &pcol(&|x| u32::from(x.1.output))),
+            RawSection::words("bit.pin_cells.port", &pcol(&|x| x.1.port)),
+            RawSection::words("bit.pin_cells.scope", &pcol(&|x| x.1.scope)),
             u32s("bit.ports.bit", &ports.bit),
             RawSection::mapped("bit.ports.dir", ElemKind::U8, &ports.dir, |d| d.code()),
             u32s("bit.ports.driver", &ports.driver),

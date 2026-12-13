@@ -28,6 +28,7 @@ use crate::wires::{Wire, WireMember, WireTable, member_row};
 
 mod body;
 mod graft;
+mod pin_cells;
 mod units;
 mod uses;
 pub use body::{
@@ -36,6 +37,8 @@ pub use body::{
 };
 #[cfg(test)]
 pub(crate) use body::{ApplyState, IdentKind, OpenFaults, OpenState};
+pub use pin_cells::PinCell;
+pub(crate) use pin_cells::PinCellMap;
 pub use units::{ARITH_UNIT, COLUMNS, column_name};
 pub use uses::{Hits, UseIndex};
 
@@ -322,6 +325,8 @@ pub struct BitIr {
     /// A role literal is a signal whose node is live; the node keeps its function when a pass
     /// moves its readers.
     pub(crate) arith: Arc<ArithMap>,
+    /// The boundary pin cells of inlined scopes by the string of the cell name, see [`PinCell`].
+    pub(crate) pin_cells: Arc<PinCellMap>,
     /// The work counters of the cost tests; off by default.
     probes: Probes,
     /// The number of compactions that changed this value: a [`BitMark`] of another count names
@@ -467,6 +472,7 @@ impl BitIr {
             rows: Arc::new(rows.into_iter().map(Arc::new).collect()),
             port_bits: Arc::new(port_bits),
             arith: Arc::new(BTreeMap::new()),
+            pin_cells: Arc::new(BTreeMap::new()),
             probes: Probes::default(),
             compactions: 0,
             #[cfg(test)]
@@ -3167,6 +3173,7 @@ impl BitIr {
             && same(&a.scope_rows.name, &b.scope_rows.name)
             && same(&a.scope_rows.inst_module, &b.scope_rows.inst_module)
             && a.arith == b.arith
+            && a.pin_cells == b.pin_cells
     }
 }
 

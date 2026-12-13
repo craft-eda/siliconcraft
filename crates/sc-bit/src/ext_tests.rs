@@ -107,6 +107,8 @@ fn sample() -> BitIr {
     ir.set_node_origin(q.node(), 1).unwrap();
     ir.set_node_origin(outs[0].node(), 2).unwrap();
     ir.set_node_origin(io[0].node(), 1).unwrap();
+    // The fixed cell is the buffer of a boundary pin of scope 2.
+    ir.add_pin_cell(u_cg, 2, "pin", 3, true);
     // Dead rows: a node, a cell with its outputs and an instance with its outputs.
     let dead = ir.and(top, a, b, region(0)).unwrap();
     ir.kill_node(dead.node()).unwrap();
@@ -154,6 +156,15 @@ fn bit_checkpoint_round_trip() {
     let (loaded, _) = read_owned(&w.file, &reg()).unwrap();
     let got = load_bit(&loaded);
     assert!(got.content_eq(&ir));
+    // The table of the boundary pin cells is stored and read back.
+    let cell = got
+        .cells_of(BModuleId::new(1))
+        .into_iter()
+        .find(|&c| got.pin_cell_of(c).is_some())
+        .unwrap();
+    let row = got.pin_cell_of(cell).copied().unwrap();
+    assert_eq!((row.scope, row.bit, row.output), (2, 3, true));
+    assert_eq!(got.pin_cell_port(&row), "pin");
     assert!(loaded.snapshot().design.content_eq(&db.snapshot().design));
     assert_eq!(got.module_name(BModuleId::new(1)), "top\"\u{e9}\n");
     assert_eq!(got.node_count(), ir.node_count());
@@ -692,7 +703,7 @@ fn bit_sections_match_def() {
     assert!(BIT.sections.windows(2).all(|w| w[0].name < w[1].name));
     assert!(BIT.sections.iter().all(|s| s.name.starts_with("bit.")));
     assert_eq!(BIT.name, "bit");
-    assert_eq!(BIT.sections.len(), 64);
+    assert_eq!(BIT.sections.len(), 69);
     // The definition registers.
     let mut r = SectionRegistry::core();
     r.register(&BIT).unwrap();

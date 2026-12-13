@@ -227,7 +227,7 @@ impl BitIr {
         debug_assert_eq!(usize::from(a.next), COLUMNS.len());
         let (n, s) = (self, since);
         let mut out = a.out;
-        if n.arith != s.arith {
+        if n.arith != s.arith || n.pin_cells != s.pin_cells {
             out.push(ARITH_UNIT);
         }
         out.sort_unstable();
