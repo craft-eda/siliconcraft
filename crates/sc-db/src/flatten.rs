@@ -2728,7 +2728,10 @@ mod tests {
         let seen = rec.with_pin_files(3);
         assert_eq!(seen.pin_files(), Some(3));
         assert_eq!(seen.buffers(), rec.buffers());
-        assert_eq!(&HierRecord::from_bytes(&section_bytes(&seen)).unwrap(), &seen);
+        assert_eq!(
+            &HierRecord::from_bytes(&section_bytes(&seen)).unwrap(),
+            &seen
+        );
         assert_ne!(section_bytes(&seen), section_bytes(&rec));
     }
 

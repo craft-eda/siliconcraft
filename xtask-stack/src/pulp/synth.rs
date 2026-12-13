@@ -3343,6 +3343,17 @@ mod tests {
                             expected.insert(at, step);
                         }
                     }
+                    // A file from before the constraints were read ahead of `lower`: they come
+                    // after the clock gating, before the datapath.
+                    let at = |k: &str| steps.iter().position(|s| *s == k);
+                    if at("constraints") > at("lower") {
+                        expected.retain(|x| *x != "constraints");
+                        let before = ["datapath", "map"]
+                            .into_iter()
+                            .find_map(|k| expected.iter().position(|x| *x == k))
+                            .unwrap();
+                        expected.insert(before, "constraints");
+                    }
                     // A file that ran the second map, for delay, after the copies (the flow no
                     // longer has the step, the record keeps it).
                     if steps.contains(&"map_delay") {
@@ -4387,10 +4398,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert!(!first.contains(&"--input-run".to_owned()));
         let third = step_argv(sc, &STEPS, 3, &["--set".into(), "a=1".into()]);
         let at = |k: &str| third.iter().position(|a| a == k).unwrap();
-        assert_eq!(third[at("--from") + 1], "lower");
-        assert_eq!(third[at("--to") + 1], "lower");
+        assert_eq!(third[at("--from") + 1], "constraints");
+        assert_eq!(third[at("--to") + 1], "constraints");
         assert_eq!(third[at("--input-run") + 1], "run-elaborate");
-        assert_eq!(third[at("--run-dir") + 1], "run-lower");
+        assert_eq!(third[at("--run-dir") + 1], "run-constraints");
         assert_eq!(third.last().map(String::as_str), Some("a=1"));
     }
 

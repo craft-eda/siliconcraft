@@ -16,8 +16,9 @@ use sc_core::id::{InstId, LibCellId, PinId};
 use sc_core::names::NameLookup;
 use sc_ctree::{Adopted, ClockSource, ClockTreeRecord, Obj, Role};
 use sc_cts::codes::{
-    DONT_USE, GENERATED, KEPT_BUFFERS, KEPT_INVERTERS, LIMITS, NO_AREA, NO_CAP_LIMIT, NO_CELLS, NO_SINKS,
-    NO_SLEW_LIMIT, NO_WIRE, NOT_A_BUFFER, NOTHING_TO_BUILD, REBUILT, UNCLOCKED, UNKNOWN_CELL,
+    DONT_USE, GENERATED, KEPT_BUFFERS, KEPT_INVERTERS, LIMITS, NO_AREA, NO_CAP_LIMIT, NO_CELLS,
+    NO_SINKS, NO_SLEW_LIMIT, NO_WIRE, NOT_A_BUFFER, NOTHING_TO_BUILD, REBUILT, UNCLOCKED,
+    UNKNOWN_CELL,
 };
 use sc_cts::{BuildLimits, CellModel, CtsClusterKnobs, CtsKnobs, StageTable, Tabled, WireRc};
 use sc_db::library::{FnVar, Function, Master, Repeater, SeqKind, Thresholds};

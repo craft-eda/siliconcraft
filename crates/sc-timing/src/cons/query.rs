@@ -536,7 +536,12 @@ impl Cx<'_> {
         }
         if pin && let Some(scope) = self.src.dissolved_pin_scope(&Pattern::parse(text)) {
             let diag = if self.src.pins_chosen_before(file) {
-                let name = self.cons.files.get(file as usize).cloned().unwrap_or_default();
+                let name = self
+                    .cons
+                    .files
+                    .get(file as usize)
+                    .cloned()
+                    .unwrap_or_default();
                 Diagnostic::new(
                     PIN_LATE,
                     format!(

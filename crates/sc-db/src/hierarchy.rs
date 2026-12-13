@@ -224,7 +224,7 @@ pub static HIER: ExtensionDef = ExtensionDef {
     sections: &[SectionDoc {
         name: "hier.record",
         kind: ElemKind::U8,
-        doc: "A format byte (1), then the postcard encoding of the markers (blocks, copy links, guarded modules) and of the instance tree (with the state of each scope: 0 dissolved, 1 kept) with the ports, pins, nets and buses that hang on it the boundary buffers of the dissolved scopes (scope, port, bit, direction, flat cell name) and the number of constraint files that the stage `lower` saw when it chose the pins to keep (absent when no such look is recorded). The reader checks the format byte, that encoding the decoded value gives the same bytes (canonical form), that every string, instance row, representative net, direction and scope state is valid (the top is kept, a dissolved scope has no border row, only a dissolved scope has a boundary buffer row, the rows of one scope are sorted by cell name without repeats), and that the markers are sorted by name.",
+        doc: "A format byte (1), then the postcard encoding of the markers (blocks, copy links, guarded modules) and of the instance tree (with the state of each scope: 0 dissolved, 1 kept) with the ports, pins, nets and buses that hang on it, the boundary buffers of the dissolved scopes (scope, port, bit, direction, flat cell name) and the number of constraint files that the stage `lower` saw when it chose the pins to keep (absent when no such look is recorded). The reader checks the format byte, that encoding the decoded value gives the same bytes (canonical form), that every string, instance row, representative net, direction and scope state is valid (the top is kept, a dissolved scope has no border row, only a dissolved scope has a boundary buffer row, the rows of one scope are sorted by cell name without repeats), and that the markers are sorted by name.",
     }],
     load,
 };
@@ -534,7 +534,9 @@ impl HierRecord {
     /// How many constraint files the stored constraints held when the stage `lower` chose the
     /// pins to keep: a constraint file with an index from this number on was stored after the
     /// choice, so a pin of a dissolved scope that it names can only be found when a file before
-    /// it named it too. `None` when the record holds no such look (the scopes did not come from
+    /// it named it too. The timer compares it with the index of a file inside its mode, so with
+    /// several modes a late file can read as an early one (`TIM0241` instead of `TIM0243`), never the
+    /// other way round. `None` when the record holds no such look (the scopes did not come from
     /// the stage `lower`).
     #[must_use]
     pub fn pin_files(&self) -> Option<u32> {
@@ -986,8 +988,7 @@ impl HierRecord {
             w[0].inst == w[1].inst && b.strings[w[0].cell as usize] >= b.strings[w[1].cell as usize]
         }) {
             return Err(
-                "the boundary buffers of a scope are not sorted by cell name and unique"
-                    .to_owned(),
+                "the boundary buffers of a scope are not sorted by cell name and unique".to_owned(),
             );
         }
         if b.buffers

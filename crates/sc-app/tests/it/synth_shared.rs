@@ -357,7 +357,10 @@ fn steps(reg: &Registry, c: &mut Ctx, ids: &[&str]) {
 /// Runs the stage `id` of `synthesize` when it is one (`lower`, `dce`, `map`, `uniquify`), else
 /// the registered command of that id.
 fn call(reg: &Registry, c: &mut Ctx, id: &str, p: Value) -> Result<Value, Diagnostic> {
-    if matches!(id, "lower" | "datapath" | "dce" | "logic_opt" | "map" | "uniquify") {
+    if matches!(
+        id,
+        "lower" | "datapath" | "dce" | "logic_opt" | "map" | "uniquify"
+    ) {
         crate::synth_check::stage(reg, c, id, p)
     } else {
         crate::synth_check::call(reg, c, id, p)
@@ -979,7 +982,13 @@ fn a_pin_of_a_dissolved_scope_is_told_apart_from_a_name_that_matches_nothing() {
     );
     steps(&reg, &mut c, &["lower", "map"]);
     let e = report_summary(&reg, &mut c).unwrap_err();
-    assert_eq!(e.code().as_str(), "TIM0241", "{} {}", e.code().as_str(), e.message);
+    assert_eq!(
+        e.code().as_str(),
+        "TIM0241",
+        "{} {}",
+        e.code().as_str(),
+        e.message
+    );
     assert!(!e.message.contains("after"), "{}", e.message);
     // A generated clock on the pin: the target is a pin pattern too.
     let mut c = ctx_of(&reg, &[], reg_design());
@@ -2309,8 +2318,16 @@ fn adder_pass_design() -> (WordIr, WModuleId) {
     let a = input(&mut ir, m, "a", 4);
     let b = input(&mut ir, m, "b", 4);
     let y = nary(&mut ir, m, OpKind::Add, &[a, b]);
-    ir.add_op(m, OpSpec::Output { name: "y", value: y }, None, None)
-        .unwrap();
+    ir.add_op(
+        m,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
     let top = ir.add_module("top").unwrap();
     let a = input(&mut ir, top, "a", 4);
     let b = input(&mut ir, top, "b", 4);
@@ -2327,8 +2344,16 @@ fn adder_pass_design() -> (WordIr, WModuleId) {
         )
         .unwrap();
     let y = ValueId::new(ir.op_results(u).start);
-    ir.add_op(top, OpSpec::Output { name: "s", value: y }, None, None)
-        .unwrap();
+    ir.add_op(
+        top,
+        OpSpec::Output {
+            name: "s",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
     (ir, top)
 }
 
@@ -2549,8 +2574,16 @@ fn data_pass_design() -> (WordIr, WModuleId) {
     let m = ir.add_module("dinv").unwrap();
     let a = input(&mut ir, m, "a", 1);
     let n = nary(&mut ir, m, OpKind::Not, &[a]);
-    ir.add_op(m, OpSpec::Output { name: "y", value: n }, None, None)
-        .unwrap();
+    ir.add_op(
+        m,
+        OpSpec::Output {
+            name: "y",
+            value: n,
+        },
+        None,
+        None,
+    )
+    .unwrap();
     let top = ir.add_module("top").unwrap();
     let clk = input(&mut ir, top, "clk", 1);
     let a = input(&mut ir, top, "a", 1);
@@ -2618,14 +2651,13 @@ fn all_shapes(c: &Ctx) -> Vec<(String, String)> {
                 d.name(*d.insts.name.get(i)).to_owned(),
                 d.libs.as_deref().unwrap().master(l).name.clone(),
             )),
-            _ => None,
+            sc_db::MasterRef::Module(_) => None,
         })
         .collect();
     v.sort();
     v
 }
 
-/// The master of the instance `name` and the nets on its pins, `None` when it is gone.
 /// A master name and its pins with their nets.
 type Shape = (String, Vec<(String, Option<u32>)>);
 
