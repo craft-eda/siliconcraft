@@ -339,9 +339,9 @@ struct Ours {
     fallback: Option<&'static str>,
     /// Why, for the range fallback: the axis and the side the value lies beyond.
     reason: Option<&'static str>,
-    /// The waveform solve continued the load axis (`TIM0436`, `TIM0437`): the result is the
-    /// waveform's and no fallback.
-    extrapolated: Option<&'static str>,
+    /// The waveform solve continued the load axis (`TIM0436`, `TIM0437`) or the slew axis
+    /// (`TIM0439`, `TIM0440`), or both: the result is the waveform's and no fallback.
+    extrapolated: Vec<&'static str>,
 }
 
 /// The timer's model of the stage on `lib`.
@@ -366,15 +366,19 @@ fn ours(
     let el = elmore(&tree);
     let mut fallback = None;
     let mut reason = None;
-    let mut extrapolated = None;
+    let mut extrapolated = Vec::new();
     let waved = if ctx.net_model == NetModel::Waveform {
         match wave::solve(lib, arc, &thr, out, stage.in_slew_ps, load.pi) {
             Ok(s) => {
                 // A read that continued the load axis is used and counted.
-                extrapolated = s.extrapolated().map(|side| match side {
+                extrapolated.extend(s.extrapolated().map(|side| match side {
                     Extrapolated::Below => "TIM0436",
                     Extrapolated::Above => "TIM0437",
-                });
+                }));
+                extrapolated.extend(s.slew_side.map(|side| match side {
+                    Extrapolated::Below => "TIM0439",
+                    Extrapolated::Above => "TIM0440",
+                }));
                 Some(s.as_ceff())
             }
             Err(f) => {
@@ -382,17 +386,20 @@ fn ours(
                     WaveFail::NoWave => "TIM0430",
                     WaveFail::Range(e) => {
                         reason = Some(match e {
-                            WaveError::Slew { value, lo, .. } if value < lo => "slew below axis",
-                            WaveError::Slew { .. } => "slew above axis",
+                            WaveError::Slew { .. } => "slew has no axis cell",
                             WaveError::Load { value, lo, .. } if value < lo => "load below axis",
                             WaveError::Load { .. } => "load above axis",
                             WaveError::Extrapolated { .. } => "continuation is no waveform",
+                            WaveError::SlewExtrapolated { .. } => {
+                                "slew continuation is no waveform"
+                            }
                             WaveError::Level { .. } | WaveError::Fraction { .. } => "level",
                         });
                         "TIM0431"
                     }
                     WaveFail::NoConverge { .. } => "TIM0432",
                     WaveFail::Extrapolation(_) => "TIM0438",
+                    WaveFail::SlewExtrapolation(_) => "TIM0441",
                     WaveFail::Thresholds => "TIM0434",
                 });
                 None
@@ -1627,7 +1634,7 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
     let mut old: Vec<Row> = Vec::new();
     let mut new: Vec<Row> = Vec::new();
     let mut dropped: Vec<String> = Vec::new();
-    let mut stage_extrapolated: Vec<Option<&'static str>> = Vec::new();
+    let mut stage_extrapolated: Vec<Vec<&'static str>> = Vec::new();
     let mut extrapolations: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut fallback_reasons: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut stage_fallbacks: Vec<Option<(&'static str, Option<&'static str>)>> = Vec::new();
@@ -1653,7 +1660,7 @@ pub fn rescore(root: &Path, opts: &Options, dir: &Path) -> Result<()> {
             &patched
         };
         let o = ours(&ctx, used, stage, load, ac.arc)?;
-        if let Some(code) = o.extrapolated {
+        for &code in &o.extrapolated {
             *extrapolations.entry(code).or_default() += 1;
             *fallback_by_class.entry((r.stratum.case, code)).or_default() += 1;
         }

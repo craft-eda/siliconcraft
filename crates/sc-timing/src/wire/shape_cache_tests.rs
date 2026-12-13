@@ -53,7 +53,7 @@ fn fifty_sinks_cost_one_solve() {
     assert_eq!(solves() - before, 4);
 }
 
-/// A failure (a slew off the axis) is kept as well, so a net that cannot be solved does not
+/// A failure (a slew that is no number) is kept as well, so a net that cannot be solved does not
 /// try again for each sink.
 #[test]
 fn a_failure_is_solved_once_too() {
@@ -63,7 +63,7 @@ fn a_failure_is_solved_once_too() {
     let thr = p.pins_of(id)[1].thresholds;
     let before = solves();
     for _ in 0..20 {
-        assert_eq!(arc_shape(&p, a, &thr, Rf::Rise, 5.0, PI), None);
+        assert_eq!(arc_shape(&p, a, &thr, Rf::Rise, f64::NAN, PI), None);
     }
     assert_eq!(solves() - before, 1);
 }

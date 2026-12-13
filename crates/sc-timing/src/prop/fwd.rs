@@ -136,7 +136,8 @@ pub(super) fn eval_cell(
 
 /// The fallbacks of one cell hop: that of the driver model, with its residual when the solve did
 /// not converge, and that of the driver slew.
-pub(crate) type HopFallbacks = [Option<(Fallback, Option<f64>)>; 3];
+/// The fourth is the continuation of the slew axis of a waveform solve.
+pub(crate) type HopFallbacks = [Option<(Fallback, Option<f64>)>; 4];
 
 /// What the driver and sink rules of a timer read besides the library: `timing.net_model = ceff`
 /// and `timing.ceff_iterations`. A stage calculation without a design takes them from the timer
@@ -237,6 +238,11 @@ pub(crate) fn cell_hop_with(
                     Extrapolated::Below => (Fallback::WaveBelow, None),
                     Extrapolated::Above => (Fallback::WaveAbove, None),
                 });
+                // So is a continuation of the slew axis.
+                let slew_used = s.slew_side.map(|side| match side {
+                    Extrapolated::Below => (Fallback::WaveSlewBelow, None),
+                    Extrapolated::Above => (Fallback::WaveSlewAbove, None),
+                });
                 return (
                     Some(ArcOut {
                         delay: o.drv_delay,
@@ -244,7 +250,7 @@ pub(crate) fn cell_hop_with(
                         clamped: false,
                         gain_clamped: false,
                     }),
-                    [None, None, used],
+                    [None, None, used, slew_used],
                 );
             }
             Err(f) => {
@@ -253,6 +259,7 @@ pub(crate) fn cell_hop_with(
                     WaveFail::Thresholds => (Fallback::WaveThresholds, None),
                     WaveFail::Range(_) => (Fallback::WaveRange, None),
                     WaveFail::Extrapolation(_) => (Fallback::WaveExtrapolation, None),
+                    WaveFail::SlewExtrapolation(_) => (Fallback::WaveSlewExtrapolation, None),
                     WaveFail::NoConverge { residual } => (Fallback::WaveNoConverge, Some(residual)),
                 });
             }
@@ -263,7 +270,7 @@ pub(crate) fn cell_hop_with(
         && let Some(thr) = thr
     {
         let Some(co) = ceff(lib, rec, thr, out_rf, in_slew, pi, calc, rules.iters) else {
-            return (None, [None, None, wave_fb]);
+            return (None, [None, None, wave_fb, None]);
         };
         let fb = co.fallback.map(|f| {
             let resid = (f == Fallback::CeffNoConverge).then_some(co.residual);
@@ -276,12 +283,12 @@ pub(crate) fn cell_hop_with(
                 clamped: co.clamped,
                 gain_clamped: co.gain_clamped,
             }),
-            [fb, co.slew_fallback.map(|f| (f, None)), wave_fb],
+            [fb, co.slew_fallback.map(|f| (f, None)), wave_fb, None],
         );
     }
     (
         calc.arc(lib, rec, in_slew, load, out_rf),
-        [None, None, wave_fb],
+        [None, None, wave_fb, None],
     )
 }
 

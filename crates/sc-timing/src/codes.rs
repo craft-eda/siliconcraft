@@ -85,6 +85,12 @@ pub const WAVE_BELOW: Code = Code::note("TIM0436");
 pub const WAVE_ABOVE: Code = Code::note("TIM0437");
 /// Nets whose continuation of the load axis is no waveform: timed with the effective capacitance model.
 pub const WAVE_EXTRAPOLATION: Code = Code::note("TIM0438");
+/// Nets whose waveform solve read the slew axis below its first point and continued it.
+pub const WAVE_SLEW_BELOW: Code = Code::note("TIM0439");
+/// Nets whose waveform solve read the slew axis above its last point and continued it.
+pub const WAVE_SLEW_ABOVE: Code = Code::note("TIM0440");
+/// Nets whose continuation of the slew axis is no waveform: timed with the effective capacitance model.
+pub const WAVE_SLEW_EXTRAPOLATION: Code = Code::note("TIM0441");
 /// The waveform model needs `timing.delay_calc = correlate`: the effective capacitance model is used.
 pub const WAVE_NEEDS_CORRELATE: Code = Code::note("TIM0433");
 
@@ -1091,8 +1097,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: WAVE_OUT_OF_RANGE,
-        summary: "driver waveform solve outside the slew axis or the levels of the waveform, timed with the effective capacitance model",
-        explanation: "With `timing.net_model = waveform` the solve reads the waveform of the driver at the input slew and at the effective capacitance of each piece of the output swing. For these nets the input slew lies outside the input slew axis of the waveform, or a threshold of the pin lies outside its levels, or the load axis has one point only. The slew and the levels are never extrapolated, so the driver is timed with the effective capacitance model of the tables. The message gives the count of nets and names the first three. It is given once at the end of an update. Severity: note.",
+        summary: "driver waveform solve with an unusable slew, level or load axis, timed with the effective capacitance model",
+        explanation: "With `timing.net_model = waveform` the solve reads the waveform of the driver at the input slew and at the effective capacitance of each piece of the output swing. For these nets the input slew is not a number, or the slew or the load is off an axis of one point, or a threshold of the pin lies outside its levels. The levels are never extrapolated (an input slew or a load outside its axis is continued, see `TIM0436` to `TIM0441`), so the driver is timed with the effective capacitance model of the tables. The message gives the count of nets and names the first three. It is given once at the end of an update. Severity: note.",
     },
     CodeInfo {
         code: WAVE_BELOW,
@@ -1107,7 +1113,22 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAVE_EXTRAPOLATION,
         summary: "continuation of the driver waveform beyond the load axis is no waveform, timed with the effective capacitance model",
-        explanation: "With `timing.net_model = waveform` a load outside the load axis of the waveform is read by the linear continuation of the end cell of the table. For these nets the continuation gives times at the levels that are not increasing with the level, so it is no waveform and is not used: the driver is timed with the effective capacitance model of the tables. The message gives the count of nets and names the first three. It is given once at the end of an update. Severity: note.",
+        explanation: "With `timing.net_model = waveform` a load outside the load axis of the waveform is read by the linear continuation of the end cell of the table. For these nets the continuation gives times at the levels that are not increasing with the level, so it is no waveform and is not used: the driver is timed with the effective capacitance model of the tables. When the input slew is outside its axis as well, the slew alone is tested first (`TIM0441`), so this code means that the load breaks the order. The message gives the count of nets and names the first three. It is given once at the end of an update. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_SLEW_BELOW,
+        summary: "driver waveform read below the first input slew point and continued linearly",
+        explanation: "With `timing.net_model = waveform` the solve reads the waveform of the driver at the input slew of the arc. For these nets the input slew lies below the first point of the input slew axis of the waveform: an ideal clock gives a clock pin the slew 0, and a port with a driving cell and no input transition does too. The record is read piecewise linearly in the input slew, as the delay tables are, so its first cell is continued linearly below its first point and the result is used, for a fitted driver and for CCS vectors alike. The message gives the count of nets and names the first three. A net that is read above the last point as well is counted in both codes. It is given once at the end of an update. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_SLEW_ABOVE,
+        summary: "driver waveform read above the last input slew point and continued linearly",
+        explanation: "With `timing.net_model = waveform` the solve reads the waveform of the driver at the input slew of the arc. For these nets the input slew lies above the last point of the input slew axis of the waveform, as in a net that breaks its transition limit. The record is read piecewise linearly in the input slew, as the delay tables are, so its last cell is continued linearly above its last point and the result is used, for a fitted driver and for CCS vectors alike. The message gives the count of nets and names the first three. A net that is read below the first point as well is counted in both codes. It is given once at the end of an update. Severity: note.",
+    },
+    CodeInfo {
+        code: WAVE_SLEW_EXTRAPOLATION,
+        summary: "continuation of the driver waveform beyond the input slew axis is no waveform, timed with the effective capacitance model",
+        explanation: "With `timing.net_model = waveform` an input slew outside the input slew axis of the waveform is read by the linear continuation of the end cell of the table. For these nets the continuation gives times at the levels that are not increasing with the level, so it is no waveform and is not used: the driver is timed with the effective capacitance model of the tables. The slew alone is tested first, at the end cell of the load axis, so this code names the slew whatever the load. The message gives the count of nets and names the first three. It is given once at the end of an update. Severity: note.",
     },
     CodeInfo {
         code: WAVE_NO_CONVERGE,
@@ -2126,18 +2147,18 @@ mod tests {
                 "TIM0417", "TIM0418", "TIM0419", "TIM0420", "TIM0421", "TIM0422", "TIM0423",
                 "TIM0424", "TIM0425", "TIM0426", "TIM0427", "TIM0428", "TIM0429", "TIM0430",
                 "TIM0431", "TIM0432", "TIM0433", "TIM0434", "TIM0435", "TIM0436", "TIM0437",
-                "TIM0438", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507",
-                "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514",
-                "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605",
-                "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0701",
-                "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708",
-                "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715",
-                "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723",
-                "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729", "TIM0801",
-                "TIM0802", "TIM0803", "TIM0804", "TIM0805", "TIM0806", "TIM0807", "TIM0808",
-                "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813", "TIM0814", "TIM0815",
-                "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821", "TIM0822",
-                "TIM0823", "TIM0824"
+                "TIM0438", "TIM0439", "TIM0440", "TIM0441", "TIM0501", "TIM0503", "TIM0504",
+                "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511",
+                "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602",
+                "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610",
+                "TIM0611", "TIM0612", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705",
+                "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712",
+                "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720",
+                "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727",
+                "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805",
+                "TIM0806", "TIM0807", "TIM0808", "TIM0809", "TIM0810", "TIM0811", "TIM0812",
+                "TIM0813", "TIM0814", "TIM0815", "TIM0816", "TIM0817", "TIM0818", "TIM0819",
+                "TIM0820", "TIM0821", "TIM0822", "TIM0823", "TIM0824"
             ]
         );
     }

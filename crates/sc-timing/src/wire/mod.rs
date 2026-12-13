@@ -28,8 +28,8 @@ use sc_core::geom::Point;
 use crate::codes::{
     CEFF_FALLBACK, CEFF_NO_CONVERGE, CEFF_NO_TABLE, DRIVE_RES, DRIVER_WAVE, PI_FALLBACK,
     PIN_UNPLACED, SINK_FALLBACK, STORED_RC_UNUSABLE, WAVE_ABOVE, WAVE_BELOW, WAVE_EXTRAPOLATION,
-    WAVE_NO_CONVERGE, WAVE_NO_WAVE, WAVE_OUT_OF_RANGE, WAVE_SHAPE, WAVE_THRESHOLDS, WIRE_BOUND,
-    WIRE_NOT_PLACED,
+    WAVE_NO_CONVERGE, WAVE_NO_WAVE, WAVE_OUT_OF_RANGE, WAVE_SHAPE, WAVE_SLEW_ABOVE,
+    WAVE_SLEW_BELOW, WAVE_SLEW_EXTRAPOLATION, WAVE_THRESHOLDS, WIRE_BOUND, WIRE_NOT_PLACED,
 };
 
 /// Why a simpler model stood in for the one that was asked for. Each reason has its own note
@@ -86,10 +86,19 @@ pub enum Fallback {
     /// The continuation of the load axis is no waveform (times not increasing with
     /// the level): the effective capacitance model times the driver (`TIM0438`).
     WaveExtrapolation = 16,
+    /// A lookup of the waveform solve continued the slew axis below its first point; the result
+    /// is used (`TIM0439`).
+    WaveSlewBelow = 17,
+    /// A lookup of the waveform solve continued the slew axis above its last point; the result
+    /// is used (`TIM0440`).
+    WaveSlewAbove = 18,
+    /// The continuation of the slew axis is no waveform (times not increasing with the level):
+    /// the effective capacitance model times the driver (`TIM0441`).
+    WaveSlewExtrapolation = 19,
 }
 
 impl Fallback {
-    const ALL: [Fallback; 17] = [
+    const ALL: [Fallback; 20] = [
         Fallback::Pi,
         Fallback::Ceff,
         Fallback::Sink,
@@ -107,6 +116,9 @@ impl Fallback {
         Fallback::WaveBelow,
         Fallback::WaveAbove,
         Fallback::WaveExtrapolation,
+        Fallback::WaveSlewBelow,
+        Fallback::WaveSlewAbove,
+        Fallback::WaveSlewExtrapolation,
     ];
 
     fn idx(self) -> usize {
@@ -130,8 +142,8 @@ impl Fallback {
 /// Record in net order so the first nets named are the same on every run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FallbackLog {
-    counts: [u64; 17],
-    first: [Vec<String>; 17],
+    counts: [u64; 20],
+    first: [Vec<String>; 20],
 }
 
 /// How many net names a note carries.
@@ -165,7 +177,8 @@ impl FallbackLog {
     /// One note per reason that occurred, in the order pi, Ceff, sink, Ceff not converged, Ceff
     /// no table, strip bound, driving-point waveform, driver resistance, stored network, no
     /// driver waveform, waveform out of range, waveform solve not converged, thresholds, sink waveform,
-    /// load below the axis, load above the axis, continuation that is no waveform.
+    /// load below the axis, load above the axis, continuation that is no waveform, slew below the axis,
+    /// slew above the axis, slew continuation that is no waveform.
     #[must_use]
     pub fn notes(&self) -> Vec<Diagnostic> {
         Fallback::ALL
@@ -211,7 +224,7 @@ impl FallbackLog {
                     ),
                     Fallback::WaveRange => (
                         WAVE_OUT_OF_RANGE,
-                        "nets have an input slew or an effective capacitance outside the axes of the driver waveform and were timed with the effective capacitance model",
+                        "nets have an input slew that is not a number, a slew or a load off an axis of one point, or a threshold outside the levels of the driver waveform and were timed with the effective capacitance model",
                     ),
                     Fallback::WaveNoConverge => (
                         WAVE_NO_CONVERGE,
@@ -236,6 +249,18 @@ impl FallbackLog {
                     Fallback::WaveExtrapolation => (
                         WAVE_EXTRAPOLATION,
                         "nets have a driver waveform whose continuation beyond the load points of the library is no waveform and were timed with the effective capacitance model",
+                    ),
+                    Fallback::WaveSlewBelow => (
+                        WAVE_SLEW_BELOW,
+                        "nets have a driver waveform read below the first input slew point of the library and continued linearly",
+                    ),
+                    Fallback::WaveSlewAbove => (
+                        WAVE_SLEW_ABOVE,
+                        "nets have a driver waveform read above the last input slew point of the library and continued linearly",
+                    ),
+                    Fallback::WaveSlewExtrapolation => (
+                        WAVE_SLEW_EXTRAPOLATION,
+                        "nets have a driver waveform whose continuation beyond the input slew points of the library is no waveform and were timed with the effective capacitance model",
                     ),
                     Fallback::Sink => (
                         SINK_FALLBACK,

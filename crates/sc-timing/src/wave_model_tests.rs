@@ -24,7 +24,11 @@ fn wave_libs(load_lo: f64) -> LibSet {
 /// `bend` not 0 the waveform is curved in a way that depends on the input slew (the shape of the
 /// driving point is then not the same for every input slew).
 fn wave_libs_on(load_lo: f64, on: &[(&str, usize)], bend: f64) -> LibSet {
-    let slews = [0.0, 50.0, 200.0];
+    wave_libs_slews(load_lo, on, bend, [0.0, 50.0, 200.0])
+}
+
+/// [`wave_libs_on`] on the slew axis `slews` of the waveform (the tables keep theirs).
+fn wave_libs_slews(load_lo: f64, on: &[(&str, usize)], bend: f64, slews: [f64; 3]) -> LibSet {
     let loads = [load_lo, 5.0, 50.0];
     let levels = [0.1, 0.2, 0.3, 0.5, 0.65, 0.8, 0.9];
     let mut time = Vec::new();
@@ -62,8 +66,12 @@ fn wave_libs_on(load_lo: f64, on: &[(&str, usize)], bend: f64) -> LibSet {
 }
 
 fn wave_loop(load_lo: f64) -> Snapshot {
+    wave_loop_in(wave_libs(load_lo))
+}
+
+fn wave_loop_in(libs: LibSet) -> Snapshot {
     design_db_in(
-        wave_libs(load_lo),
+        libs,
         &[
             (
                 "u_ff1",
@@ -166,6 +174,117 @@ fn a_load_below_the_waveform_axis_is_continued_and_counted() {
     assert_eq!(
         [s[0].to_bits(), s[1].to_bits()],
         [table[0].to_bits(), table[1].to_bits()]
+    );
+}
+
+/// An ideal clock gives the clock pin the slew 0, below the first point (10 ps) of the slew axis
+/// of the waveform of the flop. The clock-to-output stage is timed with the waveform continued
+/// linearly below the axis and counted (`TIM0439`), not with the effective capacitance model
+/// (`TIM0431`); the hand waveform is affine in the slew, so the figures are the tables' own
+/// (a capacitor is anchored to them) and equal those of `ceff`.
+#[test]
+fn a_clock_to_output_stage_at_the_ideal_clock_slew_is_timed_with_the_waveform() {
+    let libs = wave_libs_slews(
+        1.0,
+        &[("INV", usize::MAX), ("DFF", usize::MAX)],
+        0.0,
+        [10.0, 50.0, 200.0],
+    );
+    let snap = wave_loop_in(libs);
+    let (mut t, diags) = timer_with(&snap, HEAD, &model("waveform")).unwrap();
+    let notes = t.notes().unwrap().to_vec();
+    assert!(diags.iter().all(|d| d.severity() != Severity::Error));
+    assert!(
+        notes
+            .iter()
+            .all(|d| !["TIM0430", "TIM0431", "TIM0435", "TIM0440", "TIM0441"]
+                .contains(&d.code().as_str())),
+        "{notes:?}"
+    );
+    let below: Vec<_> = notes
+        .iter()
+        .filter(|d| d.code().as_str() == "TIM0439")
+        .collect();
+    assert_eq!(below.len(), 1, "{notes:?}");
+    assert_eq!(
+        below[0].message,
+        "2 nets have a driver waveform read below the first input slew point of the library \
+         and continued linearly; first: n_a, n_d"
+    );
+    let (mut c, _) = timer_with(&snap, HEAD, &model("ceff")).unwrap();
+    for pin in ["u_ff1/Q", "u_inv1/Y", "u_ff2/Q"] {
+        let (v, vc) = (at(&mut t, pin), at(&mut c, pin));
+        let (s, sc) = (
+            t.slew(v, SC).unwrap()[El::Late.idx()],
+            c.slew(vc, SC).unwrap()[El::Late.idx()],
+        );
+        assert_eq!(
+            [s[0].to_bits(), s[1].to_bits()],
+            [sc[0].to_bits(), sc[1].to_bits()],
+            "{pin}"
+        );
+    }
+    let (v, vc) = (at(&mut t, "u_ff2/D"), at(&mut c, "u_ff2/D"));
+    assert_eq!(
+        t.slack(v, SC, El::Late).unwrap(),
+        c.slack(vc, SC, El::Late).unwrap()
+    );
+}
+
+/// An input slew above the last point of the axis (22 ps and more against 10 ps, the slew at the
+/// output of the flop) is continued above and counted (`TIM0440`).
+#[test]
+fn a_slew_above_the_waveform_axis_is_continued_and_counted() {
+    let snap = wave_loop_in(wave_libs_slews(
+        1.0,
+        &[("INV", usize::MAX), ("DFF", usize::MAX)],
+        0.0,
+        [0.0, 5.0, 10.0],
+    ));
+    let sdc = HEAD;
+    let (mut t, _) = timer_with(&snap, sdc, &model("waveform")).unwrap();
+    let notes = t.notes().unwrap().to_vec();
+    let above: Vec<_> = notes
+        .iter()
+        .filter(|d| d.code().as_str() == "TIM0440")
+        .collect();
+    assert_eq!(above.len(), 1, "{notes:?}");
+    assert!(
+        above[0]
+            .message
+            .starts_with("2 nets have a driver waveform read above")
+    );
+    assert!(
+        notes
+            .iter()
+            .all(|d| !["TIM0431", "TIM0441"].contains(&d.code().as_str())),
+        "{notes:?}"
+    );
+}
+
+/// A continuation of the slew that is no waveform (times that fall with the level) is timed with
+/// the effective capacitance model and counted (`TIM0441`), never used.
+#[test]
+fn a_slew_continuation_that_is_no_waveform_falls_back_and_is_counted() {
+    let snap = wave_loop_in(wave_libs_slews(
+        1.0,
+        &[("INV", usize::MAX), ("DFF", usize::MAX)],
+        -0.04,
+        [0.0, 5.0, 10.0],
+    ));
+    let sdc = HEAD;
+    let (mut t, _) = timer_with(&snap, sdc, &model("waveform")).unwrap();
+    let notes = t.notes().unwrap().to_vec();
+    let bad: Vec<_> = notes
+        .iter()
+        .filter(|d| d.code().as_str() == "TIM0441")
+        .collect();
+    assert_eq!(bad.len(), 1, "{notes:?}");
+    assert!(
+        bad[0].message.starts_with(
+            "2 nets have a driver waveform whose continuation beyond the input slew points"
+        ),
+        "{notes:?}"
     );
 }
 

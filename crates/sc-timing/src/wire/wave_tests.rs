@@ -421,15 +421,28 @@ fn the_failures_are_told_apart() {
         solve(&p, a, &thr, Rf::Fall, 40.0, pi).unwrap_err(),
         WaveFail::NoWave
     );
-    // An input slew off the axis.
+    // An input slew that is no number has no cell to read it from.
+    assert!(matches!(
+        solve(&p, a, &thr, Rf::Rise, f64::NAN, pi).unwrap_err(),
+        WaveFail::Range(WaveError::Slew { .. })
+    ));
+    // An input slew off the axis is read by the continuation of the end cell and said so.
+    let o = solve(&p, a, &thr, Rf::Rise, 5.0, pi).unwrap();
+    assert_eq!(o.slew_side, Some(Extrapolated::Below));
     assert_eq!(
-        solve(&p, a, &thr, Rf::Rise, 5.0, pi).unwrap_err(),
-        WaveFail::Range(WaveError::Slew {
-            value: 5.0,
-            lo: 10.0,
-            hi: 100.0
-        })
+        solve(&p, a, &thr, Rf::Rise, 250.0, pi).unwrap().slew_side,
+        Some(Extrapolated::Above)
     );
+    assert_eq!(
+        solve(&p, a, &thr, Rf::Rise, 40.0, pi).unwrap().slew_side,
+        None
+    );
+    // A continuation of the slew that is no waveform is told apart from one of the load: at a
+    // negative slew the resistance of the source is negative and the times fall with the level.
+    assert!(matches!(
+        solve(&p, a, &thr, Rf::Rise, -1000.0, pi).unwrap_err(),
+        WaveFail::SlewExtrapolation(WaveError::SlewExtrapolated { .. })
+    ));
     // A total load beyond the axis (the record goes to 80 fF) is read by the continuation of
     // the last cell and said so.
     let far = Pi {
@@ -472,6 +485,10 @@ fn the_fallbacks_of_the_waveform_have_their_own_notes() {
         log.record(Fallback::WaveNoWave, n);
     }
     log.record(Fallback::WaveRange, "r1");
+    log.record(Fallback::WaveSlewBelow, "q1");
+    log.record(Fallback::WaveSlewBelow, "q2");
+    log.record(Fallback::WaveSlewAbove, "q3");
+    log.record(Fallback::WaveSlewExtrapolation, "q4");
     log.record_with(
         Fallback::WaveNoConverge,
         "n7",
@@ -483,7 +500,25 @@ fn the_fallbacks_of_the_waveform_have_their_own_notes() {
         Some(&Fallback::WaveNoConverge.detail(f64::NAN)),
     );
     let notes = log.notes();
-    assert_eq!(notes.len(), 3);
+    assert_eq!(notes.len(), 6);
+    assert_eq!(notes[3].code().as_str(), "TIM0439");
+    assert_eq!(
+        notes[3].message,
+        "2 nets have a driver waveform read below the first input slew point of the library \
+         and continued linearly; first: q1, q2"
+    );
+    assert_eq!(notes[4].code().as_str(), "TIM0440");
+    assert_eq!(
+        notes[4].message,
+        "1 nets have a driver waveform read above the last input slew point of the library \
+         and continued linearly; first: q3"
+    );
+    assert_eq!(notes[5].code().as_str(), "TIM0441");
+    assert_eq!(
+        notes[5].message,
+        "1 nets have a driver waveform whose continuation beyond the input slew points of the \
+         library is no waveform and were timed with the effective capacitance model; first: q4"
+    );
     assert_eq!(notes[0].code().as_str(), "TIM0430");
     assert_eq!(
         notes[0].message,
@@ -493,8 +528,9 @@ fn the_fallbacks_of_the_waveform_have_their_own_notes() {
     assert_eq!(notes[1].code().as_str(), "TIM0431");
     assert_eq!(
         notes[1].message,
-        "1 nets have an input slew or an effective capacitance outside the axes of the driver \
-         waveform and were timed with the effective capacitance model; first: r1"
+        "1 nets have an input slew that is not a number, a slew or a load off an axis of one \
+         point, or a threshold outside the levels of the driver waveform and were timed with \
+         the effective capacitance model; first: r1"
     );
     assert_eq!(notes[2].code().as_str(), "TIM0432");
     assert_eq!(
@@ -541,7 +577,74 @@ fn the_cell_reads_what_the_level_lookups_read() {
         p.wave_cell(&w, 25.0, 81.0).unwrap().extrapolated(),
         Some(Extrapolated::Above)
     );
-    assert!(p.wave_cell(&w, 5.0, 8.0).is_err());
+    assert_eq!(
+        p.wave_cell(&w, 5.0, 8.0).unwrap().slew_extrapolated(),
+        Some(Extrapolated::Below)
+    );
+    assert!(p.wave_cell(&w, f64::NAN, 8.0).is_err());
+}
+
+/// A stage at the slew 0 of an ideal clock (below the slew axis of the record) is solved by the
+/// continuation of the first cell: on a capacitor the waveform delay and slew are the exact ones
+/// of the source at that slew, and the anchored delay and slew are the tables, which continue
+/// linearly too, bit for bit.
+#[test]
+fn a_slew_off_the_axis_is_solved_by_the_continuation_and_anchored_to_the_tables() {
+    for (s, side) in [
+        (0.0, Extrapolated::Below),
+        (3.0, Extrapolated::Below),
+        (150.0, Extrapolated::Above),
+    ] {
+        for pi in [
+            Pi::lumped(8.0),
+            Pi {
+                c1: 5.0,
+                r: 0.0,
+                c2: 3.0,
+            },
+        ] {
+            let o = solve_ecs(s, pi, WAVE_STEPS).unwrap();
+            assert_eq!(o.slew_side, Some(side), "{s}");
+            assert_eq!(o.extrapolated(), None, "{s}");
+            let want = to(s) + rg(s) * (8.0 + CO) * -(1.0 - 0.5 / X).ln() - 0.25 * s;
+            assert!((o.delay - want).abs() < 1e-9, "{s}: {} {want}", o.delay);
+            let tab = table_at(s, 8.0);
+            assert_eq!(o.anchored_delay().to_bits(), tab.delay.to_bits(), "{s}");
+            assert_eq!(o.anchored_slew().to_bits(), tab.slew.to_bits(), "{s}");
+        }
+        // A pi with a resistance is solved as well, with a delay and a slew a wire can only add to.
+        let o = solve_ecs(
+            s,
+            Pi {
+                c1: 6.0,
+                r: 2.0,
+                c2: 2.0,
+            },
+            WAVE_STEPS,
+        )
+        .unwrap();
+        assert_eq!(o.slew_side, Some(side), "{s}");
+        // The resistance shields the far capacitance: the delay lies between that of the near
+        // capacitor and that of the total capacitor.
+        let near = solve_ecs(s, Pi::lumped(2.0), WAVE_STEPS).unwrap();
+        let total = solve_ecs(s, Pi::lumped(8.0), WAVE_STEPS).unwrap();
+        assert!(o.delay >= near.delay, "{s}");
+        assert!(o.delay <= total.delay, "{s}");
+        assert!(o.anchored_slew() > 0.0);
+    }
+}
+
+/// The record read below its axis at the slew 0 equals the record read on its axis: the
+/// continuation is the same line, so a stage at 0 and one at the first axis point are
+/// consistent (the delay at 0 less the delay at 10 is the slope of the source times 10).
+#[test]
+fn the_continuation_joins_the_axis_without_a_step() {
+    let pi = Pi::lumped(8.0);
+    let at10 = solve_ecs(10.0, pi, WAVE_STEPS).unwrap();
+    let just_below = solve_ecs(10.0 - 1e-9, pi, WAVE_STEPS).unwrap();
+    assert!((at10.delay - just_below.delay).abs() < 1e-6);
+    assert!((at10.slew - just_below.slew).abs() < 1e-6);
+    assert_eq!(just_below.slew_side, Some(Extrapolated::Below));
 }
 
 /// Thresholds that are not in order, or a derate that is not positive, are their own failure
@@ -987,4 +1090,98 @@ fn a_cumulative_solve_that_does_not_settle_is_no_converge() {
     let cap = solve_with(&p, a, &thr, Rf::Rise, 40.0, Pi::lumped(8.0), limits(0)).unwrap();
     assert_eq!(cap.cum_rounds, 0);
     assert_eq!(cap.c_delay, 8.0);
+}
+
+/// A record with a current that falls linearly in the slew or in the load and crosses zero beyond
+/// the axis: the continuation of the end cell is a current of the wrong sign there.
+fn crossing_current(on_slew: bool) -> (PackedLib, LibCellId) {
+    setup_with(Some(record(
+        |s, c, v| to(s) + rg(s) * (c + CO) * -(1.0 - v / X).ln(),
+        move |s, c, _| {
+            if on_slew {
+                2.0 - 0.01 * s
+            } else {
+                2.0 - 0.02 * c
+            }
+        },
+    )))
+}
+
+/// The hold resistance reads the current at the upper slew threshold. A current that the
+/// continuation of the slew or of the load axis takes through zero is no current of the driver:
+/// there is no hold resistance (and so no tail), never the one of its absolute value.
+#[test]
+fn a_continued_current_that_crosses_zero_gives_no_hold_resistance() {
+    for on_slew in [true, false] {
+        let (p, id) = crossing_current(on_slew);
+        let a = &p.arcs_of(id)[0];
+        let thr = p.pins_of(id)[1].thresholds;
+        let hold = |s: f64, c: f64| {
+            let o = solve(&p, a, &thr, Rf::Rise, s, Pi::lumped(c)).unwrap();
+            hold_resistance(&p, a, Rf::Rise, s, &o)
+        };
+        // Inside the axes and at their ends the current is positive.
+        assert!(hold(100.0, 8.0).is_some(), "slew {on_slew}");
+        assert!(hold(40.0, 80.0).is_some(), "load {on_slew}");
+        // Beyond them the continuation is negative (2 - 0.01 * 250 and 2 - 0.02 * 110).
+        let (s, c) = if on_slew { (250.0, 8.0) } else { (40.0, 110.0) };
+        assert_eq!(hold(s, c), None, "slew {on_slew}");
+        // A continuation that stays positive is read.
+        let (s, c) = if on_slew { (150.0, 8.0) } else { (40.0, 90.0) };
+        assert!(hold(s, c).is_some(), "slew {on_slew}");
+    }
+}
+
+/// A fitted record of the library build, read at the slew 0 of an ideal clock pin below the
+/// first point of its slew axis: it is the waveform of the piecewise linear continuation of its
+/// first cell, which is the line of the tables there, not a failure.
+#[test]
+fn a_library_fitted_record_at_the_ideal_clock_slew_is_continued_like_the_tables() {
+    use sc_db::library::Thresholds;
+    let (slews, loads) = (SLEW.to_vec(), LOAD.to_vec());
+    let grid = |f: &dyn Fn(f64, f64) -> f64| {
+        let mut v = Vec::new();
+        for s in &slews {
+            for c in &loads {
+                v.push(f(*s, *c));
+            }
+        }
+        table(TableVar::InputSlewPs, &slews, TableVar::LoadFf, &loads, &v)
+    };
+    let delay = grid(&|s, c| 6.0 + 0.1 * s + 2.0 * c);
+    let slew = grid(&|s, c| 8.0 + 0.15 * s + 3.5 * c);
+    let rise = sc_libbuild::fit_tables(&Thresholds::default(), true, &delay, &slew, || Some(SWING))
+        .unwrap();
+    assert_eq!(rise.source, WaveSource::Fit);
+    let mut n: Nldm = nldm(delay.clone(), slew.clone());
+    n.rise_wave = Some(rise);
+    n.rise_wave_why = Some(sc_db::library::WaveAbsent::NoCcs);
+    let set = one(vec![master(
+        "INV",
+        a_y(1.0),
+        vec![arc(Sense::Negative, None, n, None)],
+    )]);
+    let id = set.cell("INV").unwrap();
+    let p = PackedLib::build(&set).unwrap().0;
+    let a = &p.arcs_of(id)[0];
+    let thr = p.pins_of(id)[1].thresholds;
+    for s in [0.0, 5.0] {
+        for c in [1.0, 5.0, 9.0] {
+            let o = solve(&p, a, &thr, Rf::Rise, s, Pi::lumped(c)).unwrap();
+            assert_eq!(o.slew_side, Some(Extrapolated::Below), "{s} {c}");
+            let tab = crate::delay::calc(crate::delay::DelayMode::Correlate)
+                .arc(&p, a, s, c, Rf::Rise)
+                .unwrap();
+            // The record is read piecewise linearly like the tables, so the waveform delay is the
+            // table's up to rounding; the anchored one is the table bit for bit.
+            assert!(
+                (o.delay - tab.delay).abs() <= 1e-9 * tab.delay.abs().max(1.0),
+                "{s} {c}: {} {}",
+                o.delay,
+                tab.delay
+            );
+            assert_eq!(o.anchored_delay().to_bits(), tab.delay.to_bits());
+            assert_eq!(o.anchored_slew().to_bits(), tab.slew.to_bits());
+        }
+    }
 }

@@ -64,8 +64,11 @@
 //!
 //! The lookups continue the last cell of the load axis linearly outside it (the time at a fixed
 //! voltage is affine in the load, Korshak and Lee, ISQED 2001, eq. 1, p. 297), and
-//! [`Solved::extrapolated`] says on which side, for the caller's note. A slew outside its axis, or
-//! a load whose continuation is no waveform, is a failure the caller turns into its fallback.
+//! [`Solved::extrapolated`] says on which side, for the caller's note. The slew axis is continued
+//! the same way ([`Solved::slew_side`]; the record is read piecewise linearly in the slew, as the
+//! tables are). A slew or a load whose continuation is no waveform (times not rising with the
+//! level), a slew that is not a number and an axis of one point are failures the caller turns into
+//! its fallback.
 //! - Slew anchor: the slew of the result is the table slew at the total load times the ratio of
 //!   the waveform slew on the pi to the waveform slew on a capacitor of the total load, as the
 //!   effective capacitance model scales its table slew ([`Solved::anchored_slew`]), so a
@@ -119,9 +122,13 @@ pub enum WaveFail {
     /// The thresholds of the output pin are not usable for a waveform: not `0 < lo < th < hi <
     /// 1` as fractions of the swing, or a derate that is not positive.
     Thresholds,
-    /// The input slew lies outside its axis, or a threshold outside the levels of the record, or
-    /// the load has no axis cell to read it from: the slew and the levels are never extrapolated.
+    /// The input slew is not a number or has no axis cell to read it from, or a threshold lies
+    /// outside the levels of the record, or the load has no axis cell to read it from: the levels
+    /// are never extrapolated.
     Range(WaveError),
+    /// The input slew lies outside the slew axis and the linear continuation of the end cell is
+    /// no waveform (times not increasing with the level).
+    SlewExtrapolation(WaveError),
     /// The load of a piece lies outside the load axis and the linear continuation of the last
     /// cell is no waveform (times not increasing with the level).
     Extrapolation(WaveError),
@@ -185,6 +192,9 @@ pub struct Solved {
     pub below: bool,
     /// Whether a lookup of the solve continued the load axis above its last point.
     pub above: bool,
+    /// Which side of the slew axis the input slew lies on, if outside it: every lookup of the
+    /// solve continued the end cell of the slew axis linearly.
+    pub slew_side: Option<Extrapolated>,
 }
 
 /// The result of one solve over given thresholds, before the thresholds are named.
@@ -209,6 +219,7 @@ struct Raw {
     above: bool,
     /// The positions of the thresholds on the levels of the record.
     pos: [LevelPos; MAX_THRESHOLDS],
+    slew_side: Option<Extrapolated>,
 }
 
 impl Raw {
@@ -281,10 +292,12 @@ fn next_trial(step: u32, c: f64, c_prev: f64, h: f64, h_prev: f64, f: f64, c2: f
 }
 
 /// The failure of a lookup of the record: a load whose continuation is no waveform is
-/// [`WaveFail::Extrapolation`], any other is [`WaveFail::Range`].
+/// [`WaveFail::Extrapolation`], a slew whose continuation is none [`WaveFail::SlewExtrapolation`],
+/// any other is [`WaveFail::Range`].
 fn lookup_fail(e: WaveError) -> WaveFail {
     match e {
         WaveError::Extrapolated { .. } => WaveFail::Extrapolation(e),
+        WaveError::SlewExtrapolated { .. } => WaveFail::SlewExtrapolation(e),
         _ => WaveFail::Range(e),
     }
 }
@@ -330,6 +343,7 @@ fn solve_raw(
         below: false,
         above: false,
         pos: pos_all,
+        slew_side: cell.slew_extrapolated(),
     };
     for r in 0..n {
         raw.dur[r] = piece(lib, w, &cell, pos, v, r).map_err(range)?;
@@ -626,6 +640,7 @@ pub(crate) fn solve_with(
         delay_table: table.delay,
         below: raw.below,
         above: raw.above,
+        slew_side: raw.slew_side,
     };
     let anchored = solved.anchored_slew();
     if solved.delay.is_finite()
@@ -643,8 +658,9 @@ pub(crate) fn solve_with(
 
 /// The hold resistance after the upper slew threshold of a solve, kOhm: the rail distance
 /// `swing (1 - v_hi)` over the current of the record at the upper slew threshold at the
-/// capacitance of the last piece. `None` when the record has no positive current there or the
-/// lookup lies outside the axes. The anchor is ours (see the module notes); the solve does not
+/// capacitance of the last piece. `None` when the record has no current of the sign of its axes
+/// there (a continuation of the slew or the load axis that takes the current through zero is none)
+/// or the lookup fails. The anchor is ours (see the module notes); the solve does not
 /// read it, a caller that needs [`Solved::tail`] does.
 #[must_use]
 pub fn hold_resistance(
@@ -656,9 +672,24 @@ pub fn hold_resistance(
 ) -> Option<f64> {
     let w = arc.wave[out.idx()].as_ref()?;
     let cell = lib.wave_cell(w, in_slew, solved.c_region[HI]).ok()?;
-    let i = cell
-        .current_at(lib.wave_level(w, solved.frac[HI]).ok()?)
+    let pos = lib.wave_level(w, solved.frac[HI]).ok()?;
+    let i = cell.current_at(pos).ok()?;
+    // A continuation of the slew or the load axis must keep the sign of the current at the end of
+    // the axes: a current that the line takes through zero is no current of the driver. The sign
+    // of the record (negative for a falling CCS output) is that of the nearest point on the axes.
+    let clamp = |axis: &[f64], x: f64| x.clamp(axis[0], axis[axis.len() - 1]);
+    let near = lib
+        .wave_cell(
+            w,
+            clamp(lib.wave_slews(w), in_slew),
+            clamp(lib.wave_loads(w), solved.c_region[HI]),
+        )
+        .ok()?
+        .current_at(pos)
         .ok()?;
+    if i * near <= 0.0 || !(i * near).is_finite() {
+        return None;
+    }
     let rh = w.swing * (1.0 - solved.frac[HI]) / i.abs();
     (rh.is_finite() && rh > 0.0).then_some(rh)
 }
