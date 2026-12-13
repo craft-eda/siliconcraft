@@ -357,7 +357,7 @@ impl PinIndex {
 ///
 /// # Errors
 /// `SYN1019` when the matching spent more than `budget` steps; the refusals of the pool (a lost
-/// task) as [`diag`] gives them.
+/// task) as the pool reports them.
 pub fn find_pins(
     plan: &FlatPlan<'_>,
     patterns: &[String],
