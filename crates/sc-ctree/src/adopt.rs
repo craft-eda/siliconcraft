@@ -319,8 +319,41 @@ fn kept_in_tree(view: &View<'_>, t: &Tree) -> Vec<PinId> {
     out
 }
 
-/// [`adopt`] for a rebuild of the trees: the record has the inverters of [`kept_inverters`] as
-/// gates, so every repeater left in it can go. Returns the record and those output pins.
+/// The output pins of the buffers marked keep on the trees of `rec`, ascending: a boundary
+/// buffer, which the flow keeps where a constraint names a pin of a dissolved scope, and any other
+/// buffer the flow marks. The build cannot take such a buffer out and cannot size it away, so it
+/// works as a gate: it ends the tree above and its output starts a tree of its own.
+///
+/// One scan of the nodes of each tree, in parallel by tree; memory is the list of the pins.
+///
+/// # Errors
+/// `CTR0006` without a library set.
+pub fn kept_buffers(d: &Design, rec: &ClockTreeRecord) -> Result<Vec<PinId>, Diagnostic> {
+    let view = View::new(d, Vec::new())
+        .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
+    let parts = sc_kernel::try_map(rec.trees(), |_, t| {
+        let mut out = Vec::new();
+        for i in 0..t.len() {
+            if t.role(i) != Role::Buffer {
+                continue;
+            }
+            if let Obj::Pin(p) = t.obj(i)
+                && d.insts.keep_of(*d.pins.inst.get(p.raw()))
+                && let Load::Repeater(_, Some(o)) = view.load(p)
+            {
+                out.push(o);
+            }
+        }
+        Ok(out)
+    })?;
+    let mut out: Vec<PinId> = parts.into_iter().flatten().collect();
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// [`adopt`] for a rebuild of the trees: the record has the inverters of [`kept_inverters`] and
+/// the buffers of [`kept_buffers`] as gates, so every repeater left in it can go. Returns the
+/// record and those output pins, ascending.
 ///
 /// # Errors
 /// As [`adopt`].
@@ -330,7 +363,10 @@ pub fn adopt_to_rebuild(
     user: Arc<UserData>,
 ) -> Result<(Adopted, Vec<PinId>), Diagnostic> {
     let a = adopt(d, sources, Arc::clone(&user))?;
-    let kept = kept_inverters(d, &a.record)?;
+    let mut kept = kept_inverters(d, &a.record)?;
+    kept.extend(kept_buffers(d, &a.record)?);
+    kept.sort_unstable();
+    kept.dedup();
     if kept.is_empty() {
         return Ok((a, kept));
     }

@@ -16,7 +16,7 @@ use sc_core::id::{InstId, LibCellId, PinId};
 use sc_core::names::NameLookup;
 use sc_ctree::{Adopted, ClockSource, ClockTreeRecord, Obj, Role};
 use sc_cts::codes::{
-    DONT_USE, GENERATED, KEPT_INVERTERS, LIMITS, NO_AREA, NO_CAP_LIMIT, NO_CELLS, NO_SINKS,
+    DONT_USE, GENERATED, KEPT_BUFFERS, KEPT_INVERTERS, LIMITS, NO_AREA, NO_CAP_LIMIT, NO_CELLS, NO_SINKS,
     NO_SLEW_LIMIT, NO_WIRE, NOT_A_BUFFER, NOTHING_TO_BUILD, REBUILT, UNCLOCKED, UNKNOWN_CELL,
 };
 use sc_cts::{BuildLimits, CellModel, CtsClusterKnobs, CtsKnobs, StageTable, Tabled, WireRc};
@@ -590,18 +590,38 @@ pub(super) fn setup(ctx: &mut Ctx) -> Result<Setup, Diagnostic> {
                     ));
                 }
             }
-            if !stay.is_empty() {
-                let first: Vec<String> = stay
-                    .iter()
+            // A buffer the flow marks keep is a boundary buffer of a pin that a constraint
+            // names; any other repeater that stays is an inverter.
+            let d = &snap.design;
+            let (buffers, inverters): (Vec<PinId>, Vec<PinId>) = stay
+                .iter()
+                .partition(|&&p| d.insts.keep_of(*d.pins.inst.get(p.raw())));
+            let first = |pins: &[PinId]| -> String {
+                pins.iter()
                     .take(5)
-                    .map(|&p| sc_ctree::netlist::obj_name(&snap.design, Obj::Pin(p)))
-                    .collect();
+                    .map(|&p| sc_ctree::netlist::obj_name(d, Obj::Pin(p)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            if !inverters.is_empty() {
                 findings.push(Diagnostic::new(
                     KEPT_INVERTERS,
                     format!(
                         "{} inverters stay on the clock trees, for the clock sense of the sinks behind them; first outputs: {}",
-                        stay.len(),
-                        first.join(", ")
+                        inverters.len(),
+                        first(&inverters)
+                    ),
+                ));
+            }
+            if !buffers.is_empty() {
+                let n = buffers.len();
+                findings.push(Diagnostic::new(
+                    KEPT_BUFFERS,
+                    format!(
+                        "{n} {} marked keep stay{} on the clock trees as gates (the boundary buffers of pins that constraints name); first outputs: {}",
+                        if n == 1 { "buffer" } else { "buffers" },
+                        if n == 1 { "s" } else { "" },
+                        first(&buffers)
                     ),
                 ));
             }

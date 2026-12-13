@@ -41,6 +41,8 @@ pub const REFINE_NO_LATENCY: Code = Code::error("CTS0017");
 pub const NOTHING_TO_BUILD: Code = Code::note("CTS0018");
 /// Inverters on a clock tree stay, so that their sinks keep their clock sense.
 pub const KEPT_INVERTERS: Code = Code::note("CTS0019");
+/// Buffers that the flow marks keep stay on a clock tree as gates of it.
+pub const KEPT_BUFFERS: Code = Code::note("CTS0032");
 /// How far the buffers landed from their planned points.
 pub const BUFFER_MOVES: Code = Code::note("CTS0020");
 /// A buffer landed farther from its planned point than the bound.
@@ -209,6 +211,11 @@ pub const CODES: &[CodeInfo] = &[
         code: KEPT_INVERTERS,
         summary: "inverters on a clock tree stay for the clock sense of their sinks",
         explanation: "Sinks behind an odd number of the inverters of a clock tree need the inverted clock, and the build inserts buffers only. The topmost inverter with such a sink below it stays and works as a gate: its output starts a tree of its own, whose latency plus the delay of the inverter is balanced in the tree above against the sinks of the true sense. The other repeaters are built again. The message gives the count and the first inverters. Severity: note.",
+    },
+    CodeInfo {
+        code: KEPT_BUFFERS,
+        summary: "buffers marked keep on a clock tree stay as gates",
+        explanation: "A buffer that the flow marks keep stays on the clock tree: the build cannot take it out and must not size it away. The flow marks a buffer keep where a constraint names a pin of a scope that synthesis dissolved (a boundary buffer). The buffer works as a gate: it ends the tree above and its output starts a tree of its own, which is built first; the latency of that tree plus the delay of the buffer is balanced in the tree above. The cell of the buffer is not changed. The message gives the count and the first outputs. Severity: note.",
     },
     CodeInfo {
         code: INTERNAL,

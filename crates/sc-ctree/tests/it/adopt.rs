@@ -385,6 +385,51 @@ fn the_record_for_a_rebuild_has_the_kept_inverter_as_a_gate() {
     assert_eq!(*rec, again.record);
 }
 
+/// A buffer marked keep (the boundary buffer of a pin that a constraint names) is a gate of the
+/// rebuild: it ends the tree above, its output roots a tree of its own, and the plan of removal
+/// leaves it. Without the mark the same buffer is a repeater that goes.
+#[test]
+fn a_buffer_marked_keep_is_a_gate_of_the_rebuild() {
+    let mut s = build();
+    let user = || Arc::new(UserData::default());
+    let d = s.db.snapshot().design;
+    let a = sc_ctree::adopt(&d, &sources(&s), user()).unwrap();
+    assert_eq!(sc_ctree::kept_buffers(&d, &a.record).unwrap(), []);
+    let (a, kept) = sc_ctree::adopt_to_rebuild(&d, &sources(&s), user()).unwrap();
+    assert!(
+        sc_ctree::remove::plan(&d, &a.record)
+            .unwrap()
+            .insts
+            .contains(&s.b0)
+    );
+    let out = pin_of(&s.db, s.b0, "X");
+    assert!(!kept.contains(&out));
+
+    let mut t = s.db.begin();
+    t.set_inst_keep(s.b0, true).unwrap();
+    let _ = t.commit("keep b0");
+    let d = s.db.snapshot().design;
+    let a = sc_ctree::adopt(&d, &sources(&s), user()).unwrap();
+    assert_eq!(sc_ctree::kept_buffers(&d, &a.record).unwrap(), [out]);
+    let (a, kept) = sc_ctree::adopt_to_rebuild(&d, &sources(&s), user()).unwrap();
+    assert!(kept.contains(&out), "{kept:?}");
+    let below = a
+        .record
+        .trees()
+        .iter()
+        .find(|t| t.root() == Obj::Pin(out))
+        .expect("the output of the kept buffer roots a tree");
+    assert_eq!(
+        below.meta().parent_gate,
+        Some(pin_of(&s.db, s.b0, "A").raw())
+    );
+    let input = pin_of(&s.db, s.b0, "A");
+    let r = a.record.find(Obj::Pin(input)).unwrap();
+    assert_eq!(a.record.trees()[r.tree as usize].role(r.node), Role::Gate);
+    let plan = sc_ctree::remove::plan(&d, &a.record).unwrap();
+    assert!(!plan.insts.contains(&s.b0), "{:?}", plan.insts);
+}
+
 #[test]
 fn a_clock_on_an_output_port_has_no_tree() {
     let s = build();

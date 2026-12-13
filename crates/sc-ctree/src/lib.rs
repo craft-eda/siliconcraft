@@ -24,7 +24,8 @@ pub mod user;
 use std::sync::Arc;
 
 pub use adopt::{
-    Adopted, ClockSource, adopt, adopt_stopping_at, adopt_to_rebuild, check_flat, kept_inverters,
+    Adopted, ClockSource, adopt, adopt_stopping_at, adopt_to_rebuild, check_flat, kept_buffers,
+    kept_inverters,
 };
 pub use codes::CODES;
 pub use record::{
