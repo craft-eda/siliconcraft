@@ -61,8 +61,8 @@ use crate::codes::{
 use crate::dce::{BitRefinement, BitSubject, Dce, DceFault};
 use crate::expand_xor::{ExpandXor, ExpandXorFault};
 use crate::ff_extract::{Carriers, ControlFault, FfExtract, FlopKind};
-use crate::insert_ties::{InsertTies, TieFault, TieKnobs};
 use crate::inline::{Inline, PinFault};
+use crate::insert_ties::{InsertTies, TieFault, TieKnobs};
 use crate::knobs::{ClockGateKnobs, DatapathKnobs, DftKnobs, LogicOptKnobs};
 use crate::legalize_dff::{DffFault, LegalizeDff, LegalizeRefinement, carriers_of};
 use crate::logic_opt::command::{HookSwitch, LogicCommand, fault_hooks};

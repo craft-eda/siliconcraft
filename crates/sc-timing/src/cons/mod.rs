@@ -57,9 +57,9 @@ use drc::LimitCmd;
 pub use drc::{DrcClass, DrcLimit, DrcScope};
 pub use ideal::IdealSource;
 pub use log::QueryLog;
-pub use query::{PinPatterns, pin_patterns};
 pub use paths::{ExcIndex, ExcKind, Exception, PointSet, UNCLOCKED};
 use query::{Obj, Want};
+pub use query::{PinPatterns, pin_patterns};
 pub use touch::{Touch, TouchRec};
 
 /// Glob steps one resolution may spend in all, besides the allowance per vertex. A step is a few

@@ -353,13 +353,13 @@ pub fn common(
 /// the result with the output of each pin buffer replaced by its input must equal it (a buffer
 /// does not change a function; the structure is what the `CHECK` lines guard).
 pub fn inline_same_function(before: &BitIr, after: &BitIr) -> Res<()> {
-    let top = *before.roots().first().ok_or("the input has no root module")?;
+    let top = *before
+        .roots()
+        .first()
+        .ok_or("the input has no root module")?;
     let (plain, _) = sc_synth::inline::inline_flat(before, top, &[]).map_err(|d| show(&d))?;
     let mut stripped = after.clone();
-    let m = *after
-        .modules()
-        .first()
-        .ok_or("the result has no module")?;
+    let m = *after.modules().first().ok_or("the result has no module")?;
     // One buffer after the other, each read from the value as it stands: a buffer may read the
     // output of another.
     for c in after.cells_of(m) {

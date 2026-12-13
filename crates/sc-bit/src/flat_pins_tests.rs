@@ -37,11 +37,7 @@ fn design() -> (BitIr, BModuleId) {
 
 fn pins_of(plan: &FlatPlan<'_>, want: &[&str]) -> Vec<PinPick> {
     let m = plan
-        .pin_matches(
-            &Serial,
-            &|_| true,
-            &|t| want.contains(&t),
-        )
+        .pin_matches(&Serial, &|_| true, &|t| want.contains(&t))
         .unwrap();
     assert!(m.inouts.is_empty());
     m.picks
@@ -74,15 +70,25 @@ fn a_named_output_gets_a_buffer_and_an_unnamed_one_does_not() {
     assert_eq!(picks.len(), 1);
     let plan = plan.hold_pins(&picks, BUF, None).unwrap();
     let flat = plan.build(&Serial, None).unwrap();
-    assert!(verify(&flat, &sc_db::DpRegionTable::default()).is_ok(), "{:?}", verify(&flat, &sc_db::DpRegionTable::default()).diags);
+    assert!(
+        verify(&flat, &sc_db::DpRegionTable::default()).is_ok(),
+        "{:?}",
+        verify(&flat, &sc_db::DpRegionTable::default()).diags
+    );
     // o1 reads the buffer of u/y, whose input is the AND of the inputs.
     let (c, name) = cell_of(&flat, out_driver(&flat, "o1")).expect("o1 is a buffer");
     assert_eq!(name, "u/y$pin");
     let inner = flat.cell_inputs(c)[0];
     assert_eq!(flat.node_kind(inner.node()), NodeKind::And);
     // The same output of the other instance and the other output of this one are not kept.
-    assert_eq!(flat.node_kind(out_driver(&flat, "o3").node()), NodeKind::And);
-    assert_eq!(flat.node_kind(out_driver(&flat, "o2").node()), NodeKind::Input);
+    assert_eq!(
+        flat.node_kind(out_driver(&flat, "o3").node()),
+        NodeKind::And
+    );
+    assert_eq!(
+        flat.node_kind(out_driver(&flat, "o2").node()),
+        NodeKind::Input
+    );
     assert_eq!(flat.cells_of(flat.modules()[0]).len(), 1);
     // The table names the cell by scope, port, bit and direction.
     let row = flat.pin_cell_of(c).unwrap();
@@ -102,18 +108,32 @@ fn an_input_bit_is_a_buffer_in_front_of_the_logic_of_the_scope() {
         .unwrap()
         .build(&Serial, None)
         .unwrap();
-    assert!(verify(&flat, &sc_db::DpRegionTable::default()).is_ok(), "{:?}", verify(&flat, &sc_db::DpRegionTable::default()).diags);
+    assert!(
+        verify(&flat, &sc_db::DpRegionTable::default()).is_ok(),
+        "{:?}",
+        verify(&flat, &sc_db::DpRegionTable::default()).diags
+    );
     // o2 = u.z = u.a is the buffer, driven by the input x1 of the top.
     let (c, name) = cell_of(&flat, out_driver(&flat, "o2")).expect("o2 is a buffer");
     assert_eq!(name, "u/a$pin");
-    assert_eq!(flat.node_kind(flat.cell_inputs(c)[0].node()), NodeKind::Input);
+    assert_eq!(
+        flat.node_kind(flat.cell_inputs(c)[0].node()),
+        NodeKind::Input
+    );
     // o1 = u.a & u.b reads the buffer, and v reads x1 directly.
     let and = out_driver(&flat, "o1");
-    assert!(flat.fanins(and.node()).iter().any(|l| l.node() == out_driver(&flat, "o2").node()));
+    assert!(
+        flat.fanins(and.node())
+            .iter()
+            .any(|l| l.node() == out_driver(&flat, "o2").node())
+    );
     let row = flat.pin_cell_of(c).unwrap();
     assert!(!row.output);
     let v = flat.fanins(out_driver(&flat, "o3").node());
-    assert!(v.iter().all(|l| flat.node_kind(l.node()) == NodeKind::Input));
+    assert!(
+        v.iter()
+            .all(|l| flat.node_kind(l.node()) == NodeKind::Input)
+    );
 }
 
 #[test]
@@ -157,7 +177,10 @@ fn a_pick_with_no_binding_is_refused() {
     // The top has no occurrence below it to bind to.
     picks[0].occ = 0;
     let e = plan.hold_pins(&picks, BUF, None).err().unwrap();
-    assert!(matches!(e, FlatError::Refused(FlatRefusal::Pin, _)), "{e:?}");
+    assert!(
+        matches!(e, FlatError::Refused(FlatRefusal::Pin, _)),
+        "{e:?}"
+    );
 }
 
 #[test]

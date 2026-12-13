@@ -43,8 +43,7 @@ mod case_checks;
 
 use case_checks::{
     bit_same_function, failure, has_pass, inline_same_function, lib_set, lower_same_function,
-    netlist_same_function,
-    read_failure, word_same_function,
+    netlist_same_function, read_failure, word_same_function,
 };
 use std::fmt::Write as _;
 

@@ -1338,7 +1338,10 @@ impl<'a> FlatPlan<'a> {
     /// The flat text of the pin `pick` (`path/port` or `path/port[bit]`).
     #[must_use]
     pub fn pin_label(&self, pick: &PinPick) -> String {
-        let name = self.src.strings.get(*self.src.ports.name.get(pick.port.raw()));
+        let name = self
+            .src
+            .strings
+            .get(*self.src.ports.name.get(pick.port.raw()));
         let local = if pick.scalar {
             name.to_string()
         } else {
@@ -1352,7 +1355,10 @@ impl<'a> FlatPlan<'a> {
     /// ports use). `None` when the pick is no input or output of the module of its occurrence.
     #[must_use]
     pub fn pin_place(&self, pick: &PinPick) -> Option<(BModuleId, bool, u32)> {
-        let m = self.layouts.get(self.occs.get(pick.occ as usize)?.layout as usize)?.module;
+        let m = self
+            .layouts
+            .get(self.occs.get(pick.occ as usize)?.layout as usize)?
+            .module;
         let row = pick.port.raw();
         if row >= self.src.ports.dir.len() || *self.src.ports.module.get(row) != m.raw() {
             return None;
@@ -1394,7 +1400,11 @@ impl<'a> FlatPlan<'a> {
             ..PinSet::default()
         };
         for pick in sorted {
-            let place = if pick.occ == 0 { None } else { self.pin_place(&pick) };
+            let place = if pick.occ == 0 {
+                None
+            } else {
+                self.pin_place(&pick)
+            };
             let Some((_, out, ord)) = place else {
                 return refuse(
                     FlatRefusal::Pin,
@@ -1512,8 +1522,7 @@ impl<'a> FlatPlan<'a> {
             }
         };
         let cell = ring.iter().find(|&&v| {
-            nodes.get(v).0 == NodeKind::CellOut
-                && Self::occ_of(&self.node_base, v) != self.tail()
+            nodes.get(v).0 == NodeKind::CellOut && Self::occ_of(&self.node_base, v) != self.tail()
         });
         let lead = cell.map_or(String::new(), |&v| {
             let o = Self::occ_of(&self.node_base, v);
@@ -2161,7 +2170,9 @@ impl<'a> FlatPlan<'a> {
             if !fresh {
                 return refuse(
                     FlatRefusal::Name,
-                    format!("the boundary pin buffer {name} gets a flat name that another cell has"),
+                    format!(
+                        "the boundary pin buffer {name} gets a flat name that another cell has"
+                    ),
                 );
             }
             out.pin.push(id);
@@ -2204,7 +2215,12 @@ impl<'a> FlatPlan<'a> {
             if o == self.tail() && !self.pins.rows.is_empty() {
                 // The output of the buffer of a boundary pin.
                 let j = r - self.node_base[o as usize];
-                b.push(NodeKind::CellOut, [self.cell_base[o as usize] + j, 0], None, 0);
+                b.push(
+                    NodeKind::CellOut,
+                    [self.cell_base[o as usize] + j, 0],
+                    None,
+                    0,
+                );
                 continue;
             }
             let l = self.layout_of(o);
@@ -2307,8 +2323,7 @@ impl<'a> FlatPlan<'a> {
                 let row = &self.pins.rows[j as usize];
                 b.alive.push(true);
                 b.kind.push(CellKind::Fixed);
-                b.libcell
-                    .push(self.pins.buffer.map_or(0, |x| x.cell.raw()));
+                b.libcell.push(self.pins.buffer.map_or(0, |x| x.cell.raw()));
                 b.module.push(0);
                 b.n_out.push(1);
                 b.name.push(names[r as usize]);

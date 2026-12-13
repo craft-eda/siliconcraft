@@ -161,9 +161,9 @@ pub use scorr::check::{Copies, Occurrences, Placement, add_copies, occurrences_o
 pub use scorr::{ModuleSweep, Scorr, SeqRefinement};
 pub use seq_constprop::{Facts, HoldInputs, ProofSet, SeqConstprop};
 pub use specialise::{
-    EqPremise, Equated, Forced, ModuleConstants, Premise, Propagated, check_propagation,
-    PinKeep, propagate_port_constants, propagate_port_constants_in,
-    propagate_port_constants_keeping, tops_in,
+    EqPremise, Equated, Forced, ModuleConstants, PinKeep, Premise, Propagated, check_propagation,
+    propagate_port_constants, propagate_port_constants_in, propagate_port_constants_keeping,
+    tops_in,
 };
 pub use sroa::{Sroa, SroaCfg, SroaCounts, SroaEvidence, SroaFault};
 pub use stored::{
@@ -175,7 +175,10 @@ pub use techmap::{Techmap, TechmapRefinement, techmap_codes};
 pub use timing::{
     LitNets, ModuleNets, NetShape, NetWire, NoWire, SpanWire, WireModel, region_times,
 };
-pub use tops::{CopyMode, CsaRecord, TOPS, Tops, applied_in, blocks_in, is_module_of, pin_rows, pins_in, word_ids_of};
+pub use tops::{
+    CopyMode, CsaRecord, TOPS, Tops, applied_in, blocks_in, is_module_of, pin_rows, pins_in,
+    word_ids_of,
+};
 pub use uniquify::Uniquify;
 pub use width_reduce::{NarrowCounts, WidthReduce, narrow};
 pub use word::{WordRefinement, WordSubject};

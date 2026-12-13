@@ -299,9 +299,9 @@ impl PinIndex {
         {
             return true;
         }
-        self.lens
-            .iter()
-            .any(|&l| l <= dir.len() && dir.is_char_boundary(l) && self.by_lit.contains_key(&dir[..l]))
+        self.lens.iter().any(|&l| {
+            l <= dir.len() && dir.is_char_boundary(l) && self.by_lit.contains_key(&dir[..l])
+        })
     }
 
     /// Whether a pattern matches the pin text. A match that runs out of its steps takes the pin

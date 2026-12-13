@@ -1005,20 +1005,23 @@ fn a_pin_that_a_constraint_names_stays_a_kept_buffer() {
     call(&reg, &mut c, "io.read_sdc", json!({"files": [file]})).unwrap();
     let out = lower(&reg, &mut c).unwrap();
     assert_eq!(out["inline"]["held_pins"], 1, "{out}");
-    assert!(out["inline"]["held_pin_area_um2"].as_f64().unwrap() > 0.0, "{out}");
+    assert!(
+        out["inline"]["held_pin_area_um2"].as_f64().unwrap() > 0.0,
+        "{out}"
+    );
     // The record holds the kept bit: the output bit 0 of the module of `u0`.
     let snap = c.db.snapshot();
-    let tops = snap
-        .design
-        .ext::<Tops>(&TOPS)
-        .unwrap();
+    let tops = snap.design.ext::<Tops>(&TOPS).unwrap();
     assert_eq!(tops.pins().len(), 1, "{:?}", tops.pins());
     assert_eq!(tops.pins()[0].1, 1, "output bit 0 is code 1");
     drop(snap);
     steps(&reg, &mut c, &["map"]);
     let names = cell_names(&c);
     assert!(names.iter().any(|n| n == "u0/y$pin"), "{names:?}");
-    assert!(!names.iter().any(|n| n.starts_with("u1/y$pin")), "{names:?}");
+    assert!(
+        !names.iter().any(|n| n.starts_with("u1/y$pin")),
+        "{names:?}"
+    );
     let snap = c.db.snapshot();
     let d = &snap.design;
     let kept: Vec<String> = (0..d.insts.len())

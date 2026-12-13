@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use sc_api::diag::{Diagnostic, Severity};
 use sc_bit::BitIr;
+use sc_bit::flat::{PinBuffer, PinPick};
 use sc_core::id::DpRegionId;
 use sc_kernel::Env;
-use sc_bit::flat::{PinBuffer, PinPick};
 use sc_synth::codes::{SYN0001, SYN1017};
 use sc_synth::inline::{
     Copied, arc_notes, build_flat, copy_shared, find_pins, hold_pins, inout_warnings, pin_buffer,

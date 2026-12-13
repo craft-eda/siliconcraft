@@ -755,7 +755,8 @@ impl<'a> Engine<'a> {
 
     /// Replaces input bit `pin` of `c` when every instance ties it to the same constant.
     fn tied(&mut self, c: BModuleId, pin: usize) {
-        if self.tops.contains(&c) || self.kept.contains(&c) || self.pins.contains(&(c, false, pin)) {
+        if self.tops.contains(&c) || self.kept.contains(&c) || self.pins.contains(&(c, false, pin))
+        {
             return;
         }
         let total = self.users.get(&c).map_or(0, Vec::len);

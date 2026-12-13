@@ -80,8 +80,8 @@ pub use ids::{BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, Node
 pub use ir::{ARITH_UNIT, COLUMNS, column_name};
 pub use ir::{
     Applied, ApplyFaults, Batch, BitBody, BitIr, BitMark, BodyBytes, Committed, Counts, DffSpec,
-    FanMode, Hits, NewGate, NodeMap, Opened, PassView, PinCell, Probes, Readers, SeqInfo, SetReset, State,
-    UseIndex, View,
+    FanMode, Hits, NewGate, NodeMap, Opened, PassView, PinCell, Probes, Readers, SeqInfo, SetReset,
+    State, UseIndex, View,
 };
 pub use kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SEQ_KEEP, SYNC_SETS};
 pub use lit::Lit;
