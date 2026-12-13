@@ -1024,6 +1024,59 @@ fn a_level_above_dp_sinks_on_a_net_across_the_die_is_built() {
     applies(&mut w, &b, &[top], Point { x: 0, y: 0 }, &places);
 }
 
+/// The runs of a split level are covered on several threads and merged in run order: the plan
+/// is the same at one, two and five threads, and the buffers of the runs are numbered on from
+/// each other (every buffer input is set, every net a buffer drives is its own).
+#[test]
+fn the_runs_of_a_split_level_make_the_same_plan_at_any_thread_count() {
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let n = t.add_net("n", top).unwrap();
+    let i = t.add_net("i", top).unwrap();
+    inst(&w.libs, &mut t, top, "g0", "INV1", &[("A", i), ("Y", n)]);
+    let names: Vec<String> = (0..40).map(|k| format!("s{k}")).collect();
+    for s in &names {
+        inst(&w.libs, &mut t, top, s, "INV1", &[("A", n)]);
+    }
+    let _ = t.commit("a net across the die");
+    let snap = w.db.snapshot();
+    let hier = Hier::new(&snap.design, &w.libs).unwrap();
+    let segs = hier.segments(n).unwrap();
+    let at = |_: usize, k: usize| Point {
+        x: (i32::try_from(k).unwrap() + 1) * 60_000,
+        y: 0,
+    };
+    let m = Mock {
+        wire: 0.0001,
+        slew_per_ff: 0.0,
+    };
+    let mut kn = knobs();
+    kn.step_dbu = 5_000;
+    kn.dp_sinks = 4;
+    let input = input_at(&w, &segs, Point { x: 0, y: 0 }, &at, kn, &m);
+    let plan_at = |threads: usize| {
+        let b = sc_kernel::run_at(threads, || build_net(&input).unwrap()).unwrap();
+        (format!("{:?}", b.plan), b.vg_work, b.vg_candidates)
+    };
+    let one = plan_at(1);
+    assert_eq!(one, plan_at(2));
+    assert_eq!(one, plan_at(5));
+    let b = build_net(&input).unwrap();
+    assert!(b.plan.buffers.len() > 10, "{}", b.plan.buffers.len());
+    // Every buffer drives a net of its own, and no input was left unset.
+    let mut driven = std::collections::BTreeSet::new();
+    for buf in &b.plan.buffers {
+        let NetRef::New(o) = buf.output else {
+            panic!("a buffer drives a net of the design: {buf:?}");
+        };
+        assert!(driven.insert(o), "net {o} has two drivers");
+        assert!((o as usize) < b.plan.nets.len(), "{buf:?}");
+        assert_ne!(buf.input, NetRef::New(u32::MAX), "{buf:?}");
+    }
+}
+
 /// A run of a split level that meets the limits as one stage but not the gain of a stage gets
 /// no buffer over all of it: it is halved, and here, where one sink already fills the gain of
 /// the largest buffer, the sinks stay as they are. No new buffer drives more than two sinks.

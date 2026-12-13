@@ -407,6 +407,25 @@ struct Sol {
     trace: u32,
 }
 
+/// What the solutions of one candidate share.
+struct Expand {
+    at: Point,
+    wire_at: Point,
+    timed: bool,
+    lazy_pins: bool,
+    max_sites: Option<u64>,
+}
+
+/// What one solution made at a candidate: its required times when the model set them, the
+/// buffers that can go on it with their required time, the wire it made and the stages it
+/// estimated.
+struct Expanded {
+    q: Option<(f64, f64)>,
+    news: Vec<(usize, f64, PinTime)>,
+    wire: WireSlot,
+    work: u64,
+}
+
 /// The wire of the open sinks of one solution at a candidate, made on the first stage that needs
 /// it: `made` says whether the model was asked, `wire` what it gave (nothing for a model with no
 /// wire to share).
@@ -922,7 +941,7 @@ impl Vg<'_> {
         s: &Sol,
         known: Option<StageDetail>,
         shared: Shared<'_>,
-        run: &mut Run,
+        work: &mut u64,
     ) -> Result<Option<f64>, Diagnostic> {
         let k = self.knobs;
         if s.pins > k.share * b.out_max_cap
@@ -930,7 +949,7 @@ impl Vg<'_> {
         {
             return Ok(None);
         }
-        run.work += 1;
+        *work += 1;
         let d = match known {
             Some(d) => d,
             None => self.model.stage_detail_on(
@@ -1037,6 +1056,83 @@ impl Vg<'_> {
         Ok(d)
     }
 
+    /// The stage of solution `s` at a candidate and the buffers that can be put on it (the
+    /// work of one solution of [`Vg::with_buffers`]). `skip` says, from the required-time bound
+    /// of the solution and a buffer, that the buffer is not tried.
+    fn expand(
+        &self,
+        s: &Sol,
+        cx: &Expand,
+        skip: &mut dyn FnMut(f64, usize) -> Result<bool, Diagnostic>,
+    ) -> Result<Expanded, Diagnostic> {
+        let (at, wire_at) = (cx.at, cx.wire_at);
+        // The required time of the solution here by the model: what a stage that starts
+        // here gives the open sinks, from the stage of the first buffer (whose closing
+        // reuses the detail). Every solution at a candidate is set so, whether or not a
+        // buffer is tried on it, so the prune compares like with like. The Elmore numbers of
+        // the edges below only carried the solution from the last candidate to this one.
+        let mut first: Option<StageDetail> = None;
+        // The wire of the open sinks with the driver at the pin of the first buffer, made
+        // when a stage needs it and shared by every buffer size and both input slews of
+        // this solution: the other sizes read it with a series segment for the offset of
+        // their output pin (ranking; the chosen tree is judged fresh).
+        let mut wire = WireSlot::default();
+        let mut q_now = None;
+        let mut q_hi = s.q_hi;
+        if cx.timed
+            && let Some(b0) = self.buffers.first()
+        {
+            let w = self.wire_of(&mut wire, wire_at, &s.open)?;
+            let d = self.model.stage_detail_on(
+                w.wire,
+                w.at,
+                b0.cell,
+                b0.out_at(at),
+                &s.open,
+                self.slew_of(b0),
+            )?;
+            let both = stage_required_both(&d, &s.open_q)?;
+            q_now = Some(both);
+            q_hi = both.1;
+            first = Some(d);
+        }
+        let mut work = 0;
+        let mut news = Vec::new();
+        for (bi, b) in self.buffers.iter().enumerate() {
+            let known = if bi == 0 { first.take() } else { None };
+            // A solution above the width bound is dropped by the prune whatever its other
+            // numbers are, so it is not made and its stage is not estimated.
+            if cx
+                .max_sites
+                .is_some_and(|m| s.sites + u64::from(b.width_sites) > m)
+            {
+                continue;
+            }
+            // The same for a solution that the delay of the buffer and of the driver take
+            // under the floor whatever the load: the delays only grow with it.
+            if skip(q_hi, bi)? {
+                continue;
+            }
+            let w = self.wire_of(&mut wire, wire_at, &s.open)?;
+            let Some(q) = self.buffer_stage(b, at, s, known, w, &mut work)? else {
+                continue;
+            };
+            let pin = if cx.lazy_pins {
+                PinTime::leaf(q)
+            } else {
+                let w = self.wire_of(&mut wire, wire_at, &s.open)?;
+                self.pin_time(b, at, s, q, cx.timed, w)?
+            };
+            news.push((bi, q, pin));
+        }
+        Ok(Expanded {
+            q: q_now,
+            news,
+            wire,
+            work,
+        })
+    }
+
     /// The solutions at `at` with a buffer of each size added to each solution of `sols`,
     /// pruned together with `sols`.
     fn with_buffers(
@@ -1056,57 +1152,40 @@ impl Vg<'_> {
         let mut wires: Vec<WireSlot> = Vec::with_capacity(base);
         let max_sites = run.rec.and_then(|r| r.max_sites);
         let wire_at = self.buffers.first().map_or(at, |b| b.out_at(at));
-        for i in 0..base {
-            // The required time of the solution here by the model: what a stage that starts
-            // here gives the open sinks, from the stage of the first buffer (whose closing
-            // reuses the detail). Every solution at a candidate is set so, whether or not a
-            // buffer is tried on it, so the prune compares like with like. The Elmore numbers of
-            // the edges below only carried the solution from the last candidate to this one.
-            let mut first: Option<StageDetail> = None;
-            // The wire of the open sinks with the driver at the pin of the first buffer, made
-            // when a stage needs it and shared by every buffer size and both input slews of
-            // this solution: the other sizes read it with a series segment for the offset of
-            // their output pin (ranking; the chosen tree is judged fresh).
-            let mut wire = WireSlot::default();
-            if run.timed
-                && let Some(b0) = self.buffers.first()
-            {
-                let w = self.wire_of(&mut wire, wire_at, &all[i].open)?;
-                let d = self.model.stage_detail_on(
-                    w.wire,
-                    w.at,
-                    b0.cell,
-                    b0.out_at(at),
-                    &all[i].open,
-                    self.slew_of(b0),
-                )?;
-                (all[i].q, all[i].q_hi) = stage_required_both(&d, &all[i].open_q)?;
-                first = Some(d);
+        // Each solution is expanded on its own (its wire, its stage at the candidate, the stage
+        // of each buffer size), so outside the recover mode they run on all threads; the new
+        // solutions are numbered in the order of the loop (solution, then buffer), so the arena
+        // and the ties of the prune are those of one thread at any thread count. The recover
+        // mode keeps the least delay of a buffer in `Run` and goes one solution at a time.
+        let ctx = Expand {
+            at,
+            wire_at,
+            timed: run.timed,
+            lazy_pins,
+            max_sites,
+        };
+        let expanded: Vec<Expanded> = if run.rec.is_none() {
+            sc_kernel::try_map(&all[..base], |_, s| {
+                self.expand(s, &ctx, &mut |_: f64, _: usize| Ok(false))
+            })?
+        } else {
+            let mut v = Vec::with_capacity(base);
+            let r = run.rec.unwrap_or_else(|| unreachable!("the recover mode"));
+            for s in &all[..base] {
+                let ex = self.expand(s, &ctx, &mut |q_hi: f64, bi: usize| {
+                    Ok(q_hi - self.buffer_delay_min(bi, at, run)? - r.drv_min_ps < r.floor)
+                })?;
+                v.push(ex);
             }
-            for (bi, b) in self.buffers.iter().enumerate() {
-                let known = if bi == 0 { first.take() } else { None };
-                // A solution above the width bound is dropped by the prune whatever its other
-                // numbers are, so it is not made and its stage is not estimated.
-                if max_sites.is_some_and(|m| all[i].sites + u64::from(b.width_sites) > m) {
-                    continue;
-                }
-                // The same for a solution that the delay of the buffer and of the driver take
-                // under the floor whatever the load: the delays only grow with it.
-                if let Some(r) = run.rec
-                    && all[i].q_hi - self.buffer_delay_min(bi, at, run)? - r.drv_min_ps < r.floor
-                {
-                    continue;
-                }
-                let w = self.wire_of(&mut wire, wire_at, &all[i].open)?;
-                let Some(q) = self.buffer_stage(b, at, &all[i], known, w, run)? else {
-                    continue;
-                };
-                let pin = if lazy_pins {
-                    PinTime::leaf(q)
-                } else {
-                    let w = self.wire_of(&mut wire, wire_at, &all[i].open)?;
-                    self.pin_time(b, at, &all[i], q, run.timed, w)?
-                };
+            v
+        };
+        for (i, ex) in expanded.into_iter().enumerate() {
+            run.work += ex.work;
+            if let Some((q, q_hi)) = ex.q {
+                (all[i].q, all[i].q_hi) = (q, q_hi);
+            }
+            for (bi, q, pin) in ex.news {
+                let b = &self.buffers[bi];
                 if lazy_pins {
                     pending.push((bi, i));
                 }
@@ -1138,7 +1217,7 @@ impl Vg<'_> {
                     trace,
                 });
             }
-            wires.push(wire);
+            wires.push(ex.wire);
         }
         let keys: Vec<Key> = all.iter().map(|s| Key::of(s, run.rec.is_some())).collect();
         let kept = self.prune(&keys, run);

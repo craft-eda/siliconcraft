@@ -1164,11 +1164,12 @@ fn trees(
     let trees_phase = ctx.env.live.phase("trees");
     let ticks = Ticks::new(&ctx.env.live, jobs.len());
     // The cost of a net is its terminals, so the largest nets start first and the many small
-    // ones fill the other threads behind them. One net is built by one thread: its levels cut the
-    // terminal order in one serial scan, so the phase is as long as the largest net (0.37 s of
-    // 0.7 s CPU for six nets of 381 to 2,592 buffers on ibex.full, 4 % of the step; the timer
-    // is the rest). Peak memory is the timer and the hierarchy index plus, per thread, the
-    // arrays of the net it builds (`crate::run`).
+    // ones fill the other threads behind them. The runs of a level above `dp_sinks` terminals and
+    // the solutions of each candidate of the dynamic program of one net run on all threads too
+    // (`crate::run`, `sc_buffer::vg`), so a net with a long clock tree does not hold one thread;
+    // the levels cut the terminal order in one serial scan, which is small beside them. Peak
+    // memory is the timer and the hierarchy index plus, per thread, the arrays of the net it
+    // builds and of its run (`crate::run`).
     let builds = try_map_costed(&jobs, NetJob::terminals, |_, job| {
         let _tick = ticks.tick();
         let input = source.input(job, &bufs, &model, bknobs)?;

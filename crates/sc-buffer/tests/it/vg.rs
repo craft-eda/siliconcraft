@@ -355,6 +355,61 @@ fn the_dp_meets_the_limits_at_the_least_cost_like_the_brute_force() {
     assert!(buffered >= 5, "only {buffered} cases need a buffer");
 }
 
+/// The solutions of a candidate are expanded on several threads and numbered in the order of
+/// one thread: the cost, the buffers (places and sizes), the work and the candidates are the
+/// same at one and at four threads, in the area mode and in mode `full`.
+#[test]
+fn the_candidates_expand_the_same_on_any_thread_count() {
+    let m = Lin {
+        d0: vec![3.0, 1.0],
+        rc: (0.0, 0.0),
+    };
+    let bufs = [
+        buf(0, 2.0, 3.0, f64::INFINITY),
+        buf(1, 3.0, 5.0, f64::INFINITY),
+    ];
+    let lut = Lut::load().unwrap();
+    let mut buffered = 0;
+    for (i, c) in cases().iter().enumerate() {
+        for full in [false, true] {
+            let k = knobs(full, c.step);
+            let shape = Shape::new(Point { x: 0, y: 0 }, &c.terms, &k, lut);
+            let vg = Vg {
+                model: &m,
+                buffers: &bufs,
+                knobs: &k,
+                prune_by_cost: true,
+                in_slew_ps: None,
+            };
+            let at = |threads: usize| {
+                sc_kernel::run_at(threads, || {
+                    let out = vg
+                        .solve(
+                            Source::Driver(driver(2.0, f64::INFINITY)),
+                            &shape,
+                            &c.terms,
+                            &Extra::default(),
+                        )
+                        .unwrap();
+                    let sol = out.sol.map(|s| (bufs_of(&s), s));
+                    (sol, out.work, out.candidates)
+                })
+                .unwrap()
+            };
+            let one = at(1);
+            assert_eq!(
+                format!("{one:?}"),
+                format!("{:?}", at(4)),
+                "case {i} full {full}"
+            );
+            if one.0.as_ref().is_some_and(|s| !s.0.is_empty()) {
+                buffered += 1;
+            }
+        }
+    }
+    assert!(buffered >= 5, "only {buffered} runs place a buffer");
+}
+
 /// The mutation: a prune that ignores the cost drops a cheaper solution, and the brute force
 /// sees it.
 #[test]

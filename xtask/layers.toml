@@ -131,7 +131,7 @@
 "sc-grid" = ["sc-kernel"]
 "sc-sim" = ["sc-kernel"]
 "sc-ctree" = ["sc-kernel"]
-"sc-buffer" = ["sc-steiner"]
+"sc-buffer" = ["sc-steiner", "sc-kernel"]
 "sc-size" = ["sc-libbuild"]
 "sc-equiv" = [
   "sc-equiv-aig",

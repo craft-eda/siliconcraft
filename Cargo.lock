@@ -5033,6 +5033,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-db",
+ "sc-kernel",
  "sc-steiner",
 ]
 

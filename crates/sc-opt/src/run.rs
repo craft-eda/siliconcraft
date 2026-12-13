@@ -50,7 +50,12 @@
 //! with the roots of the segments it takes while `pull_for_repeaters` runs its pull; the exposed
 //! pins of every segment (24 B each), a pin listed once per segment between it and the root,
 //! shared by the terminals that stand for it. The caller runs nets in parallel, so the peak is
-//! the number of threads times the arrays of the largest net times its depth of segments.
+//! the number of threads times the arrays of the largest net times its depth of segments. The runs
+//! of a split level and the solutions of a candidate of the dynamic program run on all threads
+//! (nested in the nets), so a thread that waits inside one may start another net: the peak is
+//! the arrays of the nets in flight, bounded by the nets the workers hold together with the
+//! fragments of the runs of the net they are on (one plan fragment per run, a few hundred bytes
+//! per buffer).
 
 use std::sync::Arc;
 
@@ -61,6 +66,7 @@ use sc_buffer::vg::{Extra, Node, Out, Shape, Solution, Source, Vg, critical_len}
 use sc_buffer::{BuildKnobs, DriverIn, Q_FREE, Src, StageSink, Term};
 use sc_core::geom::Point;
 use sc_core::id::{LibCellId, ModuleId};
+use sc_kernel::try_map_costed;
 use sc_steiner::Lut;
 
 use crate::codes::{
@@ -69,6 +75,19 @@ use crate::codes::{
 use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch};
 use crate::segment::{Entry, Link};
 use crate::tree::{NetBuild, NetInput};
+
+/// What the builder of one run of `split_repeaters` made, with the numbers of that builder.
+struct RunFrag {
+    plan: BufferPlan,
+    /// The inputs it gave to buffers of the plan before it.
+    foreign: Vec<(u32, NetRef)>,
+    /// The work and the candidates of its dynamic programs.
+    work: u64,
+    candidates: u64,
+    /// The terminals the run left.
+    out: Vec<Term>,
+    depth: u32,
+}
 
 /// A fixed load on the port-bound net of a segment.
 #[derive(Clone)]
@@ -180,6 +199,13 @@ struct Builder<'a> {
     vg_candidates: u64,
     /// The candidate spacing of the dynamic program of this net, set at its first use.
     step: std::cell::OnceCell<i64>,
+    /// The number of the first new net and of the first new buffer of `plan`: zero for the
+    /// builder of a net, the sizes of the plan at the start for the builder of one run of
+    /// `split_repeaters`, whose numbers follow on those of the plan it is merged into.
+    net_base: u32,
+    buf_base: u32,
+    /// The inputs this builder gave to buffers below `buf_base`.
+    foreign: Vec<(u32, NetRef)>,
 }
 
 /// Builds the tree of one flat net. The plan is empty when the net needs nothing.
@@ -210,6 +236,9 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
         vg_work: 0,
         vg_candidates: 0,
         step: std::cell::OnceCell::new(),
+        net_base: 0,
+        buf_base: 0,
+        foreign: Vec::new(),
     };
     for &s in &input.segs.post {
         b.segment(s as usize)?;
@@ -251,6 +280,35 @@ pub fn stage_over(
     Ok(cx.one_stage(terms)?.map(|o| (o, buffers[big].name.clone())))
 }
 
+/// A builder for one run of `split_repeaters`, numbering on from `net_base` and `buf_base`.
+fn run_builder<'a>(
+    (input, cx, order, big): (&'a NetInput<'a>, &Cx<'a>, &[usize], usize),
+    net_base: usize,
+    buf_base: usize,
+    step: Option<i64>,
+) -> Builder<'a> {
+    Builder {
+        input,
+        cx: Cx { ..*cx },
+        order: order.to_vec(),
+        big,
+        plan: BufferPlan::default(),
+        notes: Vec::new(),
+        expo: Vec::new(),
+        roots: Vec::new(),
+        behind: Vec::new(),
+        punched: 0,
+        levels: 0,
+        root_load: 0.0,
+        vg_work: 0,
+        vg_candidates: 0,
+        step: step.map_or_else(std::cell::OnceCell::new, std::cell::OnceCell::from),
+        net_base: u32::try_from(net_base).unwrap_or(u32::MAX),
+        buf_base: u32::try_from(buf_base).unwrap_or(u32::MAX),
+        foreign: Vec::new(),
+    }
+}
+
 fn manhattan(a: Point, b: Point) -> i64 {
     (i64::from(a.x) - i64::from(b.x)).abs() + (i64::from(a.y) - i64::from(b.y)).abs()
 }
@@ -263,7 +321,7 @@ impl Builder<'_> {
     fn attach(&mut self, t: &Term, to: NetRef) {
         match t.src {
             Src::Pin(pin) => self.plan.moves.push(PinMove { pin, to }),
-            Src::Buf(j) => self.plan.buffers[j as usize].input = to,
+            Src::Buf(j) => self.set_input(j, to),
             // The load is behind a punched port: its terminals were attached already.
             Src::Outer => {}
         }
@@ -271,7 +329,26 @@ impl Builder<'_> {
 
     fn new_net(&mut self, module: ModuleId) -> u32 {
         self.plan.nets.push(module);
-        u32::try_from(self.plan.nets.len() - 1).unwrap_or(u32::MAX)
+        u32::try_from(self.plan.nets.len() - 1)
+            .unwrap_or(u32::MAX)
+            .saturating_add(self.net_base)
+    }
+
+    /// Sets the input net of the buffer `j` (a number of the plan of the whole net). A buffer
+    /// below `buf_base` belongs to the builder this one runs for, and its input is kept apart
+    /// until the fragment is merged.
+    fn set_input(&mut self, j: u32, to: NetRef) {
+        match j.checked_sub(self.buf_base) {
+            Some(k) => self.plan.buffers[k as usize].input = to,
+            None => self.foreign.push((j, to)),
+        }
+    }
+
+    /// The number of the last buffer of the plan, in the plan of the whole net.
+    fn last_buffer(&self) -> u32 {
+        u32::try_from(self.plan.buffers.len() - 1)
+            .unwrap_or(u32::MAX)
+            .saturating_add(self.buf_base)
     }
 
     /// Whether the terminals and the fixed loads fit the input side `top`.
@@ -449,7 +526,7 @@ impl Builder<'_> {
         } else {
             0.0
         };
-        let j = u32::try_from(self.plan.buffers.len() - 1).unwrap_or(u32::MAX);
+        let j = self.last_buffer();
         Ok(cell.input_term(Src::Buf(j), at, q))
     }
 
@@ -482,7 +559,7 @@ impl Builder<'_> {
                         input: NetRef::New(u32::MAX),
                         output: NetRef::New(net),
                     });
-                    let j = u32::try_from(self.plan.buffers.len() - 1).unwrap_or(u32::MAX);
+                    let j = self.last_buffer();
                     let t = cell.input_term(Src::Buf(j), at, q);
                     match dest {
                         None => top.push(t),
@@ -619,13 +696,96 @@ impl Builder<'_> {
         terms: &[Term],
     ) -> Result<(Vec<Term>, u32), Diagnostic> {
         let order = self.cx.order(entry, terms);
+        let groups: Vec<Vec<Term>> = order
+            .chunks(self.input.knobs.dp_sinks)
+            .map(|run| run.iter().map(|&i| terms[i].clone()).collect())
+            .collect();
+        // The runs do not read each other's results: each is covered by a builder of its own,
+        // numbering its nets and buffers on from the plan so far, and the fragments are merged
+        // in run order, so the plan is that of the serial order at any thread count. The
+        // memory is the fragment of one run per thread beside the fragments done.
+        // The step is made lazily by each run when this net has none yet, as the serial order
+        // did at its first dynamic program.
+        let step = self.step.get().copied();
+        let (net_base, buf_base) = (self.plan.nets.len(), self.plan.buffers.len());
+        let shared = (self.input, &self.cx, self.order.as_slice(), self.big);
+        let frags = try_map_costed(
+            &groups,
+            |g| g.len() as u64,
+            |_, group| {
+                let mut b = run_builder(shared, net_base, buf_base, step);
+                let mut out = Vec::new();
+                let depth = b.cover_run(module, group, &mut out)?;
+                debug_assert!(
+                    b.notes.is_empty() && b.levels == 0 && b.punched == 0,
+                    "a run writes nothing a fragment does not carry"
+                );
+                Ok(RunFrag {
+                    plan: b.plan,
+                    foreign: b.foreign,
+                    work: b.vg_work,
+                    candidates: b.vg_candidates,
+                    out,
+                    depth,
+                })
+            },
+        )?;
         let mut out = Vec::new();
         let mut deepest = 0_u32;
-        for run in order.chunks(self.input.knobs.dp_sinks) {
-            let group: Vec<Term> = run.iter().map(|&i| terms[i].clone()).collect();
-            deepest = deepest.max(self.cover_run(module, &group, &mut out)?);
+        for f in frags {
+            deepest = deepest.max(f.depth);
+            self.merge_run(f, net_base, buf_base, &mut out);
         }
         Ok((out, deepest))
+    }
+
+    /// Appends the fragment of a run to the plan, moving its numbers up by what the runs before
+    /// it made.
+    fn merge_run(&mut self, f: RunFrag, net_base: usize, buf_base: usize, out: &mut Vec<Term>) {
+        let RunFrag {
+            plan,
+            foreign,
+            work,
+            candidates,
+            out: left,
+            ..
+        } = f;
+        let dn = u32::try_from(self.plan.nets.len() - net_base).unwrap_or(u32::MAX);
+        let db = u32::try_from(self.plan.buffers.len() - buf_base).unwrap_or(u32::MAX);
+        let (nb, bb) = (
+            u32::try_from(net_base).unwrap_or(u32::MAX),
+            u32::try_from(buf_base).unwrap_or(u32::MAX),
+        );
+        let net = |r: NetRef| match r {
+            // `u32::MAX` is a buffer input not set yet.
+            NetRef::New(k) if k >= nb && k != u32::MAX => NetRef::New(k + dn),
+            r => r,
+        };
+        self.plan.nets.extend(plan.nets);
+        self.plan
+            .buffers
+            .extend(plan.buffers.into_iter().map(|b| NewBuffer {
+                input: net(b.input),
+                output: net(b.output),
+                ..b
+            }));
+        self.plan.moves.extend(
+            plan.moves
+                .into_iter()
+                .map(|m| PinMove { to: net(m.to), ..m }),
+        );
+        for (j, to) in foreign {
+            self.set_input(j, net(to));
+        }
+        out.extend(left.into_iter().map(|t| Term {
+            src: match t.src {
+                Src::Buf(j) if j >= bb => Src::Buf(j + db),
+                s => s,
+            },
+            ..t
+        }));
+        self.vg_work += work;
+        self.vg_candidates += candidates;
     }
 
     /// Covers the run `group`: one buffer when it is one stage by the gain (the capacitance limit
@@ -728,7 +888,7 @@ impl Builder<'_> {
             input: NetRef::New(u32::MAX),
             output: NetRef::Existing(net),
         });
-        let j = u32::try_from(self.plan.buffers.len() - 1).unwrap_or(u32::MAX);
+        let j = self.last_buffer();
         Ok(Ok(cell.input_term(Src::Buf(j), at, Q_FREE)))
     }
 
@@ -1093,7 +1253,7 @@ impl Builder<'_> {
                 input: NetRef::Existing(net),
                 output: NetRef::New(out),
             });
-            let j = u32::try_from(self.plan.buffers.len() - 1).unwrap_or(u32::MAX);
+            let j = self.last_buffer();
             inputs[i].push(cell.input_term(Src::Buf(j), entry, Q_FREE));
         }
         for (i, ins) in inputs.into_iter().enumerate() {
