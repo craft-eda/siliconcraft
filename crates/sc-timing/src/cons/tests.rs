@@ -18,9 +18,9 @@ use crate::codes::{
     DRIVING_PIN_UNCLEAR, EXC_THROUGH_EDGES, FILTER_ATTRIBUTE, FILTER_DEPTH, FILTER_SYNTAX,
     GATING_CHECK_NONE, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT, KIND_UNSUPPORTED,
     LIB_PIN_UNKNOWN, LIBS_REQUIRED, LOAD_NOT_PIN, LOAD_OF_OUTSIDE_LOAD, LOOKUP_BUDGET,
-    NAME_AMBIGUOUS, NAME_READ_AS_PATTERN, OPTIONS_CONTRADICT, PORT_DIRECTION, PORT_NO_LOAD,
-    PORT_NO_SLEW, QUERY_DECLARED_MISSING, QUERY_EMPTY, QUERY_FLAG, REGISTER_NO_LIB_CELL, UNIT_NAME,
-    UNITS_CONFLICT, UNITS_FROM_LIBRARY, UNITS_UNKNOWN, WRONG_KIND,
+    NAME_AMBIGUOUS, NAME_READ_AS_PATTERN, OPTIONS_CONTRADICT, PIN_NOT_KEPT, PORT_DIRECTION,
+    PORT_NO_LOAD, PORT_NO_SLEW, QUERY_DECLARED_MISSING, QUERY_EMPTY, QUERY_FLAG,
+    REGISTER_NO_LIB_CELL, UNIT_NAME, UNITS_CONFLICT, UNITS_FROM_LIBRARY, UNITS_UNKNOWN, WRONG_KIND,
 };
 use crate::delay::testlib::{a_y, library, master, set};
 use crate::graph::Graph;
@@ -2228,6 +2228,71 @@ fn the_boundary_pins_of_a_flattened_design_give_the_same_timing() {
             "{what}: {d:?}"
         );
     }
+}
+
+/// [`crossing`] after the inline of flat synthesis: `u_x` is a scope of the record with no
+/// border (state dissolved), as the stage `map` writes it, and the netlist has no pin of it.
+fn crossing_dissolved() -> Fixture {
+    use sc_core::scope::{NO_PARENT, ScopeRow, ScopeState, ScopeTree};
+    let mut fx = crossing_flat();
+    let row = |parent, name: &str, module: &str, state| ScopeRow {
+        parent,
+        name: name.to_owned(),
+        module: module.to_owned(),
+        state,
+    };
+    let tree = ScopeTree::new(vec![
+        row(NO_PARENT, "", "top", ScopeState::Kept),
+        row(0, "u_x", "sub", ScopeState::Dissolved),
+    ])
+    .unwrap();
+    fx.edit(|t| {
+        t.set_extension(std::sync::Arc::new(
+            sc_db::HierRecord::default().from_scopes(&tree),
+        ))
+        .unwrap();
+    });
+    fx
+}
+
+/// A constraint on a pin of a scope that synthesis dissolved is told so, not that the name
+/// matches nothing; a name that matches nothing in any scope, a cell query in the same scope
+/// and the same pin of a flattened netlist (whose border is recorded) are unchanged.
+#[test]
+fn a_pin_of_a_dissolved_scope_has_its_own_error() {
+    let fx = crossing_dissolved();
+    let clock_at = |pin: &str| format!("{U}create_clock -name c -period 10 [get_pins {pin}]\n");
+    for pin in ["u_x/out", "u_x/ou?"] {
+        let d = err(run(&fx, &clock_at(pin)));
+        assert_eq!(codes(&d), [PIN_NOT_KEPT.as_str()], "{pin}: {d:?}");
+        assert!(
+            d[0].message.contains(&format!("`{pin}`"))
+                && d[0].message.contains("scope `u_x`")
+                && d[0].message.contains("was not kept"),
+            "{}",
+            d[0].message
+        );
+    }
+    // A bare name in a `-through` list reads as a pin too.
+    let d = err(run(&fx, &format!("{U}set_false_path -through u_x/out\n")));
+    assert_eq!(codes(&d), [PIN_NOT_KEPT.as_str()], "{d:?}");
+    // A scope the record does not know, a wildcard before the scope and a cell query are the
+    // old error.
+    for text in [
+        clock_at("u_y/out"),
+        clock_at("u*/out"),
+        format!("{U}set_false_path -through [get_cells u_x/nothing]\n"),
+    ] {
+        let d = err(run(&fx, &text));
+        assert_eq!(codes(&d), [QUERY_EMPTY.as_str()], "{text}: {d:?}");
+    }
+    // The flattened design keeps the border in its record: the pin resolves, and a name that is
+    // not a pin of it is still the old error.
+    let flat = crossing_flat();
+    let (r, _) = ok(run(&flat, &clock_at("u_x/out")));
+    assert_eq!(sources_of(&r), [vertex(&flat, "o2")]);
+    let d = err(run(&flat, &clock_at("u_x/nothing")));
+    assert_eq!(codes(&d), [QUERY_EMPTY.as_str()], "{d:?}");
 }
 
 #[test]

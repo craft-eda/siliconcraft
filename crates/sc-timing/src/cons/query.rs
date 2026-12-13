@@ -25,7 +25,7 @@ use super::clocks::lib_kind;
 use super::units::span;
 use crate::codes::{
     CLOCK_FILTER_DEFINES, CONNECTIVITY_REQUIRED, KIND_UNSUPPORTED, LIBS_REQUIRED,
-    LOAD_OF_OUTSIDE_LOAD, LOOKUP_BUDGET, NAME_AMBIGUOUS, NAME_READ_AS_PATTERN,
+    LOAD_OF_OUTSIDE_LOAD, LOOKUP_BUDGET, NAME_AMBIGUOUS, NAME_READ_AS_PATTERN, PIN_NOT_KEPT,
     QUERY_DECLARED_MISSING, QUERY_EMPTY, QUERY_FLAG, REGISTER_NO_LIB_CELL, WRONG_KIND,
 };
 use crate::graph::ArcKind;
@@ -341,6 +341,7 @@ impl Cx<'_> {
             if pins.is_empty() {
                 let text = h.name.clone();
                 self.empty(
+                    false,
                     &format!("{what} (the hierarchy pin has no pin across its border)"),
                     &text,
                     file,
@@ -379,7 +380,7 @@ impl Cx<'_> {
 
     /// `TIM0201` for an object that is not there, or the note `TIM0228` when a row of the flow
     /// declares objects of that name missing. Returns whether a row did.
-    fn empty(&mut self, what: &str, text: &str, file: u32, at: SrcSpan) -> bool {
+    fn empty(&mut self, pin: bool, what: &str, text: &str, file: u32, at: SrcSpan) -> bool {
         let loc = self.loc(file, at);
         let mut budget = u64::MAX;
         if let Some((row, reason)) = self
@@ -401,6 +402,20 @@ impl Cx<'_> {
             );
             self.declared = true;
             return true;
+        }
+        if pin && let Some(scope) = self.src.dissolved_pin_scope(&Pattern::parse(text)) {
+            self.diags.push(
+                Diagnostic::new(
+                    PIN_NOT_KEPT,
+                    format!(
+                        "{what}: `{text}` names a pin of scope `{scope}`, which synthesis \
+                         dissolved, and the pin was not kept; constrain a pin of a cell inside \
+                         the scope or the net it is on instead"
+                    ),
+                )
+                .at(loc),
+            );
+            return false;
         }
         self.diags.push(
             Diagnostic::new(
@@ -618,7 +633,8 @@ impl Cx<'_> {
                 return Some(hits);
             }
         }
-        self.empty(what, text, file, at);
+        let pin = tiers.iter().any(|t| t.contains(&Want::Pin));
+        self.empty(pin, what, text, file, at);
         None
     }
 
@@ -724,7 +740,7 @@ impl Cx<'_> {
         if out.is_empty() {
             // Every pattern was declared missing: its notes are given, the query is empty.
             if !self.declared {
-                self.empty(what, &describe(q), file, q.at);
+                self.empty(false, what, &describe(q), file, q.at);
             }
             return None;
         }
@@ -743,7 +759,7 @@ impl Cx<'_> {
         let mut ok = true;
         for p in pats {
             let hits = self.lookup(want, p, q.hierarchical, file, q.at)?;
-            if hits.is_empty() && !self.empty(what, p, file, q.at) {
+            if hits.is_empty() && !self.empty(want == Want::Pin, what, p, file, q.at) {
                 ok = false;
             }
             out.extend(hits);

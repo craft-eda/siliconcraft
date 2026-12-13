@@ -64,6 +64,8 @@ pub struct NetlistSource {
     /// The pins that a flatten removed, from the record of the hierarchy, built on the first
     /// lookup of a name with a `/`.
     hier_rec: OnceLock<BTreeMap<String, Vec<HierRow>>>,
+    /// The path index of the record of the hierarchy, built on the first failing pin pattern.
+    scope_index: OnceLock<std::collections::HashMap<String, u32>>,
     /// The adjacency of the hierarchy that the far side of a hierarchy pin is read from, built
     /// on the first one and dropped by every topology edit.
     hier_adj: OnceLock<HierAdj>,
@@ -169,6 +171,7 @@ impl NetlistSource {
             members: OnceLock::new(),
             hier: OnceLock::new(),
             hier_rec: OnceLock::new(),
+            scope_index: OnceLock::new(),
             hier_adj: OnceLock::new(),
             boundary: None,
         })
@@ -189,6 +192,7 @@ impl NetlistSource {
             members: OnceLock::new(),
             hier: OnceLock::new(),
             hier_rec: OnceLock::new(),
+            scope_index: OnceLock::new(),
             hier_adj: OnceLock::new(),
             boundary: None,
         })
@@ -345,6 +349,7 @@ impl NetlistSource {
         let new = &snap.design;
         self.hier = OnceLock::new();
         self.hier_rec = OnceLock::new();
+        self.scope_index = OnceLock::new();
         self.hier_adj = OnceLock::new();
         // The names that go, read before the rows go.
         let mut gone: Vec<(QueryKind, ObjRef, String)> =
@@ -1287,6 +1292,20 @@ impl ObjectIndex for NetlistSource {
         hits.sort_unstable();
         hits.dedup();
         Ok(hits)
+    }
+
+    fn dissolved_pin_scope(&self, pattern: &Pattern) -> Option<String> {
+        let rec = sc_db::hierarchy::scoped(&self.d)?;
+        // The scope of the pin is the literal part of the pattern before its last separator:
+        // `u1/clk_o` and `u1/clk_*` name the scope `u1`; a wildcard before the separator names
+        // no scope.
+        let prefix = pattern.literal_prefix();
+        let (scope, _) = sc_core::hier_name::split_leaf(&prefix);
+        let scope = scope?;
+        let index = self.scope_index.get_or_init(|| rec.path_index());
+        let row = *index.get(scope)?;
+        (rec.state_of(row) == Some(sc_db::hierarchy::ScopeState::Dissolved))
+            .then(|| scope.to_owned())
     }
 
     fn hier_far(&self, h: &HierPin) -> Vec<SrcPin> {

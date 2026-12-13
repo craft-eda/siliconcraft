@@ -258,6 +258,10 @@ impl ObjectIndex for Recording<'_> {
         self.inner.hier_far(pin)
     }
 
+    fn dissolved_pin_scope(&self, pattern: &Pattern) -> Option<String> {
+        self.inner.dissolved_pin_scope(pattern)
+    }
+
     fn name(&self, obj: ObjRef) -> String {
         self.inner.name(obj)
     }

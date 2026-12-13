@@ -264,6 +264,14 @@ pub trait ObjectIndex: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// The scope that a pin pattern names when the record of the hierarchy has that scope
+    /// dissolved: the synthesis took its border out and kept no pin of it, so a pattern such as
+    /// `u1/clk_o` finds nothing for a reason of its own. `None` when the pattern names no
+    /// recorded scope, or one whose border is kept. One lookup in the path index of the record.
+    fn dissolved_pin_scope(&self, _pattern: &Pattern) -> Option<String> {
+        None
+    }
+
     /// The pins that the hierarchy pin `pin` stands for on the far side of its border, derived
     /// from the hierarchy the source keeps. An input pin: what the net of its port reaches
     /// inside the instance without leaving by another port. An output pin: what the net of the

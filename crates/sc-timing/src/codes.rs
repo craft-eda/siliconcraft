@@ -123,6 +123,8 @@ pub const BIDIRECT_SPLIT: Code = Code::note("TIM0114");
 
 /// A constraint query or name resolves to nothing.
 pub const QUERY_EMPTY: Code = Code::error("TIM0201");
+/// A pin pattern names a pin of a scope that synthesis dissolved and did not keep.
+pub const PIN_NOT_KEPT: Code = Code::error("TIM0241");
 /// A query uses `-regexp` or `-nocase`.
 pub const QUERY_FLAG: Code = Code::error("TIM0202");
 // `TIM0203` (a constraint form the timer does not resolve yet) is retired and never reused:
@@ -544,6 +546,18 @@ pub const CODES: &[CodeInfo] = &[
                       takes. The timer never reads an empty set as a silent no-op. The \
                       message names the pattern; the location is the query in the file. \
                       Correct the name or the pattern. Severity: error.",
+    },
+    CodeInfo {
+        code: PIN_NOT_KEPT,
+        summary: "pin of a dissolved scope was not kept",
+        explanation: "A pin pattern of a constraint (`get_pins u1/clk_o`) names a pin of an \
+                      instance whose scope the synthesis dissolved: the hierarchy of the \
+                      design was taken apart before the netlist was made, and the border of \
+                      the scope, with the pins on it, is gone. The record of the hierarchy \
+                      says that the scope was dissolved, so the name is right but there is no \
+                      pin to find; `TIM0201` is for a name that matches nothing at all. The \
+                      message names the pattern and the scope. Constrain a pin of a cell \
+                      inside the scope, or the net, instead. Severity: error.",
     },
     CodeInfo {
         code: QUERY_FLAG,
@@ -2130,28 +2144,28 @@ mod tests {
                 "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0224", "TIM0225", "TIM0226",
                 "TIM0227", "TIM0228", "TIM0229", "TIM0230", "TIM0231", "TIM0232", "TIM0233",
                 "TIM0234", "TIM0235", "TIM0236", "TIM0237", "TIM0238", "TIM0239", "TIM0240",
-                "TIM0251", "TIM0252", "TIM0253", "TIM0254", "TIM0255", "TIM0256", "TIM0257",
-                "TIM0258", "TIM0270", "TIM0271", "TIM0272", "TIM0273", "TIM0274", "TIM0275",
-                "TIM0276", "TIM0277", "TIM0278", "TIM0279", "TIM0280", "TIM0281", "TIM0282",
-                "TIM0283", "TIM0284", "TIM0285", "TIM0286", "TIM0287", "TIM0288", "TIM0302",
-                "TIM0303", "TIM0304", "TIM0305", "TIM0306", "TIM0307", "TIM0308", "TIM0309",
-                "TIM0401", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407", "TIM0408",
-                "TIM0409", "TIM0410", "TIM0411", "TIM0413", "TIM0414", "TIM0415", "TIM0416",
-                "TIM0417", "TIM0418", "TIM0419", "TIM0420", "TIM0421", "TIM0422", "TIM0423",
-                "TIM0424", "TIM0425", "TIM0426", "TIM0427", "TIM0428", "TIM0429", "TIM0430",
-                "TIM0431", "TIM0432", "TIM0434", "TIM0435", "TIM0436", "TIM0437", "TIM0438",
-                "TIM0439", "TIM0440", "TIM0441", "TIM0501", "TIM0503", "TIM0504", "TIM0505",
-                "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512",
-                "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603",
-                "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611",
-                "TIM0612", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706",
-                "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713",
-                "TIM0714", "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721",
-                "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728",
-                "TIM0729", "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805", "TIM0806",
-                "TIM0807", "TIM0808", "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813",
-                "TIM0814", "TIM0815", "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820",
-                "TIM0821", "TIM0822", "TIM0823", "TIM0824"
+                "TIM0241", "TIM0251", "TIM0252", "TIM0253", "TIM0254", "TIM0255", "TIM0256",
+                "TIM0257", "TIM0258", "TIM0270", "TIM0271", "TIM0272", "TIM0273", "TIM0274",
+                "TIM0275", "TIM0276", "TIM0277", "TIM0278", "TIM0279", "TIM0280", "TIM0281",
+                "TIM0282", "TIM0283", "TIM0284", "TIM0285", "TIM0286", "TIM0287", "TIM0288",
+                "TIM0302", "TIM0303", "TIM0304", "TIM0305", "TIM0306", "TIM0307", "TIM0308",
+                "TIM0309", "TIM0401", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407",
+                "TIM0408", "TIM0409", "TIM0410", "TIM0411", "TIM0413", "TIM0414", "TIM0415",
+                "TIM0416", "TIM0417", "TIM0418", "TIM0419", "TIM0420", "TIM0421", "TIM0422",
+                "TIM0423", "TIM0424", "TIM0425", "TIM0426", "TIM0427", "TIM0428", "TIM0429",
+                "TIM0430", "TIM0431", "TIM0432", "TIM0434", "TIM0435", "TIM0436", "TIM0437",
+                "TIM0438", "TIM0439", "TIM0440", "TIM0441", "TIM0501", "TIM0503", "TIM0504",
+                "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511",
+                "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602",
+                "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610",
+                "TIM0611", "TIM0612", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705",
+                "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712",
+                "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720",
+                "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727",
+                "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805",
+                "TIM0806", "TIM0807", "TIM0808", "TIM0809", "TIM0810", "TIM0811", "TIM0812",
+                "TIM0813", "TIM0814", "TIM0815", "TIM0816", "TIM0817", "TIM0818", "TIM0819",
+                "TIM0820", "TIM0821", "TIM0822", "TIM0823", "TIM0824"
             ]
         );
     }

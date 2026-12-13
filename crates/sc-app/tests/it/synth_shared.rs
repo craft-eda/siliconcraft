@@ -907,6 +907,66 @@ fn a_shared_netlist_runs_through_the_flow() {
     assert!(text.contains("u0/q") && text.contains("u1/q"), "{text}");
 }
 
+/// Flat synthesis dissolves the scope `u0`, and an SDC that names its output pin `u0/y` gets the
+/// error that says the pin was not kept (`TIM0241`), not the error for a name that matches
+/// nothing (`TIM0201`). The same pin of the design flattened from hierarchy, which keeps its
+/// border in the record, resolves.
+#[test]
+fn a_pin_of_a_dissolved_scope_is_told_apart_from_a_name_that_matches_nothing() {
+    let reg = registry();
+    let report = |c: &mut Ctx, sdc: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("d.sdc");
+        std::fs::write(&file, sdc).unwrap();
+        call(&reg, c, "io.read_sdc", json!({"files": [file]})).unwrap();
+        call(
+            &reg,
+            c,
+            "timing.report",
+            json!({
+                "out_dir": dir.path().display().to_string(),
+                "paths": 0, "paths_per_endpoint": 1, "digits": 3, "fanout": false,
+                "cap": false, "nets": false, "summary": true, "paths_txt": false,
+                "paths_json": false, "points": false, "endpoint_slacks": "none",
+                "slack_bins": [0.0],
+            }),
+        )
+    };
+    let sdc = |pin: &str| {
+        format!(
+            "create_clock -name clk -period 10 [get_ports clk]\n\
+             set_false_path -through [get_pins {pin}]\n"
+        )
+    };
+    let mut c = ctx_of(&reg, &[], reg_design());
+    steps(&reg, &mut c, &["lower", "map"]);
+    let rec =
+        c.db.snapshot()
+            .design
+            .ext::<sc_db::HierRecord>(&sc_db::HIER)
+            .unwrap()
+            .clone();
+    assert_eq!(
+        rec.state_of(1),
+        Some(sc_db::hierarchy::ScopeState::Dissolved)
+    );
+    let e = report(&mut c, &sdc("u0/y")).unwrap_err();
+    assert_eq!(
+        e.code().as_str(),
+        "TIM0241",
+        "{} {}",
+        e.code().as_str(),
+        e.message
+    );
+    assert!(e.message.contains("scope `u0`"), "{}", e.message);
+    // A scope that is not in the record is the old error (a second design: the stored
+    // constraints of the first one still hold the pin of `u0`).
+    let mut c = ctx_of(&reg, &[], reg_design());
+    steps(&reg, &mut c, &["lower", "map"]);
+    let e = report(&mut c, &sdc("u9/y")).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0201", "{}", e.message);
+}
+
 /// `small(a, b) = a + b` (two bits); `mid(a, b)` holds one `small` and a few gates of its own;
 /// `blk(a, b)` holds two `mid` (`m1`, `m2`) and one `small` (`s`); `top` holds two `blk`.
 fn two_parents() -> (WordIr, WModuleId) {
