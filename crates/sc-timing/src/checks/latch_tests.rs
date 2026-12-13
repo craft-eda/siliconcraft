@@ -1014,3 +1014,218 @@ fn the_stage_of_a_latch_output_reads_the_held_data_slew() {
         assert_eq!(got, t.sv[0].seeds[&d.0].slew[el.idx()], "{el:?}");
     }
 }
+
+/// A flop that feeds a latch no latch feeds, `u_la`, and a latch behind it, `u_lb`, which
+/// `u_la` feeds; a second flop that feeds a second latch no latch feeds, `u_lc`. The
+/// instances are numbered in this order.
+const MIXED: Insts<'static> = &[
+    (
+        "u_f",
+        "DFF",
+        &[("CK", "n_ck1"), ("D", "n_fd"), ("Q", "n_fq")],
+    ),
+    ("u_ia", "INV", &[("A", "n_fq"), ("Y", "n_da")]),
+    (
+        "u_la",
+        "LAT",
+        &[("D", "n_da"), ("G", "n_ck2"), ("Q", "n_qa")],
+    ),
+    ("u_ib", "INV", &[("A", "n_qa"), ("Y", "n_db")]),
+    (
+        "u_lb",
+        "LAT",
+        &[("D", "n_db"), ("G", "n_ck1"), ("Q", "n_qb")],
+    ),
+    (
+        "u_g",
+        "DFF",
+        &[("CK", "n_ck1"), ("D", "n_gd"), ("Q", "n_gq")],
+    ),
+    ("u_ic", "INV", &[("A", "n_gq"), ("Y", "n_dc")]),
+    (
+        "u_lc",
+        "LAT",
+        &[("D", "n_dc"), ("G", "n_ck2"), ("Q", "n_qc")],
+    ),
+];
+
+fn mixed_db() -> Db {
+    let mut db = design_db(
+        MIXED,
+        &[
+            ("ck1", PortDir::Input, "n_ck1"),
+            ("ck2", PortDir::Input, "n_ck2"),
+        ],
+    );
+    let mut t = db.begin();
+    t.add_constraints("t.sdc", "default", parse(WIRED_SDC).cmds)
+        .unwrap();
+    let _ = t.commit("constraints");
+    db
+}
+
+/// The timer of `mixed_db` with `timing.check_full`, up to date.
+fn mixed_timer(db: &Db) -> Timer {
+    let job = Job::new(None);
+    let (mut t, _) =
+        Timer::from_db_committed(db, &wired_knobs(true), &WireKnobs::default(), &job).unwrap();
+    t.update(&job).unwrap();
+    t
+}
+
+/// The values of a fresh timer of the design, as bits.
+fn fresh_bits(db: &Db) -> (Vec<u64>, u32, String) {
+    let (mut f, _) = Timer::new(
+        &db.snapshot(),
+        &wired_knobs(false),
+        &WireKnobs::default(),
+        &Job::new(None),
+    )
+    .unwrap();
+    all_bits(&mut f)
+}
+
+/// Moves `index` to `x` um, syncs (with `timing.check_full`, which compares with a full
+/// recompute) and returns the counts of the fast and the full settles it took.
+fn sync_move(
+    db: &mut Db,
+    t: &mut Timer,
+    index: usize,
+    x: i32,
+) -> Result<(u64, u64), sc_api::diag::Diagnostic> {
+    let job = Job::new(None);
+    let before = t.incr_stats();
+    move_to(db, index, x);
+    t.sync_db(db, &job)?;
+    t.update(&job)?;
+    let after = t.incr_stats();
+    Ok((
+        after.latch_fast - before.latch_fast,
+        after.latch_fallback - before.latch_fallback,
+    ))
+}
+
+/// Edits that touch only latches no latch feeds settle by the fast path; an edit in front of a
+/// fed latch, or one that moves a latch whose outputs reach a data pin, runs the iteration in
+/// full. Every value, the rounds and the notes are a fresh timer's.
+#[test]
+fn an_edit_in_front_of_an_unfed_latch_settles_incrementally() {
+    let mut db = mixed_db();
+    let mut t = mixed_timer(&db);
+    assert_eq!(fresh_bits(&db), all_bits(&mut t));
+    // u_ic (6): in front of u_lc only. u_ib: in front of the fed u_lb. u_ia: in front of u_la,
+    // whose output reaches the data pin of u_lb.
+    for (index, x, want) in [
+        (6, 150, (1, 0)),
+        (6, 60, (1, 0)),
+        (3, 200, (0, 1)),
+        (1, 100, (0, 1)),
+        (6, 400, (1, 0)),
+        (6, 0, (1, 0)),
+    ] {
+        let got = sync_move(&mut db, &mut t, index, x).unwrap();
+        assert_eq!(got, want, "move of {index} to {x}");
+        assert_eq!(fresh_bits(&db), all_bits(&mut t), "move of {index} to {x}");
+    }
+}
+
+/// The faults the fast path could have, each of which a full recompute finds.
+#[test]
+fn each_rule_of_the_fast_settle_is_needed() {
+    use crate::incr::latch_fast::{MUTATE, Mutation};
+    // A move that lowers the borrow of `u_lc`: a warm start keeps the higher one.
+    let mut db = mixed_db();
+    let mut t = mixed_timer(&db);
+    sync_move(&mut db, &mut t, 6, 400).unwrap();
+    MUTATE.with(|m| m.set(Some(Mutation::WarmStart)));
+    let r = sync_move(&mut db, &mut t, 6, 0);
+    MUTATE.with(|m| m.set(None));
+    let e = r.unwrap_err();
+    assert!(format!("{e:?}").contains("TIM0601"), "{e:?}");
+    // A move behind which a latch is fed: without the test of the outputs the fed latch keeps
+    // its borrow.
+    let mut db = mixed_db();
+    let mut t = mixed_timer(&db);
+    MUTATE.with(|m| m.set(Some(Mutation::NoQReach)));
+    let r = sync_move(&mut db, &mut t, 1, 100);
+    MUTATE.with(|m| m.set(None));
+    let e = r.unwrap_err();
+    assert!(format!("{e:?}").contains("TIM0601"), "{e:?}");
+}
+
+/// A job that stops at any point of the fast settle loses nothing: the next update reads what
+/// a fresh timer reads, whether it takes the fast path again (the job stopped before the
+/// first pass) or runs the iteration in full (a pass was cut, so no trace is left).
+#[test]
+fn a_stopped_fast_settle_loses_nothing() {
+    let job = Job::new(None);
+    let (mut stopped, mut resumed_fast, mut resumed_full) = (0, 0, 0);
+    for budget in 1..40 {
+        let mut db = mixed_db();
+        let (mut t, _) =
+            Timer::from_db_committed(&db, &wired_knobs(false), &WireKnobs::default(), &job)
+                .unwrap();
+        t.update(&job).unwrap();
+        move_to(&mut db, 6, 150);
+        t.sync_db(&db, &job).unwrap();
+        if t.update(&Job::new(Some(budget))).is_err() {
+            stopped += 1;
+        }
+        let before = t.incr_stats();
+        t.update(&job).unwrap();
+        let after = t.incr_stats();
+        resumed_fast += after.latch_fast - before.latch_fast;
+        resumed_full += after.latch_fallback - before.latch_fallback;
+        assert_eq!(fresh_bits(&db), all_bits(&mut t), "budget {budget}");
+    }
+    assert!(
+        stopped > 5 && resumed_fast > 0 && resumed_full > 0,
+        "{stopped} {resumed_fast} {resumed_full}"
+    );
+}
+
+/// The two paths give the same bits and the same counts at 1, 8 and 16 threads.
+#[test]
+fn the_fast_settle_is_bit_identical_1_8_16() {
+    let run = |threads| {
+        run_at(threads, || {
+            let mut db = mixed_db();
+            let mut t = mixed_timer(&db);
+            let mut counts = Vec::new();
+            for (index, x) in [(6, 150), (3, 200), (1, 100), (6, 0)] {
+                counts.push(sync_move(&mut db, &mut t, index, x).unwrap());
+            }
+            (all_bits(&mut t), counts)
+        })
+        .unwrap()
+    };
+    let one = run(1);
+    assert_eq!(run(8), one);
+    assert_eq!(run(16), one);
+    assert_eq!(one.1, vec![(1, 0), (0, 1), (0, 1), (1, 0)]);
+}
+
+/// The flags of the flow of latch data: `u_lb` is fed by `u_la` and the others are not; a
+/// vertex reaches a fed data pin only in front of `u_lb`, and a data pin of any latch in front
+/// of `u_la`, `u_lb` and `u_lc`.
+#[test]
+fn the_flags_of_latch_data_name_the_fed_latches() {
+    let db = mixed_db();
+    let mut t = mixed_timer(&db);
+    let mut flags = |name: &str| {
+        let v = at(&mut t, name).0;
+        (
+            t.reach.from_latch(v),
+            t.reach.reaches_any(v),
+            t.reach.reaches_fed(v),
+        )
+    };
+    assert_eq!(flags("u_la/Q"), (true, true, true));
+    assert_eq!(flags("u_ib/Y"), (true, true, true));
+    assert_eq!(flags("u_lb/D"), (true, true, true));
+    assert_eq!(flags("u_ia/Y"), (false, true, false));
+    assert_eq!(flags("u_la/D"), (false, true, false));
+    assert_eq!(flags("u_ic/Y"), (false, true, false));
+    assert_eq!(flags("u_lc/Q"), (true, false, false));
+    assert_eq!(flags("u_f/Q"), (false, true, false));
+}

@@ -68,6 +68,8 @@ pub(crate) mod edit;
 mod forward_tests;
 #[cfg(test)]
 mod hier_tests;
+pub(crate) mod latch_fast;
+pub(crate) mod latch_reach;
 #[cfg(test)]
 mod local_tests;
 pub(crate) mod renumber;
@@ -184,6 +186,11 @@ pub struct IncrStats {
     /// Computed vertices whose values were the old ones bit for bit, so their neighbours were
     /// not marked.
     pub stopped: u64,
+    /// Time borrowing iterations the incremental settle of latches took in place of the full
+    /// one (`incr::latch_fast`).
+    pub latch_fast: u64,
+    /// Time borrowing iterations that ran in full: the settle of latches could not be kept.
+    pub latch_fallback: u64,
 }
 
 /// The bits of an array of values.
@@ -847,7 +854,14 @@ impl Timer {
     /// full update gives them, a full update of the values runs.
     fn forward_all(&mut self, job: &Job) -> Result<(), Diagnostic> {
         if self.sv[self.cur].pending.latches && !self.latches.is_empty() {
-            self.settle_latches(job)?;
+            match self.settle_fast(job)? {
+                latch_fast::Fast::Kept => self.stats.latch_fast += 1,
+                latch_fast::Fast::Ran => {}
+                latch_fast::Fast::Fallback => {
+                    self.stats.latch_fallback += 1;
+                    self.settle_latches(job)?;
+                }
+            }
         } else {
             self.sv[self.cur].pending.latches = false;
             self.forward_until(u32::MAX, job)?;
@@ -972,9 +986,12 @@ impl Timer {
             &self.latches,
             &self.endpoints,
         );
+        let first = start.clone();
         self.reseed(start);
         self.sv[self.cur].unsettled.clear();
         self.sv[self.cur].clipped.clear();
+        self.sv[self.cur].latch_trace = None;
+        let mut last = vec![0_u32; self.latches.len()];
         let mut untimed = Vec::new();
         let mut round = 0;
         loop {
@@ -987,6 +1004,8 @@ impl Timer {
             match self.latch_step(&self.sv[self.cur].tags, &self.sv[self.cur].vals, round) {
                 Step::Settled => break,
                 Step::Round(next, clipped) => {
+                    let moved = changed(&self.sv[self.cur].seeds, &next);
+                    self.note_moves(&mut last, &moved, round);
                     self.reseed(next);
                     self.clip_more(&clipped);
                 }
@@ -1006,34 +1025,48 @@ impl Timer {
             a.symmetric_difference(&b).copied().collect()
         };
         self.sv[self.cur].pending.ends.extend(flipped);
-        self.sv[self.cur].untimed = untimed;
-        self.sv[self.cur].latch_rounds = round;
-        self.sv[self.cur].pending.notes = true;
-        self.sv[self.cur].pending.latches = false;
+        let st = &mut self.sv[self.cur];
+        st.latch_trace = (st.unsettled.is_empty() && st.clipped.is_empty())
+            .then_some(latch_fast::LatchTrace { init: first, last });
+        st.untimed = untimed;
+        st.latch_rounds = round;
+        st.pending.notes = true;
+        st.pending.latches = false;
+        st.latch_start.clear();
+        st.latch_seen.clear();
         Ok(())
     }
 
     /// Takes the borrows `next` and marks the outputs of the latches whose borrow changed.
     fn reseed(&mut self, next: Seeds) {
         let moved = changed(&self.sv[self.cur].seeds, &next);
+        for i in 0..self.latches.len() {
+            let d = self.latches[i].d.0;
+            if moved.binary_search(&d).is_ok() {
+                let old = self.sv[self.cur].seeds.get(&d).cloned();
+                self.mark_latch_outs(i, old.as_ref(), next.get(&d));
+            }
+        }
+        self.sv[self.cur].seeds = next;
+    }
+
+    /// Marks the outputs of latch `i`, whose borrow moves from `old` to `new`, and with the
+    /// waveform model the sinks of the outputs when the held slew of the data pin moved: they
+    /// read it through the shape of the driver (`prop::fwd::InKind::Data`), so they are marked
+    /// when that slew moved, not when the times alone did.
+    pub(crate) fn mark_latch_outs(
+        &mut self,
+        i: usize,
+        old: Option<&crate::checks::latch::Seed>,
+        new: Option<&crate::checks::latch::Seed>,
+    ) {
         let slew_bits =
             |s: Option<&crate::checks::latch::Seed>| s.map(|s| s.slew.map(|r| r.map(f64::to_bits)));
-        let mut outs = Vec::new();
+        let outs: Vec<u32> = self.latches[i].outs.iter().map(|q| q.0).collect();
         let mut sinks = Vec::new();
-        for l in &self.latches {
-            if moved.binary_search(&l.d.0).is_err() {
-                continue;
-            }
-            outs.extend(l.outs.iter().map(|q| q.0));
-            // With the waveform model the sinks of the outputs read the held slew of the data
-            // pin through the shape of the driver (`prop::fwd::InKind::Data`): they are marked
-            // when that slew moved, not when the times alone did.
-            if self.wave
-                && slew_bits(self.sv[self.cur].seeds.get(&l.d.0)) != slew_bits(next.get(&l.d.0))
-            {
-                for q in &l.outs {
-                    sinks.extend(self.graph.net_sinks_of(q.0 as usize));
-                }
+        if self.wave && slew_bits(old) != slew_bits(new) {
+            for &q in &outs {
+                sinks.extend(self.graph.net_sinks_of(q as usize));
             }
         }
         for q in outs {
@@ -1042,7 +1075,6 @@ impl Timer {
         for t in sinks {
             self.mark_fwd(t);
         }
-        self.sv[self.cur].seeds = next;
     }
 
     /// Computes the forward frontier below level `end`, a level at a time.
@@ -1218,6 +1250,12 @@ impl Timer {
     /// Writes the result of vertex `v` and marks what it changed.
     fn place_forward(&mut self, v: u32, o: VOut, row: &[(TagId, Arr)]) {
         let vi = v as usize;
+        if let Some(&e) = self.ep_of.get(vi)
+            && e != NONE
+            && self.endpoints[e as usize].kind == crate::checks::EndKind::LatchD
+        {
+            self.sv[self.cur].latch_seen.insert(v);
+        }
         let mut changed = false;
         let mut slew_changed = false;
         if self.sv[self.cur].vals.slots(vi).is_empty() && !row.is_empty() {
@@ -1811,6 +1849,12 @@ impl Timer {
                 st.pending.ends.extend(ends.iter().copied());
                 st.pending.notes = true;
                 st.pending.latches = true;
+                if !self.latches.is_empty() {
+                    // The edit's start set, kept until a settle ends (`incr::latch_fast`).
+                    st.latch_start.extend(verts.iter().copied());
+                    st.latch_start
+                        .extend(ends.iter().map(|&e| self.endpoints[e as usize].vertex.0));
+                }
             }
         }
         Ok(())
@@ -2132,6 +2176,21 @@ impl Timer {
                     "the flag that only constant nets reach it",
                     self.tied.contains(vid(v)),
                     full.tied.contains(vid(w)),
+                ),
+                (
+                    "the flag that an output of a latch reaches it",
+                    self.reach.from_latch(vid(v).0),
+                    full.reach.from_latch(vid(w).0),
+                ),
+                (
+                    "the flag that it reaches the data pin of a latch",
+                    self.reach.reaches_any(vid(v).0),
+                    full.reach.reaches_any(vid(w).0),
+                ),
+                (
+                    "the flag that it reaches the data pin of a fed latch",
+                    self.reach.reaches_fed(vid(v).0),
+                    full.reach.reaches_fed(vid(w).0),
                 ),
                 (
                     "the flag that it holds a constant",

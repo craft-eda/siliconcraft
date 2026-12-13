@@ -1283,6 +1283,9 @@ impl Timer {
                 st.pending.tag_check = true;
                 st.pending.notes = true;
                 st.pending.latches = true;
+                if !self.latches.is_empty() {
+                    st.latch_start.extend(starts.iter().copied());
+                }
             }
         }
         self.stats.topology += 1;
@@ -1513,6 +1516,26 @@ impl Timer {
         }
         if self.retie(t, job)? {
             return Ok(Some(Rebuild::Topology));
+        }
+        if !self.latches.is_empty() {
+            let drivers: Vec<u32> = t
+                .nets
+                .iter()
+                .filter_map(|&n| self.graph.nets.driver.get(n as usize).copied())
+                .filter(|&d| d != NONE)
+                .collect();
+            let probe = super::latch_reach::Probe {
+                g: &self.graph,
+                ep_of: &self.ep_of,
+                endpoints: &self.endpoints,
+            };
+            let edit = super::latch_reach::Edit {
+                gone: t.gone,
+                fresh: t.fresh,
+                fanin: t.fanin,
+                drivers: &drivers,
+            };
+            self.stats.flags_recomputed += self.reach.update(&probe, &edit, job)?;
         }
         self.stats.resolution_kept += 1;
         Ok(None)

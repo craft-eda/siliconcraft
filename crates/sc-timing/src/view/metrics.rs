@@ -51,6 +51,8 @@ pub fn record_rows(
         ("forward", was.forward, is.forward),
         ("arrival_only", was.arrival_only, is.arrival_only),
         ("backward", was.backward, is.backward),
+        ("latch_fast", was.latch_fast, is.latch_fast),
+        ("latch_fallback", was.latch_fallback, is.latch_fallback),
         ("nets_rebuilt", para_was.nets_rebuilt, para_is.nets_rebuilt),
         ("nets_reused", para_was.nets_reused, para_is.nets_reused),
     ];

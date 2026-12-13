@@ -142,6 +142,8 @@ pub struct Timer {
     /// Whether only constant nets reach each vertex (`constants::tied_vertices`), kept by the
     /// local recomputation of a topology edit (`incr::edit`). One bit per vertex.
     pub(crate) tied: crate::cons::clocks::BitSet,
+    /// Where the data of latches flows (`incr::latch_reach`), kept by a topology edit.
+    pub(crate) reach: crate::incr::latch_reach::LatchReach,
     /// The ports on each net, for the classification of a sync (`incr::dirty::PortIndex`).
     pub(crate) port_nets: crate::incr::dirty::PortIndex,
     pub(crate) wire: Option<WireModel>,
@@ -207,6 +209,8 @@ pub struct Timer {
     pub(crate) points_built: std::sync::atomic::AtomicU64,
     /// The latches, in the order of the source ID of the data pin.
     pub(crate) latches: Vec<Latch>,
+    /// The index in `latches` of each endpoint, `NONE` for one that is no latch.
+    pub(crate) latch_ix: Vec<u32>,
     /// The most rounds: the number of latches plus `timing.latch_iterations`.
     pub(crate) latch_cap: u32,
     /// The full updates run so far (a run of several scenarios counts once; the count of a
@@ -895,6 +899,15 @@ impl Timer {
         let ep_of = sc_kernel::scatter(nv, NONE, endpoints.len(), |i| {
             Some((endpoints[i].vertex.0, u32::try_from(i).unwrap_or(NONE)))
         });
+        let latch_ix = crate::incr::latch_fast::index(endpoints.len(), &latches);
+        let reach = crate::incr::latch_reach::LatchReach::build(
+            &crate::incr::latch_reach::Probe {
+                g: &graph,
+                ep_of: &ep_of,
+                endpoints: &endpoints,
+            },
+            &latches,
+        );
 
         // The drive classes of the library and the table of the buffered-net model.
         let classes = match &cfg.buffered {
@@ -1092,6 +1105,8 @@ impl Timer {
             constrained,
             clk_reach,
             tied: tied_bits,
+            reach,
+            latch_ix,
             port_nets,
             wire: wire_model,
             mode,
@@ -1222,6 +1237,8 @@ impl Timer {
             .collect();
         // The time borrowing iteration of latches: a forward pass per round, from the first
         // departures (`initial`).
+        let mut firsts: Vec<Seeds> = Vec::with_capacity(n);
+        let mut lasts: Vec<Vec<u32>> = vec![vec![0; self.latches.len()]; n];
         for (k, &s) in list.iter().enumerate() {
             self.cur = s;
             let seeds = initial(
@@ -1229,7 +1246,9 @@ impl Timer {
                 &self.latches,
                 &self.endpoints,
             );
+            firsts.push(seeds.clone());
             let st = &mut self.sv[s];
+            st.latch_trace = None;
             st.seeds = seeds;
             st.unsettled.clear();
             st.clipped.clear();
@@ -1270,6 +1289,8 @@ impl Timer {
                 match self.latch_step(&tags[k], &vals[k], round) {
                     Step::Settled => {}
                     Step::Round(next, clipped) => {
+                        let moved = changed(&self.sv[s].seeds, &next);
+                        self.note_moves(&mut lasts[k], &moved, round);
                         self.sv[s].seeds = next;
                         self.clip_more(&clipped);
                         next_active.push(k);
@@ -1329,6 +1350,14 @@ impl Timer {
             st.vals = v;
             st.tags = t;
             st.latch_rounds = rounds[k];
+            st.latch_trace = (st.unsettled.is_empty() && st.clipped.is_empty()).then(|| {
+                crate::incr::latch_fast::LatchTrace {
+                    init: std::mem::take(&mut firsts[k]),
+                    last: std::mem::take(&mut lasts[k]),
+                }
+            });
+            st.latch_start.clear();
+            st.latch_seen.clear();
             st.tag_levels = crate::incr::tag_levels::TagLevels::from_slots(
                 &self.graph,
                 &st.vals,

@@ -173,6 +173,8 @@ impl Timer {
                 *o = vid(new_of, *o);
             }
         }
+        self.latch_ix = crate::incr::latch_fast::index(self.endpoints.len(), &self.latches);
+        self.reach = self.reach.permuted(old_of);
 
         // The clock network, and the propagated clock values that follow the order of its
         // entries.
@@ -220,6 +222,9 @@ impl Timer {
             st.untimed.sort_unstable();
             st.pending.ends = st.pending.ends.iter().map(|&e| ep(e)).collect();
             st.seeds = rekey(std::mem::take(&mut st.seeds), new_of);
+            st.latch_trace = st.latch_trace.take().map(|t| t.rekeyed(new_of));
+            st.latch_start = st.latch_start.iter().map(|&v| to(new_of, v)).collect();
+            st.latch_seen = st.latch_seen.iter().map(|&v| to(new_of, v)).collect();
             for list in [&mut st.unsettled, &mut st.clipped] {
                 for v in list.iter_mut() {
                     *v = to(new_of, *v);

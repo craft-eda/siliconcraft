@@ -407,6 +407,12 @@ fn seed_bits(s: &Seed) -> SeedBits {
     )
 }
 
+/// Whether two seeds, either of which may be absent, are the same bit for bit.
+#[must_use]
+pub fn same_seed(a: Option<&Seed>, b: Option<&Seed>) -> bool {
+    a.map(seed_bits) == b.map(seed_bits)
+}
+
 /// The data pins whose seed differs between `a` and `b`, bit for bit, in ascending order.
 #[must_use]
 pub fn changed(a: &Seeds, b: &Seeds) -> Vec<u32> {

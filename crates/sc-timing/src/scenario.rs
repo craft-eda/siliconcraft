@@ -22,7 +22,7 @@
 //! in scenario order.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
@@ -233,6 +233,16 @@ pub(crate) struct ScenarioState {
     pub(crate) figures: crate::figures::Figures,
     pub(crate) seeds: Seeds,
     pub(crate) latch_rounds: u32,
+    /// How the last time borrowing iteration went, when it settled with no clip and no stop and
+    /// nothing has changed the seeds since; `None` while one runs or after one that failed
+    /// (`incr::latch_fast`).
+    pub(crate) latch_trace: Option<crate::incr::latch_fast::LatchTrace>,
+    /// The vertices the edits since the last settle changed the inputs of (the vertices marked
+    /// for the forward pass, and the data pins of the endpoints marked), as of the sync: they
+    /// stay after a partial pass took them out of the frontier.
+    pub(crate) latch_start: BTreeSet<u32>,
+    /// The data pins of latches the forward pass computed since the last settle.
+    pub(crate) latch_seen: BTreeSet<u32>,
     pub(crate) unsettled: Vec<u32>,
     pub(crate) clipped: Vec<u32>,
     pub(crate) untimed: Vec<u32>,
@@ -268,6 +278,9 @@ impl ScenarioState {
             figures: crate::figures::Figures::default(),
             seeds: Seeds::new(),
             latch_rounds: 0,
+            latch_trace: None,
+            latch_start: BTreeSet::new(),
+            latch_seen: BTreeSet::new(),
             unsettled: Vec::new(),
             clipped: Vec::new(),
             untimed: Vec::new(),

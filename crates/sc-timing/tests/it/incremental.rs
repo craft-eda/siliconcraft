@@ -824,6 +824,10 @@ fn run_edits(cells: usize, edits: &[Edit], seed: u64, setup: Setup, every: usize
         usize::try_from(s.rebuilds).unwrap() <= edits.len() - local,
         "{s:?}"
     );
+    // With latches the settle after an edit took one of its two paths at least once.
+    if latches && s.rebuilds == 0 {
+        assert!(s.latch_fast + s.latch_fallback > 0, "{s:?}");
+    }
 }
 
 /// A lazy query of one vertex with nothing to compare: an arrival or a slack.
