@@ -1133,7 +1133,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAVE_NO_CONVERGE,
         summary: "driver waveform solve did not converge, timed with the effective capacitance model",
-        explanation: "With `timing.net_model = waveform` the solve of the driver waveform on the pi of the net runs a fixed number of steps. For these nets the effective capacitance of a piece of the output swing still changed by more than a thousandth in the last trial, or a capacitance or a time of the iteration was not finite or not positive (the example then reads no usable iterate). The driver is timed with the effective capacitance model of the tables. The message gives the count of nets and names the first three with the relative residual. It is given once at the end of an update. Severity: note.",
+        explanation: "With `timing.net_model = waveform` the solve of the driver waveform on the pi of the net iterates the effective capacitance of each piece of the output swing, and then the cumulative effective capacitance that the delay is read at, until each changes by no more than a thousandth between trials or rounds, within a most number of trials of a piece and of rounds of the delay. For these nets one of them did not reach that within the most, or a capacitance or a time of the iteration was not finite or not positive (the example then reads no usable iterate). The driver is timed with the effective capacitance model of the tables. The message gives the count of nets and names the first three with the relative residual. It is given once at the end of an update. Severity: note.",
     },
     CodeInfo {
         code: WAVE_THRESHOLDS,

@@ -23,6 +23,7 @@ mod source_trait;
 mod stage_calc;
 mod stage_nets;
 mod wave_measure;
+mod wave_residual_measure;
 mod wave_sink_measure;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build

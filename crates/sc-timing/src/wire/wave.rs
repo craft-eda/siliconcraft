@@ -34,9 +34,10 @@
 //!   tables have no level at 0).
 //! - The pieces are causal: the charge of a piece needs the far node at its start and its own
 //!   duration. So one sweep in order solves each piece for its own capacitance, the fixed point
-//!   of `C -> Q(duration at C) / dv`, by exactly [`WAVE_STEPS`] trials: a plain step from the
-//!   total capacitance, then secant steps on `F(C) - C`; no early exit, so the result does not
-//!   depend on any earlier solve. The residual is the largest `|F(C) - C| / C` of the last trial
+//!   of `C -> Q(duration at C) / dv`, by [`WAVE_STEPS`] trials, and up to [`WAVE_MAX_STEPS`] while
+//!   the piece has not settled: a plain step from the total capacitance, then secant steps on
+//!   `F(C) - C`; no early exit before [`WAVE_STEPS`], so the result does not depend on any earlier
+//!   solve. The residual is the largest `|F(C) - C| / C` of the last trial
 //!   of a piece; above [`WAVE_TOLERANCE`] the solve did not converge. (Iterating all pieces
 //!   together from the total capacitance, as the paper does, takes 6 to 10 steps on the test
 //!   pis; the secant takes 4 to 5.)
@@ -94,12 +95,18 @@ use crate::types::Rf;
 /// The trials of each piece. With 4 the residual of a shielded test pi is 0.8 to 1.4 thousandths,
 /// with 5 it is under 6 ten-thousandths on all of them (`wave_tests.rs`; the paper reports 2.3
 /// steps on average for its iteration of all pieces together, Garyfallou21 sec. V-B, p. 971).
-/// Proposed, measured on the test pis only.
+/// Proposed, measured on the test pis only; a piece that has not settled goes on to
+/// [`WAVE_MAX_STEPS`].
 pub const WAVE_STEPS: u32 = 5;
 
 /// The residual (`|F(C) - C| / C` of the last trial of a piece) above which the solve did not
-/// converge. Proposed, not measured.
+/// converge. Proposed.
 pub const WAVE_TOLERANCE: f64 = 1e-3;
+
+/// The most trials of a piece. A piece that has not reached [`WAVE_TOLERANCE`] after
+/// [`WAVE_STEPS`] trials goes on with secant trials up to this number; a piece that has, stops
+/// at [`WAVE_STEPS`] as before. Measured on the design page "Delay calculation".
+pub const WAVE_MAX_STEPS: u32 = 20;
 
 /// The most thresholds of a solve (the fixed arrays of its stack).
 const MAX_THRESHOLDS: usize = 8;
@@ -302,6 +309,15 @@ fn lookup_fail(e: WaveError) -> WaveFail {
     }
 }
 
+/// Records on which side of the load axis a lookup continued it.
+fn mark(side: Option<Extrapolated>, below: &mut bool, above: &mut bool) {
+    match side {
+        Some(Extrapolated::Below) => *below = true,
+        Some(Extrapolated::Above) => *above = true,
+        None => {}
+    }
+}
+
 /// The solve over the thresholds `v` (fractions of the swing, strictly increasing, in (0, 1)),
 /// `steps` steps.
 fn solve_raw(
@@ -310,17 +326,13 @@ fn solve_raw(
     in_slew: f64,
     pi: Pi,
     v: &[f64],
-    steps: u32,
+    (steps, max_steps): (u32, u32),
 ) -> Result<Raw, WaveFail> {
     let n = v.len();
     debug_assert!((1..=MAX_THRESHOLDS).contains(&n));
     let range = lookup_fail;
     let (mut below, mut above) = (false, false);
-    let mut note = |c: &WaveCell<'_>| match c.extrapolated() {
-        Some(Extrapolated::Below) => below = true,
-        Some(Extrapolated::Above) => above = true,
-        None => {}
-    };
+    let mut note = |c: &WaveCell<'_>| mark(c.extrapolated(), &mut below, &mut above);
     let mut pos = [LevelPos { k: 0, f: 0.0 }; MAX_THRESHOLDS];
     for (p, x) in pos.iter_mut().zip(v) {
         *p = lib.wave_level(w, *x).map_err(range)?;
@@ -364,9 +376,10 @@ fn solve_raw(
     // duration, so one sweep in order solves each piece for its own capacitance. The capacitance
     // of a piece is the fixed point of `C -> Q(duration at C) / dv`, found by `steps` trials: a
     // plain step from the total capacitance, then secant steps on `F(C) - C`. Every piece runs
-    // all its trials.
+    // `steps` trials, and goes on up to `max_steps` while its residual is above the tolerance.
     let mut d = 0.0;
     let mut v_a = 0.0;
+    let mut steps_used = 0;
     for r in 0..n {
         let dv = v[r] - v_a;
         let trial = |c: f64| -> Result<(f64, f64, f64, Option<Extrapolated>), WaveFail> {
@@ -379,16 +392,13 @@ fn solve_raw(
             Ok((advance(pi, dv, dur, d).0 / dv, dur, t0, cell.extrapolated()))
         };
         let (mut c, mut c_prev, mut h_prev) = (ctot, f64::NAN, f64::NAN);
+        let mut used = 0;
         let (mut dur, mut t0, mut h) = (0.0, 0.0, f64::NAN);
-        for step in 0..steps {
+        for step in 0..max_steps {
             let f;
             let side;
             (f, dur, t0, side) = trial(c)?;
-            match side {
-                Some(Extrapolated::Below) => below = true,
-                Some(Extrapolated::Above) => above = true,
-                None => {}
-            }
+            mark(side, &mut below, &mut above);
             h = f - c;
             if !h.is_finite() {
                 return Err(not_converged);
@@ -398,10 +408,15 @@ fn solve_raw(
                 return Err(not_converged);
             }
             (c_prev, h_prev) = (c, h);
-            if step + 1 < steps {
+            used = step + 1;
+            if used >= steps && (h / c).abs() <= WAVE_TOLERANCE {
+                break;
+            }
+            if used < max_steps {
                 c = next;
             }
         }
+        steps_used = steps_used.max(used);
         if r == 0 {
             raw.t0 = t0;
         }
@@ -412,7 +427,7 @@ fn solve_raw(
         v_a = v[r];
     }
     raw.lag = d;
-    raw.steps = steps;
+    raw.steps = steps_used;
     (raw.below, raw.above) = (below, above);
     Ok(raw)
 }
@@ -420,12 +435,12 @@ fn solve_raw(
 /// The limits of [`solve`].
 const LIMITS: Limits = Limits {
     steps: WAVE_STEPS,
+    max_steps: WAVE_MAX_STEPS,
     rounds: CUM_ROUNDS,
 };
 
-/// The most rounds of the cumulative solve. Proposed: the 2842 solves of the SPICE sets of
-/// the design page need 1 to 30 (median 2, 95th percentile 8).
-const CUM_ROUNDS: u32 = 50;
+/// The most rounds of the cumulative solve. Measured on the design page "Delay calculation".
+pub const CUM_ROUNDS: u32 = 100;
 
 /// The result of [`cumulative_time`].
 struct Cum {
@@ -536,7 +551,7 @@ pub fn solve(
     solve_with(lib, arc, thr, out, in_slew, pi, LIMITS)
 }
 
-/// [`solve`] with the number of steps of each piece given.
+/// [`solve`] with the number of trials of each piece given, and no more than that.
 #[cfg(test)]
 pub(crate) fn solve_steps(
     lib: &PackedLib,
@@ -556,27 +571,40 @@ pub(crate) fn solve_steps(
         pi,
         Limits {
             steps,
+            max_steps: steps,
             rounds: CUM_ROUNDS,
         },
     )
 }
 
-/// The limits of a solve: the trials of each piece and the rounds of the cumulative solve.
+/// The limits of a solve: the trials of each piece (`steps`, and up to `max_steps` while the
+/// piece has not settled) and the rounds of the cumulative solve.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Limits {
+pub struct Limits {
+    /// The trials every piece makes.
     pub steps: u32,
+    /// The most trials of a piece that has not settled after `steps`.
+    pub max_steps: u32,
+    /// The most rounds of the cumulative solve.
     pub rounds: u32,
 }
 
-/// [`solve`] with the limits given.
-pub(crate) fn solve_with(
+/// [`solve`] with the limits given (the measurements of the residual use it).
+///
+/// # Errors
+/// As [`solve`].
+pub fn solve_with(
     lib: &PackedLib,
     arc: &ArcRec,
     thr: &PinThr,
     out: Rf,
     in_slew: f64,
     pi: Pi,
-    Limits { steps, rounds }: Limits,
+    Limits {
+        steps,
+        max_steps,
+        rounds,
+    }: Limits,
 ) -> Result<Solved, WaveFail> {
     let w = arc.wave[out.idx()].as_ref().ok_or(WaveFail::NoWave)?;
     let fr = progress(thr, out);
@@ -592,7 +620,7 @@ pub(crate) fn solve_with(
         fr.out + 2.0 * third,
         fr.hi,
     ];
-    let mut raw = solve_raw(lib, w, in_slew, pi, &frac, steps)?;
+    let mut raw = solve_raw(lib, w, in_slew, pi, &frac, (steps, max_steps.max(steps)))?;
     if raw.residual > WAVE_TOLERANCE {
         return Err(WaveFail::NoConverge {
             residual: raw.residual,

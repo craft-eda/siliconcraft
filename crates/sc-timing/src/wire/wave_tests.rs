@@ -239,7 +239,7 @@ fn a_single_piece_of_constant_current_has_the_closed_form() {
         c2: 4.0,
     };
     let v = 0.5;
-    let raw = solve_raw(&p, &wave, 25.0, pi, &[v], 80).unwrap();
+    let raw = solve_raw(&p, &wave, 25.0, pi, &[v], (80, 80)).unwrap();
     // The fixed point by bisection on the closed form.
     let tau = pi.r * pi.c1;
     let g = |c: f64| {
@@ -1059,6 +1059,7 @@ fn a_source_with_a_rising_current_is_timed_closer_than_the_chained_pieces() {
 fn limits(rounds: u32) -> Limits {
     Limits {
         steps: WAVE_STEPS,
+        max_steps: WAVE_MAX_STEPS,
         rounds,
     }
 }
@@ -1184,4 +1185,91 @@ fn a_library_fitted_record_at_the_ideal_clock_slew_is_continued_like_the_tables(
             assert_eq!(o.anchored_slew().to_bits(), tab.slew.to_bits());
         }
     }
+}
+
+/// A pi of a fanout tree whose pieces need 6 trials and whose delay needs 64 rounds.
+const ROUNDS: Pi = Pi {
+    c1: 39.8,
+    r: 20.0 / 39.8,
+    c2: 0.2,
+};
+
+/// A pi whose pieces need 9 trials and whose delay needs 75 rounds.
+const TRIALS: Pi = Pi {
+    c1: 59.7,
+    r: 50.0 / 59.7,
+    c2: 0.3,
+};
+
+/// The trials of the reference solve.
+fn reference() -> Limits {
+    Limits {
+        steps: 60,
+        max_steps: 60,
+        rounds: 500,
+    }
+}
+
+/// A piece that has not settled after the trials every piece makes, and a delay that has not settled
+/// after 50 rounds, go on to their caps: the solve settles (residual at most the tolerance) and is the
+/// result of a solve with 60 trials and 500 rounds.
+#[test]
+fn an_unsettled_solve_goes_on_and_matches_the_reference() {
+    let (p, id) = setup();
+    let a = &p.arcs_of(id)[0];
+    let thr = p.pins_of(id)[1].thresholds;
+    for (pi, steps, rounds) in [(ROUNDS, 6, 64), (TRIALS, 9, 75)] {
+        let o = solve(&p, a, &thr, Rf::Rise, 40.0, pi).unwrap();
+        assert!(o.residual <= WAVE_TOLERANCE, "{}", o.residual);
+        assert_eq!((o.steps, o.cum_rounds), (steps, rounds));
+        let r = solve_with(&p, a, &thr, Rf::Rise, 40.0, pi, reference()).unwrap();
+        assert!(r.residual <= WAVE_TOLERANCE);
+        for (got, want) in [
+            (o.anchored_delay(), r.anchored_delay()),
+            (o.anchored_slew(), r.anchored_slew()),
+        ] {
+            assert!((got / want - 1.0).abs() < 1e-3, "{got} against {want}");
+        }
+    }
+    // A solve that settles at once has the same bits with the extension and without it.
+    let easy = Pi {
+        c1: 15.0,
+        r: 4.0,
+        c2: 1.0,
+    };
+    let plain = Limits {
+        steps: WAVE_STEPS,
+        max_steps: WAVE_STEPS,
+        rounds: 50,
+    };
+    assert_eq!(
+        solve(&p, a, &thr, Rf::Rise, 40.0, easy).unwrap(),
+        solve_with(&p, a, &thr, Rf::Rise, 40.0, easy, plain).unwrap()
+    );
+}
+
+/// A solve that does not settle within the caps is no converge with its residual, so the caller
+/// times the arc with the effective capacitance model and counts it (`TIM0432`).
+#[test]
+fn a_solve_that_never_settles_is_no_converge() {
+    let (p, id) = setup();
+    let a = &p.arcs_of(id)[0];
+    let thr = p.pins_of(id)[1].thresholds;
+    // The trials of the piece run out.
+    let few = Limits {
+        steps: WAVE_STEPS,
+        max_steps: 8,
+        rounds: CUM_ROUNDS,
+    };
+    let e = solve_with(&p, a, &thr, Rf::Rise, 40.0, TRIALS, few).unwrap_err();
+    let WaveFail::NoConverge { residual } = e else {
+        panic!("{e:?}");
+    };
+    assert!(residual > WAVE_TOLERANCE, "{residual}");
+    // The rounds of the delay run out.
+    let e = solve_with(&p, a, &thr, Rf::Rise, 40.0, ROUNDS, limits(50)).unwrap_err();
+    let WaveFail::NoConverge { residual } = e else {
+        panic!("{e:?}");
+    };
+    assert!(residual > WAVE_TOLERANCE, "{residual}");
 }
