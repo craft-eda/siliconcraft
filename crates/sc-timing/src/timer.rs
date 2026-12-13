@@ -1233,6 +1233,7 @@ impl Timer {
         // The time borrowing iteration of latches: a forward pass per round, from the first
         // departures (`initial`).
         let mut firsts: Vec<Seeds> = Vec::with_capacity(n);
+        let mut olds: Vec<Seeds> = Vec::with_capacity(n);
         let mut lasts: Vec<Vec<u32>> = vec![vec![0; self.latches.len()]; n];
         for (k, &s) in list.iter().enumerate() {
             self.cur = s;
@@ -1244,7 +1245,7 @@ impl Timer {
             firsts.push(seeds.clone());
             let st = &mut self.sv[s];
             st.latch_trace = None;
-            st.seeds = seeds;
+            olds.push(std::mem::replace(&mut st.seeds, seeds));
             st.unsettled.clear();
             st.clipped.clear();
             st.untimed.clear();
@@ -1298,6 +1299,22 @@ impl Timer {
                 }
             }
             active = next_active;
+        }
+        // The latches whose borrow differs from the one before this update: the readers that
+        // keep slews across edits take their outputs (`DrcReady::take_latch_moves`).
+        for (k, &s) in list.iter().enumerate() {
+            let moved = changed(&olds[k], &self.sv[s].seeds);
+            let outs: Vec<u32> = self
+                .latches
+                .iter()
+                .filter(|l| moved.binary_search(&l.d.0).is_ok())
+                .flat_map(|l| l.outs.iter().map(|q| q.0))
+                .collect();
+            self.sv[s]
+                .latch_moved
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(outs);
         }
         let fwds: Vec<FwdOut> = fwds
             .into_iter()

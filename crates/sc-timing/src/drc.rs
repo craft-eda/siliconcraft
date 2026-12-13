@@ -1413,6 +1413,21 @@ impl<'a> DrcReady<'a> {
         self.t
     }
 
+    /// The output pins of the latches whose borrow moved since the last call, ascending, and
+    /// forgets them. The slew at such a pin, and at the sinks of its net, can change with no
+    /// edit of the net and no change of the slew at the data pin of the latch (the
+    /// data-to-output arc reads the held slew and the tags of the borrow), so a reader that
+    /// keeps slews across edits takes them here after each sync. One reader only: a second
+    /// one would not see what the first took.
+    #[must_use]
+    pub fn take_latch_moves(&self) -> Vec<u32> {
+        let mut g = self.t.sv[self.s]
+            .latch_moved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *g).into_iter().collect()
+    }
+
     /// The scenario the queries read.
     #[must_use]
     pub fn scenario(&self) -> Scenario {

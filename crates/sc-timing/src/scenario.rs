@@ -243,6 +243,11 @@ pub(crate) struct ScenarioState {
     pub(crate) latch_start: BTreeSet<u32>,
     /// The data pins of latches the forward pass computed since the last settle.
     pub(crate) latch_seen: BTreeSet<u32>,
+    /// The output pins of latches whose borrow moved since the last `DrcReady::take_latch_moves`
+    /// (the data-to-output arc reads the held slew and the tags of the borrow, so the slew of
+    /// the output and of what it drives can change with no change of a net or of the slew at the
+    /// data pin). At most one entry per latch output.
+    pub(crate) latch_moved: std::sync::Mutex<BTreeSet<u32>>,
     pub(crate) unsettled: Vec<u32>,
     pub(crate) clipped: Vec<u32>,
     pub(crate) untimed: Vec<u32>,
@@ -281,6 +286,7 @@ impl ScenarioState {
             latch_trace: None,
             latch_start: BTreeSet::new(),
             latch_seen: BTreeSet::new(),
+            latch_moved: std::sync::Mutex::new(BTreeSet::new()),
             unsettled: Vec::new(),
             clipped: Vec::new(),
             untimed: Vec::new(),

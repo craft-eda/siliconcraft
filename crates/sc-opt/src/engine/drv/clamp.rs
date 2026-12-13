@@ -204,6 +204,9 @@ impl ClampState {
         no_clamp: bool,
         no_propagate: bool,
     ) -> Result<Self, Diagnostic> {
+        // What the timer recorded before this build is in the build. The fresh build of the
+        // self-check (`new_until`) must not take it from the live state.
+        let _ = rd.drc.take_latch_moves();
         Self::new_until(
             rd,
             calc,
@@ -336,6 +339,9 @@ impl ClampState {
         if self.no_clamp {
             return Ok(());
         }
+        // The latches whose borrow moved since the last update: the slew at their outputs and
+        // at the sinks behind them changed in the timer with no edit of their nets.
+        let latch_moves = rd.drc.take_latch_moves();
         let stats = rd.drc.incr_stats();
         if stats.rebuilds != self.rebuilds {
             return self.rebuild(rd, calc);
@@ -386,6 +392,11 @@ impl ClampState {
         }
         for &inst in delta.moved {
             collect_inst_flats(rd, rd.design, inst, &mut seed_flats);
+        }
+        for q in latch_moves {
+            if let Some(f) = tm.vertex_net(VertexId(q)) {
+                seed_flats.push(f);
+            }
         }
         seed_flats.sort_unstable();
         seed_flats.dedup();

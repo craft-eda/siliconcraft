@@ -1205,6 +1205,25 @@ fn the_fast_settle_is_bit_identical_1_8_16() {
     assert_eq!(one.1, vec![(1, 0), (0, 1), (0, 1), (1, 0)]);
 }
 
+/// An edit in front of a latch moves its borrow, and with it the slew at its output and behind it,
+/// with no change of a net at the output: the reader of the design rules takes the output pins of
+/// the latches that moved after each sync, once (`DrcReady::take_latch_moves`). A move of
+/// `u_ic`, in front of `u_lc` only, names `u_lc/Q` and no other latch output.
+#[test]
+fn the_outputs_of_the_latches_that_moved_are_taken_once() {
+    use crate::types::Scenario;
+    let mut db = mixed_db();
+    let mut t = mixed_timer(&db);
+    let q_lc = at(&mut t, "u_lc/Q").0;
+    // The state after the first update is not an edit of the reader: it takes what is there.
+    let _ = t.drc_ready(Scenario(0)).unwrap().ready().take_latch_moves();
+    assert_eq!(sync_move(&mut db, &mut t, 6, 150).unwrap(), (1, 0));
+    let got = t.drc_ready(Scenario(0)).unwrap().ready().take_latch_moves();
+    assert_eq!(got, vec![q_lc]);
+    let again = t.drc_ready(Scenario(0)).unwrap().ready().take_latch_moves();
+    assert!(again.is_empty(), "taken once: {again:?}");
+}
+
 /// The flags of the flow of latch data: `u_lb` is fed by `u_la` and the others are not; a
 /// vertex reaches a fed data pin only in front of `u_lb`, and a data pin of any latch in front
 /// of `u_la`, `u_lb` and `u_lc`.

@@ -1063,6 +1063,11 @@ impl Timer {
         let slew_bits =
             |s: Option<&crate::checks::latch::Seed>| s.map(|s| s.slew.map(|r| r.map(f64::to_bits)));
         let outs: Vec<u32> = self.latches[i].outs.iter().map(|q| q.0).collect();
+        self.sv[self.cur]
+            .latch_moved
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(outs.iter().copied());
         let mut sinks = Vec::new();
         if self.wave && slew_bits(old) != slew_bits(new) {
             for &q in &outs {
