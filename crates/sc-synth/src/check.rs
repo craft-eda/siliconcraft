@@ -535,6 +535,38 @@ fn lower_golden(
     Ok((lowered, trees, notes, open))
 }
 
+/// The propagation of the constants across the ports on the lowered golden side, as the stage
+/// `lower` makes it, with its check. Gives the tops and the keep boundaries it used.
+fn propagate_golden(
+    bit: &mut BitIr,
+    golden: &WordIr,
+    design: &Design,
+    job: &Job,
+    check: Option<&CheckOpts>,
+) -> Result<(Vec<sc_bit::BModuleId>, Vec<sc_bit::BModuleId>), Vec<Diagnostic>> {
+    let record = design.ext::<crate::tops::Tops>(&crate::tops::TOPS);
+    let tops = crate::specialise::tops_in(bit, golden, record);
+    let kept = crate::tops::applied_in(bit, golden, record);
+    let before = check.map(|_| bit.clone());
+    // The port bits that carry a boundary pin take no fact: the record of the stage `lower` says
+    // which, and the golden side never derives them again from the constraints.
+    let pins = crate::tops::pins_in(bit, golden, record);
+    let tied = crate::specialise::propagate_port_constants_keeping(bit, &tops, &kept, &[], &pins)
+        .map_err(|d| vec![d])?;
+    if let (Some(opts), Some(before)) = (check, before) {
+        tied.verify_premises(bit, &tops, &kept)
+            .map_err(|d| vec![d])?;
+        crate::specialise::check_propagation(
+            &tied.reference(&before).map_err(|d| vec![d])?,
+            bit,
+            &tied,
+            opts,
+            job,
+        )?;
+    }
+    Ok((tops, kept))
+}
+
 /// The body of `check_golden_mode` that makes the golden side. The register correspondence
 /// asks the base of its relations on exactly this circuit, in the pass and in the check.
 ///
@@ -561,43 +593,7 @@ pub fn golden_bit(
     // module with only those constants substituted.
     drop(lower_span);
     let propagate_span = tracing::info_span!("phase", name = "golden_propagate").entered();
-    let tops = crate::specialise::tops_in(
-        &lowered.bit,
-        golden,
-        design.ext::<crate::tops::Tops>(&crate::tops::TOPS),
-    );
-    let kept = crate::tops::applied_in(
-        &lowered.bit,
-        golden,
-        design.ext::<crate::tops::Tops>(&crate::tops::TOPS),
-    );
-    let before = check.map(|_| lowered.bit.clone());
-    // The port bits that carry a boundary pin take no fact: the record of the stage `lower` says
-    // which, and the golden side never derives them again from the constraints.
-    let pins = crate::tops::pins_in(
-        &lowered.bit,
-        golden,
-        design.ext::<crate::tops::Tops>(&crate::tops::TOPS),
-    );
-    let tied = crate::specialise::propagate_port_constants_keeping(
-        &mut lowered.bit,
-        &tops,
-        &kept,
-        &[],
-        &pins,
-    )
-    .map_err(|d| vec![d])?;
-    if let (Some(opts), Some(before)) = (check, before) {
-        tied.verify_premises(&lowered.bit, &tops, &kept)
-            .map_err(|d| vec![d])?;
-        crate::specialise::check_propagation(
-            &tied.reference(&before).map_err(|d| vec![d])?,
-            &lowered.bit,
-            &tied,
-            opts,
-            job,
-        )?;
-    }
+    let (tops, kept) = propagate_golden(&mut lowered.bit, golden, design, job, check)?;
     drop(propagate_span);
     let inline_span = tracing::info_span!("phase", name = "golden_inline").entered();
     let mut occurrences: Option<crate::scorr::check::Placement> = None;

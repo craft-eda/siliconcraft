@@ -39,7 +39,7 @@ fn pins_of(plan: &FlatPlan<'_>, want: &[&str]) -> Vec<PinPick> {
     let m = plan
         .pin_matches(&Serial, &|_| true, &|t| want.contains(&t))
         .unwrap();
-    assert!(m.inouts.is_empty());
+    assert_eq!(m.inouts, Vec::new());
     m.picks
 }
 
@@ -187,14 +187,14 @@ fn a_pick_with_no_binding_is_refused() {
 fn no_pins_is_the_copy_without_pins() {
     let (ir, top) = design();
     let plan = FlatPlan::new(&ir, top, &Serial).unwrap();
-    let plain = plan.build(&Serial, None).unwrap();
+    let without = plan.build(&Serial, None).unwrap();
     let held = FlatPlan::new(&ir, top, &Serial)
         .unwrap()
         .hold_pins(&[], BUF, None)
         .unwrap()
         .build(&Serial, None)
         .unwrap();
-    assert!(plain.content_eq(&held));
+    assert!(without.content_eq(&held));
     assert_eq!(held.pin_cell_count(), 0);
 }
 

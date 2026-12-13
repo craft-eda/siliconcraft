@@ -2452,7 +2452,7 @@ impl<'a> FlatPlan<'a> {
                     input: 0,
                     output: 0,
                 });
-                v.push(if (r - self.master_base[o as usize]) % 2 == 0 {
+                v.push(if (r - self.master_base[o as usize]).is_multiple_of(2) {
                     b.input
                 } else {
                     b.output
