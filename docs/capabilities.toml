@@ -2670,6 +2670,16 @@ own = true
 note = "`hier.mode = flat` (the default) makes `lower` stage copy every instance into the top so logic optimisation sees across module boundaries; `shared` merges equal modules after the lowering and keeps the modules that stay shared as boundaries."
 
 [[capability]]
+guide = "synthesis/logic-optimisation#across-hierarchy"
+name = "Constraints on pins of dissolved scopes"
+need = "A constraint that names a hierarchy pin keeps an object after flat synthesis dissolved the scope"
+reference = "none"
+status = "in-progress"
+issues = [1835, 1840]
+own = true
+note = "A pin that a constraint read before `lower` names stays as a kept buffer with a row of the hierarchy record; the timer resolves the pin to the output pin of the buffer by the same patterns in every state of the hierarchy, and clock tree synthesis takes a boundary buffer on a clock as a gate. A constraint file read after `lower`, a pin that was not kept and a kept pin driven by a constant have codes of their own."
+
+[[capability]]
 guide = "synthesis/equivalence-checking#checks-around-optimisation"
 name = "Built-in equivalence checkpoint around optimisation regions"
 need = "Prove equivalence around each optimisation region, with a \"too complex\" outcome that is not a failure."

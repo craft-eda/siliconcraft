@@ -47,7 +47,7 @@ The check covers four groups of things, and each has its own codes:
 - The list of cells, `cts.cells`: empty, a name that is no cell, a cell that is no buffer, a cell marked `dont_use`, or a cell with no capacitance limit or area.
 - The limits: a slew limit from the knob `cts.max_slew_ps` or the library.
 - The sinks: a register clock pin on no tree gives the warning `CTS0008`, and a design with no sink gives an error.
-- The trace of the trees: a clock with no source or on an output port has no tree, a generated clock gets its own tree (`CTS0015`), and buffers or inverters already on the tree are taken out by the build (`CTS0009`), except an inverter that keeps the clock sense of its sinks (`CTS0019`).
+- The trace of the trees: a clock with no source or on an output port has no tree, a generated clock gets its own tree (`CTS0015`), and buffers or inverters already on the tree are taken out by the build (`CTS0009`), except an inverter that keeps the clock sense of its sinks (`CTS0019`) and a buffer that the flow keeps for a constrained pin of a flattened module (`CTS0032`); each stays as a gate of the tree.
 
 A warning or a note does not stop a build. `siliconcraft explain <code>` says what each code means and what to do, and the [codes reference](/reference/codes/) lists them. Make the warning `CTS0008` an error in your flow with `knob set diag.policy {CTS0008 deny}`.
 </GuideSection>
