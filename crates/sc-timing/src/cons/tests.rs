@@ -2972,3 +2972,28 @@ fn flat_generate_cell_pin_resolves_and_round_trips_sdc() {
     let (by_leaf, _) = pins_of(&fx, "[get_pins -hierarchical -filter {name == A}]").unwrap();
     assert_eq!(by_leaf, [pin_a]);
 }
+
+/// The pins that the stored commands can name, taken from the text before any netlist exists:
+/// each pin query and each bare name with a separator, and the shapes that cannot be bounded
+/// are counted, not listed.
+#[test]
+fn the_pin_patterns_of_the_commands_are_listed_and_the_unbounded_shapes_counted() {
+    let cons = parse(&[(
+        "a.sdc",
+        "create_clock -name clk -period 10 [get_ports clk]\n\
+         set_false_path -through [get_pins u0/y]\n\
+         set_false_path -through [get_pins u2/q*]\n\
+         set_false_path -through [get_pins -hierarchical clk_o]\n\
+         set_false_path -through [get_pins -regexp {x.*}]\n\
+         set_false_path -through [get_pins -of_objects [get_cells u0]]\n\
+         set_false_path -through u1/q\n\
+         set_false_path -to [get_ports o]\n",
+    )]);
+    let found = super::pin_patterns(&cons);
+    assert_eq!(
+        found.patterns,
+        ["*/clk_o", "clk_o", "u0/y", "u1/q", "u2/q*"],
+        "{found:?}"
+    );
+    assert_eq!(found.skipped, 2, "{found:?}");
+}

@@ -73,3 +73,4 @@ Layer 3, see `xtask/layers.toml`. Owns the core types of the timer (`types.rs`: 
 - Do not widen a code. A new case gets a new code in the range of its change.
 - Add a new term to `GLOSSARY.md` where it is introduced.
 - `Timer::dont_touch` and `ctx::dont_touch_marks` give the instances with the keep flag (`insts.keep`, from `(* keep *)`) first, then the cells and nets of `set_dont_touch` in command order. Test: `tests/it/dont_touch_keep.rs`.
+- `cons::pin_patterns(constraints)` (`cons/query.rs`) lists the pin patterns of the stored commands before any netlist exists: every `get_pins` pattern (a `-hierarchical` pattern without a `/` also as `*/pattern`) and every bare name with a `/`; `-regexp`, `-filter` and `-of_objects` pin queries are counted in `skipped`, not listed. Flat synthesis matches them against the ports of its scopes and keeps a buffer on each match (`sc-synth` `inline.rs`).

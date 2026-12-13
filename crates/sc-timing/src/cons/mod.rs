@@ -57,6 +57,7 @@ use drc::LimitCmd;
 pub use drc::{DrcClass, DrcLimit, DrcScope};
 pub use ideal::IdealSource;
 pub use log::QueryLog;
+pub use query::{PinPatterns, pin_patterns};
 pub use paths::{ExcIndex, ExcKind, Exception, PointSet, UNCLOCKED};
 use query::{Obj, Want};
 pub use touch::{Touch, TouchRec};

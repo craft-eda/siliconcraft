@@ -647,25 +647,33 @@ pub enum Cmd {
 
 /// A number or a source span found in a command.
 #[derive(Copy, Clone, Debug)]
-enum Item {
+enum Item<'a> {
     Num(f64),
     Span(SrcSpan),
+    /// An object query, before its nested objects.
+    Query(&'a Query),
+    /// A bare name.
+    Name(&'a str),
 }
 
-fn objs(list: &[ObjSpec], f: &mut dyn FnMut(Item)) {
+fn objs<'a>(list: &'a [ObjSpec], f: &mut dyn FnMut(Item<'a>)) {
     for o in list {
         match o {
             ObjSpec::Query(q) => {
+                f(Item::Query(q));
                 f(Item::Span(q.at));
                 objs(&q.of_objects, f);
                 objs(&q.objects, f);
             }
-            ObjSpec::Name { at, .. } => f(Item::Span(*at)),
+            ObjSpec::Name { at, text } => {
+                f(Item::Name(text));
+                f(Item::Span(*at));
+            }
         }
     }
 }
 
-fn path_items(p: &PathSpec, f: &mut dyn FnMut(Item)) {
+fn path_items<'a>(p: &'a PathSpec, f: &mut dyn FnMut(Item<'a>)) {
     objs(&p.from, f);
     objs(&p.to, f);
     for t in &p.through {
@@ -673,23 +681,43 @@ fn path_items(p: &PathSpec, f: &mut dyn FnMut(Item)) {
     }
 }
 
-fn unit_items(u: Option<&Unit>, f: &mut dyn FnMut(Item)) {
+fn unit_items<'a>(u: Option<&'a Unit>, f: &mut dyn FnMut(Item<'a>)) {
     if let Some(u) = u {
         f(Item::Num(u.multiplier));
     }
 }
 
-fn sel_items(s: Option<&ClockSel>, f: &mut dyn FnMut(Item)) {
+fn sel_items<'a>(s: Option<&'a ClockSel>, f: &mut dyn FnMut(Item<'a>)) {
     if let Some(s) = s {
         objs(&s.clocks, f);
     }
 }
 
 impl Cmd {
+    /// Calls `f` for every object query of the command, the ones nested in `-of_objects` and
+    /// in joined collections too, outer before inner.
+    pub fn for_each_query<'a>(&'a self, f: &mut dyn FnMut(&'a Query)) {
+        self.walk(&mut |item| {
+            if let Item::Query(q) = item {
+                f(q);
+            }
+        });
+    }
+
+    /// Calls `f` for every bare name of the command, with the same reach as
+    /// [`Cmd::for_each_query`].
+    pub fn for_each_name<'a>(&'a self, f: &mut dyn FnMut(&'a str)) {
+        self.walk(&mut |item| {
+            if let Item::Name(n) = item {
+                f(n);
+            }
+        });
+    }
+
     /// Calls `f` for every number and every source span of the command, nested ones
     /// included.
     #[allow(clippy::too_many_lines, reason = "one arm per command")]
-    fn walk(&self, f: &mut dyn FnMut(Item)) {
+    fn walk<'a>(&'a self, f: &mut dyn FnMut(Item<'a>)) {
         match self {
             Cmd::CurrentDesign { .. } | Cmd::KnownMissing { .. } => {}
             Cmd::SetUnits {
@@ -888,6 +916,7 @@ impl Cmd {
             let hit = match item {
                 Item::Num(x) => (!x.is_finite()).then_some(Break::NotFinite),
                 Item::Span(s) => (s.start > s.end).then_some(Break::Span),
+                Item::Query(_) | Item::Name(_) => None,
             };
             found = found.or(hit);
         });

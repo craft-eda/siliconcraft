@@ -133,6 +133,59 @@ fn fn_pins(f: &Function) -> Vec<u16> {
         .collect()
 }
 
+/// The names of pins that the stored commands can resolve to a pin of a hierarchy instance.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PinPatterns {
+    /// Wildcard patterns for the flat text of a pin (`path/port`, `path/port[bit]`), sorted and
+    /// without repeats. A pattern may match more than the commands resolve to; it never matches
+    /// less than a lookup of the same query finds (see [`pin_patterns`]).
+    pub patterns: Vec<String>,
+    /// How many queries or names have a shape the list cannot give: `-regexp`, `-filter` and
+    /// `-of_objects` on a pin query.
+    pub skipped: u32,
+}
+
+/// The pin patterns of the commands of `cons`: every pin query (`get_pins`) and every bare name
+/// that has a `/`, in any command. A pattern of a `-hierarchical` query without a `/` is matched
+/// against the last level of a name, so it also gives `*/pattern`. The list is what a lookup of
+/// a hierarchy pin ([`crate::source::ObjectIndex::hier_pins`]) can find, taken from the text of
+/// the commands before any netlist exists.
+#[must_use]
+pub fn pin_patterns(cons: &sc_db::constraints::Constraints) -> PinPatterns {
+    let mut out = PinPatterns::default();
+    let mut add = |text: &str, hier: bool| {
+        out.patterns.push(text.to_owned());
+        if hier {
+            out.patterns
+                .push(sc_core::hier_name::object_parts("*", text).concat());
+        }
+    };
+    let mut skipped = 0u32;
+    for c in &cons.cmds {
+        c.cmd.for_each_query(&mut |q| {
+            if q.kind != Qk::Pins {
+                return;
+            }
+            if q.regexp || q.filter.is_some() || !q.of_objects.is_empty() {
+                skipped += 1;
+                return;
+            }
+            for t in &q.patterns {
+                add(t, q.hierarchical);
+            }
+        });
+        c.cmd.for_each_name(&mut |n| {
+            if sc_core::hier_name::has_sep(n) {
+                add(&escape(n), false);
+            }
+        });
+    }
+    out.patterns.sort_unstable();
+    out.patterns.dedup();
+    out.skipped = skipped;
+    out
+}
+
 impl Cx<'_> {
     pub(super) fn loc(&self, file: u32, at: SrcSpan) -> sc_api::diag::Location {
         span(self.cons, file, at)
