@@ -754,6 +754,16 @@ const MANUAL_MACRO_STEPS: [(&str, &str); 2] = [
     ("halos", "floorplan.macro_halos"),
 ];
 
+/// The macro steps of a run with a hand floorplan of the corpus data (`HandFloorplan`): the
+/// steps of [`MANUAL_MACRO_STEPS`], `floorplan.blockage` (the hard placement blockages of the
+/// data) and `floorplan.pin_rules` (the pin rule file of the data).
+const HAND_MACRO_STEPS: [(&str, &str); 4] = [
+    ("place_macros", "floorplan.place_macro"),
+    ("halos", "floorplan.macro_halos"),
+    ("corner_gaps", "floorplan.blockage"),
+    ("pin_rules", "floorplan.pin_rules"),
+];
+
 /// The macro steps of a run with an automatic macro placer (`Options::macro_placer`):
 /// `floorplan.place_macros` places and fixes the macros right after the floorplan with the
 /// halo and channel of the kit, and `floorplan.macro_halos` blocks the halo around each; the
@@ -789,6 +799,9 @@ pub(crate) enum MacroFlow {
     Mixed,
     /// A placed DEF gives their positions ([`MANUAL_MACRO_STEPS`]).
     Manual,
+    /// The hand floorplan of the corpus data gives the die, the positions and the blockages
+    /// ([`HAND_MACRO_STEPS`]).
+    Hand,
     /// An automatic macro placer places them ([`AUTO_MACRO_STEPS`]).
     Auto,
 }
@@ -844,16 +857,20 @@ fn place_steps(
             }
         }
     }
-    if matches!(macros, MacroFlow::Manual | MacroFlow::Auto) {
+    if matches!(
+        macros,
+        MacroFlow::Manual | MacroFlow::Auto | MacroFlow::Hand
+    ) {
         let at = v
             .iter()
             .position(|(p, _)| *p == "floorplan")
             .map_or(v.len(), |k| k + 1);
-        if macros == MacroFlow::Manual {
-            v.splice(at..at, MANUAL_MACRO_STEPS);
-        } else {
-            v.splice(at..at, AUTO_MACRO_STEPS);
-        }
+        let macro_steps: &[(&str, &str)] = match macros {
+            MacroFlow::Manual => &MANUAL_MACRO_STEPS,
+            MacroFlow::Hand => &HAND_MACRO_STEPS,
+            _ => &AUTO_MACRO_STEPS,
+        };
+        v.splice(at..at, macro_steps.iter().copied());
     }
     if macros == MacroFlow::Mixed {
         v.retain(|(p, _)| *p != "taps");
@@ -962,6 +979,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         || named(&PDN_STEPS)
         || named(&HALO_STEPS)
         || named(&MANUAL_MACRO_STEPS)
+        || named(&HAND_MACRO_STEPS)
         || named(&AUTO_MACRO_STEPS)
         || chip::is_step(step)
         || step == FRONT_DEF.0
@@ -1136,6 +1154,7 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
         MacroFlow::None,
         MacroFlow::Mixed,
         MacroFlow::Manual,
+        MacroFlow::Hand,
         MacroFlow::Auto,
     ] {
         for (cts, route, grid) in [(true, true, true), (false, false, false)] {
@@ -2107,6 +2126,11 @@ pub(crate) struct FloorplanRecord {
     /// The track rules of `floorplan.init` (`tracks`); none: the LEF pitch and offset.
     #[serde(default)]
     pub tracks: Vec<crate::pulp::kit::TrackRow>,
+    /// The hand floorplan of the corpus data: the fixed die and core, replacing the utilisation,
+    /// and the blockages after the macro halos; the DEF is `macros.placement`. None: the
+    /// utilisation die.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand: Option<HandRecord>,
     /// The memory macros: the generated views and the halo of the kit; none for a variant
     /// without macros.
     #[serde(default)]
@@ -2141,6 +2165,27 @@ pub(crate) struct FloorplanRecord {
     pub rcx_rules: Option<PathBuf>,
 }
 
+/// The die, core and blockages of a hand floorplan, kept in the floorplan record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HandRecord {
+    /// The die width and height in microns.
+    pub die_um: [f64; 2],
+    /// The core `[xlo, ylo, xhi, yhi]` in microns.
+    pub core_um: [f64; 4],
+    /// The hard placement blockages `[xlo, ylo, xhi, yhi]` in microns; none: no `corner_gaps`
+    /// step.
+    pub blockages: Vec<[f64; 4]>,
+    /// The pin rule file of `floorplan.pin_rules`.
+    pub pin_rules: PathBuf,
+    /// The method of `floorplan.place_pins`; none: the harness method.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_method: Option<String>,
+    /// The step knobs of the global placement steps, by step path.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub step_knobs: BTreeMap<String, BTreeMap<String, toml::Value>>,
+}
+
 /// The memory macros of a run, kept in the floorplan record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2169,6 +2214,7 @@ impl FloorplanRecord {
     fn macro_flow(&self) -> MacroFlow {
         match &self.macros {
             None => MacroFlow::None,
+            Some(m) if m.placement.is_some() && self.hand.is_some() => MacroFlow::Hand,
             Some(m) if m.placement.is_some() => MacroFlow::Manual,
             Some(m) if m.placer.is_some() => MacroFlow::Auto,
             Some(_) => MacroFlow::Mixed,
@@ -2194,6 +2240,7 @@ impl FloorplanRecord {
             io_layers_vertical: io_layers.vertical.clone(),
             extra_sets: extra_sets.to_vec(),
             tracks: tracks.to_vec(),
+            hand: None,
             macros: None,
             pdn: None,
             chip: None,
@@ -2347,6 +2394,14 @@ fn back_steps_with(
                 if fp.macros.is_some() {
                     p["macros"] = serde_json::json!("movable");
                 }
+                if let Some(h) = &fp.hand {
+                    // The die is given, so the sizing parameters are not.
+                    for k in ["utilisation", "aspect_ratio", "core_margin_um"] {
+                        p.as_object_mut().map(|o| o.remove(k));
+                    }
+                    p["die_um"] = serde_json::json!(h.die_um);
+                    p["core_um"] = serde_json::json!(h.core_um);
+                }
                 p
             }
             "floorplan.tapcells" if fp.macros.is_some() => {
@@ -2384,8 +2439,16 @@ fn back_steps_with(
                 p
             }
             "floorplan.place_pins" => {
-                serde_json::json!({"method": "assign", "anchor": "net", "section_slots": 200})
+                let method = fp
+                    .hand
+                    .as_ref()
+                    .and_then(|h| h.pin_method.as_deref())
+                    .unwrap_or("assign");
+                serde_json::json!({"method": method, "anchor": "net", "section_slots": 200})
             }
+            "floorplan.pin_rules" => serde_json::json!({
+                "file": fp.hand.as_ref().map(|h| h.pin_rules.to_string_lossy().into_owned()),
+            }),
             // The legalisation of the flow follows the repair of the first placement right after.
             OPTIMIZE if path == "timing_hold" => {
                 serde_json::json!({"stage": "post_cts", "phases": ["hold"], "legalize_changed": true})
@@ -2437,6 +2500,9 @@ fn back_steps_with(
                 "placer": fp.macros.as_ref().and_then(|m| m.placer.clone()),
                 "halo_um": fp.macros.as_ref().map(|m| m.halo_um),
                 "channel_um": fp.macros.as_ref().and_then(|m| m.channel_um),
+            }),
+            "floorplan.blockage" => serde_json::json!({
+                "rects_um": fp.hand.as_ref().map(|h| h.blockages.clone()),
             }),
             "floorplan.macro_halos" => serde_json::json!({
                 "halo_um": fp.macros.as_ref().map(|m| m.halo_um)
@@ -2545,6 +2611,14 @@ fn back_steps_with(
                 .map(|(k, v)| ((*k).to_owned(), serde_json::json!(v)))
                 .collect();
             let mut knobs = toml::Value::try_from(knobs)?;
+            // The knobs of a hand floorplan replace the ones of the harness.
+            if let (Some(t), Some(h)) = (knobs.as_table_mut(), &fp.hand)
+                && let Some(extra) = h.step_knobs.get(path)
+            {
+                for (k, v) in extra {
+                    t.insert(k.clone(), v.clone());
+                }
+            }
             if path == "global"
                 && route.is_some()
                 && routability(fp)
@@ -3315,17 +3389,12 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         for s in &views.summaries {
             println!("{}: {s}", v.id);
         }
+        let (hand, record) = macro_record(env, &data, &v.id, &views)?;
         sclibs.extend(views.sclibs);
         black_boxes = Some(views.black_boxes);
         fp.pdn = env.pdn.map(PdnKit::for_macros);
-        fp.macros = Some(MacroRecord {
-            halo_um: views.halo_um,
-            lefs: views.files.values().map(|f| f.0.clone()).collect(),
-            libertys: views.files.values().map(|f| f.1.clone()).collect(),
-            placement: env.o.macro_def.clone(),
-            placer: macro_placer(env.o, &super::macros::MacroData::builtin()?.placer),
-            channel_um: Some(views.channel_um),
-        });
+        fp.hand = hand;
+        fp.macros = Some(record);
     }
     std::fs::write(
         work.join(KEPT_FLOORPLAN),
@@ -3940,7 +4009,8 @@ fn floorplan_flow_of(
     // In an arm the flow file of the steps after the floorplan sits beside the frozen checkpoint,
     // so `--search-from`, which skips the floorplan, runs the flow the freeze ran.
     let patched = files.unwrap_or(run_dir).join("flow-floorplan.toml");
-    let (Some(m), "floorplan") = (&p.macro_record, step) else {
+    // A hand floorplan gives the die, so there is no utilisation to set.
+    let (Some(m), "floorplan", false) = (&p.macro_record, step, p.macros == MacroFlow::Hand) else {
         // The steps after the floorplan read the flow file it ran with: the chain hash of a
         // step holds the parameters of every step before it.
         return Ok(if p.macro_record.is_some() && patched.is_file() {
@@ -3969,6 +4039,48 @@ fn floorplan_flow_of(
     let flow_text = std::fs::read_to_string(&p.flow)?;
     std::fs::write(&patched, super::die::with_utilisation(&flow_text, u)?)?;
     Ok(patched)
+}
+
+/// The macro record of a run and its hand floorplan. `--macro-def` and `--macro-placer` replace
+/// the whole hand floorplan of the data, die included; with it the DEF of the data places the
+/// macros and no placer runs.
+fn macro_record(
+    env: &Env,
+    data: &super::macros::MacroData,
+    id: &str,
+    views: &super::macros::VariantViews,
+) -> Result<(Option<HandRecord>, MacroRecord)> {
+    let hand = if env.o.macro_def.is_none() && env.o.macro_placer.is_none() {
+        data.hand_floorplan(id, env.o.kit, env.root)?
+    } else {
+        None
+    };
+    let placer = if hand.is_some() {
+        None
+    } else {
+        macro_placer(env.o, &data.placer)
+    };
+    let placement = hand
+        .as_ref()
+        .map(|h| h.def.clone())
+        .or_else(|| env.o.macro_def.clone());
+    let record = MacroRecord {
+        halo_um: views.halo_um,
+        lefs: views.files.values().map(|f| f.0.clone()).collect(),
+        libertys: views.files.values().map(|f| f.1.clone()).collect(),
+        placement,
+        placer,
+        channel_um: Some(views.channel_um),
+    };
+    let hand = hand.map(|h| HandRecord {
+        die_um: h.die_um,
+        core_um: h.core_um,
+        blockages: h.blockage_rects_um,
+        pin_rules: h.pin_rules,
+        pin_method: h.pin_method,
+        step_knobs: h.step_knobs,
+    });
+    Ok((hand, record))
 }
 
 /// The first 32 hex digits of the SHA-256 of a step's checkpoint or alias file in `run_dir`,
@@ -6014,6 +6126,205 @@ mod tests {
             .filter(|p| text.contains(&format!("path = \"{p}\"")))
             .collect();
         assert!(order.contains(&"halos") && order.contains(&"legalize_halo"));
+    }
+
+    /// The floorplan record of `cva6.default` on sky130 from the corpus data, as `prepare`
+    /// builds it without `--macro-def` and `--macro-placer`.
+    fn hand_fp(def_dir: &Path) -> FloorplanRecord {
+        let data = crate::pulp::macros::MacroData::builtin().unwrap();
+        let h = data
+            .hand_floorplan("cva6.default", Kit::Sky130, def_dir)
+            .unwrap()
+            .expect("hand floorplan");
+        let mut fp = FloorplanRecord::new(
+            "unithd",
+            0.6,
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into(), "met4".into()],
+            },
+            &[],
+            &[],
+        );
+        fp.macros = Some(MacroRecord {
+            halo_um: 2.0,
+            lefs: Vec::new(),
+            libertys: Vec::new(),
+            placement: Some(h.def.clone()),
+            placer: None,
+            channel_um: Some([80.0, 80.0]),
+        });
+        fp.hand = Some(HandRecord {
+            die_um: h.die_um,
+            core_um: h.core_um,
+            blockages: h.blockage_rects_um,
+            pin_rules: h.pin_rules,
+            pin_method: h.pin_method,
+            step_knobs: h.step_knobs,
+        });
+        fp
+    }
+
+    /// The flow of `cva6.default` on sky130 has the die and core of the hand floorplan in place
+    /// of the utilisation, fixes the macros of its DEF, blocks their halos and then the corner
+    /// rectangles, before the tap cells.
+    #[test]
+    fn a_hand_floorplan_gives_the_die_the_macros_and_the_blockages() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let fp = hand_fp(&root);
+        assert_eq!(fp.macro_flow(), MacroFlow::Hand);
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        let step = |path: &str| {
+            text.split("[[step]]")
+                .find(|s| s.contains(&format!("path = \"{path}\"")))
+                .unwrap_or_else(|| panic!("{path}: {text}"))
+                .to_owned()
+        };
+        let init = step("floorplan");
+        assert!(init.contains("die_um = [4553.54, 5203.36]"), "{init}");
+        assert!(
+            init.contains("core_um = [5.06, 5.44, 4548.48, 5197.92]"),
+            "{init}"
+        );
+        for k in ["utilisation", "aspect_ratio", "core_margin_um"] {
+            assert!(!init.contains(k), "{k}: {init}");
+        }
+        assert!(init.contains("macros = \"movable\""), "{init}");
+        let place = step("place_macros");
+        assert!(
+            place.contains(r#"command = "floorplan.place_macro""#),
+            "{place}"
+        );
+        assert!(
+            place.contains("floorplans/cva6.default-sky130.def"),
+            "{place}"
+        );
+        assert!(place.contains(r#"status = "fixed""#), "{place}");
+        assert!(!text.contains("floorplan.place_macros"), "{text}");
+        assert!(step("halos").contains("halo_um = 2.0"), "{text}");
+        let gaps = step("corner_gaps");
+        assert!(gaps.contains(r#"command = "floorplan.blockage""#), "{gaps}");
+        assert!(
+            gaps.contains(
+                "rects_um = [[1041.02, 2258.4, 1161.02, 2298.4], [1121.02, 2298.4, 1161.02, 2378.4], [1041.02, 2069.92, 1161.02, 2109.92], [1121.02, 1989.92, 1161.02, 2069.92], [3392.52, 3620.32, 3512.52, 3660.32], [3392.52, 3540.32, 3432.52, 3620.32], [3392.52, 3754.4, 3512.52, 3794.4], [3392.52, 3794.4, 3432.52, 3874.4]]"
+            ),
+            "{gaps}"
+        );
+        let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0", None, false))
+            .unwrap();
+        sc_app::flow::Flow::parse(&text, "flow.toml", &reg).unwrap();
+        let all = steps_with(true, true, MacroFlow::Hand, false);
+        let at = |p: &str| all.iter().position(|s| *s == p).unwrap();
+        assert_eq!(at("place_macros"), at("floorplan") + 1);
+        assert_eq!(at("halos"), at("place_macros") + 1);
+        assert_eq!(at("corner_gaps"), at("halos") + 1);
+        assert_eq!(at("pin_rules"), at("corner_gaps") + 1);
+        assert_eq!(at("taps"), at("pin_rules") + 1);
+        assert_eq!(stage_of("corner_gaps"), Some("placement"));
+        assert_eq!(stage_of("pin_rules"), Some("placement"));
+    }
+
+    /// The hand floorplan emits the pin rule file after the blockages, the method of its data
+    /// for both pin steps (anchor and slots as the harness has them) and its target density on
+    /// both global placements, next to the knobs of the harness.
+    #[test]
+    fn a_hand_floorplan_gives_pin_rules_pin_method_and_density() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let fp = hand_fp(&root);
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        let step = |path: &str| {
+            text.split("[[step]]")
+                .find(|s| s.contains(&format!("path = \"{path}\"")))
+                .unwrap_or_else(|| panic!("{path}: {text}"))
+                .to_owned()
+        };
+        let rules = step("pin_rules");
+        assert!(
+            rules.contains(r#"command = "floorplan.pin_rules""#),
+            "{rules}"
+        );
+        assert!(
+            rules.contains("floorplans/cva6.default-sky130-pins.toml"),
+            "{rules}"
+        );
+        for path in ["pins", "pins_again"] {
+            let pins = step(path);
+            assert!(pins.contains(r#"method = "nearest""#), "{pins}");
+            assert!(pins.contains(r#"anchor = "net""#), "{pins}");
+            assert!(pins.contains("section_slots = 200"), "{pins}");
+        }
+        let first = step("global_first");
+        assert!(
+            first.contains("\"place.global.target_density\" = 0.35"),
+            "{first}"
+        );
+        assert!(
+            first.contains("\"place.global.overflow_stop\" = 0.5"),
+            "{first}"
+        );
+        assert!(!first.contains("target_density = 0.6"), "{first}");
+        let second = step("global");
+        assert!(
+            second.contains("\"place.global.target_density\" = 0.35"),
+            "{second}"
+        );
+        assert!(!second.contains("target_density = 0.6"), "{second}");
+        let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0", None, false))
+            .unwrap();
+        sc_app::flow::Flow::parse(&text, "flow.toml", &reg).unwrap();
+    }
+
+    /// A record without a hand floorplan keeps the utilisation die, the harness pin method and
+    /// target density, and has none of its steps.
+    #[test]
+    fn without_hand_data_the_flow_is_the_one_of_the_placer() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut fp = hand_fp(&root);
+        fp.hand = None;
+        fp.macros.as_mut().unwrap().placement = None;
+        fp.macros.as_mut().unwrap().placer = Some("hier".into());
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        assert!(text.contains("utilisation = 0.5"), "{text}");
+        assert!(
+            !text.contains("die_um") && !text.contains("floorplan.blockage"),
+            "{text}"
+        );
+        assert!(text.contains("floorplan.place_macros"), "{text}");
+        assert!(!text.contains("floorplan.pin_rules"), "{text}");
+        assert!(text.contains(r#"method = "assign""#), "{text}");
+        assert!(!text.contains("method = \"nearest\""), "{text}");
+        assert!(
+            text.contains("\"place.global.target_density\" = 0.6"),
+            "{text}"
+        );
+        assert!(!text.contains("target_density = 0.35"), "{text}");
+        let json = serde_json::to_string(&fp).unwrap();
+        assert!(!json.contains("hand"), "{json}");
+    }
+
+    /// The die of a hand floorplan is not patched with a utilisation: the flow file is the one
+    /// as written.
+    #[test]
+    fn a_hand_floorplan_keeps_its_flow_file() {
+        let dir = std::env::temp_dir().join(format!("die-hand-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        std::fs::write(dir.join("out/netlist.v"), "module top;\nendmodule\n").unwrap();
+        let mut p = die_prepared(
+            Some(MacroRecord {
+                halo_um: 2.0,
+                lefs: Vec::new(),
+                libertys: Vec::new(),
+                placement: Some(PathBuf::from("/x/m.def")),
+                placer: None,
+                channel_um: None,
+            }),
+            &dir,
+        );
+        p.macros = MacroFlow::Hand;
+        let got = floorplan_flow_of(&BTreeMap::new(), &p, &dir, "floorplan", None).unwrap();
+        assert_eq!(got, p.flow);
+        assert!(!dir.join("flow-floorplan.toml").exists());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// With a placed DEF of macro positions the macros are fixed right after the floorplan,

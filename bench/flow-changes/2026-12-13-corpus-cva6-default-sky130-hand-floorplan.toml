@@ -1,0 +1,4 @@
+subject = "feat(bench): cva6.default on sky130 runs on a hand floorplan"
+date = "2026-12-13"
+text = "The cva6.default flow on sky130 has a fixed die and core, the macro positions of a placed DEF and eight hard placement blockages at the SRAM corners, a pin rule file, the nearest pin method and a target density of 0.35 (corpus data in bench/corpus/pulp-macros.toml), instead of the utilisation die and the hier macro placer: the die, the macro placement and every step after the floorplan change. Other variants and kits are unchanged."
+stages = ["placement", "cts", "routing"]

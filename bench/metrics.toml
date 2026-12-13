@@ -3820,6 +3820,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "corner_gaps.blockages"
+stage = "placement"
+label = "corner_gaps: blockages"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "taps.taps"
 stage = "placement"
 label = "taps: taps"

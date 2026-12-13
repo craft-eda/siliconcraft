@@ -16,6 +16,14 @@
 # page `design/floorplan/automatic-macro-placement` has the measurement). `bench corpus pnr
 # --macro-placer NAME` overrides it, `--macro-placer mixed` selects the mixed-size global
 # placement instead, and `--macro-def FILE` the positions of a placed DEF.
+#
+# `[[variant.floorplan]]`: a hand floorplan of a variant on one kit, used as one unit instead of
+# the utilisation die and the placer: the die and core of `floorplan.init` (`die_um`, `core_um`
+# in place of `utilisation`, `aspect_ratio` and `core_margin_um`), the macro positions of a
+# placed DEF (`floorplan.place_macro`, fixed), the halos as for the placer, and the hard
+# placement blockages (`floorplan.blockage`). A variant and kit without one run as before. Precedence: `--macro-def FILE` and `--macro-placer NAME`
+# (also `mixed`) each replace the whole hand floorplan (die, DEF and blockages), so a run with
+# either option is the flow of the placer or of that DEF on the utilisation die.
 placer = "hier"
 
 [[kit]]
@@ -137,6 +145,58 @@ din = "wdata_i"
 dout = "rdata_o"
 wmask = "be_i"
 extra_inputs = ["rst_ni"]
+
+# The hand floorplan of cva6.default on sky130, our own layout of the 24 macros (the DEF
+# `bench/corpus/floorplans/cva6.default-sky130.def`, positions and orientations of the macro
+# components only; the instance paths are those of the elaborated variant).
+[[variant.floorplan]]
+kit = "sky130"
+# Relative to the repository root.
+def = "bench/corpus/floorplans/cva6.default-sky130.def"
+# The die of the hand layout: 4553.54 x 5203.36 um (the DIEAREA of the DEF, in microns).
+die_um = [4553.54, 5203.36]
+# The core of the hand layout: the die less a margin of 5.06 um in x (11 sites of 0.46 um) and
+# 5.44 um in y (2 rows of 2.72 um) on every side, the 5 um core margin of the other variants
+# rounded up to the site grid of the unithd site.
+core_um = [5.06, 5.44, 4548.48, 5197.92]
+# The pin rule file of `floorplan.pin_rules` (step `pin_rules`, after the blockages): every I/O pin
+# on the top edge, x 1877 to 2677 um, on met2 or met4 (the header of the file).
+pin_rules = "bench/corpus/floorplans/cva6.default-sky130-pins.toml"
+# The `method` of both `floorplan.place_pins` steps (`pins`, `pins_again`) of the hand layout run;
+# anchor and section slots are the harness values.
+pin_method = "nearest"
+
+# Hard placement blockages (step `corner_gaps`, `floorplan.blockage`), `[xlo, ylo, xhi, yhi]` in
+# microns: 40 um deep and 80 um long at the four SRAM corners where the channels of the data
+# cache open, two rectangles (one along each side) at each. A macro corner leaves a gap that the
+# halo does not cover and the cells that legalise into it route poorly. Measured on this layout:
+# 348 route violations without them, 48 with them (global placement and the detailed route of
+# the corpus flow on sky130, 2026-12).
+[[variant.floorplan.blockage]]
+rect_um = [1041.02, 2258.4, 1161.02, 2298.4]
+[[variant.floorplan.blockage]]
+rect_um = [1121.02, 2298.4, 1161.02, 2378.4]
+[[variant.floorplan.blockage]]
+rect_um = [1041.02, 2069.92, 1161.02, 2109.92]
+[[variant.floorplan.blockage]]
+rect_um = [1121.02, 1989.92, 1161.02, 2069.92]
+[[variant.floorplan.blockage]]
+rect_um = [3392.52, 3620.32, 3512.52, 3660.32]
+[[variant.floorplan.blockage]]
+rect_um = [3392.52, 3540.32, 3432.52, 3620.32]
+[[variant.floorplan.blockage]]
+rect_um = [3392.52, 3754.4, 3512.52, 3794.4]
+[[variant.floorplan.blockage]]
+rect_um = [3392.52, 3794.4, 3432.52, 3874.4]
+
+# Step knobs of the global placements, the values of the hand layout run, on top of the knobs of
+# the harness (its other knobs for these steps are the same as that run's): a target density of
+# 0.35 in place of the 0.6 of the kit, on the first and the second placement.
+[variant.floorplan.step_knobs.global_first]
+"place.global.target_density" = 0.35
+
+[variant.floorplan.step_knobs.global]
+"place.global.target_density" = 0.35
 
 # CVA6 with every memory as columns of 256 x 16 (`cva6.narrow`, the copy of the memory stubs of
 # `bench/corpus/pulp-replace.toml`): one parameter set, the column. The data arrays fill their

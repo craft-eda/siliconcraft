@@ -19,6 +19,9 @@ use serde::Deserialize;
 use super::kit::Kit;
 use crate::sram::{MacroSpec, Profile, Tech, first_repeat, generate};
 
+/// The steps that a hand floorplan gives knobs: the two global placements.
+const KNOB_STEPS: [&str; 2] = ["global_first", "global"];
+
 /// The file of the macro data, relative to the repository root.
 pub(crate) const MACROS: &str = "bench/corpus/pulp-macros.toml";
 
@@ -74,6 +77,66 @@ pub(crate) struct VariantMacros {
     pub ignore_parameters: Vec<String>,
     /// One entry per parameter set.
     pub black_box: Vec<BlackBoxEntry>,
+    /// The hand floorplans of the variant, one per kit at most.
+    #[serde(default)]
+    pub floorplan: Vec<HandFloorplanData>,
+}
+
+/// The hand floorplan of a variant on one kit: a fixed die and core, the positions of the
+/// macros in a placed DEF and the placement blockages next to them. A variant and kit without
+/// one take the utilisation die and the macro placer.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HandFloorplanData {
+    /// The kit, as `--kit` names it.
+    pub kit: String,
+    /// The placed DEF with the macro positions, relative to the repository root.
+    pub def: PathBuf,
+    /// The die width and height in microns (`floorplan.init` `die_um`).
+    pub die_um: [f64; 2],
+    /// The core `[xlo, ylo, xhi, yhi]` in microns (`floorplan.init` `core_um`).
+    pub core_um: [f64; 4],
+    /// The hard placement blockages (step `corner_gaps`, `floorplan.blockage`); none: no such
+    /// step.
+    #[serde(default)]
+    pub blockage: Vec<BlockageData>,
+    /// The pin rule file of `floorplan.pin_rules` (step `pin_rules`), relative to the repository
+    /// root.
+    pub pin_rules: PathBuf,
+    /// The `method` of `floorplan.place_pins` (both pin steps); none: the harness method.
+    #[serde(default)]
+    pub pin_method: Option<String>,
+    /// Step knobs of the global placement steps, by step path (`global_first`, `global`), on top
+    /// of the ones of the harness.
+    #[serde(default)]
+    pub step_knobs: BTreeMap<String, BTreeMap<String, toml::Value>>,
+}
+
+/// One hard placement blockage of a hand floorplan.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BlockageData {
+    /// The rectangle `[xlo, ylo, xhi, yhi]` in microns.
+    pub rect_um: [f64; 4],
+}
+
+/// A hand floorplan of the data, with its DEF resolved against the repository root.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct HandFloorplan {
+    /// The absolute path of the placed DEF.
+    pub def: PathBuf,
+    /// The die width and height in microns.
+    pub die_um: [f64; 2],
+    /// The core `[xlo, ylo, xhi, yhi]` in microns.
+    pub core_um: [f64; 4],
+    /// The hard placement blockages in microns.
+    pub blockage_rects_um: Vec<[f64; 4]>,
+    /// The absolute path of the pin rule file.
+    pub pin_rules: PathBuf,
+    /// The method of `floorplan.place_pins`; none: the harness method.
+    pub pin_method: Option<String>,
+    /// The step knobs of the global placement steps, by step path.
+    pub step_knobs: BTreeMap<String, BTreeMap<String, toml::Value>>,
 }
 
 /// One parameter set of a black-box module and its view.
@@ -129,6 +192,39 @@ impl MacroData {
             if v.black_box.is_empty() {
                 bail!("{MACROS}: variant `{}` has no black_box", v.id);
             }
+            let kits: Vec<&str> = v.floorplan.iter().map(|f| f.kit.as_str()).collect();
+            if let Some(k) = first_repeat(&kits) {
+                bail!(
+                    "{MACROS}: variant `{}` has two floorplans for kit `{k}`",
+                    v.id
+                );
+            }
+            for f in &v.floorplan {
+                if f.blockage.is_empty() {
+                    bail!(
+                        "{MACROS}: floorplan of `{}` on {} has no blockage",
+                        v.id,
+                        f.kit
+                    );
+                }
+                if let Some(k) = f
+                    .step_knobs
+                    .keys()
+                    .find(|k| !KNOB_STEPS.contains(&k.as_str()))
+                {
+                    bail!(
+                        "{MACROS}: floorplan of `{}` has knobs for unknown step `{k}`",
+                        v.id
+                    );
+                }
+                if !d.kit.iter().any(|k| k.name == f.kit) {
+                    bail!(
+                        "{MACROS}: floorplan of `{}` names unknown kit `{}`",
+                        v.id,
+                        f.kit
+                    );
+                }
+            }
             for b in &v.black_box {
                 if let Some(old) = views.insert(&b.view.name, &b.view)
                     && *old != b.view
@@ -138,6 +234,52 @@ impl MacroData {
             }
         }
         Ok(d)
+    }
+
+    /// The hand floorplan of the variant on `kit`, with its DEF under `root`; none when the
+    /// data has none.
+    ///
+    /// # Errors
+    /// The DEF is not a file.
+    pub(crate) fn hand_floorplan(
+        &self,
+        id: &str,
+        kit: Kit,
+        root: &Path,
+    ) -> Result<Option<HandFloorplan>> {
+        let name = kit_name(kit);
+        let Some(f) = self
+            .variant
+            .iter()
+            .filter(|v| v.id == id)
+            .flat_map(|v| &v.floorplan)
+            .find(|f| f.kit == name)
+        else {
+            return Ok(None);
+        };
+        let def = root.join(&f.def);
+        if !def.is_file() {
+            bail!(
+                "{MACROS}: the hand floorplan of `{id}` on {name} names {}, which is not a file",
+                def.display()
+            );
+        }
+        let pin_rules = root.join(&f.pin_rules);
+        if !pin_rules.is_file() {
+            bail!(
+                "{MACROS}: the hand floorplan of `{id}` on {name} names {}, which is not a file",
+                pin_rules.display()
+            );
+        }
+        Ok(Some(HandFloorplan {
+            pin_rules,
+            pin_method: f.pin_method.clone(),
+            step_knobs: f.step_knobs.clone(),
+            def,
+            die_um: f.die_um,
+            core_um: f.core_um,
+            blockage_rects_um: f.blockage.iter().map(|b| b.rect_um).collect(),
+        }))
     }
 
     /// Whether the variant has views.
@@ -337,6 +479,96 @@ module = "m"
 parameters = ["N=4"]
 view = { name = "v4", words = 4, bits = 8, ports = "1rw", write_mask = 0 }
 "#;
+
+    fn repo_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+    }
+
+    /// Only `cva6.default` on sky130 has a hand floorplan; its DEF is a file of the repository
+    /// and the corner blockages are the eight rectangles of the data.
+    #[test]
+    fn cva6_default_on_sky130_has_a_hand_floorplan() {
+        let d = MacroData::builtin().unwrap();
+        let h = d
+            .hand_floorplan("cva6.default", Kit::Sky130, &repo_root())
+            .unwrap()
+            .expect("cva6.default sky130");
+        assert_eq!(h.die_um, [4553.54, 5203.36]);
+        assert_eq!(h.core_um, [5.06, 5.44, 4548.48, 5197.92]);
+        assert_eq!(h.blockage_rects_um.len(), 8);
+        assert_eq!(h.blockage_rects_um[0], [1041.02, 2258.4, 1161.02, 2298.4]);
+        assert!(
+            h.def.ends_with("floorplans/cva6.default-sky130.def"),
+            "{h:?}"
+        );
+        assert!(
+            h.pin_rules
+                .ends_with("floorplans/cva6.default-sky130-pins.toml"),
+            "{h:?}"
+        );
+        assert_eq!(h.pin_method.as_deref(), Some("nearest"));
+        assert_eq!(
+            h.step_knobs.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["global", "global_first"]
+        );
+        for k in h.step_knobs.values() {
+            assert_eq!(k["place.global.target_density"].as_float(), Some(0.35));
+        }
+        for (id, kit) in [
+            ("cva6.default", Kit::Asap7),
+            ("cva6.narrow", Kit::Sky130),
+            ("no.such", Kit::Sky130),
+        ] {
+            assert_eq!(
+                d.hand_floorplan(id, kit, &repo_root()).unwrap(),
+                None,
+                "{id}"
+            );
+        }
+    }
+
+    /// A DEF that is not there is an error that names the variant, the kit and the path.
+    #[test]
+    fn a_missing_floorplan_def_is_an_error() {
+        let d = MacroData::builtin().unwrap();
+        let err = d
+            .hand_floorplan("cva6.default", Kit::Sky130, Path::new("/no/such/root"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("cva6.default"), "{err}");
+        assert!(err.contains("sky130"), "{err}");
+        assert!(
+            err.contains("/no/such/root/bench/corpus/floorplans/"),
+            "{err}"
+        );
+    }
+
+    /// Two floorplans for one kit, or one for a kit the data lacks, stop the parse.
+    #[test]
+    fn floorplan_data_is_checked() {
+        let fp = "[[variant.floorplan]]\nkit = \"sky130\"\ndef = \"a.def\"\npin_rules = \"p.toml\"\ndie_um = [1.0, 2.0]\ncore_um = [0.0, 0.0, 1.0, 2.0]\n[[variant.floorplan.blockage]]\nrect_um = [0.0, 0.0, 1.0, 1.0]\n";
+        let ok = MacroData::parse(&format!("{ONE}{fp}")).unwrap();
+        assert_eq!(ok.variant[0].floorplan.len(), 1);
+        let err = MacroData::parse(&format!("{ONE}{fp}{fp}"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("two floorplans for kit `sky130`"), "{err}");
+        let bad = fp.replace("sky130", "asap7");
+        let err = MacroData::parse(&format!("{ONE}{bad}"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown kit `asap7`"), "{err}");
+        let no_blockage = fp.split("[[variant.floorplan.blockage]]").next().unwrap();
+        let err = MacroData::parse(&format!("{ONE}{no_blockage}"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("has no blockage"), "{err}");
+        let knobs = "[variant.floorplan.step_knobs.taps]\nx = 1\n";
+        let err = MacroData::parse(&format!("{ONE}{fp}{knobs}"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown step `taps`"), "{err}");
+    }
 
     #[test]
     fn the_repository_data_parses() {

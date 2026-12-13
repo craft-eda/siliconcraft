@@ -424,6 +424,13 @@ source = "cva6/support/tc_sram_stubs.sv of the PULP benchmark package (nix/pulp-
 how = "one change: the 512-bit single-port tc_sram is split in four columns (file header); bench/corpus/pulp-replace.toml has the hash of the original"
 
 [[data]]
+path = "bench/corpus/floorplans/*.{def,toml}"
+origin = "written"
+licence = "Apache-2.0"
+source = "hand placement of the memory macros of a corpus variant on a kit, our own work (the header of pulp-macros.toml says which variant uses which file)"
+how = "hand-placed, written as a DEF with the macro positions and orientations only, and as pin rule files for floorplan.pin_rules"
+
+[[data]]
 path = "bench/corpus/identity-*.json"
 origin = "generated"
 licence = "Apache-2.0"

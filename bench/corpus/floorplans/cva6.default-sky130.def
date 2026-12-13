@@ -1,0 +1,36 @@
+VERSION 5.8 ;
+DIVIDERCHAR "/" ;
+BUSBITCHARS "[]" ;
+DESIGN cva6_noprobe ;
+UNITS DISTANCE MICRONS 1000 ;
+
+DIEAREA ( 0 0 ) ( 4553540 5203360 ) ;
+
+COMPONENTS 24 ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_cva6_icache/gen_sram\[2\].data_sram/genblk1.data_sram/i_tc_sram/gen_blackbox.i_tc_sram_blackbox cva6_sram_256x128 + FIXED ( 5060 748000 ) FN ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_cva6_icache/gen_sram\[0\].data_sram/genblk1.data_sram/i_tc_sram/gen_blackbox.i_tc_sram_blackbox cva6_sram_256x128 + FIXED ( 5060 5440 ) S ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_cva6_icache/gen_sram\[3\].data_sram/genblk1.data_sram/i_tc_sram/gen_blackbox.i_tc_sram_blackbox cva6_sram_256x128 + FIXED ( 3432520 748000 ) N ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_cva6_icache/gen_sram\[1\].data_sram/genblk1.data_sram/i_tc_sram/gen_blackbox.i_tc_sram_blackbox cva6_sram_256x128 + FIXED ( 3432520 5440 ) FS ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_wt_dcache/i_wt_dcache_mem/gen_data_banks\[0\].i_data_sram/genblk1.data_sram/i_tc_sram/gen_split512.i_tc_sram_split512/i_column0 cva6_sram_256x128 + FIXED ( 5060 2298400 ) FN ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_wt_dcache/i_wt_dcache_mem/gen_data_banks\[1\].i_data_sram/genblk1.data_sram/i_tc_sram/gen_split512.i_tc_sram_split512/i_column0 cva6_sram_256x128 + FIXED ( 5060 1408960 ) S ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_wt_dcache/i_wt_dcache_mem/gen_data_banks\[0\].i_data_sram/genblk1.data_sram/i_tc_sram/gen_split512.i_tc_sram_split512/i_column2 cva6_sram_256x128 + FIXED ( 5060 3794400 ) FN ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_wt_dcache/i_wt_dcache_mem/gen_data_banks\[1\].i_data_sram/genblk1.data_sram/i_tc_sram/gen_split512.i_tc_sram_split512/i_column2 cva6_sram_256x128 + FIXED ( 5060 2959360 ) S ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_wt_dcache/i_wt_dcache_mem/gen_data_banks\[0\].i_data_sram/genblk1.data_sram/i_tc_sram/gen_split512.i_tc_sram_split512/i_column1 cva6_sram_256x128 + FIXED ( 3432520 2298400 ) N ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_wt_dcache/i_wt_dcache_mem/gen_data_banks\[1\].i_data_sram/genblk1.data_sram/i_tc_sram/gen_split512.i_tc_sram_split512/i_column1 cva6_sram_256x128 + FIXED ( 3432520 1408960 ) FS ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_wt_dcache/i_wt_dcache_mem/gen_data_banks\[0\].i_data_sram/genblk1.data_sram/i_tc_sram/gen_split512.i_tc_sram_split512/i_column3 cva6_sram_256x128 + FIXED ( 3432520 3794400 ) N ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_wt_dcache/i_wt_dcache_mem/gen_data_banks\[1\].i_data_sram/genblk1.data_sram/i_tc_sram/gen_split512.i_tc_sram_split512/i_column3 cva6_sram_256x128 + FIXED ( 3432520 2959360 ) FS ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_wt_dcache/i_wt_dcache_mem/gen_tag_srams\[0\].i_tag_sram/genblk1.data_sram/i_tc_sram/gen_blackbox.i_tc_sram_blackbox cva6_sram_256x45 + FIXED ( 5060 4536960 ) N ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_wt_dcache/i_wt_dcache_mem/gen_tag_srams\[1\].i_tag_sram/genblk1.data_sram/i_tc_sram/gen_blackbox.i_tc_sram_blackbox cva6_sram_256x45 + FIXED ( 411240 4536960 ) FN ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_wt_dcache/i_wt_dcache_mem/gen_tag_srams\[2\].i_tag_sram/genblk1.data_sram/i_tc_sram/gen_blackbox.i_tc_sram_blackbox cva6_sram_256x45 + FIXED ( 817420 4536960 ) N ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_wt_dcache/i_wt_dcache_mem/gen_tag_srams\[3\].i_tag_sram/genblk1.data_sram/i_tc_sram/gen_blackbox.i_tc_sram_blackbox cva6_sram_256x45 + FIXED ( 1223600 4536960 ) FN ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_wt_dcache/i_wt_dcache_mem/gen_tag_srams\[4\].i_tag_sram/genblk1.data_sram/i_tc_sram/gen_blackbox.i_tc_sram_blackbox cva6_sram_256x45 + FIXED ( 2937560 4536960 ) N ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_wt_dcache/i_wt_dcache_mem/gen_tag_srams\[5\].i_tag_sram/genblk1.data_sram/i_tc_sram/gen_blackbox.i_tc_sram_blackbox cva6_sram_256x45 + FIXED ( 3343740 4536960 ) FN ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_wt_dcache/i_wt_dcache_mem/gen_tag_srams\[6\].i_tag_sram/genblk1.data_sram/i_tc_sram/gen_blackbox.i_tc_sram_blackbox cva6_sram_256x45 + FIXED ( 3749920 4536960 ) N ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_wt_dcache/i_wt_dcache_mem/gen_tag_srams\[7\].i_tag_sram/genblk1.data_sram/i_tc_sram/gen_blackbox.i_tc_sram_blackbox cva6_sram_256x45 + FIXED ( 4156100 4536960 ) FN ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_cva6_icache/gen_sram\[0\].tag_sram/genblk1.data_sram/i_tc_sram/gen_blackbox.i_tc_sram_blackbox cva6_sram_256x45 + FIXED ( 1269600 5440 ) FS ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_cva6_icache/gen_sram\[1\].tag_sram/genblk1.data_sram/i_tc_sram/gen_blackbox.i_tc_sram_blackbox cva6_sram_256x45 + FIXED ( 1810100 5440 ) S ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_cva6_icache/gen_sram\[2\].tag_sram/genblk1.data_sram/i_tc_sram/gen_blackbox.i_tc_sram_blackbox cva6_sram_256x45 + FIXED ( 2351060 5440 ) FS ;
+ - i_cva6/gen_cache_wt.i_cache_subsystem/i_cva6_icache/gen_sram\[3\].tag_sram/genblk1.data_sram/i_tc_sram/gen_blackbox.i_tc_sram_blackbox cva6_sram_256x45 + FIXED ( 2891560 5440 ) S ;
+END COMPONENTS
+
+END DESIGN

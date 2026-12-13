@@ -1,0 +1,35 @@
+# m3: every I/O pin on the top edge, x 1877 to 2677 um (die 4553.54 x 5203.36), on met2 or met4.
+[[region]]
+ports = ["*"]
+edge = "top"
+from_um = 1877.0
+to_um = 2677.0
+
+[[layer]]
+ports = ["*"]
+layers = ["met2", "met4"]
+
+[[exclude]]
+edge = "top"
+from_um = 0.000
+to_um = 1876.000
+
+[[exclude]]
+edge = "top"
+from_um = 2678.000
+to_um = 4553.540
+
+[[exclude]]
+edge = "bottom"
+from_um = 0.000
+to_um = 4553.540
+
+[[exclude]]
+edge = "left"
+from_um = 0.000
+to_um = 5203.360
+
+[[exclude]]
+edge = "right"
+from_um = 0.000
+to_um = 5203.360
