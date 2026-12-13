@@ -780,6 +780,10 @@ pattern = "*padring/*pad/*/*"
 reason = "pin of a cell inside the pad wrapper (`in_o`, `out_i`, `oe_i`); the pad wrapper has its own pins and none of the cells inside (on sky130 the adapter, on asap7 a black box)"
 
 [[variant.sdc_unresolved]]
+pattern = "*u_pad_macro*"
+reason = "cell inside the upstream pad macro (`u_pad_macro`, the technology pad of `prim_pad_wrapper`); the pad wrapper has its own pins and none of the cells inside (on sky130 the adapter, on asap7 a black box), so `set_dont_touch` finds no cell to mark"
+
+[[variant.sdc_unresolved]]
 pattern = "u_ast/*/*"
 reason = "pin of a cell inside the analog block (AST); the block is a black box here, a macro with its ports only"
 

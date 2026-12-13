@@ -25,8 +25,9 @@ use super::clocks::lib_kind;
 use super::units::span;
 use crate::codes::{
     CLOCK_FILTER_DEFINES, CONNECTIVITY_REQUIRED, KIND_UNSUPPORTED, LIBS_REQUIRED,
-    LOAD_OF_OUTSIDE_LOAD, LOOKUP_BUDGET, NAME_AMBIGUOUS, NAME_READ_AS_PATTERN, PIN_NOT_KEPT,
-    QUERY_DECLARED_MISSING, QUERY_EMPTY, QUERY_FLAG, REGISTER_NO_LIB_CELL, WRONG_KIND,
+    LOAD_OF_OUTSIDE_LOAD, LOOKUP_BUDGET, NAME_AMBIGUOUS, NAME_READ_AS_PATTERN, PIN_CONSTANT,
+    PIN_LATE, PIN_NOT_KEPT, QUERY_DECLARED_MISSING, QUERY_EMPTY, QUERY_FLAG, REGISTER_NO_LIB_CELL,
+    WRONG_KIND,
 };
 use crate::graph::ArcKind;
 use crate::source::PinKind::{InOutPort, InPort, OutPort};
@@ -326,9 +327,64 @@ impl Cx<'_> {
                 hier_hits = kept;
             }
         }
+        let (hits, constant_left) = if kind == QueryKind::Pin {
+            self.without_constant_pins(hits, file, at)
+        } else {
+            (hits, false)
+        };
         let mut out: Vec<Obj> = hits.into_iter().map(Obj::Src).collect();
         out.extend(hier_hits.into_iter().map(|h| self.hier_obj(h)));
+        if out.is_empty() && constant_left {
+            self.const_left.push(text.to_owned());
+        }
         Some(out)
+    }
+
+    /// The pins of `hits` without the kept hierarchy pins that a constant drives, each with the
+    /// warning `TIM0242`: a constraint on a constant has no edge, no path and no delay to apply.
+    /// Also says whether it left a pin out.
+    fn without_constant_pins(
+        &mut self,
+        hits: Vec<ObjRef>,
+        file: u32,
+        at: SrcSpan,
+    ) -> (Vec<ObjRef>, bool) {
+        let mut kept = Vec::with_capacity(hits.len());
+        let mut left = false;
+        for o in hits {
+            if let ObjRef::Pin(p) = o
+                && self.buffer_input_is_constant(p)
+            {
+                let loc = self.loc(file, at);
+                // The name of the user (`scope/port[bit]`, the last of the names), then the cell pin.
+                let name = self.src.name(o);
+                let user = self.src.all_names(o).pop().unwrap_or_else(|| name.clone());
+                self.diags.push(
+                    Diagnostic::new(
+                        PIN_CONSTANT,
+                        format!(
+                            "`{user}` (the pin `{name}`) is a kept hierarchy pin driven by a \
+                             constant, so the constraint on it is dropped; a constant has no \
+                             edge and no path"
+                        ),
+                    )
+                    .at(loc),
+                );
+                left = true;
+            } else {
+                kept.push(o);
+            }
+        }
+        (kept, left)
+    }
+
+    /// Whether `out` is the output pin of a boundary buffer whose input net is tied to a constant
+    /// or driven by a tie cell (the nets the graph builds with a value).
+    fn buffer_input_is_constant(&self, out: SrcPin) -> bool {
+        self.src
+            .boundary_input_net(out)
+            .flatten()
+            .is_some_and(|n| self.g.nets.tie.get(n as usize).copied().unwrap_or(false))
     }
 
     /// The object of a hierarchy pin that a lookup found.
@@ -352,6 +408,12 @@ impl Cx<'_> {
                 .hiers
                 .get(i as usize)
                 .map_or(o, |h| Obj::Src(ObjRef::Net(h.net))),
+            // The output pin of a boundary buffer is the pin the hierarchy pin was, so it is one
+            // object with the net it drives.
+            Obj::Src(ObjRef::Pin(p)) => self
+                .src
+                .boundary_output_net(p)
+                .map_or(o, |n| Obj::Src(ObjRef::Net(n))),
             other => other,
         }
     }
@@ -443,6 +505,13 @@ impl Cx<'_> {
     /// `TIM0201` for an object that is not there, or the note `TIM0228` when a row of the flow
     /// declares objects of that name missing. Returns whether a row did.
     fn empty(&mut self, pin: bool, what: &str, text: &str, file: u32, at: SrcSpan) -> bool {
+        // Every match was a kept pin that a constant drives: `TIM0242` said so, and the
+        // pattern is left out of its list like an object the flow declares missing.
+        if let Some(i) = self.const_left.iter().position(|t| t == text) {
+            self.const_left.swap_remove(i);
+            self.declared = true;
+            return true;
+        }
         let loc = self.loc(file, at);
         let mut budget = u64::MAX;
         if let Some((row, reason)) = self
@@ -466,17 +535,29 @@ impl Cx<'_> {
             return true;
         }
         if pin && let Some(scope) = self.src.dissolved_pin_scope(&Pattern::parse(text)) {
-            self.diags.push(
+            let diag = if self.src.pins_chosen_before(file) {
+                let name = self.cons.files.get(file as usize).cloned().unwrap_or_default();
+                Diagnostic::new(
+                    PIN_LATE,
+                    format!(
+                        "{what}: `{text}` is under scope `{scope}`, which synthesis dissolved, \
+                         and the constraint file `{name}` was stored after the stage `lower` \
+                         chose the pins to keep; read the file before `lower` and synthesise \
+                         again, or constrain a pin of a cell inside the scope or the net it is \
+                         on instead"
+                    ),
+                )
+            } else {
                 Diagnostic::new(
                     PIN_NOT_KEPT,
                     format!(
                         "{what}: `{text}` is under scope `{scope}`, which synthesis dissolved: \
-                         the scope has no border and the pin was not kept; constrain a pin of a \
-                         cell inside the scope or the net it is on instead"
+                         the scope has no border and the pin was not kept; constrain a pin of \
+                         a cell inside the scope or the net it is on instead"
                     ),
                 )
-                .at(loc),
-            );
+            };
+            self.diags.push(diag.at(loc));
             return false;
         }
         self.diags.push(
@@ -594,6 +675,7 @@ impl Cx<'_> {
         for s in specs {
             let errors = self.error_count();
             self.declared = false;
+            self.const_left.clear();
             match self.objects(s, file, what, tiers) {
                 Some(v) => out.extend(v),
                 // A spec that the flow declares missing is left out; the others stay.
@@ -651,6 +733,13 @@ impl Cx<'_> {
                     continue;
                 }
                 let hits = self.lookup(w, &lit, false, file, at)?;
+                if !wild && hits.is_empty() && !self.const_left.is_empty() {
+                    // The name is a kept pin that a constant drives (`TIM0242`): it names that
+                    // pin, so no later kind answers for it.
+                    self.const_left.clear();
+                    self.declared = true;
+                    return None;
+                }
                 if !hits.is_empty() {
                     found.push((w, hits));
                 }
@@ -703,6 +792,7 @@ impl Cx<'_> {
     #[allow(clippy::too_many_lines, reason = "one step for each part of a query")]
     fn query(&mut self, q: &Query, file: u32, what: &str, tiers: &[&[Want]]) -> Option<Vec<Obj>> {
         self.declared = false;
+        self.const_left.clear();
         if q.regexp || q.nocase {
             let flag = match (q.regexp, q.nocase) {
                 (true, true) => "-regexp and -nocase",

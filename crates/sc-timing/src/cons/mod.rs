@@ -26,7 +26,7 @@ use sc_db::constraints::{
 };
 
 use crate::codes::{
-    CLOCK_NO_WAVEFORM, CLOCK_TWICE, CONSTRAINT_UNRESOLVED, DECLARED_MISSING_DROPPED,
+    CLOCK_NO_WAVEFORM, CLOCK_TWICE, CONSTRAINT_UNRESOLVED, DECLARED_MISSING_DROPPED, DECLARED_MISSING_DROPPED_NO_TIMING,
     DECLARED_MISSING_DROPS, DECLARED_MISSING_POINTS, DECLARED_MISSING_SOURCES, GATING_CHECK_NONE,
     GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT, OPTIONS_CONTRADICT,
 };
@@ -359,6 +359,9 @@ pub(crate) struct Cx<'a> {
     known: Vec<(sc_text::glob::Pattern, String)>,
     /// An unresolved object of the current query or spec matched a row of the flow.
     declared: bool,
+    /// The patterns of the current query or spec whose every match was a kept hierarchy pin
+    /// driven by a constant (`TIM0242`): they find nothing and are no error.
+    const_left: Vec<String>,
     /// The objects of the current command that a row declared missing: the name and the row.
     hit_rows: Vec<(String, String)>,
     /// A list of the current command lost all its objects to the rows of the flow: the
@@ -479,6 +482,16 @@ fn pessimistic_to_drop(c: &Cmd) -> bool {
     }
 }
 
+/// Whether a command that is not applied for want of objects changes no timing result, so that a
+/// flow may declare its objects missing and the command goes. Only `set_dont_touch`: it marks
+/// cells and nets for the optimisation and sets no clock, delay, exception or limit, so nothing
+/// that a timer reports differs without it, and an object that does not exist cannot be changed
+/// by it. This is not the pessimism rule of [`pessimistic_to_drop`]: dropping such a command
+/// makes no path more or less timed.
+fn no_timing_effect_to_drop(c: &Cmd) -> bool {
+    matches!(c, Cmd::SetDontTouch { .. })
+}
+
 /// What a walk over the commands reads.
 #[derive(Clone, Copy)]
 struct Env<'a> {
@@ -535,6 +548,7 @@ fn make_cx<'a>(
             })
             .collect(),
         declared: false,
+        const_left: Vec::new(),
         hit_rows: Vec::new(),
         dropped: None,
         hiers: Vec::new(),
@@ -1045,6 +1059,18 @@ impl Cx<'_> {
                         format!(
                             "{what}: every object is declared missing ({}), so the command is \
                              not applied; without it more paths are timed",
+                            named(&rows)
+                        ),
+                    )
+                    .at(self.loc_of(k)),
+                );
+            } else if no_timing_effect_to_drop(&k.cmd) {
+                self.diags.push(
+                    Diagnostic::new(
+                        DECLARED_MISSING_DROPPED_NO_TIMING,
+                        format!(
+                            "{what}: every object is declared missing ({}), so the command is \
+                             not applied; it changes no timing",
                             named(&rows)
                         ),
                     )

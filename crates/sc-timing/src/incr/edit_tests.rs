@@ -1050,3 +1050,63 @@ fn forward_partial_until_defers_overflow_renumber_until_end_partial() {
     assert_eq!(t.graph().overflow_len(), 0);
     assert_fresh(&mut t, &db);
 }
+
+/// `chain` with the cell `b1`, which a test adds later, recorded as the boundary buffer of the pin
+/// `u/y` of a dissolved scope, and a constraint that makes the resolution look up pins.
+fn chain_with_boundary_buffer() -> Db {
+    use sc_core::scope::{NO_PARENT, ScopeRow, ScopeState, ScopeTree};
+    let (mut db, _) = chain();
+    let row = |parent, name: &str, state| ScopeRow {
+        parent,
+        name: name.to_owned(),
+        module: "sub".to_owned(),
+        state,
+    };
+    let tree = ScopeTree::new(vec![
+        row(NO_PARENT, "", ScopeState::Kept),
+        row(0, "u", ScopeState::Dissolved),
+    ])
+    .unwrap();
+    let rec = sc_db::HierRecord::default()
+        .with_scopes(&tree)
+        .with_buffers(&[sc_db::hierarchy::NewBuffer {
+            scope: 1,
+            port: "y",
+            bit: None,
+            output: true,
+            cell: "b1",
+        }]);
+    let mut x = db.begin();
+    x.set_extension(std::sync::Arc::new(rec)).unwrap();
+    x.add_constraints(
+        "t.sdc",
+        "default",
+        common::sdc("set_false_path -through [get_pins g1/Y]\n", "t.sdc"),
+    )
+    .unwrap();
+    let _ = x.commit("record");
+    db
+}
+
+/// The second name of a boundary buffer (`u/y`, the pin of the dissolved scope) follows the
+/// patches of the source: the buffer of the record comes in with an insertion, goes with its
+/// removal and comes back with the undo, and the exact names of the pins are those of a fresh
+/// source each time (`timing.check_full` compares them).
+#[test]
+fn a_boundary_buffer_keeps_its_pin_name_through_patches() {
+    let mut db = chain_with_boundary_buffer();
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    assert_fresh(&mut t, &db);
+    insert_buffer(&mut db, "b1", &[("f1", "D")]);
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
+    assert_fresh(&mut t, &db);
+    remove_buf(&mut db, "b1");
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    db.undo().unwrap();
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 3), "{s:?}");
+    assert_fresh(&mut t, &db);
+}

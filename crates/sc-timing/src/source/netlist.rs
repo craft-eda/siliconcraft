@@ -69,6 +69,12 @@ pub struct NetlistSource {
     /// The adjacency of the hierarchy that the far side of a hierarchy pin is read from, built
     /// on the first one and dropped by every topology edit.
     hier_adj: OnceLock<HierAdj>,
+    /// The name a constraint gives the output pin of each boundary buffer of the record
+    /// (`scope/port[bit]`), by the flat name of the buffer cell.
+    aliases: OnceLock<std::collections::HashMap<String, String>>,
+    /// The output pins of the boundary buffers with that name, ascending by pin, built on the
+    /// first lookup and dropped by every topology edit.
+    buffer_outs: OnceLock<Vec<(u32, String)>>,
     /// The joins across module boundaries, made on the first topology edit that touches them.
     boundary: Option<Boundary>,
 }
@@ -173,6 +179,8 @@ impl NetlistSource {
             hier_rec: OnceLock::new(),
             scope_index: OnceLock::new(),
             hier_adj: OnceLock::new(),
+            aliases: OnceLock::new(),
+            buffer_outs: OnceLock::new(),
             boundary: None,
         })
     }
@@ -194,6 +202,8 @@ impl NetlistSource {
             hier_rec: OnceLock::new(),
             scope_index: OnceLock::new(),
             hier_adj: OnceLock::new(),
+            aliases: OnceLock::new(),
+            buffer_outs: OnceLock::new(),
             boundary: None,
         })
     }
@@ -351,6 +361,8 @@ impl NetlistSource {
         self.hier_rec = OnceLock::new();
         self.scope_index = OnceLock::new();
         self.hier_adj = OnceLock::new();
+        self.aliases = OnceLock::new();
+        self.buffer_outs = OnceLock::new();
         // The names that go, read before the rows go.
         let mut gone: Vec<(QueryKind, ObjRef, String)> =
             removed.iter().flat_map(|&i| self.edit_objects(i)).collect();
@@ -629,9 +641,84 @@ impl NetlistSource {
             let pin = SrcPin(p.raw());
             if self.leaf_pin(p.raw()).is_some() {
                 out.push((QueryKind::Pin, ObjRef::Pin(pin), self.pin_name(pin)));
+                if let Some(alias) = self.boundary_alias(pin) {
+                    out.push((QueryKind::Pin, ObjRef::Pin(pin), alias));
+                }
             }
         }
         out
+    }
+
+    /// The names a constraint gives the boundary buffers of the record: the pin
+    /// `scope/port[bit]` of a dissolved scope is the output pin of its buffer.
+    fn aliases(&self) -> &std::collections::HashMap<String, String> {
+        self.aliases.get_or_init(|| {
+            let mut m = std::collections::HashMap::new();
+            if let Some(rec) = sc_db::hierarchy::scoped(&self.d) {
+                for b in rec.buffers() {
+                    let Some(scope) = rec.scopes().get(b.inst as usize) else {
+                        continue;
+                    };
+                    let port = match b.bit {
+                        Some(k) => format!("{}[{k}]", rec.str(b.name)),
+                        None => rec.str(b.name).to_owned(),
+                    };
+                    m.insert(
+                        rec.str(b.cell).to_owned(),
+                        super::join_pin(rec.str(scope.path), &port),
+                    );
+                }
+            }
+            m
+        })
+    }
+
+    /// The name `scope/port[bit]` of `pin` when it is the output pin of a boundary buffer.
+    fn boundary_alias(&self, pin: SrcPin) -> Option<String> {
+        if self.aliases().is_empty() {
+            return None;
+        }
+        let name = self.pin_name(pin);
+        let (cell, _) = sc_core::hier_name::split_pin(&name)?;
+        let alias = self.aliases().get(cell)?;
+        matches!(self.pin_rec(pin.0), Ok(Some(r)) if r.kind == PinKind::CellOut)
+            .then(|| alias.clone())
+    }
+
+    /// The output pins of the boundary buffers of the record with the names they are found by,
+    /// ascending by pin. One lookup of each buffer in the exact cell names.
+    fn buffer_outs(&self) -> &[(u32, String)] {
+        self.buffer_outs.get_or_init(|| {
+            let mut out = Vec::new();
+            if self.aliases().is_empty() {
+                return out;
+            }
+            let cells = self.literal_names(QueryKind::Cell);
+            for cell in self.aliases().keys() {
+                for o in cells.get(cell).into_iter().flatten() {
+                    let ObjRef::Cell(c) = *o else { continue };
+                    let inst = InstId::new(self.flat.cell_inst[c as usize]);
+                    for p in self.d.pins_of(inst) {
+                        if let Some(alias) = self.boundary_alias(SrcPin(p.raw())) {
+                            out.push((p.raw(), alias));
+                        }
+                    }
+                }
+            }
+            out.sort_unstable();
+            out
+        })
+    }
+
+    /// The exact names of the objects of `kind`, built on first use.
+    fn literal_names(&self, kind: QueryKind) -> &BTreeMap<String, Vec<ObjRef>> {
+        self.literal[kind as usize].get_or_init(|| {
+            let mut m = BTreeMap::new();
+            for (name, o) in self.named_objects(kind) {
+                m.entry(name).or_insert_with(Vec::new).push(o);
+            }
+            m
+        })
     }
 
     /// The first difference of the numbering of the flat nets from that of `fresh`, a source
@@ -1118,6 +1205,16 @@ impl NetlistSource {
                 std::iter::once((bit, o)).chain(vector.map(|v| (v, o)))
             }));
         }
+        if kind == QueryKind::Pin {
+            // The output pin of a boundary buffer is also found by the pin of the scope.
+            return Box::new(
+                self.objects_of(kind).map(|o| (self.name(o), o)).chain(
+                    self.buffer_outs()
+                        .iter()
+                        .map(|(p, a)| (a.clone(), ObjRef::Pin(SrcPin(*p)))),
+                ),
+            );
+        }
         Box::new(self.objects_of(kind).map(|o| (self.name(o), o)))
     }
 
@@ -1169,13 +1266,7 @@ impl ObjectIndex for NetlistSource {
         };
         // The exact names, sorted: a literal is a lookup, and the names a pattern can match start
         // with its literal prefix, which is a range of them.
-        let map = self.literal[kind as usize].get_or_init(|| {
-            let mut m = BTreeMap::new();
-            for (name, o) in self.named_objects(kind) {
-                m.entry(name).or_insert_with(Vec::new).push(o);
-            }
-            m
-        });
+        let map = self.literal_names(kind);
         if let Some(lit) = pattern.literal() {
             // One step for the lookup, however many names there are.
             *budget = budget.checked_sub(1).ok_or_else(out_of_steps)?;
@@ -1294,6 +1385,31 @@ impl ObjectIndex for NetlistSource {
         Ok(hits)
     }
 
+    fn boundary_input_net(&self, out: SrcPin) -> Option<Option<u32>> {
+        self.buffer_outs()
+            .binary_search_by_key(&out.0, |e| e.0)
+            .ok()?;
+        let inst = *self.d.pins.inst.get(out.0);
+        let input =
+            self.d.pins_of(inst).into_iter().find(
+                |p| matches!(self.pin_rec(p.raw()), Ok(Some(r)) if r.kind == PinKind::CellIn),
+            );
+        Some(input.and_then(|p| self.net_of(SrcPin(p.raw()))))
+    }
+
+    fn boundary_output_net(&self, out: SrcPin) -> Option<u32> {
+        self.buffer_outs()
+            .binary_search_by_key(&out.0, |e| e.0)
+            .ok()?;
+        self.net_of(out)
+    }
+
+    fn pins_chosen_before(&self, file: u32) -> bool {
+        sc_db::hierarchy::scoped(&self.d)
+            .and_then(sc_db::HierRecord::pin_files)
+            .is_some_and(|n| file >= n)
+    }
+
     fn dissolved_pin_scope(&self, pattern: &Pattern) -> Option<String> {
         let rec = sc_db::hierarchy::scoped(&self.d)?;
         // The scope of the pin is the part of the pattern before its last separator, and it
@@ -1344,7 +1460,12 @@ impl ObjectIndex for NetlistSource {
                 let (bit, vector) = self.d.port_names(pin.0 - self.flat.pin_base);
                 return std::iter::once(bit).chain(vector).collect();
             }
-            _ => return vec![self.name(obj)],
+            ObjRef::Pin(pin) => {
+                let mut names = vec![self.name(obj)];
+                names.extend(self.boundary_alias(pin));
+                return names;
+            }
+            ObjRef::Cell(_) => return vec![self.name(obj)],
         };
         let members = self.members_table();
         members

@@ -262,6 +262,28 @@ impl ObjectIndex for Recording<'_> {
         self.inner.dissolved_pin_scope(pattern)
     }
 
+    fn boundary_output_net(&self, out: SrcPin) -> Option<u32> {
+        self.inner.boundary_output_net(out)
+    }
+
+    fn pins_chosen_before(&self, file: u32) -> bool {
+        self.inner.pins_chosen_before(file)
+    }
+
+    fn boundary_input_net(&self, out: SrcPin) -> Option<Option<u32>> {
+        let net = self.inner.boundary_input_net(out)?;
+        // The resolution read the net on the input of the buffer (a constant on it drops the
+        // pin, `TIM0242`): an edit that touches the net builds the resolution again.
+        if let Some(n) = net {
+            self.log
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .found
+                .insert(ObjRef::Net(n));
+        }
+        Some(net)
+    }
+
     fn name(&self, obj: ObjRef) -> String {
         self.inner.name(obj)
     }

@@ -13,13 +13,14 @@ use sc_kernel::Job;
 use super::{ClockCx, Resolved, SenseRec, Target, pin_kinds, resolve};
 use crate::codes::{
     CLOCK_FILTER_DEFINES, CLOCK_NO_WAVEFORM, CLOCK_TWICE, CONNECTIVITY_REQUIRED,
-    CONSTRAINT_UNRESOLVED, DECLARED_MISSING_DROPPED, DECLARED_MISSING_DROPS,
+    CONSTRAINT_UNRESOLVED, DECLARED_MISSING_DROPPED, DECLARED_MISSING_DROPPED_NO_TIMING,
+    DECLARED_MISSING_DROPS,
     DECLARED_MISSING_POINTS, DECLARED_MISSING_SOURCES, DRIVE_NO_SLEW, DRIVING_CELL_UNKNOWN,
     DRIVING_PIN_UNCLEAR, EXC_THROUGH_EDGES, FILTER_ATTRIBUTE, FILTER_DEPTH, FILTER_SYNTAX,
     GATING_CHECK_NONE, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT, KIND_UNSUPPORTED,
     LIB_PIN_UNKNOWN, LIBS_REQUIRED, LOAD_NOT_PIN, LOAD_OF_OUTSIDE_LOAD, LOOKUP_BUDGET,
-    NAME_AMBIGUOUS, NAME_READ_AS_PATTERN, OPTIONS_CONTRADICT, PIN_NOT_KEPT, PORT_DIRECTION,
-    PORT_NO_LOAD, PORT_NO_SLEW, QUERY_DECLARED_MISSING, QUERY_EMPTY, QUERY_FLAG,
+    NAME_AMBIGUOUS, NAME_READ_AS_PATTERN, OPTIONS_CONTRADICT, PIN_CONSTANT, PIN_LATE, PIN_NOT_KEPT,
+    PORT_DIRECTION, PORT_NO_LOAD, PORT_NO_SLEW, QUERY_DECLARED_MISSING, QUERY_EMPTY, QUERY_FLAG,
     REGISTER_NO_LIB_CELL, UNIT_NAME, UNITS_CONFLICT, UNITS_FROM_LIBRARY, UNITS_UNKNOWN, WRONG_KIND,
 };
 use crate::delay::testlib::{a_y, library, master, set};
@@ -2040,6 +2041,42 @@ fn a_command_that_must_stay_and_loses_all_its_objects_to_a_row_is_an_error() {
     }
 }
 
+/// `set_dont_touch` changes no timing, so a row of the flow that declares all its objects missing
+/// drops it with its own warning (`TIM0244`), not `TIM0232` and not the pessimism warning; with
+/// some objects left it stays and loses only the missing ones.
+#[test]
+fn a_dont_touch_whose_objects_are_all_declared_missing_is_dropped_without_a_timing_claim() {
+    let fx = design();
+    let cmd = "set_dont_touch [get_cells u1/gone*]\n";
+    let (r, d) = ok(with_row(&fx, cmd, "u1/gone*"));
+    assert_eq!(r.dont_touch.len(), 0);
+    let w = only(&d, DECLARED_MISSING_DROPPED_NO_TIMING.as_str());
+    assert_eq!(w.severity(), Severity::Warning);
+    assert!(
+        w.message.contains("`u1/gone*` by the row `u1/gone*`")
+            && w.message.contains("changes no timing")
+            && !w.message.contains("more paths"),
+        "{}",
+        w.message
+    );
+    assert!(
+        !codes(&d).contains(&DECLARED_MISSING_DROPPED.as_str())
+            && !codes(&d).contains(&DECLARED_MISSING_DROPS.as_str()),
+        "{d:?}"
+    );
+    // A cell that exists keeps the command, which then marks only that cell.
+    let (r, d) = ok(with_row(
+        &fx,
+        "set_dont_touch [get_cells {u1/g u1/gone}]\n",
+        "u1/gone",
+    ));
+    assert_eq!(r.dont_touch.len(), 1, "{d:?}");
+    assert!(
+        codes(&d).contains(&DECLARED_MISSING_POINTS.as_str()),
+        "{d:?}"
+    );
+}
+
 /// An exception keeps every clause. A clause that loses all its objects to a row drops the
 /// exception: without its `-through` the false path would cover every path from `i` to `o`.
 #[test]
@@ -2233,6 +2270,12 @@ fn the_boundary_pins_of_a_flattened_design_give_the_same_timing() {
 /// [`crossing`] after the inline of flat synthesis: `u_x` is a scope of the record with no
 /// border (state dissolved), as the stage `map` writes it, and the netlist has no pin of it.
 fn crossing_dissolved() -> Fixture {
+    crossing_dissolved_at(None)
+}
+
+/// [`crossing_dissolved`] whose record says that the stage `lower` saw `files` constraint files
+/// when it chose the pins to keep.
+fn crossing_dissolved_at(files: Option<u32>) -> Fixture {
     use sc_core::scope::{NO_PARENT, ScopeRow, ScopeState, ScopeTree};
     let mut fx = crossing_flat();
     let row = |parent, name: &str, module: &str, state| ScopeRow {
@@ -2247,12 +2290,54 @@ fn crossing_dissolved() -> Fixture {
     ])
     .unwrap();
     fx.edit(|t| {
-        t.set_extension(std::sync::Arc::new(
-            sc_db::HierRecord::default().with_scopes(&tree),
-        ))
-        .unwrap();
+        let rec = sc_db::HierRecord::default().with_scopes(&tree);
+        let rec = files.map_or(rec.clone(), |n| rec.with_pin_files(n));
+        t.set_extension(std::sync::Arc::new(rec)).unwrap();
     });
     fx
+}
+
+/// A constraint file stored after the stage `lower` that names a pin of a dissolved scope has a
+/// code of its own, and says which file; a file stored before it, or a record that holds no look
+/// of `lower`, gives `TIM0241` and never says "after".
+#[test]
+fn a_pin_named_by_a_file_stored_after_lower_has_its_own_error() {
+    let clock = format!("{U}create_clock -name c -period 10 [get_pins u_x/out]\n");
+    let two = |fx: &Fixture, text: &str| {
+        run_with(
+            fx,
+            &parse(&[("early.sdc", U), ("late.sdc", text)]),
+            fx.snap().design.libs.clone().as_deref(),
+        )
+    };
+    let body = clock.as_str();
+    // `lower` saw one file: the second one is late, the first is not.
+    let fx = crossing_dissolved_at(Some(1));
+    let d = err(two(&fx, body));
+    assert_eq!(codes(&d), [PIN_LATE.as_str()], "{d:?}");
+    assert!(
+        d[0].message.contains("`u_x/out`")
+            && d[0].message.contains("`late.sdc`")
+            && d[0].message.contains("stored after the stage `lower`"),
+        "{}",
+        d[0].message
+    );
+    // `lower` saw no file: even the first one is late.
+    let d = err(run(&crossing_dissolved_at(Some(0)), &clock));
+    assert_eq!(codes(&d), [PIN_LATE.as_str()], "{d:?}");
+    let d = err(run(&fx, &clock));
+    assert_eq!(codes(&d), [PIN_NOT_KEPT.as_str()], "the first file is early: {d:?}");
+    // `lower` saw both files, or none was recorded: the pin was not kept for another reason.
+    for files in [Some(2), None] {
+        let fx = crossing_dissolved_at(files);
+        let d = err(two(&fx, body));
+        assert_eq!(codes(&d), [PIN_NOT_KEPT.as_str()], "{files:?}: {d:?}");
+        assert!(
+            !d[0].message.contains("after the stage"),
+            "{}",
+            d[0].message
+        );
+    }
 }
 
 /// A constraint on a pin of a scope that synthesis dissolved is told so, not that the name
@@ -2294,6 +2379,161 @@ fn a_pin_of_a_dissolved_scope_has_its_own_error() {
     assert_eq!(sources_of(&r), [vertex(&flat, "o2")]);
     let d = err(run(&flat, &clock_at("u_x/nothing")));
     assert_eq!(codes(&d), [QUERY_EMPTY.as_str()], "{d:?}");
+}
+
+/// [`crossing`] as flat synthesis leaves it when the constraints named the pins `in` and `out` of
+/// `u_x`: the scope is dissolved, the cells are flat, and a buffer stands where each pin was
+/// (`u_x/in$pin`, `u_x/out$pin`), with a row of the record. The nets the buffers drive are named
+/// like the pins (`u_x/in`, `u_x/out`), as the nets of a flat netlist are, so a bare name finds
+/// the pin and the net, which are one object. With `tied` the net that drives the buffer of `in`
+/// is a constant.
+fn crossing_buffered(tied: bool) -> Fixture {
+    use sc_core::scope::{NO_PARENT, ScopeRow, ScopeState, ScopeTree};
+    let mut fx = Fixture::new();
+    let (inv, buf) = (fx.cell("INV"), fx.cell("BUF"));
+    let top = fx.top;
+    fx.edit(|t| {
+        let nets: Vec<_> = ["a", "n", "u_x/in", "y", "b", "u_x/out"]
+            .iter()
+            .map(|n| t.add_net(n, top).unwrap())
+            .collect();
+        let (a, n, nm, y, b, c2) = (nets[0], nets[1], nets[2], nets[3], nets[4], nets[5]);
+        for (name, dir, net) in [
+            ("i", PortDir::Input, a),
+            ("o1", PortDir::Output, b),
+            ("o2", PortDir::Output, c2),
+        ] {
+            let p = t.add_port(top, name, None, dir).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        leaf(t, top, "ga", inv, &[("A", a), ("Y", n)]);
+        leaf(t, top, "gb", inv, &[("A", n), ("Y", b)]);
+        leaf(t, top, "u_x/in$pin", buf, &[("A", n), ("Y", nm)]);
+        leaf(t, top, "u_x/c", inv, &[("A", nm), ("Y", y)]);
+        leaf(t, top, "u_x/out$pin", buf, &[("A", y), ("Y", c2)]);
+        if tied {
+            t.set_net_constant(n, Some(true)).unwrap();
+        }
+        let row = |parent, name: &str, module: &str, state| ScopeRow {
+            parent,
+            name: name.to_owned(),
+            module: module.to_owned(),
+            state,
+        };
+        let tree = ScopeTree::new(vec![
+            row(NO_PARENT, "", "top", ScopeState::Kept),
+            row(0, "u_x", "sub", ScopeState::Dissolved),
+        ])
+        .unwrap();
+        let rows = [("in", false, "u_x/in$pin"), ("out", true, "u_x/out$pin")].map(
+            |(port, output, cell)| sc_db::hierarchy::NewBuffer {
+                scope: 1,
+                port,
+                bit: None,
+                output,
+                cell,
+            },
+        );
+        t.set_extension(std::sync::Arc::new(
+            sc_db::HierRecord::default()
+                .with_scopes(&tree)
+                .with_buffers(&rows),
+        ))
+        .unwrap();
+    });
+    fx
+}
+
+/// The pin of a dissolved scope that a boundary buffer keeps is the output pin of the buffer, by
+/// the same patterns as any other pin: its name, a wildcard, `-hierarchical` and a bare name. A
+/// pin of the scope that no buffer keeps stays `TIM0241`.
+#[test]
+fn a_kept_pin_of_a_dissolved_scope_is_the_output_pin_of_its_buffer() {
+    let fx = crossing_buffered(false);
+    let through = |text: &str| {
+        let (r, _) = ok(run(&fx, &format!("{U}{text}")));
+        r.exceptions[0].through[0].pins.clone()
+    };
+    let out = vertex(&fx, "u_x/out$pin/Y");
+    let inp = vertex(&fx, "u_x/in$pin/Y");
+    assert_eq!(
+        through("set_false_path -through [get_pins u_x/out]\n"),
+        [out]
+    );
+    assert_eq!(
+        through("set_false_path -through [get_pins u_x/in]\n"),
+        [inp]
+    );
+    assert_eq!(through("set_false_path -through u_x/out\n"), [out]);
+    assert_eq!(
+        through("set_false_path -through [get_pins u_x/ou?]\n"),
+        [out]
+    );
+    assert_eq!(
+        through("set_false_path -through [get_pins -hierarchical out]\n"),
+        [out]
+    );
+    let mut both = through("set_false_path -through [get_pins u_x/*]\n");
+    both.sort_unstable();
+    assert!(both.contains(&out) && both.contains(&inp), "{both:?}");
+    // A clock at the pin starts at the buffer output, which the loads inside the scope read.
+    let (r, _) = ok(run(
+        &fx,
+        &format!("{U}create_clock -name c -period 10 [get_pins u_x/in]\n"),
+    ));
+    assert_eq!(sources_of(&r), [inp]);
+    // The buffer is a pin of the netlist as well, by its cell name.
+    assert_eq!(
+        through("set_false_path -through [get_pins {u_x/out$pin/Y}]\n"),
+        [out]
+    );
+    // A pin of the scope that no buffer keeps is told apart from a name that matches nothing.
+    let d = err(run(
+        &fx,
+        &format!("{U}set_false_path -through [get_pins u_x/other]\n"),
+    ));
+    assert_eq!(codes(&d), [PIN_NOT_KEPT.as_str()], "{d:?}");
+    assert!(d[0].message.contains("was not kept"), "{}", d[0].message);
+}
+
+/// A kept pin that a constant drives is a warning of its own and the constraint on it is dropped:
+/// a command whose list loses every object is not applied, one that loses some keeps the rest.
+#[test]
+fn a_kept_pin_driven_by_a_constant_is_a_warning_and_the_constraint_is_dropped() {
+    let fx = crossing_buffered(true);
+    let (r, d) = ok(run(
+        &fx,
+        &format!("{U}create_clock -name c -period 10 [get_pins u_x/in]\n"),
+    ));
+    assert_eq!(r.clocks.len(), 0);
+    let w = only(&d, PIN_CONSTANT.as_str());
+    assert_eq!(w.severity(), Severity::Warning);
+    assert!(
+        w.message.contains("`u_x/in$pin/Y`") && w.message.contains("driven by a constant"),
+        "{}",
+        w.message
+    );
+    // A through list that keeps one pin keeps the exception on that pin.
+    let (r, d) = ok(run(
+        &fx,
+        &format!("{U}set_false_path -through [get_pins {{u_x/in u_x/out}}]\n"),
+    ));
+    only(&d, PIN_CONSTANT.as_str());
+    assert_eq!(
+        r.exceptions[0].through[0].pins,
+        [vertex(&fx, "u_x/out$pin/Y")]
+    );
+    // A bare name is dropped the same way, and no error follows.
+    let (r, d) = ok(run(&fx, &format!("{U}set_false_path -through u_x/in\n")));
+    assert_eq!(r.exceptions.len(), 0);
+    only(&d, PIN_CONSTANT.as_str());
+    // The pin of the same design that a signal drives is not dropped.
+    let (r, d) = ok(run(
+        &fx,
+        &format!("{U}create_clock -name c -period 10 [get_pins u_x/out]\n"),
+    ));
+    assert_eq!(sources_of(&r), [vertex(&fx, "u_x/out$pin/Y")]);
+    assert!(!codes(&d).contains(&PIN_CONSTANT.as_str()), "{d:?}");
 }
 
 #[test]
@@ -2727,6 +2967,43 @@ fn dont_touch_resolves_cells_and_nets_in_command_order() {
         &format!("{U}set_dont_touch [get_cells nothing]\n"),
     ));
     assert_eq!(codes(&d), [QUERY_EMPTY.as_str()]);
+}
+
+/// The resolution reads the net on the input of a boundary buffer (a constant on it drops the
+/// pin): the net is in the log, so an edit that touches it builds the resolution again, whether
+/// or not the constants of the design force that.
+#[test]
+fn the_net_on_the_input_of_a_boundary_buffer_is_in_the_log() {
+    let fx = crossing_buffered(false);
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    let kinds = pin_kinds(&input, &g);
+    let clk = ClockCx {
+        names: src.names(),
+        kinds: &kinds,
+        topo: Some(&input),
+    };
+    let log = |text: &str| {
+        let (_, _, l) = crate::cons::resolve_logged(
+            &parse(&[("t.sdc", text)]),
+            src.objects(),
+            &g,
+            &lib,
+            None,
+            clk,
+        )
+        .unwrap();
+        l
+    };
+    // A pin of a leaf cell reads no net: nothing of it is a net in the log.
+    let l = log(&format!("{U}set_false_path -through [get_pins ga/A]\n"));
+    assert_eq!(l.nets().count(), 0);
+    // The kept pin reads the net on its buffer's input (`n`), once.
+    let l = log(&format!("{U}set_false_path -through [get_pins u_x/in]\n"));
+    assert_eq!(l.nets().count(), 1, "{:?}", l.nets().collect::<Vec<_>>());
 }
 
 #[test]

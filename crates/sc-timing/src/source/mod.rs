@@ -264,12 +264,35 @@ pub trait ObjectIndex: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// For `out` the output pin of a boundary buffer (the cell that keeps a port bit of a
+    /// dissolved scope because a constraint named it; a constraint finds the pin as
+    /// `scope/port[bit]` as well as by the name of the cell): `Some` with the flat net on the
+    /// input of the buffer, `None` for the net of an input that nothing connects. `None` for any
+    /// other pin.
+    fn boundary_input_net(&self, _out: SrcPin) -> Option<Option<u32>> {
+        None
+    }
+
+    /// For `out` the output pin of a boundary buffer: the flat net it drives, so that the pin
+    /// and a net of the same name are one object. `None` for any other pin or a pin that drives
+    /// no net.
+    fn boundary_output_net(&self, _out: SrcPin) -> Option<u32> {
+        None
+    }
+
     /// The scope that a pin pattern names when the record of the hierarchy has that scope
     /// dissolved: the synthesis took its border out and kept no pin of it, so a pattern such as
     /// `u1/clk_o` finds nothing for a reason of its own. `None` when the pattern names no
     /// recorded scope, or one whose border is kept. One lookup in the path index of the record.
     fn dissolved_pin_scope(&self, _pattern: &Pattern) -> Option<String> {
         None
+    }
+
+    /// Whether the stage `lower` chose the pins to keep before constraint file `file` (an index
+    /// of the stored files) was stored: the record of the hierarchy holds the number of files it
+    /// saw, and a file from that number on is late. `false` when the record holds none.
+    fn pins_chosen_before(&self, _file: u32) -> bool {
+        false
     }
 
     /// The pins that the hierarchy pin `pin` stands for on the far side of its border, derived
