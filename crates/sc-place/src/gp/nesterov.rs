@@ -83,7 +83,7 @@ use crate::gp::init::{Init, bounds, start};
 use crate::gp::routability::Route;
 use crate::gp::rows::{Figures, RowPlan, RowTrack};
 use crate::gp::schedule::{buffered_mu, gamma_scaled, lambda0, scaled_change};
-use crate::gp::{GpState, filler, wa};
+use crate::gp::{GpState, PinIndex, filler, wa_indexed};
 use crate::hpwl::hpwl_f64;
 use crate::knobs::GlobalKnobs;
 use crate::mixed::MixedStats;
@@ -758,6 +758,8 @@ pub(crate) struct Solver<'a> {
     /// The gradient buffers over all objects and fillers.
     full_w: Vec<[f64; 2]>,
     full_n: Vec<[f64; 2]>,
+    /// Where each pin slot sits in the net table, built once: the model does not change.
+    pins: PinIndex,
     /// The filler size, for the bounds.
     filler: (f64, f64),
 }
@@ -834,6 +836,7 @@ impl<'a> Solver<'a> {
             gn: vec![[0.0; 2]; live.len()],
             full_w: vec![[0.0; 2]; total],
             full_n: vec![[0.0; 2]; total],
+            pins: PinIndex::new(m),
             live,
             filler,
         }
@@ -1032,10 +1035,10 @@ impl<'a> Solver<'a> {
 
     /// The wirelength gradient at the positions of the last [`Solver::charge`].
     fn wire(&mut self, gam: f64, weights: Option<&[f64]>) -> Result<(), Diagnostic> {
-        wa(
+        wa_indexed(
             self.m,
-            &self.st.x,
-            &self.st.y,
+            &self.pins,
+            [&self.st.x, &self.st.y],
             gam,
             weights,
             &mut self.full_w,

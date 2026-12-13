@@ -3,6 +3,8 @@
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use rayon::prelude::*;
+
 use sc_core::geom::Dbu;
 
 /// A declared fixed-point scale of `frac_bits` fractional bits.
@@ -78,6 +80,9 @@ pub fn round_dbu(x: f64) -> Option<Dbu> {
     }
 }
 
+/// The fewest bins a task of [`FixedAccum::new`] and [`FixedAccum::into_vec`] clears or reads.
+const PAR_BINS: usize = 1 << 14;
+
 /// Fixed-point bins that many threads add into. The result is order independent.
 #[derive(Debug)]
 pub struct FixedAccum {
@@ -88,8 +93,18 @@ impl FixedAccum {
     /// `len` bins, all zero.
     #[must_use]
     pub fn new(len: usize) -> FixedAccum {
+        if crate::pool::is_serial() {
+            return FixedAccum {
+                bins: (0..len).map(|_| AtomicI64::new(0)).collect(),
+            };
+        }
+        // Large maps are cleared on the pool: the order of the bins is the index order.
         FixedAccum {
-            bins: (0..len).map(|_| AtomicI64::new(0)).collect(),
+            bins: (0..len)
+                .into_par_iter()
+                .with_min_len(PAR_BINS)
+                .map(|_| AtomicI64::new(0))
+                .collect(),
         }
     }
 
@@ -105,7 +120,14 @@ impl FixedAccum {
     /// The bin values.
     #[must_use]
     pub fn into_vec(self) -> Vec<i64> {
-        self.bins.into_iter().map(AtomicI64::into_inner).collect()
+        if crate::pool::is_serial() {
+            return self.bins.into_iter().map(AtomicI64::into_inner).collect();
+        }
+        self.bins
+            .into_par_iter()
+            .with_min_len(PAR_BINS)
+            .map(AtomicI64::into_inner)
+            .collect()
     }
 }
 
@@ -114,7 +136,6 @@ mod tests {
     use super::*;
     use crate::determinism_check;
     use crate::testing::splitmix64;
-    use rayon::prelude::*;
 
     fn sc(n: u32) -> FixedScale {
         FixedScale::new(n).unwrap()
@@ -157,6 +178,27 @@ mod tests {
         assert_eq!(round_dbu(3e9), None);
         assert_eq!(round_dbu(f64::NAN), None);
         assert_eq!(round_dbu(2.5), Some(2));
+    }
+
+    #[test]
+    fn a_large_accum_starts_at_zero_and_returns_its_bins() {
+        let n = 5 * PAR_BINS + 3;
+        let v = determinism_check(|| {
+            let a = FixedAccum::new(n);
+            for i in (0..n).step_by(7) {
+                a.add(i, i64::try_from(i).unwrap() + 1);
+            }
+            a.into_vec()
+        });
+        assert_eq!(v.len(), n);
+        for (i, x) in v.iter().enumerate() {
+            let want = if i % 7 == 0 {
+                i64::try_from(i).unwrap() + 1
+            } else {
+                0
+            };
+            assert_eq!(*x, want, "bin {i}");
+        }
     }
 
     #[test]

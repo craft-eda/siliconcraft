@@ -32,6 +32,7 @@ pub use init::Init;
 pub use nesterov::{AfterMacros, GpResult, global, global_routable, global_with};
 pub use routability::{Fixed, Provision, Route};
 pub use wa::wa;
+pub(crate) use wa::{PinIndex, wa_indexed};
 
 /// The state of global placement: the lower-left corner of every object, as `f64`.
 ///

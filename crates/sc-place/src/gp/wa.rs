@@ -153,6 +153,49 @@ pub fn wa(
     grad: &mut [[f64; 2]],
     grain: usize,
 ) -> Result<f64, Diagnostic> {
+    wa_indexed(m, &PinIndex::new(m), [x, y], gamma, weights, grad, grain)
+}
+
+/// Where each pin slot of a model sits in its net table. It depends on the model only, so a
+/// loop that calls [`wa_indexed`] on one model builds it once.
+pub(crate) struct PinIndex {
+    /// For each pin slot, its place in `PlaceModel::nets`, or `NONE` for a pin on no net.
+    at: Vec<u32>,
+}
+
+/// A pin slot on no net.
+const NONE: u32 = u32::MAX;
+
+impl PinIndex {
+    /// The index of `m`.
+    #[must_use]
+    pub(crate) fn new(m: &PlaceModel) -> PinIndex {
+        let mut at = vec![NONE; m.pin_c2.len()];
+        for (k, p) in m.nets.items.iter().enumerate() {
+            at[p.slot as usize] =
+                u32::try_from(k).expect("the slots are u32, so are the net table places");
+        }
+        PinIndex { at }
+    }
+}
+
+/// [`wa`] with the pin index of `m` given, for a caller that evaluates one model many times.
+/// `index` must be the [`PinIndex`] of `m` as it is now.
+///
+/// # Errors
+/// As [`wa`].
+///
+/// # Panics
+/// As [`wa`].
+pub(crate) fn wa_indexed(
+    m: &PlaceModel,
+    index: &PinIndex,
+    [x, y]: [&[f64]; 2],
+    gamma: f64,
+    weights: Option<&[f64]>,
+    grad: &mut [[f64; 2]],
+    grain: usize,
+) -> Result<f64, Diagnostic> {
     let count = m.objs.len();
     assert!(
         x.len() >= count && y.len() >= count && grad.len() >= count,
@@ -233,10 +276,7 @@ pub fn wa(
 
     // Gather the partials per object, in pin order. `pos[slot]` is the place of the pin in the
     // net table; a pin that is on no net has none.
-    let mut pos: Vec<Option<usize>> = vec![None; m.pin_c2.len()];
-    for (k, p) in m.nets.items.iter().enumerate() {
-        pos[p.slot as usize] = Some(k);
-    }
+    let pos = &index.at;
     for g in &mut grad[count..] {
         *g = [0.0; 2];
     }
@@ -244,8 +284,9 @@ pub fn wa(
         for (k, g) in chunk.iter_mut().enumerate() {
             let mut sum = [0.0_f64; 2];
             for &slot in m.obj_pins.row(start + k) {
-                if let Some(at) = pos[slot as usize] {
-                    let p = parts[at];
+                let at = pos[slot as usize];
+                if at != NONE {
+                    let p = parts[at as usize];
                     sum[0] += p[0];
                     sum[1] += p[1];
                 }

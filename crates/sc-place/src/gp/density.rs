@@ -810,9 +810,14 @@ impl Density {
     /// The density of every bin: fixed, movable and filler charge.
     #[must_use]
     pub fn density(&self) -> Vec<f64> {
-        (0..self.fixed.len())
-            .map(|b| CHARGE_SCALE.to_f64(self.fixed[b] + self.mov[b] + self.fill[b]))
-            .collect()
+        let mut out = vec![0.0; self.fixed.len()];
+        for_chunks_mut(&mut out, GRAIN, |start, chunk| {
+            for (k, o) in chunk.iter_mut().enumerate() {
+                let b = start + k;
+                *o = CHARGE_SCALE.to_f64(self.fixed[b] + self.mov[b] + self.fill[b]);
+            }
+        });
+        out
     }
 
     /// The density of the fixed and dark charge alone.

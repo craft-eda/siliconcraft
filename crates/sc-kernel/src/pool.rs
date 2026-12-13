@@ -67,8 +67,8 @@ thread_local! {
 }
 
 /// Runs `f` with five building blocks of this crate (`try_map`, `map_range`, `sort_by` and
-/// `sort_by_key`, `for_chunks_mut`, `for_ranges_mut`) running on the calling thread, in index
-/// order. A small unit of work that calls an engine built for large inputs (a rule check of a
+/// `sort_by_key`, `for_chunks_mut`, `for_ranges_mut`, and the clear and read-out of `FixedAccum`) running on the calling thread,
+/// in index order. A small unit of work that calls an engine built for large inputs (a rule check of a
 /// few shapes from inside a parallel task) would otherwise wake the pool for nothing. The result
 /// of each block is the same at any thread count, so it is the same here. The other parallel
 /// blocks (`tree_reduce`, `exclusive_scan`, `csr_from_pairs`, `row_offsets`, `fill_rows`,
