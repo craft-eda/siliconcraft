@@ -156,7 +156,7 @@ A net before buffering can have tens of thousands of sinks, and a long net is ti
 | `Wire` | a wire context and no row | the pi model, effective capacitance; 0 fF for a net without a model (ideal, unwired) | Elmore delay and its slew; no delay without a model |
 | `Lumped` | no wire context, or a constant net | the pin and port load | no delay, the slew passes |
 
-With the model off the table is empty, and `tests/data/model_off.txt` pins every value on a design with ideal, constant and clock nets in seven modes.
+With the model off the table is empty, and `tests/data/model_off.txt` pins every value on a design with ideal, constant and clock nets in five modes (no wire and Steiner wires, each in `correlate` and `gain`, and Steiner wires with propagated clocks).
 
 **The table.** `para::BufTable`: a slot per flat net (4 bytes), a row per selected net (40 bytes: load, sinks, buffers, area, the fingerprint of the spec) and one array of the sinks of the selected nets (16 bytes per sink and edge), `f32` widened to `f64` on read, which is exact, so the rounding is part of the model. A replaced net leaves garbage until a compaction, at half of the sink array and an eighth of the nets. A full build fills rows per task of a split by cost and assembles the table in one parallel pass; a local update appends in net order, its work is the edit's.
 

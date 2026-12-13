@@ -123,6 +123,17 @@ The time of `place.global` with the weights is in "Runtime" below. The slacks st
 
 *The choice of `weight_max`.* At 0.5, 5 in place of 3 gives `ibex-small` +5.3 points WNS and +6.5 points TNS for +2.6 points HPWL (+5.46 % against +2.87 %), and `cdc-fifo-gray` +8.1 and +10.9 points for +7.7 points HPWL (+11.00 % against +3.29 %); 10 costs +9.9 % and +14.0 % HPWL. 3 gives the most slack per percent of wirelength on both designs at every start from 0.6 to 0.2, so it is the default. Two designs and one seed each: neighbouring rows are within the spread of the starts.
 
+### Generated design
+
+The test `measure_timing_driven` (`crates/sc-app/tests/it/timing_driven.rs`, ignored) also places a generated design of `SC_TD_CELLS` cells with a clock of `SC_TD_PERIOD` ps (default 10 000) when no netlist is given. Inputs: the netlist and constraint file of `ibex-small` (`SC_TD_NETLIST`, `SC_TD_SDC`, a clock of 10 ns) and the generated design of 100 000 cells; release build, `place.global` at the defaults, the weights at their defaults (10 timer updates), the timer in `correlate` mode with Steiner wires. One run per row, on a shared host (load 17 to 28).
+
+| Design | WNS off, on (ps) | TNS off, on (ps) | HPWL on against off | `place.global` off, on (s) |
+|---|---|---|---|---|
+| `ibex-small` | -4575, -3543 | -657 527, -385 581 | +2.46 % | 1.76, 4.40 |
+| 100 000 cells | -2198, -45 | -2 776 211, -236 | +0.46 % | 10.57, 23.28 |
+
+The weights improve the worst slack of the placement on both designs, by 22.6 % and 97.9 % of the figure without them, for a longer wirelength of 2.5 % and 0.5 %. The update of the weights costs about 2.6 s and 12.7 s of wall time, the 10 timer updates of the run. The setup slack is negative at 10 ns on both, so the weights act; a run whose slack is zero or more at every update weights no net (`PLC0806`).
+
 ### Runtime
 
 The logs of this section are in `.scratch/experiments/td-runtime/`.

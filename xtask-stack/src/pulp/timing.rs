@@ -226,7 +226,7 @@ pub(crate) struct TimingRow {
     pub clock_period_ns: f64,
     pub constraints: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    /// The column of files from before the estimate mode was removed; nothing writes it.
+    /// A result file with an `estimate` column still reads; no step writes it.
     pub estimate: Option<ModeTiming>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correlate: Option<ModeTiming>,

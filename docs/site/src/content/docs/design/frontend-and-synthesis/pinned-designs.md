@@ -39,16 +39,14 @@ Yosys 0.70, `sky130_fd_sc_hd__tt_025C_1v80`, no wires.
 
 ### Timing
 
-Setup worst slack, setup TNS and hold worst slack, in ns. OpenSTA 3.1.0 is the reference for the timing correlation (T18). `siliconcraft` runs `lib.load` (a library rebuilt in each run), `io.read_verilog`, `io.read_sdc` and `timing.report` with `timing.wire = none` in the two delay modes. Nothing was tuned. The tools: OpenSTA at commit `b3e1b3989809e1c70f265a9e7be33438c3ebf8bf`, kepler-formal at `48498cc5af5c42602d821ffb05d3f11a54a583e9`, Yosys 0.70, and `siliconcraft` at the commit that adds `bench timing-correlate`; the command prints the commit it ran with.
+Setup worst slack, setup TNS and hold worst slack, in ns. OpenSTA 3.1.0 is the reference for the timing correlation (T18). `siliconcraft` runs `lib.load` (a library rebuilt in each run), `io.read_verilog`, `io.read_sdc` and `timing.report` with `timing.wire = none` in `correlate` mode. Nothing was tuned. The tools: OpenSTA at commit `b3e1b3989809e1c70f265a9e7be33438c3ebf8bf`, kepler-formal at `48498cc5af5c42602d821ffb05d3f11a54a583e9`, Yosys 0.70, and `siliconcraft` at the commit that adds `bench timing-correlate`; the command prints the commit it ran with.
 
 | Design | SDC | Tool | Setup worst | Setup TNS | Violators | Hold worst | Endpoints | Timed setup / hold | Not timed setup / hold |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ibex-small` | full | OpenSTA | -0.1859 | -15.4289 | | 0.3886 | 4160 | 2482 / 2482 | 1678 / 1678 |
 | `ibex-small` | full | `sc` correlate | -0.1859 | -15.4290 | 83 | 0.3886 | 2653 | 2482 / 2482 | 171 / 171 |
-| `ibex-small` | full | `sc` estimate | 2.0086 | 0.0000 | 0 | 0.3904 | 2653 | 2482 / 2482 | 171 / 171 |
 | `cdc-fifo-gray` | full | OpenSTA | -0.1509 | -7.4192 | | 0.3312 | 222 | 108 / 108 | 114 / 114 |
 | `cdc-fifo-gray` | full | `sc` correlate | -0.1509 | -7.4193 | 56 | 0.3312 | 116 | 108 / 108 | 8 / 8 |
-| `cdc-fifo-gray` | full | `sc` estimate | 0.2679 | 0.0000 | 0 | 0.3337 | 116 | 108 / 108 | 8 / 8 |
 
 The two tools count endpoints differently: each tool counts endpoints by its own definition, so the totals and the not timed counts do not compare. The timed counts do, and they are equal in every pair. `siliconcraft` prints its timing diagnostics in the run output. The ones that bear on the comparison: `TIM0509` (pins with recovery, removal or minimum pulse width checks, which the timer does not do; recovery and removal are #123, the others #124), `TIM0275` (Ibex: 171 endpoints are reached only from constant nets) and `TIM0209` (the clock and reset inputs have no driving cell, so their slew is 0).
 
@@ -68,9 +66,7 @@ Cells, flip-flops, clock gates and area are those of the design with every modul
 | Design | Mode | Setup worst | Setup TNS | Violators | Hold worst | Endpoints | Timed setup / hold |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ibex-small` | `sc` correlate | -13.9821 | -19181.7912 | 1992 | 0.3096 | 2522 | 2353 / 2353 |
-| `ibex-small` | `sc` estimate | 5.0063 | 0.0000 | 0 | 0.3126 | 2522 | 2353 / 2353 |
 | `cdc-fifo-gray` | `sc` correlate | -1.5513 | -30.8705 | 77 | 0.3312 | 116 | 108 / 108 |
-| `cdc-fifo-gray` | `sc` estimate | 0.0854 | 0.0000 | 0 | 0.3337 | 116 | 108 / 108 |
 
 The clock reaches the flops through the library clock gate of Ibex (2353 timed setup endpoints, not 102), and the FIFO times both clocks (108 timed endpoints, the 8 first synchroniser flops are reached only by the other clock). The Ibex netlist has 142 flip-flops more than the reference and 129 fewer timed setup endpoints than its 2482; 169 endpoints are reached only from constant nets (the reference netlist has 171).
 

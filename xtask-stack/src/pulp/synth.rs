@@ -4705,8 +4705,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert_eq!(serde_json::from_str::<Row>(&text).unwrap(), r);
     }
 
-    /// A file written when the harness also timed the estimate mode still reads: the column and
-    /// the outcomes of its steps are kept as data and no step writes them any more.
+    /// A file with the `estimate` column and the outcomes of its steps still reads: they are
+    /// kept as data and no step writes them.
     #[test]
     fn a_file_with_the_estimate_column_and_its_steps_still_reads() {
         let old = serde_json::json!({

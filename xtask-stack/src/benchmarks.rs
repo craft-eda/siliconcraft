@@ -2241,7 +2241,7 @@ stages = ["routing"]
         bad["timing"] = json!({"clock_period_ns": 1e6, "constraints": "c", "steps": {
             "timing_correlate": {"status": "memory_cap", "first_error": "memory cap",
                                 "error_code": "TIM0001"}}});
-        // A file from before the field (and from the estimate mode): the timing step is the failed step.
+        // A file without the field, and one that names the step `timing_estimate`, still read: the named step is the failed step.
         let mut old = synth_row_json("pulp/b", "memory_cap", Some(1.0), 1.0, "0.5 0 0");
         old["failed_step"] = json!("timing_estimate");
         let before = synth_row_json("pulp/a", "ok", Some(1.0), 1.0, "0.5 0 0");

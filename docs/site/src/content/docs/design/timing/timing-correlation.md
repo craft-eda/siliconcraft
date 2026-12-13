@@ -41,7 +41,7 @@ The limits are in `bench/reference/timing.toml`. The rank correlations of `corre
 
 ### The corpus columns: `bench corpus synth`
 
-The synthesis sweep of the [benchmark corpus](/benchmarks/corpus-method/) times each written netlist with our timer in both delay modes and with OpenSTA, with no wires, and records the setup path with the least setup slack of each (`setup_worst`), the setup endpoints, and for OpenSTA the recovery or removal path with the least slack apart (`async_worst`). OpenSTA reports one path per path group, and its group `asynchronous` holds the recovery and removal checks of the reset pins; our timer has no such check. The main column therefore compares setup checks only: taking the least slack over all groups compared a recovery check of OpenSTA (a data arrival at a `SETN` or `RESET_B` pin) with a setup path of ours on `cva6` and `pulp_c910`. The recovery column is compared with ours once our timer has the check.
+The synthesis sweep of the [benchmark corpus](/benchmarks/corpus-method/) times each written netlist with our timer in `correlate` mode and with OpenSTA, with no wires, and records the setup path with the least setup slack of each (`setup_worst`), the setup endpoints, and for OpenSTA the recovery or removal path with the least slack apart (`async_worst`). OpenSTA reports one path per path group, and its group `asynchronous` holds the recovery and removal checks of the reset pins; our timer has no such check. The main column therefore compares setup checks only: taking the least slack over all groups compared a recovery check of OpenSTA (a data arrival at a `SETN` or `RESET_B` pin) with a setup path of ours on `cva6` and `pulp_c910`. The recovery column is compared with ours once our timer has the check.
 
 Two cross columns time the worst setup endpoint of one timer in the other: ours (`correlate` mode) in OpenSTA with `report_checks -path_delay max -to <pin>`, and that of OpenSTA in our timer with `timing.paths` (`check = setup`, `count = 1`, `endpoint = <pin>`). A row disagrees when the relative delta (the difference of the two delays over the delay of the timer that chose the endpoint) is above 1e-3. The threshold is ours: setup paths of the corpus agree to 2e-5 (below), 1e-3 leaves room for the single-precision times of OpenSTA and its rounding, and a different path or a wrong arc is far above it.
 
@@ -57,7 +57,7 @@ Both cross columns agree on every row, and each timer chose the same endpoint. T
 
 ### Results
 
-The pinned netlists of Yosys 0.70, OpenSTA and OpenROAD at the commits above, `siliconcraft` at the commit that adds these numbers (the run prints it). Unit RC of all routing layers of `sky130_fd_sc_hd__nom.tlef` (`wire.signal_layer_range` unset): horizontal 0.000356 kOhm and 0.0861 fF per um, vertical 0.0254 kOhm and 0.0805 fF per um. Slacks and errors in ps.
+The pinned netlists of Yosys 0.70, OpenSTA and OpenROAD at the commits above, `siliconcraft` at the commit that adds these numbers (the run prints it). Unit RC of all routing layers of `sky130_fd_sc_hd__nom.tlef` (`wire.signal_layer_range` unset): horizontal 0.000356 kOhm and 0.0861 fF per um, vertical 0.0254 kOhm and 0.0805 fF per um. Slacks and errors in ps. The rows `correlate` take the driver by the effective capacitance of the pi (`ceff`, the rule the waveform model falls back to); the row `lumped` is an arm that loads the driver with the total capacitance, as evidence for the rule and not a mode. The waveform model is checked against SPICE on [Delay calculation](/design/library-and-delay/delay-calculation/).
 
 | | `ibex-small` | `cdc-fifo-gray` |
 |---|---|---|
@@ -65,7 +65,7 @@ The pinned netlists of Yosys 0.70, OpenSTA and OpenROAD at the commits above, `s
 | before placement, `correlate`: max abs error, median | 0.0042, 0.0007 | 0.0008, 0.0000 |
 | our SPEF, `correlate`: rho, median abs error, max | 1.0000, 146.44, 310.42 | 0.9998, 0.93, 6.78 |
 | our SPEF, worst slack `sc` / OpenSTA | -5100.70 / -5377.32 | -450.94 / -451.37 |
-| our SPEF, `correlate` with `lumped`: rho, median abs error | 0.9999, 421.82 | 0.9990, 18.73 |
+| our SPEF, arm `lumped`: rho, median abs error | 0.9999, 421.82 | 0.9990, 18.73 |
 | OpenROAD trees against `sc`: rho, median abs error | 0.9998, 245.09 | 0.9944, 5.08 |
 | OpenROAD trees against OpenSTA on our SPEF: rho, median abs error | 0.9998, 92.26 | 0.9939, 3.14 |
 | nets compared | 14173 (2 only in ours) | 318 |
@@ -75,7 +75,7 @@ The pinned netlists of Yosys 0.70, OpenSTA and OpenROAD at the commits above, `s
 What the numbers show:
 
 - **Before placement `siliconcraft` and OpenSTA agree** at every correlation endpoint, within 0.0042 ps. The input ports have `set_driving_cell sky130_fd_sc_hd__buf_2`, and the arrival at a port gets the incremental delay of the driving cell due to the port load [@bc09, section 7.7.1, p. 213]. We read that as the cell's delay at the port load minus its delay at load 0 (our reading). Adding the whole delay made every input-to-register endpoint of the FIFO 82.87 ps pessimistic.
-- **After placement the rank correlation passes** with rho 1.0000 (Ibex) and 0.9998 (FIFO). The FIFO error is small (median 0.93 ps). On Ibex `siliconcraft` is optimistic at most endpoints, by a median of 146 ps: the delay calculation, not the wires, since OpenROAD's trees and ours, both timed by OpenSTA, differ by a median of 92.3 ps. The netlist has long chains of `clkbuf_1` and `buf_1` cells that each drive about 50 fF; the driver slew of our `ceff` model on such a net is the rule of [Delay calculation](/design/library-and-delay/delay-calculation/) (the table slew at the effective capacitance scaled by the driving-point waveform); with the table slew at the effective capacitance alone the median error is 263 ps on Ibex and 5.60 ps on the FIFO. With `lumped` load `siliconcraft` is pessimistic instead, by a median of 422 ps.
+- **After placement the rank correlation passes** with rho 1.0000 (Ibex) and 0.9998 (FIFO). The FIFO error is small (median 0.93 ps). On Ibex `siliconcraft` is optimistic at most endpoints, by a median of 146 ps: the delay calculation, not the wires, since OpenROAD's trees and ours, both timed by OpenSTA, differ by a median of 92.3 ps. The netlist has long chains of `clkbuf_1` and `buf_1` cells that each drive about 50 fF; the driver slew of our `ceff` model on such a net is the rule of [Delay calculation](/design/library-and-delay/delay-calculation/) (the table slew at the effective capacitance scaled by the driving-point waveform); with the table slew at the effective capacitance alone the median error is 263 ps on Ibex and 5.60 ps on the FIFO. With the `lumped` arm `siliconcraft` is pessimistic instead, by a median of 422 ps.
 - **The wires agree with OpenROAD** in capacitance (median relative error 0.0113 on Ibex). The p99 of the Elmore error is large (3.00 on Ibex) only on short nets: the 20 worst nets by relative error all have Elmore delays below 0.03 ps, where a small difference in pin position or in the split between the directions dominates. By absolute difference the worst nets are the reset net (39.0 against 42.2 ns on Ibex) and nets and output port nets of 20 to 65 fF, where the capacitance agrees and the trees do not (`data_addr_o[19]`: 107.4 against 37.7 ps), which the run lists. The Elmore delay is not the dominant error (that is the delay calculation above), so no D2M model is added.
 - No net of either placed design reports a wire model fallback (`TIM0405` to `TIM0407`, `TIM0410`) or an effective-capacitance solve that did not converge in the default 8 steps (`TIM0409`).
 - OpenSTA reads our SPEF with no warning and no partially annotated driver. The drivers without parasitics are the nets the timer gives no wire: the clock nets, which are ideal (FIFO: `src_clk_i`, `dst_clk_i`), and on Ibex also inputs with no sink (346 drivers in all). Two Ibex output port nets that are tied to a constant (`ram_cfg_icache_tag_o[1]`, `lockstep_cmp_en_o[3]`) are in our SPEF and not in OpenROAD's.
@@ -93,7 +93,7 @@ The sides are:
 
 - the judge: OpenROAD on the DEF with the platform wire RC and `estimate_parasitics -placement`, the timer of the front judge;
 - OpenROAD reading our SPEF (`io.write_spef`), so that the delay calculation (the timer against OpenSTA on the same wires) and the wire trees (OpenSTA on our wires against OpenSTA on its own) are separate columns;
-- the timer in `correlate` mode with the Steiner wire and the effective capacitance, on the DEF read with the reader of `sc-io`;
+- the timer in `correlate` mode with the Steiner wire, on the DEF read with the reader of `sc-io`;
 - the stage as the buffering and repair steps ask for it: `StageCalc::driver_stage_detail` (`port_stage_detail` for a port) and `sc_buffer::tree::evaluate` of the one-stage tree.
 
 Every value is the arrival and the slew of a pin: the driver delay is the arrival at its output less that at its input, the wire delay the arrival at the sink less that at the driver output. OpenSTA puts the incremental delay of the driving cell of a port into the arc to the sinks and has arrival 0 at the port, so both sides are given in that form for the nets of a port. The terms are the driver delay and slew, the wire delay and slew at each sink, the slew at the driver input and the path from the driver to the most critical sink. The medians and 95th percentiles of the absolute errors are limits in `bench/reference/timing.toml` (`[stages]`); a step that closes a gap lowers its limits.
@@ -117,6 +117,6 @@ No maintained Rust crate gives the delay metrics of an RC tree (Elmore, D2M) or 
 
 ## Revisit when
 
-- The driver slew of `ceff` changes: the limits are then measured again (they were with the driver slew of the driving-point waveform).
+- The driver slew rule of the effective capacitance model changes: the limits are then measured again (they were with the driver slew of the driving-point waveform).
 - Routing exists: extraction from routed geometry checks the wire model and `wire.signal_layer_range` itself, which these references cannot, since they get our unit RC.
 - A newer OpenSTA or OpenROAD is needed for a command the pinned one lacks, or nixpkgs packages either at a version we can use.

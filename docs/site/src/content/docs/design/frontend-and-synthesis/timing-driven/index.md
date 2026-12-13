@@ -13,7 +13,7 @@ Each stage ends with a gate on the [verification](/design/frontend-and-synthesis
 
 | Stage | Delivers |
 |---|---|
-| B Baseline | A clean area-only sweep of the benchmark corpus, with timing recorded (worst and total negative slack, maximum fanout, maximum slew, clamped-gain count) in both delay modes and by OpenSTA; equivalence proved |
+| B Baseline | A clean area-only sweep of the benchmark corpus, with timing recorded (worst and total negative slack, maximum fanout, maximum slew) in `correlate` mode and by OpenSTA; equivalence proved |
 | S0 Timing for synthesis | The timer view `sc_timing::Timing` in the gain regime; boundary times of a region; slack per net and per instance; the `timing.drc` query; SDC design-rule limits supported |
 | W Wire model | The `WireModel` interface; `none`, Liberty wire-load models, calibrated tables and the trial placement; refresh after large changes; the correlation harness against placed and routed timing; a default per technology |
 | S1 Delay-oriented mapping | Delay per match at a target gain on a recorded library view; one structural load model with the fanout term; delay-ranked cuts; the delay-optimal pass; area recovery under required times; the critical-set selector; scope and splice with a map record; shared modules mapped once; register builds by arrival; K covers per node; the `area_delay` objective |
