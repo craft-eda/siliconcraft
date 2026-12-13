@@ -496,14 +496,15 @@ pub fn candidates(s: &Stage, env: &Env<'_>) -> Result<Vec<Candidate>, Diagnostic
             continue;
         };
         load.extend(sides);
-        // A flop's data pin and the stage behind the path sink (at the new slew) count too.
-        let seq = flop_gain(s, env, cand)?;
+        // The stage behind the path sink (at the new slew) counts too.
         let behind = next_gain(s, env, (&now.detail, s.crit), (&new.detail, s.crit))?;
-        let gain = d_cur - new.path_ps + fan + seq + behind;
+        let gain = d_cur - new.path_ps + fan + behind;
         // The other sinks of the nets in front slow down with the larger pins, and the other
-        // sinks of the driver's own net with a slower stage (a smaller cell): the move is
-        // scored by its effect on the worst slack of the path and of those sinks.
-        let outs = Others::shifted(&sink_slack, &[s.crit], &now.detail, &new.detail, fan);
+        // sinks of the driver's own net with a slower stage (a smaller cell); the data pin of a
+        // flop is an endpoint of its own, which the path that leaves the flop does not cross:
+        // the move is scored by its effect on the worst slack of the path and of those sinks.
+        let outs = Others::shifted(&sink_slack, &[s.crit], &now.detail, &new.detail, fan)
+            .join(flop_end(s, env, cand)?);
         let gain = net_gain(s.slack_ps, gain, fan_others.join(side_others).join(outs));
         let (Some(gain_fs), Some(area)) = (
             to_fs(gain),
@@ -697,19 +698,26 @@ pub fn swap_loads(
     Ok(Some(out))
 }
 
-/// What a flop gets from the larger cell `cand` besides its own stage: the delay change of the
-/// stage in front of the data pin and the setup time at the data slew the net gives; 0 for a
-/// combinational driver.
-fn flop_gain(s: &Stage, env: &Env<'_>, cand: LibCellId) -> Result<f64, Diagnostic> {
+/// The endpoint at the data pin of a flop that becomes `cand`: its slack now and after the delay
+/// change of the stage in front of the pin and the change of the setup time at the data slew the
+/// net gives. [`Others::NONE`] for a combinational driver or a data pin with no known slack.
+fn flop_end(s: &Stage, env: &Env<'_>, cand: LibCellId) -> Result<Others, Diagnostic> {
     if s.setup_pin.is_none() {
-        return Ok(0.0);
+        return Ok(Others::NONE);
     }
     let dn = dnet_gain(s, env, cand)?;
-    Ok(dn.gain_ps
+    if !dn.slack.is_finite() {
+        return Ok(Others::NONE);
+    }
+    let gain = dn.gain_ps
         + env
             .cells
             .setup_gain_ps(s, cand, dn.slew_now, dn.slew_new)
-            .unwrap_or(0.0))
+            .unwrap_or(0.0);
+    Ok(Others {
+        now: dn.slack,
+        after: dn.slack + gain,
+    })
 }
 
 /// What a flop's larger data pin does to the net in front of it.
@@ -721,6 +729,8 @@ struct DnetGain {
     slew_now: f64,
     /// The same with the pin of the new cell.
     slew_new: f64,
+    /// The setup slack in ps at the data pin (`f64::INFINITY` when not known).
+    slack: f64,
 }
 
 /// The delay in ps that the stage in front of the data pin of a sequential driver gains when the
@@ -732,6 +742,7 @@ fn dnet_gain(s: &Stage, env: &Env<'_>, cand: LibCellId) -> Result<DnetGain, Diag
         gain_ps: 0.0,
         slew_now: 0.0,
         slew_new: 0.0,
+        slack: f64::INFINITY,
     };
     let Some(dp) = s.setup_pin else {
         return Ok(none);
@@ -772,6 +783,7 @@ fn dnet_gain(s: &Stage, env: &Env<'_>, cand: LibCellId) -> Result<DnetGain, Diag
         gain_ps: old.path_ps - new.path_ps,
         slew_now: worst(&old.detail),
         slew_new: worst(&new.detail),
+        slack: sd.slack_ps.get(k).copied().unwrap_or(f64::INFINITY),
     })
 }
 

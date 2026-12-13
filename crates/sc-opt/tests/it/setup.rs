@@ -845,24 +845,38 @@ fn a_swap_must_not_break_the_net_that_takes_the_larger_pin() {
 }
 
 /// A flop gets a larger cell: the stage in front of its data pin is slower with the larger pin
-/// and the setup time of the data pin changes with the cell. Both count in the gain. The data pin
-/// is the one of the side stage (pin 1 of the cell); without a `setup_pin` neither counts.
-#[test]
-fn the_data_pin_of_a_flop_counts_in_the_gain_of_a_larger_cell() {
+/// and the setup time of the data pin changes with the cell. The data pin is an endpoint of its
+/// own (pin 1 of the cell, the first sink of the side stage), so the change counts by its effect
+/// on the worst slack of the path and of that endpoint, never on the path that leaves the flop.
+/// Without a `setup_pin` it does not count.
+fn flop_gain(d_slack: Option<f64>, pin: Option<u16>) -> Option<i64> {
     let mut f = fix(Limits::NONE, &[]);
     let (inv1, inv2) = (cell(&f.libs, "INV1"), cell(&f.libs, "INV2"));
     f.lib.setups = vec![(inv1, 5.0), (inv2, 2.0)];
-    let gain = |pin: Option<u16>| {
-        let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
-        s.sides = vec![side(&f.libs, 1.0, 100.0)];
-        s.setup_pin = pin;
-        candidates(&s, &f.env()).unwrap()[0].gain_fs
-    };
-    // Load 12 fF: INV1 34 ps, INV2 24 ps, 10 ps. The side BUF1 net carries 1 + 2 = 3 fF now and
-    // 3 + 2 = 5 fF with the INV2 pin: 14 ps to 20 ps, a loss of 6 ps. The setup time falls from
-    // 5 ps to 2 ps, a gain of 3 ps.
-    assert_eq!(gain(None), 10000);
-    assert_eq!(gain(Some(1)), 10000 - 6000 + 3000);
+    let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    let mut sd = side(&f.libs, 1.0, 100.0);
+    if let Some(d) = d_slack {
+        sd.slack_ps = vec![d, 50.0];
+    }
+    s.sides = vec![sd];
+    s.setup_pin = pin;
+    candidates(&s, &f.env()).unwrap().first().map(|c| c.gain_fs)
+}
+
+#[test]
+fn the_data_pin_of_a_flop_is_an_endpoint_of_its_own() {
+    // Load 12 fF: INV1 34 ps, INV2 24 ps, so the path gains 10 ps. The side BUF1 net carries
+    // 1 + 2 = 3 fF now and 3 + 2 = 5 fF with the INV2 pin: 14 ps to 20 ps, a loss of 6 ps. The
+    // setup time falls from 5 ps to 2 ps, a gain of 3 ps: the data pin loses 3 ps.
+    assert_eq!(flop_gain(Some(100.0), None), Some(10_000));
+    // With room at the data pin the path keeps its gain.
+    assert_eq!(flop_gain(Some(100.0), Some(1)), Some(10_000));
+    // The data pin at 2 ps ends at -1 ps, the path at 0 ps: the worst slack goes from -10 to -1.
+    assert_eq!(flop_gain(Some(2.0), Some(1)), Some(9_000));
+    // The data pin is the worst endpoint (-12 ps) and ends 3 ps worse: no proposal.
+    assert_eq!(flop_gain(Some(-12.0), Some(1)), None);
+    // A data pin with no known slack leaves the gain of the path.
+    assert_eq!(flop_gain(None, Some(1)), Some(10_000));
 }
 
 fn next_stage(libs: &LibSet) -> Next {
@@ -958,12 +972,17 @@ fn the_setup_time_of_a_flop_is_read_at_the_slew_the_net_gives() {
     f.lib.setups = vec![(inv1, 5.0), (inv2, 2.0)];
     f.lib.setup_slew_k = 0.5;
     let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
-    s.sides = vec![side(&f.libs, 1.0, 100.0)];
+    let mut sd = side(&f.libs, 1.0, 100.0);
+    sd.slack_ps = vec![-11.0, 50.0];
+    s.sides = vec![sd];
     s.setup_pin = Some(1);
-    // The side net has 3 fF (slew 3 ps) now and 5 fF (5 ps) with the INV2 pin: 10 ps stage gain,
-    // 6 ps lost in front, the setup time 3 ps less and 1 ps more for the 2 ps of slew.
-    let g = candidates(&s, &f.env()).unwrap()[0].gain_fs;
-    assert_eq!(g, 10_000 - 6_000 + 3_000 - 1_000);
+    // The side net has 3 fF (slew 3 ps) now and 5 fF (5 ps) with the INV2 pin: 6 ps lost in
+    // front, the setup time 3 ps less and 1 ps more for the 2 ps of slew. The data pin goes from
+    // -11 to -15 ps and stays below the path (-10 to 0 ps): the move loses.
+    assert_eq!(candidates(&s, &f.env()).unwrap(), []);
+    // At -1 ps it ends at -5 ps, the worst slack after: a gain of 5 ps.
+    s.sides[0].slack_ps[0] = -1.0;
+    assert_eq!(candidates(&s, &f.env()).unwrap()[0].gain_fs, 5_000);
 }
 
 /// The path pin of `INV1` becomes the 3 fF pin of `INV2`: the buffer in front goes from 14 to 20

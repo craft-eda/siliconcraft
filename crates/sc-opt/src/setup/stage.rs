@@ -190,7 +190,8 @@ pub struct Stage {
     pub restrict: Option<Vec<LibCellId>>,
     /// The data pin of a sequential driver (the pin index in its cell): a larger cell changes the
     /// setup time at it and the delay of the stage in front of it, which is the entry of
-    /// [`Stage::sides`] that has the pin. `None` for a combinational driver.
+    /// [`Stage::sides`] that has the pin. The pin is an endpoint of its own (its slack is the one
+    /// of that entry), not on the path that leaves the driver. `None` for a combinational driver.
     pub setup_pin: Option<u16>,
 }
 
