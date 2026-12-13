@@ -213,14 +213,15 @@ pub struct RouteDetailedOut {
     pub stop: StopOut,
 }
 
-/// The input of the pass, and the pins with a net that have no access.
+/// The input of the pass, the pins with a net that have no access, and the nets with two pins or
+/// more of which fewer than two have access (net rows): they are not routed and count as open.
 fn input_of(
     d: &Design,
     libs: &LibSet,
     g: &Groute,
     built: &Built,
     access: &AccessResult,
-) -> Result<(DetailedInput, u64), Diagnostic> {
+) -> Result<(DetailedInput, u64, Vec<u32>), Diagnostic> {
     let mut layers = Vec::with_capacity(g.grid.layers.len());
     let mut route_of: BTreeMap<u16, u8> = BTreeMap::new();
     for (k, l) in g.grid.layers.iter().enumerate() {
@@ -370,16 +371,21 @@ fn input_of(
                 && d.ports.net_of(sc_core::id::PortId::new(p)).is_some()
         })
         .count() as u64;
+    let mut unaccessed: Vec<u32> = Vec::new();
     for row in 0..d.nets.len() {
         let mut terminals: Vec<(Terminal, Vec<Terminal>)> = Vec::new();
+        // The pins of the net that need access: the signal pins and the I/O pins.
+        let mut real = 0usize;
         for &p in net_pins.row(row as usize) {
             let q = p.raw();
             let i: InstId = *d.pins.inst.get(q);
             let Some(&k) = entry.get(&i.raw()) else {
+                real += 1;
                 missing += 1;
                 continue;
             };
             let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+                real += 1;
                 missing += 1;
                 continue;
             };
@@ -390,22 +396,31 @@ fn input_of(
                 .iter()
                 .position(|mp| mp.name.as_str() == name.as_ref())
             else {
+                real += 1;
                 missing += 1;
                 continue;
             };
             if matches!(master.pins[pin].use_, PinUse::Power | PinUse::Ground) {
                 continue;
             }
+            real += 1;
             match terminal(k, u16::try_from(pin).unwrap_or(u16::MAX)) {
                 Some(t) => terminals.push(t),
                 None => missing += 1,
             }
         }
         for &k in io_of_net.get(&row).map_or(&[][..], Vec::as_slice) {
+            real += 1;
             match terminal(k, 0) {
                 Some(t) => terminals.push(t),
                 None => missing += 1,
             }
+        }
+        // A net with two pins or more and fewer than two with access cannot be connected: it is
+        // not routed (no lone access via, no pad under the minimum area) and it is open.
+        if real >= 2 && terminals.len() < 2 {
+            unaccessed.push(row);
+            continue;
         }
         if terminals.is_empty() {
             continue;
@@ -449,6 +464,7 @@ fn input_of(
             nets,
         },
         missing,
+        unaccessed,
     ))
 }
 
@@ -843,7 +859,7 @@ impl Command<Ctx> for RouteDetailedCmd {
         .with_optional_phases(OPTIONAL_PHASES)
         .with_description(
             "Routes every net with a pin between its access points (from the analysis of `route.pin_access`, run here) along its stored global route, and stores the wires and vias as regular wiring. The layers and the grid are those of `route.global`. Row 0 of the table makes the first routes: the design is cut into clips of GCells, and each clip routes every net inside it from nothing, one at a time, on one graph of all its tracks, with a price for what would short or come too close to another owner, for wire outside the guide and for a segment below the minimum area. The clips of one colour run in parallel, one colour after the other, and the output is the same at any thread count. The repair runs the rows of the table, one per iteration, up to the last row set by `route.detailed.iterations`: each row gives the side and the offset of the clips of a grid, the nets a clip rips up first (the owners of a violation, the nets near one, or every net), the most times a net is routed in a clip and the costs of the search; a clip with a violation near it routes its nets one at a time among the others, keeps every reroute and its final state when it holds no more violations than at its start, else its old metal. The state with the fewest violations is stored. `sc-drc` counts what is left. The knob `run.effort` (`low`, `normal` or `high`; `normal` by default) sets the last row: `low` ends after row 16, the others run all rows; `route.detailed.iterations`, when given a value (a flow table, a step table or `--set`), wins over the level. The note `RTE0041` names the rule that stopped the repair and the output field `stop` carries it. A cancel (SIGINT or SIGTERM of `siliconcraft run`) after the first iteration ended stops the repair at its next check and ends it as at its last row: the state with the fewest violations of the iterations that ended is stored, checked and reported, the warning `RTE0051` says so, `stop` is `cancelled`, and the run ends after this step as cancelled.\n\n\
-            With no stored global route the step fails with `RTE0022`. A design with regular wiring is `RTE0025`; a pair of layers without a via `RTE0020`, layers in one direction `RTE0021`, a layer without tracks `RTE0024`. Nets left open give the warning `RTE0023`. The metrics, each under `route.detailed.`, are the fields of the output.",
+            With no stored global route the step fails with `RTE0022`. A design with regular wiring is `RTE0025`; a pair of layers without a via `RTE0020`, layers in one direction `RTE0021`, a layer without tracks `RTE0024`. Nets left open give the warning `RTE0023`; a net with two pins or more of which fewer than two have access is not routed and counts as open. The metrics, each under `route.detailed.`, are the fields of the output.",
         )
         .with_examples(const { &[Example::script(
             "Global and detailed routing of a placed DEF",
@@ -941,7 +957,7 @@ route.detailed -label detailed
         for x in access.conflict_diagnostics(&built.input, &|i| inst_name(d, &built, i)) {
             ctx.env.emit(x);
         }
-        let (input, missing) = input_of(d, &libs, g, &built, &access)?;
+        let (input, missing, unaccessed) = input_of(d, &libs, g, &built, &access)?;
         let (tech, notes) = Tech::new(
             libs.layers(),
             libs.layer_rules(),
@@ -1053,21 +1069,23 @@ route.detailed -label detailed
                 ),
             ));
         }
-        if !r.opens.is_empty() || missing > 0 {
-            let first: Vec<String> = r
-                .opens
+        let open_count = (r.opens.len() + unaccessed.len()) as u64;
+        if open_count > 0 || missing > 0 {
+            let rows = unaccessed
                 .iter()
+                .copied()
+                .chain(r.opens.iter().map(|&k| input.nets[k as usize].id));
+            let first: Vec<String> = rows
                 .take(5)
-                .map(|&k| {
-                    sc_io::def::write::net_name(d, NetId::new(input.nets[k as usize].id))
-                        .unwrap_or_else(|_| format!("net#{k}"))
+                .map(|row| {
+                    sc_io::def::write::net_name(d, NetId::new(row))
+                        .unwrap_or_else(|_| format!("net#{row}"))
                 })
                 .collect();
             ctx.env.emit(Diagnostic::new(
                 OPEN_NETS,
                 format!(
-                    "{} nets open, {missing} pins without access; first: {}",
-                    r.opens.len(),
+                    "{open_count} nets open, {missing} pins without access; first: {}",
                     first.join(", ")
                 ),
             ));
@@ -1151,7 +1169,7 @@ route.detailed -label detailed
                 ("route.detailed.wires", n_wires),
                 ("route.detailed.vias", n_vias),
                 ("route.detailed.wire_dbu", length),
-                ("route.detailed.opens", r.opens.len() as u64),
+                ("route.detailed.opens", open_count),
                 ("route.detailed.pins_without_access", missing),
                 ("route.detailed.access_conflicts", access_conflicts),
                 ("route.detailed.violations", violations.len() as u64),
@@ -1202,7 +1220,7 @@ route.detailed -label detailed
             wires: n_wires,
             vias: n_vias,
             wire_dbu: length,
-            opens: r.opens.len() as u64,
+            opens: open_count,
             pins_without_access: missing,
             access_conflicts,
             violations: violations.len() as u64,

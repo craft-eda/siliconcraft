@@ -90,6 +90,7 @@ mod query_steps;
 mod route_antenna;
 mod route_check;
 mod route_detailed;
+mod route_detailed_blocked;
 mod route_estimate;
 mod route_global;
 mod route_map;

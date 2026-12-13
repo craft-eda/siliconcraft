@@ -331,7 +331,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: OPEN_NETS,
         summary: "nets left open",
-        explanation: "After the pass the shapes of these nets do not connect all their pins, read from the shapes alone. The message gives the count and the first names; a pin without access counts. Severity: warning.",
+        explanation: "After the pass the shapes of these nets do not connect all their pins, read from the shapes alone. A net with two pins or more of which fewer than two have access is not routed and counts as open. The message gives the count of open nets, the count of pins without access and the first names of the open nets. Severity: warning.",
     },
     CodeInfo {
         code: NO_TRACKS,
