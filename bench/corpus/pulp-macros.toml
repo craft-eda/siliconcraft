@@ -167,11 +167,14 @@ pin_rules = "bench/corpus/floorplans/cva6.default-sky130-pins.toml"
 pin_method = "nearest"
 
 # Hard placement blockages (step `corner_gaps`, `floorplan.blockage`), `[xlo, ylo, xhi, yhi]` in
-# microns: 40 um deep and 80 um long at the four SRAM corners where the channels of the data
+# microns: 40 um deep and 80 um long at three of the four SRAM corners where the channels of the data
 # cache open, two rectangles (one along each side) at each. A macro corner leaves a gap that the
 # halo does not cover and the cells that legalise into it route poorly. Measured on this layout:
 # 348 route violations without them, 48 with them (global placement and the detailed route of
-# the corpus flow on sky130, 2026-12).
+# the corpus flow on sky130, 2026-12). The two at the right top lower SRAM corner (3432.52,
+# 3620.32) are 60 um deep and 120 um long. Detailed route violations, same flow and build: 40 by
+# 80 at every corner 22 violations and 16 open nets before the router fixes of pin metal and
+# block access; 60 by 120 at that corner 8, and with the block access fix 7 and 0 open nets.
 [[variant.floorplan.blockage]]
 rect_um = [1041.02, 2258.4, 1161.02, 2298.4]
 [[variant.floorplan.blockage]]
@@ -181,9 +184,9 @@ rect_um = [1041.02, 2069.92, 1161.02, 2109.92]
 [[variant.floorplan.blockage]]
 rect_um = [1121.02, 1989.92, 1161.02, 2069.92]
 [[variant.floorplan.blockage]]
-rect_um = [3392.52, 3620.32, 3512.52, 3660.32]
+rect_um = [3372.52, 3620.32, 3552.52, 3680.32]
 [[variant.floorplan.blockage]]
-rect_um = [3392.52, 3540.32, 3432.52, 3620.32]
+rect_um = [3372.52, 3500.32, 3432.52, 3620.32]
 [[variant.floorplan.blockage]]
 rect_um = [3392.52, 3754.4, 3512.52, 3794.4]
 [[variant.floorplan.blockage]]

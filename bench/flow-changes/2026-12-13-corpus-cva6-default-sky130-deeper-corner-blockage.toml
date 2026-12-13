@@ -1,0 +1,4 @@
+subject = "feat(bench): cva6.default sky130 blockage at the right top lower SRAM corner is 60 by 120 um"
+date = "2026-12-13"
+text = "The cva6.default flow on sky130 has a larger hard placement blockage at one SRAM corner (corpus data in bench/corpus/pulp-macros.toml): the cells that legalise next to the corner change, so every step after global placement changes for that variant. Other variants and kits are unchanged."
+stages = ["placement", "cts", "routing"]
