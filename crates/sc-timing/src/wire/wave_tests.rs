@@ -832,14 +832,14 @@ fn rising_v(s: f64, c: f64, t: f64) -> f64 {
 fn rising_time(s: f64, c: f64, level: f64) -> f64 {
     let (mut lo, mut hi) = (0.0, 2000.0);
     for _ in 0..200 {
-        let mid = 0.5 * (lo + hi);
+        let mid = f64::midpoint(lo, hi);
         if rising_v(s, c, mid) < level {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    0.5 * (lo + hi)
+    f64::midpoint(lo, hi)
 }
 
 fn rising() -> DriverWaves {
@@ -849,15 +849,11 @@ fn rising() -> DriverWaves {
             k => f64::from(k),
         })
         .collect();
-    record_on(
-        &loads,
-        |s, c, v| rising_time(s, c, v),
-        |s, c, v| {
-            let t = rising_time(s, c, v);
-            let vs = X * (t / ramp(s)).min(1.0);
-            c / (c + CO) * SWING * (vs - v) / rg(s)
-        },
-    )
+    record_on(&loads, rising_time, |s, c, v| {
+        let t = rising_time(s, c, v);
+        let vs = X * (t / ramp(s)).min(1.0);
+        c / (c + CO) * SWING * (vs - v) / rg(s)
+    })
 }
 
 /// The times at which the near node of the pi makes 0.2, 0.5 and 0.8 under the same source
