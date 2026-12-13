@@ -5,7 +5,7 @@
 //! crosses the whole window of an instance is part of what a via must clear, and most instances
 //! of a row see the same one, so the sharing stays. A fixed shape that ends inside the window
 //! (a via of a power stack) is checked per instance later, in the cluster step, and does not
-//! split unique instances.
+//! split unique instances. A block takes all the shapes of its window as spanning.
 //!
 //! Work: one key per instance in parallel in fixed chunks, each chunk keeping its distinct keys;
 //! a serial merge of the distinct keys of the chunks; the group of each instance written in
@@ -227,11 +227,14 @@ impl<'a> Prep<'a> {
     }
 
     /// The fixed shapes near `inst`, in the frame of the instance, sorted: the ones that span
-    /// its window (clipped to it) and the others.
+    /// its window (clipped to it) and the others. A block takes every shape of its window as
+    /// spanning: it is one instance of its own, and a stripe that ends beside its pins must be
+    /// seen when the points of those pins are made.
     pub(crate) fn context_of(&self, inst: &AccessInst) -> (Vec<Piece>, Vec<Piece>) {
         let cell = inst.cell as usize;
         let win = grow(self.box_of(inst), self.cell_margin[cell]);
         let env = AABB::from_corners([win.lo.x, win.lo.y], [win.hi.x, win.hi.y]);
+        let block = self.input.cells[cell].block;
         let (mut spanning, mut rest) = (Vec::new(), Vec::new());
         for &l in &self.cell_layers[cell] {
             let Some(tree) = self.index.get(usize::from(l)) else {
@@ -241,7 +244,7 @@ impl<'a> Prep<'a> {
                 let r = f.0;
                 let across_x = r.lo.x <= win.lo.x && win.hi.x <= r.hi.x;
                 let across_y = r.lo.y <= win.lo.y && win.hi.y <= r.hi.y;
-                if across_x || across_y {
+                if block || across_x || across_y {
                     let clipped = Rect {
                         lo: Point {
                             x: r.lo.x.max(win.lo.x) - inst.at.x,

@@ -12,6 +12,7 @@ use sc_db::library::{
 use sc_db::tracks::TrackPattern;
 use sc_drc::{Rule, Tech};
 use sc_kernel::Job;
+use sc_route::access::points::DIR_SOUTH;
 use sc_route::access::rules::{OWNER_CONTEXT, OWNER_OBS};
 use sc_route::access::sat::{Problem, select};
 use sc_route::access::{
@@ -721,6 +722,26 @@ fn a_planar_point_is_checked_against_a_shape_near_its_instance_and_its_neighbour
             .any(|x| x.0 == "RTE0012" && x.1.contains("blocked")),
         "{d:?}"
     );
+}
+
+#[test]
+fn a_block_pin_with_a_shape_that_ends_in_its_window_still_gets_a_point() {
+    // A block with a short pin on M3, which has planar access only: a stub leaves it north or
+    // south. A shape of M3 ends 40 above the pin, inside the window of the block, and covers the
+    // north stub. The shape is part of what the points of the block see, so the point leaves
+    // south; with the shape checked only after the points are made, its first stub would be the
+    // blocked one and the pin would have no access.
+    let mut c = cell("block", 100, vec![pin("A", M3, &[r(30, 40, 70, 60)])]);
+    c.block = true;
+    let mut i = input(vec![c], vec![at(0, 0, 0)]);
+    i.fixed[usize::from(M3)].push(r(30, 100, 70, 140));
+    for sel in [Selection::Sat, Selection::Dp] {
+        let res = run(&i, sel);
+        assert_eq!(res.stats.no_access, 0, "{sel:?}: {:?}", res.no_access);
+        let p = res.data.chosen(0, 0).expect("a point");
+        assert_eq!((p.x, p.y, p.point.layer), (50, 50, M3), "{sel:?}");
+        assert_eq!(p.point.dirs, DIR_SOUTH, "{sel:?}");
+    }
 }
 
 #[test]
