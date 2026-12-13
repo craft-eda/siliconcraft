@@ -403,8 +403,9 @@ fn solve_raw(
     Ok(raw)
 }
 
-/// The most rounds of the cumulative solve.
-const CUM_ROUNDS: u32 = 30;
+/// The most rounds of the cumulative solve. Proposed: the 2842 solves of the SPICE sets of
+/// the design page need 1 to 30 (median 2, 95th percentile 8).
+const CUM_ROUNDS: u32 = 50;
 
 /// The result of [`cumulative_time`].
 struct Cum {
