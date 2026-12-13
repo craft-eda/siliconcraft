@@ -315,6 +315,33 @@ fn uniform_density_has_zero_field() {
 }
 
 #[test]
+fn the_field_without_the_potential_is_the_field_bit_for_bit() {
+    // The descent reads the field only: `field_only` skips the potential and the energy, and
+    // the field components are those of `field`, twice in a row (the transforms keep a scratch
+    // map between calls).
+    let m = build(&same(3, 2, 2), &[], &rows(16, 2, 32));
+    let k = knobs(0.05);
+    let p = plan(&m, &k).unwrap();
+    let mut d = Density::with_bins(&m, &p, &k, 16).unwrap();
+    let mut st = GpState::new(&m, p.count);
+    put(&m, &mut st, "c0", 10.0, 14.0);
+    put(&m, &mut st, "c1", 12.0, 14.0);
+    put(&m, &mut st, "c2", 3.0, 20.0);
+    d.charge(&m, &st).unwrap();
+    assert!(d.field() > 0.0);
+    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
+    let full = (bits(d.field_x()), bits(d.field_y()));
+    assert!(!d.potential().is_empty());
+    d.field_only();
+    assert!(d.potential().is_empty(), "the potential is dropped");
+    assert_eq!((bits(d.field_x()), bits(d.field_y())), full);
+    assert!(
+        full.0.iter().any(|&b| f64::from_bits(b) != 0.0),
+        "a field to compare"
+    );
+}
+
+#[test]
 fn single_cell_field_points_outward() {
     // One cell of 2 by 2 in a 32 by 32 core, 16 by 16 bins of 2 by 2, on bin (5, 7). The
     // target density is area / whitespace = 2^-8, so there are no fillers.

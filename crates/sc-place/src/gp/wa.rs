@@ -161,6 +161,9 @@ pub fn wa(
 pub(crate) struct PinIndex {
     /// For each pin slot, its place in `PlaceModel::nets`, or `NONE` for a pin on no net.
     at: Vec<u32>,
+    /// For each place in `PlaceModel::nets`, the offset of the pin from the lower-left corner of
+    /// its object in the orientation of the model, in database units.
+    off: Vec<[f64; 2]>,
 }
 
 /// A pin slot on no net.
@@ -174,7 +177,18 @@ impl PinIndex {
         for (k, p) in m.nets.items.iter().enumerate() {
             at[p.slot as usize] = u32::try_from(k).unwrap_or(NONE);
         }
-        PinIndex { at }
+        let off = m
+            .nets
+            .items
+            .iter()
+            .map(|p| {
+                let (obj, slot) = (p.obj as usize, p.slot as usize);
+                let o = m.pin_off2(obj, slot, m.objs.orient[obj]);
+                #[allow(clippy::cast_precision_loss, reason = "an offset far below 2^52")]
+                [o[0] as f64 / 2.0, o[1] as f64 / 2.0]
+            })
+            .collect();
+        PinIndex { at, off }
     }
 }
 
@@ -255,7 +269,9 @@ pub(crate) fn wa_indexed(
             let out = &mut chunk.parts[at..at + pins.len()];
             at += pins.len();
             let wt = weights.map_or(1.0, |ws| ws[net]);
-            chunk.vals[k] = net_term(m, [x, y], pins, gamma, wt, &mut scr, out);
+            let first = m.nets.offsets[net] as usize;
+            let offs = &index.off[first..first + pins.len()];
+            chunk.vals[k] = net_term([x, y], pins, offs, gamma, wt, &mut scr, out);
         }
     });
 
@@ -300,9 +316,9 @@ pub(crate) fn wa_indexed(
 /// The weighted value of one net, with the weighted partial of each pin in `out`. NaN when the
 /// net is not finite.
 fn net_term(
-    m: &PlaceModel,
     xy: [&[f64]; 2],
     pins: &[PinRef],
+    offs: &[[f64; 2]],
     gamma: f64,
     w: f64,
     s: &mut Scratch,
@@ -317,11 +333,8 @@ fn net_term(
     let mut value = 0.0;
     for (dim, pos) in xy.iter().enumerate() {
         s.coord.clear();
-        for p in pins {
-            let (obj, slot) = (p.obj as usize, p.slot as usize);
-            let off = m.pin_off2(obj, slot, m.objs.orient[obj]);
-            #[allow(clippy::cast_precision_loss, reason = "an offset far below 2^52")]
-            s.coord.push(pos[obj] + off[dim] as f64 / 2.0);
+        for (p, off) in pins.iter().zip(offs) {
+            s.coord.push(pos[p.obj as usize] + off[dim]);
         }
         if !s.coord.iter().all(|c| c.is_finite()) {
             return f64::NAN;

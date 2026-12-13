@@ -1022,7 +1022,7 @@ impl<'a> Solver<'a> {
     fn charge(&mut self, v: &[[f64; 2]]) -> Result<f64, Diagnostic> {
         self.put(v);
         self.density.charge(self.m, &self.st)?;
-        self.density.field();
+        self.density.field_only();
         self.density.gradient(&self.st, &mut self.full_n);
         let (live, full) = (&self.live, &self.full_n);
         for_chunks_mut(&mut self.gn, GRAIN, |start, chunk| {

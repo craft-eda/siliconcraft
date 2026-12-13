@@ -71,6 +71,9 @@ pub struct Spectral {
     inv: Arc<dyn Fft<f64>>,
     /// `exp(-j pi k / (2 m))`, the factor of Makhoul80 Eq. 27 (`W_4N^k`).
     tw: Vec<Complex64>,
+    /// The transposed map of the transforms, kept between calls: a descent calls four
+    /// transforms per iteration, and a fresh `m * m` map each time costs its page faults.
+    scratch: std::sync::Mutex<Vec<f64>>,
 }
 
 impl Spectral {
@@ -96,7 +99,13 @@ impl Spectral {
                 Complex64::new(libm::cos(t), -libm::sin(t))
             })
             .collect();
-        Ok(Spectral { m, fwd, inv, tw })
+        Ok(Spectral {
+            m,
+            fwd,
+            inv,
+            tw,
+            scratch: std::sync::Mutex::new(Vec::new()),
+        })
     }
 
     /// The side of the map.
@@ -135,11 +144,20 @@ impl Spectral {
     fn separable(&self, a: &mut [f64], row: Kernel, col: Kernel) {
         let m = self.m;
         assert_eq!(a.len(), m * m, "map must have {m} x {m} elements");
-        let mut t = vec![0.0; m * m];
+        // `transpose` writes every entry of `t` before it is read.
+        let mut t = self
+            .scratch
+            .lock()
+            .map(|mut s| std::mem::take(&mut *s))
+            .unwrap_or_default();
+        t.resize(m * m, 0.0);
         self.rows(a, row);
         transpose(a, &mut t, m);
         self.rows(&mut t, col);
         transpose(&t, a, m);
+        if let Ok(mut s) = self.scratch.lock() {
+            *s = t;
+        }
     }
 
     /// One row per task.

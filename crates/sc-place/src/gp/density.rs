@@ -859,27 +859,51 @@ impl Density {
     /// `N = 1/2 sum_b rho_b psi_b bw bh` (Eq. 14).
     pub fn field(&mut self) -> f64 {
         let m = self.grid.m;
-        let rho = self.density();
-        let mut a = rho.clone();
-        self.spectral.dct2(&mut a);
-        a[0] = 0.0;
-        let (sx, sy) = (
-            PI / (m as f64 * self.grid.bw),
-            PI / (m as f64 * self.grid.bh),
-        );
-        let mut psi = coefficients(&a, m, (sx, sy), Part::Potential);
-        let mut ex = coefficients(&a, m, (sx, sy), Part::FieldX);
-        let mut ey = coefficients(&a, m, (sx, sy), Part::FieldY);
+        let (rho, a, s) = self.spectrum();
+        let mut psi = coefficients(&a, m, s, Part::Potential);
         self.spectral.idct2(&mut psi);
-        self.spectral.idxst_idct(&mut ex);
-        self.spectral.idct_idxst(&mut ey);
+        self.field_xy(&a, s);
         let unit = self.grid.bw * self.grid.bh;
         let mut sum = 0.0;
         for b in 0..m * m {
             sum += rho[b] * psi[b];
         }
-        (self.psi, self.ex, self.ey) = (psi, ex, ey);
+        self.psi = psi;
         0.5 * sum * unit
+    }
+
+    /// [`Density::field`] without the potential and the energy: the solve of the descent, which
+    /// reads the field only. The field is bit for bit that of [`Density::field`]; the potential
+    /// of the last [`Density::field`] is dropped (empty until the next one).
+    pub fn field_only(&mut self) {
+        let (_, a, s) = self.spectrum();
+        self.field_xy(&a, s);
+        self.psi = Vec::new();
+    }
+
+    /// The density of every bin, its cosine coefficients (with the term 0 zeroed) and the
+    /// frequency steps `(sx, sy)`.
+    fn spectrum(&self) -> (Vec<f64>, Vec<f64>, (f64, f64)) {
+        let m = self.grid.m;
+        let rho = self.density();
+        let mut a = rho.clone();
+        self.spectral.dct2(&mut a);
+        a[0] = 0.0;
+        let s = (
+            PI / (m as f64 * self.grid.bw),
+            PI / (m as f64 * self.grid.bh),
+        );
+        (rho, a, s)
+    }
+
+    /// The field components of the coefficients `a`.
+    fn field_xy(&mut self, a: &[f64], s: (f64, f64)) {
+        let m = self.grid.m;
+        let mut ex = coefficients(a, m, s, Part::FieldX);
+        let mut ey = coefficients(a, m, s, Part::FieldY);
+        self.spectral.idxst_idct(&mut ex);
+        self.spectral.idct_idxst(&mut ey);
+        (self.ex, self.ey) = (ex, ey);
     }
 
     /// The density gradient of every object and filler: `-sum_b q_ib xi_b` over its bins, in

@@ -23,6 +23,8 @@ title: Global placement
 
 The frequencies are $\omega_u = \pi u / m$ for bin index `u` (the cosine basis of Eq. 7a, a period of `2m` after the even extension that ePlace describes in [@eplace15, section 4.2]). ePlace [@eplace15, before Eq. 21], DREAMPlace [@dp21, Eq. 5] and DREAMPlace [@dp19] all write $\omega_u = 2 \pi u / m$; [@dp21, Eq. 7] defines no `wu`. The kernel $\cos\frac{\pi (n + \frac12) k}{N}$ of Eq. 7a, which is the period-`2m` even extension of [@eplace15, section 4.2], forces $\omega_u = \pi u / m$. With $2 \pi u / m$ the quotients of Eqs. 23 and 24 would have the wrong scale and the field would come out twice the true `-grad psi`; `field_is_minus_the_gradient_of_the_potential` pins the factor. With `x` at bin centres and $\omega_u = \pi u / m$, the ePlace coefficient $a = \frac{1}{m^2} \sum \rho \cos\cos$ of Eq. 21 is $\mathrm{dct2}(\rho) / m^2$; the caller chooses its own overall scale of `a`, and the factor $(2/m)^2$ of the inverse is part of `idct2`.
 
+The descent reads the field only, so it solves the two field components (`Density::field_only`, three of the four transforms) and leaves the potential and the energy to `Density::field`; the field bits are the same.
+
 `wu`, `wv` and the returned field are per bin. For physical units the caller uses $\pi u / (m\, b_w)$ and $\pi v / (m\, b_h)$; the bins are rectangular when the region is not square.
 
 A map is `m * m` values in row-major order. The first index (the row) is `x` and the second (the column) is `y`. `m` is a power of two from 2 to 4096 (`BINS_MAX`, the largest side timed in [@dp21, Fig. 11]); any other value is `PLC0301`.
