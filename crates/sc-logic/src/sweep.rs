@@ -701,8 +701,8 @@ mod tests {
         let mut second = Cnf::with_table(false, table);
         assert!(second.known(3).is_none() && second.known(4).is_none());
         let reused = (second.var_of(3, &gate), second.var_of(4, &gate));
-        assert_eq!(fresh.0 .0, reused.0 .0);
-        assert_eq!(fresh.1 .0, reused.1 .0);
+        assert_eq!(fresh.0.0, reused.0.0);
+        assert_eq!(fresh.1.0, reused.1.0);
         assert_eq!(second.num_used(), 4, "the nodes 1 to 4 have a variable");
     }
 }
