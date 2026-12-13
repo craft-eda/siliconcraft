@@ -834,7 +834,7 @@ impl Density {
         self.mov.iter().map(|&v| CHARGE_SCALE.to_f64(v)).collect()
     }
 
-    /// The potential of the last [`Density::field`].
+    /// The potential of the last [`Density::field`]; empty after a [`Density::field_only`].
     #[must_use]
     pub fn potential(&self) -> &[f64] {
         &self.psi

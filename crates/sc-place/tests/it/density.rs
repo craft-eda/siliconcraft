@@ -331,9 +331,9 @@ fn the_field_without_the_potential_is_the_field_bit_for_bit() {
     assert!(d.field() > 0.0);
     let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
     let full = (bits(d.field_x()), bits(d.field_y()));
-    assert!(!d.potential().is_empty());
+    assert_ne!(d.potential().len(), 0);
     d.field_only();
-    assert!(d.potential().is_empty(), "the potential is dropped");
+    assert_eq!(d.potential().len(), 0, "the potential is dropped");
     assert_eq!((bits(d.field_x()), bits(d.field_y())), full);
     assert!(
         full.0.iter().any(|&b| f64::from_bits(b) != 0.0),

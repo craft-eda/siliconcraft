@@ -157,7 +157,8 @@ pub fn wa(
 }
 
 /// Where each pin slot of a model sits in its net table. It depends on the model only, so a
-/// loop that calls [`wa_indexed`] on one model builds it once.
+/// loop that calls [`wa_indexed`] on one model builds it once. It also holds the pin offsets,
+/// which read the orientations of the model as they are when it is built.
 pub(crate) struct PinIndex {
     /// For each pin slot, its place in `PlaceModel::nets`, or `NONE` for a pin on no net.
     at: Vec<u32>,
