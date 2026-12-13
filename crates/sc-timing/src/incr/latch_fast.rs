@@ -134,7 +134,6 @@ impl Timer {
             && self.latch_cap >= 2
             && st.unsettled.is_empty()
             && st.clipped.is_empty()
-            && st.untimed.is_empty()
             && st
                 .latch_trace
                 .as_ref()
@@ -142,9 +141,11 @@ impl Timer {
     }
 
     /// Whether an edit reaches a fed latch: a vertex of its start set or of the frontier
-    /// reaches the data pin of a latch that an output of a latch reaches. The test only saves
-    /// the pass over the frontier that the iteration in full would run again: a fed data pin
-    /// the pass computes is a candidate, and a fed candidate runs the iteration in full.
+    /// reaches the data pin of a latch that an output of a latch reaches. This is a rule of
+    /// the fast path, not an early exit: the pass with the last borrows can stop at a vertex
+    /// where the pass of an earlier round did not (the borrows of that round dominate there),
+    /// so a fed data pin the edit matters to may not be computed, and a fed latch has to go
+    /// through the rounds. So the start set must hold every vertex an edit marks.
     fn reaches_fed_latch(&self) -> bool {
         let st = &self.sv[self.cur];
         st.latch_start.iter().any(|&v| self.reach.reaches_fed(v))
@@ -227,7 +228,7 @@ impl Timer {
         job.charge(cands.len() as u64)?;
         if cands
             .iter()
-            .any(|&i| self.reach.from_latch(self.latches[i].d.0))
+            .any(|&i| self.reach.reached_by_latch(self.latches[i].d.0))
         {
             return Ok(Fast::Fallback);
         }

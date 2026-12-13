@@ -1215,7 +1215,7 @@ fn the_flags_of_latch_data_name_the_fed_latches() {
     let mut flags = |name: &str| {
         let v = at(&mut t, name).0;
         (
-            t.reach.from_latch(v),
+            t.reach.reached_by_latch(v),
             t.reach.reaches_any(v),
             t.reach.reaches_fed(v),
         )

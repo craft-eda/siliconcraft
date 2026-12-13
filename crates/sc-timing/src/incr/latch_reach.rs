@@ -4,8 +4,8 @@
 //! its data pin; the outputs of the latch (`Latch::outs`) read them, nothing else does. So a
 //! vertex reads the borrow of a latch only if an output of that latch reaches it through arcs
 //! that are neither cut nor checks. Three flags per vertex say where the data of latches
-//! flows, over those arcs (disabled arcs included, so the flags are a superset of what is
-//! timed):
+//! flows, over the arcs the levels count (`flows`; constant propagation may have disabled some,
+//! so the flags are a superset of what is timed, and the flow has no cycle):
 //!
 //! - `from_q`: the vertex is an output of a latch or an arc of the flow leads to it from one;
 //! - `to_any`: the vertex is the data pin of a latch or an arc of the flow leads from it to one;
@@ -52,7 +52,13 @@ impl Probe<'_> {
 
     /// Whether arc `a` carries the data of a latch to the next vertex.
     fn flows(&self, a: usize) -> bool {
-        !self.g.arcs.cut[a] && !matches!(self.g.arcs.kind[a], ArcKind::Check(_))
+        // The arcs the levels count (`incr::edit::counts`): an arc that loop breaking disabled
+        // carries no value, and without it the flow has no cycle, so the local rules are exact
+        // in level order. An arc that constant propagation disabled still counts.
+        !self.g.arcs.cut[a]
+            && !matches!(self.g.arcs.kind[a], ArcKind::Check(_))
+            && (!self.g.arcs.disabled[a]
+                || u32::try_from(a).is_ok_and(|x| self.g.prop_off.binary_search(&x).is_ok()))
     }
 
     /// Whether `v` is the output of a data-to-output arc of a latch.
@@ -66,7 +72,7 @@ impl Probe<'_> {
     }
 
     /// The flag `from_q` of `v` by its rule, over the flags of its fan-in.
-    fn from_q_at(&self, set: &BitSet, v: u32) -> bool {
+    fn reached_at(&self, set: &BitSet, v: u32) -> bool {
         self.is_q(v)
             || self.g.fanin.row(v as usize).iter().any(|a| {
                 let ai = a.0 as usize;
@@ -177,7 +183,7 @@ impl LatchReach {
     }
 
     /// Whether an output of a latch reaches `v`.
-    pub(crate) fn from_latch(&self, v: u32) -> bool {
+    pub(crate) fn reached_by_latch(&self, v: u32) -> bool {
         self.from_q.contains(VertexId(v))
     }
 
@@ -244,7 +250,7 @@ impl LatchReach {
             }
             job.charge(1)?;
             visits += 1;
-            let new = p.from_q_at(&self.from_q, v);
+            let new = p.reached_at(&self.from_q, v);
             if new == self.from_q.contains(VertexId(v)) {
                 continue;
             }

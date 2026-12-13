@@ -1242,20 +1242,25 @@ impl Timer {
             }
         }
         for ((&v, o), row) in verts.iter().zip(outs).zip(rows) {
+            self.note_latch_seen(v);
             self.place_forward(v, o, &row);
         }
         Ok(false)
     }
 
-    /// Writes the result of vertex `v` and marks what it changed.
-    fn place_forward(&mut self, v: u32, o: VOut, row: &[(TagId, Arr)]) {
-        let vi = v as usize;
-        if let Some(&e) = self.ep_of.get(vi)
+    /// Notes the data pin `v` of a latch as computed since the last settle (`incr::latch_fast`).
+    fn note_latch_seen(&mut self, v: u32) {
+        if let Some(&e) = self.ep_of.get(v as usize)
             && e != NONE
             && self.endpoints[e as usize].kind == crate::checks::EndKind::LatchD
         {
             self.sv[self.cur].latch_seen.insert(v);
         }
+    }
+
+    /// Writes the result of vertex `v` and marks what it changed.
+    fn place_forward(&mut self, v: u32, o: VOut, row: &[(TagId, Arr)]) {
+        let vi = v as usize;
         let mut changed = false;
         let mut slew_changed = false;
         if self.sv[self.cur].vals.slots(vi).is_empty() && !row.is_empty() {
@@ -2179,8 +2184,8 @@ impl Timer {
                 ),
                 (
                     "the flag that an output of a latch reaches it",
-                    self.reach.from_latch(vid(v).0),
-                    full.reach.from_latch(vid(w).0),
+                    self.reach.reached_by_latch(vid(v).0),
+                    full.reach.reached_by_latch(vid(w).0),
                 ),
                 (
                     "the flag that it reaches the data pin of a latch",
