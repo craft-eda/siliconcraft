@@ -403,6 +403,12 @@ fn solve_raw(
     Ok(raw)
 }
 
+/// The limits of [`solve`].
+const LIMITS: Limits = Limits {
+    steps: WAVE_STEPS,
+    rounds: CUM_ROUNDS,
+};
+
 /// The most rounds of the cumulative solve. Proposed: the 2842 solves of the SPICE sets of
 /// the design page need 1 to 30 (median 2, 95th percentile 8).
 const CUM_ROUNDS: u32 = 50;
@@ -513,7 +519,7 @@ pub fn solve(
     in_slew: f64,
     pi: Pi,
 ) -> Result<Solved, WaveFail> {
-    solve_with(lib, arc, thr, out, in_slew, pi, WAVE_STEPS, CUM_ROUNDS)
+    solve_with(lib, arc, thr, out, in_slew, pi, LIMITS)
 }
 
 /// [`solve`] with the number of steps of each piece given.
@@ -527,15 +533,28 @@ pub(crate) fn solve_steps(
     pi: Pi,
     steps: u32,
 ) -> Result<Solved, WaveFail> {
-    solve_with(lib, arc, thr, out, in_slew, pi, steps, CUM_ROUNDS)
+    solve_with(
+        lib,
+        arc,
+        thr,
+        out,
+        in_slew,
+        pi,
+        Limits {
+            steps,
+            rounds: CUM_ROUNDS,
+        },
+    )
 }
 
-/// [`solve`] with the number of steps of each piece and the most rounds of the cumulative solve
-/// given.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the solve and the two limits under test"
-)]
+/// The limits of a solve: the trials of each piece and the rounds of the cumulative solve.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limits {
+    pub steps: u32,
+    pub rounds: u32,
+}
+
+/// [`solve`] with the limits given.
 pub(crate) fn solve_with(
     lib: &PackedLib,
     arc: &ArcRec,
@@ -543,8 +562,7 @@ pub(crate) fn solve_with(
     out: Rf,
     in_slew: f64,
     pi: Pi,
-    steps: u32,
-    rounds: u32,
+    Limits { steps, rounds }: Limits,
 ) -> Result<Solved, WaveFail> {
     let w = arc.wave[out.idx()].as_ref().ok_or(WaveFail::NoWave)?;
     let fr = progress(thr, out);

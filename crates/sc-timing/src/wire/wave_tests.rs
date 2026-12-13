@@ -952,6 +952,14 @@ fn a_source_with_a_rising_current_is_timed_closer_than_the_chained_pieces() {
     }
 }
 
+/// The default trials with `rounds` rounds.
+fn limits(rounds: u32) -> Limits {
+    Limits {
+        steps: WAVE_STEPS,
+        rounds,
+    }
+}
+
 /// A cumulative solve that has not settled within its rounds is a failure with its residual, so
 /// the caller times the arc with the effective capacitance model and counts it (`TIM0432`).
 #[test]
@@ -967,16 +975,16 @@ fn a_cumulative_solve_that_does_not_settle_is_no_converge() {
     let ok = solve(&p, a, &thr, Rf::Rise, 40.0, pi).unwrap();
     assert!(ok.cum_rounds > 1, "{}", ok.cum_rounds);
     assert!(ok.residual <= WAVE_TOLERANCE);
-    let e = solve_with(&p, a, &thr, Rf::Rise, 40.0, pi, WAVE_STEPS, 1).unwrap_err();
+    let e = solve_with(&p, a, &thr, Rf::Rise, 40.0, pi, limits(1)).unwrap_err();
     let WaveFail::NoConverge { residual } = e else {
         panic!("{e:?}");
     };
     assert!(residual > WAVE_TOLERANCE, "{residual}");
     // The rounds it needs are enough.
-    let exact = solve_with(&p, a, &thr, Rf::Rise, 40.0, pi, WAVE_STEPS, ok.cum_rounds).unwrap();
+    let exact = solve_with(&p, a, &thr, Rf::Rise, 40.0, pi, limits(ok.cum_rounds)).unwrap();
     assert_eq!(exact, ok);
     // A capacitor makes no rounds and cannot fail on them.
-    let cap = solve_with(&p, a, &thr, Rf::Rise, 40.0, Pi::lumped(8.0), WAVE_STEPS, 0).unwrap();
+    let cap = solve_with(&p, a, &thr, Rf::Rise, 40.0, Pi::lumped(8.0), limits(0)).unwrap();
     assert_eq!(cap.cum_rounds, 0);
     assert_eq!(cap.c_delay, 8.0);
 }
