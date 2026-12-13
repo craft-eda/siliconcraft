@@ -690,6 +690,9 @@ mod tests {
     fn a_returned_table_is_clear_and_gives_the_variables_of_a_fresh_encoder() {
         let mut first = Cnf::new();
         let fresh = (first.var_of(3, &gate), first.var_of(4, &gate));
+        // a recycle in the middle, then more nodes: the table is clear after both
+        first.reset();
+        first.var_of(4, &gate);
         let table = first.into_table();
         assert!(
             table.iter().all(|&v| v == NO_VAR),

@@ -830,6 +830,8 @@ impl Round<'_> {
     /// patterns into account when its pair is next ready (`recheck`).
     fn flush(&mut self) {
         self.stats.flushes += 1;
+        // the pool is made again by the next round, so the tables are not held over the simulation
+        self.tables.get_mut().unwrap_or_else(PoisonError::into_inner).clear();
         self.m.simulate();
         self.m.pats = 0;
         self.reclassed = true;
