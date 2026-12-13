@@ -1007,6 +1007,15 @@ fn cone_costs(x: &Dense) -> Vec<u32> {
     cone_cost
 }
 
+/// The value of every node before the first pass: the constant false and each input itself.
+fn input_values(n: u32, n_in: u32) -> Vec<LocalLit> {
+    let mut val = vec![LocalLit::FALSE; n as usize];
+    for i in 0..n_in {
+        val[i as usize + 1] = LocalLit::new(i + 1, false);
+    }
+    val
+}
+
 /// The classes, the shards and the proofs of [`par_fraig_in`], made in `nw`: the literal of every
 /// node of `x` in `nw`, and the counts.
 ///
@@ -1057,7 +1066,7 @@ fn par_classes(
         to: vec![NONE; n as usize],
         merged_head: vec![NONE; n as usize],
         merged_next: vec![NONE; n as usize],
-        val: vec![LocalLit::FALSE; n as usize],
+        val: input_values(n, n_in),
         blk: vec![false; n as usize],
         failed: vec![false; n as usize],
         failed_new: Vec::new(),
@@ -1071,9 +1080,6 @@ fn par_classes(
         faults,
         stats: ParStats::default(),
     };
-    for i in 0..n_in {
-        r.val[i as usize + 1] = LocalLit::new(i + 1, false);
-    }
     for i in n_in + 1..n {
         if i.trailing_zeros() >= 14 {
             job.check()?;
