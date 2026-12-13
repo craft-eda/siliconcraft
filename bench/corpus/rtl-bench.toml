@@ -356,6 +356,15 @@ model = "designs/caliptra/src/submodules/adams-bridge/src/decompose/rtl/decompos
 name = "clk"
 port = "clk"
 
+[[variant.cpu_limits]]
+kit = "sky130"
+measured_cpu_s = 4338
+margin_percent = 125
+commit = "d92369ea28"
+date = "2026-12-13"
+loadavg = "14.64/13.82"
+reason = "run 20261213T174527Z on a loaded host: the whole flow with run.self_check costs about 4338 CPU s (buffer 1475, check 1265, opt 627, map 461), above the default of 2200 s; no step grows faster than the design (audit of 2026-12-13)"
+
 [[variant]]
 id = "gemmini.rocket16x16"
 design = "gemmini"
@@ -1007,6 +1016,15 @@ port = "phy_gmii_rx_clk"
 [[variant.clocks]]
 name = "phy_gmii_tx_clk"
 port = "phy_gmii_tx_clk"
+
+[[variant.cpu_limits]]
+kit = "sky130"
+measured_cpu_s = 10421
+margin_percent = 125
+commit = "75f35c7fe6"
+date = "2026-12-13"
+loadavg = "8/20"
+reason = "the whole flow with run.self_check costs about 10421 CPU s, above the default of 2200 s: synth.check takes 7179 of it, about 6500 in 38 read-data bits of the FIFO memories, each one large mux equivalence (#1855); the rest grows no faster than the design (audit of 2026-12-13)"
 
 [[variant]]
 id = "vortex.default"
