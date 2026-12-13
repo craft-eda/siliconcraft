@@ -18,7 +18,9 @@
 //! constant node is `%0`; the other nodes of a module are `%1`, `%2`, ... in print order, and a
 //! line that makes several nodes (a cell or an instance) names them in order. A literal is
 //! `%k` or `~%k`. Regions that live nodes and cells use are `#k`, numbered densely in region ID
-//! order. The reader takes only this form, with forward references to nodes (a sequential
+//! order. A fixed cell that is a boundary pin cell (see `BitIr::pin_cell_of`) ends in
+//! `pin "port" bit in` or `pin "port" bit out` after its output pins, before `scope`; its scope
+//! is the scope of the row. The reader takes only this form, with forward references to nodes (a sequential
 //! element may read a node that comes later) and to modules. A parsed value goes through the
 //! verifier.
 

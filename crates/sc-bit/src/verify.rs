@@ -1151,10 +1151,10 @@ impl<'a> Verifier<'a> {
             };
             found.insert(*ir.cells.name.get(c));
             let m = BModuleId::new(*ir.cells.module.get(c));
-            if p.scope >= ir.module_scopes(m) {
+            if p.scope >= ir.module_scopes(m) || p.scope != *ir.cells.origin.get(c) {
                 self.err(BIT0129, Obj::Cell, c, || {
                     format!(
-                        "{}: the pin cell of {}[{}] is in scope {}, which {m} does not have",
+                        "{}: the pin cell of {}[{}] says scope {}, which is no scope of {m} or not the scope of the cell",
                         CellId::new(c),
                         ir.strings.get(p.port),
                         p.bit,

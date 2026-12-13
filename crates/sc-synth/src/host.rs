@@ -1309,7 +1309,7 @@ fn inline_pass(
     let top = single_top(&subject.ir.roots())?;
     let (picks, keep) = {
         let plan = plan_flat(&subject.ir, top, &[], &[], Some(libs))?;
-        let found = find_pins(&plan, &patterns)?;
+        let found = find_pins(&plan, &patterns, crate::inline::PIN_MATCH_STEPS)?;
         for w in inout_warnings(&plan, &found) {
             env.emit(w);
         }
@@ -1324,9 +1324,9 @@ fn inline_pass(
     crate::specialise::propagate_port_constants_keeping(&mut subject.ir, &[top], &[], &[], &keep)?;
     let mut plan = plan_flat(&subject.ir, top, &[], &[], Some(libs))?;
     if !picks.is_empty() && fault != Some(PinFault::BufferNotMade) {
-        plan = hold_pins(plan, &picks, pin_buffer(&lib)?, Some(libs))?;
-        if fault == Some(PinFault::BufferBesideBinding) {
-            plan = plan.buffers_beside_the_binding();
+        plan = hold_pins(plan, &picks, pin_buffer(&lib)?.0, Some(libs))?;
+        if fault == Some(PinFault::BufferOnTheWrongSide) {
+            plan = plan.buffers_on_the_wrong_side();
         }
     }
     subject.ir = crate::inline::build_flat(&plan, None)?;

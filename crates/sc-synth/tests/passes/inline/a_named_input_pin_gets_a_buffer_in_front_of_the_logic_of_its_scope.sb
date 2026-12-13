@@ -22,7 +22,7 @@ module "top" {
 # CHECK-NEXT:   %2 = input "x2" 0
 # CHECK-NEXT:   %3 = and %2, %5 scope 1
 # CHECK-NEXT:   %4 = and %1, %2 scope 2
-# CHECK-NEXT:   %5 = fixed lib 91 "u/a$pin" (0 %1) -> (5) scope 1
+# CHECK-NEXT:   %5 = fixed lib 91 "u/a$pin" (0 %1) -> (5) pin "a" 0 in scope 1
 # CHECK-NEXT:   output "o1" 0 %3
 # CHECK-NEXT:   output "o2" 0 %5
 # CHECK-NEXT:   output "o3" 0 %4

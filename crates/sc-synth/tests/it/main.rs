@@ -63,6 +63,7 @@ mod multi_pairs;
 mod net_region;
 mod netlist;
 mod pass_names;
+mod pins;
 mod prefix;
 mod prefix_enum;
 mod prefix_min;

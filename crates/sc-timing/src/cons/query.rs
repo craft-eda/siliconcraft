@@ -155,7 +155,7 @@ pub fn pin_patterns(cons: &sc_db::constraints::Constraints) -> PinPatterns {
     let mut out = PinPatterns::default();
     let mut add = |text: &str, hier: bool| {
         out.patterns.push(text.to_owned());
-        if hier {
+        if hier && !sc_core::hier_name::has_sep(text) {
             out.patterns
                 .push(sc_core::hier_name::object_parts("*", text).concat());
         }

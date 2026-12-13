@@ -386,6 +386,11 @@ struct ModHint {
 #[derive(Default)]
 struct Hints {
     modules: BTreeMap<String, ModHint>,
+    /// The names of the buffers on the hierarchy pins that a constraint names (the table of
+    /// `BitIr::pin_cell_of`). Such a cell is a buffer: the import reads it as its library function
+    /// and not as a cell of the RTL that only the netlist has, whether or not the Bit IR it
+    /// compares with holds the cell.
+    pin_cells: BTreeSet<String>,
 }
 
 impl Hints {
@@ -413,7 +418,16 @@ impl Hints {
                 },
             );
         }
-        Hints { modules }
+        let pin_cells = ir.pin_cells().map(|(n, _)| ir.str(n).to_owned()).collect();
+        Hints { modules, pin_cells }
+    }
+
+    /// `self` that also knows the pin cells of `stored`, the Bit IR that the stage `lower`
+    /// recorded them in (the golden side is lowered again and holds no such cell).
+    fn with_pin_cells(mut self, stored: &BitIr) -> Hints {
+        self.pin_cells
+            .extend(stored.pin_cells().map(|(n, _)| stored.str(n).to_owned()));
+        self
     }
 }
 
@@ -1259,6 +1273,10 @@ impl Imp<'_> {
                         .hints
                         .and_then(|h| h.modules.get(&sc.module))
                         .is_some_and(|m| m.fixed.contains(&iname));
+                    // A buffer on a hierarchy pin that the Bit IR it is compared with does not
+                    // hold as a cell: it is the buffer of its library function.
+                    let pin_buffer =
+                        !is_seq && !rtl && self.hints.is_some_and(|h| h.pin_cells.contains(&iname));
                     let element = if is_seq && !rtl {
                         element_name(&iname)
                     } else {
@@ -1276,7 +1294,9 @@ impl Imp<'_> {
                         || tri.is_some()
                         || (!is_seq
                             && !rtl
-                            && (self.is_gate_inst(&sc.module, &iname) || is_scan_mux_name(&iname)));
+                            && (pin_buffer
+                                || self.is_gate_inst(&sc.module, &iname)
+                                || is_scan_mux_name(&iname)));
                     if logic
                         && let Some((_, _, Some(net))) = pins
                             .iter()
@@ -1368,7 +1388,9 @@ impl Imp<'_> {
                         });
                     } else if !is_seq
                         && !rtl
-                        && (self.is_gate_inst(&sc.module, &iname) || is_scan_mux_name(&iname))
+                        && (pin_buffer
+                            || self.is_gate_inst(&sc.module, &iname)
+                            || is_scan_mux_name(&iname))
                     {
                         let cf = self
                             .comb_of(cell)
@@ -3264,7 +3286,10 @@ pub(crate) fn compare_netlist(
             },
         )]);
     };
-    let hints = Hints::new(gold);
+    let mut hints = Hints::new(gold);
+    if let Some(stored) = design.ext::<BitIr>(&sc_bit::BIT) {
+        hints = hints.with_pin_cells(stored);
+    }
     let import_span = tracing::info_span!("phase", name = "import").entered();
     let func = functional_consts(design)?;
     let (mut imp, imp_top, nets, shared) = import_one(

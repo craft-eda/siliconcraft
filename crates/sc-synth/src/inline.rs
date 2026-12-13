@@ -25,7 +25,7 @@ pub use sc_logic::KernelPar;
 
 use crate::codes::{
     SYN1002, SYN1003, SYN1004, SYN1005, SYN1006, SYN1007, SYN1008, SYN1009, SYN1011, SYN1012,
-    SYN1013, SYN1014, SYN1015, SYN1016,
+    SYN1013, SYN1014, SYN1015, SYN1016, SYN1019,
 };
 
 /// The code of a refusal of the copy.
@@ -261,6 +261,11 @@ pub fn arc_notes(ir: &BitIr, top: BModuleId, libs: Option<&LibSet>) -> Vec<Diagn
 // find the matched port bits of a plan, pick the buffer, say which port bits take no fact and
 // put the buffers into the plan. A pass calls them in this order.
 
+/// The steps that the matching of the pin patterns may spend in all: the glob steps that one
+/// lookup of the timer may spend (`2^30`). Over it the matching fails with `SYN1019`; it is a
+/// limit on hostile patterns, not a default of the model.
+pub const PIN_MATCH_STEPS: u64 = 1 << 30;
+
 /// The patterns of the pin queries as one index: the patterns by their literal prefix.
 struct PinIndex {
     pats: Vec<sc_text::glob::Pattern>,
@@ -268,14 +273,20 @@ struct PinIndex {
     by_lit: std::collections::BTreeMap<String, Vec<usize>>,
     /// The distinct lengths (in bytes) of those prefixes.
     lens: BTreeSet<usize>,
+    /// The glob steps spent so far, over all threads. The sum of the steps of every match does
+    /// not depend on the order of the matches, so whether it passes `budget` does not either.
+    spent: std::sync::atomic::AtomicU64,
+    budget: u64,
 }
 
 impl PinIndex {
-    fn new(patterns: &[String]) -> Self {
+    fn new(patterns: &[String], budget: u64) -> Self {
         let mut ix = PinIndex {
             pats: Vec::with_capacity(patterns.len()),
             by_lit: std::collections::BTreeMap::new(),
             lens: BTreeSet::new(),
+            spent: std::sync::atomic::AtomicU64::new(0),
+            budget,
         };
         for (i, t) in patterns.iter().enumerate() {
             let p = sc_text::glob::Pattern::parse(t);
@@ -304,35 +315,71 @@ impl PinIndex {
         })
     }
 
-    /// Whether a pattern matches the pin text. A match that runs out of its steps takes the pin
-    /// (a wrong extra match costs a buffer, never a wrong answer).
+    /// Whether a pattern matches the pin text. The patterns that start with the text of the
+    /// pin up to a length of a literal prefix are the only ones tried (the sorted index); a
+    /// literal pattern is one step. Every glob step is counted in `spent`; once it is over the
+    /// budget nothing is matched any more and [`PinIndex::over`] says so.
     fn pin_ok(&self, pin: &str) -> bool {
-        self.lens.iter().any(|&l| {
-            l <= pin.len()
-                && pin.is_char_boundary(l)
-                && self.by_lit.get(&pin[..l]).is_some_and(|v| {
-                    v.iter().any(|&i| {
-                        let mut steps = 1u64 << 20;
-                        self.pats[i].matches(pin, &mut steps).unwrap_or(true)
-                    })
-                })
-        })
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.over() {
+            return false;
+        }
+        let mut found = false;
+        for &l in &self.lens {
+            if l > pin.len() || !pin.is_char_boundary(l) {
+                continue;
+            }
+            let Some(v) = self.by_lit.get(&pin[..l]) else {
+                continue;
+            };
+            for &i in v {
+                let mut steps = u64::MAX;
+                let hit = self.pats[i].matches(pin, &mut steps);
+                self.spent.fetch_add(u64::MAX - steps, Relaxed);
+                if hit == Some(true) {
+                    found = true;
+                }
+            }
+        }
+        found
+    }
+
+    /// The steps spent, when they passed the budget.
+    fn over(&self) -> bool {
+        self.spent.load(std::sync::atomic::Ordering::Relaxed) > self.budget
     }
 }
 
 /// The port bits of the occurrences of `plan` that a pin pattern of the constraints matches
 /// (`sc_timing::cons::pin_patterns`). A pattern may match more than a lookup of the same query
 /// finds; it never matches less. Parallel by block of occurrences, the same at any thread count.
+/// The matching may spend `budget` glob steps in all ([`PIN_MATCH_STEPS`]).
 ///
 /// # Errors
-/// The refusals of the pool (a lost task) as [`diag`] gives them.
-pub fn find_pins(plan: &FlatPlan<'_>, patterns: &[String]) -> Result<PinMatches, Diagnostic> {
+/// `SYN1019` when the matching spent more than `budget` steps; the refusals of the pool (a lost
+/// task) as [`diag`] gives them.
+pub fn find_pins(
+    plan: &FlatPlan<'_>,
+    patterns: &[String],
+    budget: u64,
+) -> Result<PinMatches, Diagnostic> {
     if patterns.is_empty() {
         return Ok(PinMatches::default());
     }
-    let ix = PinIndex::new(patterns);
-    plan.pin_matches(&KernelPar, &|p| ix.scope_ok(p), &|p| ix.pin_ok(p))
-        .map_err(diag)
+    let ix = PinIndex::new(patterns, budget);
+    let found = plan
+        .pin_matches(&KernelPar, &|p| ix.scope_ok(p), &|p| ix.pin_ok(p))
+        .map_err(diag)?;
+    if ix.over() {
+        return Err(Diagnostic::new(
+            SYN1019,
+            format!(
+                "matching {} pin patterns against the ports of the scopes took more than the budget of {budget} steps",
+                patterns.len()
+            ),
+        ));
+    }
+    Ok(found)
 }
 
 /// The `inout` bits that a pin pattern matched, one warning for each: no buffer can stand on a
@@ -355,16 +402,24 @@ pub fn inout_warnings(plan: &FlatPlan<'_>, matches: &PinMatches) -> Vec<Diagnost
 }
 
 /// The buffer of the boundary pins: the smallest usable buffer of the library under
-/// `synth.dont_use` (`MatchLib::buffer`).
+/// `synth.dont_use` (`MatchLib::buffer`, among the cells that have a Liberty area), and its area
+/// in square microns.
 ///
 /// # Errors
 /// `SYN1015` when no usable cell is a buffer.
-pub fn pin_buffer(lib: &crate::matchlib::MatchLib) -> Result<PinBuffer, Diagnostic> {
+pub fn pin_buffer(lib: &crate::matchlib::MatchLib) -> Result<(PinBuffer, f64), Diagnostic> {
     lib.buffer()
-        .map(|b| PinBuffer {
-            cell: b.cell,
-            input: b.input,
-            output: b.output,
+        .and_then(|b| {
+            lib.cell_area(b.cell).map(|area| {
+                (
+                    PinBuffer {
+                        cell: b.cell,
+                        input: b.input,
+                        output: b.output,
+                    },
+                    area,
+                )
+            })
         })
         .ok_or_else(|| {
             Diagnostic::new(
@@ -414,7 +469,7 @@ impl Inline {
     )
     .with_codes(&[
         "SYN1002", "SYN1003", "SYN1004", "SYN1005", "SYN1006", "SYN1007", "SYN1008", "SYN1009",
-        "SYN1011", "SYN1012", "SYN1013", "SYN1014", "SYN1015", "SYN1016", "SYN1017",
+        "SYN1011", "SYN1012", "SYN1013", "SYN1014", "SYN1015", "SYN1016", "SYN1019",
     ])
     .with_check(sc_pass::CheckKind::Exempt {
         reason: "the result goes through the verifier, and the text cases compare it with the plain copy",
@@ -426,8 +481,9 @@ impl Inline {
 pub enum PinFault {
     /// A matched port bit gets no buffer.
     BufferNotMade,
-    /// The buffer stands beside the binding: its readers keep the unbuffered value.
-    BufferBesideBinding,
+    /// The buffer of an output stands on the wrong side of the binding: the readers inside the
+    /// scope read it, not only the readers outside.
+    BufferOnTheWrongSide,
     /// A kept port bit takes the facts of the ports like any other bit.
     KeptBitTakesFact,
 }
@@ -436,7 +492,7 @@ impl PinFault {
     /// Every fault, in a fixed order.
     pub const ALL: [PinFault; 3] = [
         PinFault::BufferNotMade,
-        PinFault::BufferBesideBinding,
+        PinFault::BufferOnTheWrongSide,
         PinFault::KeptBitTakesFact,
     ];
 
@@ -445,7 +501,7 @@ impl PinFault {
     pub fn name(self) -> &'static str {
         match self {
             PinFault::BufferNotMade => "buffer_not_made",
-            PinFault::BufferBesideBinding => "buffer_beside_binding",
+            PinFault::BufferOnTheWrongSide => "buffer_on_the_wrong_side",
             PinFault::KeptBitTakesFact => "kept_bit_takes_fact",
         }
     }

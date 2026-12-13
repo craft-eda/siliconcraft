@@ -378,7 +378,7 @@ impl Command<Ctx> for LowerCmd {
             "SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119", "SYN0137",
             "SYN1701", "SYN1702", "SYN1703", "SYN1704", "SYN1705", "SYN1706", "SYN1707", "SYN1708", "SYN1709", "SYN1710", "SYN1711", "SYN1712", "SYN1713", "SYN1723",
             "SYN0303", "SYN0304", "SYN1002", "SYN1003", "SYN1004", "SYN1005", "SYN1006", "SYN1007",
-            "SYN1008", "SYN1009", "SYN1011", "SYN1012", "SYN1013", "SYN1014", "SYN1015", "SYN1016", "SYN1017",
+            "SYN1008", "SYN1009", "SYN1011", "SYN1012", "SYN1013", "SYN1014", "SYN1015", "SYN1016", "SYN1017", "SYN1018", "SYN1019",
             "BIT0128",
             "CHK0001",
         ])
@@ -703,11 +703,15 @@ impl Command<Ctx> for LowerCmd {
         });
         // The hierarchy pins that a constraint names (flat only): found on the tree before the
         // facts of the ports, because a kept bit takes none.
-        let pins = if hier.mode == "flat" {
-            find_boundary_pins(&mut ctx.env, &bit, design, word, &kept, &lib)?
-        } else {
-            None
-        };
+        let pins = find_boundary_pins(
+            &mut ctx.env,
+            &bit,
+            design,
+            word,
+            hier.mode == "flat",
+            &kept,
+            &lib,
+        )?;
         let keep = pins.as_ref().map(|p| p.keep.clone()).unwrap_or_default();
         let tops_rec = propagate_constants(
             ctx,

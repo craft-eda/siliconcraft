@@ -346,9 +346,6 @@ pub fn common(
         .collect()
 }
 
-/// The cut points that both sides have (a register that the pass removed is in the cut of the
-/// input only), paired by name and proved equal one output at a time (`check_comb`). Every
-/// output port bit of the input must be in both.
 /// The function of the inline with boundary pins: the flat copy without pins is the reference, and
 /// the result with the output of each pin buffer replaced by its input must equal it (a buffer
 /// does not change a function; the structure is what the `CHECK` lines guard).
@@ -382,6 +379,9 @@ pub fn inline_same_function(before: &BitIr, after: &BitIr) -> Res<()> {
     bit_same_function(&plain, &stripped, false)
 }
 
+/// The cut points that both sides have (a register that the pass removed is in the cut of the
+/// input only), paired by name and proved equal one output at a time (`check_comb`). Every
+/// output port bit of the input must be in both.
 pub fn bit_same_function(before: &BitIr, after: &BitIr, gating: bool) -> Res<()> {
     let (b, a) = (before, after);
     for m in b.modules() {

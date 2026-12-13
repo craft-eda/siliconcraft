@@ -405,6 +405,10 @@ pub const SYN1015: Code = Code::error("SYN1015");
 pub const SYN1016: Code = Code::error("SYN1016");
 /// Pin queries of the constraints have a shape that cannot name a pin of a dissolved scope.
 pub const SYN1017: Code = Code::note("SYN1017");
+/// A constraint names a pin of a hierarchy and `hier.mode` is `shared`, which keeps no pin.
+pub const SYN1018: Code = Code::error("SYN1018");
+/// Matching the pin patterns of the constraints against the ports of the scopes ran over its budget.
+pub const SYN1019: Code = Code::error("SYN1019");
 /// Register bits replaced by a constant or merged into another register.
 pub const SYN1101: Code = Code::note("SYN1101");
 /// Register correspondence candidates dropped on the conflict budget or the round cap.
@@ -1513,6 +1517,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1017,
         summary: "pin queries of the constraints cannot name a pin of a dissolved scope",
         explanation: "A pin query with `-regexp`, `-filter` or `-of_objects` has no pattern that can be matched against the names of the ports before the netlist exists, so the flat copy keeps no pin for it: the query finds only the pins of the netlist. The message gives the number of such queries. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1018,
+        summary: "a constraint names a pin of a hierarchy and `hier.mode` is `shared`",
+        explanation: "A hierarchy pin that a constraint names keeps its port bit as a buffer only in the flat copy (`hier.mode = flat`). The shared copy keeps no pin, so the constraint would find no object where it names the pin. A pin pattern of the stored constraints matched a port bit of a scope. The message names the first pin and the number of pins. Use `hier.mode = flat`, or remove the constraint on the pin. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1019,
+        summary: "matching the pin patterns of the constraints ran over its budget",
+        explanation: "The patterns of the pin queries of the stored constraints are matched against the flat text of the port bits of the scopes (`path/port`). Each step of a match takes one step from a budget of 2^30 steps, the budget of one lookup of the timer. The matching spent more than that, so a pattern may have found fewer pins than it names, and the copy stops instead of keeping a part of them. Narrow the patterns of the pin queries, for example with the name of the scope first. The message names the number of steps. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1101,

@@ -2984,6 +2984,7 @@ fn the_pin_patterns_of_the_commands_are_listed_and_the_unbounded_shapes_counted(
          set_false_path -through [get_pins u0/y]\n\
          set_false_path -through [get_pins u2/q*]\n\
          set_false_path -through [get_pins -hierarchical clk_o]\n\
+         set_false_path -through [get_pins -hierarchical u3/q]\n\
          set_false_path -through [get_pins -regexp {x.*}]\n\
          set_false_path -through [get_pins -of_objects [get_cells u0]]\n\
          set_false_path -through u1/q\n\
@@ -2992,7 +2993,7 @@ fn the_pin_patterns_of_the_commands_are_listed_and_the_unbounded_shapes_counted(
     let found = super::pin_patterns(&cons);
     assert_eq!(
         found.patterns,
-        ["*/clk_o", "clk_o", "u0/y", "u1/q", "u2/q*"],
+        ["*/clk_o", "clk_o", "u0/y", "u1/q", "u2/q*", "u3/q"],
         "{found:?}"
     );
     assert_eq!(found.skipped, 2, "{found:?}");

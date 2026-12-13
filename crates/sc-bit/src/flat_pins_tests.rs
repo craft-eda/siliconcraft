@@ -199,7 +199,7 @@ fn no_pins_is_the_copy_without_pins() {
 }
 
 #[test]
-fn a_pin_cell_row_whose_cell_is_gone_or_whose_scope_does_not_exist_is_bit0129() {
+fn a_pin_cell_row_whose_cell_is_gone_or_whose_scope_is_not_the_cell_scope_is_bit0129() {
     let (ir, top) = design();
     let plan = FlatPlan::new(&ir, top, &Serial).unwrap();
     let picks = pins_of(&plan, &["u/y"]);
@@ -221,6 +221,20 @@ fn a_pin_cell_row_whose_cell_is_gone_or_whose_scope_does_not_exist_is_bit0129() 
         .map(|d| d.code().as_str().to_owned())
         .collect();
     assert_eq!(codes, ["BIT0129"], "{codes:?}");
+    // A scope the module has, but not the scope of the cell (it is in scope 1).
+    let mut bad = flat.clone();
+    bad.add_pin_cell(c, 2, "y", 0, true);
+    let msgs: Vec<_> = verify(&bad, &dp)
+        .diags
+        .iter()
+        .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+        .collect();
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert_eq!(msgs[0].0, "BIT0129");
+    assert!(
+        msgs[0].1.contains("y[0]") && msgs[0].1.contains("says scope 2"),
+        "{msgs:?}"
+    );
     // A cell that was removed.
     let x = flat.add_input(m, "x", 0).unwrap();
     let (ghost, _) = flat
@@ -236,4 +250,48 @@ fn a_pin_cell_row_whose_cell_is_gone_or_whose_scope_does_not_exist_is_bit0129() 
             .any(|d| d.code().as_str() == "BIT0129" && d.message.contains("ghost$pin")),
         "{diags:?}"
     );
+}
+
+#[test]
+fn an_inout_bit_that_a_pattern_matches_is_listed_apart() {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let a = ir.add_input(leaf, "a", 0).unwrap();
+    ir.add_output(leaf, "y", 0, a).unwrap();
+    ir.add_inout(leaf, "io", 0).unwrap();
+    let top = ir.add_module("top");
+    let x = ir.add_input(top, "x", 0).unwrap();
+    let (_, u) = ir.inst(top, leaf, "u", &[x]).unwrap();
+    ir.add_output(top, "o", 0, u[0]).unwrap();
+    let plan = FlatPlan::new(&ir, top, &Serial).unwrap();
+    let m = plan
+        .pin_matches(&Serial, &|_| true, &|t| t == "u/io" || t == "u/y")
+        .unwrap();
+    assert_eq!(m.picks.len(), 1, "{m:?}");
+    assert_eq!(m.inouts.len(), 1, "{m:?}");
+    assert_eq!(plan.pin_label(&m.inouts[0]), "u/io");
+    assert_eq!(plan.pin_label(&m.picks[0]), "u/y");
+}
+
+/// The table of the pin cells is part of the digest of a module: two modules that differ only in
+/// the port a pin cell holds are not the same body.
+#[test]
+fn the_digest_of_a_module_reads_the_table_of_its_pin_cells() {
+    let build = |port: &str, output: bool| {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("m");
+        let x = ir.add_input(m, "x", 0).unwrap();
+        let (c, o) = ir
+            .fixed_cell(m, LibCellId::new(7), "u/p$pin", &[(0, x)], &[1], None)
+            .unwrap();
+        ir.add_output(m, "o", 0, o[0]).unwrap();
+        ir.add_pin_cell(c, 0, port, 0, output);
+        ir
+    };
+    let dp = sc_db::DpRegionTable::default();
+    let digest = |ir: &BitIr| ir.module_digests(&Serial, &dp).body[0];
+    let a = build("y", true);
+    assert_eq!(digest(&a), digest(&build("y", true)));
+    assert_ne!(digest(&a), digest(&build("z", true)));
+    assert_ne!(digest(&a), digest(&build("y", false)));
 }

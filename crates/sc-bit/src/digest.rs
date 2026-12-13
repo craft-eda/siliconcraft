@@ -34,7 +34,9 @@
 //!   node for a tri-state output, nothing for an inout). Port order is part of the body.
 //! - Live cell (`cells`): kind code, library cell, number of outputs, name, region tag (rank),
 //!   origin,
-//!   the input literals, the master pins of the inputs and the outputs.
+//!   the input literals, the master pins of the inputs and the outputs, then 0 for a cell
+//!   that is no boundary pin cell, else 1 (an input of its scope) or 2 (an output), the scope,
+//!   the bit and the name of the port.
 //! - Live instance (`insts`): name, origin, the input literals. Not its callee: that is in the
 //!   content digest and in the compare by identity.
 //! - Live tri-state node (`tris`): library cell, enable literal, data literal.
@@ -507,6 +509,16 @@ impl<'a> Local<'a> {
                 for p in pins {
                     s.word(u32::from(p));
                 }
+            }
+            // The row of the table of boundary pin cells: the port, its bit and its direction.
+            match ir.pin_cell_of(crate::ids::CellId::new(i)) {
+                Some(p) => {
+                    s.word(1 + u32::from(p.output));
+                    s.word(p.scope);
+                    s.word(p.bit);
+                    self.string(s, p.port);
+                }
+                None => s.word(0),
             }
         }
     }

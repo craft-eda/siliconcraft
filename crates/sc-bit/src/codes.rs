@@ -80,7 +80,7 @@ pub const BIT0126: Code = Code::error("BIT0126");
 pub const BIT0127: Code = Code::error("BIT0127");
 /// A possible loop through logic across a fixed cell whose output lacks function and timing arcs.
 pub const BIT0128: Code = Code::warning("BIT0128");
-/// A boundary pin cell row names no live fixed cell, or a scope its module does not have.
+/// A boundary pin cell row names no live fixed cell, or a scope that is not the scope of the cell.
 pub const BIT0129: Code = Code::error("BIT0129");
 
 /// The circuit cannot be converted.
@@ -324,8 +324,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: BIT0129,
-        summary: "a boundary pin cell row names no live fixed cell or a scope that does not exist",
-        explanation: "The table of the boundary pin cells (the buffers that the inline of flat synthesis puts on the port bits of scopes that a constraint names) is keyed by the name of the cell. A row has no live fixed cell of that name, or its scope is not a scope of the module of the cell. The message names the port bit. Nothing but a pass that removes or renames such a cell makes this. Severity: error.",
+        summary: "a boundary pin cell row names no live fixed cell or a scope that is not the scope of the cell",
+        explanation: "The table of the boundary pin cells (the buffers that the inline of flat synthesis puts on the port bits of scopes that a constraint names) is keyed by the name of the cell. A row has no live fixed cell of that name, or its scope is not the scope (the origin) of the cell, which stands in a scope of its module. The message names the port bit. Nothing but a pass that removes or renames such a cell makes this. Severity: error.",
     },
     CodeInfo {
         code: BIT0302,

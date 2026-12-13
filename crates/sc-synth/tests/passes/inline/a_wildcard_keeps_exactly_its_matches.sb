@@ -22,10 +22,10 @@ module "top" {
 # CHECK-NEXT:   %2 = input "x2" 0
 # CHECK-NEXT:   %3 = and %1, %2 scope 1
 # CHECK-NEXT:   %4 = and %5, %6 scope 2
-# CHECK-NEXT:   %5 = fixed lib 91 "v/a$pin" (0 %1) -> (5) scope 2
-# CHECK-NEXT:   %6 = fixed lib 91 "v/b$pin" (0 %2) -> (5) scope 2
-# CHECK-NEXT:   %7 = fixed lib 91 "v/y$pin" (0 %4) -> (5) scope 2
-# CHECK-NEXT:   %8 = fixed lib 91 "v/z$pin" (0 %5) -> (5) scope 2
+# CHECK-NEXT:   %5 = fixed lib 91 "v/a$pin" (0 %1) -> (5) pin "a" 0 in scope 2
+# CHECK-NEXT:   %6 = fixed lib 91 "v/b$pin" (0 %2) -> (5) pin "b" 0 in scope 2
+# CHECK-NEXT:   %7 = fixed lib 91 "v/y$pin" (0 %4) -> (5) pin "y" 0 out scope 2
+# CHECK-NEXT:   %8 = fixed lib 91 "v/z$pin" (0 %5) -> (5) pin "z" 0 out scope 2
 # CHECK-NEXT:   output "o1" 0 %3
 # CHECK-NEXT:   output "o2" 0 %1
 # CHECK-NEXT:   output "o3" 0 %7

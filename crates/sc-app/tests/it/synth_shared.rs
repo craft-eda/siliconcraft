@@ -2076,3 +2076,104 @@ fn zero_or_several_tops_are_refused_by_lower() {
         assert!(c.db.snapshot().design.ext::<BitIr>(&BIT).is_none());
     }
 }
+
+/// Reads the SDC `text` into the design of `c`.
+fn read_sdc(reg: &Registry, c: &mut Ctx, text: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("d.sdc");
+    std::fs::write(&file, text).unwrap();
+    call(reg, c, "io.read_sdc", json!({"files": [file]})).unwrap();
+}
+
+const KEPT_PIN_SDC: &str = "create_clock -name clk -period 10 [get_ports clk]\n\
+     create_generated_clock -name g -source [get_ports clk] -divide_by 1 [get_pins u0/y]\n";
+
+/// A pin query whose names cannot be listed before the netlist exists is a note that counts
+/// them: the flat copy keeps no pin for it.
+#[test]
+fn pin_queries_that_cannot_be_bounded_are_counted_in_a_note() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &[], reg_design());
+    read_sdc(
+        &reg,
+        &mut c,
+        "create_clock -name clk -period 10 [get_ports clk]\n\
+         set_false_path -through [get_pins -regexp {u0/.*}]\n\
+         set_false_path -through [get_pins -hierarchical -filter {name == y}]\n",
+    );
+    let out = lower(&reg, &mut c).unwrap();
+    assert_eq!(out["inline"]["held_pins"], 0, "{out}");
+    assert_eq!(
+        notes(&mut c, "SYN1017"),
+        [
+            "2 pin queries of the constraints have a shape (-regexp, -filter, -of_objects) that cannot name a pin of a dissolved scope"
+        ]
+    );
+}
+
+/// `hier.mode = shared` keeps no hierarchy pin: a constraint that names one is an error, not a
+/// pin that is silently left out.
+#[test]
+fn a_named_pin_with_the_shared_mode_is_an_error() {
+    let reg = registry();
+    let mut c = ctx_of(&reg, &shared(0), reg_design());
+    read_sdc(&reg, &mut c, KEPT_PIN_SDC);
+    let e = lower(&reg, &mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1018", "{}", e.message);
+    assert_eq!(
+        e.message,
+        "hier.mode = shared keeps no hierarchy pin, and the constraints name 1 pins, the first is u0/y"
+    );
+}
+
+/// `synth.check` reads the buffer of a kept pin as a buffer: the golden side has no such cell,
+/// and the netlist is still proved equal. A netlist whose buffer is an inverter is different.
+#[test]
+fn the_check_reads_the_buffer_of_a_kept_pin_as_a_buffer() {
+    use sc_core::id::{InstId, LibCellId};
+    use sc_core::names::NameLookup;
+    let reg = registry();
+    let mut c = ctx_of(&reg, &[], reg_design());
+    read_sdc(&reg, &mut c, KEPT_PIN_SDC);
+    steps(&reg, &mut c, &["lower", "map"]);
+    assert!(cell_names(&c).iter().any(|n| n == "u0/y$pin"));
+    let out = call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    assert_eq!(out["outputs_different"], 0, "{out}");
+    // The buffer becomes an inverter on the same nets.
+    let mut t = c.db.begin();
+    let d = t.design();
+    let inv = (0..d.libs.as_deref().unwrap().cell_count())
+        .map(LibCellId::new)
+        .find(|&l| d.libs.as_deref().unwrap().master(l).name == "sky130_fd_sc_hd__inv_1")
+        .expect("the library has inv_1");
+    let buf = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i))
+        .find(|&i| d.name(*d.insts.name.get(i)) == "u0/y$pin")
+        .unwrap();
+    let parent = *d.insts.parent.get(buf);
+    let pins: Vec<(sc_core::id::PinId, String, sc_core::id::NetId)> = d
+        .pins_of(InstId::new(buf))
+        .into_iter()
+        .map(|p| {
+            (
+                p,
+                d.name(*d.pins.port.get(p.raw())).to_owned(),
+                d.pins.net.get(p.raw()).unwrap(),
+            )
+        })
+        .collect();
+    let net_of = |port: &str| pins.iter().find(|p| p.1 == port).unwrap().2;
+    let (input, output) = (net_of("A"), net_of("X"));
+    let out_pin = pins.iter().find(|p| p.1 == "X").unwrap().0;
+    t.connect(out_pin, None).unwrap();
+    let g = t
+        .add_inst("g9999", parent, sc_db::MasterRef::LibCell(inv))
+        .unwrap();
+    let a = t.add_pin(g, "A").unwrap();
+    let y = t.add_pin(g, "Y").unwrap();
+    t.connect(a, Some(input)).unwrap();
+    t.connect(y, Some(output)).unwrap();
+    let _ = t.commit("swap the buffer for an inverter");
+    let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "CHK0001", "{}", e.message);
+}

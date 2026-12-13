@@ -33,6 +33,11 @@ pub static TOPS: ExtensionDef = ExtensionDef {
             doc: "What the stage `lower` did with the pass `csa_merge`: one row (no row in a design that holds none), 0 when the pass was not in the pipeline of the stage; else 1 plus 2 when the pattern set `trees` was on plus 4 when `exact_extensions` was on. `synth.check` and the stage `dce` read it to run the same merge on the golden side.",
         },
         SectionDoc {
+            name: "tops.module",
+            kind: ElemKind::U32,
+            doc: "The Word IR module of each top; strictly ascending.",
+        },
+        SectionDoc {
             name: "tops.pin_code",
             kind: ElemKind::U32,
             doc: "The kept port bits (boundary pins that the constraints name), each as `position * 2 + 1` for an output bit and `position * 2` for an input bit, the position counted among the input bits or among the output bits of the module (the port order of its instances); parallel to `tops.pin_module`, ascending by (module, code). The stage `lower` records them once; the port facts of `lower` and of the golden side of `synth.check` read this list and never derive it again from the constraints.",
@@ -41,11 +46,6 @@ pub static TOPS: ExtensionDef = ExtensionDef {
             name: "tops.pin_module",
             kind: ElemKind::U32,
             doc: "The Word IR module of each kept port bit, parallel to `tops.pin_code`.",
-        },
-        SectionDoc {
-            name: "tops.module",
-            kind: ElemKind::U32,
-            doc: "The Word IR module of each top; strictly ascending.",
         },
     ],
     load,

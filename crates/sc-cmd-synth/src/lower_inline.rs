@@ -12,10 +12,10 @@ use sc_bit::BitIr;
 use sc_bit::flat::{PinBuffer, PinPick};
 use sc_core::id::DpRegionId;
 use sc_kernel::Env;
-use sc_synth::codes::{SYN0001, SYN1017};
+use sc_synth::codes::{SYN0001, SYN1017, SYN1018};
 use sc_synth::inline::{
-    Copied, arc_notes, build_flat, copy_shared, find_pins, hold_pins, inout_warnings, pin_buffer,
-    pin_keep, plan_flat, reaches_boundary, single_top,
+    Copied, PIN_MATCH_STEPS, arc_notes, build_flat, copy_shared, find_pins, hold_pins,
+    inout_warnings, pin_buffer, pin_keep, plan_flat, reaches_boundary, single_top,
 };
 use sc_synth::{CopyMode, HierKnobs, MatchLib, PinKeep, Tops, applied_in, tops_in};
 use sc_word::WordIr;
@@ -144,16 +144,19 @@ pub(super) struct BoundaryPins {
 /// the propagation of the constants (the plan of the copy numbers the occurrences the same way
 /// before and after it). `None` when no pin query of the constraints names a port bit of a
 /// scope; then the copy is the copy without pins, byte for byte. The notes and warnings of the
-/// search are emitted here.
+/// search are emitted here. With `flat` false (`hier.mode = shared`) a pin that is found is an
+/// error: the shared copy keeps no pin.
 ///
 /// # Errors
-/// The refusals of the plan (`SYN1002` to `SYN1013`) and `SYN1015` when the library has no
-/// usable buffer.
+/// The refusals of the plan (`SYN1002` to `SYN1013`), `SYN1015` when the library has no usable
+/// buffer, `SYN1018` for a pin that the shared copy cannot keep and `SYN1019` when the matching
+/// ran over its budget.
 pub(super) fn find_boundary_pins(
     env: &mut Env,
     bit: &BitIr,
     design: &sc_db::Design,
     word: &WordIr,
+    flat: bool,
     kept: &[sc_bit::BModuleId],
     lib: &MatchLib,
 ) -> Result<Option<BoundaryPins>, Diagnostic> {
@@ -162,8 +165,10 @@ pub(super) fn find_boundary_pins(
         env.emit(Diagnostic::new(
             SYN1017,
             format!(
-                "{} pin queries of the constraints have a shape (-regexp, -filter, -of_objects) that cannot name a pin of a dissolved scope",
-                wanted.skipped
+                "{} pin {} of the constraints {} a shape (-regexp, -filter, -of_objects) that cannot name a pin of a dissolved scope",
+                wanted.skipped,
+                if wanted.skipped == 1 { "query" } else { "queries" },
+                if wanted.skipped == 1 { "has" } else { "have" },
             ),
         ));
     }
@@ -173,21 +178,39 @@ pub(super) fn find_boundary_pins(
     let _phase = env.live.phase("pins");
     let tops_rec = design.ext::<Tops>(&sc_synth::TOPS);
     let top = single_top(&tops_in(bit, word, tops_rec))?;
-    let plan = plan_flat(bit, top, kept, &[], design.libs.as_deref())?;
-    let found = find_pins(&plan, &wanted.patterns)?;
+    // The shared copy has boundaries that stay instances: the pins are looked for in the whole
+    // tree, as if every instance were copied, to say that it keeps none.
+    let plan = plan_flat(
+        bit,
+        top,
+        if flat { kept } else { &[] },
+        &[],
+        design.libs.as_deref(),
+    )?;
+    let found = find_pins(&plan, &wanted.patterns, PIN_MATCH_STEPS)?;
     for w in inout_warnings(&plan, &found) {
         env.emit(w);
     }
     if found.picks.is_empty() {
         return Ok(None);
     }
-    let buffer = pin_buffer(lib)?;
+    if !flat {
+        return Err(Diagnostic::new(
+            SYN1018,
+            format!(
+                "hier.mode = shared keeps no hierarchy pin, and the constraints name {} pins, the first is {}",
+                found.picks.len(),
+                plan.pin_label(&found.picks[0])
+            ),
+        ));
+    }
+    let (buffer, area_um2) = pin_buffer(lib)?;
     let keep = pin_keep(&plan, &found.picks);
     Ok(Some(BoundaryPins {
         picks: found.picks,
         buffer,
         keep,
-        area_um2: lib.cell_area(buffer.cell).unwrap_or(0.0),
+        area_um2,
     }))
 }
 

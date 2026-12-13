@@ -73,6 +73,9 @@ enum Body<'a> {
         name: String,
         ins: Vec<(u16, LitRef<'a>)>,
         outs: Vec<u16>,
+        /// The row of the table of boundary pin cells: the port, its bit and whether the port is
+        /// an output of the scope of the cell.
+        pin: Option<(String, u32, bool)>,
     },
     Inst {
         callee: String,
@@ -479,12 +482,28 @@ impl<'a> P<'a> {
                 self.c.expect(&Tok::Arrow, "`->`")?;
                 let outs = self.list(Self::pin)?;
                 let n = outs.len();
+                let pin = if self.c.eat_ident("pin") {
+                    let (port, _) = self.c.string("the port name")?;
+                    let (bit, _) = self.c.dec("a bit number")?;
+                    let output = if self.c.eat_ident("out") {
+                        true
+                    } else if self.c.eat_ident("in") {
+                        false
+                    } else {
+                        let span = self.c.peek().span;
+                        return self.c.fail(span, "expected `in` or `out`");
+                    };
+                    Some((port, bit, output))
+                } else {
+                    None
+                };
                 (
                     Body::Fixed {
                         lib,
                         name,
                         ins,
                         outs,
+                        pin,
                     },
                     // The count of results is checked against the output pins below.
                     Some(n),
@@ -920,12 +939,17 @@ fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -
                     name,
                     ins,
                     outs,
+                    pin,
                 } => {
                     let pins: Vec<(u16, Lit)> = ins
                         .iter()
                         .map(|(p, i)| (*p, Lit::from_raw(raw(i))))
                         .collect();
-                    ir.raw_fixed_cell(*m, LibCellId::new(*lib), name, &pins, outs, dp);
+                    let (cell, _) =
+                        ir.raw_fixed_cell(*m, LibCellId::new(*lib), name, &pins, outs, dp);
+                    if let Some((port, bit, output)) = pin {
+                        ir.add_pin_cell(cell, l.origin, port, *bit, *output);
+                    }
                 }
                 Body::Inst { name, ins, .. } => {
                     let lits: Vec<Lit> = ins.iter().map(|i| Lit::from_raw(raw(i))).collect();

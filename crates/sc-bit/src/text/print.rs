@@ -229,6 +229,11 @@ impl Printer<'_> {
                 let _ = write!(line, "{p}");
             }
             line.push(')');
+            if let Some(p) = ir.pin_cell_of(CellId::new(row)) {
+                line.push_str(" pin ");
+                quote(ir.pin_cell_port(p), &mut line);
+                let _ = write!(line, " {} {}", p.bit, if p.output { "out" } else { "in" });
+            }
         } else {
             let _ = write!(line, "{} lib {lib} (", cell_kind_text(kind));
             self.lits(&ins, &mut line);

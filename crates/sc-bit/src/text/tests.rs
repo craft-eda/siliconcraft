@@ -1057,3 +1057,38 @@ fn the_vector_mark_of_a_port_is_read_and_printed() {
         "{d:?}"
     );
 }
+
+/// The table of the boundary pin cells is in the text: `pin "port" bit in|out` ends a fixed cell
+/// before its scope, the text reads back to the same table and prints as it was.
+#[test]
+fn a_boundary_pin_cell_is_in_the_text_and_reads_back() {
+    let text = "sc.bit 1\n\
+        module \"top\" scopes 2 {\n  \
+          %1 = input \"a\" 0\n  \
+          %2 = fixed lib 3 \"u/y[1]$pin\" (0 %1) -> (1) pin \"y\" 1 out scope 1\n  \
+          %3 = fixed lib 3 \"u/a$pin\" (0 %2) -> (1) pin \"a\" 0 in scope 1\n  \
+          output \"o\" 0 %3\n}\n";
+    assert_canonical(&[text], round);
+    let (ir, _) = read(text).unwrap();
+    assert_eq!(ir.pin_cell_count(), 2);
+    let rows: Vec<(String, u32, bool, u32)> = ir
+        .pin_cells()
+        .map(|(n, p)| (ir.str(n).to_owned(), p.bit, p.output, p.scope))
+        .collect();
+    assert!(
+        rows.contains(&("u/y[1]$pin".to_owned(), 1, true, 1)),
+        "{rows:?}"
+    );
+    assert!(
+        rows.contains(&("u/a$pin".to_owned(), 0, false, 1)),
+        "{rows:?}"
+    );
+    // The direction is `in` or `out`.
+    let bad = text.replace("pin \"a\" 0 in", "pin \"a\" 0 up");
+    let e = read(&bad).err().expect("a direction that is neither");
+    assert!(
+        e.iter()
+            .any(|d| d.message.contains("expected `in` or `out`")),
+        "{e:?}"
+    );
+}

@@ -108,6 +108,7 @@ fn sample() -> BitIr {
     ir.set_node_origin(outs[0].node(), 2).unwrap();
     ir.set_node_origin(io[0].node(), 1).unwrap();
     // The fixed cell is the buffer of a boundary pin of scope 2.
+    ir.set_cell_origin(u_cg, 2).unwrap();
     ir.add_pin_cell(u_cg, 2, "pin", 3, true);
     // Dead rows: a node, a cell with its outputs and an instance with its outputs.
     let dead = ir.and(top, a, b, region(0)).unwrap();

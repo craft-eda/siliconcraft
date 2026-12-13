@@ -942,9 +942,10 @@ struct PinSet {
     buffer: Option<PinBuffer>,
     in_at: BTreeMap<(u32, u32), u32>,
     out_at: BTreeMap<(u32, u32), u32>,
-    /// A test fault: the buffer stands beside the binding (the readers keep the unbuffered
-    /// value).
-    beside: bool,
+    /// A test fault: the buffer of an output stands on the wrong side of the binding, so the
+    /// readers inside the scope read it too. The driver node of the output of an occurrence to
+    /// the row of its buffer and whether the driver literal is complemented.
+    inner: BTreeMap<(u32, u32), (u32, bool)>,
 }
 
 /// The flat copy of a module, laid out and checked, before any row of it is made.
@@ -1446,12 +1447,24 @@ impl<'a> FlatPlan<'a> {
         Ok(self)
     }
 
-    /// A test hook: the buffers are made but the walk does not go through them, so the readers
-    /// of a port bit keep the unbuffered value (a buffer beside the binding, not in it).
+    /// A test hook: the buffer of an output stands on the wrong side of the binding. The readers
+    /// inside the scope read the buffer too, not the driver of the output, so the logic of the
+    /// scope sits behind its own pin.
     #[doc(hidden)]
     #[must_use]
-    pub fn buffers_beside_the_binding(mut self) -> Self {
-        self.pins.beside = true;
+    pub fn buffers_on_the_wrong_side(mut self) -> Self {
+        let mut inner = BTreeMap::new();
+        for (j, row) in self.pins.rows.iter().enumerate() {
+            if !row.out {
+                continue;
+            }
+            let Some(&d) = self.layout_of(row.pick.occ).outs.get(row.ord as usize) else {
+                continue;
+            };
+            let d = Lit::from_raw(d);
+            inner.insert((row.pick.occ, d.node().raw()), (j as u32, d.is_compl()));
+        }
+        self.pins.inner = inner;
         self
     }
 
@@ -1641,7 +1654,10 @@ impl<'a> FlatPlan<'a> {
             ports.driver.push(NONE);
             top_inouts.insert(p.raw(), row);
         }
-        let walk = Walk { p: self };
+        let walk = Walk {
+            p: self,
+            bypass: false,
+        };
         let mut out_raw = Vec::with_capacity(out_ports.len());
         for &(_, driver) in &out_ports {
             out_raw.push(walk.resolve(0, Lit::from_raw(driver))?);
@@ -2193,7 +2209,10 @@ impl<'a> FlatPlan<'a> {
         let src = self.src;
         let mut b = RawNodes::default();
         let head = 1 + self.top_inputs;
-        let walk = Walk { p: self };
+        let walk = Walk {
+            p: self,
+            bypass: false,
+        };
         let mut o = u32::MAX;
         for r in rows {
             if r == 0 {
@@ -2276,7 +2295,10 @@ impl<'a> FlatPlan<'a> {
     fn seq_block(&self, rows: std::ops::Range<u32>, names: &[u32]) -> Result<RawSeq, FlatError> {
         let src = self.src;
         let mut b = RawSeq::default();
-        let walk = Walk { p: self };
+        let walk = Walk {
+            p: self,
+            bypass: false,
+        };
         let mut o = Self::occ_of(&self.seq_base, rows.start);
         for r in rows {
             while r >= self.seq_base[o as usize + 1] {
@@ -2360,7 +2382,14 @@ impl<'a> FlatPlan<'a> {
     fn pin_block(&self, rows: std::ops::Range<u32>) -> Result<Vec<u32>, FlatError> {
         let src = self.src;
         let mut v = Vec::with_capacity((rows.end - rows.start) as usize);
-        let walk = Walk { p: self };
+        let walk = Walk {
+            p: self,
+            bypass: false,
+        };
+        let held = Walk {
+            p: self,
+            bypass: true,
+        };
         let mut o = Self::occ_of(&self.pin_base, rows.start);
         for r in rows {
             while o != self.tail() && r >= self.pin_base[o as usize + 1] {
@@ -2373,11 +2402,20 @@ impl<'a> FlatPlan<'a> {
                 let occ = self.occs[row.pick.occ as usize];
                 if row.out {
                     let d = self.layout_of(row.pick.occ).outs[row.ord as usize];
-                    v.push(walk.resolve(row.pick.occ, Lit::from_raw(d))?);
+                    v.push(held.resolve(row.pick.occ, Lit::from_raw(d))?);
                 } else {
-                    let [start, _] = *src.insts.pins.get(occ.inst);
+                    let [start, n_in] = *src.insts.pins.get(occ.inst);
+                    if row.ord >= n_in {
+                        return refuse(
+                            FlatRefusal::Pin,
+                            format!(
+                                "the input {} of the occurrence {} has no pin on its instance: it has {n_in}",
+                                row.ord, row.pick.occ
+                            ),
+                        );
+                    }
                     let pin = Lit::from_raw(*src.insts.pin_lit.get(start + row.ord));
-                    v.push(walk.resolve(occ.parent, pin)?);
+                    v.push(held.resolve(occ.parent, pin)?);
                 }
                 continue;
             }
@@ -2396,7 +2434,10 @@ impl<'a> FlatPlan<'a> {
     fn stop_pin_block(&self, rows: std::ops::Range<u32>) -> Result<Vec<u32>, FlatError> {
         let src = self.src;
         let mut v = Vec::with_capacity((rows.end - rows.start) as usize);
-        let walk = Walk { p: self };
+        let walk = Walk {
+            p: self,
+            bypass: false,
+        };
         let mut o = Self::occ_of(&self.stop_pin_base, rows.start);
         for r in rows {
             while r >= self.stop_pin_base[o as usize + 1] {
@@ -2530,6 +2571,9 @@ struct Names {
 /// bindings (the depth of the hierarchy and any pass-through wires), at most `max_chain`.
 struct Walk<'p, 'a> {
     p: &'p FlatPlan<'a>,
+    /// The walk that finds what a boundary pin buffer reads: it never meets a buffer of the
+    /// fault of the wrong side.
+    bypass: bool,
 }
 
 impl Walk<'_, '_> {
@@ -2567,6 +2611,14 @@ impl Walk<'_, '_> {
                 | NodeKind::Dff
                 | NodeKind::Latch
                 | NodeKind::ClockGate => {
+                    if !self.bypass
+                        && let Some(&(j, driver_compl)) = p.pins.inner.get(&(o, n.raw()))
+                    {
+                        // The test fault of the wrong side: a reader inside the scope reads
+                        // the buffer of the output that the node drives.
+                        let buf = p.node_base[p.tail() as usize] + j;
+                        return Ok(buf << 1 | u32::from(compl ^ driver_compl));
+                    }
                     return match l.rank_of_gate(n.raw()) {
                         Some(r) => Ok(at(r)),
                         None => self.no_copy(o, n),
@@ -2609,7 +2661,7 @@ impl Walk<'_, '_> {
                     if ord >= n_in {
                         return self.no_copy(o, n);
                     }
-                    if let Some(&j) = p.pins.in_at.get(&(o, ord)).filter(|_| !p.pins.beside) {
+                    if let Some(&j) = p.pins.in_at.get(&(o, ord)) {
                         return Ok((p.node_base[p.tail() as usize] + j) << 1 | u32::from(compl));
                     }
                     let pin = Lit::from_raw(*src.insts.pin_lit.get(start + ord));
@@ -2641,7 +2693,7 @@ impl Walk<'_, '_> {
                         }
                         return Ok(at(l.stop_rank() + l.stop_out[si] + k));
                     }
-                    if let Some(&j) = p.pins.out_at.get(&(child, k)).filter(|_| !p.pins.beside) {
+                    if let Some(&j) = p.pins.out_at.get(&(child, k)) {
                         return Ok((p.node_base[p.tail() as usize] + j) << 1 | u32::from(compl));
                     }
                     let cl = p.layout_of(child);
