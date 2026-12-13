@@ -1296,16 +1296,14 @@ impl ObjectIndex for NetlistSource {
 
     fn dissolved_pin_scope(&self, pattern: &Pattern) -> Option<String> {
         let rec = sc_db::hierarchy::scoped(&self.d)?;
-        // The scope of the pin is the literal part of the pattern before its last separator:
-        // `u1/clk_o` and `u1/clk_*` name the scope `u1`; a wildcard before the separator names
-        // no scope.
-        let prefix = pattern.literal_prefix();
-        let (scope, _) = sc_core::hier_name::split_leaf(&prefix);
-        let scope = scope?;
+        // The scope of the pin is the part of the pattern before its last separator, and it
+        // must be written out: `u1/clk_o` and `u1/clk_*` name the scope `u1`, while `u*/clk_o`
+        // and `u1/g*/CK` (a wildcard in a cell name) name no scope.
+        let (scope, _) = sc_core::hier_name::split_leaf(pattern.as_str());
+        let scope = Pattern::parse(scope?).literal()?;
         let index = self.scope_index.get_or_init(|| rec.path_index());
-        let row = *index.get(scope)?;
-        (rec.state_of(row) == Some(sc_db::hierarchy::ScopeState::Dissolved))
-            .then(|| scope.to_owned())
+        let row = *index.get(scope.as_str())?;
+        (rec.state_of(row) == Some(sc_db::hierarchy::ScopeState::Dissolved)).then_some(scope)
     }
 
     fn hier_far(&self, h: &HierPin) -> Vec<SrcPin> {

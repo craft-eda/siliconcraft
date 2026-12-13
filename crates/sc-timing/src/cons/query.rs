@@ -408,9 +408,9 @@ impl Cx<'_> {
                 Diagnostic::new(
                     PIN_NOT_KEPT,
                     format!(
-                        "{what}: `{text}` names a pin of scope `{scope}`, which synthesis \
-                         dissolved, and the pin was not kept; constrain a pin of a cell inside \
-                         the scope or the net it is on instead"
+                        "{what}: `{text}` is under scope `{scope}`, which synthesis dissolved: \
+                         the scope has no border and the pin was not kept; constrain a pin of a \
+                         cell inside the scope or the net it is on instead"
                     ),
                 )
                 .at(loc),

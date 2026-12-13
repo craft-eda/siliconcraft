@@ -421,7 +421,7 @@ pub fn write(
             .ext::<HierRecord>(&HIER)
             .cloned()
             .unwrap_or_default()
-            .from_scopes(&tree);
+            .with_scopes(&tree);
         txn.set_extension(std::sync::Arc::new(rec))?;
     }
     let roots: Vec<ModuleId> = uninstantiated(ir).iter().map(|m| ids[&m.raw()]).collect();

@@ -2248,7 +2248,7 @@ fn crossing_dissolved() -> Fixture {
     .unwrap();
     fx.edit(|t| {
         t.set_extension(std::sync::Arc::new(
-            sc_db::HierRecord::default().from_scopes(&tree),
+            sc_db::HierRecord::default().with_scopes(&tree),
         ))
         .unwrap();
     });
@@ -2281,6 +2281,7 @@ fn a_pin_of_a_dissolved_scope_has_its_own_error() {
     for text in [
         clock_at("u_y/out"),
         clock_at("u*/out"),
+        clock_at("u_x/zz*/A"),
         format!("{U}set_false_path -through [get_cells u_x/nothing]\n"),
     ] {
         let d = err(run(&fx, &text));

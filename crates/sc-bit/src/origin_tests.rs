@@ -211,7 +211,11 @@ fn the_scope_table_is_the_platform_scope_tree_with_dissolved_scopes() {
         .unwrap();
     ir.set_scope_modules(m, &[None, Some("mid"), None]).unwrap();
     let t = ir.scope_table(m).unwrap();
-    let paths: Vec<&str> = t.paths().iter().map(|p| p.as_flat()).collect();
+    let paths: Vec<&str> = t
+        .paths()
+        .iter()
+        .map(sc_core::hier_name::HierPath::as_flat)
+        .collect();
     assert_eq!(paths, ["", "u1", "u1/v"]);
     // The top is the module itself, a scope the tree did not name has no module.
     let modules: Vec<&str> = t.rows().iter().map(|r| r.module.as_str()).collect();

@@ -2604,7 +2604,7 @@ mod tests {
             row(0, "m0", "mid", u1),
         ])
         .unwrap();
-        HierRecord::default().from_scopes(&tree)
+        HierRecord::default().with_scopes(&tree)
     }
 
     #[test]
@@ -2696,8 +2696,8 @@ mod tests {
         assert!(r.ports_of(m0).iter().all(|p| p.inst == m0));
         assert!(!r.pins_of(m0).is_empty() && r.pins_of(m0).iter().all(|p| p.inst == m0));
         // A scope with no row of its own, and a row that is not a scope.
-        assert!(scopes_record(ScopeState::Dissolved).pins_of(1).is_empty());
-        assert!(r.pins_of(999).is_empty());
+        assert_eq!(scopes_record(ScopeState::Dissolved).pins_of(1), []);
+        assert_eq!(r.pins_of(999), []);
     }
 
     #[test]

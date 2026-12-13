@@ -2135,7 +2135,7 @@ fn map_emits_dp_ports_for_every_live_adder_region() {
 }
 
 /// The corpus flow maps an inlined body and flattens it again: the macro placer reads the scopes
-/// from the `hier` record (`Problem::build` takes it when `is_flat`), so the record that the
+/// from the `hier` record (`Problem::build` takes it when the record has scopes), so the record that the
 /// stage `map` writes from the scope tree of the body must be there after `design.flatten`
 /// (nothing to expand) and name the gates of each scope by its path.
 #[test]

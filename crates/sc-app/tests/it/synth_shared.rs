@@ -959,6 +959,25 @@ fn a_pin_of_a_dissolved_scope_is_told_apart_from_a_name_that_matches_nothing() {
         e.message
     );
     assert!(e.message.contains("scope `u0`"), "{}", e.message);
+    // A generated clock on the pin: the target is a pin pattern too.
+    let mut c = ctx_of(&reg, &[], reg_design());
+    steps(&reg, &mut c, &["lower", "map"]);
+    let gen_sdc = "create_clock -name clk -period 10 [get_ports clk]\n\
+                   create_generated_clock -name g -source [get_ports clk] -divide_by 1 \
+                   [get_pins u0/y]\n";
+    let e = report(&mut c, gen_sdc).unwrap_err();
+    assert_eq!(
+        e.code().as_str(),
+        "TIM0241",
+        "{} {}",
+        e.code().as_str(),
+        e.message
+    );
+    assert!(
+        e.message.contains("create_generated_clock"),
+        "{}",
+        e.message
+    );
     // A scope that is not in the record is the old error (a second design: the stored
     // constraints of the first one still hold the pin of `u0`).
     let mut c = ctx_of(&reg, &[], reg_design());

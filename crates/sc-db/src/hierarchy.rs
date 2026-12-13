@@ -286,9 +286,8 @@ pub struct NewScope<'a> {
 
 impl TreeBuilder {
     /// Adds a scope and returns its row. The one place that makes the rows of the instance
-    /// tree: the mapper ([`HierRecord::from_scopes`]) and `design.flatten` both come here.
-    pub fn push_scope(&mut self, s: NewScope<'_>) -> u32 {
-        let row = u32::try_from(self.insts.len()).unwrap_or(NONE);
+    /// tree: the mapper ([`HierRecord::with_scopes`]) and `design.flatten` both come here.
+    pub fn push_scope(&mut self, s: NewScope<'_>) {
         let h = HInst {
             path: self.pool.id(s.path),
             name: self.pool.id(s.name),
@@ -300,7 +299,6 @@ impl TreeBuilder {
             state: s.state,
         };
         self.insts.push(h);
-        row
     }
 
     /// A builder that holds the rows of `t`; its new rows go after them.
@@ -479,7 +477,7 @@ impl HierRecord {
     /// scopes have no port, pin, net or bus rows; a kept scope other than the top gets its rows
     /// from the caller, which extends the builder it takes from [`HierRecord::tree`].
     #[must_use]
-    pub fn from_scopes(&self, tree: &ScopeTree) -> HierRecord {
+    pub fn with_scopes(&self, tree: &ScopeTree) -> HierRecord {
         let mut b = TreeBuilder::default();
         let mut seen: HashMap<u32, u32> = HashMap::new();
         for (k, (row, path)) in tree.rows().iter().zip(tree.paths()).enumerate() {

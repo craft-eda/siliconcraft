@@ -554,9 +554,10 @@ pub const CODES: &[CodeInfo] = &[
                       instance whose scope the synthesis dissolved: the hierarchy of the \
                       design was taken apart before the netlist was made, and the border of \
                       the scope, with the pins on it, is gone. The record of the hierarchy \
-                      says that the scope was dissolved, so the name is right but there is no \
-                      pin to find; `TIM0201` is for a name that matches nothing at all. The \
-                      message names the pattern and the scope. Constrain a pin of a cell \
+                      says that the scope was dissolved, so a pin of it cannot be found; the \
+                      timer does not check that the module had a port of that name. `TIM0201` \
+                      is for a name that matches nothing at all. The message names the pattern \
+                      and the scope. Constrain a pin of a cell \
                       inside the scope, or the net, instead. Severity: error.",
     },
     CodeInfo {

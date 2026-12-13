@@ -2321,6 +2321,7 @@ fn vector_register_clashes_add_underscore_after_reg_before_selectors() {
 /// the inlined body has none.
 #[test]
 fn the_map_and_the_flatten_write_the_same_tree_through_one_constructor() {
+    use sc_db::hierarchy::ScopeState::{Dissolved, Kept};
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     ir.set_module_scopes(m, 3).unwrap();
@@ -2378,7 +2379,6 @@ fn the_map_and_the_flatten_write_the_same_tree_through_one_constructor() {
     let states = |r: &sc_db::HierRecord| -> Vec<sc_db::hierarchy::ScopeState> {
         r.scopes().iter().map(|h| h.state).collect()
     };
-    use sc_db::hierarchy::ScopeState::{Dissolved, Kept};
     assert_eq!(states(from_map), [Kept, Dissolved, Dissolved]);
     assert_eq!(states(from_flatten), [Kept, Kept, Kept]);
 }
