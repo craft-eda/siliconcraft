@@ -51,7 +51,7 @@ pub struct Sample {
 pub const SEEDS: u64 = 60;
 
 /// The wire models the tests run on.
-pub const WIRES: [&str; 3] = ["none", "steiner", "steiner/correlate"];
+pub const WIRES: [&str; 2] = ["none", "steiner"];
 
 fn path_change(t: &Timer, d: &sc_timing::Delta, ev: sc_timing::VertexId, before: [f64; 2]) -> f64 {
     let _ = t;

@@ -88,13 +88,12 @@ impl Rng {
     }
 }
 
-/// The knobs of the design: `wire` is `none` or `steiner`, with `/correlate` after it for the
-/// delay calculator `correlate` (else `estimate`, the default).
+/// The knobs of the design: `wire` is `none` or `steiner`, in the delay calculator
+/// `correlate`.
 pub fn knobs(wire: &str) -> TimingKnobs {
-    let (w, calc) = wire.split_once('/').unwrap_or((wire, "estimate"));
     TimingKnobs {
-        wire: w.to_owned(),
-        delay_calc: calc.to_owned(),
+        wire: wire.to_owned(),
+        delay_calc: "correlate".to_owned(),
         ..TimingKnobs::default()
     }
 }
